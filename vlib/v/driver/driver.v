@@ -64,6 +64,8 @@ $if !skip_ssa ? {
 $if !skip_wasm ? {
 	import v.gen.wasm as wasmgen
 }
+import v.gen.js as jsgen
+import v.gen.ts as tsgen
 // vfmt on
 
 const cache_bundle_import_file_name = '.v_cache_bundle_imports.vh'
@@ -6028,306 +6030,6 @@ fn write_v_c_project(project_dir string, c_source string, c_compiler string, pla
 	}
 }
 
-// Mask comments while preserving the line boundaries used by the global alias scan.
-fn v_js_compat_source_without_comments(source string, input_file string) string {
-	mut files := compiler_token.FileSet.new()
-	file := files.add_file(input_file, source.len)
-	mut lex := scanner.new_scanner(pref.new_preferences(), .scan_comments | .skip_interpolation)
-	lex.init(file, source)
-	mut code := source.bytes()
-	for {
-		kind := lex.scan()
-		if kind == .eof {
-			break
-		}
-		if kind == .comment {
-			for i in lex.pos .. lex.offset {
-				if code[i] !in [10, 13] {
-					code[i] = 32
-				}
-			}
-		}
-	}
-	return code.bytestr()
-}
-
-fn v_js_compat_quoted_literal(source string, node &flat.Node) ?string {
-	if node.kind != .string_literal || node.children_count != 0 || !node.pos.is_valid() {
-		return none
-	}
-	start := int(node.pos.offset)
-	end := int(node.pos.end)
-	if start < 0 || end > source.len || end - start < 2 {
-		return none
-	}
-	literal := source[start..end]
-	if literal[0] !in [`'`, `"`] || literal[literal.len - 1] != literal[0] {
-		return none
-	}
-	return literal
-}
-
-// Quote the decoded V value as a JavaScript string literal.
-fn v_js_compat_quote(value string) string {
-	mut output := strings.new_builder(value.len + 2)
-	output.write_u8(`"`)
-	for ch in value {
-		if ch in [`"`, `\\`] {
-			output.write_u8(`\\`)
-			output.write_u8(ch)
-		} else if ch < 0x20 {
-			output.write_string('\\x${ch:02x}')
-		} else {
-			output.write_u8(ch)
-		}
-	}
-	output.write_u8(`"`)
-	return output.str()
-}
-
-fn v_js_compat_call(a &flat.FlatAst, node &flat.Node, source string) ?string {
-	if node.kind != .call || node.children_count != 2 {
-		return none
-	}
-	callee := a.child_node(node, 0)
-	arg := a.child_node(node, 1)
-	if callee.kind == .ident && callee.value == 'println' {
-		if integer := js_integer_expr(a, arg) {
-			return 'console.log((${integer.code}).toString());'
-		}
-		_ = v_js_compat_quoted_literal(source, arg) or { return none }
-		if !utf8.validate_str(arg.value) {
-			return none
-		}
-		return 'console.log(${v_js_compat_quote(arg.value)});'
-	}
-	if callee.kind == .selector && callee.value == 'eval' && callee.children_count == 1 {
-		receiver := a.child_node(callee, 0)
-		if receiver.kind == .ident && receiver.value == 'JS' && arg.kind == .selector
-			&& arg.value == 'str' && arg.children_count == 1 {
-			payload := a.child_node(arg, 0)
-			literal := v_js_compat_quoted_literal(source, payload) or { return none }
-			if literal[0] == `"` && utf8.validate_str(payload.value) {
-				return payload.value
-			}
-		}
-	}
-	return none
-}
-
-// Discarding a string literal is harmless. Interpolated expressions can have
-// effects of their own, so only accept interpolations made up of string literals.
-fn v_js_compat_discard(a &flat.FlatAst, node &flat.Node) bool {
-	if node.kind != .assign || node.children_count != 2 {
-		return false
-	}
-	lhs := a.child_node(node, 0)
-	if lhs.kind != .ident || lhs.value != '_' {
-		return false
-	}
-	rhs := a.child_node(node, 1)
-	return rhs.kind == .string_literal
-		|| (rhs.kind == .string_interp && a.children_of(rhs).all(a.node(it).kind == .string_literal))
-}
-
-// Only skip initializers whose evaluation cannot run user code or fail.
-fn v_js_compat_inert_initializer(a &flat.FlatAst, node &flat.Node) bool {
-	match node.kind {
-		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,
-		.nil_literal, .none_expr {
-			return node.children_count == 0
-		}
-		.fn_literal {
-			// Creating a function value does not execute its body.
-			return true
-		}
-		.paren {
-			return node.children_count == 1
-				&& v_js_compat_inert_initializer(a, a.child_node(node, 0))
-		}
-		.prefix {
-			return node.children_count == 1 && node.op in [.plus, .minus]
-				&& a.child_node(node, 0).kind in [.int_literal, .float_literal]
-		}
-		else {
-			return false
-		}
-	}
-}
-
-fn v_js_compat_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
-	for id in a.children_of(decl) {
-		field := a.node(id)
-		if field.children_count == 1 {
-			if v_js_compat_inert_initializer(a, a.child_node(field, 0)) {
-				continue
-			}
-		} else if field.children_count == 0 {
-			// A default-initialized aggregate can execute its field initializers.
-			if field.typ in [flat.source_type_bool, flat.source_type_char, flat.source_type_rune,
-				flat.source_type_string, flat.source_type_int, flat.source_type_i8,
-				flat.source_type_i16, flat.source_type_i32, flat.source_type_i64,
-				flat.source_type_isize, flat.source_type_uint, flat.source_type_u8,
-				flat.source_type_u16, flat.source_type_u32, flat.source_type_u64,
-				flat.source_type_usize, flat.source_type_f32, flat.source_type_f64,
-				flat.source_type_voidptr, flat.source_type_byteptr, flat.source_type_charptr] {
-				continue
-			}
-		}
-		kind := if decl.kind == .const_decl { 'constant' } else { 'global' }
-		return error('${backend_node_location(a, *field)}error: the V3 JavaScript compatibility generator does not support this ${kind} initializer for `${field.value}`')
-	}
-}
-
-fn emit_v_js_compat_program(input_file string, output_file string) ! {
-	source := os.read_file(input_file)!
-	mut prefs := pref.new_preferences()
-	prefs.backend = 'js'
-	prefs.preserve_comptime_conditionals = true
-	mut p := parser.Parser.new(prefs)
-	a := p.parse_text(input_file, source)
-	for diagnostic in p.diagnostics {
-		if diagnostic.severity !in ['warning:', 'notice:'] {
-			return error('${diagnostic.file}:${diagnostic.line}:${diagnostic.column}: ${diagnostic.severity} ${diagnostic.message}')
-		}
-	}
-	file := a.node(flat.NodeId(a.file_node_ids.last()))
-	mut statements := []flat.NodeId{}
-	mut has_main := false
-	mut has_globals := false
-	for id in a.children_of(file) {
-		node := a.node(id)
-		match node.kind {
-			.fn_decl {
-				if node.value in ['init', 'cleanup'] {
-					return error('${backend_node_location(a, *node)}error: the V3 JavaScript compatibility generator does not support ${node.value} functions')
-				}
-				if node.value == 'main' {
-					if has_main || node.generic_params().len > 0 {
-						return error('${input_file}: error: the V3 JavaScript compatibility generator requires a single non-generic main function')
-					}
-					has_main = true
-					statements << a.children_of(node)
-				}
-			}
-			.comptime_if, .comptime_for {
-				return error('${backend_node_location(a, *node)}error: the V3 JavaScript compatibility generator does not support top-level compile-time control flow')
-			}
-			.const_decl, .global_decl {
-				v_js_compat_validate_initializers(a, node)!
-				has_globals = has_globals || node.kind == .global_decl
-			}
-			.empty, .module_decl, .import_decl, .struct_decl, .enum_decl, .interface_decl,
-			.type_decl, .c_fn_decl {
-			}
-			else {
-				statements << id
-			}
-		}
-	}
-	mut output := strings.new_builder(source.len)
-	emitted_global := has_globals
-		&& emit_v_js_exported_global_aliases(v_js_compat_source_without_comments(source, input_file), mut output)
-	mut emitted_statement := false
-	has_packed := a.nodes.any(it.kind in [.array_init, .field_decl, .param, .sizeof_expr]
-		&& flat.packed_array(if it.typ != 0 { it.typ } else { it.source_value_id() }) != none)
-	mut packed := JsPackedGen{ a: a }
-	if has_packed {
-		output.writeln(js_packed_runtime)
-		output.writeln(packed.functions_for_file(file))
-	}
-	// The global export fixture only needs the aliases. Its assertions are
-	// evaluated by the full JS backend.
-	if !emitted_global || !statements.all(a.node(it).kind == .assert_stmt) {
-		for id in statements {
-			stmt := a.node(id)
-			if stmt.kind == .return_stmt && stmt.children_count == 0 {
-				emitted_statement = true
-				break
-			}
-			if stmt.kind == .expr_stmt && stmt.children_count == 1 {
-				if code := v_js_compat_call(a, a.child_node(stmt, 0), source) {
-					output.writeln(code)
-					emitted_statement = true
-					continue
-				}
-			}
-			if has_packed {
-				if code := packed.statement(stmt) {
-					output.writeln(code)
-					emitted_statement = true
-					continue
-				}
-			}
-			if v_js_compat_discard(a, stmt) {
-				continue
-			}
-			return error('${backend_node_location(a, *stmt)}error: the V3 JavaScript compatibility generator supports only direct literal println and JS.eval statements in main or at script top level')
-		}
-	}
-	if !emitted_global && !emitted_statement {
-		return error('the V3 JavaScript compatibility generator currently supports only JS.eval and literal println')
-	}
-	os.mkdir_all(os.dir(output_file))!
-	os.write_file(output_file, output.str())!
-}
-
-fn emit_v_js_exported_global_aliases(source string, mut output strings.Builder) bool {
-	mut export_name := ''
-	mut emitted := false
-	lines := source.split_into_lines()
-	for line_idx, raw_line in lines {
-		line := raw_line.trim_space()
-		if line.starts_with('@[export:') {
-			quote := if line.contains("'") { "'" } else { '"' }
-			export_name = line.all_after(quote).all_before(quote)
-			continue
-		}
-		if export_name.len == 0 || !line.starts_with('__global ') || !line.contains('= fn (') {
-			continue
-		}
-		global_name := line.all_after('__global ').all_before('=').trim_space()
-		params_text := line.all_after('fn (').all_before(')')
-		mut params := []string{}
-		for raw_param in params_text.split(',') {
-			param := raw_param.trim_space().all_before(' ')
-			if param.len > 0 {
-				params << param
-			}
-		}
-		mut return_expr := ''
-		for body_line in lines[line_idx + 1..] {
-			body := body_line.trim_space()
-			if body.starts_with('return ') {
-				return_expr = body.all_after('return ').trim_space()
-				break
-			}
-			if body == '}' {
-				break
-			}
-		}
-		if global_name.len == 0 || return_expr.len == 0 {
-			return false
-		}
-		if !emitted {
-			output.writeln('const \$global = {};')
-		}
-		storage_name := '__v_${global_name}'
-		output.writeln('\$global["${storage_name}"] = function(${params.join(', ')}) { return ${return_expr}; };')
-		output.writeln('Object.defineProperty(\$global,"${global_name}", {')
-		output.writeln('\tget() { return \$global["${storage_name}"]; },')
-		output.writeln('\tset(value) { \$global["${storage_name}"] = value; }')
-		output.writeln('});')
-		output.writeln('Object.defineProperty(globalThis,"${export_name}", {')
-		output.writeln('\tget() { return \$global["${global_name}"]; },')
-		output.writeln('\tset(value) { \$global["${global_name}"] = value; }')
-		output.writeln('});')
-		emitted = true
-		export_name = ''
-	}
-	return emitted
-}
-
 fn keep_c_output_file(bin_file string) string {
 	name := os.file_name(os.real_path(bin_file))
 	mut sanitized := strings.new_builder(name.len)
@@ -6467,12 +6169,13 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
 	return match name {
 		'js_browser', 'js_node' { 'js' }
+		'typescript' { 'ts' }
 		'x64', 'x86_64', 'x86-64' { 'amd64' }
 		else { name }
 	}
@@ -11011,9 +10714,9 @@ fn v_direct_test_input_is_incompatible(is_test_command bool, input_file string, 
 	if !os.is_file(input_file) {
 		return false
 	}
-	// V3 has no JavaScript backend. Skip JS tests even for `v file_test.js.v`
-	// and `v run file_test.js.v`, before parsing them as native source.
-	if input_file.ends_with('_test.js.v') {
+	// V3 has a JavaScript backend. JS tests are skipped for every other
+	// backend, before parsing them as native source.
+	if input_file.ends_with('_test.js.v') && backend != 'js' {
 		return true
 	}
 	if !is_test_command {
@@ -13932,40 +13635,6 @@ pub fn run(args []string) {
 		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64 target')
 		exit(1)
 	}
-	if target_libc_headers && backend == 'js' {
-		eprintln('option `-target-libc-headers` requires the C backend')
-		exit(1)
-	}
-	if backend == 'js' && !is_checker_fixture {
-		// This early compatibility path bypasses the common test filter below.
-		if input_file.ends_with('_test.js.v') && os.is_file(input_file) {
-			if !silent {
-				println('SKIP ${input_file}')
-			}
-			return
-		}
-		js_output := if output_file.len > 0 {
-			output_file
-		} else {
-			default_bin_file_for_input(input_file) + '.js'
-		}
-		emit_v_js_compat_program(input_file, js_output) or {
-			eprintln(err.msg())
-			exit(1)
-		}
-		if should_run {
-			mut node_args := [js_output]
-			node_args << run_args
-			result := cmdexec.run('node', node_args)
-			if result.output.len > 0 {
-				print(result.output)
-			}
-			if result.exit_code != 0 {
-				exit(result.exit_code)
-			}
-		}
-		return
-	}
 	for define in user_defines {
 		define_name := define.all_before('=').trim_space()
 		if define_name == 'vgc' || define_name.starts_with('gcboehm') {
@@ -14046,9 +13715,8 @@ pub fn run(args []string) {
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
-	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval']
-		&& !(backend == 'js' && is_checker_fixture) {
-		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, or eval')
+	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'js', 'ts', 'eval'] {
+		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, js, ts, or eval')
 		exit(1)
 	}
 	if hot_fn != '' && backend != 'arm64' {
@@ -14280,10 +13948,26 @@ pub fn run(args []string) {
 			bin_file = with_shared_library_postfix(bin_file, target.os)
 		}
 		// The wasm backend writes the binary itself; default to <name>.wasm.
-		output_file = if backend == 'wasm' { bin_file + '.wasm' } else { bin_file + '.c' }
+		// The JS/TS backends likewise write their own source; default to
+		// <name>.js and <name>.ts.
+		output_file = if backend == 'wasm' {
+			bin_file + '.wasm'
+		} else if backend == 'js' {
+			bin_file + '.js'
+		} else if backend == 'ts' {
+			bin_file + tsgen.ts_file_extension
+		} else {
+			bin_file + '.c'
+		}
 	} else if backend == 'wasm' {
 		// Honor the exact -o path; the wasm backend writes output_file directly.
 		bin_file = output_file.all_before_last('.wasm')
+	} else if backend == 'js' {
+		// Honor the exact -o path; the JS backend writes output_file directly.
+		bin_file = output_file.all_before_last('.js')
+	} else if backend == 'ts' {
+		// Honor the exact -o path; the TS backend writes output_file directly.
+		bin_file = output_file.all_before_last(tsgen.ts_file_extension)
 	} else if backend in ['c', 'fastc'] && output_file == '-' {
 		c_only = true
 		c_to_stdout = true
@@ -17488,7 +17172,7 @@ pub fn run(args []string) {
 			release_unused_diagnostic_scope(mut pre_tc.errors, mut pre_tc.notices,
 				unused_diag_scope)
 		}
-		if backend == 'wasm' {
+		if backend in ['wasm', 'js', 'ts'] {
 			// Validate source-level operations before transform lowers aggregate
 			// equality into primitive field comparisons. A second pass after
 			// monomorphization below covers newly specialized function bodies.
@@ -18310,6 +17994,85 @@ pub fn run(args []string) {
 			eprintln('Rebuild with `v -compile-backend wasm self` or `-all-backends`.')
 			exit(1)
 		}
+	}
+	if backend == 'js' {
+		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
+			eprintln(msg)
+			exit(1)
+		}
+		// Generate only after monomorphization, like the wasm backend.
+		// output_file is the exact path requested via -o (or the <name>.js
+		// default). The JS backend is always compiled in (unlike the heavier
+		// fastc/arm64/wasm/eval backends), so no `$if !skip_js` gate applies.
+		mut g := jsgen.Gen.new(a, pre_tc, used_fns)
+		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
+		g.sourcemap = 'no_sourcemap' !in user_defines
+		g.is_test = is_test_command || is_v3_test_file(input_file, backend, target)
+		g.gen()
+		g.write(output_file) or {
+			eprintln('error writing ${output_file}')
+			exit(1)
+		}
+		for w in g.warnings_list() {
+			eprintln('js: ${w}')
+		}
+		b.step('js gen')
+		b.print_report()
+		if should_run {
+			mut node_args := []string{}
+			if 'js_debug' in user_defines {
+				node_args << '--inspect-brk'
+			}
+			node_args << output_file
+			node_args << run_args
+			result := cmdexec.run('node', node_args)
+			if result.output.len > 0 {
+				print(result.output)
+			}
+			if result.exit_code != 0 {
+				exit(result.exit_code)
+			}
+		}
+		return
+	}
+	if backend == 'ts' {
+		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
+			eprintln(msg)
+			exit(1)
+		}
+		// Like the JS backend, but the shared emitter runs in TypeScript mode
+		// (explicit type annotations). output_file defaults to <name>.ts.
+		// `node` runs the output directly on runtimes with type stripping.
+		mut g := tsgen.new_gen(a, pre_tc, used_fns)
+		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
+		g.sourcemap = 'no_sourcemap' !in user_defines
+		g.is_test = is_test_command || is_v3_test_file(input_file, backend, target)
+		g.gen()
+		g.write(output_file) or {
+			eprintln('error writing ${output_file}')
+			exit(1)
+		}
+		for w in g.warnings_list() {
+			eprintln('ts: ${w}')
+		}
+		b.step('ts gen')
+		b.print_report()
+		if should_run {
+			mut node_args := []string{}
+			if 'ts_debug' in user_defines {
+				node_args << '--inspect-brk'
+			}
+			node_args << output_file
+			node_args << run_args
+			result := cmdexec.run('node', node_args)
+			if result.output.len > 0 {
+				print(result.output)
+			}
+			if result.exit_code != 0 {
+				exit(result.exit_code)
+			}
+		}
+		return
 	}
 	mut newly_cached_module_count := 0
 	if backend == 'amd64' {
@@ -29258,7 +29021,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 		&& 'autofree' in prefs.user_defines
 	tc.no_main = 'no_main' in prefs.user_defines
 	tc.nofloat = 'nofloat' in prefs.user_defines
-	tc.is_js_backend = cfg.backend == 'js'
+	tc.is_js_backend = cfg.backend in ['js', 'ts']
 	tc.warn_about_allocs = prefs.warn_about_allocs
 	tc.warns_are_errors = cfg.warns_are_errors
 	tc.explicit_warns_are_errors = cfg.explicit_warns_are_errors

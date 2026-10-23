@@ -9296,6 +9296,13 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	if name.len == 0 {
 		return
 	}
+	if name in ['JS', 'TS'] && tc.is_js_backend {
+		// Interop namespace roots resolve without declarations on the JS/TS
+		// backends. Calls through them are checked loosely by
+		// check_js_call_on_non_js_backend; other uses keep a void type.
+		tc.register_synth_type(id, builtin_void_type)
+		return
+	}
 	if tc.fn_context.closure_forbidden_captures[name]
 		&& tc.fn_context.closure_scope != unsafe { nil } {
 		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {

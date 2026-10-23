@@ -1278,6 +1278,7 @@ fn selected_backend(args []string) string {
 	}
 	return match backend {
 		'js_browser', 'js_node' { 'js' }
+		'typescript' { 'ts' }
 		'native' { pref.native_backend_for_arch(target_arch) }
 		else { backend }
 	}

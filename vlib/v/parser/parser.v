@@ -2088,14 +2088,15 @@ fn (mut p Parser) fn_decl() flat.NodeId {
 		if p.tok == .dot {
 			qualified_start := name_pos
 			p.next()
-			if name == 'C' || name == 'JS' {
-				// C.func or JS.func
+			if name == 'C' || name == 'JS' || name == 'TS' {
+				// C.func, JS.func or TS.func
 				interop_prefix := name
 				if (p.cur_file.ends_with('.c.v') || p.cur_file.ends_with('.c.vv'))
-					&& interop_prefix == 'JS' && !p.prefs.is_fmt {
-					p.record_diagnostic_span('JS code is not allowed in .c.v files, please move it to a .js.v file',
+					&& interop_prefix in ['JS', 'TS'] && !p.prefs.is_fmt {
+					p.record_diagnostic_span('${interop_prefix} code is not allowed in .c.v files, please move it to a .${interop_prefix.to_lower()}.v file',
 						qualified_start, qualified_start + interop_prefix.len)
-				} else if (p.cur_file.ends_with('.js.v') || p.cur_file.ends_with('.js.vv'))
+				} else if (p.cur_file.ends_with('.js.v') || p.cur_file.ends_with('.js.vv')
+					|| p.cur_file.ends_with('.ts.v') || p.cur_file.ends_with('.ts.vv'))
 					&& interop_prefix == 'C' && !p.prefs.is_fmt {
 					p.record_diagnostic_span('C code is not allowed in .js.v files, please move it to a .c.v file',
 						qualified_start, qualified_start + interop_prefix.len)
@@ -2994,7 +2995,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 	name_start := p.tok_pos
 	mut name := p.expect(.name)
 	name_end := name_start + name.len
-	if (name == 'C' || name == 'JS') && p.tok == .dot {
+	if (name == 'C' || name == 'JS' || name == 'TS') && p.tok == .dot {
 		for p.tok == .dot {
 			p.next()
 			name += '.' + p.expect_name_or_keyword()
@@ -3981,9 +3982,9 @@ fn (mut p Parser) type_decl() flat.NodeId {
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
 	p.next() // skip 'type'
-	// C. or JS. prefix
+	// C., JS. or TS. prefix
 	mut language_prefix := ''
-	if p.tok == .name && (p.lit == 'C' || p.lit == 'JS') {
+	if p.tok == .name && (p.lit == 'C' || p.lit == 'JS' || p.lit == 'TS') {
 		language_prefix = p.lit + '.'
 		p.next()
 		if p.tok == .dot {
