@@ -349,6 +349,12 @@ pub fn rename(src string, dst string) ! {
 		if e != 0 {
 			return error_with_code('failed to rename ${src} to ${dst}: errno ${e}', e)
 		}
+	} $else $if vlibc ? {
+		e := vlibc_rename(src, rdst)
+		if e != .enoerror {
+			return error_with_code('rename failed: ${e}', int(e))
+		}
+		return
 	} $else {
 		ret := C.rename(&char(src.str), &char(rdst.str))
 		if ret != 0 {
@@ -745,6 +751,15 @@ pub fn is_readable(path string) bool {
 // its other attributes. If deletion fails, it attempts to restore the original attributes.
 // A directory symlink or junction is removed itself, without touching its target.
 pub fn rm(path string) ! {
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			e := vlibc_unlink(path)
+			if e != .enoerror {
+				return error_with_code('rm failed: ${e}', int(e))
+			}
+			return
+		}
+	}
 	$if freestanding || syscalls {
 		// C.remove() unlinks both files and empty directories; try both
 		e := bf_unlink(path)
@@ -817,6 +832,15 @@ pub fn rm(path string) ! {
 // or junction at `path` is removed itself there, without touching its target; on Linux,
 // rmdir refuses a symlink.
 pub fn rmdir(path string) ! {
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			e := vlibc_rmdir(path)
+			if e != .enoerror {
+				return error_with_code('rmdir failed: ${e}', int(e))
+			}
+			return
+		}
+	}
 	$if freestanding || syscalls {
 		e := bf_rmdir(path)
 		if e != 0 {
