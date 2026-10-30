@@ -6013,9 +6013,18 @@ fn c_executable_bin_file_for_target(path string, target_os string, is_shared boo
 	return with_executable_postfix(path, target_os)
 }
 
-fn c_compiler_output_name_for_target(target_os string, is_shared bool, is_o bool) string {
+// c_compiler_output_name_for_target is the name of the file that the C compiler
+// writes in the build directory, which is moved to `bin_file` afterwards. A
+// Windows DLL is written with its own name, since the linker puts that name in
+// the DLL's export table, and programs linked against the DLL look for it by
+// that name. GNU ld takes the name from the LIBRARY line of a .def file
+// instead, but lld (llvm-mingw) and MSVC always use the name of the file.
+fn c_compiler_output_name_for_target(target_os string, is_shared bool, is_o bool, bin_file string) string {
 	if is_o && pref.normalized_os(target_os) == 'windows' {
 		return 'out.obj'
+	}
+	if is_shared && pref.normalized_os(target_os) == 'windows' {
+		return os.base(bin_file)
 	}
 	if !is_shared && !is_o && pref.normalized_os(target_os) == 'windows' {
 		return 'out.exe'
@@ -7318,15 +7327,20 @@ fn v3_program_executable_link_signature(link_ld_flags []string, links_with_tcc b
 // to the short root: close enough to MAX_PATH that tcc's own file names would overflow it.
 const v3_cc_dir_short_root_len = 240
 
+// v3_max_path is MAX_PATH on Windows: a path that tcc writes must be shorter than it,
+// since that includes the terminating NUL.
+const v3_max_path = 260
+
 // v3_short_build_dir returns `dir` unchanged, except on Windows when `dir` is too long for
-// tcc and for a CreateProcess working folder: then it returns a short name for it under
-// `%LOCALAPPDATA%\v3cc`, which only the user can write to. The bool reports whether the
-// directory moved.
-fn v3_short_build_dir(dir string) (string, bool) {
+// tcc and for a CreateProcess working folder, or when `output_name` (the file that the C
+// compiler writes in `dir`, or '' for none) would be too long in it: then it returns a
+// short name for it under `%LOCALAPPDATA%\v3cc`, which only the user can write to. The
+// bool reports whether the directory moved.
+fn v3_short_build_dir(dir string, output_name string) (string, bool) {
 	if os.user_os() != 'windows' {
 		return dir, false
 	}
-	return v3_short_build_dir_for(dir, true, v3_short_build_root())
+	return v3_short_build_dir_for(dir, output_name, true, v3_short_build_root())
 }
 
 // v3_short_build_root returns the per-user folder that long build directories move to,
@@ -7343,15 +7357,54 @@ fn v3_short_build_root() string {
 // short root `root`, so that both hosts can be checked on either one. The directory keeps
 // its place when the root is missing or would not make it short enough. The new name is a
 // digest of the old one, so that it stays unique without the length of the output's name.
-fn v3_short_build_dir_for(dir string, windows_host bool, root string) (string, bool) {
-	if !windows_host || dir.len < v3_cc_dir_short_root_len || root == '' {
+// A Windows DLL is written with its own name, which can be long enough to overflow MAX_PATH
+// in a directory that is itself short enough, so the whole path of `output_name` counts too.
+// A directory that moves only for `output_name` keeps its place when the name does not fit
+// in the short root either, since moving would not help; v3_staged_output_for handles that.
+fn v3_short_build_dir_for(dir string, output_name string, windows_host bool, root string) (string, bool) {
+	if !windows_host || root == '' {
+		return dir, false
+	}
+	dir_too_long := dir.len >= v3_cc_dir_short_root_len
+	if !dir_too_long && v3_output_fits_in(dir, output_name) {
 		return dir, false
 	}
 	short := root + '\\' + sha256.sum(dir.bytes()).hex()[..16]
 	if short.len >= v3_cc_dir_short_root_len {
 		return dir, false
 	}
+	if !dir_too_long && !v3_output_fits_in(short, output_name) {
+		return dir, false
+	}
 	return short, true
+}
+
+// v3_output_fits_in reports whether the C compiler can write `output_name` in `dir` within
+// MAX_PATH. An empty `output_name` (no output) always fits.
+fn v3_output_fits_in(dir string, output_name string) bool {
+	return output_name == '' || dir.len + 1 + output_name.len < v3_max_path
+}
+
+// v3_staged_output_for is the path that the C compiler writes its output to: `output_name`
+// in the build directory `dir`, which is moved to `bin_file` afterwards. On a Windows host,
+// when that path is too long for MAX_PATH even after v3_short_build_dir, which only happens
+// to a DLL with a very long name, the compiler writes `bin_file` itself (an absolute path)
+// instead, so that the DLL keeps its own name. `bin_file` can be past MAX_PATH too, which
+// only a long-path aware compiler can write: v3_compiler_output_too_long checks that.
+fn v3_staged_output_for(dir string, output_name string, bin_file string, windows_host bool) string {
+	if !windows_host || v3_output_fits_in(dir, output_name) {
+		return os.join_path_single(dir, output_name)
+	}
+	return bin_file
+}
+
+// v3_compiler_output_too_long reports whether `path`, which the C compiler writes, is too long
+// for it. tcc is not long-path aware (see doc/windows_long_paths.md), so on a Windows host
+// it cannot write a path that reaches MAX_PATH. That only happens when the name of a DLL
+// does not fit in MAX_PATH from the build directory, from the short root or as its own final
+// path, so no shorter path keeps the name that the DLL must have.
+fn v3_compiler_output_too_long(path string, is_tcc bool, windows_host bool) bool {
+	return windows_host && is_tcc && path.len >= v3_max_path
 }
 
 // v3_mkdir_all_shared creates `dir` and its parents, also when a concurrent build creates
@@ -9956,7 +10009,8 @@ fn v3_implicit_tcc_preflight(vroot string, tcc_path string, bundled_tcc string, 
 	}
 	// tcc runs with this as its working folder, and CreateProcess cannot start one past
 	// MAX_PATH, so a long temp root moves the probe to the short root.
-	dir, _ := v3_short_build_dir(os.join_path(os.vtmp_dir(), 'v3_tcc_preflight_${tempname.unique_token()}'))
+	dir, _ := v3_short_build_dir(os.join_path(os.vtmp_dir(), 'v3_tcc_preflight_${tempname.unique_token()}'),
+		'')
 	v3_mkdir_all_shared(dir) or { return none }
 	defer {
 		cleanup_c_build_dir(dir)
@@ -11710,7 +11764,7 @@ $if !skip_fastc ? {
 		if !uses_prestarted {
 			// tcc runs in this directory, so a long output path moves it to the short root.
 			build_dir, _ = v3_short_build_dir(os.join_path_single(os.dir(os.real_path(bin_file)),
-				'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'))
+				'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'), '')
 		}
 		if !uses_prestarted {
 			v3_mkdir_all_shared(build_dir) or { return V3FastCCompileResult{} }
@@ -11719,7 +11773,7 @@ $if !skip_fastc ? {
 			cleanup_c_build_dir(build_dir)
 		}
 		source_file := os.join_path_single(build_dir, 'src.c')
-		staged_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), false, false)
+		staged_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), false, false, '')
 		staged_binary := os.join_path_single(build_dir, staged_output_name)
 		unit_prefix := os.join_path_single(build_dir, 'src')
 		mut rendering_units := fastc.FastcRenderingCUnits{}
@@ -14040,7 +14094,7 @@ pub fn run(args []string) {
 						mut anticipated_compile_args := c_object_compile_flags(anticipated_cc_args)
 						anticipated_compile_args << c_object_compile_flags(user_c_flags)
 						prestart_dir, _ := v3_short_build_dir(os.join_path_single(os.dir(os.real_path(bin_file)),
-							'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'))
+							'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'), '')
 						prestart_workers << spawn fastc.fastc_prestart_c_units(tcc_path, anticipated_compile_args, prestart_dir, prestart_jobs)
 					}
 				}
@@ -17909,8 +17963,9 @@ pub fn run(args []string) {
 		mut cc_dir_moved := false
 		mut cc_src := output_file
 		mut cc_out := ''
-		cc_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared,
-			is_o)
+		mut cc_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(),
+			is_shared, is_o, bin_file)
+		mut cc_out_is_final := false
 		if !c_only {
 			cc_dir = os.join_path_single(v3_output_dir(bin_file), '.${os.base(bin_file)}.v3cc.${tempname.unique_token()}')
 			// tcc.exe is not long-path aware, so a build dir near MAX_PATH cannot hold its files.
@@ -17918,7 +17973,7 @@ pub fn run(args []string) {
 			// since moving them can break builds that work today. A flag with a relative path
 			// that leaves the directory names a file beside the output, so the dir stays then.
 			if program_executable_output_dir.len == 0 {
-				cc_dir, cc_dir_moved = v3_short_build_dir(cc_dir)
+				cc_dir, cc_dir_moved = v3_short_build_dir(cc_dir, cc_output_name)
 			}
 			// The output directory may not exist yet, and mkdir would fail on it.
 			v3_mkdir_all_shared(cc_dir) or {
@@ -17926,7 +17981,18 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			cc_src = os.join_path_single(cc_dir, 'src.c')
-			cc_out = os.join_path_single(cc_dir, cc_output_name)
+			cc_out = v3_staged_output_for(cc_dir, cc_output_name, os.abs_path(bin_file),
+				os.user_os() == 'windows')
+			if cc_out != os.join_path_single(cc_dir, cc_output_name) {
+				// The C compiler runs in cc_dir, so it is given the whole path.
+				cc_output_name = cc_out
+				cc_out_is_final = true
+			}
+			if v3_compiler_output_too_long(cc_out, effective_tcc, os.user_os() == 'windows') {
+				eprintln('error: tcc cannot write ${cc_out}: the path has ${cc_out.len} characters, and tcc only supports paths with fewer than ${v3_max_path}. Use a shorter output path or name, or another C compiler, such as `-cc gcc`.')
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
 		}
 		cache_state.c_build_dir = cc_dir
 		mut published_c_source := cc_src
@@ -19841,11 +19907,13 @@ Please install the corresponding development package/libraries and make sure the
 					&c_object_cache_stats, [cc_dir, cache_state.manager.dir,
 						os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs'), unchanged_build_cache_dir]))
 		}
-		print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
-		os.mv(staged_binary, bin_file) or {
-			eprintln('failed to finalize ${bin_file}: ${err}')
-			cleanup_c_build_dir(cc_dir)
-			exit(1)
+		if !(cc_out_is_final && staged_binary == cc_out) {
+			print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
+			os.mv(staged_binary, bin_file) or {
+				eprintln('failed to finalize ${bin_file}: ${err}')
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
 		}
 		$if windows {
 			// MSVC's startup dbghelp.dll hangs with a long TMP in a longPathAware
