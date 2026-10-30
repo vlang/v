@@ -56,6 +56,12 @@ $if !skip_amd64 ? && !skip_x64 ? {
 $if !skip_riscv64 ? {
 	import v.gen.riscv64
 }
+$if !skip_loongarch64 ? {
+	import v.gen.loongarch64
+}
+$if !skip_loongarch64 ? {
+	import v.gen.loongarch64
+}
 
 $if !skip_ssa ? {
 	import v.ssa
@@ -12529,10 +12535,10 @@ pub fn run(args []string) {
 			}
 		}
 	}
-	// Native backends write `.o` files: arm64 on Linux and macOS; amd64/x64 and
-	// riscv64 on Linux.
+	// Native backends write `.o` files: arm64 on Linux and macOS; amd64/x64,
+	// riscv64 and loongarch64 on Linux.
 	native_object := ((backend == 'arm64' && target_os in ['linux', 'macos'])
-		|| (backend in ['amd64', 'x64', 'riscv64'] && target_os == 'linux')) && explicit_output
+		|| (backend in ['amd64', 'x64', 'riscv64', 'loongarch64'] && target_os == 'linux')) && explicit_output
 		&& output_file.ends_with('.o')
 	if is_o && !native_object && (backend !in ['c', 'fastc'] || !explicit_output
 		|| (!output_file.ends_with('.c') && !output_file.ends_with('.o'))) {
@@ -12766,9 +12772,9 @@ pub fn run(args []string) {
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
-	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'x64', 'riscv64', 'wasm', 'eval']
+	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'x64', 'riscv64', 'loongarch64', 'wasm', 'eval']
 		&& !(backend == 'js' && is_checker_fixture) {
-		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, x64, riscv64, wasm, or eval')
+		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, x64, riscv64, loongarch64, wasm, or eval')
 		exit(1)
 	}
 	if hot_fn != '' && backend != 'arm64' {
@@ -12782,7 +12788,7 @@ pub fn run(args []string) {
 	for requested in compile_backends {
 		for name in requested.split(',') {
 			if name.trim_space() !in ['c', 'fastc', 'arm64', 'aarch64', 'amd64', 'x64', 'x86_64',
-				'x86-64', 'riscv64', 'riscv', 'rv64', 'wasm', 'wasm32', 'eval'] {
+				'x86-64', 'riscv64', 'riscv', 'rv64', 'loongarch64', 'wasm', 'wasm32', 'eval'] {
 				eprintln('unknown compile backend `${name.trim_space()}`')
 				exit(1)
 			}
@@ -12875,7 +12881,11 @@ pub fn run(args []string) {
 		eprintln('the riscv64 backend currently supports only linux/riscv64')
 		exit(1)
 	}
-	if backend == 'amd64' && is_shared {
+	if backend == 'loongarch64' && (target.os != 'linux' || target.arch != 'loongarch64') {
+		eprintln('the loongarch64 backend currently supports only linux/loongarch64')
+		exit(1)
+	}
+	if backend in ['amd64', 'x64'] && is_shared {
 		eprintln('the amd64 backend does not support `-shared` yet')
 		exit(1)
 	}
@@ -13047,6 +13057,7 @@ pub fn run(args []string) {
 	mut include_arm64 := all_backends
 	mut include_amd64 := all_backends
 	mut include_riscv64 := all_backends
+	mut include_loongarch64 := all_backends
 	mut include_wasm := all_backends
 	mut include_eval := all_backends
 	for cb in compile_backends {
@@ -13063,6 +13074,9 @@ pub fn run(args []string) {
 				}
 				'riscv64', 'riscv', 'rv64' {
 					include_riscv64 = true
+				}
+				'loongarch64', 'loongarch', 'la64' {
+					include_loongarch64 = true
 				}
 				'wasm', 'wasm32' {
 					include_wasm = true
@@ -13089,6 +13103,9 @@ pub fn run(args []string) {
 		'riscv64' {
 			include_riscv64 = true
 		}
+		'loongarch64' {
+			include_loongarch64 = true
+		}
 		'wasm' {
 			include_wasm = true
 		}
@@ -13111,6 +13128,9 @@ pub fn run(args []string) {
 	}
 	if !include_riscv64 {
 		user_defines << 'skip_riscv64'
+	}
+	if !include_loongarch64 {
+		user_defines << 'skip_loongarch64'
 	}
 	if !include_wasm {
 		user_defines << 'skip_wasm'
@@ -15292,7 +15312,7 @@ pub fn run(args []string) {
 		trivial_literal_output = !prefs.output_cross_c && !is_trace_calls && !no_skip_unused
 			&& !is_debug && coverage_dir.len == 0
 			&& (!native_ssa_backend || minimal_literal_output)
-			&& backend !in ['x64', 'riscv64'] && test_files.len == 0 && !is_checker_fixture
+			&& backend !in ['x64', 'riscv64', 'loongarch64'] && test_files.len == 0 && !is_checker_fixture
 			&& (effective_c_compiler != 'msvc' || (target.os == 'windows' && minimal_literal_output))
 			&& !cache_state.manager.enabled
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
@@ -17019,6 +17039,41 @@ pub fn run(args []string) {
 			b.step('link')
 		} $else {
 			eprintln('riscv64 support is not compiled into this executable')
+			exit(1)
+		}
+	} else if backend == 'loongarch64' {
+		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
+			eprintln(msg)
+			exit(1)
+		}
+		$if !skip_loongarch64 ? {
+			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
+				track_uses:        false
+				thread_stack_size: prefs.thread_stack_size
+				test_files:        test_files
+				test_run_only:     run_only
+				exact_used_fns:    true
+			})
+			b.step('ssa build')
+
+			mut g := loongarch64.Gen.new(m)
+			g.gen()
+			b.step('loongarch64 gen')
+
+			if !is_o {
+				eprintln('the experimental loongarch64 backend supports object output only; use -o file.o.')
+				exit(1)
+			}
+			obj_file := os.join_path(os.vtmp_dir(), 'v3_loongarch64_${os.getpid()}_${tempname.unique_token()}.o')
+			g.write_file(obj_file)
+			b.step('loongarch64 object')
+			os.mv(obj_file, bin_file) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			b.step('link')
+		} $else {
+			eprintln('loongarch64 support is not compiled into this executable')
 			exit(1)
 		}
 	} else if backend == 'arm64' {
