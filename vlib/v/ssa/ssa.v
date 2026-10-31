@@ -499,6 +499,7 @@ pub fn (t TargetData) is_linux() bool {
 		return false
 	}
 }
+}
 
 // Module represents module data used by ssa.
 @[heap]
