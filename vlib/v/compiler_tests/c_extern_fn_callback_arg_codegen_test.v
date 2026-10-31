@@ -5,6 +5,7 @@ import v.tempname
 // is handed to `mbedtls_ssl_set_bio`, whose callback slot takes a
 // `const unsigned char *` buffer. A `fn C.` line cannot spell that `const`, so
 // casting the argument to the V-declared signature is what breaks the call.
+@[unsafe]
 fn extern_cb_write_source(root string) string {
 	src := os.join_path(root, 'v3_extern_callback_arg.v')
 	header := src + '.h'
