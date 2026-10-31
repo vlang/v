@@ -13,6 +13,7 @@ fn compile_warn_allocs(args []string) os.Result {
 // interface without a cast, slices that copy, and locals lowering moves to
 // the heap. They were the leaks -warn-about-allocs missed in a kernel built
 // with -gc none.
+@[unsafe]
 fn test_warn_about_allocs_reports_implicit_allocations() {
 	root := os.join_path(os.vtmp_dir(), 'v3_warn_allocs_implicit_${tempname.unique_token()}')
 	os.mkdir(root)!
