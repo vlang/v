@@ -525,6 +525,7 @@ pub fn fastc_run_command(program string, args []string) os.Result {
 // The C side writes C `int`s, so it gets `i32` slots (the declaration says `&int`, as in
 // `os`, and a pointer to an `i32` is what C expects) and the results are widened into
 // `pid` and `read_fd`, which an 8-byte V `int` would only half overwrite.
+@[unsafe]
 fn fastc_start_capture(argv []string, pid &int, read_fd &int) bool {
 	mut cargs := []&char{cap: argv.len + 1}
 	for arg in argv {
@@ -544,6 +545,7 @@ fn fastc_start_capture(argv []string, pid &int, read_fd &int) bool {
 	return true
 }
 
+@[unsafe]
 fn fastc_start_capture_input(argv []string, pid &int, read_fd &int, write_fd &int) bool {
 	$if macos {
 		mut cargs := []&char{cap: argv.len + 1}

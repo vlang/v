@@ -1,6 +1,7 @@
 import os
 import v.tempname
 
+@[unsafe]
 fn test_c_anonymous_params_keep_pointer_call_shape() {
 	root := os.join_path(os.vtmp_dir(), 'v3_c_anon_param_${tempname.unique_token()}')
 	os.mkdir(root)!

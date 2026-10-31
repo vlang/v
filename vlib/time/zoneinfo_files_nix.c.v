@@ -29,6 +29,7 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	}
 
 	// zoneinfo_getenv returns the value of the environment variable `name`, when it is set.
+@[unsafe]
 	fn zoneinfo_getenv(name string) ?string {
 		value := unsafe { C.getenv(&char(name.str)) }
 		if value == unsafe { nil } {
@@ -77,6 +78,7 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	}
 
 	// zoneinfo_read_file returns the contents of the file `path`.
+@[unsafe]
 	fn zoneinfo_read_file(path string) ![]u8 {
 		if zoneinfo_is_dir(path) {
 			return error('"${path}" is a directory')

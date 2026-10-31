@@ -106,6 +106,7 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	}
 
 	// new_mutex creates and initialises a new mutex instance on the heap, then returns a pointer to it.
+	@[unsafe]
 	pub fn new_mutex() &Mutex {
 		mut m := &Mutex{}
 		m.init()
@@ -367,6 +368,7 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 
 	// destroy frees the resources associated with the Semaphore instance.
 	// Note: the semaphore instance itself is not freed.
+	@[unsafe]
 	pub fn (mut sem Semaphore) destroy() {
 		$if macos || ios {
 			sem.cond_destroy()

@@ -163,6 +163,7 @@ fn test_fastc_mutable_interface_dispatches_value_and_pointer_receivers() ! {
 	}
 }
 
+@[unsafe]
 fn test_fastc_checked_division_preserves_platform_int_width() {
 	$if macos || linux {
 		output := vinix_runtime_success_output('integer_division')!
@@ -185,6 +186,7 @@ fn test_fastc_checked_division_preserves_platform_int_width() {
 	}
 }
 
+@[unsafe]
 fn test_fastc_translated_target_checked_division_matches_ordinary_c() {
 	$if macos || linux {
 		c_source := vinix_runtime_c()
