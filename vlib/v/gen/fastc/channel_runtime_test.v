@@ -203,6 +203,7 @@ fn test_fastc_channels_use_the_sync_runtime() {
 	assert fastc_run_channel_case('channels').trim_space() == 'channels work'
 }
 
+@[unsafe]
 fn test_fastc_compiler_workers_run_parallel_batches() {
 	$if !macos && !linux {
 		return

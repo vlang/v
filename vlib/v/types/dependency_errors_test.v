@@ -33,6 +33,7 @@ fn check_dependency_files(paths []string, diagnostic_paths []string, parallel bo
 	return tc
 }
 
+@[unsafe]
 fn test_dependency_function_values_and_transitive_calls_keep_their_errors() {
 	root := os.join_path(os.vtmp_dir(), 'dependency_reachability_${os.getpid()}')
 	os.mkdir_all(root)!

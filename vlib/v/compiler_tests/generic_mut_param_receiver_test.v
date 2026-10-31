@@ -8,6 +8,7 @@ import v.tempname
 // generated C did not compile. The shape needs the embedding chain to cross
 // modules: the controller embeds an app struct that embeds a generic middleware
 // struct declared in a third module.
+@[unsafe]
 fn test_generic_mut_param_promoted_method_through_embedded_fields() {
 	dir := os.join_path(os.vtmp_dir(), 'v3_generic_mut_param_receiver_${tempname.unique_token()}')
 	os.mkdir(dir)!

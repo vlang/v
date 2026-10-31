@@ -27,6 +27,7 @@ fn interface_pointer_args_compiler(work_dir string) string {
 	return v3_bin
 }
 
+@[unsafe]
 fn test_interface_pointer_arguments_preserve_value_and_storage_types() {
 	work_dir := os.join_path(os.temp_dir(), 'v3_interface_pointer_args_${os.getpid()}')
 	os.mkdir_all(work_dir) or { panic(err) }
