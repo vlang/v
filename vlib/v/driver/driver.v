@@ -15151,7 +15151,7 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			mut m := ssa.build_with_options(a, config.used_fns, pre_tc, ssa.BuildOptions{
-				target:         ssa.TargetData{ ptr_size: 4 }
+				target:         ssa.TargetData{ ptr_size: 4, os_is_linux: target.os == 'linux' }
 				track_uses:     is_prod
 				exact_used_fns: true
 				source_modules: config.source_modules
@@ -15292,6 +15292,15 @@ pub fn run(args []string) {
 				eprintln(err.msg())
 				exit(1)
 			}
+			if !x64_cross_compile {
+				x64_object_optimization_flags := v3_prod_c_object_optimization_flags(is_prod,
+					no_prod_options, false, parallel_cc, false)
+				native_support := x64_native_support_object(a, prefs, user_c_flags,
+					x64_object_optimization_flags, c_compiler) or {
+					os.rm(obj_file) or {}
+					eprintln(err.msg())
+					exit(1)
+				}
 
 			mut linker_args := ['-no-pie', obj_file, '-o', bin_file]
 			if native_support.object.len > 0 {
@@ -15365,6 +15374,7 @@ pub fn run(args []string) {
 				test_files:        test_files
 				test_run_only:     run_only
 				exact_used_fns:    true
+				target:            ssa.TargetData{ ptr_size: 8, endian_little: true, os_is_linux: true }
 			})
 			b.step('ssa build')
 
@@ -15402,6 +15412,7 @@ pub fn run(args []string) {
 				test_files:        test_files
 				test_run_only:     run_only
 				exact_used_fns:    true
+				target:            ssa.TargetData{ ptr_size: 8, endian_little: true, os_is_linux: true }
 			})
 			b.step('ssa build')
 
@@ -27979,4 +27990,3 @@ fn module_subdir_has_v_sources(module_root string, dir string, prefs &pref.Prefe
 	}
 	return false
 }
-

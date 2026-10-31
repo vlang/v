@@ -16005,6 +16005,41 @@ fn (b &Builder) interface_concrete_method_id(impl_id u32, method string) ?int {
 	return none
 }
 
+// register_builtin_method_stub registers checker-known runtime methods that the
+// SSA backend does not lower yet, notably channel try_push/try_pop. The stub
+// keeps the call ABI and result type so native code generation can complete.
+fn (mut b Builder) register_builtin_method_stub(name string, call_id flat.NodeId, node flat.Node) ?int {
+	if !name.contains('.') {
+		return none
+	}
+	receiver_name := name.all_before_last('.')
+	if !receiver_name.starts_with('chan ') {
+		return none
+	}
+	if existing := b.fn_ids[name] {
+		return existing
+	}
+	mut params := []TypeID{cap: node.children_count}
+	params << b.resolve_type(flat.source_type_id(receiver_name))
+	for i in 1 .. node.children_count {
+		arg_id := b.a.child(&node, i)
+		arg_type_name := b.checked_expr_type_name(arg_id)
+		params << if arg_type_name != 0 {
+			b.resolve_type(arg_type_name)
+		} else {
+			b.i64_type
+		}
+	}
+	ret_type := b.call_expr_result_type(call_id, node)
+	func_id := b.register_synthetic_function(name, ret_type, params)
+	if name.contains('Channel.') && (name.contains('try_') || name.ends_with('.pop')) {
+		mut f := b.m.funcs[func_id]
+		f.is_c_extern = true
+		b.m.funcs[func_id] = f
+	}
+	return func_id
+}
+
 // register_missing_call_stub materializes a checker-validated call whose native
 // lowering is not available yet. This mirrors the ARM64 backend's empty-function
 // stubs and is enabled only for native compile-only builds.
