@@ -44,7 +44,7 @@ fn panic_debug(line_no int, file string, mod string, fn_name string, s string) {
 		} $else {
 			// Without `-g`, only the panic call site knows its .v line.
 			eprint('V panic: '); eprintln(s)
-			eprint('     at: '); eprint(file); eprint(':');
+			eprint('     at: '); eprintln(file); eprint(':');
 			C.fprintf(C.stderr, c'%d', line_no)
 			eprint(' in '); eprint(mod); eprint('.'); eprint(fn_name); eprintln('()')
 			eprint(' v hash: '); eprintln(vcurrent_hash())
@@ -126,8 +126,10 @@ pub fn panic(s string) {
 		eprint(' v hash: ')
 		eprintln(vcurrent_hash())
 		$if !vinix {
-			eprint('    pid: '); C.fprintf(C.stderr, c'%p\n', voidptr(v_getpid()))
-			eprint('    tid: '); C.fprintf(C.stderr, c'%p\n', voidptr(v_gettid()))
+			$if !builtin_write_buf_to_fd_should_use_c_write ? {
+				eprint('    pid: '); C.fprintf(C.stderr, c'%p\n', voidptr(v_getpid()))
+				eprint('    tid: '); C.fprintf(C.stderr, c'%p\n', voidptr(v_gettid()))
+			}
 		}
 		flush_stdout()
 		// vfmt on

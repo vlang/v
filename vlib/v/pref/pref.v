@@ -1884,7 +1884,7 @@ pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	}
 	// Builtin spells its native backend check `$if native ?`, because the portable
 	// bootstrap knows `native` only as a define. Here it also names the backend, as in `$if native`.
-	if name == 'native' {
+	if name == 'native' || name == 'builtin_write_buf_to_fd_should_use_c_write' {
 		return comptime_flag_value(p, name) || name in p.user_defines
 	}
 	return name in p.user_defines
