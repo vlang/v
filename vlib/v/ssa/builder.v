@@ -721,6 +721,12 @@ fn native_c_struct_abi(struct_name string, target TargetData) ?NativeCStructAbi 
 			field_types: flat.TypeTextList.from_names([if pointer_size == 8 { 'u64' } else { 'u32' }])
 		}
 	}
+	if struct_name == 'C.sem_t' {
+		return NativeCStructAbi{
+			field_names: ['opaque']
+			field_types: flat.TypeTextList.from_names(['[16]u64'])
+		}
+	}
 	if struct_name == 'C.pthread_mutex_t' {
 		return NativeCStructAbi{
 			field_names: ['opaque']
