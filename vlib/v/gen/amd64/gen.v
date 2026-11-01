@@ -285,8 +285,8 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 	if func.is_c_extern {
 		return
 	}
-	// Channel methods are implemented in the V runtime's C code, not in SSA.
-	if func.name.contains('Channel.') && (func.name.contains('try_') || func.name.ends_with('.pop') || func.name.ends_with('.push') || func.name.ends_with('.close')) {
+	// Channel methods push/close are implemented in the V runtime's C code, not in SSA.
+	if func.name.contains('Channel.') && (func.name.ends_with('.push') || func.name.ends_with('.close')) {
 		return
 	}
 	dump_filter := os.getenv('V_X64_DUMP_SSA')
