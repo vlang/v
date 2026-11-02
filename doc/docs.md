@@ -10301,7 +10301,8 @@ fields that can use the value `0`, understanding that it is unsafe, and that it 
 cause a panic.
 
 A null reference has to be written as `unsafe { nil }`: outside `unsafe`, the compiler
-rejects direct `nil`, `0` and `voidptr(0)` constants where a non-option reference is expected.
+rejects direct `nil`, `0`, `voidptr(0)`, `C.NULL` and compile-time zero constants
+where a non-option reference is expected.
 An explicit pointer cast also requires `unsafe` for a null reference.
 For example, the compiler rejects `&Node(nil)` and accepts `&Node(unsafe { nil })`.
 The same rule applies to explicitly typed global initializers when globals are enabled.
@@ -11559,7 +11560,8 @@ must have the same storage width and integer or floating-point representation.
 Platform-sized C ABI spellings, same-width integer signedness and character-pointer
 compatibility retain their existing rules, as do `voidptr`, explicit casts and unsafe calls.
 Pointer constants such as `C.NULL` and `C.INVALID_HANDLE_VALUE` retain their pointer type
-in assignments and comparisons.
+in assignments and comparisons. Converting `C.NULL` to a typed `&T` reference now
+requires `unsafe`, like `voidptr(0)` does.
 
 Ordinary V identifiers such as `near`, `far`, `pascal`, `cdecl`, `min`, and `max` can also be
 used when compiling for Windows. The C backend escapes these names to avoid Windows header
