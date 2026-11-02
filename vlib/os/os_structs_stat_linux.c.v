@@ -1,5 +1,7 @@
 module os
 
+#include <sys/stat.h>
+
 $if arm64 {
 	// Linux AArch64 places st_mode before st_nlink and uses 32-bit st_blksize.
 	pub struct C.stat {
