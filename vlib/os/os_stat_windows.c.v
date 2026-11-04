@@ -239,7 +239,16 @@ pub fn is_dir(path string) bool {
 		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
 		unsafe { free(w_path) }
 	}
-	attr := C.GetFileAttributesW(w_path)
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, which plain Win32 calls
+		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	if attr == u32(C.INVALID_FILE_ATTRIBUTES) {
 		return false
 	}
@@ -258,7 +267,15 @@ pub fn is_link(path string) bool {
 		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
 		unsafe { free(w_path) }
 	}
-	attr := C.GetFileAttributesW(w_path)
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, see `is_dir` above.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	return int(attr) != int(C.INVALID_FILE_ATTRIBUTES) && (attr & 0x400) != 0
 }
 

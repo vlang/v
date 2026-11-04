@@ -794,6 +794,13 @@ pub fn rm(path string) ! {
 			rc = C._wremove(wpath)
 			if rc == -1 {
 				code := int(C.errno)
+				// The CRT cannot resolve paths past MAX_PATH when long paths are
+				// disabled in the OS, while listing them (Win32) still works, so
+				// `rmdir_all` and `v wipe-cache` fail with ENOENT on files that
+				// exist. Retry such paths through their extended-length form.
+				if windows_needs_extended_path(path) && rm_windows_extended(path) {
+					return
+				}
 				if changed {
 					C.SetFileAttributesW(wpath, attrs)
 				}
@@ -832,7 +839,22 @@ pub fn rmdir(path string) ! {
 				// This call owns the wide path passed to the Windows APIs.
 				unsafe { free(wpath) }
 			}
-			remove_directory_windows(path, wpath)!
+			remove_directory_windows(path, wpath) or {
+				// Like `os.rm` above, retry paths past MAX_PATH through their
+				// extended-length form, which plain Win32 calls cannot resolve when
+				// long paths are disabled in the OS. `err` keeps the original
+				// attempt's error when the retry also fails.
+				if windows_needs_extended_path(path) {
+					wext := windows_extended_path(path).to_wide()
+					defer {
+						unsafe { free(wext) }
+					}
+					if C.RemoveDirectoryW(wext) {
+						return
+					}
+				}
+				return err
+			}
 		} $else {
 			rc := C.rmdir(&char(path.str))
 			if rc == -1 {
