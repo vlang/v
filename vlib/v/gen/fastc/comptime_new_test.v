@@ -36,9 +36,31 @@ fn main() {
 	assert w != y
 }
 ') or { panic(err) }
+	inline_root := os.join_path(root, 'inline')
+	os.mkdir_all(inline_root) or { panic(err) }
+	os.write_file(os.join_path(inline_root, 'main.v'), r'module main
+
+struct Foo {
+	a int = 7
+}
+
+type Alias = Foo
+
+fn main() {
+	// `$new` in the middle of an expression goes through the inline reader.
+	assert 1 + (*$new(Foo)).a == 8
+	assert (*$new(Foo)).a + 1 == 8
+	assert int((*$new(Alias)).a) == 7
+}
+') or { panic(err) }
 	program := os.join_path(root, 'program')
 	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
+	inline_program := os.join_path(root, 'inline_program')
+	inline_build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', inline_program, inline_root])
+	assert inline_build.exit_code == 0, inline_build.output
+	inline_run := cmdexec.run(inline_program, [])
+	assert inline_run.exit_code == 0, inline_run.output
 }
