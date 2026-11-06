@@ -2488,8 +2488,6 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 	// The brace_depth at which each still-open unsafe/lock block was opened, so a `}` is matched
 	// to the innermost open construct (a nested struct literal vs. the unsafe block itself).
 	mut unsafe_open_brace_depths := []int{}
-	// Where the outermost transparent unsafe block began in `result` and
-	// `expression_tokens`, so a member access after its `}` can group its value.
 	// One entry per still-open transparent block: where its value began in `result` and
 	// `expression_tokens`. Inserted parens only land at or after the innermost start, so
 	// the enclosing starts stay valid.

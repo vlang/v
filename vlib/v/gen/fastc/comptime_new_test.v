@@ -181,3 +181,30 @@ fn main() {
 	assert build.exit_code != 0, build.output
 	assert build.output.contains('`$zero`'), build.output
 }
+
+// `$newer` in the middle of an expression must not reach the `$new` reader. Without the
+// identifier boundary the inline lowering hands it to the `$new`/`if` parser and reports
+// "does not support `if` after `newer`"; with the boundary it is left to the C compiler.
+fn test_fastc_dollar_keyword_boundary_holds_mid_expression() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_newer_mid_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+struct Foo {
+	a int = 7
+}
+
+fn main() {
+	n := 1 + $newer(Foo).a
+	println(n)
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code != 0, build.output
+	assert !build.output.contains('after `newer`'), build.output
+}
