@@ -55,8 +55,6 @@ fn main() {
 	q := $new(Foo)
 	println((*q).a)
 	println((*$new(Alias)).a)
-	n := $new(int)
-	assert *n == 0
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
@@ -118,4 +116,25 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
+}
+
+fn test_fastc_comptime_new_rejects_a_primitive_with_a_diagnostic() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_new_int_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+fn main() {
+	n := $new(int)
+	println(*n)
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	// Primitives are not declared structs: the fastc lowering must refuse them with a diagnostic.
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('`$new` for `int`'), build.output
 }

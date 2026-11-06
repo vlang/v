@@ -1493,7 +1493,10 @@ fn (mut g Parser) read_comptime_new_expression() !string {
 	typ := g.parse_type()!
 	g.expect(.rpar)!
 	layout := g.underlying_alias_type(typ)
-	if g.declared_kinds[g.semantic_type_key(layout)] != .struct_ {
+	// An undeclared key reads as the enum's zero value, `.struct_`, so check membership first:
+	// primitives are not declared structs and must be rejected here.
+	layout_key := g.semantic_type_key(layout)
+	if layout_key !in g.declared_kinds || g.declared_kinds[layout_key] != .struct_ {
 		return g.unsupported('`\$new` for `${flat.source_type_name(typ)}`')
 	}
 	fastc_register_composite_type(typ, mut g.composite_types)
