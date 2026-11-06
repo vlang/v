@@ -139,7 +139,7 @@ fn main() {
 	assert build.output.contains('`$new` for `int`'), build.output
 }
 
-fn test_fastc_comptime_zero_rejects_an_undeclared_type_with_a_diagnostic() {
+fn test_fastc_comptime_zero_of_a_channel_is_a_null_channel() {
 	$if !macos && !linux {
 		return
 	}
@@ -155,7 +155,29 @@ fn main() {
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
 	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'true', run.output
+}
+
+fn test_fastc_comptime_zero_rejects_an_undeclared_type_with_a_diagnostic() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_fn_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+fn main() {
+	f := $zero(fn ())
+	println(f == unsafe { nil })
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
 	// An undeclared key must not read as the struct kind: refuse it with a diagnostic.
 	assert build.exit_code != 0, build.output
-	assert build.output.contains('`$zero` for `chan`'), build.output
+	assert build.output.contains('`$zero`'), build.output
 }

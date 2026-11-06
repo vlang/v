@@ -1534,6 +1534,9 @@ fn (mut g Parser) read_comptime_zero_expression() !string {
 		}
 	} else if layout == fastc_type_option {
 		'(Option){.state=2}'
+	} else if layout == fastc_type_chan {
+		// A channel is a C pointer to its runtime struct; its zero value is the null channel.
+		'((chan)0)'
 	} else if g.semantic_type_key(layout) in g.declared_kinds
 		&& g.declared_kinds[g.semantic_type_key(layout)] == .struct_ {
 		// An undeclared key would read as the enum zero value `.struct_`, so check membership first.
