@@ -94,3 +94,28 @@ fn main() {
 	// `$newer` is not `$new`: it must be rejected rather than lowered as an allocation.
 	assert build.exit_code != 0, build.output
 }
+
+fn test_fastc_comptime_new_member_chain_at_expression_start() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_new_chain_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+struct Foo {
+	a int = 7
+}
+
+fn main() {
+	p := $new(Foo).a
+	assert p == 7
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+}
