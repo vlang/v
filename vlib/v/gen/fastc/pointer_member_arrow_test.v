@@ -157,3 +157,31 @@ fn test_fastc_value_struct_member_access_keeps_dot() {
 	}
 	assert output.trim_space() == '7'
 }
+
+const pointer_member_nested_unsafe_source = 'module main
+
+struct Foo {
+	a int = 7
+	b int = 3
+}
+
+fn main() {
+	x := &Foo{}
+	y := x
+	w := unsafe { unsafe { *y }.b + unsafe { *y }.a }
+	u := unsafe { unsafe { *y }.b }
+	println(w)
+	println(u)
+}
+'
+
+fn test_fastc_nested_unsafe_deref_member_access_groups_each_block() {
+	$if !macos && !linux {
+		return
+	}
+	output := run_pointer_member_fastc_program('nested_unsafe_deref', pointer_member_nested_unsafe_source) or {
+		panic(err)
+	}
+	// Each nested block's dereference is grouped on its own: 3 + 7 and 3.
+	assert output.split_into_lines() == ['10', '3']
+}

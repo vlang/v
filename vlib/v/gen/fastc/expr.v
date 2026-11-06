@@ -2490,8 +2490,11 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 	mut unsafe_open_brace_depths := []int{}
 	// Where the outermost transparent unsafe block began in `result` and
 	// `expression_tokens`, so a member access after its `}` can group its value.
-	mut unsafe_block_result_start := -1
-	mut unsafe_block_token_start := 0
+	// One entry per still-open transparent block: where its value began in `result` and
+	// `expression_tokens`. Inserted parens only land at or after the innermost start, so
+	// the enclosing starts stay valid.
+	mut unsafe_block_result_starts := []int{}
+	mut unsafe_block_token_starts := []int{}
 	mut struct_types := []u32{}
 	mut struct_depths := []int{}
 	mut struct_paren_depths := []int{}
@@ -2607,29 +2610,32 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			opening_depth := unsafe_expression_depth
 			transparent := g.read_transparent_expression_block(previous_token, brace_depth, unsafe_expression_depth, mut unsafe_open_brace_depths)!
 			unsafe_expression_depth = transparent.unsafe_expression_depth
-			if opening_depth == 0 && unsafe_expression_depth > 0 {
-				unsafe_block_result_start = result.len
-				unsafe_block_token_start = expression_tokens.len
+			if unsafe_expression_depth > opening_depth {
+				unsafe_block_result_starts << result.len
+				unsafe_block_token_starts << expression_tokens.len
 			}
 			if transparent.handled {
-				if opening_depth > 0 && unsafe_expression_depth == 0 && g.tok == .dot
-					&& unsafe_block_result_start >= 0 && unsafe_block_result_start <= result.len
-					&& unsafe_block_token_start <= expression_tokens.len {
+				if unsafe_expression_depth < opening_depth && g.tok == .dot && unsafe_block_result_starts.len > 0 {
 					// `unsafe { *y }.a`: a transparent block adds no parens, so its
-					// prefix `*` would bind to `y.a`. Group the block's value first.
-					block_source := result.str()
-					result = strings.new_builder(64)
-					result.write_string(block_source[..unsafe_block_result_start])
-					result.write_string('(')
-					result.write_string(block_source[unsafe_block_result_start..])
-					result.write_string(')')
-					expression_tokens.insert(unsafe_block_token_start, FastcExpressionToken{ tok: .lpar, lit: '(' })
-					expression_tokens << FastcExpressionToken{ tok: .rpar, lit: ')' }
-					previous_token = .rpar
-					previous_lit = ')'
+					// prefix `*` would bind to `y.a`. Group the closed block's value first.
+					result_start := unsafe_block_result_starts.last()
+					token_start := unsafe_block_token_starts.last()
+					if result_start <= result.len && token_start <= expression_tokens.len {
+						block_source := result.str()
+						result = strings.new_builder(64)
+						result.write_string(block_source[..result_start])
+						result.write_string('(')
+						result.write_string(block_source[result_start..])
+						result.write_string(')')
+						expression_tokens.insert(token_start, FastcExpressionToken{ tok: .lpar, lit: '(' })
+						expression_tokens << FastcExpressionToken{ tok: .rpar, lit: ')' }
+						previous_token = .rpar
+						previous_lit = ')'
+					}
 				}
-				if unsafe_expression_depth == 0 {
-					unsafe_block_result_start = -1
+				if unsafe_expression_depth < opening_depth && unsafe_block_result_starts.len > 0 {
+					unsafe_block_result_starts.delete_last()
+					unsafe_block_token_starts.delete_last()
 				}
 				continue
 			}
