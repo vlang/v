@@ -138,3 +138,24 @@ fn main() {
 	assert build.exit_code != 0, build.output
 	assert build.output.contains('`$new` for `int`'), build.output
 }
+
+fn test_fastc_comptime_zero_rejects_an_undeclared_type_with_a_diagnostic() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_chan_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+fn main() {
+	c := $zero(chan int)
+	println(c == unsafe { nil })
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	// An undeclared key must not read as the struct kind: refuse it with a diagnostic.
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('`$zero` for `chan`'), build.output
+}

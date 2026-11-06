@@ -1534,7 +1534,9 @@ fn (mut g Parser) read_comptime_zero_expression() !string {
 		}
 	} else if layout == fastc_type_option {
 		'(Option){.state=2}'
-	} else if g.declared_kinds[g.semantic_type_key(layout)] == .struct_ {
+	} else if g.semantic_type_key(layout) in g.declared_kinds
+		&& g.declared_kinds[g.semantic_type_key(layout)] == .struct_ {
+		// An undeclared key would read as the enum zero value `.struct_`, so check membership first.
 		g.render_empty_struct_initializer(typ)
 	} else {
 		return g.unsupported('`\$zero` for `${flat.source_type_name(typ)}`')
