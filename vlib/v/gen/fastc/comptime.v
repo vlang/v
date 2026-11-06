@@ -1409,6 +1409,9 @@ fn (mut g Parser) read_comptime_if_expression() !string {
 	if g.tok == .name && g.lit == 'd' {
 		return g.read_comptime_d_expression()!
 	}
+	if g.tok == .name && g.lit == 'new' {
+		return g.read_comptime_new_expression()!
+	}
 	if g.tok == .name && g.lit == 'embed_file' {
 		return g.read_comptime_embed_file()!
 	}
@@ -1469,6 +1472,26 @@ fn (mut g Parser) read_comptime_if_expression() !string {
 	g.expect(.rcbr)!
 	g.last_expression_type = value_type
 	g.last_option_value_type = option_value_type
+	g.last_expression = []FastcExpressionToken{}
+	return value
+}
+
+// read_comptime_new_expression lowers `$new(T)` to a heap-allocated, freshly initialised `&T`.
+// The value keeps the struct's field defaults, like a `T{}` literal would.
+fn (mut g Parser) read_comptime_new_expression() !string {
+	g.expect(.name)! // consume `new`
+	g.expect(.lpar)!
+	typ := g.parse_type()!
+	g.expect(.rpar)!
+	layout := g.underlying_alias_type(typ)
+	if g.declared_kinds[g.semantic_type_key(layout)] != .struct_ {
+		return g.unsupported('`\$new` for `${flat.source_type_name(typ)}`')
+	}
+	fastc_register_composite_type(typ, mut g.composite_types)
+	init := g.render_empty_struct_initializer(layout)
+	c_type := fastc_output_c_type(flat.source_type_name(typ))
+	value := '({ ${c_type} __vf_new_value = ${init}; (${c_type}*)v_fastc_interface_box(&__vf_new_value, sizeof(${c_type})); })'
+	g.last_expression_type = flat.source_type_id('&${flat.source_type_name(typ)}')
 	g.last_expression = []FastcExpressionToken{}
 	return value
 }
