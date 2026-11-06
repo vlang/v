@@ -722,27 +722,35 @@ fn native_c_struct_abi(struct_name string, target TargetData) ?NativeCStructAbi 
 		}
 	}
 	if struct_name == 'C.sem_t' {
+		// Linux glibc sem_t is 32 bytes; other targets keep the previous estimate.
+		size := if target.is_linux() { '[4]u64' } else { '[16]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[16]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.pthread_mutex_t' {
+		// Linux glibc pthread_mutex_t is 40 bytes.
+		size := if target.is_linux() { '[5]u64' } else { '[8]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[8]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.pthread_rwlock_t' {
+		// Linux glibc pthread_rwlock_t is 56 bytes.
+		size := if target.is_linux() { '[7]u64' } else { '[25]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[25]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.pthread_rwlockattr_t' {
+		// Linux glibc pthread_rwlockattr_t is 8 bytes.
+		size := if target.is_linux() { '[1]u64' } else { '[3]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[3]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.pthread_cond_t' {
@@ -752,9 +760,11 @@ fn native_c_struct_abi(struct_name string, target TargetData) ?NativeCStructAbi 
 		}
 	}
 	if struct_name == 'C.pthread_condattr_t' {
+		// Linux glibc pthread_condattr_t is 8 bytes.
+		size := if target.is_linux() { '[1]u64' } else { '[2]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[2]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.task_basic_info' {
@@ -2398,6 +2408,15 @@ fn (mut b Builder) register_functions() {
 						if checker_type_is_function(checked) {
 							param_type = b.ssa_type_from_checker_type(checked)
 						}
+					}
+					// Channel parameters are passed by pointer (reference type), mirroring
+					// the built function signature. Without this, fn_types records the
+					// struct type while the built function takes a pointer, and call-site
+					// coercion emits a spurious load that corrupts the channel pointer.
+					if typ_name_source_id != 0
+						&& flat.source_type_shape(typ_name_source_id).has(.channel_type)
+						&& !b.is_pointer_type(param_type) {
+						param_type = b.m.type_store.get_ptr(param_type)
 					}
 					param_types << param_type
 					param_idx++
@@ -17754,6 +17773,33 @@ fn (b &Builder) should_pass_ident_addr_for_ptr_param(addr ValueID, param_type Ty
 	return arg.kind !in [.ptr_t, .func_t]
 }
 
+// build_channel_len_closed lowers ch.len and ch.closed property access to
+// direct Channel field reads, mirroring the C backend's inline expansion
+// (Channel.len returns read_avail; closed tests the closed flag). Returns
+// none when the base is not a channel, letting the caller fall back to
+// generic field handling.
+fn (mut b Builder) build_channel_len_closed(base_id flat.NodeId, addr ValueID, field_name string) ?ValueID {
+	if field_name != 'len' && field_name != 'closed' {
+		return none
+	}
+	type_name_id := b.checked_expr_type_name(base_id)
+	if type_name_id == 0 {
+		return none
+	}
+	if !flat.source_type_name(type_name_id).starts_with('chan ') {
+		return none
+	}
+	if field_name == 'len' {
+		field_ptr := b.get_field_ptr(addr, 'read_avail')
+		len_val := b.emit1(.load, b.u32_type, field_ptr)
+		return b.coerce_numeric_value(len_val, b.i32_type)
+	}
+	field_ptr := b.get_field_ptr(addr, 'closed')
+	closed_val := b.emit1(.load, b.u16_type, field_ptr)
+	zero := b.m.get_or_add_const(b.u16_type, '0')
+	return b.emit2(.ne, b.i1_type, closed_val, zero)
+}
+
 fn (mut b Builder) build_selector(node flat.Node) ValueID {
 	if b.target_lowers_atomics() && node.value_text() in ['closed', 'len', 'cap'] {
 		if property := b.build_channel_property(node) {
@@ -17865,10 +17911,6 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
 
-	if base.kind == .ident && base.value_text() == 'ch' && field_name == 'cap' {
-	}
-	if base.kind == .ident && base.value_text() == 'ch' {
-	}
 	if base.kind == .ident {
 		const_name := base.value_text() + '.' + field_name
 		if expr_id := b.lookup_const_expr(const_name) {
@@ -17881,6 +17923,11 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 			}
 			if field_name == 'len' && b.is_map_related_type(b.deref_type(addr)) {
 				return b.load_map_len(addr)
+			}
+			if field_name in ['len', 'closed'] {
+				if len_val := b.build_channel_len_closed(base_id, addr, field_name) {
+					return len_val
+				}
 			}
 			if field := b.load_smartcast_sum_selector(addr, base_id, field_name) {
 				return field
@@ -17906,6 +17953,11 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 		return b.emit1(.load, b.deref_type(field_ptr), field_ptr)
 	}
 	base_val := b.build_expr(base_id)
+	if field_name in ['len', 'closed'] {
+		if len_val := b.build_channel_len_closed(base_id, base_val, field_name) {
+			return len_val
+		}
+	}
 	base_typ := b.value_type(base_val)
 	if field_name == 'len' && b.is_map_related_type(base_typ) {
 		if b.is_pointer_type(base_typ) {
