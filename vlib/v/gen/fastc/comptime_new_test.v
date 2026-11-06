@@ -51,6 +51,12 @@ fn main() {
 	assert 1 + (*$new(Foo)).a == 8
 	assert (*$new(Foo)).a + 1 == 8
 	assert int((*$new(Alias)).a) == 7
+	// A bound `$new` value keeps its pointer type when it is dereferenced into a printing context.
+	q := $new(Foo)
+	println((*q).a)
+	println((*$new(Alias)).a)
+	n := $new(int)
+	assert *n == 0
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
@@ -63,4 +69,28 @@ fn main() {
 	assert inline_build.exit_code == 0, inline_build.output
 	inline_run := cmdexec.run(inline_program, [])
 	assert inline_run.exit_code == 0, inline_run.output
+}
+
+fn test_fastc_dollar_keyword_must_end_at_an_identifier_boundary() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_newer_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+struct Foo {
+	a int = 7
+}
+
+fn main() {
+	q := $newer(Foo)
+	println(q)
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	// `$newer` is not `$new`: it must be rejected rather than lowered as an allocation.
+	assert build.exit_code != 0, build.output
 }

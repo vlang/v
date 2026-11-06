@@ -1298,7 +1298,16 @@ fn (g &Parser) dollar_keyword_is(keyword string) bool {
 	for offset < g.s.src.len && g.s.src[offset] in [` `, `\t`] {
 		offset++
 	}
-	return offset + keyword.len <= g.s.src.len && g.s.src[offset..offset + keyword.len] == keyword
+	// The keyword must end at an identifier boundary, so `$newer` is not `$new`.
+	end := offset + keyword.len
+	if end > g.s.src.len || g.s.src[offset..end] != keyword {
+		return false
+	}
+	if end == g.s.src.len {
+		return true
+	}
+	next := g.s.src[end]
+	return !((next >= `a` && next <= `z`) || (next >= `A` && next <= `Z`) || (next >= `0` && next <= `9`) || next == `_`)
 }
 
 fn (g &Parser) comptime_pseudo_expression(name string) ?string {
@@ -1491,7 +1500,7 @@ fn (mut g Parser) read_comptime_new_expression() !string {
 	init := g.render_empty_struct_initializer(layout)
 	c_type := fastc_output_c_type(flat.source_type_name(typ))
 	value := '({ ${c_type} __vf_new_value = ${init}; (${c_type}*)v_fastc_interface_box(&__vf_new_value, sizeof(${c_type})); })'
-	g.last_expression_type = flat.source_type_id('&${flat.source_type_name(typ)}')
+	g.last_expression_type = fastc_with_pointer_depth(typ, 1)
 	g.last_expression = []FastcExpressionToken{}
 	return value
 }
