@@ -185,3 +185,25 @@ fn test_fastc_nested_unsafe_deref_member_access_groups_each_block() {
 	// Each nested block's dereference is grouped on its own: 3 + 7 and 3.
 	assert output.split_into_lines() == ['10', '3']
 }
+
+const pointer_index_unsafe_deref_source = 'module main
+
+fn main() {
+	arr := [1, 2, 3]
+	y := &arr
+	v := unsafe { *y }[1]
+	w := unsafe { *y }[2] + 10
+	println(v)
+	println(w)
+}
+'
+
+fn test_fastc_unsafe_deref_index_access_groups_the_deref() {
+	$if !macos && !linux {
+		return
+	}
+	output := run_pointer_member_fastc_program('unsafe_deref_index', pointer_index_unsafe_deref_source) or {
+		panic(err)
+	}
+	assert output.split_into_lines() == ['2', '13']
+}

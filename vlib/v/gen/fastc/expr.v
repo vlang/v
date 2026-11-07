@@ -2613,7 +2613,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 				unsafe_block_token_starts << expression_tokens.len
 			}
 			if transparent.handled {
-				if unsafe_expression_depth < opening_depth && g.tok == .dot && unsafe_block_result_starts.len > 0 {
+				if unsafe_expression_depth < opening_depth && (g.tok == .dot || g.tok == .lsbr) && unsafe_block_result_starts.len > 0 {
 					// `unsafe { *y }.a`: a transparent block adds no parens, so its
 					// prefix `*` would bind to `y.a`. Group the closed block's value first.
 					result_start := unsafe_block_result_starts.last()

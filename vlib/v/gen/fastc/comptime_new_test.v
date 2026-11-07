@@ -208,3 +208,25 @@ fn main() {
 	assert build.exit_code != 0, build.output
 	assert !build.output.contains('after `newer`'), build.output
 }
+
+fn test_fastc_comptime_zero_of_a_fixed_array_is_its_empty_initializer() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_fixed_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+fn main() {
+	x := $zero([3]int)
+	println(x[0] + x[1] + x[2])
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '0', run.output
+}
