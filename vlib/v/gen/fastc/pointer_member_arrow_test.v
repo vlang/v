@@ -175,6 +175,8 @@ fn main() {
 }
 '
 
+// The nested `unsafe` form is accepted by fastc only; the native checker rejects it, so this
+// fixture is fastc-specific input and must not be copied into a native-backend test.
 fn test_fastc_nested_unsafe_deref_member_access_groups_each_block() {
 	$if !macos && !linux {
 		return

@@ -230,3 +230,31 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '0', run.output
 }
+
+fn test_fastc_comptime_zero_of_an_alias_declared_first_keeps_field_defaults() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_alias_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+type Alias = Foo
+
+struct Foo {
+	a int = 7
+}
+
+fn main() {
+	z := $zero(Alias)
+	println(z.a)
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '7', run.output
+}

@@ -1543,7 +1543,8 @@ fn (mut g Parser) read_comptime_zero_expression() !string {
 	} else if g.semantic_type_key(layout) in g.declared_kinds
 		&& g.declared_kinds[g.semantic_type_key(layout)] == .struct_ {
 		// An undeclared key would read as the enum zero value `.struct_`, so check membership first.
-		g.render_empty_struct_initializer(typ)
+		// Use the resolved layout: an alias name has no field defaults of its own.
+		g.render_empty_struct_initializer(layout)
 	} else {
 		return g.unsupported('`\$zero` for `${flat.source_type_name(typ)}`')
 	}
