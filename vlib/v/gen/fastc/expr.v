@@ -2005,6 +2005,12 @@ struct FastcTransparentBlockResult {
 	unsafe_expression_depth int
 }
 
+// fastc_is_operator_token reports whether tok is an infix or prefix operator, so a
+// transparent block next to it must keep its value grouped.
+fn fastc_is_operator_token(tok token.Token) bool {
+	return tok in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .and, .logical_or, .eq, .ne, .lt, .gt, .le, .ge, .not, .bit_not]
+}
+
 fn (mut g Parser) read_transparent_expression_block(previous_token token.Token, brace_depth int, input_unsafe_expression_depth int, mut unsafe_open_brace_depths []int) !FastcTransparentBlockResult {
 	mut unsafe_expression_depth := input_unsafe_expression_depth
 	if g.tok in [.key_unsafe, .key_lock, .key_rlock] {
@@ -2493,6 +2499,8 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 	// the enclosing starts stay valid.
 	mut unsafe_block_result_starts := []int{}
 	mut unsafe_block_token_starts := []int{}
+	// true when an open block follows an operator, so its value is an operand.
+	mut unsafe_block_operand_flags := []bool{}
 	mut struct_types := []u32{}
 	mut struct_depths := []int{}
 	mut struct_paren_depths := []int{}
@@ -2611,9 +2619,13 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			if unsafe_expression_depth > opening_depth {
 				unsafe_block_result_starts << result.len
 				unsafe_block_token_starts << expression_tokens.len
+				unsafe_block_operand_flags << fastc_is_operator_token(previous_token)
 			}
 			if transparent.handled {
-				if unsafe_expression_depth < opening_depth && (g.tok == .dot || g.tok == .lsbr) && unsafe_block_result_starts.len > 0 {
+				// A closed block is grouped before `.`, `[`, any operator, and when it was
+				// opened as an operand, so its value keeps its grouping in every position.
+				if unsafe_expression_depth < opening_depth && unsafe_block_result_starts.len > 0
+					&& (g.tok == .dot || g.tok == .lsbr || fastc_is_operator_token(g.tok) || unsafe_block_operand_flags.last()) {
 					// `unsafe { *y }.a`: a transparent block adds no parens, so its
 					// prefix `*` would bind to `y.a`. Group the closed block's value first.
 					result_start := unsafe_block_result_starts.last()
@@ -2634,6 +2646,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 				if unsafe_expression_depth < opening_depth && unsafe_block_result_starts.len > 0 {
 					unsafe_block_result_starts.delete_last()
 					unsafe_block_token_starts.delete_last()
+					unsafe_block_operand_flags.delete_last()
 				}
 				continue
 			}
