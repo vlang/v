@@ -19412,6 +19412,7 @@ const builtin_attribute_names = [
 	'required',
 	'returns_borrowed',
 	'returns_owned',
+	'secret',
 	'serial',
 	'serialize',
 	'short',
