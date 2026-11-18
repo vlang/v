@@ -356,13 +356,13 @@ fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
 	os.unsetenv('VTEST_RUN_TIMEOUT')
 	assert test_run_timeout() == 0
 	assert !test_timed_out(time.hour)
-	assert ts.exec_test(['sh', '-c', 'echo finished'], mtc).output == 'finished\n'
+	assert ts.exec_test(['sh', '-c', 'echo finished'], {}, mtc).output == 'finished\n'
 	os.setenv('VTEST_RUN_TIMEOUT', '1', true)
 	assert test_run_timeout() == time.second
 	assert test_timed_out(time.second)
 	assert !test_timed_out(time.millisecond)
 	sw := time.new_stopwatch()
-	result := ts.exec_test(['sh', '-c', 'echo started; sleep 100; echo finished'], mtc)
+	result := ts.exec_test(['sh', '-c', 'echo started; sleep 100; echo finished'], {}, mtc)
 	assert sw.elapsed() < 60 * time.second
 	assert result.exit_code != 0
 	assert result.output.starts_with('started\n'), result.output

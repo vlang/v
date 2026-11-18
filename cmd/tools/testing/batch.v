@@ -991,7 +991,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		if compiled.exit_code == 0 {
 			ts.append_message(.cmd_begin, os.quoted_path(binary), mtc)
 			run_sw := time.new_stopwatch()
-			run := ts.exec_test([binary], mtc)
+			run := ts.exec_test([binary], {}, mtc)
 			run_duration = run_sw.elapsed()
 			ts.append_message_with_duration(.cmd_end, run.output, run_duration, mtc)
 			passed = run.exit_code == 0

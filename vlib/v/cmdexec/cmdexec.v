@@ -32,6 +32,11 @@ pub fn run_with_timeout(program string, args []string, timeout_ms i64) os.Result
 	return run_in_mode(program, args, '', false, timeout_ms)
 }
 
+// run_with_timeout_and_env runs a command with a deadline and additional environment variables.
+pub fn run_with_timeout_and_env(program string, args []string, timeout_ms i64, env map[string]string) os.Result {
+	return run_in_mode_with_env(program, args, '', false, timeout_ms, env)
+}
+
 // resolve_program returns the executable to hand to os.Process, or none when
 // nothing can be started. Deciding this up front turns a command that cannot
 // start into an ordinary failing result that the caller can report, or fall
