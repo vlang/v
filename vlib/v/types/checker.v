@@ -13107,6 +13107,9 @@ pub fn (mut tc TypeChecker) check_semantics() {
 				tc.check_decl_type_strings(flat.NodeId(i), node)
 				tc.check_struct_implements(flat.NodeId(i), node)
 				tc.check_struct_field_defaults(node_id, node)
+				if tc.declaration_has_attribute(node_id, 'sendable') {
+					tc.check_sendable_struct_decl(node_id, node)
+				}
 				if tc.declaration_has_attribute(node_id, 'attribute') {
 					tc.check_attribute_schema_decl(node_id, node)
 				}
@@ -19457,6 +19460,7 @@ const builtin_attribute_names = [
 	'references',
 	'repeats',
 	'required',
+	'sendable',
 	'serial',
 	'serialize',
 	'short',
