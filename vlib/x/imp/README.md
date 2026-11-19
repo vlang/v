@@ -53,6 +53,12 @@ ctx.flow()
 | `flags` | []imp.Flag read with self.flag |
 | `flow`  | fn (self imp.Flow) ! |
 
+## state directory
+Flow state lives under `.imp` by default. Set `ctx.cache_dir` to keep it
+elsewhere, or pass `--cache-dir=<path>` on the command line. The path is never
+an input to a flow, so changing it does not itself cause a rebuild; a fresh
+directory simply has no state and runs every flow once.
+
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the
 change to it invalidate the skip check. `imp.Dep{id: 'lint'}` links a flow by
