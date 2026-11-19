@@ -191,10 +191,12 @@ fn main() {
   that runtime's heap. Use a native TLS-capable C compiler such as Clang or GCC.
 * The default Boehm GC: arena chunks are allocated as uncollectable, but scanned memory, so
   GC objects that are only referenced from arena memory stay alive.
-* `-prealloc` and `-gc vgc` are not supported, and using `arena` with them is a compile
-  time error. `-prealloc` has its own scopes (`prealloc_scope_begin()` with
-  `leave`/`reenter`/`end`/`free_after`), which mirror `push`/`pop`/`reset`
-  for `-prealloc` builds, including cross-thread handoff.
+* `-prealloc`: supported. A pushed arena is backed by a `prealloc_scope_*` arena; `reset()`
+  rewinds it and `free()` ends it. The lower-level scope API (`prealloc_scope_begin()` with
+  `leave`/`reenter`/`end`/`free_after`) remains available for cross-thread handoff and
+  explicit retention, which `arena` does not expose. These mirror `push`/`pop`/`reset`
+  for `-prealloc` builds.
+* `-gc vgc` is not supported; using `arena` with it is a compile time error.
 * Other freestanding targets/backends and Vinix do not yet supply the required
   per-thread runtime. Creating a scoped arena there reports that restriction.
 
