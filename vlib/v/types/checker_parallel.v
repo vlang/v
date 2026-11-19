@@ -3807,7 +3807,8 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| tc.is_container_layout_error(err.msg)
 			|| tc.is_container_type_error(err.msg)
 			|| is_concrete_ownership_error(err)
-			|| is_concrete_index_move_error(err) {
+			|| is_concrete_index_move_error(err)
+			|| is_concrete_sendable_error(err.msg) {
 			kept << err
 		} else if is_unsafe_call_diagnostic(err)
 			&& !tc.errors[..errors_start].any(it.file == err.file && it.pos == err.pos
@@ -3840,6 +3841,16 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 fn is_unsafe_call_diagnostic(diag TypeError) bool {
 	return diag.kind == .call_arg_mismatch
 		&& diag.msg.ends_with('must be called from an `unsafe` block')
+}
+
+// is_concrete_sendable_error reports whether `msg` is an RFC 008 sendability
+// diagnostic. Generic bodies are checked again as concrete clones with their
+// type arguments substituted, so a transfer of `Parcel[&int]` fails there even
+// when the open `Parcel[T]` body cannot judge it. These diagnostics name
+// concrete types and are reliable in the clone, unlike most other clone
+// diagnostics which the filter drops.
+fn is_concrete_sendable_error(msg string) bool {
+	return msg.contains('is not sendable') || msg.contains('non-sendable type')
 }
 
 // member_of_an_alias_argument reports whether the member error `msg` names the
