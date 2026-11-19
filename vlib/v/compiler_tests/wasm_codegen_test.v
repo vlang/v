@@ -1464,8 +1464,8 @@ fn rc(n int) int {
 	return n
 }
 
-// V promotes narrow types to int for shifts, so i8(-1) >> 8 stays -1 (the
-// computation width is 32), while full-width over-width shifts zero out.
+// Runtime shifts return zero when the count reaches the left operand's width,
+// even when WASM represents the operand in a wider register.
 fn shift_over_width_semantics() {
 	println(int(i8(-1) >> rc(8)))
 	println(u32(1) << rc(32))
@@ -1505,7 +1505,7 @@ fn main() {
 		'125',
 		'32765',
 		'shift_over_width_semantics',
-		'-1',
+		'0',
 		'0',
 		'0',
 		'125',
@@ -1928,4 +1928,23 @@ fn main() { println(wrapped() or { -9 }) }
 			}
 		}
 	}
+}
+
+fn test_wasm_narrow_runtime_shift_uses_operand_width() {
+	src := 'fn report(count i64) {
+	value := i8(-8)
+	println(int(value >> count))
+	println(int(value >>> count))
+	println(int(i16(-8) >> count))
+}
+fn main() {
+	report(7)
+	report(8)
+	report(16)
+	report(-1)
+}
+'
+	wasm := compile_to_wasm(v3_binary(), src, 'wasm_narrow_shift_width')
+	assert_valid_wasm(wasm)
+	run_wasi_expect(wasm, ['-1', '1', '-1', '0', '0', '-1', '0', '0', '0', '0', '0', '0'])
 }
