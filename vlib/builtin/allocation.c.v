@@ -98,7 +98,8 @@ pub fn malloc(n int) &u8 {
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
 		// A scoped arena of the current thread (see arena_notd_no_builtin_arena.c.v)
-		// serves first.
+		// serves first. Under -prealloc the arena's scope already is the current
+		// block, so the direct prealloc path below is the same hop.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			res = g_arena_alloc_hook(n, 0)
 			if res != 0 {
@@ -268,7 +269,8 @@ pub fn malloc_uncollectable(n int) &u8 {
 
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
-		// Arena chunks are uncollectable with the Boehm GC too.
+		// Arena chunks are uncollectable with the Boehm GC too. Under -prealloc
+		// the scope's current block is used directly below instead.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			res = g_arena_alloc_hook(n, 0)
 			if res != 0 {
