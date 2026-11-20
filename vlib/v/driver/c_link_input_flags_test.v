@@ -493,8 +493,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 		primary_compiler: compiler
 		common_flags:     c_object_compile_support_flags(flags)
 	}
-	manifest := c_link_plan_path(cache_dir, flags, &object_flags, '', '', false, '', [],
-		target, compiler, false, mut stats)
+	user_flags := CObjectFlagPlan{
+		primary_compiler: compiler
+		common_flags:     c_object_compile_support_flags(flags)
+	}
+	manifest := c_link_plan_path(cache_dir, flags, &object_flags, &user_flags, '', '', false, '',
+		[], target, compiler, false, mut stats)
 	defer {
 		os.rm(manifest) or {}
 	}

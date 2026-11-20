@@ -481,9 +481,9 @@ fn test_v3_object_cache_key_tracks_selected_standard() {
 	os.mkdir_all(cache_dir) or {}
 	mut stats := CObjectCacheStats{}
 	object_flags := CObjectFlagPlan{}
-	c11_path := c_link_plan_path(cache_dir, ['-std=c11'], &object_flags, 'c11', '', false, '', [],
+	c11_path := c_link_plan_path(cache_dir, ['-std=c11'], &object_flags, &object_flags, 'c11', '', false, '', [],
 		pref.host_target(), 'cc', false, mut stats)
-	c23_path := c_link_plan_path(cache_dir, ['-std=c23'], &object_flags, 'c23', '', false, '', [],
+	c23_path := c_link_plan_path(cache_dir, ['-std=c23'], &object_flags, &object_flags, 'c23', '', false, '', [],
 		pref.host_target(), 'cc', false, mut stats)
 	assert c11_path != c23_path, 'different standards must produce different object cache plans'
 }
