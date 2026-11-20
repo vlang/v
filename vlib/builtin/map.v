@@ -635,10 +635,14 @@ fn (mut m map) rehash() {
 
 fn (mut m map) reserve_metas(meta_bytes u32) {
 	unsafe {
-		// TODO: use realloc_data here too
-		x := v_realloc(byteptr(m.metas), int(meta_bytes))
-		m.metas = &u32(x)
-		vmemset(m.metas, 0, int(meta_bytes))
+		// The table is rebuilt from scratch below, so the old contents are
+		// garbage: drop them instead of copying (v_realloc) and zero the
+		// fresh noscan table in one go. Keep the nil guard on a nonempty
+		// request before the zeroed table reaches the rebuild loop.
+		free(m.metas)
+		fresh := vcalloc_noscan(int(meta_bytes))
+		if isnil(fresh) && meta_bytes > 0 { _memory_panic(@FN, int(meta_bytes)) }
+		m.metas = &u32(fresh)
 	}
 	for i := 0; i < m.key_values.len; i++ {
 		if !m.key_values.has_index(i) {
