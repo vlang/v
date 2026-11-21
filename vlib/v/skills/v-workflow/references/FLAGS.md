@@ -24,7 +24,7 @@ v run main.v -- --verbose --input=x
 | Flag | Cost | Use |
 | --- | --- | --- |
 | `-g` | larger binary, V line numbers | whenever you will debug |
-| `-cg` | adds C line numbers too | when you need to step into the C |
+| `-cg` | adds C line numbers; keeps the C beside the output | when you need to step into the C |
 | `-prod` | slower build | release builds only |
 | `-O2` | request level 2 C optimization | tuning without `-prod` |
 | `-Os`, `-Oz` | optimize for size | when size is the constraint |
