@@ -368,7 +368,12 @@ fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 }
 
 // Cache standalone C units when the compiler manifests a headerless build.
-const arm64_c_cache_directory = 'v3_thirdparty_objs'
+// The compiler parses the program's headers (sokol, AppKit) for every probe and
+// for the support object, which is most of a rebuild. Like Go's action cache
+// (cmd/go/internal/work/exec.go, buildActionID) and Zig's manifests
+// (lib/std/Build/Cache.zig), a result is keyed by compiler, arguments, text and
+// the signatures of every header the unit includes. The bookkeeping is the
+// driver's cache for C objects; only the unit's name and text are ours.
 const arm64_c_object_cache_stats = &CObjectCacheStats{}
 
 // One record per process: it remembers `cc --version` and file signatures.
@@ -377,7 +382,7 @@ fn arm64_cache_stats() &CObjectCacheStats {
 }
 
 fn arm64_cache_dir() string {
-	return os.join_path(os.vtmp_dir(), arm64_c_cache_directory)
+	return v3_object_cache_dir()
 }
 
 fn arm64_text_hash(parts ...string) string {
