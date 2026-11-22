@@ -991,13 +991,13 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		if compiled.exit_code == 0 {
 			ts.append_message(.cmd_begin, os.quoted_path(binary), mtc)
 			run_sw := time.new_stopwatch()
-			run := ts.exec_test([binary], {}, mtc)
+			run, did_time_out := ts.exec_timed([binary], {}, mtc)
+			timed_out = did_time_out
 			run_duration = run_sw.elapsed()
 			ts.append_message_with_duration(.cmd_end, run.output, run_duration, mtc)
 			passed = run.exit_code == 0
-			timed_out = !passed && test_timed_out(run_duration)
 			failure = if timed_out {
-				'it did not finish within ${test_run_timeout()}; its last output:\n${test_output_tail(run.output)}'
+				'it did not finish within ${ts.timeout_s} seconds; its last output:\n${test_output_tail(run.output)}'
 			} else {
 				'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
 			}
@@ -1021,7 +1021,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 				mtc)
 		}
 		for k, file in files {
-			if ts.fail_fast && ts.has_failures() {
+			if (ts.fail_fast && ts.has_failures()) || cmdexec.bounded_runs_cancelled() != 0 {
 				break
 			}
 			ts.run_test_file(file, '${test_id}_${k}', thread_id, mut tls_bench)

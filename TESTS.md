@@ -131,9 +131,10 @@ batched with each other, and so are those that import `net`, `veb` and the like.
 files one after the other, so it has at most one `main` file that builds the compiler, or has 20
 tests or more that start programs.
 
-With `VTEST_RUN_TIMEOUT=seconds`, a test program that runs for longer than that is killed and
-fails. The runner names the files of such a batch, shows its last output, and runs them one by one.
-Without it, the runner waits for as long as a test takes.
+A test program that exceeds the wall limit is killed and fails. The default is 300 seconds.
+Set `VTEST_TIMEOUT` or pass `-timeout <seconds>` to change it, or use `0` to disable the limit.
+`VTEST_RUN_TIMEOUT` sets the limit when `VTEST_TIMEOUT` is unset. For a timed-out batch, the
+runner names its files, shows its last output, and runs the files one by one.
 
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script
