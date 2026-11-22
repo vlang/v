@@ -131,7 +131,7 @@ fn test_file_metadata_helper_uses_generated_u64_abi() {
 		source := '#include <stdint.h>
 ${alias}
 // Match the bodyless V binding in a separate translation unit.
-typedef int metadata_reader(const char *, u64 *, u64 *, u64 *, u64 *,
+typedef int metadata_reader(const char *, int, u64 *, u64 *, u64 *, u64 *,
     u64 *, u64 *, u64 *);
 extern metadata_reader v3_modulecache_file_metadata;
 extern metadata_reader v3_modulecache_file_metadata_fallback;
@@ -144,7 +144,7 @@ static int check_metadata(metadata_reader *read_metadata, int supported) {
 	u64 mtime_nanoseconds = 0;
 	u64 ctime_seconds = 0;
 	u64 ctime_nanoseconds = 0;
-	int found = read_metadata(__FILE__, &device, &inode, &size,
+	int found = read_metadata(__FILE__, 0, &device, &inode, &size,
         &mtime_seconds, &mtime_nanoseconds, &ctime_seconds, &ctime_nanoseconds);
     return supported ? !(found == 1 && inode > 0 && size > 0) : found != 0;
 }

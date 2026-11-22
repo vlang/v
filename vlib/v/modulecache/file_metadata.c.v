@@ -5,80 +5,38 @@ import time
 
 #flag @VMODROOT/vlib/v/modulecache/file_metadata.o
 
-fn C.v3_modulecache_file_metadata(&char, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
+fn C.v3_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
 
 // coarse_mtime_recent_seconds bounds how long a whole-second modification time
 // counts as too recent to identify the file. FAT and exFAT keep modification
 // times in 2 second steps and HFS+ in 1 second steps.
 const coarse_mtime_recent_seconds = 3
 
-// settled_seconds is how long ago a file must have changed for its metadata to show any later
-// change: file systems keep times in steps of up to 2 seconds.
+fn C.atomic_load_u32(voidptr) u32
+
+fn C.atomic_store_u32(voidptr, u32)
+
+fn C.atomic_compare_exchange_strong_u32(voidptr, voidptr, u32) bool
+
+fn C.cpu_relax()
+
+// settled_seconds is how long a file must have been stable for a later change
+// to fall outside the original timestamp's resolution.
 const settled_seconds = 3
 
-// FileMetadata is what identifies the state of a file.
-struct FileMetadata {
-	device            u64
-	inode             u64
-	size              u64
-	mtime_seconds     u64
-	mtime_nanoseconds u64
-	ctime_seconds     u64
-	ctime_nanoseconds u64
-}
-
-fn (m &FileMetadata) signature() string {
-	return '${@VCURRENTHASH}:${m.device}:${m.inode}:${m.size}:${m.mtime_seconds}:${m.mtime_nanoseconds}:${m.ctime_seconds}:${m.ctime_nanoseconds}'
-}
-
-fn read_file_metadata(path string) ?FileMetadata {
-	mut device := u64(0)
-	mut inode := u64(0)
-	mut size := u64(0)
-	mut mtime_seconds := u64(0)
-	mut mtime_nanoseconds := u64(0)
-	mut ctime_seconds := u64(0)
-	mut ctime_nanoseconds := u64(0)
-	result := C.v3_modulecache_file_metadata(&char(path.str), &device, &inode, &size,
-		&mtime_seconds, &mtime_nanoseconds, &ctime_seconds, &ctime_nanoseconds)
-	if result == 0 {
-		return none
-	}
-	return FileMetadata{
-		device:            device
-		inode:             inode
-		size:              size
-		mtime_seconds:     mtime_seconds
-		mtime_nanoseconds: mtime_nanoseconds
-		ctime_seconds:     ctime_seconds
-		ctime_nanoseconds: ctime_nanoseconds
-	}
-}
-
-// settled_file_metadata returns the metadata of the file at `path` if every change that is made
-// to it from now on gives it other metadata: it last changed a while ago, so the time of a new
-// change (which no program can set) is a later one. Otherwise, and where there is no metadata to
-// rely on, it returns an empty string; only the contents tell then whether the file changed.
+// settled_file_metadata returns a file identity after its timestamps have settled.
 pub fn settled_file_metadata(path string) string {
-	if file_metadata_disabled_for(path) {
-		return ''
-	}
-	metadata := read_file_metadata(path) or { return '' }
-	latest := i64(time.utc().unix()) - settled_seconds
+	metadata := file_metadata_of(path) or { return '' }
+	latest := time.utc().unix() - settled_seconds
 	if i64(metadata.mtime_seconds) > latest || i64(metadata.ctime_seconds) > latest {
 		return ''
 	}
 	return metadata.signature()
 }
 
-// file_unchanged_since reports whether the file at `path` is known to be what it was at the time
-// `unix_seconds`, and before: it last changed so long before that time that no change after it
-// can have the same time. Without metadata to rely on, it is not known.
+// file_unchanged_since reports if metadata establishes that the file predates unix_seconds.
 pub fn file_unchanged_since(path string, unix_seconds i64) bool {
-	if file_metadata_disabled_for(path) {
-		return false
-	}
-	metadata := read_file_metadata(path) or { return false }
+	metadata := file_metadata_of(path) or { return false }
 	latest := unix_seconds - settled_seconds
 	return i64(metadata.mtime_seconds) <= latest && i64(metadata.ctime_seconds) <= latest
 }
@@ -92,14 +50,73 @@ pub fn file_unchanged_since(path string, unix_seconds i64) bool {
 // same-size edit could still leave identical metadata. Callers must then compare
 // the file contents instead, see file_change_signature.
 pub fn file_metadata_signature(path string) string {
-	if file_metadata_disabled_for(path) {
+	m := file_metadata_of(path) or { return '' }
+	if coarse_mtime_is_recent(m.mtime_seconds, m.mtime_nanoseconds, time.utc().unix()) {
 		return ''
 	}
-	metadata := read_file_metadata(path) or { return '' }
-	if coarse_mtime_is_recent(metadata.mtime_seconds, metadata.mtime_nanoseconds, time.utc().unix()) {
-		return ''
+	return m.signature()
+}
+
+fn (m FileMetadata) signature() string {
+	return '${@VCURRENTHASH}:${m.device}:${m.inode}:${m.size}:${m.mtime_seconds}:${m.mtime_nanoseconds}:${m.ctime_seconds}:${m.ctime_nanoseconds}'
+}
+
+// native_file_signatures_since identifies dependencies reported after a compile.
+// The compiler may have opened an earlier target at any step of a path lookup.
+// Check the change time of the directory entries and symlinks as well as the
+// resolved file, then let the caller carry these identities through publication.
+pub fn native_file_signatures_since(paths []string, started time.Time) ?map[string]string {
+	mut signatures := map[string]string{}
+	cutoff := started.unix_nano()
+	for path in paths {
+		m := file_metadata_of(path) or { return none }
+		if m.changed_since(cutoff)
+			|| coarse_mtime_is_recent(m.mtime_seconds, m.mtime_nanoseconds, started.unix()) {
+			return none
+		}
+		signatures[path] = m.signature()
 	}
-	return metadata.signature()
+	// Capture all the file identities first. If a directory was changed before
+	// one of those reads, its later validation must see the change.
+	mut checked := map[string]bool{}
+	for path in paths {
+		if !native_path_unchanged(path, cutoff, 0, mut checked) {
+			return none
+		}
+	}
+	return signatures
+}
+
+fn (m FileMetadata) changed_since(cutoff i64) bool {
+	// With whole-second metadata, a change in the same tick is ambiguous.
+	precision := if m.ctime_nanoseconds == 0 { i64(999_999_999) } else { i64(0) }
+	return i64(m.ctime_seconds) * 1_000_000_000 + i64(m.ctime_nanoseconds) + precision >= cutoff
+}
+
+fn native_path_unchanged(path string, cutoff i64, depth int, mut checked map[string]bool) bool {
+	if path in checked {
+		return true
+	}
+	if depth >= 40 {
+		return false
+	}
+	parent := os.dir(path)
+	if parent != path && !native_path_unchanged(parent, cutoff, depth, mut checked) {
+		return false
+	}
+	m := file_metadata_at(path, true) or { return false }
+	if m.changed_since(cutoff) {
+		return false
+	}
+	if m.is_link {
+		link := os.readlink(path) or { return false }
+		target := if os.is_abs_path(link) { link } else { '${parent}${os.path_separator}${link}' }
+		if !native_path_unchanged(target, cutoff, depth + 1, mut checked) {
+			return false
+		}
+	}
+	checked[path] = true
+	return true
 }
 
 // coarse_mtime_is_recent reports whether a modification time without a
