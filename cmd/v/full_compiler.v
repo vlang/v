@@ -33,6 +33,11 @@ fn full_compiler_is_required(args []string) bool {
 				return true
 			}
 		}
+		's390x' {
+			$if skip_s390x ? {
+				return true
+			}
+		}
 		'wasm' {
 			$if skip_wasm ? {
 				true
