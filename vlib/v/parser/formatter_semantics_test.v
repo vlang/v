@@ -209,3 +209,27 @@ fn test_formatter_skips_assembly_backend_compatibility() {
 		assert formatter.diagnostics.len == 0, '${backend}: ${formatter.diagnostics}'
 	}
 }
+
+// A range written where a condition is expected reaches C codegen as `while ()`
+// unless the parser reports it. Formatting must stay quiet on the same source.
+fn test_formatter_preserves_range_condition_semantics() {
+	cases := {
+		'fn main() { for 0 .. 3 { println(1) } }':                             'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { for (0 .. 3) { println(1) } }':                           'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { if 0 .. 3 { println(1) } }':                              'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { assert 0 .. 3 }':                                         'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { match 0 .. 3 { 1 { println(1) } else { println(2) } } }': 'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { match (0 .. 3) { 1 { println(1) } else { println(2) } } }': 'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+	}
+	for source, expected in cases {
+		mut compiler := Parser.new(pref.new_preferences())
+		compiler.parse_text('formatter_range_condition.v', source)
+		assert compiler.diagnostics.any(it.message == expected), compiler.diagnostics.str()
+
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = true
+		mut formatter := Parser.new(prefs)
+		formatter.parse_text('formatter_range_condition.v', source)
+		assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
+	}
+}
