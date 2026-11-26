@@ -1555,11 +1555,16 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	transformed_base_type_shape := flat.source_type_shape(transformed_base_type)
 	base_is_loaded_pointer_value := base_node.kind == .ident
 		&& t.pointer_value_rvalues[base_node.value]
-	base := if flat.source_type_shape(base_type).has(.pointer) && transformed_base_type_shape.has(.pointer)
-		&& !base_is_loaded_pointer_value {
+	mut base := if flat.source_type_shape(base_type).has(.pointer)
+		&& transformed_base_type_shape.has(.pointer) && !base_is_loaded_pointer_value {
 		t.make_prefix(.mul, transformed_base)
 	} else {
 		transformed_base
+	}
+	if !flat.source_type_shape(base_type).has(.pointer) {
+		// The checker asks for a copy when the base must stay where it is (-autofree
+		// reading a container element).
+		base = t.clone_borrowed_projection(base_id, base, base_type)
 	}
 	t.drain_pending(mut prelude)
 	if init_base := t.assoc_mapped_base_init(base, base_type, assoc_type, mut prelude) {
