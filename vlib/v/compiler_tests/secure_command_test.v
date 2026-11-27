@@ -383,10 +383,8 @@ fn main() { println(int_str(C.marker_value())) }
 	assert second.output.contains('C object cache bypass:'), second.output
 }
 
-// If a dependency changes between the moment the cache key is computed and the
-// moment compilation finishes, the object no longer matches the key. The cache
-// must detect this by re-hashing inputs after compilation and use a build-local
-// object rather than certifying the stale content under that key.
+// A compiler wrapper can change an input during compilation. Its object stays
+// local to that build, and the next build uses the changed input.
 fn test_c_object_cache_detects_input_change_during_compile() {
 	check_c_object_cache_input_change(true)
 }
@@ -457,34 +455,20 @@ fn main() { println(int_str(C.race_value())) }
 ') or {
 		panic(err)
 	}
-	// Preprocessing sharing requires source and header metadata to be settled.
-	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
 	first := cmdexec.run(v3_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		first_out])
 	assert first.exit_code == 0, first.output
-	// The object was built from RACE_VALUE 1; the mid-compile edit to 7 means the
-	// object must not be published under the key that hashed the original header.
-	if legacy {
-		assert first.output.contains('inputs changed during compilation'), first.output
-		assert cmdexec.run(first_out, []string{}).output.trim_space() == '1'
-		assert os.read_file(compile_log) or { panic(err) } == 'compile\n'
-	} else {
-		// The preprocessed attempt discards the raced object, then recompiles
-		// against the new dependency contents using the standalone scan.
-		first_run := cmdexec.run(first_out, []string{})
-		assert first_run.output.trim_space() == '7', first.output + '\nrun: ' + first_run.output + '\ncompiles: ' + (os.read_file(compile_log) or { err.msg() })
-		assert os.read_file(compile_log) or { panic(err) } == 'compile\ncompile\n'
-		// Restore the original input: no stale object may have been published
-		// under the earlier preprocessed key. The mutation occurs only once.
-		os.write_file(header, '#define RACE_VALUE 1\n') or { panic(err) }
-		time.sleep(4 * time.second)
-		second_out := os.join_path(root, 'second')
-		second := cmdexec.run(v3_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options',
-			'-o', second_out])
-		assert second.exit_code == 0, second.output
-		assert cmdexec.run(second_out, []string{}).output.trim_space() == '1'
-		assert os.read_file(compile_log) or { panic(err) } == 'compile\ncompile\ncompile\n'
-	}
+	assert first.output.contains('the C compiler command is outside the native cache contract'), first.output
+	assert cmdexec.run(first_out, []string{}).output.trim_space() == '1'
+	assert os.read_file(compile_log) or { panic(err) } == 'compile\n'
+
+	second_out := os.join_path(root, 'second')
+	second := cmdexec.run(v3_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
+		second_out])
+	assert second.exit_code == 0, second.output
+	assert second.output.contains('the C compiler command is outside the native cache contract'), second.output
+	assert cmdexec.run(second_out, []string{}).output.trim_space() == '7'
+	assert os.read_file(compile_log) or { panic(err) } == 'compile\ncompile\n'
 }

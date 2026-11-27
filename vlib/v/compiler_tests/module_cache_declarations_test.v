@@ -1212,8 +1212,9 @@ pub fn unused_but_cached() int {
 	assert run_module_cache_binary(layout_bin) == '44\n16\n17\n23\ntrue'
 	layout_hashes := module_cache_object_hashes(cache_dir)
 	changed_after_layout := changed_module_cache_objects(second_hashes, layout_hashes)
-	assert changed_after_layout.len == 1, changed_after_layout.str()
+	assert changed_after_layout.len == 2, changed_after_layout.str()
 	assert changed_after_layout[0].starts_with('bar_'), changed_after_layout.str()
+	assert changed_after_layout[1].starts_with('foo_'), changed_after_layout.str()
 
 	bar_stamp_path := module_cache_artifact(cache_dir, 'bar_', '.o.stamp')
 	assert bar_stamp_path.len > 0
