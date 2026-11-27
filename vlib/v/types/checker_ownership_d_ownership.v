@@ -7680,6 +7680,19 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		names << name
 	}
 	names << tc.ownership_owned_descendant_names(name)
+	// `-autofree` keeps V's aliasing semantics: the local stays usable after the
+	// closure is made, and releasing the closure frees its context. Give the context
+	// its own copy, whether or not the local owns its value, and move nothing.
+	if tc.autofree_mode && tc.ownership_autofree_clone_capture(pos, source_type) {
+		for source_name in names {
+			captures << OwnershipCaptureBinding{
+				name:      source_name
+				type_name: tc.ownership_type_name_for_var(source_name)
+				pos:       pos
+			}
+		}
+		return captures
+	}
 	// A capture transfers one subtree. Check every source before recording moves so that
 	// its root and descendants cannot conflict with transfers from this same capture.
 	for source_name in names {
@@ -7702,6 +7715,28 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		tc.ownership_record_var_move(source_name, fn_name, pos, false, '', true)
 	}
 	return captures
+}
+
+// ownership_autofree_clone_capture marks the capture at `pos` to be copied into the
+// closure context. Types without a usable clone still move. A sum with a pointer variant
+// is copied too: its clone copies the value that the variant points to when the sum owns it.
+fn (mut tc TypeChecker) ownership_autofree_clone_capture(pos flat.NodeId, typ Type) bool {
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(pos, typ) {
+		return false
+	}
+	// A type with its own `free()`, directly, in a field or behind an owned sum pointer, is
+	// only cloned with its own `clone()`: a compiler-default clone would copy its resource
+	// handle, and both owners would release it. Without one the capture keeps moving, so
+	// only one owner frees it.
+	mut seen := map[u64]bool{}
+	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) {
+		return false
+	}
+	tc.ownership_state().borrowed_projection_actions[int(pos)] = .clone_value
+	return true
 }
 
 fn ownership_fn_literal_name(cur_fn string, id flat.NodeId) string {
