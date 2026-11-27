@@ -1146,7 +1146,7 @@ fn read[T](value T) int {
 fn main() {
 	_ := read(HasValue{})
 }
-', 'argument count mismatch for `value.value`: expected 0, got 1'},
+', 'expected 0 arguments, but got 1'},
 		TypeCheckerRejection{'bad_generic_receiver_method_return_context', 'struct HasValue {}
 
 fn (v HasValue) value() int {
@@ -1245,7 +1245,7 @@ fn main() {
 		cb: fn (n int) {}
 	})
 }
-', 'argument count mismatch for `value.cb`: expected 1, got 0'},
+', 'expected 1 argument, but got 0'},
 		TypeCheckerRejection{'bad_generic_missing_explicit_call', 'fn invoke[T]() {
 	missing[T]()
 }
