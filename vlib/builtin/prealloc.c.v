@@ -114,15 +114,15 @@ const prealloc_block_pool_max_block = 256 * 1024 * 1024
 
 struct VPreallocBlockPool {
 mut:
-	lock   i32
-	bytes  i64
+	lock  i32
+	bytes i64
 	// max_bytes bounds `bytes` instead of prealloc_block_pool_max_bytes once
 	// has_max_bytes is set (see prealloc_block_pool_set_limit).
 	max_bytes     i64
 	has_max_bytes bool
-	counts [prealloc_pool_bins]int
-	starts [prealloc_pool_bins * prealloc_pool_bin_slots]voidptr
-	sizes  [prealloc_pool_bins * prealloc_pool_bin_slots]int
+	counts        [prealloc_pool_bins]int
+	starts        [prealloc_pool_bins * prealloc_pool_bin_slots]voidptr
+	sizes         [prealloc_pool_bins * prealloc_pool_bin_slots]int
 }
 
 __global g_prealloc_block_pool VPreallocBlockPool
