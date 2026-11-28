@@ -6707,19 +6707,17 @@ fn merge_monomorph_cache_specs(cached []transform.MonomorphCacheSpec, generated 
 	return merged
 }
 
+// clone_string_bool_map copies a map and its keys into the current arena. A map
+// clone stores its own copy of every key, in the same order, without hashing the
+// keys again.
 fn clone_string_bool_map(values map[string]bool) map[string]bool {
-	mut cloned := map[string]bool{}
-	cloned.reserve(u32(values.len))
-	for key, value in values {
-		cloned[key] = value
-	}
-	return cloned
+	return unsafe { values.clone() }
 }
 
 fn clone_string_string_map(values map[string]string) map[string]string {
-	mut cloned := map[string]string{}
-	for key, value in values {
-		cloned[key] = value.clone()
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = value.clone()
 	}
 	return cloned
 }
@@ -7060,17 +7058,17 @@ fn clone_flat_ast_storage(mut ast flat.FlatAst) {
 }
 
 fn clone_int_string_map(values map[int]string) map[int]string {
-	mut cloned := map[int]string{}
-	for idx, value in values {
-		cloned[idx] = value.clone()
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = value.clone()
 	}
 	return cloned
 }
 
 fn clone_int_type_map(values map[int]types.Type) map[int]types.Type {
-	mut cloned := map[int]types.Type{}
-	for idx, value in values {
-		cloned[idx] = types.clone_owned_type(value)
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = types.clone_owned_type(value)
 	}
 	return cloned
 }
@@ -7173,17 +7171,36 @@ fn promote_scoped_checker_node_caches(mut tc types.TypeChecker, a &flat.FlatAst,
 }
 
 fn promote_scoped_signatures(mut tc types.TypeChecker, original_name_list []string, _scope voidptr) {
-	// Set difference instead of the former sort-and-merge: only a handful of
-	// signatures are added during transform, while sorting every fn name twice
-	// cost several ms per build.
-	mut original_names := map[string]bool{}
-	for name in original_name_list {
-		original_names[name] = true
-	}
+	// The map iterates in insertion order, and transform appends the signatures
+	// it adds. While every original name is still in place, in order, the added
+	// ones are those after them.
 	mut added_names := []string{}
+	mut originals_in_place := true
+	mut next_original := 0
 	for name, _ in tc.fn_ret_types {
-		if name !in original_names {
-			added_names << name
+		if next_original < original_name_list.len {
+			if name != original_name_list[next_original] {
+				originals_in_place = false
+				break
+			}
+			next_original++
+			continue
+		}
+		added_names << name
+	}
+	if !originals_in_place || next_original < original_name_list.len {
+		// Set difference instead of the former sort-and-merge: only a handful of
+		// signatures are added during transform, while sorting every fn name twice
+		// cost several ms per build.
+		mut original_names := map[string]bool{}
+		for name in original_name_list {
+			original_names[name] = true
+		}
+		added_names = []string{}
+		for name, _ in tc.fn_ret_types {
+			if name !in original_names {
+				added_names << name
+			}
 		}
 	}
 	// Keep the former sorted processing order: the delete/reinsert below
@@ -12355,6 +12372,10 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	if cache_state.manager.enabled {
+		// Their `$pkgconfig` conditions were evaluated here; see note_parsed_sources.
+		cache_state.manager.note_parsed_sources(p.parsed_v_file_paths)
+	}
 	if tcc_dylib {
 		for name, files in cache_state.program_module_sources {
 			user_files << files
@@ -13650,13 +13671,14 @@ pub fn run(args []string) {
 			prepared_transform_threads << spawn transform.prepare_selfhost_transform(a, &pre_tc, true)
 		}
 		// A convergence pass below re-runs reachability after checking more
-		// library bodies; it reuses the first pass's declaration indexes when the
-		// declarations are unchanged. Both passes copy their results out of
+		// library bodies, and a build with the module cache marks again for the
+		// cached modules; both reuse the first pass's declaration indexes when the
+		// declarations are unchanged. All passes copy their results out of
 		// their arenas before the cache is released. The cache itself must live
 		// in this arena, outside the first pass's disposable one.
 		mut markused_decls := &markused.MarkusedDeclCache(unsafe { nil })
-		if skip_library_bodies && scope_prealloc_markused && !generic_cache_hit
-			&& !library_body_frontiers {
+		if (skip_library_bodies || cache_state.manager.enabled) && scope_prealloc_markused
+			&& !generic_cache_hit && !library_body_frontiers {
 			markused_decls = markused.new_markused_decl_cache()
 		}
 		mut markused_scope := unsafe { nil }
@@ -13699,6 +13721,9 @@ pub fn run(args []string) {
 			}
 		} else if test_files.len > 0 && backend in ['arm64', 'amd64'] {
 			used_fns, uses_generics = markused.mark_used_for_native_tests_with_generic_usage(a, markused_tc, test_files)
+		} else if test_files.len > 0 && !isnil(markused_decls) {
+			used_fns, uses_generics = markused.mark_used_for_tests_with_generic_usage_cached(a,
+				markused_tc, test_files, markused_decls)
 		} else if test_files.len > 0 {
 			used_fns, uses_generics = markused.mark_used_for_tests_with_generic_usage(a, markused_tc, test_files)
 		} else if is_vsh_input {
@@ -13753,7 +13778,13 @@ pub fn run(args []string) {
 				used_fns = markused.mark_used_for_cache_without_generic_detection(a, markused_tc, test_files, cache_state.source_body_modules)
 			} else {
 				mut cache_uses_generics := false
-				used_fns, cache_uses_generics = markused.mark_used_for_cache_with_generic_usage(a, markused_tc, test_files, cache_state.source_body_modules)
+				if isnil(markused_decls) {
+					used_fns, cache_uses_generics = markused.mark_used_for_cache_with_generic_usage(a,
+						markused_tc, test_files, cache_state.source_body_modules)
+				} else {
+					used_fns, cache_uses_generics = markused.mark_used_for_cache_with_generic_usage_cached(a,
+						markused_tc, test_files, cache_state.source_body_modules, markused_decls)
+				}
 				uses_generics = uses_generics || cache_uses_generics
 			}
 		}

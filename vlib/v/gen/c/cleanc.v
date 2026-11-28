@@ -1002,6 +1002,7 @@ mut:
 	cache_const_declarations       map[string]string
 	cache_decl_refs                map[string]bool
 	cache_decl_demand              bool
+	extern_decls_system_libc       i8 // c_directives_use_system_libc() in c_extern_forward_decls: 1 no, 2 yes
 	cache_pruned_fn_names          []string
 	cache_pruned_fn_modules        []string
 	cache_pruned_fn_refs           []string
@@ -6765,9 +6766,19 @@ pub fn cache_directive_flags(a &flat.FlatAst, vroot string, target pref.Target, 
 pub fn cache_project_flag_groups(a &flat.FlatAst, vroot string, target pref.Target, compile_values map[string]string, program_files map[string]bool) []cache_refresh.FlagGroup {
 	vlib := os.real_path(os.join_path(vroot, 'vlib')) + os.path_separator
 	mut result := []cache_refresh.FlagGroup{}
+	// Many groups come from the same few files; resolve each file once.
+	mut in_vlib := map[string]bool{}
 	for group in cache_directive_flag_groups(a, vroot, target, compile_values, map[int]bool{}) {
 		source := a.real_source_path(group.source)
-		if source !in program_files && os.real_path(source).starts_with(vlib) { continue }
+		if source in program_files {
+			// A program file is a project input even inside vlib.
+		} else if source_in_vlib := in_vlib[source] {
+			if source_in_vlib { continue }
+		} else {
+			source_in_vlib := os.real_path(source).starts_with(vlib)
+			in_vlib[source] = source_in_vlib
+			if source_in_vlib { continue }
+		}
 		result << cache_refresh.FlagGroup{ flags: group.flags, at_start: group.at_start, in_main: group.in_main }
 	}
 	return result
@@ -21149,6 +21160,9 @@ fn (g &FlatGen) headerless_compiler_bootstrap() bool {
 }
 
 fn (g &FlatGen) c_directives_use_system_libc() bool {
+	if g.extern_decls_system_libc != 0 {
+		return g.extern_decls_system_libc == 2
+	}
 	// A freestanding target has no hosted libc to include, whatever the program's
 	// own `#include`s name. Those includes are the project's own headers -- a
 	// kernel compiling with `-nostdinc` against its own tree -- so treating any

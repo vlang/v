@@ -29,7 +29,7 @@ const source_body_marker = '// v3cache: source bodies required'
 // build that reads it cannot tell otherwise that the program reaches that call.
 const recover_call_marker = '// v3cache: calls recover'
 const c_struct_source_marker = '// v3cache: c struct source '
-const source_signature_cache_format = 'v3-source-signature-cache-12'
+const source_signature_cache_format = 'v3-source-signature-cache-13'
 const program_executable_format = 'v3-program-executable-2'
 const source_type_void_pointer_head = flat.source_type_id('&void')
 
@@ -232,12 +232,36 @@ mut:
 	frozen   bool
 }
 
+// ParsedSources lists, by resolved path, the files that the parser of this build
+// read from their source text. Every `$pkgconfig` condition that such a file
+// reaches was evaluated in this process (see pref.note_pkgconfig_condition).
+@[heap]
+struct ParsedSources {
+mut:
+	paths map[string]bool
+}
+
+// parsed_sources_cover reports whether the parser of this build read all of
+// `paths` from their source text.
+fn parsed_sources_cover(parsed &ParsedSources, paths []string) bool {
+	if isnil(parsed) || paths.len == 0 {
+		return false
+	}
+	for path in paths {
+		if !parsed.paths[path] {
+			return false
+		}
+	}
+	return true
+}
+
 // Manager owns persistent v3 module cache paths for one compiler configuration.
 pub struct Manager {
 	build_pseudo_values   string
 	version_pseudo_values string
 	pkg_probes            &PkgConfigProbes = unsafe { nil }
 	source_paths          &SourcePaths     = unsafe { nil }
+	parsed_sources        &ParsedSources   = unsafe { nil }
 pub:
 	dir     string
 	enabled bool
@@ -339,6 +363,23 @@ pub fn new_manager(vroot string, salt string, enabled bool, build_pseudo_values 
 		version_pseudo_values: version_pseudo_values
 		pkg_probes:            &PkgConfigProbes{}
 		source_paths:          &SourcePaths{}
+		parsed_sources:        &ParsedSources{}
+	}
+}
+
+// note_parsed_sources records that the parser of this build read `files` from
+// their source text. The source signature of a set of such files then depends on
+// the answers of only the `$pkgconfig` conditions that the build evaluated: a
+// condition in a branch that is never taken cannot change what is compiled.
+pub fn (m &Manager) note_parsed_sources(files []string) {
+	if isnil(m.parsed_sources) {
+		return
+	}
+	// The table is the one place a manager, handed around by value and by
+	// immutable reference, keeps the files that were parsed.
+	mut parsed := unsafe { &ParsedSources(voidptr(m.parsed_sources)) }
+	for file in files {
+		parsed.paths[m.real_source_path(file)] = true
 	}
 }
 
@@ -542,6 +583,24 @@ fn source_signature_details(source_files []string, build_pseudo_values string, v
 }
 
 fn source_signature_details_probed(source_files []string, build_pseudo_values string, version_pseudo_values string, cache_dir string, probes &PkgConfigProbes) SourceSignatureDetails {
+	return source_signature_details_scoped(source_files, build_pseudo_values, version_pseudo_values,
+		cache_dir, probes, PkgConditionScope{})
+}
+
+// PkgConditionScope tells which `$pkgconfig` answers a set of sources depends on.
+// Without either, it depends on every package its text names in a condition.
+struct PkgConditionScope {
+	// Every source was parsed in this process: on the packages asked about here.
+	parsed_here bool
+	// The sources had these digests when only `names` were asked about, under the
+	// same compile-time inputs: on those packages while the contents are the same.
+	previous_digests []string
+	previous_names   map[string]bool
+}
+
+// source_signature_details_scoped is source_signature_details_probed for the
+// `$pkgconfig` answers that `scope` names.
+fn source_signature_details_scoped(source_files []string, build_pseudo_values string, version_pseudo_values string, cache_dir string, probes &PkgConfigProbes, scope PkgConditionScope) SourceSignatureDetails {
 	mut files := source_files.clone()
 	files.sort()
 	mut hash := u64(1469598103934665603)
@@ -637,6 +696,17 @@ fn source_signature_details_probed(source_files []string, build_pseudo_values st
 	}
 	mut packages := pkgconfig_names.keys()
 	packages.sort()
+	evaluated_only := scope.parsed_here
+		|| (scope.previous_digests.len > 0 && scope.previous_digests == source_digests)
+	if evaluated_only {
+		// Recorded before the answers, so that a reader knows which it has.
+		validation << pkg_conditions_evaluated_line
+		packages = packages.filter(if scope.parsed_here {
+			pref.pkgconfig_condition_may_be_evaluated(it)
+		} else {
+			it in scope.previous_names
+		})
+	}
 	for name in packages {
 		available := pkg_config_exists(name, cache_dir, probes)
 		validation << 'pkg=${name}\t${if available { 1 } else { 0 }}'
@@ -888,7 +958,7 @@ fn (m &Manager) cacheable_source_signature(source_files []string) ?string {
 
 fn (m &Manager) source_signature_details(source_files []string) SourceSignatureDetails {
 	return cached_source_signature_details_resolved(m.dir, 'module', m.real_source_paths(source_files),
-		m.build_pseudo_values, m.version_pseudo_values, m.pkg_probes)
+		m.build_pseudo_values, m.version_pseudo_values, m.pkg_probes, m.parsed_sources)
 }
 
 // cached_source_signature returns a content signature while using precise file
@@ -904,27 +974,39 @@ fn cached_source_signature_details_with_build_values(cache_dir string, namespace
 
 fn cached_source_signature_details_probed(cache_dir string, namespace string, source_files []string, build_pseudo_values string, version_pseudo_values string, probes &PkgConfigProbes) SourceSignatureDetails {
 	return cached_source_signature_details_resolved(cache_dir, namespace, source_files.map(os.real_path(it)),
-		build_pseudo_values, version_pseudo_values, probes)
+		build_pseudo_values, version_pseudo_values, probes, unsafe { nil })
 }
 
 // cached_source_signature_details_resolved is cached_source_signature_details_probed
 // for source files that are given by their resolved paths.
-fn cached_source_signature_details_resolved(cache_dir string, namespace string, resolved_files []string, build_pseudo_values string, version_pseudo_values string, probes &PkgConfigProbes) SourceSignatureDetails {
+// A build that parsed all of the files knows which `$pkgconfig` conditions they
+// reach, and records the answers of only those; see note_parsed_sources.
+fn cached_source_signature_details_resolved(cache_dir string, namespace string, resolved_files []string, build_pseudo_values string, version_pseudo_values string, probes &PkgConfigProbes, parsed &ParsedSources) SourceSignatureDetails {
 	mut paths := resolved_files.clone()
 	paths.sort()
 	cache_key := hash_text(namespace + '\n' + paths.join('\n'))
 	cache_path := os.join_path(cache_dir, '.source_signature_${cache_key}')
 	metadata := source_files_metadata_signature(paths)
+	parsed_here := parsed_sources_cover(parsed, paths)
+	mut cached := ''
 	if metadata.len > 0 {
-		cached := os.read_file(cache_path) or { '' }
+		cached = os.read_file(cache_path) or { '' }
 		if details := valid_cached_source_signature(cached, metadata, build_pseudo_values,
-			version_pseudo_values, paths.len, cache_dir, probes)
+			version_pseudo_values, paths.len, cache_dir, probes, parsed_here)
 		{
 			return details
 		}
 	}
-	details := source_signature_details_probed(paths, build_pseudo_values, version_pseudo_values,
-		cache_dir, probes)
+	mut scope := PkgConditionScope{
+		parsed_here: parsed_here
+	}
+	if !parsed_here {
+		// Touched but unchanged sources still ask about the packages they did.
+		scope = previous_pkg_condition_scope(cached, build_pseudo_values, version_pseudo_values,
+			paths.len, cache_dir, probes)
+	}
+	details := source_signature_details_scoped(paths, build_pseudo_values, version_pseudo_values,
+		cache_dir, probes, scope)
 	if details.signature.len == 0 || !details.cacheable {
 		return details
 	}
@@ -936,6 +1018,50 @@ fn cached_source_signature_details_resolved(cache_dir string, namespace string, 
 		}
 	}
 	return details
+}
+
+// pkg_conditions_evaluated_line marks a cached source signature whose `pkg=`
+// answers are those of the `$pkgconfig` conditions that were evaluated, not of
+// every condition the sources name.
+const pkg_conditions_evaluated_line = 'pkgconditions=evaluated'
+
+// previous_pkg_condition_scope returns the packages that an earlier record of
+// the same sources depended on, with the digests the sources had then. Which
+// conditions are evaluated depends on the other compile-time inputs too, so the
+// record must still hold for all of them but the metadata of the files. The
+// scope is empty when the record depended on every package, or does not hold.
+fn previous_pkg_condition_scope(content string, build_pseudo_values string, version_pseudo_values string, source_count int, cache_dir string, probes &PkgConfigProbes) PkgConditionScope {
+	if !content.contains(pkg_conditions_evaluated_line) {
+		return PkgConditionScope{}
+	}
+	lines := content.split_into_lines()
+	if lines.len < 4 || !lines[1].starts_with('metadata=')
+		|| pkg_conditions_evaluated_line !in lines {
+		return PkgConditionScope{}
+	}
+	_ := valid_cached_source_signature(content, lines[1]['metadata='.len..], build_pseudo_values,
+		version_pseudo_values, source_count, cache_dir, probes, false) or {
+		return PkgConditionScope{}
+	}
+	mut digests := []string{}
+	mut names := map[string]bool{}
+	for line in lines {
+		if line.starts_with('digest=') {
+			digests << line.all_after('digest=')
+		} else if line.starts_with('pkg=') {
+			name := line['pkg='.len..].all_before('\t')
+			if name.len > 0 {
+				names[name] = true
+			}
+		}
+	}
+	if digests.len == 0 {
+		return PkgConditionScope{}
+	}
+	return PkgConditionScope{
+		previous_digests: digests
+		previous_names:   names
+	}
 }
 
 fn source_signature_cache_content(metadata string, fresh_metadata string, details SourceSignatureDetails) ?string {
@@ -971,8 +1097,12 @@ fn source_files_metadata_signature(paths []string) string {
 	return hash.hex()
 }
 
-fn valid_cached_source_signature(content string, metadata string, build_pseudo_values string, version_pseudo_values string, source_count int, cache_dir string, probes &PkgConfigProbes) ?SourceSignatureDetails {
+// With `parsed_here`, a record that has the answer of a package which no
+// condition of this build asked about is not used: the build can record a
+// signature that does not depend on that answer.
+fn valid_cached_source_signature(content string, metadata string, build_pseudo_values string, version_pseudo_values string, source_count int, cache_dir string, probes &PkgConfigProbes, parsed_here bool) ?SourceSignatureDetails {
 	lines := content.split_into_lines()
+	mut evaluated_only := false
 	if lines.len < 4 || lines[0] != 'format=${source_signature_cache_format}'
 		|| lines[1] != 'metadata=${metadata}' || lines.last() != 'complete=1' {
 		return none
@@ -1015,9 +1145,16 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 			}
 			continue
 		}
+		if line == pkg_conditions_evaluated_line {
+			evaluated_only = true
+			continue
+		}
 		if line.starts_with('pkg=') {
 			parts := line['pkg='.len..].split('\t')
 			if parts.len != 2 || parts[0].len == 0 {
+				return none
+			}
+			if parsed_here && !evaluated_only && !pref.pkgconfig_condition_may_be_evaluated(parts[0]) {
 				return none
 			}
 			available := pkg_config_exists(parts[0], cache_dir, probes)
@@ -1456,11 +1593,25 @@ pub fn header_text_calls_recover(header string) bool {
 // come only from the V declarations serialized into the cache.
 pub fn header_c_struct_sources(header string) map[string]string {
 	mut sources := map[string]string{}
-	for line in header.split_into_lines() {
-		if !line.starts_with(c_struct_source_marker) {
+	// Find the marker lines without splitting the whole header: a line starts the
+	// header or follows `\n` or `\r`, and ends before the next one of them.
+	mut pos := 0
+	for pos < header.len {
+		at := header.index_after_(c_struct_source_marker, pos)
+		if at < 0 {
+			break
+		}
+		pos = at + 1
+		if at > 0 && header[at - 1] != `\n` && header[at - 1] != `\r` {
 			continue
 		}
-		entry := line[c_struct_source_marker.len..]
+		start := at + c_struct_source_marker.len
+		mut end := start
+		for end < header.len && header[end] != `\n` && header[end] != `\r` {
+			end++
+		}
+		pos = end
+		entry := header[start..end]
 		name := entry.all_before(' ')
 		source := entry.all_after(' ')
 		if name.starts_with('C.') && source.len > 0 && source != entry {
