@@ -1672,3 +1672,110 @@ fn test_real_source_paths_are_resolved_once_until_they_are_frozen() {
 	manager.remember_source_path('late_given.v', '/resolved/late_given.v')
 	assert manager.real_source_path('late_given.v') == os.real_path('late_given.v')
 }
+
+fn pkg_condition_lines(details SourceSignatureDetails) []string {
+	return details.validation.filter(it.starts_with('pkg=') || it == pkg_conditions_evaluated_line)
+}
+
+// A source depends on the answer of a `$pkgconfig` condition only when a build
+// evaluates the condition. Once a build that parsed the sources recorded which
+// ones it evaluated, later builds neither ask about the others nor change their
+// signature over them, also after the files are touched without being changed.
+fn test_source_signature_depends_on_the_evaluated_pkgconfig_conditions() {
+	$if windows {
+		return
+	}
+	fake := use_fake_pkg_config('pkgconfig_conditions')
+	defer {
+		fake.restore()
+	}
+	asked := 'v3-asked-${os.getpid()}'
+	untaken := 'v3-untaken-${os.getpid()}'
+	path := os.join_path(fake.root, 'conditions.v')
+	source := "module conditions\n\n\$if \$pkgconfig('${asked}') {\n} \$else \$if \$pkgconfig('${untaken}') {\n}\n"
+	os.write_file(path, source)!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	cache_dir := fake.cache_dir
+	// Before any build parsed the file, the text decides.
+	textual := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(textual) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
+	// A build that parsed it evaluated only the first condition.
+	pref.note_pkgconfig_condition(asked)
+	parsed := &ParsedSources{
+		paths: {
+			path: true
+		}
+	}
+	narrowed := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, parsed)
+	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line, 'pkg=${asked}\t0']
+	assert narrowed.signature != textual.signature
+	assert narrowed.source_digests == textual.source_digests
+	// A later build reads that record without asking about the other package.
+	asked_before := fake.invocations().len
+	later := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert later.signature == narrowed.signature
+	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
+	// Touched but unchanged, the file still depends on the same answers.
+	os.write_file(path, source)!
+	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	touched := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert touched.signature == narrowed.signature
+	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
+	// An edit makes the text decide again, until a build parses the file.
+	os.write_file(path, source + '// edited\n')!
+	os.utime(path, int(time.now().unix() - 200), int(time.now().unix() - 200))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	edited := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(edited) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
+}
+
+// Which conditions a build evaluates also depends on the environment. A record
+// whose environment no longer holds does not narrow the answers of touched files.
+fn test_touched_sources_with_a_changed_environment_depend_on_every_pkgconfig_condition() {
+	$if windows {
+		return
+	}
+	fake := use_fake_pkg_config('pkgconfig_condition_env')
+	variable := 'V3_PKGCONFIG_CONDITION_ENV_${os.getpid()}'
+	defer {
+		os.unsetenv(variable)
+		fake.restore()
+	}
+	os.setenv(variable, 'first', true)
+	untaken := 'v3-env-untaken-${os.getpid()}'
+	path := os.join_path(fake.root, 'environment.v')
+	source := "module conditions\n\nconst value = \$env('${variable}')\n\n\$if \$pkgconfig('${untaken}') {\n}\n"
+	os.write_file(path, source)!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	parsed := &ParsedSources{
+		paths: {
+			path: true
+		}
+	}
+	narrowed := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
+		[path], '', '', &PkgConfigProbes{}, parsed)
+	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line]
+	os.setenv(variable, 'second', true)
+	os.write_file(path, source)!
+	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	touched := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
+		[path], '', '', &PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(touched) == ['pkg=${untaken}\t0']
+}

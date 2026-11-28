@@ -12372,6 +12372,10 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	if cache_state.manager.enabled {
+		// Their `$pkgconfig` conditions were evaluated here; see note_parsed_sources.
+		cache_state.manager.note_parsed_sources(p.parsed_v_file_paths)
+	}
 	if tcc_dylib {
 		for name, files in cache_state.program_module_sources {
 			user_files << files
