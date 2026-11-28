@@ -1002,6 +1002,7 @@ mut:
 	cache_const_declarations       map[string]string
 	cache_decl_refs                map[string]bool
 	cache_decl_demand              bool
+	extern_decls_system_libc       i8 // c_directives_use_system_libc() in c_extern_forward_decls: 1 no, 2 yes
 	cache_pruned_fn_names          []string
 	cache_pruned_fn_modules        []string
 	cache_pruned_fn_refs           []string
@@ -6096,7 +6097,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				}
 				g.global_types[qname] = ft
 				g.declare_global_raw_type(qname, f.typ)
-				g.global_modules[f.value] = cur_module
+				if g.tc.keeps_bare_global_of(cur_module, f.value) {
+					g.global_modules[f.value] = cur_module
+				}
 				g.global_modules[qname] = cur_module
 				g.global_files[qname] = cur_file
 				g.global_init_order << qname
@@ -6106,7 +6109,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 						g.global_inits[qname] = val_id
 					}
 				}
-				g.tc.file_scope.insert(f.value, ft)
+				if g.tc.keeps_bare_global_of(cur_module, f.value) {
+					g.tc.file_scope.insert(f.value, ft)
+				}
 				if qname != f.value {
 					g.tc.file_scope.insert(qname, ft)
 				}
@@ -21145,6 +21150,9 @@ fn (g &FlatGen) headerless_compiler_bootstrap() bool {
 }
 
 fn (g &FlatGen) c_directives_use_system_libc() bool {
+	if g.extern_decls_system_libc != 0 {
+		return g.extern_decls_system_libc == 2
+	}
 	// A freestanding target has no hosted libc to include, whatever the program's
 	// own `#include`s name. Those includes are the project's own headers -- a
 	// kernel compiling with `-nostdinc` against its own tree -- so treating any

@@ -4829,7 +4829,10 @@ fn (mut t Transformer) collect_types() {
 							}
 						}
 					}
-					t.globals.set_id(f.value_text(), typ)
+					// A module's global leaves the bare name to a `main` global of that name.
+					if isnil(t.tc) || t.tc.keeps_bare_global_of(cur_mod, f.value_text()) {
+						t.globals.set_id(f.value_text(), typ)
+					}
 					if cur_mod.len > 0 && cur_mod != 'main' && cur_mod != 'builtin' {
 						qname := '${cur_mod}.${f.value_text()}'
 						t.globals.set_id(qname, typ)
@@ -27803,8 +27806,8 @@ fn (mut t Transformer) transform_or_expr(id flat.NodeId, node flat.Node) flat.No
 	if sql_aggregate := t.transform_sql_aggregate_or_expr(id, node) {
 		return sql_aggregate
 	}
-	if t.is_enum_from_string_or_expr(node) {
-		return t.transform_enum_from_string_or_expr(id, node)
+	if t.is_enum_from_or_expr(node) {
+		return t.transform_enum_from_or_expr(id, node)
 	}
 	if t.is_array_index_or_expr(node) {
 		return t.transform_array_index_or_expr(id, node)
