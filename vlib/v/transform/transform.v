@@ -2815,6 +2815,16 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	}
 	t.borrow_params_after_transform = after_transform
 	t.prepare()
+	if !isnil(t.tc) {
+		// Resolving a selector first asks whether any static type method has its
+		// name. The list lives in this stage's arena; drop it with the stage.
+		t.tc.refresh_transform_static_method_names()
+	}
+	defer {
+		if !isnil(t.tc) {
+			t.tc.forget_transform_static_method_names()
+		}
+	}
 	if after_transform {
 		t.mark_used_fn_bodies_lowered()
 	}
