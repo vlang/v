@@ -1,0 +1,77 @@
+name: Headerless POSIX directory binding diagnostic
+on:
+  pull_request:
+    paths:
+      - .github/workflows/headerless_fdopendir_diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        revision: [486397e6e188c2009a5cd046a983c39bcc4e99d2, 594282a2f874873316c3b2e1855ce044438ac6c6]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Replay full original fixture and inspect generated C
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          ./v version
+          clang --version
+          test "$(git hash-object cmd/v/toolcache_nix.c.v)" = 95b25622eb4c43ee82137897cec797033d26e4d4
+          mkdir -p "$RUNNER_TEMP/directory-binding"
+          out="$RUNNER_TEMP/directory-binding"
+          flags=(-cc clang)
+          if [ "$RUNNER_OS" = macOS ]; then
+            flags+=(-no-memory-limit)
+          fi
+          set +e
+          ./v "${flags[@]}" -silent vlib/v/gen/c/headerless_program_test.v > "$out/fixture.log" 2>&1
+          fixture_status=$?
+          set -e
+          cat "$out/fixture.log"
+          printf 'FIXTURE_STATUS=%s\n' "$fixture_status"
+          # Preserve the exact two generation modes used by the fixture.
+          set +e
+          ./v -nocache -gc none -prealloc -compile-backend fastc -o "$out/native.c" cmd/v > "$out/native.log" 2>&1
+          native_status=$?
+          if [ "$RUNNER_OS" = Linux ]; then
+            ./v -nocache -os linux -cross -o "$out/portable.c" cmd/v > "$out/portable.log" 2>&1
+          else
+            ./v -nocache -cross -o "$out/portable.c" cmd/v > "$out/portable.log" 2>&1
+          fi
+          portable_status=$?
+          set -e
+          cat "$out/native.log" "$out/portable.log"
+          printf 'NATIVE_STATUS=%s PORTABLE_STATUS=%s\n' "$native_status" "$portable_status"
+          python3 - "$out" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          for name in ('native.c', 'portable.c'):
+              p = root / name
+              if not p.exists():
+                  print(name, 'missing')
+                  continue
+              lines = p.read_text(errors='replace').splitlines()
+              print(name, 'line count', len(lines))
+              for i, line in enumerate(lines, 1):
+                  if re.search(r'\b(?:fdopendir|opendir|closedir|readdir|DIR)\b', line):
+                      print(f'{name}:{i}: {line[:500]}')
+              print('EXACT_FDOPENDIR', any(x.startswith('DIR* fdopendir(') for x in lines))
+          PY
+          test "$fixture_status" = 0
+          test "$native_status" = 0
+          test "$portable_status" = 0
