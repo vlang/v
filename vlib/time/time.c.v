@@ -95,6 +95,9 @@ fn time_fields_to_unix(t Time) i64 {
 // available — a plain `time()` call, served from the vDSO on Linux — and is
 // the natural choice for second-resolution caches, timeouts and TTL checks.
 pub fn unix_now() i64 {
+	$if vlibc ? {
+		return vlibc_now_realtime_ns() / 1_000_000_000
+	}
 	return i64(C.time(0))
 }
 
@@ -102,6 +105,9 @@ pub fn unix_now() i64 {
 // On Windows ticks returns the number of milliseconds elapsed since system start.
 // Its 64-bit uptime counter does not wrap after 49.7 days.
 pub fn ticks() i64 {
+	$if vlibc ? {
+		return vlibc_now_realtime_ns() / 1_000_000
+	}
 	$if windows {
 		return i64(C.v_time_ticks_ms())
 	} $else {

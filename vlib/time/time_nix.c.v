@@ -162,6 +162,10 @@ pub fn (d Duration) timespec() C.timespec {
 
 // sleep suspends the execution of the calling thread for a given duration (in nanoseconds).
 pub fn sleep(duration Duration) {
+	$if vlibc ? {
+		vlibc_sleep_ns(u64(duration))
+		return
+	}
 	mut req := C.timespec{duration / second, duration % second}
 	rem := C.timespec{}
 	for C.nanosleep(&req, &rem) < 0 {
