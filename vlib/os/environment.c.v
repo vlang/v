@@ -26,23 +26,31 @@ pub fn getenv_opt(key string) ?string {
 		return if found { v } else { none }
 	} $else {
 		unsafe {
-			$if windows {
-				kw := key.to_wide()
-				defer {
-					unsafe { free(voidptr(kw)) }
-				}
-				s := C._wgetenv(kw)
-				if s == 0 {
+			$if vlibc ? {
+				val, found := vlibc_getenv(key)
+				if !found {
 					return none
 				}
-				return string_from_wide(s)
+				return val
 			} $else {
-				s := C.getenv(&char(key.str))
-				if s == nil {
-					return none
+				$if windows {
+					kw := key.to_wide()
+					defer {
+						unsafe { free(voidptr(kw)) }
+					}
+					s := C._wgetenv(kw)
+					if s == 0 {
+						return none
+					}
+					return string_from_wide(s)
+				} $else {
+					s := C.getenv(&char(key.str))
+					if s == nil {
+						return none
+					}
+					// Note: C.getenv *requires* that the result be copied.
+					return cstring_to_vstring(s)
 				}
-				// Note: C.getenv *requires* that the result be copied.
-				return cstring_to_vstring(s)
 			}
 		}
 	}
@@ -125,6 +133,13 @@ pub fn environ() map[string]string {
 			res = environ_from_wide_block(estrings)
 			if estrings != unsafe { nil } {
 				C.FreeEnvironmentStringsW(estrings)
+			}
+		} $else $if vlibc ? {
+			for key in vlibc_environ_keys() {
+				val, found := vlibc_getenv(key)
+				if found {
+					res[key] = val
+				}
 			}
 		} $else {
 			// if anything belongs to an unsafe block, this abomination absolutely does.
