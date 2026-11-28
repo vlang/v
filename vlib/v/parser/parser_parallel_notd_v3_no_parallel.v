@@ -2032,6 +2032,12 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
 			p.a.comptime_skipped_decl_names[canonical] = true
 		}
 	}
+	for key, skipped in w.a.comptime_skipped_qualifiers {
+		if skipped {
+			_, canonical := p.a.intern_text(key)
+			p.a.comptime_skipped_qualifiers[canonical] = true
+		}
+	}
 	for key, skipped in w.a.comptime_skipped_goto_labels {
 		if skipped {
 			_, canonical := p.a.intern_text(key)

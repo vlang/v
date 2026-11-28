@@ -8442,6 +8442,9 @@ fn (mut tc TypeChecker) check_unused_import_diagnostics() {
 		if tc.import_is_used(flat.NodeId(idx), node, nodes_by_file[node.pos.id] or { []int{} }) {
 			continue
 		}
+		if tc.import_used_in_skipped_comptime_branch(candidate.file, node) {
+			continue
+		}
 		if tc.errors.any(it.file == tc.cur_file && it.kind == .unknown_ident
 			&& it.msg.starts_with('undefined variable')
 			&& (it.node_value == node.typ_text()
@@ -8664,6 +8667,28 @@ fn import_source_ident_end(source string, start int) int {
 
 fn is_import_ident_byte(ch u8) bool {
 	return ch.is_alnum() || ch == `_`
+}
+
+// import_used_in_skipped_comptime_branch reports whether the import's file uses
+// it in a `$if` branch this build does not take, as `platform` is used in
+// `$if prealloc { platform.enter_persistent() }`. Such a body is never parsed,
+// so only the parser's record of its qualifiers and names shows the use.
+fn (tc &TypeChecker) import_used_in_skipped_comptime_branch(file string, import_node flat.Node) bool {
+	if tc.a.comptime_skipped_qualifiers.len > 0
+		&& flat.comptime_skipped_decl_key(file, import_node.typ_text()) in tc.a.comptime_skipped_qualifiers {
+		return true
+	}
+	if tc.a.comptime_skipped_decl_names.len == 0 {
+		return false
+	}
+	for i in 0 .. import_node.children_count {
+		child := tc.a.child_node(&import_node, i)
+		if child.kind == .ident
+			&& flat.comptime_skipped_decl_key(file, child.value) in tc.a.comptime_skipped_decl_names {
+			return true
+		}
+	}
+	return false
 }
 
 // import_is_used reports whether anything in the import's file uses it;
