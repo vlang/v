@@ -18,8 +18,7 @@ fn compile_closure_probe_for_arch(name string, arch string, source string) MipsC
 	src := os.join_path(dir, 'probe.v')
 	os.write_file(src, source) or { panic(err) }
 	out := os.join_path(dir, 'probe.c')
-	res := os.exec([vexe, '-new-compiler', '-nocache', '-os', 'linux', '-arch', arch, '-o', out,
-		src])
+	res := os.exec([vexe, '-nocache', '-os', 'linux', '-arch', arch, '-o', out, src])
 	return MipsClosureResult{
 		output:    res.output
 		exit_code: res.exit_code
