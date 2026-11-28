@@ -78,3 +78,18 @@ Programs that do not import `arena` are not affected: V compiles the allocator h
 builtin (with `-d builtin_arena`) only for programs that import the module. Until such a
 program creates its first arena, the hooks cost one atomic check per allocation and `free()`.
 The first arena publishes all allocator hooks together, including when another thread is allocating.
+
+## Runtime bookkeeping
+
+The unsafe builtin hooks `v_arena_suspend()` and `v_arena_resume(token)` are for
+runtime bookkeeping that must use the configured ordinary allocator. They leave
+all pushed arenas active, temporarily select no arena on this thread, and restore
+the previous selection. Pair them on the same thread in strict nested order.
+Restore the selection before invoking user callbacks; a suspended arena must
+remain alive. Prefer the ordinary `arena` API for application allocation.
+
+Closure runtime registries, trampoline-page descriptors and lifetime bookkeeping
+use this scope. It does not copy closure captures or extend their lifetimes.
+Reclaim or dispose callbacks while every referenced arena is still alive.
+The separate scoped `-prealloc` mechanism is unchanged by these hooks; module
+`arena` uses it as the backing allocator on `-prealloc` builds.
