@@ -283,14 +283,17 @@ fn main() {
 	assert run_module_cache_binary(first_output) == 'V3_CACHE_SYNC_OK'
 
 	second_output := os.join_path(root, 'second')
+	program_c := os.join_path(root, 'program.c')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v3_bin,
-			'-cc', 'cc', '-show-timings', '-enable-globals', '-o', second_output, main_file])
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1',
+			'V3_CACHE_KEEP_PROGRAM_C=' + program_c, v3_bin, '-cc', 'cc', '-show-timings',
+			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('check (cached)'), second.output
 	assert second.output.contains('C module plan (cached)'), second.output
 	assert second.output.contains('cgen (cached)'), second.output
 	assert run_module_cache_binary(second_output) == 'V3_CACHE_SYNC_OK'
+	assert os.read_file(program_c)!.contains('V3_CACHE_SYNC_OK')
 }
 
 fn test_warm_cached_module_preserves_runtime_const_dependency_order() {

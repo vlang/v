@@ -17783,7 +17783,7 @@ pub fn run(args []string) {
 		// (v5 == v6). A random per-invocation directory beside the final output prevents
 		// concurrent compilers targeting the same path from sharing partial files.
 		if keep_unit := os.getenv_opt('V3_CACHE_KEEP_PROGRAM_C') {
-			os.cp(cc_src, keep_unit) or { eprintln('could not retain program C: ${err}') }
+			os.cp(published_c_source, keep_unit) or { eprintln('could not retain program C: ${err}') }
 		}
 		mut result := os.Result{}
 		mut tried_tcc := false
