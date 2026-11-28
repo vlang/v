@@ -7171,17 +7171,36 @@ fn promote_scoped_checker_node_caches(mut tc types.TypeChecker, a &flat.FlatAst,
 }
 
 fn promote_scoped_signatures(mut tc types.TypeChecker, original_name_list []string, _scope voidptr) {
-	// Set difference instead of the former sort-and-merge: only a handful of
-	// signatures are added during transform, while sorting every fn name twice
-	// cost several ms per build.
-	mut original_names := map[string]bool{}
-	for name in original_name_list {
-		original_names[name] = true
-	}
+	// The map iterates in insertion order, and transform appends the signatures
+	// it adds. While every original name is still in place, in order, the added
+	// ones are those after them.
 	mut added_names := []string{}
+	mut originals_in_place := true
+	mut next_original := 0
 	for name, _ in tc.fn_ret_types {
-		if name !in original_names {
-			added_names << name
+		if next_original < original_name_list.len {
+			if name != original_name_list[next_original] {
+				originals_in_place = false
+				break
+			}
+			next_original++
+			continue
+		}
+		added_names << name
+	}
+	if !originals_in_place || next_original < original_name_list.len {
+		// Set difference instead of the former sort-and-merge: only a handful of
+		// signatures are added during transform, while sorting every fn name twice
+		// cost several ms per build.
+		mut original_names := map[string]bool{}
+		for name in original_name_list {
+			original_names[name] = true
+		}
+		added_names = []string{}
+		for name, _ in tc.fn_ret_types {
+			if name !in original_names {
+				added_names << name
+			}
 		}
 	}
 	// Keep the former sorted processing order: the delete/reinsert below

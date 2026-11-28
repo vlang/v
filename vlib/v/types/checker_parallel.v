@@ -2455,8 +2455,17 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 	mut file_values := do_values
 	// The written-type walks visit whole bodies; they share one stack.
 	mut written_types := []WrittenTypeItem{cap: 256}
+	// A function that a module cache header declares without its body (`is_mut`)
+	// was checked with its module when the module was cached, and these checks
+	// only report on the declaration itself. See collect_parallel_check_items.
+	mut in_cache_header := false
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
+		if node.kind == .file {
+			in_cache_header = is_module_cache_header(node.value)
+		} else if in_cache_header && node.kind == .fn_decl && node.is_mut {
+			continue
+		}
 		if node.kind == .file {
 			skip_file_semantics = blocking_import_files[node.value]
 			// A signature check only reports on its own declaration.
