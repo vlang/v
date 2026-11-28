@@ -193,6 +193,14 @@ git apply "$V_REPO_ROOT/thirdparty/build_scripts/patches/tccmacho-page-count-fil
   exit 2
 }
 
+## --config-codesign signs every output ad hoc. Upstream TCC runs `codesign -f -s -` (through
+## a shell) for that, which costs ~25 ms per link; the patch writes the same linker-signed code
+## directory in process instead, as Apple's linker does.
+git apply "$V_REPO_ROOT/thirdparty/build_scripts/patches/tccmacho-adhoc-codesign.diff" || {
+  echo "tccmacho ad-hoc codesign patch failed to apply" >&2
+  exit 2
+}
+
 ### NB: the symlinks below are needed, to ensure proper support for bootstrapping tcc, otherwise backtraces will be disabled .
 for i in include/*.h; do echo $i; ln -s $i $(basename $i); done
 
