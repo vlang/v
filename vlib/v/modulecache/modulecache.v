@@ -1093,6 +1093,21 @@ fn cached_source_signature_details_resolved(cache_dir string, namespace string, 
 	return details
 }
 
+// cached_resolved_file_digests returns the SHA-256 digest of each of the files at the
+// resolved `paths`, by path. The digests come from a record in `cache_dir` while the
+// files' metadata is as it was when they were taken, as for a source signature.
+pub fn cached_resolved_file_digests(cache_dir string, namespace string, paths []string) ?map[string]string {
+	if cache_dir.len == 0 || paths.len == 0 {
+		return none
+	}
+	details := cached_source_signature_details_resolved(cache_dir, namespace, paths, '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	if details.signature.len == 0 || details.source_digests.len != paths.len {
+		return none
+	}
+	return source_digest_map(paths, details.source_digests)
+}
+
 // source_signature_cache_path is the record of the source signature of the
 // sorted resolved `paths`.
 fn source_signature_cache_path(cache_dir string, namespace string, paths []string) string {
