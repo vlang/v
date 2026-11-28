@@ -142,8 +142,62 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/context-logs/release-control.log"
           printf '%s\n' "$release_rc" > "$RUNNER_TEMP/context-logs/release-control.status"
-          git restore vlib/goroutines/context_nix.h vlib/goroutines/context_nix.c.v
+          # A second control keeps g0 in a C stack frame that encloses the
+          # entire worker scheduling loop. No process shutdown or LSan roots
+          # are introduced, and no live context is freed.
+          python3 - <<'PY'
+          from pathlib import Path
+          header = Path('vlib/goroutines/context_nix.h')
+          text = header.read_text()
+          anchor = '// Zero-argument trampoline.'
+          assert text.count(anchor) == 1
+          header.write_text(text.replace(anchor, '''static void goroutines_run_with_scheduler_context(void *run, void *arg) {
+              goroutine_ctx_t ctx = {0};
+              ((void (*)(void *, void *))run)(arg, &ctx);
+          }
+
+          ''' + anchor))
+          source = Path('vlib/goroutines/context_nix.c.v')
+          text = source.read_text()
+          anchor = 'fn C.goroutines_context_free(p voidptr)'
+          assert text.count(anchor) == 1
+          text = text.replace(anchor, anchor + '\nfn C.goroutines_run_with_scheduler_context(run voidptr, arg voidptr)')
+          source.write_text(text + '''
+          // Run the scheduler with a buffer owned by the native worker stack.
+          fn run_with_scheduler_context(mut mp Machine) {
+              C.goroutines_run_with_scheduler_context(voidptr(scheduler_context_callback), voidptr(mp))
+          }
+
+          fn scheduler_context_callback(arg voidptr, buffer voidptr) {
+              mut mp := unsafe { &Machine(arg) }
+              mp.g0.context.uctx = buffer
+              schedule_loop(mut mp)
+              mp.g0.context.uctx = unsafe { nil }
+          }
+          ''')
+          scheduler = Path('vlib/goroutines/scheduler.v')
+          text = scheduler.read_text()
+          anchor = '\tschedule_loop(mut mp)\n\t$if windows {\n\t\tconvert_fiber_to_thread(mp.g0.context)\n\t}'
+          assert text.count(anchor) == 1
+          scheduler.write_text(text.replace(anchor, '\t$if windows {\n\t\tschedule_loop(mut mp)\n\t\tconvert_fiber_to_thread(mp.g0.context)\n\t} $else {\n\t\trun_with_scheduler_context(mut mp)\n\t}'))
+          PY
+          ./v fmt -w vlib/goroutines/context_nix.c.v vlib/goroutines/scheduler.v
+          git diff > "$RUNNER_TEMP/context-logs/stack-g0-control.diff"
+          set +e
+          LSAN_OPTIONS=report_objects=1 ./v -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent vlib/x/encoding/asn1/nesting_depth_test.v > "$RUNNER_TEMP/context-logs/stack-g0-control.log" 2>&1
+          stack_rc=$?
+          LSAN_OPTIONS=report_objects=1 ./v -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent vlib/goroutines/goroutines_test.c.v > "$RUNNER_TEMP/context-logs/stack-g0-goroutines-asan.log" 2>&1
+          goroutine_asan_rc=$?
+          ./v -cc gcc -silent vlib/goroutines/goroutines_test.c.v > "$RUNNER_TEMP/context-logs/stack-g0-goroutines.log" 2>&1
+          goroutine_rc=$?
+          set -e
+          cat "$RUNNER_TEMP/context-logs/stack-g0-control.log" "$RUNNER_TEMP/context-logs/stack-g0-goroutines-asan.log" "$RUNNER_TEMP/context-logs/stack-g0-goroutines.log"
+          printf 'STACK_G0_STATUS=%s GOROUTINES_ASAN_STATUS=%s GOROUTINES_STATUS=%s\n' "$stack_rc" "$goroutine_asan_rc" "$goroutine_rc"
+          git restore vlib/goroutines/context_nix.h vlib/goroutines/context_nix.c.v vlib/goroutines/scheduler.v
           printf 'RELEASE_CONTROL_STATUS=%s\n' "$release_rc"
+          test "$stack_rc" = 0
+          test "$goroutine_asan_rc" = 0
+          test "$goroutine_rc" = 0
           # Preserve both original and instrumented exit statuses. No leak suppression.
           test "$(cat "$RUNNER_TEMP/context-logs/original.status")" = 0
           test "$(cat "$RUNNER_TEMP/context-logs/instrumented.status")" = 0
