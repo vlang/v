@@ -10095,7 +10095,7 @@ fn main() {
 			}
 			mut alias := &local
 			defer {
-				alias.value = unsafe { &it }
+				unsafe { alias.value = &it }
 			}
 			alias = saved
 			0
