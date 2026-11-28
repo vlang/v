@@ -171,6 +171,10 @@ pub fn (d Duration) timespec() C.timespec {
 
 // sleep suspends the execution of the calling thread for a given duration (in nanoseconds).
 pub fn sleep(duration Duration) {
+	$if vlibc ? {
+		vlibc_sleep_ns(u64(duration))
+		return
+	}
 	$if freestanding && macos && amd64 {
 		if duration > 0 { bf_sleep_ns(i64(duration)) }
 	} $else {
