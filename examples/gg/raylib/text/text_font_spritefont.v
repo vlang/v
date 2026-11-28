@@ -6,13 +6,11 @@ module main
 // messages are rendered with the configured TTF font instead, preserving layout.
 import gg
 
-const (
-	raywhite = gg.Color{245, 245, 245, 255}
-	white_c  = gg.Color{255, 255, 255, 255}
-	msg1 = 'THIS IS A custom SPRITE FONT...'
-	msg2 = '...and this is ANOTHER CUSTOM font...'
-	msg3 = '...and a THIRD one! GREAT! :D'
-)
+const raywhite = gg.Color{245, 245, 245, 255}
+const white_c = gg.Color{255, 255, 255, 255}
+const msg1 = 'THIS IS A custom SPRITE FONT...'
+const msg2 = '...and this is ANOTHER CUSTOM font...'
+const msg3 = '...and a THIRD one! GREAT! :D'
 
 struct App {
 mut:

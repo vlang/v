@@ -44,7 +44,7 @@ fn init(data voidptr) {
 		}
 		// Spacing of 1.0 keeps the mesh roughly 16x16 like raylib's (16,8,16) size.
 		app.mesh = gg.gen_mesh_heightmap(heights, app.img.width, app.img.height, 1.0)
-		app.model = gg.Model3D{mesh: &app.mesh, pos: app.map_pos}
+		app.model = gg.Model3D{ mesh: &app.mesh, pos: app.map_pos }
 		app.model.material.texture = &app.img
 	}
 }

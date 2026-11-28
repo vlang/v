@@ -80,7 +80,13 @@ fn frame(data voidptr) {
 		color: gg.Color{130, 130, 130, 128}
 	)
 	for i, msg in app.messages {
-		ctx.draw_rect(x: 10, y: f32(30 + 20 * i), w: 200, h: 20, color: if i % 2 == 0 { light_gray } else { gg.Color{200, 200, 200, 77} })
+		ctx.draw_rect(
+			x:     10
+			y:     f32(30 + 20 * i)
+			w:     200
+			h:     20
+			color: if i % 2 == 0 { light_gray } else { gg.Color{200, 200, 200, 77} }
+		)
 		ctx.draw_text(35, 36 + 20 * i, msg,
 			size:  10
 			color: if i < app.messages.len - 1 { dark_gray } else { maroon }

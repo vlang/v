@@ -10,8 +10,8 @@ const m3_maroon = gg.Color{128, 0, 0, 255}
 
 struct App {
 mut:
-	ctx &gg.Context = unsafe { nil }
-	cam gg.Camera3D
+	ctx           &gg.Context = unsafe { nil }
+	cam           gg.Camera3D
 	show_skeleton bool
 }
 
@@ -42,9 +42,14 @@ fn frame(data voidptr) {
 	app.ctx.draw_grid(10, 1.0, gg.gray)
 	app.ctx.end_3d()
 	app.ctx.draw_text(10, 10, 'M3D loading unavailable in gg (placeholder shown)',
-		size: 20, color: m3_gray)
+		size:  20
+		color: m3_gray
+	)
 	app.ctx.draw_text(10, 40, 'Press SPACE to draw skeleton', size: 20, color: m3_maroon)
-	app.ctx.draw_text(800 - 210, 430, '(c) CesiumMan model by KhronosGroup', size: 10, color: m3_gray)
+	app.ctx.draw_text(800 - 210, 430, '(c) CesiumMan model by KhronosGroup',
+		size:  10
+		color: m3_gray
+	)
 	app.ctx.end()
 }
 

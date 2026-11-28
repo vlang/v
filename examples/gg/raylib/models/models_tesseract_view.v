@@ -20,12 +20,12 @@ mut:
 
 struct App {
 mut:
-	ctx        &gg.Context = unsafe { nil }
-	cam        gg.Camera3D
-	vertices   [16]V4
+	ctx         &gg.Context = unsafe { nil }
+	cam         gg.Camera3D
+	vertices    [16]V4
 	transformed [16]gg.Vec3
-	wvalues    [16]f32
-	time       f32
+	wvalues     [16]f32
+	time        f32
 }
 
 fn init(data voidptr) {

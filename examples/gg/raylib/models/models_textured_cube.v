@@ -10,10 +10,10 @@ const tc_darkgray = gg.Color{80, 80, 80, 255}
 
 struct App {
 mut:
-	ctx   &gg.Context = unsafe { nil }
-	cam   gg.Camera3D
-	tex   gg.Image
-	crop  gg.Image
+	ctx      &gg.Context = unsafe { nil }
+	cam      gg.Camera3D
+	tex      gg.Image
+	crop     gg.Image
 	has_crop bool
 }
 

@@ -73,7 +73,13 @@ fn frame(data voidptr) {
 	ctx.set_viewport(vx, vy, vw, vh)
 	ctx.draw_rect(x: 0, y: 0, w: f32(vw), h: f32(vh), color: ray_white)
 	for i, c in app.colors {
-		ctx.draw_rect(x: 0, y: f32(game_height / 10 * i) * scale, w: f32(vw), h: f32(game_height / 10) * scale, color: c)
+		ctx.draw_rect(
+			x:     0
+			y:     f32(game_height / 10 * i) * scale
+			w:     f32(vw)
+			h:     f32(game_height / 10) * scale
+			color: c
+		)
 	}
 	ctx.draw_text(10, int(25 * scale),
 		'If executed inside a window,\nyou can resize the window,\nand see the screen scaling!',

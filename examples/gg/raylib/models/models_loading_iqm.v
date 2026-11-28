@@ -37,13 +37,21 @@ fn frame(data voidptr) {
 	app.ctx.draw_grid(10, 1.0, gg.gray)
 	app.ctx.end_3d()
 	app.ctx.draw_text(10, 10, 'IQM loading unavailable in gg (placeholder shown)',
-		size: 20, color: iq_maroon)
+		size:  20
+		color: iq_maroon
+	)
 	app.ctx.draw_text(10, 40, 'Animation speed: 1.00 (no animation data)',
-		size: 20, color: iq_maroon)
+		size:  20
+		color: iq_maroon
+	)
 	app.ctx.draw_text(10, 416, 'Use left and right arrow keys to change current animation',
-		size: 10, color: iq_gray)
+		size:  10
+		color: iq_gray
+	)
 	app.ctx.draw_text(10, 430, 'Use up and down arrow keys to change animation speed',
-		size: 10, color: iq_gray)
+		size:  10
+		color: iq_gray
+	)
 	app.ctx.end()
 }
 

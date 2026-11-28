@@ -5,25 +5,23 @@ module main
 // ignores a segment count, so the segments value is kept as a visual control only.
 import gg
 
-const (
-	raywhite  = gg.Color{245, 245, 245, 255}
-	light_t   = gg.Color{200, 200, 200, 150}
-	light_t2  = gg.Color{200, 200, 200, 80}
-	gold_t    = gg.Color{255, 203, 0, 153}
-	maroon_t  = gg.Color{190, 33, 55, 51}
-	maroon_t2 = gg.Color{190, 33, 55, 102}
-	maroon    = gg.Color{190, 33, 55, 255}
-	darkgray  = gg.Color{80, 80, 80, 255}
-)
+const raywhite = gg.Color{245, 245, 245, 255}
+const light_t = gg.Color{200, 200, 200, 150}
+const light_t2 = gg.Color{200, 200, 200, 80}
+const gold_t = gg.Color{255, 203, 0, 153}
+const maroon_t = gg.Color{190, 33, 55, 51}
+const maroon_t2 = gg.Color{190, 33, 55, 102}
+const maroon = gg.Color{190, 33, 55, 255}
+const darkgray = gg.Color{80, 80, 80, 255}
 
 struct App {
 mut:
 	ctx       &gg.Context = unsafe { nil }
-	roundness f32 = 0.2
-	width     f32 = 200
-	height    f32 = 100
+	roundness f32         = 0.2
+	width     f32         = 200
+	height    f32         = 100
 	segments  f32
-	thick     f32 = 1
+	thick     f32  = 1
 	fill      bool = true
 	lines     bool
 	rect      bool
@@ -71,12 +69,20 @@ fn on_event(e &gg.Event, data voidptr) {
 		.z { app.width -= 10 }
 		.s { app.height += 10 }
 		.x { app.height -= 10 }
-		.d { if app.roundness < 1 { app.roundness += 0.05 } }
-		.c { if app.roundness > 0 { app.roundness -= 0.05 } }
+		.d {
+			if app.roundness < 1 { app.roundness += 0.05 }
+		}
+		.c {
+			if app.roundness > 0 { app.roundness -= 0.05 }
+		}
 		.f { app.thick++ }
-		.v { if app.thick > 1 { app.thick-- } }
+		.v {
+			if app.thick > 1 { app.thick-- }
+		}
 		.g { app.segments += 2 }
-		.b { if app.segments > 0 { app.segments -= 2 } }
+		.b {
+			if app.segments > 0 { app.segments -= 2 }
+		}
 		._1 { app.fill = !app.fill }
 		._2 { app.lines = !app.lines }
 		._3 { app.rect = !app.rect }

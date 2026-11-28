@@ -37,7 +37,9 @@ fn frame(data voidptr) {
 	app.ctx.draw_grid(10, 1.0, gg.gray)
 	app.ctx.end_3d()
 	app.ctx.draw_text(10, 430, 'Skybox (cubemap shader unavailable in gg) - WASD + mouse to look',
-		size: 10, color: sky_dark)
+		size:  10
+		color: sky_dark
+	)
 	app.ctx.end()
 }
 

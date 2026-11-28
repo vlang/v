@@ -66,7 +66,13 @@ fn frame(data voidptr) {
 		ctx.draw_text(100, 40, 'Dropped files:', size: 20, color: dark_gray)
 		for i, path in app.paths {
 			y := 85 + 40 * i
-			ctx.draw_rect(x: 0, y: f32(y), w: screen_width, h: 40, color: if i % 2 == 0 { light_gray } else { light_gray })
+			ctx.draw_rect(
+				x:     0
+				y:     f32(y)
+				w:     screen_width
+				h:     40
+				color: if i % 2 == 0 { light_gray } else { light_gray }
+			)
 			ctx.draw_text(120, y + 15, path, size: 10, color: gray)
 			if y > screen_height {
 				break

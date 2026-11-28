@@ -6,13 +6,11 @@ module main
 // still demonstrated; glyphs are provided by the configured Japanese TTF.
 import gg
 
-const (
-	text = 'いろはにほへと　ちりぬるを\nわかよたれそ　つねならむ\nうゐのおくやま　けふこえて\nあさきゆめみし　ゑひもせす'
-	raywhite = gg.Color{245, 245, 245, 255}
-	black_c  = gg.Color{0, 0, 0, 255}
-	green_c  = gg.Color{0, 158, 47, 255}
-	gray_c   = gg.Color{130, 130, 130, 255}
-)
+const text = 'いろはにほへと　ちりぬるを\nわかよたれそ　つねならむ\nうゐのおくやま　けふこえて\nあさきゆめみし　ゑひもせす'
+const raywhite = gg.Color{245, 245, 245, 255}
+const black_c = gg.Color{0, 0, 0, 255}
+const green_c = gg.Color{0, 158, 47, 255}
+const gray_c = gg.Color{130, 130, 130, 255}
 
 struct App {
 mut:
@@ -31,7 +29,8 @@ fn on_frame(data voidptr) {
 		size:  20
 		color: green_c
 	)
-	ctx.draw_text(10, 40, 'Total codepoints required for font atlas (duplicates excluded): ${app.unique}',
+	ctx.draw_text(10, 40,
+		'Total codepoints required for font atlas (duplicates excluded): ${app.unique}',
 		size:  20
 		color: green_c
 	)

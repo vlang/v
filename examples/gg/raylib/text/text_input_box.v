@@ -3,21 +3,20 @@ module main
 // raylib [text] example - input box, ported to gg.
 import gg
 
-const (
-	max_chars = 9
-	raywhite  = gg.Color{245, 245, 245, 255}
-	lightgray = gg.Color{200, 200, 200, 255}
-	gray_c    = gg.Color{130, 130, 130, 255}
-	darkgray  = gg.Color{80, 80, 80, 255}
-	red_c     = gg.Color{230, 41, 55, 255}
-	maroon    = gg.Color{190, 33, 55, 255}
-)
+const max_chars = 9
+const raywhite = gg.Color{245, 245, 245, 255}
+const lightgray = gg.Color{200, 200, 200, 255}
+const gray_c = gg.Color{130, 130, 130, 255}
+const darkgray = gg.Color{80, 80, 80, 255}
+const red_c = gg.Color{230, 41, 55, 255}
+const maroon = gg.Color{190, 33, 55, 255}
 
 struct App {
 mut:
 	ctx     &gg.Context = unsafe { nil }
 	name    string
-	mx, my  f32
+	mx      f32
+	my      f32
 	on_text bool
 	frames  int
 }

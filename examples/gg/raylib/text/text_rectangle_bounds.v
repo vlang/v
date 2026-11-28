@@ -5,25 +5,26 @@ module main
 // splitting on words and measuring with ctx.text_width.
 import gg
 
-const (
-	text = "Text cannot escape\tthis container\t...word wrap also works when active so here's a long text for testing.\n\nLorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Nec ullamcorper sit amet risus nullam eget felis eget."
-	raywhite = gg.Color{245, 245, 245, 255}
-	gray_c   = gg.Color{130, 130, 130, 255}
-	black_c  = gg.Color{0, 0, 0, 255}
-	maroon   = gg.Color{190, 33, 55, 255}
-	maroon_t = gg.Color{190, 33, 55, 102}
-	red_c    = gg.Color{230, 41, 55, 255}
-)
+const text = "Text cannot escape\tthis container\t...word wrap also works when active so here's a long text for testing.\n\nLorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Nec ullamcorper sit amet risus nullam eget felis eget."
+const raywhite = gg.Color{245, 245, 245, 255}
+const gray_c = gg.Color{130, 130, 130, 255}
+const black_c = gg.Color{0, 0, 0, 255}
+const maroon = gg.Color{190, 33, 55, 255}
+const maroon_t = gg.Color{190, 33, 55, 102}
+const red_c = gg.Color{230, 41, 55, 255}
 
 struct App {
 mut:
-	ctx      &gg.Context = unsafe { nil }
-	x, y     f32 = 25, 25
-	w, h     f32
+	ctx       &gg.Context = unsafe { nil }
+	x         f32
+	y         f32
+	w         f32
+	h         f32
 	word_wrap bool = true
-	resizing bool
-	last_x, last_y f32
-	col      gg.Color = maroon
+	resizing  bool
+	last_x    f32
+	last_y    f32
+	col       gg.Color = maroon
 }
 
 fn draw_boxed(ctx &gg.Context, x f32, y f32, w f32, h f32, wrap bool) {
@@ -73,7 +74,10 @@ fn on_frame(data voidptr) {
 		ctx.draw_text(447, bottom - 61, 'OFF', size: 20, color: black_c)
 	}
 	ctx.draw_text(218, bottom - 32, 'Press [SPACE] to toggle word wrap', size: 20, color: gray_c)
-	ctx.draw_text(155, bottom + 16, 'Click hold & drag the    to resize the container', size: 20, color: raywhite)
+	ctx.draw_text(155, bottom + 16, 'Click hold & drag the    to resize the container',
+		size:  20
+		color: raywhite
+	)
 	ctx.end()
 }
 
@@ -83,8 +87,8 @@ fn on_event(e &gg.Event, data voidptr) {
 		app.word_wrap = !app.word_wrap
 	}
 	mx, my := f32(e.mouse_x), f32(e.mouse_y)
-	if e.typ == .mouse_down && e.mouse_button == .left && mx >= app.x + app.w - 17 &&
-		mx <= app.x + app.w && my >= app.y + app.h - 17 && my <= app.y + app.h {
+	if e.typ == .mouse_down && e.mouse_button == .left && mx >= app.x + app.w - 17
+		&& mx <= app.x + app.w && my >= app.y + app.h - 17 && my <= app.y + app.h {
 		app.resizing = true
 	}
 	if e.typ == .mouse_up && e.mouse_button == .left { app.resizing = false }
@@ -96,7 +100,9 @@ fn on_update(dt f32, data voidptr) {
 	mx, my := f32(app.ctx.mouse_pos_x), f32(app.ctx.mouse_pos_y)
 	if mx >= app.x && mx <= app.x + app.w && my >= app.y && my <= app.y + app.h {
 		app.col = maroon_t
-	} else if !app.resizing { app.col = maroon }
+	} else if !app.resizing {
+		app.col = maroon
+	}
 	if app.resizing {
 		app.w += mx - app.last_x
 		app.h += my - app.last_y

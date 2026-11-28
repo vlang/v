@@ -11,9 +11,9 @@ const bc_gray = gg.Color{128, 128, 128, 255}
 const bc_darkgray = gg.Color{80, 80, 80, 255}
 
 fn boxes_overlap(a_center gg.Vec3, a_size gg.Vec3, b_center gg.Vec3, b_size gg.Vec3) bool {
-	return math.abs(a_center.x - b_center.x) * 2 < (a_size.x + b_size.x) &&
-		math.abs(a_center.y - b_center.y) * 2 < (a_size.y + b_size.y) &&
-		math.abs(a_center.z - b_center.z) * 2 < (a_size.z + b_size.z)
+	return math.abs(a_center.x - b_center.x) * 2 < (a_size.x + b_size.x)
+		&& math.abs(a_center.y - b_center.y) * 2 < (a_size.y + b_size.y)
+		&& math.abs(a_center.z - b_center.z) * 2 < (a_size.z + b_size.z)
 }
 
 fn box_sphere(center gg.Vec3, size gg.Vec3, sphere gg.Vec3, radius f32) bool {
@@ -35,7 +35,7 @@ mut:
 	enemy_box     gg.Vec3 = gg.Vec3{-4, 1, 0}
 	enemy_size    gg.Vec3 = gg.Vec3{2, 2, 2}
 	enemy_sphere  gg.Vec3 = gg.Vec3{4, 0, 0}
-	sphere_radius f32 = 1.5
+	sphere_radius f32     = 1.5
 	collision     bool
 }
 
@@ -60,8 +60,8 @@ fn frame(data voidptr) {
 	} else if app.ctx.pressed_keys[gg.KeyCode.up] {
 		app.player.z -= 0.2
 	}
-	app.collision = boxes_overlap(app.player, app.player_size, app.enemy_box, app.enemy_size) ||
-		box_sphere(app.player, app.player_size, app.enemy_sphere, app.sphere_radius)
+	app.collision = boxes_overlap(app.player, app.player_size, app.enemy_box, app.enemy_size)
+		|| box_sphere(app.player, app.player_size, app.enemy_sphere, app.sphere_radius)
 	player_color := if app.collision { gg.red } else { gg.green }
 
 	app.ctx.begin()

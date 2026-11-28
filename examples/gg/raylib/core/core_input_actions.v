@@ -117,7 +117,13 @@ fn frame(data voidptr) {
 	app := unsafe { &App(data) }
 	ctx := app.gg
 	ctx.begin()
-	ctx.draw_rect(x: app.pos.x, y: app.pos.y, w: app.size.x, h: app.size.y, color: if app.fire_up { blue } else { red })
+	ctx.draw_rect(
+		x:     app.pos.x
+		y:     app.pos.y
+		w:     app.size.x
+		h:     app.size.y
+		color: if app.fire_up { blue } else { red }
+	)
 	ctx.draw_text(10, 10, if app.default_set {
 		'Current input set: WASD (default)'
 	} else {

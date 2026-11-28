@@ -6,20 +6,18 @@ module main
 // SDF-specific atlas view and shader toggle are represented as text labels only.
 import gg
 
-const (
-	raywhite = gg.Color{245, 245, 245, 255}
-	black_c  = gg.Color{0, 0, 0, 255}
-	red_c    = gg.Color{230, 41, 55, 255}
-	gray_c   = gg.Color{130, 130, 130, 255}
-	darkgray = gg.Color{80, 80, 80, 255}
-	maroon   = gg.Color{190, 33, 55, 255}
-	msg = 'Signed Distance Fields'
-)
+const raywhite = gg.Color{245, 245, 245, 255}
+const black_c = gg.Color{0, 0, 0, 255}
+const red_c = gg.Color{230, 41, 55, 255}
+const gray_c = gg.Color{130, 130, 130, 255}
+const darkgray = gg.Color{80, 80, 80, 255}
+const maroon = gg.Color{190, 33, 55, 255}
+const msg = 'Signed Distance Fields'
 
 struct App {
 mut:
-	ctx      &gg.Context = unsafe { nil }
-	font_size f32 = 16
+	ctx       &gg.Context = unsafe { nil }
+	font_size f32         = 16
 	sdf       bool
 }
 

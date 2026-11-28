@@ -49,7 +49,9 @@ fn frame(data voidptr) {
 	app.ctx.end_3d()
 	app.ctx.draw_text(10, 10, 'animation: ${app.anim}', size: 20, color: db_darkgray)
 	app.ctx.draw_text(10, 40, 'direction frame: ${app.dir:.0f} (source rect unavailable)',
-		size: 20, color: db_darkgray)
+		size:  20
+		color: db_darkgray
+	)
 	app.ctx.end()
 }
 

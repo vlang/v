@@ -6,31 +6,28 @@ module main
 // kept as a visual control.
 import gg
 
-const (
-	raywhite = gg.Color{245, 245, 245, 255}
-	maroon   = gg.Color{190, 33, 55, 255}
-	darkgray = gg.Color{80, 80, 80, 255}
-	blue_c   = gg.Color{0, 121, 241, 255}
-	lime     = gg.Color{1, 222, 38, 255}
-	gray_c   = gg.Color{130, 130, 130, 255}
-	black_c  = gg.Color{0, 0, 0, 255}
-	red_c    = gg.Color{230, 41, 55, 255}
-
-	lines = [
-		'> English: Hello World!',
-		'> Español: Hola mundo!',
-		'> Ελληνικά: Γειά σου κόσμε!',
-		'> Русский: Привет мир!',
-		'> 中文: 你好世界!',
-		'> 日本語: こんにちは世界!',
-	]!
-	range_names = ['ASCII', 'EUROPEAN', 'GREEK', 'CYRILLIC', 'CJK']!
-)
+const raywhite = gg.Color{245, 245, 245, 255}
+const maroon = gg.Color{190, 33, 55, 255}
+const darkgray = gg.Color{80, 80, 80, 255}
+const blue_c = gg.Color{0, 121, 241, 255}
+const lime = gg.Color{1, 222, 38, 255}
+const gray_c = gg.Color{130, 130, 130, 255}
+const black_c = gg.Color{0, 0, 0, 255}
+const red_c = gg.Color{230, 41, 55, 255}
+const lines = [
+	'> English: Hello World!',
+	'> Español: Hola mundo!',
+	'> Ελληνικά: Γειά σου κόσμε!',
+	'> Русский: Привет мир!',
+	'> 中文: 你好世界!',
+	'> 日本語: こんにちは世界!',
+]!
+const range_names = ['ASCII', 'EUROPEAN', 'GREEK', 'CYRILLIC', 'CJK']!
 
 struct App {
 mut:
-	ctx     &gg.Context = unsafe { nil }
-	range   int
+	ctx   &gg.Context = unsafe { nil }
+	range int
 }
 
 fn on_frame(data voidptr) {
@@ -46,8 +43,10 @@ fn on_frame(data voidptr) {
 	ctx.draw_rect_empty(400, 16, 380, 380, red_c)
 	ctx.draw_text(20, 380, 'ATLAS SIZE: 512x512 px', size: 20, color: blue_c)
 	ctx.draw_text(20, 410, 'RANGE: ${range_names[app.range]}', size: 20, color: lime)
-	ctx.draw_text(ctx.width - 300, ctx.height - 20,
-		'Font: Noto Sans TC. License: SIL OFL 1.1', size: 10, color: gray_c)
+	ctx.draw_text(ctx.width - 300, ctx.height - 20, 'Font: Noto Sans TC. License: SIL OFL 1.1',
+		size:  10
+		color: gray_c
+	)
 	ctx.end()
 }
 

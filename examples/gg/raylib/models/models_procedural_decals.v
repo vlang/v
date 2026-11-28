@@ -41,7 +41,7 @@ fn init(data voidptr) {
 		fovy:     45
 	}
 	app.mesh = gg.gen_mesh_torus(gg.Vec3{}, 1.8, 0.8, 32, 16)
-	app.model = gg.Model3D{mesh: &app.mesh}
+	app.model = gg.Model3D{ mesh: &app.mesh }
 
 	mut pixels := []u8{len: 512 * 512 * 4}
 	light := gg.Color{211, 211, 211, 255}
@@ -58,7 +58,7 @@ fn init(data voidptr) {
 			}
 		}
 	}
-	app.checker = gg.Image{width: 512, height: 512, nr_channels: 4, ok: true, data: pixels.data}
+	app.checker = gg.Image{ width: 512, height: 512, nr_channels: 4, ok: true, data: pixels.data }
 	_ = cache_img(app.ctx, app.checker)
 	app.model.material.texture = &app.checker
 }
@@ -71,7 +71,7 @@ fn frame(data voidptr) {
 	ray := gg.screen_to_world_ray(f32(app.ctx.mouse_pos_x), f32(app.ctx.mouse_pos_y), app.cam, 800, 450)
 	hit := gg.ray_mesh(ray, app.mesh, gg.Vec3{}, gg.Vec3{}, 1.0)
 	if hit.hit && app.ctx.mouse_buttons.has(.left) && app.decals.len < 256 {
-		app.decals << Decal{pos: hit.point}
+		app.decals << Decal{ pos: hit.point }
 	}
 	if app.ctx.mouse_buttons.has(.left) && f32(app.ctx.mouse_pos_y) > 370 && f32(app.ctx.mouse_pos_x) < 230 {
 		app.decals.clear()
@@ -98,10 +98,16 @@ fn frame(data voidptr) {
 	app.ctx.draw_grid(10, 1.0, gg.gray)
 	app.ctx.end_3d()
 	app.ctx.draw_text(520, 10, 'Vertices / Triangles', size: 10, color: pd_lime)
-	app.ctx.draw_text(520, 25, 'Decals: ${app.decals.len} (clip unavailable)', size: 10, color: pd_lime)
+	app.ctx.draw_text(520, 25, 'Decals: ${app.decals.len} (clip unavailable)',
+		size:  10
+		color: pd_lime
+	)
 	app.ctx.draw_text(10, 380, 'Hide Model', size: 14, color: pd_lime)
 	app.ctx.draw_text(120, 380, 'Clear Decals', size: 14, color: pd_lime)
-	app.ctx.draw_text(10, 430, 'Left click: place decal | Right drag: orbit', size: 10, color: gg.gray)
+	app.ctx.draw_text(10, 430, 'Left click: place decal | Right drag: orbit',
+		size:  10
+		color: gg.gray
+	)
 	app.ctx.end()
 }
 

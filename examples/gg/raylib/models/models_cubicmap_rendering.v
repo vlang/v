@@ -21,14 +21,14 @@ fn img_pixel(img &gg.Image, x int, y int) gg.Color {
 
 struct App {
 mut:
-	ctx        &gg.Context = unsafe { nil }
-	cam        gg.Camera3D
-	map_img    gg.Image
-	atlas      gg.Image
-	mesh       gg.Mesh3D
-	model      gg.Model3D
-	map_pos    gg.Vec3 = gg.Vec3{-16, 0, -8}
-	pause      bool
+	ctx     &gg.Context = unsafe { nil }
+	cam     gg.Camera3D
+	map_img gg.Image
+	atlas   gg.Image
+	mesh    gg.Mesh3D
+	model   gg.Model3D
+	map_pos gg.Vec3 = gg.Vec3{-16, 0, -8}
+	pause   bool
 }
 
 fn init(data voidptr) {
@@ -44,11 +44,15 @@ fn init(data voidptr) {
 		mut cells := []u8{len: app.map_img.width * app.map_img.height}
 		for y in 0 .. app.map_img.height {
 			for x in 0 .. app.map_img.width {
-				cells[y * app.map_img.width + x] = if img_pixel(&app.map_img, x, y).r > 128 { 1 } else { 0 }
+				cells[y * app.map_img.width + x] = if img_pixel(&app.map_img, x, y).r > 128 {
+					1
+				} else {
+					0
+				}
 			}
 		}
 		app.mesh = gg.gen_mesh_cubicmap(cells, app.map_img.width, app.map_img.height, 1.0)
-		app.model = gg.Model3D{mesh: &app.mesh, pos: app.map_pos}
+		app.model = gg.Model3D{ mesh: &app.mesh, pos: app.map_pos }
 		app.model.material.texture = &app.atlas
 	}
 }

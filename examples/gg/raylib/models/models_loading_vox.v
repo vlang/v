@@ -54,7 +54,9 @@ fn frame(data voidptr) {
 	app.ctx.draw_text(20, 50, '- MOUSE LEFT BUTTON: CYCLE VOX MODELS', size: 10, color: vox_blue)
 	app.ctx.draw_text(20, 70, '- VOX loading unavailable in gg', size: 10, color: vox_blue)
 	app.ctx.draw_text(10, 10, 'VOX model file (placeholder): ${app.names[app.current]}',
-		size: 20, color: vox_gray())
+		size:  20
+		color: vox_gray()
+	)
 	app.ctx.end()
 }
 

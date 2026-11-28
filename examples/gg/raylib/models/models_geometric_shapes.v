@@ -18,9 +18,9 @@ const gs_lime = gg.Color{0, 255, 0, 255}
 
 struct App {
 mut:
-	ctx      &gg.Context = unsafe { nil }
-	cam      gg.Camera3D
-	cone     gg.Mesh3D
+	ctx  &gg.Context = unsafe { nil }
+	cam  gg.Camera3D
+	cone gg.Mesh3D
 }
 
 fn init(data voidptr) {

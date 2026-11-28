@@ -13,12 +13,12 @@ const ss_maroon = gg.Color{128, 0, 0, 255}
 
 struct App {
 mut:
-	ctx              &gg.Context = unsafe { nil }
-	cam              gg.Camera3D
-	earth_rot        f32
-	earth_orbit_rot  f32
-	moon_rot         f32
-	moon_orbit_rot   f32
+	ctx             &gg.Context = unsafe { nil }
+	cam             gg.Camera3D
+	earth_rot       f32
+	earth_orbit_rot f32
+	moon_rot        f32
+	moon_orbit_rot  f32
 }
 
 fn init(data voidptr) {

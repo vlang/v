@@ -31,7 +31,7 @@ fn init(data voidptr) {
 		fovy:     45
 	}
 	app.mesh = gg.gen_mesh_cube(gg.Vec3{1, 1, 1})
-	app.model = gg.Model3D{mesh: &app.mesh}
+	app.model = gg.Model3D{ mesh: &app.mesh }
 	app.texture = app.ctx.create_image('resources/cubicmap_atlas.png') or { gg.Image{} }
 	if app.texture.data != unsafe { nil } {
 		app.crop = gg.image_crop(&app.texture, 0, app.texture.height / 2, app.texture.width / 2,

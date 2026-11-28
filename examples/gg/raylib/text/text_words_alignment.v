@@ -4,24 +4,31 @@ module main
 import gg
 import time
 
-const (
-	darkblue  = gg.Color{0, 82, 172, 255}
-	blue_c    = gg.Color{0, 121, 241, 255}
-	lightgray = gg.Color{200, 200, 200, 255}
-	raywhite  = gg.Color{245, 245, 245, 255}
-	h_names = ['Left', 'Centre', 'Right']!
-	v_names = ['Top', 'Middle', 'Bottom']!
-	words = [
-		'raylib', 'is', 'a', 'simple', 'and', 'easy-to-use', 'library', 'to', 'enjoy',
-		'videogames', 'programming',
-	]!
-)
+const darkblue = gg.Color{0, 82, 172, 255}
+const blue_c = gg.Color{0, 121, 241, 255}
+const lightgray = gg.Color{200, 200, 200, 255}
+const raywhite = gg.Color{245, 245, 245, 255}
+const h_names = ['Left', 'Centre', 'Right']!
+const v_names = ['Top', 'Middle', 'Bottom']!
+const words = [
+	'raylib',
+	'is',
+	'a',
+	'simple',
+	'and',
+	'easy-to-use',
+	'library',
+	'to',
+	'enjoy',
+	'videogames',
+	'programming',
+]!
 
 struct App {
 mut:
-	ctx    &gg.Context = unsafe { nil }
-	h_align int = 1
-	v_align int = 1
+	ctx     &gg.Context = unsafe { nil }
+	h_align int         = 1
+	v_align int         = 1
 	start   i64
 }
 
@@ -33,7 +40,8 @@ fn on_frame(data voidptr) {
 		size:  20
 		color: lightgray
 	)
-	ctx.draw_text(20, 40, 'Alignment: Horizontal = ${h_names[app.h_align]}, Vertical = ${v_names[app.v_align]}',
+	ctx.draw_text(20, 40,
+		'Alignment: Horizontal = ${h_names[app.h_align]}, Vertical = ${v_names[app.v_align]}',
 		size:  20
 		color: lightgray
 	)
@@ -54,10 +62,18 @@ fn on_event(e &gg.Event, data voidptr) {
 	mut app := unsafe { &App(data) }
 	if e.typ != .key_down { return }
 	match e.key_code {
-		.left { if app.h_align > 0 { app.h_align-- } }
-		.right { if app.h_align < 2 { app.h_align++ } }
-		.up { if app.v_align > 0 { app.v_align-- } }
-		.down { if app.v_align < 2 { app.v_align++ } }
+		.left {
+			if app.h_align > 0 { app.h_align-- }
+		}
+		.right {
+			if app.h_align < 2 { app.h_align++ }
+		}
+		.up {
+			if app.v_align > 0 { app.v_align-- }
+		}
+		.down {
+			if app.v_align < 2 { app.v_align++ }
+		}
 		else {}
 	}
 }

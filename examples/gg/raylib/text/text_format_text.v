@@ -3,13 +3,11 @@ module main
 // raylib [text] example - format text, ported to gg.
 import gg
 
-const (
-	raywhite = gg.Color{245, 245, 245, 255}
-	red_c    = gg.Color{230, 41, 55, 255}
-	green_c  = gg.Color{0, 158, 47, 255}
-	blue_c   = gg.Color{0, 121, 241, 255}
-	black_c  = gg.Color{0, 0, 0, 255}
-)
+const raywhite = gg.Color{245, 245, 245, 255}
+const red_c = gg.Color{230, 41, 55, 255}
+const green_c = gg.Color{0, 158, 47, 255}
+const blue_c = gg.Color{0, 121, 241, 255}
+const black_c = gg.Color{0, 0, 0, 255}
 
 struct App {
 mut:

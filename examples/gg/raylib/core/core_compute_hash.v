@@ -102,7 +102,13 @@ fn frame(data voidptr) {
 	ctx := app.gg
 	ctx.begin()
 	ctx.draw_text(40, 26, 'INPUT DATA (TEXT):', size: 20, color: black)
-	ctx.draw_rect(x: 40, y: 64, w: 720, h: 32, color: if app.editing { light_gray } else { gg.white })
+	ctx.draw_rect(
+		x:     40
+		y:     64
+		w:     720
+		h:     32
+		color: if app.editing { light_gray } else { gg.white }
+	)
 	ctx.draw_rect_empty(40, 64, 720, 32, gray)
 	ctx.draw_text(46, 70, app.input + (if app.editing { '_' } else { '' }),
 		size:  10

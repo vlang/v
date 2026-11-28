@@ -30,7 +30,7 @@ fn init(data voidptr) {
 		fovy:     45
 	}
 	app.mesh = gg.gen_mesh_cube(gg.Vec3{1, 1, 1})
-	app.model = gg.Model3D{mesh: &app.mesh}
+	app.model = gg.Model3D{ mesh: &app.mesh }
 	app.model.material.color = bv_beige
 	for x in 0 .. world_size {
 		for y in 0 .. world_size {

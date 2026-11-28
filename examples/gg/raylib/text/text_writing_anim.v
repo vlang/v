@@ -3,12 +3,10 @@ module main
 // raylib [text] example - writing anim, ported to gg.
 import gg
 
-const (
-	msg = 'This sample illustrates a text writing\nanimation effect! Check it out! ;)'
-	raywhite = gg.Color{245, 245, 245, 255}
-	maroon   = gg.Color{190, 33, 55, 255}
-	lightgray = gg.Color{200, 200, 200, 255}
-)
+const msg = 'This sample illustrates a text writing\nanimation effect! Check it out! ;)'
+const raywhite = gg.Color{245, 245, 245, 255}
+const maroon = gg.Color{190, 33, 55, 255}
+const lightgray = gg.Color{200, 200, 200, 255}
 
 struct App {
 mut:

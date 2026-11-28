@@ -6,14 +6,12 @@ module main
 // this example; if missing, gg falls back to the system font.
 import gg
 
-const (
-	raywhite  = gg.Color{245, 245, 245, 255}
-	lightgray = gg.Color{200, 200, 200, 255}
-	gray_c    = gg.Color{130, 130, 130, 255}
-	maroon    = gg.Color{190, 33, 55, 255}
-	lime      = gg.Color{1, 222, 38, 255}
-	msg = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHI\nJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklm\nnopqrstuvwxyz{|}~¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒ\nÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö\n÷øùúûüýþÿ"
-)
+const raywhite = gg.Color{245, 245, 245, 255}
+const lightgray = gg.Color{200, 200, 200, 255}
+const gray_c = gg.Color{130, 130, 130, 255}
+const maroon = gg.Color{190, 33, 55, 255}
+const lime = gg.Color{1, 222, 38, 255}
+const msg = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHI\nJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklm\nnopqrstuvwxyz{|}~¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒ\nÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö\n÷øùúûüýþÿ'
 
 struct App {
 mut:
