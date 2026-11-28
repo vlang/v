@@ -1231,6 +1231,13 @@ pub fn chdir(path string) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			e := vlibc_chdir(path)
+			if e != .enoerror {
+				return error_with_code('chdir failed: ${e}', int(e))
+			}
+			return
+		}
 		$if windows {
 			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
 			w_path := path.to_wide()
@@ -1254,6 +1261,12 @@ pub fn getwd() string {
 		$if linux && freestanding {
 			wd, e := vlibc_getcwd()
 			return if e == .enoerror { wd } else { '' }
+		} $else {
+			s, e := vlibc_getcwd()
+			if e != .enoerror {
+				return ''
+			}
+			return s
 		}
 	}
 	unsafe {
