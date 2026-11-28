@@ -15482,7 +15482,6 @@ pub fn run(args []string) {
 	} else {
 		// C backend (default)
 		if msg := unsupported_closure_target_error(a, used_fns, user_files, prefs.target) {
-			clear_macos_v3_compiler_error_fallback(macos_v3_fallback_file)
 			eprintln(msg)
 			exit(1)
 		}
