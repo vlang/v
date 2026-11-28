@@ -12343,6 +12343,14 @@ fn (mut tc TypeChecker) ownership_mark_borrow_from_call_return(lhs_name string, 
 			continue
 		}
 		borrower_source += arg.source_suffix
+		if tc.ownership_return_source_is_pointer_field(arg.arg_id, arg.source_suffix) {
+			// The result copies a reference held in a field. It shares that field's
+			// loans; the receiver's own storage is not borrowed.
+			if tc.ownership_alias_storage(lhs_name, borrower_source, pos, true) {
+				marked = true
+			}
+			continue
+		}
 		if !tc.ownership_storage_participates(borrower_source) {
 			continue
 		}
@@ -12365,6 +12373,20 @@ fn (mut tc TypeChecker) ownership_mark_borrow_from_call_return(lhs_name string, 
 		state.owned_var_types.delete(lhs_name)
 	}
 	return marked
+}
+
+// ownership_return_source_is_pointer_field reports whether `suffix` below the
+// argument names a pointer stored in a field. The pointee is not part of the
+// argument's storage unless a custom destructor owns it.
+fn (mut tc TypeChecker) ownership_return_source_is_pointer_field(arg_id flat.NodeId, suffix string) bool {
+	if suffix.len == 0 || !suffix.starts_with('.') {
+		return false
+	}
+	root := unwrap_all_pointers(unalias_type(tc.resolve_type(arg_id)))
+	projected := tc.returned_receiver_projection_type_with_boundary(root, suffix, true) or {
+		return false
+	}
+	return projected is Pointer
 }
 
 fn (mut tc TypeChecker) ownership_mark_return_argument_loan(lhs_name string, arg_id flat.NodeId, suffix string, pos flat.NodeId, is_mut bool) bool {

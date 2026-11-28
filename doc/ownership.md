@@ -229,6 +229,9 @@ inside the copied elements still borrow their original owners and cannot outlive
 
 Mutable receiver methods can return a reference to their receiver in ownership mode.
 The returned reference borrows the caller's value; the value must remain alive while it is used.
+A method that returns the reference stored in a pointer field, such as `return p.root`, does
+not borrow the receiver itself. The result keeps the loans of that field, so it can outlive
+the receiver when the field points to heap data, but not when it points to a local value.
 
 A reference returned through a receiver call or an addressed range remains tied to its source
 storage and cannot escape the ownership scope of a local value. Caller-backed mutable parameters

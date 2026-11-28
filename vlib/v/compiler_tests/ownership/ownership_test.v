@@ -7026,3 +7026,89 @@ fn main() {
 ')
 	assert res.exit_code == 0, res.output
 }
+
+fn test_ownership_returned_pointer_field_shares_the_field_loans() {
+	v3_bin := ownership_compiler
+	module_code := '
+module holder
+
+pub struct Root {
+pub mut:
+	n int
+}
+
+pub struct Holder {
+mut:
+	tokens []string
+	inline Root
+pub mut:
+	root &Root = unsafe { nil }
+}
+
+pub fn new_holder() Holder {
+	return Holder{
+		root: &Root{
+			n: 1
+		}
+	}
+}
+
+pub fn (mut h Holder) get() &Root {
+	return h.root
+}
+
+pub fn (mut h Holder) inline_ref() &Root {
+	return &h.inline
+}
+'
+	accepted := run_ownership_check_with_module(v3_bin, 'returned_pointer_field_heap', r'
+module main
+
+import holder
+
+struct Doc {
+	root &holder.Root = unsafe { nil }
+}
+
+fn parse() Doc {
+	mut h := holder.new_holder()
+	root := h.get()
+	return Doc{
+		root: root
+	}
+}
+
+fn main() {
+	assert parse().root.n == 1
+}
+',
+		'holder', module_code)
+	assert accepted.exit_code == 0, accepted.output
+	for name, body in {
+		'returned_pointer_field_local':  'mut root := holder.Root{}
+	mut h := holder.Holder{
+		root: &root
+	}
+	r := h.get()
+	return r'
+		'returned_inline_field_address': 'mut h := holder.new_holder()
+	r := h.inline_ref()
+	return r'
+	} {
+		rejected := run_ownership_check_with_module(v3_bin, name, 'module main
+
+import holder
+
+fn escape() &holder.Root {
+	${body}
+}
+
+fn main() {
+	_ = escape()
+}
+',
+			'holder', module_code)
+		assert rejected.exit_code != 0, name
+		assert rejected.output.contains('cannot return a reference to local storage'), rejected.output
+	}
+}
