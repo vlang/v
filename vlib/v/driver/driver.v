@@ -8684,8 +8684,12 @@ fn record_v3_cached_source_digests(mut cache_state V3ModuleCacheState, source_di
 	}
 }
 
+fn is_native_ssa_backend(backend string) bool {
+	return backend in ['arm64', 'amd64']
+}
+
 fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Preferences, is_test_command bool, is_checker_fixture bool) bool {
-	if prefs.backend !in ['c', 'arm64'] {
+	if prefs.backend != 'c' && !is_native_ssa_backend(prefs.backend) {
 		return false
 	}
 	if prefs.output_cross_c || prefs.target.os !in ['macos', 'linux', 'freebsd', 'openbsd', 'netbsd',
@@ -8695,7 +8699,7 @@ fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Pref
 		|| is_v3_test_file(input_file, prefs.backend, prefs.target) {
 		return false
 	}
-	if prefs.backend == 'arm64' && (prefs.target.os !in ['macos', 'linux']
+	if is_native_ssa_backend(prefs.backend) && (prefs.target.os !in ['macos', 'linux']
 		|| prefs.is_shared || prefs.is_livemain || prefs.is_liveshared || prefs.hot_fn.len > 0
 		|| prefs.user_defines.any(it in ['gcboehm', 'noprintln', 'noeprintln',
 			'builtin_print_use_fprintf', 'race', 'trace_calls', 'track_heap'])) {
@@ -11751,9 +11755,10 @@ pub fn run(args []string) {
 	// A program that only prints literals needs a fraction of builtin, which is
 	// parsed for it each time. The cached builtin is ready without that. A debug or
 	// coverage build also needs the backtrace printer and what it calls.
+	native_ssa_backend := is_native_ssa_backend(backend)
 	minimal_literal_output := file_list.len == 0 && !is_prof && !is_trace_calls && !no_skip_unused
 		&& !is_debug && coverage_dir.len == 0
-		&& (backend != 'arm64' || (!is_o && !is_shared && !race))
+		&& (!native_ssa_backend || (!is_o && !is_shared && !race))
 		&& input_uses_minimal_literal_output_builtin(input_file, prefs, is_test_command, is_checker_fixture)
 	mut noalloc_modes := []string{}
 	if ownership_mode || 'ownership' in prefs.user_defines {
@@ -12027,7 +12032,7 @@ pub fn run(args []string) {
 	if no_builtin {
 		builtin_files = []
 	}
-	if minimal_literal_output && (target.os == 'macos' || backend == 'arm64') {
+	if minimal_literal_output && (target.os == 'macos' || native_ssa_backend) {
 		builtin_files = builtin_files.filter(is_minimal_literal_output_builtin_file(it))
 	}
 	bundle_sources := builtin_bundle_source_files(mut p.a, prefs, builtin_files)
@@ -12208,7 +12213,7 @@ pub fn run(args []string) {
 	if !prepared_imports.ready {
 		a.user_code_start = a.nodes.len
 	}
-	if minimal_literal_output && (target.os == 'macos' || backend == 'arm64') {
+	if minimal_literal_output && (target.os == 'macos' || native_ssa_backend) {
 		suppress_minimal_literal_output_builtin_imports(mut a)
 	}
 
@@ -13142,7 +13147,7 @@ pub fn run(args []string) {
 			pre_tc.diagnostic_files = map[string]bool{}
 		}
 		set_diagnostic_files_judged(mut pre_tc, user_files, mut pre_tc_file_ownership)
-		// C and eligible ARM64 builds have a dedicated literal-output path.
+		// C and eligible native SSA builds have a dedicated literal-output path.
 		// Other native builds need the ordinary builtin dependency set.
 		// MSVC's regular runtime demangles backtraces with string slices, which only
 		// become `string.substr` calls after markused. Proven Windows ASCII output
@@ -13154,7 +13159,7 @@ pub fn run(args []string) {
 		// serve every other program.
 		trivial_literal_output = !prefs.output_cross_c && !is_trace_calls && !no_skip_unused
 			&& !is_debug && coverage_dir.len == 0
-			&& backend != 'amd64' && (backend != 'arm64' || minimal_literal_output)
+			&& (!native_ssa_backend || minimal_literal_output)
 			&& test_files.len == 0 && !is_checker_fixture
 			&& (effective_c_compiler != 'msvc' || (target.os == 'windows' && minimal_literal_output))
 			&& !cache_state.manager.enabled
@@ -13645,13 +13650,14 @@ pub fn run(args []string) {
 			prepared_transform_threads << spawn transform.prepare_selfhost_transform(a, &pre_tc, true)
 		}
 		// A convergence pass below re-runs reachability after checking more
-		// library bodies; it reuses the first pass's declaration indexes when the
-		// declarations are unchanged. Both passes copy their results out of
+		// library bodies, and a build with the module cache marks again for the
+		// cached modules; both reuse the first pass's declaration indexes when the
+		// declarations are unchanged. All passes copy their results out of
 		// their arenas before the cache is released. The cache itself must live
 		// in this arena, outside the first pass's disposable one.
 		mut markused_decls := &markused.MarkusedDeclCache(unsafe { nil })
-		if skip_library_bodies && scope_prealloc_markused && !generic_cache_hit
-			&& !library_body_frontiers {
+		if (skip_library_bodies || cache_state.manager.enabled) && scope_prealloc_markused
+			&& !generic_cache_hit && !library_body_frontiers {
 			markused_decls = markused.new_markused_decl_cache()
 		}
 		mut markused_scope := unsafe { nil }
@@ -13669,9 +13675,11 @@ pub fn run(args []string) {
 			mu_stage_sw.restart()
 		}
 		// markused gives a program that only prints literals the minimal runtime. A
-		// debug or coverage build emits the backtrace printers anyway, and the slices
-		// and appends in them become runtime calls only after markused.
-		debug_literal_full_runtime := (is_debug || coverage_dir.len > 0)
+		// debug or coverage C build emits the backtrace printers anyway, and the slices
+		// and appends in them become runtime calls only after markused. Native SSA
+		// supplies its own backtrace helpers without those source-runtime dependencies.
+		debug_literal_full_runtime := !native_ssa_backend
+			&& (is_debug || coverage_dir.len > 0)
 			&& markused.is_trivial_literal_output_program(a, pre_tc.diagnostic_files)
 		if no_skip_unused {
 			// Every concrete function is used here, `recover` among them, so that cannot
@@ -13692,6 +13700,9 @@ pub fn run(args []string) {
 			}
 		} else if test_files.len > 0 && backend in ['arm64', 'amd64'] {
 			used_fns, uses_generics = markused.mark_used_for_native_tests_with_generic_usage(a, markused_tc, test_files)
+		} else if test_files.len > 0 && !isnil(markused_decls) {
+			used_fns, uses_generics = markused.mark_used_for_tests_with_generic_usage_cached(a,
+				markused_tc, test_files, markused_decls)
 		} else if test_files.len > 0 {
 			used_fns, uses_generics = markused.mark_used_for_tests_with_generic_usage(a, markused_tc, test_files)
 		} else if is_vsh_input {
@@ -13746,7 +13757,13 @@ pub fn run(args []string) {
 				used_fns = markused.mark_used_for_cache_without_generic_detection(a, markused_tc, test_files, cache_state.source_body_modules)
 			} else {
 				mut cache_uses_generics := false
-				used_fns, cache_uses_generics = markused.mark_used_for_cache_with_generic_usage(a, markused_tc, test_files, cache_state.source_body_modules)
+				if isnil(markused_decls) {
+					used_fns, cache_uses_generics = markused.mark_used_for_cache_with_generic_usage(a,
+						markused_tc, test_files, cache_state.source_body_modules)
+				} else {
+					used_fns, cache_uses_generics = markused.mark_used_for_cache_with_generic_usage_cached(a,
+						markused_tc, test_files, cache_state.source_body_modules, markused_decls)
+				}
 				uses_generics = uses_generics || cache_uses_generics
 			}
 		}
@@ -14698,6 +14715,7 @@ pub fn run(args []string) {
 		}
 		$if !skip_amd64 ?&& !skip_x64 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
+				literal_output:       trivial_literal_output
 				// The optimizer rebuilds use lists once before consuming them.
 				// Incremental tracking is quadratic for large generic functions.
 				track_uses:           false
@@ -18179,9 +18197,14 @@ fn prune_cache_only_function_prototypes(source string, cache_used_fns &map[strin
 		return source
 	}
 	mut out := strings.new_builder(source.len)
-	for line in source.split_into_lines() {
-		trimmed := line.trim_space()
-		if trimmed.ends_with(');') {
+	mut start := 0
+	for start < source.len {
+		end, next := c_source_line_bounds(source, start)
+		// A view of the line: only a prototype is copied to be looked up.
+		line := unsafe { tos(source.str + start, end - start) }
+		start = next
+		if c_source_line_ends_with_call_end(line) {
+			trimmed := line.trim_space()
 			open := trimmed.index_u8(`(`)
 			if open > 0 {
 				fn_name := trimmed[..open].all_after_last(' ').trim_left('*')
@@ -18190,9 +18213,45 @@ fn prune_cache_only_function_prototypes(source string, cache_used_fns &map[strin
 				}
 			}
 		}
-		out.writeln(line)
+		out.write_string(line)
+		out.write_u8(`\n`)
 	}
 	return out.str()
+}
+
+// c_source_line_bounds returns the end of the line of `source` that starts at
+// `start`, and the start of the next line. Lines end at `\n`, `\r\n` and `\r`,
+// as split_into_lines splits them.
+fn c_source_line_bounds(source string, start int) (int, int) {
+	rest := unsafe { tos(source.str + start, source.len - start) }
+	newline := rest.index_u8(`\n`)
+	end := if newline < 0 { source.len } else { start + newline }
+	line := unsafe { tos(source.str + start, end - start) }
+	carriage := line.index_u8(`\r`)
+	if carriage >= 0 {
+		line_end := start + carriage
+		if line_end + 1 < source.len && source[line_end + 1] == `\n` {
+			return line_end, line_end + 2
+		}
+		return line_end, line_end + 1
+	}
+	return end, if newline < 0 { source.len } else { end + 1 }
+}
+
+// c_source_line_last_byte returns the position of the last byte of `line` that is
+// not whitespace, or -1.
+fn c_source_line_last_byte(line string) int {
+	mut last := line.len - 1
+	for last >= 0 && (line[last] == ` ` || (line[last] >= `\t` && line[last] <= `\r`)) {
+		last--
+	}
+	return last
+}
+
+// c_source_line_ends_with_call_end reports whether `line`, trimmed, ends with `);`.
+fn c_source_line_ends_with_call_end(line string) bool {
+	last := c_source_line_last_byte(line)
+	return last >= 1 && line[last] == `;` && line[last - 1] == `)`
 }
 
 // cache_function_reference_counts counts, up to 2, the identifiers of `source` that are
@@ -18201,6 +18260,22 @@ fn prune_cache_only_function_prototypes(source string, cache_used_fns &map[strin
 @[direct_array_access]
 fn cache_function_reference_counts(source string, candidates map[string]bool) map[string]u8 {
 	mut counts := map[string]u8{}
+	// Only a token with the length and the first byte of a candidate is looked up.
+	mut min_len := max_int
+	mut max_len := 0
+	mut first_bytes := [256]bool{}
+	for name, _ in candidates {
+		if name.len == 0 {
+			continue
+		}
+		if name.len < min_len {
+			min_len = name.len
+		}
+		if name.len > max_len {
+			max_len = name.len
+		}
+		first_bytes[name[0]] = true
+	}
 	mut start := -1
 	for i := 0; i <= source.len; i++ {
 		if i < source.len {
@@ -18216,9 +18291,12 @@ fn cache_function_reference_counts(source string, candidates map[string]bool) ma
 		if start < 0 {
 			continue
 		}
-		token := unsafe { tos(source.str + start, i - start) }
-		if candidates[token] && counts[token] < 2 {
-			counts[token]++
+		token_len := i - start
+		if token_len >= min_len && token_len <= max_len && first_bytes[source[start]] {
+			token := unsafe { tos(source.str + start, token_len) }
+			if candidates[token] && counts[token] < 2 {
+				counts[token]++
+			}
 		}
 		start = -1
 	}
@@ -18283,32 +18361,47 @@ fn prune_cached_native_function_prototypes(source string, state &V3ModuleCacheSt
 			}
 		}
 	}
-	lines := source.split_into_lines()
 	mut out := strings.new_builder(source.len)
-	mut i := 0
-	for i < lines.len {
-		line := lines[i]
-		if line.trim_space() == '#ifndef V3CACHE_PROGRAM_UNIT' && i + 2 < lines.len
-			&& lines[i + 2].trim_space() == '#endif' {
-			name := cached_native_function_prototype_name(lines[i + 1])
-			if name.len > 0 {
-				if !declared_functions[name] {
-					out.writeln(lines[i + 1])
+	mut start := 0
+	for start < source.len {
+		end, next := c_source_line_bounds(source, start)
+		// Views of the lines; the source outlives the walk.
+		line := unsafe { tos(source.str + start, end - start) }
+		if next < source.len && line.trim_space() == '#ifndef V3CACHE_PROGRAM_UNIT' {
+			middle_end, middle_next := c_source_line_bounds(source, next)
+			if middle_next < source.len {
+				last_end, last_next := c_source_line_bounds(source, middle_next)
+				last := unsafe { tos(source.str + middle_next, last_end - middle_next) }
+				if last.trim_space() == '#endif' {
+					middle := unsafe { tos(source.str + next, middle_end - next) }
+					name := cached_native_function_prototype_name(middle)
+					if name.len > 0 {
+						if !declared_functions[name] {
+							out.write_string(middle)
+							out.write_u8(`\n`)
+						}
+						start = last_next
+						continue
+					}
 				}
-				i += 3
-				continue
 			}
 		}
 		name := cached_native_function_prototype_name(line)
 		if name.len == 0 || !declared_functions[name] {
-			out.writeln(line)
+			out.write_string(line)
+			out.write_u8(`\n`)
 		}
-		i++
+		start = next
 	}
 	return out.str()
 }
 
 fn cached_native_function_prototype_name(line string) string {
+	// Most lines are not statements; rule them out before trimming a copy.
+	last := c_source_line_last_byte(line)
+	if last < 0 || line[last] != `;` {
+		return ''
+	}
 	clean := line.trim_space()
 	if !clean.ends_with(';') || !clean.contains('(') || clean.starts_with('#') {
 		return ''
