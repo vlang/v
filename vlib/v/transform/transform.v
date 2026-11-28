@@ -18022,7 +18022,16 @@ fn (mut t Transformer) stabilize_transformed_lvalue_for_reuse(id flat.NodeId) fl
 			if node.op != .mul || node.children_count == 0 {
 				return id
 			}
-			child := t.stabilize_transformed_lvalue_component(t.a.child(&node, 0), 'drop_lvalue_pointer')
+			mut pointer := t.a.child(&node, 0)
+			operand := t.a.nodes[int(pointer)]
+			if node.value.len == 0 && operand.kind == .prefix && operand.value == source_mut_pointer_deref_marker
+				&& operand.children_count == 1 {
+				// Spill the mutable parameter's pointer value. The outer dereference
+				// still applies the source-level * to this saved value.
+				pointer = t.make_prefix(.mul, t.a.child(&operand, 0))
+				t.set_node_typ(int(pointer), operand.typ)
+			}
+			child := t.stabilize_transformed_lvalue_component(pointer, 'drop_lvalue_pointer')
 			return t.rebuild_transformed_lvalue(node, [child])
 		}
 		.paren {
@@ -32017,7 +32026,7 @@ fn (t &Transformer) resolve_nonident_expr_type(id flat.NodeId) u32 {
 					}
 				}
 				if node.op == .amp && child.kind == .ident && child.value_text() in t.heaped_amp_locals
-					&& child_type_shape.has(.pointer) {
+					&& child_type_shape.has(.pointer) && !t.has_smartcast(child.value_text()) {
 					// A local moved to the heap is stored as its address: `&a` is that pointer.
 					return child_type_source_id
 				}
