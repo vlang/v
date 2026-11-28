@@ -784,7 +784,10 @@ mut:
 	// preparation arena after canonicalizing the node texts they back. Only the
 	// self-host prepared path collects them, so the helper threads scope their
 	// indexes only when this is set.
-	retain_prescan_scopes   bool
+	retain_prescan_scopes bool
+	// force_borrow_prescan makes the borrow-summary prescan run on helper threads
+	// however small the candidates are, for tests that compare it with the serial pass.
+	force_borrow_prescan    bool
 	prescan_scopes          []voidptr
 	scoped_base_nodes       int = -1
 	scoped_owned_base_nodes map[int]bool
