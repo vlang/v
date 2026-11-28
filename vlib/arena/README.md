@@ -217,4 +217,4 @@ Closure runtime registries, trampoline-page descriptors and lifetime bookkeeping
 use this scope. It does not copy closure captures or extend their lifetimes.
 Reclaim or dispose callbacks while every referenced arena is still alive.
 The separate scoped `-prealloc` mechanism is unchanged by these hooks; module
-`arena` does not support `-prealloc`.
+`arena` uses it as the backing allocator on `-prealloc` builds.
