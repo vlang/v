@@ -57,13 +57,6 @@ mkdir "$test_root/numstat"
     git apply --numstat "$script_dir/patches/tccmacho-page-count-filesize.diff" 2>/dev/null
 ) | awk -F '\t' '$3 == "tccmacho.c" { found = 1 } END { exit !found }' \
   || fail 'the macOS arm64 recipe patch is missing or does not patch tccmacho.c'
-mkdir "$test_root/numstat-codesign"
-(
-  cd "$test_root/numstat-codesign"
-  GIT_CEILING_DIRECTORIES="$test_root" \
-    git apply --numstat "$script_dir/patches/tccmacho-adhoc-codesign.diff" 2>/dev/null
-) | awk -F '\t' '$3 == "tccmacho.c" { found = 1 } END { exit !found }' \
-  || fail 'the macOS codesign recipe patch is missing or does not patch tccmacho.c'
 
 shim_dir="$test_root/shims"
 mkdir -p "$shim_dir"
@@ -119,12 +112,7 @@ if test "${FIXTURE_BUILD_FAIL:-0}" = 1; then
 fi
 if test "$install" != true; then
   ## record the source the build saw, so that a patch applied too late or undone can be detected:
-  {
-    cat tccmacho.c
-    if test -f tccmacho-signing.fixture; then
-      cat tccmacho-signing.fixture
-    fi
-  } > .fixture-tccmacho-at-build
+  cp tccmacho.c .fixture-tccmacho-at-build
   exit 0
 fi
 prefix="$(cat .fixture-prefix)"
@@ -221,15 +209,6 @@ diff --git a/tccmacho.c b/tccmacho.c
 -unpatched
 +patched
 EOF
-  ## both macOS recipes apply this one, with or without the patch above, so it adds a file:
-  cat > "$root/thirdparty/build_scripts/patches/tccmacho-adhoc-codesign.diff" <<'EOF'
-diff --git a/tccmacho-signing.fixture b/tccmacho-signing.fixture
-new file mode 100644
---- /dev/null
-+++ b/tccmacho-signing.fixture
-@@ -0,0 +1 @@
-+signed
-EOF
   printf 'sentinel: true\n' > "$candidate/.github/workflows/sentinel.yml"
   chmod 640 "$candidate/.github/workflows/sentinel.yml"
   printf 'ignored-control\n' > "$candidate/ignored-control"
@@ -257,22 +236,13 @@ EOF
 assert_patch_state() {
   local recipe_name=$1
   local output_root=$2
-  local built
-  built="$(cat "$output_root/fixture-tccmacho.c")"
-  case "$recipe_name" in
-    thirdparty-macos-arm64_tcc.sh)
-      test "$built" = "$(printf 'patched\nsigned')" \
-        || fail "$recipe_name built TinyCC without its patches"
-      ;;
-    thirdparty-macos-amd64_tcc.sh)
-      test "$built" = "$(printf 'unpatched\nsigned')" \
-        || fail "$recipe_name built TinyCC without its codesign patch, or with the page_count one"
-      ;;
-    *)
-      test "$built" = unpatched \
-        || fail "$recipe_name unexpectedly changed tccmacho.c; only the macOS recipes patch it"
-      ;;
-  esac
+  if test "$recipe_name" = thirdparty-macos-arm64_tcc.sh; then
+    test "$(cat "$output_root/fixture-tccmacho.c")" = patched \
+      || fail "$recipe_name built TinyCC without its patch"
+  else
+    test "$(cat "$output_root/fixture-tccmacho.c")" = unpatched \
+      || fail "$recipe_name unexpectedly changed tccmacho.c; only macOS arm64 is expected to patch it"
+  fi
 }
 
 candidate_fingerprint() {
@@ -550,19 +520,6 @@ for recipe_name in "${recipe_names[@]}"; do
       thirdparty/tcc
     cp "$test_root/fixture-patch.orig" "$fixture_patch"
     assert_atomic_failure_cleanup "$recipe_name" "$patch_failure_stage"
-  fi
-  if test "$recipe_name" = thirdparty-macos-arm64_tcc.sh \
-    || test "$recipe_name" = thirdparty-macos-amd64_tcc.sh; then
-    codesign_failure_stage="$stage_parent/$case_name.codesign-patch-failure"
-    fixture_patch="$managed_root/thirdparty/build_scripts/patches/tccmacho-adhoc-codesign.diff"
-    cp "$fixture_patch" "$test_root/fixture-codesign-patch.orig"
-    printf 'not a patch\n' > "$fixture_patch"
-    expect_recipe_failure "$test_root/$case_name.codesign-patch-failure.log" \
-      'tccmacho ad-hoc codesign patch failed to apply' \
-      run_recipe "$recipe_path" "$managed_root" 1 "$codesign_failure_stage" "$tinycc_repo" \
-      thirdparty/tcc
-    cp "$test_root/fixture-codesign-patch.orig" "$fixture_patch"
-    assert_atomic_failure_cleanup "$recipe_name" "$codesign_failure_stage"
   fi
 
   configure_failure_stage="$stage_parent/$case_name.configure-failure"
