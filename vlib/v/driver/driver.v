@@ -20677,70 +20677,7 @@ fn declared_module_in_file(path string) string {
 // declared_module_in_source returns the module that the source text `content`
 // declares, or an empty string when it declares none.
 fn declared_module_in_source(content string) string {
-	mut in_block_comment := false
-	mut in_attr := false
-	mut line_start := 0
-	for line_start < content.len {
-		// The lines that `split_into_lines` makes of the file, one at a time: the
-		// declaration is among the first of them, and the rest is never looked at.
-		mut line_end := line_start
-		for line_end < content.len && content[line_end] != `\n` && content[line_end] != `\r` {
-			line_end++
-		}
-		raw_line := content[line_start..line_end]
-		line_start = if line_end + 1 < content.len && content[line_end] == `\r`
-			&& content[line_end + 1] == `\n` {
-			line_end + 2
-		} else {
-			line_end + 1
-		}
-		mut line := raw_line.trim_space()
-		if in_block_comment {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-				in_block_comment = false
-			} else {
-				continue
-			}
-		}
-		if in_attr {
-			if line.contains(']') {
-				in_attr = false
-			}
-			continue
-		}
-		for line.starts_with('/*') {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-			} else {
-				in_block_comment = true
-				line = ''
-				break
-			}
-		}
-		if line.len == 0 || line.starts_with('//') {
-			continue
-		}
-		if line.starts_with('@[') || line.starts_with('[') {
-			if !line.contains(']') {
-				in_attr = true
-			}
-			continue
-		}
-		if line.starts_with('module ') {
-			mut module_name := line[7..]
-			if comment := module_name.index('//') {
-				module_name = module_name[..comment]
-			}
-			if comment := module_name.index('/*') {
-				module_name = module_name[..comment]
-			}
-			module_name = module_name.trim_space()
-			return module_name
-		}
-		return ''
-	}
-	return ''
+	return modulecache.declared_module_in_source(content)
 }
 
 fn project_root_for_files(files []string) string {
@@ -26160,19 +26097,34 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			if module_resolved && (!already_parsed || check_reused_dir) && !prefs.building_v
 				&& !import_uses_explicit_module_alias(prefs, mod_name, importing_file, project_root) {
 				expected_module := mod_name.all_after_last('.')
+				// Without changes since, the record of the files' source signature tells
+				// what they declare; the files are then not read for it.
+				recorded_modules := cache_state.manager.recorded_declared_modules(mod_files) or {
+					map[string]string{}
+				}
 				for imported_file in mod_files {
-					// The parser is about to read the same file: keep the text for it.
-					mut imported_source_read := true
-					imported_source := os.read_file(imported_file) or {
-						imported_source_read = false
-						''
+					mut declared := ''
+					mut recorded_module := false
+					if recorded_modules.len > 0 {
+						if recorded := recorded_modules[cache_state.manager.real_source_path(imported_file)] {
+							declared = recorded
+							recorded_module = true
+						}
 					}
-					// Cache signatures still come from disk. Keep their parsing on
-					// that path until cache validation also accepts source snapshots.
-					if imported_source_read && !already_parsed && !cache_state.manager.enabled {
-						p.preload_source(imported_file, imported_source)
+					if !recorded_module {
+						// The parser is about to read the same file: keep the text for it.
+						mut imported_source_read := true
+						imported_source := os.read_file(imported_file) or {
+							imported_source_read = false
+							''
+						}
+						// Cache signatures still come from disk. Keep their parsing on
+						// that path until cache validation also accepts source snapshots.
+						if imported_source_read && !already_parsed && !cache_state.manager.enabled {
+							p.preload_source(imported_file, imported_source)
+						}
+						declared = declared_module_in_source(imported_source)
 					}
-					declared := declared_module_in_source(imported_source)
 					// A source file without a module declaration (including an
 					// entirely commented file) belongs to `main`.
 					declared_module := if declared.len > 0 { declared } else { 'main' }

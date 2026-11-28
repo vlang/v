@@ -1779,3 +1779,41 @@ fn test_touched_sources_with_a_changed_environment_depend_on_every_pkgconfig_con
 		[path], '', '', &PkgConfigProbes{}, unsafe { nil })
 	assert pkg_condition_lines(touched) == ['pkg=${untaken}\t0']
 }
+
+// The record of a source signature tells which module each file declares, as
+// long as the files are as they were when it was written.
+fn test_source_signature_record_tells_the_declared_modules() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_declared_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first := os.join_path(root, 'first.v')
+	second := os.join_path(root, 'second.v')
+	os.write_file(first, '// a comment\nmodule sample\n\npub fn first() {}\n')!
+	os.write_file(second, 'fn main() {}\n')!
+	os.utime(first, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	os.utime(second, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([first, second]) == '' {
+		return
+	}
+	m := Manager{
+		dir:          os.join_path(root, 'cache')
+		enabled:      true
+		salt:         'declared'
+		pkg_probes:   &PkgConfigProbes{}
+		source_paths: &SourcePaths{}
+	}
+	assert m.recorded_declared_modules([first, second]) == none
+	details := m.source_signature_details([second, first])
+	assert details.declared_modules.len == 2
+	recorded := m.recorded_declared_modules([second, first]) or { panic('no record') }
+	assert recorded == {
+		os.real_path(first):  'sample'
+		os.real_path(second): ''
+	}
+	os.write_file(second, 'module other\n')!
+	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
+	assert m.recorded_declared_modules([first, second]) == none
+}

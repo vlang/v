@@ -29,7 +29,7 @@ const source_body_marker = '// v3cache: source bodies required'
 // build that reads it cannot tell otherwise that the program reaches that call.
 const recover_call_marker = '// v3cache: calls recover'
 const c_struct_source_marker = '// v3cache: c struct source '
-const source_signature_cache_format = 'v3-source-signature-cache-13'
+const source_signature_cache_format = 'v3-source-signature-cache-14'
 const program_executable_format = 'v3-program-executable-2'
 const source_type_void_pointer_head = flat.source_type_id('&void')
 
@@ -574,7 +574,78 @@ struct SourceSignatureDetails {
 	signature      string
 	validation     []string
 	source_digests []string
-	cacheable      bool
+	// The module each source declares, as declared_module_in_source reads it.
+	declared_modules []string
+	cacheable        bool
+}
+
+// declared_module_in_source returns the module that the source text `content`
+// declares, or an empty string when it declares none.
+pub fn declared_module_in_source(content string) string {
+	mut in_block_comment := false
+	mut in_attr := false
+	mut line_start := 0
+	for line_start < content.len {
+		// The lines that `split_into_lines` makes of the file, one at a time: the
+		// declaration is among the first of them, and the rest is never looked at.
+		mut line_end := line_start
+		for line_end < content.len && content[line_end] != `\n` && content[line_end] != `\r` {
+			line_end++
+		}
+		raw_line := content[line_start..line_end]
+		line_start = if line_end + 1 < content.len && content[line_end] == `\r`
+			&& content[line_end + 1] == `\n` {
+			line_end + 2
+		} else {
+			line_end + 1
+		}
+		mut line := raw_line.trim_space()
+		if in_block_comment {
+			if end := line.index('*/') {
+				line = line[end + 2..].trim_space()
+				in_block_comment = false
+			} else {
+				continue
+			}
+		}
+		if in_attr {
+			if line.contains(']') {
+				in_attr = false
+			}
+			continue
+		}
+		for line.starts_with('/*') {
+			if end := line.index('*/') {
+				line = line[end + 2..].trim_space()
+			} else {
+				in_block_comment = true
+				line = ''
+				break
+			}
+		}
+		if line.len == 0 || line.starts_with('//') {
+			continue
+		}
+		if line.starts_with('@[') || line.starts_with('[') {
+			if !line.contains(']') {
+				in_attr = true
+			}
+			continue
+		}
+		if line.starts_with('module ') {
+			mut module_name := line[7..]
+			if comment := module_name.index('//') {
+				module_name = module_name[..comment]
+			}
+			if comment := module_name.index('/*') {
+				module_name = module_name[..comment]
+			}
+			module_name = module_name.trim_space()
+			return module_name
+		}
+		return ''
+	}
+	return ''
 }
 
 fn source_signature_details(source_files []string, build_pseudo_values string, version_pseudo_values string) SourceSignatureDetails {
@@ -611,6 +682,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 	mut cacheable := true
 	mut validation := []string{}
 	mut source_digests := []string{cap: files.len}
+	mut declared_modules := []string{cap: files.len}
 	for file in files {
 		path := os.real_path(file)
 		hash = hash_bytes(hash, path.bytes())
@@ -621,6 +693,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		hash = hash_bytes(hash, content)
 		hash = hash_bytes(hash, [u8(0xff)])
 		source := content.bytestr()
+		declared_modules << declared_module_in_source(source)
 		if source_uses_pseudo(source, [
 			'@BUILD_TIMESTAMP',
 			'@BUILD_DATE',
@@ -724,10 +797,11 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		hash = hash_bytes(hash, os.getpid().str().bytes())
 	}
 	return SourceSignatureDetails{
-		signature:      hash.hex()
-		validation:     validation
-		source_digests: source_digests
-		cacheable:      cacheable
+		signature:        hash.hex()
+		validation:       validation
+		source_digests:   source_digests
+		declared_modules: declared_modules
+		cacheable:        cacheable
 	}
 }
 
@@ -984,8 +1058,7 @@ fn cached_source_signature_details_probed(cache_dir string, namespace string, so
 fn cached_source_signature_details_resolved(cache_dir string, namespace string, resolved_files []string, build_pseudo_values string, version_pseudo_values string, probes &PkgConfigProbes, parsed &ParsedSources) SourceSignatureDetails {
 	mut paths := resolved_files.clone()
 	paths.sort()
-	cache_key := hash_text(namespace + '\n' + paths.join('\n'))
-	cache_path := os.join_path(cache_dir, '.source_signature_${cache_key}')
+	cache_path := source_signature_cache_path(cache_dir, namespace, paths)
 	metadata := source_files_metadata_signature(paths)
 	parsed_here := parsed_sources_cover(parsed, paths)
 	mut cached := ''
@@ -1018,6 +1091,52 @@ fn cached_source_signature_details_resolved(cache_dir string, namespace string, 
 		}
 	}
 	return details
+}
+
+// source_signature_cache_path is the record of the source signature of the
+// sorted resolved `paths`.
+fn source_signature_cache_path(cache_dir string, namespace string, paths []string) string {
+	cache_key := hash_text(namespace + '\n' + paths.join('\n'))
+	return os.join_path(cache_dir, '.source_signature_${cache_key}')
+}
+
+// recorded_declared_modules returns the module that each of `source_files`
+// declares, by resolved path, from the record of their source signature, without
+// reading them. A record only holds while the files are as they were, so none is
+// returned for a set of files that changed since, or that has no record.
+pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string]string {
+	if !m.enabled || source_files.len == 0 {
+		return none
+	}
+	mut paths := m.real_source_paths(source_files)
+	paths.sort()
+	metadata := source_files_metadata_signature(paths)
+	if metadata.len == 0 {
+		return none
+	}
+	content := os.read_file(source_signature_cache_path(m.dir, 'module', paths)) or {
+		return none
+	}
+	lines := content.split_into_lines()
+	if lines.len < 4 || lines[0] != 'format=${source_signature_cache_format}'
+		|| lines[1] != 'metadata=${metadata}' || lines.last() != 'complete=1' {
+		return none
+	}
+	mut declared := map[string]string{}
+	mut next := 0
+	for line in lines {
+		if line.starts_with('declared=') {
+			if next >= paths.len {
+				return none
+			}
+			declared[paths[next]] = line['declared='.len..]
+			next++
+		}
+	}
+	if next != paths.len {
+		return none
+	}
+	return declared
 }
 
 // pkg_conditions_evaluated_line marks a cached source signature whose `pkg=`
@@ -1077,6 +1196,9 @@ fn source_signature_cache_content(metadata string, fresh_metadata string, detail
 	for digest in details.source_digests {
 		out.writeln('digest=${digest}')
 	}
+	for declared in details.declared_modules {
+		out.writeln('declared=${declared}')
+	}
 	out.writeln('source=${details.signature}')
 	out.writeln('complete=1')
 	return out.str()
@@ -1109,6 +1231,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 	}
 	mut signature := ''
 	mut source_digests := []string{cap: source_count}
+	mut declared_modules := []string{cap: source_count}
 	for line in lines[2..lines.len - 1] {
 		if line.starts_with('source=') {
 			if signature.len > 0 {
@@ -1123,6 +1246,10 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 				return none
 			}
 			source_digests << digest
+			continue
+		}
+		if line.starts_with('declared=') {
+			declared_modules << line['declared='.len..]
 			continue
 		}
 		if line.starts_with('build=') {
@@ -1199,13 +1326,15 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 		}
 		return none
 	}
-	if signature.len == 0 || source_digests.len != source_count {
+	if signature.len == 0 || source_digests.len != source_count
+		|| declared_modules.len != source_count {
 		return none
 	}
 	return SourceSignatureDetails{
-		signature:      signature
-		source_digests: source_digests
-		cacheable:      true
+		signature:        signature
+		source_digests:   source_digests
+		declared_modules: declared_modules
+		cacheable:        true
 	}
 }
 
