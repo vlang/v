@@ -21,8 +21,37 @@ fn v3_shared_file_identity(path string) string {
 
 fn v3_shared_c_compiler_identity(compiler string) string {
 	path := os.real_path(os.find_abs_path_of_executable(compiler) or { compiler })
-	version := cmdexec.run(path, ['--version'])
+	version := v3_c_compiler_version(path)
 	return '${path}\t${v3_shared_file_identity(path)}\t${version.exit_code}\t${version.output.replace('\n', ' ')}'
+}
+
+// v3_c_compiler_version is the answer of `path --version`. A compiler shim such as
+// /usr/bin/cc answers for the toolchain it selects, so it is asked every time. The
+// bundled TinyCC is the compiler itself: its answer is recorded with the identity of
+// its file (see v3_tcc_probe_marker) and read back while the file is unchanged.
+fn v3_c_compiler_version(path string) os.Result {
+	bundled_tcc := os.file_name(path) == 'tcc.exe' && os.file_name(os.dir(path)) == 'tcc'
+		&& os.file_name(os.dir(os.dir(path))) == 'thirdparty'
+	marker := if bundled_tcc { v3_tcc_probe_marker('version', path, ['--version']) } else { '' }
+	if marker.len > 0 {
+		if recorded := os.read_file(marker) {
+			if recorded.starts_with('0\n') {
+				return os.Result{
+					exit_code: 0
+					output:    recorded[2..]
+				}
+			}
+		}
+	}
+	version := cmdexec.run(path, ['--version'])
+	if marker.len > 0 && version.exit_code == 0 {
+		os.mkdir_all(os.dir(marker)) or {}
+		// Readers take the record whole or not at all.
+		staged := '${marker}.${os.getpid()}.tmp'
+		os.write_file(staged, '0\n${version.output}') or {}
+		os.mv(staged, marker) or { os.rm(staged) or {} }
+	}
+	return version
 }
 
 // Compiler-specific interfaces are regenerated before looking here. Sharing an
