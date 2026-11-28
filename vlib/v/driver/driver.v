@@ -20093,6 +20093,8 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 	common := cache_common_visible_modules(state, a)
 	mut missing := false
 	mut file_signatures := map[string]string{}
+	// The objects depend on mostly the same C headers: read their metadata once.
+	mut dependency_metadata := map[string]string{}
 	for object_name in state.objects.keys() {
 		roots := if object_name == 'builtin' {
 			cache_builtin_bundle_roots(state, a)
@@ -20114,7 +20116,10 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 			continue
 		}
 		dependency_inputs := cache_object_dependency_signatures_memo(state, a, roots, mut file_signatures)
-		if entry := state.manager.valid_object_for_compile_signature(object_name, source_files, v3_cached_object_content_signature(object_base, content_key), dependency_inputs) {
+		if entry := state.manager.valid_object_for_compile_signature_with_metadata_cache(object_name,
+			source_files, v3_cached_object_content_signature(object_base, content_key), dependency_inputs, mut
+			dependency_metadata)
+		{
 			state.objects[object_name] = entry.object
 		} else {
 			if os.getenv('V3_CACHE_TRACE') != '' {

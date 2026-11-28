@@ -1809,19 +1809,29 @@ pub fn (m &Manager) write_header(module_name string, source_files []string, head
 // valid_object_for_compile_signature reports whether the flag-specific object
 // matches its sources, dependency headers, and effective C compilation flags.
 pub fn (m &Manager) valid_object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string) ?Entry {
+	mut dependency_metadata := map[string]string{}
 	return m.object_for_compile_signature(cache_name, source_files, compile_signature,
-		dependency_inputs, true)
+		dependency_inputs, true, mut dependency_metadata)
+}
+
+// valid_object_for_compile_signature_with_metadata_cache is valid_object_for_compile_signature
+// that reuses the metadata of the dependencies other objects of this build listed: the
+// objects of most modules depend on the same C headers.
+pub fn (m &Manager) valid_object_for_compile_signature_with_metadata_cache(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, mut dependency_metadata map[string]string) ?Entry {
+	return m.object_for_compile_signature(cache_name, source_files, compile_signature,
+		dependency_inputs, true, mut dependency_metadata)
 }
 
 // reusable_object is valid_object_for_compile_signature for a build that has the C
 // of the module and compiles it when the object is not there: nothing is missing
 // then, so nothing is traced.
 pub fn (m &Manager) reusable_object(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string) ?Entry {
+	mut dependency_metadata := map[string]string{}
 	return m.object_for_compile_signature(cache_name, source_files, compile_signature,
-		dependency_inputs, false)
+		dependency_inputs, false, mut dependency_metadata)
 }
 
-fn (m &Manager) object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, trace bool) ?Entry {
+fn (m &Manager) object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, trace bool, mut dependency_metadata map[string]string) ?Entry {
 	entry := m.object_entry(cache_name, source_files, compile_signature)
 	if !os.is_file(entry.object) || !os.is_file(entry.object_stamp) {
 		if trace {
@@ -1831,7 +1841,9 @@ fn (m &Manager) object_for_compile_signature(cache_name string, source_files []s
 	}
 	stamp := os.read_file(entry.object_stamp) or { return none }
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
-	if !object_stamp_valid(m.dir, stamp, entry_stamp(m.salt, source_hash)) {
+	if !object_stamp_valid_with_metadata_cache(m.dir, stamp, entry_stamp(m.salt, source_hash), mut
+		dependency_metadata)
+	{
 		if trace {
 			cache_trace_module_miss(cache_name, 'object source or dependency changed')
 		}
