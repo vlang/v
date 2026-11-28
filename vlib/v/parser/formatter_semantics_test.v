@@ -214,11 +214,11 @@ fn test_formatter_skips_assembly_backend_compatibility() {
 // unless the parser reports it. Formatting must stay quiet on the same source.
 fn test_formatter_preserves_range_condition_semantics() {
 	cases := {
-		'fn main() { for 0 .. 3 { println(1) } }':                             'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
-		'fn main() { for (0 .. 3) { println(1) } }':                           'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
-		'fn main() { if 0 .. 3 { println(1) } }':                              'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
-		'fn main() { assert 0 .. 3 }':                                         'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
-		'fn main() { match 0 .. 3 { 1 { println(1) } else { println(2) } } }': 'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { for 0 .. 3 { println(1) } }':                               'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { for (0 .. 3) { println(1) } }':                             'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { if 0 .. 3 { println(1) } }':                                'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { assert 0 .. 3 }':                                           'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
+		'fn main() { match 0 .. 3 { 1 { println(1) } else { println(2) } } }':   'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
 		'fn main() { match (0 .. 3) { 1 { println(1) } else { println(2) } } }': 'range cannot be used as a condition, iterate with `for i in 0 .. 3` instead'
 	}
 	for source, expected in cases {
