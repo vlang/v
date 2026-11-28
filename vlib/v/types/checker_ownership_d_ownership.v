@@ -55,6 +55,9 @@ struct BorrowInfo {
 	// The receiver of the lexical defer that joins a borrow-carrying thread.
 	thread_join_site flat.NodeId = flat.NodeId(-1)
 	scoped_factory   bool
+	// The borrower copied an immutable reference. It shares the referent, so
+	// rebinding the copied variable does not invalidate it.
+	reference_copy bool
 }
 
 struct OwnershipBorrowConflict {
@@ -8187,9 +8190,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 			source := tc.ownership_expr_ident_name(source_id)
 			if source != '' {
 				tc.ownership_add_borrow_info(source, BorrowInfo{
-					borrower:  lhs_name
-					pos:       assign_id
-					read_only: true
+					borrower:       lhs_name
+					pos:            assign_id
+					read_only:      true
+					reference_copy: true
 				})
 				return
 			}
@@ -14138,7 +14142,7 @@ fn (mut tc TypeChecker) ownership_report_moved(name string, info MovedVar, id fl
 }
 
 fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
-	if conflict := tc.ownership_borrow_conflict(name) {
+	if conflict := tc.ownership_reassign_conflict(name) {
 		msg := if conflict.name == name {
 			'cannot assign to `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
 		} else {
@@ -14155,6 +14159,34 @@ fn (mut tc TypeChecker) ownership_borrow_conflict(name string) ?OwnershipBorrowC
 			return OwnershipBorrowConflict{
 				name:   name
 				borrow: borrows[0]
+			}
+		}
+	}
+	for borrowed_name, borrows in st.borrowed_vars {
+		if borrowed_name == name || borrows.len == 0 {
+			continue
+		}
+		if ownership_storage_keys_overlap(name, borrowed_name) {
+			return OwnershipBorrowConflict{
+				name:   borrowed_name
+				borrow: borrows[0]
+			}
+		}
+	}
+	return none
+}
+
+// ownership_reassign_conflict is ownership_borrow_conflict without the copies of
+// `name` itself: assigning to a reference rebinds it and leaves its copies valid.
+fn (mut tc TypeChecker) ownership_reassign_conflict(name string) ?OwnershipBorrowConflict {
+	st := tc.ownership_state()
+	if borrows := st.borrowed_vars[name] {
+		for borrow in borrows {
+			if !borrow.reference_copy {
+				return OwnershipBorrowConflict{
+					name:   name
+					borrow: borrow
+				}
 			}
 		}
 	}

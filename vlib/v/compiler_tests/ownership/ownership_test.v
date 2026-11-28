@@ -6998,3 +6998,31 @@ fn main() {
 	assert write.exit_code != 0
 	assert write.output.contains('main.v:14:2: error: cannot modify through an immutable borrow'), write.output
 }
+
+fn test_ownership_rebinding_a_copied_immutable_pointer_keeps_its_copies_valid() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'rebind_copied_immutable_pointer', r'
+struct State {
+mut:
+	ptr &u8 = unsafe { nil }
+}
+
+fn advance(p &u8) {
+	mut state := State{}
+	x := unsafe { p + 1 }
+	kept := x
+	state.ptr = x
+	unsafe {
+		x += 1
+	}
+	assert unsafe { kept + 1 == x }
+	assert *state.ptr == 2
+}
+
+fn main() {
+	bytes := [u8(1), 2, 3]
+	advance(bytes.data)
+}
+')
+	assert res.exit_code == 0, res.output
+}
