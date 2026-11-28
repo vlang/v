@@ -60,14 +60,16 @@ jobs:
 
       # The Ubuntu musl-gcc image only has glibc X11 libraries. Compile these
       # CPU-only gg regressions here, with Alpine's native-musl X11/GL toolchain.
+      # sokol.audio (used by gg and vlib/audio) needs ALSA headers on Linux.
       - name: Install musl-native graphics development libraries
-        run: apk add --no-cache libx11-dev libxi-dev libxcursor-dev libxrandr-dev mesa-dev
+        run: apk add --no-cache libx11-dev libxi-dev libxcursor-dev libxrandr-dev mesa-dev alsa-lib-dev
       - name: Run the five gg CPU regressions with musl GCC
         run: |
           set -eu
           test -f /usr/include/X11/Xlib.h
           test -f /usr/include/X11/extensions/Xrandr.h
           test -f /usr/include/EGL/egl.h
+          test -f /usr/include/alsa/asoundlib.h
           for test_file in \
             vlib/gg/color_float_and_str_test.v \
             vlib/gg/draw_geometry_test.v \
@@ -76,7 +78,7 @@ jobs:
             vlib/gg/text_pipeline_test.c.v
           do
             echo "Testing musl-native gg: $test_file"
-            ./v -new-compiler -cc gcc -gc none -d use_bundled_libgc -no-retry-compilation -silent "$test_file"
+            ./v -cc gcc -gc none -d use_bundled_libgc -no-retry-compilation -silent "$test_file"
           done
 
   docker-alpine-musl-tcc:
@@ -144,7 +146,7 @@ jobs:
         run: |
           bash .github/workflows/disable_azure_mirror.sh
           bash .github/workflows/refresh_apt_package_lists.sh
-          apt-get install -y libsqlite3-dev pkgconf xz-utils
+          apt-get install -y libsqlite3-dev pkgconf xz-utils libasound2-dev
       - name: Build musl-native SQLite for V database tests
         run: |
           set -eu
