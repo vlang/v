@@ -1,4 +1,5 @@
 // vtest ownership
+// vtest vflags: -ownership
 module arc
 
 struct MutexLog implements Drop {
