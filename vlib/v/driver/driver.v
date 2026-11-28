@@ -5454,6 +5454,25 @@ fn prepare_v3_cache_external_inputs(mut state V3ModuleCacheState, native_inputs 
 	}
 	if !state.external_inputs_ready {
 		state.module_external_inputs = clone_string_list_map(closure.inputs)
+		// The native inputs and the headers they include are the same files from
+		// build to build: take their digests from a record while they are unchanged.
+		mut unhashed := []string{}
+		mut listed := map[string]bool{}
+		for paths in closure.inputs.values() {
+			for path in paths {
+				if path !in closure.digests && !listed[path] {
+					listed[path] = true
+					unhashed << path
+				}
+			}
+		}
+		recorded := if state.manager.enabled {
+			modulecache.cached_resolved_file_digests(state.manager.dir, 'native-inputs', unhashed) or {
+				map[string]string{}
+			}
+		} else {
+			map[string]string{}
+		}
 		mut digests := map[string]string{}
 		for paths in closure.inputs.values() {
 			for path in paths {
@@ -5461,6 +5480,10 @@ fn prepare_v3_cache_external_inputs(mut state V3ModuleCacheState, native_inputs 
 					continue
 				}
 				if digest := closure.digests[path] {
+					digests[path] = digest
+					continue
+				}
+				if digest := recorded[path] {
 					digests[path] = digest
 					continue
 				}
