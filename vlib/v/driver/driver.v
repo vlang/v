@@ -15014,11 +15014,24 @@ pub fn run(args []string) {
 			$if !skip_eval ? {
 				mut runner := eval.new(prefs)
 				runner.run_files(a) or {
-					eprintln('error: ${err.msg()}')
+					exited, exit_code := runner.exit_status()
+					if exited {
+						exit(exit_code)
+					}
+					panicked, panic_msg := runner.panic_status()
+					if panicked {
+						eprintln('V panic: ${panic_msg}')
+					} else {
+						eprintln('error: ${err.msg()}')
+					}
 					exit(1)
 				}
 				b.step('eval')
 				b.print_report()
+				exited, exit_code := runner.exit_status()
+				if exited {
+					exit(exit_code)
+				}
 				return
 			} $else {
 				eprintln('eval support is not compiled into this executable')
