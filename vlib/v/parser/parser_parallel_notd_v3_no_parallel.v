@@ -1102,7 +1102,11 @@ fn (mut p Parser) precollect_parallel_comptime_if(mut s scanner.Scanner, src str
 	for {
 		mut is_enabled := true
 		mut condition_known := true
-		if has_condition {
+		if has_condition && any_taken {
+			// A later branch of a chain with a taken one is skipped whatever its
+			// condition says. Evaluating a `$pkgconfig` condition would ask pkg-config.
+			skip_parallel_comptime_condition(mut s)
+		} else if has_condition {
 			if enabled := p.parallel_comptime_branch_enabled(mut s, src, path, current_module, values) {
 				is_enabled = enabled
 			} else {
@@ -1152,6 +1156,17 @@ fn (mut p Parser) precollect_parallel_comptime_if(mut s scanner.Scanner, src str
 		has_condition = false
 	}
 	return current_module
+}
+
+// skip_parallel_comptime_condition moves past the condition of a branch, to the
+// `{` of its block, as parallel_comptime_branch_enabled does.
+fn skip_parallel_comptime_condition(mut s scanner.Scanner) {
+	for {
+		tok := s.scan()
+		if tok == .eof || tok == .lcbr {
+			return
+		}
+	}
 }
 
 fn (mut p Parser) parallel_comptime_branch_enabled(mut s scanner.Scanner, src string, path string, module_name string, values map[string]string) ?bool {
