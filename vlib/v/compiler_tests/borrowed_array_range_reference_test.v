@@ -58,18 +58,17 @@ fn check_range_owner() {
   assert unsafe { uint(first.data) == address + 1 }
   assert first.len == 3
   assert disturb_stack(5) == 13
-  {
-   mut second := owner.free_buffer(0)
-   assert unsafe { uint(second.data) == address }
-   fill_range(mut second, 8)
-   assert owner.bytes[0] == 8
-   assert second.len == 4
-  }
-  assert owner.bytes[0] == 8
   fill_range(mut first, 9)
-  assert owner.bytes[1] == 9
   assert first.len == 3
  }
+ assert owner.bytes[1] == 9
+ {
+  mut second := owner.free_buffer(0)
+  assert unsafe { uint(second.data) == address }
+  fill_range(mut second, 8)
+  assert second.len == 4
+ }
+ assert owner.bytes[0] == 8
  assert owner.bytes == [u8(8), 9, 3, 4]
  assert unsafe { uint(owner.bytes.data) == address }
  {
@@ -233,7 +232,27 @@ fn escaped[^a](values []Resource) &^a []Resource { return &values[1..] }',
 		source:   it + '\nfn main() {}\n'
 		expected: 'cannot return a reference to local storage'
 	})
-	check_borrowed_range_rejections(root, [...escapes, ...borrowed_range_source_loan_rejections()])!
+	overlap := BorrowedRangeRejection{
+		source:   'struct Buffer implements IClone {
+mut:
+ bytes []u8
+}
+
+fn (mut value ^a Buffer) view[^a](start int) &^a []u8 {
+ return &value.bytes[start..]
+}
+
+fn overlap() {
+ mut owner := Buffer{bytes: [u8(1), 2, 3, 4]}
+ mut first := owner.view(1)
+ mut second := owner.view(0)
+ assert first.len + second.len == 7
+}
+'
+		expected: 'previous borrow by `first`'
+	}
+	check_borrowed_range_rejections(root, [...escapes, overlap,
+		...borrowed_range_source_loan_rejections()])!
 }
 
 fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) ! {
