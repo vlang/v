@@ -2558,15 +2558,15 @@ fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateSc
 		tails[short_name_view(name)] = true
 	}
 	// Methods share few receivers; decide each receiver's expansion once.
-	mut receiver_expands := map[string]bool{}
+	mut receivers := LateScanReceiverMemo{}
 	for name, _ in t.fn_ret_types.ids {
-		t.add_late_scan_interface_tail(name, mut tails, mut receiver_expands)
+		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
 	for name, _ in t.tc.fn_ret_types {
-		t.add_late_scan_interface_tail(name, mut tails, mut receiver_expands)
+		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
 	for name, _ in t.tc.fn_param_types {
-		t.add_late_scan_interface_tail(name, mut tails, mut receiver_expands)
+		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
 	return &LateScanGate{
 		tails:               tails
@@ -2581,19 +2581,37 @@ fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateSc
 	}
 }
 
+// LateScanReceiverMemo remembers which receivers late_name_may_expand_interface
+// accepts. The signature maps list a type's methods together, so the previous
+// receiver answers most probes without hashing.
+struct LateScanReceiverMemo {
+mut:
+	last         string
+	last_expands bool
+	expands      map[string]bool
+}
+
 // add_late_scan_interface_tail lists the method of a known function whose receiver
 // late_name_may_expand_interface accepts.
-fn (t &Transformer) add_late_scan_interface_tail(name string, mut tails map[string]bool, mut receiver_expands map[string]bool) {
+fn (t &Transformer) add_late_scan_interface_tail(name string, mut tails map[string]bool, mut receivers LateScanReceiverMemo) {
 	dot := name.last_index_u8(`.`)
 	if dot < 0 {
 		return
 	}
 	// The views are only probed while `name` owns its backing bytes; a new map key
-	// is copied on insertion.
+	// is copied on insertion. `last` views a signature map key, and the maps are not
+	// changed while the gate is built.
 	receiver := unsafe { name.substr_unsafe(0, dot) }
-	expands := receiver_expands[receiver] or {
-		found := t.late_name_may_expand_interface(name)
-		receiver_expands[receiver] = found
+	expands := if receiver.len > 0 && receiver == receivers.last {
+		receivers.last_expands
+	} else {
+		found := receivers.expands[receiver] or {
+			answer := t.late_name_may_expand_interface(name)
+			receivers.expands[receiver] = answer
+			answer
+		}
+		receivers.last = receiver
+		receivers.last_expands = found
 		found
 	}
 	if expands {

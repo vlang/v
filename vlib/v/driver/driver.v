@@ -6707,19 +6707,17 @@ fn merge_monomorph_cache_specs(cached []transform.MonomorphCacheSpec, generated 
 	return merged
 }
 
+// clone_string_bool_map copies a map and its keys into the current arena. A map
+// clone stores its own copy of every key, in the same order, without hashing the
+// keys again.
 fn clone_string_bool_map(values map[string]bool) map[string]bool {
-	mut cloned := map[string]bool{}
-	cloned.reserve(u32(values.len))
-	for key, value in values {
-		cloned[key] = value
-	}
-	return cloned
+	return unsafe { values.clone() }
 }
 
 fn clone_string_string_map(values map[string]string) map[string]string {
-	mut cloned := map[string]string{}
-	for key, value in values {
-		cloned[key] = value.clone()
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = value.clone()
 	}
 	return cloned
 }
@@ -7060,17 +7058,17 @@ fn clone_flat_ast_storage(mut ast flat.FlatAst) {
 }
 
 fn clone_int_string_map(values map[int]string) map[int]string {
-	mut cloned := map[int]string{}
-	for idx, value in values {
-		cloned[idx] = value.clone()
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = value.clone()
 	}
 	return cloned
 }
 
 fn clone_int_type_map(values map[int]types.Type) map[int]types.Type {
-	mut cloned := map[int]types.Type{}
-	for idx, value in values {
-		cloned[idx] = types.clone_owned_type(value)
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = types.clone_owned_type(value)
 	}
 	return cloned
 }

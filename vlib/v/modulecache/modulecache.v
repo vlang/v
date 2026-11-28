@@ -1456,11 +1456,25 @@ pub fn header_text_calls_recover(header string) bool {
 // come only from the V declarations serialized into the cache.
 pub fn header_c_struct_sources(header string) map[string]string {
 	mut sources := map[string]string{}
-	for line in header.split_into_lines() {
-		if !line.starts_with(c_struct_source_marker) {
+	// Find the marker lines without splitting the whole header: a line starts the
+	// header or follows `\n` or `\r`, and ends before the next one of them.
+	mut pos := 0
+	for pos < header.len {
+		at := header.index_after_(c_struct_source_marker, pos)
+		if at < 0 {
+			break
+		}
+		pos = at + 1
+		if at > 0 && header[at - 1] != `\n` && header[at - 1] != `\r` {
 			continue
 		}
-		entry := line[c_struct_source_marker.len..]
+		start := at + c_struct_source_marker.len
+		mut end := start
+		for end < header.len && header[end] != `\n` && header[end] != `\r` {
+			end++
+		}
+		pos = end
+		entry := header[start..end]
 		name := entry.all_before(' ')
 		source := entry.all_after(' ')
 		if name.starts_with('C.') && source.len > 0 && source != entry {
