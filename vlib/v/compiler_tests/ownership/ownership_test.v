@@ -6937,3 +6937,64 @@ fn test_ownership_scoped_generic_factory_input_keeps_its_contract() {
 	assert borrowed.exit_code != 0, borrowed.output
 	assert borrowed.output.contains('scoped callback factory method `create`'), borrowed.output
 }
+
+fn test_ownership_readonly_borrowed_field_can_be_rebound_but_not_written_through() {
+	v3_bin := ownership_compiler
+	rebind := run_ownership_check(v3_bin, 'readonly_borrow_field_rebind', r'
+struct Item {
+mut:
+	count int
+}
+
+struct PointerBox {
+mut:
+	value &Item
+}
+
+fn (mut box PointerBox) set_then_reset(value &Item, replacement &Item) {
+	box.value = value
+	box.value = replacement
+}
+
+fn main() {
+	mut first := Item{
+		count: 1
+	}
+	mut second := Item{
+		count: 2
+	}
+	mut box := PointerBox{
+		value: &first
+	}
+	box.set_then_reset(&second, &first)
+	assert box.value.count == 1
+}
+')
+	assert rebind.exit_code == 0, rebind.output
+	write := run_ownership_check(v3_bin, 'readonly_borrow_field_write', r'
+struct Item {
+mut:
+	count int
+}
+
+struct PointerBox {
+mut:
+	value &Item
+}
+
+fn (mut box PointerBox) write_through(value &Item) {
+	box.value = value
+	box.value.count = 2
+}
+
+fn main() {
+	mut first := Item{}
+	mut box := PointerBox{
+		value: &first
+	}
+	box.write_through(&first)
+}
+')
+	assert write.exit_code != 0
+	assert write.output.contains('main.v:14:2: error: cannot modify through an immutable borrow'), write.output
+}

@@ -1751,8 +1751,10 @@ fn (tc &TypeChecker) lvalue_has_write_locked_shared_path(id flat.NodeId) bool {
 
 fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 	$if ownership ? {
-		if tc.a.node(tc.unwrap_paren_expr_id(id)).kind != .ident
-			&& tc.ownership_reject_readonly_borrow_write(id) {
+		// Assigning to a borrowed reference rebinds it; only its container is written.
+		target := tc.a.node(tc.unwrap_paren_expr_id(id))
+		if target.kind != .ident && target.children_count > 0
+			&& tc.ownership_reject_readonly_borrow_write(tc.a.child(target, 0)) {
 			return
 		}
 	}
