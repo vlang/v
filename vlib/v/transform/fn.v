@@ -15482,7 +15482,8 @@ fn (mut t Transformer) try_lower_copy_call(call_id flat.NodeId, node flat.Node) 
 	src_arg_id := t.a.child(&node, 2)
 	dst_id := t.copy_mut_arg_value(dst_arg_id)
 	dst_type_source_id := t.unaliased_value_type(dst_id)
-	elem_type := (if t.is_fixed_array_type(dst_type_source_id) {
+	dst_is_fixed := t.is_fixed_array_type(dst_type_source_id)
+	elem_type := (if dst_is_fixed {
 		fixed_array_elem_type(dst_type_source_id)
 	} else if flat.source_type_shape(dst_type_source_id).has(.array_type) {
 		flat.source_type_syntax(dst_type_source_id).raw_base()
@@ -15491,7 +15492,7 @@ fn (mut t Transformer) try_lower_copy_call(call_id flat.NodeId, node flat.Node) 
 	})
 	array_type := flat.source_type_composition_one(.array, elem_type)
 	dst_is_range := t.is_range_index_expr(dst_id)
-	dst_is_view := dst_is_range || t.is_fixed_array_type(dst_type_source_id)
+	dst_is_view := dst_is_range || dst_is_fixed
 	dst := if dst_is_view {
 		view := if dst_is_range {
 			t.fixed_array_range_view(dst_id, array_type) or { t.transform_expr(dst_id) }
@@ -15510,26 +15511,25 @@ fn (mut t Transformer) try_lower_copy_call(call_id flat.NodeId, node flat.Node) 
 	}
 	mut borrowed_source := flat.empty_node
 	if range := t.immediate_string_slice(src_arg_id) {
-		// A staged destination view or a plain lvalue leaves no user code between
-		// taking the string view and consuming it. copy handles overlapping bytes.
+		// Only a staged view or plain lvalue can be passed without evaluating user code.
 		if (dst_is_view || t.expr_is_plain_lvalue(dst_id))
 			&& t.immediate_string_slice_context(call_id) {
 			borrowed_source = t.lower_immediate_string_slice(range)
 		}
 	}
 	src_value := t.copy_source_array_value(src_arg_id, array_type, borrowed_source)
+	if borrowed_source != flat.empty_node {
+		// Consume the borrowed bytes before evaluating any later enclosing operands.
+		result := t.make_call_typed('copy', [dst, src_value], flat.source_type_int)
+		return t.stable_transformed_expr_for_reuse(result, flat.source_type_int, 'copy_result')
+	}
 	// Keep the source type even when the runtime copy signature names []u8.
 	src := t.stable_transformed_expr_for_reuse(src_value, array_type, 'copy_src')
 	if !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type)) {
 		return t.lower_owned_copy_call(dst, src, t.copy_source_is_temporary(src_arg_id),
 			elem_type, array_type)
 	}
-	result := t.make_call_typed('copy', [dst, src], flat.source_type_int)
-	if borrowed_source != flat.empty_node {
-		// Consume the borrowed bytes before evaluating any later enclosing operands.
-		return t.stable_transformed_expr_for_reuse(result, flat.source_type_int, 'copy_result')
-	}
-	return result
+	return t.make_call_typed('copy', [dst, src], flat.source_type_int)
 }
 
 // lower_owned_copy_call copies elements that need ownership destruction one by one:
@@ -16059,13 +16059,9 @@ fn (mut t Transformer) copy_source_array_value(id flat.NodeId, array_type_id u32
 			t.transform_expr(id)
 		}
 		src := t.stable_transformed_expr_for_reuse(value, flat.source_type_string, 'copy_src')
-		t.mark_fn_used('new_array_from_c_array_no_alloc')
-		return t.make_array_storage_call('new_array_from_c_array_no_alloc', [
-			t.make_selector(src, 'len', flat.source_type_int),
-			t.make_selector(src, 'len', flat.source_type_int),
-			t.make_int_literal(1),
-			t.make_selector(src, 'str', flat.source_type_id('&u8')),
-		], array_type_id)
+		len := t.make_selector(src, 'len', flat.source_type_int)
+		return t.make_array_storage_call('new_array_from_c_array_no_alloc', [len, len,
+			t.make_int_literal(1), t.make_selector(src, 'str', flat.source_type_id('&u8'))], array_type_id)
 	}
 	if t.is_fixed_array_type(src_type_source_id) {
 		if t.copy_source_is_local_lvalue(id) {
