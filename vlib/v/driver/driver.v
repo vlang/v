@@ -12396,6 +12396,10 @@ pub fn run(args []string) {
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
 	if cache_state.manager.enabled {
+		// The AST knows the real paths of the files it listed.
+		for file in p.parsed_v_file_paths {
+			cache_state.manager.remember_source_path(file, a.real_source_path(file))
+		}
 		// Their `$pkgconfig` conditions were evaluated here; see note_parsed_sources.
 		cache_state.manager.note_parsed_sources(p.parsed_v_file_paths)
 	}
@@ -18204,6 +18208,8 @@ fn prune_cache_only_function_prototypes(source string, cache_used_fns &map[strin
 		interface_dispatch_methods[restored_fn_c_name(key)] = true
 	}
 	mut candidate_functions := map[string]bool{}
+	// Many functions share a file: resolve each file once.
+	mut real_sources := map[string]string{}
 	for name, is_used in cache_used_fns {
 		if state.native_bridge && name.trim_string_left('C.') in state.bridge_functions {
 			// The owner takes this function's address even when V calls its alias.
@@ -18213,8 +18219,15 @@ fn prune_cache_only_function_prototypes(source string, cache_used_fns &map[strin
 			continue
 		}
 		source_file := tc.fn_type_files[name] or { '' }
-		if cache_path_is_vlib(source_file) || vlib_paths[source_file]
-			|| vlib_paths[os.real_path(source_file)] {
+		if cache_path_is_vlib(source_file) || vlib_paths[source_file] {
+			continue
+		}
+		real_source := real_sources[source_file] or {
+			resolved := os.real_path(source_file)
+			real_sources[source_file] = resolved
+			resolved
+		}
+		if vlib_paths[real_source] {
 			continue
 		}
 		c_name := restored_fn_c_name(name)
@@ -20531,15 +20544,19 @@ fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_nam
 	}
 	mut files := []string{}
 	mut imported_modules := map[string]bool{}
+	// What each file declares, read once for both loops.
+	mut declared_modules := map[string]string{}
 	if module_name.len > 0 {
 		for file in all_files {
-			declared_module := declared_module_in_file(file)
+			source := os.read_file(file) or { '' }
+			declared_module := declared_module_in_source(source)
+			declared_modules[file] = declared_module
 			if declared_module != module_name
 				&& !(module_name == 'main' && declared_module.len == 0) {
 				continue
 			}
 			files << file
-			for imported in declared_imports_in_file(file) {
+			for imported in declared_imports_in_source(source) {
 				imported_modules[imported] = true
 			}
 		}
@@ -20567,7 +20584,7 @@ fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_nam
 		if file in files {
 			continue
 		}
-		declared_module := declared_module_in_file(file)
+		declared_module := declared_modules[file] or { declared_module_in_file(file) }
 		if imported_modules[declared_module] && !normally_resolved_here[declared_module] {
 			files << file
 		}
@@ -20577,6 +20594,11 @@ fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_nam
 
 fn declared_imports_in_file(path string) []string {
 	source := os.read_file(path) or { return []string{} }
+	return declared_imports_in_source(source)
+}
+
+// declared_imports_in_source is declared_imports_in_file for the text of a file.
+fn declared_imports_in_source(source string) []string {
 	mut imports := []string{}
 	mut in_group := false
 	for raw_line in source.split_into_lines() {
