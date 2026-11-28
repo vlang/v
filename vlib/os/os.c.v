@@ -1217,6 +1217,13 @@ pub fn chdir(path string) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			e := vlibc_chdir(path)
+			if e != .enoerror {
+				return error_with_code('chdir failed: ${e}', int(e))
+			}
+			return
+		}
 		ret := $if windows { C._wchdir(path.to_wide()) } $else { C.chdir(&char(path.str)) }
 		if ret == -1 {
 			return error_posix()
@@ -1231,6 +1238,12 @@ pub fn getwd() string {
 		$if linux && freestanding {
 			wd, e := vlibc_getcwd()
 			return if e == .enoerror { wd } else { '' }
+		} $else {
+			s, e := vlibc_getcwd()
+			if e != .enoerror {
+				return ''
+			}
+			return s
 		}
 	}
 	unsafe {
