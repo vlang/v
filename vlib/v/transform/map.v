@@ -2737,9 +2737,28 @@ fn (t &Transformer) map_key_expr_creates_owned_value(id flat.NodeId, key_type_na
 			expr_id = t.a.child(&expr, 0)
 			continue
 		}
-		return expr.kind == .string_interp || (expr.kind == .infix && expr.op == .plus)
+		if expr.kind == .string_interp {
+			// `'${s}'` lowers to `s` itself, so the key temporary must not free it.
+			return !t.string_interp_lowers_to_borrowed_string(expr)
+		}
+		return expr.kind == .infix && expr.op == .plus
 	}
 	return false
+}
+
+// string_interp_lowers_to_borrowed_string reports whether, under -autofree, the
+// interpolation `node` has a single unformatted string part read from existing
+// storage, which the transform lowers to that string instead of a new one.
+fn (t &Transformer) string_interp_lowers_to_borrowed_string(node flat.Node) bool {
+	if node.children_count != 1 || isnil(t.tc) || !t.tc.autofree_enabled() {
+		return false
+	}
+	part := t.a.nodes[int(t.a.child(&node, 0))]
+	if part.kind == .directive {
+		return false
+	}
+	return part.kind in [.ident, .selector, .index, .prefix, .paren]
+		&& t.normalize_type_alias(t.node_type(t.a.child(&node, 0))) == flat.source_type_string
 }
 
 // Map literals consume named string storage, even though an identifier does not create a
