@@ -39,6 +39,30 @@ mut:
 	// file reports `OK` while the process exits nonzero.
 	testsuite_begin_file string
 	testsuite_end_file   string
+	// the suite hooks of the files of a test batch, in the order of the files (see
+	// batch_suite_hook_kind).
+	file_suite_hooks []TestFileSuiteHooks
+}
+
+// TestFileSuiteHooks are the suite hooks of one file of a test batch, which run before the
+// first and after the last test of that file.
+struct TestFileSuiteHooks {
+	file string
+mut:
+	begin string
+	end   string
+}
+
+// batch_suite_hook_kind returns `testsuite_begin` or `testsuite_end` for the name that the
+// driver gives that hook of a file of a test batch (`testsuite_begin__batch_file_2`), and ''
+// for any other name.
+fn batch_suite_hook_kind(name string) string {
+	for kind in ['testsuite_begin', 'testsuite_end'] {
+		if name.starts_with(kind) && name[kind.len..].starts_with('__batch_file_') {
+			return kind
+		}
+	}
+	return ''
 }
 
 struct TopLevelStmt {
@@ -1406,8 +1430,13 @@ fn (g &FlatGen) used_fn_contains_in_module_known(name string, module_name string
 		return true
 	}
 	if module_name.len == 0 || module_name == 'main' || module_name == 'builtin' {
+		// A spelling equal to `dfn` or `qfn` was looked up above. Here `dfn` is
+		// usually `name` itself and the C name usually `qfn`.
+		if name != dfn && name != qfn && g.used_fn_contains(name) {
+			return true
+		}
 		cfn := g.cname(name)
-		return g.used_fn_contains(name) || g.used_fn_contains(cfn)
+		return cfn != dfn && cfn != qfn && g.used_fn_contains(cfn)
 	}
 	return false
 }
@@ -6539,12 +6568,33 @@ fn (mut g FlatGen) gen_test_main() {
 			}
 		}
 	}
+	// The suite hooks of the files of a batch run around the tests of their file, inside
+	// its range of results; those of a file without a test to run, at its place.
+	mut next_file_hooks := 0
 	for idx, test_fn in tests {
+		if idx == 0 || tests[idx - 1].file != test_fn.file {
+			for next_file_hooks < hooks.file_suite_hooks.len
+				&& hooks.file_suite_hooks[next_file_hooks].file != test_fn.file
+				&& !tests[idx..].any(it.file == hooks.file_suite_hooks[next_file_hooks].file) {
+				g.gen_test_file_suite_hook(hooks.file_suite_hooks[next_file_hooks].begin)
+				g.gen_test_file_suite_hook(hooks.file_suite_hooks[next_file_hooks].end)
+				next_file_hooks++
+			}
+		}
 		for group_idx, group in file_groups {
 			if group.first == idx {
 				g.writeln('int __v_test_file_failures_${group_idx} = __test_failures;')
 				break
 			}
+		}
+		file_hooks_index := if next_file_hooks < hooks.file_suite_hooks.len
+			&& hooks.file_suite_hooks[next_file_hooks].file == test_fn.file {
+			next_file_hooks
+		} else {
+			-1
+		}
+		if file_hooks_index >= 0 && (idx == 0 || tests[idx - 1].file != test_fn.file) {
+			g.gen_test_file_suite_hook(hooks.file_suite_hooks[file_hooks_index].begin)
 		}
 		if g.show_test_stats {
 			g.writeln('double __v_test_start_ms_${idx} = __v_test_now_ms();')
@@ -6596,12 +6646,20 @@ fn (mut g FlatGen) gen_test_main() {
 			g.indent--
 			g.writeln('}')
 		}
+		if file_hooks_index >= 0 && (idx == tests.len - 1 || tests[idx + 1].file != test_fn.file) {
+			g.gen_test_file_suite_hook(hooks.file_suite_hooks[file_hooks_index].end)
+			next_file_hooks++
+		}
 		for group_idx, group in file_groups {
 			if group.last == idx {
 				g.writeln('int __v_test_file_result_${group_idx} = __test_failures - __v_test_file_failures_${group_idx};')
 				break
 			}
 		}
+	}
+	for file_hooks in hooks.file_suite_hooks[next_file_hooks..] {
+		g.gen_test_file_suite_hook(file_hooks.begin)
+		g.gen_test_file_suite_hook(file_hooks.end)
 	}
 	if hooks.testsuite_end.len > 0 {
 		// The same holds at the other end: every per-file result was finalized before this
@@ -6692,6 +6750,14 @@ fn (mut g FlatGen) gen_test_main() {
 	}
 }
 
+// gen_test_file_suite_hook calls the suite hook `c_name` of a file of a test batch, if it
+// has one.
+fn (mut g FlatGen) gen_test_file_suite_hook(c_name string) {
+	if c_name.len > 0 {
+		g.writeln('${c_name}();')
+	}
+}
+
 fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 	if test_fn.ret is types.OptionType || test_fn.ret is types.ResultType {
 		ct := g.optional_type_name(test_fn.ret)
@@ -6752,6 +6818,24 @@ fn (g &FlatGen) test_harness_fns() ([]TestHarnessFn, TestHarnessHooks) {
 					}
 				}
 				else {
+					kind := batch_suite_hook_kind(child.value)
+					if kind != '' {
+						if g.is_supported_test_hook_decl(child) {
+							if hooks.file_suite_hooks.len == 0
+								|| hooks.file_suite_hooks[hooks.file_suite_hooks.len - 1].file != file_node.value {
+								hooks.file_suite_hooks << TestFileSuiteHooks{
+									file: file_node.value
+								}
+							}
+							last := hooks.file_suite_hooks.len - 1
+							if kind == 'testsuite_begin' {
+								hooks.file_suite_hooks[last].begin = cname
+							} else {
+								hooks.file_suite_hooks[last].end = cname
+							}
+						}
+						continue
+					}
 					if child.value.starts_with('test_') && g.is_supported_test_fn_decl(child) {
 						if !g.test_fn_matches_run_only(module_name, child.value) {
 							continue
@@ -17618,9 +17702,6 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if node.kind != .fn_decl || !cur_file.ends_with('.vh') {
 			continue
 		}
-		if g.cache_decl_demand && !g.cache_decl_refs[g.fn_c_name_in_module(cur_module, node.value)] {
-			continue
-		}
 		if cur_module == 'builtin' && node.value == 'u8.vbytes' {
 			continue
 		}
@@ -17633,11 +17714,15 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if !node.is_mut && (node.generic_params().len > 0 || node.value.contains('[')) {
 			continue
 		}
+		c_name := g.fn_c_name_in_module(cur_module, node.value)
+		if g.cache_decl_demand && !g.cache_decl_refs[c_name] {
+			continue
+		}
 		items << FlatFnGenItem{
 			node_id: flat.NodeId(node_idx)
 			file:    cur_file
 			module:  cur_module
-			c_name:  g.fn_c_name_in_module(cur_module, node.value)
+			c_name:  c_name
 		}
 	}
 	items.sort(a.c_name < b.c_name)
@@ -18036,6 +18121,15 @@ fn (mut g FlatGen) preseed_all_c_extern_fn_ptr_types() {
 }
 
 fn (mut g FlatGen) preseed_c_extern_fn_ptr_types_with_filter(referenced map[string]bool, filter_used bool) {
+	// Preseeding adds no C directive: answer the directive scan of
+	// should_emit_c_extern_decl once, not once for every declaration.
+	previous_system_libc := g.extern_decls_system_libc
+	if previous_system_libc == 0 {
+		g.extern_decls_system_libc = if g.c_directives_use_system_libc() { i8(2) } else { i8(1) }
+	}
+	defer {
+		g.extern_decls_system_libc = previous_system_libc
+	}
 	for i in g.top_level_nodes() {
 		node := g.a.nodes[i]
 		if node_kind_id(node) != 76 {

@@ -12136,21 +12136,23 @@ fn (tc &TypeChecker) alias_return_type_from_text(fn_name string) ?Type {
 		&& scope_unqualified_type_name(clean_id) !in tc.alias_short_names {
 		return none
 	}
-	if tc.type_aliases.contains(clean_id) {
+	mod := tc.fn_type_modules[fn_name] or { '' }
+	if mod.len == 0 || mod in ['main', 'builtin'] || flat.source_type_shape(clean_id).has(.dotted) {
+		if tc.type_aliases.contains(clean_id) {
+			return tc.parse_canonical_type(clean_id)
+		}
+		return none
+	}
+	// A bare spelling in a module's function names that module's type first: the
+	// program's `type Parser = int` is not the `Parser` struct of `toml.parser`.
+	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
+	if tc.type_aliases.contains(qname_id) {
+		return tc.parse_canonical_type(qname_id)
+	}
+	if tc.type_aliases.contains(clean_id) && !tc.type_symbol_known(qname_id) {
 		return tc.parse_canonical_type(clean_id)
 	}
-	if flat.source_type_shape(clean_id).has(.dotted) {
-		return none
-	}
-	mod := tc.fn_type_modules[fn_name] or { '' }
-	if mod.len == 0 || mod in ['main', 'builtin'] {
-		return none
-	}
-	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
-	if !tc.type_aliases.contains(qname_id) {
-		return none
-	}
-	return tc.parse_canonical_type(qname_id)
+	return none
 }
 
 fn array_type_from_receiver(t Type) ?Array {

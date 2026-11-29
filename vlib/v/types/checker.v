@@ -1069,20 +1069,33 @@ fn clone_owned_source_type_string_list_map(source map[u32][]string) map[u32][]st
 	return result
 }
 
+// The clone_owned_*_map helpers copy a map and the heap data of its entries into
+// the current arena. A map clone stores its own copy of every string key, in the
+// same order, without hashing the keys again; values are then re-owned in place.
 fn clone_owned_string_bool_map(source map[string]bool) map[string]bool {
-	mut result := map[string]bool{}
-	result.reserve(u32(source.len))
-	for key, value in source {
-		result[key] = value
+	return unsafe { source.clone() }
+}
+
+fn clone_owned_string_string_map(source map[string]string) map[string]string {
+	mut result := unsafe { source.clone() }
+	for _, mut value in result {
+		value = value.clone()
 	}
 	return result
 }
 
-fn clone_owned_string_string_map(source map[string]string) map[string]string {
-	mut result := map[string]string{}
-	result.reserve(u32(source.len))
-	for key, value in source {
-		result[key] = value.clone()
+fn clone_owned_string_type_map(source map[string]Type) map[string]Type {
+	mut result := unsafe { source.clone() }
+	for _, mut value in result {
+		value = clone_owned_type(&value)
+	}
+	return result
+}
+
+fn clone_owned_string_types_map(source map[string][]Type) map[string][]Type {
+	mut result := unsafe { source.clone() }
+	for _, mut values in result {
+		values = clone_owned_types(values)
 	}
 	return result
 }
@@ -2440,22 +2453,11 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 // shared checker inside its stage arena; a reader after that arena is released, such as
 // the module cache plan, would otherwise look up freed map storage.
 pub fn (mut tc TypeChecker) clone_registered_fn_metadata_owned() {
-	mut ret_types := map[string]Type{}
-	ret_types.reserve(u32(tc.fn_ret_types.len))
-	for name, ret in tc.fn_ret_types {
-		ret_types[name] = clone_owned_type(&ret)
-	}
-	tc.fn_ret_types = ret_types.move()
-	mut param_types := map[string][]Type{}
-	param_types.reserve(u32(tc.fn_param_types.len))
-	for name, params in tc.fn_param_types {
-		param_types[name] = clone_owned_types(params)
-	}
-	tc.fn_param_types = param_types.move()
-	mut shared_params := map[string][]bool{}
-	shared_params.reserve(u32(tc.fn_shared_params.len))
-	for name, flags in tc.fn_shared_params {
-		shared_params[name] = flags.clone()
+	tc.fn_ret_types = clone_owned_string_type_map(tc.fn_ret_types)
+	tc.fn_param_types = clone_owned_string_types_map(tc.fn_param_types)
+	mut shared_params := unsafe { tc.fn_shared_params.clone() }
+	for _, mut flags in shared_params {
+		flags = flags.clone()
 	}
 	tc.fn_shared_params = shared_params.move()
 	tc.fn_variadic = clone_owned_string_bool_map(tc.fn_variadic)
@@ -3627,32 +3629,13 @@ pub fn (mut tc TypeChecker) reserve_scoped_transform_metadata(signature_headroom
 // type metadata into the current arena after a disposable transform scope has
 // been left.
 pub fn (mut tc TypeChecker) rebuild_scoped_transform_signature_maps() {
-	// Inserting a string key stores the map's own clone of it.
-	mut ret_types := map[string]Type{}
-	ret_types.reserve(u32(tc.fn_ret_types.len))
-	for name, ret in tc.fn_ret_types {
-		ret_types[name] = clone_owned_type(ret)
-	}
-	mut param_types := map[string][]Type{}
-	param_types.reserve(u32(tc.fn_param_types.len))
-	for name, params in tc.fn_param_types {
-		param_types[name] = clone_owned_types(params)
-	}
-	mut variadic := map[string]bool{}
-	variadic.reserve(u32(tc.fn_variadic.len))
-	for name, is_variadic in tc.fn_variadic {
-		variadic[name] = is_variadic
-	}
-	mut specialized := map[string]bool{}
-	specialized.reserve(u32(tc.specialized_generic_fns.len))
-	for name, is_specialized in tc.specialized_generic_fns {
-		specialized[name] = is_specialized
-	}
-	tc.fn_ret_types = ret_types.move()
+	// A map clone stores its own copy of every string key, in the same order,
+	// without hashing them again; the values are re-owned in place.
+	tc.fn_ret_types = clone_owned_string_type_map(tc.fn_ret_types)
 	tc.fn_ret_types_revision++
-	tc.fn_param_types = param_types.move()
-	tc.fn_variadic = variadic.move()
-	tc.specialized_generic_fns = specialized.move()
+	tc.fn_param_types = clone_owned_string_types_map(tc.fn_param_types)
+	tc.fn_variadic = clone_owned_string_bool_map(tc.fn_variadic)
+	tc.specialized_generic_fns = clone_owned_string_bool_map(tc.specialized_generic_fns)
 	// The change log is only meaningful while a fork is waiting to be merged.
 	// Its backing array may itself belong to the disposable transform scope, so
 	// do not let a later monomorph pass append through that released storage.
@@ -3664,9 +3647,10 @@ pub fn (mut tc TypeChecker) rebuild_scoped_transform_signature_maps() {
 // promote_scoped_declaration_visibility moves declaration ownership into the
 // current arena before the scoped transform metadata is released.
 pub fn (mut tc TypeChecker) promote_scoped_declaration_visibility() {
-	mut declarations := map[string]DeclarationVisibility{}
-	for name, visibility in tc.declaration_visibility {
-		declarations[name.clone()] = DeclarationVisibility{
+	// The clone stores its own copy of every key, in the same order.
+	mut declarations := unsafe { tc.declaration_visibility.clone() }
+	for _, mut visibility in declarations {
+		visibility = DeclarationVisibility{
 			...visibility
 			module_name: visibility.module_name.clone()
 		}
@@ -9717,14 +9701,25 @@ fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params [
 
 // register_generated_fn_return_type records a return signature and invalidates its transform memos.
 pub fn (mut tc TypeChecker) register_generated_fn_return_type(name string, ret Type) {
+	listed_count := tc.transform_static_method_count
 	tc.fn_ret_types[name] = ret
 	tc.fn_ret_types_revision++
+	// The list of static method names (refresh_transform_static_method_names)
+	// stays current through a new signature that is not a static method.
+	if listed_count >= 0 && tc.fn_ret_types.len == listed_count + 1
+		&& !name.contains(flat.static_type_method_name_marker) {
+		tc.transform_static_method_count++
+	}
 }
 
 // unregister_generated_fn_return_type removes a return signature and invalidates its transform memos.
 pub fn (mut tc TypeChecker) unregister_generated_fn_return_type(name string) {
 	tc.fn_ret_types.delete(name)
 	tc.fn_ret_types_revision++
+	if tc.transform_static_method_count >= 0 {
+		// A count of the signatures cannot tell a removal and a later registration apart.
+		tc.forget_transform_static_method_names()
+	}
 }
 
 // register_generated_fn_param_types records a synthesized function signature
@@ -21633,7 +21628,11 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 		previous_node := tc.a.node(previous_id)
 		mut previous_is_builtin := false
 		if previous_file := tc.a.source_files[previous_node.pos.id] {
-			previous_is_builtin = previous_file.name.replace('\\', '/').contains('vlib/builtin/')
+			// A module read from its cache header is declared in the sources of the header.
+			previous_sources := tc.a.cached_header_module_sources[previous_file.name] or {
+				[previous_file.name]
+			}
+			previous_is_builtin = previous_sources.any(it.replace('\\', '/').contains('vlib/builtin/'))
 		}
 		previous_pos := if previous_is_builtin {
 			tc.type_declaration_name_pos(previous_id)

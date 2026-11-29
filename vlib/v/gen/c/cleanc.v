@@ -927,6 +927,7 @@ mut:
 	show_test_stats                bool
 	show_test_summary              bool
 	show_test_file_results         bool
+	strip_batch_file_suffixes      bool
 	test_run_only                  []string
 	assert_expr_overrides          map[int]string
 	callback_target_overrides      map[int]string
@@ -2466,6 +2467,13 @@ pub fn (mut g FlatGen) set_show_test_summary(enabled bool) {
 // set_show_test_file_results enables the per-test-file OK/FAIL lines of `v test`.
 pub fn (mut g FlatGen) set_show_test_file_results(enabled bool) {
 	g.show_test_file_results = enabled
+}
+
+// set_strip_batch_file_suffixes makes the strings of the program show the names that
+// the driver gives declarations of the files of a test batch (`Foo__batch_file_2`) as
+// they are spelled in the source (`Foo`).
+pub fn (mut g FlatGen) set_strip_batch_file_suffixes(enabled bool) {
+	g.strip_batch_file_suffixes = enabled
 }
 
 // set_test_run_only limits the generated test harness to matching test functions.
@@ -6769,9 +6777,19 @@ pub fn cache_directive_flags(a &flat.FlatAst, vroot string, target pref.Target, 
 pub fn cache_project_flag_groups(a &flat.FlatAst, vroot string, target pref.Target, compile_values map[string]string, program_files map[string]bool) []cache_refresh.FlagGroup {
 	vlib := os.real_path(os.join_path(vroot, 'vlib')) + os.path_separator
 	mut result := []cache_refresh.FlagGroup{}
+	// Many groups come from the same few files; resolve each file once.
+	mut in_vlib := map[string]bool{}
 	for group in cache_directive_flag_groups(a, vroot, target, compile_values, map[int]bool{}) {
 		source := a.real_source_path(group.source)
-		if source !in program_files && os.real_path(source).starts_with(vlib) { continue }
+		if source in program_files {
+			// A program file is a project input even inside vlib.
+		} else if source_in_vlib := in_vlib[source] {
+			if source_in_vlib { continue }
+		} else {
+			source_in_vlib := os.real_path(source).starts_with(vlib)
+			in_vlib[source] = source_in_vlib
+			if source_in_vlib { continue }
+		}
 		result << cache_refresh.FlagGroup{ flags: group.flags, at_start: group.at_start, in_main: group.in_main }
 	}
 	return result

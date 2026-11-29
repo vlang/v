@@ -7,6 +7,7 @@ import strconv
 import strings
 import time
 import crypto.sha256
+import hash as content_hash
 import v.ansi
 import v.bench
 import v.cmdexec
@@ -2404,7 +2405,10 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		if linux_cross_sysroot == '' {
 			return error('Linux cross-compilation sysroot is not initialized')
 		}
-		return ['-target', 'x86_64-linux-gnu', '-I', os.join_path(linux_cross_sysroot, 'include')]
+		// The sysroot is a system directory: its older copies of library headers
+		// (such as gc/gc.h) must not shadow V's bundled and the project's headers.
+		return ['-target', 'x86_64-linux-gnu', '-isystem',
+			os.join_path(linux_cross_sysroot, 'include')]
 	}
 	if compiler_explicit || (target.os == 'windows' && c_compiler != ''
 		&& c_compiler == v3_windows_mingw_gcc(target.arch)) {
@@ -5454,6 +5458,25 @@ fn prepare_v3_cache_external_inputs(mut state V3ModuleCacheState, native_inputs 
 	}
 	if !state.external_inputs_ready {
 		state.module_external_inputs = clone_string_list_map(closure.inputs)
+		// The native inputs and the headers they include are the same files from
+		// build to build: take their digests from a record while they are unchanged.
+		mut unhashed := []string{}
+		mut listed := map[string]bool{}
+		for paths in closure.inputs.values() {
+			for path in paths {
+				if path !in closure.digests && !listed[path] {
+					listed[path] = true
+					unhashed << path
+				}
+			}
+		}
+		recorded := if state.manager.enabled {
+			modulecache.cached_resolved_file_digests(state.manager.dir, 'native-inputs', unhashed) or {
+				map[string]string{}
+			}
+		} else {
+			map[string]string{}
+		}
 		mut digests := map[string]string{}
 		for paths in closure.inputs.values() {
 			for path in paths {
@@ -5461,6 +5484,10 @@ fn prepare_v3_cache_external_inputs(mut state V3ModuleCacheState, native_inputs 
 					continue
 				}
 				if digest := closure.digests[path] {
+					digests[path] = digest
+					continue
+				}
+				if digest := recorded[path] {
 					digests[path] = digest
 					continue
 				}
@@ -6548,9 +6575,13 @@ fn decode_cached_runtime_strings(encoded string) ?[]string {
 	return values
 }
 
+// monomorph_cache_specs_header starts an encoded list of dependency specializations.
+// A list of none (every generic instance of the program is of `main`) is only it.
+const monomorph_cache_specs_header = 'v3-monomorph-specs-v1'
+
 fn encode_monomorph_cache_specs(specs []transform.MonomorphCacheSpec) string {
 	mut lines := []string{cap: specs.len + 1}
-	lines << 'v3-monomorph-specs-v1'
+	lines << monomorph_cache_specs_header
 	for spec in specs {
 		if spec.module in ['', 'main'] {
 			continue
@@ -6562,7 +6593,7 @@ fn encode_monomorph_cache_specs(specs []transform.MonomorphCacheSpec) string {
 
 fn decode_monomorph_cache_specs(encoded string) []transform.MonomorphCacheSpec {
 	lines := encoded.split_into_lines()
-	if lines.len == 0 || lines[0] != 'v3-monomorph-specs-v1' {
+	if lines.len == 0 || lines[0] != monomorph_cache_specs_header {
 		return []transform.MonomorphCacheSpec{}
 	}
 	mut specs := []transform.MonomorphCacheSpec{cap: lines.len - 1}
@@ -6707,19 +6738,17 @@ fn merge_monomorph_cache_specs(cached []transform.MonomorphCacheSpec, generated 
 	return merged
 }
 
+// clone_string_bool_map copies a map and its keys into the current arena. A map
+// clone stores its own copy of every key, in the same order, without hashing the
+// keys again.
 fn clone_string_bool_map(values map[string]bool) map[string]bool {
-	mut cloned := map[string]bool{}
-	cloned.reserve(u32(values.len))
-	for key, value in values {
-		cloned[key] = value
-	}
-	return cloned
+	return unsafe { values.clone() }
 }
 
 fn clone_string_string_map(values map[string]string) map[string]string {
-	mut cloned := map[string]string{}
-	for key, value in values {
-		cloned[key] = value.clone()
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = value.clone()
 	}
 	return cloned
 }
@@ -7060,17 +7089,17 @@ fn clone_flat_ast_storage(mut ast flat.FlatAst) {
 }
 
 fn clone_int_string_map(values map[int]string) map[int]string {
-	mut cloned := map[int]string{}
-	for idx, value in values {
-		cloned[idx] = value.clone()
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = value.clone()
 	}
 	return cloned
 }
 
 fn clone_int_type_map(values map[int]types.Type) map[int]types.Type {
-	mut cloned := map[int]types.Type{}
-	for idx, value in values {
-		cloned[idx] = types.clone_owned_type(value)
+	mut cloned := unsafe { values.clone() }
+	for _, mut value in cloned {
+		value = types.clone_owned_type(value)
 	}
 	return cloned
 }
@@ -7173,17 +7202,36 @@ fn promote_scoped_checker_node_caches(mut tc types.TypeChecker, a &flat.FlatAst,
 }
 
 fn promote_scoped_signatures(mut tc types.TypeChecker, original_name_list []string, _scope voidptr) {
-	// Set difference instead of the former sort-and-merge: only a handful of
-	// signatures are added during transform, while sorting every fn name twice
-	// cost several ms per build.
-	mut original_names := map[string]bool{}
-	for name in original_name_list {
-		original_names[name] = true
-	}
+	// The map iterates in insertion order, and transform appends the signatures
+	// it adds. While every original name is still in place, in order, the added
+	// ones are those after them.
 	mut added_names := []string{}
+	mut originals_in_place := true
+	mut next_original := 0
 	for name, _ in tc.fn_ret_types {
-		if name !in original_names {
-			added_names << name
+		if next_original < original_name_list.len {
+			if name != original_name_list[next_original] {
+				originals_in_place = false
+				break
+			}
+			next_original++
+			continue
+		}
+		added_names << name
+	}
+	if !originals_in_place || next_original < original_name_list.len {
+		// Set difference instead of the former sort-and-merge: only a handful of
+		// signatures are added during transform, while sorting every fn name twice
+		// cost several ms per build.
+		mut original_names := map[string]bool{}
+		for name in original_name_list {
+			original_names[name] = true
+		}
+		added_names = []string{}
+		for name, _ in tc.fn_ret_types {
+			if name !in original_names {
+				added_names << name
+			}
 		}
 	}
 	// Keep the former sorted processing order: the delete/reinsert below
@@ -8139,7 +8187,7 @@ fn v3_cache_compiler_executable_identity(vexe string) string {
 	path := os.real_path(vexe)
 	metadata := modulecache.file_metadata_signature(path)
 	if metadata.len == 0 {
-		return 'content\t${modulecache.file_signature(path)}'
+		return 'content\t${v3_executable_content_signature(path)}'
 	}
 	base := os.abs_path(os.getenv_opt('V3CACHE') or { os.vtmp_dir() })
 	record := os.join_path(base, 'v3_compiler_identities',
@@ -8149,7 +8197,7 @@ fn v3_cache_compiler_executable_identity(vexe string) string {
 			return 'content\t${recorded}'
 		}
 	}
-	content := modulecache.file_signature(path)
+	content := v3_executable_content_signature(path)
 	if content.len == 0 {
 		return '${path}\t${metadata}'
 	}
@@ -8161,6 +8209,14 @@ fn v3_cache_compiler_executable_identity(vexe string) string {
 		os.rename(temporary, record) or { os.rm(temporary) or {} }
 	}
 	return 'content\t${content}'
+}
+
+// v3_executable_content_signature digests the content of the executable at `path`, or is
+// '' for one that cannot be read. An executable is tens of megabytes: it is hashed a word
+// at a time, not a byte at a time as modulecache.file_signature hashes source inputs.
+fn v3_executable_content_signature(path string) string {
+	data := os.read_bytes(path) or { return '' }
+	return 'w' + content_hash.sum64(data, 0).hex()
 }
 
 // v3_cache_compiler_runtime_inputs lists root-relative `$embed_file` targets of the C backend,
@@ -10711,8 +10767,9 @@ pub fn run(args []string) {
 		// v/compiler_errors_test.v predates `-checker-fixture` and invokes every
 		// adjacent `.vv`/`.out` or module-directory fixture directly. Keep those
 		// subprocesses on the same stable diagnostic path as the V3 fixture runner.
+		// They use the module cache like it: a diagnostic about a cached declaration
+		// names its source (errors.cached_header_origin).
 		is_checker_fixture = true
-		no_cache = true
 	}
 	mut current_no_parallel := no_parallel
 	$if macos && !cross ? {
@@ -10866,6 +10923,11 @@ pub fn run(args []string) {
 	apply_v3_gc_mode(gc_mode, disable_gc, mut user_defines, mut compile_values) or {
 		eprintln(err.msg())
 		exit(1)
+	}
+	if !disable_gc && !cross_output
+		&& v3_gc_cross_builds_bundled_boehm(target_os, target_arch, backend, gc_mode) {
+		// The prebuilt libgc in thirdparty/tcc/lib is the host's.
+		record_user_define(mut user_defines, mut compile_values, 'use_bundled_libgc')
 	}
 	if ownership_mode && backend != 'fastc' && !ownership_checker_compiled() {
 		eprintln('ownership support is not compiled into this v3 executable')
@@ -12284,8 +12346,11 @@ pub fn run(args []string) {
 	// A diagnostics server's child checks the files as they are.
 	completed_vls_files := served.question == '' && vls_queries.len > 0
 		&& preload_completed_vls_files(mut p, user_files, vls_queries)
+	// The test files of a batch may declare types of one name (see batch_type_suffix).
+	batch_renamed_types := extra_test_inputs.len > 0 && !completed_vls_files
+		&& preload_batch_test_type_renames(mut p, user_files, backend, prefs)
 	parse_files_dispatch_profiled(mut p, user_files, !current_no_parallel, mut parse_timing)
-	if completed_vls_files {
+	if completed_vls_files || batch_renamed_types {
 		p.clear_preloaded_sources()
 	}
 	$if !skip_arm64 ? {
@@ -12355,6 +12420,14 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	if cache_state.manager.enabled {
+		// The AST knows the real paths of the files it listed.
+		for file in p.parsed_v_file_paths {
+			cache_state.manager.remember_source_path(file, a.real_source_path(file))
+		}
+		// Their `$pkgconfig` conditions were evaluated here; see note_parsed_sources.
+		cache_state.manager.note_parsed_sources(p.parsed_v_file_paths)
+	}
 	if tcc_dylib {
 		for name, files in cache_state.program_module_sources {
 			user_files << files
@@ -12713,7 +12786,8 @@ pub fn run(args []string) {
 	mut native_closure := if tcc_dylib && cache_state.manager.enabled {
 		v3_tcc_dylib_native_closure(a, prefs, native_c_flags, c_compiler, &native_inputs)
 	} else {
-		v3_native_interface_closure(a, prefs, native_c_flags, c_compiler, &native_inputs)
+		v3_native_interface_closure_cached(a, prefs, native_c_flags, c_compiler, &native_inputs,
+			if cache_state.manager.enabled { cache_state.manager.dir } else { '' })
 	}
 	if tcc_dylib {
 		v3_tcc_dylib_add_embedded_inputs(mut native_closure, &cache_state, user_files, prefs.vroot)
@@ -12983,7 +13057,10 @@ pub fn run(args []string) {
 				cached_monomorph_specs = decode_monomorph_cache_specs(spec_text)
 				used_text := os.read_file(entry.used) or { '' }
 				cached_program_used_fns = decode_cached_used_fns(used_text)
-				if cached_monomorph_specs.len > 0 && cached_program_used_fns.len > 0 {
+				// A program whose generic instances are all of `main` needs no
+				// dependency specialization: its valid list names none.
+				if cached_program_used_fns.len > 0 && (cached_monomorph_specs.len > 0
+					|| spec_text == monomorph_cache_specs_header) {
 					generic_cache_entry = entry
 					generic_cache_hit = true
 					old_literal_text := os.read_file(entry.literals) or { '' }
@@ -15307,6 +15384,7 @@ pub fn run(args []string) {
 			g.set_show_test_stats(show_test_stats)
 			g.set_show_test_summary(is_test_command)
 			g.set_show_test_file_results(is_test_command && 'silent' !in prefs.user_defines)
+			g.set_strip_batch_file_suffixes(extra_test_inputs.len > 0)
 			g.set_test_run_only(run_only)
 			g.set_print_fn_names(print_fn_names)
 			g.set_profile(profile_file, profile_no_inline, profile_fns)
@@ -15424,6 +15502,7 @@ pub fn run(args []string) {
 			g.set_show_test_stats(show_test_stats)
 			g.set_show_test_summary(is_test_command)
 			g.set_show_test_file_results(is_test_command && 'silent' !in prefs.user_defines)
+			g.set_strip_batch_file_suffixes(extra_test_inputs.len > 0)
 			g.set_test_run_only(run_only)
 			g.set_print_fn_names(print_fn_names)
 			g.set_profile(profile_file, profile_no_inline, profile_fns)
@@ -17802,7 +17881,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		return error('v3 module cache directory is unavailable')
 	}
 	split := modulecache.split_generated_c(generated_source)!
-	cache_record_closure_dependencies(split.modules, split.prefix, scope, mut state)
+	// Scanning the bodies may have made the declaration header of the prefix.
+	prefix_declarations := cache_record_closure_dependencies(split.modules, split.prefix, scope, mut
+		state)
 	mut parsed_modules := state.parsed_from_source.keys()
 	parsed_modules.sort()
 	mut parsed_short_module_counts := map[string]int{}
@@ -17902,7 +17983,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		}
 		if !bundle_is_compiled {
 			if !has_declarations {
-				raw_declarations = modulecache.declaration_header(split.prefix)
+				raw_declarations = prefix_declarations or {
+					modulecache.declaration_header(split.prefix)
+				}
 				if state.native_bridge {
 					raw_declarations = v3_tcc_dylib_module_declarations(raw_declarations, state)
 				}
@@ -17987,7 +18070,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		}
 		if !module_is_compiled {
 			if !has_declarations {
-				raw_declarations = modulecache.declaration_header(split.prefix)
+				raw_declarations = prefix_declarations or {
+					modulecache.declaration_header(split.prefix)
+				}
 				if state.native_bridge {
 					raw_declarations = v3_tcc_dylib_module_declarations(raw_declarations, state)
 				}
@@ -18055,31 +18140,41 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 
 // cache_record_closure_dependencies preserves the runtime imports of compiled
 // bodies, which declaration-only headers cannot rediscover by scanning syntax.
-fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) {
-	closure_module := cache_state_module_name(state, 'builtin.closure') or { return }
+// It returns the declaration header of `prefix` when it had to make it.
+fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) ?string {
+	closure_module := cache_state_module_name(state, 'builtin.closure') or { return none }
 	mut declarations := ''
 	mut has_declarations := false
+	mut wrappers_mention_closure := false
 	for raw_name, body in bodies {
 		module_name := cache_state_module_name(state, raw_name) or { continue }
 		if module_name == closure_module || module_name !in state.headers {
 			continue
 		}
+		// A reference to the closure module spells its prefix, and most code has none.
 		mut needs_closure := false
-		if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, 'closure__') {
-			needs_closure = true
-		} else if prefix.contains(v3_program_wrappers_begin) {
+		if body.contains('closure__') {
+			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, 'closure__') {
+				needs_closure = true
+			}
+		}
+		if !needs_closure && prefix.contains(v3_program_wrappers_begin) {
 			if !has_declarations {
 				declarations = modulecache.declaration_header(prefix)
 				has_declarations = true
+				// The wrappers that a body keeps are some of these.
+				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains('closure__'))
 			}
-			retained := prune_foreign_program_wrappers(declarations, body)
-			for item in v3_program_wrapper_items(retained.split_into_lines()) {
-				if item.declares {
-					continue
-				}
-				if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, 'closure__') {
-					needs_closure = true
-					break
+			if wrappers_mention_closure {
+				retained := prune_foreign_program_wrappers(declarations, body)
+				for item in v3_program_wrapper_items(retained.split_into_lines()) {
+					if item.declares {
+						continue
+					}
+					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, 'closure__') {
+						needs_closure = true
+						break
+					}
 				}
 			}
 		}
@@ -18103,6 +18198,10 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 			unsafe { prealloc_scope_resume(scope, scope_state) }
 		}
 	}
+	if !has_declarations {
+		return none
+	}
+	return declarations
 }
 
 fn cache_used_object_paths(object_paths map[string]string, program_used_fns &map[string]bool, program_generated_support string, tc &types.TypeChecker, state &V3ModuleCacheState) []string {
@@ -18159,6 +18258,8 @@ fn prune_cache_only_function_prototypes(source string, cache_used_fns &map[strin
 		interface_dispatch_methods[restored_fn_c_name(key)] = true
 	}
 	mut candidate_functions := map[string]bool{}
+	// Many functions share a file: resolve each file once.
+	mut real_sources := map[string]string{}
 	for name, is_used in cache_used_fns {
 		if state.native_bridge && name.trim_string_left('C.') in state.bridge_functions {
 			// The owner takes this function's address even when V calls its alias.
@@ -18168,8 +18269,15 @@ fn prune_cache_only_function_prototypes(source string, cache_used_fns &map[strin
 			continue
 		}
 		source_file := tc.fn_type_files[name] or { '' }
-		if cache_path_is_vlib(source_file) || vlib_paths[source_file]
-			|| vlib_paths[os.real_path(source_file)] {
+		if cache_path_is_vlib(source_file) || vlib_paths[source_file] {
+			continue
+		}
+		real_source := real_sources[source_file] or {
+			resolved := os.real_path(source_file)
+			real_sources[source_file] = resolved
+			resolved
+		}
+		if vlib_paths[real_source] {
 			continue
 		}
 		c_name := restored_fn_c_name(name)
@@ -20035,6 +20143,8 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 	common := cache_common_visible_modules(state, a)
 	mut missing := false
 	mut file_signatures := map[string]string{}
+	// The objects depend on mostly the same C headers: read their metadata once.
+	mut dependency_metadata := map[string]string{}
 	for object_name in state.objects.keys() {
 		roots := if object_name == 'builtin' {
 			cache_builtin_bundle_roots(state, a)
@@ -20056,7 +20166,10 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 			continue
 		}
 		dependency_inputs := cache_object_dependency_signatures_memo(state, a, roots, mut file_signatures)
-		if entry := state.manager.valid_object_for_compile_signature(object_name, source_files, v3_cached_object_content_signature(object_base, content_key), dependency_inputs) {
+		if entry := state.manager.valid_object_for_compile_signature_with_metadata_cache(object_name,
+			source_files, v3_cached_object_content_signature(object_base, content_key), dependency_inputs, mut
+			dependency_metadata)
+		{
 			state.objects[object_name] = entry.object
 		} else {
 			if os.getenv('V3_CACHE_TRACE') != '' {
@@ -20105,8 +20218,10 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	}
 	c_source := modulecache.prune_unreferenced_static_string_definitions(v3_cached_c_unit_source(source, false))
 	compile_signature := v3_cached_object_compile_signature(compiler, c_standard, opt_flag, pic_flag, warning_flags, module_flags, objective_c, '')
-	pooled := v3_shared_module_object(entry, compiler, c_source, compile_signature, dependencies)
-	if v3_restore_shared_module_object(pooled, entry) { return false }
+	c_source_hash := sha256.hexhash(c_source)
+	pooled := v3_shared_module_object_hashed(entry, compiler, c_source_hash, compile_signature,
+		dependencies)
+	if v3_restore_shared_module_object(pooled, entry, c_source, c_source_hash) { return false }
 	state.print_module_cache_notice(module_name)
 	unique := tempname.unique_token()
 	// GCC records the input basename in otherwise-identical object files. Put the
@@ -20151,7 +20266,7 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 			return error('failed to publish cached module source ${entry.c_source}: ${err}')
 		}
 	}
-	v3_publish_shared_module_object(pooled, entry)
+	v3_publish_shared_module_object(pooled, entry, c_source_hash)
 	return true
 }
 
@@ -20486,15 +20601,19 @@ fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_nam
 	}
 	mut files := []string{}
 	mut imported_modules := map[string]bool{}
+	// What each file declares, read once for both loops.
+	mut declared_modules := map[string]string{}
 	if module_name.len > 0 {
 		for file in all_files {
-			declared_module := declared_module_in_file(file)
+			source := os.read_file(file) or { '' }
+			declared_module := declared_module_in_source(source)
+			declared_modules[file] = declared_module
 			if declared_module != module_name
 				&& !(module_name == 'main' && declared_module.len == 0) {
 				continue
 			}
 			files << file
-			for imported in declared_imports_in_file(file) {
+			for imported in declared_imports_in_source(source) {
 				imported_modules[imported] = true
 			}
 		}
@@ -20522,7 +20641,7 @@ fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_nam
 		if file in files {
 			continue
 		}
-		declared_module := declared_module_in_file(file)
+		declared_module := declared_modules[file] or { declared_module_in_file(file) }
 		if imported_modules[declared_module] && !normally_resolved_here[declared_module] {
 			files << file
 		}
@@ -20532,6 +20651,11 @@ fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_nam
 
 fn declared_imports_in_file(path string) []string {
 	source := os.read_file(path) or { return []string{} }
+	return declared_imports_in_source(source)
+}
+
+// declared_imports_in_source is declared_imports_in_file for the text of a file.
+fn declared_imports_in_source(source string) []string {
 	mut imports := []string{}
 	mut in_group := false
 	for raw_line in source.split_into_lines() {
@@ -20656,70 +20780,7 @@ fn declared_module_in_file(path string) string {
 // declared_module_in_source returns the module that the source text `content`
 // declares, or an empty string when it declares none.
 fn declared_module_in_source(content string) string {
-	mut in_block_comment := false
-	mut in_attr := false
-	mut line_start := 0
-	for line_start < content.len {
-		// The lines that `split_into_lines` makes of the file, one at a time: the
-		// declaration is among the first of them, and the rest is never looked at.
-		mut line_end := line_start
-		for line_end < content.len && content[line_end] != `\n` && content[line_end] != `\r` {
-			line_end++
-		}
-		raw_line := content[line_start..line_end]
-		line_start = if line_end + 1 < content.len && content[line_end] == `\r`
-			&& content[line_end + 1] == `\n` {
-			line_end + 2
-		} else {
-			line_end + 1
-		}
-		mut line := raw_line.trim_space()
-		if in_block_comment {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-				in_block_comment = false
-			} else {
-				continue
-			}
-		}
-		if in_attr {
-			if line.contains(']') {
-				in_attr = false
-			}
-			continue
-		}
-		for line.starts_with('/*') {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-			} else {
-				in_block_comment = true
-				line = ''
-				break
-			}
-		}
-		if line.len == 0 || line.starts_with('//') {
-			continue
-		}
-		if line.starts_with('@[') || line.starts_with('[') {
-			if !line.contains(']') {
-				in_attr = true
-			}
-			continue
-		}
-		if line.starts_with('module ') {
-			mut module_name := line[7..]
-			if comment := module_name.index('//') {
-				module_name = module_name[..comment]
-			}
-			if comment := module_name.index('/*') {
-				module_name = module_name[..comment]
-			}
-			module_name = module_name.trim_space()
-			return module_name
-		}
-		return ''
-	}
-	return ''
+	return modulecache.declared_module_in_source(content)
 }
 
 fn project_root_for_files(files []string) string {
@@ -21859,8 +21920,9 @@ fn collect_test_harness_decl_ids(a &flat.FlatAst, node &flat.Node, mut ids []fla
 // own: files of one module may each declare `fn test_main()`. A later file's test
 // function of a name that an earlier file of its module already declared is
 // renamed. A batch that fails runs again file by file, under the original names.
-// With V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS=1 (set by the runner, whose batches then
-// share one environment-only `testsuite_begin`), later copies of that hook are renamed too.
+// The suite hooks of every file get names of their own, `testsuite_begin__batch_file_N`
+// and `testsuite_end__batch_file_N`: the C test harness runs them before the first and
+// after the last test of their file, as a run of that file alone does.
 fn rename_colliding_batch_test_fns(mut a flat.FlatAst, test_files []string) {
 	mut selected := map[string]bool{}
 	for file in test_files {
@@ -21868,7 +21930,6 @@ fn rename_colliding_batch_test_fns(mut a flat.FlatAst, test_files []string) {
 	}
 	mut seen := map[string]bool{}
 	mut file_number := 0
-	shared_suite_hooks := os.getenv('V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS') == '1'
 	for file_idx in a.user_code_start .. a.nodes.len {
 		file_node := a.nodes[file_idx]
 		if !is_user_test_file_node(a, file_idx, file_node, selected) {
@@ -21884,15 +21945,8 @@ fn rename_colliding_batch_test_fns(mut a flat.FlatAst, test_files []string) {
 		collect_test_harness_decl_ids(a, &file_node, mut decl_ids)
 		for id in decl_ids {
 			name := a.nodes[int(id)].value
-			if name == 'testsuite_begin' && shared_suite_hooks {
-				// The runner batches files only with the same `testsuite_begin`, which only
-				// unsets environment variables: the first file's runs for the whole binary.
-				key := '${module_name}.${name}'
-				if key in seen {
-					a.nodes[int(id)].value = 'batch_shared_testsuite_begin_${file_number}'
-				} else {
-					seen[key] = true
-				}
+			if name in ['testsuite_begin', 'testsuite_end'] {
+				a.nodes[int(id)].value = '${name}${batch_suite_hook_suffix}${file_number}'
 				continue
 			}
 			if !name.starts_with('test_') || name.contains('.')
@@ -21958,8 +22012,13 @@ fn test_harness_fn_return_supported(ret types.Type) bool {
 	return ret is types.Void || ret is types.OptionType || ret is types.ResultType
 }
 
+// batch_suite_hook_suffix joins a suite hook of a file of a test batch to the number of
+// the file (see rename_colliding_batch_test_fns).
+const batch_suite_hook_suffix = '__batch_file_'
+
 fn is_test_harness_hook_name(name string) bool {
 	return name in ['testsuite_begin', 'testsuite_end', 'before_each', 'after_each']
+		|| name.all_before(batch_suite_hook_suffix) in ['testsuite_begin', 'testsuite_end']
 }
 
 // report_unused_declarations_of_check reports the private functions and
@@ -26139,19 +26198,34 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			if module_resolved && (!already_parsed || check_reused_dir) && !prefs.building_v
 				&& !import_uses_explicit_module_alias(prefs, mod_name, importing_file, project_root) {
 				expected_module := mod_name.all_after_last('.')
+				// Without changes since, the record of the files' source signature tells
+				// what they declare; the files are then not read for it.
+				recorded_modules := cache_state.manager.recorded_declared_modules(mod_files) or {
+					map[string]string{}
+				}
 				for imported_file in mod_files {
-					// The parser is about to read the same file: keep the text for it.
-					mut imported_source_read := true
-					imported_source := os.read_file(imported_file) or {
-						imported_source_read = false
-						''
+					mut declared := ''
+					mut recorded_module := false
+					if recorded_modules.len > 0 {
+						if recorded := recorded_modules[cache_state.manager.real_source_path(imported_file)] {
+							declared = recorded
+							recorded_module = true
+						}
 					}
-					// Cache signatures still come from disk. Keep their parsing on
-					// that path until cache validation also accepts source snapshots.
-					if imported_source_read && !already_parsed && !cache_state.manager.enabled {
-						p.preload_source(imported_file, imported_source)
+					if !recorded_module {
+						// The parser is about to read the same file: keep the text for it.
+						mut imported_source_read := true
+						imported_source := os.read_file(imported_file) or {
+							imported_source_read = false
+							''
+						}
+						// Cache signatures still come from disk. Keep their parsing on
+						// that path until cache validation also accepts source snapshots.
+						if imported_source_read && !already_parsed && !cache_state.manager.enabled {
+							p.preload_source(imported_file, imported_source)
+						}
+						declared = declared_module_in_source(imported_source)
 					}
-					declared := declared_module_in_source(imported_source)
 					// A source file without a module declaration (including an
 					// entirely commented file) belongs to `main`.
 					declared_module := if declared.len > 0 { declared } else { 'main' }
