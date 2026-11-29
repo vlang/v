@@ -1,0 +1,148 @@
+name: AMD64 debug literal original Ubuntu 22.04 lane
+on:
+  pull_request:
+    paths:
+      - .github/workflows/amd64_debug_literal_original_lane.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-gcc-ubsan-shard:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    env:
+      SANITIZER_GITHUB_JOB: sanitize-undefined-gcc
+      SANITIZER_BASE_PACKAGES: postgresql libpq-dev libssl-dev sqlite3 libsqlite3-dev valgrind
+      SANITIZER_GRAPHICS_PACKAGES: libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev libasound2-dev libegl-dev
+      SANITIZER_CLANG_PACKAGES: clang
+      VTEST_FAIL_FAST: 1
+      VFLAGS: -cc gcc -cflags -fno-omit-frame-pointer
+      VJOBS: 2
+      VTEST_SELF_SHARD_INDEX: 1
+      VTEST_SELF_SHARD_COUNT: 4
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_undefined.suppressions
+      VNATIVE_SKIP_LIBC_VV: 1
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5647bb04920e7282d0d8da4957fdd86aaec2d7c5
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: sanitizers
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: true
+      - name: Match original compiler and dependencies
+        run: |
+          set -euo pipefail
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          test "$(git rev-parse HEAD)" = 5647bb04920e7282d0d8da4957fdd86aaec2d7c5
+          test "$(git hash-object vlib/v/gen/amd64/native_debug_literal_test.v)" = 9e61fae7c4e2fb2df0ed6e26732a804d2cf65ab8
+          test "$(git hash-object vlib/v/gen/amd64/gen.v)" = 0682b6551e882f498e5bb3d0b91bdfb9601f1a2c
+          ./v doctor
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES
+          gcc --version
+          ldd --version
+          ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
+          ./v2 version
+      - name: Original unmodified shard followed by warm exact fixture
+        id: original
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          out="$RUNNER_TEMP/amd64-original-lane"
+          mkdir -p "$out"
+          status=0
+          ./v2 -cflags -fsanitize=undefined -silent test-self vlib 2>&1 | tee "$out/shard.log" || status=$?
+          echo "SHARD_STATUS=$status"
+          echo "shard_status=$status" >> "$GITHUB_OUTPUT"
+          failed=0
+          fixture=vlib/v/gen/amd64/native_debug_literal_test.v
+          for i in 1 2 3 4 5; do
+            direct=0
+            ./v2 -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -silent "$fixture" > "$out/warm-$i.log" 2>&1 || direct=$?
+            cat "$out/warm-$i.log"
+            echo "WARM_STATUS iteration=$i status=$direct"
+            if [ "$direct" != 0 ]; then failed=1; fi
+          done
+          if [ "$status" != 0 ] || [ "$failed" != 0 ]; then exit 1; fi
+      - name: Independent artifact-preserving fixture and raw child status
+        if: ${{ !cancelled() && steps.original.outcome != 'skipped' && steps.original.outcome != 'cancelled' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          export TRACE_OUTPUT_DIR="$RUNNER_TEMP/amd64-original-lane"
+          fixture=vlib/v/gen/amd64/native_debug_literal_test.v
+          test "$(git hash-object "$fixture")" = 9e61fae7c4e2fb2df0ed6e26732a804d2cf65ab8
+          cp "$fixture" "$TRACE_OUTPUT_DIR/original.v"
+          trap 'cp "$TRACE_OUTPUT_DIR/original.v" "$fixture"' EXIT
+          python3 - "$fixture" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          anchor = "\t\t\tresult := os.exec([output])"
+          assert s.count(anchor) == 1
+          replacement = (
+              "\t\t\ttrace_path := os.join_path(os.getenv('TRACE_OUTPUT_DIR'), 'child_' + os.getpid().str() + '_' + flags.len.str())\n"
+              "\t\t\tos.cp(output, trace_path) or { panic(err) }\n"
+              "\t\t\teprintln('TRACE_CHILD: ' + trace_path + ' command: ' + command.join(' '))\n"
+              + anchor
+          )
+          p.write_text(s.replace(anchor, replacement))
+          PY
+          ./v fmt -w "$fixture"
+          git diff -- "$fixture"
+          failed=0
+          direct=0
+          ./v2 -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -silent "$fixture" > "$TRACE_OUTPUT_DIR/traced-direct.log" 2>&1 || direct=$?
+          cat "$TRACE_OUTPUT_DIR/traced-direct.log"
+          echo "TRACED_DIRECT_STATUS=$direct"
+          if [ "$direct" != 0 ]; then failed=1; fi
+          if grep -q 'native_debug_literal_test.v:17:' "$TRACE_OUTPUT_DIR/shard.log"; then
+            traced=0
+            ./v2 -cflags -fsanitize=undefined -silent test-self vlib 2>&1 | tee "$TRACE_OUTPUT_DIR/traced-shard.log" || traced=$?
+            echo "TRACED_SHARD_STATUS=$traced"
+            if [ "$traced" != 0 ]; then failed=1; fi
+          fi
+          shopt -s nullglob
+          children=("$TRACE_OUTPUT_DIR"/child_[0-9]*)
+          if [ "${#children[@]}" = 0 ]; then echo "No retained child"; exit 1; fi
+          for child in "${children[@]}"; do
+            chmod u+x "$child"
+            file "$child"
+            readelf -Wa "$child" > "$child.elf.txt"
+            objdump -d "$child" > "$child.disasm.txt"
+            nm "$child" > "$child.nm.txt"
+            grep -q print_backtrace "$child.nm.txt" || failed=1
+            raw=0
+            python3 - "$child" <<'PY' || raw=$?
+          import pathlib, subprocess, sys
+          p = pathlib.Path(sys.argv[1])
+          r = subprocess.run([str(p)], capture_output=True)
+          p.with_suffix('.stdout').write_bytes(r.stdout)
+          p.with_suffix('.stderr').write_bytes(r.stderr)
+          print('RAW_CHILD_RETURN', p.name, r.returncode, repr(r.stdout), repr(r.stderr))
+          sys.exit(0 if r.returncode == 0 and r.stdout == b'Hello, World!\n' else 1)
+          PY
+            if [ "$raw" != 0 ]; then
+              failed=1
+              if command -v gdb >/dev/null; then
+                gdb -nx -batch -ex 'set disable-randomization off' -ex run -ex 'info registers' -ex 'x/12i $pc' -ex bt --args "$child" > "$child.gdb.txt" 2>&1 || true
+                cat "$child.gdb.txt"
+              fi
+            fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amd64-debug-literal-original-ubuntu22
+          path: ${{ runner.temp }}/amd64-original-lane
