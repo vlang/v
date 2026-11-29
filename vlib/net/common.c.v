@@ -164,7 +164,9 @@ fn select_deadline_chunked(handle int, test Select, deadline time.Time, max_wait
 	// Only the unset deadline sentinels mean an infinite wait.
 	infinite := !deadline_set(deadline)
 	for {
-		now := time.now()
+		// An infinite wait needs no clock. time.now() reads TZ from the environment,
+		// which another thread may be replacing with setenv.
+		now := if infinite { time.Time{} } else { time.now() }
 		if !infinite && now > deadline {
 			break
 		}
