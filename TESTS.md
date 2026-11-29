@@ -92,8 +92,9 @@ they are spelled.
 
 Files that need something of their own share batches only with files that need the same: the
 same `// vtest vflags:`, `-enable-globals` (`global` in the path), a `testsuite_begin` that only
-sets or unsets environment variables, `// vtest retry:`, or changes to environment variables or to the
-working directory that the file saves and restores (`os.getenv_opt`/`os.getwd()` and a `defer`).
+sets or unsets environment variables, `// vtest retry:`, or changes to environment variables or
+to the working directory that the file saves and restores (`os.getenv_opt`/`os.getwd()` and a
+`defer`).
 `// vtest build:` constraints that hold, `// vtest ownership` and suite hooks do not keep a file
 out: the `testsuite_begin` and `testsuite_end` of each file of a batch run before the first and
 after the last test of that file, as when it runs alone. Any other `// vtest` directive,
