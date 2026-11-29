@@ -123,3 +123,25 @@ fn test_suite_hooks_of_each_file_run_around_its_tests() ! {
 	assert lines == ['first begin', 'first one', 'first two', 'first end', 'second one', 'third begin',
 		'third one', 'third end'], ran.output
 }
+
+// Test files of a batch that declare types of one name build into one binary, which prints
+// the names of those types as they are spelled.
+fn test_test_files_of_a_batch_may_declare_types_of_one_name() ! {
+	root := batched_inputs_root()!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	os.write_file(first, "struct Foo {\n\ta int\n}\n\nfn (f Foo) twice() int {\n\treturn 2 * f.a\n}\n\nfn test_first() {\n\tf := Foo{\n\t\ta: 2\n\t}\n\tassert f.twice() == 4\n\tassert '\${f}' == 'Foo{\\n    a: 2\\n}'\n}\n")!
+	os.write_file(second, 'struct Foo {\n\tb string\n}\n\nfn (f Foo) twice() string {\n\treturn f.b + f.b\n}\n\ntype Value = Foo | int\n\nfn test_second() {\n\tf := Foo{\n\t\tb: \'x\'\n\t}\n\tassert f.twice() == \'xx\'\n\tassert typeof(f).name == \'Foo\'\n\tvalue := Value(f)\n\tassert value.type_name() == \'Foo\'\n\tassert \'\${[f]}\' == "[Foo{\\n    b: \'x\'\\n}]"\n}\n')!
+	env := {
+		'VFLAGS': ''
+	}
+	binary := os.join_path(root, 'batch')
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-skip-running', '-o', binary, first, second],
+		root, env)
+	assert built.exit_code == 0, built.output
+	ran := cmdexec.run(binary, [])
+	assert ran.exit_code == 0, ran.output
+}

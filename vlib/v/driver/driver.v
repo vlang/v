@@ -12346,8 +12346,11 @@ pub fn run(args []string) {
 	// A diagnostics server's child checks the files as they are.
 	completed_vls_files := served.question == '' && vls_queries.len > 0
 		&& preload_completed_vls_files(mut p, user_files, vls_queries)
+	// The test files of a batch may declare types of one name (see batch_type_suffix).
+	batch_renamed_types := extra_test_inputs.len > 0 && !completed_vls_files
+		&& preload_batch_test_type_renames(mut p, user_files, backend, prefs)
 	parse_files_dispatch_profiled(mut p, user_files, !current_no_parallel, mut parse_timing)
-	if completed_vls_files {
+	if completed_vls_files || batch_renamed_types {
 		p.clear_preloaded_sources()
 	}
 	$if !skip_arm64 ? {
@@ -15381,6 +15384,7 @@ pub fn run(args []string) {
 			g.set_show_test_stats(show_test_stats)
 			g.set_show_test_summary(is_test_command)
 			g.set_show_test_file_results(is_test_command && 'silent' !in prefs.user_defines)
+			g.set_strip_batch_file_suffixes(extra_test_inputs.len > 0)
 			g.set_test_run_only(run_only)
 			g.set_print_fn_names(print_fn_names)
 			g.set_profile(profile_file, profile_no_inline, profile_fns)
@@ -15498,6 +15502,7 @@ pub fn run(args []string) {
 			g.set_show_test_stats(show_test_stats)
 			g.set_show_test_summary(is_test_command)
 			g.set_show_test_file_results(is_test_command && 'silent' !in prefs.user_defines)
+			g.set_strip_batch_file_suffixes(extra_test_inputs.len > 0)
 			g.set_test_run_only(run_only)
 			g.set_print_fn_names(print_fn_names)
 			g.set_profile(profile_file, profile_no_inline, profile_fns)

@@ -39,6 +39,24 @@ const default_test_batch_memory_limit_mib = 4096
 const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_each', 'os.executable(',
 	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(']
 
+// test_batch_renamed_type_name reports whether the compiler gives the top-level name `name`
+// of a file with the top-level names `names` a name of its own, when an earlier file of the
+// batch declares it too: the name of a type (V spells types with a capital letter), or of a
+// method of a type of the file.
+fn test_batch_renamed_type_name(name string, names []string) bool {
+	type_name := name.all_before('.')
+	if type_name.len == 0 || !type_name[0].is_capital() || type_name == 'C'
+		|| type_name in test_batch_kept_type_names {
+		return false
+	}
+	return type_name == name || type_name in names
+}
+
+// The compiler keeps the names of these types, which it gives a meaning of their own (see
+// batch_kept_type_names in vlib/v/driver/batch_test_types.v).
+const test_batch_kept_type_names = ['Array', 'Builder', 'Context', 'Drop', 'Error', 'IError',
+	'MessageError', 'Option', 'Result']
+
 // The suite hooks that run before the first and after the last test of a file.
 const test_batch_suite_hooks = ['testsuite_begin', 'testsuite_end']
 
@@ -74,10 +92,12 @@ mut:
 // a word there. A test function may share its name: the compiler renames that of
 // a later file of a batch (`fn test_main()` in many files), as long as nothing in
 // that file but its declaration names it. It renames the suite hooks of every file
-// (test_batch_candidate keeps out files that call theirs).
+// (test_batch_candidate keeps out files that call theirs), and a type that an earlier
+// file of the batch declares too (`struct Foo` in many files), with its methods, though
+// the program still prints its name as `Foo`.
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 	for name in candidate.names {
-		if name in test_batch_suite_hooks {
+		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names) {
 			continue
 		}
 		if name in batch.names && !(name.starts_with('test_')

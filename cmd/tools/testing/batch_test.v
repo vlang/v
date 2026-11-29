@@ -292,6 +292,37 @@ fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
 		paths[5]]
 }
 
+// The compiler renames a type that an earlier file of a batch declares too, with its
+// methods; functions, and methods of a type of the module, clash.
+fn test_units_batch_files_that_declare_types_of_one_name() ! {
+	root := batch_test_root('types')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	files := {
+		'a_test.v': 'struct Foo {}\nfn (f Foo) run() {}\nfn test_a() {}\n'
+		'b_test.v': 'enum Foo {\n\tx\n}\nfn (f Foo) run() {}\nfn test_b() {}\n'
+		'c_test.v': 'fn helper() {}\nfn test_c() {}\n'
+		'd_test.v': 'fn helper() {}\nfn test_d() {}\n'
+		'e_test.v': 'module util\nfn (m Mod) helper() {}\nfn test_e() {}\n'
+		'f_test.v': 'module util\nfn (m Mod) helper() {}\nfn test_f() {}\n'
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['macos'], [])
+	}
+	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}\n${paths[2]}', paths[3], paths[4],
+		paths[5]]
+}
+
 // `v vet` gets the same options for every file of a command (see tool_units).
 fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 	root := batch_test_root('tool-units')!

@@ -927,6 +927,7 @@ mut:
 	show_test_stats                bool
 	show_test_summary              bool
 	show_test_file_results         bool
+	strip_batch_file_suffixes      bool
 	test_run_only                  []string
 	assert_expr_overrides          map[int]string
 	callback_target_overrides      map[int]string
@@ -2466,6 +2467,13 @@ pub fn (mut g FlatGen) set_show_test_summary(enabled bool) {
 // set_show_test_file_results enables the per-test-file OK/FAIL lines of `v test`.
 pub fn (mut g FlatGen) set_show_test_file_results(enabled bool) {
 	g.show_test_file_results = enabled
+}
+
+// set_strip_batch_file_suffixes makes the strings of the program show the names that
+// the driver gives declarations of the files of a test batch (`Foo__batch_file_2`) as
+// they are spelled in the source (`Foo`).
+pub fn (mut g FlatGen) set_strip_batch_file_suffixes(enabled bool) {
+	g.strip_batch_file_suffixes = enabled
 }
 
 // set_test_run_only limits the generated test harness to matching test functions.

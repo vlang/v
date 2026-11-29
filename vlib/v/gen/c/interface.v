@@ -94,7 +94,8 @@ fn (mut g FlatGen) interface_tmp(prefix string) string {
 	return name
 }
 
-fn (g &FlatGen) interface_str_lit(text string) string {
+fn (g &FlatGen) interface_str_lit(value string) string {
+	text := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
 	return 'v3_c_lit("${c_escape(text)}", ${text.len})'
 }
 
