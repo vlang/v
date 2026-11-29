@@ -1,0 +1,151 @@
+name: R402 headerless self-build provenance
+on:
+  pull_request:
+    paths:
+      - .github/workflows/r402_headerless_self_diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        ref: [486397e6e188c2009a5cd046a983c39bcc4e99d2, f8d1a90af9e56cb7b3bac851071e6b8845ef38ed]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        if: runner.os == 'Linux'
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Build and run original regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
+          test "$(git hash-object cmd/tools/vself_test.v)" = 4e003efb5128d5c7e9e32b76b9242d088ab56840
+          test "$(git hash-object vlib/v/gen/c/mmap_headerless_test.v)" = e11ff0c12c4cd1437dea83246c1f4e126dc17732
+          ./v self
+          ./v version
+          clang --version
+          ./v -cc clang -silent -W -cstrict cmd/tools/vself_test.v
+      - name: Preserve generated C from cold and warm exact self command
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x ./v
+          out="$RUNNER_TEMP/r402"
+          mkdir -p "$out"
+          export V3CACHE="$out/original-cache"
+          export V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1
+          failed=0
+          for mode in cold warm; do
+            root="$out/$mode"
+            mkdir -p "$root"
+            rc=0
+            env -u VFLAGS -u VEXE -u CC -u CFLAGS -u LDFLAGS VTMP="$root" ./v -cc "$(command -v clang)" -gc none -keepc -no-retry-compilation -o "$root/compiler" self > "$root/build.log" 2>&1 || rc=$?
+            cat "$root/build.log"
+            echo "R402_BUILD mode=$mode status=$rc"
+            if [ "$rc" != 0 ]; then failed=1; fi
+            python3 - "$root" <<'PY' || failed=1
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          files = list(root.rglob("compiler.*.tmp.c"))
+          print("R402_GENERATED_FILES", files)
+          assert len(files) == 1
+          lines = files[0].read_text().splitlines()
+          includes = [i for i, line in enumerate(lines) if re.match(r"^\s*#\s*(include|import)", line)]
+          for i in includes:
+              print("R402_INCLUDE_CONTEXT", i + 1, "\n".join(lines[max(0, i-4):i+5]))
+          assert not includes
+          PY
+            for f in "$root"/compiler.*.tmp.c; do
+              test -f "$f" || { failed=1; continue; }
+              clang -std=gnu11 -nostdinc -fsyntax-only -Wno-everything -Wno-incompatible-function-pointer-types -Wno-int-conversion -Werror=implicit-function-declaration -x c "$f" > "$root/nostdinc.log" 2>&1 || failed=1
+            done
+            cat "$root/nostdinc.log" 2>/dev/null || true
+            if [ -x "$root/compiler" ]; then "$root/compiler" version || failed=1; else failed=1; fi
+          done
+          exit "$failed"
+      - name: Trace C directive ownership without changing generator decisions
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/r402"
+          mkdir -p "$out"
+          src=vlib/v/gen/c/cleanc.v
+          case "${{ matrix.ref }}" in
+            486397e6e188c2009a5cd046a983c39bcc4e99d2) expected=fa266f0e69bd1ab4b767d216c98342c86143e6b2 ;;
+            f8d1a90af9e56cb7b3bac851071e6b8845ef38ed) expected=7f287506066292ae1650bfb974b04ee3df28e231 ;;
+            *) exit 1 ;;
+          esac
+          test "$(git hash-object "$src")" = "$expected"
+          trap 'git restore -- "$src"' EXIT
+          python3 - "$src" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          a = "fn (mut g FlatGen) restore_core_header_directives_for_system_libc() {\n\tif !g.c_directives_use_system_libc() {"
+          b = """fn (mut g FlatGen) restore_core_header_directives_for_system_libc() {
+          	eprintln('R402_SYSTEM_LIBC os=${g.target.os} object=${g.object_file_mode} cross=${g.output_cross_c} system=${g.c_directives_use_system_libc()}')
+          	if g.c_directives_use_system_libc() {
+          		for d in g.c_directives {
+          			eprintln('R402_ACTIVE module=${d.module} text=${d.text}')
+          		}
+          		for d in g.preinclude_directives {
+          			eprintln('R402_PREINCLUDE ${d}')
+          		}
+          		for pending in g.core_header_directives {
+          			eprintln('R402_RESTORE source=${pending.source_file} text=${pending.directive.text}')
+          		}
+          	}
+          	if !g.c_directives_use_system_libc() {"""
+          c = "fn (mut g FlatGen) c_include_directive_text(node_idx int, prefix_condition string, include_arg string, source_file string) string {\n\tmut directive := '#include ${include_arg}'"
+          d = c.replace("\n\tmut directive", "\n\teprintln('R402_DIRECTIVE source=${source_file} arg=${include_arg}')\n\tmut directive")
+          assert s.count(a) == 1 and s.count(c) == 1
+          p.write_text(s.replace(a, b).replace(c, d))
+          PY
+          ./v fmt -w "$src"
+          git diff -- "$src"
+          ./v -o vtrace cmd/v
+          export V3CACHE="$out/trace-cache"
+          export V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1
+          failed=0
+          for mode in trace-cold trace-warm; do
+            root="$out/$mode"
+            mkdir -p "$root"
+            rc=0
+            env -u VFLAGS -u VEXE -u CC -u CFLAGS -u LDFLAGS VTMP="$root" ./vtrace -cc "$(command -v clang)" -gc none -keepc -no-retry-compilation -o "$root/compiler" self > "$root/build.log" 2>&1 || rc=$?
+            echo "R402_TRACE mode=$mode status=$rc"
+            grep -E 'R402_(SYSTEM_LIBC|ACTIVE|PREINCLUDE|RESTORE|DIRECTIVE)' "$root/build.log" || failed=1
+            if [ "$rc" != 0 ]; then tail -100 "$root/build.log"; failed=1; fi
+            python3 - "$root" <<'PY' || failed=1
+          import pathlib, re, sys
+          files = list(pathlib.Path(sys.argv[1]).rglob("compiler.*.tmp.c"))
+          assert len(files) == 1
+          includes = [line for line in files[0].read_text().splitlines() if re.match(r"^\s*#\s*(include|import)", line)]
+          print("R402_TRACE_INCLUDES", includes)
+          assert not includes
+          PY
+          done
+          git restore -- "$src"
+          test "$(git hash-object "$src")" = "$expected"
+          ./v -cc clang -silent vlib/v/gen/c/mmap_headerless_test.v || failed=1
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r402-${{ matrix.os }}-${{ matrix.ref }}
+          path: ${{ runner.temp }}/r402
