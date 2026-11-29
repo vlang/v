@@ -15513,15 +15513,14 @@ fn (mut t Transformer) try_lower_copy_call(call_id flat.NodeId, node flat.Node) 
 	if range := t.immediate_string_slice(src_arg_id) {
 		// Only a staged view or plain lvalue can be passed without evaluating user code.
 		if (dst_is_view || t.expr_is_plain_lvalue(dst_id))
+			&& t.copy_has_own_statement(call_id)
 			&& t.immediate_string_slice_context(call_id) {
 			borrowed_source = t.lower_immediate_string_slice(range)
 		}
 	}
 	src_value := t.copy_source_array_value(src_arg_id, array_type, borrowed_source)
 	if borrowed_source != flat.empty_node {
-		// Consume the borrowed bytes before evaluating any later enclosing operands.
-		result := t.make_call_typed('copy', [dst, src_value], flat.source_type_int)
-		return t.stable_transformed_expr_for_reuse(result, flat.source_type_int, 'copy_result')
+		return t.make_call_typed('copy', [dst, src_value], flat.source_type_int)
 	}
 	// Keep the source type even when the runtime copy signature names []u8.
 	src := t.stable_transformed_expr_for_reuse(src_value, array_type, 'copy_src')
@@ -15530,6 +15529,23 @@ fn (mut t Transformer) try_lower_copy_call(call_id flat.NodeId, node flat.Node) 
 			elem_type, array_type)
 	}
 	return t.make_call_typed('copy', [dst, src], flat.source_type_int)
+}
+
+// The source prelude and the copy must execute without intervening enclosing operands.
+fn (t &Transformer) copy_has_own_statement(id flat.NodeId) bool {
+	mut parent_id := t.source_parent_id(int(id))
+	for parent_id >= 0 {
+		parent := t.a.nodes[parent_id]
+		match parent.kind {
+			.paren { parent_id = t.source_parent_id(parent_id) }
+			.expr_stmt, .return_stmt { return parent.children_count == 1 }
+			.decl_assign {
+				return parent.children_count == 2 && t.a.child_node(&parent, 0).kind == .ident
+			}
+			else { return false }
+		}
+	}
+	return false
 }
 
 // lower_owned_copy_call copies elements that need ownership destruction one by one:

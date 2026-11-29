@@ -13,7 +13,12 @@ fn emit_range(mut b strings.Builder, s string, start int, end int) {
 }
 
 fn copy_range(mut dst []u8, s string, start int, end int) int {
-	return copy(mut dst, s[start..end])
+	n := (copy(mut dst, s[start..end]))
+	return n
+}
+
+fn discarded_copy(mut dst []u8, s string) {
+	copy(mut dst, s[1..4])
 }
 
 fn emit_open(mut b strings.Builder, s string) { b.write_string((s[1..])) }
@@ -73,6 +78,16 @@ fn nested_copy(mut dst []u8, mut source CopySource) int {
 	// The array stays live while the second argument mutates the shared bytes.
 	text := unsafe { tos(source.data, source.len) }
 	return add_counts(copy(mut dst, text[1..4]), source.overwrite())
+}
+
+fn read_before(dst []u8) int {
+	if dst.bytestr() != '---' { panic('copy ran before the left operand') }
+	return 7
+}
+
+fn copy_after_read(mut dst []u8, text string) int {
+	n := read_before(dst) + copy(mut dst, text[1..4])
+	return n
 }
 
 fn guarded_equal(mut t Trace, run bool) bool {
@@ -137,6 +152,12 @@ fn main() {
 	if nested_copy(mut dst, mut source) != 3 || dst.bytestr() != 'bcdd' || source[1] != `X` {
 		panic('nested copy order')
 	}
+	mut earlier_dst := '---'.bytes()
+	if copy_after_read(mut earlier_dst, 'abcdef') != 10 || earlier_dst.bytestr() != 'bcd' {
+		panic('earlier copy operand')
+	}
+	discarded_copy(mut earlier_dst, 'aXYZ')
+	if earlier_dst.bytestr() != 'XYZ' { panic('discarded copy') }
 	if copy_range(mut dst, 'aé\x00z', 1, 4) != 3 || dst.bytestr() != 'é\x00d' {
 		panic('copy range bytes')
 	}
