@@ -41,7 +41,8 @@ pub fn (tc &TypeChecker) has_ffi_lifetime_contracts() bool {
 
 // check_ffi_lifetime_contracts validates FFI memory/lifetime contract schemas on
 // every annotated declaration and checks call sites against statically known
-// `@[nonnull]`/`@[noescape]` arguments. Annotations on C declarations are
+// `@[nonnull]` arguments. `@[noescape]` does not constrain nullability.
+// Annotations on C declarations are
 // trusted claims; unannotated C declarations keep their current behavior.
 // Unresolvable callees are silently skipped (fail open).
 // These checks are independent of the noalloc mode restriction: compiler-generated
@@ -201,8 +202,7 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 
 // FfiLifetimeContract holds the parsed parameter contracts of one declaration.
 struct FfiLifetimeContract {
-	nonnull  map[int]bool
-	noescape map[int]bool
+	nonnull map[int]bool
 }
 
 fn ffi_foreign(node flat.Node) bool {
@@ -248,7 +248,7 @@ fn (s &FfiLifetimeScan) contract_function(name string, module_name string) ?FfiL
 }
 
 // check_call_sites visits every V function body and checks statically known
-// arguments of calls resolving to declarations with nonnull/noescape contracts.
+// arguments of calls resolving to declarations with nonnull contracts.
 fn (mut s FfiLifetimeScan) check_call_sites() {
 	for index, node in s.tc.a.nodes {
 		if node.kind != .fn_decl || ffi_foreign(node) {
@@ -318,10 +318,13 @@ fn (mut s FfiLifetimeScan) check_call(caller FfiLifetimeFunction, id flat.NodeId
 	if call.children_count == 0 {
 		return
 	}
-	name := s.tc.resolved_call_name(id) or { s.tc.call_display_name(call) }
+	// The checker leaves indirect calls without a declaration name. Their
+	// spelling may name a local closure or parameter shadowing a declaration;
+	// it must not inherit the unrelated declaration's contracts.
+	name := s.tc.resolved_call_name(id) or { return }
 	target := s.contract_function(name, caller.module) or { return }
 	contract := s.contract_of(target.id)
-	if contract.nonnull.len == 0 && contract.noescape.len == 0 {
+	if contract.nonnull.len == 0 {
 		return
 	}
 	fn_node := s.tc.a.node(target.id)
@@ -350,7 +353,7 @@ fn (mut s FfiLifetimeScan) check_call(caller FfiLifetimeFunction, id flat.NodeId
 		if argument_index >= call.children_count {
 			break
 		}
-		if current_param !in contract.nonnull && current_param !in contract.noescape {
+		if current_param !in contract.nonnull {
 			continue
 		}
 		argument_id := s.tc.a.child(&call, argument_index)
@@ -361,23 +364,17 @@ fn (mut s FfiLifetimeScan) check_call(caller FfiLifetimeFunction, id flat.NodeId
 		value := s.tc.a.node(value_id)
 		param_name := param.value
 		if value.kind in [.nil_literal, .none_expr] {
-			if current_param in contract.nonnull {
-				s.report_call(id, argument_id, 'nonnull', param_name, target.name)
-			} else {
-				s.report_call(id, argument_id, 'noescape', param_name, target.name)
-			}
+			s.report_call(id, argument_id, 'nonnull', param_name, target.name)
 			continue
 		}
-		if current_param in contract.nonnull {
-			if value.kind == .or_expr {
-				continue
-			}
-			if typ := s.tc.expr_type(argument_id) {
-				parsed := s.tc.parse_type(typ.source_type_id())
-				if unalias_type(parsed) is OptionType {
-					s.report_call(id, argument_id, 'unchecked optional', param_name,
-						target.name)
-				}
+		if value.kind == .or_expr {
+			continue
+		}
+		if typ := s.tc.expr_type(argument_id) {
+			parsed := s.tc.parse_type(typ.source_type_id())
+			if unalias_type(parsed) is OptionType {
+				s.report_call(id, argument_id, 'unchecked optional', param_name,
+					target.name)
 			}
 		}
 	}
@@ -385,7 +382,6 @@ fn (mut s FfiLifetimeScan) check_call(caller FfiLifetimeFunction, id flat.NodeId
 
 fn (s &FfiLifetimeScan) contract_of(id flat.NodeId) FfiLifetimeContract {
 	mut nonnull := map[int]bool{}
-	mut noescape := map[int]bool{}
 	node := s.tc.a.node(id)
 	mut params := map[string]int{}
 	mut order := 0
@@ -401,7 +397,7 @@ fn (s &FfiLifetimeScan) contract_of(id flat.NodeId) FfiLifetimeContract {
 	}
 	for raw in s.tc.declaration_attributes[int(id)] {
 		name := raw.all_before(':').trim_space()
-		if name != 'nonnull' && name != 'noescape' {
+		if name != 'nonnull' {
 			continue
 		}
 		value := if raw.contains(':') {
@@ -411,17 +407,12 @@ fn (s &FfiLifetimeScan) contract_of(id flat.NodeId) FfiLifetimeContract {
 		}
 		for entry in ffi_contract_param_list(value) {
 			if position := params[entry] {
-				if name == 'nonnull' {
-					nonnull[position] = true
-				} else {
-					noescape[position] = true
-				}
+				nonnull[position] = true
 			}
 		}
 	}
 	return FfiLifetimeContract{
-		nonnull:  nonnull
-		noescape: noescape
+		nonnull: nonnull
 	}
 }
 

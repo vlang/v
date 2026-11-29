@@ -28,9 +28,15 @@ declarations.
 
 `@[nonnull: 'p']` rejects `nil` and `none` arguments, including `unsafe { nil }`,
 and rejects passing an unchecked optional where the call has no `or` block. An
-argument handled with `or` is accepted. `@[noescape: 'p']` applies the same nil
-rejection. Unannotated C declarations keep their current behavior, and calls the
-compiler cannot resolve are skipped, so contracts only ever add diagnostics.
+argument handled with `or` is accepted. `@[noescape: 'p']` describes whether the
+callee retains the argument; it does not forbid `nil`, `none`, or optional values.
+Combine it with `@[nonnull: 'p']` when both requirements apply. Its parameter names
+are validated, but escape analysis remains deferred as described below.
+
+Call-site checks use the function declaration resolved by the checker. A local
+closure or function parameter does not inherit contracts from a declaration it
+shadows. Unannotated C declarations keep their current behavior, and calls without
+a resolved declaration are skipped, so contracts only ever add diagnostics.
 
 Annotations on C declarations are trusted claims: the C implementation, not the
 compiler, upholds them. The declaration author must verify them. The standalone
