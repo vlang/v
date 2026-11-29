@@ -18042,6 +18042,15 @@ fn (mut g FlatGen) preseed_all_c_extern_fn_ptr_types() {
 }
 
 fn (mut g FlatGen) preseed_c_extern_fn_ptr_types_with_filter(referenced map[string]bool, filter_used bool) {
+	// Preseeding adds no C directive: answer the directive scan of
+	// should_emit_c_extern_decl once, not once for every declaration.
+	previous_system_libc := g.extern_decls_system_libc
+	if previous_system_libc == 0 {
+		g.extern_decls_system_libc = if g.c_directives_use_system_libc() { i8(2) } else { i8(1) }
+	}
+	defer {
+		g.extern_decls_system_libc = previous_system_libc
+	}
 	for i in g.top_level_nodes() {
 		node := g.a.nodes[i]
 		if node_kind_id(node) != 76 {
