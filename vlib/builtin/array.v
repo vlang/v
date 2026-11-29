@@ -184,6 +184,26 @@ fn (mut a array) mark_aligned_fixed_array_buffer() {
 	unsafe { a.flags.set(.nofree | array_flag_retained_aligned_fixed) }
 }
 
+// own_grown_buffers lets ensure_cap free each buffer that `a` outgrows. -autofree
+// calls it for a local array that it proved is never copied, sliced or borrowed.
+// A garbage collector already reclaims those buffers, so it changes nothing then.
+@[inline]
+fn (mut a array) own_grown_buffers() {
+	$if gcboehm ? {
+		return
+	} $else $if vgc ? {
+		return
+	} $else {
+		unsafe { a.flags.set(.noslices) }
+	}
+}
+
+// share_grown_buffers undoes own_grown_buffers before the array is returned.
+@[inline]
+fn (mut a array) share_grown_buffers() {
+	unsafe { a.flags.clear(.noslices) }
+}
+
 @[inline]
 fn (mut a array) set_managed_flags(is_slice bool) {
 	unsafe {
@@ -458,8 +478,11 @@ pub fn (mut a array) ensure_cap(required int) {
 	new_data := a.alloc_array_data_like_uninit(new_size)
 	if a.data != unsafe { nil } {
 		unsafe { vmemcpy(new_data, a.data, u64(a.len) * u64(a.element_size)) }
-		// TODO: the old data may be leaked when no GC is used (ref-counting?)
-		if a.flags.has(.noslices) && !a.flags.has(.is_slice) && !a.buffer_has_slices() {
+		// Without a GC the old data leaks unless the array is `.noslices`; -autofree
+		// sets that on local arrays that it proved unshared (own_grown_buffers).
+		// TODO: the remaining arrays need reference counting.
+		if a.flags.has(.noslices) && !a.flags.has(.is_slice) && !a.flags.has(.nofree)
+			&& !a.buffer_has_slices() {
 			unsafe {
 				$if prealloc {
 					prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size))
