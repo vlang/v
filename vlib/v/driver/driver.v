@@ -29130,9 +29130,8 @@ fn resolve_project_or_pref_module_path(prefs &pref.Preferences, mod_name string,
 	if local_path.len > 0 {
 		return local_path
 	}
-	// vlib and the global module directory do not depend on the importing file.
-	// Resolve them once per import name instead of repeating the same alias probes
-	// and directory scans for every module that imports them.
+	// Explicit search paths and vlib have priority over workspace members and do
+	// not depend on the importing file. Keep their probes cached per import name.
 	global_key := '@global\n${mod_name}'
 	if global_key in cache {
 		global_path := cache[global_key].dir
@@ -29140,10 +29139,36 @@ fn resolve_project_or_pref_module_path(prefs &pref.Preferences, mod_name string,
 			return global_path
 		}
 	} else {
-		global_path := resolve_global_module_path(prefs, mod_name, mod_path)
+		search_roots := if prefs.module_search_paths.len > 0 {
+			prefs.module_search_paths
+		} else {
+			[os.join_path_single(prefs.vroot, 'vlib')]
+		}
+		global_path := resolve_module_path_in_roots(prefs, mod_name, mod_path, search_roots)
 		cache[global_key] = V3ImportResolution{ dir: global_path }
 		if global_path.len > 0 {
 			return global_path
+		}
+	}
+	if prefs.module_search_paths.len == 0 {
+		// Workspace membership belongs to the importer, not the global cache.
+		// A declared member must win over an unrelated installed copy of itself.
+		workspace_path := pref.workspace_sibling_module_path(mod_name, importing_file)
+		if workspace_path.len > 0 && module_path_has_v_sources(workspace_path, prefs) {
+			return workspace_path
+		}
+		installed_key := '@installed\n${mod_name}'
+		if query := cache[installed_key] {
+			if query.dir.len > 0 {
+				return query.dir
+			}
+		} else {
+			installed_path := resolve_module_path_in_roots(prefs, mod_name, mod_path,
+				os.vmodules_paths())
+			cache[installed_key] = V3ImportResolution{ dir: installed_path }
+			if installed_path.len > 0 {
+				return installed_path
+			}
 		}
 	}
 	ancestor_path := resolve_ancestor_module_path(prefs, mod_name, mod_path, importing_file)
@@ -29301,6 +29326,10 @@ fn resolve_global_module_path(prefs &pref.Preferences, mod_name string, mod_path
 		roots << os.vmodules_paths()
 		roots
 	}
+	return resolve_module_path_in_roots(prefs, mod_name, mod_path, search_roots)
+}
+
+fn resolve_module_path_in_roots(prefs &pref.Preferences, mod_name string, mod_path string, search_roots []string) string {
 	for root in search_roots {
 		if alias_path := pref.resolve_module_alias_path(root, mod_name) {
 			return alias_path
