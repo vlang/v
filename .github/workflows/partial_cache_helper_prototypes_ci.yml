@@ -153,6 +153,11 @@ jobs:
           # second case also instantiates the fixed-array map inside datatypes.
           for role in baseline candidate; do
             if [[ $role == baseline ]]; then exe="$baseline"; else exe="$candidate"; fi
+            # The driver resolves vroot from input/cwd before the executable root.
+            # Keep historical compilers on their own checkout and verify the parsed library.
+            cd "$(dirname "$exe")"
+            role_root="$(pwd -P)"
+            echo "ROLE_ROOT $role $role_root"
             "$exe" version
             for variant in stack set; do
               root="$logs/$role-$variant"
@@ -160,6 +165,7 @@ jobs:
               export VTMP="$root/cache" V3CACHE="$root/cache" V3_CACHE_TRACE=1
               printf '%s\n' 'fn main() { println(1) }' > "$root/main.v"
               "$exe" "${flags[@]}" -o "$root/cold" "$root/main.v" 2>&1 | tee "$root/cold.log"
+              grep -F " .v files:" "$root/cold.log" | grep -F "$role_root/vlib/builtin/array.v"
               test "$("$root/cold")" = 1
               test -z "$(find "$root/cache" -name 'datatypes_*.o' -print -quit)"
               if [[ $variant == stack ]]; then
@@ -288,6 +294,11 @@ jobs:
           failed=0
           for role in baseline candidate; do
             if [[ $role == baseline ]]; then exe="$baseline"; else exe="$candidate"; fi
+            # The driver resolves vroot from input/cwd before the executable root.
+            # Keep historical compilers on their own checkout and verify the parsed library.
+            cd "$(dirname "$exe")"
+            role_root="$(pwd -P)"
+            echo "ROLE_ROOT $role $role_root"
             "$exe" version
             for mode in serial parallel; do
               for variant in direct set; do
@@ -334,6 +345,7 @@ jobs:
                 cp "$root/main.v" "$root/fixture.txt"
                 printf '%s\n' 'fn main() { println(1) }' > "$root/main.v"
                 "$exe" "${flags[@]}" "${mode_flags[@]}" -o "$root/cold" "$root/main.v" > "$root/cold.log" 2>&1
+                grep -F " .v files:" "$root/cold.log" | grep -F "$role_root/vlib/builtin/array.v"
                 test "$("$root/cold")" = 1
                 test -z "$(find "$root/cache" -name 'datatypes_*.o' -print -quit)"
                 cp "$root/fixture.txt" "$root/main.v"
