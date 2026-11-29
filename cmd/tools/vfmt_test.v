@@ -1139,6 +1139,20 @@ fn test_fmt_preserves_and_wraps_array_layout_with_v3() {
 	assert wrapped_twice == wrapped
 }
 
+fn test_fmt_keeps_no_trailing_comma_for_comma_less_array_with_v3() {
+	source := "const values = [
+	'x'
+	'y'
+]
+"
+	res, formatted := run_vfmt_write('comma_less_array_layout', source, '')
+	assert res.exit_code == 0, res.output
+	assert formatted == source, formatted
+	second_res, formatted_twice := run_vfmt_write('comma_less_array_layout_twice', formatted, '')
+	assert second_res.exit_code == 0, second_res.output
+	assert formatted_twice == formatted
+}
+
 fn test_fmt_preserves_multiline_map_layout_with_v3() {
 	source := "numbers := {'one': 1, 'twentytwo': 22}\n"
 	res, formatted := run_vfmt_write('multiline_map_layout', source, '')
