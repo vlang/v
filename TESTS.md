@@ -262,6 +262,9 @@ To run the same suite across separate machines, set `VTEST_SELF_SHARD_COUNT` to 
 machines and set `VTEST_SELF_SHARD_INDEX` to a different zero-based index on each one. For example,
 `VTEST_SELF_SHARD_COUNT=5 VTEST_SELF_SHARD_INDEX=0 ./v test-self vlib` runs the first shard.
 Every test file belongs to exactly one shard. Leave both variables unset for the full suite.
+A shard gets the test files of one module in one folder in chunks of the batch size
+(`VTEST_BATCH_SIZE`, 16 by default), so that they still share their test binaries; the split
+depends only on the files of the checkout, so every machine computes the same one.
 
 ## `v vlib/v/compiler_errors_test.v`
 
