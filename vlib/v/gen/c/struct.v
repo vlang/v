@@ -1153,11 +1153,7 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 		}
 	}
 	if !has_field {
-		g.write(if g.struct_type_is_empty(lookup_name) {
-			'E_STRUCT'
-		} else {
-			'0'
-		})
+		g.write(g.struct_zero_fill(lookup_name))
 	}
 	g.write('}')
 	if interface_fixed_fields.len > 0 {
@@ -1686,7 +1682,7 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 		}
 	}
 	if !has_field {
-		g.write('0')
+		g.write(g.struct_zero_fill(lookup_name))
 	}
 	g.write('};')
 	for i in 0 .. fixed_fields.len {
@@ -2241,11 +2237,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 		}
 	}
 	if !has_field {
-		g.write(if g.struct_type_is_empty(lookup_name) {
-			'E_STRUCT'
-		} else {
-			'0'
-		})
+		g.write(g.struct_zero_fill(lookup_name))
 	}
 	if interface_fixed_fields.len > 0 {
 		g.write('};')
@@ -2801,7 +2793,7 @@ fn (mut g FlatGen) gen_default_value_for_type(typ types.Type) {
 				g.gen_recursive_default_sum_value(clean_typ, mut recursive_sums)
 			} else {
 				ct := g.value_c_type(clean_typ)
-				g.write('(${ct}){0}')
+				g.write(g.zero_compound_literal(clean_typ, ct))
 			}
 			return
 		}
@@ -2906,11 +2898,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 			}
 		}
 		if !has_field {
-			g.write(if g.struct_type_is_empty(sname_id) {
-				'E_STRUCT'
-			} else {
-				'0'
-			})
+			g.write(g.struct_zero_fill(sname_id))
 		}
 		g.write('}')
 		g.cpp_order_struct_initializer(cpp_start, ct, sname_id)
@@ -2921,7 +2909,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		g.write(g.scalar_zero_init(ct))
 		return
 	}
-	g.write('(${ct}){0}')
+	g.write(g.zero_compound_literal(clean_typ, ct))
 }
 
 fn (g &FlatGen) enum_default_value_expr_for_type(type_name_id u32) ?string {
@@ -3288,35 +3276,63 @@ fn (mut g FlatGen) has_zero_sized_leading_init_slot_inner(typ types.Type, mut vi
 			}
 		}
 		types.Struct {
-			if info := g.find_struct_decl(typ.source_type_id()) {
-				if info.full_name in visited {
-					false
-				} else {
-					visited[info.full_name] = true
-					old_module := g.tc.cur_module
-					g.tc.cur_module = info.module
-					first := g.struct_field_at(info.full_name, 0) or {
-						g.tc.cur_module = old_module
-						return true
-					}
-					has := g.has_zero_sized_leading_init_slot_inner(first.typ, mut visited)
-					g.tc.cur_module = old_module
-					has
-				}
-			} else {
-				if typ.source_type_id() in visited {
-					false
-				} else {
-					visited[typ.source_type_id()] = true
-					first := g.struct_field_at(typ.source_type_id(), 0) or { return true }
-					g.has_zero_sized_leading_init_slot_inner(first.typ, mut visited)
-				}
-			}
+			g.struct_has_zero_sized_leading_init_slot(typ.source_type_id(), mut visited)
 		}
 		else {
 			false
 		}
 	}
+}
+
+// struct_has_zero_sized_leading_init_slot reports whether the first member of the
+// struct `type_name_id` (recursively) takes no space, like an empty embedded struct.
+fn (mut g FlatGen) struct_has_zero_sized_leading_init_slot(type_name_id u32, mut visited map[u32]bool) bool {
+	if info := g.find_struct_decl(type_name_id) {
+		if info.full_name in visited {
+			return false
+		}
+		visited[info.full_name] = true
+		old_module := g.tc.cur_module
+		g.tc.cur_module = info.module
+		first := g.struct_field_at(info.full_name, 0) or {
+			g.tc.cur_module = old_module
+			return true
+		}
+		has := g.has_zero_sized_leading_init_slot_inner(first.typ, mut visited)
+		g.tc.cur_module = old_module
+		return has
+	}
+	if type_name_id in visited {
+		return false
+	}
+	visited[type_name_id] = true
+	first := g.struct_field_at(type_name_id, 0) or { return true }
+	return g.has_zero_sized_leading_init_slot_inner(first.typ, mut visited)
+}
+
+// struct_zero_fill returns the contents of a `(T){...}` literal that zeroes the
+// struct `type_name_id`. clang rejects `{0}` when the first member is an empty
+// struct ("initializer for aggregate with no elements requires explicit braces"),
+// so that case gets an empty initializer, like `has_zero_sized_leading_init_slot`
+// declarations do.
+fn (mut g FlatGen) struct_zero_fill(type_name_id u32) string {
+	if g.struct_type_is_empty(type_name_id) {
+		return 'E_STRUCT'
+	}
+	mut visited := map[u32]bool{}
+	if g.struct_has_zero_sized_leading_init_slot(type_name_id, mut visited) {
+		return ''
+	}
+	return '0'
+}
+
+// zero_compound_literal returns a `(T){0}` literal for `typ`, with an empty
+// initializer when its first member is zero-sized.
+fn (mut g FlatGen) zero_compound_literal(typ types.Type, c_type string) string {
+	if g.has_zero_sized_leading_init_slot(typ) {
+		return '(${c_type}){}'
+	}
+	return '(${c_type}){0}'
 }
 
 // scalar_zero_init supports scalar zero init handling for FlatGen.
