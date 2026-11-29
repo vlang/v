@@ -1,0 +1,85 @@
+name: Verify upstream warm interface layout fix
+on:
+  pull_request:
+    paths:
+      - .github/workflows/interface_gc_upstream_verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, ubuntu-24.04]
+    env:
+      VJOBS: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 90f6e88bec4b6283ddc157a50560eab6b2c9acaa
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        if: runner.os == 'Linux'
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Verify original fixture with cold and warm caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 90f6e88bec4b6283ddc157a50560eab6b2c9acaa
+          fixture=vlib/v/tests/interfaces/interface_uninitialized_field_str_test.v
+          test "$(git hash-object "$fixture")" = 73a98ecd05d6aa04722cdfc8388c83eadcb00eff
+          test "$(git hash-object vlib/v/transform/fn.v)" = 5d1478132f8c6642092f69ea465cf067dc8335c0
+          test "$(git hash-object vlib/v/compiler_tests/module_cache_test.v)" = 0a99253b4826e7f7e321ba97087774ca518e58b9
+          test "$(git hash-object vlib/v/gen/c/unreferenced_c_struct_test.v)" = e14c6998cd165097de72859b90ccb625d62f74c2
+          ./v version
+          cc=gcc
+          flags=()
+          if [ "$(uname -s)" = Darwin ]; then cc=clang; flags=(-no-memory-limit); fi
+          root="$RUNNER_TEMP/gc-layout-upstream"
+          mkdir -p "$root"
+          export V3CACHE="$root/original-cache"
+          export VFLAGS="-cc $cc"
+          failed=0
+          for iteration in 1 2 3 4 5; do
+            rc=0
+            ./v -cc "$cc" "${flags[@]}" -silent "$fixture" > "$root/original-$iteration.log" 2>&1 || rc=$?
+            cat "$root/original-$iteration.log"
+            echo "ORIGINAL $iteration STATUS=$rc"
+            if [ "$rc" != 0 ]; then failed=1; fi
+          done
+          export V3CACHE="$root/forced-link-cache"
+          export V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1
+          for iteration in 1 2; do
+            rc=0
+            ./v -cc "$cc" "${flags[@]}" -show-timings -silent "$fixture" > "$root/forced-link-$iteration.log" 2>&1 || rc=$?
+            cat "$root/forced-link-$iteration.log"
+            echo "FORCED_LINK $iteration STATUS=$rc"
+            if [ "$rc" != 0 ]; then failed=1; fi
+          done
+          find "$V3CACHE" -name '*.vh' -print
+          test -n "$(find "$V3CACHE" -name 'builtin_*.vh' -print -quit)"
+          git diff --exit-code
+          exit "$failed"
+      - name: Verify upstream cache regression and actual boxed C layout
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc=gcc
+          flags=()
+          if [ "$(uname -s)" = Darwin ]; then cc=clang; flags=(-no-memory-limit); fi
+          ./v -cc "$cc" "${flags[@]}" -silent vlib/v/compiler_tests/module_cache_test.v
+          ./v -cc "$cc" "${flags[@]}" -silent vlib/v/gen/c/unreferenced_c_struct_test.v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gc-layout-upstream-${{ matrix.runner }}
+          path: ${{ runner.temp }}/gc-layout-upstream/
