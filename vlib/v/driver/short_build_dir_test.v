@@ -14,29 +14,99 @@ fn dir_of_len(len int) string {
 fn test_short_build_dir_boundary_is_the_short_root_len() {
 	below := dir_of_len(v3_cc_dir_short_root_len - 1)
 	assert below.len == 239
-	dir, moved := v3_short_build_dir_for(below, true, short_root)
+	dir, moved := v3_short_build_dir_for(below, '', true, short_root)
 	assert !moved
 	assert dir == below
 	at := dir_of_len(v3_cc_dir_short_root_len)
 	assert at.len == 240
-	moved_dir, moved_at := v3_short_build_dir_for(at, true, short_root)
+	moved_dir, moved_at := v3_short_build_dir_for(at, '', true, short_root)
 	assert moved_at
 	assert moved_dir.starts_with(short_root + '\\')
 }
 
+// test_short_build_dir_counts_the_output_name is a directory short enough to stay, with a
+// DLL whose name (which the C compiler writes in it) makes the whole path too long for tcc.
+fn test_short_build_dir_counts_the_output_name() {
+	dir := dir_of_len(224)
+	dll := 'l'.repeat(76) + '.dll'
+	assert dll.len == 80
+	kept_dir, kept := v3_short_build_dir_for(dir, 'out', true, short_root)
+	assert !kept
+	assert kept_dir == dir
+	moved_dir, moved := v3_short_build_dir_for(dir, dll, true, short_root)
+	assert moved
+	assert moved_dir.starts_with(short_root + '\\')
+	assert (moved_dir + '\\' + dll).len < v3_max_path
+	// The longest output path that fits keeps the directory, one more moves it.
+	fits := 'f'.repeat(v3_max_path - 1 - dir.len - 1)
+	assert (dir + '\\' + fits).len == v3_max_path - 1
+	_, fits_moved := v3_short_build_dir_for(dir, fits, true, short_root)
+	assert !fits_moved
+	_, over_moved := v3_short_build_dir_for(dir, fits + 'f', true, short_root)
+	assert over_moved
+	// Only Windows has the MAX_PATH limit.
+	_, other_host := v3_short_build_dir_for(dir, dll, false, short_root)
+	assert !other_host
+}
+
+// test_short_build_dir_stays_when_the_output_name_fits_nowhere is a DLL name too long for
+// both the build directory and the short root (but not for its own folder): moving would not
+// help, so the directory stays, and the C compiler writes the DLL's final path instead.
+fn test_short_build_dir_stays_when_the_output_name_fits_nowhere() {
+	dir := dir_of_len(224)
+	short_len := short_root.len + 1 + 16
+	assert short_len == 46
+	dll := 'l'.repeat(216) + '.dll'
+	assert dll.len == 220
+	bin_file := 'C:\\out\\' + dll
+	assert bin_file.len < v3_max_path
+	kept_dir, moved := v3_short_build_dir_for(dir, dll, true, short_root)
+	assert !moved
+	assert kept_dir == dir
+	assert v3_staged_output_for(kept_dir, dll, bin_file, true) == bin_file
+	// The longest name that fits in the short root moves the directory, and is staged there.
+	fits := 'f'.repeat(v3_max_path - 1 - short_len - 1)
+	moved_dir, fits_moved := v3_short_build_dir_for(dir, fits, true, short_root)
+	assert fits_moved
+	assert (moved_dir + '\\' + fits).len == v3_max_path - 1
+	assert v3_staged_output_for(moved_dir, fits, bin_file, true) == os.join_path_single(moved_dir,
+		fits)
+	_, over_moved := v3_short_build_dir_for(dir, fits + 'f', true, short_root)
+	assert !over_moved
+}
+
+// test_staged_output_for_a_long_dir_that_moved is a directory too long for tcc, which moves
+// whatever the output's name, with a DLL name that is still too long in the short root.
+fn test_staged_output_for_a_long_dir_that_moved() {
+	dir := dir_of_len(400)
+	dll := 'l'.repeat(216) + '.dll'
+	bin_file := 'C:\\out\\' + dll
+	moved_dir, moved := v3_short_build_dir_for(dir, dll, true, short_root)
+	assert moved
+	assert moved_dir.starts_with(short_root + '\\')
+	assert v3_staged_output_for(moved_dir, dll, bin_file, true) == bin_file
+	// The usual names are always staged in the build directory.
+	for name in ['out', 'out.exe', 'a.dll'] {
+		assert v3_staged_output_for(moved_dir, name, bin_file, true) == os.join_path_single(moved_dir,
+			name)
+	}
+	// Only Windows has the MAX_PATH limit.
+	assert v3_staged_output_for(dir, dll, bin_file, false) == os.join_path_single(dir, dll)
+}
+
 fn test_short_build_dir_moves_a_long_dir_only_on_a_windows_host() {
 	long := dir_of_len(400)
-	moved_dir, moved := v3_short_build_dir_for(long, true, short_root)
+	moved_dir, moved := v3_short_build_dir_for(long, '', true, short_root)
 	assert moved
 	// The name is a digest, so it is short however long the output's name is, and it is
 	// the same for the same directory.
 	assert moved_dir.len == short_root.len + 1 + 16
-	again, _ := v3_short_build_dir_for(long, true, short_root)
+	again, _ := v3_short_build_dir_for(long, '', true, short_root)
 	assert again == moved_dir
-	other, _ := v3_short_build_dir_for(dir_of_len(401), true, short_root)
+	other, _ := v3_short_build_dir_for(dir_of_len(401), '', true, short_root)
 	assert other != moved_dir
 	// Only Windows has the MAX_PATH limit, so any other host keeps the directory.
-	kept_dir, kept := v3_short_build_dir_for(long, false, short_root)
+	kept_dir, kept := v3_short_build_dir_for(long, '', false, short_root)
 	assert !kept
 	assert kept_dir == long
 }
@@ -44,7 +114,7 @@ fn test_short_build_dir_moves_a_long_dir_only_on_a_windows_host() {
 fn test_short_build_dir_stays_without_a_usable_root() {
 	long := dir_of_len(400)
 	for root in ['', 'C:\\' + 'r'.repeat(v3_cc_dir_short_root_len)] {
-		dir, moved := v3_short_build_dir_for(long, true, root)
+		dir, moved := v3_short_build_dir_for(long, '', true, root)
 		assert !moved
 		assert dir == long
 	}
