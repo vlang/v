@@ -82,6 +82,11 @@ pub fn (tc &TypeChecker) ownership_type_requires_drop(_ Type) bool {
 	return false
 }
 
+// ownership_type_has_custom_drop reports that no type has its own destructor when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_type_has_custom_drop(_ u32) bool {
+	return false
+}
+
 // ownership_type_requires_destruction reports that no type requires ownership destruction when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_type_requires_destruction(_ Type) bool {
 	return false
