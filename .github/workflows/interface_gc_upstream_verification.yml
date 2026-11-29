@@ -25,6 +25,13 @@ jobs:
         if: runner.os == 'Linux'
         with:
           profile: full
+      - name: Install Objective-C compiler for module cache regressions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y gobjc
+          printf 'int main(void) { return 0; }\n' | gcc -x objective-c -fsyntax-only -
       - uses: ./.github/actions/setup-v
         with:
           use-prebuilt: false
@@ -76,8 +83,12 @@ jobs:
           cc=gcc
           flags=()
           if [ "$(uname -s)" = Darwin ]; then cc=clang; flags=(-no-memory-limit); fi
-          ./v -cc "$cc" "${flags[@]}" -silent vlib/v/compiler_tests/module_cache_test.v
-          ./v -cc "$cc" "${flags[@]}" -silent vlib/v/gen/c/unreferenced_c_struct_test.v
+          cache_rc=0
+          boxed_rc=0
+          ./v -cc "$cc" "${flags[@]}" -silent vlib/v/compiler_tests/module_cache_test.v || cache_rc=$?
+          ./v -cc "$cc" "${flags[@]}" -silent vlib/v/gen/c/unreferenced_c_struct_test.v || boxed_rc=$?
+          echo "MODULE_CACHE_STATUS=$cache_rc BOXED_LAYOUT_STATUS=$boxed_rc"
+          test "$cache_rc" = 0 && test "$boxed_rc" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
