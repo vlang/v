@@ -1,0 +1,72 @@
+name: Verify upstream FastC mutable map ownership repair
+on:
+  pull_request:
+    paths:
+      - .github/workflows/fastc_gen1_upstream_verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        ref:
+          - 91010372489c42305bcbcd7e5aa5678eb406254d
+          - c23cc1e8421aef547fe555768709e7408c9e2eea
+    env:
+      VFLAGS: -cc gcc -cflags -fno-omit-frame-pointer
+      VJOBS: 2
+      VTEST_FAIL_FAST: 1
+      VNATIVE_SKIP_LIBC_VV: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Rebuild matching compiler and guard original fixture and fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
+          test "$(git hash-object vlib/v/gen/fastc/compiler_bootstrap_test.v)" = 3e24f5d2493fe51e37fcb63821f23aa2cb15861f
+          test "$(git hash-object vlib/v/gen/fastc/for.v)" = 4f6852c358d039bf5399869daa55bc14e80cacd6
+          test "$(git hash-object vlib/v/gen/fastc/map_mut_value_iteration_test.v)" = e2628638b1aa577f3e6e62dd127f7225f81805ad
+          ./v self
+          ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
+          ./v version
+          ./v2 version
+      - name: Run upstream map-slot regression and unchanged original bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=$PWD/.github/workflows/run_sanitizers_undefined.suppressions"
+          out="$RUNNER_TEMP/fastc-upstream"
+          mkdir -p "$out"
+          map_status=0
+          ./v -cc gcc -silent vlib/v/gen/fastc/map_mut_value_iteration_test.v > "$out/map.log" 2>&1 || map_status=$?
+          cat "$out/map.log"
+          echo "MAP_SLOT_STATUS=$map_status"
+          ordinary=0
+          ./v -cc gcc -cflags -fno-omit-frame-pointer -silent vlib/v/gen/fastc/compiler_bootstrap_test.v > "$out/ordinary.log" 2>&1 || ordinary=$?
+          cat "$out/ordinary.log"
+          echo "ORDINARY_BOOTSTRAP_STATUS=$ordinary"
+          sanitized=0
+          ./v2 -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -silent vlib/v/gen/fastc/compiler_bootstrap_test.v > "$out/ubsan.log" 2>&1 || sanitized=$?
+          cat "$out/ubsan.log"
+          echo "UBSAN_BOOTSTRAP_STATUS=$sanitized"
+          test "$map_status" = 0 && test "$ordinary" = 0 && test "$sanitized" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fastc-upstream-${{ matrix.ref }}
+          path: ${{ runner.temp }}/fastc-upstream/*.log
