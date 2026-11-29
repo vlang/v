@@ -7,6 +7,8 @@ import v.cmdexec
 // bindings declare `C.pthread_t` too; every declaration must say `@[typedef]`, or
 // FastC spells the field `struct pthread_t` and the C compiler refuses the
 // incomplete type. The program starts no pool, so it checks the declarations only.
+// The outer VFLAGS are cleared and the Boehm GC is named: `-cc gcc` stops FastC,
+// and `-gc none` leaves out the file the test is about.
 fn test_fastc_real_builtin_builds_a_program_that_imports_v_workers() {
 	$if !macos && !linux {
 		return
@@ -21,8 +23,11 @@ fn test_fastc_real_builtin_builds_a_program_that_imports_v_workers() {
 		panic(err)
 	}
 	program := os.join_path(root, 'main')
-	compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin', '-nocache', '-o',
-		program, source])
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin',
+		'-gc', 'boehm', '-nocache', '-o', program, source], root, {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert compiled.exit_code == 0, compiled.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
