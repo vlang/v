@@ -3185,6 +3185,10 @@ pub fn materialize_cached_body_string_definitions(source string) string {
 }
 
 fn generated_static_string_definition_symbol(line string) ?string {
+	// Most lines are not definitions: tell them by their first character, untrimmed.
+	if c_line_first_code_byte(line) != `s` {
+		return none
+	}
 	clean := line.trim_space()
 	prefix := if clean.starts_with('static const string ') {
 		'static const string '
@@ -3213,8 +3217,11 @@ fn generated_string_symbols(line string) []string {
 	mut symbols := []string{}
 	mut i := 0
 	for i < line.len {
-		relative := line[i..].index('_v3_lit_') or { break }
-		start := i + relative
+		// Searching from `i` copies nothing of the line, which can be long.
+		start := line.index_after_('_v3_lit_', i)
+		if start < 0 {
+			break
+		}
 		if start > 0 && c_generated_identifier_byte(line[start - 1]) {
 			i = start + 1
 			continue
@@ -4530,10 +4537,12 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 	mut preprocessor_in_item := false
 	mut in_extern_c_block := false
 	type_declaration_macros := c_type_declaration_macro_names(prefix)
-	static_storage_macros := c_sources_macro_identifiers_referencing([prefix], {
+	// Both macro sets come from the same `#define`s of the prefix: collect them once.
+	macro_replacements := c_source_macro_replacements(prefix)
+	static_storage_macros := c_macro_identifiers_referencing(macro_replacements, {
 		'static': true
 	})
-	definition_preserving_macros := c_definition_preserving_macro_names(prefix)
+	definition_preserving_macros := c_definition_preserving_macros(macro_replacements)
 	lines := prefix.split_into_lines()
 	for line_idx, raw_line in lines {
 		// Only lines that begin with these characters, or none, are told apart by
@@ -4728,7 +4737,7 @@ fn c_type_declaration_macro_names(source string) map[string]bool {
 	mut type_macros := map[string]bool{}
 	mut directive := strings.new_builder(128)
 	for raw_line in source.split_into_lines() {
-		if directive.len == 0 && !raw_line.trim_space().starts_with('#') {
+		if directive.len == 0 && c_line_first_code_byte(raw_line) != `#` {
 			continue
 		}
 		directive.writeln(raw_line)
@@ -4803,6 +4812,12 @@ pub fn c_sources_macro_identifiers_referencing(sources []string, identifiers map
 			replacements[name] << bodies
 		}
 	}
+	return c_macro_identifiers_referencing(replacements, identifiers)
+}
+
+// c_macro_identifiers_referencing is c_sources_macro_identifiers_referencing for the
+// macro `replacements` of the sources, by macro name.
+fn c_macro_identifiers_referencing(replacements map[string][]string, identifiers map[string]bool) map[string]bool {
 	mut reachable := identifiers.clone()
 	mut result := map[string]bool{}
 	for _ in 0 .. replacements.len {
@@ -4831,7 +4846,7 @@ fn c_source_macro_replacements(source string) map[string][]string {
 	mut replacements := map[string][]string{}
 	mut directive := strings.new_builder(128)
 	for raw_line in source.split_into_lines() {
-		if directive.len == 0 && !raw_line.trim_space().starts_with('#') {
+		if directive.len == 0 && c_line_first_code_byte(raw_line) != `#` {
 			continue
 		}
 		directive.writeln(raw_line)
@@ -5038,9 +5053,12 @@ fn c_declaration_item(item string, has_brace bool, types_only bool, definition_p
 	return c_extern_storage_decl(clean.trim_right(';'))
 }
 
-fn c_definition_preserving_macro_names(source string) map[string]bool {
+// c_definition_preserving_macros returns the macros, of the `#define` replacements of a
+// source by macro name, whose every replacement is a declaration head that keeps its
+// definition in a header.
+fn c_definition_preserving_macros(macro_replacements map[string][]string) map[string]bool {
 	mut result := map[string]bool{}
-	for name, replacements in c_source_macro_replacements(source) {
+	for name, replacements in macro_replacements {
 		if replacements.len > 0
 			&& replacements.all(c_declaration_head_keeps_definition(it.trim_space())) {
 			result[name] = true
@@ -5203,8 +5221,8 @@ fn c_static_declaration_head_is_function(value string) bool {
 
 fn c_declaration_head_is_control_flow(value string) bool {
 	clean := trim_leading_c_comments(value.trim_space())
-	for keyword in ['if', 'for', 'while', 'switch'] {
-		if clean.starts_with('${keyword}(') || clean.starts_with('${keyword} (') {
+	for keyword in ['if(', 'if (', 'for(', 'for (', 'while(', 'while (', 'switch(', 'switch ('] {
+		if clean.starts_with(keyword) {
 			return true
 		}
 	}
@@ -5232,7 +5250,7 @@ fn c_code_contains_identifier(value string, name string) bool {
 	mut escaped := false
 	mut block_comment := false
 	mut line_comment := false
-	for i, c in value.bytes() {
+	for i, c in value {
 		if quote != 0 {
 			if escaped {
 				escaped = false
@@ -5268,7 +5286,7 @@ fn c_code_contains_identifier(value string, name string) bool {
 			quote = c
 			continue
 		}
-		if c != name[0] || i + name.len > value.len || value[i..i + name.len] != name {
+		if c != name[0] || !source_has_text_at(value, i, value.len, name) {
 			continue
 		}
 		prev := if i > 0 { value[i - 1] } else { u8(0) }
@@ -5282,7 +5300,7 @@ fn c_code_contains_identifier(value string, name string) bool {
 
 fn c_contains_top_level_parenthesized_pointer_declarator(value string) bool {
 	mut depth := 0
-	for i, c in value.bytes() {
+	for i, c in value {
 		if c == `)` {
 			if depth > 0 {
 				depth--
@@ -5420,7 +5438,7 @@ fn c_split_top_level_declarators(value string) []string {
 	mut escaped := false
 	mut block_comment := false
 	mut line_comment := false
-	for i, c in value.bytes() {
+	for i, c in value {
 		if quote != 0 {
 			if escaped {
 				escaped = false
@@ -5500,7 +5518,7 @@ fn c_top_level_assign_index(value string) ?int {
 	mut escaped := false
 	mut block_comment := false
 	mut line_comment := false
-	for i, c in value.bytes() {
+	for i, c in value {
 		if quote != 0 {
 			if escaped {
 				escaped = false
@@ -5590,6 +5608,9 @@ fn trim_leading_c_comments(value string) string {
 	return clean
 }
 
+// c_line_braces scans a `line` of C. The loop indexes only within the line, which it
+// does not copy: it runs for every line of the generated C.
+@[direct_array_access]
 fn c_line_braces(line string, initial_block_comment bool) (int, bool, bool, u8, int) {
 	mut depth := 0
 	mut saw := false
@@ -5599,10 +5620,9 @@ fn c_line_braces(line string, initial_block_comment bool) (int, bool, bool, u8, 
 	mut escaped := false
 	mut block_comment := initial_block_comment
 	mut i := 0
-	bytes := line.bytes()
-	for i < bytes.len {
-		c := bytes[i]
-		next := if i + 1 < bytes.len { bytes[i + 1] } else { u8(0) }
+	for i < line.len {
+		c := line[i]
+		next := if i + 1 < line.len { line[i + 1] } else { u8(0) }
 		if block_comment {
 			if c == `*` && next == `/` {
 				block_comment = false
@@ -6781,6 +6801,9 @@ fn cached_resolve_embedded_source_path(path string, vroot string, source_file st
 	return os.real_path(resolved)
 }
 
+// declaration_source_start finds where the declaration of `node` begins in `source`,
+// attributes included, from `anchor` on. The loops index only within `source`.
+@[direct_array_access]
 fn declaration_source_start(a &flat.FlatAst, source string, node flat.Node, anchor int) ?int {
 	if anchor < 0 || anchor > source.len {
 		return none
@@ -6992,7 +7015,13 @@ fn declaration_source_end(source string, kind flat.NodeKind, start int, descenda
 	return end
 }
 
+// source_value_declaration_end finds the end of the constant or global declaration
+// of `kind` that begins at `start` in `source`. The loop indexes only within `source`.
+@[direct_array_access]
 fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?int {
+	if start < 0 {
+		return none
+	}
 	mut quote := u8(0)
 	mut escaped := false
 	mut line_comment := false
@@ -7089,7 +7118,14 @@ fn source_value_line_continues(last_code u8) bool {
 	return last_code in [`=`, `,`, `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `.`, `?`, `:`, `\\`]
 }
 
+// source_balanced_declaration_end finds the end of the block, delimited by `open` and
+// `close`, of the declaration that begins at `start` in `source`. The loop indexes only
+// within `source`.
+@[direct_array_access]
 fn source_balanced_declaration_end(source string, start int, open u8, close u8) ?int {
+	if start < 0 {
+		return none
+	}
 	mut quote := u8(0)
 	mut escaped := false
 	mut line_comment := false
