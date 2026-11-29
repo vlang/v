@@ -204,9 +204,9 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 		os.rmdir_all(root) or {}
 	}
 	files := {
-		'a_test.v':      'module util\nfn helper() {}\nfn test_a() {}\n'
+		'a_test.v':      'module util\nfn (m Mod) helper() {}\nfn test_a() {}\n'
 		'b_test.v':      'module util\nfn test_b() {}\n'
-		'c_test.v':      'module util\nfn helper() {}\nfn test_c() {}\n'
+		'c_test.v':      'module util\nfn (m Mod) helper() {}\nfn test_c() {}\n'
 		'd_test.v':      'module util\nfn testsuite_begin() {}\nfn test_d() {}\n'
 		'e_test.v':      'fn test_e() {}\n'
 		'f_test.v':      'module util\n// vtest build: present_python?\nfn test_f() {}\n'
@@ -261,8 +261,9 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 	assert ts.test_units(paths) == paths
 }
 
-// Globals of `main` tests are names like the others; `before_each` and `after_each`
-// would run around the tests of every file of a batch.
+// Globals of `main` tests are names like the others, which the compiler renames when an
+// earlier file of a batch declares them too; `before_each` and `after_each` would run
+// around the tests of every file of a batch.
 fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
 	root := batch_test_root('globals')!
 	defer {
@@ -275,6 +276,8 @@ fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
 		'd_test.v': '__global a_count = 1\nfn test_d() {}\n'
 		'e_test.v': 'fn after_each() {}\nfn test_e() {}\n'
 		'f_test.v': 'fn before_each() {}\nfn test_f() {}\n'
+		// Whether the program starts threads depends on all of its files.
+		'g_test.v': 'fn test_g() {\n\t\$if threads {\n\t\tassert false\n\t}\n}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -288,12 +291,16 @@ fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
 		exec_mode:         .compile_and_run
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
-	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}\n${paths[2]}', paths[3], paths[4],
-		paths[5]]
+	assert ts.test_units(paths) == [
+		'${paths[0]}\n${paths[1]}\n${paths[2]}\n${paths[3]}',
+		paths[4],
+		paths[5],
+		paths[6],
+	]
 }
 
-// The compiler renames a type that an earlier file of a batch declares too, with its
-// methods; functions, and methods of a type of the module, clash.
+// The compiler renames a type or a function that an earlier file of a batch declares too,
+// with the methods of the type; methods of a type of the module clash.
 fn test_units_batch_files_that_declare_types_of_one_name() ! {
 	root := batch_test_root('types')!
 	defer {
@@ -319,8 +326,11 @@ fn test_units_batch_files_that_declare_types_of_one_name() ! {
 		exec_mode:         .compile_and_run
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
-	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}\n${paths[2]}', paths[3], paths[4],
-		paths[5]]
+	assert ts.test_units(paths) == [
+		'${paths[0]}\n${paths[1]}\n${paths[2]}\n${paths[3]}',
+		paths[4],
+		paths[5],
+	]
 }
 
 // `v vet` gets the same options for every file of a command (see tool_units).

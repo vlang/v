@@ -86,8 +86,9 @@ into one binary and runs it once:
 the compiler accepts several distinct `_test.v` and `_test.c.v` files of one directory as its
 inputs, `v -skip-running -o bin a_test.v b_test.v`, and adds the module's other sources once.
 Files whose top-level names collide go to different batches; text in string literals does not
-count. Test functions may share a name, and so may types with their methods: in a batch the compiler
-renames those of later files, and the program still prints a type's name as it is spelled.
+count. Test functions may share a name, and so may types with their methods, functions and globals:
+in a batch the compiler renames those of later files, and the program still prints their names as
+they are spelled.
 
 Files that need something of their own share batches only with files that need the same: the
 same `// vtest vflags:`, `-enable-globals` (`global` in the path), a `testsuite_begin` that only
@@ -97,8 +98,8 @@ working directory that the file saves and restores (`os.getenv_opt`/`os.getwd()`
 out: the `testsuite_begin` and `testsuite_end` of each file of a batch run before the first and
 after the last test of that file, as when it runs alone. Any other `// vtest` directive,
 `before_each` and `after_each`, a call of a suite hook, process state the file changes without
-restoring it, its arguments or `exit`, and a `main` test with C flags, headers or exported symbols
-run the file on its own. Globals are names like the others.
+restoring it, its arguments or `exit`, `$if threads` (which depends on every file of a program),
+and a `main` test with C flags, headers or exported symbols run the file on its own.
 
 When a batch fails to compile or to run, its files run again one by one, so failures are reported
 as without batching. A batch holds up to 32 internal tests of a module

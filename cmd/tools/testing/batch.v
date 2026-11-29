@@ -33,11 +33,13 @@ const default_test_batch_memory_limit_mib = 4096
 // file (but see test_batch_directives_allow), `before_each` and `after_each` run
 // around every test of a binary, also those of the other files, and the rest change
 // or depend on state of the whole process, which the other tests of a batch would
-// share. A `fn main` of a module's internal test is an ordinary function of the
-// module; one in two files collides by name. The suite hooks of a file of a batch run
-// before the first and after the last test of that file, as when it runs alone.
+// share; `$if threads` holds when any file of the program starts a thread. A `fn main`
+// of a module's internal test is an ordinary function of the module; one in two files
+// collides by name. The suite hooks of a file of a batch run before the first and after
+// the last test of that file, as when it runs alone.
 const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_each', 'os.executable(',
-	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(']
+	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(', '$if threads',
+	'$if !threads']
 
 // test_batch_renamed_type_name reports whether the compiler gives the top-level name `name`
 // of a file with the top-level names `names` a name of its own, when an earlier file of the
@@ -51,6 +53,21 @@ fn test_batch_renamed_type_name(name string, names []string) bool {
 	}
 	return type_name == name || type_name in names
 }
+
+// test_batch_renamed_value_name reports whether the compiler gives the top-level name
+// `name` of a file with the constants `consts` a name of its own, when an earlier file of
+// the batch declares it too: the name of a function or of a global (both spelled in lower
+// case, as constants are), other than a test function or one called by its name.
+fn test_batch_renamed_value_name(name string, consts []string) bool {
+	return name.len > 0 && !name[0].is_capital() && !name.contains('.')
+		&& !name.starts_with('test_') && name !in test_batch_kept_value_names && name !in consts
+}
+
+// Functions that the program or the test harness calls by their names, and the names that
+// `sort(a < b)` and `map(it)` give their values (see batch_kept_value_names in
+// vlib/v/driver/batch_test_types.v).
+const test_batch_kept_value_names = ['main', 'init', 'cleanup', 'builtin_init', 'testsuite_begin',
+	'testsuite_end', 'before_each', 'after_each', 'a', 'b', 'it']
 
 // The compiler keeps the names of these types, which it gives a meaning of their own (see
 // batch_kept_type_names in vlib/v/driver/batch_test_types.v).
@@ -92,12 +109,13 @@ mut:
 // a word there. A test function may share its name: the compiler renames that of
 // a later file of a batch (`fn test_main()` in many files), as long as nothing in
 // that file but its declaration names it. It renames the suite hooks of every file
-// (test_batch_candidate keeps out files that call theirs), and a type that an earlier
-// file of the batch declares too (`struct Foo` in many files), with its methods, though
-// the program still prints its name as `Foo`.
+// (test_batch_candidate keeps out files that call theirs), and a type, function or global
+// that an earlier file of the batch declares too (`struct Foo`, `fn helper()` in many
+// files), though the program still prints its name as spelled.
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 	for name in candidate.names {
-		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names) {
+		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names)
+			|| test_batch_renamed_value_name(name, candidate.consts) {
 			continue
 		}
 		if name in batch.names && !(name.starts_with('test_')

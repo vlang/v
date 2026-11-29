@@ -485,11 +485,11 @@ fn (mut g FlatGen) string_literals_from(start int) {
 	}
 }
 
-// strip_batch_file_suffixes removes from `s` the suffixes of the names that the driver
-// gives declarations of the files of a test batch: `__batch_file_N` of functions,
-// `VbatchN` of types.
+// strip_batch_file_suffixes removes from `s` the marks of the names that the driver gives
+// declarations of the files of a test batch: the suffixes `__batch_file_N` of test
+// functions and `VbatchN` of types, and the prefix `vbatchN_` of functions and globals.
 fn strip_batch_file_suffixes(s string) string {
-	if !s.contains('__batch_file_') && !s.contains('Vbatch') {
+	if !s.contains('__batch_file_') && !s.contains('Vbatch') && !s.contains('vbatch') {
 		return s
 	}
 	mut out := []u8{cap: s.len}
@@ -499,6 +499,9 @@ fn strip_batch_file_suffixes(s string) string {
 			'__batch_file_'
 		} else if s[i] == `V` && i > 0 && s[i..].starts_with('Vbatch') {
 			'Vbatch'
+		} else if s[i] == `v` && (i == 0 || !is_batch_name_byte(s[i - 1]))
+			&& s[i..].starts_with('vbatch') {
+			'vbatch'
 		} else {
 			''
 		}
@@ -507,8 +510,8 @@ fn strip_batch_file_suffixes(s string) string {
 			for end < s.len && s[end].is_digit() {
 				end++
 			}
-			if end > i + marker.len {
-				i = end
+			if end > i + marker.len && (marker != 'vbatch' || (end < s.len && s[end] == `_`)) {
+				i = if marker == 'vbatch' { end + 1 } else { end }
 				continue
 			}
 		}
@@ -516,6 +519,10 @@ fn strip_batch_file_suffixes(s string) string {
 		i++
 	}
 	return out.bytestr()
+}
+
+fn is_batch_name_byte(c u8) bool {
+	return c.is_letter() || c.is_digit() || c == `_`
 }
 
 // write_string_literal_def emits one literal table entry straight into the
