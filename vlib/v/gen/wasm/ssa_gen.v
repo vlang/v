@@ -1044,6 +1044,24 @@ fn (mut g SSAGen) emit_call(id int, instr ssa.Instruction) ! {
 		if call_name == 'array_get' && ops.len >= 3 && g.emit_inlined_array_get(id, instr, ops)! {
 			return
 		}
+		// math.sqrt/sqrtf are pure IEEE square roots. WASM MVP has native
+		// instructions for them, so skip V's software bit-twiddling routine.
+		if call_name == 'math.sqrt' && ops.len >= 2 {
+			g.value_as(ops[1], g.m.type_store.get_float(64))!
+			g.cur.raw(0x9f) // f64.sqrt
+			if g.wtype(instr.typ) != .void {
+				g.result(id)
+			}
+			return
+		}
+		if call_name == 'math.sqrtf' && ops.len >= 2 {
+			g.value_as(ops[1], g.m.type_store.get_float(32))!
+			g.cur.raw(0x8f) // f32.sqrt
+			if g.wtype(instr.typ) != .void {
+				g.result(id)
+			}
+			return
+		}
 		if name := g.intrinsic_name(callee) {
 			g.emit_intrinsic(id, instr, name)!
 			return
