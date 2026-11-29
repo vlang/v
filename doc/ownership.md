@@ -237,6 +237,38 @@ aliases to their source regardless of call depth; unresolved alias cycles are re
 The same rule applies to references returned inside options, results, arrays, struct fields,
 interfaces, or sum-type payloads.
 
+A `drop()` method can release storage that its value reaches through pointer fields. When the
+receiver's type, or a field of it, has a `drop()` method, every reference that a method call
+returns borrows the receiver, even when it points to separate heap storage. For a function call,
+this applies to its only reference or `mut` parameter. Returning such a reference from the scope
+that owns the receiver is rejected:
+
+```v okfmt
+@[heap]
+struct Inner {
+	text string
+}
+
+struct Handle implements Drop {
+	inner &Inner
+}
+
+fn (mut handle Handle) drop() {
+	unsafe { free(handle.inner) }
+}
+
+fn (handle &Handle) text() &string {
+	return &handle.inner.text
+}
+
+fn leak() &string {
+	handle := Handle{
+		inner: &Inner{'text'.to_owned()}
+	}
+	return handle.text() // error: cannot return a reference to local storage `handle`
+}
+```
+
 Addressed string ranges such as `&text[1..]` borrow their source's bytes. String literals
 and existing storage can supply those bytes, but a temporary string such as
 `&'abc'.repeat(n)[1..]` has no retained owner and is rejected. Assign the string to a variable
@@ -463,8 +495,9 @@ dropped at scope exit. Without `-ownership`, `import sync.arc` fails to compile,
 
 `arc.new(value)` moves a value into an atomically reference-counted `arc.Arc[T]`. Cloning an
 `Arc` adds another owner of the same allocation instead of cloning the value. `get()` returns
-a shared borrow of the value; keep that `Arc` alive while the borrow is used. When the last owner
-is dropped, the value is destroyed, including through its `drop()` method. `strong_count()`
+a shared borrow of the value that cannot outlive that `Arc`: returning it from the scope that owns
+the `Arc` is rejected, as for other types with a `drop()` method. When the last owner is dropped,
+the value is destroyed, including through its `drop()` method. `strong_count()`
 reports the current number of owners, and `arc.ptr_eq(&a, &b)` reports whether two `Arc` values
 share an allocation.
 
