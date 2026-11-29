@@ -3056,6 +3056,12 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		}
 	}
 	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts, c_integer_comparison_helpers)
+	// A header included by a V file can start or join threads in its static inline
+	// functions (vlib/v/pthread_helper.h), so the redirects precede every source include.
+	gc_thread_redirects := fastc_gc_thread_redirects(prefs)
+	if gc_thread_redirects != '' {
+		pieces << gc_thread_redirects
+	}
 	header_directives, native_source_includes := fastc_split_native_directives(directive_groups)
 	pieces << header_directives
 	timer.mark('assemble.directives')
@@ -3123,7 +3129,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	}
 	units.native_headers = fastc_native_function_only_headers(sources, functions, declared_types, native_context)
 	pieces << fastc_c_extern_prototypes_for_source_inputs(functions, c_flags, native_context,
-		prefs.vroot) + fastc_gc_thread_redirects(prefs)
+		prefs.vroot)
 	if prefs.target_libc_headers {
 		pieces << fastc_target_c_extern_prototypes_for_context(functions, used_function_names, prefs, native_context)
 	}
@@ -3483,8 +3489,13 @@ fn fastc_gc_startup_initializer(prefs &pref.Preferences, functions map[string]Fa
 
 // fastc_gc_thread_redirects routes thread calls through V's collector helpers
 // (builtin/gc_boehm_helpers.c), as the C backend does: the collector must stop and scan
-// every thread that can hold a collected pointer. A header that already redirects a
-// call keeps its own redirect.
+// every thread that can hold a collected pointer. They follow the preamble, whose
+// <pthread.h> and <signal.h> declare their types, and precede the source includes, so a
+// header that a V file includes calls the collector's versions too, as under the C
+// backend, which writes the same redirects before its source includes: a thread such a
+// header joins, detaches or cancels must have been created through the collector. A
+// redirect defined before them is kept; Boehm's gc_pthread_redirects.h undefines each
+// name before defining its own.
 fn fastc_gc_thread_redirects(prefs &pref.Preferences) string {
 	if !fastc_program_uses_gc(prefs) || prefs.normalized_target_os() == 'windows' {
 		return ''
