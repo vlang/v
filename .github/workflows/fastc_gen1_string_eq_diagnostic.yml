@@ -1,0 +1,107 @@
+name: FastC generation-one C backend fault localization
+on:
+  pull_request:
+    paths:
+      - .github/workflows/fastc_gen1_string_eq_diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        ref:
+          - 2125355b9d09f42d627eea81785689356e89041b
+          - f8d1a90af9e56cb7b3bac851071e6b8845ef38ed
+    env:
+      VFLAGS: -cc gcc -cflags -fno-omit-frame-pointer
+      VJOBS: 2
+      VTEST_FAIL_FAST: 1
+      VNATIVE_SKIP_LIBC_VV: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Rebuild and pin original fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
+          test "$(git hash-object vlib/v/gen/fastc/compiler_bootstrap_test.v)" = 3e24f5d2493fe51e37fcb63821f23aa2cb15861f
+          ./v self
+          ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
+          ./v2 version
+      - name: Original and artifact-preserving replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=$PWD/.github/workflows/run_sanitizers_undefined.suppressions"
+          out="$RUNNER_TEMP/fastc-gen1"
+          mkdir -p "$out"
+          fixture=vlib/v/gen/fastc/compiler_bootstrap_test.v
+          original=0
+          ./v2 -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -silent "$fixture" > "$out/original.log" 2>&1 || original=$?
+          cat "$out/original.log"
+          echo "ORIGINAL_STATUS=$original"
+          cp "$fixture" "$out/original.v"
+          trap 'cp "$out/original.v" "$fixture"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("vlib/v/gen/fastc/compiler_bootstrap_test.v")
+          s = p.read_text()
+          old = "\tdefer {\n\t\tos.rmdir_all(root) or {}\n\t}"
+          new = "\tdefer {\n\t\teprintln('FASTC_TRACE_ROOT=${root}')\n\t}"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          PY
+          ./v fmt -w "$fixture"
+          git diff -- "$fixture"
+          export VTMP="$out/tmp"
+          mkdir -p "$VTMP"
+          traced=0
+          ./v2 -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -silent "$fixture" > "$out/traced.log" 2>&1 || traced=$?
+          cat "$out/traced.log"
+          echo "TRACED_STATUS=$traced"
+          root="$(sed -n 's/^FASTC_TRACE_ROOT=//p' "$out/traced.log" | tail -1)"
+          if [ -z "$root" ] || [ ! -d "$root" ]; then
+            root="$(find "$VTMP" -type d -name 'fastc_full_compiler_*' -print -quit)"
+          fi
+          if [ -n "$root" ] && [ -d "$root" ]; then
+            find "$root" -maxdepth 2 -type f -printf '%p %s bytes\n' > "$out/files.txt"
+            cat "$out/files.txt"
+            child="$root/v_fastc_1"
+            if [ -x "$child" ]; then
+              nm -an "$child" > "$out/gen1.nm.txt"
+              objdump -d --disassemble=builtin__string_eq "$child" > "$out/string_eq.disasm.txt"
+              if command -v gdb >/dev/null && [ -f "$root/hello.v" ]; then
+                env VFLAGS= VOSARGS= VEXE="$child" timeout 180 gdb -nx -batch -ex 'set disable-randomization off' -ex run -ex 'info registers' -ex 'x/12i $pc' -ex bt --args "$child" -b c -nocache -o "$root/hello_debug" "$root/hello.v" > "$out/gen1.gdb.txt" 2>&1 || true
+                cat "$out/gen1.gdb.txt"
+              fi
+              # Preserve the exact binary and its generated source if retained by FastC.
+              mkdir -p "$out/retained"
+              cp "$child" "$out/retained/"
+              find "$root" -maxdepth 1 -type f \( -name '*.f' -o -name '*.c' \) -exec cp {} "$out/retained/" \;
+            fi
+          fi
+          cp "$out/original.v" "$fixture"
+          git diff --exit-code -- "$fixture"
+          test "$original" = 0 && test "$traced" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fastc-gen1-${{ matrix.ref }}
+          path: |
+            ${{ runner.temp }}/fastc-gen1/*.log
+            ${{ runner.temp }}/fastc-gen1/*.txt
+            ${{ runner.temp }}/fastc-gen1/retained
