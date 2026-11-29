@@ -3358,14 +3358,24 @@ fn v3_linux_cross_source_input(input string) bool {
 	return ext in ['.c', '.cc', '.cpp', '.m', '.mm', '.s']
 }
 
+// v3_linux_cross_object_compile_flags returns the flags for the objects that the
+// sysroot's ld.lld links. That linker is older than the host clang and can't read
+// the host's LLVM bitcode, so `-prod` objects keep their -O3 machine code without
+// -flto.
+fn v3_linux_cross_object_compile_flags(inputs []string) []string {
+	mut compile_flags := c_object_compile_flags(inputs).filter(it != '-flto'
+		&& !it.starts_with('-flto='))
+	if '-fPIC' !in compile_flags {
+		compile_flags << '-fPIC'
+	}
+	return compile_flags
+}
+
 fn compile_v3_macos_linux_cross(c_compiler string, c_flag_plan &V3CCompilerFlagPlan, compiler_inputs []string, sysroot string, vroot string, build_dir string, output_name string, show_command bool, is_shared bool) os.Result {
 	mut inputs := c_flag_plan.before_inputs.clone()
 	inputs << compiler_inputs
 	inputs << c_flag_plan.after_inputs
-	mut compile_flags := c_object_compile_flags(inputs)
-	if '-fPIC' !in compile_flags {
-		compile_flags << '-fPIC'
-	}
+	compile_flags := v3_linux_cross_object_compile_flags(inputs)
 	mut objects := []string{}
 	mut source_index := 0
 	mut language := ''
