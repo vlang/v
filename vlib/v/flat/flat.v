@@ -22,7 +22,7 @@ pub const attribute_kind_mask = 7
 pub const attribute_kind_no_arg = 8
 pub const attribute_kind_raw_string = 16
 
-const static_type_method_name_marker = '@static@'
+pub const static_type_method_name_marker = '@static@'
 
 // empty_node_ids returns `len` ids that are all empty_node. A single memset
 // fills them: empty_node is -1, every byte of which is 0xff. An `init:` value

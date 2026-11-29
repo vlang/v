@@ -448,7 +448,7 @@ fn test_macos_linux_cross_compile_uses_bundled_amd64_sysroot() {
 		assert c_compiler_target_args(target, 'clang', true, '/tmp/linuxroot')! == [
 			'-target',
 			'x86_64-linux-gnu',
-			'-I',
+			'-isystem',
 			'/tmp/linuxroot/include',
 		]
 	}
