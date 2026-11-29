@@ -37,14 +37,17 @@ For `import foo.bar`, in order:
    This includes packages installed with `v install --local`.
 2. `foo/bar/` beside the importing file.
 3. `vlib/` of the V source tree, for the standard library.
-4. The module directory: `~/.vmodules`, or the directories listed in `VMODULES`,
+4. Members declared by the nearest workspace root's `workspaces` list, matched
+   by their `v.mod` names. A declared member takes priority over an installed copy.
+5. The module directory: `~/.vmodules`, or the directories listed in `VMODULES`,
    which replaces `~/.vmodules` rather than adding to it. `v install` and `v link`
    put packages here.
-5. The parent folders of the importing file, so two sibling checkouts can import
+6. The parent folders of the importing file, so two sibling checkouts can import
    each other without being installed.
 
-That is the default. `-path` replaces steps 3 and 4 with its own `|`-separated
-list, in which `@vlib` and `@vmodules` stand for those two. The virtual
+That is the default. `-path` replaces steps 3 through 5 with its own `|`-separated
+list, in which `@vlib` and `@vmodules` stand for the standard library and module
+directories. The virtual
 `modules/` directory is no longer searched; the compiler says so, and
 prints the move command, when a module is only found there.
 

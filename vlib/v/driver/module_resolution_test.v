@@ -108,6 +108,71 @@ fn test_manifest_subdir_probe_filters_sources_for_target() {
 	assert resolve_global_module_path(&prefs, 'sample', 'sample') == valid
 }
 
+fn test_cached_module_resolution_prefers_declared_workspace_members() {
+	root := os.join_path(os.vtmp_dir(), 'v3_workspace_precedence_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	previous_modules := os.getenv_opt('VMODULES')
+	defer {
+		if value := previous_modules {
+			os.setenv('VMODULES', value, true)
+		} else {
+			os.unsetenv('VMODULES')
+		}
+		os.rmdir_all(root) or {}
+	}
+	workspace := os.join_path(root, 'workspace')
+	library := os.join_path(workspace, 'packages', 'local-library')
+	application := os.join_path(workspace, 'packages', 'application')
+	installed_root := os.join_path(root, 'installed')
+	installed := os.join_path(installed_root, 'workspace_library')
+	outside := os.join_path(root, 'outside')
+	for dir in [library, application, installed, outside] {
+		os.mkdir_all(dir)!
+	}
+	os.mkdir_all(os.join_path(library, 'sub'))!
+	os.mkdir_all(os.join_path(installed, 'sub'))!
+	os.write_file(os.join_path(workspace, 'v.mod'),
+		"Module { name: 'workspace_root' workspaces: ['packages/*'] }\n")!
+	os.write_file(os.join_path(library, 'v.mod'), "Module { name: 'workspace_library' }\n")!
+	os.write_file(os.join_path(application, 'v.mod'), "Module { name: 'workspace_app' }\n")!
+	for dir in [library, installed] {
+		os.write_file(os.join_path(dir, 'library.v'), 'module workspace_library\n')!
+		os.write_file(os.join_path(dir, 'sub', 'sub.v'), 'module sub\n')!
+	}
+	for dir in [workspace, application, outside] {
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\n')!
+	}
+	os.setenv('VMODULES', installed_root, true)
+	mut prefs := pref.new_preferences()
+	mut cache := map[string]V3ImportResolution{}
+	outside_file := os.join_path(outside, 'main.v')
+	app_file := os.join_path(application, 'main.v')
+	root_file := os.join_path(workspace, 'main.v')
+	// Populate the installed-module cache first: it must not decide what the
+	// same import means inside an explicitly declared workspace.
+	assert resolve_project_or_pref_module_path_cached(prefs, 'workspace_library', outside_file,
+		outside, mut cache) == installed
+	assert resolve_project_or_pref_module_path_cached(prefs, 'workspace_library', app_file,
+		application, mut cache) == os.real_path(library)
+	assert resolve_project_or_pref_module_path_cached(prefs, 'workspace_library', root_file,
+		workspace, mut cache) == os.real_path(library)
+	assert resolve_project_or_pref_module_path_cached(prefs, 'workspace_library.sub', app_file,
+		application, mut cache) == os.real_path(os.join_path(library, 'sub'))
+	// Explicit search roots and the standard library retain priority.
+	prefs.module_search_paths = [installed_root]
+	cache.clear()
+	assert resolve_project_or_pref_module_path_cached(prefs, 'workspace_library', app_file,
+		application, mut cache) == installed
+	prefs.module_search_paths = []
+	prefs.vroot = os.join_path(root, 'toolchain')
+	stdlib := os.join_path(prefs.vroot, 'vlib', 'workspace_library')
+	os.mkdir_all(stdlib)!
+	os.write_file(os.join_path(stdlib, 'library.v'), 'module workspace_library\n')!
+	cache.clear()
+	assert resolve_project_or_pref_module_path_cached(prefs, 'workspace_library', app_file,
+		application, mut cache) == stdlib
+}
+
 fn test_declared_module_is_read_from_the_head_of_a_file() {
 	root := os.join_path(os.vtmp_dir(), 'v3_declared_module_${os.getpid()}')
 	os.rmdir_all(root) or {}

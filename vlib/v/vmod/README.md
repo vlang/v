@@ -29,5 +29,7 @@ Catalog remains metadata. `workspaces` is also honored by vpm and by the compile
 A root manifest that declares it makes vpm aggregate dependencies from the root and matching
 member directories, with the lockfile at the workspace root. The compiler resolves imports
 against workspace members by manifest name, so siblings build against each other without
-being installed. Both use `vmod.workspace_member_dirs` and `vmod.nearest_workspace_root`.
+being installed. Workspace members take precedence over installed modules. The standard
+library and explicitly supplied `-path` roots retain priority. Both the compiler and vpm
+use `vmod.workspace_member_dirs` and `vmod.nearest_workspace_root`.
 Dependency strings retain their literal meaning in the package manager.
