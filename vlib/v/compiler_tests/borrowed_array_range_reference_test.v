@@ -16,15 +16,15 @@ mut:
  bytes []u8
 }
 
-fn (value &^a Buffer) buffer[^a](start int, end int) &^a []u8 {
+fn (value &\'a Buffer) buffer[\'a](start int, end int) &\'a []u8 {
  return &value.bytes[start..end]
 }
 
-fn (mut value ^a Buffer) free_buffer[^a](start int) &^a []u8 {
+fn (mut value \'a Buffer) free_buffer[\'a](start int) &\'a []u8 {
  return &value.bytes[start..]
 }
 
-fn forwarded[^a](value &^a Buffer, start int, end int) &^a []u8 {
+fn forwarded[\'a](value &\'a Buffer, start int, end int) &\'a []u8 {
  return value.buffer(start, end)
 }
 
@@ -112,10 +112,10 @@ fn fill(mut dst []u8) {
  assert dst.len == 101
  assert dst[0] == 9
 }
-fn parameter_reference[^a](mut values ^a []u8) &^a []u8 { return &values }
+fn parameter_reference[\'a](mut values \'a []u8) &\'a []u8 { return &values }
 struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn resource_reference[^a](mut values ^a []Resource) &^a []Resource { return &values }
+fn resource_reference[\'a](mut values \'a []Resource) &\'a []Resource { return &values }
 fn fill_slice(mut dst []u8) {
  dst_ptr := &dst
  callback := fn [dst_ptr] () { unsafe { (*dst_ptr)[0] = u8(8) } }
@@ -193,8 +193,8 @@ fn test_borrowed_ranges_reject_local_escapes_and_live_loan_mutations() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	cases := [
-		'fn escaped[^a]() &^a []u8 { values := [u8(1), 2]; return &values[1..] }',
-		'fn escaped[^a](values []u8) &^a []u8 { return &values[1..] }',
+		'fn escaped[\'a]() &\'a []u8 { values := [u8(1), 2]; return &values[1..] }',
+		'fn escaped[\'a](values []u8) &\'a []u8 { return &values[1..] }',
 		'fn parameter_reference(mut values []u8) &[]u8 { return &values }
 fn escaped() &[]u8 { mut values := [u8(1), 2]; return parameter_reference(mut values) }',
 		'fn parameter_reference(mut values []u8) &[]u8 { return &values }
@@ -215,17 +215,17 @@ fn escaped() &[]string { mut owner := ["first".to_owned(), "second".to_owned()];
 fn (mut value Resource) drop() {}
 fn parameter_reference(mut values []Resource) &[]Resource { return &values }
 fn escaped() &[]Resource { mut values := [Resource{1}, Resource{2}]; return parameter_reference(mut values) }',
-		'fn escaped[^a]() &^a []u8 { values := [u8(1), 2]; view := &values[1..]; return view }',
-		'fn escaped[^a]() &^a []u8 { values := [u8(1), 2]; return &(values[1..]) }',
-		'fn escaped[^a](choose bool) &^a []u8 { values := [u8(1), 2]; return if choose { &values[1..] } else { &values[..] } }',
+		'fn escaped[\'a]() &\'a []u8 { values := [u8(1), 2]; view := &values[1..]; return view }',
+		'fn escaped[\'a]() &\'a []u8 { values := [u8(1), 2]; return &(values[1..]) }',
+		'fn escaped[\'a](choose bool) &\'a []u8 { values := [u8(1), 2]; return if choose { &values[1..] } else { &values[..] } }',
 		'struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn escaped[^a]() &^a []Resource { values := [Resource{1}, Resource{2}]; return &values[1..] }',
+fn escaped[\'a]() &\'a []Resource { values := [Resource{1}, Resource{2}]; return &values[1..] }',
 		'struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn escaped[^a](values []Resource) &^a []Resource { return &values[1..] }',
-		'fn escaped[^a]() &^a string { value := "ab".repeat(3); return &value[1..] }',
-		'fn escaped[^a](value string) &^a string { return &value[1..] }',
+fn escaped[\'a](values []Resource) &\'a []Resource { return &values[1..] }',
+		'fn escaped[\'a]() &\'a string { value := "ab".repeat(3); return &value[1..] }',
+		'fn escaped[\'a](value string) &\'a string { return &value[1..] }',
 		'fn escaped(choose bool) &string { return if choose { local := "abcdef".to_owned(); &local[1..] } else { local := "ghijkl".to_owned(); &local[1..] } }',
 		'fn escaped(choose bool) &string { return match choose { true { local := "abcdef".to_owned(); &local[1..] } false { local := "ghijkl".to_owned(); &local[1..] } } }',
 	]
@@ -281,15 +281,15 @@ fn source() &string { assert calls == 0; calls++; return &ordered_text }
 fn ordered_start() int { assert calls == 1; calls++; return 1 }
 fn ordered_end() int { assert calls == 2; calls++; return 4 }
 
-fn split[^a](text &^a string) []&^a string {
- mut result := []&^a string{}
+fn split[\'a](text &\'a string) []&\'a string {
+ mut result := []&\'a string{}
  for start in [0, 4] {
   end := if start == 0 { 4 } else { text.len }
   result << &(*text)[start..end]
  }
  return result
 }
-fn header_view[^a](text &^a string, start int, end int) &^a string {
+fn header_view[\'a](text &\'a string, start int, end int) &\'a string {
  return &((*text)[start..end])
 }
 fn check_headers() {

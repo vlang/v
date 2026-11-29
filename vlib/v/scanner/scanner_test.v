@@ -320,3 +320,133 @@ fn test_line_directives_are_recorded_only_when_enabled() {
 		}
 	}
 }
+
+fn test_named_lifetimes_and_quoted_strings() {
+	source := "fn (buffer &'a Buffer) read['a, 'b, T]() &'a T { return &buffer.value }\n" +
+		"fn (mut buffer 'long Buffer) write['long]() {}\n" +
+		"m['a']; m['a, b']; m['a]']; m['hello world']; m['a,\n b']; x ^ y; x ^= y\n"
+	mut files := token.FileSet.new()
+	mut file := files.add_file('lifetime.v', source.len)
+	file.index_lines(source)
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
+	scanner.init(file, source)
+	mut lifetimes := []string{}
+	mut literals := []string{}
+	mut ops := []token.Token{}
+	for {
+		tok := scanner.scan()
+		match tok {
+			.lifetime { lifetimes << scanner.lit }
+			.string { literals << scanner.lit }
+			.xor, .xor_assign { ops << tok }
+			.eof { break }
+			else {}
+		}
+	}
+	assert scanner.diagnostics.len == 0
+	assert lifetimes == ["'a", "'a", "'b", "'a", "'long", "'long"]
+	assert literals == ["'a'", "'a, b'", "'a]'", "'hello world'", "'a,\n b'"]
+	assert ops == [token.Token.xor, .xor_assign]
+}
+
+fn test_named_lifetimes_before_same_line_literals() {
+	for literal in ["'!'", "']'", "')'", "'.x'", "'[]'", "'] + x'", "''", "'$'", "'\\\\'", "'\${1}'"] {
+		source := "fn show['a](value &'a int) &'a int { println(${literal}); return value }"
+		mut files := token.FileSet.new()
+		mut file := files.add_file('lifetime_before_literal.v', source.len)
+		file.index_lines(source)
+		mut lexer := new_scanner(&pref.Preferences{}, .normal)
+		lexer.init(file, source)
+		mut lifetimes := []string{}
+		for {
+			tok := lexer.scan()
+			if tok == .lifetime {
+				lifetimes << lexer.lit
+			}
+			if tok == .eof {
+				break
+			}
+		}
+		assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
+		assert lifetimes == ["'a", "'a", "'a"], '${source}: ${lifetimes}'
+	}
+}
+
+fn test_named_lifetimes_allow_comments() {
+	sources := [
+		"fn borrow[/* ['] */ 'a /* nested /* ' */ comment */](value &/* before */ 'a /* after */ int) &/* result */ 'a int { return value }",
+		"fn borrow[\n // declaration\n 'a\n](value & // reference\n 'a int) &'a int { return value }",
+		"fn borrow['a](value &'a int) &'a int { // quote ']\n return value\n}",
+		"fn (receiver Reader) borrow['a](value &'a int) &'a int { // quote ']\n return value\n}",
+		"interface Reader { borrow['a](value &'a int) &'a int // quote ']\n}",
+		"fn borrow['a](value Slot['a]) Slot['a] { // quote ']\n return value\n}",
+	]
+	for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
+		for source in sources {
+			mut files := token.FileSet.new()
+			mut file := files.add_file('lifetime_comments.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{}, mode)
+			lexer.init(file, source)
+			mut lifetimes := []string{}
+			for {
+				tok := lexer.scan()
+				if tok == .lifetime {
+					lifetimes << lexer.lit
+				}
+				if tok == .eof {
+					break
+				}
+			}
+			assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
+			assert lifetimes == ["'a", "'a", "'a"], '${source}: ${lifetimes}'
+		}
+	}
+}
+
+fn test_lifetime_like_string_expressions_remain_strings() {
+	for source in ["m['a]\n b']", "Foo['a]\n b']", "m['a,\n b']", "m['a](x)']",
+		"m['a]() string { return ']", "m['a] /* comment */\n b']", "m['a, b'.to_upper()]",
+		"m['a, b'[..]]", "m['a, b'[0..2]]", "m['a, b' + if cond { 'x' } else { 'y' }]",
+		"m['a] \${other['x']}']", "p := &'hello\nworld'", "p := &'a int { code }'[0..]",
+		"x := m['a, b'] println(x)", "m['a, b']++", "m['a, b']--", "m['a, b'] += 1",
+		"println(1) m['a, b']++", "p := &'hello world' println(p)",
+		"for declaration in ['a int', 'a, b int'] {}"] {
+		mut files := token.FileSet.new()
+		mut file := files.add_file('lifetime_like_strings.v', source.len)
+		file.index_lines(source)
+		mut lexer := new_scanner(&pref.Preferences{}, .normal)
+		lexer.init(file, source)
+		for {
+			tok := lexer.scan()
+			assert tok != .lifetime, '${source}: ${lexer.lit}'
+			if tok == .eof {
+				break
+			}
+		}
+		assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
+	}
+}
+
+fn test_quoted_key_can_contain_a_lifetime_expression() {
+	source := "m['a,' + Box['a]{text: 'b'}.text]"
+	mut files := token.FileSet.new()
+	mut file := files.add_file('string_and_lifetime.v', source.len)
+	file.index_lines(source)
+	mut lexer := new_scanner(&pref.Preferences{}, .normal)
+	lexer.init(file, source)
+	mut lifetimes := []string{}
+	mut literals := []string{}
+	for {
+		tok := lexer.scan()
+		match tok {
+			.lifetime { lifetimes << lexer.lit }
+			.string { literals << lexer.lit }
+			.eof { break }
+			else {}
+		}
+	}
+	assert lexer.diagnostics.len == 0, lexer.diagnostics.str()
+	assert lifetimes == ["'a"]
+	assert literals == ["'a,'", "'b'"]
+}
