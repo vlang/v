@@ -2405,7 +2405,9 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		if linux_cross_sysroot == '' {
 			return error('Linux cross-compilation sysroot is not initialized')
 		}
-		return ['-target', 'x86_64-linux-gnu', '-I', os.join_path(linux_cross_sysroot, 'include')]
+		// The sysroot is a system directory: its older copies of library headers
+		// (such as gc/gc.h) must not shadow V's bundled and the project's headers.
+		return ['-target', 'x86_64-linux-gnu', '-isystem', os.join_path(linux_cross_sysroot, 'include')]
 	}
 	if compiler_explicit || (target.os == 'windows' && c_compiler != ''
 		&& c_compiler == v3_windows_mingw_gcc(target.arch)) {
@@ -10915,6 +10917,11 @@ pub fn run(args []string) {
 	apply_v3_gc_mode(gc_mode, disable_gc, mut user_defines, mut compile_values) or {
 		eprintln(err.msg())
 		exit(1)
+	}
+	if !disable_gc && !cross_output
+		&& v3_gc_cross_builds_bundled_boehm(target_os, target_arch, backend, gc_mode) {
+		// The prebuilt libgc in thirdparty/tcc/lib is the host's.
+		record_user_define(mut user_defines, mut compile_values, 'use_bundled_libgc')
 	}
 	if ownership_mode && backend != 'fastc' && !ownership_checker_compiled() {
 		eprintln('ownership support is not compiled into this v3 executable')
