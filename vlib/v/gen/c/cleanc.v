@@ -26158,7 +26158,11 @@ fn (mut g FlatGen) emit_thread_local_decl_after_tinyc(decl string) {
 	g.writeln('#elif defined(__cplusplus)')
 	g.writeln('thread_local ${decl}')
 	g.writeln('#else')
-	g.writeln('_Thread_local ${decl}')
+	// OpenBSD's compilers emulate TLS: a cached module object refers to this variable
+	// as `__emutls_v.<name>`, which `-flto` does not connect to the definition, so it
+	// internalizes the variable and the link fails. `used` keeps it external.
+	keep := if g.target.os == 'openbsd' { '__attribute__((used)) ' } else { '' }
+	g.writeln('${keep}_Thread_local ${decl}')
 	g.writeln('#endif')
 }
 
