@@ -86,7 +86,9 @@ fn test_batch_memory_limit_mib() int {
 	return if value > 0 { value } else { default_test_batch_memory_limit_mib }
 }
 
-fn test_batch_size() int {
+// test_batch_size returns how many test files the runner builds into one binary at
+// most: `VTEST_BATCH_SIZE`, or 16.
+pub fn test_batch_size() int {
 	value := os.getenv(test_batch_size_env)
 	if value == '' {
 		return default_test_batch_size

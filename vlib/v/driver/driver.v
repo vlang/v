@@ -6574,9 +6574,13 @@ fn decode_cached_runtime_strings(encoded string) ?[]string {
 	return values
 }
 
+// monomorph_cache_specs_header starts an encoded list of dependency specializations.
+// A list of none (every generic instance of the program is of `main`) is only it.
+const monomorph_cache_specs_header = 'v3-monomorph-specs-v1'
+
 fn encode_monomorph_cache_specs(specs []transform.MonomorphCacheSpec) string {
 	mut lines := []string{cap: specs.len + 1}
-	lines << 'v3-monomorph-specs-v1'
+	lines << monomorph_cache_specs_header
 	for spec in specs {
 		if spec.module in ['', 'main'] {
 			continue
@@ -6588,7 +6592,7 @@ fn encode_monomorph_cache_specs(specs []transform.MonomorphCacheSpec) string {
 
 fn decode_monomorph_cache_specs(encoded string) []transform.MonomorphCacheSpec {
 	lines := encoded.split_into_lines()
-	if lines.len == 0 || lines[0] != 'v3-monomorph-specs-v1' {
+	if lines.len == 0 || lines[0] != monomorph_cache_specs_header {
 		return []transform.MonomorphCacheSpec{}
 	}
 	mut specs := []transform.MonomorphCacheSpec{cap: lines.len - 1}
@@ -13048,7 +13052,10 @@ pub fn run(args []string) {
 				cached_monomorph_specs = decode_monomorph_cache_specs(spec_text)
 				used_text := os.read_file(entry.used) or { '' }
 				cached_program_used_fns = decode_cached_used_fns(used_text)
-				if cached_monomorph_specs.len > 0 && cached_program_used_fns.len > 0 {
+				// A program whose generic instances are all of `main` needs no
+				// dependency specialization: its valid list names none.
+				if cached_program_used_fns.len > 0 && (cached_monomorph_specs.len > 0
+					|| spec_text == monomorph_cache_specs_header) {
 					generic_cache_entry = entry
 					generic_cache_hit = true
 					old_literal_text := os.read_file(entry.literals) or { '' }
