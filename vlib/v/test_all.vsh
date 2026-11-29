@@ -7,6 +7,9 @@ import v.util.vtest
 const total_steps = 8
 const temp_prefix = 'v3_test_all'
 const unit_test_batch_size = 16
+// `v test` builds up to 32 internal tests of one module into one binary (see
+// cmd/tools/testing/batch.v): a module is compiled once for each such batch.
+const unit_test_module_batch_size = 32
 // The `v` launcher serves plain builds of the V3 source with a copy of the compiler named here
 // (cmd/v/shared_test_compiler.v).
 const unit_shared_v3_env = 'V3_TEST_UNIT_SHARED_V3'
@@ -539,9 +542,10 @@ fn unit_shard_files(paths []string, shard UnitShard) []string {
 	return files
 }
 
-// unit_test_chunks splits the sorted `paths` into chunks of at most unit_test_batch_size tests
-// of one module in one folder, the folders in order, and in each folder its modules in the
-// order of their first test.
+// unit_test_chunks splits the sorted `paths` into chunks of the tests of one module in one
+// folder, of at most unit_test_module_batch_size internal tests of the module, or
+// unit_test_batch_size other tests, the folders in order, and in each folder its modules in
+// the order of their first test.
 fn unit_test_chunks(paths []string) [][]string {
 	mut chunks := [][]string{}
 	mut start := 0
@@ -562,12 +566,13 @@ fn unit_test_chunks(paths []string) [][]string {
 		}
 		for module_name in modules {
 			group := by_module[module_name]
-			for i := 0; i < group.len; i += unit_test_batch_size {
-				chunk_end := if i + unit_test_batch_size < group.len {
-					i + unit_test_batch_size
-				} else {
-					group.len
-				}
+			chunk_size := if module_name in ['', 'main'] {
+				unit_test_batch_size
+			} else {
+				unit_test_module_batch_size
+			}
+			for i := 0; i < group.len; i += chunk_size {
+				chunk_end := if i + chunk_size < group.len { i + chunk_size } else { group.len }
 				chunks << group[i..chunk_end]
 			}
 		}
@@ -599,7 +604,8 @@ fn unit_test_module(path string) string {
 }
 
 // unit_test_windows packs `chunks` in order into runs of at most unit_test_batch_size files,
-// each chunk whole: a run is the unit after which the suite resets its module cache.
+// each chunk whole (a larger chunk is a run of its own): a run is the unit after which the
+// suite resets its module cache.
 fn unit_test_windows(chunks [][]string) [][]string {
 	mut windows := [][]string{}
 	mut current := []string{}

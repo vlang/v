@@ -17,6 +17,11 @@ import v.cmdexec
 const test_batch_size_env = 'VTEST_BATCH_SIZE'
 const test_batch_disable_env = 'VTEST_NO_BATCH'
 const default_test_batch_size = 16
+// A batch of a module's internal tests compiles the whole module once, whatever the
+// number of its files: under `-prod` it costs about as much for 64 files as for 16.
+// Such batches are larger, within the memory of a CI runner that builds several.
+const test_module_batch_size_env = 'VTEST_MODULE_BATCH_SIZE'
+const default_test_module_batch_size = 32
 // A batch compiles several programs as one, and a combination can need far more
 // memory than any of its files alone (several empty interfaces in one program grow
 // cgen's memory steeply). It gets a limit of its own, so such a batch fails early
@@ -43,6 +48,8 @@ struct TestBatchCandidate {
 	names  []string
 	consts []string
 	source string
+	// A module's internal test, as opposed to a `main` program of its own.
+	module_test bool
 }
 
 struct TestBatch {
@@ -96,6 +103,20 @@ pub fn test_batch_size() int {
 	return value.int()
 }
 
+// test_module_batch_size returns how many internal tests of one module the runner
+// builds into one binary at most: `VTEST_MODULE_BATCH_SIZE`, an explicit
+// `VTEST_BATCH_SIZE`, or 32.
+pub fn test_module_batch_size() int {
+	value := os.getenv(test_module_batch_size_env)
+	if value != '' {
+		return value.int()
+	}
+	if os.getenv(test_batch_size_env) != '' {
+		return test_batch_size()
+	}
+	return default_test_module_batch_size
+}
+
 // can_batch_tests reports whether this session compiles and runs plain test files,
 // the only mode that batches them.
 fn (ts &TestSession) can_batch_tests() bool {
@@ -126,6 +147,7 @@ fn (ts &TestSession) test_units(files []string) []string {
 		return files.clone()
 	}
 	max_size := test_batch_size()
+	module_max_size := test_module_batch_size()
 	mut skipped := map[string]bool{}
 	for file in ts.skip_files {
 		skipped[file] = true
@@ -144,7 +166,8 @@ fn (ts &TestSession) test_units(files []string) []string {
 		mut target := -1
 		for bi in open_batches[candidate.key] {
 			batch := batches[bi]
-			if batch.files.len < max_size && batch.fits(candidate) {
+			limit := if candidate.module_test { module_max_size } else { max_size }
+			if batch.files.len < limit && batch.fits(candidate) {
 				target = bi
 				break
 			}
@@ -227,7 +250,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		return none
 	}
 	mut module_name := test_file_module(source)
-	if module_name in ['', 'main'] {
+	module_test := module_name !in ['', 'main']
+	if !module_test {
 		for marker in test_batch_main_excluded_markers {
 			if source.contains(marker) {
 				return none
@@ -243,14 +267,19 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	// another file (`struct T` and `fn f[T]()`), which then names the type.
 	words << names.filter(it.len == 1 && it[0].is_capital())
 	return TestBatchCandidate{
-		key:    os.dir(real_file) + '\n' + module_name + if hook != '' { '\n' + hook } else { '' } +
+		key:         os.dir(real_file) + '\n' + module_name + if hook != '' {
+			'\n' + hook
+		} else {
+			''
+		} +
 			'\nvflags ' + test_file_vflags(source) + if restores_env { '\nenvironment' } else { '' } +
 			if test_path_enables_globals(real_file) { '\nglobals' } else { '' } +
 			if test_file_retries(source) { '\nretry' } else { '' } +
 			if restores_cwd { '\nworking directory' } else { '' }
-		names:  names
-		consts: words
-		source: source
+		names:       names
+		consts:      words
+		module_test: module_test
+		source:      source
 	}
 }
 

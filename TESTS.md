@@ -81,7 +81,8 @@ the module cache root, unless `V3_TEST_ISOLATE_CACHE=1`.
 
 A module's internal tests (`_test.v` files that declare the module of their directory) spend most
 of their time compiling that module, and small `main` tests the fixed cost of a whole program.
-`v test` builds up to 16 test files of one directory and module into one binary and runs it once:
+`v test` builds up to 32 internal tests of one module, or 16 other test files of one directory,
+into one binary and runs it once:
 the compiler accepts several distinct `_test.v` and `_test.c.v` files of one directory as its
 inputs, `v -skip-running -o bin a_test.v b_test.v`, and adds the module's other sources once.
 Files whose top-level names collide go to different batches; text in string literals does not
@@ -97,8 +98,10 @@ arguments or `exit`, and a `main` test with C flags, headers, exported or global
 file on its own.
 
 When a batch fails to compile or to run, its files run again one by one, so failures are reported
-as without batching. `VTEST_BATCH_SIZE` sets the largest batch; `VTEST_NO_BATCH=1` runs every file
-on its own. A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`), since
+as without batching. A batch holds up to 32 internal tests of a module
+(`VTEST_MODULE_BATCH_SIZE`), which compile the module once whatever their number, or up to 16
+other test files; `VTEST_BATCH_SIZE` sets both limits, and `VTEST_NO_BATCH=1` runs every file on
+its own. A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`), since
 several programs built as one can need far more memory than each alone; over the limit, its files
 run one by one. With `VTEST_SHOW_CMD=1` the runner names the files of a failed batch and why it
 failed: a batch that fails only together points to a compiler bug or to shared state.
@@ -262,8 +265,8 @@ To run the same suite across separate machines, set `VTEST_SELF_SHARD_COUNT` to 
 machines and set `VTEST_SELF_SHARD_INDEX` to a different zero-based index on each one. For example,
 `VTEST_SELF_SHARD_COUNT=5 VTEST_SELF_SHARD_INDEX=0 ./v test-self vlib` runs the first shard.
 Every test file belongs to exactly one shard. Leave both variables unset for the full suite.
-A shard gets the test files of one module in one folder in chunks of the batch size
-(`VTEST_BATCH_SIZE`, 16 by default), so that they still share their test binaries; the split
+A shard gets the test files of one module in one folder in chunks of the batch size (see
+above), so that they still share their test binaries; the split
 depends only on the files of the checkout, so every machine computes the same one.
 
 ## `v vlib/v/compiler_errors_test.v`

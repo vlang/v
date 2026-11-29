@@ -47,14 +47,20 @@ struct SelfTestChunk {
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
 // folders, to `count` shards. The runner builds the tests of one module in one folder
-// into shared binaries of up to testing.test_batch_size() files, compiling the module
+// into shared binaries of up to testing.test_module_batch_size() files (other tests in
+// binaries of up to testing.test_batch_size() files), compiling the module
 // once for each. A shard therefore gets such tests in whole chunks of that size, the
 // largest first to the shard with the fewest files, instead of file by file: spread
 // over every shard, each batch would be compiled once per shard. `files` must not
 // depend on the runner (which files it can run), so that every runner computes the
 // same assignment.
 fn self_test_shards(files []string, count int) map[string]int {
-	chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
+	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
+	module_chunk_size := if testing.test_module_batch_size() > 1 {
+		testing.test_module_batch_size()
+	} else {
+		1
+	}
 	mut sorted := files.clone()
 	sorted.sort()
 	mut groups := map[string][]string{}
@@ -69,6 +75,9 @@ fn self_test_shards(files []string, count int) map[string]int {
 	mut chunks := []SelfTestChunk{}
 	for key in group_keys {
 		group := groups[key]
+		// The key ends with the module of the files: none, or `main`, for programs.
+		key_module := key.all_after_last('\n')
+		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
 		for start := 0; start < group.len; start += chunk_size {
 			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
 			chunks << SelfTestChunk{
