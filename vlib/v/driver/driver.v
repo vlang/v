@@ -585,10 +585,12 @@ mut:
 	dependency_scan_fallbacks int
 	publish_races             int
 	input_snapshot_races      int
-	temporary_objects         []string
-	compiler_versions         map[string]string
-	file_signatures           map[string]string
-	link_plan_signature       string
+	// lock_waits counts the objects that another process was building when they were needed.
+	lock_waits          int
+	temporary_objects   []string
+	compiler_versions   map[string]string
+	file_signatures     map[string]string
+	link_plan_signature string
 }
 
 struct CObjectDependencies {
@@ -610,7 +612,14 @@ struct CObjectFlagPlan {
 	primary_compiler       string
 	primary_compiler_flags []string
 	common_flags           []string
+	// defer_locked leaves an object that another process or thread is building to a later
+	// call (see prebuild_c_link_objects), instead of waiting for it.
+	defer_locked bool
 }
+
+// c_object_cache_busy is the error of compile_cached_c_source_object for an object that
+// someone else builds, with CObjectFlagPlan.defer_locked.
+const c_object_cache_busy = 'C object is being built by another process'
 
 fn (plan &CObjectFlagPlan) flags_for_compiler(compiler string) []string {
 	mut flags := plan.environment_flags.clone()
@@ -636,6 +645,152 @@ fn add_c_language_runtime_link_flags(mut prepared []string, original []string, l
 		&& '-lobjc' !in prepared {
 		prepared << '-lobjc'
 	}
+}
+
+// CLinkObjectJob is an object file among the link inputs, at `index` of them, with the
+// language of its source.
+struct CLinkObjectJob {
+	index    int
+	path     string
+	language string
+}
+
+// CPrebuiltObject is what prebuild_c_link_objects made of the object at `index` of the link
+// inputs: its path, or the error to report there.
+struct CPrebuiltObject {
+	index int
+	path  string
+	err   string
+}
+
+struct CPrebuildWorkerResult {
+mut:
+	stats   CObjectCacheStats
+	objects []CPrebuiltObject
+}
+
+// c_link_object_jobs lists the object files of the link inputs `flags` from `start` on, with
+// the language that `-x` flags give their sources (`language` at `start`), the way the loop of
+// prepare_c_flags_for_link reads them.
+fn c_link_object_jobs(flags []string, start int, language string) []CLinkObjectJob {
+	mut jobs := []CLinkObjectJob{}
+	mut active_language := language
+	mut i := start
+	for i < flags.len {
+		clean := flags[i].trim_space()
+		if clean == '-x' {
+			active_language = if i + 1 < flags.len { flags[i + 1].trim_space() } else { '' }
+			i += 2
+			continue
+		}
+		if c_flag_consumes_next_operand(clean) {
+			i += 2
+			continue
+		}
+		joined_language := c_joined_source_language(clean)
+		if joined_language.len > 0 {
+			active_language = joined_language
+		} else if c_flag_is_object_file(clean) && !os.exists(clean) {
+			jobs << CLinkObjectJob{
+				index:    i
+				path:     clean
+				language: active_language
+			}
+		}
+		i++
+	}
+	return jobs
+}
+
+// prebuild_c_link_objects builds the objects of the link inputs `flags` from `start` on, once
+// prepare_c_flags_for_link met one that the cache did not have, or that another process was
+// building: a cold native dependency (mbedtls is 109 sources) built one by one took most of a
+// cold build. Threads (VJOBS) build several objects at a time, and an object that another
+// process builds is left to it: test runners that need the same objects share the work
+// instead of waiting for each other. It returns what it made of each object, by its index in
+// `flags`, which the link loop uses as it is (an object that changed while it was compiled is
+// not cached, and compiling it again would see other inputs); the loop waits for the others.
+fn prebuild_c_link_objects(flags []string, start int, language string, plan &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) map[int]CPrebuiltObject {
+	mut prebuilt := map[int]CPrebuiltObject{}
+	jobs := c_link_object_jobs(flags, start, language)
+	if jobs.len == 0 {
+		return prebuilt
+	}
+	defer_plan := &CObjectFlagPlan{
+		...*plan
+		defer_locked: true
+	}
+	worker_count := int_max(1, int_min(runtime.nr_jobs(), jobs.len))
+	mut results := []CPrebuildWorkerResult{}
+	if worker_count == 1 {
+		results << prebuild_c_link_object_worker(jobs, 0, 1, defer_plan, c99, no_std, pic_flag,
+			target_args, target, c_compiler, use_platform_non_c_compiler, uncached_dir,
+			stats.compiler_versions.clone(), stats.file_signatures.clone())
+	} else {
+		mut threads := []thread CPrebuildWorkerResult{cap: worker_count}
+		for worker in 0 .. worker_count {
+			threads << spawn prebuild_c_link_object_worker(jobs, worker, worker_count, defer_plan,
+				c99, no_std, pic_flag, target_args, target, c_compiler,
+				use_platform_non_c_compiler, uncached_dir, stats.compiler_versions.clone(),
+				stats.file_signatures.clone())
+		}
+		results = threads.wait()
+	}
+	for result in results {
+		worker_stats := result.stats
+		stats.direct_objects += worker_stats.direct_objects
+		stats.content_key_hits += worker_stats.content_key_hits
+		stats.dependency_manifest_hits += worker_stats.dependency_manifest_hits
+		stats.misses += worker_stats.misses
+		stats.dependency_scans += worker_stats.dependency_scans
+		stats.dependency_files += worker_stats.dependency_files
+		stats.dependency_file_reads += worker_stats.dependency_file_reads
+		stats.dependency_scan_fallbacks += worker_stats.dependency_scan_fallbacks
+		stats.publish_races += worker_stats.publish_races
+		stats.input_snapshot_races += worker_stats.input_snapshot_races
+		stats.lock_waits += worker_stats.lock_waits
+		stats.temporary_objects << worker_stats.temporary_objects
+		for key, value in worker_stats.compiler_versions {
+			stats.compiler_versions[key] = value
+		}
+		for key, value in worker_stats.file_signatures {
+			stats.file_signatures[key] = value
+		}
+		for object in result.objects {
+			prebuilt[object.index] = object
+		}
+	}
+	return prebuilt
+}
+
+// prebuild_c_link_object_worker builds every `step`th of `jobs` from `first` on, leaving the
+// objects that someone else builds.
+fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, compiler_versions map[string]string, file_signatures map[string]string) CPrebuildWorkerResult {
+	mut result := CPrebuildWorkerResult{
+		stats: CObjectCacheStats{
+			compiler_versions: compiler_versions
+			file_signatures:   file_signatures
+		}
+	}
+	for j := first; j < jobs.len; j += step {
+		job := jobs[j]
+		path := ensure_c_object_file(job.path, job.language, plan, c99, no_std, pic_flag,
+			target_args, target, c_compiler, use_platform_non_c_compiler, uncached_dir, mut
+			result.stats) or {
+			if err.msg() != c_object_cache_busy {
+				result.objects << CPrebuiltObject{
+					index: job.index
+					err:   err.msg()
+				}
+			}
+			continue
+		}
+		result.objects << CPrebuiltObject{
+			index: job.index
+			path:  path
+		}
+	}
+	return result
 }
 
 fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primary_compiler_flags []string, optimization_flags []string, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) ![]string {
@@ -693,6 +848,8 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	mut prepared := []string{}
 	mut active_language := ''
+	mut prebuilt := false
+	mut prebuilt_objects := map[int]CPrebuiltObject{}
 	mut i := 0
 	for i < flags.len {
 		flag := flags[i]
@@ -725,6 +882,8 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 		}
 		if c_flag_is_object_file(clean) {
 			stats.requests++
+			misses_before := stats.misses
+			lock_waits_before := stats.lock_waits
 			adjacent_language := if !os.exists(clean) {
 				if source_file := c_source_from_object_file(clean) {
 					c_source_language(source_file, active_language)
@@ -734,9 +893,25 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			} else {
 				''
 			}
-			object_path := ensure_c_object_file(clean, active_language, &compile_plan, c99,
-				no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
-				uncached_dir, mut stats)!
+			object_path := if object := prebuilt_objects[i] {
+				if object.err.len > 0 {
+					return error(object.err)
+				}
+				object.path
+			} else {
+				ensure_c_object_file(clean, active_language, &compile_plan, c99, no_std,
+					pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
+					uncached_dir, mut stats)!
+			}
+			if !prebuilt
+				&& (stats.misses > misses_before || stats.lock_waits > lock_waits_before) {
+				// The cache is cold (it lacked the object, or another process was building it):
+				// build the other objects now, several at a time.
+				prebuilt = true
+				prebuilt_objects = prebuild_c_link_objects(flags, i + 1, active_language,
+					&compile_plan, c99, no_std, pic_flag, target_args, target, c_compiler,
+					use_platform_non_c_compiler, uncached_dir, mut stats)
+			}
 			append_c_link_object(mut prepared, object_path, active_language)
 			add_c_language_runtime_link_flags(mut prepared, flags, adjacent_language, target)
 		} else if !clean.starts_with('-') && clean.ends_with('.mm') {
@@ -1773,6 +1948,20 @@ fn ensure_native_object_cache_dir(path string) ! {
 // different inode while a build still owns the original one. The OS releases the
 // lock if the compiler exits unexpectedly. An unusable lock keeps the ordinary
 // atomic publication path available.
+// native_object_cache_lock_is_busy reports whether someone holds the build lock of the object
+// with the manifest at `manifest_path`.
+fn native_object_cache_lock_is_busy(manifest_path string) bool {
+	path := '${manifest_path}.lock'
+	mut file_lock := filelock.new_file(path, mode: .exclusive)
+	mut file := os.open_file(path, 'a') or { return false }
+	file.close()
+	if file_lock.try_acquire() {
+		file_lock.release()
+		return false
+	}
+	return true
+}
+
 fn acquire_native_object_cache_lock(manifest_path string) (filelock.FileLock, bool) {
 	path := '${manifest_path}.lock'
 	mut file_lock := filelock.new_file(path, mode: .exclusive)
@@ -1866,8 +2055,14 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	}
 	// Other test workers can need the same cold native dependency. Let one build
 	// it, then validate its manifest again before scanning or compiling anything.
+	if object_flags.defer_locked && native_object_cache_lock_is_busy(manifest_path) {
+		return error(c_object_cache_busy)
+	}
 	mut build_lock, waited := acquire_native_object_cache_lock(manifest_path)
 	defer { build_lock.release() }
+	if waited {
+		stats.lock_waits++
+	}
 	if cached_obj := valid_c_object_manifest_refreshed(manifest_path, waited, mut stats) {
 		return cached_obj
 	}
