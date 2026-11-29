@@ -1,0 +1,93 @@
+name: AMD64 SysV stack alignment candidate
+on:
+  pull_request:
+    paths:
+      - .github/workflows/amd64_stack_alignment_candidate.yml
+      - vlib/v/gen/amd64/gen.v
+      - vlib/v/gen/amd64/asm_test.v
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-gcc-ubsan-shard:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    env:
+      SANITIZER_GITHUB_JOB: sanitize-undefined-gcc
+      SANITIZER_BASE_PACKAGES: postgresql libpq-dev libssl-dev sqlite3 libsqlite3-dev valgrind
+      SANITIZER_GRAPHICS_PACKAGES: libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev libasound2-dev libegl-dev
+      SANITIZER_CLANG_PACKAGES: clang
+      VTEST_FAIL_FAST: 1
+      VFLAGS: -cc gcc -cflags -fno-omit-frame-pointer
+      VJOBS: 2
+      VTEST_SELF_SHARD_INDEX: 1
+      VTEST_SELF_SHARD_COUNT: 4
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_undefined.suppressions
+      VNATIVE_SKIP_LIBC_VV: 1
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: sanitizers
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: true
+      - name: Match original compiler and dependencies
+        run: |
+          set -euo pipefail
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          git rev-parse HEAD
+          test "$(git hash-object vlib/v/gen/amd64/native_debug_literal_test.v)" = 9e61fae7c4e2fb2df0ed6e26732a804d2cf65ab8
+          test "$(git hash-object vlib/v/gen/amd64/gen.v)" != 0682b6551e882f498e5bb3d0b91bdfb9601f1a2c
+          ./v doctor
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES
+          gcc --version
+          ldd --version
+          ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
+          ./v2 version
+      - name: Format and rebuild candidate
+        run: |
+          set -euo pipefail
+          ./v fmt -w vlib/v/gen/amd64/gen.v vlib/v/gen/amd64/asm_test.v
+          git diff --exit-code -- vlib/v/gen/amd64/gen.v vlib/v/gen/amd64/asm_test.v
+          ./v self
+          ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
+          ./v version
+          ./v2 version
+      - name: Deterministic negative control and corrected regression
+        run: |
+          set -euo pipefail
+          source=vlib/v/gen/amd64/gen.v
+          cp "$source" "$RUNNER_TEMP/candidate-gen.v"
+          trap 'cp "$RUNNER_TEMP/candidate-gen.v" "$source"' EXIT
+          git show 5647bb04920e7282d0d8da4957fdd86aaec2d7c5:"$source" > "$source"
+          test "$(git hash-object "$source")" = 0682b6551e882f498e5bb3d0b91bdfb9601f1a2c
+          status=0
+          ./v -nocache -silent vlib/v/gen/amd64/asm_test.v > "$RUNNER_TEMP/alignment-negative.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/alignment-negative.log"
+          test "$status" != 0
+          grep -F 'SysV stack must be aligned before calls' "$RUNNER_TEMP/alignment-negative.log"
+          cp "$RUNNER_TEMP/candidate-gen.v" "$source"
+          ./v -nocache -silent vlib/v/gen/amd64/asm_test.v
+          git diff --exit-code
+      - name: Original fixture and exact sanitizer shard
+        run: |
+          set -euo pipefail
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          ./v2 -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -silent vlib/v/gen/amd64/native_debug_literal_test.v
+          ./v2 -cflags -fsanitize=undefined -silent test-self vlib
+      - name: Compiler and native ABI tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          ./v -silent vlib/v/gen/amd64/c_extern_abi_test.v
+          ./v -silent vlib/v/compiler_errors_test.v
+          ./v -silent test vlib/v/

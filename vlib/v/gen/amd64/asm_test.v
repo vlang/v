@@ -171,3 +171,29 @@ fn test_amd64_inline_asm_immediate_widths() {
 		0xff,
 	]
 }
+
+fn test_amd64_frame_alignment_with_saved_registers() {
+	for count in 1 .. 5 {
+		mut m := ssa.Module.new()
+		typ := m.type_store.get_int(64)
+		external := m.new_function('external_call', typ)
+		m.func_set_c_extern(external, true)
+		caller := m.new_function('caller', typ)
+		block := m.add_block(caller, 'entry')
+		callee := m.add_value(.func_ref, typ, 'external_call', external)
+		mut operands := [callee]
+		for i in 0 .. count {
+			param := m.add_value(.argument, typ, 'arg${i}', 0)
+			m.func_add_param(caller, param)
+			external_param := m.add_value(.argument, typ, 'external_arg${i}', 0)
+			m.func_add_param(external, external_param)
+			operands << param
+		}
+		m.add_instr(.call, block, typ, operands)
+		m.add_instr(.ret, block, typ, [operands[1]])
+		mut g := Gen.new_with_options(m, GenOptions{ optimize_runtime: true })
+		g.gen()
+		assert g.used_regs.len == count
+		assert (g.stack_size + count * 8) % 16 == 0, 'SysV stack must be aligned before calls'
+	}
+}

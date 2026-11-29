@@ -2405,6 +2405,9 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				}
 			}
 			if node.kind == .call {
+				if owner_id := tc.returned_reference_drop_owner_arg(id, node) {
+					return tc.returned_receiver_local_storage(owner_id, ancestors, true, local_sources)
+				}
 				return none
 			}
 		}
@@ -2541,6 +2544,62 @@ fn (mut tc TypeChecker) returned_receiver_call_source_borrows_storage(id flat.No
 		}
 	}
 	return true
+}
+
+// A reference returned by a call borrows the receiver, or the only reference parameter of a
+// function. When that argument's type has a `drop()`, it can release what the reference points
+// to, even through pointer fields (`arc.Arc.get`), so the reference cannot outlive the argument.
+// Lifetime annotations are erased before checking; this is the elision rule they would spell.
+fn (mut tc TypeChecker) returned_reference_drop_owner_arg(id flat.NodeId, node flat.Node) ?flat.NodeId {
+	$if ownership ? {
+		mut result_type := unalias_type(tc.resolve_type(id))
+		for result_type is OptionType || result_type is ResultType {
+			result_type = if result_type is OptionType {
+				unalias_type(result_type.base_type)
+			} else {
+				unalias_type((result_type as ResultType).base_type)
+			}
+		}
+		if result_type !is Pointer {
+			return none
+		}
+		info := tc.resolve_call_info(id, node) or { return none }
+		mut owner_idx := -1
+		if info.has_receiver {
+			if info.params.len == 0 || !tc.returned_reference_param_borrows(info, 0) {
+				return none
+			}
+			owner_idx = 0
+		} else {
+			for i in 0 .. info.params.len {
+				if tc.returned_reference_param_borrows(info, i) {
+					if owner_idx >= 0 {
+						return none
+					}
+					owner_idx = i
+				}
+			}
+			if owner_idx < 0 {
+				return none
+			}
+		}
+		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, owner_idx) or {
+			return none
+		}
+		if !tc.ownership_type_requires_drop(unwrap_all_pointers(tc.resolve_type(arg_id))) {
+			return none
+		}
+		return arg_id
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) returned_reference_param_borrows(info CallInfo, idx int) bool {
+	$if ownership ? {
+		return unalias_type(info.params[idx]) is Pointer
+			|| tc.ownership_call_param_is_mut(info.name, idx)
+	}
+	return false
 }
 
 // Returned wrappers and aggregates can contain the same borrowed pointers as a direct return.

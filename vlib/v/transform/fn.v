@@ -16350,46 +16350,76 @@ fn (mut t Transformer) try_lower_interface_runtime_method_call(node flat.Node) ?
 		} else {
 			t.interface_impl_index_for_transform(iface_name_source_id).names.ids.clone()
 		}
-		return t.build_interface_type_idx_chain(tag, iface_name_source_id, impl_names, 0)
+		return t.build_interface_type_idx_chain(tag, iface_name_source_id, impl_names)
 	}
 	impl_names := if t.is_builtin_ierror_interface_name(iface_name_source_id) {
 		t.tc.ierror_impl_names()
 	} else {
 		t.interface_impl_index_for_transform(iface_name_source_id).names.ids.clone()
 	}
-	return t.build_interface_type_name_chain(tag, iface_name_source_id, impl_names, 0)
+	return t.build_interface_type_name_chain(tag, iface_name_source_id, impl_names)
 }
 
-fn (mut t Transformer) build_interface_type_idx_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32, idx int) flat.NodeId {
-	if idx >= impls_ids.len {
-		// A tag without a dispatch ID marker bit is a late container's type index
-		// (see interface_container_cast_type_id); a zero tag stays zero.
-		marker := t.make_paren(t.make_infix(.amp, tag, t.make_int_literal(types.interface_dispatch_id_marker)))
-		is_container := t.make_infix(.eq, marker, t.make_int_literal(0))
-		then_block := t.make_block([t.make_expr_stmt(tag)])
-		else_block := t.make_block([t.make_expr_stmt(t.make_int_literal(0))])
-		start := t.a.children.len
-		t.a.children << is_container
-		t.a.children << then_block
-		t.a.children << else_block
-		return t.a.add_node(flat.Node{
-			kind:           .if_expr
-			children_start: start
-			children_count: 3
-			typ:            flat.source_type_int
-		})
-	}
-	impl_source_id := impls_ids[idx]
+fn (mut t Transformer) build_interface_type_idx_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32) flat.NodeId {
+	// A tag without a dispatch ID marker bit is a late container's type index
+	// (see interface_container_cast_type_id); a zero tag stays zero.
+	marker := t.make_paren(t.make_infix(.amp, tag, t.make_int_literal(types.interface_dispatch_id_marker)))
+	is_container := t.make_infix(.eq, marker, t.make_int_literal(0))
+	fallback := t.make_if_value(is_container, tag, t.make_int_literal(0), flat.source_type_int)
+	ids, impls := t.interface_tag_cases(iface_name_id, impls_ids)
+	values := impls.map(t.make_int_literal(t.type_index(it, t.cur_module)))
+	return t.build_interface_tag_tree(tag, ids, values, 0, ids.len, fallback, flat.source_type_int)
+}
 
-	type_id := t.interface_impl_type_id(iface_name_id, impl_source_id) or {
-		return t.build_interface_type_idx_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
+fn (mut t Transformer) build_interface_type_name_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32) flat.NodeId {
+	ids, impls := t.interface_tag_cases(iface_name_id, impls_ids)
+	values := impls.map(t.make_string_literal(interface_type_name_display(flat.source_type_name(it))))
+	return t.build_interface_tag_tree(tag, ids, values, 0, ids.len, t.make_string_literal(''),
+		flat.source_type_string)
+}
+
+// interface_tag_cases returns the dispatch IDs of the implementers `impls_ids` of interface
+// `iface_name_id` in ascending order, with the implementer of each. The first implementer
+// of an ID wins, as in a chain that tests them in their order.
+fn (mut t Transformer) interface_tag_cases(iface_name_id u32, impls_ids []u32) ([]int, []u32) {
+	mut seen := map[int]bool{}
+	mut pairs := [][2]int{cap: impls_ids.len}
+	for i, impl in impls_ids {
+		type_id := t.interface_impl_type_id(iface_name_id, impl) or { continue }
+		if seen[type_id] {
+			continue
+		}
+		seen[type_id] = true
+		pairs << [type_id, i]!
 	}
-	cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
-	then_block := t.make_block([
-		t.make_expr_stmt(t.make_int_literal(t.type_index(impl_source_id, t.cur_module))),
-	])
-	else_expr := t.build_interface_type_idx_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
+	pairs.sort(a[0] < b[0])
+	return pairs.map(it[0]), pairs.map(impls_ids[it[1]])
+}
+
+// build_interface_tag_tree selects `values[i]` for the tag `ids[i]` (ascending) among
+// `ids[lo..hi]`, and `fallback` for any other tag, with a balanced tree of conditionals.
+// One nested conditional per implementer exceeded the nesting limit of C compilers
+// (Clang's is 256) for an empty interface of a large program; the tree nests about
+// log2 of their count.
+fn (mut t Transformer) build_interface_tag_tree(tag flat.NodeId, ids []int, values []flat.NodeId, lo int, hi int, fallback flat.NodeId, typ u32) flat.NodeId {
+	if lo >= hi {
+		return fallback
+	}
+	if hi - lo == 1 {
+		return t.make_if_value(t.make_infix(.eq, tag, t.make_int_literal(ids[lo])), values[lo],
+			fallback, typ)
+	}
+	mid := (lo + hi) / 2
+	below := t.make_infix(.lt, tag, t.make_int_literal(ids[mid]))
+	return t.make_if_value(below, t.build_interface_tag_tree(tag, ids, values, lo, mid,
+		fallback, typ), t.build_interface_tag_tree(tag, ids, values, mid, hi, fallback, typ),
+		typ)
+}
+
+// make_if_value makes the conditional expression `cond ? then_value : else_value` of type `typ`.
+fn (mut t Transformer) make_if_value(cond flat.NodeId, then_value flat.NodeId, else_value flat.NodeId, typ u32) flat.NodeId {
+	then_block := t.make_block([t.make_expr_stmt(then_value)])
+	else_block := t.make_block([t.make_expr_stmt(else_value)])
 	start := t.a.children.len
 	t.a.children << cond
 	t.a.children << then_block
@@ -16398,33 +16428,7 @@ fn (mut t Transformer) build_interface_type_idx_chain(tag flat.NodeId, iface_nam
 		kind:           .if_expr
 		children_start: start
 		children_count: 3
-		typ:            flat.source_type_int
-	})
-}
-
-fn (mut t Transformer) build_interface_type_name_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32, idx int) flat.NodeId {
-	if idx >= impls_ids.len {
-		return t.make_string_literal('')
-	}
-	impl_source_id := impls_ids[idx]
-	impl := flat.source_type_name(impl_source_id)
-	type_id := t.interface_impl_type_id(iface_name_id, impl_source_id) or {
-		return t.build_interface_type_name_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
-	}
-	display := interface_type_name_display(impl)
-	cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
-	then_block := t.make_block([t.make_expr_stmt(t.make_string_literal(display))])
-	else_expr := t.build_interface_type_name_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
-	start := t.a.children.len
-	t.a.children << cond
-	t.a.children << then_block
-	t.a.children << else_block
-	return t.a.add_node(flat.Node{
-		kind:           .if_expr
-		children_start: start
-		children_count: 3
-		typ:            flat.source_type_string
+		typ:            typ
 	})
 }
 

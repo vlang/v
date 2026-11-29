@@ -504,6 +504,11 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 	}
 
 	g.stack_size = (slot_offset + 16) & ~0xF
+	// After pushing RBP, an odd number of saved registers misaligns RSP.
+	// Keep the stack 16-byte aligned at every SysV call site.
+	if g.used_regs.len % 2 != 0 {
+		g.stack_size += 8
+	}
 
 	g.elf.add_symbol(func.name, u64(g.curr_offset), true, 1)
 
@@ -625,8 +630,8 @@ fn (g &Gen) dump_function(func ssa.Function) {
 }
 
 // allocate_scalar_registers keeps the hottest scalar SSA values in
-// callee-saved registers during production builds. Four registers preserve the
-// required 16-byte stack alignment before calls without extra frame padding.
+// callee-saved registers during production builds. The prologue accounts for
+// the actual number of allocated registers when aligning the stack.
 fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 	if !g.optimize_runtime {
 		return

@@ -2476,3 +2476,11 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	ran := cmdexec.run(exe, [])
 	assert ran.exit_code == 0, ran.output
 }
+
+fn test_v3_linux_cross_objects_are_machine_code_for_the_sysroot_linker() {
+	flags := v3_linux_cross_object_compile_flags(['-O3', '-flto', '-flto=thin', '-target',
+		'x86_64-linux-gnu', 'main.c'])
+	assert '-O3' in flags
+	assert '-fPIC' in flags
+	assert !flags.any(it == '-flto' || it.starts_with('-flto='))
+}
