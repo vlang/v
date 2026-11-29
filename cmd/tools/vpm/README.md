@@ -222,6 +222,8 @@ member keeps its `v.mod` byte-identical. `v update --latest` widens each manifes
 separately: root and member constraints land in the `v.mod` that declares them.
 The compiler resolves workspace siblings by manifest name, so a member imports
 another member (or the root imports a member) without installing it first.
+Declared workspace members take precedence over installed copies in `VMODULES`
+or `~/.vmodules`. The standard library and explicit `-path` choices retain priority.
 Registry-qualified dependency keys remain distinct in lock data.
 
 The candidate search behind `resolve_with_pubgrub` is test-only: it delegates to the consistent

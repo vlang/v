@@ -479,16 +479,15 @@ pub fn (p &Preferences) get_module_path(mod string, importing_file_path string) 
 	if vlib_path := module_path_from_search_root(mod, mod_path, vlib_root) {
 		return vlib_path
 	}
-	// 4. ~/.vmodules (or $VMODULES)
-	if vmodules_path := module_path_from_search_root(mod, mod_path, vmodules_dir()) {
-		return vmodules_path
-	}
-	// 5. workspace siblings: members of the nearest workspace root above the
-	// importing file, matched by manifest name. vlib and installed modules keep
-	// precedence; the parent walk below still handles directory-layout matches.
+	// 4. workspace siblings: explicitly selected members take precedence over
+	// ambient installed modules, so a local edit is what the workspace builds.
 	sibling_path := workspace_sibling_module_path(mod, importing_file_path)
 	if sibling_path != '' {
 		return sibling_path
+	}
+	// 5. ~/.vmodules (or $VMODULES)
+	if vmodules_path := module_path_from_search_root(mod, mod_path, vmodules_dir()) {
+		return vmodules_path
 	}
 	// 6. walk up the parent directories of the importing file, like V1's
 	// Builder.find_module_path. This finds sibling projects: e.g. importing

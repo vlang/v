@@ -331,3 +331,34 @@ fn test_get_module_path_finds_workspace_siblings_by_name() {
 	os.write_file(root_file, 'module main\n') or { panic(err) }
 	assert prefs.get_module_path('ws_sibling_lib', root_file) == os.real_path(lib_dir)
 }
+
+fn test_workspace_member_precedes_installed_copy_without_overriding_explicit_paths() {
+	root, lib_dir, main_file := workspace_sibling_fixture()
+	previous_modules := os.getenv_opt('VMODULES')
+	defer {
+		if value := previous_modules {
+			os.setenv('VMODULES', value, true)
+		} else {
+			os.unsetenv('VMODULES')
+		}
+		os.rmdir_all(root) or {}
+	}
+	installed_root := os.join_path(root, 'installed')
+	installed_lib := os.join_path(installed_root, 'ws_sibling_lib')
+	os.mkdir_all(os.join_path(installed_lib, 'sub'))!
+	os.write_file(os.join_path(installed_lib, 'library.v'), 'module ws_sibling_lib\n')!
+	os.write_file(os.join_path(installed_lib, 'sub', 'sub.v'), 'module sub\n')!
+	os.setenv('VMODULES', installed_root, true)
+	mut prefs := new_preferences()
+	assert prefs.get_module_path('ws_sibling_lib', main_file) == os.real_path(lib_dir)
+	assert prefs.get_module_path('ws_sibling_lib.sub', main_file) == os.real_path(os.join_path(lib_dir,
+		'sub'))
+	prefs.module_search_paths = [installed_root]
+	assert prefs.get_module_path('ws_sibling_lib', main_file) == os.real_path(installed_lib)
+	prefs.module_search_paths = []
+	prefs.vroot = os.join_path(root, 'toolchain')
+	stdlib := os.join_path(prefs.vroot, 'vlib', 'ws_sibling_lib')
+	os.mkdir_all(stdlib)!
+	os.write_file(os.join_path(stdlib, 'library.v'), 'module ws_sibling_lib\n')!
+	assert prefs.get_module_path('ws_sibling_lib', main_file) == os.real_path(stdlib)
+}
