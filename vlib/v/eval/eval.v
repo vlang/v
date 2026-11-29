@@ -2357,7 +2357,8 @@ fn (mut e Eval) eval_condition_flow(id flat.NodeId) !FlowSignal {
 
 fn (e &Eval) guard_binding_type_name(rhs_id flat.NodeId, value Value) u32 {
 	name := eval_pointer_base_type_id(e.infer_expr_type_name(rhs_id))
-	if flat.source_type_shape(name).has(.optional) {
+	shape := flat.source_type_shape(name)
+	if shape.has(.optional) || shape.has(.result_type) {
 		return flat.source_type_syntax(name).raw_base()
 	}
 	if name != 0 { return name }
@@ -3617,23 +3618,85 @@ fn (e &Eval) map_method_param_type_names(receiver MapValue, method_name string) 
 fn (mut e Eval) eval_call_arg_values(node &flat.Node, expected_types_ids []u32) !FlowSignal {
 	mut args := []Value{}
 	mut mut_lvalues := map[int]ResolvedLvalue{}
-	for child_index in 1 .. node.children_count {
-		arg_index := child_index - 1
+	mut child_index := 1
+	for child_index < int(node.children_count) {
+		arg_index := args.len
 		expected_type := call_arg_expected_type(expected_types_ids, arg_index)
 		value_expected_type := call_arg_value_expected_type(expected_type)
 		arg_id := e.child(node, child_index)
+		if e.node(arg_id).kind == .field_init {
+			type_name := if value_expected_type != 0 {
+				e.normalize_type_name(value_expected_type)
+			} else {
+				u32(0)
+			}
+			mut explicit := map[string]Value{}
+			for child_index < int(node.children_count) {
+				f_node := e.node(e.child(node, child_index))
+				if f_node.kind != .field_init {
+					break
+				}
+				if f_node.children_count == 0 {
+					return error('v.eval: invalid keyword argument `${f_node.value}`')
+				}
+				field_type := if type_name != 0 {
+					e.struct_field_type_name_by_type(type_name, f_node.value)
+				} else {
+					u32(0)
+				}
+				val_sig := e.eval_expr_flow_expected(e.child(f_node, 0), field_type)!
+				if val_sig.kind != .normal {
+					return val_sig
+				}
+				val := flow_value(val_sig)
+				explicit[f_node.value] = if field_type != 0 {
+					e.adapt_value_to_type_name(val, field_type)
+				} else {
+					val
+				}
+				child_index++
+			}
+			mut fields := explicit.clone()
+			if type_name != 0 {
+				info := e.struct_info(e.resolve_struct_type_name(type_name))
+				for field in info.fields {
+					if field.name in fields {
+						continue
+					}
+					fields[field.name] = if int(field.default_node) >= 0 {
+						e.eval_struct_field_default(field)!
+					} else {
+						e.zero_value_for_type_name_in_module(field.typ, info.module_name)!
+					}
+				}
+			}
+			args << StructValue{
+				type_name: type_name
+				fields:    fields
+			}
+			continue
+		}
 		if flat.source_type_shape(expected_type).has(.pointer) && e.is_assignable_target(arg_id) {
 			resolved := e.resolve_lvalue_flow(arg_id)!
-			if resolved.signal.kind != .normal { return resolved.signal }
+			if resolved.signal.kind != .normal {
+				return resolved.signal
+			}
 			args << resolved.value
 			mut_lvalues[arg_index] = resolved
+			child_index++
 			continue
 		}
 		signal := e.eval_expr_flow_expected(arg_id, value_expected_type)!
-		if signal.kind != .normal { return signal }
+		if signal.kind != .normal {
+			return signal
+		}
 		args << flow_value(signal)
+		child_index++
 	}
-	return FlowSignal{ values: args, mut_lvalues: mut_lvalues }
+	return FlowSignal{
+		values:      args
+		mut_lvalues: mut_lvalues
+	}
 }
 
 fn call_arg_expected_type(expected_types_ids []u32, index int) u32 {
@@ -3956,8 +4019,13 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 					return e.unknown_variable_error(field)
 				}
 			}
-			if left.name == 'os' && field == 'args' {
-				return e.eval_os_args_value()
+			if left.name == 'os' {
+				if field == 'args' {
+					return e.eval_os_args_value()
+				}
+				if val := eval_os_const(field) {
+					return val
+				}
 			}
 			if err := e.deferred_const_error(left.name, field) {
 				return err
@@ -5297,7 +5365,7 @@ fn (mut e Eval) maybe_call_os_builtin(fn_name string, args []Value) !MaybeValue 
 			}
 		}
 		else {
-			return MaybeValue{}
+			return e.maybe_call_os_shell_adapter(fn_name, args)
 		}
 	}
 }
@@ -5313,6 +5381,21 @@ fn os_result_value(result os.Result) Value {
 }
 
 fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, method_name string, args []Value) !MethodCallResult {
+	if receiver is StructValue && receiver.type_name == eval_type_ierror
+		&& method_name in ['msg', 'str', 'code'] {
+		if args.len != 0 {
+			return error('v.eval: IError.${method_name} expects 0 arguments, got ${args.len}')
+		}
+		val := match method_name {
+			'msg' { receiver.fields['msg'] or { Value('') } }
+			'str' { Value(eval_ierror_str(receiver)) }
+			else { receiver.fields['code'] or { Value(i64(0)) } }
+		}
+		return MethodCallResult{
+			value:    val
+			receiver: receiver
+		}
+	}
 	static_type_name := e.normalize_type_name(receiver_type_name_id)
 	if value := e.direct_builtin_str_method_value(receiver, static_type_name, method_name, args) {
 		return MethodCallResult{
@@ -6916,6 +6999,9 @@ fn (e &Eval) value_string(value Value) string {
 			return '${value.start}..${value.end}'
 		}
 		StructValue {
+			if value.type_name == eval_type_ierror {
+				return eval_ierror_str(value)
+			}
 			if value.type_name == eval_type_os_result && 'output' in value.fields {
 				return e.value_string(value.fields['output'] or { void_value() })
 			}
@@ -6955,6 +7041,9 @@ fn (mut e Eval) display_string(value Value) !string {
 			return '{' + parts.join(', ') + '}'
 		}
 		StructValue {
+			if value.type_name == eval_type_ierror {
+				return eval_ierror_str(value)
+			}
 			if value.type_name == eval_type_os_result && 'output' in value.fields {
 				return e.display_string(value.fields['output'] or { void_value() })
 			}
