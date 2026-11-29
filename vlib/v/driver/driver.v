@@ -7,6 +7,7 @@ import strconv
 import strings
 import time
 import crypto.sha256
+import hash as content_hash
 import v.ansi
 import v.bench
 import v.cmdexec
@@ -8179,7 +8180,7 @@ fn v3_cache_compiler_executable_identity(vexe string) string {
 	path := os.real_path(vexe)
 	metadata := modulecache.file_metadata_signature(path)
 	if metadata.len == 0 {
-		return 'content\t${modulecache.file_signature(path)}'
+		return 'content\t${v3_executable_content_signature(path)}'
 	}
 	base := os.abs_path(os.getenv_opt('V3CACHE') or { os.vtmp_dir() })
 	record := os.join_path(base, 'v3_compiler_identities',
@@ -8189,7 +8190,7 @@ fn v3_cache_compiler_executable_identity(vexe string) string {
 			return 'content\t${recorded}'
 		}
 	}
-	content := modulecache.file_signature(path)
+	content := v3_executable_content_signature(path)
 	if content.len == 0 {
 		return '${path}\t${metadata}'
 	}
@@ -8201,6 +8202,14 @@ fn v3_cache_compiler_executable_identity(vexe string) string {
 		os.rename(temporary, record) or { os.rm(temporary) or {} }
 	}
 	return 'content\t${content}'
+}
+
+// v3_executable_content_signature digests the content of the executable at `path`, or is
+// '' for one that cannot be read. An executable is tens of megabytes: it is hashed a word
+// at a time, not a byte at a time as modulecache.file_signature hashes source inputs.
+fn v3_executable_content_signature(path string) string {
+	data := os.read_bytes(path) or { return '' }
+	return 'w' + content_hash.sum64(data, 0).hex()
 }
 
 // v3_cache_compiler_runtime_inputs lists root-relative `$embed_file` targets of the C backend,
@@ -17851,7 +17860,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		return error('v3 module cache directory is unavailable')
 	}
 	split := modulecache.split_generated_c(generated_source)!
-	cache_record_closure_dependencies(split.modules, split.prefix, scope, mut state)
+	// Scanning the bodies may have made the declaration header of the prefix.
+	prefix_declarations := cache_record_closure_dependencies(split.modules, split.prefix, scope, mut
+		state)
 	mut parsed_modules := state.parsed_from_source.keys()
 	parsed_modules.sort()
 	mut parsed_short_module_counts := map[string]int{}
@@ -17951,7 +17962,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		}
 		if !bundle_is_compiled {
 			if !has_declarations {
-				raw_declarations = modulecache.declaration_header(split.prefix)
+				raw_declarations = prefix_declarations or {
+					modulecache.declaration_header(split.prefix)
+				}
 				if state.native_bridge {
 					raw_declarations = v3_tcc_dylib_module_declarations(raw_declarations, state)
 				}
@@ -18036,7 +18049,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		}
 		if !module_is_compiled {
 			if !has_declarations {
-				raw_declarations = modulecache.declaration_header(split.prefix)
+				raw_declarations = prefix_declarations or {
+					modulecache.declaration_header(split.prefix)
+				}
 				if state.native_bridge {
 					raw_declarations = v3_tcc_dylib_module_declarations(raw_declarations, state)
 				}
@@ -18104,31 +18119,41 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 
 // cache_record_closure_dependencies preserves the runtime imports of compiled
 // bodies, which declaration-only headers cannot rediscover by scanning syntax.
-fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) {
-	closure_module := cache_state_module_name(state, 'builtin.closure') or { return }
+// It returns the declaration header of `prefix` when it had to make it.
+fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) ?string {
+	closure_module := cache_state_module_name(state, 'builtin.closure') or { return none }
 	mut declarations := ''
 	mut has_declarations := false
+	mut wrappers_mention_closure := false
 	for raw_name, body in bodies {
 		module_name := cache_state_module_name(state, raw_name) or { continue }
 		if module_name == closure_module || module_name !in state.headers {
 			continue
 		}
+		// A reference to the closure module spells its prefix, and most code has none.
 		mut needs_closure := false
-		if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, 'closure__') {
-			needs_closure = true
-		} else if prefix.contains(v3_program_wrappers_begin) {
+		if body.contains('closure__') {
+			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, 'closure__') {
+				needs_closure = true
+			}
+		}
+		if !needs_closure && prefix.contains(v3_program_wrappers_begin) {
 			if !has_declarations {
 				declarations = modulecache.declaration_header(prefix)
 				has_declarations = true
+				// The wrappers that a body keeps are some of these.
+				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains('closure__'))
 			}
-			retained := prune_foreign_program_wrappers(declarations, body)
-			for item in v3_program_wrapper_items(retained.split_into_lines()) {
-				if item.declares {
-					continue
-				}
-				if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, 'closure__') {
-					needs_closure = true
-					break
+			if wrappers_mention_closure {
+				retained := prune_foreign_program_wrappers(declarations, body)
+				for item in v3_program_wrapper_items(retained.split_into_lines()) {
+					if item.declares {
+						continue
+					}
+					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, 'closure__') {
+						needs_closure = true
+						break
+					}
 				}
 			}
 		}
@@ -18152,6 +18177,10 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 			unsafe { prealloc_scope_resume(scope, scope_state) }
 		}
 	}
+	if !has_declarations {
+		return none
+	}
+	return declarations
 }
 
 fn cache_used_object_paths(object_paths map[string]string, program_used_fns &map[string]bool, program_generated_support string, tc &types.TypeChecker, state &V3ModuleCacheState) []string {
@@ -20168,8 +20197,10 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	}
 	c_source := modulecache.prune_unreferenced_static_string_definitions(v3_cached_c_unit_source(source, false))
 	compile_signature := v3_cached_object_compile_signature(compiler, c_standard, opt_flag, pic_flag, warning_flags, module_flags, objective_c, '')
-	pooled := v3_shared_module_object(entry, compiler, c_source, compile_signature, dependencies)
-	if v3_restore_shared_module_object(pooled, entry) { return false }
+	c_source_hash := sha256.hexhash(c_source)
+	pooled := v3_shared_module_object_hashed(entry, compiler, c_source_hash, compile_signature,
+		dependencies)
+	if v3_restore_shared_module_object(pooled, entry, c_source, c_source_hash) { return false }
 	state.print_module_cache_notice(module_name)
 	unique := tempname.unique_token()
 	// GCC records the input basename in otherwise-identical object files. Put the
@@ -20214,7 +20245,7 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 			return error('failed to publish cached module source ${entry.c_source}: ${err}')
 		}
 	}
-	v3_publish_shared_module_object(pooled, entry)
+	v3_publish_shared_module_object(pooled, entry, c_source_hash)
 	return true
 }
 

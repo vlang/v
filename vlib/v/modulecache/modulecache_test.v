@@ -831,6 +831,31 @@ fn test_source_uses_pseudo_in_quoted_compile_time_paths() {
 	assert source_uses_pseudo(r"module m\n\npub const root = 'root ${@VMODROOT}'", roots)
 }
 
+fn test_declaration_source_lines_match_as_trimmed_lines() {
+	// Lines are compared without their surrounding space, as `trim_space` leaves them.
+	source := 'module m\n\n  pub const answer= 42 \t\nconst width \r\n\t__global counter = 0\nconst (\n\tcount = 1\n)\n'
+	assert declaration_source_named_line_start(source, .const_decl, ['answer'])? == 10
+	assert declaration_source_named_line_start(source, .const_decl, ['missing', 'answer'])? == 10
+	// `const width` is followed by nothing but space, which the line does not keep.
+	assert declaration_source_named_line_start(source, .const_decl, ['width']) == none
+	assert declaration_source_named_line_start(source, .const_decl, ['count']) == none
+	assert declaration_source_named_line_start(source, .const_decl, ['answe']) == none
+	assert declaration_source_named_line_start(source, .global_decl, ['counter'])? == source.index('\t__global')?
+	assert declaration_source_named_line_start(source, .global_decl, ['answer']) == none
+	line_end := source.index_after_('\n', 10)
+	assert declaration_source_line_matches(source, 10, line_end, .const_decl)
+	assert !declaration_source_line_matches(source, 10, line_end, .fn_decl)
+	assert !declaration_source_line_matches(source, 0, 8, .const_decl)
+	fns := '\t pub fn f() {}\nfn\nfn g() {}'
+	assert declaration_source_line_matches(fns, 0, fns.index_after_('\n', 0), .fn_decl)
+	// `fn` alone ends the line: the trimmed line is not `fn ` followed by a name.
+	second := fns.index_after_('\n', 0) + 1
+	assert !declaration_source_line_matches(fns, second, second + 2, .fn_decl)
+	assert declaration_source_line_matches(fns, second + 3, fns.len, .fn_decl)
+	assert !declaration_source_line_matches(fns, 2, fns.len + 1, .fn_decl)
+	assert declaration_source_line_matches('\$if macos {', 0, 11, .comptime_if)
+}
+
 fn test_vmodhash_changes_cached_source_signature_without_source_edits() {
 	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_vmodhash_${os.getpid()}')
 	os.rmdir_all(root) or {}

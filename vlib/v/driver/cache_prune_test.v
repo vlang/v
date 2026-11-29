@@ -80,6 +80,25 @@ fn test_cached_module_preserves_generated_closure_dependencies() {
 	assert cache_dependency_modules(&state, ['other']) == ['closure']
 }
 
+fn test_cached_module_wrappers_without_closure_references_add_no_dependency() {
+	mut state := V3ModuleCacheState{
+		module_sources: {
+			'closure': ['/vlib/builtin/closure/closure.v']
+			'plain':   ['/vlib/plain/plain.v']
+		}
+		headers:        {
+			'closure': 'module closure\nfn closure_data()\n'
+			'plain':   'module plain\nfn use()\n'
+		}
+	}
+	cache_record_closure_dependencies({
+		'plain': 'void plain__use() { plain_wrapper(); }'
+	}, 'void closure__closure_data(void);\n${v3_program_wrappers_begin}\nstatic void plain_wrapper(void) { missing(); }\n${v3_program_wrappers_end}\n',
+		unsafe { nil }, mut state)
+	assert !state.headers['plain'].contains('import builtin.closure')
+	assert cache_dependency_modules(&state, ['plain']).len == 0
+}
+
 fn test_cached_modules_keep_their_own_wrapper_closure_dependencies() {
 	mut state := V3ModuleCacheState{
 		module_sources: {

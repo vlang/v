@@ -29,7 +29,7 @@ const source_body_marker = '// v3cache: source bodies required'
 // build that reads it cannot tell otherwise that the program reaches that call.
 const recover_call_marker = '// v3cache: calls recover'
 const c_struct_source_marker = '// v3cache: c struct source '
-const source_signature_cache_format = 'v3-source-signature-cache-14'
+const source_signature_cache_format = 'v3-source-signature-cache-15'
 const program_executable_format = 'v3-program-executable-2'
 const source_type_void_pointer_head = flat.source_type_id('&void')
 
@@ -690,7 +690,8 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		content := os.read_bytes(file) or { return SourceSignatureDetails{} }
 		digest := sha256.sum(content)
 		source_digests << digest[..].hex()
-		hash = hash_bytes(hash, content)
+		// The digest stands for the content, which need not be hashed again.
+		hash = hash_bytes(hash, digest)
 		hash = hash_bytes(hash, [u8(0xff)])
 		source := content.bytestr()
 		declared_modules << declared_module_in_source(source)
@@ -806,7 +807,8 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 }
 
 fn source_uses_pseudo(source string, names []string) bool {
-	if !source.contains('@') {
+	// Every use spells one of the names, so text without any of them needs no scan.
+	if !names.any(source.contains(it)) {
 		return false
 	}
 	mut pos := 0
@@ -4534,13 +4536,19 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 	definition_preserving_macros := c_definition_preserving_macro_names(prefix)
 	lines := prefix.split_into_lines()
 	for line_idx, raw_line in lines {
-		line := raw_line + '\n'
-		trimmed := raw_line.trim_space()
+		// Only lines that begin with these characters, or none, are told apart by
+		// their trimmed text; any other line answers every test below as itself.
+		first := c_line_first_code_byte(raw_line)
+		trimmed := if first in [u8(0), `e`, `}`, `#`, `/`] {
+			raw_line.trim_space()
+		} else {
+			raw_line
+		}
 		if in_preprocessor_directive {
 			if preprocessor_in_item {
-				item.write_string(line)
+				write_c_line(mut item, raw_line)
 			} else {
-				out.write_string(line)
+				write_c_line(mut out, raw_line)
 			}
 			in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 			if !in_preprocessor_directive {
@@ -4555,13 +4563,13 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 			if item.len > 0 {
 				pending := item.str()
 				if trim_leading_c_comments(pending).len != 0 {
-					item.write_string(line)
+					write_c_line(mut item, raw_line)
 					continue
 				}
 				out.write_string(pending)
 				item_head.clear()
 			}
-			out.write_string(line)
+			write_c_line(mut out, raw_line)
 			in_extern_c_block = is_extern_c_open
 			continue
 		}
@@ -4576,7 +4584,7 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 						function_conditional_depth--
 					}
 				}
-				item.write_string(line)
+				write_c_line(mut item, raw_line)
 				in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 				preprocessor_in_item = in_preprocessor_directive
 				continue
@@ -4589,22 +4597,22 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 					has_brace = false
 				} else {
 					item.write_string(pending)
-					item.write_string(line)
+					write_c_line(mut item, raw_line)
 					in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 					preprocessor_in_item = in_preprocessor_directive
 					continue
 				}
 			}
-			out.write_string(line)
+			write_c_line(mut out, raw_line)
 			in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 			continue
 		}
 		if !in_block_comment && brace_depth == 0 && item.len == 0
 			&& (trimmed.len == 0 || trimmed.starts_with('//')) {
-			out.write_string(line)
+			write_c_line(mut out, raw_line)
 			continue
 		}
-		item.write_string(line)
+		write_c_line(mut item, raw_line)
 		delta, saw_brace, next_comment, last_code, first_open := c_line_braces(raw_line, in_block_comment)
 		in_block_comment = next_comment
 		brace_depth += delta
@@ -4617,7 +4625,7 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 				function_has_conditionals = false
 				function_conditional_depth = 0
 			} else {
-				item_head.write_string(line)
+				write_c_line(mut item_head, raw_line)
 			}
 			has_brace = saw_brace
 		}
@@ -4695,6 +4703,24 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 		}
 	}
 	return out.str(), has_static_storage, has_replicated_function_static_storage, declares_types, types_complete, defines_external_symbols
+}
+
+// write_c_line writes `line` and the newline that splitting C into lines removed.
+fn write_c_line(mut out strings.Builder, line string) {
+	out.write_string(line)
+	out.write_u8(`\n`)
+}
+
+// c_line_first_code_byte is the first character of `line` that `trim_space` keeps,
+// or 0 for a line of only space.
+@[direct_array_access]
+fn c_line_first_code_byte(line string) u8 {
+	for i in 0 .. line.len {
+		if !is_declaration_space(line[i]) {
+			return line[i]
+		}
+	}
+	return 0
 }
 
 fn c_type_declaration_macro_names(source string) map[string]bool {
@@ -5875,8 +5901,11 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 					|| node_creates_generic_specialization(a, tc, effective_id, generic_specialization_callees)
 				source_embedded := embed_source_bodies && needs_declaration_source
 					&& declaration_node_source_is_embeddable(a, effective_id)
-				source_attrs_text := declaration_source_attrs_text(a, node, source_file, mut source_cache)
-				source_is_public := declaration_source_is_public(a, node, source_file, mut source_cache)
+				// Locating a declaration in its file scans the source: do it once.
+				declaration_source := declaration_source_with_line(a, node, source_file, mut
+					source_cache) or { CachedDeclarationSource{} }
+				source_attrs_text := declaration_text_attrs(declaration_source.text)
+				source_is_public := declaration_text_is_public(declaration_source.text)
 				mut effective_attrs := attrs.attrs.clone()
 				for source_attr in declaration_source_attr_values(source_attrs_text) {
 					if source_attr !in effective_attrs {
@@ -5884,9 +5913,7 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 					}
 				}
 				raw_source := if source_embedded {
-					declaration_source_with_line(a, node, source_file, mut source_cache) or {
-						CachedDeclarationSource{}
-					}
+					declaration_source
 				} else {
 					CachedDeclarationSource{}
 				}
@@ -6020,8 +6047,9 @@ fn cached_declaration_attrs_text(data CachedDeclarationAttrs) string {
 	return lines.join('\n')
 }
 
-fn declaration_source_attrs_text(a &flat.FlatAst, node flat.Node, file_name string, mut source_cache map[string]string) string {
-	text := declaration_source_text(a, node, file_name, mut source_cache) or { return '' }
+// declaration_text_attrs returns the attribute lines that start the source
+// `text` of a declaration.
+fn declaration_text_attrs(text string) string {
 	mut attrs := []string{}
 	for line in text.split_into_lines() {
 		clean := line.trim_space()
@@ -6077,8 +6105,9 @@ fn declaration_source_attr_values(attrs_text string) []string {
 	return attrs
 }
 
-fn declaration_source_is_public(a &flat.FlatAst, node flat.Node, file_name string, mut source_cache map[string]string) bool {
-	text := declaration_source_text(a, node, file_name, mut source_cache) or { return false }
+// declaration_text_is_public reports whether the source `text` of a declaration
+// declares it `pub`.
+fn declaration_text_is_public(text string) bool {
 	for line in text.split_into_lines() {
 		clean := line.trim_space()
 		if clean.len == 0 || clean.starts_with('@[') {
@@ -6757,20 +6786,17 @@ fn declaration_source_start(a &flat.FlatAst, source string, node flat.Node, anch
 		return none
 	}
 	if node.kind in [.const_decl, .global_decl] {
-		mut line_start := 0
-		for line_start < source.len {
-			line_end := source.index_after('\n', line_start) or { source.len }
-			line := source[line_start..line_end].trim_space()
-			for i in 0 .. node.children_count {
-				name := a.child_node(&node, i).value
-				if name.len > 0 && declaration_source_named_line_matches(line, node.kind, name) {
-					return declaration_source_attribute_start(source, line_start)
-				}
+		mut names := []string{cap: node.children_count}
+		for i in 0 .. node.children_count {
+			name := a.child_node(&node, i).value
+			if name.len > 0 {
+				names << name
 			}
-			if line_end >= source.len {
-				break
+		}
+		if names.len > 0 {
+			if line_start := declaration_source_named_line_start(source, node.kind, names) {
+				return declaration_source_attribute_start(source, line_start)
 			}
-			line_start = line_end + 1
 		}
 	}
 	mut pos := if anchor == source.len && anchor > 0 { anchor - 1 } else { anchor }
@@ -6783,8 +6809,7 @@ fn declaration_source_start(a &flat.FlatAst, source string, node flat.Node, anch
 		for end < source.len && source[end] != `\n` {
 			end++
 		}
-		line := source[start..end].trim_space()
-		if declaration_source_line_matches(line, node.kind) {
+		if declaration_source_line_matches(source, start, end, node.kind) {
 			return declaration_source_attribute_start(source, start)
 		}
 		if start == 0 {
@@ -6815,14 +6840,99 @@ fn declaration_source_attribute_start(source string, declaration_start int) int 
 	return start
 }
 
-fn declaration_source_named_line_matches(line string, kind flat.NodeKind, name string) bool {
+// declaration_source_named_line_start returns the start of the first line of
+// `source` that declares one of `names` as a constant or global of `kind`. It
+// compares the lines in place: a file has many lines, and few declare anything.
+@[direct_array_access]
+fn declaration_source_named_line_start(source string, kind flat.NodeKind, names []string) ?int {
+	keywords := if kind == .const_decl {
+		['const ', 'pub const ']
+	} else if kind == .global_decl {
+		['__global ']
+	} else {
+		[]string{}
+	}
+	mut line_start := 0
+	for line_start < source.len {
+		line_end := source.index_after_('\n', line_start)
+		end_of_line := if line_end < 0 { source.len } else { line_end }
+		mut start := line_start
+		for start < end_of_line && is_declaration_space(source[start]) {
+			start++
+		}
+		mut end := end_of_line
+		for end > start && is_declaration_space(source[end - 1]) {
+			end--
+		}
+		for keyword in keywords {
+			if !source_has_text_at(source, start, end, keyword) {
+				continue
+			}
+			name_start := start + keyword.len
+			for name in names {
+				name_end := name_start + name.len
+				if name_end < end && source_has_text_at(source, name_start, end, name)
+					&& source[name_end] in [` `, `=`] {
+					return line_start
+				}
+			}
+		}
+		if end_of_line >= source.len {
+			break
+		}
+		line_start = end_of_line + 1
+	}
+	return none
+}
+
+// declaration_source_line_matches reports whether the line of `source` from
+// `line_start` to `line_end`, without its surrounding space, begins a
+// declaration of `kind`.
+@[direct_array_access]
+fn declaration_source_line_matches(source string, line_start int, line_end int, kind flat.NodeKind) bool {
+	if line_start < 0 || line_end > source.len || line_start > line_end {
+		return false
+	}
+	mut start := line_start
+	mut end := line_end
+	for start < end && is_declaration_space(source[start]) {
+		start++
+	}
+	for end > start && is_declaration_space(source[end - 1]) {
+		end--
+	}
 	return match kind {
+		.fn_decl {
+			source_has_text_at(source, start, end, 'fn ')
+				|| source_has_text_at(source, start, end, 'pub fn ')
+		}
+		.struct_decl {
+			source_has_text_at(source, start, end, 'struct ')
+				|| source_has_text_at(source, start, end, 'pub struct ')
+				|| source_has_text_at(source, start, end, 'union ')
+				|| source_has_text_at(source, start, end, 'pub union ')
+		}
+		.enum_decl {
+			source_has_text_at(source, start, end, 'enum ')
+				|| source_has_text_at(source, start, end, 'pub enum ')
+		}
+		.interface_decl {
+			source_has_text_at(source, start, end, 'interface ')
+				|| source_has_text_at(source, start, end, 'pub interface ')
+		}
+		.type_decl {
+			source_has_text_at(source, start, end, 'type ')
+				|| source_has_text_at(source, start, end, 'pub type ')
+		}
 		.const_decl {
-			line.starts_with('const ${name} ') || line.starts_with('const ${name}=')
-				|| line.starts_with('pub const ${name} ') || line.starts_with('pub const ${name}=')
+			source_has_text_at(source, start, end, 'const ')
+				|| source_has_text_at(source, start, end, 'pub const ')
 		}
 		.global_decl {
-			line.starts_with('__global ${name} ') || line.starts_with('__global ${name}=')
+			source_has_text_at(source, start, end, '__global')
+		}
+		.comptime_if {
+			source_has_text_at(source, start, end, '\$if ')
 		}
 		else {
 			false
@@ -6830,38 +6940,25 @@ fn declaration_source_named_line_matches(line string, kind flat.NodeKind, name s
 	}
 }
 
-fn declaration_source_line_matches(line string, kind flat.NodeKind) bool {
-	clean := line.trim_left(' \t')
-	return match kind {
-		.fn_decl {
-			clean.starts_with('fn ') || clean.starts_with('pub fn ')
-		}
-		.struct_decl {
-			clean.starts_with('struct ') || clean.starts_with('pub struct ')
-				|| clean.starts_with('union ') || clean.starts_with('pub union ')
-		}
-		.enum_decl {
-			clean.starts_with('enum ') || clean.starts_with('pub enum ')
-		}
-		.interface_decl {
-			clean.starts_with('interface ') || clean.starts_with('pub interface ')
-		}
-		.type_decl {
-			clean.starts_with('type ') || clean.starts_with('pub type ')
-		}
-		.const_decl {
-			clean.starts_with('const ') || clean.starts_with('pub const ')
-		}
-		.global_decl {
-			clean.starts_with('__global')
-		}
-		.comptime_if {
-			clean.starts_with('\$if ')
-		}
-		else {
-			false
+// is_declaration_space reports whether `c` is one of the characters that
+// `trim_space` removes.
+fn is_declaration_space(c u8) bool {
+	return c == ` ` || (c >= `\t` && c <= `\r`)
+}
+
+// source_has_text_at reports whether `text` is in `source` at `pos` and ends at
+// or before `end`.
+@[direct_array_access]
+fn source_has_text_at(source string, pos int, end int, text string) bool {
+	if pos < 0 || end > source.len || pos + text.len > end {
+		return false
+	}
+	for i in 0 .. text.len {
+		if source[pos + i] != text[i] {
+			return false
 		}
 	}
+	return true
 }
 
 fn declaration_descendant_end(a &flat.FlatAst, node flat.Node) int {
@@ -6914,7 +7011,7 @@ fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?i
 			if c == `\n` {
 				line_comment = false
 				saw_declaration = saw_declaration
-					|| declaration_source_line_matches(source[line_start..i].trim_space(), kind)
+					|| declaration_source_line_matches(source, line_start, i, kind)
 				if saw_declaration && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0
 					&& !source_value_line_continues(last_code) {
 					return i
@@ -6971,7 +7068,7 @@ fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?i
 		}
 		if c == `\n` {
 			saw_declaration = saw_declaration
-				|| declaration_source_line_matches(source[line_start..i].trim_space(), kind)
+				|| declaration_source_line_matches(source, line_start, i, kind)
 			if saw_declaration && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0
 				&& !source_value_line_continues(last_code) {
 				return i

@@ -57,13 +57,20 @@ fn v3_c_compiler_version(path string) os.Result {
 // Compiler-specific interfaces are regenerated before looking here. Sharing an
 // object requires identical C, C compiler, flags, and native dependency contents.
 fn v3_shared_module_object(entry modulecache.Entry, compiler V3CachedObjectCompiler, source string, compile_signature string, dependencies map[string]string) modulecache.Entry {
+	return v3_shared_module_object_hashed(entry, compiler, sha256.hexhash(source), compile_signature,
+		dependencies)
+}
+
+// v3_shared_module_object_hashed is v3_shared_module_object for C source whose
+// SHA-256 digest is `source_hash`.
+fn v3_shared_module_object_hashed(entry modulecache.Entry, compiler V3CachedObjectCompiler, source_hash string, compile_signature string, dependencies map[string]string) modulecache.Entry {
 	identity := if compiler.identity != '' {
 		compiler.identity
 	} else {
 		v3_shared_c_compiler_identity(compiler.path)
 	}
-	mut inputs := ['shared-module-object-v1', os.file_name(entry.c_source), sha256.hexhash(source),
-		identity, compile_signature, os.getwd()]
+	mut inputs := ['shared-module-object-v1', os.file_name(entry.c_source), source_hash, identity,
+		compile_signature, os.getwd()]
 	mut paths := dependencies.keys()
 	paths.sort()
 	for path in paths {
@@ -81,11 +88,20 @@ fn v3_shared_module_object(entry modulecache.Entry, compiler V3CachedObjectCompi
 	}
 }
 
-fn v3_restore_shared_module_object(pooled modulecache.Entry, entry modulecache.Entry) bool {
+// v3_restore_shared_module_object links the pooled object of the C `source`, whose
+// digest is `source_hash`, into `entry`. The pooled C must be that source: the
+// files are compared, and only the object is hashed.
+fn v3_restore_shared_module_object(pooled modulecache.Entry, entry modulecache.Entry, source string, source_hash string) bool {
 	stamp := os.read_file(pooled.object_stamp) or { return false }
-	object := os.read_file(pooled.object) or { return false }
+	if !stamp.ends_with('\nsource=${source_hash}\n') {
+		return false
+	}
 	c_source := os.read_file(pooled.c_source) or { return false }
-	if stamp != 'object=${sha256.hexhash(object)}\nsource=${sha256.hexhash(c_source)}\n' {
+	if c_source != source {
+		return false
+	}
+	object := os.read_file(pooled.object) or { return false }
+	if stamp != 'object=${sha256.hexhash(object)}\nsource=${source_hash}\n' {
 		return false
 	}
 	v3_link_cache_artifact(pooled.c_source, entry.c_source) or { return false }
@@ -93,16 +109,18 @@ fn v3_restore_shared_module_object(pooled modulecache.Entry, entry modulecache.E
 	return true
 }
 
-fn v3_publish_shared_module_object(pooled modulecache.Entry, entry modulecache.Entry) {
+// v3_publish_shared_module_object pools the object of `entry`, compiled from C
+// whose digest is `source_hash`. A pooled C file that is not that source, as one
+// that another build replaced, does not match the stamp, and is not restored.
+fn v3_publish_shared_module_object(pooled modulecache.Entry, entry modulecache.Entry, source_hash string) {
 	// This secondary index is optional: a failed publication must not invalidate
 	// the successfully compiled object in the current compiler's configuration.
 	os.mkdir_all(os.dir(pooled.object)) or { return }
 	v3_link_cache_artifact(entry.c_source, pooled.c_source) or { return }
 	v3_link_cache_artifact(entry.object, pooled.object) or { return }
 	object := os.read_file(pooled.object) or { return }
-	c_source := os.read_file(pooled.c_source) or { return }
 	tmp := '${pooled.object_stamp}.tmp.${tempname.unique_token()}'
-	os.write_file(tmp, 'object=${sha256.hexhash(object)}\nsource=${sha256.hexhash(c_source)}\n') or {
+	os.write_file(tmp, 'object=${sha256.hexhash(object)}\nsource=${source_hash}\n') or {
 		os.rm(tmp) or {}
 		return
 	}
