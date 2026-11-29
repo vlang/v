@@ -1,0 +1,4 @@
+vlib/v/parser/tests/adjacent_string_literals_script_err.vv:1:9: error: adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'
+    1 | a := 'a''b'
+      |         ~~~
+    2 | println(a)
