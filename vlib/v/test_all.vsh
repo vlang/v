@@ -59,22 +59,9 @@ const temporarily_disabled_c_directive_order_test_functions = [
 
 // These suites are preserved under the canonical compiler namespace, but have
 // their own runners. The compiler unit-test batcher must not rediscover their
-// fixture programs as standalone unit tests.
-const separately_run_test_prefixes = [
-	'vlib/v/build_constraint/',
-	'vlib/v/checker/tests/',
-	'vlib/v/debug/',
-	'vlib/v/embed_file/',
-	'vlib/v/live/',
-	'vlib/v/parser/tests/',
-	'vlib/v/profile/',
-	'vlib/v/reflection/',
-	'vlib/v/scanner/tests/',
-	'vlib/v/slow_tests/',
-	'vlib/v/tests/',
-	'vlib/v/trace_calls/',
-	'vlib/v/vmod/',
-]
+// fixture programs as standalone unit tests. `v test-self` runs the rest only without
+// VTEST_SKIP_COMPILER_UNIT_TESTS=1.
+const separately_run_test_prefixes = vtest.compiler_unit_test_own_runner_prefixes
 
 struct Config {
 	vexe         string

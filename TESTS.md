@@ -274,6 +274,11 @@ A shard gets the test files of one module in one folder in chunks of the batch s
 above), so that they still share their test binaries; the split
 depends only on the files of the checkout, so every machine computes the same one.
 
+`VTEST_SKIP_COMPILER_UNIT_TESTS=1` leaves out the unit tests of the compiler's modules in
+`vlib/v` (not `vlib/v/tests/`, `vlib/v/slow_tests/` and the other folders with runners of their
+own), which `vlib/v/test_all.vsh` runs. The Linux CI jobs of `v test-self` set it when the same
+CI run also runs those with `compiler_ci`.
+
 ## `v vlib/v/compiler_errors_test.v`
 
 This runs tests for:
