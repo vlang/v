@@ -86,7 +86,8 @@ fn test_batch_renamed_type_name(name string, names []string) bool {
 // test_batch_renamed_value_name reports whether the compiler gives the top-level name
 // `name` of a file with the constants `consts` a name of its own, when an earlier file of
 // the batch declares it too: the name of a function or of a global (both spelled in lower
-// case, as constants are), other than a test function or one called by its name.
+// case, as constants are), other than a test function or one called by its name. For
+// constants, see TestBatch.renames_const_of.
 fn test_batch_renamed_value_name(name string, consts []string) bool {
 	return name.len > 0 && !name[0].is_capital() && !name.contains('.')
 		&& !name.starts_with('test_') && name !in test_batch_kept_value_names && name !in consts
@@ -144,7 +145,8 @@ mut:
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 	for name in candidate.names {
 		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names)
-			|| test_batch_renamed_value_name(name, candidate.consts) {
+			|| test_batch_renamed_value_name(name, candidate.consts)
+			|| batch.renames_const_of(candidate, name) {
 			continue
 		}
 		if name in batch.names && !(name.starts_with('test_')
@@ -153,16 +155,28 @@ fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 		}
 	}
 	for name in candidate.consts {
-		if batch.sources.any(source_mentions_word(it, name)) {
+		if !batch.renames_const_of(candidate, name)
+			&& batch.sources.any(source_mentions_word(it, name)) {
 			return false
 		}
 	}
 	for name in batch.consts {
-		if source_mentions_word(candidate.source, name) {
+		if !batch.renames_const_of(candidate, name) && source_mentions_word(candidate.source, name) {
 			return false
 		}
 	}
 	return true
+}
+
+// renames_const_of reports whether the compiler renames the constant `name` of `candidate`
+// in the batch: a constant at the top level of a file of the batch and of `candidate` (the
+// constants of `$if` branches are not renamed, nor `test_` names, those of test functions).
+// The word is then the candidate's own constant in its source, and the batch's in theirs.
+fn (batch &TestBatch) renames_const_of(candidate TestBatchCandidate, name string) bool {
+	return name.len > 0 && !name[0].is_capital() && !name.starts_with('test_')
+		&& name !in test_batch_kept_value_names
+		&& name in candidate.consts && name in candidate.names && name in batch.consts
+		&& name in batch.names
 }
 
 fn test_batch_memory_limit_mib() int {

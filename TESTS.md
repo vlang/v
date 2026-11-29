@@ -86,9 +86,9 @@ into one binary and runs it once:
 the compiler accepts several distinct `_test.v` and `_test.c.v` files of one directory as its
 inputs, `v -skip-running -o bin a_test.v b_test.v`, and adds the module's other sources once.
 Files whose top-level names collide go to different batches; text in string literals does not
-count. Test functions may share a name, and so may types with their methods, functions and globals:
-in a batch the compiler renames those of later files, and the program still prints their names as
-they are spelled.
+count. Test functions may share a name, and so may types with their methods, functions, globals
+and top-level constants: in a batch the compiler renames those of later files, and the program
+still prints their names as they are spelled.
 
 Files that need something of their own share batches only with files that need the same: the
 same `// vtest vflags:`, `-enable-globals` (`global` in the path), a `testsuite_begin` that only

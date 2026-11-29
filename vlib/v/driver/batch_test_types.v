@@ -7,9 +7,9 @@ import v.scanner
 import v.token
 
 // `v test` builds several test files of one directory into one binary (a batch), and the
-// tests of a directory often declare types and functions of the same name (`struct Foo`,
-// `fn helper()` in many files). Those of a later file of a batch get names of their own in
-// the text that the parser reads: `FooVbatchN` and `vbatchN_helper`. The C backend removes
+// tests of a directory often declare types, functions and constants of the same name
+// (`struct Foo`, `fn helper()`, `const text` in many files). Those of a later file of a batch
+// get names of their own in the text that the parser reads: `FooVbatchN` and `vbatchN_helper`. The C backend removes
 // the marks from what the program prints (FlatGen.set_strip_batch_file_suffixes), so
 // `${foo}`, `typeof(foo).name` and `@FN` still show `Foo` and `helper`. A mark joined with
 // `_` after the name would make it read as an instance of a generic `Foo` or `helper`.
@@ -69,9 +69,10 @@ fn preload_batch_test_type_renames(mut p parser.Parser, files []string, backend 
 	return renamed_any
 }
 
-// batch_test_declarations lists the types, functions and globals that `source` declares at
-// its top level: `pub struct Foo`, `enum Color`, `type Id = int`, `fn helper()`,
-// `__global count int` and the entries of a `__global (` block, but not methods, C
+// batch_test_declarations lists the types, functions, globals and constants that `source`
+// declares at its top level: `pub struct Foo`, `enum Color`, `type Id = int`, `fn helper()`,
+// `__global count int`, `const limit = 3` and the entries of `__global (` and `const (`
+// blocks, but not methods, C
 // declarations (`struct C.FILE`, `fn C.puts`) nor anything in a string (a program that a
 // test compiles).
 fn batch_test_declarations(source string, prefs &pref.Preferences) []string {
@@ -88,13 +89,25 @@ fn batch_test_declarations(source string, prefs &pref.Preferences) []string {
 			depth--
 		} else if depth == 0 && i + 1 < tokens.len
 			&& tok.kind in [.key_fn, .key_struct, .key_union, .key_enum, .key_interface, .key_type,
-				.key_global] {
+				.key_global, .key_const] {
 			next := tokens[i + 1]
-			if tok.kind == .key_global && next.kind == .lpar {
-				// The entries of a `__global (` block start their lines.
-				mut j := i + 2
-				for j < tokens.len && tokens[j].kind != .rpar {
-					if tokens[j].kind == .name && batch_test_starts_line(source, tokens[j].pos) {
+			if tok.kind in [.key_global, .key_const] && next.kind == .lpar {
+				// The entries of a `__global (` or `const (` block start their lines, and
+				// those of constants are followed by `=`.
+				mut j := i + 1
+				mut level := 0
+				for j < tokens.len {
+					kind := tokens[j].kind
+					if kind in [.lpar, .lsbr, .lcbr, .attribute] {
+						level++
+					} else if kind in [.rpar, .rsbr, .rcbr] {
+						level--
+						if level == 0 {
+							break
+						}
+					} else if level == 1 && kind == .name
+						&& batch_test_starts_line(source, tokens[j].pos) && (tok.kind == .key_global
+						|| (j + 1 < tokens.len && tokens[j + 1].kind == .assign)) {
 						names << tokens[j].lit
 					}
 					j++
@@ -104,7 +117,7 @@ fn batch_test_declarations(source string, prefs &pref.Preferences) []string {
 			}
 			qualified := i + 2 < tokens.len && tokens[i + 2].kind == .dot
 			if next.kind == .name && !qualified
-				&& (tok.kind in [.key_fn, .key_global] || next.lit[0].is_capital()) {
+				&& (tok.kind in [.key_fn, .key_global, .key_const] || next.lit[0].is_capital()) {
 				names << next.lit
 			}
 		}

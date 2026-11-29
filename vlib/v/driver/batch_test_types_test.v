@@ -3,9 +3,9 @@ module driver
 import v.pref
 
 fn test_batch_test_declarations_are_top_level_types_functions_and_globals() {
-	source := 'module main\n\npub struct Foo {\n\ta int\n}\n\nenum Color {\n\tred\n}\n\ntype Id = int\n\ninterface Shape {}\n\nunion Bits {\n\tx int\n}\n\nstruct C.FILE {}\n\n@[inline]\nfn helper() {}\n\nfn (f Foo) method() {}\n\nfn C.puts(&char) int\n\n__global count int\n\n__global (\n\tfirst int\n\tsecond = 2\n)\n\nconst limit = 3\n\nconst program = "\nfn compiled() {}\n"\n'
+	source := 'module main\n\npub struct Foo {\n\ta int\n}\n\nenum Color {\n\tred\n}\n\ntype Id = int\n\ninterface Shape {}\n\nunion Bits {\n\tx int\n}\n\nstruct C.FILE {}\n\n@[inline]\nfn helper() {}\n\nfn (f Foo) method() {}\n\nfn C.puts(&char) int\n\n__global count int\n\n__global (\n\tfirst int\n\tsecond = 2\n)\n\nconst limit = 3\n\nconst (\n\tfirst_value = max(1, 2)\n\tsecond_value = [\n\t\t3,\n\t]\n)\n\nconst program = "\nfn compiled() {}\n"\n'
 	assert batch_test_declarations(source, pref.new_preferences()) == ['Foo', 'Color', 'Id', 'Shape',
-		'Bits', 'helper', 'count', 'first', 'second']
+		'Bits', 'helper', 'count', 'first', 'second', 'limit', 'first_value', 'second_value', 'program']
 }
 
 fn test_batch_test_renamed_source_renames_the_code_only() {
