@@ -379,6 +379,7 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 			comptime_skipped_names:        map[string]bool{}
 			comptime_skipped_read_names:   map[string]bool{}
 			comptime_skipped_decl_names:   map[string]bool{}
+			comptime_skipped_qualifiers:   map[string]bool{}
 			comptime_skipped_goto_labels:  map[string]bool{}
 			export_fn_names:               map[string]string{}
 			contextual_anon_struct_types:  map[u32]bool{}
@@ -7828,6 +7829,8 @@ mut:
 	prev_tok  token.Token
 	prev_name string
 	qualifier string
+	// The previous name followed a dot, so it is a member rather than a module.
+	prev_name_is_member bool
 }
 
 fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
@@ -7846,6 +7849,10 @@ fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
 // unused checks report none of those; only the module's own qualifier, as in
 // `main.helper()`, still names one of its declarations.
 fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
+	// A name before a dot can be an import alias; the unused-import check reads it.
+	if p.tok == .dot && scan.prev_tok == .name && scan.prev_name.len > 0 && !scan.prev_name_is_member {
+		p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(p.cur_file, scan.prev_name)] = true
+	}
 	if scan.prev_tok != .dot || scan.qualifier == scan.own_module {
 		if p.tok == .name {
 			p.a.comptime_skipped_decl_names[flat.comptime_skipped_decl_key(p.cur_file, p.lit)] = true
@@ -7855,6 +7862,7 @@ fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
 	}
 	scan.qualifier = if p.tok == .dot { scan.prev_name } else { '' }
 	scan.prev_name = if p.tok == .name { p.lit } else { '' }
+	scan.prev_name_is_member = p.tok == .name && scan.prev_tok == .dot
 	scan.prev_tok = p.tok
 }
 

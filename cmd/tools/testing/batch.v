@@ -41,6 +41,35 @@ const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_ea
 	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(', '$if threads',
 	'$if !threads']
 
+// A test file that uses one of these starts other programs, mostly the compiler, and runs
+// far longer than it takes to compile: seconds, where most tests take milliseconds.
+const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
+	'os.new_process(', 'os.execvp(']
+
+// test_units_longest_first orders the units of a pool of several runners by how long they
+// are likely to take: those with the most files that start other programs first, the rest
+// after them, each group in its order. A batch runs its files one after the other, so one
+// of several such files can take minutes; started last, it would keep the other runners
+// waiting for it at the end.
+pub fn test_units_longest_first(units []string) []string {
+	mut weights := []int{len: units.len}
+	for i, unit in units {
+		for file in unit.split('\n') {
+			source := os.read_file(file) or { continue }
+			code := test_code_text(source)
+			weights[i] += if test_unit_program_markers.any(code.contains(it)) { 20 } else { 1 }
+		}
+	}
+	mut order := []int{len: units.len, init: index}
+	order.sort_with_compare(fn [weights] (a &int, b &int) int {
+		if weights[*a] != weights[*b] {
+			return weights[*b] - weights[*a]
+		}
+		return *a - *b
+	})
+	return order.map(units[it])
+}
+
 // test_batch_renamed_type_name reports whether the compiler gives the top-level name `name`
 // of a file with the top-level names `names` a name of its own, when an earlier file of the
 // batch declares it too: the name of a type (V spells types with a capital letter), or of a
@@ -57,7 +86,8 @@ fn test_batch_renamed_type_name(name string, names []string) bool {
 // test_batch_renamed_value_name reports whether the compiler gives the top-level name
 // `name` of a file with the constants `consts` a name of its own, when an earlier file of
 // the batch declares it too: the name of a function or of a global (both spelled in lower
-// case, as constants are), other than a test function or one called by its name.
+// case, as constants are), other than a test function or one called by its name. For
+// constants, see TestBatch.renames_const_of.
 fn test_batch_renamed_value_name(name string, consts []string) bool {
 	return name.len > 0 && !name[0].is_capital() && !name.contains('.')
 		&& !name.starts_with('test_') && name !in test_batch_kept_value_names && name !in consts
@@ -115,7 +145,8 @@ mut:
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 	for name in candidate.names {
 		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names)
-			|| test_batch_renamed_value_name(name, candidate.consts) {
+			|| test_batch_renamed_value_name(name, candidate.consts)
+			|| batch.renames_const_of(candidate, name) {
 			continue
 		}
 		if name in batch.names && !(name.starts_with('test_')
@@ -124,16 +155,28 @@ fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 		}
 	}
 	for name in candidate.consts {
-		if batch.sources.any(source_mentions_word(it, name)) {
+		if !batch.renames_const_of(candidate, name)
+			&& batch.sources.any(source_mentions_word(it, name)) {
 			return false
 		}
 	}
 	for name in batch.consts {
-		if source_mentions_word(candidate.source, name) {
+		if !batch.renames_const_of(candidate, name) && source_mentions_word(candidate.source, name) {
 			return false
 		}
 	}
 	return true
+}
+
+// renames_const_of reports whether the compiler renames the constant `name` of `candidate`
+// in the batch: a constant at the top level of a file of the batch and of `candidate` (the
+// constants of `$if` branches are not renamed, nor `test_` names, those of test functions).
+// The word is then the candidate's own constant in its source, and the batch's in theirs.
+fn (batch &TestBatch) renames_const_of(candidate TestBatchCandidate, name string) bool {
+	return name.len > 0 && !name[0].is_capital() && !name.starts_with('test_')
+		&& name !in test_batch_kept_value_names
+		&& name in candidate.consts && name in candidate.names && name in batch.consts
+		&& name in batch.names
 }
 
 fn test_batch_memory_limit_mib() int {

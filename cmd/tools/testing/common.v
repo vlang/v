@@ -869,10 +869,13 @@ pub fn (mut ts TestSession) test() {
 	ts.setup_build_environment(remaining_files)
 	ts.prepare_shared_v3(remaining_files)
 	// The pool works on units: a single file, or a batch of the tests of one module.
-	units := ts.test_units(remaining_files)
+	mut units := ts.test_units(remaining_files)
 	mut njobs := test_runner_jobs(ts.will_compile)
 	if units.len < njobs {
 		njobs = units.len
+	}
+	if njobs > 1 {
+		units = test_units_longest_first(units)
 	}
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())

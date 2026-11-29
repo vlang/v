@@ -321,6 +321,8 @@ jobs:
     needs: [preflight, gen_vc_ci]
     if: needs.preflight.outputs.docker_ci == 'true'
     uses: ./.github/workflows/docker_ci.yml
+    with:
+      skip_compiler_unit_tests: ${{ needs.preflight.outputs.compiler_ci == 'true' }}
     permissions:
       contents: read
     secrets: inherit
@@ -413,6 +415,8 @@ jobs:
     needs: [preflight, gen_vc_ci]
     if: needs.preflight.outputs.linux_ci == 'true'
     uses: ./.github/workflows/linux_ci.yml
+    with:
+      skip_compiler_unit_tests: ${{ needs.preflight.outputs.compiler_ci == 'true' }}
     permissions:
       contents: read
     secrets: inherit
