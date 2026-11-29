@@ -43,7 +43,13 @@ fn test_explicit_boehm_reclaims_allocations_in_syscall_workers() ! {
 		deps := cmdexec.run('readelf', ['-d', output])
 		assert deps.exit_code == 0, deps.output
 		assert deps.output.contains('[libc.') == ('-shim-libc' !in flags), deps.output
-		result := cmdexec.run(output, [])
+		// A large inherited environment can trigger collection while os.environ builds its map.
+		mut environment_args := []string{}
+		for i in 0 .. 128 {
+			environment_args << 'V_TEST_ENV_${i}=${'x'.repeat(256)}'
+		}
+		environment_args << output
+		result := cmdexec.run_with_timeout('env', environment_args, 30000)
 		assert result.exit_code == 0, '${flags}: ${result.exit_code} ${result.output}'
 		assert result.output == 'bare Boehm collected worker buffers\n', result.output
 	}
