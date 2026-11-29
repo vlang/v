@@ -155,6 +155,25 @@ fn test_env_cleanup_hook_accepts_only_unsetenv_lines() {
 		other := 'import os\n\nfn testsuite_begin() {\n${body}\n}\n'
 		assert test_env_cleanup_hook(test_code_text(other), other) == none, body
 	}
+	// Comments do not count, and the unsets can depend on the variable they reset.
+	commented := "import os\n\nfn testsuite_begin() {\n\t// The CI jobs set it.\n\tos.unsetenv('VFLAGS')\n}\n"
+	commented_hook := test_env_cleanup_hook(test_code_text(commented), commented) or {
+		panic('no commented hook')
+	}
+	assert commented_hook.text == "os.unsetenv('VFLAGS')"
+	conditional := "import os\n\nfn testsuite_begin() {\n\t// MSVC cannot target Linux.\n\tif os.getenv('VFLAGS').contains('msvc') {\n\t\tos.unsetenv('VFLAGS')\n\t}\n}\n\nfn test_a() {}\n"
+	conditional_hook := test_env_cleanup_hook(test_code_text(conditional), conditional) or {
+		panic('no conditional hook')
+	}
+	assert conditional_hook.text == "if os.getenv('VFLAGS').contains('msvc') {\nos.unsetenv('VFLAGS')\n}"
+	assert conditional[conditional_hook.start..conditional_hook.end].ends_with('\t}\n}')
+	for body in ["\tif os.getenv('VFLAGS').contains('msvc') {\n\t\tos.rm(path) or {}\n\t}",
+		"\tif os.getenv('VFLAGS').contains('msvc') {\n\t}",
+		"\tif os.exists(path) {\n\t\tos.unsetenv('VFLAGS')\n\t}",
+		"\tos.rm(path) or {}\n\tif os.getenv('VFLAGS').contains('msvc') {\n\t\tos.unsetenv('VFLAGS')\n\t}"] {
+		other := 'import os\n\nfn testsuite_begin() {\n${body}\n}\n'
+		assert test_env_cleanup_hook(test_code_text(other), other) == none, body
+	}
 }
 
 fn test_excluded_markers_are_calls_not_name_endings() {

@@ -330,7 +330,8 @@ struct TestEnvCleanupHook {
 }
 
 // test_env_cleanup_hook finds a `fn testsuite_begin` whose body only has lines like
-// `os.unsetenv('VFLAGS')`, in the code text `code` of the file `original`. Files with the
+// `os.unsetenv('VFLAGS')`, maybe in one `if os.getenv('VFLAGS').contains('msvc') {`
+// block, and comments, in the code text `code` of the file `original`. Files with the
 // same such hook share a batch; the driver keeps the first file's hook for the binary
 // (V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS), which unsets the same variables before any test.
 fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
@@ -343,21 +344,31 @@ fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 	body_start := start + head.len
 	body_end := code.index_after('\n}', body_start - 1) or { return none }
 	mut lines := []string{}
+	mut in_condition := false
+	mut unsets := 0
 	for line in original[body_start..body_end].split_into_lines() {
 		text := line.trim_space()
-		if text == '' {
+		if text == '' || text.starts_with('//') {
 			continue
 		}
-		if !text.starts_with("os.unsetenv('") || !text.ends_with("')") {
-			return none
+		if !in_condition && test_env_hook_condition(text) {
+			in_condition = true
+			lines << text
+			continue
 		}
-		name := text["os.unsetenv('".len..text.len - 2]
-		if name == '' || !name.bytes().all(it.is_letter() || it.is_digit() || it == `_`) {
+		if in_condition && text == '}' {
+			in_condition = false
+			lines << text
+			continue
+		}
+		if !text.starts_with("os.unsetenv('") || !text.ends_with("')")
+			|| !test_env_hook_name(text["os.unsetenv('".len..text.len - 2]) {
 			return none
 		}
 		lines << text
+		unsets++
 	}
-	if lines.len == 0 {
+	if unsets == 0 || in_condition {
 		return none
 	}
 	return TestEnvCleanupHook{
@@ -365,6 +376,24 @@ fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 		end:   body_end + 2
 		text:  lines.join('\n')
 	}
+}
+
+// test_env_hook_condition reports whether `text` opens a block of a test_env_cleanup_hook:
+// `if os.getenv('NAME').contains('text') {`.
+fn test_env_hook_condition(text string) bool {
+	prefix := "if os.getenv('"
+	if !text.starts_with(prefix) || !text.ends_with("') {") {
+		return false
+	}
+	rest := text[prefix.len..text.len - "') {".len]
+	name := rest.all_before("').contains('")
+	value := rest.all_after("').contains('")
+	return name != rest && test_env_hook_name(name) && value.len > 0
+		&& value.bytes().all(it.is_letter() || it.is_digit() || it in [`_`, `-`, `.`])
+}
+
+fn test_env_hook_name(name string) bool {
+	return name != '' && name.bytes().all(it.is_letter() || it.is_digit() || it == `_`)
 }
 
 // test_batch_directives_allow reports whether the `// vtest` directives of `source`
