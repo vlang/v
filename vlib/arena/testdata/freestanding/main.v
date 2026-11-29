@@ -64,10 +64,10 @@ fn main() {
 	inner.push()
 	inner_value := unsafe { malloc(32) }
 	inner_token := arena.lifetime_token(inner_value) or { exit(94) }
-	mut buffer := strings.new_buffer(1)
-	buffer.write_string('inner text')
-	transferred := buffer.take_string()
-	require_arena(inner.owns(transferred.str))
+	mut builder := strings.new_builder(1)
+	builder.write_string('inner text')
+	built := builder.str()
+	require_arena(inner.owns(built.str))
 	mut source := [257]u8{}
 	for i in 0 .. source.len { source[i] = u8(i) }
 	for alignment in [16, 32, 64, 4096] {
@@ -95,7 +95,7 @@ fn main() {
 	inner.pop()
 	unsafe { free(inner_value) }
 	require_arena(inner_token.matches(inner_value))
-	require_arena(transferred == 'inner text')
+	require_arena(built == 'inner text')
 	outer.pop()
 	unsafe { free(address) }
 	require_arena(token.matches(address))
