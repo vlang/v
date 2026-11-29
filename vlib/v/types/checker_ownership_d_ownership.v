@@ -241,9 +241,12 @@ mut:
 	// ownership_fn_param_mut_base holds the entries of ownership_fn_param_mut that an
 	// observation state reads from the state it observes, instead of copying one list
 	// per function on every observation. Observations are discarded, never merged.
-	ownership_fn_param_mut_base    &OwnershipState = unsafe { nil }
-	ownership_fn_param_descs       map[string][]OwnershipParamDescendant
-	ownership_fn_param_desc_count  int
+	ownership_fn_param_mut_base   &OwnershipState = unsafe { nil }
+	ownership_fn_param_descs      map[string][]OwnershipParamDescendant
+	ownership_fn_param_desc_count int
+	// autofree_borrowed_params holds, per function, the by-value parameters that an
+	// -autofree body only borrows: the caller keeps freeing what it passed.
+	autofree_borrowed_params       map[string]map[string]bool
 	owned_structs                  map[u32]bool
 	copy_structs                   map[u32]bool
 	drop_structs                   map[u32]bool
@@ -5657,6 +5660,7 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 			&& (key in st.ownership_fn_params || tc.ownership_type_is_owned(child_type)) {
 			tc.ownership_mark_owned(child.value, child_type, tc.a.child(&node, i))
 		}
+		tc.ownership_note_autofree_borrowed_param(fn_name, child, child_type)
 	}
 	param_descs := st.ownership_fn_param_descs[fn_name] or { []OwnershipParamDescendant{} }
 	for desc in param_descs {
@@ -5670,6 +5674,46 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 		}
 		tc.ownership_mark_owned_name(child.value + desc.suffix, desc.type_name, child_id)
 	}
+}
+
+// ownership_note_autofree_borrowed_param records a by-value parameter that an -autofree body
+// only borrows. Calls don't move their arguments under -autofree, so the caller frees the
+// value after the call, and anything the body stores it in must keep its own copy.
+fn (mut tc TypeChecker) ownership_note_autofree_borrowed_param(fn_name string, param flat.Node, typ Type) {
+	if !tc.autofree_mode || param.is_mut || typ is Pointer
+		|| !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	// A value that can't be copied keeps being stored as it is.
+	if _ := tc.ownership_param_copy_missing_clone(typ) {
+		return
+	}
+	mut st := tc.ownership_state()
+	if fn_name !in st.autofree_borrowed_params {
+		st.autofree_borrowed_params[fn_name] = map[string]bool{}
+	}
+	st.autofree_borrowed_params[fn_name][param.value] = true
+}
+
+fn (tc &TypeChecker) ownership_param_copy_missing_clone(typ Type) ?string {
+	clean := unalias_type(typ)
+	if clean is Interface && (clean.source_type_id() == ownership_source_ierror
+		|| clean.source_type_id() == ownership_source_builtin_ierror) {
+		bad_type_id := tc.ownership_default_clone_missing_ierror_method() or { return none }
+		return flat.source_type_name(bad_type_id)
+	}
+	return tc.ownership_default_clone_missing_method(typ)
+}
+
+// ownership_expr_reads_autofree_borrowed_param reports whether `id` names a parameter that
+// the current -autofree body only borrows.
+fn (tc &TypeChecker) ownership_expr_reads_autofree_borrowed_param(node flat.Node) bool {
+	if !tc.autofree_mode || node.kind != .ident || tc.ownership == unsafe { nil } {
+		return false
+	}
+	cur_fn := tc.ownership.cur_fn
+	return cur_fn in tc.ownership.autofree_borrowed_params
+		&& node.value in tc.ownership.autofree_borrowed_params[cur_fn]
 }
 
 fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Node) {
@@ -5721,6 +5765,7 @@ fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Nod
 			&& (key in st.ownership_fn_params || tc.ownership_type_is_owned(child_type)) {
 			tc.ownership_mark_owned(child.value, child_type, tc.a.child(&node, i))
 		}
+		tc.ownership_note_autofree_borrowed_param(fn_name, child, child_type)
 		param_idx++
 	}
 }
@@ -13236,13 +13281,16 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return false
 	}
 	is_smartcast_variant := tc.ownership_expr_is_smartcast_variant_ident(clean_id)
-	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant && !is_const_read {
+	is_borrowed_param := tc.ownership_expr_reads_autofree_borrowed_param(node)
+	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant
+		&& !is_const_read && !is_borrowed_param {
 		return false
 	}
 	if !tc.ownership_type_requires_destruction(tc.resolve_type(clean_id)) {
 		return false
 	}
-	if is_slice || is_deref || is_variant_cast || is_smartcast_variant || is_const_read {
+	if is_slice || is_deref || is_variant_cast || is_smartcast_variant || is_const_read
+		|| is_borrowed_param {
 		return true
 	}
 	return tc.ownership_projection_reads_through_pointer(clean_id)
