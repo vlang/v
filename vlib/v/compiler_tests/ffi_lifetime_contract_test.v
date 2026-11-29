@@ -93,8 +93,43 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'noescape_nil'
-			accepted: false
+			accepted: true
 			source:   "@[noescape: 'p']\nfn C.use_ptr(p &u8) int\nfn main() { m := unsafe { C.use_ptr(nil) }\n\tprintln(m) }\n"
+		}
+		FfiLifetimeCase{
+			name:     'noescape_optional'
+			accepted: true
+			source:   "@[noescape: 'p']\nfn use_ptr(p ?&u8) int {\n\treturn if p == none { 0 } else { 1 }\n}\nfn main() {\n\tprintln(use_ptr(none))\n\tp := ?&u8(none)\n\tprintln(use_ptr(p))\n}\n"
+		}
+		FfiLifetimeCase{
+			name:     'noescape_nonnull_nil'
+			accepted: false
+			source:   "@[noescape: 'p']\n@[nonnull: 'p']\nfn C.use_ptr(p &u8) int\nfn main() { println(unsafe { C.use_ptr(nil) }) }\n"
+		}
+		FfiLifetimeCase{
+			name:     'noescape_unknown_param'
+			accepted: false
+			source:   "@[noescape: 'missing']\nfn C.use_ptr(p &u8) int\nfn main() { println(1) }\n"
+		}
+		FfiLifetimeCase{
+			name:     'closure_shadows_annotated_function'
+			accepted: true
+			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn main() {\n\tcallback := fn (p ?&u8) int { return if p == none { 0 } else { 1 } }\n\tprintln(callback(none))\n}\n"
+		}
+		FfiLifetimeCase{
+			name:     'parameter_shadows_annotated_function'
+			accepted: true
+			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn invoke(callback fn (?&u8) int) int { return callback(none) }\nfn main() {\n\tprintln(invoke(fn (p ?&u8) int { return if p == none { 0 } else { 1 } }))\n}\n"
+		}
+		FfiLifetimeCase{
+			name:     'direct_annotated_function_none'
+			accepted: false
+			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn main() { println(callback(none)) }\n"
+		}
+		FfiLifetimeCase{
+			name:     'generic_annotated_function_none'
+			accepted: false
+			source:   "@[nonnull: 'p']\nfn callback[T](p ?&u8, value T) int { return 1 }\nfn main() { println(callback[int](none, 1)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'non_fn_target'
