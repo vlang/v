@@ -340,6 +340,36 @@ fn main() {
 	assert run_module_cache_binary(second_output) == '42'
 }
 
+fn test_warm_cached_empty_interface_str_without_boxes_compiles() {
+	// With builtin cached, this test program boxes nothing into an interface, and
+	// every struct of the cached headers implements the empty interface, C structs
+	// such as `C.GC_stack_base` too. Their auto-str branches did not compile.
+	v3_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v3_cached_empty_interface_str_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	test_file := os.join_path(root, 'holder_test.v')
+	write_module_cache_file(root, 'holder_test.v', "interface Anything {}
+
+struct Holder {
+	value Anything
+}
+
+fn test_unset_interface_field_is_nil() {
+	assert '\${Holder{}.value}' == 'nil'
+}
+")
+	cache_dir := os.join_path(root, 'cache')
+	for name in ['cold', 'warm'] {
+		output := os.join_path(root, name)
+		compile_module_cache_project(v3_bin, cache_dir, test_file, output)
+		run_module_cache_binary(output)
+	}
+}
+
 fn test_cached_program_preserves_selective_import_call_target() {
 	v3_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_cached_selective_import_${os.getpid()}')

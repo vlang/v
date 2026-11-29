@@ -7509,9 +7509,17 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr flat.NodeId, iface
 			// A comptime-generated method body can be lowered in a worker with no
 			// boxed-type snapshot. In that case retain every known implementation:
 			// dropping them all makes a live interface stringify as "unknown".
-			if !t.interface_boxed_type_marked(iface_name_id, impl_id)
-				&& (t.interface_boxed_types.len > 0 || t.interface_boxed_types_late.len > 0) {
-				continue
+			if !t.interface_boxed_type_marked(iface_name_id, impl_id) {
+				if t.interface_boxed_types.len > 0 || t.interface_boxed_types_late.len > 0 {
+					continue
+				}
+				// A C struct is declared in the generated C only when the program uses
+				// it, and a box of it would be marked. With the module cache a program
+				// can scan no box at all, and every struct of the cached headers then
+				// implements an empty interface (`C.GC_stack_base` from builtin).
+				if flat.source_type_syntax(impl_id).c_qualified() {
+					continue
+				}
 			}
 			concrete_types << impl_id
 		}
