@@ -421,3 +421,28 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 		assert ts.failed_files == [os.real_path(paths[1])]
 	}
 }
+
+// Units with files that start other programs go first, a batch of several of them before a
+// single one; the others keep their order.
+fn test_units_longest_first_puts_units_that_start_programs_first() ! {
+	root := batch_test_root('longest')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	files := {
+		'a_test.v': 'fn test_a() {}\n'
+		'b_test.v': 'fn test_b() {\n\t_ = os.execute(@VEXE)\n}\n'
+		'c_test.v': 'fn test_c() {}\n'
+		'd_test.v': "fn test_d() {\n\t_ = os.execute('v')\n}\n"
+		'e_test.v': "fn test_e() {\n\tprogram := 'os.execute(@VEXE)'\n\tassert program != ''\n}\n"
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	batch := '${paths[2]}\n${paths[3]}'
+	assert test_units_longest_first([paths[0], paths[1], batch, paths[4]]) == [batch, paths[1],
+		paths[0], paths[4]]
+}
