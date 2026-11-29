@@ -382,10 +382,10 @@ struct TestEnvCleanupHook {
 }
 
 // test_env_cleanup_hook finds a `fn testsuite_begin` whose body only has lines like
-// `os.unsetenv('VFLAGS')`, maybe in one `if os.getenv('VFLAGS').contains('msvc') {`
-// block, and comments, in the code text `code` of the file `original`. Files with the
-// same such hook share a batch: each unsets the same variables before its tests, and
-// the change stays for the files after it.
+// `os.unsetenv('VFLAGS')` and `os.setenv('VCOLORS', 'never', true)`, maybe in one
+// `if os.getenv('VFLAGS').contains('msvc') {` block, and comments, in the code text
+// `code` of the file `original`. Files with the same such hook share a batch: each sets
+// the same variables before its tests, and the change stays for the files after it.
 fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 	head := 'fn testsuite_begin() {\n'
 	start := if code.starts_with(head) {
@@ -413,8 +413,7 @@ fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 			lines << text
 			continue
 		}
-		if !text.starts_with("os.unsetenv('") || !text.ends_with("')")
-			|| !test_env_hook_name(text["os.unsetenv('".len..text.len - 2]) {
+		if !test_env_hook_unset(text) && !test_env_hook_set(text) {
 			return none
 		}
 		lines << text
@@ -428,6 +427,27 @@ fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 		end:   body_end + 2
 		text:  lines.join('\n')
 	}
+}
+
+// test_env_hook_unset reports whether `text` is `os.unsetenv('NAME')`.
+fn test_env_hook_unset(text string) bool {
+	return text.starts_with("os.unsetenv('") && text.ends_with("')")
+		&& test_env_hook_name(text["os.unsetenv('".len..text.len - 2])
+}
+
+// test_env_hook_set reports whether `text` is `os.setenv('NAME', 'value', true)`, with a
+// value without quotes or escapes.
+fn test_env_hook_set(text string) bool {
+	prefix := "os.setenv('"
+	suffix := "', true)"
+	if !text.starts_with(prefix) || !text.ends_with(suffix) {
+		return false
+	}
+	rest := text[prefix.len..text.len - suffix.len]
+	name := rest.all_before("', '")
+	value := rest.all_after("', '")
+	return name != rest && test_env_hook_name(name)
+		&& !value.bytes().any(it in [`'`, `"`, `\\`, `$`])
 }
 
 // test_env_hook_condition reports whether `text` opens a block of a test_env_cleanup_hook:

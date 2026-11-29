@@ -144,13 +144,14 @@ fn test_vflags_are_part_of_the_batch_key() {
 	assert test_file_vflags('// vtest vflags: -d a\n// vtest vflags:  -d b \nfn test_a() {}\n') == '-d b'
 }
 
-fn test_env_cleanup_hook_accepts_only_unsetenv_lines() {
-	cleanup := "import os\n\nfn testsuite_begin() {\n\tos.unsetenv('VFLAGS')\n\tos.unsetenv('VOSARGS')\n}\n\nfn test_a() {}\n"
+fn test_env_cleanup_hook_accepts_only_environment_lines() {
+	cleanup := "import os\n\nfn testsuite_begin() {\n\tos.unsetenv('VFLAGS')\n\tos.unsetenv('VOSARGS')\n\tos.setenv('VCOLORS', 'never', true)\n}\n\nfn test_a() {}\n"
 	hook := test_env_cleanup_hook(test_code_text(cleanup), cleanup) or { panic('no hook') }
-	assert hook.text == "os.unsetenv('VFLAGS')\nos.unsetenv('VOSARGS')"
+	assert hook.text == "os.unsetenv('VFLAGS')\nos.unsetenv('VOSARGS')\nos.setenv('VCOLORS', 'never', true)"
 	assert cleanup[hook.start..hook.end].starts_with('fn testsuite_begin() {')
 	assert cleanup[hook.start..hook.end].ends_with('\n}')
-	for body in ["\tos.setenv('VFLAGS', '', true)", '\tos.unsetenv(name)', '\tos.mkdir_all(root) or {}',
+	for body in ["\tos.setenv('VFLAGS', value, true)", "\tos.setenv(name, 'x', true)",
+		"\tos.setenv('VFLAGS', 'x', false)", '\tos.unsetenv(name)', '\tos.mkdir_all(root) or {}',
 		''] {
 		other := 'import os\n\nfn testsuite_begin() {\n${body}\n}\n'
 		assert test_env_cleanup_hook(test_code_text(other), other) == none, body
