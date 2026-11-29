@@ -10693,10 +10693,14 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 		if key := tc.static_assoc_fn_key_for_base(base.source_value_id(), node.value) {
 			return key
 		}
-		for type_id in tc.static_assoc_type_candidates(base.source_value_id()) {
-			key := '${flat.source_type_name(type_id)}.${node.value}'
-			if tc.fn_signature_known(key) {
-				return key
+		// `Type.method` names a function only when a registered signature ends in
+		// `.method`; every one is listed by its short name (add_receiver_method_suffix_index).
+		if tc.receiver_method_short_names[node.value] {
+			for type_id in tc.static_assoc_type_candidates(base.source_value_id()) {
+				key := '${flat.source_type_name(type_id)}.${node.value}'
+				if tc.fn_signature_known(key) {
+					return key
+				}
 			}
 		}
 		if key := tc.unbound_instance_method_key(base.source_value_id(), node.value) {

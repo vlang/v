@@ -5,6 +5,7 @@ import crypto.sha256
 import v.cmdexec
 import v.flat
 import v.gen.c as cgen
+import v.modulecache
 import v.pref
 import v.tempname
 
@@ -53,6 +54,13 @@ fn v3_pinned_web_native_interfaces(vroot string) bool {
 // v3_pinned_web_native_interfaces_digests is v3_pinned_web_native_interfaces that also
 // records the digest of every file it hashes in `digests`.
 fn v3_pinned_web_native_interfaces_digests(vroot string, mut digests map[string]string) bool {
+	return v3_pinned_web_native_interfaces_digests_cached(vroot, mut digests, '')
+}
+
+// v3_pinned_web_native_interfaces_digests_cached is v3_pinned_web_native_interfaces_digests
+// that takes the digests of the snapshot from a record in `digest_cache_dir` while the
+// files are unchanged: hashing all of its 2.4 MB took several ms of every build.
+fn v3_pinned_web_native_interfaces_digests_cached(vroot string, mut digests map[string]string, digest_cache_dir string) bool {
 	root := os.real_path(vroot)
 	mut paths := os.walk_ext(os.join_path(root, 'thirdparty', 'mbedtls', 'include'), '',
 		hidden: true
@@ -60,9 +68,11 @@ fn v3_pinned_web_native_interfaces_digests(vroot string, mut digests map[string]
 	paths << [os.join_path(root, 'vlib', 'net', 'mbedtls', 'mbedtls_helpers.h'),
 		os.join_path(root, 'vlib', 'net', 'mbedtls', 'mbedtls_threading.h')]
 	paths.sort()
+	recorded := modulecache.cached_resolved_file_digests(digest_cache_dir, 'pinned-native-interfaces',
+		paths) or { map[string]string{} }
 	mut parts := []string{cap: paths.len}
 	for path in paths {
-		digest := v3_file_sha256_hex(path) or { return false }
+		digest := recorded[path] or { v3_file_sha256_hex(path) or { return false } }
 		digests[path] = digest
 		name := path[root.len + 1..].replace('\\', '/')
 		parts << name + '\x00' + digest
@@ -119,10 +129,17 @@ fn v3_native_interface_diagnostic_flags(flags []string) []string {
 }
 
 fn v3_native_interface_closure(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs) V3NativeInputClosure {
+	return v3_native_interface_closure_cached(a, prefs, user_flags, compiler, native_inputs, '')
+}
+
+// v3_native_interface_closure_cached is v3_native_interface_closure that takes the
+// digests of the pinned interfaces from `digest_cache_dir` while they are unchanged.
+fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs, digest_cache_dir string) V3NativeInputClosure {
 	mut result := v3_native_input_closure(native_inputs)
 	if result.unassignable == '' { return result }
 	tinycc := pref.ccompiler_is_tinycc(compiler)
-	if tinycc && !v3_pinned_web_native_interfaces_digests(prefs.vroot, mut result.digests) {
+	if tinycc && !v3_pinned_web_native_interfaces_digests_cached(prefs.vroot, mut result.digests,
+		digest_cache_dir) {
 		return result
 	}
 	for paths in native_inputs.module_inputs.values() {

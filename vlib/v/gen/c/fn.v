@@ -1406,8 +1406,13 @@ fn (g &FlatGen) used_fn_contains_in_module_known(name string, module_name string
 		return true
 	}
 	if module_name.len == 0 || module_name == 'main' || module_name == 'builtin' {
+		// A spelling equal to `dfn` or `qfn` was looked up above. Here `dfn` is
+		// usually `name` itself and the C name usually `qfn`.
+		if name != dfn && name != qfn && g.used_fn_contains(name) {
+			return true
+		}
 		cfn := g.cname(name)
-		return g.used_fn_contains(name) || g.used_fn_contains(cfn)
+		return cfn != dfn && cfn != qfn && g.used_fn_contains(cfn)
 	}
 	return false
 }
@@ -17618,9 +17623,6 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if node.kind != .fn_decl || !cur_file.ends_with('.vh') {
 			continue
 		}
-		if g.cache_decl_demand && !g.cache_decl_refs[g.fn_c_name_in_module(cur_module, node.value)] {
-			continue
-		}
 		if cur_module == 'builtin' && node.value == 'u8.vbytes' {
 			continue
 		}
@@ -17633,11 +17635,15 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if !node.is_mut && (node.generic_params().len > 0 || node.value.contains('[')) {
 			continue
 		}
+		c_name := g.fn_c_name_in_module(cur_module, node.value)
+		if g.cache_decl_demand && !g.cache_decl_refs[c_name] {
+			continue
+		}
 		items << FlatFnGenItem{
 			node_id: flat.NodeId(node_idx)
 			file:    cur_file
 			module:  cur_module
-			c_name:  g.fn_c_name_in_module(cur_module, node.value)
+			c_name:  c_name
 		}
 	}
 	items.sort(a.c_name < b.c_name)
@@ -17729,6 +17735,12 @@ fn (mut g FlatGen) emit_c_runtime_declarations(required []string) {
 
 fn (mut g FlatGen) c_extern_forward_decls() {
 	if g.native_function_aliases.len > 0 { g.writeln('#define V3CACHE_NATIVE_BINDINGS 1') }
+	// Writing the declarations adds no C directive. Answer the directive scan
+	// once instead of several times for every declaration.
+	g.extern_decls_system_libc = if g.c_directives_use_system_libc() { i8(2) } else { i8(1) }
+	defer {
+		g.extern_decls_system_libc = 0
+	}
 	mut cur_module := 'main'
 	mut cur_file := ''
 	mut decls := map[string]CExternForwardDecl{}
