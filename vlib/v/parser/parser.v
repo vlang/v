@@ -7731,6 +7731,8 @@ fn eval_pkgconfig_cond(cond string) bool {
 	if !is_safe_pkgconfig_name(name) {
 		return false
 	}
+	// The module cache keys a source only by the answers its conditions asked for.
+	pref.note_pkgconfig_condition(name)
 	result := cmdexec.run_with_timeout('pkg-config', ['--exists', name], pkgconfig_probe_timeout_ms)
 	return result.exit_code == 0
 }
