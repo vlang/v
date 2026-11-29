@@ -1,0 +1,80 @@
+name: ARM64 native semantic regression diagnostic
+on:
+  pull_request:
+    paths:
+      - .github/workflows/arm64_native_semantic_diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay-arm64:
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: historical
+            revision: 2125355b9d09f42d627eea81785689356e89041b
+          - role: current
+            revision: ad243652f53beeda33d4a33167cb974e015e69bd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Replay original and identify first failing semantic predicate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          ./v self
+          git rev-parse HEAD
+          ./v version
+          fixture=vlib/v/gen/arm64/native_type_identity_test.v
+          test "$(git hash-object "$fixture")" = 9fe9af2dee562e3b1b9743aeeb6ef7fa364303dd
+          test "$(git hash-object vlib/v/types/type.v)" = daa6f142740c24386f38ec44b5596b2e2f054a16
+          test "$(git hash-object vlib/v/types/type_interner.v)" = 03741ab64e4f379f432afae3a8fb36e323ac192d
+          mkdir -p "$RUNNER_TEMP/arm64-native"
+          set +e
+          ./v -cc clang -no-memory-limit -silent "$fixture" > "$RUNNER_TEMP/arm64-native/original.log" 2>&1
+          original=$?
+          set -e
+          cat "$RUNNER_TEMP/arm64-native/original.log"
+          printf 'ORIGINAL status=%s\n' "$original"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('vlib/v/gen/arm64/native_type_identity_test.v')
+          text = p.read_text()
+          anchor = 'result := os.exec([output])'
+          assert text.count(anchor) == 1
+          text = text.replace(anchor, anchor + "\n\t\t\teprintln('NATIVE_MODE building_v=${building_v} exit=${result.exit_code}')")
+          first = """    if integer !is Primitive || boolean !is Primitive
+                  || semantic_types_equal(&integer, &boolean)
+                  || semantic_type_hash(&integer) == semantic_type_hash(&boolean) { C.exit(1) }"""
+          assert text.count(first) == 1
+          split = """    if integer !is Primitive { C.exit(21) }
+              if boolean !is Primitive { C.exit(22) }
+              if semantic_types_equal(&integer, &boolean) { C.exit(23) }
+              if semantic_type_hash(&integer) == semantic_type_hash(&boolean) { C.exit(24) }"""
+          p.write_text(text.replace(first, split))
+          PY
+          ./v fmt -w "$fixture"
+          git diff -- "$fixture" > "$RUNNER_TEMP/arm64-native/trace.diff"
+          set +e
+          ./v -cc clang -no-memory-limit -silent "$fixture" > "$RUNNER_TEMP/arm64-native/trace.log" 2>&1
+          traced=$?
+          set -e
+          cat "$RUNNER_TEMP/arm64-native/trace.log"
+          printf 'TRACED status=%s\n' "$traced"
+          git restore "$fixture"
+          test "$original" = 0 && test "$traced" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-native-${{ matrix.role }}
+          path: ${{ runner.temp }}/arm64-native
