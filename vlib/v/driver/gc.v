@@ -61,6 +61,21 @@ fn v3_gc_is_disabled(building_v bool, cross_output bool, target_os string, targe
 		|| pref.normalized_arch(target_arch.trim_space().to_lower()) != host.arch
 }
 
+// v3_gc_is_disabled_for_output is v3_gc_is_disabled for a build whose output is
+// `c_source_output` C source (`-o out.c`, `-cross` or `-os cross`) rather than an
+// executable. That C is compiled later, by the user, on the target, so the reason
+// to leave out a host collector does not apply: an explicit Boehm `-gc` mode is
+// kept, and the C compiler on the target supplies the collector. The compiler
+// itself is still built without one. The default mode still leaves the
+// collector out, so the C keeps compiling without libgc.
+fn v3_gc_is_disabled_for_output(building_v bool, cross_output bool, c_source_output bool, target_os string, target_arch string, backend string, gc_mode string) bool {
+	if !building_v && c_source_output && backend == 'c' && gc_mode.starts_with('boehm') {
+		return false
+	}
+	return v3_gc_is_disabled(building_v, cross_output, target_os, target_arch, backend,
+		gc_mode)
+}
+
 // v3_gc_cross_builds_bundled_boehm reports whether a cross build keeps Boehm
 // by compiling the bundled collector source for its target. macOS builds Linux
 // amd64 C programs with clang against the linuxroot sysroot, and the same

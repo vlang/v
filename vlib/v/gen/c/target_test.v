@@ -286,6 +286,34 @@ fn test_c_flag_existing_path_macros() {
 	]
 }
 
+fn test_cross_c_flag_keeps_the_target_path_of_missing_first_existing_paths() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_cross_c_flag_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	missing := os.join_path(dir, 'missing', 'libfoo.a')
+	other := os.join_path(dir, 'other', 'libfoo.a')
+	present := os.join_path(dir, 'libbar.a')
+	os.write_file(present, '') or { panic(err) }
+	host := pref.host_target()
+	// Paths that exist only on the target: the first one is kept for the target's link.
+	assert c_flag_args(c_cross_flag_text("\$first_existing('${missing}', '${other}')", '', ''),
+		'', '', host) == [missing]
+	assert c_flag_args(c_cross_flag_text("-L/x \$first_existing('${missing}') -lm", '', ''),
+		'', '', host) == ['-L/x', missing, '-lm']
+	// A path that exists here is still chosen the usual way.
+	assert c_cross_flag_text("\$first_existing('${missing}', '${present}')", '', '') == "\$first_existing('${missing}', '${present}')"
+	assert c_flag_args(c_cross_flag_text("\$first_existing('${missing}', '${present}')",
+		'', ''), '', '', host) == [present]
+	// `\$when_first_existing` still drops a flag whose paths are all missing.
+	assert c_cross_flag_text("\$when_first_existing('${missing}')", '', '') == "\$when_first_existing('${missing}')"
+	assert c_flag_args(c_cross_flag_text("\$when_first_existing('${missing}')", '', ''),
+		'', '', host).len == 0
+	assert c_cross_flag_text('-lgc', '', '') == '-lgc'
+}
+
 fn test_disabled_c_flag_does_not_expand_existing_path_macros() {
 	target := pref.target_from('macos', 'arm64') or { panic(err) }
 	missing := os.join_path(os.vtmp_dir(), 'v3_disabled_c_flag_missing_${os.getpid()}')
