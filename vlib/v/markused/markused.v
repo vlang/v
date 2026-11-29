@@ -3378,6 +3378,8 @@ fn test_file_module_name(a &flat.FlatAst, file_node flat.Node) string {
 fn is_test_harness_root_name(name string) bool {
 	return name.starts_with('test_')
 		|| name in ['testsuite_begin', 'testsuite_end', 'before_each', 'after_each']
+		|| name.starts_with('testsuite_begin__batch_file_')
+		|| name.starts_with('testsuite_end__batch_file_')
 }
 
 // is_trivial_literal_output_program reports whether the selected source consists

@@ -92,10 +92,12 @@ Files that need something of their own share batches only with files that need t
 same `// vtest vflags:`, `-enable-globals` (`global` in the path), a `testsuite_begin` that only
 unsets environment variables, `// vtest retry:`, or changes to environment variables or to the
 working directory that the file saves and restores (`os.getenv_opt`/`os.getwd()` and a `defer`).
-`// vtest build:` constraints that hold and `// vtest ownership` do not keep a file out. Any other
-`// vtest` directive, other suite hooks (also `before_each` and `after_each`), process state the
-file changes without restoring it, its arguments or `exit`, and a `main` test with C flags, headers
-or exported symbols run the file on its own. Globals are names like the others.
+`// vtest build:` constraints that hold, `// vtest ownership` and suite hooks do not keep a file
+out: the `testsuite_begin` and `testsuite_end` of each file of a batch run before the first and
+after the last test of that file, as when it runs alone. Any other `// vtest` directive,
+`before_each` and `after_each`, a call of a suite hook, process state the file changes without
+restoring it, its arguments or `exit`, and a `main` test with C flags, headers or exported symbols
+run the file on its own. Globals are names like the others.
 
 When a batch fails to compile or to run, its files run again one by one, so failures are reported
 as without batching. A batch holds up to 32 internal tests of a module

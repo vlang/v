@@ -93,3 +93,33 @@ fn test_test_functions_of_one_name_in_several_files_all_run() ! {
 	assert ran.output.contains('first main ran'), ran.output
 	assert ran.output.contains('second main ran'), ran.output
 }
+
+// The suite hooks of each file of a batch run before the first and after the last test of
+// that file, as when the file runs alone, also for a module's internal tests.
+fn test_suite_hooks_of_each_file_run_around_its_tests() ! {
+	root := batched_inputs_root()!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	hooks := 'fn testsuite_begin() {\n\tprintln("NAME begin")\n}\n\nfn testsuite_end() {\n\tprintln("NAME end")\n}\n\n'
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	third := os.join_path(root, 'third_test.v')
+	os.write_file(first, hooks.replace('NAME', 'first') +
+		'fn test_one() {\n\tprintln("first one")\n}\n\nfn test_two() {\n\tprintln("first two")\n}\n')!
+	os.write_file(second, 'fn test_one() {\n\tprintln("second one")\n}\n')!
+	os.write_file(third, hooks.replace('NAME', 'third') + 'fn test_one() {\n\tprintln("third one")\n}\n')!
+	env := {
+		'VFLAGS': ''
+	}
+	binary := os.join_path(root, 'batch')
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-skip-running', '-o', binary, first, second,
+		third], root, env)
+	assert built.exit_code == 0, built.output
+	ran := cmdexec.run(binary, [])
+	assert ran.exit_code == 0, ran.output
+	lines := ran.output.split_into_lines().filter(it.ends_with(' begin') || it.ends_with(' end')
+		|| it.ends_with(' one') || it.ends_with(' two'))
+	assert lines == ['first begin', 'first one', 'first two', 'first end', 'second one', 'third begin',
+		'third one', 'third end'], ran.output
+}

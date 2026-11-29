@@ -30,14 +30,17 @@ const test_batch_memory_limit_env = 'VTEST_BATCH_MEMORY_LIMIT'
 const default_test_batch_memory_limit_mib = 4096
 
 // A file that uses one of these is run on its own: test directives configure one
-// file (but see test_batch_directives_allow), suite hooks run once per binary (and
-// `before_each` and `after_each` around every test of it, also those of the other
-// files), and the rest change or depend on state of the whole process, which the
-// other tests of a batch would share. A `fn main` of a module's internal test is an
-// ordinary function of the module; one in two files collides by name.
-const test_batch_excluded_markers = ['// v test', 'fn testsuite_begin', 'fn testsuite_end',
-	'fn before_each', 'fn after_each', 'os.executable(', 'os.setenv(', 'os.unsetenv(', 'os.chdir(',
-	'os.args', 'arguments()', 'exit(']
+// file (but see test_batch_directives_allow), `before_each` and `after_each` run
+// around every test of a binary, also those of the other files, and the rest change
+// or depend on state of the whole process, which the other tests of a batch would
+// share. A `fn main` of a module's internal test is an ordinary function of the
+// module; one in two files collides by name. The suite hooks of a file of a batch run
+// before the first and after the last test of that file, as when it runs alone.
+const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_each', 'os.executable(',
+	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(']
+
+// The suite hooks that run before the first and after the last test of a file.
+const test_batch_suite_hooks = ['testsuite_begin', 'testsuite_end']
 
 // A `main` test is a program of its own. These change how all of a program is
 // compiled or linked (C flags and headers, exported symbols), so a file with one of
@@ -70,9 +73,13 @@ mut:
 // the same name in another file (`const it`, `const os`), which only shows up as
 // a word there. A test function may share its name: the compiler renames that of
 // a later file of a batch (`fn test_main()` in many files), as long as nothing in
-// that file but its declaration names it.
+// that file but its declaration names it. It renames the suite hooks of every file
+// (test_batch_candidate keeps out files that call theirs).
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 	for name in candidate.names {
+		if name in test_batch_suite_hooks {
+			continue
+		}
 		if name in batch.names && !(name.starts_with('test_')
 			&& candidate.source.count(name) == 1 && source_mentions_word(candidate.source, name)) {
 			return false
@@ -252,6 +259,10 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	if !ts.test_batch_directives_allow(source) {
 		return none
 	}
+	// The compiler renames the suite hooks of each file of a batch, which a call breaks.
+	if test_batch_suite_hooks.any(source.count(it) > 1) {
+		return none
+	}
 	mut module_name := test_file_module(source)
 	module_test := module_name !in ['', 'main']
 	if !module_test {
@@ -335,8 +346,8 @@ struct TestEnvCleanupHook {
 // test_env_cleanup_hook finds a `fn testsuite_begin` whose body only has lines like
 // `os.unsetenv('VFLAGS')`, maybe in one `if os.getenv('VFLAGS').contains('msvc') {`
 // block, and comments, in the code text `code` of the file `original`. Files with the
-// same such hook share a batch; the driver keeps the first file's hook for the binary
-// (V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS), which unsets the same variables before any test.
+// same such hook share a batch: each unsets the same variables before its tests, and
+// the change stays for the files after it.
 fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 	head := 'fn testsuite_begin() {\n'
 	start := if code.starts_with(head) {
@@ -763,8 +774,6 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		argv << abs_files
 		ts.append_message(.compile_begin, cmdexec.display(ts.vexe, argv), mtc)
 		mut env := map[string]string{}
-		// The files of a batch have the same cleanup hook or none (test_env_cleanup_hook).
-		env['V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS'] = '1'
 		if ts.compiler_jobs > 0 && ts.compiler_jobs != runtime.nr_jobs() {
 			env['VJOBS'] = ts.compiler_jobs.str()
 		}

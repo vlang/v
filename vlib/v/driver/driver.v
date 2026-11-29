@@ -2407,7 +2407,8 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		}
 		// The sysroot is a system directory: its older copies of library headers
 		// (such as gc/gc.h) must not shadow V's bundled and the project's headers.
-		return ['-target', 'x86_64-linux-gnu', '-isystem', os.join_path(linux_cross_sysroot, 'include')]
+		return ['-target', 'x86_64-linux-gnu', '-isystem',
+			os.join_path(linux_cross_sysroot, 'include')]
 	}
 	if compiler_explicit || (target.os == 'windows' && c_compiler != ''
 		&& c_compiler == v3_windows_mingw_gcc(target.arch)) {
@@ -21914,8 +21915,9 @@ fn collect_test_harness_decl_ids(a &flat.FlatAst, node &flat.Node, mut ids []fla
 // own: files of one module may each declare `fn test_main()`. A later file's test
 // function of a name that an earlier file of its module already declared is
 // renamed. A batch that fails runs again file by file, under the original names.
-// With V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS=1 (set by the runner, whose batches then
-// share one environment-only `testsuite_begin`), later copies of that hook are renamed too.
+// The suite hooks of every file get names of their own, `testsuite_begin__batch_file_N`
+// and `testsuite_end__batch_file_N`: the C test harness runs them before the first and
+// after the last test of their file, as a run of that file alone does.
 fn rename_colliding_batch_test_fns(mut a flat.FlatAst, test_files []string) {
 	mut selected := map[string]bool{}
 	for file in test_files {
@@ -21923,7 +21925,6 @@ fn rename_colliding_batch_test_fns(mut a flat.FlatAst, test_files []string) {
 	}
 	mut seen := map[string]bool{}
 	mut file_number := 0
-	shared_suite_hooks := os.getenv('V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS') == '1'
 	for file_idx in a.user_code_start .. a.nodes.len {
 		file_node := a.nodes[file_idx]
 		if !is_user_test_file_node(a, file_idx, file_node, selected) {
@@ -21939,15 +21940,8 @@ fn rename_colliding_batch_test_fns(mut a flat.FlatAst, test_files []string) {
 		collect_test_harness_decl_ids(a, &file_node, mut decl_ids)
 		for id in decl_ids {
 			name := a.nodes[int(id)].value
-			if name == 'testsuite_begin' && shared_suite_hooks {
-				// The runner batches files only with the same `testsuite_begin`, which only
-				// unsets environment variables: the first file's runs for the whole binary.
-				key := '${module_name}.${name}'
-				if key in seen {
-					a.nodes[int(id)].value = 'batch_shared_testsuite_begin_${file_number}'
-				} else {
-					seen[key] = true
-				}
+			if name in ['testsuite_begin', 'testsuite_end'] {
+				a.nodes[int(id)].value = '${name}${batch_suite_hook_suffix}${file_number}'
 				continue
 			}
 			if !name.starts_with('test_') || name.contains('.')
@@ -22013,8 +22007,13 @@ fn test_harness_fn_return_supported(ret types.Type) bool {
 	return ret is types.Void || ret is types.OptionType || ret is types.ResultType
 }
 
+// batch_suite_hook_suffix joins a suite hook of a file of a test batch to the number of
+// the file (see rename_colliding_batch_test_fns).
+const batch_suite_hook_suffix = '__batch_file_'
+
 fn is_test_harness_hook_name(name string) bool {
 	return name in ['testsuite_begin', 'testsuite_end', 'before_each', 'after_each']
+		|| name.all_before(batch_suite_hook_suffix) in ['testsuite_begin', 'testsuite_end']
 }
 
 // report_unused_declarations_of_check reports the private functions and
