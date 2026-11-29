@@ -1719,6 +1719,10 @@ fn (mut g FlatGen) gen_ownership_drop_value_inner(typ types.Type, expr string, d
 				g.writeln('${drop_cname}(${drop_arg});')
 				return
 			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in g.tc.unions {
+				return
+			}
 			packed := g.struct_decl_pack_for_name(typ.source_type_id()).len > 0
 			for field in g.tc.struct_fields_for_type(typ.source_type_id()) {
 				if g.tc.struct_field_is_shared(typ.source_type_id(), field.name) {
@@ -2000,6 +2004,10 @@ fn (g &FlatGen) ownership_type_requires_destruction(typ &types.Type, depth int) 
 			if g.ownership_struct_destructor_method(typ.source_type_id()).len > 0 {
 				return true
 			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in g.tc.unions {
+				return false
+			}
 			for field in g.tc.struct_fields_for_type(typ.source_type_id()) {
 				if g.ownership_type_requires_destruction(field.typ, depth + 1) {
 					return true
@@ -2048,6 +2056,10 @@ fn (g &FlatGen) ownership_type_needs_drop(typ &types.Type, depth int) bool {
 		types.Struct {
 			if g.ownership_struct_destructor_method(typ.source_type_id()).len > 0 {
 				return true
+			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in g.tc.unions {
+				return false
 			}
 			for field in g.tc.struct_fields_for_type(typ.source_type_id()) {
 				if g.ownership_type_needs_drop(field.typ, depth + 1) {

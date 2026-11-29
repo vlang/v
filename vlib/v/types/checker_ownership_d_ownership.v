@@ -1776,6 +1776,10 @@ fn (tc &TypeChecker) ownership_type_requires_destruction_inner(typ Type, depth i
 			if tc.ownership_type_has_explicit_drop(typ.source_type_id()) {
 				return true
 			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in tc.unions {
+				return false
+			}
 			if seen[typ.source_type_id()] {
 				return false
 			}
