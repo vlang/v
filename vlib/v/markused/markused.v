@@ -5455,6 +5455,19 @@ fn (c &CallCollector) struct_decl_info_with_imports(name_id u32, cur_module stri
 	return none
 }
 
+// assoc_inits_generic_struct reports whether the `.assoc` node `id`, a struct init that
+// copies another value (`Foo[int]{...base, x: 1}`), makes an instance of a generic struct.
+// It does not spell its type as a struct init does: its checked type names it.
+fn (c &CallCollector) assoc_inits_generic_struct(id flat.NodeId, cur_module string, imports map[string]string) bool {
+	init_type := c.tc.resolve_type(id)
+	syntax := flat.source_type_syntax(init_type.source_type_id())
+	if !syntax.generic_app_valid() {
+		return false
+	}
+	return c.generic_type_base_is_known(syntax.generic_app_base(), cur_module, imports)
+		&& c.parsed_type_uses_concrete_generics(init_type, 0)
+}
+
 fn (c &CallCollector) generic_type_base_is_known(base_id u32, cur_module string, imports map[string]string) bool {
 	if base_id in c.generic_type_bases || base_id in c.tc.struct_generic_params || base_id in c.tc.sum_generic_params {
 		return true
@@ -6475,6 +6488,10 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 		if detect_generics && !uses_generics && child.kind == .struct_init
 			&& c.generic_type_base_is_known(child.source_value_id(), cur_module, imports)
 			&& c.parsed_type_uses_concrete_generics(c.tc.resolve_type(child_id), 0) {
+			uses_generics = true
+		}
+		if detect_generics && !uses_generics && child.kind == .assoc
+			&& c.assoc_inits_generic_struct(child_id, cur_module, imports) {
 			uses_generics = true
 		}
 		match child.kind {
