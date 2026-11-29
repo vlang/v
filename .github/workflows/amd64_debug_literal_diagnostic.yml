@@ -16,6 +16,7 @@ jobs:
         ref:
           - 2e1fd9b805f491ddc23d6ffcb359cceed5c95981
           - c83f2f9b2f7c563893fc5338b3f7018348445217
+          - 5647bb04920e7282d0d8da4957fdd86aaec2d7c5
     env:
       VFLAGS: -cc gcc -cflags -fno-omit-frame-pointer
       VJOBS: 2
@@ -34,6 +35,7 @@ jobs:
           use-prebuilt: false
           symlink: false
       - name: Rebuild matching compiler and instrumented compiler
+        id: build
         shell: bash
         run: |
           set -euo pipefail
@@ -41,6 +43,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
           test "$(git hash-object vlib/v/gen/amd64/native_debug_literal_test.v)" = 9e61fae7c4e2fb2df0ed6e26732a804d2cf65ab8
           test "$(git hash-object vlib/v/gen/amd64/gen.v)" = 0682b6551e882f498e5bb3d0b91bdfb9601f1a2c
+          cp ./v ./v-setup-control
           ./v self
           ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
           ./v version
@@ -93,6 +96,32 @@ jobs:
               cmp "$out/expected" "$target.stdout" || failed=1
               grep -q print_backtrace "$target.nm.txt" || failed=1
             done
+          done
+          exit "$failed"
+      - name: Distinguish fixture-only sanitizers from an instrumented compiler
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.ref == '5647bb04920e7282d0d8da4957fdd86aaec2d7c5' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/amd64-debug-literal"
+          mkdir -p "$out"
+          # Preserve the setup-v binary and its original executable path, as used by
+          # the GCC ASan lane. The ordinary rebuilt compiler remains a separate control.
+          mv ./v ./v-rebuilt-control
+          trap 'mv -f ./v-rebuilt-control ./v' EXIT
+          cp ./v-setup-control ./v
+          ./v version
+          export ASAN_OPTIONS=detect_leaks=1
+          export LSAN_OPTIONS="max_leaks=1:print_suppressions=0:suppressions=$PWD/.github/workflows/run_sanitizers_leak.suppressions"
+          export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=$PWD/.github/workflows/run_sanitizers_undefined.suppressions"
+          fixture=vlib/v/gen/amd64/native_debug_literal_test.v
+          failed=0
+          for sanitizer in address undefined; do
+            status=0
+            ./v -cc gcc -cflags -fno-omit-frame-pointer -cflags "-fsanitize=$sanitizer" -silent "$fixture" > "$out/setup-$sanitizer-original.log" 2>&1 || status=$?
+            cat "$out/setup-$sanitizer-original.log"
+            echo "FIXTURE_ONLY_STATUS sanitizer=$sanitizer status=$status"
+            if [ "$status" != 0 ]; then failed=1; fi
           done
           exit "$failed"
       - uses: actions/upload-artifact@v4
