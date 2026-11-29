@@ -258,6 +258,37 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 	assert ts.test_units(paths) == paths
 }
 
+// Globals of `main` tests are names like the others; `before_each` and `after_each`
+// would run around the tests of every file of a batch.
+fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
+	root := batch_test_root('globals')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	files := {
+		'a_test.v': '__global a_count = 0\nfn test_a() {\n\ta_count++\n}\n'
+		'b_test.v': '__global (\n\tb_count int\n)\nfn test_b() {}\n'
+		'c_test.v': 'fn test_c() {}\n'
+		'd_test.v': '__global a_count = 1\nfn test_d() {}\n'
+		'e_test.v': 'fn after_each() {}\nfn test_e() {}\n'
+		'f_test.v': 'fn before_each() {}\nfn test_f() {}\n'
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['macos'], [])
+	}
+	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}\n${paths[2]}', paths[3], paths[4],
+		paths[5]]
+}
+
 // `v vet` gets the same options for every file of a command (see tool_units).
 fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 	root := batch_test_root('tool-units')!

@@ -30,18 +30,21 @@ const test_batch_memory_limit_env = 'VTEST_BATCH_MEMORY_LIMIT'
 const default_test_batch_memory_limit_mib = 4096
 
 // A file that uses one of these is run on its own: test directives configure one
-// file (but see test_batch_directives_allow), suite hooks run once per binary, and
-// the rest change or depend on state of the whole process, which the other tests of
-// a batch would share. A `fn main` of a module's internal test is an ordinary
-// function of the module; one in two files collides by name.
+// file (but see test_batch_directives_allow), suite hooks run once per binary (and
+// `before_each` and `after_each` around every test of it, also those of the other
+// files), and the rest change or depend on state of the whole process, which the
+// other tests of a batch would share. A `fn main` of a module's internal test is an
+// ordinary function of the module; one in two files collides by name.
 const test_batch_excluded_markers = ['// v test', 'fn testsuite_begin', 'fn testsuite_end',
-	'os.executable(', 'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(']
+	'fn before_each', 'fn after_each', 'os.executable(', 'os.setenv(', 'os.unsetenv(', 'os.chdir(',
+	'os.args', 'arguments()', 'exit(']
 
 // A `main` test is a program of its own. These change how all of a program is
-// compiled or linked (C flags and headers, exported or global symbols), so a file
-// with one of them is not built together with other programs.
-const test_batch_main_excluded_markers = ['#flag', '#include', '#pkgconfig', '@[export', '__global',
-	'@[noinit]', '@[console]', '@[windows_stdcall]']
+// compiled or linked (C flags and headers, exported symbols), so a file with one of
+// them is not built together with other programs. Globals (`__global`) are names of
+// the file like its functions: files that declare different ones share a binary.
+const test_batch_main_excluded_markers = ['#flag', '#include', '#pkgconfig', '@[export', '@[noinit]',
+	'@[console]', '@[windows_stdcall]']
 
 struct TestBatchCandidate {
 	key    string
