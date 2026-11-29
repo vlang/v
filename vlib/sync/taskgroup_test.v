@@ -143,3 +143,164 @@ fn test_taskgroup_failure_cancels_before_wait_when_channel_full() {
 	}
 	assert false, 'wait must return the first task error'
 }
+
+fn test_with_task_group_returns_ordered_results_after_early_body_return() {
+	finished := chan int{cap: 4}
+	results := sync.with_task_group[int](fn [finished] (mut group sync.TaskGroup[int]) ! {
+		for i in 0 .. 4 {
+			id := i
+			group.spawn(fn [finished, id] () !int {
+				defer { finished <- id }
+				return id * 10
+			})!
+		}
+		return
+	}) or { panic(err) }
+	assert results == [0, 10, 20, 30]
+	mut completed := []int{}
+	for _ in 0 .. 4 {
+		select {
+			id := <-finished {
+				completed << id
+			}
+			else {
+				assert false, 'the scope returned before every child finished'
+			}
+		}
+	}
+	completed.sort()
+	assert completed == [0, 1, 2, 3]
+}
+
+fn test_with_task_group_body_error_cancels_and_joins_all_children() {
+	started := chan bool{cap: 4}
+	finished := chan bool{cap: 4}
+	sync.with_task_group[int](fn [started, finished] (mut group sync.TaskGroup[int]) ! {
+		ctx := group.context()
+		for _ in 0 .. 4 {
+			group.spawn(fn [ctx, started, finished] () !int {
+				started <- true
+				// Bound this wait so a cancellation regression fails instead of hanging.
+				deadline := time.now().add(time.second)
+				for !ctx.is_cancelled() && time.now() < deadline {
+					time.sleep(time.millisecond)
+				}
+				finished <- ctx.is_cancelled()
+				ctx.check_cancelled()!
+				return 1
+			})!
+		}
+		for _ in 0 .. 4 {
+			_ := <-started
+		}
+		return error('body failed')
+	}) or {
+		assert err.msg() == 'body failed'
+		for _ in 0 .. 4 {
+			select {
+				cancelled := <-finished {
+					assert cancelled
+				}
+				else {
+					assert false, 'the failed scope returned before every child finished'
+				}
+			}
+		}
+		return
+	}
+	assert false, 'the body error must be returned after joining the children'
+}
+
+fn test_with_task_group_child_error_cancels_siblings_and_joins() {
+	finished := chan int{cap: 4}
+	sync.with_task_group[int](fn [finished] (mut group sync.TaskGroup[int]) ! {
+		ctx := group.context()
+		group.spawn(fn [finished] () !int {
+			defer { finished <- 0 }
+			return error('child failed')
+		})!
+		for i in 1 .. 4 {
+			id := i
+			group.spawn(fn [ctx, finished, id] () !int {
+				defer { finished <- id }
+				deadline := time.now().add(time.second)
+				for !ctx.is_cancelled() && time.now() < deadline {
+					time.sleep(time.millisecond)
+				}
+				ctx.check_cancelled()!
+				return error('cancellation timed out')
+			})!
+		}
+	}) or {
+		assert err.msg() == 'child failed'
+		mut completed := []int{}
+		for _ in 0 .. 4 {
+			select {
+				id := <-finished {
+					completed << id
+				}
+				else {
+					assert false, 'a child error returned before all children finished'
+				}
+			}
+		}
+		completed.sort()
+		assert completed == [0, 1, 2, 3]
+		return
+	}
+	assert false, 'the first child error must be returned'
+}
+
+fn test_with_task_group_rejects_explicit_wait_and_still_joins() {
+	finished := chan bool{cap: 3}
+	sync.with_task_group[int](fn [finished] (mut group sync.TaskGroup[int]) ! {
+		for _ in 0 .. 3 {
+			group.spawn(fn [finished] () !int {
+				finished <- true
+				return 1
+			})!
+		}
+		group.wait()!
+	}) or {
+		assert err.msg() == 'sync: TaskGroup wait is managed by with_task_group'
+		for _ in 0 .. 3 {
+			select {
+				done := <-finished {
+					assert done
+				}
+				else {
+					assert false, 'an explicit wait error must still join all children'
+				}
+			}
+		}
+		return
+	}
+	assert false, 'the helper must own the join'
+}
+
+fn test_with_task_group_empty_body() {
+	results := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {}) or {
+		panic(err)
+	}
+	assert results.len == 0
+}
+
+fn test_with_task_group_string_results_survive_the_callback() {
+	results := sync.with_task_group[string](fn (mut group sync.TaskGroup[string]) ! {
+		for i in 0 .. 3 {
+			id := i
+			group.spawn(fn [id] () !string {
+				return 'task ${id}'
+			})!
+		}
+	}) or { panic(err) }
+	assert results == ['task 0', 'task 1', 'task 2']
+}
+
+fn test_with_task_group_nil_body() {
+	sync.with_task_group[int](unsafe { nil }) or {
+		assert err.msg() == 'sync: TaskGroup nil body'
+		return
+	}
+	assert false, 'a nil body must return an error'
+}

@@ -54,6 +54,7 @@ pub fn (c &TaskContext) check_cancelled() ! {
 //
 // A TaskGroup must be used through the reference returned by new_task_group.
 // Spawning accepts a closure, matching `spawn` and `WaitGroup.go` usage.
+// Use with_task_group to join children on every normal or error return from a scope.
 @[heap]
 pub struct TaskGroup[T] {
 mut:
@@ -63,6 +64,7 @@ mut:
 	state     &TaskState
 	count     int
 	closed    bool
+	scoped    bool
 	first_err IError = none
 }
 
@@ -76,6 +78,28 @@ pub fn new_task_group[T]() &TaskGroup[T] {
 			mu: new_mutex()
 		}
 	}
+}
+
+// with_task_group runs body with a new group and joins every child before returning.
+// A normal return from body waits for the ordered results. If body returns an error,
+// the group is cancelled and joined before that error is returned, even if a child
+// also failed. Otherwise the first child error is returned after all children finish.
+// The callback may spawn tasks, get their context, or cancel the group; the helper
+// owns waiting, so calling wait on this group returns an error.
+// Cancellation is cooperative: a child that does not finish still prevents return.
+pub fn with_task_group[T](body fn (mut TaskGroup[T]) !) ![]T {
+	if body == unsafe { nil } {
+		return error('sync: TaskGroup nil body')
+	}
+	mut group := new_task_group[T]()
+	group.scoped = true
+	body(mut group) or {
+		body_err := err
+		group.cancel()
+		group.join() or {}
+		return body_err
+	}
+	return group.join()
 }
 
 // context returns the cooperative-cancellation context for this group.
@@ -142,7 +166,15 @@ pub fn (mut g TaskGroup[T]) cancel() {
 // wait may be called once; a second call is an error. When any task failed,
 // wait returns the first observed error after all tasks have finished.
 // Waiting on a group with no tasks returns an empty list.
+// Groups managed by with_task_group cannot be waited on explicitly.
 pub fn (mut g TaskGroup[T]) wait() ![]T {
+	if g.scoped {
+		return error('sync: TaskGroup wait is managed by with_task_group')
+	}
+	return g.join()
+}
+
+fn (mut g TaskGroup[T]) join() ![]T {
 	g.mu.lock()
 	if g.closed {
 		g.mu.unlock()
