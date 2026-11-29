@@ -18484,8 +18484,9 @@ fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) 
 
 // Only inspect lifetimes when a move or write would otherwise conflict. Keep the
 // loan in the branch snapshot: a sibling path may still use the same borrower.
+// A mutable loan ends the same way: its earlier uses may only read through it.
 fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.NodeId) bool {
-	if borrow.is_mut || !tc.valid_node_id(borrow.pos) || !tc.valid_node_id(pos) {
+	if !tc.valid_node_id(borrow.pos) || !tc.valid_node_id(pos) {
 		return false
 	}
 	decl := tc.a.node(borrow.pos)
@@ -18505,6 +18506,9 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 	mut current := pos
 	mut budget := 8192
 	mut in_stmt := true
+	scan := OwnershipLoanScan{
+		loan: true
+	}
 	for _ in 0 .. 128 {
 		parent_id := tc.direct_parent_id(current)
 		if !tc.valid_node_id(parent_id) || parent_id == current {
@@ -18512,25 +18516,35 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 		}
 		parent := tc.a.node(parent_id)
 		match parent.kind {
-			.fn_decl, .block, .match_branch {
-				if in_stmt && !tc.ownership_loan_uses_safe(current, lhs.value, false, false, 0, mut budget) {
+			.fn_decl, .block, .match_branch, .for_stmt, .for_in_stmt {
+				if in_stmt && !tc.ownership_loan_uses_safe(current, lhs.value, false, false, scan, 0, mut budget) {
 					return false
 				}
 				in_stmt = false
+				// A loop body is a block that runs again. Its header is not part of it.
+				is_loop := parent.kind in [.for_stmt, .for_in_stmt]
+				first := match parent.kind {
+					.for_stmt { 3 }
+					.for_in_stmt { parent.value.int() }
+					else { 0 }
+				}
 				mut passed := false
 				mut declared := false
-				for i in 0 .. parent.children_count {
+				for i in first .. parent.children_count {
 					child := tc.a.child(parent, i)
 					if child == current {
 						passed = true
 					} else if child == borrow.pos {
 						if passed { return false }
 						declared = true
-					} else if !tc.ownership_loan_uses_safe(child, lhs.value, !passed, true, 0, mut budget) {
+					} else if !tc.ownership_loan_uses_safe(child, lhs.value, !passed, true, scan, 0, mut budget) {
 						return false
 					}
 				}
-				if !passed || declared || parent.kind == .fn_decl {
+				// Without its declaration in the body, a loop's back edge makes the
+				// borrower's earlier uses live again. With it, each iteration declares
+				// a new borrower and the previous one is dead.
+				if !passed || declared || is_loop || parent.kind == .fn_decl {
 					return passed && declared
 				}
 			}
@@ -18538,7 +18552,7 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 				// The other branch bodies are unreachable here. Earlier match
 				// patterns can run even when their bodies are skipped.
 				if in_stmt || parent.children_count == 0 || tc.a.child(parent, 0) == current
-					|| !tc.ownership_loan_uses_safe(tc.a.child(parent, 0), lhs.value, false, false, 0, mut budget) {
+					|| !tc.ownership_loan_uses_safe(tc.a.child(parent, 0), lhs.value, false, false, scan, 0, mut budget) {
 					return false
 				}
 				if parent.kind == .match_stmt {
@@ -18547,7 +18561,7 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 						if branch_id == current { break }
 						branch := tc.a.node(branch_id)
 						for j in 0 .. branch.value.int() {
-							if !tc.ownership_loan_uses_safe(tc.a.child(branch, j), lhs.value, false, false, 0, mut budget) {
+							if !tc.ownership_loan_uses_safe(tc.a.child(branch, j), lhs.value, false, false, scan, 0, mut budget) {
 								return false
 							}
 						}
@@ -18568,9 +18582,23 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 	return false
 }
 
+// OwnershipLoanScan selects the rules ownership_loan_uses_safe applies.
+struct OwnershipLoanScan {
+	// loan also allows reads that produce a value holding no reference: a smartcast
+	// check, a declaration or a return of such a value, or a method call (see
+	// ownership_loan_method_call_reads). Such a value cannot keep the borrowed one.
+	loan bool
+	// In a method body scanned from a caller, expression types are not recorded, so
+	// `name_type` (the receiver's declared type) types the projections of `name`, and
+	// `returns_no_ref` holds when the method's declared result holds no reference.
+	has_name_type  bool
+	name_type      Type
+	returns_no_ref bool
+}
+
 // Before the conflict allow synchronous reads, but keep the loan for any
 // possible alias, deferred use or capture. At and after it any mention is live.
-fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read bool, inspect_method bool, depth int, mut budget int) bool {
+fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read bool, inspect_method bool, scan OwnershipLoanScan, depth int, mut budget int) bool {
 	if !tc.valid_node_id(id) { return true }
 	budget--
 	if budget < 0 || depth > 128 { return false }
@@ -18582,6 +18610,22 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 		.expr_stmt, .selector, .paren, .assert_stmt, .block, .if_expr, .match_branch, .match_stmt {}
 		.prefix { allow = read && node.op == .mul }
 		.infix { allow = read && node.op in [.eq, .ne] }
+		.is_expr { allow = read && scan.loan }
+		.decl_assign {
+			allow = read && scan.loan && node.children_count == 2 && node.value != 'static'
+				&& tc.ownership_loan_value_holds_no_reference(tc.a.child(node, 1), name, scan)
+		}
+		.return_stmt {
+			allow = read && scan.loan
+			if allow && !scan.returns_no_ref {
+				for i in 0 .. node.children_count {
+					if !tc.ownership_loan_value_holds_no_reference(tc.a.child(node, i), name, scan) {
+						allow = false
+						break
+					}
+				}
+			}
+		}
 		.assign {
 			allow = read && node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), '_')
 		}
@@ -18589,6 +18633,10 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 			allow = false
 			if read && node.children_count > 0 {
 				callee := tc.a.child_node(node, 0)
+				if scan.loan && callee.kind == .selector && callee.children_count == 1
+					&& tc.ownership_loan_method_call_reads(id, name, scan, depth, mut budget) {
+					return true
+				}
 				if callee.kind == .ident && callee.value in ['print', 'println', 'eprint', 'eprintln']
 					&& tc.ownership_call_is_builtin(id, callee.value) {
 					allow = true
@@ -18602,7 +18650,7 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 					body := tc.a.node(flat.NodeId(decl.idx))
 					if receiver.is_mut || body.is_mut || body.kind != .fn_decl { return false }
 					for i in 1 .. body.children_count {
-						if !tc.ownership_loan_uses_safe(tc.a.child(body, i), receiver.value, true, false, depth + 1, mut budget) {
+						if !tc.ownership_loan_uses_safe(tc.a.child(body, i), receiver.value, true, false, scan, depth + 1, mut budget) {
 							return false
 						}
 					}
@@ -18613,11 +18661,165 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 		else { allow = false }
 	}
 	for i in 0 .. node.children_count {
-		if !tc.ownership_loan_uses_safe(tc.a.child(node, i), name, allow, inspect_method, depth + 1, mut budget) {
+		if !tc.ownership_loan_uses_safe(tc.a.child(node, i), name, allow, inspect_method, scan, depth + 1, mut budget) {
 			return false
 		}
 	}
 	return true
+}
+
+// ownership_loan_method_call_reads reports whether the method call `id` only reads
+// through `name`. An argument that mentions `name` must hold no reference and must not
+// be `mut`, so the callee cannot keep it. A receiver that may hold a reference must be
+// the local itself, passed to an immutable receiver whose method body only reads it
+// and returns no reference taken from it. The parent checks the call's own value.
+fn (tc &TypeChecker) ownership_loan_method_call_reads(id flat.NodeId, name string, scan OwnershipLoanScan, depth int, mut budget int) bool {
+	node := tc.a.node(id)
+	callee := tc.a.child_node(node, 0)
+	for i in 1 .. node.children_count {
+		arg_id := tc.a.child(node, i)
+		if !tc.ownership_expr_mentions_name(arg_id, name) {
+			continue
+		}
+		if tc.a.node(arg_id).is_mut || !tc.ownership_loan_value_holds_no_reference(arg_id, name, scan)
+			|| !tc.ownership_loan_uses_safe(arg_id, name, true, false, scan, depth + 1, mut budget) {
+			return false
+		}
+	}
+	receiver_id := tc.a.child(callee, 0)
+	if !tc.ownership_expr_mentions_name(receiver_id, name) {
+		return true
+	}
+	if tc.ownership_loan_value_holds_no_reference(receiver_id, name, scan) {
+		return tc.ownership_loan_uses_safe(receiver_id, name, true, false, scan, depth + 1, mut budget)
+	}
+	if !tc.ownership_expr_names_local(receiver_id, name) || depth > 32 {
+		return false
+	}
+	method := tc.resolved_call_name(id) or { return false }
+	decl := tc.visible_mutation_fn_decl(method, tc.cur_module) or { return false }
+	receiver := tc.visible_mutation_fn_param(decl, 0) or { return false }
+	body := tc.a.node(flat.NodeId(decl.idx))
+	params := tc.fn_param_types[method] or { return false }
+	if receiver.is_mut || body.is_mut || body.kind != .fn_decl
+		|| params.len == 0 {
+		return false
+	}
+	mut returns_no_ref := false
+	if result := tc.fn_ret_types[method] {
+		mut seen := map[u32]bool{}
+		returns_no_ref = !tc.ownership_type_may_hold_reference(result, mut seen)
+	}
+	body_scan := OwnershipLoanScan{
+		loan:           true
+		has_name_type:  true
+		name_type:      params[0]
+		returns_no_ref: returns_no_ref
+	}
+	for i in 1 .. body.children_count {
+		if !tc.ownership_loan_uses_safe(tc.a.child(body, i), receiver.value, true, false, body_scan, depth + 1, mut budget) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_loan_value_holds_no_reference reports whether the value of expression `id`
+// has a type that cannot hold a reference. A literal holds none.
+fn (tc &TypeChecker) ownership_loan_value_holds_no_reference(id flat.NodeId, name string, scan OwnershipLoanScan) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind in [.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal] {
+		return true
+	}
+	mut typ := Type(void_)
+	if t := tc.expr_type(id) {
+		typ = t
+	} else if scan.has_name_type {
+		typ = tc.ownership_loan_projection_type(id, name, scan.name_type) or { return false }
+	} else {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	return !tc.ownership_type_may_hold_reference(typ, mut seen)
+}
+
+// ownership_loan_projection_type returns the type of a field chain rooted at `name`,
+// whose type is `name_type`, reading the fields through references.
+fn (tc &TypeChecker) ownership_loan_projection_type(id flat.NodeId, name string, name_type Type) ?Type {
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind == .ident && node.value == name {
+		return name_type
+	}
+	if node.kind != .selector || node.children_count != 1 {
+		return none
+	}
+	mut base := unalias_type(tc.ownership_loan_projection_type(tc.a.child(node, 0), name,
+		name_type)?)
+	if base is Pointer {
+		base = unalias_type(*base.base_type)
+	}
+	if base is Struct {
+		field_type := tc.struct_field_type_name(base.source_type_id(), node.value)?
+		return *tc.parse_type(field_type)
+	}
+	if node.value == 'len' && (base is String || base is Array || base is Map) {
+		return Type(int_)
+	}
+	return none
+}
+
+// ownership_type_may_hold_reference reports whether a value of `typ` may hold a
+// reference: a pointer, or an interface, sum type, function or channel, which can all
+// carry one, or a container or struct (including private fields) with one inside.
+fn (tc &TypeChecker) ownership_type_may_hold_reference(typ Type, mut seen map[u32]bool) bool {
+	clean := unalias_type(typ)
+	match clean {
+		Void, Primitive, String, Char, Rune, ISize, USize, Nil, None, Enum {
+			return false
+		}
+		Array {
+			return tc.ownership_type_may_hold_reference(*clean.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_type_may_hold_reference(*clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_type_may_hold_reference(*clean.key_type, mut seen)
+				|| tc.ownership_type_may_hold_reference(*clean.value_type, mut seen)
+		}
+		OptionType {
+			return tc.ownership_type_may_hold_reference(*clean.base_type, mut seen)
+		}
+		ResultType {
+			return tc.ownership_type_may_hold_reference(*clean.base_type, mut seen)
+		}
+		MultiReturn {
+			for t in clean.types {
+				if tc.ownership_type_may_hold_reference(t, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		Struct {
+			if seen[clean.name_id] {
+				return false
+			}
+			seen[clean.name_id] = true
+			for field in tc.struct_fields_for_init(clean.source_type_id()) {
+				if tc.ownership_type_may_hold_reference(field.typ, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return true
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_storage_participates(name string) bool {
