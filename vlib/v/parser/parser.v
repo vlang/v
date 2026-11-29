@@ -7731,6 +7731,8 @@ fn eval_pkgconfig_cond(cond string) bool {
 	if !is_safe_pkgconfig_name(name) {
 		return false
 	}
+	// The module cache keys a source only by the answers its conditions asked for.
+	pref.note_pkgconfig_condition(name)
 	result := cmdexec.run_with_timeout('pkg-config', ['--exists', name], pkgconfig_probe_timeout_ms)
 	return result.exit_code == 0
 }
@@ -15144,14 +15146,14 @@ fn (mut p Parser) string_literal() flat.NodeId {
 	p.next()
 	if p.tok != .str_dollar {
 		if p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
-                        first_adjacent_pos := p.tok_pos
-                        mut last_adjacent_end := p.tok_end
-                        for p.tok == .string {
-                                last_adjacent_end = p.tok_end
-                                p.next()
+			first_adjacent_pos := p.tok_pos
+			mut last_adjacent_end := p.tok_end
+			for p.tok == .string {
+				last_adjacent_end = p.tok_end
+				p.next()
 			}
-                        p.record_diagnostic_span('adjacent string literals are not concatenated, use `+` to join strings, e.g. \'a\' + \'b\'', first_adjacent_pos, last_adjacent_end)
-                }
+			p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
+		}
 		val := strip_quotes(lit)
 		return p.add_node(flat.Node{
 			kind:  .string_literal
@@ -15258,15 +15260,14 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 	}
 
 	if !recovered_missing_rcbr && p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
-               first_adjacent_pos := p.tok_pos
-               mut last_adjacent_end := p.tok_end
-               for p.tok == .string {
-                       last_adjacent_end = p.tok_end
-                       p.next()
-               }
-               p.record_diagnostic_span('adjacent string literals are not concatenated, use `+` to join strings, e.g. \'a\' + \'b\'', first_adjacent_pos, last_adjacent_end)
-       }
-
+		first_adjacent_pos := p.tok_pos
+		mut last_adjacent_end := p.tok_end
+		for p.tok == .string {
+			last_adjacent_end = p.tok_end
+			p.next()
+		}
+		p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
+	}
 
 	start := p.copy_pending_children(mark)
 	return p.add_node(flat.Node{
