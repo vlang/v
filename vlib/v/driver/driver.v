@@ -10766,8 +10766,9 @@ pub fn run(args []string) {
 		// v/compiler_errors_test.v predates `-checker-fixture` and invokes every
 		// adjacent `.vv`/`.out` or module-directory fixture directly. Keep those
 		// subprocesses on the same stable diagnostic path as the V3 fixture runner.
+		// They use the module cache like it: a diagnostic about a cached declaration
+		// names its source (errors.cached_header_origin).
 		is_checker_fixture = true
-		no_cache = true
 	}
 	mut current_no_parallel := no_parallel
 	$if macos && !cross ? {

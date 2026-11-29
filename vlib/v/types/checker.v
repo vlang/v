@@ -21628,7 +21628,11 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 		previous_node := tc.a.node(previous_id)
 		mut previous_is_builtin := false
 		if previous_file := tc.a.source_files[previous_node.pos.id] {
-			previous_is_builtin = previous_file.name.replace('\\', '/').contains('vlib/builtin/')
+			// A module read from its cache header is declared in the sources of the header.
+			previous_sources := tc.a.cached_header_module_sources[previous_file.name] or {
+				[previous_file.name]
+			}
+			previous_is_builtin = previous_sources.any(it.replace('\\', '/').contains('vlib/builtin/'))
 		}
 		previous_pos := if previous_is_builtin {
 			tc.type_declaration_name_pos(previous_id)
