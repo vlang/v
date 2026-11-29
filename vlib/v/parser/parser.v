@@ -4024,8 +4024,8 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 		mut method_generic_params := []string{}
 		method_generic_start := p.tok_pos
-		if p.tok == .lsbr && p.peek() in [.name, .xor] {
-			if p.peek() == .xor {
+		if p.tok == .lsbr && p.peek() in [.name, .lifetime] {
+			if p.peek() == .lifetime {
 				// Compiler parsing erases interface method lifetimes; formatter parsing keeps
 				// their source-facing generic parameter spelling.
 				lifetime_params := p.parse_generic_param_names()
@@ -8188,12 +8188,15 @@ fn (mut p Parser) parse_generic_params() ([]string, []u32) {
 		} else if depth == 1 {
 			if p.tok == .comma {
 				expect_name = true
-			} else if expect_name && p.tok == .xor && p.peek() == .name {
-				p.next()
+			} else if expect_name && p.tok == .lifetime {
 				if p.prefs.is_fmt {
-					names << '^${p.lit}'
+					names << p.lit
 					constraints << u32(0)
 				}
+				expect_name = false
+			} else if expect_name && p.tok == .xor {
+				p.record_diagnostic_span("lifetime parameters use apostrophes (for example 'a), not ^", p.tok_pos,
+					p.tok_end)
 				expect_name = false
 			} else if expect_name && p.tok == .name {
 				name := p.lit
@@ -14731,6 +14734,16 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
 }
 
 fn (mut p Parser) index_part_expr() flat.NodeId {
+	if p.tok == .lifetime {
+		start := p.span_start()
+		name := p.lit
+		p.next()
+		return p.add_node(flat.Node{
+			kind:         .ident
+			source_value: flat.source_type_id(name)
+			pos:          p.span_to(start)
+		})
+	}
 	// A generic call is initially parsed through the same bracket path as an index.
 	// Preserve type-only heads as a single type expression so `f[fn (int) int]()`
 	// does not turn the function signature into a body-less anonymous function.
@@ -14942,7 +14955,7 @@ fn (p &Parser) type_expr_is_lifetime_arg(id flat.NodeId) bool {
 		return false
 	}
 	node := p.a.nodes[int(id)]
-	return node.kind == .prefix && node.op == .xor && node.children_count == 1
+	return node.kind == .ident && is_named_lifetime_spelling(node.value_text())
 }
 
 fn (p &Parser) type_expr_name(id flat.NodeId) u32 {
@@ -17568,8 +17581,11 @@ fn generic_struct_init_suffix_arg_can_be_type(arg string) bool {
 		return false
 	}
 	first := clean[0]
+	if is_named_lifetime_spelling(clean) {
+		return true
+	}
 	if (first >= `A` && first <= `Z`) || first == `&` || first == `?` || first == `!`
-		|| first == `[` || first == `(` || first == `^` {
+		|| first == `[` || first == `(` {
 		return true
 	}
 	if clean == 'fn' || clean.starts_with('fn ') || clean.starts_with('fn(') {
@@ -17588,6 +17604,11 @@ fn generic_struct_init_suffix_arg_can_be_type(arg string) bool {
 		return after_dot.len > 0 && after_dot[0] >= `A` && after_dot[0] <= `Z`
 	}
 	return false
+}
+
+fn is_named_lifetime_spelling(name string) bool {
+	return name.len > 1 && name[0] == `\'` && (name[1].is_letter() || name[1] == `_`)
+		&& generic_suffix_first_ident(name[1..]).len == name.len - 1
 }
 
 fn generic_suffix_first_ident(s string) string {
@@ -17773,6 +17794,7 @@ fn (p &Parser) shared_token_gap_has_line_boundary() bool {
 
 fn token_can_start_type_name(tok token.Token) bool {
 	return tok == .name || tok == .amp || tok == .and || tok == .question || tok == .not || tok == .lsbr
+		|| tok == .lifetime
 		|| tok == .lpar || tok == .key_fn || tok == .key_struct || tok == .ellipsis
 		|| tok == .key_mut || tok == .key_shared || tok == .key_atomic || tok == .key_typeof
 }
@@ -17849,15 +17871,11 @@ fn (mut p Parser) record_variadic_modifier_diagnostic(typ string, end int) {
 }
 
 fn (mut p Parser) consume_lifetime_type_param() string {
-	if p.tok != .xor {
+	if p.tok != .lifetime {
 		return ''
 	}
-	mut lifetime := '^'
+	lifetime := p.lit
 	p.next()
-	if p.tok == .name {
-		lifetime += p.lit
-		p.next()
-	}
 	return lifetime
 }
 
@@ -17885,7 +17903,7 @@ fn (mut p Parser) parse_type_generic_suffix() string {
 		}
 	}
 	pk := p.peek()
-	if !token_can_start_type_name(pk) && pk !in [.and, .xor] {
+	if !token_can_start_type_name(pk) && pk !in [.and, .lifetime] {
 		return ''
 	}
 	p.next() // skip [
@@ -18006,7 +18024,7 @@ fn (mut p Parser) parse_type_name() u32 {
 }
 
 fn (mut p Parser) parse_type_name_bytes() string {
-	// Lifetime annotation `^a` has no runtime representation. Compiler parsing erases it;
+	// Lifetime annotation `'a` has no runtime representation. Compiler parsing erases it;
 	// formatter parsing retains it while consuming the same tokens.
 	lifetime := p.consume_lifetime_type_param()
 	if lifetime.len > 0 {
@@ -19691,8 +19709,7 @@ fn (p &Parser) type_expr_name_bytes(id flat.NodeId) string {
 				child_id := p.a.child(&node, i)
 				if p.type_expr_is_lifetime_arg(child_id) {
 					if p.prefs.is_fmt {
-						lifetime_node := p.a.child_node(p.a.node(child_id), 0)
-						args << '^${lifetime_node.value_text()}'
+						args << p.a.node(child_id).value_text()
 					}
 					continue
 				}

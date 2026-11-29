@@ -320,3 +320,31 @@ fn test_line_directives_are_recorded_only_when_enabled() {
 		}
 	}
 }
+
+fn test_named_lifetimes_and_quoted_strings() {
+	source := "fn (buffer &'a Buffer) read['a, 'b, T]() &'a T { return &buffer.value }\n"
+		+ "fn (mut buffer 'long Buffer) write['long]() {}\n"
+		+ "m['a']; m['a, b']; m['a]']; m['hello world']; m['a,\n b']; x ^ y; x ^= y\n"
+	mut files := token.FileSet.new()
+	mut file := files.add_file('lifetime.v', source.len)
+	file.index_lines(source)
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
+	scanner.init(file, source)
+	mut lifetimes := []string{}
+	mut literals := []string{}
+	mut ops := []token.Token{}
+	for {
+		tok := scanner.scan()
+		match tok {
+			.lifetime { lifetimes << scanner.lit }
+			.string { literals << scanner.lit }
+			.xor, .xor_assign { ops << tok }
+			.eof { break }
+			else {}
+		}
+	}
+	assert scanner.diagnostics.len == 0
+	assert lifetimes == ["'a", "'a", "'b", "'a", "'long", "'long"]
+	assert literals == ["'a'", "'a, b'", "'a]'", "'hello world'", "'a,\n b'"]
+	assert ops == [token.Token.xor, .xor_assign]
+}

@@ -501,6 +501,14 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		return tok
 	} else if c == `'` || c == `"` {
+		if c == `'` {
+			if end := s.lifetime_name_end() {
+				s.offset = end
+				s.lit = s.source_lit(s.pos, end)
+				s.insert_semi = true
+				return .lifetime
+			}
+		}
 		s.offset++
 		nested_interpolation := s.in_str_inter && !s.skip_interpolation
 		if nested_interpolation {
@@ -777,6 +785,123 @@ pub fn (mut s Scanner) scan() token.Token {
 			return .unknown
 		}
 	}
+}
+
+// lifetime_name_end recognizes a named lifetime at a reference or generic
+// argument boundary. A closing quote immediately after the name is a string.
+// Raw, C and JS-prefixed literals are handled before this branch of scan.
+fn (s &Scanner) lifetime_name_end() ?int {
+	src := s.src
+	start := s.offset
+	mut end := start + 1
+	if end >= src.len || !(src[end].is_letter() || src[end] == `_`) {
+		return none
+	}
+	for end < src.len && identifier_tail_bytes[src[end]] {
+		end++
+	}
+	if end < src.len && src[end] == `'` {
+		return none
+	}
+	mut left := start - 1
+	for left >= 0 && src[left].is_space() {
+		left--
+	}
+	if left < 0 {
+		return none
+	}
+	mut right := end
+	for right < src.len && src[right].is_space() {
+		right++
+	}
+	if right >= src.len {
+		return none
+	}
+	generic := src[left] in [`[`, `,`] && src[right] in [`,`, `]`]
+		&& s.lifetime_inside_generic_suffix(left)
+	reference := right > end && (src[right].is_letter() || src[right] in [`_`, `[`, `&`, `?`, `!`, `(`])
+		&& (src[left] == `&` || s.lifetime_after_mut_parameter(left))
+	if !generic && !reference {
+		return none
+	}
+	// Preserve closed strings such as m['a, b'] and m['a]']. The next
+	// apostrophe in a signature can instead start another lifetime.
+	mut cursor := end
+	mut closed_suffix := false
+	for cursor < src.len {
+		c := src[cursor]
+		if c == `'` {
+			if cursor + 1 < src.len && src[cursor + 1] == `'` {
+				return end
+			}
+			mut next := cursor + 1
+			for next < src.len && identifier_tail_bytes[src[next]] {
+				next++
+			}
+			if next > cursor + 1 && src[cursor + 1..next] !in ['in', 'is', 'as', 'or'] {
+				return end
+			}
+			return none
+		}
+		if c == `\\` || c == `$` {
+			return none
+		}
+		if c == `]` {
+			closed_suffix = true
+		}
+		if c == `\n` && (!generic || closed_suffix) {
+			return end
+		}
+		cursor++
+	}
+	return end
+}
+
+// Find the opening bracket of a generic suffix rather than a standalone
+// array literal. A comma can follow another (possibly nested) type argument.
+fn (s &Scanner) lifetime_inside_generic_suffix(left int) bool {
+	mut depth := 0
+	mut i := left
+	for i >= 0 {
+		c := s.src[i]
+		if c == `]` {
+			depth++
+		} else if c == `[` {
+			if depth == 0 {
+				mut prev := i - 1
+				for prev >= 0 && s.src[prev] in [` `, `\t`] {
+					prev--
+				}
+				return prev >= 0 && (identifier_tail_bytes[s.src[prev]] || s.src[prev] == `]`)
+			}
+			depth--
+		} else if depth == 0 && c in [`{`, `}`, `;`] {
+			return false
+		}
+		i--
+	}
+	return false
+}
+
+fn (s &Scanner) lifetime_after_mut_parameter(left int) bool {
+	mut i := left
+	for i >= 0 && identifier_tail_bytes[s.src[i]] {
+		i--
+	}
+	if s.src[i + 1..left + 1] == 'mut' {
+		return true
+	}
+	if i == left {
+		return false
+	}
+	for i >= 0 && s.src[i].is_space() {
+		i--
+	}
+	end := i + 1
+	for i >= 0 && identifier_tail_bytes[s.src[i]] {
+		i--
+	}
+	return s.src[i + 1..end] == 'mut'
 }
 
 @[direct_array_access]
