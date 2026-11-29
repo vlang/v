@@ -85,3 +85,92 @@ jobs:
           ./v -cc "$cc" -silent vlib/v/gen/c/unreferenced_c_struct_test.v || failed=1
           git diff --exit-code
           exit "$failed"
+
+  prebuilt-replay:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    env:
+      VFLAGS: -cc clang
+      VJOBS: 3
+      VTEST_SELF_SHARD_INDEX: 0
+      VTEST_SELF_SHARD_COUNT: 5
+      VTEST_FAIL_FAST: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 2e1fd9b805f491ddc23d6ffcb359cceed5c95981
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Retain locally optimized compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp ./v "$RUNNER_TEMP/local-optimized-v"
+          shasum -a 256 ./v
+          ./v version
+      - uses: actions/download-artifact@v8
+        with:
+          name: vprod-macos-arm64-2e1fd9b805f491ddc23d6ffcb359cceed5c95981
+          path: ${{ runner.temp }}/original-compiler
+          run-id: 46226494966
+          github-token: ${{ github.token }}
+      - name: Replay the actual published compiler and source-built control
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = 2e1fd9b805f491ddc23d6ffcb359cceed5c95981
+          fixture=vlib/v/tests/interfaces/interface_uninitialized_field_str_test.v
+          test "$(git hash-object "$fixture")" = 73a98ecd05d6aa04722cdfc8388c83eadcb00eff
+          asset="$RUNNER_TEMP/original-compiler/2e1fd9b805f491ddc23d6ffcb359cceed5c95981-macos-arm64"
+          V_CI_PREBUILT="$asset" V_CI_SOURCE_BUILD=0 sh .github/workflows/prepare_v.sh
+          shasum -a 256 ./v "$asset"
+          cmp ./v "$asset"
+          root="$RUNNER_TEMP/interface-gc-prebuilt"
+          mkdir -p "$root"
+          failed=0
+          trap 'cp "$RUNNER_TEMP/local-optimized-v" ./v' EXIT
+          for role in prebuilt local; do
+            if [ "$role" = local ]; then cp "$RUNNER_TEMP/local-optimized-v" ./v; fi
+            ./v version
+            shasum -a 256 ./v
+            for iteration in 1 2 3 4 5; do
+              rc=0
+              ./v -cc clang -no-memory-limit -silent "$fixture" > "$root/$role-$iteration.log" 2>&1 || rc=$?
+              cat "$root/$role-$iteration.log"
+              echo "ORIGINAL $role $iteration STATUS=$rc"
+              if [ "$rc" != 0 ]; then failed=1; fi
+            done
+            rc=0
+            ./v -cc clang -no-memory-limit -o "$root/$role.c" "$fixture" > "$root/$role-generation.log" 2>&1 || rc=$?
+            cat "$root/$role-generation.log"
+            echo "GENERATION $role STATUS=$rc"
+            if [ "$rc" != 0 ]; then failed=1; fi
+            if [ -f "$root/$role.c" ]; then
+              grep -n 'GC_stack_base' "$root/$role.c" || true
+            fi
+            if [ "$role" = prebuilt ]; then
+              rc=0
+              ./v -no-memory-limit -silent test-self vlib > "$root/prebuilt-shard.log" 2>&1 || rc=$?
+              tail -n 100 "$root/prebuilt-shard.log"
+              echo "ORIGINAL_SHARD_STATUS=$rc"
+              if [ "$rc" != 0 ]; then failed=1; fi
+            fi
+          done
+          git diff --exit-code
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: interface-gc-prebuilt-${{ matrix.runner }}
+          path: ${{ runner.temp }}/interface-gc-prebuilt/
