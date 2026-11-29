@@ -24,6 +24,38 @@ Function channels support explicit capacities and default initialization in stru
 and globals. Arrays of channels can use an explicit `init` expression to initialize
 each channel. A received function value can be called normally.
 
+## Task groups
+
+Use `with_task_group[T](body)` for a scope that joins every spawned task before
+returning, including when `body` returns early or propagates an error:
+
+```v
+import sync
+
+results := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {
+	for i in 0 .. 4 {
+		id := i
+		group.spawn(fn [id] () !int {
+			return id * 10
+		})!
+	}
+})!
+assert results == [0, 10, 20, 30]
+```
+
+Results follow submission order. A child error cancels the group; the first child
+error is returned after all tasks finish. If the body returns an error, the helper
+cancels and joins the tasks before returning the body error, which takes precedence
+over child errors. The helper owns waiting, so `wait()` on its group returns an error.
+
+Tasks can use `ctx := group.context()` and `ctx.check_cancelled()!` to cooperate
+with cancellation. A task that ignores cancellation must still finish before the
+helper returns. Neither cancellation nor normal scope completion forcibly stops it.
+
+`new_task_group[T]()` exposes manual lifetime management: spawn tasks and call `wait()`
+once, including on early and error return paths. Dropping the group or calling `cancel()`
+does not join its tasks. Spawning after `wait()` starts or calling it twice returns an error.
+
 ## Barrier
 
 `new_barrier(n)` creates a reusable rendezvous for a positive, fixed number of
