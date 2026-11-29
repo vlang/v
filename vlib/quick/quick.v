@@ -17,6 +17,8 @@ pub fn new_rng(seed u64) Rng {
 	return Rng{ state: s }
 }
 
+// next_u64 returns the next deterministic value, with xorshift64*'s wrapping product.
+@[ignore_overflow]
 pub fn (mut r Rng) next_u64() u64 {
 	mut x := r.state
 	x ^= x >> 12
@@ -27,11 +29,13 @@ pub fn (mut r Rng) next_u64() u64 {
 }
 
 // next_int_range returns an integer in [lo, hi), or lo when hi <= lo.
+@[ignore_overflow]
 pub fn (mut r Rng) next_int_range(lo int, hi int) int {
 	if hi <= lo {
 		return lo
 	}
-	// The span and offset can exceed max_int.
+	// The span and offset can exceed max_int. Unsigned subtraction and addition
+	// intentionally wrap when an endpoint is negative, including in checked builds.
 	span := u64(hi) - u64(lo)
 	offset := r.next_u64() % span
 	return int(u64(lo) + offset)
