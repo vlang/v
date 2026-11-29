@@ -6651,30 +6651,42 @@ rlock m {
 
 ### Structured Concurrency with TaskGroup
 
-`sync.TaskGroup` runs a set of closures concurrently and joins them all.
-`wait` returns the results in submission order, regardless of completion
-order. The first child error cancels the group; `wait` reports that error
-after every child has finished:
+`sync.with_task_group` runs a callback that spawns concurrent tasks and joins
+every task before returning. Results follow submission order, regardless of
+completion order. Returning early from the callback still joins its tasks:
 
 ```v
 import sync
 
 fn main() {
-	mut group := sync.new_task_group[int]()
-	for i in 0 .. 4 {
-		id := i
-		group.spawn(fn [id] () !int {
-			return id * 10
-		})!
-	}
-	println(group.wait()!) // [0, 10, 20, 30]
+	results := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {
+		for i in 0 .. 4 {
+			id := i
+			group.spawn(fn [id] () !int {
+				return id * 10
+			})!
+		}
+	})!
+	println(results) // [0, 10, 20, 30]
 }
 ```
 
-A group is single-use: spawning after `wait` has started and waiting twice
-both return errors. Tasks observe cancellation through the group's
-`TaskContext` (`ctx := group.context()`, then `ctx.check_cancelled()!`),
-which is also cancelled automatically on the first child error.
+If the callback returns an error, the helper cancels the group, waits for
+every task to finish, and returns the callback error. That error takes
+precedence over child errors. Otherwise the first child error cancels the
+group and is returned after all tasks finish. The helper owns joining;
+calling `group.wait()` from its callback or tasks returns an error.
+
+Tasks observe cancellation through the group's `TaskContext`
+(`ctx := group.context()`, then `ctx.check_cancelled()!`). Cancellation is
+cooperative: tasks must finish or check their context for the scope to
+return. A scope does not interrupt a task that ignores cancellation.
+
+For manual lifetime management, `sync.new_task_group[T]()` creates a group
+whose owner must call `wait()` on every normal or error return path after
+spawning tasks. Dropping a group or calling `cancel()` alone does not join
+its tasks. A manual group is single-use: spawning after `wait` has started
+and waiting twice both return errors.
 
 ### Difference Between Channels and Shared Objects
 
