@@ -1,0 +1,87 @@
+name: Interface GC layout diagnostic
+on:
+  pull_request:
+    paths:
+      - .github/workflows/interface_gc_layout_diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+        revision: [2e1fd9b805f491ddc23d6ffcb359cceed5c95981, d73e74dca46f708c51e419ea99560af4c0e6de64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        if: runner.os == 'Linux'
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Replay original and isolate generated interface stringification
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          ./v self
+          ./v version
+          fixture=vlib/v/tests/interfaces/interface_uninitialized_field_str_test.v
+          test "$(git hash-object "$fixture")" = 73a98ecd05d6aa04722cdfc8388c83eadcb00eff
+          test "$(git hash-object vlib/v/gen/c/struct.v)" = 8573baa5856a882479b71eb3992da050f8051cfa
+          test "$(git hash-object vlib/v/gen/c/interface.v)" = 1f5701215fa985c3abd1f8f9cae443a0dd5b14fa
+          cc=gcc
+          flags=()
+          if [ "$(uname -s)" = Darwin ]; then
+            cc=clang
+            flags=(-no-memory-limit)
+          fi
+          failed=0
+          ./v -cc "$cc" "${flags[@]}" -silent "$fixture" || failed=1
+          echo "ORIGINAL_STATUS=$failed"
+          root=$(mktemp -d)
+          cat > "$root/reduced.v" <<'VEOF'
+          interface Boo {}
+          struct Foo {
+              boo Boo
+          }
+          fn main() {
+              assert '${Foo{}.boo}' == 'nil'
+          }
+          VEOF
+          ./v fmt -w "$root/reduced.v"
+          for gc in boehm none; do
+            for mode in default serial; do
+              jobs=3
+              if [ "$mode" = serial ]; then jobs=1; fi
+              output="$root/$gc-$mode.c"
+              gen_status=0
+              VJOBS="$jobs" ./v -cc "$cc" -gc "$gc" -nocache -o "$output" "$root/reduced.v" || gen_status=$?
+              echo "GC=$gc MODE=$mode GENERATION_STATUS=$gen_status"
+              if [ "$gen_status" = 0 ]; then
+                python3 - "$output" <<'PY'
+          import pathlib, sys
+          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+          for i, line in enumerate(lines):
+              if 'GC_stack_base' in line or ('__struct_str_' in line and 'mem_base' in line):
+                  print(f'{i + 1}: {line[:1000]}')
+          PY
+              fi
+              runtime_status=0
+              VJOBS="$jobs" ./v -cc "$cc" -gc "$gc" -nocache run "$root/reduced.v" || runtime_status=$?
+              echo "GC=$gc MODE=$mode REDUCED_STATUS=$runtime_status"
+              if [ "$gen_status" != 0 ] || [ "$runtime_status" != 0 ]; then failed=1; fi
+            done
+          done
+          ./v -cc "$cc" -silent vlib/v/gen/c/unreferenced_c_struct_test.v || failed=1
+          git diff --exit-code
+          exit "$failed"
