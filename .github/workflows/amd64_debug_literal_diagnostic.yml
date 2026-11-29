@@ -1,0 +1,102 @@
+name: AMD64 debug literal fault localization
+on:
+  pull_request:
+    paths:
+      - .github/workflows/amd64_debug_literal_diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        ref:
+          - 2e1fd9b805f491ddc23d6ffcb359cceed5c95981
+          - c83f2f9b2f7c563893fc5338b3f7018348445217
+    env:
+      VFLAGS: -cc gcc -cflags -fno-omit-frame-pointer
+      VJOBS: 2
+      VTEST_FAIL_FAST: 1
+      VNATIVE_SKIP_LIBC_VV: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Rebuild matching compiler and instrumented compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
+          test "$(git hash-object vlib/v/gen/amd64/native_debug_literal_test.v)" = 9e61fae7c4e2fb2df0ed6e26732a804d2cf65ab8
+          test "$(git hash-object vlib/v/gen/amd64/gen.v)" = 0682b6551e882f498e5bb3d0b91bdfb9601f1a2c
+          ./v self
+          ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
+          ./v version
+          ./v2 version
+          gcc --version
+          command -v gdb || echo "GDB unavailable; retain executable and disassembly"
+      - name: Original regression and separate default and production executable controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=$PWD/.github/workflows/run_sanitizers_undefined.suppressions"
+          out="$RUNNER_TEMP/amd64-debug-literal"
+          mkdir -p "$out"
+          printf 'Hello, World!\n' > "$out/expected"
+          failed=0
+          for compiler in v2 v; do
+            flags=()
+            if [ "$compiler" = v2 ]; then
+              flags=(-cflags -fsanitize=undefined)
+            fi
+            status=0
+            "./$compiler" -cc gcc -cflags -fno-omit-frame-pointer "${flags[@]}" -silent vlib/v/gen/amd64/native_debug_literal_test.v > "$out/$compiler-original.log" 2>&1 || status=$?
+            cat "$out/$compiler-original.log"
+            echo "ORIGINAL_STATUS compiler=$compiler status=$status"
+            if [ "$status" != 0 ]; then failed=1; fi
+            for mode in default prod; do
+              prod=()
+              if [ "$mode" = prod ]; then prod=(-prod); fi
+              target="$out/$compiler-$mode"
+              status=0
+              "./$compiler" -g -b amd64 -o "$target" "${prod[@]}" "$PWD/examples/hello_world.v" > "$target.compile.log" 2>&1 || status=$?
+              cat "$target.compile.log"
+              echo "COMPILE_STATUS compiler=$compiler mode=$mode status=$status"
+              if [ "$status" != 0 ]; then failed=1; continue; fi
+              file "$target"
+              readelf -W -a "$target" > "$target.elf.txt"
+              objdump -d "$target" > "$target.disasm.txt"
+              nm "$target" > "$target.nm.txt"
+              status=0
+              "$target" > "$target.stdout" 2> "$target.stderr" || status=$?
+              echo "RUN_STATUS compiler=$compiler mode=$mode status=$status"
+              cat "$target.stdout" "$target.stderr"
+              if [ "$status" != 0 ]; then
+                failed=1
+                if command -v gdb >/dev/null; then
+                  gdb -nx -batch -ex 'set disable-randomization off' -ex run -ex 'info registers' -ex 'x/12i $pc' -ex bt --args "$target" > "$target.gdb.txt" 2>&1 || true
+                  cat "$target.gdb.txt"
+                fi
+              fi
+              cmp "$out/expected" "$target.stdout" || failed=1
+              grep -q print_backtrace "$target.nm.txt" || failed=1
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amd64-debug-literal-${{ matrix.ref }}
+          path: ${{ runner.temp }}/amd64-debug-literal
