@@ -172,6 +172,11 @@ pub fn (d Duration) timespec() C.timespec {
 // sleep suspends the execution of the calling thread for a given duration (in nanoseconds).
 pub fn sleep(duration Duration) {
 	$if vlibc ? {
+		// Duration is signed; converting a negative value to u64 would turn a
+		// prompt EINVAL into a huge positive sleep. Keep the old early return.
+		if duration <= 0 {
+			return
+		}
 		vlibc_sleep_ns(u64(duration))
 		return
 	}
