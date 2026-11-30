@@ -1,0 +1,43 @@
+name: Apt transport fallback validation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/apt_transport_fallback_validation.yml'
+      - '.github/workflows/refresh_apt_package_lists*'
+      - '.github/workflows/disable_azure_mirror*'
+      - '.github/actions/cache-apt-packages-action/**'
+
+permissions:
+  contents: read
+
+jobs:
+  original-gcc-default-shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 121
+    env:
+      VFLAGS: -cc gcc
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+      VTEST_SELF_SHARD_INDEX: '1'
+      VTEST_SELF_SHARD_COUNT: '4'
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check original and new apt shell contracts
+        run: bash .github/workflows/disable_azure_mirror_test.sh
+      - uses: ./.github/actions/cache-apt-packages-action
+      - name: Verify the existing fallback mirror with authenticated apt metadata
+        run: |
+          bash .github/workflows/disable_azure_mirror.sh --fallback
+          sudo apt-get update -q
+      - name: Build V
+        uses: ./.github/actions/setup-v
+      - name: Install dependencies for self tests
+        run: v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_gcc
+      - name: Self tests
+        run: v run ci/linux_ci.vsh self_tests_gcc
