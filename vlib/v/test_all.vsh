@@ -7,9 +7,6 @@ import v.util.vtest
 const total_steps = 8
 const temp_prefix = 'v3_test_all'
 const unit_test_batch_size = 16
-// `v test` builds up to 32 internal tests of one module into one binary (see
-// cmd/tools/testing/batch.v): a module is compiled once for each such batch.
-const unit_test_module_batch_size = 32
 // The `v` launcher serves plain builds of the V3 source with a copy of the compiler named here
 // (cmd/v/shared_test_compiler.v).
 const unit_shared_v3_env = 'V3_TEST_UNIT_SHARED_V3'
@@ -358,24 +355,18 @@ fn run_v3_unit_tests(cfg Config) {
 			fail('failed to restore the warm V3 unit-test cache ${unit_cache}: ${err}')
 		}
 	}
-	test_chunks := if cfg.prepare_unit_cache != '' {
-		[][]string{}
-	} else {
-		unit_test_chunks_of_shard(cfg)
-	}
-	mut test_files := []string{}
-	for chunk in test_chunks {
-		test_files << chunk
-	}
+	test_files := if cfg.prepare_unit_cache != '' { []string{} } else { unit_test_files(cfg) }
 	// Run every file, so that one failure does not hide the others, and print how long each
 	// one took, so that the shards can be kept within the job time limit.
 	mut failed := []string{}
-	mut start := 0
-	for window_index, window in unit_test_windows(test_chunks) {
-		end := start + window.len
-		println('  Unit test batch ${window_index + 1}: ${start + 1}-${end}/${test_files.len}')
-		start = end
-		for group in unit_test_groups(cfg, window) {
+	for start := 0; start < test_files.len; start += unit_test_batch_size {
+		end := if start + unit_test_batch_size < test_files.len {
+			start + unit_test_batch_size
+		} else {
+			test_files.len
+		}
+		println('  Unit test batch ${start / unit_test_batch_size + 1}: ${start + 1}-${end}/${test_files.len}')
+		for group in unit_test_groups(cfg, test_files[start..end]) {
 			if group.len == 1 {
 				if !run_unit_test_file(cfg, group[0]) {
 					failed << repo_relative_path(cfg, group[0])
@@ -504,141 +495,31 @@ fn warm_unit_cache(cfg Config, cache string, shared_v3 string) {
 // unit_test_files returns the enabled unit tests of the shard that `cfg` selects, in the order
 // they run.
 fn unit_test_files(cfg Config) []string {
-	mut files := []string{}
-	for chunk in unit_test_chunks_of_shard(cfg) {
-		files << chunk
-	}
-	return files
-}
-
-// unit_test_chunks_of_shard returns the enabled unit tests of the shard that `cfg` selects, in
-// the chunks that unit_shard_chunks deals.
-fn unit_test_chunks_of_shard(cfg Config) [][]string {
 	enabled := enabled_unit_tests(cfg, os.walk_ext(cfg.script_dir, '_test.v').sorted())
-	return unit_shard_chunks(enabled, cfg.shard)
+	return unit_shard_files(enabled, cfg.shard)
 }
 
-// unit_shard_chunks deals the sorted `paths` out to `shard.count` shards and returns the ones
-// of `shard.index`, in chunks (see unit_test_chunks). `v test` builds the tests of one module
-// in one folder into shared binaries, compiling the module once for each: the paths are dealt
-// in chunks of such tests, in turn, so that neighbouring chunks, which tend to be alike in
-// cost, land in different shards, and a batch is not split over the shards. Every path lands
-// in exactly one shard.
-fn unit_shard_chunks(paths []string, shard UnitShard) [][]string {
-	chunks := unit_test_chunks(paths)
-	mut dealt := [][]string{cap: chunks.len / shard.count + 1}
-	for i := shard.index - 1; i < chunks.len; i += shard.count {
-		dealt << chunks[i]
-	}
-	return dealt
-}
-
-// unit_shard_files is unit_shard_chunks, as one list of paths.
+// unit_shard_files deals the sorted `paths` out to `shard.count` shards in turn and returns the
+// ones of `shard.index`. Every path lands in exactly one shard, and neighbours, which tend to be
+// alike in cost, land in different ones.
 fn unit_shard_files(paths []string, shard UnitShard) []string {
-	mut files := []string{}
-	for chunk in unit_shard_chunks(paths, shard) {
-		files << chunk
+	mut files := []string{cap: paths.len / shard.count + 1}
+	for i := shard.index - 1; i < paths.len; i += shard.count {
+		files << paths[i]
 	}
 	return files
-}
-
-// unit_test_chunks splits the sorted `paths` into chunks of the tests of one module in one
-// folder, of at most unit_test_module_batch_size internal tests of the module, or
-// unit_test_batch_size other tests, the folders in order, and in each folder its modules in
-// the order of their first test.
-fn unit_test_chunks(paths []string) [][]string {
-	mut chunks := [][]string{}
-	mut start := 0
-	for start < paths.len {
-		folder := os.dir(paths[start])
-		mut end := start
-		for end < paths.len && os.dir(paths[end]) == folder {
-			end++
-		}
-		mut modules := []string{}
-		mut by_module := map[string][]string{}
-		for path in paths[start..end] {
-			module_name := unit_test_module(path)
-			if module_name !in by_module {
-				modules << module_name
-			}
-			by_module[module_name] << path
-		}
-		for module_name in modules {
-			group := by_module[module_name]
-			chunk_size := if module_name in ['', 'main'] {
-				unit_test_batch_size
-			} else {
-				unit_test_module_batch_size
-			}
-			for i := 0; i < group.len; i += chunk_size {
-				chunk_end := if i + chunk_size < group.len { i + chunk_size } else { group.len }
-				chunks << group[i..chunk_end]
-			}
-		}
-		start = end
-	}
-	return chunks
-}
-
-// unit_test_module returns the module that the test file at `path` declares in its `module`
-// clause, or '' for none (also for a file that cannot be read).
-fn unit_test_module(path string) string {
-	source := os.read_file(path) or { return '' }
-	// The clause comes before any code: read lines only up to the first other one.
-	mut start := 0
-	for start < source.len {
-		newline := source.index_after_('\n', start)
-		line_end := if newline < 0 { source.len } else { newline }
-		clean := source[start..line_end].trim_space()
-		start = line_end + 1
-		if clean.len == 0 || clean.starts_with('//') || clean.starts_with('@[') {
-			continue
-		}
-		if clean.starts_with('module ') {
-			return clean.all_after('module ').all_before('//').trim_space()
-		}
-		break
-	}
-	return ''
-}
-
-// unit_test_windows packs `chunks` in order into runs of at most unit_test_batch_size files,
-// each chunk whole (a larger chunk is a run of its own): a run is the unit after which the
-// suite resets its module cache.
-fn unit_test_windows(chunks [][]string) [][]string {
-	mut windows := [][]string{}
-	mut current := []string{}
-	for chunk in chunks {
-		if current.len > 0 && current.len + chunk.len > unit_test_batch_size {
-			windows << current
-			current = []string{}
-		}
-		current << chunk
-	}
-	if current.len > 0 {
-		windows << current
-	}
-	return windows
 }
 
 fn self_check_unit_shards() {
-	// Files that cannot be read declare no module: the folder alone groups them.
-	mut paths := []string{}
-	paths << []string{len: 20, init: 'a/test_${index:02}.v'}
-	paths << ['b/test_00.v', 'c/test_00.v', 'c/test_01.v']
+	paths := []string{len: 11, init: 'test_${index:02}.v'}
 	mut dealt := []string{}
 	for index in 1 .. 4 {
 		dealt << unit_shard_files(paths, UnitShard{ index: index, count: 3 })
 	}
 	assert dealt.sorted() == paths
-	assert unit_test_chunks(paths).map(it.len) == [16, 4, 1, 2]
-	assert unit_shard_files(paths, UnitShard{ index: 2, count: 3 }) == paths[16..20]
-	mut first_shard := paths[..16].clone()
-	first_shard << ['c/test_00.v', 'c/test_01.v']
-	assert unit_shard_files(paths, UnitShard{ index: 1, count: 3 }) == first_shard
+	assert unit_shard_files(paths, UnitShard{ index: 2, count: 3 }) == ['test_01.v', 'test_04.v',
+		'test_07.v', 'test_10.v']
 	assert unit_shard_files(paths, UnitShard{}) == paths
-	assert unit_test_windows(unit_test_chunks(paths)).map(it.len) == [16, 7]
 }
 
 fn shard_label(shard UnitShard) string {

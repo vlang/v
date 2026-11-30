@@ -29,8 +29,8 @@ fn check_program(name string, source string, flags ...string) os.Result {
 	return os.exec([@VEXE, '-check', '-nocolor', ...flags, path])
 }
 
-// error_lines returns `line:col: message` for errors in the given basenames, or in all files.
-fn error_lines(output string, files ...string) []string {
+// error_lines returns `line:col: message` for every error of a check output.
+fn error_lines(output string) []string {
 	mut lines := []string{}
 	for line in output.split_into_lines() {
 		if !line.contains(': error: ') {
@@ -40,15 +40,13 @@ fn error_lines(output string, files ...string) []string {
 		if location.len < 3 {
 			continue
 		}
-		if files.len > 0 && os.file_name(location[..location.len - 2].join(':')) !in files {
-			continue
-		}
 		lines << '${location[location.len - 2]}:${location[location.len - 1]}: ${line.all_after(': error: ')}'
 	}
 	return lines
 }
 
-const missing_member_program = "fn show_name[T](x T) string {
+fn test_instances_report_missing_fields_and_methods() {
+	res := check_program('missing_members', "fn show[T](x T) string {
 	return x.name
 }
 
@@ -60,11 +58,11 @@ fn call[T](x T) string {
 	return x.greet()
 }
 
-struct MemberBox[T] {
+struct Box[T] {
 	v T
 }
 
-fn (b MemberBox[T]) label() string {
+fn (b Box[T]) label() string {
 	return b.v.name
 }
 
@@ -79,23 +77,33 @@ fn (el Elm[T]) size() int {
 }
 
 fn main() {
-	println(show_name(1))
+	println(show(1))
 	println(misspelled(User{ name: 'a' }))
 	println(call(User{ name: 'a' }))
 	println(call(1))
-	println(MemberBox[User]{ v: User{ name: 'a' } }.label())
-	println(MemberBox[int]{ v: 1 }.label())
+	println(Box[User]{ v: User{ name: 'a' } }.label())
+	println(Box[int]{ v: 1 }.label())
 
 	el := Elm[Octet]{
 		val: Octet('xx')
 	}
 	println(el.size())
 }
-"
+")
+	assert res.exit_code == 1, res.output
+	errors := error_lines(res.output)
+	assert errors.len == 5, res.output
+	assert '11:11: `int` has no property `name`' in errors, res.output
+	assert errors.any(it.starts_with('15:11: type `User` has no field named `nme`')), res.output
+	assert '19:11: unknown method or field: `int.greet`.' in errors, res.output
+	assert '27:13: `int` has no property `name`' in errors, res.output
+	assert '37:16: unknown method or field: `string.size`' in errors, res.output
+}
 
 // Specializations resolve fields and methods on concrete types and keep the
 // methods declared on a type argument such as the Octet alias.
-const valid_member_program = "fn show[T](x T) string {
+fn test_instances_use_members_of_concrete_types_and_aliases() {
+	source := "fn show[T](x T) string {
 	return x.name
 }
 
@@ -127,6 +135,143 @@ fn main() {
 	println(el.pack())
 }
 "
+	for res in [check_program('instance_members_check', source),
+		build_program('instance_members_build', source)] {
+		assert res.exit_code == 0, res.output
+		assert error_lines(res.output) == [], res.output
+	}
+}
+
+// A method of a generic struct that declares a return type but returns
+// nothing is reported for the declaration itself: no instance returns either.
+fn test_a_generic_struct_method_without_a_return_is_reported() {
+	res := check_program('method_missing_return', 'struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label() string {\n}\n\nfn main() {\n\tprintln(Box[int]{ v: 1 }.label())\n}\n')
+	assert res.exit_code == 1, res.output
+	assert error_lines(res.output) == ['14:1: missing return at end of function `label`'], res.output
+}
+
+// Assigning through the immutable receiver of a method of a generic struct is
+// reported for the instance: the receiver is immutable whatever `T` is.
+fn test_a_generic_struct_method_assigning_through_an_immutable_receiver_is_reported() {
+	res := check_program('method_immutable_receiver', 'struct Box[T] {\nmut:\n\tv T\n}\n\nfn (b &Box[T]) set(v T) {\n\tb.v = v\n}\n\nfn main() {\n\tmut b := Box[int]{}\n\tb.set(1)\n\tprintln(b.v)\n}\n')
+	assert res.exit_code == 1, res.output
+	assert error_lines(res.output) == ['16:2: `b` is immutable, declare it with `mut` to make it mutable'], res.output
+}
+
+// Calling a method of a generic struct with fewer arguments than it takes is
+// reported where the generic caller does so: the missing arguments are not
+// zeroes.
+fn test_a_generic_struct_method_called_with_fewer_arguments_is_reported() {
+	res := check_program('method_arg_count', 'struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) show(n int, rest []int) {\n\tprintln(n)\n\tprintln(rest.len)\n}\n\nfn call[T](b Box[T]) {\n\tb.show()\n}\n\nfn main() {\n\tcall(Box[int]{ v: 1 })\n}\n')
+	assert res.exit_code == 1, res.output
+	assert error_lines(res.output) == ['20:4: expected 2 arguments, but got 0'], res.output
+}
+
+// Methods of a generic struct that return, mutate through a `mut` receiver,
+// and are called with the right number of arguments stay valid.
+fn test_valid_generic_struct_methods_stay_valid() {
+	res := check_program('methods_valid', 'struct Box[T] {\nmut:\n\tv T\n}\n\nfn (b &Box[T]) get() T {\n\treturn b.v\n}\n\nfn (mut b Box[T]) set(v T) {\n\tb.v = v\n}\n\nfn (b Box[T]) show(n int, rest []int) int {\n\tif rest.len > 0 {\n\t\treturn n + rest[0]\n\t}\n\treturn n\n}\n\nfn call[T](b Box[T]) int {\n\treturn b.show(1, [2])\n}\n\nfn main() {\n\tmut b := Box[int]{\n\t\tv: 3\n\t}\n\tprintln(b.get())\n\tb.set(10)\n\tprintln(b.get())\n\tprintln(call(b))\n}\n')
+	assert res.exit_code == 0, res.output
+	assert error_lines(res.output) == [], res.output
+}
+
+// A generic function or method that ends in a user-defined `@[noreturn]` call
+// does not fall through: no `return` is missing. The builtin `panic`/`exit`
+// and an infinite loop terminate the same way.
+fn test_generic_noreturn_terminated_functions_stay_valid() {
+	source := "@[noreturn]\nfn die() { panic('expected') }\n\nfn fail[T]() T { die() }\n\nstruct NBox[T] {\n\tv T\n}\n\nfn (b NBox[T]) fail() T { die() }\n\nfn panic_fail[T]() T { panic('boom') }\n\nfn exit_fail[T]() T { exit(1) }\n\nfn loop_fail[T]() T { for {} }\n\nfn main() {\n\tif false { _ = fail[int]() }\n\tif false { _ = NBox[int]{}.fail() }\n\tif false { _ = panic_fail[int]() }\n\tif false { _ = exit_fail[int]() }\n\tif false { _ = loop_fail[int]() }\n\tprintln('ok')\n}\n"
+	for res in [check_program('noreturn_valid_check', source),
+		build_program('noreturn_valid_build', source)] {
+		assert res.exit_code == 0, res.output
+		assert error_lines(res.output) == [], res.output
+	}
+}
+
+// Calling a capturing closure through another local bound to it passes no
+// arguments either: the clone counts the captures as parameters for the alias
+// as it does for the original.
+fn test_generic_closure_alias_calls_stay_valid() {
+	source := 'fn apply[T](value T) {\n\tread := fn [value] [T]() { println(value) }\n\talias := read\n\talias()\n\tread()\n}\n\nfn main() {\n\tapply(3)\n}\n'
+	for res in [check_program('closure_alias_check', source),
+		build_program('closure_alias_build', source)] {
+		assert res.exit_code == 0, res.output
+		assert error_lines(res.output) == [], res.output
+	}
+}
+
+const box_with_label = 'struct Box[T] {
+	v T
+}
+
+fn (b Box[T]) label() string {
+	return b.v.name
+}
+
+type Sum = Box[int] | string
+
+struct Holder {
+	s Sum
+}
+
+'
+
+// A check monomorphizes the tree as it was parsed. There a smartcast receiver is
+// still the sum type or the option, which the method of the variant does not
+// belong to: only what the checker narrowed it to tells which instance it asks for.
+fn test_an_instance_asked_for_by_a_smartcast_receiver_is_reported() {
+	bodies := {
+		'match_arm':     "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+		'mut_match_arm': "fn f(mut s Sum) string {\n\treturn match mut s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tmut s := Sum('a')\n\tprintln(f(mut s))\n}\n"
+		'if_is':         "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+		'field':         "fn f(h Holder) string {\n\treturn match h.s {\n\t\tBox[int] { h.s.label() }\n\t\tstring { h.s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
+		'paren':         "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { (s).label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+		'nested_paren':  "fn f(h Holder) string {\n\tif h.s is Box[int] {\n\t\treturn ((h.s)).label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
+		'none_guard':    "fn f(b ?Box[int]) string {\n\tif b != none {\n\t\treturn b.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(none))\n}\n"
+		// The narrowing after a guard that returns, and that of a captured value,
+		// are not found from the enclosing blocks: the checker records them.
+		'not_is_guard':  "fn f(s Sum) string {\n\tif s !is Box[int] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+		'closure':       "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\tg := fn [s] () string {\n\t\t\treturn s.label()\n\t\t}\n\t\treturn g()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	}
+	for name, body in bodies {
+		res := check_program('smartcast_${name}', box_with_label + body)
+		assert res.exit_code == 1, '${name}: ${res.output}'
+		assert error_lines(res.output) == ['15:13: `int` has no property `name`'], '${name}: ${res.output}'
+	}
+}
+
+fn test_a_method_with_its_own_parameter_on_a_smartcast_receiver_is_reported() {
+	res := check_program('smartcast_method_param', "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n")
+	assert res.exit_code == 1, res.output
+	assert error_lines(res.output) == ['15:11: `int` has no property `name`'], res.output
+}
+
+// Only the variant that the arm narrows to is asked for: `Box[int]` has no arm
+// that calls `label` here, and must not be reported.
+fn test_a_smartcast_receiver_asks_only_for_the_variant_of_its_arm() {
+	res := check_program('smartcast_variant', "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label() string {\n\treturn b.v.name\n}\n\ntype Sum = Box[User] | Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[User] { s.label() }\n\t\tBox[int] { 'int' }\n\t\tstring { s }\n\t}\n}\n\nfn g(s Sum) string {\n\tif s is Box[User] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn h(s Sum) string {\n\tif s !is Box[User] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n\tprintln(g(Sum('a')))\n\tprintln(h(Sum('a')))\n}\n")
+	assert res.exit_code == 0, res.output
+	assert error_lines(res.output) == [], res.output
+}
+
+// The shadowing is found in the clone of `m`, which has to exist in a check too.
+fn test_a_global_shadowed_in_an_instance_of_a_smartcast_receiver_is_reported() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_instances_smartcast_global_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'main.v')
+	os.write_file(path, "module main\n\n__global gv = 1\n\ntype Sum = Box[int] | string\n\nstruct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) m() T {\n\t\$if T is int {\n\t\tgv := 3\n\t\t_ = gv\n\t}\n\treturn b.v\n}\n\nfn wrap(s Sum) int {\n\treturn match s {\n\t\tBox[int] { s.m() }\n\t\tstring { 0 }\n\t}\n}\n\nfn main() {\n\tprintln(wrap(Sum('a')))\n}\n") or {
+		panic(err)
+	}
+	check := os.exec([@VEXE, '-enable-globals', '-check', '-nocolor', path])
+	build := os.exec([@VEXE, '-enable-globals', '-nocolor', '-o', os.join_path(dir, 'program'),
+		path])
+	for res in [check, build] {
+		assert res.exit_code == 1, res.output
+		assert error_lines(res.output) == ['13:3: variable `gv` shadows a global variable'], res.output
+	}
+}
 
 // A library module outside the program, where ~/.vmodules keeps them. A check
 // checks the instances of the program's generics only, so the body of an
@@ -460,7 +605,14 @@ fn test_a_library_that_imports_a_module_of_the_program_keeps_every_body() {
 	assert check.trace[1].ends_with('imports the module `progmod` of the program'), check.trace.str()
 }
 
-// build_program_with_env builds the fixture with the given NAME=value environment entries.
+// build_program builds `source` with the prelude, with no V1 to fall back on when
+// the C compiler fails.
+fn build_program(name string, source string, flags ...string) os.Result {
+	return build_program_with_env(name, source, [], ...flags)
+}
+
+// build_program_with_env is build_program with the environment variables `env`
+// (`NAME=value`) set for the build.
 fn build_program_with_env(name string, source string, env []string, flags ...string) os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v3_build_generic_instances_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
@@ -477,7 +629,8 @@ fn build_program_with_env(name string, source string, env []string, flags ...str
 
 // Both check and build diagnose invalid expressions in a generic body when
 // the function is specialized.
-const invalid_expression_program = "fn show_misspelled_field[T](x T) string {
+fn test_instances_report_member_operator_and_guard_errors() {
+	source := "fn show[T](x T) string {
 	return x.nme
 }
 
@@ -492,11 +645,22 @@ fn guard[T](a T) {
 }
 
 fn main() {
-	println(show_misspelled_field(User{ name: 'a' }))
+	println(show(User{ name: 'a' }))
 	println(add(1))
 	guard(User{ name: 'a' })
 }
 "
+	for res in [check_program('instance_expr_check', source),
+		build_program('instance_expr_build', source)] {
+		assert res.exit_code != 0, res.output
+		assert !res.output.contains('C compilation error'), res.output
+		errors := error_lines(res.output)
+		assert errors.len == 3, res.output
+		assert errors.any(it.starts_with('11:11: type `User` has no field named `nme`')), res.output
+		assert '15:9: operator `+` cannot concatenate `int` and `string`' in errors, res.output
+		assert '19:10: expression should either return an Option or a Result' in errors, res.output
+	}
+}
 
 // Both check and build report incompatible returns when generic functions,
 // closures, and methods are specialized. A local initialized from a parameter
@@ -553,15 +717,25 @@ const return_errors = ['11:9: cannot use `int` as type `bool` in return argument
 	'34:9: cannot use `int` as type `bool` in return argument',
 	'39:9: cannot use `int` as type `bool` in return argument']
 
+fn test_an_instance_that_returns_a_value_of_another_type_is_reported() {
+	for res in [check_program('return_check', return_program),
+		build_program('return_build', return_program)] {
+		assert res.exit_code != 0, res.output
+		assert !res.output.contains('C compilation error'), res.output
+		assert error_lines(res.output) == return_errors, res.output
+	}
+}
+
 // Returns whose types depend on a call, a type parameter literal, or a value
 // narrowed by `is` stay valid when the generic functions are specialized.
-const valid_return_program = "type Value = int | string
+fn test_instances_return_values_and_local_callbacks() {
+	source := "type Value = int | string
 
 fn same[T](x T) T {
 	return x
 }
 
-fn widen_return[T](x T) i64 {
+fn widen[T](x T) i64 {
 	return x
 }
 
@@ -603,8 +777,8 @@ fn forwarded_callback[T](x T) fn () !int {
 fn main() {
 	println(same(1))
 	println(same('a'))
-	println(widen_return(i32(2)))
-	println(widen_return(u8(3)))
+	println(widen(i32(2)))
+	println(widen(u8(3)))
 	println(greeting(User{ name: 'c' }))
 	println(zero[map[string]int]())
 	println(pick(Value(4), 0))
@@ -615,10 +789,17 @@ fn main() {
 	assert g()! == 2
 }
 "
+	for res in [check_program('return_valid_check', source),
+		build_program('return_valid_build', source)] {
+		assert res.exit_code == 0, res.output
+		assert error_lines(res.output) == [], res.output
+	}
+}
 
 // Check the operator in the active compile-time branch and option guards over
 // parameters, map indexes, and smartcast values.
-const valid_operator_program = "fn join[T](a T, b T) T {
+fn test_valid_operators_and_option_guards_in_instances() {
+	source := "fn join[T](a T, b T) T {
 	return a + b
 }
 
@@ -637,7 +818,7 @@ fn plain[T](a T) string {
 	return 'none'
 }
 
-fn guard_opt[T](a ?T) string {
+fn opt[T](a ?T) string {
 	if v := a {
 		return '\${v}'
 	}
@@ -713,7 +894,7 @@ fn main() {
 
 	x := ?int(3)
 	println(plain(x))
-	println(guard_opt[int](4))
+	println(opt[int](4))
 	mut y := ?string('s')
 	println(mut_opt(mut y))
 	println(index({
@@ -725,10 +906,33 @@ fn main() {
 	println(Box[int]{ val: 7 }.get())
 }
 "
+	for res in [check_program('operators_and_guards_check', source),
+		build_program('operators_and_guards_build', source)] {
+		assert res.exit_code == 0, res.output
+		assert error_lines(res.output) == [], res.output
+	}
+}
 
 // An instance reports its error where the source's `#line` directive maps the
 // returned value, as the code generated from another language does.
-const line_directive_program = 'fn valid[T](x T) bool {\n#line 3 "view.txt"\n\treturn x.name\n}\n\nfn main() {\n\tprintln(valid(User{}))\n}\n'
+fn test_an_instance_error_is_reported_at_its_line_directive() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_instances_line_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'view.txt'), 'first\nsecond\nvalid = count\n') or {
+		panic(err)
+	}
+	path := os.join_path(dir, 'main.v')
+	os.write_file(path, generic_prelude +
+		'fn valid[T](x T) bool {\n#line 3 "view.txt"\n\treturn x.name\n}\n\nfn main() {\n\tprintln(valid(User{}))\n}\n') or {
+		panic(err)
+	}
+	res := os.exec([@VEXE, '-check', '-nocolor', path])
+	assert res.exit_code == 1, res.output
+	assert res.output.contains('view.txt:3:9: error: cannot use `string` as type `bool` in return argument'), res.output
+}
 
 // call_arg_program passes names and fields of the wrong type from generic
 // bodies: a `bool` to a `string` parameter of a function, an `int` to a method
@@ -769,18 +973,18 @@ fn send[T](x T, k Sink) {
 	k.put(x)
 }
 
-fn send_later[T](x T) {
+fn later[T](x T) {
 	f := fn [x] [T] () int {
 		return take(x)
 	}
 	_ = f
 }
 
-struct ArgumentBox[T] {
+struct Box[T] {
 	v T
 }
 
-fn (b ArgumentBox[T]) send() int {
+fn (b Box[T]) send() int {
 	return take(b.v)
 }
 
@@ -810,8 +1014,8 @@ fn main() {
 	println(label(mut app))
 	submit(mut app)
 	send(1, Sink{})
-	send_later(2)
-	println(ArgumentBox[bool]{ v: true }.send())
+	later(2)
+	println(Box[bool]{ v: true }.send())
 	from_param([u64(1)])
 	from_alias([u64(1)])
 	from_literal(u64(1))
@@ -828,13 +1032,25 @@ const call_arg_errors = ['32:14: cannot use `bool` as `string` in argument 1 to 
 	'70:11: cannot use `u64` as `u8` in argument 1 to `take_u8`',
 	'76:11: cannot use `u64` as `u8` in argument 1 to `take_u8`']
 
+// A plain argument of an instance with another type than its parameter is
+// reported for that instance, in a check and in a build, at the argument.
+fn test_an_instance_that_passes_an_argument_of_another_type_is_reported() {
+	for res in [check_program('call_arg_check', call_arg_program),
+		build_program('call_arg_build', call_arg_program)] {
+		assert res.exit_code != 0, res.output
+		assert !res.output.contains('C compilation error'), res.output
+		assert error_lines(res.output) == call_arg_errors, res.output
+	}
+}
+
 // Arguments of the types their parameters take stay valid, converted or not,
 // and so do the arguments that a clone cannot judge from its concrete types: a
 // call result, a value narrowed by `is` or `match`, one passed in the body of a
 // `$for`, a spread `...args`, and a local initialized by a `match` or a fn
 // literal, which a clone can type as an `int` and as the literal's return type.
 // Loop values also keep the element type inferred from a `match`.
-const valid_argument_program = "type ArgumentValue = int | string
+fn test_instances_that_pass_arguments_of_their_types_stay_valid() {
+	source := "type Value = int | string
 
 interface Greeter {
 	greet() string
@@ -856,7 +1072,7 @@ fn speak(g Greeter) string {
 	return g.greet()
 }
 
-fn store(v ArgumentValue) int {
+fn store(v Value) int {
 	return if v is int { v } else { 0 }
 }
 
@@ -864,7 +1080,7 @@ fn show_any[U](u U) string {
 	return '\${u}'
 }
 
-fn grow_argument(mut a []int) {
+fn grow(mut a []int) {
 	a << 1
 }
 
@@ -872,7 +1088,7 @@ fn names[T](x T) int {
 	return take(x.name)
 }
 
-fn widen_argument[T](x T) i64 {
+fn widen[T](x T) i64 {
 	return take_i64(x)
 }
 
@@ -880,16 +1096,16 @@ fn greet_all[T](x T) string {
 	return speak(x)
 }
 
-fn wrap_argument[T](x T) int {
+fn wrap[T](x T) int {
 	return store(x)
 }
 
-fn pass_argument[T](x T) string {
+fn pass[T](x T) string {
 	return show_any(x)
 }
 
 fn update[T](mut x T) {
-	grow_argument(mut x)
+	grow(mut x)
 }
 
 fn later[T](x T) int {
@@ -903,7 +1119,7 @@ fn via_call[T](x T) int {
 	return take(x.greet())
 }
 
-fn narrowed[T](v ArgumentValue, fallback T) int {
+fn narrowed[T](v Value, fallback T) int {
 	if v is string {
 		return take(v)
 	}
@@ -952,14 +1168,14 @@ fn spread[T](args ...T) int {
 	return pair(...args)
 }
 
-fn pass_callback[T](x T) int {
+fn callback[T](x T) int {
 	make := fn () !int {
 		return 1
 	}
 	return run(make)
 }
 
-fn fields[T](x T, v ArgumentValue) int {
+fn fields[T](x T, v Value) int {
 	mut n := 0
 	\$for f in T.fields {
 		\$if f.typ is string {
@@ -976,25 +1192,31 @@ fn main() {
 		name: 'a'
 	}
 	println(names(u))
-	println(widen_argument(i32(2)))
-	println(widen_argument(u8(3)))
+	println(widen(i32(2)))
+	println(widen(u8(3)))
 	println(greet_all(u))
-	println(wrap_argument(4))
-	println(wrap_argument('c'))
-	println(pass_argument(5))
-	println(pass_argument(u))
+	println(wrap(4))
+	println(wrap('c'))
+	println(pass(5))
+	println(pass(u))
 	mut nums := [1]
 	update(mut nums)
 	println(later(u))
 	println(via_call(u))
-	println(narrowed(ArgumentValue('d'), 0))
-	println(fields(Named{ label: 'e' }, ArgumentValue('f')))
+	println(narrowed(Value('d'), 0))
+	println(fields(Named{ label: 'e' }, Value('f')))
 	println(sized(1))
 	check_loop_lengths(u8(1))
 	println(spread(1, 2))
-	println(pass_callback(u))
+	println(callback(u))
 }
 "
+	for res in [check_program('call_arg_valid_check', source),
+		build_program('call_arg_valid_build', source)] {
+		assert res.exit_code == 0, res.output
+		assert error_lines(res.output) == [], res.output
+	}
+}
 
 // The layout fixtures specialize arrays and maps of `T` with the element types
 // the body expects and with elements of a different size.
@@ -1151,7 +1373,7 @@ const wrapped_layout_calls = '	println(opt[u64]([u64(1)]))
 
 // Check and build report each element-type mismatch at its use in the
 // generic body, including wrapped arrays, mutable arguments, and appends.
-fn invalid_layout_program() string {
+fn test_an_instance_that_uses_an_array_or_map_with_other_elements_is_reported() {
 	bad_wrapped_layout_calls := '	println(opt[u8]([u8(1)]))
 	println(res([u8(1)]) or { [] })
 	println(fixed([u8(1), 2, 3]!))
@@ -1160,18 +1382,46 @@ fn invalid_layout_program() string {
 	grow(mut narrow)
 	println(append([u8(1)]))
 '
-	return layout_declarations + wrapped_layout_declarations + container_types +
+	source := layout_declarations + wrapped_layout_declarations + container_types +
 		container_conversions + container_nest_and_count + 'fn main() {\n' + layout_calls +
 		bad_layout_calls + wrapped_layout_calls + bad_wrapped_layout_calls +
 		container_type_calls + bad_container_type_calls + '}\n'
+	wrapped_errors := [
+		'61:9: cannot use `?[]u8` as type `?[]u64` in return argument',
+		'65:9: cannot use `[]u8` as type `![]u64` in return argument',
+		'69:9: cannot use `[3]u8` as type `[3]u64` in return argument',
+		'73:9: cannot use `[][]u8` as type `[][]u64` in return argument',
+		'81:15: cannot use `&[]u8` as `&[]u64` in argument 1 to `take_mut`',
+		'86:9: cannot append `[]u8` to `[][]u64`',
+	]
+	container_errors := container_errors_at(['111:9', '115:9', '123:18', '26:6', '32:3', '128:9',
+		'133:9'])
+	// The fixture reports more errors than the default diagnostic limit.
+	flags := ['-message-limit', '100']
+	for res in [check_program('layout_check', source, ...flags),
+		build_program('layout_build', source, ...flags)] {
+		assert res.exit_code != 0, res.output
+		assert !res.output.contains('C compilation error'), res.output
+		errors := error_lines(res.output)
+		// The compiler can interleave the groups. Check the order within each group.
+		assert errors.len == layout_errors.len + wrapped_errors.len + container_errors.len, res.output
+		assert errors.filter(it in layout_errors) == layout_errors, res.output
+		assert errors.filter(it in wrapped_errors) == wrapped_errors, res.output
+		assert errors.filter(it in container_errors) == container_errors, res.output
+	}
 }
 
 // Arrays and maps with the expected elements stay valid, including wrapped
 // arrays. An array can also be converted element by element to an interface array.
-fn valid_layout_program() string {
-	return layout_declarations + wrapped_layout_declarations + container_types +
+fn test_instances_with_the_expected_elements_stay_valid() {
+	source := layout_declarations + wrapped_layout_declarations + container_types +
 		container_conversions + container_nest_and_count + 'fn main() {\n' +
 		layout_calls + wrapped_layout_calls + container_type_calls + '}\n'
+	for res in [check_program('layout_valid_check', source),
+		build_program('layout_valid_build', source)] {
+		assert res.exit_code == 0, res.output
+		assert error_lines(res.output) == [], res.output
+	}
 }
 
 // A build that cannot fork, as on Windows, checks the instances of its generics
@@ -1342,7 +1592,7 @@ fn main() {
 
 // A map cast preserves element types. A local array in a compile-time loop
 // has the element type of its specialization, in both returns and arguments.
-fn invalid_map_cast_program() string {
+fn test_map_cast_and_comptime_for_instances_reject_wrong_element_types() {
 	source := map_cast_comptime_for_program + "	println(to_counts({
 		'a': 258
 	}))
@@ -1350,129 +1600,15 @@ fn invalid_map_cast_program() string {
 	println(count(Foo{ a: 2 }))
 }
 "
-	// Distinguish these types and the wrapper from the layout fixture's declarations.
-	return source.replace_each(['Foo', 'CastInput', 'Bar', 'CastOutput', 'wrap[', 'wrap_cast_array[',
-		'wrap(', 'wrap_cast_array('])
-}
-
-fn write_concrete_instance_fixtures(dir string, sources map[string]string, main_source string) {
-	// Share User through main.v and keep the standalone fixtures' source line numbers.
-	prefix := 'module main\n' + '\n'.repeat(generic_prelude.count('\n') - 1)
-	mut calls := []string{cap: sources.len}
-	for name, source in sources {
-		entry := 'run_${name}'
-		calls << '\t${entry}()\n'
-		file := os.join_path(dir, '${name}.v')
-		os.write_file(file, prefix + source.replace_once('fn main() {', 'fn ${entry}() {')) or {
-			panic(err)
-		}
-	}
-	main_body := main_source.replace_once('fn main() {\n', 'fn main() {\n${calls.join('')}')
-	os.write_file(os.join_path(dir, 'main.v'), generic_prelude + main_body) or { panic(err) }
-}
-
-fn test_instances_accept_valid_concrete_types() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_concrete_instance_success_${os.getpid()}')
-	os.mkdir_all(dir) or { panic(err) }
-	defer { os.rmdir_all(dir) or {} }
-	// The callback assertions propagate Results from main.
-	write_concrete_instance_fixtures(dir, {
-		'members':   valid_member_program
-		'operators': valid_operator_program
-		'arguments': valid_argument_program
-		'layouts':   valid_layout_program()
-	}, valid_return_program)
-	for args in [['-check'], ['-o', os.join_path(dir, 'main')]] {
-		res := os.exec([@VEXE, '-nocolor', ...args, dir])
-		assert res.exit_code == 0, res.output
-		assert error_lines(res.output) == [], res.output
-	}
-}
-
-fn run_concrete_instance_rejections(sources map[string]string, check bool) os.Result {
-	mode := if check { 'check' } else { 'build' }
-	dir := os.join_path(os.vtmp_dir(), 'v3_concrete_instance_rejections_${mode}_${os.getpid()}')
-	os.mkdir_all(dir) or { panic(err) }
-	defer { os.rmdir_all(dir) or {} }
-
-	write_concrete_instance_fixtures(dir, sources, 'fn main() {\n}\n')
-
-	// The layout fixture alone exceeds the default diagnostic limit.
-	mut flags := ['-nocolor', '-message-limit', '100']
-	if check {
-		os.write_file(os.join_path(dir, 'view.txt'), 'first\nsecond\nvalid = count\n') or {
-			panic(err)
-		}
-		flags << '-check'
-	} else {
-		flags << ['-o', os.join_path(dir, 'main')]
-	}
-	return os.exec([@VEXE, ...flags, dir])
-}
-
-fn test_instances_reject_invalid_concrete_types() {
-	wrapped_errors := [
-		'61:9: cannot use `?[]u8` as type `?[]u64` in return argument',
-		'65:9: cannot use `[]u8` as type `![]u64` in return argument',
-		'69:9: cannot use `[3]u8` as type `[3]u64` in return argument',
-		'73:9: cannot use `[][]u8` as type `[][]u64` in return argument',
-		'81:15: cannot use `&[]u8` as `&[]u64` in argument 1 to `take_mut`',
-		'86:9: cannot append `[]u8` to `[][]u64`',
-	]
-	container_errors := container_errors_at(['111:9', '115:9', '123:18', '26:6', '32:3', '128:9',
-		'133:9'])
-	map_errors := [
-		'11:9: cannot cast map `map[string]int` to `map[string]u8`',
-		'29:10: cannot use `[]CastInput` as type `[]CastOutput` in return argument',
-		'37:20: cannot use `[]CastInput` as `[]CastOutput` in argument 1 to `take_bars`',
-	]
-	for check in [true, false] {
-		mut sources := {
-			'instance_expr':        invalid_expression_program
-			'wrong_returns':        return_program
-			'wrong_arguments':      call_arg_program
-			'wrong_layouts':        invalid_layout_program()
-			'map_and_comptime_for': invalid_map_cast_program()
-		}
-		if check {
-			sources['missing_members'] = missing_member_program
-			sources['line_directive'] = line_directive_program
-		}
-		res := run_concrete_instance_rejections(sources, check)
-		assert res.exit_code == 1, res.output
+	for res in [check_program('map_cast_comptime_for_check', source),
+		build_program('map_cast_comptime_for_build', source)] {
+		assert res.exit_code != 0, res.output
 		assert !res.output.contains('C compilation error'), res.output
-
-		expressions := error_lines(res.output, 'instance_expr.v')
-		assert expressions.len == 3, res.output
-		assert expressions.any(it.starts_with('11:11: type `User` has no field named `nme`')), res.output
-		assert '15:9: operator `+` cannot concatenate `int` and `string`' in expressions, res.output
-		assert '19:10: expression should either return an Option or a Result' in expressions, res.output
-		assert error_lines(res.output, 'wrong_returns.v') == return_errors, res.output
-		assert error_lines(res.output, 'wrong_arguments.v') == call_arg_errors, res.output
-		assert error_lines(res.output, 'map_and_comptime_for.v') == map_errors, res.output
-
-		layout := error_lines(res.output, 'wrong_layouts.v')
-		// The compiler can interleave the groups. Check the order within each group.
-		assert layout.len == layout_errors.len + wrapped_errors.len + container_errors.len, res.output
-		assert layout.filter(it in layout_errors) == layout_errors, res.output
-		assert layout.filter(it in wrapped_errors) == wrapped_errors, res.output
-		assert layout.filter(it in container_errors) == container_errors, res.output
-
-		mut expected_count := expressions.len + return_errors.len + call_arg_errors.len +
-			map_errors.len + layout.len
-		if check {
-			members := error_lines(res.output, 'missing_members.v')
-			assert members.len == 5, res.output
-			assert '11:11: `int` has no property `name`' in members, res.output
-			assert members.any(it.starts_with('15:11: type `User` has no field named `nme`')), res.output
-			assert '19:11: unknown method or field: `int.greet`.' in members, res.output
-			assert '27:13: `int` has no property `name`' in members, res.output
-			assert '37:16: unknown method or field: `string.size`' in members, res.output
-			mapped := error_lines(res.output, 'view.txt')
-			assert mapped == ['3:9: cannot use `string` as type `bool` in return argument'], res.output
-			expected_count += members.len + mapped.len
-		}
-		assert error_lines(res.output).len == expected_count, res.output
+		assert error_lines(res.output) == [
+			'11:9: cannot cast map `map[string]int` to `map[string]u8`',
+			'29:10: cannot use `[]Foo` as type `[]Bar` in return argument',
+			'37:20: cannot use `[]Foo` as `[]Bar` in argument 1 to `take_bars`',
+		], res.output
 	}
 }
 

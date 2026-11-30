@@ -65,11 +65,7 @@ fn (p Paint) shading() !(Shading, GradientUniforms) {
 		return error('gg.canvas: gradients without dithering are not supported')
 	}
 	mut shading, mut u := gradient_uniforms(g)!
-	if shading.is_tangent() {
-		// Tangent shaders use paintColor.xyz for the premultiplied color outside the tangent.
-		u.paint_color = Color4f{u.paint_color.r, u.paint_color.g, u.paint_color.b, p.color.a}
-		u.opaque = false
-	} else if p.color.a != 1 {
+	if p.color.a != 1 {
 		shading = shading.with_alpha()
 		// KeyContext's paint color: the opaque RGB with the paint's alpha.
 		u.paint_color = p.color
