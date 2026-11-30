@@ -990,8 +990,9 @@ mut:
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
 	program_recover_known          bool // the driver said whether the program calls `recover()`, see set_program_uses_recover
 	program_recover                bool
-	cur_fn_panic_owner             bool   // the current function declared the `_v_unwind_owner` of its frames
-	cur_panic_frame                string // frame of the deferred block being emitted, which `recover()` asks for
+	cur_fn_panic_owner             bool        // the current function declared the `_v_unwind_owner` of its frames
+	cur_panic_frame                string      // frame of the deferred block being emitted, which `recover()` asks for
+	panic_frame_numbers            map[int]int // deferred block -> number of its panic frame in the current function
 	interfaces                     map[u32][]string
 	const_vals                     map[string]flat.NodeId
 	const_modules                  map[string]string
@@ -2167,6 +2168,7 @@ pub fn FlatGen.new() FlatGen {
 		scope_defer_starts:                 []int{}
 		fn_defers:                          []flat.NodeId{}
 		fn_defer_counts:                    map[int]string{}
+		panic_frame_numbers:                map[int]int{}
 		assert_expr_overrides:              map[int]string{}
 		callback_target_overrides:          map[int]string{}
 		defer_capture_names:                []string{}
