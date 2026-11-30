@@ -741,7 +741,15 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 		} $else $if android {
 			// Android exposes aligned_alloc only from API 28, while posix_memalign
 			// is available from API 16. Both return a pointer free() accepts.
-			if unsafe { C.posix_memalign(&res, u64(align), u64(n)) } != 0 {
+			// posix_memalign also needs a multiple of sizeof(voidptr), while
+			// memdup_align accepts every power of two down to 1. Round those
+			// small alignments up: a pointer-aligned block still satisfies any
+			// smaller power-of-two alignment. Keep align == 0 invalid.
+			mut allocator_align := u64(align)
+			if allocator_align > 0 && allocator_align < u64(sizeof(voidptr)) {
+				allocator_align = u64(sizeof(voidptr))
+			}
+			if unsafe { C.posix_memalign(&res, allocator_align, u64(n)) } != 0 {
 				res = unsafe { nil }
 			}
 		} $else {
