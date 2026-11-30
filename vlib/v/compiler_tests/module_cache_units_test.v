@@ -899,3 +899,117 @@ fn main() {
 	assert run_module_cache_binary(second_output) == '41'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
+
+fn module_object_names(cache_dir string, module_name string) []string {
+	mut names := []string{}
+	for path in os.walk_ext(cache_dir, '.o') {
+		name := os.file_name(path)
+		if name.starts_with(module_name + '_') {
+			names << name
+		}
+	}
+	names.sort()
+	return names
+}
+
+// The name of a module's object has the hash of its C. What else a program consists of must not
+// show in that C: neither in the names of the functions that its closures become, nor in those of
+// the panic frames that a program with `recover()` links in every `defer`.
+fn test_the_c_of_a_module_does_not_depend_on_the_rest_of_the_program() {
+	v3_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v3_module_cache_stable_names_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_module_cache_file(root, 'shared_part/shared_part.v', 'module shared_part
+
+pub struct Log {
+pub mut:
+	lines []string
+}
+
+pub fn (mut l Log) add(text string) {
+	l.lines << text
+}
+
+pub fn run(mut l Log, name string, times int) int {
+	defer { l.add("done") }
+	defer(fn) { l.add("left") }
+	add := fn [name, mut l] (n int) int {
+		inner := fn [n] (m int) int { return n * m }
+		l.add(name)
+		return inner(2)
+	}
+	mut sum := 0
+	for i in 0 .. times {
+		defer { l.add("round") }
+		sum += add(i)
+	}
+	return sum
+}
+
+pub fn (l &Log) total(of fn (string) int) int {
+	count := fn [of] (text string) int { return of(text) }
+	mut sum := 0
+	for line in l.lines {
+		sum += count(line)
+	}
+	return sum
+}
+')
+	write_module_cache_file(root, 'early_part/early_part.v', 'module early_part
+
+pub fn run(name string) string {
+	defer { eprint("") }
+	first := fn [name] (s string) string { return name + s }
+	second := fn [first] (s string) string { return first(s) + "!" }
+	return second("?")
+}
+')
+	body := '
+	defer {
+		if message := recover() { println(message) }
+	}
+	mut l := shared_part.Log{}
+	println(shared_part.run(mut l, "x", 3))
+	println(l.lines)
+	println(l.total(fn (text string) int { return text.len }))
+	panic("end")
+}
+'
+	plain := os.join_path(root, 'plain.v')
+	write_module_cache_file(root, 'plain.v', 'module main
+
+import shared_part
+
+fn main() {' + body)
+	larger := os.join_path(root, 'larger.v')
+	write_module_cache_file(root, 'larger.v', 'module main
+
+import early_part
+import shared_part
+
+fn twice(f fn (int) int, x int) int {
+	defer { eprint("") }
+	return f(f(x))
+}
+
+fn main() {
+	println(early_part.run("a"))
+	println(twice(fn (x int) int { return x + 1 }, 3))' + body)
+	mut objects := [][]string{}
+	mut outputs := []string{}
+	for source in [plain, larger] {
+		name := os.file_name(source).all_before('.')
+		cache_dir := os.join_path(root, 'cache_' + name)
+		output := os.join_path(root, name)
+		compile_module_cache_project(v3_bin, cache_dir, source, output)
+		outputs << run_module_cache_binary(output)
+		objects << module_object_names(cache_dir, 'shared_part')
+	}
+	assert outputs[1].all_after('5\n') == outputs[0], outputs.str()
+	assert objects[0].len > 0
+	assert objects[1] == objects[0]
+}

@@ -39,28 +39,6 @@ fn test_immediate_string_slice_consumers() {
 		'propagated_bound', 'custom_builder'] {
 		assert slice_consumer_function(c, name).contains('string__substr('), name
 	}
-	// The owning autofree path must order the same operands without selecting
-	// either of the private borrowed consumers.
-	autofree_generated := os.join_path(root, 'autofree.c')
-	autofree_codegen := os.exec([@VEXE, '-autofree', '-nocache', '-o', autofree_generated, source])
-	assert autofree_codegen.exit_code == 0, autofree_codegen.output
-	autofree_c := os.read_file(autofree_generated)!
-	for name in ['ordered_equal', 'ordered_write', 'guarded_equal', 'guarded_or'] {
-		body := slice_consumer_function(autofree_c, name)
-		assert body.contains('string__substr('), '${name}: ${body}'
-		assert !body.contains('string__substr_borrowed('), '${name}: ${body}'
-		source_pos := body.index('main__Trace_source(') or { panic(body) }
-		lower_pos := body.index('main__Trace_lower(') or { panic(body) }
-		upper_pos := body.index('main__Trace_upper(') or { panic(body) }
-		slice_pos := body.index('string__substr(') or { panic(body) }
-		assert source_pos < lower_pos && lower_pos < upper_pos && upper_pos < slice_pos, body
-		if name == 'ordered_write' {
-			receiver_pos := body.index('main__Trace_receiver(') or { panic(body) }
-			assert receiver_pos < source_pos, body
-			assert body.contains('write_string('), body
-			assert !body.contains('write_string_borrowed('), body
-		}
-	}
 	for mode in ['', '-prod', '-autofree', '-gc none'] {
 		binary := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
 		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {

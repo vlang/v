@@ -1,0 +1,78 @@
+name: Verify upstream string slice consumer semantics
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/autofree_slice_order_upstream.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - 415bdae64729a973cbd9662a3101e2ad30e9e2fb
+          - 2e63eee9ca9f80ec8bdd448e222c499d38785f61
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+      - name: Confirm upstream source and rebuild
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git hash-object vlib/v/compiler_tests/testdata/string_slice_consumers.vv)" = 94592b69846156b077f5fc1839878d7214feaf57
+          test "$(git hash-object vlib/v/compiler_tests/string_slice_consumers_test.v)" = 8d96d1b5d436efb347ad6819eda2207fbc9cdcef
+          test "$(git hash-object vlib/v/transform/string_slices.v)" = a6c0fb7d9578ca2199d80ee9c7bd43cfb2e76466
+          gcc --version
+          clang --version
+          make
+          ./v self
+          ./v version
+      - name: Run unchanged upstream consumer tests and capture C
+        shell: bash
+        run: |
+          set +e
+          mkdir -p evidence
+          cp vlib/v/compiler_tests/testdata/string_slice_consumers.vv evidence/main.v
+          result=0
+          for cc in gcc clang; do
+            ./v -cc "$cc" -silent vlib/v/compiler_tests/string_slice_consumers_test.v >"evidence/$cc-test.log" 2>&1
+            status=$?
+            cat "evidence/$cc-test.log"
+            echo "UPSTREAM_TEST $cc status=$status"
+            if [ "$status" -ne 0 ]; then result=1; fi
+            for mode in default prod autofree nogc; do
+              flags=()
+              args=()
+              case "$mode" in
+                prod) flags=(-prod);;
+                autofree) flags=(-autofree); args=(ownership);;
+                nogc) flags=(-gc none);;
+              esac
+              ./v -nocache -no-retry-compilation -cc "$cc" "${flags[@]}" -o "evidence/$cc-$mode.c" evidence/main.v
+              gen=$?
+              ./v -nocache -no-retry-compilation -cc "$cc" "${flags[@]}" -o "evidence/$cc-$mode" evidence/main.v
+              build=$?
+              run=125
+              if [ "$build" -eq 0 ]; then
+                "evidence/$cc-$mode" "${args[@]}" >"evidence/$cc-$mode.log" 2>&1
+                run=$?
+                cat "evidence/$cc-$mode.log"
+                if ! grep -qx 'ok' "evidence/$cc-$mode.log"; then result=1; fi
+              fi
+              echo "UPSTREAM_DIRECT $cc $mode gen=$gen build=$build run=$run"
+              if [ "$gen" -ne 0 ] || [ "$build" -ne 0 ] || [ "$run" -ne 0 ]; then result=1; fi
+            done
+          done
+          test "$(git hash-object vlib/v/compiler_tests/testdata/string_slice_consumers.vv)" = 94592b69846156b077f5fc1839878d7214feaf57 || result=1
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-slice-${{ matrix.revision }}
+          path: |
+            evidence/*.log
+            evidence/*.c
+            evidence/main.v

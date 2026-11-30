@@ -14817,7 +14817,21 @@ fn (t &Transformer) current_source_module() string {
 	return if t.cur_module.len > 0 { t.cur_module } else { 'main' }
 }
 
+// new_fn_literal_name returns the name of the function that a literal becomes. In a function of an
+// imported module, it counts the literals of that function: a number that depended on the rest of
+// the program gave the module another C text, and object, in every program. A specialization of a
+// generic belongs to the program, and so do the functions of its own code.
 fn (mut t Transformer) new_fn_literal_name() string {
+	if t.fn_literal_owner.len > 0 && t.active_specialization_args.ids.len == 0 {
+		owner := fn_literal_owner_hash(t.cur_file, t.fn_literal_owner)
+		for {
+			name := '__anon_fn_${owner}_${t.fn_literal_count}'
+			t.fn_literal_count++
+			if !t.fn_literal_name_exists(name) {
+				return name
+			}
+		}
+	}
 	for {
 		name := t.new_global_temp('anon_fn')
 		if !t.fn_literal_name_exists(name) {
@@ -14825,6 +14839,31 @@ fn (mut t Transformer) new_fn_literal_name() string {
 		}
 	}
 	return t.new_global_temp('anon_fn')
+}
+
+// fn_literal_owner_hash identifies the function `name` of the file at `path` among those of a
+// program. Modules can share their last name and the names of their files, but seldom those of two
+// folders; the ones above these differ from machine to machine.
+fn fn_literal_owner_hash(path string, name string) string {
+	mut start := path.len
+	for _ in 0 .. 3 {
+		for start > 0 && path[start - 1] !in [`/`, `\\`] {
+			start--
+		}
+		if start > 0 {
+			start--
+		}
+	}
+	mut hash := u64(1469598103934665603)
+	for i in start .. path.len {
+		ch := if path[i] == `\\` { u8(`/`) } else { path[i] }
+		hash = (hash ^ u64(ch)) * u64(1099511628211)
+	}
+	hash = (hash ^ 0xff) * u64(1099511628211)
+	for ch in name {
+		hash = (hash ^ u64(ch)) * u64(1099511628211)
+	}
+	return hash.hex()
 }
 
 fn (t &Transformer) fn_literal_name_exists(name string) bool {
