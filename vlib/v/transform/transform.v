@@ -279,6 +279,8 @@ mut:
 	cur_file                            string
 	cur_module                          string
 	cur_fn_name                         string
+	fn_literal_owner                    string // names the function being transformed, see new_fn_literal_name
+	fn_literal_count                    int
 	cur_fn_source_file                  string
 	cur_fn_source_module                string
 	cur_fn_receiver_name                u32
@@ -13663,6 +13665,10 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 		t.transformed_fns[fn_idx] = true
 	}
 	t.cur_fn_name = fn_node.value
+	old_fn_literal_owner := t.fn_literal_owner
+	old_fn_literal_count := t.fn_literal_count
+	t.fn_literal_owner = if t.cur_module in ['', 'main'] { '' } else { fn_node.value }
+	t.fn_literal_count = 0
 	old_source_file := t.cur_fn_source_file
 	old_source_module := t.cur_fn_source_module
 	t.cur_fn_source_file = t.node_file_or(fn_idx, t.cur_file)
@@ -13948,6 +13954,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_receiver_name = old_receiver_name_source_id
 	t.cur_fn_source_file = old_source_file
 	t.cur_fn_source_module = old_source_module
+	t.fn_literal_owner = old_fn_literal_owner
+	t.fn_literal_count = old_fn_literal_count
 	t.temp_counter = outer_temp_counter
 }
 
