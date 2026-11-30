@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         # Distribute the same test corpus across runners.
-        name: [undefined-clang, undefined-gcc, address-gcc]
+        name: [undefined-clang, undefined-gcc, address-gcc, memory-clang-compiler]
         shard: [0, 1, 2, 3]
         include:
           - name: undefined-clang
@@ -96,6 +96,14 @@ jobs:
             sanitizer: memory
             gc: none
             timeout: 300
+            shard_count: 4
+            vflags: -cc clang -gc none -cflags -fno-omit-frame-pointer
+          # Build examples in parallel with the compiler test shards.
+          - name: memory-clang-examples
+            cc: clang
+            sanitizer: memory
+            gc: none
+            timeout: 300
             vflags: -cc clang -gc none -cflags -fno-omit-frame-pointer
           - name: address-clang-without-gc
             cc: clang
@@ -139,7 +147,7 @@ jobs:
         with:
           symlink: true
       - name: V doctor
-        if: ${{ matrix.name != 'memory-clang-compiler' }}
+        if: ${{ matrix.sanitizer != 'memory' || matrix.name == 'memory-clang' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
       - name: Install dependencies
         run: |
@@ -172,7 +180,7 @@ jobs:
       # -cstrict and the suite's C compiler is a check of the generated C, which the first
       # shard of a sharded suite does for all of them.
       - name: Recompile optimized V with -cstrict
-        if: ${{ !matrix.shard_count || matrix.shard == 0 }}
+        if: ${{ matrix.name != 'memory-clang-examples' && (!matrix.shard_count || matrix.shard == 0) }}
         run: |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
           if [ "${{ matrix.sanitizer }}" = "memory" ]; then
@@ -217,13 +225,14 @@ jobs:
       - name: Self tests (-fsanitize=memory)
         if: ${{ matrix.name == 'memory-clang' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib
+      - name: Build V with MemorySanitizer
+        if: ${{ matrix.name == 'memory-clang-compiler' || matrix.name == 'memory-clang-examples' }}
+        run: GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: ${{ matrix.name == 'memory-clang-compiler' }}
-        run: |
-          GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v
-          GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
+        run: GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
       - name: Build examples (V compiled with -fsanitize=memory)
-        if: ${{ matrix.name == 'memory-clang-compiler' }}
+        if: ${{ matrix.name == 'memory-clang-examples' }}
         run: GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples
 
   sanitize-address-msvc:
