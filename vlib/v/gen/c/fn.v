@@ -17151,11 +17151,13 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 	fn_node := g.a.child_node(&node, 0)
 	method := fn_node.value
 	base_id := g.a.child(fn_node, 0)
-	base_type := types.unwrap_pointer(g.tc.resolve_type(base_id))
+	receiver_type := g.tc.resolve_type(base_id)
+	// An alias of a flag enum has the methods of the enum, and the mask of its values.
+	base_type := types.unalias_type(types.unwrap_pointer(receiver_type))
 	match method {
 		'has' {
 			g.write('((')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' & ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -17164,7 +17166,7 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 		}
 		'all' {
 			g.write('((')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' & (')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -17176,14 +17178,14 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write('))')
 		}
 		'set' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' |= ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
 			}
 		}
 		'clear' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' &= ~(')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -17191,27 +17193,40 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write(')')
 		}
 		'toggle' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' ^= ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
 			}
 		}
 		'set_all' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' = ${g.flag_enum_mask_expr(base_type.source_type_id())}')
 		}
 		'clear_all' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' = 0')
 		}
 		'is_empty' {
 			g.write('(')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' == 0)')
 		}
 		else {}
 	}
+}
+
+// gen_flag_enum_receiver writes the receiver `base_id` of a flag enum method, through its pointer
+// for a pointer or a `mut` parameter, so that `set_all` changes the value instead of the pointer.
+fn (mut g FlatGen) gen_flag_enum_receiver(base_id flat.NodeId, receiver_type types.Type) {
+	base := g.a.nodes[int(base_id)]
+	if receiver_type is types.Pointer || (base.kind == .ident && g.current_param_is_mut(base.value)) {
+		g.write('(*')
+		g.gen_expr(base_id)
+		g.write(')')
+		return
+	}
+	g.gen_expr(base_id)
 }
 
 fn (mut g FlatGen) gen_flag_enum_zero_call(id flat.NodeId, fn_node flat.Node, node flat.Node) bool {
