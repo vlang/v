@@ -255,20 +255,21 @@ def check_windows_gcc(workflow):
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "'4'", "Windows GCC shard count")
     require("VTEST_ONLY" not in lane, "Windows GCC must retain the full self-test selection")
     cache = r".\.github\workflows\setup_windows_tool_cache.ps1"
-    bootstrap = r".\makev.bat -gcc"
-    symlink = r".\v.exe symlink"
     optimized = "uses: ./.github/actions/setup-v"
     freetype = "v retry -- v setup-freetype"
     sqlite = r".\.github\workflows\windows-install-sqlite.bat"
     tests = "v -silent test-self vlib"
     command_step(lane, cache)
     command_step(lane, tests)
-    for command in [bootstrap, symlink, freetype, sqlite]:
+    for command in [freetype, sqlite]:
         script_step(lane, command)
     require(optimized in lane, "Windows GCC needs the optimized compiler")
-    order = [lane.index(command) for command in [cache, bootstrap, symlink, optimized, freetype, sqlite, tests]]
+    require("symlink:" not in lane, "Windows GCC must put the optimized compiler in PATH")
+    require("makev.bat" not in lane, "Windows GCC shards should reuse the prepared compiler")
+    order = [lane.index(command) for command in [cache, optimized, freetype, sqlite, tests]]
     require(order == sorted(order), "Windows GCC setup must complete before self tests")
     serial = job(workflow, "gcc-windows")
+    script_step(serial, r".\makev.bat -gcc")
     require("steps.self_tests" not in serial, "Windows GCC still depends on the moved self-test step")
     javascript = command_step(serial, "v -b js -o hi.js examples/hello_world.v && node hi.js")
     require(

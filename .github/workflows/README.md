@@ -110,7 +110,7 @@ The dedicated Termux test workflow still builds from source.
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
 riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
 the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
-itself, which `make` ends with elsewhere, takes ten minutes there), then compile that C on the x86
+itself, which `make` ends with otherwise, takes ten minutes there), then compile that C on the x86
 host with Ubuntu's cross gcc (the same gcc and glibc releases as the container): a native
 `gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update, prebuilt-release and
 compiler-under-test checks retain their specific build recipes; ordinary tests use the optimized
