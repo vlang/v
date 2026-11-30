@@ -12644,6 +12644,7 @@ pub fn run(args []string) {
 	if completed_vls_files || batch_renamed_types {
 		p.clear_preloaded_sources()
 	}
+	a.batch_renamed_types = batch_renamed_types
 	$if !skip_arm64 ? {
 		if backend == 'arm64' {
 			live_reload_source := v3_live_reload_source(p.a, input_file, prefs.vexe, v3_live_rebuild_options(args, c_compiler, prefs.module_search_paths))

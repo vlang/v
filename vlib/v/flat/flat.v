@@ -878,6 +878,9 @@ pub mut:
 	// guard_exhaustive_match makes the transformer stop on a value that no branch
 	// of an exhaustive value `match` names. Set for the native backend.
 	guard_exhaustive_match bool
+	// batch_renamed_types is set when the program is several test files: the types that an
+	// earlier one declares too have the names `FooVbatchN`, which the program must not show.
+	batch_renamed_types bool
 
 	nodes           []Node
 	children        []NodeId
