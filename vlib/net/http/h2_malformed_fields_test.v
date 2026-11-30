@@ -380,6 +380,25 @@ fn test_client_fails_for_a_response_field_value_with_cr_lf_or_nul() {
 	}
 }
 
+fn test_client_fails_for_a_response_with_conflicting_content_length_values() {
+	// RFC 9110 section 8.6. The 4-byte body matches one of the two values.
+	for lengths in [['0', '4'], ['4', '0']] {
+		fields := response_with(H2HeaderField{'content-length', lengths[0]}, H2HeaderField{'content-length', lengths[1]})
+		for r in fetch_both(fields, 'body', []) {
+			assert !r.ok, '${lengths}: ${r.summary()}'
+			assert r.err_msg.contains('malformed response: conflicting content-length values ${lengths[0]} and ${lengths[1]}'), '${lengths}: ${r.summary()}'
+		}
+	}
+}
+
+fn test_client_delivers_a_response_with_repeated_equal_content_length_values() {
+	fields := response_with(H2HeaderField{'content-length', '4'}, H2HeaderField{'content-length', '4'})
+	for r in fetch_both(fields, 'body', []) {
+		assert r.ok, r.summary()
+		assert r.resp.body == 'body'
+	}
+}
+
 fn test_client_fails_for_an_invalid_field_in_a_trailer_section() {
 	for name in undeliverable_names() {
 		for r in fetch_both(response_with(), 'body', [H2HeaderField{name, 'v'}]) {
