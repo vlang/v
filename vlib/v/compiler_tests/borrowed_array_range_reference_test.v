@@ -193,8 +193,8 @@ fn test_borrowed_ranges_reject_local_escapes_and_live_loan_mutations() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	cases := [
-		'fn escaped[\'a]() &\'a []u8 { values := [u8(1), 2]; return &values[1..] }',
-		'fn escaped[\'a](values []u8) &\'a []u8 { return &values[1..] }',
+		"fn escaped['a]() &'a []u8 { values := [u8(1), 2]; return &values[1..] }",
+		"fn escaped['a](values []u8) &'a []u8 { return &values[1..] }",
 		'fn parameter_reference(mut values []u8) &[]u8 { return &values }
 fn escaped() &[]u8 { mut values := [u8(1), 2]; return parameter_reference(mut values) }',
 		'fn parameter_reference(mut values []u8) &[]u8 { return &values }
@@ -215,17 +215,17 @@ fn escaped() &[]string { mut owner := ["first".to_owned(), "second".to_owned()];
 fn (mut value Resource) drop() {}
 fn parameter_reference(mut values []Resource) &[]Resource { return &values }
 fn escaped() &[]Resource { mut values := [Resource{1}, Resource{2}]; return parameter_reference(mut values) }',
-		'fn escaped[\'a]() &\'a []u8 { values := [u8(1), 2]; view := &values[1..]; return view }',
-		'fn escaped[\'a]() &\'a []u8 { values := [u8(1), 2]; return &(values[1..]) }',
-		'fn escaped[\'a](choose bool) &\'a []u8 { values := [u8(1), 2]; return if choose { &values[1..] } else { &values[..] } }',
-		'struct Resource implements IClone, Drop { value int }
+		"fn escaped['a]() &'a []u8 { values := [u8(1), 2]; view := &values[1..]; return view }",
+		"fn escaped['a]() &'a []u8 { values := [u8(1), 2]; return &(values[1..]) }",
+		"fn escaped['a](choose bool) &'a []u8 { values := [u8(1), 2]; return if choose { &values[1..] } else { &values[..] } }",
+		"struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn escaped[\'a]() &\'a []Resource { values := [Resource{1}, Resource{2}]; return &values[1..] }',
-		'struct Resource implements IClone, Drop { value int }
+fn escaped['a]() &'a []Resource { values := [Resource{1}, Resource{2}]; return &values[1..] }",
+		"struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn escaped[\'a](values []Resource) &\'a []Resource { return &values[1..] }',
+fn escaped['a](values []Resource) &'a []Resource { return &values[1..] }",
 		'fn escaped[\'a]() &\'a string { value := "ab".repeat(3); return &value[1..] }',
-		'fn escaped[\'a](value string) &\'a string { return &value[1..] }',
+		"fn escaped['a](value string) &'a string { return &value[1..] }",
 		'fn escaped(choose bool) &string { return if choose { local := "abcdef".to_owned(); &local[1..] } else { local := "ghijkl".to_owned(); &local[1..] } }',
 		'fn escaped(choose bool) &string { return match choose { true { local := "abcdef".to_owned(); &local[1..] } false { local := "ghijkl".to_owned(); &local[1..] } } }',
 	]
