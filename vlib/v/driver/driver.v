@@ -2613,6 +2613,11 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		return ['-target', 'x86_64-linux-gnu', '-isystem',
 			os.join_path(linux_cross_sysroot, 'include')]
 	}
+	// emcc encodes its wasm target itself, whether it was named explicitly or
+	// defaulted by v3_select_c_compiler for an implicit wasm32_emscripten build.
+	if target.os == 'wasm32_emscripten' && c_compiler == 'emcc' {
+		return []string{}
+	}
 	if compiler_explicit || (target.os == 'windows' && c_compiler != ''
 		&& c_compiler == v3_windows_mingw_gcc(target.arch)) {
 		// An explicitly selected compiler may already encode its target in its name or defaults,
@@ -7766,10 +7771,16 @@ struct V3CCompilerSelection {
 // takes over from the platform default when the compilation allows it, and an
 // explicit `-cc` is kept as given.
 fn v3_select_c_compiler(vroot string, requested V3BundledTccProbeOptions) V3CCompilerSelection {
+	// Emscripten's target is part of emcc itself. Without an explicit -cc, pick it
+	// instead of the host compiler, and never let the bundled TCC take over: TCC
+	// cannot produce wasm, and c_compiler_target_args rejects it for this target.
+	wasm_emscripten_default := requested.target.os == 'wasm32_emscripten'
+		&& !requested.c_compiler_explicit
+	resolved_cc := v3_c_compiler_command_alias(v3_windows_cross_c_compiler(requested.c_compiler,
+		requested.c_compiler_explicit, requested.host_target, requested.target), requested.host_os)
 	options := V3BundledTccProbeOptions{
 		...requested
-		c_compiler: v3_c_compiler_command_alias(v3_windows_cross_c_compiler(requested.c_compiler,
-			requested.c_compiler_explicit, requested.host_target, requested.target), requested.host_os)
+		c_compiler: if wasm_emscripten_default { 'emcc' } else { resolved_cc }
 	}
 	bundled_tcc_available := v3_bundled_tcc_available(options)
 	allow_system_tcc := options.backend == 'c' && !options.c_only && !options.is_prod
@@ -7780,8 +7791,12 @@ fn v3_select_c_compiler(vroot string, requested V3BundledTccProbeOptions) V3CCom
 		&& options.target.os == options.host_target.os
 		&& options.target.arch == options.host_target.arch
 		&& v3_system_tcc_runtime_available(vroot, options.target.os)
-	implicit_tcc := v3_default_tcc_compiler(options.bundled_tcc, bundled_tcc_available,
-		allow_system_tcc, options.dump_c_flags, options.host_os)
+	implicit_tcc := if wasm_emscripten_default {
+		''
+	} else {
+		v3_default_tcc_compiler(options.bundled_tcc, bundled_tcc_available, allow_system_tcc,
+			options.dump_c_flags, options.host_os)
+	}
 	mut c_compiler := v3_select_implicit_c_compiler(options.c_compiler, options.c_compiler_explicit,
 		implicit_tcc)
 	if options.prefer_platform_cc && !options.c_compiler_explicit && options.c_compiler == 'cc' {

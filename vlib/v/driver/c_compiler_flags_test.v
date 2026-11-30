@@ -1199,6 +1199,34 @@ fn test_v3_select_c_compiler_windows_prod_never_uses_tcc_or_the_bare_cc() {
 	assert explicit.c_compiler == 'gcc'
 }
 
+fn test_v3_select_c_compiler_defaults_emcc_for_wasm32_emscripten() {
+	target := pref.target_from('wasm32_emscripten', 'wasm32') or { panic(err) }
+	host := pref.host_target()
+	base := V3BundledTccProbeOptions{
+		backend:     'c'
+		c_compiler:  'cc'
+		host_os:     host.os
+		host_target: host
+		target:      target
+		bundled_tcc: os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	}
+	selection := v3_select_c_compiler(@VEXEROOT, base)
+	assert selection.c_compiler == 'emcc', selection.c_compiler
+	assert selection.implicit_tcc == ''
+	assert !selection.use_implicit_tcc_semantics
+	assert selection.effective_c_compiler != 'tinyc'
+	// emcc carries its own target, so no target arguments are needed even when
+	// it was selected implicitly rather than named with -cc.
+	assert c_compiler_target_args(target, 'emcc', false, '')! == []string{}
+	// An explicitly named compiler is still kept as given.
+	explicit := v3_select_c_compiler(@VEXEROOT, V3BundledTccProbeOptions{
+		...base
+		c_compiler:          'clang'
+		c_compiler_explicit: true
+	})
+	assert explicit.c_compiler == 'clang'
+}
+
 fn test_v3_select_c_compiler_native_windows_prod_outside_amd64_uses_the_platform_gcc() {
 	$if windows {
 		// The tools are shell scripts.
