@@ -1872,7 +1872,8 @@ fn (c &QuicConn) is_obsolete(frame &SentFrame) bool {
 		.max_stream_data {
 			window := c.stream_recv_windows[frame.id] or { return true }
 			stream := c.streams.get(frame.id) or { return true }
-			return stream.recv.state != .recv || frame.limit != window.advertised_limit()
+			return !stream.has_recv() || stream.recv.state != .recv
+				|| frame.limit != window.advertised_limit()
 		}
 		.streams_blocked_bidi {
 			return frame.limit != c.peer_max_streams_bidi
@@ -1950,6 +1951,12 @@ fn (mut c QuicConn) drain_flow_control_raises(now u64, mut result PollResult) ! 
 		c.conn_recv_window.mark_advertised(new_limit)
 	}
 	for stream_id, mut recv_window in c.stream_recv_windows {
+		// A stream this endpoint only sends on has a window but no receive half,
+		// and the peer would answer its limit with STREAM_STATE_ERROR.
+		stream := c.streams.get(stream_id) or { continue }
+		if !stream.has_recv() {
+			continue
+		}
 		if recv_window.should_advertise_more() {
 			new_limit := recv_window.next_advertised_limit()
 			msd_frame := encode_max_stream_data_frame(stream_id, new_limit)!

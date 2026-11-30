@@ -3074,3 +3074,105 @@ fn test_both_streams_blocked_frames_are_sent_again() {
 	resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent
 }
+
+// A locally opened unidirectional stream has no receive half: no
+// MAX_STREAM_DATA is ever sent for it (the peer would answer with
+// STREAM_STATE_ERROR), and the loss of a packet in flight beside it, or a probe,
+// does not look at the receive half it lacks.
+fn test_local_unidirectional_stream_gets_no_stream_limit() {
+	for initial in [u64(0), 1000] {
+		mut own := generous_transport_params()
+		own.initial_max_stream_data_uni = initial
+		mut c, _, now := drive_to_established(own, generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		id := c.open_stream(false)!
+		c.write_stream(id, 'one way'.bytes(), true)!
+		sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
+		assert sent == ['STREAM ${id} 0 one way true'], 'initial ${initial}: ${sent}'
+		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], 'initial ${initial}'
+		pn := ack_test_largest_sent_pn(c)
+		assert event_test_probe(mut c, .application_data, now)! == sent, 'initial ${initial}'
+		resend_test_pings(mut c, .application_data, 3, now)!
+		resend_test_ack(mut c, .application_data, pn + 2, pn + 4, now)
+		// Packet pn, and the probe's copy, are lost: the stream data goes once more.
+		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent, 'initial ${initial}'
+	}
+}
+
+// Whatever was sent for a local unidirectional stream, its loss and a probe
+// leave the connection working.
+fn test_local_unidirectional_stream_survives_loss_and_probe() {
+	mut own := generous_transport_params()
+	own.initial_max_stream_data_uni = 0
+	mut c, _, now := drive_to_established(own, generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	id := c.open_stream(false)!
+	c.write_stream(id, 'one way'.bytes(), true)!
+	c.poll(none, now)!
+	pn := ack_test_largest_sent_pn(c)
+	assert event_test_probe(mut c, .application_data, now)!.len > 0
+	resend_test_pings(mut c, .application_data, 3, now)!
+	resend_test_ack(mut c, .application_data, pn + 2, pn + 4, now)
+	c.poll(none, now)!
+	assert c.state() == .established
+}
+
+// A queued write is sent only once it fits both windows; an empty write sends
+// nothing without FIN and ends the stream with it.
+fn test_queued_write_waits_for_both_windows() {
+	for case in ['empty', 'stream window', 'connection window'] {
+		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		id := c.open_stream(true)!
+		mut data := 'twelve bytes'.bytes()
+		match case {
+			'empty' {
+				data = []u8{}
+			}
+			'stream window' {
+				mut w := c.stream_send_windows[id] or { panic('no window') }
+				w.limit = w.consumed + 11
+			}
+			else {
+				c.conn_send_window.limit = c.conn_send_window.consumed + 11
+			}
+		}
+		c.write_stream(id, data, false)!
+		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], case
+	}
+	// An empty write with FIN is sent: it ends the stream.
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	id := c.open_stream(true)!
+	c.write_stream(id, []u8{}, true)!
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [
+		'STREAM ${id} 0  true',
+	]
+}
+
+// A PTO probe that cannot be built (RFC 9000 §12.3: packet numbers exhausted)
+// closes the connection, and nothing else is sent after that in the same call.
+fn test_failed_probe_closes_and_sends_nothing_more() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	id := c.open_stream(true)!
+	c.write_stream(id, 'data'.bytes(), false)!
+	c.poll(none, now)!
+	c.write_stream(id, 'more'.bytes(), false)!
+	c.pn_spaces.application_data.next_send_pn = max_packet_number + 1
+	deadline := c.compute_next_timeout() or { panic('no timer armed') }
+	result := c.process_timeouts(deadline)!
+	assert c.state() == .closing, '${c.state()}'
+	assert result.outgoing.len == 0
+	assert id in c.pending_stream_write, 'a write was attempted after the close'
+}
