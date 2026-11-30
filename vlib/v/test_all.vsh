@@ -692,6 +692,9 @@ fn unit_test_windows(chunks [][]string) [][]string {
 const unit_test_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
 	'os.new_process(', 'os.execvp(']
 
+// A unit test that mentions one of these builds the compiler.
+const unit_test_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+
 // unit_windows_heaviest_first orders `windows` by the number of tests in their files that start
 // other programs, windows with equal numbers in their order. Windows differ by minutes; the
 // shards that claim them end at about the same time when the long ones are taken first.
@@ -701,7 +704,8 @@ fn unit_windows_heaviest_first(windows [][]string) [][]string {
 		for path in window {
 			source := os.read_file(path) or { continue }
 			weights[i] += if unit_test_program_markers.any(source.contains(it)) {
-				5 + 3 * source.count('\nfn test_')
+				5 + 3 * source.count('\nfn test_') +
+					if unit_test_compiler_build_markers.any(source.contains(it)) { 150 } else { 0 }
 			} else {
 				1
 			}

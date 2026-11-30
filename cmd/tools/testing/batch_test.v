@@ -459,6 +459,41 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 	]
 }
 
+// Two files with many tests that start programs run at the same time, in binaries of their own,
+// but for the tests of a module, which would be compiled once more.
+fn test_units_batch_one_long_file_at_most() ! {
+	root := batch_test_root('long')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	many := []string{len: test_batch_long_tests, init: 'fn test_NAME_${index}() {\n\t_ = os.execute(@VEXE)\n}\n'}.join('')
+	files := {
+		'a_test.v': many.replace('NAME', 'a')
+		'b_test.v': many.replace('NAME', 'b')
+		'c_test.v': 'fn test_c() {\n\t_ = os.execute(@VEXE)\n}\n'
+		'd_test.v': many.replace('NAME', 'd').replace('os.execute(@VEXE)', '1')
+		'e_test.v': "fn test_e() {\n\t_ = os.execute(@VEXE + os.join_path('v', 'v.v'))\n}\n"
+		'm_test.v': 'module m\n' + many.replace('NAME', 'm')
+		'n_test.v': 'module m\n' + many.replace('NAME', 'n')
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['macos'], [])
+	}
+	assert ts.test_units(paths) == [[paths[0], paths[2], paths[3]].join('\n'), paths[1], paths[4],
+		'${paths[5]}\n${paths[6]}']
+	// A file that builds the compiler starts before one with a few more tests.
+	assert test_units_longest_first([paths[2], paths[0], paths[4]]) == [paths[4], paths[0], paths[2]]
+}
+
 // A file with `global` in its path is compiled with `-enable-globals`, apart from the others
 // unless the session passes that for all files.
 fn test_units_keep_global_files_apart_only_without_enable_globals() ! {

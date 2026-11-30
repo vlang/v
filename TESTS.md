@@ -113,7 +113,9 @@ failed: a batch that fails only together points to a compiler bug or to shared s
 Batching applies only to plain `v test` runs, without `-stats`, `-b` or `VTEST_RESUME_DIR`.
 A batch compiles the modules that any of its files imports. Test programs that import the
 compiler's modules (`v.types`, `v.gen.c`, ...), which make a program several times larger, are
-batched with each other, and so are those that import `net`, `veb` and the like.
+batched with each other, and so are those that import `net`, `veb` and the like. A batch runs its
+files one after the other, so it has at most one `main` file that builds the compiler, or has 20
+tests or more that start programs.
 
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script

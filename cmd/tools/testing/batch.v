@@ -56,6 +56,11 @@ const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.syste
 // optimizing C compiler, with its native dependencies: minutes, where others take seconds.
 const test_unit_prod_weight = 1000
 
+// A test file that mentions one of these builds the compiler: half a minute for each build.
+const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+
+const test_unit_compiler_build_weight = 150
+
 // test_units_longest_first orders the units of a pool of several runners by how long they
 // are likely to take: those that are built with `-prod` first, then those with the most tests
 // in files that start other programs, the rest after them, each group in its order. A batch
@@ -71,7 +76,12 @@ pub fn test_units_longest_first(units []string) []string {
 			weights[i] += if '-prod' in test_file_vflags(source).fields() {
 				test_unit_prod_weight
 			} else if test_unit_program_markers.any(code.contains(it)) {
-				5 + 3 * code.count('fn test_')
+				5 + 3 * code.count('fn test_') +
+					if test_unit_compiler_build_markers.any(source.contains(it)) {
+						test_unit_compiler_build_weight
+					} else {
+						0
+					}
 			} else {
 				1
 			}
@@ -138,6 +148,9 @@ struct TestBatchCandidate {
 	source string
 	// A module's internal test, as opposed to a `main` program of its own.
 	module_test bool
+	// A `main` program with test_batch_long_tests or more tests that start programs, or with
+	// tests that build the compiler.
+	long bool
 }
 
 struct TestBatch {
@@ -147,7 +160,14 @@ mut:
 	names   map[string]bool
 	consts  []string
 	sources []string
+	// A file of the batch is long, see TestBatchCandidate.
+	long bool
 }
+
+// A batch runs its files one after the other: it has no more than one file that builds the
+// compiler, or has this many tests that start programs. Those take minutes, and two of them
+// then run at the same time.
+const test_batch_long_tests = 20
 
 // fits reports whether `candidate` can join the batch: no top-level name of one
 // file is declared by another, and no constant of one is a word of another's
@@ -160,6 +180,9 @@ mut:
 // that an earlier file of the batch declares too (`struct Foo`, `fn helper()` in many
 // files), though the program still prints its name as spelled.
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
+	if batch.long && candidate.long {
+		return false
+	}
 	for name in candidate.names {
 		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names)
 			|| test_batch_renamed_value_name(name, candidate.consts)
@@ -292,6 +315,7 @@ fn (ts &TestSession) test_units(files []string) []string {
 			unit_batches << target
 		}
 		batches[target].files << file
+		batches[target].long = batches[target].long || candidate.long
 		for name in candidate.names {
 			batches[target].names[name] = true
 		}
@@ -400,6 +424,9 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		names:       names
 		consts:      words
 		module_test: module_test
+		long:        !module_test && test_unit_program_markers.any(source.contains(it))
+			&& (source.count('fn test_') >= test_batch_long_tests
+				|| test_unit_compiler_build_markers.any(original.contains(it)))
 		source:      source
 	}
 }
