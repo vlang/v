@@ -59,7 +59,7 @@ jobs:
   # one of bootstrap-linux, which only that workflow runs. Without it each of them builds its own,
   # 5 to 9 minutes in about 65 jobs; they still do if this job fails.
   # It runs in both lanes, and has nothing to do in CI master: a skipped job would make Actions
-  # skip, through preflight, the suites whose conditions are only their selection.
+  # skip, through gen_vc_ci, the suites whose conditions are only their selection.
   vprod-linux:
     # The oldest Ubuntu of the jobs that use the compiler, like bootstrap-linux.
     runs-on: ubuntu-22.04
@@ -149,8 +149,7 @@ jobs:
       contents: read
 
   preflight:
-    # A failed vprod-linux only makes the Linux jobs build their compiler.
-    needs: [bootstrap-linux, vprod-linux]
+    needs: bootstrap-linux
     if: ${{ !cancelled() && (inputs.portability || needs.bootstrap-linux.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -264,7 +263,9 @@ jobs:
   # Portability skips bootstrap-linux. Use explicit results here and in its
   # suite conditions so Actions does not propagate that skip through preflight.
   gen_vc_ci:
-    needs: preflight
+    # Every suite waits for this job. A failed vprod-linux does not stop it, and only makes the
+    # Linux jobs build their compiler.
+    needs: [preflight, vprod-linux]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
       needs.preflight.outputs.gen_vc_ci == 'true'

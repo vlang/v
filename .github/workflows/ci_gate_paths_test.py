@@ -63,7 +63,7 @@ class GatePathsTests(unittest.TestCase):
                 needs = self.dependencies(body)
                 self.assertIsNotNone(needs)
                 if name == "gen_vc_ci":
-                    self.assertEqual(needs, {"preflight"})
+                    self.assertEqual(needs, {"preflight", "vprod-linux"})
                 else:
                     self.assertIn("gen_vc_ci", needs)
                     if name != "cleanup-vprod":
@@ -72,7 +72,8 @@ class GatePathsTests(unittest.TestCase):
                 if name in explicit_gates:
                     self.assertIsNotNone(condition)
                     self.assertIn("!cancelled()", condition[1])
-                    for dependency in needs:
+                    # Only the Linux compiler is not a gate: its users can build their own.
+                    for dependency in needs - {"vprod-linux"}:
                         self.assertIn(f"needs.{dependency}.result == 'success'", condition[1])
                 elif name not in {"cleanup-vprod", "record-tested-commit"}:
                     self.assertIsNotNone(condition)
@@ -86,10 +87,8 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn("uses: ./.github/workflows/bootstrapping_ci.yml", body)
                 self.assertIn(f"platform: {platform}", body)
                 self.assertIsNone(self.dependencies(body))
-        self.assertEqual(
-            self.dependencies(jobs["preflight"]), {"bootstrap-linux", "vprod-linux"}
-        )
-        self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight"})
+        self.assertEqual(self.dependencies(jobs["preflight"]), {"bootstrap-linux"})
+        self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight", "vprod-linux"})
         for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci"):
             with self.subTest(job=job):
                 self.assertEqual(
@@ -150,7 +149,7 @@ class GatePathsTests(unittest.TestCase):
     def test_portability_linux_compiler_never_blocks_or_skips_the_suites(self):
         jobs = self.caller_jobs()
         job = jobs["vprod-linux"]
-        # A skipped job would skip every suite of CI master through preflight: it has no
+        # A skipped job would skip every suite of CI master through gen_vc_ci: it has no
         # condition of its own, and each of its steps belongs to one lane.
         self.assertIsNone(re.search(r"(?m)^    if:", job))
         self.assertIsNone(self.dependencies(job))
@@ -158,9 +157,9 @@ class GatePathsTests(unittest.TestCase):
         self.assertEqual(steps[0].count("if: ${{ !inputs.portability }}"), 1)
         for step in steps[1:]:
             self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
-        # The preflight of the portability lane does not ask for its result.
-        condition = re.search(r"(?m)^    if: (.+)", jobs["preflight"])[1]
-        self.assertIn("!cancelled()", condition)
+        # Every suite waits for it through gen_vc_ci, which does not ask for its result.
+        condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
+        self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)
         self.assertNotIn("vprod-linux", condition)
         # It builds on the platform, and under the name, of bootstrap-linux's compiler.
         bootstrap = (gate.ROOT / "bootstrapping_ci.yml").read_text(encoding="utf-8")
