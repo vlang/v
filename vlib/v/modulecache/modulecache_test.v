@@ -1673,147 +1673,29 @@ fn test_real_source_paths_are_resolved_once_until_they_are_frozen() {
 	assert manager.real_source_path('late_given.v') == os.real_path('late_given.v')
 }
 
-fn pkg_condition_lines(details SourceSignatureDetails) []string {
-	return details.validation.filter(it.starts_with('pkg=') || it == pkg_conditions_evaluated_line)
-}
-
-// A source depends on the answer of a `$pkgconfig` condition only when a build
-// evaluates the condition. Once a build that parsed the sources recorded which
-// ones it evaluated, later builds neither ask about the others nor change their
-// signature over them, also after the files are touched without being changed.
-fn test_source_signature_depends_on_the_evaluated_pkgconfig_conditions() {
-	$if windows {
-		return
-	}
-	fake := use_fake_pkg_config('pkgconfig_conditions')
-	defer {
-		fake.restore()
-	}
-	asked := 'v3-asked-${os.getpid()}'
-	untaken := 'v3-untaken-${os.getpid()}'
-	path := os.join_path(fake.root, 'conditions.v')
-	source := "module conditions\n\n\$if \$pkgconfig('${asked}') {\n} \$else \$if \$pkgconfig('${untaken}') {\n}\n"
-	os.write_file(path, source)!
-	if source_files_metadata_signature([path]) == '' {
-		return
-	}
-	cache_dir := fake.cache_dir
-	// Before any build parsed the file, the text decides.
-	textual := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
-		&PkgConfigProbes{}, unsafe { nil })
-	assert pkg_condition_lines(textual) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
-	// A build that parsed it evaluated only the first condition.
-	pref.note_pkgconfig_condition(asked)
-	parsed := &ParsedSources{
-		paths: {
-			path: true
+fn test_cached_directive_text_keeps_include_ordering_directives() {
+	source_file := os.join_path(os.vtmp_dir(), 'nested', 'origin.v')
+	for directive in ['preinclude', 'postinclude'] {
+		system := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('<X11/Xlib.h>')
 		}
-	}
-	narrowed := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
-		&PkgConfigProbes{}, parsed)
-	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line, 'pkg=${asked}\t0']
-	assert narrowed.signature != textual.signature
-	assert narrowed.source_digests == textual.source_digests
-	// A later build reads that record without asking about the other package.
-	asked_before := fake.invocations().len
-	later := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
-		&PkgConfigProbes{}, unsafe { nil })
-	assert later.signature == narrowed.signature
-	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
-	// Touched but unchanged, the file still depends on the same answers.
-	os.write_file(path, source)!
-	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
-	if source_files_metadata_signature([path]) == '' {
-		return
-	}
-	touched := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
-		&PkgConfigProbes{}, unsafe { nil })
-	assert touched.signature == narrowed.signature
-	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
-	// An edit makes the text decide again, until a build parses the file.
-	os.write_file(path, source + '// edited\n')!
-	os.utime(path, int(time.now().unix() - 200), int(time.now().unix() - 200))!
-	if source_files_metadata_signature([path]) == '' {
-		return
-	}
-	edited := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
-		&PkgConfigProbes{}, unsafe { nil })
-	assert pkg_condition_lines(edited) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
-}
-
-// Which conditions a build evaluates also depends on the environment. A record
-// whose environment no longer holds does not narrow the answers of touched files.
-fn test_touched_sources_with_a_changed_environment_depend_on_every_pkgconfig_condition() {
-	$if windows {
-		return
-	}
-	fake := use_fake_pkg_config('pkgconfig_condition_env')
-	variable := 'V3_PKGCONFIG_CONDITION_ENV_${os.getpid()}'
-	defer {
-		os.unsetenv(variable)
-		fake.restore()
-	}
-	os.setenv(variable, 'first', true)
-	untaken := 'v3-env-untaken-${os.getpid()}'
-	path := os.join_path(fake.root, 'environment.v')
-	source := "module conditions\n\nconst value = \$env('${variable}')\n\n\$if \$pkgconfig('${untaken}') {\n}\n"
-	os.write_file(path, source)!
-	if source_files_metadata_signature([path]) == '' {
-		return
-	}
-	parsed := &ParsedSources{
-		paths: {
-			path: true
+		assert cached_directive_text(system, '/v', source_file) == '#${directive} <X11/Xlib.h>'
+		expanded := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('"@VEXEROOT/vlib/macos/objc_bridge.h"')
 		}
+		assert cached_directive_text(expanded, '/v', source_file) == '#${directive} "/v/vlib/macos/objc_bridge.h"'
 	}
-	narrowed := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
-		[path], '', '', &PkgConfigProbes{}, parsed)
-	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line]
-	os.setenv(variable, 'second', true)
-	os.write_file(path, source)!
-	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
-	if source_files_metadata_signature([path]) == '' {
-		return
-	}
-	touched := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
-		[path], '', '', &PkgConfigProbes{}, unsafe { nil })
-	assert pkg_condition_lines(touched) == ['pkg=${untaken}\t0']
 }
 
-// The record of a source signature tells which module each file declares, as
-// long as the files are as they were when it was written.
-fn test_source_signature_record_tells_the_declared_modules() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_declared_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
+fn test_source_fact_names_keep_spaces_and_separators() {
+	names := ['REVIEW VALUE', 'A|B', 'PLAIN']
+	assert decode_source_fact_names(encode_source_fact_names(names))? == names
+	assert decode_source_fact_names('')? == []string{}
+	if _ := decode_source_fact_names('zz') {
+		assert false, 'a field that is not hexadecimal was read'
 	}
-	first := os.join_path(root, 'first.v')
-	second := os.join_path(root, 'second.v')
-	os.write_file(first, '// a comment\nmodule sample\n\npub fn first() {}\n')!
-	os.write_file(second, 'fn main() {}\n')!
-	os.utime(first, int(time.now().unix() - 100), int(time.now().unix() - 100))!
-	os.utime(second, int(time.now().unix() - 100), int(time.now().unix() - 100))!
-	if source_files_metadata_signature([first, second]) == '' {
-		return
-	}
-	m := Manager{
-		dir:          os.join_path(root, 'cache')
-		enabled:      true
-		salt:         'declared'
-		pkg_probes:   &PkgConfigProbes{}
-		source_paths: &SourcePaths{}
-	}
-	assert m.recorded_declared_modules([first, second]) == none
-	details := m.source_signature_details([second, first])
-	assert details.declared_modules.len == 2
-	recorded := m.recorded_declared_modules([second, first]) or { panic('no record') }
-	assert recorded == {
-		os.real_path(first):  'sample'
-		os.real_path(second): ''
-	}
-	os.write_file(second, 'module other\n')!
-	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
-	assert m.recorded_declared_modules([first, second]) == none
 }

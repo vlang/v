@@ -430,10 +430,8 @@ jobs:
 
   macos_gitly_ci:
     needs: [preflight, gen_vc_ci, bootstrap-macos]
-    # Disabled for now (self-hosted gitly_ci macOS runner).
-    # Remove `false &&` to re-enable.
     if: >-
-      false && !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
       needs.bootstrap-macos.result == 'success' &&
       needs.preflight.outputs.macos_gitly_ci == 'true'
     uses: ./.github/workflows/macos_gitly_ci.yml
