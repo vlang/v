@@ -186,7 +186,7 @@ def check_emulated(workflow, name, arch, timeout, tests):
     lane = job(workflow, name)
     require(field(lane, "timeout-minutes", 4) == timeout, f"{arch} needs time for tests after bootstrap")
     commands = [
-        "            make\n",
+        "            make BOOTSTRAP_STAGES=2\n",
         "            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh\n",
         f"          sudo apt-get install -q -y gcc-{arch}-linux-gnu\n",
         '          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vprod.project\n',

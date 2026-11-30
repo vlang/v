@@ -45,7 +45,8 @@ jobs:
             make --version
             gcc --version
             ls -la
-            make
+            # The compiler that the snapshot builds; `generate` builds the optimized one with it.
+            make BOOTSTRAP_STAGES=2
             file ./v
             ls -la ./v
             V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh
