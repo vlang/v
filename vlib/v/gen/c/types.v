@@ -58,6 +58,31 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	return none
 }
 
+// enum_pointer_c_type returns the C type of a pointer to an enum with a non `int`
+// backing type (`&E` for `enum E as u16`). The checker spells every enum as `int`,
+// so such a pointer would otherwise be an `int*`, and a store through it would
+// overwrite the bytes after a narrower field.
+fn (g &FlatGen) enum_pointer_c_type(t &types.Type) ?string {
+	clean := unalias_type(t)
+	if clean !is types.Pointer {
+		return none
+	}
+	mut base := unalias_type(clean)
+	mut stars := ''
+	for base is types.Pointer {
+		stars += '*'
+		base = unalias_type(base.base_type)
+	}
+	if base is types.Enum {
+		if info := g.enum_backing_info(base.source_type_id()) {
+			if info.storage_c_type !in [flat.source_type_int, flat.source_type_i32] {
+				return info.c_name + stars
+			}
+		}
+	}
+	return none
+}
+
 // wide_enum_signature_c_type returns the C type that function parameters and return
 // values need for an enum with a backing type (`enum E as u64`). Those pass other
 // enums as `int`. A narrower value round-trips through `int`, but a 64 bit value
@@ -250,6 +275,9 @@ fn (mut g FlatGen) value_c_type(t &types.Type) string {
 		return g.optional_type_name(clean_type)
 	}
 	if clean_type is types.Pointer {
+		if enum_ct := g.enum_pointer_c_type(clean_type) {
+			return enum_ct
+		}
 		if _ := array_fixed_type(types.unwrap_all_pointers(clean_type.base_type)) {
 			return g.value_c_type(clean_type.base_type) + '*'
 		}
