@@ -414,13 +414,15 @@ pub fn range[T](data []T) T {
 	return hi - lo
 }
 
-// covariance calculates directional association between datasets
-// positive value denotes variables move in same direction and negative denotes variables move in opposite directions
+// covariance calculates the population covariance of paired observations.
+// If the datasets differ in length, only the entries paired by index are used.
+// It returns zero when there are no pairs.
 @[inline]
 pub fn covariance[T](data1 []T, data2 []T) T {
-	mean1 := mean[T](data1)
-	mean2 := mean[T](data2)
-	return covariance_mean[T](data1, data2, mean1, mean2)
+	count := math.min(data1.len, data2.len)
+	paired1 := data1[..count]
+	paired2 := data2[..count]
+	return covariance_mean[T](paired1, paired2, mean[T](paired1), mean[T](paired2))
 }
 
 // covariance_mean computes the covariance of a dataset with means provided
