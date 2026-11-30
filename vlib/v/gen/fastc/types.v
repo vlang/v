@@ -699,7 +699,9 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 				cast_type := cast_type_source_id
 
 				close := fastc_matching_rpar_before(tokens, open, end) or { break }
-				if flat.source_type_query(cast_type).has(.c_array_prefix) && close == end - 1 {
+				if close == end - 1 && (flat.source_type_query(cast_type).has(.c_array_prefix)
+					|| (fastc_is_pointer_type(cast_type)
+						&& fastc_typed_option_payload(fastc_trim_pointer_type(cast_type)) != none)) {
 					return cast_type
 				}
 			}
@@ -875,8 +877,10 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 							&& g.generic_type_source_uses_parameter(source.return_type_source, source.type_param) {
 							arguments := fastc_call_arguments(tokens, call_open_index, close) or { [][]FastcExpressionToken{} }
 							if parameter < arguments.len {
-								actual := g.infer_expression_type(arguments[parameter]) or { u32(0) }
-								concrete := fastc_infer_generic_type_from_parameter(signature.parameter_types.ids[parameter], fastc_normalize_inferred_type(actual))
+								argument := arguments[parameter]
+								inferred := g.infer_expression_type(argument) or { u32(0) }
+								actual := g.generic_argument_type_for_expression(argument, inferred)
+								concrete := fastc_infer_generic_type_from_parameter(signature.parameter_types.ids[parameter], actual)
 								if concrete != 0 {
 									return fastc_specialized_generic_result_type(signature.return_type, concrete)
 								}

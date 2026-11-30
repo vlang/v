@@ -1415,6 +1415,7 @@ fn fastc_join_c_pieces(pieces []string) string {
 
 struct FastcGlobalDeclarations {
 	option_types        flat.TypeTextBindings
+	channel_elements    flat.TypeTextBindings
 	uses_pthread_tls    bool
 	declarations        string
 	module_initializers map[string]string
@@ -1492,6 +1493,7 @@ struct FastcDeclarationAttribute {
 }
 
 struct FastcEnumInfo {
+	key    string
 	c_name string
 	name   u32
 	fields []string
@@ -1508,9 +1510,10 @@ struct FastcTypeDeclarations {
 	// typedefs) and declarations follows them (the type bodies).
 	declarations_head string
 	declarations      string
-	// The enum `str`/print helpers, one piece each (parallel lists).
+	// Generated enum helpers, one piece each (parallel lists).
 	enum_helper_names []string
 	enum_helper_texts []string
+	enum_from_types   flat.TypeTextBindings
 	alias_base_types  flat.TypeTextBindings
 	// Return type (C spelling) declared by each `type Name = fn (...) Ret` alias,
 	// keyed by the alias C name. Lets a call through such a value infer its result.
@@ -1715,6 +1718,7 @@ mut:
 	interface_method_names_memo   map[u32][]string
 	interface_implementation_memo map[u64]bool
 	global_option_types           flat.TypeTextBindings
+	global_channel_elements       flat.TypeTextBindings
 	global_types                  flat.TypeTextBindings
 	return_type                   u32
 	return_type_is_function       bool
@@ -1993,6 +1997,7 @@ struct FastcFileGenContext {
 	function_c_names          map[string]string
 	constant_types            flat.TypeTextBindings
 	global_option_types       flat.TypeTextBindings
+	global_channel_elements   flat.TypeTextBindings
 	global_types              flat.TypeTextBindings
 	fixed_array_types         flat.TypeTextBindings
 	composite_types           map[string]bool
@@ -2147,6 +2152,7 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		function_id_table:             ctx.function_ids
 		constant_types:                ctx.constant_types
 		global_option_types:           ctx.global_option_types
+		global_channel_elements:       ctx.global_channel_elements
 		global_types:                  ctx.global_types
 		// These maps are per-file registration deltas. The stitch pass already owns
 		// the declarations collected before file generation, so copying that shared
@@ -2454,6 +2460,17 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		composite_types[name] = true
 	}
 	type_output := type_result.output
+	for type_key, enum_type in type_output.enum_from_types.ids {
+		key := '${type_key}.from'
+		if key in functions { continue }
+		functions[key] = FastcFunctionSignature{
+			parameter_types: flat.TypeTextList{ ids: [flat.source_type_u64] }
+			return_type:     fastc_type_result
+			option_type:     enum_type
+			is_public:       true
+		}
+		function_c_names[key] = 'v_fastc_enum_from_${flat.source_type_name(enum_type)}'
+	}
 	struct_fields := type_result.struct_fields.move()
 	mut struct_field_info := type_result.struct_field_info.move()
 	timer.mark('type_declarations')
@@ -2536,6 +2553,9 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		fastc_generate_startup_initializers(ordered_sources, constant_output.module_initializers, global_output.module_initializers, global_output.early_initializers, module_init_calls, function_c_names)!
 	timer.mark('startup_initializers')
 	mut used_function_names := fastc_wait_referenced_function_names(mut pending_references)
+	if 'from' in used_function_names && type_output.enum_from_types.ids.len > 0 {
+		used_function_names['error'] = true
+	}
 	for key, signature in functions {
 		if fastc_function_is_native_root(key, signature) {
 			used_function_names[key.all_after_last('.')] = true
@@ -2563,7 +2583,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	mut output_body_offsets := []int{cap: sources.len + 16}
 	mut output_proto_offsets := []int{cap: sources.len + 16}
 	mut body_directive_lines := []FastcCDirectiveLine{}
-	mut directive_groups := []string{}
+	mut directive_groups_by_module := map[string][]string{}
 	mut fixed_array_types := constant_output.fixed_array_types.clone()
 	for name, array_type_id in global_output.fixed_array_types.ids {
 		fixed_array_types.set_id(name, array_type_id)
@@ -2620,6 +2640,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		function_c_names:          function_c_names
 		constant_types:            constant_types
 		global_option_types:       global_output.option_types
+		global_channel_elements:   global_output.channel_elements
 		global_types:              global_types
 		fixed_array_types:         fixed_array_types
 		composite_types:           composite_types
@@ -2639,7 +2660,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	fastc_deduplicate_fragment_prototypes(mut outputs, generation_sources)
 	timer.mark('file_outputs')
 
-	for output in outputs {
+	for output_index, output in outputs {
 		if output.failed {
 			return error(output.error_message)
 		}
@@ -2656,7 +2677,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 			partition := fastc_partition_c_directive_ranges(output.body.len, output.directive_lines)
 			mut directives := strings.new_builder(256)
 			fastc_write_c_source_ranges(mut directives, output.body, partition.directive_ranges)
-			directive_groups << directives.str()
+			module_name := generation_sources[output_index].header.module_name
+			directive_groups_by_module[module_name] << directives.str()
 		}
 		for line in output.directive_lines {
 			kind := line.kind
@@ -3021,7 +3043,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	mut extern_indexes := []int{}
 	mut extern_texts := []string{}
 	mut define_texts := []string{}
-	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts, preamble)
+	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts,
+		preamble + '\n#define _unlikely_(condition) (condition)\n')
 	if prefs.building_v && !prefs.selfhost {
 		payloads := fastc_wait_embedded_payloads(mut pending_payloads)!
 		mut names := payloads.keys()
@@ -3035,6 +3058,17 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		}
 	}
 	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts, c_integer_comparison_helpers)
+	// Header declarations in an imported module can supply types or macros
+	// to an importer's native includes. Keep that order independently of
+	// the order in which the source-resolution and file-output passes run.
+	mut directive_groups := []string{}
+	for source in ordered_sources {
+		module_name := source.header.module_name
+		if groups := directive_groups_by_module[module_name] {
+			directive_groups << groups
+			directive_groups_by_module.delete(module_name)
+		}
+	}
 	header_directives, native_source_includes := fastc_split_native_directives(directive_groups)
 	pieces << header_directives
 	timer.mark('assemble.directives')
@@ -5145,7 +5179,9 @@ fn fastc_function_id_table(functions map[string]FastcFunctionSignature, function
 			continue
 		}
 		c_name := fastc_c_declared_type_name(flat.source_type_name(type_key))
-		for helper in ['v_fastc_enum_str_${c_name}', 'v_fastc_print_enum_${c_name}'] {
+		for helper in ['v_fastc_enum_str_${c_name}', 'v_fastc_print_enum_${c_name}',
+			'${c_name}__from_string', 'v_fastc_enum_from_${c_name}',
+			'v_fastc_enum_from_text_${c_name}'] {
 			if helper !in ids {
 				ids[helper] = ids.len
 			}
