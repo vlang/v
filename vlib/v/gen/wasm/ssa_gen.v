@@ -1023,8 +1023,11 @@ fn (mut g SSAGen) emit_inlined_array_get(id int, instr ssa.Instruction, ops []in
 		g.convert(.i64, .i32, false)
 	}
 	g.value(arr_id)!
-	g.cur.load(0x29, 3, elem_size_offset) // element_size: i64
-	g.convert(.i64, .i32, false)
+	// element_size is declared `int`: read it at the field's own width, the way
+	// a generic SSA `.load` does. An i64.load here would read past the header.
+	elem_size_typ := arr.fields[5]
+	g.load_scalar(elem_size_typ, elem_size_offset)
+	g.convert(g.wtype(elem_size_typ), .i32, false)
 	g.cur.raw(0x6c) // i32.mul
 	g.cur.raw(0x6a) // i32.add
 	if g.wtype(instr.typ) != .void {
