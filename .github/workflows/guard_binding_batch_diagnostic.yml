@@ -38,6 +38,7 @@ jobs:
       - name: Isolate global function versus local guard binding
         shell: bash
         run: |
+          set +e
           set -uo pipefail
           guard=vlib/v/tests/return_if_guard_binding_address_test.v
           movie=vlib/v/tests/sql_statement_inside_fn_call_test.v
@@ -71,11 +72,14 @@ jobs:
           probe movie-guard "$movie" "$guard"
           # Remove only the suspected global name in a temporary copy, retaining
           # the SQL test and all assertions. This is a diagnostic, not a fix.
-          mkdir -p "$out/renamed"
-          sed -e 's/fn x(m Movie)/fn diagnostic_movie_id(m Movie)/' -e 's/dump(x(sql db/dump(diagnostic_movie_id(sql db/' "$movie" > "$out/renamed/sql_statement_inside_fn_call_test.v"
-          grep -F 'fn diagnostic_movie_id(m Movie)' "$out/renamed/sql_statement_inside_fn_call_test.v" || exit 1
-          probe guard-renamed "$guard" "$out/renamed/sql_statement_inside_fn_call_test.v"
-          probe renamed-guard "$out/renamed/sql_statement_inside_fn_call_test.v" "$guard"
+          cp "$movie" "$out/movie.original" || exit 1
+          trap 'cp "$out/movie.original" "$movie"' EXIT
+          sed -e 's/fn x(m Movie)/fn diagnostic_movie_id(m Movie)/' -e 's/dump(x(sql db/dump(diagnostic_movie_id(sql db/' "$out/movie.original" > "$movie" || exit 1
+          grep -F 'fn diagnostic_movie_id(m Movie)' "$movie" || exit 1
+          probe guard-renamed "$guard" "$movie"
+          probe renamed-guard "$movie" "$guard"
+          cp "$out/movie.original" "$movie" || exit 1
+          test "$(git hash-object "$movie")" = fac27f9224f135ac0d42231720258db2f98fedc3 || exit 1 "$guard"
           exit "$result"
       - name: Preserve generated C and diagnostic logs
         if: always()
