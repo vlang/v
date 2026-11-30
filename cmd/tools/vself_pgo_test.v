@@ -103,6 +103,8 @@ done
 	assert !build_calls[1].contains('-fprofile-update=atomic'), calls
 	assert build_calls[0].contains('-cflags -fno-lto '), calls
 	assert !build_calls[1].contains('-fno-lto'), calls
+	assert build_calls[0].contains('-cflags -O1 '), calls
+	assert !build_calls[1].contains('-O1'), calls
 	assert lines.filter(it.starts_with('TRAIN ')).len == 4, calls
 	assert lines.filter(it.starts_with('TRAIN ') && it.contains('-b fastc ')).len == 2, calls
 	for jobs in ['1', '2'] {
