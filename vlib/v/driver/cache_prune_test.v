@@ -1,6 +1,8 @@
 module driver
 
 import os
+import v.flat
+import v.modulecache
 
 fn test_cached_module_closure_dependencies_outlive_prepare_scope() {
 	mut state := V3ModuleCacheState{
@@ -650,4 +652,69 @@ fn test_cache_function_reference_counts_looks_up_only_candidate_shapes() {
 	assert counts['alpha__one'] == 1
 	assert counts['b'] == 2
 	assert counts.len == 2
+}
+
+// Programs that share a module splice the compiler's imports into different modules, and the one of
+// the closure runtime joins a header after a build compares it with the cached one.
+fn test_module_does_not_look_changed_for_its_implicit_imports() {
+	root := os.join_path(os.vtmp_dir(), 'v3_implicit_import_header_${os.getpid()}')
+	os.mkdir_all(root)!
+	previous := os.getenv_opt('V3CACHE')
+	os.setenv('V3CACHE', os.join_path(root, 'cache'), true)
+	defer {
+		if cache := previous {
+			os.setenv('V3CACHE', cache, true)
+		} else {
+			os.unsetenv('V3CACHE')
+		}
+		os.rmdir_all(root) or {}
+	}
+	lib_source := os.join_path(root, 'lib.v')
+	user_source := os.join_path(root, 'user.v')
+	os.write_file(lib_source, 'module lib\n')!
+	os.write_file(user_source, 'module user\nimport lib\n')!
+	declarations := 'module lib\n\npub fn value() int\n\n'
+	mut state := V3ModuleCacheState{
+		manager:             modulecache.new_manager(@VEXEROOT, 'implicit imports', true, '', '')
+		module_sources:      {
+			'lib':     [lib_source]
+			'user':    [user_source]
+			'closure': [os.join_path(root, 'closure.v')]
+		}
+		module_dependencies: {
+			'user': ['lib']
+		}
+		headers:             {
+			'lib': declarations + 'import sync\n\n'
+		}
+	}
+	cache_record_closure_dependencies({
+		'lib': 'int lib__value() { return closure__closure_data(); }'
+	}, '', unsafe { nil }, mut state)
+	cached := state.headers['lib']
+	assert cached.contains('builtin.closure')
+	assert state.manager.ensure_dir()
+	state.manager.write_header('lib', [lib_source], cached)!
+	user := state.manager.entry('user', [user_source])
+	state.objects['user'] = user.object
+	a := flat.FlatAst.new()
+	for header in [declarations, declarations + 'import sync\n\n', cached] {
+		state.headers['lib'] = v3_header_with_cached_imports(&state, 'lib', header)
+		assert state.headers['lib'] == cached, header
+		os.write_file(user.object_stamp, 'stamp')!
+		assert !invalidate_changed_cache_dependents(mut state, &a), header
+		assert os.exists(user.object_stamp), header
+	}
+	// Another declaration is a change, and so is another version of the sources.
+	changed := declarations + 'pub fn other() int\n\n'
+	state.headers['lib'] = v3_header_with_cached_imports(&state, 'lib', changed)
+	assert state.headers['lib'] == changed
+	assert invalidate_changed_cache_dependents(mut state, &a)
+	assert !os.exists(user.object_stamp)
+	os.write_file(lib_source, 'module lib\nfn changed() {}\n')!
+	edited := V3ModuleCacheState{
+		manager:        modulecache.new_manager(@VEXEROOT, 'implicit imports', true, '', '')
+		module_sources: state.module_sources.clone()
+	}
+	assert v3_header_with_cached_imports(&edited, 'lib', declarations) == declarations
 }

@@ -2,13 +2,14 @@ module transform
 
 import v.flat
 
-// Only immediate consumers may borrow. Deferred/spawned calls and ownership
-// cleanup need separate lifetime proofs, so retain the ordinary owning slice.
+// Order immediate consumer operands before selecting the slice representation.
+// Autofree retains owning calls. Deferred/spawned calls and explicit ownership
+// cleanup need separate lifetime proofs, so retain their ordinary lowering.
 fn (t &Transformer) immediate_string_slice_context(id flat.NodeId) bool {
 	$if ownership ? {
 		return false
 	}
-	if isnil(t.tc) || t.tc.autofree_enabled() || t.tc.is_js_backend || t.in_spawn_expr {
+	if isnil(t.tc) || t.tc.is_js_backend || t.in_spawn_expr {
 		return false
 	}
 	mut parent := int(id)
@@ -61,6 +62,10 @@ fn (mut t Transformer) lower_immediate_string_slice(node flat.Node) flat.NodeId 
 	} else {
 		t.make_selector(source, 'len', flat.source_type_int)
 	}
+	if t.tc.autofree_enabled() {
+		t.mark_fn_used('string.substr')
+		return t.make_call_typed('string__substr', [source, start, end], flat.source_type_string)
+	}
 	t.mark_fn_used('string.substr_borrowed')
 	return t.make_call_typed('string__substr_borrowed', [source, start, end], flat.source_type_string)
 }
@@ -80,7 +85,7 @@ fn (mut t Transformer) lower_immediate_string_slice_comparison(id flat.NodeId, n
 	// A literal has no effects and cannot invalidate the view before string.eq
 	// consumes it. Arbitrary comparison operands keep the snapshot allocation.
 	view := t.lower_immediate_string_slice(range)
-	// This lowering bypasses transform_expr(range_id), so keep the borrowed value
+	// This lowering bypasses transform_expr(range_id), so keep the slice value
 	// available to the assert reporter without evaluating the slice again.
 	if t.assert_watch.active {
 		for i, watched in t.assert_watch.ids {
@@ -117,6 +122,10 @@ fn (mut t Transformer) lower_immediate_string_slice_write(id flat.NodeId, node f
 	stable_receiver := t.snapshot_transformed_expr_for_reuse(receiver, pointer_type,
 		'slice_builder')
 	view := t.lower_immediate_string_slice(range)
+	if t.tc.autofree_enabled() {
+		return t.make_receiver_method_call_typed(node, 'strings.Builder.write_string',
+			[stable_receiver, view], flat.source_type_void)
+	}
 	return t.make_receiver_method_call_typed(node, 'strings.Builder.write_string_borrowed',
 		[stable_receiver, view], flat.source_type_void)
 }
