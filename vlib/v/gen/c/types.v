@@ -190,6 +190,9 @@ fn (g &FlatGen) enum_storage_c_type(enum_type types.Enum) string {
 fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	clean_type := unalias_type(t)
 	if clean_type is types.Pointer {
+		if fn_type_from(clean_type.base_type) != none {
+			return g.value_c_type(t)
+		}
 		if clean_type.base_type is types.OptionType || clean_type.base_type is types.ResultType {
 			return g.optional_type_name(clean_type.base_type) + '*'
 		}
@@ -281,11 +284,11 @@ fn (mut g FlatGen) value_c_type(t &types.Type) string {
 		if clean_type.base_type is types.OptionType || clean_type.base_type is types.ResultType {
 			return g.optional_type_name(clean_type.base_type) + '*'
 		}
-		if fn_type := fn_type_from(clean_type.base_type) {
+		if fn_type_from(clean_type.base_type) != none {
 			// `fn_ptr:void|void*` is ambiguous: it can mean `&fn ()` or
 			// `fn (voidptr)`. Resolve the function itself first, then add the
 			// pointer declarator explicitly.
-			return g.resolve_fn_ptr_type(g.fn_ptr_type_key(fn_type)) + '*'
+			return g.value_c_type(clean_type.base_type) + '*'
 		}
 	}
 	if clean_type is types.MultiReturn {
@@ -1237,7 +1240,7 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 			continue
 		}
 		if idx < g.tc.resolved_call_set.len && g.tc.resolved_call_set[idx] {
-			name := g.tc.resolved_call_names[idx].value
+			name := flat.source_type_name(g.tc.resolved_calls[idx])
 			if name in g.tc.fn_ret_types {
 				// collect_declaration_signature_types() already processed this exact
 				// return entry; only calls without checker return metadata need their
@@ -1349,9 +1352,10 @@ fn (mut g FlatGen) finish_declaration_signature_types() {
 
 fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 	mut seen := &PreseedTypeSeen{}
-	// Most signatures name no option, result or tuple. Rule those out before the
-	// cache demand check, which builds the C names of every checked function.
 	for name, ret in g.tc.fn_ret_types {
+		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
+			continue
+		}
 		// Generic template signatures keep unspecialized placeholder types
 		// (`!&Tls[T]`); their typedefs would reference C types that are never
 		// emitted. Specializations register concrete signatures under their
@@ -1362,20 +1366,16 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 		if name in g.tc.fn_generic_params {
 			continue
 		}
-		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
-			continue
-		}
 		if !seen.insert(ret) {
 			continue
 		}
 		g.collect_declaration_signature_type(ret)
 	}
 	for name, params in g.tc.fn_param_types {
-		if name in g.tc.fn_generic_params {
+		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
 			continue
 		}
-		if g.cache_decl_demand && (!types_reach_decl_signature_typedef(params)
-			|| !g.cache_function_declaration_needed(name)) {
+		if name in g.tc.fn_generic_params {
 			continue
 		}
 		for param in params {
@@ -1510,17 +1510,6 @@ fn type_reaches_decl_signature_typedef(t &types.Type) bool {
 			false
 		}
 	}
-}
-
-// types_reach_decl_signature_typedef reports whether any of `list` can register a
-// declaration typedef.
-fn types_reach_decl_signature_typedef(list []types.Type) bool {
-	for t in list {
-		if type_reaches_decl_signature_typedef(t) {
-			return true
-		}
-	}
-	return false
 }
 
 fn (mut g FlatGen) collect_selected_declaration_signature_types() {
