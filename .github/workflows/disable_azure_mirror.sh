@@ -44,6 +44,12 @@ resolves() {
 archive_host=archive.ubuntu.com
 security_host=security.ubuntu.com
 need_fallback=false
+fallback_reason=DNS
+# The refresh helper may request the same fallback after an actual transport error.
+if [ "${1:-}" = --fallback ] && has_source_host 'https?://(azure[.]archive|archive|security)[.]ubuntu[.]com/'; then
+    need_fallback=true
+    fallback_reason=TRANSPORT
+fi
 if has_source_host 'https?://(azure[.]archive|archive)[.]ubuntu[.]com/'; then
     resolves "$archive_host" || need_fallback=true
 fi
@@ -61,7 +67,7 @@ if "$need_fallback"; then
     fi
     archive_host="$fallback_host"
     security_host="$fallback_host"
-    echo "APT DNS FALLBACK: https://$fallback_host/ubuntu/"
+    echo "APT $fallback_reason FALLBACK: https://$fallback_host/ubuntu/"
 fi
 
 # Hosted images use either mirror lists, one-line sources, or deb822 sources.

@@ -44,8 +44,8 @@ const test_list_units_env = 'VTEST_LIST_UNITS'
 // collides by name. The suite hooks of a file of a batch run before the first and after
 // the last test of that file, as when it runs alone.
 const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_each', 'os.executable(',
-	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(', '$if threads',
-	'$if !threads']
+	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'g_main_argv', 'exit(',
+	'$if threads', '$if !threads']
 
 // A test file that uses one of these starts other programs, mostly the compiler, and runs
 // far longer than it takes to compile: seconds, where most tests take milliseconds.
@@ -146,6 +146,8 @@ struct TestBatchCandidate {
 	names  []string
 	consts []string
 	source string
+	// The `#flag -I` directives of the file (see test_file_include_flags).
+	includes string
 	// A module's internal test, as opposed to a `main` program of its own.
 	module_test bool
 	// A `main` program with test_batch_long_tests or more tests that start programs, or with
@@ -160,6 +162,8 @@ mut:
 	names   map[string]bool
 	consts  []string
 	sources []string
+	// The `#flag -I` directives of the files that have any, which are the same.
+	includes string
 	// A file of the batch is long, see TestBatchCandidate.
 	long bool
 }
@@ -181,6 +185,11 @@ const test_batch_long_tests = 20
 // files), though the program still prints its name as spelled.
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 	if batch.long && candidate.long {
+		return false
+	}
+	// The directories of the one file would come before those of the other: the headers of
+	// a name in both (`windows.h`, which two tests of `time` mock) are not the same.
+	if batch.includes != '' && candidate.includes != '' && batch.includes != candidate.includes {
 		return false
 	}
 	for name in candidate.names {
@@ -316,6 +325,9 @@ fn (ts &TestSession) test_units(files []string) []string {
 		}
 		batches[target].files << file
 		batches[target].long = batches[target].long || candidate.long
+		if candidate.includes != '' {
+			batches[target].includes = candidate.includes
+		}
 		for name in candidate.names {
 			batches[target].names[name] = true
 		}
@@ -423,12 +435,26 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 			if restores_cwd { '\nworking directory' } else { '' }
 		names:       names
 		consts:      words
+		includes:    test_file_include_flags(source)
 		module_test: module_test
 		long:        !module_test && test_unit_program_markers.any(source.contains(it))
 			&& (source.count('fn test_') >= test_batch_long_tests
 				|| test_unit_compiler_build_markers.any(original.contains(it)))
 		source:      source
 	}
+}
+
+// test_file_include_flags returns the `#flag` lines of `source` that add a directory to the
+// headers' search path.
+fn test_file_include_flags(source string) string {
+	mut flags := []string{}
+	for line in source.split_into_lines() {
+		text := line.trim_space()
+		if text.starts_with('#flag ') && text.contains(' -I') {
+			flags << text
+		}
+	}
+	return flags.join('\n')
 }
 
 // test_file_retries reports whether `source` has a `// vtest retry:` line. Such tests failed

@@ -97,11 +97,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          flags=()
-          if [ "$VTL_CI_BACKEND" = cblas ]; then flags+=(-d cblas); fi
+          set -- -no-parallel -showcc
+          case "$VTL_CI_BACKEND" in
+            pure) ;;
+            cblas) set -- "$@" -d cblas ;;
+            *) echo "Unsupported VTL backend: $VTL_CI_BACKEND" >&2; exit 1 ;;
+          esac
           for file in quantization_cuda_test.v quantization_test.v; do
             echo "Original quantization fixture: $file"
-            v -no-parallel -showcc "${flags[@]}" test "$HOME/.vmodules/vtl/quantization/$file"
+            v "$@" test "$HOME/.vmodules/vtl/quantization/$file"
           done
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'

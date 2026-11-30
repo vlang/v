@@ -386,9 +386,11 @@ The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer uses the explicit dependency install rather than the shared
 sanitizer apt cache, whose key does not distinguish Ubuntu versions.
 
-MemorySanitizer jobs use `make BOOTSTRAP_STAGES=2` before building their optimized
-compiler. The compiler tests use four shards with two workers each. The separate
-example build uses four workers on its runner.
+MemorySanitizer jobs start with the shared Linux compiler from the same run.
+The setup action's `bootstrap-fallback` option uses `make BOOTSTRAP_STAGES=2` when
+that artifact is unavailable. The jobs then build V with their own compiler flags.
+The compiler tests use four shards with two workers each. The separate example build
+uses four workers on its runner.
 
 The `memory-clang` self-test job builds a pinned libpq with MemorySanitizer, including its
 bundled support objects. The distribution library is not instrumented and can leave sanitizer

@@ -12644,6 +12644,7 @@ pub fn run(args []string) {
 	if completed_vls_files || batch_renamed_types {
 		p.clear_preloaded_sources()
 	}
+	a.batch_renamed_types = batch_renamed_types
 	$if !skip_arm64 ? {
 		if backend == 'arm64' {
 			live_reload_source := v3_live_reload_source(p.a, input_file, prefs.vexe, v3_live_rebuild_options(args, c_compiler, prefs.module_search_paths))
@@ -19132,80 +19133,112 @@ fn cache_add_module_header_signature_memo(state &V3ModuleCacheState, module_name
 	signatures[entry.header] = signature
 }
 
+// V3ObjectDependencyMemo is what the dependencies of the objects of one build have in common: see
+// cache_object_dependency_signatures_memo.
+struct V3ObjectDependencyMemo {
+mut:
+	ready bool
+	// file_signatures has the signatures of native input files and module headers.
+	file_signatures map[string]string
+	// common has the dependencies that every object has.
+	common         map[string]string
+	common_modules []string
+	inputs         []V3ObjectExternalInputs
+}
+
+// V3ObjectExternalInputs are the native inputs of the module `module_name`.
+struct V3ObjectExternalInputs {
+	module_name string
+mut:
+	signatures map[string]string
+}
+
 fn cache_object_dependency_signatures(state &V3ModuleCacheState, a &flat.FlatAst, roots []string) map[string]string {
-	mut file_signatures := map[string]string{}
-	return cache_object_dependency_signatures_memo(state, a, roots, mut file_signatures)
+	mut memo := V3ObjectDependencyMemo{}
+	return cache_object_dependency_signatures_memo(state, a, roots, mut memo)
 }
 
 // cache_object_dependency_signatures_memo is cache_object_dependency_signatures with the
-// signatures of native input files and module headers kept in `file_signatures`. Objects
-// of one build share most of them, which would otherwise be read and hashed once per
-// object. The caller owns the map and must not keep it past the prealloc scope that
-// filled it.
-fn cache_object_dependency_signatures_memo(state &V3ModuleCacheState, a &flat.FlatAst, roots []string, mut file_signatures map[string]string) map[string]string {
-	mut signatures := cache_dependency_header_signatures_memo(state, roots, mut file_signatures)
-	// The parser injects these imports into the program stream instead of a
-	// particular file. Their position therefore cannot assign them to a stable
-	// owner module; every cached object that can reference their generated
-	// helpers conservatively tracks their interfaces.
-	implicit_modules := ['sync', 'v.embed_file', 'builtin.closure']
-	for implicit_name in implicit_modules {
-		if implicit_module := cache_state_module_name(state, implicit_name) {
-			cache_add_module_header_signature_memo(state, implicit_module, mut signatures, mut
-				file_signatures)
-		}
+// signatures and the common dependencies kept in `memo`. Objects of one build share most of
+// them, which would otherwise be read and hashed once per object. The caller owns the memo
+// and must not keep it past the prealloc scope that filled it, nor past a change of the
+// modules, headers or inputs of `state`.
+fn cache_object_dependency_signatures_memo(state &V3ModuleCacheState, a &flat.FlatAst, roots []string, mut memo V3ObjectDependencyMemo) map[string]string {
+	if !memo.ready {
+		memo.ready = true
+		memo.prepare(state, a)
 	}
-	// Every cached translation unit is compiled with the builtin bundle's declarations
-	// prefix, even when its V module has no explicit builtin import.
-	for module_name in cache_builtin_bundle_roots(state, a) {
-		cache_add_module_header_signature_memo(state, module_name, mut signatures, mut file_signatures)
-	}
+	dependency_modules := cache_dependency_modules(state, roots)
+	mut signatures := memo.common.clone()
 	mut external_input_modules := map[string]bool{}
+	for module_name in dependency_modules {
+		cache_add_module_header_signature_memo(state, module_name, mut signatures, mut
+			memo.file_signatures)
+		external_input_modules[module_name] = true
+	}
 	for root in roots {
 		if canonical := cache_state_module_name(state, root) {
 			external_input_modules[canonical] = true
 		}
 	}
-	for dependency in cache_dependency_modules(state, roots) {
-		external_input_modules[dependency] = true
+	for module_name in memo.common_modules {
+		external_input_modules[module_name] = true
 	}
-	for implicit_name in implicit_modules {
-		if implicit_module := cache_state_module_name(state, implicit_name) {
-			external_input_modules[implicit_module] = true
+	for input in memo.inputs {
+		if !external_input_modules[input.module_name] {
+			continue
 		}
+		for path, signature in input.signatures {
+			signatures[path] = signature
+		}
+	}
+	return signatures
+}
+
+fn (mut memo V3ObjectDependencyMemo) prepare(state &V3ModuleCacheState, a &flat.FlatAst) {
+	// The parser injects these imports into the program stream instead of a
+	// particular file. Their position therefore cannot assign them to a stable
+	// owner module; every cached object that can reference their generated
+	// helpers conservatively tracks their interfaces.
+	for implicit_name in ['sync', 'v.embed_file', 'builtin.closure'] {
+		if implicit_module := cache_state_module_name(state, implicit_name) {
+			memo.common_modules << implicit_module
+			cache_add_module_header_signature_memo(state, implicit_module, mut memo.common, mut
+				memo.file_signatures)
+		}
+	}
+	// Every cached translation unit is compiled with the builtin bundle's declarations
+	// prefix, even when its V module has no explicit builtin import.
+	for module_name in cache_builtin_bundle_roots(state, a) {
+		cache_add_module_header_signature_memo(state, module_name, mut memo.common, mut
+			memo.file_signatures)
 	}
 	mut input_modules := state.module_external_inputs.keys()
 	input_modules.sort()
 	for raw_module_name in input_modules {
-		if raw_module_name == '__v3_c_flags__' {
-			for path in state.module_external_inputs[raw_module_name] {
-				signature := state.external_input_signatures[v3_external_input_key(raw_module_name, path)] or {
-					cached_file_signature(mut file_signatures, path)
-				}
-				if signature.len > 0 {
-					signatures[path] = signature
-				}
+		mut inputs := V3ObjectExternalInputs{
+			module_name: if raw_module_name in ['main', '__v3_c_flags__'] {
+				raw_module_name
+			} else {
+				cache_state_module_name(state, raw_module_name) or { raw_module_name }
 			}
-			continue
-		}
-		module_name := if raw_module_name == 'main' {
-			'main'
-		} else {
-			cache_state_module_name(state, raw_module_name) or { raw_module_name }
-		}
-		if !external_input_modules[module_name] {
-			continue
 		}
 		for path in state.module_external_inputs[raw_module_name] {
 			signature := state.external_input_signatures[v3_external_input_key(raw_module_name, path)] or {
-				cached_file_signature(mut file_signatures, path)
+				cached_file_signature(mut memo.file_signatures, path)
 			}
 			if signature.len > 0 {
-				signatures[path] = signature
+				inputs.signatures[path] = signature
 			}
 		}
+		if raw_module_name == '__v3_c_flags__' {
+			for path, signature in inputs.signatures {
+				memo.common[path] = signature
+			}
+		} else {
+			memo.inputs << inputs
+		}
 	}
-	return signatures
 }
 
 // cached_file_signature returns the signature of `path`, computing it once per memo.
@@ -20446,7 +20479,7 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 	}
 	common := cache_common_visible_modules(state, a)
 	mut missing := false
-	mut file_signatures := map[string]string{}
+	mut dependency_memo := V3ObjectDependencyMemo{}
 	// The objects depend on mostly the same C headers: read their metadata once.
 	mut dependency_metadata := map[string]string{}
 	for object_name in state.objects.keys() {
@@ -20469,7 +20502,7 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 			missing = true
 			continue
 		}
-		dependency_inputs := cache_object_dependency_signatures_memo(state, a, roots, mut file_signatures)
+		dependency_inputs := cache_object_dependency_signatures_memo(state, a, roots, mut dependency_memo)
 		if entry := state.manager.valid_object_for_compile_signature_with_metadata_cache(object_name,
 			source_files, v3_cached_object_content_signature(object_base, content_key), dependency_inputs, mut
 			dependency_metadata)

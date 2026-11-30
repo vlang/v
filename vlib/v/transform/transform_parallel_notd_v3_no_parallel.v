@@ -3701,6 +3701,8 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 	return &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        a.guard_exhaustive_match
+		batch_renamed_types:           a.batch_renamed_types
 		user_code_start:               a.user_code_start
 		parsed_node_count:             a.parsed_node_count
 		disabled_fns:                  a.disabled_fns

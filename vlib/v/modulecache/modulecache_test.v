@@ -193,6 +193,80 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	assert !object_stamp_valid(copy, stamp, expected)
 }
 
+fn test_object_stamp_lines_are_all_checked() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_lines_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	mut inputs := map[string]string{}
+	for name in ['a.vh', 'b.vh', 'native.h'] {
+		path := os.join_path(root, name)
+		os.write_file(path, name)!
+		inputs[path] = file_signature(path)
+	}
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	expected := entry_stamp('salt', 'source')
+	assert object_stamp_valid(root, stamp, expected)
+	assert object_stamp_dependencies_match(root, stamp, inputs)
+	assert object_stamp_dependencies_match(root, stamp, map[string]string{})
+	lines := stamp.trim_right('\n').split('\n')
+	dependencies := lines.filter(it.starts_with('dependency='))
+	assert dependencies.len == 3
+	// The last line counts without its line end, too.
+	assert object_stamp_valid(root, stamp.trim_right('\n'), expected)
+	assert object_stamp_dependencies_match(root, stamp.trim_right('\n'), inputs)
+	for i, dependency in dependencies {
+		rest := lines.filter(it != dependency)
+		path := dependency.all_after('=').all_before('\t')
+		signature := dependency.all_after('\t').all_before('\t')
+		metadata := dependency.all_after_last('\t')
+		// Without it, with it twice, and with another signature.
+		assert object_stamp_valid(root, rest.join('\n') + '\n', expected)
+		assert !object_stamp_dependencies_match(root, rest.join('\n') + '\n', inputs), dependency
+		mut doubled := lines.clone()
+		doubled.insert(lines.index(dependency), dependency)
+		assert !object_stamp_dependencies_match(root, doubled.join('\n') + '\n', inputs), dependency
+		mut replaced := doubled.clone()
+		replaced.delete(lines.index(dependencies[(i + 1) % dependencies.len]) +
+			if lines.index(dependencies[(i + 1) % dependencies.len]) > lines.index(dependency) {
+				1
+			} else {
+				0
+			})
+		assert !object_stamp_dependencies_match(root, replaced.join('\n') + '\n', inputs), dependency
+		other := lines.map(if it == dependency {
+			'dependency=${path}\t0123\t${metadata}'
+		} else {
+			it
+		})
+		assert !object_stamp_dependencies_match(root, other.join('\n'), inputs), dependency
+		// Metadata that proves nothing leaves the decision to the contents.
+		unknown := lines.map(if it == dependency {
+			'dependency=${path}\t${signature}\t'
+		} else {
+			it
+		})
+		assert object_stamp_valid(root, unknown.join('\n'), expected), dependency
+		changed := lines.map(if it == dependency { 'dependency=${path}\t0123\tother' } else { it })
+		assert !object_stamp_valid(root, changed.join('\n'), expected), dependency
+		for broken in ['dependency=${path}', 'dependency=${path}\t${signature}',
+			'dependency=\t${signature}\t${metadata}', 'dependency=${path}\t\t${metadata}', 'other=1'] {
+			text := lines.map(if it == dependency { broken } else { it }).join('\n')
+			assert !object_stamp_valid(root, text, expected), broken
+			assert !object_stamp_dependencies_match(root, text, inputs), broken
+		}
+	}
+	compile := lines.filter(it.starts_with('compile='))[0]
+	for broken in [lines.filter(it != compile), [...lines, compile],
+		lines.map(if it == compile { 'compile=' } else { it })] {
+		assert !object_stamp_valid(root, broken.join('\n'), expected), broken.str()
+	}
+	assert !object_stamp_valid(root, stamp, entry_stamp('salt', 'other'))
+	os.write_file(os.join_path(root, 'b.vh'), 'changed')!
+	assert !object_stamp_valid(root, stamp, expected)
+}
+
 // Two programs can see different inputs for the object of a module that they share. Each of them
 // has to find its own in the stamp, whichever of them wrote it last.
 fn test_object_stamp_keeps_the_inputs_of_other_programs() {

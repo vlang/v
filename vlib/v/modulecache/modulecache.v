@@ -2570,12 +2570,19 @@ fn object_stamp_valid(dir string, stamp string, expected_entry string) bool {
 	return object_stamp_valid_with_metadata_cache(dir, stamp, expected_entry, mut dependency_metadata)
 }
 
+// A build validates the stamps of dozens of objects, with hundreds of dependencies each that are
+// nearly the same ones: the lines are looked at in place, and nothing is copied for those that the
+// build has validated before.
+@[direct_array_access]
 fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_entry string, mut dependency_metadata map[string]string) bool {
 	if !stamp.starts_with(expected_entry) {
 		return false
 	}
 	mut has_compile_signature := false
-	for line in stamp[expected_entry.len..].split_into_lines() {
+	mut start := expected_entry.len
+	for start < stamp.len {
+		line := stamp_line_at(stamp, start)
+		start += line.len + 1
 		if line.len == 0 {
 			continue
 		}
@@ -2586,12 +2593,9 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 			has_compile_signature = true
 			continue
 		}
-		if !line.starts_with('dependency=') {
-			return false
-		}
-		dependency := parse_object_stamp_dependency(dir, line) or { return false }
+		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
 		current_metadata := dependency_metadata[dependency.path] or {
-			metadata := file_metadata_signature(dependency.path)
+			metadata := file_metadata_signature(dependency.path.clone())
 			dependency_metadata[dependency.path] = metadata
 			metadata
 		}
@@ -2603,7 +2607,7 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 		// run even when it appears in many transitive object stamps.
 		signature_key := '\x00${dependency.path}'
 		current_signature := dependency_metadata[signature_key] or {
-			signature := file_signature(dependency.path)
+			signature := file_signature(dependency.path.clone())
 			dependency_metadata[signature_key] = signature
 			signature
 		}
@@ -2617,10 +2621,49 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 	return has_compile_signature
 }
 
+// stamp_line_at returns the line of `text` that starts at `start`, as a view of it.
+@[direct_array_access]
+fn stamp_line_at(text string, start int) string {
+	mut end := start
+	for end < text.len && text[end] != `\n` {
+		end++
+	}
+	// The view is within the text.
+	return unsafe { text.substr_unsafe(start, end) }
+}
+
 struct ObjectStampDependency {
 	path      string
 	signature string
 	metadata  string
+}
+
+// parse_object_stamp_dependency_view is parse_object_stamp_dependency with fields that are views of
+// `line`, other than a path in the cache directory.
+@[direct_array_access]
+fn parse_object_stamp_dependency_view(dir string, line string) ?ObjectStampDependency {
+	prefix := 'dependency='
+	if !line.starts_with(prefix) {
+		return none
+	}
+	mut metadata_tab := line.len - 1
+	for metadata_tab >= prefix.len && line[metadata_tab] != `\t` {
+		metadata_tab--
+	}
+	mut signature_tab := metadata_tab - 1
+	for signature_tab >= prefix.len && line[signature_tab] != `\t` {
+		signature_tab--
+	}
+	if signature_tab <= prefix.len || signature_tab + 1 >= metadata_tab {
+		return none
+	}
+	// The views are within the line.
+	name := unsafe { line.substr_unsafe(prefix.len, signature_tab) }
+	return ObjectStampDependency{
+		path:      stamp_dependency_path(dir, name)
+		signature: unsafe { line.substr_unsafe(signature_tab + 1, metadata_tab) }
+		metadata:  unsafe { line.substr_unsafe(metadata_tab + 1, line.len) }
+	}
 }
 
 fn parse_object_stamp_dependency(dir string, line string) ?ObjectStampDependency {
@@ -2644,27 +2687,32 @@ fn parse_object_stamp_dependency(dir string, line string) ?ObjectStampDependency
 	}
 }
 
+// object_stamp_dependencies_match reports whether the stamp has each of the `expected` dependencies,
+// once and with the same signature. It can have others.
+@[direct_array_access]
 fn object_stamp_dependencies_match(dir string, stamp string, expected map[string]string) bool {
-	mut actual := map[string]string{}
-	for line in stamp.split_into_lines() {
+	mut matched := 0
+	mut previous := ''
+	mut start := 0
+	for start < stamp.len {
+		line := stamp_line_at(stamp, start)
+		start += line.len + 1
 		if !line.starts_with('dependency=') {
 			continue
 		}
-		dependency := parse_object_stamp_dependency(dir, line) or { return false }
-		if dependency.path in actual {
+		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
+		// The dependencies of a stamp are sorted.
+		if dependency.path == previous {
 			return false
 		}
-		actual[dependency.path] = dependency.signature
+		previous = dependency.path
+		signature := expected[dependency.path] or { continue }
+		if signature != dependency.signature {
+			return false
+		}
+		matched++
 	}
-	for path, signature in expected {
-		if path !in actual {
-			return false
-		}
-		if actual[path] != signature {
-			return false
-		}
-	}
-	return true
+	return matched == expected.len
 }
 
 // implicit_header_imports are the imports that the compiler adds to a program. One of them is
