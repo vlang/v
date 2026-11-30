@@ -867,12 +867,23 @@ pub fn (mut ts TestSession) test() {
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
 	// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
 	ts.setup_build_environment(remaining_files)
+	if list := os.getenv_opt(test_list_units_env) {
+		ts.write_units(list, remaining_files) or {
+			eprintln('cannot write the test units to `${list}`: ${err}')
+			exit(1)
+		}
+		os.rmdir_all(ts.vtmp_dir) or {}
+		exit(0)
+	}
 	ts.prepare_shared_v3(remaining_files)
 	// The pool works on units: a single file, or a batch of the tests of one module.
-	units := ts.test_units(remaining_files)
+	mut units := ts.test_units(remaining_files)
 	mut njobs := test_runner_jobs(ts.will_compile)
 	if units.len < njobs {
 		njobs = units.len
+	}
+	if njobs > 1 {
+		units = test_units_longest_first(units)
 	}
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())

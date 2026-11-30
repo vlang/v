@@ -1,0 +1,154 @@
+name: macOS optimized compiler owner-map provenance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos_probe_overflow_optimized.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  optimized-provenance:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: historical
+            revision: cd3df54950546c39c6457897a87bc942375184e9
+            worker_blob: 237d47b50deb1d357a8e2f188f0ae7c477f1c25a
+          - role: current
+            revision: fc5c45e99d65d3efc20624238100b6aa95e50adf
+            worker_blob: ddd90529c4abb2bd942062fca30a1582e56d48da
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      VFLAGS: -cc clang
+      VJOBS: '3'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Build unchanged optimized compiler
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+      - name: Confirm pinned source and original lane setup
+        shell: bash
+        env:
+          REVISION: ${{ matrix.revision }}
+          WORKER_BLOB: ${{ matrix.worker_blob }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git hash-object vlib/builtin/map.v)" = 9db7e320b203962db742ea8e2a5a107a12eb56f2
+          test "$(git hash-object vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v)" = "$WORKER_BLOB"
+          ./v version
+          ./v run ci/macos_ci.vsh test_symlink
+          ./v run ci/macos_ci.vsh v_doctor
+          cp ./v ./v.original
+      - name: Label the four owner maps at the scoped const worker and log only high probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('vlib/builtin/map.v')
+          s = p.read_text()
+          anchor = "\tprobe_count := (meta >> hashbits) - 1\n\tm.ensure_extra_metas(probe_count)"
+          replacement = """\tprobe_count := (meta >> hashbits) - 1
+          \tif probe_count >= 128 {
+          \t\teprintln('PROBE_STATE map_ptr=${uint(m)} len=${m.len} dense_len=${m.key_values.len} dense_cap=${m.key_values.cap} even_index=${m.even_index} extra=${m.extra_metas} shift=${m.shift} cached=${m.cached_hashbits} key_bytes=${m.key_bytes} value_bytes=${m.value_bytes} start_index=${_index} start_meta=${_metas} start_kvi=${kvi} end_index=${index} end_meta=${meta} end_kvi=${kv_index} count=${probe_count}')
+          \t}
+          \tm.ensure_extra_metas(probe_count)"""
+          assert s.count(anchor) == 1
+          p.write_text(s.replace(anchor, replacement, 1))
+          p = Path('vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v')
+          s = p.read_text()
+          anchor = "\tmut worker := g.new_parallel_worker(max_flat_cgen_jobs + 2)\n"
+          # Print address identities once, not each insertion. No map contents or
+          # extra key dereferences; the underlying map algorithm stays unchanged.
+          marker = "\teprintln('CONST_OWNER_MAPS shadowed=${uint(voidptr(&worker.shadowed_global_locals))} c_type=${uint(voidptr(&worker.local_c_type_by_owner.ids))} mutable=${uint(voidptr(&worker.local_mutable_by_owner))} pointer=${uint(voidptr(&worker.local_pointer_storage_by_owner))}')\n"
+          assert s.count(anchor) == 1
+          p.write_text(s.replace(anchor, anchor + marker, 1))
+          PY
+          ./v fmt -w vlib/builtin/map.v vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+          git diff --check
+          mkdir -p "$RUNNER_TEMP/probe-opt"
+          git diff -- vlib/builtin/map.v vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v | tee "$RUNNER_TEMP/probe-opt/instrumentation.diff"
+      - name: Use the original optimized compiler C-project build path
+        shell: bash
+        env:
+          WORKER_BLOB: ${{ matrix.worker_blob }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/probe-opt"
+          project="$RUNNER_TEMP/probe-opt-project"
+          (
+            unset VFLAGS VEXE VPROD MAKEFLAGS MFLAGS
+            sh cmd/tools/build_vprod.sh ./v ./vprobe clang "$project"
+          ) > "$out/export.log" 2>&1 || { cat "$out/export.log"; exit 1; }
+          cat "$out/export.log"
+          make --no-print-directory -C "$project" > "$out/native-build.log" 2>&1 || { cat "$out/native-build.log"; exit 1; }
+          cat "$out/native-build.log"
+          cp "$project/v" ./vprobe
+          test -x ./vprobe
+          grep -nE 'CONST_OWNER_MAPS|PROBE_STATE' "$project/v.c" > "$out/generated-markers.txt"
+          cat "$out/generated-markers.txt"
+          ./vprobe version
+          git restore -- vlib/builtin/map.v vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+          test "$(git hash-object vlib/builtin/map.v)" = 9db7e320b203962db742ea8e2a5a107a12eb56f2
+          test "$(git hash-object vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v)" = "$WORKER_BLOB"
+          shasum -a 256 v.original vprobe | tee "$out/binaries.sha256"
+      - name: Alternate unchanged and optimized instrumented strict builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/probe-opt"
+          failed=0
+          unset V3_NO_LEAN_CGEN_WORKER_INIT
+          for iteration in 1 2; do
+            for role in original instrumented; do
+              if [ "$role" = original ]; then
+                cp ./v.original ./v
+              else
+                cp ./vprobe ./v
+              fi
+              rm -f vstrict1
+              log="$out/$iteration-$role.log"
+              rc=0
+              ./v -cg -cstrict -o vstrict1 cmd/v > "$log" 2>&1 || rc=$?
+              printf 'iteration=%s role=%s status=%s\n' "$iteration" "$role" "$rc" | tee -a "$out/status.txt"
+              cat "$log"
+              if [ "$rc" -ne 0 ]; then
+                failed=1
+              else
+                test -x vstrict1
+                ./vstrict1 version
+              fi
+              if [ "$role" = instrumented ]; then
+                if ! grep -q 'CONST_OWNER_MAPS ' "$log"; then
+                  echo 'No scoped const owner map identity was observed'
+                  failed=1
+                fi
+                python3 - "$log" <<'PY'
+          import re, sys
+          labels = {}
+          for line in open(sys.argv[1], errors='replace'):
+              if 'CONST_OWNER_MAPS ' in line:
+                  for label, address in re.findall(r'(shadowed|c_type|mutable|pointer)=(\d+)', line):
+                      labels[address] = label
+              if 'PROBE_STATE ' in line:
+                  match = re.search(r'map_ptr=(\d+)', line)
+                  if match:
+                      print('PROBE_OWNER', labels.get(match.group(1), 'other-map'), line.rstrip())
+          PY
+              fi
+            done
+          done
+          exit "$failed"
+      - name: Preserve optimized replay evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-probe-opt-${{ matrix.role }}
+          path: ${{ runner.temp }}/probe-opt/

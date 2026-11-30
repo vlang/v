@@ -31,6 +31,8 @@ def field(text, name, indent):
 
 
 def axis(text, name):
+    # Prettier puts a list that does not fit on the line of its key on the next one.
+    text = re.sub(rf"^(        {name}:)\n {{10}}(?=\[)", r"\1 ", text, flags=re.MULTILINE)
     value = field(text, name, 8)
     require(value.startswith("[") and value.endswith("]"), f"invalid {name} axis")
     return [part.strip() for part in value[1:-1].split(",")]
@@ -186,7 +188,7 @@ def check_emulated(workflow, name, arch, timeout, tests):
     lane = job(workflow, name)
     require(field(lane, "timeout-minutes", 4) == timeout, f"{arch} needs time for tests after bootstrap")
     commands = [
-        "            make\n",
+        "            make BOOTSTRAP_STAGES=2\n",
         "            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh\n",
         f"          sudo apt-get install -q -y gcc-{arch}-linux-gnu\n",
         '          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vprod.project\n',
@@ -255,20 +257,21 @@ def check_windows_gcc(workflow):
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "'4'", "Windows GCC shard count")
     require("VTEST_ONLY" not in lane, "Windows GCC must retain the full self-test selection")
     cache = r".\.github\workflows\setup_windows_tool_cache.ps1"
-    bootstrap = r".\makev.bat -gcc"
-    symlink = r".\v.exe symlink"
     optimized = "uses: ./.github/actions/setup-v"
     freetype = "v retry -- v setup-freetype"
     sqlite = r".\.github\workflows\windows-install-sqlite.bat"
     tests = "v -silent test-self vlib"
     command_step(lane, cache)
     command_step(lane, tests)
-    for command in [bootstrap, symlink, freetype, sqlite]:
+    for command in [freetype, sqlite]:
         script_step(lane, command)
     require(optimized in lane, "Windows GCC needs the optimized compiler")
-    order = [lane.index(command) for command in [cache, bootstrap, symlink, optimized, freetype, sqlite, tests]]
+    require("symlink:" not in lane, "Windows GCC must put the optimized compiler in PATH")
+    require("makev.bat" not in lane, "Windows GCC shards should reuse the prepared compiler")
+    order = [lane.index(command) for command in [cache, optimized, freetype, sqlite, tests]]
     require(order == sorted(order), "Windows GCC setup must complete before self tests")
     serial = job(workflow, "gcc-windows")
+    script_step(serial, r".\makev.bat -gcc")
     require("steps.self_tests" not in serial, "Windows GCC still depends on the moved self-test step")
     javascript = command_step(serial, "v -b js -o hi.js examples/hello_world.v && node hi.js")
     require(
@@ -303,8 +306,8 @@ def check_windows_msvc(workflow):
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
     matrix = lane.split("\n    name:", 1)[0]
-    sharded = ["undefined-clang", "undefined-gcc", "address-gcc"]
-    standalone = ["address-clang", "memory-clang", "memory-clang-compiler", "address-clang-without-gc"]
+    sharded = ["undefined-clang", "undefined-gcc", "address-gcc", "memory-clang-compiler"]
+    standalone = ["address-clang", "memory-clang", "memory-clang-examples", "address-clang-without-gc"]
     require(axis(matrix, "name") == sharded, "wrong sharded sanitizer suites")
     require(axis(matrix, "shard") == ["0", "1", "2", "3"], "sanitizers must schedule all four shards")
     require("exclude:" not in matrix, "sanitizer matrix must retain all shards")
@@ -313,14 +316,21 @@ def check_sanitizer_shards(workflow):
     for name, row in entries:
         require("            shard:" not in row, f"{name} must not override individual shards")
         if name in sharded:
-            sanitizer, cc = name.split("-")
             require(field(row, "shard_count", 12) == "4", f"{name} shard count")
+        else:
+            require("            shard_count:" not in row, f"{name} must run its full suite")
+        if name in ("memory-clang-compiler", "memory-clang-examples"):
+            require(field(row, "cc", 12) == "clang", f"{name} compiler changed")
+            require(field(row, "sanitizer", 12) == "memory", f"{name} sanitizer changed")
+            require(field(row, "gc", 12) == "none", f"{name} GC mode changed")
+            require(field(row, "vflags", 12) == "-cc clang -gc none -cflags -fno-omit-frame-pointer",
+                    f"{name} flags changed")
+        elif name in sharded:
+            sanitizer, cc = name.split("-")
             require(field(row, "cc", 12) == cc, f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == sanitizer, f"{name} sanitizer changed")
             require(field(row, "gc", 12) == "default", f"{name} GC mode changed")
             require(field(row, "vflags", 12) == f"-cc {cc} -cflags -fno-omit-frame-pointer", f"{name} flags changed")
-        else:
-            require("            shard_count:" not in row, f"{name} must run its full suite")
     require(field(lane, "fail-fast", 6) == "false", "sanitizers must run every shard")
     require(field(lane, "VJOBS", 6) == "'2'", "sanitizer suites use two workers per runner")
     require(field(lane, "SANITIZER_GITHUB_JOB", 6) == "sanitize-${{ matrix.name }}", "sanitizer identity changed")
@@ -337,6 +347,23 @@ def check_sanitizer_shards(workflow):
         lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -silent build-examples',
         "${{ matrix.name == 'address-clang' || (matrix.name == 'address-gcc' && matrix.shard == 0) }}",
     )
+    msan_build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v"
+    msan_tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
+    msan_examples = "GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples"
+    bootstrap = script_step(lane, "make -j4 BOOTSTRAP_STAGES=2")
+    require(field(bootstrap, "if", 8) == "${{ matrix.sanitizer == 'memory' }}", "MSan bootstrap routing")
+    require(field(bootstrap, "VFLAGS", 10) == "''", "MSan bootstrap must use the default compiler flags")
+    require(bootstrap == script_step(lane, "./v symlink"), "MSan bootstrap must put V on PATH")
+    setup = next(step for step in lane.split("\n      - ") if step.startswith("uses: ./.github/actions/setup-v\n"))
+    require(field(setup, "if", 8) == "${{ matrix.sanitizer != 'memory' }}", "MSan must skip the optimized setup")
+    routed_command(lane, msan_build,
+                   "${{ matrix.name == 'memory-clang-compiler' || matrix.name == 'memory-clang-examples' }}")
+    routed_command(lane, msan_tests, "${{ matrix.name == 'memory-clang-compiler' }}")
+    routed_command(lane, msan_examples, "${{ matrix.name == 'memory-clang-examples' }}")
+    require(field(command_step(lane, msan_examples), "VJOBS", 10) == "'4'", "MSan example build workers")
+    require(lane.index("make -j4 BOOTSTRAP_STAGES=2") < lane.index(msan_build), "MSan build needs bootstrap V")
+    require(lane.index(msan_build) < min(lane.index(msan_tests), lane.index(msan_examples)),
+            "MSan tests and examples need the instrumented compiler")
 
 
 def check_msvc(workflow):

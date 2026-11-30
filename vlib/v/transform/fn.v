@@ -2016,6 +2016,9 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 			break
 		}
 		if arg_node.kind == .field_init {
+			if t.append_skipped_optional_args(mut new_children, params, param_idx) {
+				continue
+			}
 			if variadic_idx >= 0 && param_idx == variadic_idx {
 				variadic_type := params[variadic_idx]
 				if variadic_type is types.Array {
@@ -4086,6 +4089,9 @@ fn (mut t Transformer) ensure_call_param_types_decl_index() {
 	}
 	mut file_name := ''
 	mut module_name := ''
+	// The caches were cleared above and nothing reads them while the keys are
+	// inserted; only the snapshot flag is left to drop when a key is indexed.
+	mut indexed := false
 	use_top_level_index := !isnil(t.tc) && t.tc.top_level_idx.len > 0
 		&& t.tc.top_level_idx_nodes_len == t.a.nodes.len
 	if use_top_level_index {
@@ -4104,11 +4110,17 @@ fn (mut t Transformer) ensure_call_param_types_decl_index() {
 			if node.kind != .fn_decl {
 				continue
 			}
-			t.add_call_param_types_decl_key(node.value, i, file_name, module_name)
-			qname := transform_qualified_fn_name(module_name, node.value)
-			if qname != node.value {
-				t.add_call_param_types_decl_key(qname, i, file_name, module_name)
+			if t.insert_call_param_types_decl_key(node.value, i, file_name, module_name) {
+				indexed = true
 			}
+			qname := transform_qualified_fn_name(module_name, node.value)
+			if qname != node.value
+				&& t.insert_call_param_types_decl_key(qname, i, file_name, module_name) {
+				indexed = true
+			}
+		}
+		if indexed {
+			t.call_param_types_prepared = false
 		}
 		t.call_param_types_index_ready = true
 		return
@@ -4139,11 +4151,16 @@ fn (mut t Transformer) ensure_call_param_types_decl_index() {
 		if node.kind != .fn_decl {
 			continue
 		}
-		t.add_call_param_types_decl_key(node.value, i, file_name, module_name)
-		qname := transform_qualified_fn_name(module_name, node.value)
-		if qname != node.value {
-			t.add_call_param_types_decl_key(qname, i, file_name, module_name)
+		if t.insert_call_param_types_decl_key(node.value, i, file_name, module_name) {
+			indexed = true
 		}
+		qname := transform_qualified_fn_name(module_name, node.value)
+		if qname != node.value && t.insert_call_param_types_decl_key(qname, i, file_name, module_name) {
+			indexed = true
+		}
+	}
+	if indexed {
+		t.call_param_types_prepared = false
 	}
 	t.call_param_types_index_ready = true
 }
@@ -4204,6 +4221,16 @@ fn (mut t Transformer) add_call_param_types_decl_key(key string, idx int, file s
 	t.ensure_private_call_param_types_decl_cache()
 	t.call_param_types_recent = unsafe { nil }
 	t.clear_fn_return_name_cache()
+	t.insert_call_param_types_decl_key(key, idx, file, module_name)
+}
+
+// insert_call_param_types_decl_key indexes the declaration of `key`. It reports
+// whether there was a key. Its caller invalidates what reads the index: the
+// index snapshot and the name caches.
+fn (mut t Transformer) insert_call_param_types_decl_key(key string, idx int, file string, module_name string) bool {
+	if key == '' {
+		return false
+	}
 	if key !in t.call_param_types_decl_index {
 		t.call_param_types_decl_index[key] = FnParamDeclRef{
 			idx:    idx
@@ -4219,6 +4246,7 @@ fn (mut t Transformer) add_call_param_types_decl_key(key string, idx int, file s
 			module: module_name
 		}
 	}
+	return true
 }
 
 fn (mut t Transformer) parse_decl_param_type(typ_id u32, module_name string, file_name string) types.Type {
@@ -5897,6 +5925,29 @@ fn (t &Transformer) is_pointer_like_type_name(typ u32) bool {
 		|| clean in [flat.source_type_voidptr, flat.source_type_byteptr, flat.source_type_charptr]
 }
 
+// append_skipped_optional_args appends `none` for the optional params, starting at
+// `param_idx`, that `key: value` args skip to reach a `@[params]` struct param, as in
+// `f(a, key: value)` for `fn f(a int, b ?int, p Params)`. It returns whether any were skipped.
+fn (mut t Transformer) append_skipped_optional_args(mut args []flat.NodeId, params []types.Type, param_idx int) bool {
+	mut idx := param_idx
+	for idx < params.len && params[idx] is types.OptionType {
+		idx++
+	}
+	if idx == param_idx || idx >= params.len {
+		return false
+	}
+	if _ := t.params_struct_type_name(t.semantic_type_name(params[idx])) {
+		for skipped_idx in param_idx .. idx {
+			args << t.a.add_node(flat.Node{
+				kind: .none_expr
+				typ:  t.semantic_type_name(params[skipped_idx])
+			})
+		}
+		return true
+	}
+	return false
+}
+
 fn (mut t Transformer) append_missing_params_struct_args(mut args []flat.NodeId, params []types.Type, param_offset int) {
 	mut param_idx := param_offset
 	if args.len > 0 {
@@ -7484,9 +7535,17 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr flat.NodeId, iface
 			// A comptime-generated method body can be lowered in a worker with no
 			// boxed-type snapshot. In that case retain every known implementation:
 			// dropping them all makes a live interface stringify as "unknown".
-			if !t.interface_boxed_type_marked(iface_name_id, impl_id)
-				&& (t.interface_boxed_types.len > 0 || t.interface_boxed_types_late.len > 0) {
-				continue
+			if !t.interface_boxed_type_marked(iface_name_id, impl_id) {
+				if t.interface_boxed_types.len > 0 || t.interface_boxed_types_late.len > 0 {
+					continue
+				}
+				// A C struct is declared in the generated C only when the program uses
+				// it, and a box of it would be marked. With the module cache a program
+				// can scan no box at all, and every struct of the cached headers then
+				// implements an empty interface (`C.GC_stack_base` from builtin).
+				if flat.source_type_syntax(impl_id).c_qualified() {
+					continue
+				}
 			}
 			concrete_types << impl_id
 		}
@@ -9303,7 +9362,7 @@ fn (mut t Transformer) runtime_type_metadata_call_expands(id flat.NodeId, node f
 	if node.kind != .call {
 		return false
 	}
-	if _ := t.enum_from_string_info(id) {
+	if _ := t.enum_from_info(id) {
 		return true
 	}
 	if node.children_count != 1 {
@@ -14968,7 +15027,7 @@ fn (mut t Transformer) try_lower_builtin_call(_id flat.NodeId, node flat.Node) ?
 		} else {
 			u32(0)
 		})
-		if enum_call := t.try_lower_enum_from_string_call(_id, node) {
+		if enum_call := t.try_lower_enum_from_call(_id, node) {
 			return enum_call
 		}
 		if specialized_enum_type != 0 {
@@ -15120,7 +15179,7 @@ fn (t &Transformer) builtin_enum_from_type(call_id flat.NodeId, node flat.Node) 
 	}
 	callee := t.a.child_node(&node, 0)
 	if callee.kind != .selector || callee.value != 'from' || callee.children_count == 0
-		|| t.enum_from_string_call_uses_user_method(call_id) {
+		|| t.enum_from_call_uses_user_method(call_id) {
 		return none
 	}
 	enum_id := t.a.child(callee, 0)
@@ -16317,46 +16376,76 @@ fn (mut t Transformer) try_lower_interface_runtime_method_call(node flat.Node) ?
 		} else {
 			t.interface_impl_index_for_transform(iface_name_source_id).names.ids.clone()
 		}
-		return t.build_interface_type_idx_chain(tag, iface_name_source_id, impl_names, 0)
+		return t.build_interface_type_idx_chain(tag, iface_name_source_id, impl_names)
 	}
 	impl_names := if t.is_builtin_ierror_interface_name(iface_name_source_id) {
 		t.tc.ierror_impl_names()
 	} else {
 		t.interface_impl_index_for_transform(iface_name_source_id).names.ids.clone()
 	}
-	return t.build_interface_type_name_chain(tag, iface_name_source_id, impl_names, 0)
+	return t.build_interface_type_name_chain(tag, iface_name_source_id, impl_names)
 }
 
-fn (mut t Transformer) build_interface_type_idx_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32, idx int) flat.NodeId {
-	if idx >= impls_ids.len {
-		// A tag without a dispatch ID marker bit is a late container's type index
-		// (see interface_container_cast_type_id); a zero tag stays zero.
-		marker := t.make_paren(t.make_infix(.amp, tag, t.make_int_literal(types.interface_dispatch_id_marker)))
-		is_container := t.make_infix(.eq, marker, t.make_int_literal(0))
-		then_block := t.make_block([t.make_expr_stmt(tag)])
-		else_block := t.make_block([t.make_expr_stmt(t.make_int_literal(0))])
-		start := t.a.children.len
-		t.a.children << is_container
-		t.a.children << then_block
-		t.a.children << else_block
-		return t.a.add_node(flat.Node{
-			kind:           .if_expr
-			children_start: start
-			children_count: 3
-			typ:            flat.source_type_int
-		})
-	}
-	impl_source_id := impls_ids[idx]
+fn (mut t Transformer) build_interface_type_idx_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32) flat.NodeId {
+	// A tag without a dispatch ID marker bit is a late container's type index
+	// (see interface_container_cast_type_id); a zero tag stays zero.
+	marker := t.make_paren(t.make_infix(.amp, tag, t.make_int_literal(types.interface_dispatch_id_marker)))
+	is_container := t.make_infix(.eq, marker, t.make_int_literal(0))
+	fallback := t.make_if_value(is_container, tag, t.make_int_literal(0), flat.source_type_int)
+	ids, impls := t.interface_tag_cases(iface_name_id, impls_ids)
+	values := impls.map(t.make_int_literal(t.type_index(it, t.cur_module)))
+	return t.build_interface_tag_tree(tag, ids, values, 0, ids.len, fallback, flat.source_type_int)
+}
 
-	type_id := t.interface_impl_type_id(iface_name_id, impl_source_id) or {
-		return t.build_interface_type_idx_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
+fn (mut t Transformer) build_interface_type_name_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32) flat.NodeId {
+	ids, impls := t.interface_tag_cases(iface_name_id, impls_ids)
+	values := impls.map(t.make_string_literal(interface_type_name_display(flat.source_type_name(it))))
+	return t.build_interface_tag_tree(tag, ids, values, 0, ids.len, t.make_string_literal(''),
+		flat.source_type_string)
+}
+
+// interface_tag_cases returns the dispatch IDs of the implementers `impls_ids` of interface
+// `iface_name_id` in ascending order, with the implementer of each. The first implementer
+// of an ID wins, as in a chain that tests them in their order.
+fn (mut t Transformer) interface_tag_cases(iface_name_id u32, impls_ids []u32) ([]int, []u32) {
+	mut seen := map[int]bool{}
+	mut pairs := [][2]int{cap: impls_ids.len}
+	for i, impl in impls_ids {
+		type_id := t.interface_impl_type_id(iface_name_id, impl) or { continue }
+		if seen[type_id] {
+			continue
+		}
+		seen[type_id] = true
+		pairs << [type_id, i]!
 	}
-	cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
-	then_block := t.make_block([
-		t.make_expr_stmt(t.make_int_literal(t.type_index(impl_source_id, t.cur_module))),
-	])
-	else_expr := t.build_interface_type_idx_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
+	pairs.sort(a[0] < b[0])
+	return pairs.map(it[0]), pairs.map(impls_ids[it[1]])
+}
+
+// build_interface_tag_tree selects `values[i]` for the tag `ids[i]` (ascending) among
+// `ids[lo..hi]`, and `fallback` for any other tag, with a balanced tree of conditionals.
+// One nested conditional per implementer exceeded the nesting limit of C compilers
+// (Clang's is 256) for an empty interface of a large program; the tree nests about
+// log2 of their count.
+fn (mut t Transformer) build_interface_tag_tree(tag flat.NodeId, ids []int, values []flat.NodeId, lo int, hi int, fallback flat.NodeId, typ u32) flat.NodeId {
+	if lo >= hi {
+		return fallback
+	}
+	if hi - lo == 1 {
+		return t.make_if_value(t.make_infix(.eq, tag, t.make_int_literal(ids[lo])), values[lo],
+			fallback, typ)
+	}
+	mid := (lo + hi) / 2
+	below := t.make_infix(.lt, tag, t.make_int_literal(ids[mid]))
+	return t.make_if_value(below, t.build_interface_tag_tree(tag, ids, values, lo, mid,
+		fallback, typ), t.build_interface_tag_tree(tag, ids, values, mid, hi, fallback, typ),
+		typ)
+}
+
+// make_if_value makes the conditional expression `cond ? then_value : else_value` of type `typ`.
+fn (mut t Transformer) make_if_value(cond flat.NodeId, then_value flat.NodeId, else_value flat.NodeId, typ u32) flat.NodeId {
+	then_block := t.make_block([t.make_expr_stmt(then_value)])
+	else_block := t.make_block([t.make_expr_stmt(else_value)])
 	start := t.a.children.len
 	t.a.children << cond
 	t.a.children << then_block
@@ -16365,33 +16454,7 @@ fn (mut t Transformer) build_interface_type_idx_chain(tag flat.NodeId, iface_nam
 		kind:           .if_expr
 		children_start: start
 		children_count: 3
-		typ:            flat.source_type_int
-	})
-}
-
-fn (mut t Transformer) build_interface_type_name_chain(tag flat.NodeId, iface_name_id u32, impls_ids []u32, idx int) flat.NodeId {
-	if idx >= impls_ids.len {
-		return t.make_string_literal('')
-	}
-	impl_source_id := impls_ids[idx]
-	impl := flat.source_type_name(impl_source_id)
-	type_id := t.interface_impl_type_id(iface_name_id, impl_source_id) or {
-		return t.build_interface_type_name_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
-	}
-	display := interface_type_name_display(impl)
-	cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
-	then_block := t.make_block([t.make_expr_stmt(t.make_string_literal(display))])
-	else_expr := t.build_interface_type_name_chain(tag, iface_name_id, impls_ids.clone(), idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
-	start := t.a.children.len
-	t.a.children << cond
-	t.a.children << then_block
-	t.a.children << else_block
-	return t.a.add_node(flat.Node{
-		kind:           .if_expr
-		children_start: start
-		children_count: 3
-		typ:            flat.source_type_string
+		typ:            typ
 	})
 }
 
@@ -19586,6 +19649,9 @@ fn (mut t Transformer) transform_receiver_method_args_with_params(node flat.Node
 			break
 		}
 		if arg_node.kind == .field_init {
+			if t.append_skipped_optional_args(mut args, params, param_idx) {
+				continue
+			}
 			struct_param_type := (if variadic_idx >= 0 && param_idx == variadic_idx
 				&& flat.source_type_shape(param_type).has(.array_type) {
 				flat.source_type_syntax(param_type).raw_base()

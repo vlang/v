@@ -1786,6 +1786,11 @@ pub fn comptime_pkgconfig_value(name string) bool {
 	if packages.len == 0 {
 		return false
 	}
+	// The module cache keys a source only by the answers its conditions asked for.
+	note_pkgconfig_condition(name)
+	for package in packages {
+		note_pkgconfig_condition(package)
+	}
 	mut args := ['--exists']
 	args << packages
 	result := cmdexec.run('pkg-config', args)

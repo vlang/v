@@ -225,6 +225,21 @@ fn test_tinycc_interface_contract_pin_rejects_bundle_edits() ! {
 	assert !v3_pinned_web_native_interfaces(root)
 	os.rm(os.join_path(helper_dir, 'mbedtls_helpers.h'))!
 	assert !v3_pinned_web_native_interfaces(root)
+	os.cp(os.join_path(@VEXEROOT, 'vlib', 'net', 'mbedtls', 'mbedtls_helpers.h'), os.join_path(helper_dir,
+		'mbedtls_helpers.h'))!
+	// The digests that a record in a cache directory keeps follow the edits too.
+	cache_dir := os.join_path(root, 'digest_cache')
+	mut digests := map[string]string{}
+	assert v3_pinned_web_native_interfaces_digests_cached(root, mut digests, cache_dir)
+	mut recorded := map[string]string{}
+	assert v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
+	assert recorded == digests
+	header := os.join_path(headers, 'mbedtls', 'aes.h')
+	original := os.read_file(header)!
+	os.write_file(header, original + '\n#define LATER __DATE__\n')!
+	assert !v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
+	os.write_file(header, original)!
+	assert v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
 }
 
 // A module cache manifest must reuse the compiler's native bundled TinyCC

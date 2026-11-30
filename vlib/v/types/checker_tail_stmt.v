@@ -10693,10 +10693,14 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 		if key := tc.static_assoc_fn_key_for_base(base.source_value_id(), node.value) {
 			return key
 		}
-		for type_id in tc.static_assoc_type_candidates(base.source_value_id()) {
-			key := '${flat.source_type_name(type_id)}.${node.value}'
-			if tc.fn_signature_known(key) {
-				return key
+		// `Type.method` names a function only when a registered signature ends in
+		// `.method`; every one is listed by its short name (add_receiver_method_suffix_index).
+		if tc.receiver_method_short_names[node.value] {
+			for type_id in tc.static_assoc_type_candidates(base.source_value_id()) {
+				key := '${flat.source_type_name(type_id)}.${node.value}'
+				if tc.fn_signature_known(key) {
+					return key
+				}
 			}
 		}
 		if key := tc.unbound_instance_method_key(base.source_value_id(), node.value) {
@@ -12999,6 +13003,35 @@ fn interface_implements_interface_guarded(tc &TypeChecker, actual_name_id u32, e
 // fields are therefore compared directly, and everything else defers to type_compatible
 // as before.
 fn interface_field_types_compatible_guarded(tc &TypeChecker, actual Type, expected Type, visited []InterfaceSatisfactionPair) bool {
+	// An option, result, array or map field (`next ?&Node`, `children []&Node`) wraps the
+	// interface that refers back to the pair: compare what both wrap here, with the guard.
+	// An option or a result never matches a field type that is not one both ways, and
+	// asking type_compatible first would prove the wrapped interface again from scratch.
+	actual_clean := unalias_type(actual)
+	expected_clean := unalias_type(expected)
+	if actual_clean is OptionType || expected_clean is OptionType {
+		if actual_clean is OptionType && expected_clean is OptionType {
+			return interface_field_types_compatible_guarded(tc, *actual_clean.base_type,
+				*expected_clean.base_type, visited)
+		}
+		return false
+	}
+	if actual_clean is ResultType || expected_clean is ResultType {
+		if actual_clean is ResultType && expected_clean is ResultType {
+			return interface_field_types_compatible_guarded(tc, *actual_clean.base_type,
+				*expected_clean.base_type, visited)
+		}
+		return false
+	}
+	if actual_clean is Array && expected_clean is Array {
+		return interface_field_types_compatible_guarded(tc, *actual_clean.elem_type,
+			*expected_clean.elem_type, visited)
+	}
+	if actual_clean is Map && expected_clean is Map {
+		return tc.type_compatible(actual_clean.key_type, expected_clean.key_type)
+			&& tc.type_compatible(expected_clean.key_type, actual_clean.key_type)
+			&& interface_field_types_compatible_guarded(tc, *actual_clean.value_type, *expected_clean.value_type, visited)
+	}
 	actual_iface := guarded_interface_name(tc, actual)
 	expected_iface := guarded_interface_name(tc, expected)
 	if actual_iface != 0 && expected_iface != 0 {

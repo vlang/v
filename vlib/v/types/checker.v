@@ -1069,20 +1069,33 @@ fn clone_owned_source_type_string_list_map(source map[u32][]string) map[u32][]st
 	return result
 }
 
+// The clone_owned_*_map helpers copy a map and the heap data of its entries into
+// the current arena. A map clone stores its own copy of every string key, in the
+// same order, without hashing the keys again; values are then re-owned in place.
 fn clone_owned_string_bool_map(source map[string]bool) map[string]bool {
-	mut result := map[string]bool{}
-	result.reserve(u32(source.len))
-	for key, value in source {
-		result[key] = value
+	return unsafe { source.clone() }
+}
+
+fn clone_owned_string_string_map(source map[string]string) map[string]string {
+	mut result := unsafe { source.clone() }
+	for _, mut value in result {
+		value = value.clone()
 	}
 	return result
 }
 
-fn clone_owned_string_string_map(source map[string]string) map[string]string {
-	mut result := map[string]string{}
-	result.reserve(u32(source.len))
-	for key, value in source {
-		result[key] = value.clone()
+fn clone_owned_string_type_map(source map[string]Type) map[string]Type {
+	mut result := unsafe { source.clone() }
+	for _, mut value in result {
+		value = clone_owned_type(&value)
+	}
+	return result
+}
+
+fn clone_owned_string_types_map(source map[string][]Type) map[string][]Type {
+	mut result := unsafe { source.clone() }
+	for _, mut values in result {
+		values = clone_owned_types(values)
 	}
 	return result
 }
@@ -1311,6 +1324,8 @@ pub mut:
 	inferred_c_globals       []InferredCGlobal // the entries of c_globals that this checker added, for its merge
 	global_names             map[string]bool
 	shared_global_names      map[string]bool
+	main_global_names        map[string]bool   // the globals that the `main` module declares
+	global_decl_modules      map[string]string // bare global name -> its module, `*` when several declare it
 	const_types              map[string]Type
 	const_exprs              map[string]flat.NodeId
 	const_modules            map[string]string
@@ -2013,6 +2028,8 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		c_globals:                             tc.c_globals
 		global_names:                          tc.global_names
 		shared_global_names:                   tc.shared_global_names
+		main_global_names:                     tc.main_global_names
+		global_decl_modules:                   tc.global_decl_modules
 		const_types:                           tc.const_types
 		const_exprs:                           tc.const_exprs
 		const_modules:                         tc.const_modules
@@ -2436,22 +2453,11 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 // shared checker inside its stage arena; a reader after that arena is released, such as
 // the module cache plan, would otherwise look up freed map storage.
 pub fn (mut tc TypeChecker) clone_registered_fn_metadata_owned() {
-	mut ret_types := map[string]Type{}
-	ret_types.reserve(u32(tc.fn_ret_types.len))
-	for name, ret in tc.fn_ret_types {
-		ret_types[name] = clone_owned_type(&ret)
-	}
-	tc.fn_ret_types = ret_types.move()
-	mut param_types := map[string][]Type{}
-	param_types.reserve(u32(tc.fn_param_types.len))
-	for name, params in tc.fn_param_types {
-		param_types[name] = clone_owned_types(params)
-	}
-	tc.fn_param_types = param_types.move()
-	mut shared_params := map[string][]bool{}
-	shared_params.reserve(u32(tc.fn_shared_params.len))
-	for name, flags in tc.fn_shared_params {
-		shared_params[name] = flags.clone()
+	tc.fn_ret_types = clone_owned_string_type_map(tc.fn_ret_types)
+	tc.fn_param_types = clone_owned_string_types_map(tc.fn_param_types)
+	mut shared_params := unsafe { tc.fn_shared_params.clone() }
+	for _, mut flags in shared_params {
+		flags = flags.clone()
 	}
 	tc.fn_shared_params = shared_params.move()
 	tc.fn_variadic = clone_owned_string_bool_map(tc.fn_variadic)
@@ -3623,32 +3629,13 @@ pub fn (mut tc TypeChecker) reserve_scoped_transform_metadata(signature_headroom
 // type metadata into the current arena after a disposable transform scope has
 // been left.
 pub fn (mut tc TypeChecker) rebuild_scoped_transform_signature_maps() {
-	// Inserting a string key stores the map's own clone of it.
-	mut ret_types := map[string]Type{}
-	ret_types.reserve(u32(tc.fn_ret_types.len))
-	for name, ret in tc.fn_ret_types {
-		ret_types[name] = clone_owned_type(ret)
-	}
-	mut param_types := map[string][]Type{}
-	param_types.reserve(u32(tc.fn_param_types.len))
-	for name, params in tc.fn_param_types {
-		param_types[name] = clone_owned_types(params)
-	}
-	mut variadic := map[string]bool{}
-	variadic.reserve(u32(tc.fn_variadic.len))
-	for name, is_variadic in tc.fn_variadic {
-		variadic[name] = is_variadic
-	}
-	mut specialized := map[string]bool{}
-	specialized.reserve(u32(tc.specialized_generic_fns.len))
-	for name, is_specialized in tc.specialized_generic_fns {
-		specialized[name] = is_specialized
-	}
-	tc.fn_ret_types = ret_types.move()
+	// A map clone stores its own copy of every string key, in the same order,
+	// without hashing them again; the values are re-owned in place.
+	tc.fn_ret_types = clone_owned_string_type_map(tc.fn_ret_types)
 	tc.fn_ret_types_revision++
-	tc.fn_param_types = param_types.move()
-	tc.fn_variadic = variadic.move()
-	tc.specialized_generic_fns = specialized.move()
+	tc.fn_param_types = clone_owned_string_types_map(tc.fn_param_types)
+	tc.fn_variadic = clone_owned_string_bool_map(tc.fn_variadic)
+	tc.specialized_generic_fns = clone_owned_string_bool_map(tc.specialized_generic_fns)
 	// The change log is only meaningful while a fork is waiting to be merged.
 	// Its backing array may itself belong to the disposable transform scope, so
 	// do not let a later monomorph pass append through that released storage.
@@ -3660,9 +3647,10 @@ pub fn (mut tc TypeChecker) rebuild_scoped_transform_signature_maps() {
 // promote_scoped_declaration_visibility moves declaration ownership into the
 // current arena before the scoped transform metadata is released.
 pub fn (mut tc TypeChecker) promote_scoped_declaration_visibility() {
-	mut declarations := map[string]DeclarationVisibility{}
-	for name, visibility in tc.declaration_visibility {
-		declarations[name.clone()] = DeclarationVisibility{
+	// The clone stores its own copy of every key, in the same order.
+	mut declarations := unsafe { tc.declaration_visibility.clone() }
+	for _, mut visibility in declarations {
+		visibility = DeclarationVisibility{
 			...visibility
 			module_name: visibility.module_name.clone()
 		}
@@ -3749,6 +3737,9 @@ fn extend_type_cache(mut values []&Type, n int) {
 // push_scope updates push scope state for TypeChecker.
 pub fn (mut tc TypeChecker) push_scope() {
 	tc.cur_scope = tc.reuse_scope(tc.cur_scope)
+	if tc.cur_module.len > 0 {
+		tc.cur_scope.module_name = tc.cur_module
+	}
 	$if ownership ? {
 		tc.ownership_push_scope()
 	}
@@ -5362,6 +5353,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 	mut p2_t0 := u64(0)
 	// Keyed by the payloads of the lanes' arenas, which outlive this loop.
 	mut promoted_types := &Pass2TypePromotion{}
+	tc.note_global_decl_modules(a, entries)
 	for pi, tl_idx in entries {
 		node := a.nodes[tl_idx]
 		node_ref := a.node(flat.NodeId(tl_idx))
@@ -5778,7 +5770,9 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 							ft = tc.resolve_type(a.child(f, 0))
 						}
 						qname := tc.qualify_name(f.value)
-						tc.file_scope.insert(f.value, ft)
+						if tc.keeps_bare_global(f.value) {
+							tc.file_scope.insert(f.value, ft)
+						}
 						tc.global_names[f.value] = true
 						tc.file_scope.insert(qname, ft)
 						tc.global_names[qname] = true
@@ -6048,6 +6042,61 @@ fn (mut tc TypeChecker) resolve_inferred_global_types(a &flat.FlatAst) {
 	tc.resolve_inferred_global_types_of(a, tc.top_level_idx)
 }
 
+// note_global_decl_modules records which module declares each global name of `entries`.
+// Function scopes reach the bare global names of every module through the shared file
+// scope; a name that several modules declare is marked there, so that a lookup from a
+// module's code resolves it to that module's global (see Scope.module_global_type).
+fn (mut tc TypeChecker) note_global_decl_modules(a &flat.FlatAst, entries []i32) {
+	mut module_name := tc.cur_module
+	for tl_idx in entries {
+		node := a.nodes[tl_idx]
+		match node.kind {
+			.file {
+				module_name = tc.file_modules[node.value] or { '' }
+			}
+			.module_decl {
+				module_name = node.value
+			}
+			.global_decl {
+				for i in 0 .. node.children_count {
+					field := a.child_node(&node, i)
+					if field.value.len == 0 || field.value.starts_with('C.') {
+						continue
+					}
+					if module_name in ['', 'main'] {
+						tc.main_global_names[field.value] = true
+					}
+					owner := tc.global_decl_modules[field.value] or {
+						tc.global_decl_modules[field.value] = module_name
+						continue
+					}
+					if owner != module_name && owner != '*' {
+						tc.global_decl_modules[field.value] = '*'
+						if isnil(tc.file_scope.module_globals) {
+							tc.file_scope.module_globals = &ScopeModuleGlobals{}
+						}
+						tc.file_scope.module_globals.names[field.value] = true
+					}
+				}
+			}
+			else {}
+		}
+	}
+}
+
+// keeps_bare_global reports whether the current module binds the bare name of its global
+// `name` in the file scope (see keeps_bare_global_of).
+fn (tc &TypeChecker) keeps_bare_global(name string) bool {
+	return tc.keeps_bare_global_of(tc.cur_module, name)
+}
+
+// keeps_bare_global_of reports whether `module_name` binds the bare name of its global
+// `name` in the file scope. A global of `main` keeps the bare name that other modules
+// share; their code reaches their own globals by the qualified names.
+pub fn (tc &TypeChecker) keeps_bare_global_of(module_name string, name string) bool {
+	return module_name in ['', 'main'] || !tc.main_global_names[name]
+}
+
 fn (mut tc TypeChecker) resolve_inferred_global_types_of(a &flat.FlatAst, entries []i32) {
 	tc.cur_module = ''
 	tc.cur_file = ''
@@ -6100,7 +6149,9 @@ fn (mut tc TypeChecker) resolve_inferred_global_types_of(a &flat.FlatAst, entrie
 						|| tc.type_text_has_generic_placeholder(ft.source_type_id()) {
 						continue
 					}
-					tc.file_scope.insert(f.value, ft)
+					if tc.keeps_bare_global(f.value) {
+						tc.file_scope.insert(f.value, ft)
+					}
 					tc.file_scope.insert(qname, ft)
 				}
 			}
@@ -8375,6 +8426,9 @@ fn (mut tc TypeChecker) check_unused_import_diagnostics() {
 		if tc.import_is_used(flat.NodeId(idx), node, nodes_by_file[node.pos.id] or { []int{} }) {
 			continue
 		}
+		if tc.import_used_in_skipped_comptime_branch(candidate.file, node) {
+			continue
+		}
 		if tc.errors.any(it.file == tc.cur_file && it.kind == .unknown_ident
 			&& it.msg.starts_with('undefined variable')
 			&& (it.node_value == node.typ_text()
@@ -8597,6 +8651,28 @@ fn import_source_ident_end(source string, start int) int {
 
 fn is_import_ident_byte(ch u8) bool {
 	return ch.is_alnum() || ch == `_`
+}
+
+// import_used_in_skipped_comptime_branch reports whether the import's file uses
+// it in a `$if` branch this build does not take, as `platform` is used in
+// `$if prealloc { platform.enter_persistent() }`. Such a body is never parsed,
+// so only the parser's record of its qualifiers and names shows the use.
+fn (tc &TypeChecker) import_used_in_skipped_comptime_branch(file string, import_node flat.Node) bool {
+	if tc.a.comptime_skipped_qualifiers.len > 0
+		&& flat.comptime_skipped_decl_key(file, import_node.typ_text()) in tc.a.comptime_skipped_qualifiers {
+		return true
+	}
+	if tc.a.comptime_skipped_decl_names.len == 0 {
+		return false
+	}
+	for i in 0 .. import_node.children_count {
+		child := tc.a.child_node(&import_node, i)
+		if child.kind == .ident
+			&& flat.comptime_skipped_decl_key(file, child.value) in tc.a.comptime_skipped_decl_names {
+			return true
+		}
+	}
+	return false
 }
 
 // import_is_used reports whether anything in the import's file uses it;
@@ -9650,14 +9726,25 @@ fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params [
 
 // register_generated_fn_return_type records a return signature and invalidates its transform memos.
 pub fn (mut tc TypeChecker) register_generated_fn_return_type(name string, ret Type) {
+	listed_count := tc.transform_static_method_count
 	tc.fn_ret_types[name] = ret
 	tc.fn_ret_types_revision++
+	// The list of static method names (refresh_transform_static_method_names)
+	// stays current through a new signature that is not a static method.
+	if listed_count >= 0 && tc.fn_ret_types.len == listed_count + 1
+		&& !name.contains(flat.static_type_method_name_marker) {
+		tc.transform_static_method_count++
+	}
 }
 
 // unregister_generated_fn_return_type removes a return signature and invalidates its transform memos.
 pub fn (mut tc TypeChecker) unregister_generated_fn_return_type(name string) {
 	tc.fn_ret_types.delete(name)
 	tc.fn_ret_types_revision++
+	if tc.transform_static_method_count >= 0 {
+		// A count of the signatures cannot tell a removal and a later registration apart.
+		tc.forget_transform_static_method_names()
+	}
 }
 
 // register_generated_fn_param_types records a synthesized function signature
@@ -11353,6 +11440,16 @@ fn (tc &TypeChecker) collapsed_call_arg_param_idx(node flat.Node, info CallInfo)
 	param_idx := tc.collapsed_call_arg_raw_param_idx(node, info)
 	if info.is_variadic && info.params.len > 0 && param_idx >= info.params.len - 1 {
 		return info.params.len - 1
+	}
+	// `f(a, key: value)` may skip trailing optional params before a `@[params]` struct param.
+	if param_idx >= 0 {
+		mut idx := param_idx
+		for idx < info.params.len && info.params[idx] is OptionType {
+			idx++
+		}
+		if idx > param_idx && idx < info.params.len && tc.is_params_struct_type(info.params[idx]) {
+			return idx
+		}
 	}
 	return param_idx
 }
@@ -21566,7 +21663,11 @@ fn (mut tc TypeChecker) check_type_declaration_conflict(node_id flat.NodeId, nod
 		previous_node := tc.a.node(previous_id)
 		mut previous_is_builtin := false
 		if previous_file := tc.a.source_files[previous_node.pos.id] {
-			previous_is_builtin = previous_file.name.replace('\\', '/').contains('vlib/builtin/')
+			// A module read from its cache header is declared in the sources of the header.
+			previous_sources := tc.a.cached_header_module_sources[previous_file.name] or {
+				[previous_file.name]
+			}
+			previous_is_builtin = previous_sources.any(it.replace('\\', '/').contains('vlib/builtin/'))
 		}
 		previous_pos := if previous_is_builtin {
 			tc.type_declaration_name_pos(previous_id)

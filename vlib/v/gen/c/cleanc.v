@@ -927,6 +927,7 @@ mut:
 	show_test_stats                bool
 	show_test_summary              bool
 	show_test_file_results         bool
+	strip_batch_file_suffixes      bool
 	test_run_only                  []string
 	assert_expr_overrides          map[int]string
 	callback_target_overrides      map[int]string
@@ -1002,6 +1003,7 @@ mut:
 	cache_const_declarations       map[string]string
 	cache_decl_refs                map[string]bool
 	cache_decl_demand              bool
+	extern_decls_system_libc       i8 // c_directives_use_system_libc() in c_extern_forward_decls: 1 no, 2 yes
 	cache_pruned_fn_names          []string
 	cache_pruned_fn_modules        []string
 	cache_pruned_fn_refs           []string
@@ -2465,6 +2467,13 @@ pub fn (mut g FlatGen) set_show_test_summary(enabled bool) {
 // set_show_test_file_results enables the per-test-file OK/FAIL lines of `v test`.
 pub fn (mut g FlatGen) set_show_test_file_results(enabled bool) {
 	g.show_test_file_results = enabled
+}
+
+// set_strip_batch_file_suffixes makes the strings of the program show the names that
+// the driver gives declarations of the files of a test batch (`Foo__batch_file_2`) as
+// they are spelled in the source (`Foo`).
+pub fn (mut g FlatGen) set_strip_batch_file_suffixes(enabled bool) {
+	g.strip_batch_file_suffixes = enabled
 }
 
 // set_test_run_only limits the generated test harness to matching test functions.
@@ -6096,7 +6105,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				}
 				g.global_types[qname] = ft
 				g.declare_global_raw_type(qname, f.typ)
-				g.global_modules[f.value] = cur_module
+				if g.tc.keeps_bare_global_of(cur_module, f.value) {
+					g.global_modules[f.value] = cur_module
+				}
 				g.global_modules[qname] = cur_module
 				g.global_files[qname] = cur_file
 				g.global_init_order << qname
@@ -6106,7 +6117,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 						g.global_inits[qname] = val_id
 					}
 				}
-				g.tc.file_scope.insert(f.value, ft)
+				if g.tc.keeps_bare_global_of(cur_module, f.value) {
+					g.tc.file_scope.insert(f.value, ft)
+				}
 				if qname != f.value {
 					g.tc.file_scope.insert(qname, ft)
 				}
@@ -6761,9 +6774,19 @@ pub fn cache_directive_flags(a &flat.FlatAst, vroot string, target pref.Target, 
 pub fn cache_project_flag_groups(a &flat.FlatAst, vroot string, target pref.Target, compile_values map[string]string, program_files map[string]bool) []cache_refresh.FlagGroup {
 	vlib := os.real_path(os.join_path(vroot, 'vlib')) + os.path_separator
 	mut result := []cache_refresh.FlagGroup{}
+	// Many groups come from the same few files; resolve each file once.
+	mut in_vlib := map[string]bool{}
 	for group in cache_directive_flag_groups(a, vroot, target, compile_values, map[int]bool{}) {
 		source := a.real_source_path(group.source)
-		if source !in program_files && os.real_path(source).starts_with(vlib) { continue }
+		if source in program_files {
+			// A program file is a project input even inside vlib.
+		} else if source_in_vlib := in_vlib[source] {
+			if source_in_vlib { continue }
+		} else {
+			source_in_vlib := os.real_path(source).starts_with(vlib)
+			in_vlib[source] = source_in_vlib
+			if source_in_vlib { continue }
+		}
 		result << cache_refresh.FlagGroup{ flags: group.flags, at_start: group.at_start, in_main: group.in_main }
 	}
 	return result
@@ -15712,16 +15735,20 @@ fn (g &FlatGen) sizeof_global_selector_base(name string) ?string {
 
 // optional_none_type supports optional none type handling for FlatGen.
 fn (mut g FlatGen) optional_none_type(id flat.NodeId) types.Type {
-	expected := optional_result_unalias_type(g.expected_expr_type)
-	if expected is types.OptionType || expected is types.ResultType {
-		return expected
-	}
+	// The node's own type is authoritative: a `none` inserted as a skipped
+	// optional call argument keeps the parameter's type even when the enclosing
+	// expression (for example `call(...) or { ... }`) expects a different
+	// optional/result wrapper. Fall back to the context only for untyped `none`s.
 	if int(id) >= 0 && int(id) < g.a.nodes.len {
 		node_ref := g.a.node(id)
 		node := g.a.nodes[int(id)]
 		if flat.source_type_shape(node.typ).has(.option_type) || flat.source_type_shape(node.typ).has(.result_type) {
 			return g.parse_node_type(node_ref)
 		}
+	}
+	expected := optional_result_unalias_type(g.expected_expr_type)
+	if expected is types.OptionType || expected is types.ResultType {
+		return expected
 	}
 	if typ := g.tc.expr_type(id) {
 		if typ is types.OptionType || typ is types.ResultType {
@@ -21145,6 +21172,9 @@ fn (g &FlatGen) headerless_compiler_bootstrap() bool {
 }
 
 fn (g &FlatGen) c_directives_use_system_libc() bool {
+	if g.extern_decls_system_libc != 0 {
+		return g.extern_decls_system_libc == 2
+	}
 	// A freestanding target has no hosted libc to include, whatever the program's
 	// own `#include`s name. Those includes are the project's own headers -- a
 	// kernel compiling with `-nostdinc` against its own tree -- so treating any
@@ -21269,7 +21299,7 @@ fn (mut g FlatGen) system_libc_headers() {
 	}
 	// Solaris ships no sys/ptrace.h. Only user code declaring fn C.ptrace needs
 	// it, so the include is skipped there rather than failing the build.
-	g.writeln('#if !defined(__sun)')
+	g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
 	g.writeln('#include <sys/ptrace.h>')
 	g.writeln('#endif')
 	g.writeln('#if defined(__linux__) && defined(__GLIBC__)')
@@ -26132,7 +26162,11 @@ fn (mut g FlatGen) emit_thread_local_decl_after_tinyc(decl string) {
 	g.writeln('#elif defined(__cplusplus)')
 	g.writeln('thread_local ${decl}')
 	g.writeln('#else')
-	g.writeln('_Thread_local ${decl}')
+	// OpenBSD's compilers emulate TLS: a cached module object refers to this variable
+	// as `__emutls_v.<name>`, which `-flto` does not connect to the definition, so it
+	// internalizes the variable and the link fails. `used` keeps it external.
+	keep := if g.target.os == 'openbsd' { '__attribute__((used)) ' } else { '' }
+	g.writeln('${keep}_Thread_local ${decl}')
 	g.writeln('#endif')
 }
 

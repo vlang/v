@@ -24,6 +24,16 @@ static void *goroutines_context_alloc(void) {
     return calloc(1, sizeof(goroutine_ctx_t));
 }
 
+static void goroutines_context_free(void *p) {
+    free(p);
+}
+
+// The scheduler context lives for the entire native worker loop.
+static void goroutines_run_with_scheduler_context(void *run, void *arg) {
+    goroutine_ctx_t ctx = {0};
+    ((void (*)(void *, void *))run)(arg, &ctx);
+}
+
 // Zero-argument trampoline. Reads fn/arg from the TLS-stored context.
 // This avoids passing arguments through makecontext, which is broken on macOS ARM64.
 static void goroutines__context_trampoline(void) {

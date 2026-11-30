@@ -276,7 +276,13 @@ endif
 ifdef NETBSD
 	paxctl +m v2$(EXE_EXT)
 endif
+# The emulated CI jobs build an optimized compiler with this one right away, and leave out the
+# build of the compiler with itself (`make BOOTSTRAP_STAGES=2`), which takes ten minutes there.
+ifeq ($(BOOTSTRAP_STAGES),2)
+	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)
+else
 	./v2$(EXE_EXT) -nocache -o $(VEXE)$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VFLAGS) cmd/v
+endif
 ifdef NETBSD
 	paxctl +m $(VEXE)$(EXE_EXT)
 endif
