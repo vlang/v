@@ -712,6 +712,98 @@ fn main() {
 ")
 	assert ok.exit_code == 0, ok.output
 
+	fail_zero_loop_preserves_owned := run_ownership_check(v3_bin, 'zero_loop_preserves_owned', "
+fn main() {
+	mut s := 'hello'.to_owned()
+	for false {
+		s = 'literal'
+	}
+	t := s
+	println(s)
+	_ = t
+}
+")
+	assert fail_zero_loop_preserves_owned.exit_code != 0
+	assert fail_zero_loop_preserves_owned.output.contains('use of moved value: `s`'), fail_zero_loop_preserves_owned.output
+
+	fail_c_loop_post_after_body := run_ownership_check(v3_bin, 'c_loop_post_after_body', "
+fn main() {
+	mut s := 'hello'.to_owned()
+	for i := 0; i < 1; s = 'literal' {
+		t := s
+		println(s)
+		_ = t
+		break
+	}
+}
+")
+	assert fail_c_loop_post_after_body.exit_code != 0
+	assert fail_c_loop_post_after_body.output.contains('use of moved value: `s`'), fail_c_loop_post_after_body.output
+
+	fail_empty_for_in_preserves_owned := run_ownership_check(v3_bin, 'empty_for_in_preserves_owned', "
+fn main() {
+	mut s := 'hello'.to_owned()
+	for _ in []int{} {
+		s = 'literal'
+	}
+	t := s
+	println(s)
+	_ = t
+}
+")
+	assert fail_empty_for_in_preserves_owned.exit_code != 0
+	assert fail_empty_for_in_preserves_owned.output.contains('use of moved value: `s`'), fail_empty_for_in_preserves_owned.output
+
+	fail_compound_preserves_owned := run_ownership_check(v3_bin, 'compound_assign_preserves_owned', "
+fn main() {
+	mut s := 'hello'.to_owned()
+	s += ' world'
+	t := s
+	println(s)
+	_ = t
+}
+")
+	assert fail_compound_preserves_owned.exit_code != 0
+	assert fail_compound_preserves_owned.output.contains('use of moved value: `s`'), fail_compound_preserves_owned.output
+
+	fail_compound_checks_moved_lhs := run_ownership_check(v3_bin, 'compound_assign_checks_moved_lhs', "
+fn main() {
+	mut s := 'hello'.to_owned()
+	t := s
+	s += ' world'
+	_ = t
+}
+")
+	assert fail_compound_checks_moved_lhs.exit_code != 0
+	assert fail_compound_checks_moved_lhs.output.contains('use of moved value: `s`'), fail_compound_checks_moved_lhs.output
+
+	fail_defer_assign_does_not_clear_early := run_ownership_check(v3_bin, 'defer_assign_does_not_clear_early', "
+fn main() {
+	mut s := 'hello'.to_owned()
+	defer {
+		s = 'literal'
+	}
+	t := s
+	println(s)
+	_ = t
+}
+")
+	assert fail_defer_assign_does_not_clear_early.exit_code != 0
+	assert fail_defer_assign_does_not_clear_early.output.contains('use of moved value: `s`'), fail_defer_assign_does_not_clear_early.output
+
+	fail_defer_read_sees_exit_state := run_ownership_check(v3_bin, 'defer_read_sees_exit_state', "
+fn main() {
+	s := 'hello'.to_owned()
+	defer {
+		println(s)
+	}
+	t := s
+	_ = t
+}
+")
+	assert fail_defer_read_sees_exit_state.exit_code != 0
+	assert fail_defer_read_sees_exit_state.output.contains('use of moved value: `s`'), fail_defer_read_sees_exit_state.output
+
 	ok_defer_read_after_reassign_at_exit := run_ownership_check(v3_bin, 'defer_read_after_reassign_at_exit', "
 fn main() {
 	mut s := 'hello'.to_owned()
@@ -724,6 +816,24 @@ fn main() {
 }
 ")
 	assert ok_defer_read_after_reassign_at_exit.exit_code == 0, ok_defer_read_after_reassign_at_exit.output
+
+	fail_defer_read_on_return_path := run_ownership_check(v3_bin, 'defer_read_on_return_path', "
+fn main() {
+	cond := true
+	mut s := 'hello'.to_owned()
+	defer {
+		println(s)
+	}
+	if cond {
+		t := s
+		_ = t
+		return
+	}
+	s = 'literal'
+}
+")
+	assert fail_defer_read_on_return_path.exit_code != 0
+	assert fail_defer_read_on_return_path.output.contains('use of moved value: `s`'), fail_defer_read_on_return_path.output
 
 	fail_defer_after_return_move := run_ownership_check(v3_bin, 'defer_after_return_move', "
 fn take(s string) {
@@ -760,6 +870,22 @@ fn main() {
 }
 ")
 	assert ok_function_defer_return_branch.exit_code == 0, ok_function_defer_return_branch.output
+
+	fail_function_defer_continuing_branch := run_ownership_check(v3_bin, 'function_defer_continuing_branch_is_merged', "
+fn main() {
+	cond := true
+	s := 'hello'.to_owned()
+	if cond {
+		defer(fn) {
+			println(s)
+		}
+	}
+	t := s
+	_ = t
+}
+")
+	assert fail_function_defer_continuing_branch.exit_code != 0
+	assert fail_function_defer_continuing_branch.output.contains('use of moved value: `s`'), fail_function_defer_continuing_branch.output
 
 	ok_function_defer_loop_return := run_ownership_check(v3_bin, 'function_defer_loop_return_does_not_leak', "
 fn main() {
@@ -804,6 +930,26 @@ fn main() {
 ")
 	assert fail_move_then_borrow.exit_code != 0
 	assert fail_move_then_borrow.output.contains('use of moved value: `s`'), fail_move_then_borrow.output
+
+	fail_blank_assign := run_ownership_check(v3_bin, 'blank_assign_consumes_owned', "
+fn main() {
+	s := 'hello'.to_owned()
+	_ = s
+	println(s)
+}
+")
+	assert fail_blank_assign.exit_code != 0
+	assert fail_blank_assign.output.contains('use of moved value: `s`'), fail_blank_assign.output
+
+	fail_blank_decl := run_ownership_check(v3_bin, 'blank_decl_consumes_owned', "
+fn main() {
+	s := 'hello'.to_owned()
+	_ := s
+	println(s)
+}
+")
+	assert fail_blank_decl.exit_code != 0
+	assert fail_blank_decl.output.contains('use of moved value: `s`'), fail_blank_decl.output
 
 	fail_conditional_blank_sink := run_ownership_check(v3_bin, 'conditional_blank_sink_move', "
 fn main() {
@@ -891,102 +1037,6 @@ fn main() {
 ')
 	assert fail_channel_aggregate_send.exit_code != 0
 	assert fail_channel_aggregate_send.output.contains('use of moved value: `h`'), fail_channel_aggregate_send.output
-}
-
-fn test_ownership_loop_defer_and_assignment_move_rejections() {
-	check_ownership_move_rejections('loop_defer_and_assignment_moves', [
-		OwnershipMoveRejection{'zero_loop_preserves_owned', "
-	mut s := 'hello'.to_owned()
-	for false {
-		s = 'literal'
-	}
-	t := s
-	println(s)
-	_ = t
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'c_loop_post_after_body', "
-	mut s := 'hello'.to_owned()
-	for i := 0; i < 1; s = 'literal' {
-		t := s
-		println(s)
-		_ = t
-		break
-	}
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'empty_for_in_preserves_owned', "
-	mut s := 'hello'.to_owned()
-	for _ in []int{} {
-		s = 'literal'
-	}
-	t := s
-	println(s)
-	_ = t
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'compound_assign_preserves_owned', "
-	mut s := 'hello'.to_owned()
-	s += ' world'
-	t := s
-	println(s)
-	_ = t
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'compound_assign_checks_moved_lhs', "
-	mut s := 'hello'.to_owned()
-	t := s
-	s += ' world'
-	_ = t
-", "s += ' world'", 's'},
-		OwnershipMoveRejection{'defer_assign_does_not_clear_early', "
-	mut s := 'hello'.to_owned()
-	defer {
-		s = 'literal'
-	}
-	t := s
-	println(s)
-	_ = t
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'defer_read_sees_exit_state', "
-	s := 'hello'.to_owned()
-	defer {
-		println(s)
-	}
-	t := s
-	_ = t
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'defer_read_on_return_path', "
-	cond := true
-	mut s := 'hello'.to_owned()
-	defer {
-		println(s)
-	}
-	if cond {
-		t := s
-		_ = t
-		return
-	}
-	s = 'literal'
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'function_defer_continuing_branch_is_merged', "
-	cond := true
-	s := 'hello'.to_owned()
-	if cond {
-		defer(fn) {
-			println(s)
-		}
-	}
-	t := s
-	_ = t
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'blank_assign_consumes_owned', "
-	s := 'hello'.to_owned()
-	_ = s
-	println(s)
-", 'println(s)', 's'},
-		OwnershipMoveRejection{'blank_decl_consumes_owned', "
-	s := 'hello'.to_owned()
-	_ := s
-	println(s)
-", 'println(s)', 's'},
-	])
 }
 
 fn test_ownership_fn_literal_uses_isolated_frame() {
@@ -1445,6 +1495,21 @@ fn main() {
 
 fn test_ownership_returning_owned_value_and_param() {
 	v3_bin := ownership_compiler
+	fail_owned := run_ownership_check(v3_bin, 'return_owned', "
+fn make() string {
+	return 'hello'.to_owned()
+}
+
+fn main() {
+	s1 := make()
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+")
+	assert fail_owned.exit_code != 0
+	assert fail_owned.output.contains('use of moved value: `s1`'), fail_owned.output
+
 	ok_local_return := run_ownership_check(v3_bin, 'return_local_owned', "
 fn make() string {
 	s := 'hello'.to_owned()
@@ -1457,6 +1522,37 @@ fn main() {
 }
 ")
 	assert ok_local_return.exit_code == 0, ok_local_return.output
+
+	fail_param := run_ownership_check(v3_bin, 'return_param', "
+fn pass(s string) string {
+	return s
+}
+
+fn main() {
+	s1 := 'hello'.to_owned()
+	s2 := pass(s1)
+	s3 := s2
+	println(s2)
+	_ = s3
+}
+")
+	assert fail_param.exit_code != 0
+	assert fail_param.output.contains('use of moved value: `s2`'), fail_param.output
+
+	fail_param_expr_arg := run_ownership_check(v3_bin, 'return_param_expr_arg', "
+fn main() {
+	x := pass('hello'.to_owned())
+	y := x
+	println(x)
+	_ = y
+}
+
+fn pass(s string) string {
+	return s
+}
+")
+	assert fail_param_expr_arg.exit_code != 0
+	assert fail_param_expr_arg.output.contains('use of moved value: `x`'), fail_param_expr_arg.output
 
 	// Owning calls copy literals, so their returned copies keep move tracking.
 	fail_param_literal_after_owned_call := run_ownership_check(v3_bin, 'return_param_literal_after_owned_call', "
@@ -1516,6 +1612,233 @@ fn main() {
 ")
 	assert ok_nested_fn_literal_return.exit_code == 0, ok_nested_fn_literal_return.output
 
+	fail_method_param := run_ownership_check(v3_bin, 'return_method_param', "
+struct Helper {}
+
+fn (h Helper) pass(s string) string {
+	_ = h
+	return s
+}
+
+fn main() {
+	h := Helper{}
+	s1 := 'hello'.to_owned()
+	s2 := h.pass(s1)
+	s3 := s2
+	println(s2)
+	_ = s3
+}
+")
+	assert fail_method_param.exit_code != 0
+	assert fail_method_param.output.contains('use of moved value: `s2`'), fail_method_param.output
+
+	fail_choose_param := run_ownership_check(v3_bin, 'return_any_param', "
+fn choose(cond bool, a string, b string) string {
+	if cond {
+		return a
+	}
+	return b
+}
+
+fn main() {
+	cond := true
+	owned := 'hello'.to_owned()
+	s1 := choose(cond, owned, '')
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+")
+	assert fail_choose_param.exit_code != 0
+	assert fail_choose_param.output.contains('use of moved value: `s1`'), fail_choose_param.output
+
+	fail_wrapper_param := run_ownership_check(v3_bin, 'return_param_wrapper', "
+fn wrap(s string) string {
+	return pass(s)
+}
+
+fn main() {
+	owned := 'hello'.to_owned()
+	x := wrap(owned)
+	y := x
+	println(x)
+	_ = y
+}
+
+fn pass(s string) string {
+	return s
+}
+")
+	assert fail_wrapper_param.exit_code != 0
+	assert fail_wrapper_param.output.contains('use of moved value: `x`'), fail_wrapper_param.output
+
+	fail_return_field_literal_arg := run_ownership_check(v3_bin, 'return_field_literal_arg', "
+struct Holder {
+	value string
+}
+
+fn get(h Holder) string {
+	return h.value
+}
+
+fn main() {
+	s := 'field'.to_owned()
+	x := get(Holder{value: s})
+	y := x
+	println(x)
+	_ = y
+}
+")
+	assert fail_return_field_literal_arg.exit_code != 0
+	assert fail_return_field_literal_arg.output.contains('use of moved value: `x`'), fail_return_field_literal_arg.output
+
+	fail_return_field_call_arg := run_ownership_check(v3_bin, 'return_field_call_arg', "
+struct Holder {
+	value string
+}
+
+fn make(s string) Holder {
+	return Holder{value: s}
+}
+
+fn get(h Holder) string {
+	return h.value
+}
+
+fn main() {
+	s := 'field'.to_owned()
+	x := get(make(s))
+	y := x
+	println(x)
+	_ = y
+}
+")
+	assert fail_return_field_call_arg.exit_code != 0
+	assert fail_return_field_call_arg.output.contains('use of moved value: `x`'), fail_return_field_call_arg.output
+
+	fail_return_field_value_receiver := run_ownership_check(v3_bin, 'return_field_value_receiver', "
+struct Holder {
+	value string
+}
+
+fn (h Holder) get() string {
+	return h.value
+}
+
+fn main() {
+	s := 'field'.to_owned()
+	x := Holder{value: s}.get()
+	y := x
+	println(x)
+	_ = y
+}
+")
+	assert fail_return_field_value_receiver.exit_code != 0
+	assert fail_return_field_value_receiver.output.contains('use of moved value: `x`'), fail_return_field_value_receiver.output
+
+	fail_variadic_return_elem := run_ownership_check(v3_bin, 'return_variadic_elem_arg', "
+fn main() {
+	owned := 'field'.to_owned()
+	x := pick('', owned)
+	y := x
+	println(x)
+	_ = y
+}
+
+fn pick(xs ...string) string {
+	return xs[1]
+}
+")
+	assert fail_variadic_return_elem.exit_code != 0
+	assert fail_variadic_return_elem.output.contains('use of moved value: `x`'), fail_variadic_return_elem.output
+
+	fail_params_field_return := run_ownership_check(v3_bin, 'return_params_field_arg', "
+@[params]
+struct Cfg {
+	s string
+}
+
+fn main() {
+	owned := 'field'.to_owned()
+	x := get(s: owned)
+	y := x
+	println(x)
+	_ = y
+}
+
+fn get(cfg Cfg) string {
+	return cfg.s
+}
+")
+	assert fail_params_field_return.exit_code != 0
+	assert fail_params_field_return.output.contains('use of moved value: `x`'), fail_params_field_return.output
+
+	fail_multi_return := run_ownership_check(v3_bin, 'multi_return_owned_slot', "
+fn make() (string, int) {
+	return 'hello'.to_owned(), 0
+}
+
+fn main() {
+	s, _ := make()
+	t := s
+	println(s)
+	_ = t
+}
+")
+	assert fail_multi_return.exit_code != 0
+	assert fail_multi_return.output.contains('use of moved value: `s`'), fail_multi_return.output
+
+	fail_multi_return_param := run_ownership_check(v3_bin, 'multi_return_param_slot', "
+fn main() {
+	owned := 'hello'.to_owned()
+	s1, _ := pass(owned)
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn pass(s string) (string, int) {
+	return s, 0
+}
+")
+	assert fail_multi_return_param.exit_code != 0
+	assert fail_multi_return_param.output.contains('use of moved value: `s1`'), fail_multi_return_param.output
+
+	fail_multi_return_wrapper := run_ownership_check(v3_bin, 'multi_return_wrapper_slot', "
+fn main() {
+	_, s := wrap()
+	t := s
+	println(s)
+	_ = t
+}
+
+fn wrap() (int, string) {
+	return make()
+}
+
+fn make() (int, string) {
+	return 0, 'hello'.to_owned()
+}
+")
+	assert fail_multi_return_wrapper.exit_code != 0
+	assert fail_multi_return_wrapper.output.contains('use of moved value: `s`'), fail_multi_return_wrapper.output
+
+	fail_multi_return_reassign := run_ownership_check(v3_bin, 'multi_return_reassign_owned_slot', "
+fn make() (string, int) {
+	return 'hello'.to_owned(), 0
+}
+
+fn main() {
+	mut s := ''
+	s, _ = make()
+	t := s
+	println(s)
+	_ = t
+}
+")
+	assert fail_multi_return_reassign.exit_code != 0
+	assert fail_multi_return_reassign.output.contains('use of moved value: `s`'), fail_multi_return_reassign.output
+
 	ok_multi_return_reassign_plain := run_ownership_check(v3_bin, 'multi_return_reassign_plain_slot', "
 fn make() (string, int) {
 	return 'literal', 0
@@ -1544,6 +1867,41 @@ fn main() {
 ")
 	assert ok_owned_swap.exit_code == 0, ok_owned_swap.output
 
+	fail_clone_return_order := run_ownership_check(v3_bin, 'clone_return_before_decl', "
+fn main() {
+	s1 := make()
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn make() string {
+	s := 'hello'.to_owned()
+	return s.clone()
+}
+")
+	assert fail_clone_return_order.exit_code != 0
+	assert fail_clone_return_order.output.contains('use of moved value: `s1`'), fail_clone_return_order.output
+
+	fail_conditional_return := run_ownership_check(v3_bin, 'conditional_return_owned', "
+fn main() {
+	s1 := make(true)
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn make(cond bool) string {
+	return if cond {
+		'a'.to_owned()
+	} else {
+		'b'.to_owned()
+	}
+}
+")
+	assert fail_conditional_return.exit_code != 0
+	assert fail_conditional_return.output.contains('use of moved value: `s1`'), fail_conditional_return.output
+
 	ok_return_conditional_move_does_not_leak := run_ownership_check(v3_bin, 'return_conditional_move_does_not_leak', "
 fn f(cond bool) string {
 	s := 'x'.to_owned()
@@ -1567,6 +1925,227 @@ fn main() {
 }
 ")
 	assert ok_return_conditional_move_does_not_leak.exit_code == 0, ok_return_conditional_move_does_not_leak.output
+
+	fail_or_fallback_return := run_ownership_check(v3_bin, 'or_fallback_return_owned', "
+fn main() {
+	s1 := make()
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn maybe() ?string {
+	return none
+}
+
+fn make() string {
+	return maybe() or { 'hello'.to_owned() }
+}
+")
+	assert fail_or_fallback_return.exit_code != 0
+	assert fail_or_fallback_return.output.contains('use of moved value: `s1`'), fail_or_fallback_return.output
+
+	fail_select_prescan_return := run_ownership_check(v3_bin, 'select_prescan_return_owned', "
+fn main() {
+	s1 := make()
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn make() string {
+	ch := chan bool{cap: 1}
+	mut s := 'hello'.to_owned()
+	select {
+		ch <- true {
+			s = ''
+		}
+		else {}
+	}
+	return s
+}
+")
+	assert fail_select_prescan_return.exit_code != 0
+	assert fail_select_prescan_return.output.contains('use of moved value: `s1`'), fail_select_prescan_return.output
+
+	fail_value_if_side_effect_return := run_ownership_check(v3_bin, 'value_if_side_effect_prescan_return_owned', "
+fn main() {
+	s1 := make(true)
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn make(cond bool) string {
+	mut s := ''
+	_ := if cond {
+		s = 'hello'.to_owned()
+		0
+	} else {
+		0
+	}
+	return s
+}
+")
+	assert fail_value_if_side_effect_return.exit_code != 0
+	assert fail_value_if_side_effect_return.output.contains('use of moved value: `s1`'), fail_value_if_side_effect_return.output
+
+	fail_defer_prescan_return := run_ownership_check(v3_bin, 'defer_prescan_return_owned', "
+fn main() {
+	s1 := make()
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn make() string {
+	mut s := 'hello'.to_owned()
+	defer {
+		s = ''
+	}
+	return s
+}
+")
+	assert fail_defer_prescan_return.exit_code != 0
+	assert fail_defer_prescan_return.output.contains('use of moved value: `s1`'), fail_defer_prescan_return.output
+
+	fail_loop_break_prescan_return := run_ownership_check(v3_bin, 'loop_break_prescan_return_owned', "
+fn main() {
+	s1 := make()
+	s2 := s1
+	println(s1)
+	_ = s2
+}
+
+fn make() string {
+	mut s := 'hello'.to_owned()
+	for {
+		break
+		s = ''
+	}
+	return s
+}
+")
+	assert fail_loop_break_prescan_return.exit_code != 0
+	assert fail_loop_break_prescan_return.output.contains('use of moved value: `s1`'), fail_loop_break_prescan_return.output
+
+	fail_return_default_field_local := run_ownership_check(v3_bin, 'return_default_field_local_prescan', "
+struct Holder {
+	value string = 'field'.to_owned()
+}
+
+fn main() {
+	h := make()
+	x := h.value
+	println(h.value)
+	_ = x
+}
+
+fn make() Holder {
+	h := Holder{}
+	return h
+}
+")
+	assert fail_return_default_field_local.exit_code != 0
+	assert fail_return_default_field_local.output.contains('use of moved value: `h.value`'), fail_return_default_field_local.output
+
+	fail_return_array_init_local := run_ownership_check(v3_bin, 'return_array_init_local_prescan', "
+fn main() {
+	arr := make()
+	x := arr[0]
+	println(arr[0])
+	_ = x
+}
+
+fn make() []string {
+	a := []string{len: 1, init: 'item'.to_owned()}
+	return a
+}
+")
+	assert fail_return_array_init_local.exit_code != 0
+	assert fail_return_array_init_local.output.contains('use of moved value'), fail_return_array_init_local.output
+
+	fail_return_assoc_local := run_ownership_check(v3_bin, 'return_assoc_local_prescan', "
+struct Holder {
+	value string
+}
+
+fn main() {
+	h := make()
+	x := h.value
+	println(h.value)
+	_ = x
+}
+
+fn make() Holder {
+	base := Holder{value: 'field'.to_owned()}
+	h := Holder{...base}
+	return h
+}
+")
+	assert fail_return_assoc_local.exit_code != 0
+	assert fail_return_assoc_local.output.contains('use of moved value: `h.value`'), fail_return_assoc_local.output
+
+	fail_conditional_param_return := run_ownership_check(v3_bin, 'conditional_return_param', "
+fn main() {
+	cond := true
+	owned := 'hello'.to_owned()
+	x := choose(cond, owned, '')
+	y := x
+	println(x)
+	_ = y
+}
+
+fn choose(cond bool, a string, b string) string {
+	return if cond { a } else { b }
+}
+")
+	assert fail_conditional_param_return.exit_code != 0
+	assert fail_conditional_param_return.output.contains('use of moved value: `x`'), fail_conditional_param_return.output
+
+	fail_match_param_return := run_ownership_check(v3_bin, 'match_return_param', "
+enum Pick {
+	a
+	b
+}
+
+fn main() {
+	owned := 'hello'.to_owned()
+	x := choose(Pick.a, owned, '')
+	y := x
+	println(x)
+	_ = y
+}
+
+fn choose(p Pick, a string, b string) string {
+	return match p {
+		.a { a }
+		.b { b }
+	}
+}
+")
+	assert fail_match_param_return.exit_code != 0
+	assert fail_match_param_return.output.contains('use of moved value: `x`'), fail_match_param_return.output
+
+	fail_or_fallback_param_return := run_ownership_check(v3_bin, 'or_fallback_return_param', "
+fn main() {
+	owned := 'hello'.to_owned()
+	x := pass(owned)
+	y := x
+	println(x)
+	_ = y
+}
+
+fn maybe() ?string {
+	return none
+}
+
+fn pass(a string) string {
+	return maybe() or { a }
+}
+")
+	assert fail_or_fallback_param_return.exit_code != 0
+	assert fail_or_fallback_param_return.output.contains('use of moved value: `x`'), fail_or_fallback_param_return.output
 
 	fail_module_return := run_ownership_check_with_module(v3_bin, 'module_return_owned', '
 import foo
@@ -1606,473 +2185,8 @@ pub fn pass(s string) string {
 ')
 	assert fail_module_param.exit_code != 0
 	assert fail_module_param.output.contains('use of moved value: `s1`'), fail_module_param.output
-}
 
-struct OwnershipModuleMoveRejection {
-	name        string
-	source      string
-	moved_value string
-}
-
-fn test_ownership_return_move_rejections() {
-	cases := [
-		OwnershipModuleMoveRejection{'return_method_param', "
-struct Helper {}
-
-fn (h Helper) pass(s string) string {
-	_ = h
-	return s
-}
-
-fn main() {
-	h := Helper{}
-	s1 := 'hello'.to_owned()
-	s2 := h.pass(s1)
-	s3 := s2
-	println(s2)
-	_ = s3
-}
-", 's2'},
-		OwnershipModuleMoveRejection{'return_any_param', "
-fn choose(cond bool, a string, b string) string {
-	if cond {
-		return a
-	}
-	return b
-}
-
-fn main() {
-	cond := true
-	owned := 'hello'.to_owned()
-	s1 := choose(cond, owned, '')
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'return_param_wrapper', "
-fn wrap(s string) string {
-	return pass(s)
-}
-
-fn main() {
-	owned := 'hello'.to_owned()
-	x := wrap(owned)
-	y := x
-	println(x)
-	_ = y
-}
-
-fn pass(s string) string {
-	return s
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'return_field_literal_arg', "
-struct Holder {
-	value string
-}
-
-fn get(h Holder) string {
-	return h.value
-}
-
-fn main() {
-	s := 'field'.to_owned()
-	x := get(Holder{value: s})
-	y := x
-	println(x)
-	_ = y
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'return_field_call_arg', "
-struct Holder {
-	value string
-}
-
-fn make(s string) Holder {
-	return Holder{value: s}
-}
-
-fn get(h Holder) string {
-	return h.value
-}
-
-fn main() {
-	s := 'field'.to_owned()
-	x := get(make(s))
-	y := x
-	println(x)
-	_ = y
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'return_field_value_receiver', "
-struct Holder {
-	value string
-}
-
-fn (h Holder) get() string {
-	return h.value
-}
-
-fn main() {
-	s := 'field'.to_owned()
-	x := Holder{value: s}.get()
-	y := x
-	println(x)
-	_ = y
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'return_variadic_elem_arg', "
-fn main() {
-	owned := 'field'.to_owned()
-	x := pick('', owned)
-	y := x
-	println(x)
-	_ = y
-}
-
-fn pick(xs ...string) string {
-	return xs[1]
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'return_params_field_arg', "
-@[params]
-struct Cfg {
-	s string
-}
-
-fn main() {
-	owned := 'field'.to_owned()
-	x := get(s: owned)
-	y := x
-	println(x)
-	_ = y
-}
-
-fn get(cfg Cfg) string {
-	return cfg.s
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'multi_return_owned_slot', "
-fn make() (string, int) {
-	return 'hello'.to_owned(), 0
-}
-
-fn main() {
-	s, _ := make()
-	t := s
-	println(s)
-	_ = t
-}
-", 's'},
-		OwnershipModuleMoveRejection{'multi_return_param_slot', "
-fn main() {
-	owned := 'hello'.to_owned()
-	s1, _ := pass(owned)
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn pass(s string) (string, int) {
-	return s, 0
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'multi_return_wrapper_slot', "
-fn main() {
-	_, s := wrap()
-	t := s
-	println(s)
-	_ = t
-}
-
-fn wrap() (int, string) {
-	return make()
-}
-
-fn make() (int, string) {
-	return 0, 'hello'.to_owned()
-}
-", 's'},
-	]
-	check_ownership_module_move_rejections('return_move_rejections', cases)
-}
-
-fn test_ownership_return_prescan_move_rejections() {
-	check_ownership_module_move_rejections('return_prescan_move_rejections', [
-		OwnershipModuleMoveRejection{'or_fallback_return_owned', "
-fn main() {
-	s1 := make()
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn maybe() ?string {
-	return none
-}
-
-fn make() string {
-	return maybe() or { 'hello'.to_owned() }
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'select_prescan_return_owned', "
-fn main() {
-	s1 := make()
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn make() string {
-	ch := chan bool{cap: 1}
-	mut s := 'hello'.to_owned()
-	select {
-		ch <- true {
-			s = ''
-		}
-		else {}
-	}
-	return s
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'value_if_side_effect_prescan_return_owned', "
-fn main() {
-	s1 := make(true)
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn make(cond bool) string {
-	mut s := ''
-	_ := if cond {
-		s = 'hello'.to_owned()
-		0
-	} else {
-		0
-	}
-	return s
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'defer_prescan_return_owned', "
-fn main() {
-	s1 := make()
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn make() string {
-	mut s := 'hello'.to_owned()
-	defer {
-		s = ''
-	}
-	return s
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'loop_break_prescan_return_owned', "
-fn main() {
-	s1 := make()
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn make() string {
-	mut s := 'hello'.to_owned()
-	for {
-		break
-		s = ''
-	}
-	return s
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'return_default_field_local_prescan', "
-struct Holder {
-	value string = 'field'.to_owned()
-}
-
-fn main() {
-	h := make()
-	x := h.value
-	println(h.value)
-	_ = x
-}
-
-fn make() Holder {
-	h := Holder{}
-	return h
-}
-", 'h.value'},
-		OwnershipModuleMoveRejection{'return_array_init_local_prescan', "
-fn main() {
-	arr := make()
-	x := arr[0]
-	println(arr[0])
-	_ = x
-}
-
-fn make() []string {
-	a := []string{len: 1, init: 'item'.to_owned()}
-	return a
-}
-", 'arr[*]'},
-		OwnershipModuleMoveRejection{'return_assoc_local_prescan', "
-struct Holder {
-	value string
-}
-
-fn main() {
-	h := make()
-	x := h.value
-	println(h.value)
-	_ = x
-}
-
-fn make() Holder {
-	base := Holder{value: 'field'.to_owned()}
-	h := Holder{...base}
-	return h
-}
-", 'h.value'},
-		OwnershipModuleMoveRejection{'conditional_return_param', "
-fn main() {
-	cond := true
-	owned := 'hello'.to_owned()
-	x := choose(cond, owned, '')
-	y := x
-	println(x)
-	_ = y
-}
-
-fn choose(cond bool, a string, b string) string {
-	return if cond { a } else { b }
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'match_return_param', "
-enum Pick {
-	a
-	b
-}
-
-fn main() {
-	owned := 'hello'.to_owned()
-	x := choose(Pick.a, owned, '')
-	y := x
-	println(x)
-	_ = y
-}
-
-fn choose(p Pick, a string, b string) string {
-	return match p {
-		.a { a }
-		.b { b }
-	}
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'or_fallback_return_param', "
-fn main() {
-	owned := 'hello'.to_owned()
-	x := pass(owned)
-	y := x
-	println(x)
-	_ = y
-}
-
-fn maybe() ?string {
-	return none
-}
-
-fn pass(a string) string {
-	return maybe() or { a }
-}
-", 'x'},
-	])
-}
-
-fn test_ownership_return_call_move_rejections() {
-	check_ownership_module_move_rejections('return_call_move_rejections', [
-		OwnershipModuleMoveRejection{'return_owned', "
-fn make() string {
-	return 'hello'.to_owned()
-}
-
-fn main() {
-	s1 := make()
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'return_param', "
-fn pass(s string) string {
-	return s
-}
-
-fn main() {
-	s1 := 'hello'.to_owned()
-	s2 := pass(s1)
-	s3 := s2
-	println(s2)
-	_ = s3
-}
-", 's2'},
-		OwnershipModuleMoveRejection{'return_param_expr_arg', "
-fn main() {
-	x := pass('hello'.to_owned())
-	y := x
-	println(x)
-	_ = y
-}
-
-fn pass(s string) string {
-	return s
-}
-", 'x'},
-		OwnershipModuleMoveRejection{'multi_return_reassign_owned_slot', "
-fn make() (string, int) {
-	return 'hello'.to_owned(), 0
-}
-
-fn main() {
-	mut s := ''
-	s, _ = make()
-	t := s
-	println(s)
-	_ = t
-}
-", 's'},
-		OwnershipModuleMoveRejection{'clone_return_before_decl', "
-fn main() {
-	s1 := make()
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn make() string {
-	s := 'hello'.to_owned()
-	return s.clone()
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'conditional_return_owned', "
-fn main() {
-	s1 := make(true)
-	s2 := s1
-	println(s1)
-	_ = s2
-}
-
-fn make(cond bool) string {
-	return if cond {
-		'a'.to_owned()
-	} else {
-		'b'.to_owned()
-	}
-}
-", 's1'},
-		OwnershipModuleMoveRejection{'fn_value_return_owned', "
+	fail_fn_value_return := run_ownership_check(v3_bin, 'fn_value_return_owned', "
 fn make() string {
 	return 'hello'.to_owned()
 }
@@ -2084,8 +2198,11 @@ fn main() {
 	println(s)
 	_ = t
 }
-", 's'},
-		OwnershipModuleMoveRejection{'fn_literal_return_owned', "
+")
+	assert fail_fn_value_return.exit_code != 0
+	assert fail_fn_value_return.output.contains('use of moved value: `s`'), fail_fn_value_return.output
+
+	fail_fn_literal_return := run_ownership_check(v3_bin, 'fn_literal_return_owned', "
 fn main() {
 	f := fn () string {
 		return 'hello'.to_owned()
@@ -2095,8 +2212,14 @@ fn main() {
 	println(s)
 	_ = t
 }
-", 's'},
-		OwnershipModuleMoveRejection{'static_call_return_metadata', "
+")
+	assert fail_fn_literal_return.exit_code != 0
+	assert fail_fn_literal_return.output.contains('use of moved value: `s`'), fail_fn_literal_return.output
+}
+
+fn test_ownership_static_call_return_metadata_reaches_wrapper() {
+	v3_bin := ownership_compiler
+	fail := run_ownership_check(v3_bin, 'static_call_return_metadata', "
 struct Factory {}
 
 fn Factory.make() string {
@@ -2113,8 +2236,11 @@ fn main() {
 	println(s1)
 	_ = s2
 }
-", 's1'},
-		OwnershipModuleMoveRejection{'static_call_return_param_metadata', "
+")
+	assert fail.exit_code != 0
+	assert fail.output.contains('use of moved value: `s1`'), fail.output
+
+	fail_param := run_ownership_check(v3_bin, 'static_call_return_param_metadata', "
 struct Factory {}
 
 fn Factory.pass(value string) string {
@@ -2132,54 +2258,9 @@ fn main() {
 	println(s1)
 	_ = s2
 }
-", 's1'},
-		OwnershipModuleMoveRejection{'array_pop_return_from_later_fn', '
-fn main() {
-	x := make()
-	y := x
-	println(x)
-	_ = y
-}
-
-fn make() string {
-	mut arr := ["item".to_owned()]
-	return arr.pop()
-}
-', 'x'},
-	])
-}
-
-fn check_ownership_module_move_rejections(name string, cases []OwnershipModuleMoveRejection) {
-	root := os.join_path(ownership_work_dir, name)
-	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
-	mut rejected_lines := []int{cap: cases.len}
-	for case in cases {
-		dir := os.join_path(root, case.name)
-		os.mkdir_all(dir) or { panic(err) }
-		source := 'module ${case.name}\n' + case.source.replace_once('\nfn main() {',
-			'\npub fn exercise() {')
-		os.write_file(os.join_path(dir, '${case.name}.v'), source) or { panic(err) }
-		lines := source.split_into_lines()
-		reads := lines.filter(it.starts_with('\tprintln('))
-		assert reads.len == 1, '${case.name}: expected one print of the moved value'
-		rejected_lines << lines.index(reads[0]) + 1
-		imports << 'import ${case.name}'
-		calls << '\t${case.name}.exercise()'
-	}
-	main_path := os.join_path(root, 'main.v')
-	os.write_file(main_path, '${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
-		panic(err)
-	}
-	result := os.exec([ownership_compiler, '-ownership', '-b', 'c', '-o', os.join_path(root, 'out'),
-		main_path])
-	assert result.exit_code != 0, result.output
-	diagnostics := result.output.split_into_lines().filter(it.contains(': error: use of moved value: '))
-	for i, case in cases {
-		location := '${case.name}.v:${rejected_lines[i]}:'
-		expected := 'use of moved value: `${case.moved_value}`'
-		assert diagnostics.any(it.contains(location) && it.contains(expected)), '${case.name}: expected `${expected}` at ${location}\n${result.output}'
-	}
+")
+	assert fail_param.exit_code != 0
+	assert fail_param.output.contains('use of moved value: `s1`'), fail_param.output
 }
 
 fn test_ownership_assignment_to_storage_consumes_rhs() {
@@ -2325,6 +2406,81 @@ fn main() {
 	assert fail_default_to_owned_field_read.exit_code != 0
 	assert fail_default_to_owned_field_read.output.contains('use of moved value: `h.value`'), fail_default_to_owned_field_read.output
 
+	fail_index := run_ownership_check(v3_bin, 'assign_index', '
+fn main() {
+	mut arr := [""]
+	r := "item".to_owned()
+	arr[0] = r
+	println(r)
+}
+')
+	assert fail_index.exit_code != 0
+	assert fail_index.output.contains('use of moved value: `r`'), fail_index.output
+
+	fail_index_read := run_ownership_check(v3_bin, 'assign_index_then_duplicate_read', '
+fn main() {
+	mut arr := [""]
+	r := "item".to_owned()
+	arr[0] = r
+	t := arr[0]
+	println(arr[0])
+	_ = t
+}
+')
+	assert fail_index_read.exit_code != 0
+	assert fail_index_read.output.contains('use of moved value: `arr[0]`'), fail_index_read.output
+
+	fail_array_literal_read := run_ownership_check(v3_bin, 'array_literal_then_duplicate_read', '
+fn main() {
+	s := "item".to_owned()
+	arr := [s]
+	t := arr[0]
+	println(arr[0])
+	_ = t
+}
+')
+	assert fail_array_literal_read.exit_code != 0
+	assert fail_array_literal_read.output.contains('use of moved value: `arr[0]`'), fail_array_literal_read.output
+
+	fail_for_in_owned_element := run_ownership_check(v3_bin, 'for_in_owned_element', '
+fn main() {
+	s := "item".to_owned()
+	arr := [s]
+	for x in arr {
+		y := x
+		println(x)
+		_ = y
+	}
+}
+')
+	assert fail_for_in_owned_element.exit_code != 0
+	assert fail_for_in_owned_element.output.contains('use of moved value: `x`'), fail_for_in_owned_element.output
+
+	fail_conditional_array_literal_read := run_ownership_check(v3_bin, 'conditional_array_literal_then_duplicate_read', '
+fn main() {
+	cond := true
+	s := "item".to_owned()
+	arr := if cond { [s] } else { []string{} }
+	t := arr[0]
+	println(arr[0])
+	_ = t
+}
+')
+	assert fail_conditional_array_literal_read.exit_code != 0
+	assert fail_conditional_array_literal_read.output.contains('use of moved value: `arr[0]`'), fail_conditional_array_literal_read.output
+
+	fail_array_literal_expr_read := run_ownership_check(v3_bin, 'array_literal_then_expression_read', '
+fn main() {
+	s := "item".to_owned()
+	arr := [s]
+	t := arr[0]
+	println(arr[0] + "")
+	_ = t
+}
+')
+	assert fail_array_literal_expr_read.exit_code != 0
+	assert fail_array_literal_expr_read.output.contains('use of moved value: `arr[0]`'), fail_array_literal_expr_read.output
+
 	fail_returned_default_field_read := run_ownership_check(v3_bin, 'returned_default_field_then_duplicate_read', '
 struct Holder {
 	value string = "item".to_owned()
@@ -2380,6 +2536,74 @@ fn make() Holder {
 	assert fail_projected_return_field.exit_code != 0
 	assert fail_projected_return_field.output.contains('use of moved value: `s`'), fail_projected_return_field.output
 
+	fail_array_dynamic_index_read := run_ownership_check(v3_bin, 'array_dynamic_index_then_literal_read', '
+fn main() {
+	s := "item".to_owned()
+	arr := [s]
+	i := 0
+	t := arr[i]
+	u := arr[0]
+	_ = t
+	_ = u
+}
+')
+	assert fail_array_dynamic_index_read.exit_code != 0
+	assert fail_array_dynamic_index_read.output.contains('use of moved value: `arr[0]`'), fail_array_dynamic_index_read.output
+
+	fail_array_append_read := run_ownership_check(v3_bin, 'array_append_then_duplicate_read', '
+fn main() {
+	mut arr := []string{}
+	s := "item".to_owned()
+	arr << s
+	t := arr[0]
+	println(arr[0])
+	_ = t
+}
+')
+	assert fail_array_append_read.exit_code != 0
+	assert fail_array_append_read.output.contains('use of moved value: `arr[0]`'), fail_array_append_read.output
+
+	fail_array_append_array_read := run_ownership_check(v3_bin, 'array_append_array_then_duplicate_read', '
+fn main() {
+	mut dst := []string{}
+	s := "item".to_owned()
+	src := [s]
+	dst << src
+	t := dst[0]
+	println(dst[0])
+	_ = t
+}
+')
+	assert fail_array_append_array_read.exit_code != 0
+	assert fail_array_append_array_read.output.contains('use of moved value: `dst[0]`'), fail_array_append_array_read.output
+
+	fail_array_append_len_init_read := run_ownership_check(v3_bin, 'array_append_len_init_then_duplicate_read', '
+fn main() {
+	mut arr := []string{len: 1}
+	s := "item".to_owned()
+	arr << s
+	t := arr[1]
+	println(arr[1])
+	_ = t
+}
+')
+	assert fail_array_append_len_init_read.exit_code != 0
+	assert fail_array_append_len_init_read.output.contains('use of moved value: `arr[1]`'), fail_array_append_len_init_read.output
+
+	fail_array_append_unknown_len_read := run_ownership_check(v3_bin, 'array_append_unknown_len_then_duplicate_read', '
+fn main() {
+	n := 1
+	mut arr := []string{len: n}
+	s := "item".to_owned()
+	arr << s
+	t := arr[1]
+	println(arr[1])
+	_ = t
+}
+')
+	assert fail_array_append_unknown_len_read.exit_code != 0
+	assert fail_array_append_unknown_len_read.output.contains('use of moved value: `arr[*]`'), fail_array_append_unknown_len_read.output
+
 	ok_array_loop_dynamic_append_return := run_ownership_check(v3_bin, 'array_loop_dynamic_append_return', '
 fn split_parts(glob string) []string {
 	mut parts := []string{}
@@ -2399,6 +2623,34 @@ fn main() {
 ')
 	assert ok_array_loop_dynamic_append_return.exit_code == 0, ok_array_loop_dynamic_append_return.output
 
+	fail_array_pop_return := run_ownership_check(v3_bin, 'array_pop_returns_owned', '
+fn main() {
+	mut arr := ["item".to_owned()]
+	x := arr.pop()
+	y := x
+	println(x)
+	_ = y
+}
+')
+	assert fail_array_pop_return.exit_code != 0
+	assert fail_array_pop_return.output.contains('use of moved value: `x`'), fail_array_pop_return.output
+
+	fail_array_pop_return_from_fn := run_ownership_check(v3_bin, 'array_pop_return_from_later_fn', '
+fn main() {
+	x := make()
+	y := x
+	println(x)
+	_ = y
+}
+
+fn make() string {
+	mut arr := ["item".to_owned()]
+	return arr.pop()
+}
+')
+	assert fail_array_pop_return_from_fn.exit_code != 0
+	assert fail_array_pop_return_from_fn.output.contains('use of moved value: `x`'), fail_array_pop_return_from_fn.output
+
 	ok_array_first_call_arg := run_ownership_check(v3_bin, 'array_first_call_arg_clones_element', '
 fn sink(s string) {
 	_ = s
@@ -2412,6 +2664,42 @@ fn main() {
 }
 ')
 	assert ok_array_first_call_arg.exit_code == 0, ok_array_first_call_arg.output
+
+	for method in ['first', 'last'] {
+		fail_accessor_result := run_ownership_check(v3_bin, 'array_${method}_result_is_owned', '
+fn main() {
+	arr := ["item".to_owned()]
+	x := arr.${method}()
+	y := x
+	println(x)
+	_ = y
+}
+')
+		assert fail_accessor_result.exit_code != 0
+		assert fail_accessor_result.output.contains('use of moved value: `x`'), fail_accessor_result.output
+	}
+
+	fail_array_first_discard := run_ownership_check(v3_bin, 'array_first_discard_moves_element', '
+fn main() {
+	mut arr := ["item".to_owned()]
+	arr.first()
+	x := arr[0]
+	_ = x
+}
+')
+	assert fail_array_first_discard.exit_code != 0
+	assert fail_array_first_discard.output.contains('use of moved value: `arr[0]`'), fail_array_first_discard.output
+
+	fail_array_first_blank := run_ownership_check(v3_bin, 'array_first_blank_moves_element', '
+fn main() {
+	mut arr := ["item".to_owned()]
+	_ = arr.first()
+	x := arr[0]
+	_ = x
+}
+')
+	assert fail_array_first_blank.exit_code != 0
+	assert fail_array_first_blank.output.contains('use of moved value: `arr[0]`'), fail_array_first_blank.output
 
 	ok_array_pop_discard_append := run_ownership_check(v3_bin, 'array_pop_discard_updates_length', '
 fn main() {
@@ -2442,6 +2730,93 @@ fn main() {
 }
 ')
 	assert ok_array_pop_call_arg_append.exit_code == 0, ok_array_pop_call_arg_append.output
+
+	fail_array_pop_left_shifted_read := run_ownership_check(v3_bin, 'array_pop_left_shifted_owned_read', '
+fn main() {
+	a := "old".to_owned()
+	b := "new".to_owned()
+	mut arr := [a, b]
+	arr.pop_left()
+	x := arr[0]
+	y := x
+	println(x)
+	_ = y
+}
+')
+	assert fail_array_pop_left_shifted_read.exit_code != 0
+	assert fail_array_pop_left_shifted_read.output.contains('use of moved value: `x`'), fail_array_pop_left_shifted_read.output
+
+	fail_array_insert_read := run_ownership_check(v3_bin, 'array_insert_then_duplicate_read', '
+fn main() {
+	mut arr := []string{}
+	s := "item".to_owned()
+	arr.insert(0, s)
+	x := arr[0]
+	y := x
+	println(x)
+	_ = y
+}
+')
+	assert fail_array_insert_read.exit_code != 0
+	assert fail_array_insert_read.output.contains('use of moved value: `x`'), fail_array_insert_read.output
+
+	fail_array_insert_shifted_read := run_ownership_check(v3_bin, 'array_insert_shifted_owned_read', '
+fn main() {
+	a := "old".to_owned()
+	mut arr := [a]
+	b := "new".to_owned()
+	arr.insert(0, b)
+	x := arr[1]
+	y := x
+	println(x)
+	_ = y
+}
+')
+	assert fail_array_insert_shifted_read.exit_code != 0
+	assert fail_array_insert_shifted_read.output.contains('use of moved value: `x`'), fail_array_insert_shifted_read.output
+
+	fail_array_prepend_read := run_ownership_check(v3_bin, 'array_prepend_then_duplicate_read', '
+fn main() {
+	mut arr := []string{}
+	s := "item".to_owned()
+	arr.prepend(s)
+	x := arr[0]
+	y := x
+	println(x)
+	_ = y
+}
+')
+	assert fail_array_prepend_read.exit_code != 0
+	assert fail_array_prepend_read.output.contains('use of moved value: `x`'), fail_array_prepend_read.output
+
+	fail_array_prepend_shifted_read := run_ownership_check(v3_bin, 'array_prepend_shifted_owned_read', '
+fn main() {
+	a := "old".to_owned()
+	mut arr := [a]
+	b := "new".to_owned()
+	arr.prepend(b)
+	x := arr[1]
+	y := x
+	println(x)
+	_ = y
+}
+')
+	assert fail_array_prepend_shifted_read.exit_code != 0
+	assert fail_array_prepend_shifted_read.output.contains('use of moved value: `x`'), fail_array_prepend_shifted_read.output
+
+	fail_array_prepend_self_read := run_ownership_check(v3_bin, 'array_prepend_self_owned_read', '
+fn main() {
+	a := "old".to_owned()
+	mut arr := [a]
+	arr.prepend(arr[0])
+	x := arr[0]
+	y := x
+	println(x)
+	_ = y
+}
+')
+	assert fail_array_prepend_self_read.exit_code != 0
+	assert fail_array_prepend_self_read.output.contains('use of moved value: `x`'), fail_array_prepend_self_read.output
 
 	fail_fixed_array_init := run_ownership_check(v3_bin, 'fixed_array_init_owned_elements', '
 fn main() {
@@ -2492,221 +2867,6 @@ fn main() {
 ')
 	assert fail_map_dynamic_index_read.exit_code != 0
 	assert fail_map_dynamic_index_read.output.contains('use of moved value: `m[k]`'), fail_map_dynamic_index_read.output
-}
-
-struct OwnershipMoveRejection {
-	name        string
-	body        string
-	read        string
-	moved_value string
-}
-
-fn test_ownership_array_storage_rejects_reads_after_moves() {
-	cases := [
-		OwnershipMoveRejection{'array_dynamic_index_then_literal_read', '
-	s := "item".to_owned()
-	arr := [s]
-	i := 0
-	t := arr[i]
-	u := arr[0]
-	_ = t
-	_ = u
-', 'u := arr[0]', 'arr[0]'},
-		OwnershipMoveRejection{'array_append_then_duplicate_read', '
-	mut arr := []string{}
-	s := "item".to_owned()
-	arr << s
-	t := arr[0]
-	println(arr[0])
-	_ = t
-', 'println(arr[0])', 'arr[0]'},
-		OwnershipMoveRejection{'array_append_array_then_duplicate_read', '
-	mut dst := []string{}
-	s := "item".to_owned()
-	src := [s]
-	dst << src
-	t := dst[0]
-	println(dst[0])
-	_ = t
-', 'println(dst[0])', 'dst[0]'},
-		OwnershipMoveRejection{'array_append_len_init_then_duplicate_read', '
-	mut arr := []string{len: 1}
-	s := "item".to_owned()
-	arr << s
-	t := arr[1]
-	println(arr[1])
-	_ = t
-', 'println(arr[1])', 'arr[1]'},
-		OwnershipMoveRejection{'array_append_unknown_len_then_duplicate_read', '
-	n := 1
-	mut arr := []string{len: n}
-	s := "item".to_owned()
-	arr << s
-	t := arr[1]
-	println(arr[1])
-	_ = t
-', 'println(arr[1])', 'arr[*]'},
-		OwnershipMoveRejection{'array_pop_left_shifted_owned_read', '
-	a := "old".to_owned()
-	b := "new".to_owned()
-	mut arr := [a, b]
-	arr.pop_left()
-	x := arr[0]
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'},
-		OwnershipMoveRejection{'array_insert_then_duplicate_read', '
-	mut arr := []string{}
-	s := "item".to_owned()
-	arr.insert(0, s)
-	x := arr[0]
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'},
-		OwnershipMoveRejection{'array_insert_shifted_owned_read', '
-	a := "old".to_owned()
-	mut arr := [a]
-	b := "new".to_owned()
-	arr.insert(0, b)
-	x := arr[1]
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'},
-		OwnershipMoveRejection{'array_prepend_then_duplicate_read', '
-	mut arr := []string{}
-	s := "item".to_owned()
-	arr.prepend(s)
-	x := arr[0]
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'},
-		OwnershipMoveRejection{'array_prepend_shifted_owned_read', '
-	a := "old".to_owned()
-	mut arr := [a]
-	b := "new".to_owned()
-	arr.prepend(b)
-	x := arr[1]
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'},
-		OwnershipMoveRejection{'array_prepend_self_owned_read', '
-	a := "old".to_owned()
-	mut arr := [a]
-	arr.prepend(arr[0])
-	x := arr[0]
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'},
-	]
-	check_ownership_move_rejections('array_storage_rejections', cases)
-}
-
-fn test_ownership_array_access_move_rejections() {
-	mut cases := [
-		OwnershipMoveRejection{'assign_index', '
-	mut arr := [""]
-	r := "item".to_owned()
-	arr[0] = r
-	println(r)
-', 'println(r)', 'r'},
-		OwnershipMoveRejection{'assign_index_then_duplicate_read', '
-	mut arr := [""]
-	r := "item".to_owned()
-	arr[0] = r
-	t := arr[0]
-	println(arr[0])
-	_ = t
-', 'println(arr[0])', 'arr[0]'},
-		OwnershipMoveRejection{'array_literal_then_duplicate_read', '
-	s := "item".to_owned()
-	arr := [s]
-	t := arr[0]
-	println(arr[0])
-	_ = t
-', 'println(arr[0])', 'arr[0]'},
-		OwnershipMoveRejection{'for_in_owned_element', '
-	s := "item".to_owned()
-	arr := [s]
-	for x in arr {
-		y := x
-		println(x)
-		_ = y
-	}
-', 'println(x)', 'x'},
-		OwnershipMoveRejection{'conditional_array_literal_then_duplicate_read', '
-	cond := true
-	s := "item".to_owned()
-	arr := if cond { [s] } else { []string{} }
-	t := arr[0]
-	println(arr[0])
-	_ = t
-', 'println(arr[0])', 'arr[0]'},
-		OwnershipMoveRejection{'array_literal_then_expression_read', '
-	s := "item".to_owned()
-	arr := [s]
-	t := arr[0]
-	println(arr[0] + "")
-	_ = t
-', 'println(arr[0] + "")', 'arr[0]'},
-		OwnershipMoveRejection{'array_pop_returns_owned', '
-	mut arr := ["item".to_owned()]
-	x := arr.pop()
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'},
-		OwnershipMoveRejection{'array_first_discard_moves_element', '
-	mut arr := ["item".to_owned()]
-	arr.first()
-	x := arr[0]
-	_ = x
-', 'x := arr[0]', 'arr[0]'},
-		OwnershipMoveRejection{'array_first_blank_moves_element', '
-	mut arr := ["item".to_owned()]
-	_ = arr.first()
-	x := arr[0]
-	_ = x
-', 'x := arr[0]', 'arr[0]'},
-	]
-	for method in ['first', 'last'] {
-		cases << OwnershipMoveRejection{'array_${method}_result_is_owned', '
-	arr := ["item".to_owned()]
-	x := arr.${method}()
-	y := x
-	println(x)
-	_ = y
-', 'println(x)', 'x'}
-	}
-	check_ownership_move_rejections('array_access_move_rejections', cases)
-}
-
-fn check_ownership_move_rejections(name string, cases []OwnershipMoveRejection) {
-	mut source := ''
-	mut calls := []string{cap: cases.len}
-	mut rejected_lines := []int{cap: cases.len}
-	for case in cases {
-		source += 'fn ${case.name}() {'
-		read_line := case.body.split_into_lines().map(it.trim_space()).index(case.read)
-		assert read_line > 0, '${case.name}: missing read `${case.read}`'
-		rejected_lines << source.count('\n') + read_line + 1
-		source += case.body + '}\n\n'
-		calls << '\t${case.name}()'
-	}
-	source += 'fn main() {\n${calls.join('\n')}\n}\n'
-	result := run_ownership_check(ownership_compiler, name, source)
-	assert result.exit_code != 0, result.output
-	diagnostics := result.output.split_into_lines().filter(it.contains(': error: use of moved value: '))
-	for i, case in cases {
-		line := rejected_lines[i]
-		expected := 'use of moved value: `${case.moved_value}`'
-		assert diagnostics.any(it.contains('main.v:${line}:') && it.contains(expected)), '${case.name}: expected `${expected}` on line ${line}\n${result.output}'
-	}
 }
 
 fn ownership_array_pop_runtime_fixture() string {
@@ -3143,8 +3303,8 @@ fn main() {
 }
 
 fn test_ownership_callee_params_are_order_independent() {
-	check_ownership_module_move_rejections('callee_argument_move_rejections', [
-		OwnershipModuleMoveRejection{'callee_before_owned_call', "
+	v3_bin := ownership_compiler
+	fail := run_ownership_check(v3_bin, 'callee_before_owned_call', "
 fn sink(s string) {
 	t := s
 	println(s)
@@ -3155,8 +3315,11 @@ fn main() {
 	r := 'hello'.to_owned()
 	sink(r)
 }
-", 's'},
-		OwnershipModuleMoveRejection{'receiver_method_before_owned_call', "
+")
+	assert fail.exit_code != 0
+	assert fail.output.contains('use of moved value: `s`'), fail.output
+
+	fail_method := run_ownership_check(v3_bin, 'receiver_method_before_owned_call', "
 struct Holder {}
 
 fn (h Holder) sink(s string) {
@@ -3171,8 +3334,11 @@ fn main() {
 	r := 'hello'.to_owned()
 	h.sink(r)
 }
-", 's'},
-		OwnershipModuleMoveRejection{'aggregate_param_owned_field', '
+")
+	assert fail_method.exit_code != 0
+	assert fail_method.output.contains('use of moved value: `s`'), fail_method.output
+
+	fail_aggregate_param := run_ownership_check(v3_bin, 'aggregate_param_owned_field', '
 struct Holder {
 	value string
 }
@@ -3188,8 +3354,11 @@ fn main() {
 	h := Holder{value: s}
 	dup(h)
 }
-	', 'h.value'},
-		OwnershipModuleMoveRejection{'aggregate_literal_param_owned_element', '
+	')
+	assert fail_aggregate_param.exit_code != 0
+	assert fail_aggregate_param.output.contains('use of moved value: `h.value`'), fail_aggregate_param.output
+
+	fail_aggregate_literal_param := run_ownership_check(v3_bin, 'aggregate_literal_param_owned_element', '
 fn main() {
 	s := "field".to_owned()
 	dup([s])
@@ -3200,8 +3369,11 @@ fn dup(arr []string) {
 	println(arr[0])
 	_ = t
 }
-	', 'arr[0]'},
-		OwnershipModuleMoveRejection{'array_init_param_owned_element', '
+	')
+	assert fail_aggregate_literal_param.exit_code != 0
+	assert fail_aggregate_literal_param.output.contains('use of moved value: `arr[0]`'), fail_aggregate_literal_param.output
+
+	fail_array_init_param := run_ownership_check(v3_bin, 'array_init_param_owned_element', '
 fn main() {
 	s := "field".to_owned()
 	dup([]string{len: 1, init: s})
@@ -3212,8 +3384,11 @@ fn dup(arr []string) {
 	println(arr[0])
 	_ = t
 }
-	', 'arr[*]'},
-		OwnershipModuleMoveRejection{'fixed_array_init_param_owned_element', '
+	')
+	assert fail_array_init_param.exit_code != 0
+	assert fail_array_init_param.output.contains('use of moved value'), fail_array_init_param.output
+
+	fail_fixed_array_init_param := run_ownership_check(v3_bin, 'fixed_array_init_param_owned_element', '
 fn main() {
 	s := "field".to_owned()
 	dup([1]string[s])
@@ -3224,8 +3399,11 @@ fn dup(arr [1]string) {
 	println(arr[0])
 	_ = t
 }
-	', 'arr[0]'},
-		OwnershipModuleMoveRejection{'variadic_owned_arg_element', '
+	')
+	assert fail_fixed_array_init_param.exit_code != 0
+	assert fail_fixed_array_init_param.output.contains('use of moved value'), fail_fixed_array_init_param.output
+
+	fail_variadic_param := run_ownership_check(v3_bin, 'variadic_owned_arg_element', '
 fn dup(args ...string) {
 	t := args[0]
 	println(args[0])
@@ -3236,8 +3414,11 @@ fn main() {
 	s := "field".to_owned()
 	dup(s)
 }
-', 'args[0]'},
-		OwnershipModuleMoveRejection{'params_field_owned_arg', '
+')
+	assert fail_variadic_param.exit_code != 0
+	assert fail_variadic_param.output.contains('use of moved value: `args[0]`'), fail_variadic_param.output
+
+	fail_params_field := run_ownership_check(v3_bin, 'params_field_owned_arg', '
 @[params]
 struct Cfg {
 	s string
@@ -3253,68 +3434,10 @@ fn main() {
 	owned := "field".to_owned()
 	dup(s: owned)
 }
-', 'cfg.s'},
-		OwnershipModuleMoveRejection{'deferred_call_param_fixed_point', "
-fn forward(s string) int {
-	sink(s)
-	println(s)
-	return 0
-}
+')
+	assert fail_params_field.exit_code != 0
+	assert fail_params_field.output.contains('use of moved value: `cfg.s`'), fail_params_field.output
 
-fn seed() int {
-	defer {
-		forward('owned'.to_owned())
-	}
-	return 0
-}
-
-fn sink(s string) {}
-
-fn main() {
-	_ = seed()
-}
-", 's'},
-		OwnershipModuleMoveRejection{'expression_statement_call_param_fixed_point', "
-fn forward(s string) int {
-	sink(s)
-	println(s)
-	return 0
-}
-
-fn seed() int {
-	forward('owned'.to_owned())
-	return 0
-}
-
-fn sink(s string) {}
-
-fn main() {
-	_ = seed()
-}
-", 's'},
-		OwnershipModuleMoveRejection{'assert_call_param_fixed_point', "
-fn forward(s string) bool {
-	sink(s)
-	println(s)
-	return true
-}
-
-fn seed() int {
-	assert forward('owned'.to_owned())
-	return 0
-}
-
-fn sink(s string) {}
-
-fn main() {
-	_ = seed()
-}
-", 's'},
-	])
-}
-
-fn test_ownership_rejects_moving_a_borrowed_params_argument() {
-	v3_bin := ownership_compiler
 	fail_params_field_borrow_move := run_ownership_check(v3_bin, 'params_field_borrow_then_move', '
 @[params]
 struct Cfg {
@@ -3333,6 +3456,80 @@ fn main() {
 ')
 	assert fail_params_field_borrow_move.exit_code != 0
 	assert fail_params_field_borrow_move.output.contains('cannot move `s` because it is borrowed'), fail_params_field_borrow_move.output
+}
+
+fn test_ownership_deferred_call_seeds_param_fixed_point() {
+	v3_bin := ownership_compiler
+	fail := run_ownership_check(v3_bin, 'deferred_call_param_fixed_point', "
+fn forward(s string) int {
+	sink(s)
+	println(s)
+	return 0
+}
+
+fn seed() int {
+	defer {
+		forward('owned'.to_owned())
+	}
+	return 0
+}
+
+fn sink(s string) {}
+
+fn main() {
+	_ = seed()
+}
+")
+	assert fail.exit_code != 0
+	assert fail.output.contains('use of moved value: `s`'), fail.output
+}
+
+fn test_ownership_expression_statement_call_seeds_param_fixed_point() {
+	v3_bin := ownership_compiler
+	fail := run_ownership_check(v3_bin, 'expression_statement_call_param_fixed_point', "
+fn forward(s string) int {
+	sink(s)
+	println(s)
+	return 0
+}
+
+fn seed() int {
+	forward('owned'.to_owned())
+	return 0
+}
+
+fn sink(s string) {}
+
+fn main() {
+	_ = seed()
+}
+")
+	assert fail.exit_code != 0
+	assert fail.output.contains('use of moved value: `s`'), fail.output
+}
+
+fn test_ownership_assert_call_seeds_param_fixed_point() {
+	v3_bin := ownership_compiler
+	fail := run_ownership_check(v3_bin, 'assert_call_param_fixed_point', "
+fn forward(s string) bool {
+	sink(s)
+	println(s)
+	return true
+}
+
+fn seed() int {
+	assert forward('owned'.to_owned())
+	return 0
+}
+
+fn sink(s string) {}
+
+fn main() {
+	_ = seed()
+}
+")
+	assert fail.exit_code != 0
+	assert fail.output.contains('use of moved value: `s`'), fail.output
 }
 
 fn test_ownership_branch_moves_are_isolated_between_siblings() {

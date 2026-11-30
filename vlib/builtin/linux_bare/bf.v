@@ -18,6 +18,8 @@ $if (freestanding || syscalls) && !i386 {
 	// which the functions below select with $if arm64.
 	$if arm64 {
 		const bf_nr_read = u64(63)
+		const bf_nr_fcntl = u64(25)
+		const bf_nr_clock_gettime = u64(113)
 		const bf_nr_write = u64(64)
 		const bf_nr_close = u64(57)
 		const bf_nr_lseek = u64(62)
@@ -41,8 +43,15 @@ $if (freestanding || syscalls) && !i386 {
 		const bf_nr_clone = u64(220) // arm64 has no fork: clone(SIGCHLD, 0, 0, 0, 0)
 		const bf_nr_execve = u64(221)
 		const bf_nr_wait4 = u64(260)
+		const bf_nr_pipe2 = u64(59)
+		const bf_nr_dup3 = u64(24)
+		const bf_nr_kill = u64(129)
+		const bf_nr_setpgid = u64(154)
+		const bf_nr_exit_group = u64(94)
 	} $else {
 		const bf_nr_read = u64(0)
+		const bf_nr_fcntl = u64(72)
+		const bf_nr_clock_gettime = u64(228)
 		const bf_nr_write = u64(1)
 		const bf_nr_close = u64(3)
 		const bf_nr_lseek = u64(8)
@@ -67,14 +76,52 @@ $if (freestanding || syscalls) && !i386 {
 		const bf_nr_fork = u64(57)
 		const bf_nr_execve = u64(59)
 		const bf_nr_wait4 = u64(61)
+		const bf_nr_pipe2 = u64(293)
+		const bf_nr_dup3 = u64(292)
+		const bf_nr_kill = u64(62)
+		const bf_nr_setpgid = u64(109)
+		const bf_nr_exit_group = u64(231)
 	}
 
 	const bf_at_fdcwd = u32(4294967196) // -100 as u32, seen by the kernel register
 	const bf_at_removedir = u64(0x200) // AT_REMOVEDIR, for unlinkat on arm64
 
+	// bf_futex_wait blocks while an aligned word equals expected. timeout_ns is
+	// relative; negative values wait indefinitely. The word must remain alive
+	// until every waiter returns. The wait is process-private and may return
+	// spuriously. Publish changes with atomic accesses before waking waiters.
+	// Its normalized error is 0, EINTR(4), EAGAIN(11), ETIMEDOUT(110),
+	// or another kernel error. It does not change either errno state.
+	pub fn bf_futex_wait(word &u32, expected u32, timeout_ns i64) int {
+		mut duration := [i64(0), i64(0)]!
+		mut timeout := unsafe { nil }
+		if timeout_ns >= 0 {
+			duration[0] = timeout_ns / 1_000_000_000
+			duration[1] = timeout_ns % 1_000_000_000
+			timeout = voidptr(&duration[0])
+		}
+		rc := bf_futex_raw(word, 128, expected, timeout, unsafe { nil }, 0)
+		return if rc < 0 { int(-rc) } else { 0 }
+	}
+
+	// bf_futex_wake wakes at most count process-private waiters on an aligned
+	// word, returning the number woken and a normalized error. It does not change
+	// either errno state. Pass a positive count; the word must remain alive.
+	pub fn bf_futex_wake(word &u32, count int) (int, int) {
+		if count <= 0 || count > 0x7fffffff {
+			return -1, 22
+		}
+		rc := bf_futex_raw(word, 129, u32(count), unsafe { nil }, unsafe { nil }, 0)
+		if rc < 0 {
+			return -1, int(-rc)
+		}
+		return int(rc), 0
+	}
+
 	// The idea here is to ride linux_bare: sys_callN are this build's asm
 	// trampolines. Their errno returns in kernel form; bf_ semantics accept both
 	// so that the os routes never open the errno question again.
+	@[no_profile; no_trace]
 	fn bf_split_int(rc u64) (int, int) {
 		v := i64(rc)
 		if v < 0 {
@@ -87,66 +134,10 @@ $if (freestanding || syscalls) && !i386 {
 	// the freestanding reading for os.last_error and the SSA errno access.
 	__global bf_last_errno_cell = int(0)
 
-	// The C-backend float formatter reaches for libc's fabs/floor/pow; carry
-	// pure forms so a bare build resolves them (same shapes the fallbacks in
-	// freestanding_math.c.v use).
-	fn bf_ln(x f64) f64 {
-		// atanh series on (0,2]
-		if x == 0 {
-			return f64(-1) / 0
-		}
-		if x < 0 {
-			return f64(0) / 0
-		}
-		mut k := x
-		mut scale := 0
-		for k >= 2 {
-			k = k / 2
-			scale++
-		}
-		for k < 0.5 {
-			k = k * 2
-			scale--
-		}
-		m := (k - 1) / (k + 1)
-		m2 := m * m
-		mut acc := m
-		mut term := m
-		for n in 1 .. 24 {
-			term *= m2
-			acc += term / f64(2 * n + 1)
-		}
-		return 2 * acc + f64(scale) * 0.6931471805599453
-	}
-
-	fn bf_exp(x f64) f64 {
-		if x < -745 {
-			return 0
-		}
-		k := int(x / 0.6931471805599453)
-		mut r := x - f64(k) * 0.6931471805599453
-		mut term := 1.0
-		mut acc := 1.0
-		for n in 1 .. 18 {
-			term *= r / f64(n)
-			acc += term
-		}
-		mut power := 1.0
-		mut kk := k
-		for kk > 0 {
-			power *= 2
-			kk--
-		}
-		for kk < 0 {
-			power = power / 2
-			kk++
-		}
-		return acc * power
-	}
-
 	pub fn bf_last_errno() int {
 		return bf_last_errno_cell
 	}
+	@[no_profile; no_trace]
 	fn bf_errno_of(rc u64) int {
 		v := i64(rc)
 		e := if v < 0 { int(-v) } else { 0 }
@@ -154,6 +145,16 @@ $if (freestanding || syscalls) && !i386 {
 		return e
 	}
 
+	@[no_profile; no_trace]
+	fn bf_descriptor_control(fd int, command int, value int) (int, int) {
+		return bf_split_int(sys_call3(bf_nr_fcntl, u64(fd), u64(command), u64(value)))
+	}
+
+	fn bf_clock_tai(stamp &FSysTaiTimespec) int {
+		return bf_errno_of(sys_call2(bf_nr_clock_gettime, 11, u64(stamp)))
+	}
+
+	@[no_profile; no_trace]
 	pub fn bf_openat(path &u8, flags u64, mode u64) (int, int) {
 		rc := sys_call4(bf_nr_openat, u64(bf_at_fdcwd), u64(path), flags, mode)
 		return bf_split_int(rc)
@@ -180,6 +181,7 @@ $if (freestanding || syscalls) && !i386 {
 		}
 	}
 
+	@[no_profile; no_trace]
 	pub fn bf_write(fd int, buf &u8, count int) (int, int) {
 		for {
 			nw, e := bf_split_int(sys_call3(bf_nr_write, u64(fd), u64(buf), u64(count)))
@@ -190,6 +192,7 @@ $if (freestanding || syscalls) && !i386 {
 		}
 	}
 
+	@[no_profile; no_trace]
 	pub fn bf_close(fd int) int {
 		return bf_errno_of(sys_call1(bf_nr_close, u64(fd)))
 	}
@@ -208,6 +211,7 @@ $if (freestanding || syscalls) && !i386 {
 		return bf_split_int(rc)
 	}
 
+	@[no_profile; no_trace]
 	pub fn bf_chdir(path string) int {
 		return bf_errno_of(sys_call1(bf_nr_chdir, u64(path.str)))
 	}
@@ -299,6 +303,7 @@ $if (freestanding || syscalls) && !i386 {
 		return sys_getpid()
 	}
 
+	@[no_profile; no_trace]
 	pub fn bf_gettid() u64 {
 		return sys_call0(bf_nr_thr_self)
 	}
@@ -325,24 +330,111 @@ $if (freestanding || syscalls) && !i386 {
 	// bf_fork forks the process: the child's pid in the parent, 0 in the child,
 	// -1 with the errno cell set on failure.
 	pub fn bf_fork() int {
+		pid, err := bf_fork_result()
+		if err != 0 {
+			bf_last_errno_cell = err
+			return -1
+		}
+		return pid
+	}
+
+	// bf_fork_result forks without sharing its error through the errno cell.
+	// It returns the child pid in the parent, zero in the child, or (-1, errno).
+	@[no_profile; no_trace]
+	pub fn bf_fork_result() (int, int) {
 		$if arm64 {
-			return bf_ret_int(sys_call5(bf_nr_clone, 17, 0, 0, 0, 0)) // SIGCHLD
+			return bf_split_int(sys_call5(bf_nr_clone, 17, 0, 0, 0, 0)) // SIGCHLD
 		} $else {
-			return bf_ret_int(sys_call0(bf_nr_fork))
+			return bf_split_int(sys_call0(bf_nr_fork))
 		}
 	}
 
 	// bf_execve replaces the process image; it only returns on failure (-1).
 	pub fn bf_execve(path &char, argv voidptr, envp voidptr) int {
-		return bf_ret_int(sys_call3(bf_nr_execve, u64(path), u64(argv), u64(envp)))
+		result, err := bf_execve_result(path, argv, envp)
+		if err != 0 {
+			bf_last_errno_cell = err
+			return -1
+		}
+		return result
+	}
+
+	// bf_execve_result replaces the process image, returning (-1, errno) only
+	// on failure. argv and envp must point to NUL-terminated pointer vectors.
+	@[no_profile; no_trace]
+	pub fn bf_execve_result(path &char, argv voidptr, envp voidptr) (int, int) {
+		return bf_split_int(sys_call3(bf_nr_execve, u64(path), u64(argv), u64(envp)))
 	}
 
 	// bf_wait4 waits for child `pid`, storing its wait status and, when `rusage`
 	// is not nil, its resource usage. `options` takes the Linux W* values, passed
 	// through unchanged as the libc wait4 of a hosted build does.
 	pub fn bf_wait4(pid int, status &int, options int, rusage voidptr) int {
-		return bf_ret_int(sys_call4(bf_nr_wait4, u64(i64(pid)), u64(status), u64(i64(options)),
-			u64(rusage)))
+		// The kernel writes a C int, while the public V status remains a V int.
+		mut kernel_status := i32(0)
+		result, err := bf_wait4_result(pid, &kernel_status, options, rusage)
+		if err != 0 {
+			bf_last_errno_cell = err
+			return -1
+		}
+		if result > 0 && status != unsafe { nil } {
+			unsafe { *status = int(kernel_status) }
+		}
+		return result
+	}
+
+	// bf_wait4_result waits with exact 32-bit kernel status storage and returns
+	// (pid, errno). WNOHANG may return (0, 0). It does not change the errno cell.
+	@[no_profile; no_trace]
+	pub fn bf_wait4_result(pid int, status &i32, options int, rusage voidptr) (int, int) {
+		return bf_split_int(sys_call4(bf_nr_wait4, u64(i64(pid)), u64(status),
+			u64(i64(options)), u64(rusage)))
+	}
+
+	// bf_pipe_cloexec creates a pipe in two C-int slots with CLOEXEC set atomically.
+	// It returns zero or a normalized errno without changing the errno cell.
+	pub fn bf_pipe_cloexec(fds &i32) int {
+		_, err := bf_split_int(sys_call2(bf_nr_pipe2, u64(fds), 0x80000))
+		return err
+	}
+
+	// bf_dup_cloexec duplicates fd into the lowest free descriptor >= minimum.
+	// The new descriptor has CLOEXEC set atomically; errors are returned directly.
+	pub fn bf_dup_cloexec(fd int, minimum int) (int, int) {
+		return bf_descriptor_control_retry(fd, 1030, minimum) // F_DUPFD_CLOEXEC
+	}
+
+	// bf_dup2 duplicates oldfd to newfd, clearing CLOEXEC unless both are equal.
+	// It returns zero or errno; equal descriptors are still checked for validity.
+	@[no_profile; no_trace]
+	pub fn bf_dup2(oldfd int, newfd int) int {
+		if oldfd == newfd {
+			_, err := bf_descriptor_control_retry(oldfd, 1, 0) // F_GETFD
+			return err
+		}
+		_, err := bf_split_int(sys_call3(bf_nr_dup3, u64(oldfd), u64(newfd), 0))
+		return err
+	}
+
+	// bf_setpgid changes the process group and returns zero or a normalized errno.
+	@[no_profile; no_trace]
+	pub fn bf_setpgid(pid int, pgid int) int {
+		_, err := bf_split_int(sys_call2(bf_nr_setpgid, u64(i64(pid)), u64(i64(pgid))))
+		return err
+	}
+
+	// bf_kill sends a signal to a process or group and returns zero or errno.
+	@[no_profile; no_trace]
+	pub fn bf_kill(pid int, signal int) int {
+		_, err := bf_split_int(sys_call2(bf_nr_kill, u64(i64(pid)), u64(signal)))
+		return err
+	}
+
+	// bf_exit terminates immediately, without running allocator or exit callbacks.
+	@[no_profile; no_trace; noreturn]
+	pub fn bf_exit(status int) {
+		sys_call1(bf_nr_exit_group, u64(i64(status)))
+		for {}
 	}
 
 	// bf_uname fills the linux utsname layout: six NUL-gapped char fields of
@@ -516,7 +608,7 @@ $if (freestanding || syscalls) && !i386 {
 					break
 				}
 			}
-			if eq == key.len && eq >= 0 {
+			if eq == key.len && eq > 0 {
 				mut ok := true
 				for k in 0 .. key.len {
 					if unsafe { entry[k] } != u8(key[k]) {
@@ -570,7 +662,7 @@ $if (freestanding || syscalls) && !i386 {
 					break
 				}
 			}
-			if eq > 0 && (n - (eq + 1)) > 0 {
+			if eq > 0 {
 				key_part := unsafe { tos(entry, eq) }
 				val := unsafe { tos(entry + eq + 1, n - (eq + 1)) }
 				res[key_part.clone()] = val.clone()
