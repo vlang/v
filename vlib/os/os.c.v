@@ -6,13 +6,6 @@ import strings
 // keeps the macOS branch of executable(), while a top-level `$if macos` is resolved
 // for the host that generates it.
 fn C._dyld_get_image_name(image u32) &char
-fn C._dyld_image_count() u32
-fn C._dyld_get_image_header(image u32) voidptr
-
-// The `filetype` of a Mach-O header (`struct mach_header`, after magic, cputype and
-// cpusubtype) and its value for the main executable.
-const macho_header_filetype_offset = 12
-const macho_filetype_execute = u32(2)
 
 // BSD sysctl identifiers stay in V so executable lookup does not require C headers.
 const sysctl_ctl_kern = i32(1)
@@ -32,7 +25,7 @@ fn C.getline(voidptr, voidptr, voidptr) i32
 
 fn C.sigaction(i32, voidptr, i32) i32
 
-fn C.wait4(pid i32, status &int, options i32, rusage &C.rusage) i32
+fn C.wait4(pid i32, status &i32, options i32, rusage &C.rusage) i32
 
 struct C.rusage {}
 
@@ -1081,20 +1074,7 @@ pub fn executable() string {
 			return res
 		}
 		$if macos {
-			// The executable is usually image 0, but libraries inserted with
-			// DYLD_INSERT_LIBRARIES (a profiler, a sanitizer runtime) can come first.
-			mut image := u32(0)
-			for i in u32(0) .. C._dyld_image_count() {
-				header := C._dyld_get_image_header(i)
-				// Reads the `filetype` field of the image's Mach-O header.
-				if header != unsafe { nil } && unsafe {
-					*(&u32(&u8(header) + macho_header_filetype_offset))
-				} == macho_filetype_execute {
-					image = i
-					break
-				}
-			}
-			self_path := &char(C._dyld_get_image_name(image))
+			self_path := &char(C._dyld_get_image_name(u32(0)))
 			if self_path == unsafe { nil } {
 				return executable_fallback()
 			}
@@ -1317,13 +1297,13 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 // and https://insanecoding.blogspot.com/2007/11/implementing-realpath-in-c.html
 // On Windows, extended-length path prefixes like `\\?\` and `\\?\UNC\` are normalized back
 // to standard DOS and UNC paths.
+// On POSIX, resolution failures return a copy of fpath.
 // Note: this particular rabbit hole is *deep* ...
 @[manualfree]
 pub fn real_path(fpath string) string {
-	$if freestanding || syscalls {
+	$if (freestanding || syscalls) && !(macos && arm64) {
 		return fsys_real_path(fpath)
-	}
-	$if !freestanding && !syscalls {
+	} $else {
 		mut fullpath := [max_path_buffer_size]u8{}
 		mut res := ''
 		$if windows {
@@ -1462,7 +1442,18 @@ pub fn wait4(pid int, status &int, options int, rusage voidptr) int {
 	} $else $if windows {
 		panic('os.wait4 not supported on windows')
 	} $else {
-		return C.wait4(pid, status, options, unsafe { &C.rusage(rusage) })
+		mut kernel_status := i32(0)
+		kernel_pointer := if status == unsafe { nil } {
+			&i32(unsafe { nil })
+		} else {
+			&kernel_status
+		}
+		result := C.wait4(pid, kernel_pointer, options, unsafe { &C.rusage(rusage) })
+		if result > 0 && status != unsafe { nil } {
+			// wait4 writes a C int; preserve the public V int output contract.
+			unsafe { *status = int(kernel_status) }
+		}
+		return result
 	}
 }
 
