@@ -78,3 +78,52 @@ fn test_a_pointer_to_a_flag_enum_has_its_methods() {
 	ptr := &p
 	assert ptr.has(.read) && !ptr.has(.write)
 }
+
+// A flag enum with a backing type has its `set_all` mask computed in the C generation.
+@[flag]
+enum Small as u8 {
+	a
+	b
+	c
+}
+
+type SmallAlias = Small
+
+struct SmallHolder {
+mut:
+	small SmallAlias
+}
+
+fn set_all_small(mut s SmallAlias) {
+	s.set_all()
+}
+
+fn change_small(mut s Small) {
+	s.set_all()
+	s.clear(.b)
+	s.toggle(.a)
+}
+
+fn test_an_alias_of_a_flag_enum_with_a_backing_type_has_its_methods() {
+	mut h := SmallHolder{
+		small: .a
+	}
+	h.small.set_all()
+	assert u8(h.small) == 7
+	h.small.clear_all()
+	assert h.small.is_empty()
+	mut s := SmallAlias(Small.a)
+	set_all_small(mut s)
+	assert s.all(.a | .b | .c)
+	s.clear(.c)
+	assert u8(s) == 3
+}
+
+fn test_a_mut_parameter_of_a_flag_enum_with_a_backing_type_is_changed() {
+	mut s := Small.b
+	change_small(mut s)
+	assert s == .c
+	mut p := &s
+	p.set_all()
+	assert u8(s) == 7
+}
