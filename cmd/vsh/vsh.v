@@ -10,20 +10,21 @@ const vsh_version_str = 'vsh 0.1.0 (v:${@VHASH})'
 
 struct CliOptions {
 mut:
-	mode          script.ExecMode = .auto
-	check_only    bool
-	explain       bool
-	show_timings  bool
-	show_version  bool
-	show_help     bool
-	is_inline     bool
-	is_stdin      bool
-	inline_source string
-	script_path   string
-	script_args   []string
-	user_defines  []string
-	paired_v_exe  string
-	vroot         string
+	mode            script.ExecMode = .auto
+	check_only      bool
+	explain         bool
+	show_timings    bool
+	show_version    bool
+	show_help       bool
+	is_inline       bool
+	is_stdin        bool
+	inline_source   string
+	script_path     string
+	script_args     []string
+	user_defines    []string
+	paired_v_exe    string
+	vroot           string
+	no_stdlib_image bool
 }
 
 fn next_opt_val(raw_args []string, idx int, arg string, flag string, desc string) !(string, int) {
@@ -111,6 +112,8 @@ fn parse_cli(raw_args []string) !CliOptions {
 			opts.explain = true
 		} else if arg == '--timings' {
 			opts.show_timings = true
+		} else if arg == '--no-stdlib-image' {
+			opts.no_stdlib_image = true
 		} else if arg == '--mode' || arg.starts_with('--mode=') {
 			val, next_i := next_opt_val(raw_args, i, arg, '--mode',
 				'a value (auto, interpret, or compile)')!
@@ -158,6 +161,7 @@ fn print_usage() {
 	println('  --check                        validate without running')
 	println('  --explain                      print selected route and fallback reasons to stderr')
 	println('  --timings                      print per-stage microsecond timings to stderr')
+	println('  --no-stdlib-image              validate against live vlib instead of embedded interfaces')
 	println('  --v-exe=PATH                   paired V compiler executable for fallback')
 	println('  --vroot=DIR                    V source root containing vlib/')
 	println('  -d NAME                        enable compile-time define')
@@ -288,7 +292,7 @@ fn print_reasons(reasons []script.FallbackReason) {
 }
 
 fn print_timings(read_us i64, t script.PhaseTimings, exec_label string, exec_us i64) {
-	eprintln('vsh: timings(us) read=${read_us} parse=${t.parse_us} resolve=${t.resolve_us} check=${t.check_us} preflight=${t.preflight_us} ${exec_label}=${exec_us} total=${read_us + t.total_us + exec_us}')
+	eprintln('vsh: timings(us) read=${read_us} parse=${t.parse_us} resolve=${t.resolve_us} image=${t.stdlib_image_us} check=${t.check_us} preflight=${t.preflight_us} ${exec_label}=${exec_us} total=${read_us + t.total_us + exec_us}')
 }
 
 fn main() {
@@ -301,8 +305,8 @@ fn main() {
 		exit(0)
 	}
 	if opts.show_version {
-		host := pref.host_target()
-		println('${vsh_version_str} target=${host.os}/${host.arch}')
+		hdr := script.qualified_stdlib_image_header()
+		println('${vsh_version_str} target=${hdr.target_os}/${hdr.target_arch} image=${hdr.image_id}')
 		exit(0)
 	}
 	read_sw := time.new_stopwatch()
@@ -312,11 +316,12 @@ fn main() {
 	}
 	read_us := read_sw.elapsed().microseconds()
 	cfg := script.ProgramConfig{
-		target:       pref.host_target()
-		user_defines: opts.user_defines
-		vroot:        opts.vroot
-		paired_v_exe: opts.paired_v_exe
-		mode:         opts.mode
+		target:             pref.host_target()
+		user_defines:       opts.user_defines
+		vroot:              opts.vroot
+		paired_v_exe:       opts.paired_v_exe
+		mode:               opts.mode
+		allow_stdlib_image: !opts.no_stdlib_image
 	}
 	prep := script.prepare(input, cfg)
 	match prep {

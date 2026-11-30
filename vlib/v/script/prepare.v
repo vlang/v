@@ -19,6 +19,16 @@ fn is_backend_specific_file(name string) bool {
 		|| name.ends_with('.js.vsh')
 }
 
+fn user_declares_non_main_top_level_symbol(a &flat.FlatAst) bool {
+	for node in a.nodes {
+		if (node.kind == .fn_decl && node.value !in ['', 'main'])
+			|| node.kind in [.struct_decl, .enum_decl, .type_decl, .interface_decl, .const_decl] {
+			return true
+		}
+	}
+	return false
+}
+
 fn fn_has_params(a &flat.FlatAst, node flat.Node) bool {
 	for ci in 0 .. int(node.children_count) {
 		if a.child_node(&node, ci).kind == .param {
@@ -75,6 +85,84 @@ fn collect_checker_diagnostics(a &flat.FlatAst, items []types.TypeError, user_fi
 		}, item.msg}
 	}
 	return out
+}
+
+struct ParseCheckPass {
+	ast             &flat.FlatAst = unsafe { nil }
+	tc              types.TypeChecker
+	parse_errs      []ScriptDiagnostic
+	check_errs      []ScriptDiagnostic
+	warnings        []ScriptDiagnostic
+	parse_us        i64
+	stdlib_image_us i64
+	check_us        i64
+	used_image      bool
+}
+
+fn run_parse_and_check(prefs &pref.Preferences, vroot string, host pref.Target, fname string, source string, user_files map[string]bool, needs_os bool, use_image bool) ParseCheckPass {
+	parse_sw := time.new_stopwatch()
+	mut p := parser.Parser.new(prefs)
+	mut lib_files := map[string]bool{}
+	mut img_us := i64(0)
+	if use_image {
+		img_sw := time.new_stopwatch()
+		for mod_sub in if needs_os { ['builtin', 'os'] } else { ['builtin'] } {
+			if iface := stdlib_module_interface(mod_sub) {
+				vfile := '<stdlib:${mod_sub}>.vh'
+				p.parse_text(vfile, iface)
+				lib_files[vfile] = true
+			}
+		}
+		img_us = img_sw.elapsed().microseconds()
+	} else {
+		for mod_sub in if needs_os { ['builtin', 'os'] } else { ['builtin'] } {
+			for f in pref.get_v_files_from_dir_for_backend_target(os.join_path(vroot, 'vlib',
+				mod_sub), []string{}, 'c', host) {
+				if content := os.read_file(f) {
+					p.parse_text(f, content)
+					lib_files[f] = true
+				}
+			}
+		}
+	}
+	p.a.user_code_start = p.a.nodes.len
+	p.parse_text(fname, source)
+	parse_us := parse_sw.elapsed().microseconds()
+	parse_errs := collect_parser_diagnostics(p.diagnostics, user_files, false)
+	if parse_errs.len > 0 {
+		return ParseCheckPass{
+			ast:             p.a
+			parse_errs:      parse_errs
+			parse_us:        parse_us
+			stdlib_image_us: img_us
+			used_image:      use_image
+		}
+	}
+	mut warnings := collect_parser_diagnostics(p.diagnostics, user_files, true)
+	check_sw := time.new_stopwatch()
+	mut a := p.a
+	mut tc := types.TypeChecker.new(a)
+	tc.compiler_vroot, tc.diagnose_unknown_calls, tc.diagnostic_files = vroot, true, user_files.clone()
+	tc.collect(a)
+	if lib_files.len > 0 {
+		tc.skip_library_bodies_for_reachability(lib_files, []string{}, false)
+	}
+	_ = tc.check_semantics_opt(false)
+	tc.check_main_module_requirement(false)
+	tc.warn_unhandled_result_calls()
+	check_us := check_sw.elapsed().microseconds()
+	check_errs := collect_checker_diagnostics(a, tc.errors, user_files, 'error', true)
+	warnings << collect_checker_diagnostics(a, tc.notices, user_files, 'warning', false)
+	return ParseCheckPass{
+		ast:             a
+		tc:              tc
+		check_errs:      check_errs
+		warnings:        warnings
+		parse_us:        parse_us
+		stdlib_image_us: img_us
+		check_us:        check_us
+		used_image:      use_image
+	}
 }
 
 // prepare validates, parses, resolves, type-checks, and preflight-checks input for v.eval.
@@ -201,42 +289,33 @@ pub fn prepare(input SourceInput, config ProgramConfig) PrepareResult {
 		return compile_req(import_reasons, mut timings, total_sw, false)
 	}
 
-	mut p := parser.Parser.new(prefs)
-	mut lib_files := map[string]bool{}
-	for mod_sub in if needs_os { ['builtin', 'os'] } else { ['builtin'] } {
-		for f in pref.get_v_files_from_dir_for_backend_target(os.join_path(vroot, 'vlib', mod_sub),
-			[]string{}, 'c', host) {
-			if content := os.read_file(f) {
-				p.parse_text(f, content)
-				lib_files[f] = true
-			}
+	scan_parse_us := parse_sw.elapsed().microseconds()
+	try_image := stdlib_image_compatible(config)
+		&& !user_declares_non_main_top_level_symbol(scan_p.a)
+	mut pass := run_parse_and_check(prefs, vroot, host, fname, input.source, user_files,
+		needs_os, try_image)
+	timings.parse_us = scan_parse_us + pass.parse_us
+	timings.stdlib_image_us = pass.stdlib_image_us
+	timings.check_us = pass.check_us
+	if pass.parse_errs.len > 0 {
+		return invalid_prog(pass.parse_errs, mut timings, total_sw)
+	}
+	if pass.used_image && pass.check_errs.len > 0 {
+		live_pass := run_parse_and_check(prefs, vroot, host, fname, input.source, user_files,
+			needs_os, false)
+		timings.parse_us += live_pass.parse_us
+		timings.stdlib_image_us = 0
+		timings.check_us += live_pass.check_us
+		if live_pass.parse_errs.len > 0 {
+			return invalid_prog(live_pass.parse_errs, mut timings, total_sw)
 		}
+		pass = live_pass
 	}
-	p.a.user_code_start = p.a.nodes.len
-	p.parse_text(fname, input.source)
-	timings.parse_us = parse_sw.elapsed().microseconds()
-	parse_errs := collect_parser_diagnostics(p.diagnostics, user_files, false)
-	if parse_errs.len > 0 {
-		return invalid_prog(parse_errs, mut timings, total_sw)
+	if pass.check_errs.len > 0 {
+		return invalid_prog(pass.check_errs, mut timings, total_sw)
 	}
-	mut warnings := collect_parser_diagnostics(p.diagnostics, user_files, true)
 
-	check_sw := time.new_stopwatch()
-	mut a := p.a
-	mut tc := types.TypeChecker.new(a)
-	tc.compiler_vroot, tc.diagnose_unknown_calls, tc.diagnostic_files = vroot, true, user_files.clone()
-	tc.collect(a)
-	if lib_files.len > 0 {
-		tc.skip_library_bodies_for_reachability(lib_files, []string{}, false)
-	}
-	_ = tc.check_semantics_opt(false)
-	tc.check_main_module_requirement(false)
-	tc.warn_unhandled_result_calls()
-	timings.check_us = check_sw.elapsed().microseconds()
-	check_errs := collect_checker_diagnostics(a, tc.errors, user_files, 'error', true)
-	if check_errs.len > 0 {
-		return invalid_prog(check_errs, mut timings, total_sw)
-	}
+	mut a := pass.ast
 	if effective_vsh {
 		for node in a.nodes[a.user_code_start..] {
 			if node.kind == .module_decl && node.value != 'main' {
@@ -250,10 +329,8 @@ pub fn prepare(input SourceInput, config ProgramConfig) PrepareResult {
 			}
 		}
 	}
-	warnings << collect_checker_diagnostics(a, tc.notices, user_files, 'warning', false)
-
 	pf_sw := time.new_stopwatch()
-	mut reasons := preflight_check(a, &tc, user_files, effective_vsh)
+	mut reasons := preflight_check(a, &pass.tc, user_files, effective_vsh)
 	for node in a.nodes[a.user_code_start..] {
 		if node.kind == .fn_decl && node.value == 'cleanup' && !node.is_static_type_method()
 			&& !fn_has_params(a, node) {
@@ -271,5 +348,5 @@ pub fn prepare(input SourceInput, config ProgramConfig) PrepareResult {
 		}
 	}
 	timings.total_us = total_sw.elapsed().microseconds()
-	return PrepareResult(CheckedProgram{a, prefs, [fname], warnings, timings})
+	return PrepareResult(CheckedProgram{a, prefs, [fname], pass.warnings, timings, pass.used_image})
 }
