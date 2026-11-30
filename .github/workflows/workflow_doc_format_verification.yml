@@ -34,10 +34,11 @@ jobs:
           from pathlib import Path
           old, new = (Path(p).read_text() for p in sys.argv[1:])
           inline = "        name: [undefined-clang, undefined-gcc, address-gcc, memory-clang-compiler]"
-          block = "        name:\n          - undefined-clang\n          - undefined-gcc\n          - address-gcc\n          - memory-clang-compiler"
+          block = "        name:\n          [undefined-clang, undefined-gcc, address-gcc, memory-clang-compiler]"
           assert old.count(inline) == 1
           assert new == old.replace(inline, block, 1)
           PY
+          python3 .github/workflows/ci_timeout_contract_test.py
           status=0
           npx --yes prettier@3.10.1 --check "**.yml" || status=$?
           echo "CANDIDATE_STATUS=$status"
