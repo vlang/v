@@ -5846,6 +5846,7 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []flat.Node, children []fl
 	return &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        t.a.guard_exhaustive_match
 		user_code_start:               t.a.user_code_start
 		parsed_node_count:             t.a.parsed_node_count
 		disabled_fns:                  t.a.disabled_fns
