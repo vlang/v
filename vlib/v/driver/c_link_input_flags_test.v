@@ -469,11 +469,11 @@ fn test_shared_native_link_objects_outlive_the_producing_session() {
 	os.setenv('VTMP', first, true)
 	mut cold := CObjectCacheStats{}
 	produced := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
-		compiler, false, root, mut cold)!
+		compiler, false, root, @VEXEROOT, mut cold)!
 	os.setenv('VTMP', second, true)
 	mut warm := CObjectCacheStats{}
 	reused := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
-		compiler, false, root, mut warm)!
+		compiler, false, root, @VEXEROOT, mut warm)!
 	assert reused == produced
 	assert warm.dependency_scans == 0
 	os.rm(os.join_path(first, 'v3_thirdparty_objs'))!
