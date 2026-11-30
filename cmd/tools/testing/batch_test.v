@@ -231,6 +231,8 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 		// Every file's suite hooks run around its tests, under names of their own, which a
 		// call of the hook does not know.
 		't_test.v':      'module util\nfn testsuite_begin() {}\nfn test_t() {\n\ttestsuite_begin()\n}\n'
+		// The name of a batch's executable is not that of its files.
+		'u_test.v':      'module util\nfn test_u() {\n\tassert g_main_argv != 0\n}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -254,7 +256,7 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 	main_batch := '${paths[4]}\n${paths[13]}\n${paths[14]}'
 	// `c_test.v` clashes with `a_test.v` and starts a second batch of its own.
 	assert units == [batch, '${paths[2]}\n${paths[12]}\n${paths[19]}', main_batch, paths[5], paths[7],
-		paths[8], paths[9], paths[10], paths[16], paths[20]]
+		paths[8], paths[9], paths[10], paths[16], paths[20], paths[21]]
 	ts.exec_mode = .compile
 	assert ts.test_units(paths) == paths
 	ts.exec_mode = .compile_and_run

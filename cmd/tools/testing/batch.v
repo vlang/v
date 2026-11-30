@@ -44,8 +44,8 @@ const test_list_units_env = 'VTEST_LIST_UNITS'
 // collides by name. The suite hooks of a file of a batch run before the first and after
 // the last test of that file, as when it runs alone.
 const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_each', 'os.executable(',
-	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(', '$if threads',
-	'$if !threads']
+	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'g_main_argv', 'exit(',
+	'$if threads', '$if !threads']
 
 // A test file that uses one of these starts other programs, mostly the compiler, and runs
 // far longer than it takes to compile: seconds, where most tests take milliseconds.
