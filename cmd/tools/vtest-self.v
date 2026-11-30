@@ -40,112 +40,6 @@ fn self_test_shard_for_file(path string, count int) int {
 	return int(hash % u64(count))
 }
 
-struct SelfTestChunk {
-	key   string
-	files []string
-}
-
-// self_test_shards assigns `files`, every test file of the checkout below the tested
-// folders, to `count` shards. The runner builds the tests of one module in one folder
-// into shared binaries of up to testing.test_module_batch_size() files (other tests in
-// binaries of up to testing.test_batch_size() files), compiling the module
-// once for each. A shard therefore gets such tests in whole chunks of that size, the
-// largest first to the shard with the fewest files, instead of file by file: spread
-// over every shard, each batch would be compiled once per shard. `files` must not
-// depend on the runner (which files it can run), so that every runner computes the
-// same assignment.
-fn self_test_shards(files []string, count int) map[string]int {
-	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
-	module_chunk_size := if testing.test_module_batch_size() > 1 {
-		testing.test_module_batch_size()
-	} else {
-		1
-	}
-	mut sorted := files.clone()
-	sorted.sort()
-	mut groups := map[string][]string{}
-	mut group_keys := []string{}
-	for file in sorted {
-		key := os.dir(file[vroot.len + 1..]).replace('\\', '/') + '\n' + self_test_file_module(file)
-		if key !in groups {
-			group_keys << key
-		}
-		groups[key] << file
-	}
-	mut chunks := []SelfTestChunk{}
-	for key in group_keys {
-		group := groups[key]
-		// The key ends with the module of the files: none, or `main`, for programs.
-		key_module := key.all_after_last('\n')
-		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
-		for start := 0; start < group.len; start += chunk_size {
-			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
-			chunks << SelfTestChunk{
-				key:   '${key}#${start / chunk_size}'
-				files: group[start..end]
-			}
-		}
-	}
-	chunks.sort_with_compare(fn (a &SelfTestChunk, b &SelfTestChunk) int {
-		if a.files.len != b.files.len {
-			return b.files.len - a.files.len
-		}
-		return compare_strings(a.key, b.key)
-	})
-	mut loads := []int{len: count}
-	mut shards := map[string]int{}
-	for chunk in chunks {
-		mut target := 0
-		for shard in 1 .. count {
-			if loads[shard] < loads[target] {
-				target = shard
-			}
-		}
-		loads[target] += chunk.files.len
-		for file in chunk.files {
-			shards[file] = target
-		}
-	}
-	return shards
-}
-
-// self_test_file_module returns the module that the test file at `path` declares in
-// its `module` clause, or '' for none. It only groups the files of a shard.
-fn self_test_file_module(path string) string {
-	source := os.read_file(path) or { return '' }
-	// The clause comes before any code: read lines only up to the first other one.
-	mut start := 0
-	for start < source.len {
-		end := source.index_after_('\n', start)
-		line_end := if end < 0 { source.len } else { end }
-		clean := source[start..line_end].trim_space()
-		start = line_end + 1
-		if clean.len == 0 || clean.starts_with('//') || clean.starts_with('@[') {
-			continue
-		}
-		if clean.starts_with('module ') {
-			return clean.all_after('module ').all_before('//').trim_space()
-		}
-		break
-	}
-	return ''
-}
-
-// self_test_repo_path returns the path of the file at `path` from the root of the checkout,
-// with `/` separators.
-fn self_test_repo_path(path string) string {
-	prefix := vroot + os.path_separator
-	relative := if path.starts_with(prefix) { path[prefix.len..] } else { path }
-	return relative.replace(os.path_separator, '/')
-}
-
-// self_test_may_select reports whether a runner can select the file at `path` as a test
-// (see self_test_matches_filename) on some host.
-fn self_test_may_select(path string) bool {
-	name := os.file_name(path)
-	return name.ends_with('.v') && name.contains('_test.')
-}
-
 struct Config {
 	run_just_essential     bool   = '${os.getenv('VTEST_JUST_ESSENTIAL')}${os.getenv('VTEST_SANDBOXED_PACKAGING')}' != ''
 	is_musl_ci             bool   = os.getenv('V_CI_MUSL') != ''
@@ -406,6 +300,7 @@ const skip_on_ubuntu_musl = [
 	'vlib/net/quic/version_negotiation_test.v',
 	'vlib/db/pg_sqlite_consistency_test.v', // pg + sqlite dev headers pull in glibc-only sys/cdefs.h on musl-gcc
 	'vlib/db/sqlite/sqlite_test.v',
+	'vlib/v/gen/c/cached_interface_dispatch_test.v', // builds orm/row_mapping_conversion_test.v with clang, against the musl-only static sqlite
 	'vlib/db/sqlite/sqlite_orm_test.v',
 	'vlib/db/sqlite/sqlite_comptime_field_test.v',
 	'vlib/db/sqlite/sqlite_vfs_lowlevel_test.v',
@@ -612,48 +507,15 @@ fn main() {
 	}
 	mut tpaths := map[string]bool{}
 	mut tpaths_ref := &tpaths
-	// Every test file of the checkout, whichever this host selects: what the shards
-	// are computed from (see self_test_shards).
-	mut shard_paths := []string{}
-	mut shard_paths_ref := &shard_paths
 	node_present := testing.is_node_present()
-	// With VTEST_SKIP_COMPILER_UNIT_TESTS=1 the compiler's unit tests, which vlib/v/test_all.vsh
-	// runs in another job, are not part of the session, nor of the shards.
-	skip_unit_tests := vtest.skip_compiler_unit_tests()
-	mut skipped_unit_tests := 0
-	mut skipped_unit_tests_ref := &skipped_unit_tests
 	for dir in cfg.test_dirs {
-		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref, mut shard_paths_ref, node_present, skip_unit_tests, mut skipped_unit_tests_ref] (p string) {
-			repo_path := self_test_repo_path(p)
-			if skip_unit_tests && vtest.is_compiler_unit_test(repo_path) {
-				// Count those that the session would run otherwise.
-				if self_test_matches_filename(p, node_present)
-					&& !temporarily_disabled_self_test_vlib_dirs.any(repo_path.starts_with('vlib/${it}/')) {
-					unsafe {
-						*skipped_unit_tests_ref += 1
-					}
-				}
-				return
-			}
+		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref, node_present] (p string) {
 			if self_test_matches_filename(p, node_present) {
 				unsafe {
 					tpaths_ref[p] = true
 				}
 			}
-			if self_test_may_select(p) && !p.contains('testdata' + os.path_separator) {
-				unsafe {
-					shard_paths_ref << p
-				}
-			}
 		})
-	}
-	if skipped_unit_tests > 0 {
-		println('> leaving out ${skipped_unit_tests} unit tests of the compiler, which vlib/v/test_all.vsh runs (VTEST_SKIP_COMPILER_UNIT_TESTS=1)')
-	}
-	shards := if shard.count > 1 {
-		self_test_shards(shard_paths, shard.count)
-	} else {
-		map[string]int{}
 	}
 	mut all_test_files := tpaths.keys()
 	if cfg.run_just_essential {
@@ -662,7 +524,7 @@ fn main() {
 	mut tsession := testing.new_test_session(vargs.map(self_test_argument(it)).join(' '), true)
 	tsession.exec_mode = .compile_and_run
 	tsession.files << all_test_files.filter(!it.contains('testdata' + os.path_separator)
-		&& (shard.count == 1 || (shards[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
+		&& (shard.count == 1 || self_test_shard_for_file(it, shard.count) == shard.index))
 	// The compiler tests have their own driver, so they are excluded from `v test-self`.
 	for test_dir in temporarily_disabled_self_test_vlib_dirs {
 		// `test_dir` is written with `/`; the test paths use the platform separator.

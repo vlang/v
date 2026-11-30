@@ -701,29 +701,35 @@ fn (mut t Transformer) make_interface_as_mismatch_panic(source_typ flat.NodeId, 
 	for mapping in matching {
 		matched[mapping.impl] = true
 	}
-	// Name the dynamic type in the message: one statement per implementer that fails the cast.
-	// An empty interface of a large program has hundreds of implementers; one nested
-	// conditional expression for all of them exceeds the nesting limit of C compilers
-	// (Clang's is 256).
-	message := t.new_temp('as_cast_message')
-	mut panic_body := [
-		t.make_decl_assign_typed(message, t.make_string_literal('as cast: cannot cast interface value to `${target}`'),
-			flat.source_type_string),
-	]
+	// Name the dynamic type in the message: one branch per implementer that fails the cast.
+	mut message := t.make_string_literal('as cast: cannot cast interface value to `${target}`')
 	source_index := t.interface_impl_index_for_transform(source_iface_id)
-	for impl in source_index.names.ids {
+	for i := source_index.names.ids.len - 1; i >= 0; i-- {
+		impl := source_index.names.ids[i]
 		if impl in matched {
 			continue
 		}
 		type_id := source_index.ids[impl] or { continue }
 		display := t.interface_as_display_type(impl)
 		cond := t.make_infix(.eq, source_typ, t.make_int_literal(type_id))
-		named := t.make_assign(t.make_ident(message), t.make_string_literal('as cast: cannot cast `${display}` to `${target}`'))
-		panic_body << t.make_if(cond, t.make_block([named]), t.make_empty())
+		then_block := t.make_block([
+			t.make_expr_stmt(t.make_string_literal('as cast: cannot cast `${display}` to `${target}`')),
+		])
+		else_block := t.make_block([t.make_expr_stmt(message)])
+		start := t.a.children.len
+		t.a.children << cond
+		t.a.children << then_block
+		t.a.children << else_block
+		message = t.a.add_node(flat.Node{
+			kind:           .if_expr
+			children_start: start
+			children_count: 3
+			typ:            flat.source_type_string
+		})
 	}
-	panic_body << t.make_expr_stmt(t.make_call('panic', [t.make_ident(message)]))
+	panic_stmt := t.make_expr_stmt(t.make_call('panic', [message]))
 	if matching.len == 0 {
-		return t.make_block(panic_body)
+		return panic_stmt
 	}
 	mut mismatch := flat.empty_node
 	mut compared := map[int]bool{}
@@ -739,7 +745,7 @@ fn (mut t Transformer) make_interface_as_mismatch_panic(source_typ flat.NodeId, 
 			t.make_infix(.logical_and, mismatch, not_mapped)
 		}
 	}
-	return t.make_if(mismatch, t.make_block(panic_body), t.make_empty())
+	return t.make_if(mismatch, t.make_block([panic_stmt]), t.make_empty())
 }
 
 // make_interface_as_concrete_mismatch_panic makes the statement that panics when the dynamic
@@ -1274,12 +1280,12 @@ fn (t &Transformer) ident_is_global_pointer_to_interface(name string, iface_name
 	if t.cur_module.len > 0 {
 		qname := '${t.cur_module}.${name}'
 		if qname != name {
-			if typ := t.tc.file_scope.lookup(qname) {
+			if typ := t.tc.file_scope.lookup_id(flat.source_type_id(qname)) {
 				return t.type_is_pointer_to_interface(typ, iface_name_id)
 			}
 		}
 	}
-	if typ := t.tc.file_scope.lookup(name) {
+	if typ := t.tc.file_scope.lookup_id(flat.source_type_id(name)) {
 		if t.type_is_pointer_to_interface(typ, iface_name_id) {
 			return true
 		}
