@@ -2016,6 +2016,9 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 			break
 		}
 		if arg_node.kind == .field_init {
+			if t.append_skipped_optional_args(mut new_children, params, param_idx) {
+				continue
+			}
 			if variadic_idx >= 0 && param_idx == variadic_idx {
 				variadic_type := params[variadic_idx]
 				if variadic_type is types.Array {
@@ -5920,6 +5923,29 @@ fn (t &Transformer) is_pointer_like_type_name(typ u32) bool {
 	}
 	return shape.has(.pointer)
 		|| clean in [flat.source_type_voidptr, flat.source_type_byteptr, flat.source_type_charptr]
+}
+
+// append_skipped_optional_args appends `none` for the optional params, starting at
+// `param_idx`, that `key: value` args skip to reach a `@[params]` struct param, as in
+// `f(a, key: value)` for `fn f(a int, b ?int, p Params)`. It returns whether any were skipped.
+fn (mut t Transformer) append_skipped_optional_args(mut args []flat.NodeId, params []types.Type, param_idx int) bool {
+	mut idx := param_idx
+	for idx < params.len && params[idx] is types.OptionType {
+		idx++
+	}
+	if idx == param_idx || idx >= params.len {
+		return false
+	}
+	if _ := t.params_struct_type_name(t.semantic_type_name(params[idx])) {
+		for skipped_idx in param_idx .. idx {
+			args << t.a.add_node(flat.Node{
+				kind: .none_expr
+				typ:  t.semantic_type_name(params[skipped_idx])
+			})
+		}
+		return true
+	}
+	return false
 }
 
 fn (mut t Transformer) append_missing_params_struct_args(mut args []flat.NodeId, params []types.Type, param_offset int) {
@@ -19623,6 +19649,9 @@ fn (mut t Transformer) transform_receiver_method_args_with_params(node flat.Node
 			break
 		}
 		if arg_node.kind == .field_init {
+			if t.append_skipped_optional_args(mut args, params, param_idx) {
+				continue
+			}
 			struct_param_type := (if variadic_idx >= 0 && param_idx == variadic_idx
 				&& flat.source_type_shape(param_type).has(.array_type) {
 				flat.source_type_syntax(param_type).raw_base()
