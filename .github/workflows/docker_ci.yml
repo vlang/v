@@ -2,11 +2,6 @@ name: Docker CI
 
 on:
   workflow_call:
-    inputs:
-      # The caller also runs compiler_ci, whose unit tests test-self can then leave out.
-      skip_compiler_unit_tests:
-        type: boolean
-        default: false
   pull_request:
     paths:
       - '.github/workflows/docker_ci.yml'
@@ -98,9 +93,6 @@ jobs:
       # running the whole suite to completion; the remaining files
       # add no signal.
       VTEST_FAIL_FAST: '1'
-      # When compiler_ci runs the compiler's unit tests (vlib/v/test_all.vsh) in the same CI
-      # run, test-self leaves them out: they were 40% of its compilation time.
-      VTEST_SKIP_COMPILER_UNIT_TESTS: ${{ inputs.skip_compiler_unit_tests && '1' || '0' }}
     timeout-minutes: 150
     container:
       image: thevlang/vlang:ubuntu-build

@@ -131,14 +131,6 @@ fn self_test_file_module(path string) string {
 	return ''
 }
 
-// self_test_repo_path returns the path of the file at `path` from the root of the checkout,
-// with `/` separators.
-fn self_test_repo_path(path string) string {
-	prefix := vroot + os.path_separator
-	relative := if path.starts_with(prefix) { path[prefix.len..] } else { path }
-	return relative.replace(os.path_separator, '/')
-}
-
 // self_test_may_select reports whether a runner can select the file at `path` as a test
 // (see self_test_matches_filename) on some host.
 fn self_test_may_select(path string) bool {
@@ -617,24 +609,8 @@ fn main() {
 	mut shard_paths := []string{}
 	mut shard_paths_ref := &shard_paths
 	node_present := testing.is_node_present()
-	// With VTEST_SKIP_COMPILER_UNIT_TESTS=1 the compiler's unit tests, which vlib/v/test_all.vsh
-	// runs in another job, are not part of the session, nor of the shards.
-	skip_unit_tests := vtest.skip_compiler_unit_tests()
-	mut skipped_unit_tests := 0
-	mut skipped_unit_tests_ref := &skipped_unit_tests
 	for dir in cfg.test_dirs {
-		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref, mut shard_paths_ref, node_present, skip_unit_tests, mut skipped_unit_tests_ref] (p string) {
-			repo_path := self_test_repo_path(p)
-			if skip_unit_tests && vtest.is_compiler_unit_test(repo_path) {
-				// Count those that the session would run otherwise.
-				if self_test_matches_filename(p, node_present)
-					&& !temporarily_disabled_self_test_vlib_dirs.any(repo_path.starts_with('vlib/${it}/')) {
-					unsafe {
-						*skipped_unit_tests_ref += 1
-					}
-				}
-				return
-			}
+		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref, mut shard_paths_ref, node_present] (p string) {
 			if self_test_matches_filename(p, node_present) {
 				unsafe {
 					tpaths_ref[p] = true
@@ -646,9 +622,6 @@ fn main() {
 				}
 			}
 		})
-	}
-	if skipped_unit_tests > 0 {
-		println('> leaving out ${skipped_unit_tests} unit tests of the compiler, which vlib/v/test_all.vsh runs (VTEST_SKIP_COMPILER_UNIT_TESTS=1)')
 	}
 	shards := if shard.count > 1 {
 		self_test_shards(shard_paths, shard.count)

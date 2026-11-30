@@ -57,6 +57,25 @@ const temporarily_disabled_c_directive_order_test_functions = [
 	'test_shared_runtime_keeps_rwmutex_init_prototypes',
 ]
 
+// These suites are preserved under the canonical compiler namespace, but have
+// their own runners. The compiler unit-test batcher must not rediscover their
+// fixture programs as standalone unit tests.
+const separately_run_test_prefixes = [
+	'vlib/v/build_constraint/',
+	'vlib/v/checker/tests/',
+	'vlib/v/debug/',
+	'vlib/v/embed_file/',
+	'vlib/v/live/',
+	'vlib/v/parser/tests/',
+	'vlib/v/profile/',
+	'vlib/v/reflection/',
+	'vlib/v/scanner/tests/',
+	'vlib/v/slow_tests/',
+	'vlib/v/tests/',
+	'vlib/v/trace_calls/',
+	'vlib/v/vmod/',
+]
+
 struct Config {
 	vexe         string
 	script_dir   string
@@ -828,9 +847,8 @@ fn enabled_unit_tests(cfg Config, paths []string) []string {
 	mut enabled := []string{cap: paths.len}
 	for path in paths {
 		relative_path := repo_relative_path(cfg, path)
-		// The other suites under vlib/v have their own runners. Do not rediscover their
-		// fixture programs as standalone unit tests.
-		if !vtest.is_compiler_unit_test(relative_path) {
+		if relative_path == 'vlib/v/compiler_errors_test.v'
+			|| separately_run_test_prefixes.any(relative_path.starts_with(it)) {
 			continue
 		}
 		if disabled[relative_path] {
