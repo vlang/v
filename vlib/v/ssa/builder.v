@@ -5872,8 +5872,9 @@ fn (mut b Builder) register_file_check_stubs() {
 fn (mut b Builder) register_modulecache_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_u64 := b.m.type_store.get_ptr(b.u64_type)
-	mut params := []TypeID{cap: 8}
+	mut params := []TypeID{cap: 9}
 	params << ptr_i8
+	params << b.i64_type
 	for _ in 0 .. 7 {
 		params << ptr_u64
 	}
@@ -14073,6 +14074,16 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 				return b.emit1(.zext, target_type, value)
 			}
 			return b.emit1(.sext, target_type, value)
+		}
+		if to_width == 64 && from_width == to_width {
+			constant := b.m.values[value]
+			if constant.kind == .constant && constant.name != 'undef' {
+				// Keep the bits, but spell the value using the destination's signedness.
+				magnitude := u64(global_integer_literal(constant.name.trim_left('+-')))
+				bits := if constant.name.starts_with('-') { u64(0) - magnitude } else { magnitude }
+				name := if b.is_unsigned_type(target_type) { bits.str() } else { i64(bits).str() }
+				return b.m.get_or_add_const(target_type, name)
+			}
 		}
 		return b.emit1(.bitcast, target_type, value)
 	}
