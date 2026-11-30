@@ -49,6 +49,7 @@ fn test_cached_module_closure_dependencies_outlive_prepare_scope() {
 	}
 }
 
+@[unsafe]
 fn test_cached_module_preserves_generated_closure_dependencies() {
 	mut state := V3ModuleCacheState{
 		module_sources: {
@@ -101,6 +102,7 @@ fn test_cached_module_wrappers_without_closure_references_add_no_dependency() {
 	assert cache_dependency_modules(&state, ['plain']).len == 0
 }
 
+@[unsafe]
 fn test_cached_modules_keep_their_own_wrapper_closure_dependencies() {
 	mut state := V3ModuleCacheState{
 		module_sources: {

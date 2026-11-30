@@ -178,6 +178,7 @@ fn check_fastc_nil_project(name string, root string, cases int) {
 	}
 }
 
+@[unsafe]
 fn test_fastc_nil_still_rejects_erased_function_and_typed_pointer_storage() {
 	$if !macos && !linux {
 		return

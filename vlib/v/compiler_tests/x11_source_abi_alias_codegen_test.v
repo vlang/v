@@ -1,6 +1,7 @@
 import os
 import v.tempname
 
+@[unsafe]
 fn x11_alias_write_project(root string) {
 	os.write_file(os.join_path(root, 'native_abi.h'), '#ifndef V3_X11_ALIAS_NATIVE_ABI_H
 #define V3_X11_ALIAS_NATIVE_ABI_H
