@@ -347,10 +347,18 @@ def check_sanitizer_shards(workflow):
     msan_build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v"
     msan_tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
     msan_examples = "GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples"
+    bootstrap = script_step(lane, "make -j4 BOOTSTRAP_STAGES=2")
+    require(field(bootstrap, "if", 8) == "${{ matrix.sanitizer == 'memory' }}", "MSan bootstrap routing")
+    require(field(bootstrap, "VFLAGS", 10) == "''", "MSan bootstrap must use the default compiler flags")
+    require(bootstrap == script_step(lane, "./v symlink"), "MSan bootstrap must put V on PATH")
+    setup = next(step for step in lane.split("\n      - ") if step.startswith("uses: ./.github/actions/setup-v\n"))
+    require(field(setup, "if", 8) == "${{ matrix.sanitizer != 'memory' }}", "MSan must skip the optimized setup")
     routed_command(lane, msan_build,
                    "${{ matrix.name == 'memory-clang-compiler' || matrix.name == 'memory-clang-examples' }}")
     routed_command(lane, msan_tests, "${{ matrix.name == 'memory-clang-compiler' }}")
     routed_command(lane, msan_examples, "${{ matrix.name == 'memory-clang-examples' }}")
+    require(field(command_step(lane, msan_examples), "VJOBS", 10) == "'4'", "MSan example build workers")
+    require(lane.index("make -j4 BOOTSTRAP_STAGES=2") < lane.index(msan_build), "MSan build needs bootstrap V")
     require(lane.index(msan_build) < min(lane.index(msan_tests), lane.index(msan_examples)),
             "MSan tests and examples need the instrumented compiler")
 
