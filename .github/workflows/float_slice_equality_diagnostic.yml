@@ -1,0 +1,129 @@
+name: Float slice equality diagnostic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/float_slice_equality_diagnostic.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - 7df04854c29f17c0bd484502cbfaa63002e2a7a5
+          - b563203c9af40dc89dd0ad8ed27d8086bf6e1fc7
+          - 073cfd162821493f527a2586b9b3bda405aab1da
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Build pinned compiler
+        run: |
+          make
+          ./v self
+          ./v version
+          gcc --version
+      - name: Reduce and retain source and generated C
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/float-slice/core"
+          cd "$RUNNER_TEMP/float-slice"
+          cat > core/core.v <<'V'
+          module core
+
+          pub struct Tensor[T] {
+              values []T
+          }
+
+          pub fn (t Tensor[T]) to_array() []T {
+              return t.values
+          }
+
+          pub fn direct() bool {
+              t := Tensor[f64]{values: [2.0, 1.0, 3.0]}
+              return t.to_array()[0..2] == [2.0, 1.0]
+          }
+
+          pub fn assigned() bool {
+              t := Tensor[f64]{values: [2.0, 1.0, 3.0]}
+              values := t.to_array()[0..2]
+              return values == [2.0, 1.0]
+          }
+
+          pub fn plain() bool {
+              values := [2.0, 1.0, 3.0]
+              return values[0..2] == [2.0, 1.0]
+          }
+          V
+          printf 'Module { name: "float_slice_replay" }\n' > v.mod
+          for kind in direct assigned plain; do
+            printf 'module main\nimport core\nfn main() { assert core.%s() }\n' "$kind" > "$kind.v"
+          done
+          cat > semantics.v <<'V'
+          module main
+          import math
+          fn main() {
+              a := [math.copysign(0, -1), 1.0, 3.0]
+              assert a[0..2] == [0.0, 1.0]
+              b := [math.nan(), 1.0]
+              assert b[0..1] != [math.nan()]
+          }
+          V
+          set +e
+          result=0
+          for kind in direct assigned plain semantics; do
+            "$GITHUB_WORKSPACE/v" -cc gcc -o "$kind.c" "$kind.v" > "$kind.gen.log" 2>&1
+            gen=$?
+            for cc in gcc clang; do
+              "$GITHUB_WORKSPACE/v" -cc "$cc" -show-c-output run "$kind.v" > "$kind.$cc.log" 2>&1
+              status=$?
+              printf '%s %s GEN=%s RUN=%s\n' "$kind" "$cc" "$gen" "$status"
+              cat "$kind.$cc.log"
+              if [ "$gen" -ne 0 ] || [ "$status" -ne 0 ]; then result=1; fi
+            done
+            grep -nE '__arr_eq_lhs_|array_slice\(' "$kind.c" | tail -40
+          done
+          exit "$result"
+      - name: Trace declaration metadata in temporary compiler
+        if: always() && matrix.revision != '7df04854c29f17c0bd484502cbfaa63002e2a7a5'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('vlib/v/transform/expr.v')
+          s = p.read_text()
+          a = "\tlhs_value := t.stable_transformed_expr_for_reuse(lhs, lhs_type_id, 'arr_eq_lhs')"
+          assert s.count(a) == 1
+          trace = "\teprintln('EQ_TRACE lhs_type=\u0024{lhs_type_id} rhs_type=\u0024{rhs_type_id} elem=\u0024{elem_type_id} lhs_node=\u0024{t.a.nodes[int(lhs)].typ_text()} rhs_node=\u0024{t.a.nodes[int(rhs)].typ_text()}')\n"
+          p.write_text(s.replace(a, trace+a))
+          p = Path('vlib/v/gen/c/stmt.v')
+          s = p.read_text()
+          a = "\t\t\tv_type = g.optional_source_type_for_expr(rhs_id, v_type)"
+          assert s.count(a) == 1
+          trace = "\t\t\tif lhs.value.starts_with('__arr_eq_') {\n\t\t\t\teprintln('DECL_TRACE name=\u0024{lhs.value} lhs=\u0024{lhs.typ_text()} decl=\u0024{node.typ_text()} rhs=\u0024{rhs.typ_text()} chosen=\u0024{v_type.source_type_id()}')\n\t\t\t}\n"
+          p.write_text(s.replace(a, trace+a))
+          PY
+          ./v fmt -w vlib/v/transform/expr.v vlib/v/gen/c/stmt.v
+          ./v self
+          cd "$RUNNER_TEMP/float-slice"
+          set +e
+          result=0
+          for kind in direct assigned plain semantics; do
+            "$GITHUB_WORKSPACE/v" -cc gcc -o "$kind.traced.c" "$kind.v" > "$kind.trace.log" 2>&1
+            gen=$?
+            "$GITHUB_WORKSPACE/v" -cc gcc -show-c-output run "$kind.v" >> "$kind.trace.log" 2>&1
+            status=$?
+            cat "$kind.trace.log"
+            printf '%s TRACED_GEN=%s TRACED_RUN=%s\n' "$kind" "$gen" "$status"
+            if [ "$gen" -ne 0 ] || [ "$status" -ne 0 ]; then result=1; fi
+          done
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: float-slice-${{ matrix.revision }}
+          path: ${{ runner.temp }}/float-slice
