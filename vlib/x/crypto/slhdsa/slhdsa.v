@@ -49,9 +49,6 @@ pub fn PrivateKey.new(opt KeyOpts) !PrivateKey {
 
 // sign signs the message using this key under desired options in opt.
 pub fn (pv PrivateKey) sign(msg []u8, opt SignerOpts) ![]u8 {
-	if msg.len == 0 {
-		return error('Zero length of messages')
-	}
 	if opt.context.len > 255 {
 		return error('The context string size was over than 255')
 	}
