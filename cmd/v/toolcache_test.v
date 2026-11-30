@@ -8,6 +8,11 @@ import time
 import v.cmdexec
 import v.util
 
+// The tests use the target's full errno definitions.
+$if !windows {
+	#include <errno.h>
+}
+
 // `vtimeout` is used as the probe tool: it is small enough to compile quickly, and
 // `v timeout <seconds> <command>` both succeeds and terminates on its own.
 const probe_tool = 'vtimeout'
