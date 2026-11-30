@@ -71,6 +71,20 @@ cgroup memory limit, and the lower of the CPU count and the cgroup CPU quota.
 Set `VJOBS` to a positive value to explicitly choose a different worker count when your test
 workload and machine capacity are known.
 
+The test builds of a session share one V3 module cache, `vtest_module_cache` in `VTMP`. It is
+kept apart from the default cache of your own builds, and it persists across sessions, so a
+module is compiled again only when its sources or its dependencies change. One build at a time
+populates it; the builds that start beside it wait and then read what it published. Set
+`V3CACHE` to use another directory, or `V3_TEST_ISOLATE_CACHE=1` for a cache per compiler.
+Tests of the cache itself stay out of the shared cache: the files in `vlib/v/modulecache/`,
+`*cache*_test.v`, `unchanged_build_*` and `program_executable_*` files, and tests that pass
+their own `-nocache` or `V3CACHE`. They are compiled with `-nocache` and run with a `V3CACHE`
+of their own.
+
+Set `VTEST_NOCACHE=1` to compile every test file from scratch, with `-nocache`. A cached test
+run of the compiler's own modules reads most of them from the cache, so it does not cover their
+complete uncached compilation; `./v self` and a test run with `VTEST_NOCACHE=1` do.
+
 When at least two of the selected test files build the compiler from `vlib/v/v.v` themselves,
 `v test` builds it once at the start, and the `v` launcher serves their plain `-gc none`
 compiler builds with copies of it, as `vlib/v/test_all.vsh` does. It does the same for the
@@ -82,23 +96,30 @@ the module cache root, unless `V3_TEST_ISOLATE_CACHE=1`.
 A module's internal tests (`_test.v` files that declare the module of their directory) spend most
 of their time compiling that module, and small `main` tests the fixed cost of a whole program.
 `v test` builds up to 16 test files of one directory and module into one binary and runs it once:
-the compiler accepts several distinct `_test.v` files of one directory as its inputs,
-`v -skip-running -o bin a_test.v b_test.v`, and adds the module's other sources once. Files whose
-top-level names collide go to different batches; text in string literals does not count, and test
-functions may share a name (the compiler renames them in a batch). A file
-with `// vtest` directives (other than a `// vtest build:` constraint that holds) or suite
-hooks, or one that changes or reads process state (its environment, working directory,
-arguments or exit), is run on its own, as is a `main` test with C flags, headers, exported or
-global symbols. When a batch fails to
-compile or to run, its files run again one by one, so failures are reported as without batching.
-`VTEST_BATCH_SIZE` sets the largest batch; `VTEST_NO_BATCH=1` runs every file on its own.
-A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`), since several
-programs built as one can need far more memory than each alone; over the limit, its files run
-one by one. With `VTEST_SHOW_CMD=1` the runner names the files of a failed batch and why it
+the compiler accepts several distinct `_test.v` and `_test.c.v` files of one directory as its
+inputs, `v -skip-running -o bin a_test.v b_test.v`, and adds the module's other sources once.
+Files whose top-level names collide go to different batches; text in string literals does not
+count, and test functions may share a name (the compiler renames them in a batch).
+
+Files that need something of their own share batches only with files that need the same: the
+same `// vtest vflags:`, `-enable-globals` (`global` in the path), a `testsuite_begin` that only
+unsets environment variables, `// vtest retry:`, or changes to environment variables or to the
+working directory that the file saves and restores (`os.getenv_opt`/`os.getwd()` and a `defer`).
+`// vtest build:` constraints that hold and `// vtest ownership` do not keep a file out. Any other
+`// vtest` directive, other suite hooks, process state the file changes without restoring it, its
+arguments or `exit`, and a `main` test with C flags, headers, exported or global symbols run the
+file on its own.
+
+When a batch fails to compile or to run, its files run again one by one, so failures are reported
+as without batching. `VTEST_BATCH_SIZE` sets the largest batch; `VTEST_NO_BATCH=1` runs every file
+on its own. A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`), since
+several programs built as one can need far more memory than each alone; over the limit, its files
+run one by one. With `VTEST_SHOW_CMD=1` the runner names the files of a failed batch and why it
 failed: a batch that fails only together points to a compiler bug or to shared state.
 Batching applies only to plain `v test` runs, without `-stats`, `-b` or `VTEST_RESUME_DIR`.
-`vlib/v/test_all.vsh` passes neighbouring internal tests of one directory to one `v test`, and
-runs the files of a failing group again one by one to name the failures.
+`vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
+`VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script
+records those, and runs the files of a failing group again one by one only when the list is empty.
 
 `cmd/tools/test_if_v_test_system_works.v` checks direct and nested test invocations,
 including expected failures. It streams child output to stderr while retaining that output
@@ -211,6 +232,9 @@ The macOS tray example is built as a project on macOS and excluded on other host
 
 When `VFLAGS` selects TinyCC, `v build-vbinaries` uses an installed GCC or Clang for its
 production variants. Debug variants retain TinyCC. Other compiler selections are preserved.
+The five builds run side by side, up to `VJOBS`, while their estimated memory (8 GB for a
+production build with debug information, 4 GB without, 2 GB for a debug build) stays within three
+quarters of the physical memory; on a 16 GB machine two production builds overlap.
 
 ## Formatting tests
 
@@ -222,11 +246,15 @@ flat-AST-to-V formatting and round trips.
 
 Check that most .v files, are invariant of `v fmt` runs.
 
+It runs `v vet` and `v fmt -verify` over up to 64 files per command, since both check every file
+they are given and name the ones they reject. A command that fails runs again file by file, so
+the report is the same as without batching; `VTEST_NO_BATCH=1` runs one command per file.
+
 * `v test-fmt`
 
-This tests that all .v files in the current folder are already formatted.
-It is useful for adding to CI jobs, to guarantee, that future contributions
-will keep the existing source nice and clean.
+This tests that `v fmt` can format all .v files in the current folder, and lists the ones that
+need formatting. It runs `v fmt -inprocess -l` over up to 64 files per command, like
+`v test-cleancode`.
 
 ## Markdown/documentation checks:
 
