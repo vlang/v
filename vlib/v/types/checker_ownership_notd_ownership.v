@@ -177,3 +177,9 @@ pub fn (tc &TypeChecker) ownership_sum_transfer_source(_ flat.NodeId) string {
 pub fn (tc &TypeChecker) ownership_sum_heap_sources(_ string) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
+
+// ownership_ierror_field_cloneable reports no field-by-field error clones when ownership
+// checking is disabled.
+pub fn (tc &TypeChecker) ownership_ierror_field_cloneable(_ Type) bool {
+	return false
+}
