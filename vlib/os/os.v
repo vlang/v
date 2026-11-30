@@ -1374,14 +1374,17 @@ pub fn vtmp_dir() string {
 	}
 	uid := getuid()
 	mut xdg_cache := getenv('XDG_CACHE_HOME')
-	if xdg_cache == '' {
-		if uid == 0 {
-			// root's HOME is /root; use the system cache instead
-			xdg_cache = '/var/cache'
-		} else {
-			home := home_dir()
-			if home != '' && os.is_dir(home) {
-				xdg_cache = join_path_single(home, '.cache')
+	// Windows has no Unix UIDs; on Windows getuid() returns 0 for every user.
+	$if !windows {
+		if xdg_cache == '' {
+			if uid == 0 {
+				// root's HOME is /root; use the system cache instead
+				xdg_cache = '/var/cache'
+			} else {
+				home := home_dir()
+				if home != '' && os.is_dir(home) {
+					xdg_cache = join_path_single(home, '.cache')
+				}
 			}
 		}
 	}
@@ -1398,9 +1401,11 @@ pub fn vtmp_dir() string {
 }
 
 fn default_vmodules_path() string {
-	if getuid() == 0 {
-		// root's HOME is /root; keep modules out of it
-		return '/var/lib/v/vmodules'
+	$if !windows {
+		if getuid() == 0 {
+			// root's HOME is /root; keep modules out of it
+			return '/var/lib/v/vmodules'
+		}
 	}
 	hdir := home_dir()
 	if hdir != '' && os.is_dir(hdir) {
