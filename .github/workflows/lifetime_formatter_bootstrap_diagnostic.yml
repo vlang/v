@@ -13,6 +13,7 @@ jobs:
         revision:
           - 2fdaed1562bc8b8f42a49fa223e6e058dcdd0c97
           - ae1a90184614dad4ab9249815e4c03027149e3d0
+          - 7df04854c29f17c0bd484502cbfaa63002e2a7a5
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -29,6 +30,7 @@ jobs:
       - name: Original formatting, precise diffs and idempotence
         shell: bash
         run: |
+          set +e
           set -uo pipefail
           out="$RUNNER_TEMP/lifetime-fmt"
           mkdir -p "$out"
@@ -38,6 +40,15 @@ jobs:
             vlib/v/gen/c/stmt_test.v
             cmd/tools/vfmt_test.v
             vlib/v/flat/source_type_syntax_test.v
+            cmd/tools/vcover/report_test.v
+            cmd/tools/vpbgen/namer_test.v
+            cmd/tools/vpbgen/options.v
+            cmd/tools/vpbgen/options_test.v
+            vlib/encoding/utf8/utf8_tables.v
+            vlib/orm/orm_fn_test.v
+            vlib/os/filepath_test.v
+            vlib/toml/tests/collection_elements_test.v
+            vlib/v/tests/options/option_array_fixed_interface_sumtype_test.v
           )
           status=0
           for file in "${files[@]}"; do
@@ -67,6 +78,7 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: |
+          set +e
           set -uo pipefail
           test -x ./v || exit 1
           status=0
@@ -76,6 +88,8 @@ jobs:
             echo "SEMANTIC_TEST $file $result"
             if [ "$result" -ne 0 ]; then status=1; fi
           done
+          ./v -silent vlib/v/scanner/scanner_test.v || status=1
+          ./v -silent test-fmt || status=1
           exit "$status"
       - uses: actions/upload-artifact@v7
         if: ${{ always() }}
