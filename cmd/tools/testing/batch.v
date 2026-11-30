@@ -46,18 +46,28 @@ const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_ea
 const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
 	'os.new_process(', 'os.execvp(']
 
+// A test file that asks for `-prod` (`// vtest vflags: -prod`) is compiled and linked by an
+// optimizing C compiler, with its native dependencies: minutes, where others take seconds.
+const test_unit_prod_weight = 100
+
 // test_units_longest_first orders the units of a pool of several runners by how long they
-// are likely to take: those with the most files that start other programs first, the rest
-// after them, each group in its order. A batch runs its files one after the other, so one
-// of several such files can take minutes; started last, it would keep the other runners
-// waiting for it at the end.
+// are likely to take: those with the most files that start other programs, or are built with
+// `-prod`, first, the rest after them, each group in its order. A batch runs its files one
+// after the other, so one of several files that start programs can take minutes, as does a
+// `-prod` build; started last, it would keep the other runners waiting for it at the end.
 pub fn test_units_longest_first(units []string) []string {
 	mut weights := []int{len: units.len}
 	for i, unit in units {
 		for file in unit.split('\n') {
 			source := os.read_file(file) or { continue }
 			code := test_code_text(source)
-			weights[i] += if test_unit_program_markers.any(code.contains(it)) { 20 } else { 1 }
+			weights[i] += if '-prod' in test_file_vflags(source).fields() {
+				test_unit_prod_weight
+			} else if test_unit_program_markers.any(code.contains(it)) {
+				20
+			} else {
+				1
+			}
 		}
 	}
 	mut order := []int{len: units.len, init: index}

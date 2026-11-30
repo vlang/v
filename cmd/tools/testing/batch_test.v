@@ -422,8 +422,8 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 	}
 }
 
-// Units with files that start other programs go first, a batch of several of them before a
-// single one; the others keep their order.
+// A file that is built with `-prod` goes first, then units with files that start other
+// programs, a batch of several of them before a single one; the others keep their order.
 fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 	root := batch_test_root('longest')!
 	defer {
@@ -435,6 +435,8 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 		'c_test.v': 'fn test_c() {}\n'
 		'd_test.v': "fn test_d() {\n\t_ = os.execute('v')\n}\n"
 		'e_test.v': "fn test_e() {\n\tprogram := 'os.execute(@VEXE)'\n\tassert program != ''\n}\n"
+		'f_test.v': '// vtest vflags: -prod\nfn test_f() {}\n'
+		'g_test.v': '// vtest vflags: -d not-prod\nfn test_g() {}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -443,8 +445,14 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 		paths << path
 	}
 	batch := '${paths[2]}\n${paths[3]}'
-	assert test_units_longest_first([paths[0], paths[1], batch, paths[4]]) == [batch, paths[1],
-		paths[0], paths[4]]
+	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6]]) == [
+		paths[5],
+		batch,
+		paths[1],
+		paths[0],
+		paths[4],
+		paths[6],
+	]
 }
 
 // The compiler renames a constant at the top level of two files of a batch; a constant
