@@ -411,7 +411,18 @@ fn test_lifetime_like_string_expressions_remain_strings() {
 		"m['a] \${other['x']}']", "p := &'hello\nworld'", "p := &'a int { code }'[0..]",
 		"x := m['a, b'] println(x)", "m['a, b']++", "m['a, b']--", "m['a, b'] += 1",
 		"println(1) m['a, b']++", "p := &'hello world' println(p)",
-		"for declaration in ['a int', 'a, b int'] {}"] {
+		"for declaration in ['a int', 'a, b int'] {}",
+		// Brackets in earlier literals are text, not a generic list.
+		"for s in ['', '_', ']', '][', '_b', 'x]'] {\n raw := s + 'y'\n id := raw.len\n}",
+		"for s in [']', '][', 'x, y', 'x]'] {\n raw := s\n id := raw\n}",
+		'for s in ["a[", \'x, y\', \'x]\'] {\n raw := s\n id := raw\n}',
+		"for s in [`]`, `[`, 'x]'] {\n raw := s\n id := raw\n}",
+		// The block of a statement holds any other statements.
+		"for x in m['a, b'] {\n for y in x {\n println(y)\n }\n}",
+		"if m['a, b'] {\n defer {\n println('x')\n }\n println(1)\n}",
+		"for x in m['x]'] {\n for y in x {\n println(y)\n }\n}",
+		"if m['a] b'] {\n for y in x {\n println(y)\n }\n}",
+		"match m['a, b'] {\n 1 { println('one') }\n else {}\n}", "foo(m['a, b'], fn () {\n for {}\n})"] {
 		mut files := token.FileSet.new()
 		mut file := files.add_file('lifetime_like_strings.v', source.len)
 		file.index_lines(source)
@@ -425,6 +436,40 @@ fn test_lifetime_like_string_expressions_remain_strings() {
 			}
 		}
 		assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
+	}
+}
+
+fn test_named_lifetimes_in_expressions() {
+	for source, expected in {
+		"x := Box['a, 'b]{}":                       ["'a", "'b"]
+		"x := Box['a,'b, T]{ text: 'x' }":          ["'a", "'b"]
+		"x := Box['a]{ text: ']' }":                ["'a"]
+		"x := Box['a]{ text: 'b' }":                ["'a"]
+		"f('[', Box['a, 'b]{})":                    ["'a", "'b"]
+		"x := [Box['a, 'b]{}, Box['b, 'a]{}]":      ["'a", "'b", "'b", "'a"]
+		"x := Box['a, /* it's */ 'b]{ text: '' }":  ["'a", "'b"]
+		"if x is Box['a] { println('x') }":         ["'a"]
+		"x := []&'a string{}\n println(' y')":      ["'a"]
+		"x := []?&'a string{}\n println('1')":      ["'a"]
+		"x := []Box['a, 'b]{}\n println(' y')":     ["'a", "'b"]
+		"x := []&'a int{}\nfn f['b](y &'b int) {}": ["'a", "'b", "'b"]
+	} {
+		mut files := token.FileSet.new()
+		mut file := files.add_file('lifetime_in_expression.v', source.len)
+		file.index_lines(source)
+		mut lexer := new_scanner(&pref.Preferences{}, .normal)
+		lexer.init(file, source)
+		mut lifetimes := []string{}
+		for {
+			tok := lexer.scan()
+			if tok == .lifetime {
+				lifetimes << lexer.lit
+			}
+			if tok == .eof {
+				break
+			}
+		}
+		assert lifetimes == expected, source
 	}
 }
 
