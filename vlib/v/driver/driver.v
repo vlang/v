@@ -15339,7 +15339,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ppc64le ? {
+		$if !skip_ppc64le ?&& !skip_ssa ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
