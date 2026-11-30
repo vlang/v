@@ -16,7 +16,7 @@ import dl.loader
 const default_paths = [
 	'not-existing-dynamic-link-library'
 	// 'C:\\Windows\\System32\\shell32.dll',
-	'shell32',
+	'shell32'
 ]
 
 fn main() {

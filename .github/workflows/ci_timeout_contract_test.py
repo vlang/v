@@ -31,6 +31,8 @@ def field(text, name, indent):
 
 
 def axis(text, name):
+    # Prettier puts a list that does not fit on the line of its key on the next one.
+    text = re.sub(rf"^(        {name}:)\n {{10}}(?=\[)", r"\1 ", text, flags=re.MULTILINE)
     value = field(text, name, 8)
     require(value.startswith("[") and value.endswith("]"), f"invalid {name} axis")
     return [part.strip() for part in value[1:-1].split(",")]
