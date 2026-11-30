@@ -42,7 +42,11 @@ jobs:
       fail-fast: false
       matrix:
         # Distribute the same test corpus across runners.
-        name: [undefined-clang, undefined-gcc, address-gcc, memory-clang-compiler]
+        name:
+          - undefined-clang
+          - undefined-gcc
+          - address-gcc
+          - memory-clang-compiler
         shard: [0, 1, 2, 3]
         include:
           - name: undefined-clang

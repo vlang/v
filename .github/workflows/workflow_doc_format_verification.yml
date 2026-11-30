@@ -1,0 +1,86 @@
+name: Verify workflow and Markdown formatting
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/sanitized_ci.yml'
+      - 'vlib/dl/loader/README.md'
+      - '.github/workflows/workflow_doc_format_verification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  yaml:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify original and candidate YAML
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=.github/workflows/sanitized_ci.yml
+          git show f8d679b0af4df784ec7a2a349cf0c6718879a3fb:"$file" > "$RUNNER_TEMP/baseline.yml"
+          test "$(git hash-object "$RUNNER_TEMP/baseline.yml")" = 92a8d8619bede75f8eb238ae74b590e3910bb0f3
+          npx --yes prettier@3.10.1 --version
+          old_status=0
+          npx --yes prettier@3.10.1 --check "$RUNNER_TEMP/baseline.yml" || old_status=$?
+          echo "BASELINE_STATUS=$old_status"
+          test "$old_status" = 1
+          python3 - "$RUNNER_TEMP/baseline.yml" "$file" <<'PY'
+          import sys
+          from pathlib import Path
+          old, new = (Path(p).read_text() for p in sys.argv[1:])
+          inline = "        name: [undefined-clang, undefined-gcc, address-gcc, memory-clang-compiler]"
+          block = "        name:\n          - undefined-clang\n          - undefined-gcc\n          - address-gcc\n          - memory-clang-compiler"
+          assert old.count(inline) == 1
+          assert new == old.replace(inline, block, 1)
+          PY
+          status=0
+          npx --yes prettier@3.10.1 --check "**.yml" || status=$?
+          echo "CANDIDATE_STATUS=$status"
+          if [ "$status" -ne 0 ]; then
+            npx --yes prettier@3.10.1 --write "$file"
+            git diff -- "$file"
+          fi
+          exit "$status"
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: docs
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Install original Markdown check dependencies
+        run: ./v retry -- sudo apt install --quiet -y libx11-dev libpq-dev libssl-dev sqlite3 libsqlite3-dev
+      - name: Verify original and candidate Markdown
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=vlib/dl/loader/README.md
+          git show f8d679b0af4df784ec7a2a349cf0c6718879a3fb:"$file" > "$RUNNER_TEMP/baseline.md"
+          test "$(git hash-object "$RUNNER_TEMP/baseline.md")" = 8a1a54704dc5cda62a8b622b8e2d6077c3d9155c
+          old_status=0
+          ./v check-md -hide-warnings "$RUNNER_TEMP/baseline.md" || old_status=$?
+          echo "BASELINE_STATUS=$old_status"
+          test "$old_status" = 1
+          focused=0
+          ./v check-md "$file" || focused=$?
+          status=0
+          ./v check-md -hide-warnings . || status=$?
+          echo "FOCUSED_STATUS=$focused FULL_STATUS=$status"
+          if [ "$focused" -ne 0 ]; then
+            ./v check-md -fix "$file" || true
+            git diff -- "$file"
+          fi
+          test "$focused" = 0
+          test "$status" = 0
