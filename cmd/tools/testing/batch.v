@@ -17,11 +17,6 @@ import v.cmdexec
 const test_batch_size_env = 'VTEST_BATCH_SIZE'
 const test_batch_disable_env = 'VTEST_NO_BATCH'
 const default_test_batch_size = 16
-// A batch of a module's internal tests compiles the whole module once, whatever the
-// number of its files: under `-prod` it costs about as much for 64 files as for 16.
-// Such batches are larger, within the memory of a CI runner that builds several.
-const test_module_batch_size_env = 'VTEST_MODULE_BATCH_SIZE'
-const default_test_module_batch_size = 32
 // A batch compiles several programs as one, and a combination can need far more
 // memory than any of its files alone (several empty interfaces in one program grow
 // cgen's memory steeply). It gets a limit of its own, so such a batch fails early
@@ -30,50 +25,24 @@ const test_batch_memory_limit_env = 'VTEST_BATCH_MEMORY_LIMIT'
 const default_test_batch_memory_limit_mib = 4096
 
 // A file that uses one of these is run on its own: test directives configure one
-// file (but see test_batch_directives_allow), `before_each` and `after_each` run
-// around every test of a binary, also those of the other files, and the rest change
-// or depend on state of the whole process, which the other tests of a batch would
-// share. A `fn main` of a module's internal test is an ordinary function of the
-// module; one in two files collides by name. The suite hooks of a file of a batch run
-// before the first and after the last test of that file, as when it runs alone.
-const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_each', 'os.executable(',
-	'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(']
-
-// test_batch_renamed_type_name reports whether the compiler gives the top-level name `name`
-// of a file with the top-level names `names` a name of its own, when an earlier file of the
-// batch declares it too: the name of a type (V spells types with a capital letter), or of a
-// method of a type of the file.
-fn test_batch_renamed_type_name(name string, names []string) bool {
-	type_name := name.all_before('.')
-	if type_name.len == 0 || !type_name[0].is_capital() || type_name == 'C'
-		|| type_name in test_batch_kept_type_names {
-		return false
-	}
-	return type_name == name || type_name in names
-}
-
-// The compiler keeps the names of these types, which it gives a meaning of their own (see
-// batch_kept_type_names in vlib/v/driver/batch_test_types.v).
-const test_batch_kept_type_names = ['Array', 'Builder', 'Context', 'Drop', 'Error', 'IError',
-	'MessageError', 'Option', 'Result']
-
-// The suite hooks that run before the first and after the last test of a file.
-const test_batch_suite_hooks = ['testsuite_begin', 'testsuite_end']
+// file (but see test_batch_directives_allow), suite hooks run once per binary, and
+// the rest change or depend on state of the whole process, which the other tests of
+// a batch would share. A `fn main` of a module's internal test is an ordinary
+// function of the module; one in two files collides by name.
+const test_batch_excluded_markers = ['// v test', 'fn testsuite_begin', 'fn testsuite_end',
+	'os.executable(', 'os.setenv(', 'os.unsetenv(', 'os.chdir(', 'os.args', 'arguments()', 'exit(']
 
 // A `main` test is a program of its own. These change how all of a program is
-// compiled or linked (C flags and headers, exported symbols), so a file with one of
-// them is not built together with other programs. Globals (`__global`) are names of
-// the file like its functions: files that declare different ones share a binary.
-const test_batch_main_excluded_markers = ['#flag', '#include', '#pkgconfig', '@[export', '@[noinit]',
-	'@[console]', '@[windows_stdcall]']
+// compiled or linked (C flags and headers, exported or global symbols), so a file
+// with one of them is not built together with other programs.
+const test_batch_main_excluded_markers = ['#flag', '#include', '#pkgconfig', '@[export', '__global',
+	'@[noinit]', '@[console]', '@[windows_stdcall]']
 
 struct TestBatchCandidate {
 	key    string
 	names  []string
 	consts []string
 	source string
-	// A module's internal test, as opposed to a `main` program of its own.
-	module_test bool
 }
 
 struct TestBatch {
@@ -91,15 +60,9 @@ mut:
 // the same name in another file (`const it`, `const os`), which only shows up as
 // a word there. A test function may share its name: the compiler renames that of
 // a later file of a batch (`fn test_main()` in many files), as long as nothing in
-// that file but its declaration names it. It renames the suite hooks of every file
-// (test_batch_candidate keeps out files that call theirs), and a type that an earlier
-// file of the batch declares too (`struct Foo` in many files), with its methods, though
-// the program still prints its name as `Foo`.
+// that file but its declaration names it.
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 	for name in candidate.names {
-		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names) {
-			continue
-		}
 		if name in batch.names && !(name.starts_with('test_')
 			&& candidate.source.count(name) == 1 && source_mentions_word(candidate.source, name)) {
 			return false
@@ -123,28 +86,12 @@ fn test_batch_memory_limit_mib() int {
 	return if value > 0 { value } else { default_test_batch_memory_limit_mib }
 }
 
-// test_batch_size returns how many test files the runner builds into one binary at
-// most: `VTEST_BATCH_SIZE`, or 16.
-pub fn test_batch_size() int {
+fn test_batch_size() int {
 	value := os.getenv(test_batch_size_env)
 	if value == '' {
 		return default_test_batch_size
 	}
 	return value.int()
-}
-
-// test_module_batch_size returns how many internal tests of one module the runner
-// builds into one binary at most: `VTEST_MODULE_BATCH_SIZE`, an explicit
-// `VTEST_BATCH_SIZE`, or 32.
-pub fn test_module_batch_size() int {
-	value := os.getenv(test_module_batch_size_env)
-	if value != '' {
-		return value.int()
-	}
-	if os.getenv(test_batch_size_env) != '' {
-		return test_batch_size()
-	}
-	return default_test_module_batch_size
 }
 
 // can_batch_tests reports whether this session compiles and runs plain test files,
@@ -177,7 +124,6 @@ fn (ts &TestSession) test_units(files []string) []string {
 		return files.clone()
 	}
 	max_size := test_batch_size()
-	module_max_size := test_module_batch_size()
 	mut skipped := map[string]bool{}
 	for file in ts.skip_files {
 		skipped[file] = true
@@ -196,8 +142,7 @@ fn (ts &TestSession) test_units(files []string) []string {
 		mut target := -1
 		for bi in open_batches[candidate.key] {
 			batch := batches[bi]
-			limit := if candidate.module_test { module_max_size } else { max_size }
-			if batch.files.len < limit && batch.fits(candidate) {
+			if batch.files.len < max_size && batch.fits(candidate) {
 				target = bi
 				break
 			}
@@ -279,13 +224,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	if !ts.test_batch_directives_allow(source) {
 		return none
 	}
-	// The compiler renames the suite hooks of each file of a batch, which a call breaks.
-	if test_batch_suite_hooks.any(source.count(it) > 1) {
-		return none
-	}
 	mut module_name := test_file_module(source)
-	module_test := module_name !in ['', 'main']
-	if !module_test {
+	if module_name in ['', 'main'] {
 		for marker in test_batch_main_excluded_markers {
 			if source.contains(marker) {
 				return none
@@ -301,19 +241,14 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	// another file (`struct T` and `fn f[T]()`), which then names the type.
 	words << names.filter(it.len == 1 && it[0].is_capital())
 	return TestBatchCandidate{
-		key:         os.dir(real_file) + '\n' + module_name + if hook != '' {
-			'\n' + hook
-		} else {
-			''
-		} +
+		key:    os.dir(real_file) + '\n' + module_name + if hook != '' { '\n' + hook } else { '' } +
 			'\nvflags ' + test_file_vflags(source) + if restores_env { '\nenvironment' } else { '' } +
 			if test_path_enables_globals(real_file) { '\nglobals' } else { '' } +
 			if test_file_retries(source) { '\nretry' } else { '' } +
 			if restores_cwd { '\nworking directory' } else { '' }
-		names:       names
-		consts:      words
-		module_test: module_test
-		source:      source
+		names:  names
+		consts: words
+		source: source
 	}
 }
 
@@ -364,10 +299,9 @@ struct TestEnvCleanupHook {
 }
 
 // test_env_cleanup_hook finds a `fn testsuite_begin` whose body only has lines like
-// `os.unsetenv('VFLAGS')`, maybe in one `if os.getenv('VFLAGS').contains('msvc') {`
-// block, and comments, in the code text `code` of the file `original`. Files with the
-// same such hook share a batch: each unsets the same variables before its tests, and
-// the change stays for the files after it.
+// `os.unsetenv('VFLAGS')`, in the code text `code` of the file `original`. Files with the
+// same such hook share a batch; the driver keeps the first file's hook for the binary
+// (V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS), which unsets the same variables before any test.
 fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 	head := 'fn testsuite_begin() {\n'
 	start := if code.starts_with(head) {
@@ -378,31 +312,21 @@ fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 	body_start := start + head.len
 	body_end := code.index_after('\n}', body_start - 1) or { return none }
 	mut lines := []string{}
-	mut in_condition := false
-	mut unsets := 0
 	for line in original[body_start..body_end].split_into_lines() {
 		text := line.trim_space()
-		if text == '' || text.starts_with('//') {
+		if text == '' {
 			continue
 		}
-		if !in_condition && test_env_hook_condition(text) {
-			in_condition = true
-			lines << text
-			continue
+		if !text.starts_with("os.unsetenv('") || !text.ends_with("')") {
+			return none
 		}
-		if in_condition && text == '}' {
-			in_condition = false
-			lines << text
-			continue
-		}
-		if !text.starts_with("os.unsetenv('") || !text.ends_with("')")
-			|| !test_env_hook_name(text["os.unsetenv('".len..text.len - 2]) {
+		name := text["os.unsetenv('".len..text.len - 2]
+		if name == '' || !name.bytes().all(it.is_letter() || it.is_digit() || it == `_`) {
 			return none
 		}
 		lines << text
-		unsets++
 	}
-	if unsets == 0 || in_condition {
+	if lines.len == 0 {
 		return none
 	}
 	return TestEnvCleanupHook{
@@ -410,24 +334,6 @@ fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 		end:   body_end + 2
 		text:  lines.join('\n')
 	}
-}
-
-// test_env_hook_condition reports whether `text` opens a block of a test_env_cleanup_hook:
-// `if os.getenv('NAME').contains('text') {`.
-fn test_env_hook_condition(text string) bool {
-	prefix := "if os.getenv('"
-	if !text.starts_with(prefix) || !text.ends_with("') {") {
-		return false
-	}
-	rest := text[prefix.len..text.len - "') {".len]
-	name := rest.all_before("').contains('")
-	value := rest.all_after("').contains('")
-	return name != rest && test_env_hook_name(name) && value.len > 0
-		&& value.bytes().all(it.is_letter() || it.is_digit() || it in [`_`, `-`, `.`])
-}
-
-fn test_env_hook_name(name string) bool {
-	return name != '' && name.bytes().all(it.is_letter() || it.is_digit() || it == `_`)
 }
 
 // test_batch_directives_allow reports whether the `// vtest` directives of `source`
@@ -794,6 +700,8 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		argv << abs_files
 		ts.append_message(.compile_begin, cmdexec.display(ts.vexe, argv), mtc)
 		mut env := map[string]string{}
+		// The files of a batch have the same cleanup hook or none (test_env_cleanup_hook).
+		env['V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS'] = '1'
 		if ts.compiler_jobs > 0 && ts.compiler_jobs != runtime.nr_jobs() {
 			env['VJOBS'] = ts.compiler_jobs.str()
 		}
@@ -805,11 +713,15 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		if compiled.exit_code == 0 {
 			ts.append_message(.cmd_begin, os.quoted_path(binary), mtc)
 			run_sw := time.new_stopwatch()
-			run := ts.exec([binary], mtc)
+			run, timed_out := ts.exec_timed([binary], map[string]string{}, mtc)
 			run_duration = run_sw.elapsed()
 			ts.append_message_with_duration(.cmd_end, run.output, run_duration, mtc)
 			passed = run.exit_code == 0
-			failure = 'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
+			failure = if timed_out {
+				timed_out_message(ts.timeout_s)
+			} else {
+				'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
+			}
 		} else {
 			failure = 'it did not compile:\n${test_batch_output_head(compiled.output)}'
 		}
@@ -829,7 +741,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 				mtc)
 		}
 		for k, file in files {
-			if ts.fail_fast && ts.has_failures() {
+			if (ts.fail_fast && ts.has_failures()) || cmdexec.bounded_runs_cancelled() != 0 {
 				break
 			}
 			ts.run_test_file(file, '${test_id}_${k}', thread_id, mut tls_bench)
@@ -925,7 +837,7 @@ fn (mut ts TestSession) run_tool_batch(files []string, test_id string, thread_id
 	argv << abs_files
 	ts.append_message(.compile_begin, cmdexec.display(ts.vexe, argv[1..]), mtc)
 	sw := time.new_stopwatch()
-	res := ts.exec_compiler(argv, mtc)
+	res := ts.exec_compiler(argv, {}, mtc)
 	duration := sw.elapsed()
 	if res.exit_code != 0 {
 		// The files run again one by one and print their own output.

@@ -155,25 +155,6 @@ fn test_env_cleanup_hook_accepts_only_unsetenv_lines() {
 		other := 'import os\n\nfn testsuite_begin() {\n${body}\n}\n'
 		assert test_env_cleanup_hook(test_code_text(other), other) == none, body
 	}
-	// Comments do not count, and the unsets can depend on the variable they reset.
-	commented := "import os\n\nfn testsuite_begin() {\n\t// The CI jobs set it.\n\tos.unsetenv('VFLAGS')\n}\n"
-	commented_hook := test_env_cleanup_hook(test_code_text(commented), commented) or {
-		panic('no commented hook')
-	}
-	assert commented_hook.text == "os.unsetenv('VFLAGS')"
-	conditional := "import os\n\nfn testsuite_begin() {\n\t// MSVC cannot target Linux.\n\tif os.getenv('VFLAGS').contains('msvc') {\n\t\tos.unsetenv('VFLAGS')\n\t}\n}\n\nfn test_a() {}\n"
-	conditional_hook := test_env_cleanup_hook(test_code_text(conditional), conditional) or {
-		panic('no conditional hook')
-	}
-	assert conditional_hook.text == "if os.getenv('VFLAGS').contains('msvc') {\nos.unsetenv('VFLAGS')\n}"
-	assert conditional[conditional_hook.start..conditional_hook.end].ends_with('\t}\n}')
-	for body in ["\tif os.getenv('VFLAGS').contains('msvc') {\n\t\tos.rm(path) or {}\n\t}",
-		"\tif os.getenv('VFLAGS').contains('msvc') {\n\t}",
-		"\tif os.exists(path) {\n\t\tos.unsetenv('VFLAGS')\n\t}",
-		"\tos.rm(path) or {}\n\tif os.getenv('VFLAGS').contains('msvc') {\n\t\tos.unsetenv('VFLAGS')\n\t}"] {
-		other := 'import os\n\nfn testsuite_begin() {\n${body}\n}\n'
-		assert test_env_cleanup_hook(test_code_text(other), other) == none, body
-	}
 }
 
 fn test_excluded_markers_are_calls_not_name_endings() {
@@ -227,9 +208,6 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 		'q_test.v':      'module util\nfn test_shared() {}\n'
 		'r_test.v':      'module util\nfn test_shared() {}\n'
 		's_test.v':      'module util\nfn test_shared() {}\nfn run() {\n\ttest_shared()\n}\n'
-		// Every file's suite hooks run around its tests, under names of their own, which a
-		// call of the hook does not know.
-		't_test.v':      'module util\nfn testsuite_begin() {}\nfn test_t() {\n\ttestsuite_begin()\n}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -246,81 +224,19 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 	units := ts.test_units(paths)
 	// `k_test.v` declares a constant `it`, which `l_test.v` uses as a local.
 	// `g_test.c.v` is a C backend test, which a batch is too.
-	batch := '${paths[0]}\n${paths[1]}\n${paths[3]}\n${paths[6]}\n${paths[11]}\n${paths[15]}\n${paths[17]}\n${paths[18]}'
+	batch := '${paths[0]}\n${paths[1]}\n${paths[6]}\n${paths[11]}\n${paths[15]}\n${paths[17]}\n${paths[18]}'
 	// `main` tests share batches of their own; one with a `module main` clause is
 	// compiled with its directory's other `main` sources, so it does not join those
 	// without a clause. A file with C flags builds alone.
 	main_batch := '${paths[4]}\n${paths[13]}\n${paths[14]}'
 	// `c_test.v` clashes with `a_test.v` and starts a second batch of its own.
-	assert units == [batch, '${paths[2]}\n${paths[12]}\n${paths[19]}', main_batch, paths[5], paths[7],
-		paths[8], paths[9], paths[10], paths[16], paths[20]]
+	assert units == [batch, '${paths[2]}\n${paths[12]}\n${paths[19]}', paths[3], main_batch, paths[5],
+		paths[7], paths[8], paths[9], paths[10], paths[16]]
 	ts.exec_mode = .compile
 	assert ts.test_units(paths) == paths
 	ts.exec_mode = .compile_and_run
 	ts.vargs = '-b js'
 	assert ts.test_units(paths) == paths
-}
-
-// Globals of `main` tests are names like the others; `before_each` and `after_each`
-// would run around the tests of every file of a batch.
-fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
-	root := batch_test_root('globals')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	files := {
-		'a_test.v': '__global a_count = 0\nfn test_a() {\n\ta_count++\n}\n'
-		'b_test.v': '__global (\n\tb_count int\n)\nfn test_b() {}\n'
-		'c_test.v': 'fn test_c() {}\n'
-		'd_test.v': '__global a_count = 1\nfn test_d() {}\n'
-		'e_test.v': 'fn after_each() {}\nfn test_e() {}\n'
-		'f_test.v': 'fn before_each() {}\nfn test_f() {}\n'
-	}
-	mut paths := []string{}
-	for name, source in files {
-		path := os.join_path(root, name)
-		os.write_file(path, source)!
-		paths << path
-	}
-	mut ts := TestSession{
-		vexe:              os.executable()
-		will_compile:      true
-		exec_mode:         .compile_and_run
-		build_environment: build_constraint.new_environment(['macos'], [])
-	}
-	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}\n${paths[2]}', paths[3], paths[4],
-		paths[5]]
-}
-
-// The compiler renames a type that an earlier file of a batch declares too, with its
-// methods; functions, and methods of a type of the module, clash.
-fn test_units_batch_files_that_declare_types_of_one_name() ! {
-	root := batch_test_root('types')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	files := {
-		'a_test.v': 'struct Foo {}\nfn (f Foo) run() {}\nfn test_a() {}\n'
-		'b_test.v': 'enum Foo {\n\tx\n}\nfn (f Foo) run() {}\nfn test_b() {}\n'
-		'c_test.v': 'fn helper() {}\nfn test_c() {}\n'
-		'd_test.v': 'fn helper() {}\nfn test_d() {}\n'
-		'e_test.v': 'module util\nfn (m Mod) helper() {}\nfn test_e() {}\n'
-		'f_test.v': 'module util\nfn (m Mod) helper() {}\nfn test_f() {}\n'
-	}
-	mut paths := []string{}
-	for name, source in files {
-		path := os.join_path(root, name)
-		os.write_file(path, source)!
-		paths << path
-	}
-	mut ts := TestSession{
-		vexe:              os.executable()
-		will_compile:      true
-		exec_mode:         .compile_and_run
-		build_environment: build_constraint.new_environment(['macos'], [])
-	}
-	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}\n${paths[2]}', paths[3], paths[4],
-		paths[5]]
 }
 
 // `v vet` gets the same options for every file of a command (see tool_units).

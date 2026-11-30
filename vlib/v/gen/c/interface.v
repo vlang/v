@@ -94,8 +94,7 @@ fn (mut g FlatGen) interface_tmp(prefix string) string {
 	return name
 }
 
-fn (g &FlatGen) interface_str_lit(value string) string {
-	text := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
+fn (g &FlatGen) interface_str_lit(text string) string {
 	return 'v3_c_lit("${c_escape(text)}", ${text.len})'
 }
 
@@ -1225,7 +1224,7 @@ fn (g &FlatGen) ierror_pointer_payload_root_needs_heap_copy(root flat.Node) bool
 	if param_type := g.cur_param_types[root.value] {
 		return param_type !is types.Pointer
 	}
-	if local_type := g.tc.cur_scope.lookup(root.value) {
+	if local_type := g.tc.cur_scope.lookup_id(root.name_id()) {
 		if local_type is types.Pointer && g.ierror_local_pointer_is_owned(root.value) {
 			return true
 		}
