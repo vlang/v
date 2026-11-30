@@ -123,7 +123,9 @@ jobs:
         V_CI_UBUNTU_MUSL: 1
         # Tests that opt into Boehm need a musl-built collector; Ubuntu's system
         # libgc and the prebuilt TCC archive target glibc. GC-none builds are unchanged.
-        VFLAGS: -cc musl-gcc -gc none -d use_bundled_libgc
+        # musl-gcc does not search /usr/include, so the glibc ALSA headers used by
+        # sokol.audio are unreachable here; the audio core tests use a null backend.
+        VFLAGS: -cc musl-gcc -gc none -d use_bundled_libgc -d audio_no_sokol
       volumes:
         - ${{github.workspace}}:/opt/vlang
     steps:

@@ -1451,7 +1451,26 @@ fn paint_uniform_fingerprint(u PaintUniforms) u64 {
 		for v in im.inv_dimensions {
 			h = hash_f32_step(h, v)
 		}
-		h = hash_f32_step(h, im.mode)
+		// ImageUniforms used to carry a single `mode`; current images carry a
+		// mask colour, a colour transform and a document-local flag. A uniform
+		// is still confirmed with same_image_uniforms before its slot is reused,
+		// so hashing every field here only needs to be equal for equal uniforms.
+		h = hash_f32_step(h, im.mask_color.r)
+		h = hash_f32_step(h, im.mask_color.g)
+		h = hash_f32_step(h, im.mask_color.b)
+		h = hash_f32_step(h, im.mask_color.a)
+		h = hash_step(h, if im.color_transform.image_quad_coords { 1 } else { 0 })
+		h = hash_step(h, if im.color_transform.yuv_rec601_limited { 1 } else { 0 })
+		h = hash_step(h, if im.color_transform.yuv_jpeg_full { 1 } else { 0 })
+		h = hash_step(h, if im.color_transform.yuv420_atlas { 1 } else { 0 })
+		for v in im.color_transform.yuv_chroma_bounds {
+			h = hash_f32_step(h, v)
+		}
+		h = hash_f32_step(h, im.color_transform.gamma)
+		for v in im.color_transform.gamut {
+			h = hash_f32_step(h, v)
+		}
+		h = hash_step(h, if im.document_local_coords { 1 } else { 0 })
 	} else if !u.local_to_device || u.with_color {
 		h = hash_f32_step(h, u.color.r)
 		h = hash_f32_step(h, u.color.g)
