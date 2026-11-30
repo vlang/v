@@ -33,6 +33,7 @@ jobs:
       - name: Original fixture and independent generated-C replay
         shell: bash
         run: |
+          set +e
           set -uo pipefail
           mkdir -p evidence
           cp vlib/v/compiler_tests/testdata/string_slice_consumers.vv evidence/original.v
