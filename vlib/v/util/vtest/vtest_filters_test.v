@@ -197,7 +197,8 @@ fn test_compiler_unit_tests_are_the_module_tests_of_vlib_v() {
 	}
 	for path in ['vlib/v/tests/fns/closure_test.v', 'vlib/v/slow_tests/inout/compiler_test.v',
 		'vlib/v/checker/tests/x_test.v', 'vlib/v/compiler_errors_test.v', 'vlib/os/os_test.v',
-		'cmd/tools/vtest_test.v', 'vlib/vweb/x_test.v'] {
+		'cmd/tools/vtest_test.v', 'vlib/vweb/x_test.v', 'vlib/v/flat/source_types_test.c.v',
+		'vlib/v/gen/arm64/x_test.arm64.v', 'vlib/v/gen/js/x_test.js.v', 'vlib/v/flat/flat.v'] {
 		assert !is_compiler_unit_test(path), path
 	}
 }
