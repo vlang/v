@@ -33,6 +33,7 @@ pub:
 	vroot               string
 	paired_v_exe        string
 	mode                ExecMode = .auto
+	allow_stdlib_image  bool     = true
 }
 
 // ScriptDiagnostic holds a parser or semantic error or warning.
@@ -57,21 +58,23 @@ pub:
 // PhaseTimings captures per-stage microsecond timings for prepare().
 pub struct PhaseTimings {
 pub mut:
-	parse_us     i64
-	resolve_us   i64
-	check_us     i64
-	preflight_us i64
-	total_us     i64
+	parse_us        i64
+	resolve_us      i64
+	stdlib_image_us i64
+	check_us        i64
+	preflight_us    i64
+	total_us        i64
 }
 
 // CheckedProgram is a type-checked, allowlist-admitted program ready for v.eval.
 pub struct CheckedProgram {
 pub:
-	ast        &flat.FlatAst     = unsafe { nil }
-	prefs      &pref.Preferences = unsafe { nil }
-	user_files []string
-	warnings   []ScriptDiagnostic
-	timings    PhaseTimings
+	ast               &flat.FlatAst     = unsafe { nil }
+	prefs             &pref.Preferences = unsafe { nil }
+	user_files        []string
+	warnings          []ScriptDiagnostic
+	timings           PhaseTimings
+	used_stdlib_image bool
 }
 
 // CompileRequired reports that input is outside the interpreter allowlist.

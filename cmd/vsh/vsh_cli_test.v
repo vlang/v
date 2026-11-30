@@ -105,11 +105,12 @@ fn test_vsh_cli_parse_and_usage_errors() {
 
 	vsh_bin := suite_vsh_bin()
 	v1 := run_vsh(vsh_bin, ['--version'], '')
-	assert v1.exit_code == 0 && v1.stdout.starts_with('vsh '), v1.stdout
+	assert v1.exit_code == 0 && v1.stdout.starts_with('vsh ') && v1.stdout.contains('image=stdlib-'), v1.stdout
 	v2 := run_vsh(vsh_bin, ['-V'], '')
 	assert v2.exit_code == 0 && v2.stdout == v1.stdout
 	h1 := run_vsh(vsh_bin, ['--help'], '')
-	assert h1.exit_code == 0 && h1.stdout.contains('usage: vsh'), h1.stdout
+	assert h1.exit_code == 0 && h1.stdout.contains('usage: vsh')
+		&& h1.stdout.contains('--no-stdlib-image'), h1.stdout
 
 	for bad_args in [
 		[]string{},
@@ -193,6 +194,13 @@ fn test_vsh_cli_entry_forms_interpret_warnings_and_check() {
 		"rest := os.args[1..]\nprintln('e:' + rest.join('/'))", '--', '--flag', 'val'], '')
 	assert run_inline.exit_code == 0, run_inline.stderr
 	assert run_inline.stdout == 'e:--flag/val\n', run_inline.stdout
+
+	// --no-stdlib-image bypasses embedded stdlib image with identical output and image=0 timing.
+	run_no_img := run_vsh(vsh_bin, [vroot_flag, vexe_flag, '--no-stdlib-image', '--timings', '-e',
+		"rest := os.args[1..]\nprintln('e:' + rest.join('/'))", '--', '--flag', 'val'], '')
+	assert run_no_img.exit_code == 0, run_no_img.stderr
+	assert run_no_img.stdout == 'e:--flag/val\n', run_no_img.stdout
+	assert run_no_img.stderr.contains('image=0 '), run_no_img.stderr
 
 	stdin_file := os.join_path(tmp, 'stdin_src.txt')
 	os.write_file(stdin_file, "rest := os.args[1..]\nprintln('stdin:' + rest.join(','))\n") or {
