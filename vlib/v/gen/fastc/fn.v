@@ -225,8 +225,10 @@ fn (mut g Parser) parse_c_directive() ! {
 	if c_directive.starts_with('insert ') {
 		c_directive = 'include ' + c_directive['insert '.len..]
 	}
-	// Ordinary headers already precede the generated V declarations.
-	if c_directive.starts_with('preinclude ') {
+	// Ordinary headers already precede the generated V declarations. A preinclude is
+	// tagged, so that generate_source_pieces writes it before the GC thread redirects.
+	preinclude := c_directive.starts_with('preinclude ')
+	if preinclude {
 		c_directive = 'include ' + c_directive['preinclude '.len..]
 	}
 	if c_directive.starts_with('include ') {
@@ -238,6 +240,9 @@ fn (mut g Parser) parse_c_directive() ! {
 			}
 			c_directive = 'include ' + remainder.all_after(' ')
 		}
+	}
+	if preinclude {
+		c_directive += ' ' + fastc_preinclude_tag
 	}
 	if c_directive == '' {
 		return g.unsupported('empty C directive')

@@ -3056,8 +3056,13 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		}
 	}
 	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts, c_integer_comparison_helpers)
-	// A header included by a V file can start or join threads in its static inline
-	// functions (vlib/v/pthread_helper.h), so the redirects precede every source include.
+	// The `#preinclude` headers come before the GC redirects, as under the C backend. A
+	// header included by a V file can start or join threads in its static inline
+	// functions (vlib/v/pthread_helper.h), so the redirects precede the other includes.
+	preinclude_directives := fastc_take_preinclude_directives(mut directive_groups)
+	if preinclude_directives != '' {
+		pieces << preinclude_directives
+	}
 	gc_thread_redirects := fastc_gc_thread_redirects(prefs)
 	if gc_thread_redirects != '' {
 		pieces << gc_thread_redirects
@@ -3489,13 +3494,14 @@ fn fastc_gc_startup_initializer(prefs &pref.Preferences, functions map[string]Fa
 
 // fastc_gc_thread_redirects routes thread calls through V's collector helpers
 // (builtin/gc_boehm_helpers.c), as the C backend does: the collector must stop and scan
-// every thread that can hold a collected pointer. They follow the preamble, whose
-// <pthread.h> and <signal.h> declare their types, and precede the source includes, so a
-// header that a V file includes calls the collector's versions too, as under the C
-// backend, which writes the same redirects before its source includes: a thread such a
-// header joins, detaches or cancels must have been created through the collector. A
-// redirect defined before them is kept; Boehm's gc_pthread_redirects.h undefines each
-// name before defining its own.
+// every thread that can hold a collected pointer. As under the C backend, they follow the
+// `#preinclude` headers and precede the other source includes; they also follow the
+// preamble, whose <pthread.h> and <signal.h> declare their types. So a header that a V
+// file includes calls the collector's versions too: a thread such a header joins, detaches
+// or cancels must have been created through the collector, and a redirect such a header
+// makes only `#ifndef` it is not yet defined gives way to these. A redirect defined before
+// them, such as one in a preinclude header, is kept; Boehm's gc_pthread_redirects.h
+// undefines each name before defining its own.
 fn fastc_gc_thread_redirects(prefs &pref.Preferences) string {
 	if !fastc_program_uses_gc(prefs) || prefs.normalized_target_os() == 'windows' {
 		return ''
@@ -3787,6 +3793,36 @@ fn fastc_native_implementation_include(line string) bool {
 	}
 	path := clean.all_after('"').all_before('"')
 	return path.ends_with('.m') || path.ends_with('.mm')
+}
+
+// fastc_preinclude_tag ends the `#include` line that parse_c_directive writes for a
+// `#preinclude`.
+const fastc_preinclude_tag = '/* v:preinclude */'
+
+// fastc_take_preinclude_directives removes the lines that parse_c_directive tagged as
+// `#preinclude` from the directive groups and returns them in source order, so that they
+// can be written before the GC thread redirects, as the C backend writes its preincludes
+// before its own. A line that includes an Objective-C implementation file keeps its
+// place. A preinclude inside a C conditional is not in the groups at all: the
+// conditional blocks are kept apart (fastc_partition_c_directive_ranges), in place.
+fn fastc_take_preinclude_directives(mut groups []string) string {
+	mut taken := strings.new_builder(0)
+	for i, group in groups {
+		if !group.contains(fastc_preinclude_tag) {
+			continue
+		}
+		mut kept := strings.new_builder(group.len)
+		for line in group.split_into_lines() {
+			clean := line.trim_space()
+			if clean.ends_with(fastc_preinclude_tag) && !fastc_native_implementation_include(clean) {
+				taken.writeln(line)
+			} else {
+				kept.writeln(line)
+			}
+		}
+		groups[i] = kept.str()
+	}
+	return taken.str()
 }
 
 // fastc_split_native_directives keeps headers before V declarations and replays explicit
