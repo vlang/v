@@ -52,6 +52,7 @@ jobs:
       - name: Original direct generated C and runtime
         run: |
           mkdir -p evidence
+          git fetch --no-tags --depth=1 origin 802cc1fa13559c888287932c4a2045f6ca490321
           git show 802cc1fa13559c888287932c4a2045f6ca490321:vlib/v/compiler_tests/testdata/string_slice_consumers.vv > evidence/original.v
           test "$(git hash-object evidence/original.v)" = f9e43b7ebd068db5689991cdd9c6723186e2aa68
           cp vlib/v/compiler_tests/testdata/string_slice_consumers.vv evidence/current.v
