@@ -427,46 +427,46 @@ fn arena_realloc(old_data &u8, old_size int, new_size int) &u8 {
 		known_size := if old_size < 0 { arena_prealloc_available(old_data) } else { old_size }
 		return unsafe { prealloc_realloc(old_data, known_size, new_size) }
 	} $else {
-	unsafe {
-		if old_data == nil {
-			if new_size <= 0 {
+		unsafe {
+			if old_data == nil {
+				if new_size <= 0 {
+					return nil
+				}
+				return arena_alloc_current(new_size, 0)
+			}
+			owner, chunk_stop := arena_owner(old_data)
+			if owner == nil {
 				return nil
 			}
-			return arena_alloc_current(new_size, 0)
-		}
-		owner, chunk_stop := arena_owner(old_data)
-		if owner == nil {
-			return nil
-		}
-		if new_size <= 0 {
-			return old_data
-		}
-		mut top := g_arena_top
-		if top == owner && top.last == old_data {
-			mut c := top.chunk
-			if i64(c.stop) - i64(old_data) >= i64(new_size) {
-				c.cursor = old_data + new_size
+			if new_size <= 0 {
 				return old_data
 			}
+			mut top := g_arena_top
+			if top == owner && top.last == old_data {
+				mut c := top.chunk
+				if i64(c.stop) - i64(old_data) >= i64(new_size) {
+					c.cursor = old_data + new_size
+					return old_data
+				}
+			}
+			new_ptr := if top != nil { arena_alloc(mut top, new_size, 0) } else { malloc(new_size) }
+			mut n := new_size
+			if old_size >= 0 && old_size < n {
+				n = old_size
+			}
+			// Without the old size, copy what the chunk holds: it is mapped memory.
+			available := int(chunk_stop - uint(old_data))
+			if available < n {
+				n = available
+			}
+			// A new block in the same chunk starts at or after the end of the old
+			// one, so the bytes before it hold all of the old block.
+			if uint(new_ptr) > uint(old_data) && uint(new_ptr) - uint(old_data) < uint(n) {
+				n = int(uint(new_ptr) - uint(old_data))
+			}
+			C.memcpy(new_ptr, old_data, uint(n))
+			return new_ptr
 		}
-		new_ptr := if top != nil { arena_alloc(mut top, new_size, 0) } else { malloc(new_size) }
-		mut n := new_size
-		if old_size >= 0 && old_size < n {
-			n = old_size
-		}
-		// Without the old size, copy what the chunk holds: it is mapped memory.
-		available := int(chunk_stop - uint(old_data))
-		if available < n {
-			n = available
-		}
-		// A new block in the same chunk starts at or after the end of the old
-		// one, so the bytes before it hold all of the old block.
-		if uint(new_ptr) > uint(old_data) && uint(new_ptr) - uint(old_data) < uint(n) {
-			n = int(uint(new_ptr) - uint(old_data))
-		}
-		C.memcpy(new_ptr, old_data, uint(n))
-		return new_ptr
-	}
 	}
 }
 
