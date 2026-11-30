@@ -5166,6 +5166,7 @@ fn (mut g FlatGen) gen_vinit() {
 	// prefix: a parallel C build repeats that prefix per unit, and only the unit
 	// holding `_vinit` may define them.
 	g.gen_embed_blob_joined()
+	reflection_functions := if has_reflection { g.gen_reflection_functions_of_data() } else { 0 }
 	if g.is_shared {
 		g.writeln('void _vinit(int ___argc, voidptr ___argv) {')
 	} else {
@@ -5197,8 +5198,8 @@ fn (mut g FlatGen) gen_vinit() {
 		}
 	}
 	g.emit_remaining_runtime_inits(mut emitted_const, mut emitted_runtime)
-	if has_reflection {
-		g.gen_reflection_data()
+	for i in 0 .. reflection_functions {
+		g.writeln('\t{ extern void _v_reflection_data_${i}(void); _v_reflection_data_${i}(); }')
 	}
 	if needs_closure_init {
 		g.writeln('\t${g.cname('closure.closure_init')}();')
