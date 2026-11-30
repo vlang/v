@@ -1,0 +1,203 @@
+name: Float slice equality upstream verification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/float_slice_equality_upstream.yml'
+permissions:
+  contents: read
+jobs:
+  reduced:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 248afdcfb5a8a1ad1a670b0be6e87962806dd1ad
+          persist-credentials: false
+      - name: Build and verify upstream regression
+        run: |
+          test "$(git hash-object vlib/v/transform/expr.v)" = d147391e3f86f9cd2a438ba7098f8edeaa99125c
+          make
+          ./v self
+          ./v version
+          ./v -cc gcc -silent vlib/v/tests/builtin_arrays/array_equality_test.v
+          ./v -cc clang -silent vlib/v/tests/builtin_arrays/array_equality_test.v
+      - name: Reduce and retain source and generated C
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/float-slice/core"
+          cd "$RUNNER_TEMP/float-slice"
+          cat > core/core.v <<'V'
+          module core
+
+          pub struct Tensor[T] {
+              values []T
+          }
+
+          pub fn (t Tensor[T]) to_array() []T {
+              return t.values
+          }
+
+          pub fn direct() bool {
+              t := Tensor[f64]{values: [2.0, 1.0, 3.0]}
+              return t.to_array()[0..2] == [2.0, 1.0]
+          }
+
+          pub fn assigned() bool {
+              t := Tensor[f64]{values: [2.0, 1.0, 3.0]}
+              values := t.to_array()[0..2]
+              return values == [2.0, 1.0]
+          }
+
+          pub fn plain() bool {
+              values := [2.0, 1.0, 3.0]
+              return values[0..2] == [2.0, 1.0]
+          }
+          V
+          printf 'Module { name: "float_slice_replay" }\n' > v.mod
+          for kind in direct assigned plain; do
+            printf 'module main\nimport core\nfn main() { assert core.%s() }\n' "$kind" > "$kind.v"
+          done
+          cat > semantics.v <<'V'
+          module main
+          import math
+          fn main() {
+              a := [math.copysign(0, -1), 1.0, 3.0]
+              assert a[0..2] == [0.0, 1.0]
+              b := [math.nan(), 1.0]
+              assert b[0..1] != [math.nan()]
+          }
+          V
+          set +e
+          result=0
+          for kind in direct assigned plain semantics; do
+            "$GITHUB_WORKSPACE/v" -cc gcc -o "$kind.c" "$kind.v" > "$kind.gen.log" 2>&1
+            gen=$?
+            for cc in gcc clang; do
+              "$GITHUB_WORKSPACE/v" -cc "$cc" -show-c-output run "$kind.v" > "$kind.$cc.log" 2>&1
+              status=$?
+              printf '%s %s GEN=%s RUN=%s\n' "$kind" "$cc" "$gen" "$status"
+              cat "$kind.$cc.log"
+              if [ "$gen" -ne 0 ] || [ "$status" -ne 0 ]; then result=1; fi
+            done
+            grep -nE '__arr_eq_lhs_|array_slice\(' "$kind.c" | tail -40
+          done
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: float-slice-upstream
+          path: ${{ runner.temp }}/float-slice
+  vtl-compiles:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        backend: [pure, cblas]
+        shard: [0, 1, 2]
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      VFLAGS: -no-parallel
+      VJOBS: 1
+      VTL_CI_BACKEND: ${{ matrix.backend }}
+      VTL_CI_SHARD_INDEX: ${{ matrix.shard }}
+      VTL_CI_SHARD_COUNT: '3'
+      VSL_CI_REVISION: cd169d2dcaaafca1be13ea75b1affa129c8afca3
+      VTL_CI_REVISION: 6f195c47ec371a135e574feb626d344698f6ba23
+      # Fixes complaints about $TERM not being set when running the vtl test script
+      # (a warning on Linux, but an error on macOS).
+      TERM: xterm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 248afdcfb5a8a1ad1a670b0be6e87962806dd1ad
+          persist-credentials: false
+      - name: Validate VTL command sharding
+        if: matrix.backend == 'pure' && matrix.shard == 0
+        run: python3 cmd/tools/vtl_ci_test.py
+      - name: Cache apt packages
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/cache-apt-packages-action
+      - name: Cache Homebrew downloads
+        if: runner.os == 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-${{ matrix.os }}-vtl-${{ hashFiles('.github/workflows/vsl_and_vtl_compile_ci.yml') }}
+          restore-keys: |
+            brew-${{ matrix.os }}-vtl-
+            brew-${{ matrix.os }}-
+      - name: Build V
+        id: build
+        uses: ./.github/actions/setup-v
+      - name: Install dependencies
+        run: |
+          if [ "$RUNNER_OS" == 'Linux' ]; then
+            .github/workflows/disable_azure_mirror.sh
+            v retry -- sudo apt -qq update
+            v retry -- sudo apt -qq install \
+              libgc-dev libgl1-mesa-dev mesa-common-dev liblapacke-dev libopenblas-dev libopenmpi-dev
+          else
+            v retry brew install coreutils hdf5 open-mpi openblas lapack opencl-headers
+          fi
+      - name: Install vtl
+        run: |
+          vtl_dir="$HOME/.vmodules/vtl"
+          git init "$vtl_dir"
+          git -C "$vtl_dir" remote add origin https://github.com/vlang/vtl.git
+          v retry -- git -C "$vtl_dir" fetch --depth=1 origin "$VTL_CI_REVISION:refs/remotes/origin/ci-pinned"
+          git -C "$vtl_dir" checkout --detach "$VTL_CI_REVISION"
+          v retry -- git -C "$vtl_dir" submodule update --init --recursive --depth=1
+          cd "$vtl_dir"
+          # Install the pinned VTL manifest's dependencies, including its VSL version.
+          v retry -- v install
+      - name: Use VSL revision shared with VSL CI
+        run: |
+          # VTL's tagged VSL dependency predates APIs required by current VTL.
+          # Replace the manifest-installed version with the revision that all
+          # VSL and VTL backends/shards agreed on before this run started.
+          vsl_dir="$HOME/.vmodules/vsl"
+          test -d "$vsl_dir/.git" || { echo "VTL did not install the VSL dependency" >&2; exit 1; }
+          v retry -- git -C "$vsl_dir" fetch --depth=1 origin "$VSL_CI_REVISION:refs/remotes/origin/ci-pinned"
+          git -C "$vsl_dir" checkout --detach "$VSL_CI_REVISION"
+          v retry -- git -C "$vsl_dir" submodule update --init --recursive --depth=1
+      - name: Exclude CUDA quantization sources from CPU jobs
+        run: |
+          # These upstream files import vsl.cuda even without -d cuda, which
+          # adds CUDA linker flags to the CPU quantization tests as well.
+          quantization_dir="$HOME/.vmodules/vtl/quantization"
+          for name in quantization_cuda_test.v linear_cuda_notd_cuda.v conv2d_cuda_notd_cuda.v; do
+            file="$quantization_dir/$name"
+            if [ -f "$file" ] && grep -Fxq 'import vsl.cuda' "$file"; then
+              echo "Disabling quantization/$name on the CPU runner"
+              mv "$file" "$file.disabled"
+            fi
+          done
+      - name: Skip optional Vulkan examples on macOS
+        if: runner.os == 'macOS'
+        run: |
+          for file in "$HOME"/.vmodules/vtl/examples/*vulkan*/*.v; do
+            [ -e "$file" ] || continue
+            mv "$file" "${file%.v}_not_ci.v"
+          done
+      - name: Test VTL with ${{ matrix.backend }} backend (shard ${{ matrix.shard }})
+        run: |
+          # Keep upstream's scoped discovery, example builds, and smoke runs.
+          # The PATH adapter assigns each target to one job without raising VJOBS.
+          shard_bin="$RUNNER_TEMP/vtl-shard-bin"
+          mkdir -p "$shard_bin"
+          cp ci/vtl_v_shard.py "$shard_bin/v"
+          chmod +x "$shard_bin/v"
+          export VTL_CI_ROOT="$HOME/.vmodules/vtl"
+          export VTL_CI_VEXE="$GITHUB_WORKSPACE/v"
+          export VTL_CI_PATH="$PATH"
+          export PATH="$shard_bin:$PATH"
+          if [ "$VTL_CI_BACKEND" = "pure" ]; then
+            ~/.vmodules/vtl/bin/test
+          elif [ "$VTL_CI_BACKEND" = "cblas" ]; then
+            ~/.vmodules/vtl/bin/test --use-cblas
+          else
+            echo "Unsupported VTL backend: $VTL_CI_BACKEND" >&2
+            exit 1
+          fi
