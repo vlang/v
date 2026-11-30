@@ -19,39 +19,46 @@ fn checker_assignment_run_bad(name string, source string, expected string) {
 	assert !compile.output.contains('C compilation failed'), compile.output
 }
 
-struct CheckerAssignmentCase {
-	name     string
-	source   string
-	expected string
+fn checker_assignment_run_good(name string, source string) string {
+	root := checker_assignment_fixture_dir()
+	defer { os.rmdir_all(root) or {} }
+	src := os.join_path(root, 'v3_${name}.v')
+	os.write_file(src, source) or { panic(err) }
+	bin := os.join_path(root, 'v3_${name}')
+	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
+	assert compile.exit_code == 0, compile.output
+	assert !compile.output.contains('C compilation failed'), compile.output
+	run := os.exec([bin])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
 }
 
-fn checker_assignment_run_good_batch(entry CheckerAssignmentCase, cases []CheckerAssignmentCase) {
+fn checker_assignment_run_good_batch(expected string, cases map[string]string) {
 	root := checker_assignment_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
-	for i, case in cases {
-		module_name := 'fixture_${i}'
+	for name, source in cases {
+		module_name := 'fixture_${imports.len}'
 		module_dir := os.join_path(root, module_name)
 		os.mkdir(module_dir) or { panic(err) }
 		imports << 'import ${module_name}'
-		calls << "\t\t'${case.name}' { ${module_name}.exercise(); return }"
-		fixture := 'module ${module_name}\n\n' + case.source
-		os.write_file(os.join_path(module_dir, 'v3_${case.name}.v'), fixture.replace_once('\nfn main()',
+		calls << "\t\t'${name}' { ${module_name}.exercise() }"
+		fixture := 'module ${module_name}\n\n' + source
+		os.write_file(os.join_path(module_dir, 'v3_${name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch os.args[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")
-	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nimport os\n${imports.join('\n')}\n\n' + main) or {
+	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
 	bin := os.join_path(root, 'program')
 	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, root])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
-	for case in [entry, ...cases] {
-		run := os.exec([bin, case.name])
-		assert run.exit_code == 0, '${case.name}: ${run.output}'
-		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
+	for name, _ in cases {
+		run := os.exec([bin, name])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space() == expected, '${name}: expected `${expected}` in\n${run.output}'
 	}
 }
 
@@ -77,9 +84,8 @@ fn main() {
 		'field `foo` does not exist')
 }
 
-fn test_checker_assignment_runtime_fixtures() {
-	// The optional assignment case uses main's Option propagation rules.
-	checker_assignment_run_good_batch(CheckerAssignmentCase{'optional_assignment_and_qualified_cast', 'import time
+fn test_optional_assignment_keeps_wrapper_and_qualified_optional_cast_is_known() {
+	out := checker_assignment_run_good('optional_assignment_and_qualified_cast', 'import time
 
 type Values = []int
 
@@ -112,8 +118,12 @@ fn main() {
 	assert chosen.len == 1
 	println("ok")
 }
-', 'ok'}, [
-		CheckerAssignmentCase{'enum_alias_short_value_cast', 'enum Number {
+')
+	assert out == 'ok'
+}
+
+fn test_enum_alias_cast_contextualizes_short_enum_value() {
+	out := checker_assignment_run_good('enum_alias_short_value_cast', 'enum Number {
 	one = 1
 	two
 }
@@ -125,8 +135,13 @@ fn main() {
 	assert value == .two
 	println(value)
 }
-', 'two'},
-		CheckerAssignmentCase{'append_alias_capturing_fn_literal', 'fn main() {
+')
+	assert out == 'two'
+}
+
+fn test_container_stored_capturing_fn_literals() {
+	checker_assignment_run_good_batch('1', {
+		'append_alias_capturing_fn_literal':  'fn main() {
 	x := 1
 	f := fn [x] () int {
 		return x
@@ -135,8 +150,8 @@ fn main() {
 	callbacks << f
 	println(int_str(callbacks[0]()))
 }
-', '1'},
-		CheckerAssignmentCase{'append_direct_capturing_fn_literal', 'fn main() {
+'
+		'append_direct_capturing_fn_literal': 'fn main() {
 	x := 1
 	mut callbacks := []fn () int{}
 	callbacks << fn [x] () int {
@@ -144,8 +159,13 @@ fn main() {
 	}
 	println(int_str(callbacks[0]()))
 }
-', '1'},
-		CheckerAssignmentCase{'field_assign_direct_capturing_fn_literal', 'struct Holder {
+'
+	})
+}
+
+fn test_nonlocal_assigned_capturing_fn_literals() {
+	checker_assignment_run_good_batch('1', {
+		'field_assign_direct_capturing_fn_literal': 'struct Holder {
 mut:
 	cb fn () int
 }
@@ -164,8 +184,8 @@ fn main() {
 	}
 	println(int_str(holder.cb()))
 }
-', '1'},
-		CheckerAssignmentCase{'field_assign_alias_capturing_fn_literal', 'struct Holder {
+'
+		'field_assign_alias_capturing_fn_literal':  'struct Holder {
 mut:
 	cb fn () int
 }
@@ -185,8 +205,8 @@ fn main() {
 	holder.cb = f
 	println(int_str(holder.cb()))
 }
-', '1'},
-		CheckerAssignmentCase{'index_assign_capturing_fn_literal', 'fn plain() int {
+'
+		'index_assign_capturing_fn_literal':        'fn plain() int {
 	return 0
 }
 
@@ -198,10 +218,15 @@ fn main() {
 	}
 	println(int_str(callbacks[0]()))
 }
-', '1'},
-		// Bindings with the same name in sibling blocks must resolve to the
-		// declaration in their own block.
-		CheckerAssignmentCase{'capturing_fn_literal_then_plain_fn', 'fn plain() int {
+'
+	})
+}
+
+// A local cannot be redefined in a nested block, so the same name is bound in
+// sibling blocks instead: each use must resolve to the binding of its own block.
+fn test_capturing_fn_literal_marker_uses_nearest_binding() {
+	checker_assignment_run_good_batch('ok', {
+		'capturing_fn_literal_then_plain_fn': 'fn plain() int {
 	return 2
 }
 
@@ -222,8 +247,8 @@ fn main() {
 	assert callbacks[1]() == 2
 	println("ok")
 }
-', 'ok'},
-		CheckerAssignmentCase{'plain_fn_then_capturing_fn_literal', 'fn plain() int {
+'
+		'plain_fn_then_capturing_fn_literal': 'fn plain() int {
 	return 2
 }
 
@@ -244,6 +269,6 @@ fn main() {
 	assert callbacks[1]() == 1
 	println("ok")
 }
-', 'ok'},
-	])
+'
+	})
 }

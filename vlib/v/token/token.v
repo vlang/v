@@ -115,7 +115,6 @@ pub enum Token {
 	xor_assign   // ^=
 	power        // **
 	power_assign // **=
-	lifetime     // 'name
 }
 
 // BindingPower lists binding power values used by token.
@@ -338,6 +337,5 @@ pub fn (t Token) str() string {
 		.unknown { 'unknown' }
 		.xor { '^' }
 		.xor_assign { '^=' }
-		.lifetime { 'lifetime' }
 	}
 }

@@ -394,11 +394,9 @@ fn m_thread_entry(mut mp Machine) {
 	// proceed (and potentially exit the process) while startup is in flight.
 	C.goroutines_atomic_store_u32(&mp.started, 1)
 	// Enter the scheduling loop - this returns only after shutdown()
+	schedule_loop(mut mp)
 	$if windows {
-		schedule_loop(mut mp)
 		convert_fiber_to_thread(mp.g0.context)
-	} $else {
-		run_with_scheduler_context(mut mp)
 	}
 }
 
