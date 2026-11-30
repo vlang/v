@@ -54,6 +54,8 @@ __global total_m = i64(0)
 
 fn C.vheap_alloc(p voidptr, n u64)
 fn C.vheap_free(p voidptr)
+// posix_memalign is available on Android from API 16; aligned_alloc only from API 28.
+fn C.posix_memalign(memptr voidptr, alignment u64, size u64) int
 
 @[if track_heap ?]
 fn _ht_alloc(p &u8, n int) {
@@ -736,6 +738,12 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 			// without needing to track whether the memory was originally allocated
 			// by malloc or _aligned_malloc.
 			res = unsafe { C._aligned_malloc(n, align) }
+		} $else $if android {
+			// Android exposes aligned_alloc only from API 28, while posix_memalign
+			// is available from API 16. Both return a pointer free() accepts.
+			if unsafe { C.posix_memalign(&res, u64(align), u64(n)) } != 0 {
+				res = unsafe { nil }
+			}
 		} $else {
 			res = unsafe { C.aligned_alloc(align, n) }
 		}
