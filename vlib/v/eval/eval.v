@@ -5901,6 +5901,17 @@ fn (e &Eval) compare_values(left Value, right Value) int {
 	if left is string && right is string {
 		return left.compare(right)
 	}
+	if (left is i64 || left is EnumValue) && (right is i64 || right is EnumValue) {
+		li := e.value_as_int(left) or { 0 }
+		ri := e.value_as_int(right) or { 0 }
+		if li < ri {
+			return -1
+		}
+		if li > ri {
+			return 1
+		}
+		return 0
+	}
 	lf := e.value_as_f64(left) or { 0.0 }
 	rf := e.value_as_f64(right) or { 0.0 }
 	if lf < rf {
