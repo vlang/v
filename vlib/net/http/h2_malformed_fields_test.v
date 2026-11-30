@@ -391,11 +391,28 @@ fn test_client_fails_for_a_response_with_conflicting_content_length_values() {
 	}
 }
 
+fn test_client_fails_for_conflicting_content_length_values_past_the_u64_range() {
+	// A 304 response has no body length check that would reject them later.
+	lengths := ['18446744073709551616', '18446744073709551617']
+	for status in ['200', '304'] {
+		fields := [H2HeaderField{':status', status}, H2HeaderField{'content-length', lengths[0]},
+			H2HeaderField{'content-length', lengths[1]}]
+		for r in fetch_both(fields, '', []) {
+			assert !r.ok, '${status}: ${r.summary()}'
+			assert r.err_msg.contains('malformed response: conflicting content-length values ${lengths[0]} and ${lengths[1]}'), '${status}: ${r.summary()}'
+		}
+	}
+}
+
 fn test_client_delivers_a_response_with_repeated_equal_content_length_values() {
-	fields := response_with(H2HeaderField{'content-length', '4'}, H2HeaderField{'content-length', '4'})
-	for r in fetch_both(fields, 'body', []) {
-		assert r.ok, r.summary()
-		assert r.resp.body == 'body'
+	// Values that differ only in leading zeros are equal.
+	cases := [['4', '4', 'body'], ['04', '4', 'body'], ['4', '0004', 'body'], ['00', '0', '']]
+	for c in cases {
+		fields := response_with(H2HeaderField{'content-length', c[0]}, H2HeaderField{'content-length', c[1]})
+		for r in fetch_both(fields, c[2], []) {
+			assert r.ok, '${c}: ${r.summary()}'
+			assert r.resp.body == c[2]
+		}
 	}
 }
 
