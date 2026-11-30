@@ -295,3 +295,136 @@ fn test_active_close_completes_when_the_fin_is_acked() ! {
 	assert has_event(ack_out.events, .closed), 'the active closer must learn its FIN was ACKed'
 	assert client.state == .closed, 'the closing side must finish'
 }
+
+fn test_close_assigns_fin_after_queued_data() ! {
+	mut client := new_client(Config{ local_id: u16(1200), mtu: 100 })!
+	mut server := new_server(Config{ local_id: u16(2200), mtu: 100 })!
+	_ := handshake(mut client, mut server, i64(1000))!
+
+	// Four 100-byte packets fill the initial congestion window; 200 bytes stay queued.
+	written := client.write('x'.repeat(600).bytes(), i64(1100))!
+	assert written.outgoing.len == 4, 'four packets must fill the initial window: ${written.outgoing.len}'
+	assert client.pending.len == 200, 'the remainder must stay queued: ${client.pending.len}'
+
+	fin_out := client.close(i64(1200))!
+	ack := new_state(client.recv_id, u16(2200), u16(5), u32(6400))
+	acked := client.on_datagram(encode(&ack)!, i64(1300))!
+
+	mut data_seqs := []u16{}
+	mut fin_seq := u16(0)
+	mut fin_index := -1
+	mut index := 0
+	for out in [written, fin_out, acked] {
+		for d in out.outgoing {
+			p := decode(d.bytes)!
+			if p.typ == st_fin {
+				fin_seq = p.seq_nr
+				fin_index = index
+			} else {
+				data_seqs << p.seq_nr
+			}
+			index++
+		}
+	}
+	assert fin_seq == u16(8), 'FIN must follow the six DATA sequence numbers: ${fin_seq}'
+	assert fin_index == index - 1, 'FIN must be the last packet on the wire'
+	for seq in data_seqs {
+		assert seq < fin_seq, 'DATA sequence ${seq} must precede the FIN'
+	}
+
+	mut rejected := false
+	_ := client.write('z'.bytes(), i64(1400)) or {
+		rejected = true
+		Output{}
+	}
+	assert rejected, 'a write after close must not extend the stream'
+}
+
+fn test_server_reanswers_a_retransmitted_opening_syn() ! {
+	mut client := new_client(Config{ local_id: u16(1300), max_retransmits: 3 })!
+	mut server := new_server(Config{ local_id: u16(2300) })!
+	syn_out := client.start(i64(1000))!
+	wire := syn_out.outgoing[0].bytes.clone()
+	first := server.on_datagram(wire, i64(1100))!
+	assert first.outgoing.len == 1, 'the first SYN must be answered'
+	first_state := decode(first.outgoing[0].bytes)!
+
+	// The STATE reply is lost; the client retries the original SYN verbatim.
+	retry := server.on_datagram(wire, i64(2000)) or {
+		panic('the duplicate opening SYN was rejected: ${err}')
+	}
+	assert retry.outgoing.len == 1, 'the duplicate SYN must be answered again'
+	resent := decode(retry.outgoing[0].bytes)!
+	assert resent.typ == st_state, 'the retry reply must be STATE'
+	assert resent.connection_id == u16(1300), 'the retry reply must use the SYN connection id'
+	assert server.state == .connected, 'the established state must survive the retry'
+	assert server.seq_nr == first_state.seq_nr + u16(1), 'the retry must not reinitialize the send sequence'
+	assert server.receiver.ack_nr == u16(1), 'the retry must not reinitialize the receive stream'
+}
+
+fn test_on_timeout_applies_data_backoff_before_rescheduling() ! {
+	mut client := new_client(Config{ local_id: u16(1400), mtu: 100 })!
+	mut server := new_server(Config{ local_id: u16(2400), mtu: 100 })!
+	_ := handshake(mut client, mut server, i64(1000))!
+
+	w := client.write('retry'.bytes(), i64(1300))!
+	assert w.outgoing.len == 1, 'the write must emit one DATA packet'
+	base_timeout := client.sender.effective_timeout_us()
+	assert base_timeout == initial_timeout_us, 'no timeout has happened yet'
+
+	deadline := i64(1300) + base_timeout
+	to := client.on_timeout(deadline)!
+	assert to.outgoing.len == 1, 'the due packet must be retransmitted'
+	assert client.sender.backoff == 1, 'a data timeout must increase the backoff'
+	assert client.sender.packet_size == min_packet_size, 'a timeout must probe with the minimum packet'
+	assert client.sender.max_window == i64(200), 'a timeout must halve the congestion window'
+	if next := to.next_timeout {
+		assert next == deadline + 2 * base_timeout, 'the next deadline must use the doubled timeout: ${next}'
+	} else {
+		assert false, 'a retransmitted packet must schedule another deadline'
+	}
+}
+
+fn test_syn_advertises_window_and_server_writes_first() ! {
+	mut client := new_client(Config{ local_id: u16(1500), mtu: 100 })!
+	mut server := new_server(Config{ local_id: u16(2500), mtu: 100 })!
+	syn_out := client.start(i64(1000))!
+	syn := decode(syn_out.outgoing[0].bytes)!
+	assert syn.window_size == u32(client.receiver.remaining_bytes()), 'the SYN must advertise the real receive window'
+	assert syn.window_size > 0, 'an empty receive buffer must advertise space'
+
+	srv := server.on_datagram(syn_out.outgoing[0].bytes, i64(1100))!
+	assert server.peer_window == syn.window_size, 'the server must copy the advertised window'
+	_ := client.on_datagram(srv.outgoing[0].bytes, i64(1200))!
+
+	// No client data has been sent: the server is the first application sender.
+	first := server.write('first'.bytes(), i64(1300))!
+	assert first.outgoing.len == 1, 'the server must be able to write first: ${first.outgoing.len}'
+	assert decode(first.outgoing[0].bytes)!.payload == 'first'.bytes(), 'the first write must carry its payload'
+}
+
+fn test_window_update_follows_reader_drain() ! {
+	mut client := new_client(Config{
+		local_id:               u16(1600)
+		mtu:                    100
+		receive_buffer_packets: 2
+	})!
+	mut server := new_server(Config{ local_id: u16(2600), mtu: 100 })!
+	_ := handshake(mut client, mut server, i64(1000))!
+
+	first := new_data(u16(1600), u16(2601), u16(1), u32(0), 'a'.repeat(100).bytes())
+	second := new_data(u16(1600), u16(2602), u16(1), u32(0), 'b'.repeat(100).bytes())
+	_ := client.on_datagram(encode(&first)!, i64(1300))!
+	filled := client.on_datagram(encode(&second)!, i64(1400))!
+	assert client.receiver.ready.len == 2, 'two ordered packets must be ready'
+	assert client.receiver.remaining_bytes() == 0, 'unread ready bytes must consume the window'
+	assert decode(filled.outgoing[0].bytes)!.window_size == u32(0), 'the ACK must advertise the consumed window'
+
+	_ = client.read() or { panic('the first payload must be readable') }
+	_ = client.read() or { panic('the second payload must be readable') }
+	upd := client.write([]u8{}, i64(1500))!
+	assert upd.outgoing.len == 1, 'draining the receiver must schedule a window update'
+	update := decode(upd.outgoing[0].bytes)!
+	assert update.typ == st_state, 'the window update must be a bare STATE'
+	assert update.window_size == u32(200), 'the update must advertise the freed capacity: ${update.window_size}'
+}

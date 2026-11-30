@@ -41,6 +41,14 @@ pub:
 	bytes []u8
 }
 
+// AssignedPacket is an accepted payload whose DATA sequence number has already
+// been reserved. close() reserves these before the FIN so that EOF is always
+// the last sequence number of the stream.
+struct AssignedPacket {
+	seq_nr  u16
+	payload []u8
+}
+
 // Output is the result of every Conn method: packets to send, events to handle
 // and the absolute time at which the caller should next invoke on_timeout.
 pub struct Output {
@@ -55,16 +63,24 @@ pub mut:
 @[heap]
 pub struct Conn {
 mut:
-	state           State
-	is_client       bool
-	recv_id         u16
-	send_id         u16
-	seq_nr          u16
-	ack_nr          u16
-	initial_seq     u16
-	sender          Sender
-	receiver        Receiver
-	pending         []u8
+	state       State
+	is_client   bool
+	recv_id     u16
+	send_id     u16
+	seq_nr      u16
+	ack_nr      u16
+	initial_seq u16
+	sender      Sender
+	receiver    Receiver
+	pending     []u8
+	assigned    []AssignedPacket
+	fin_emitted bool
+	// syn_id, syn_seq and syn_reply_wire let the server answer a retransmitted
+	// opening SYN after it has already switched to the established connection
+	// ids, without resetting the established stream.
+	syn_id          ?u16
+	syn_seq         u16
+	syn_reply_wire  []u8
 	peer_window     u32
 	fin_received    bool
 	eof_emitted     bool
@@ -153,8 +169,16 @@ fn (mut c Conn) flush_closed(mut out Output) {
 }
 
 // flush_pending sends as much of the outbound byte queue as the peer's
-// advertised window and our congestion window allow.
+// advertised window and our congestion window allow. Chunks whose sequence
+// numbers were reserved by close() go first; the FIN is emitted only once every
+// reserved chunk and unassigned payload has been put on the wire.
 fn (mut c Conn) flush_pending(mut out Output, now_us i64) ! {
+	for c.assigned.len > 0 && c.sender.can_send(c.peer_window) {
+		item := c.assigned[0]
+		c.assigned = c.assigned[1..].clone()
+		c.sender.on_send(item.seq_nr, item.payload, now_us)
+		c.emit_data(mut out, item.seq_nr, item.payload, now_us)!
+	}
 	for c.pending.len > 0 && c.sender.can_send(c.peer_window) {
 		mut n := c.sender.packet_size
 		if n > c.pending.len {
@@ -167,6 +191,29 @@ fn (mut c Conn) flush_pending(mut out Output, now_us i64) ! {
 		c.sender.on_send(seq, chunk, now_us)
 		c.emit_data(mut out, seq, chunk, now_us)!
 	}
+	if c.state == .closing && !c.fin_emitted && c.assigned.len == 0 && c.pending.len == 0 {
+		if seq := c.our_fin_seq {
+			mut fin := new_fin(c.send_id, seq, c.receiver.ack_nr, u32(c.receiver.remaining_bytes()))
+			c.add_out(mut out, mut fin, now_us)!
+			c.fin_emitted = true
+			c.arm_control(out.outgoing[out.outgoing.len - 1].bytes, now_us)
+		}
+	}
+}
+
+// flush_window_update advertises capacity freed by read(). Every packet this
+// Conn emits already carries the current window, so a bare STATE is only needed
+// when the current entry point would otherwise emit nothing.
+fn (mut c Conn) flush_window_update(mut out Output, now_us i64) ! {
+	if !c.receiver.window_update {
+		return
+	}
+	c.receiver.window_update = false
+	if c.state == .closed || out.outgoing.len > 0 {
+		return
+	}
+	mut p := new_state(c.send_id, c.seq_nr, c.receiver.ack_nr, u32(c.receiver.remaining_bytes()))
+	c.add_out(mut out, mut p, now_us)!
 }
 
 // process_ack applies the peer's cumulative acknowledgement and SACK bitfield,
@@ -237,6 +284,9 @@ pub fn new_client(config Config) !&Conn {
 		sender:          new_sender(config.mtu, config.max_retransmits, u16(1))
 		receiver:        new_receiver(u16(0), config.receive_buffer_packets, config.mtu)
 		pending:         []u8{}
+		assigned:        []AssignedPacket{}
+		syn_seq:         u16(0)
+		syn_reply_wire:  []u8{}
 		peer_window:     u32(4 * config.mtu)
 		eof_emitted:     false
 		closed_emitted:  false
@@ -262,6 +312,9 @@ pub fn new_server(config Config) !&Conn {
 		sender:          new_sender(config.mtu, config.max_retransmits, initial)
 		receiver:        new_receiver(u16(0), config.receive_buffer_packets, config.mtu)
 		pending:         []u8{}
+		assigned:        []AssignedPacket{}
+		syn_seq:         u16(0)
+		syn_reply_wire:  []u8{}
 		peer_window:     u32(4 * config.mtu)
 		eof_emitted:     false
 		closed_emitted:  false
@@ -279,12 +332,14 @@ pub fn (mut c Conn) start(now_us i64) !Output {
 	c.flush_closed(mut out)
 	if c.is_client {
 		mut p := new_syn(c.recv_id, c.seq_nr)
+		p.window_size = u32(c.receiver.remaining_bytes())
 		c.seq_nr = seq_add(c.seq_nr, u16(1))
 		c.add_out(mut out, mut p, now_us)!
 		if out.outgoing.len > 0 {
 			c.arm_control(out.outgoing[0].bytes, now_us)
 		}
 	}
+	c.flush_window_update(mut out, now_us)!
 	out.next_timeout = c.next_deadline(c.sender.next_due_us())
 	return out
 }
@@ -292,15 +347,25 @@ pub fn (mut c Conn) start(now_us i64) !Output {
 // on_datagram consumes one incoming wire packet and returns the packets and
 // events it caused. Packets after the handshake must carry recv_id; the server
 // accepts the opening SYN with any connection id and derives its ids from it.
+// A retransmitted opening SYN is recognized before that established-id check
+// and gets the stored handshake reply again.
 pub fn (mut c Conn) on_datagram(data []u8, now_us i64) !Output {
 	mut out := Output{}
 	c.flush_closed(mut out)
 	packet := decode(data)!
 	handshake_syn := c.state == .syn_received && packet.typ == st_syn
-	if !handshake_syn && packet.connection_id != c.recv_id {
+	mut duplicate_syn := false
+	if packet.typ == st_syn && c.state == .connected {
+		if id := c.syn_id {
+			duplicate_syn = packet.connection_id == id && packet.seq_nr == c.syn_seq
+		}
+	}
+	if !handshake_syn && !duplicate_syn && packet.connection_id != c.recv_id {
 		return error('utp: connection id ${packet.connection_id} does not match ${c.recv_id}')
 	}
-	c.peer_window = packet.window_size
+	if !duplicate_syn {
+		c.peer_window = packet.window_size
+	}
 	c.note_in(&packet, now_us)
 
 	if packet.typ == st_syn {
@@ -310,11 +375,16 @@ pub fn (mut c Conn) on_datagram(data []u8, now_us i64) !Output {
 			c.seq_nr = c.initial_seq
 			c.ack_nr = packet.seq_nr
 			c.receiver.ack_nr = packet.seq_nr
+			c.syn_id = packet.connection_id
+			c.syn_seq = packet.seq_nr
 			mut p := new_state(c.send_id, c.seq_nr, c.ack_nr, u32(c.receiver.remaining_bytes()))
 			c.seq_nr = seq_add(c.seq_nr, u16(1))
 			c.state = .connected
 			c.add_out(mut out, mut p, now_us)!
+			c.syn_reply_wire = out.outgoing[out.outgoing.len - 1].bytes.clone()
 			out.events << Event{ kind: .connected }
+		} else if duplicate_syn && c.syn_reply_wire.len > 0 {
+			out.outgoing << Datagram{ bytes: c.syn_reply_wire.clone() }
 		}
 	} else if packet.typ == st_state {
 		if c.state == .syn_sent {
@@ -325,7 +395,7 @@ pub fn (mut c Conn) on_datagram(data []u8, now_us i64) !Output {
 			out.events << Event{ kind: .connected }
 		}
 		if fin_seq := c.our_fin_seq {
-			if c.state == .closing && !c.closed_emitted && seq_diff(packet.ack_nr, fin_seq) >= 0 {
+			if c.state == .closing && c.fin_emitted && !c.closed_emitted && seq_diff(packet.ack_nr, fin_seq) >= 0 {
 				out.events << Event{ kind: .closed }
 				c.closed_emitted = true
 				c.state = .closed
@@ -371,17 +441,23 @@ pub fn (mut c Conn) on_datagram(data []u8, now_us i64) !Output {
 		out.events << Event{ kind: .reset }
 	}
 	c.flush_closed(mut out)
+	c.flush_window_update(mut out, now_us)!
 	out.next_timeout = c.next_deadline(c.sender.next_due_us())
 	return out
 }
 
 // write queues payload for transmission and flushes whatever the windows allow.
+// Once close() has reserved the FIN sequence, no further bytes may be accepted.
 pub fn (mut c Conn) write(payload []u8, now_us i64) !Output {
 	mut out := Output{}
 	c.flush_closed(mut out)
+	if payload.len > 0 && (c.our_fin_seq != none || c.state == .closing || c.state == .closed) {
+		return error('utp: write after close')
+	}
 	c.pending << payload
 	c.flush_pending(mut out, now_us)!
 	c.flush_closed(mut out)
+	c.flush_window_update(mut out, now_us)!
 	out.next_timeout = c.next_deadline(c.sender.next_due_us())
 	return out
 }
@@ -396,35 +472,52 @@ pub fn (mut c Conn) read() ?[]u8 {
 pub fn (mut c Conn) on_timeout(now_us i64) !Output {
 	mut out := Output{}
 	c.flush_closed(mut out)
-	for p in c.sender.due(now_us) {
+	due := c.sender.due(now_us)
+	if due.len > 0 {
+		c.sender.note_timeout()
+	}
+	for p in due {
 		resent := c.sender.mark_retransmit(p.seq_nr, now_us) or { continue }
 		c.emit_data(mut out, resent.seq_nr, resent.payload, now_us)!
 	}
-	if c.sender.due(now_us).len > 0 {
-		c.sender.note_timeout()
-	}
 	c.retry_control(mut out, now_us)
-	if c.sender.in_flight_bytes() == 0 && c.pending.len > 0 {
+	if c.sender.in_flight_bytes() == 0 && (c.pending.len > 0 || c.assigned.len > 0) {
 		c.sender.max_window = i64(c.sender.packet_size)
 		c.flush_pending(mut out, now_us)!
 	}
 	c.flush_closed(mut out)
+	c.flush_window_update(mut out, now_us)!
 	out.next_timeout = c.next_deadline(c.sender.next_due_us())
 	return out
 }
 
-// close sends ST_FIN with the next sequence number and enters the closing state.
+// close reserves a FIN sequence number and enters the closing state. DATA
+// already accepted by write() is assigned its sequence numbers first; the FIN
+// itself is held back until all of it has been put on the wire. Once the stream
+// is closing, further writes are rejected so no sequence can follow the FIN.
 pub fn (mut c Conn) close(now_us i64) !Output {
 	mut out := Output{}
 	c.flush_closed(mut out)
-	mut p := new_fin(c.send_id, c.seq_nr, c.receiver.ack_nr, u32(c.receiver.remaining_bytes()))
+	if c.our_fin_seq != none || c.state == .closed {
+		c.flush_window_update(mut out, now_us)!
+		out.next_timeout = c.next_deadline(c.sender.next_due_us())
+		return out
+	}
+	for c.pending.len > 0 {
+		mut n := c.sender.packet_size
+		if n <= 0 || n > c.pending.len {
+			n = c.pending.len
+		}
+		chunk := c.pending[..n].clone()
+		c.pending = c.pending[n..].clone()
+		c.assigned << AssignedPacket{ seq_nr: c.seq_nr, payload: chunk }
+		c.seq_nr = seq_add(c.seq_nr, u16(1))
+	}
 	c.our_fin_seq = c.seq_nr
 	c.seq_nr = seq_add(c.seq_nr, u16(1))
 	c.state = .closing
-	c.add_out(mut out, mut p, now_us)!
-	if out.outgoing.len > 0 {
-		c.arm_control(out.outgoing[0].bytes, now_us)
-	}
+	c.flush_pending(mut out, now_us)!
+	c.flush_window_update(mut out, now_us)!
 	out.next_timeout = c.next_deadline(c.sender.next_due_us())
 	return out
 }
@@ -436,6 +529,7 @@ pub fn (mut c Conn) reset(now_us i64) !Output {
 	c.state = .closed
 	c.control_active = false
 	c.add_out(mut out, mut p, now_us)!
+	c.flush_window_update(mut out, now_us)!
 	out.next_timeout = c.next_deadline(c.sender.next_due_us())
 	return out
 }
