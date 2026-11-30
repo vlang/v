@@ -1968,12 +1968,17 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 				it.expr_name) == .unchanged)
 		}
 	}
-	for info in prefix_smartcasts {
-		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
+	mut base_smartcasts := []SmartcastContext{}
+	if prefix_smartcasts.len > 0 {
+		base_smartcasts = t.smartcast_stack.clone()
+		for info in prefix_smartcasts {
+			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
+		}
 	}
 	defer {
-		for _ in prefix_smartcasts {
-			t.pop_smartcast()
+		if prefix_smartcasts.len > 0 {
+			t.clear_node_type_memo()
+			t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
 		}
 	}
 

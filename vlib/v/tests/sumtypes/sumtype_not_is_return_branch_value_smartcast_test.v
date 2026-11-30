@@ -139,6 +139,27 @@ fn reassign_then_guard(params GuardVal, cond bool) int {
 	return n
 }
 
+fn outer_smartcast_after_nested_reassign(q GuardVal, params GuardVal, cond bool, reassign bool) int {
+	mut p := params
+	if q is map[string]int {
+		n := if cond {
+			if p !is map[string]int {
+				return -1
+			}
+			if reassign {
+				p = GuardVal('changed')
+				1
+			} else {
+				2
+			}
+		} else {
+			if 'b' in q { 7 } else { 0 }
+		}
+		return n * 100 + q.len + q['b'] or { 0 }
+	}
+	return 0
+}
+
 fn test_not_is_return_guard_smartcasts_branch_value() {
 	m := GuardVal({
 		'a': 1
@@ -162,4 +183,12 @@ fn test_not_is_return_guard_smartcasts_branch_value() {
 	assert reassign_then_guard(s, true) == 1
 	assert guard_reassign_guard(m, true) == 5
 	assert guard_nested_reassign_guard(m, true) == "GuardVal('changed')"
+	q := GuardVal({
+		'a': 1
+		'b': 20
+	})
+	assert outer_smartcast_after_nested_reassign(q, m, true, true) == 122
+	assert outer_smartcast_after_nested_reassign(q, m, true, false) == 222
+	assert outer_smartcast_after_nested_reassign(q, m, false, true) == 722
+	assert outer_smartcast_after_nested_reassign(q, s, true, true) == -1
 }
