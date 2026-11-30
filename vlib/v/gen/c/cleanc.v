@@ -21299,7 +21299,7 @@ fn (mut g FlatGen) system_libc_headers() {
 	}
 	// Solaris ships no sys/ptrace.h. Only user code declaring fn C.ptrace needs
 	// it, so the include is skipped there rather than failing the build.
-	g.writeln('#if !defined(__sun)')
+	g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
 	g.writeln('#include <sys/ptrace.h>')
 	g.writeln('#endif')
 	g.writeln('#if defined(__linux__) && defined(__GLIBC__)')
