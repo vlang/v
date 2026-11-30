@@ -323,37 +323,6 @@ fn matched_dir_entry[^a](self &^a Ignore) IgnoreMatch[^a] {
 }
 ```
 
-Methods list their lifetime parameters after the method name. The receiver and return types can
-use them, so a reference returned by a method borrows the receiver's storage:
-
-```v okfmt
-struct Buffer {
-	data []u8
-}
-
-struct Slot[^a] {
-	data &^a []u8
-}
-
-fn (buffer &^a Buffer) slot[^a]() Slot[^a] {
-	return Slot[^a]{
-		data: &buffer.data
-	}
-}
-
-fn (slot &Slot[^a]) bytes[^a]() &^a []u8 {
-	return slot.data
-}
-
-fn main() {
-	buffer := Buffer{
-		data: [u8(1), 2, 3]
-	}
-	slot := buffer.slot()
-	println(slot.bytes().len) // 3
-}
-```
-
 `^` is used instead of Rust's `'` because `'` is already used for string and
 character literals in V.
 
@@ -453,108 +422,6 @@ fn main() {
 }
 ```
 
-## Ownership-mode library types
-
-Some standard library types exist only in ownership mode, because they rely on owners being
-dropped at scope exit. Without `-ownership`, `import sync.arc` fails to compile, and
-`encoding.utf8` has no `View`.
-
-### Shared ownership with `sync.arc`
-
-`arc.new(value)` moves a value into an atomically reference-counted `arc.Arc[T]`. Cloning an
-`Arc` adds another owner of the same allocation instead of cloning the value. `get()` returns
-a shared borrow of the value; keep that `Arc` alive while the borrow is used. When the last owner
-is dropped, the value is destroyed, including through its `drop()` method. `strong_count()`
-reports the current number of owners, and `arc.ptr_eq(&a, &b)` reports whether two `Arc` values
-share an allocation.
-
-`downgrade()` creates an `arc.Weak[T]`, which refers to the allocation without keeping the value
-alive. `upgrade()` returns a new `Arc` while some strong owner remains, and `none` afterwards;
-it never revives a value whose last strong owner is dropping it on another thread. The allocation
-is freed after the value has been destroyed and the last `Weak` is dropped.
-
-```v okfmt
-import sync.arc
-
-struct Config {
-	name string
-}
-
-fn main() {
-	config := arc.new(Config{ name: 'prod' })
-	other := config.clone() // another owner, Config is not cloned
-	println(config.strong_count()) // 2
-	println(arc.ptr_eq(&config, &other)) // true
-	weak := config.downgrade()
-	if strong := weak.upgrade() {
-		println(strong.get().name) // prod
-	}
-}
-```
-
-```v okfmt
-import sync.arc
-
-struct Config {
-	name string
-}
-
-fn make_weak() arc.Weak[Config] {
-	config := arc.new(Config{ name: 'prod' })
-	// `config`, the last strong owner, drops the value when it leaves scope.
-	return config.downgrade()
-}
-
-fn main() {
-	weak := make_weak()
-	println(weak.upgrade() == none) // true
-}
-```
-
-`arc.new_atomic(value)` creates an `arc.Atomic[T]`, whose clones share one atomic value. Move a
-clone to each thread; the storage is released when the last clone is dropped. It supports the
-operations of `stdatomic.AtomicVal[T]`: `load`, `store`, `add`, `sub`, `swap`, and
-`compare_and_swap`, for integer, `bool`, and `voidptr` values.
-
-```v okfmt
-import sync.arc
-
-fn increment(counter arc.Atomic[int]) {
-	for _ in 0 .. 100 {
-		counter.add(1)
-	}
-}
-
-fn main() {
-	counter := arc.new_atomic(0)
-	first := spawn increment(counter.clone())
-	second := spawn increment(counter.clone())
-	first.wait()
-	second.wait()
-	println(counter.load()) // 200
-}
-```
-
-### Borrowed UTF-8 views
-
-`utf8.view(&bytes)` validates a byte array and returns an `utf8.View[^a]` that borrows it, or
-`none` for malformed UTF-8. The bytes are not copied; they may contain zero bytes and need no
-trailing zero. `as_bytes()` returns the borrowed bytes, and `str()` copies them into an owned
-string. Keep the source bytes alive and unchanged while the view is in use.
-
-```v okfmt
-import encoding.utf8
-
-fn main() {
-	bytes := 'café'.bytes()
-	text := utf8.view(&bytes) or { panic('invalid UTF-8') }
-	println(text.as_bytes().len) // 5
-	println(text.str()) // café
-	invalid := [u8(0xff)]
-	println(utf8.view(&invalid) == none) // true
-}
-```
-
 ## Enabling ownership checking
 
 Ownership checking is compiled into a separate `v_ownership` binary using V's
@@ -572,11 +439,6 @@ To build the ownership-enabled compiler manually:
 ```
 v -d ownership -o v_ownership vlib/v/v.v
 ```
-
-A `_test.v` file runs in ownership mode with a `// vtest vflags: -ownership` line. When several
-selected tests build the `-d ownership` compiler themselves, `v test` builds it once and shares
-it between them. Set `VTEST_SKIP_OWNERSHIP=1` to leave ownership tests out. See
-[TESTS.md](../TESTS.md) for the `// vtest ownership` marker and the other test options.
 
 When compiling `cmd/v` with `-autofree`, the launcher first selects the ownership-enabled compiler.
 The regular compiler handles the initial `-d ownership cmd/v` support build directly.

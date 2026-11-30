@@ -379,7 +379,6 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 			comptime_skipped_names:        map[string]bool{}
 			comptime_skipped_read_names:   map[string]bool{}
 			comptime_skipped_decl_names:   map[string]bool{}
-			comptime_skipped_qualifiers:   map[string]bool{}
 			comptime_skipped_goto_labels:  map[string]bool{}
 			export_fn_names:               map[string]string{}
 			contextual_anon_struct_types:  map[u32]bool{}
@@ -7732,8 +7731,6 @@ fn eval_pkgconfig_cond(cond string) bool {
 	if !is_safe_pkgconfig_name(name) {
 		return false
 	}
-	// The module cache keys a source only by the answers its conditions asked for.
-	pref.note_pkgconfig_condition(name)
 	result := cmdexec.run_with_timeout('pkg-config', ['--exists', name], pkgconfig_probe_timeout_ms)
 	return result.exit_code == 0
 }
@@ -7829,8 +7826,6 @@ mut:
 	prev_tok  token.Token
 	prev_name string
 	qualifier string
-	// The previous name followed a dot, so it is a member rather than a module.
-	prev_name_is_member bool
 }
 
 fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
@@ -7849,10 +7844,6 @@ fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
 // unused checks report none of those; only the module's own qualifier, as in
 // `main.helper()`, still names one of its declarations.
 fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
-	// A name before a dot can be an import alias; the unused-import check reads it.
-	if p.tok == .dot && scan.prev_tok == .name && scan.prev_name.len > 0 && !scan.prev_name_is_member {
-		p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(p.cur_file, scan.prev_name)] = true
-	}
 	if scan.prev_tok != .dot || scan.qualifier == scan.own_module {
 		if p.tok == .name {
 			p.a.comptime_skipped_decl_names[flat.comptime_skipped_decl_key(p.cur_file, p.lit)] = true
@@ -7862,7 +7853,6 @@ fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
 	}
 	scan.qualifier = if p.tok == .dot { scan.prev_name } else { '' }
 	scan.prev_name = if p.tok == .name { p.lit } else { '' }
-	scan.prev_name_is_member = p.tok == .name && scan.prev_tok == .dot
 	scan.prev_tok = p.tok
 }
 
@@ -8782,7 +8772,7 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 		p.embed_file_field('apath', p.add_val_id(5, apath)),
 		p.embed_file_field('len', p.add_val_id(1, len.str())),
 	]
-	if payload := p.embed_file_uncompressed_data(apath) {
+	if payload := p.embed_file_uncompressed_data(apath, embed_start) {
 		field_ids << p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload, flat.source_type_id('&u8')))
 	}
 	if compression_type !in ['none', 'zlib'] {
@@ -8808,11 +8798,14 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 // Portable `-os cross` output cannot do that: `apath` names a directory on the machine
 // that generated the snapshot, and the snapshot is compiled and run somewhere else. That
 // is how `vc/v.c` bootstraps V, so a portable snapshot always embeds the bytes.
+// Freestanding programs have no runtime file reload either, so they always
+// carry their payloads, including in development builds.
 // A build of the compiler embeds them too. The files it embeds are the C headers that it
 // copies into every program, and its source tree changes under it: after a `git pull`,
 // the executable that has to rebuild V would otherwise generate C from the new headers.
-fn (mut p Parser) embed_file_uncompressed_data(apath string) ?flat.NodeId {
+fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?flat.NodeId {
 	mut embed := p.prefs.is_prod || p.prefs.output_cross_c || p.prefs.building_v
+		|| 'freestanding' in p.prefs.user_defines
 	if p.prefs.target.os == 'android' {
 		// An Android app cannot read the compile-time file system: `path` and
 		// `apath` name locations on the machine that compiled the program, and
@@ -8824,9 +8817,13 @@ fn (mut p Parser) embed_file_uncompressed_data(apath string) ?flat.NodeId {
 		return none
 	}
 	if apath.len == 0 || !os.is_file(apath) {
+		p.record_diagnostic_span('cannot embed file "${apath}": not a regular file', source_start, p.prev_tok_end)
 		return none
 	}
-	bytes := os.read_bytes(apath) or { return none }
+	bytes := os.read_bytes(apath) or {
+		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
+		return none
+	}
 	// Flagged, so that the literal table skips it: only the embed codegen reads
 	// this node, and an interned copy would repeat the payload verbatim.
 	return p.add_node(flat.Node{
