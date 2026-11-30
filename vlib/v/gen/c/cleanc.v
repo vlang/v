@@ -15735,16 +15735,20 @@ fn (g &FlatGen) sizeof_global_selector_base(name string) ?string {
 
 // optional_none_type supports optional none type handling for FlatGen.
 fn (mut g FlatGen) optional_none_type(id flat.NodeId) types.Type {
-	expected := optional_result_unalias_type(g.expected_expr_type)
-	if expected is types.OptionType || expected is types.ResultType {
-		return expected
-	}
+	// The node's own type is authoritative: a `none` inserted as a skipped
+	// optional call argument keeps the parameter's type even when the enclosing
+	// expression (for example `call(...) or { ... }`) expects a different
+	// optional/result wrapper. Fall back to the context only for untyped `none`s.
 	if int(id) >= 0 && int(id) < g.a.nodes.len {
 		node_ref := g.a.node(id)
 		node := g.a.nodes[int(id)]
 		if flat.source_type_shape(node.typ).has(.option_type) || flat.source_type_shape(node.typ).has(.result_type) {
 			return g.parse_node_type(node_ref)
 		}
+	}
+	expected := optional_result_unalias_type(g.expected_expr_type)
+	if expected is types.OptionType || expected is types.ResultType {
+		return expected
 	}
 	if typ := g.tc.expr_type(id) {
 		if typ is types.OptionType || typ is types.ResultType {
