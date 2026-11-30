@@ -1,0 +1,84 @@
+name: Lifetime formatter bootstrap diagnostic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/lifetime_formatter_bootstrap_diagnostic.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - 2fdaed1562bc8b8f42a49fa223e6e058dcdd0c97
+          - ae1a90184614dad4ab9249815e4c03027149e3d0
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+      - name: Rebuild pinned V
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          make
+          ./v self
+          ./v version
+      - name: Original formatting, precise diffs and idempotence
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/lifetime-fmt"
+          mkdir -p "$out"
+          files=(
+            vlib/v/compiler_tests/generic_cross_module_arg_codegen_test.v
+            vlib/v/compiler_tests/borrowed_array_range_reference_test.v
+            vlib/v/gen/c/stmt_test.v
+            cmd/tools/vfmt_test.v
+            vlib/v/flat/source_type_syntax_test.v
+          )
+          status=0
+          for file in "${files[@]}"; do
+            name="$(basename "$file")"
+            git hash-object "$file"
+            ./v fmt -inprocess -verify "$file" > "$out/$name.original.log" 2>&1
+            original=$?
+            cat "$out/$name.original.log"
+            echo "ORIGINAL_FMT $file $original"
+            if [ "$original" -ne 0 ]; then status=1; fi
+            cp "$file" "$out/$name.before"
+            ./v fmt -w "$file" > "$out/$name.write.log" 2>&1
+            write_status=$?
+            cat "$out/$name.write.log"
+            echo "FORMAT_WRITE $file $write_status"
+            if [ "$write_status" -ne 0 ]; then status=1; fi
+            cp "$file" "$out/$name.after"
+            git diff -- "$file" | tee "$out/$name.diff"
+            ./v fmt -inprocess -verify "$file"
+            verify=$?
+            echo "FORMATTED_VERIFY $file $verify"
+            if [ "$verify" -ne 0 ]; then status=1; fi
+            ./v fmt -w "$file" && cmp "$file" "$out/$name.after" || status=1
+          done
+          exit "$status"
+      - name: Semantic checks on formatted files
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          test -x ./v || exit 1
+          status=0
+          for file in vlib/v/compiler_tests/generic_cross_module_arg_codegen_test.v vlib/v/compiler_tests/borrowed_array_range_reference_test.v vlib/v/gen/c/stmt_test.v cmd/tools/vfmt_test.v vlib/v/flat/source_type_syntax_test.v vlib/v/gen/v/gen_test.v; do
+            ./v -silent "$file"
+            result=$?
+            echo "SEMANTIC_TEST $file $result"
+            if [ "$result" -ne 0 ]; then status=1; fi
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: lifetime-fmt-${{ matrix.revision }}
+          path: ${{ runner.temp }}/lifetime-fmt
