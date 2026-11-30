@@ -118,8 +118,10 @@ optimized driver; requests with custom build options still build their own compi
 job builds it once before starting its shards, which each receive a private copy. It also builds
 the modules that nearly every unit test compiles, builtin first, once with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
-and every batch starts from a copy of it. Local runs can select another optimizing C compiler with
-`V3_TEST_PROD_COMPILER_CC`.
+and every batch starts from a copy of it. With `--claims dir` the shards take the batches from one
+list, those with the most tests that start programs first, instead of a fixed part each; a shard
+fails if another one listed other tests, or if nobody took a batch. Local runs can select another
+optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
 
 Changes to shared compiler setup or the bootstrap workflow select all suites in both lanes, even
 when a suite's normal path filter would skip them. Local setup regression checks are
