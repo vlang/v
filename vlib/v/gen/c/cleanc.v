@@ -1131,7 +1131,7 @@ mut:
 	global_linker_sections        map[string]string
 	global_cinit_names            map[string]bool
 	static_c_initializer          bool
-	static_struct_initializer_id  int // node ID + 1; zero outside an aggregate initializer
+	static_struct_initializer_id  int                             // node ID + 1; zero outside an aggregate initializer
 	const_init_depth              int                             // >0 while a const initializer is inlined; see ident_is_local_binding
 	shared_type_names             map[string]SharedTypeInfo       // __shared__ wrapper name -> wrapped type metadata
 	shared_alias_pointer_cache    map[u32]map[string][]types.Type // source spelling -> file/module resolution results
