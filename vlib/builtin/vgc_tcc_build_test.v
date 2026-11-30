@@ -38,7 +38,7 @@ fn main() {
 	println("vgc tcc ok")
 }
 ')!
-	compile := os.exec([@VEXE, '-new-compiler', '-gc', 'vgc', '-cc', tcc, '-no-retry-compilation',
+	compile := os.exec([@VEXE, '-gc', 'vgc', '-cc', tcc, '-no-retry-compilation',
 		'-o', binary, source])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([binary])
