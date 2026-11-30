@@ -66,7 +66,13 @@ fn self_test_shards(files []string, count int) map[string]int {
 	mut groups := map[string][]string{}
 	mut group_keys := []string{}
 	for file in sorted {
-		key := os.dir(file[vroot.len + 1..]).replace('\\', '/') + '\n' + self_test_file_module(file)
+		module_name := self_test_file_module(file)
+		group := if module_name in ['', 'main'] {
+			vtest.test_import_group(os.read_file(file) or { '' })
+		} else {
+			''
+		}
+		key := os.dir(file[vroot.len + 1..]).replace('\\', '/') + '\n' + group + '\n' + module_name
 		if key !in groups {
 			group_keys << key
 		}

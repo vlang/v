@@ -111,9 +111,16 @@ several programs built as one can need far more memory than each alone; over the
 run one by one. With `VTEST_SHOW_CMD=1` the runner names the files of a failed batch and why it
 failed: a batch that fails only together points to a compiler bug or to shared state.
 Batching applies only to plain `v test` runs, without `-stats`, `-b` or `VTEST_RESUME_DIR`.
+A batch compiles the modules that any of its files imports. Test programs that import the
+compiler's modules (`v.types`, `v.gen.c`, ...), which make a program several times larger, are
+batched with each other, and so are those that import `net`, `veb` and the like.
+
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script
 records those, and runs the files of a failing group again one by one only when the list is empty.
+With `VTEST_LIST_UNITS=path`, `v test` runs nothing, and writes to `path` the files that it would
+build into each binary, an empty line between those of two; the script deals these out to its
+shards.
 
 `cmd/tools/test_if_v_test_system_works.v` checks direct and nested test invocations,
 including expected failures. It streams child output to stderr while retaining that output
