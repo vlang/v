@@ -612,13 +612,13 @@ struct CObjectFlagPlan {
 	primary_compiler       string
 	primary_compiler_flags []string
 	common_flags           []string
-	// defer_locked leaves an object that another process or thread is building to a later
-	// call (see prebuild_c_link_objects), instead of waiting for it.
+	// defer_locked leaves an object that another process is building to a later call (see
+	// prebuild_c_link_objects), instead of waiting for it.
 	defer_locked bool
 }
 
 // c_object_cache_busy is the error of compile_cached_c_source_object for an object that
-// someone else builds, with CObjectFlagPlan.defer_locked.
+// another process builds, with CObjectFlagPlan.defer_locked.
 const c_object_cache_busy = 'C object is being built by another process'
 
 fn (plan &CObjectFlagPlan) flags_for_compiler(compiler string) []string {
@@ -671,9 +671,12 @@ mut:
 
 // c_link_object_jobs lists the object files of the link inputs `flags` from `start` on, with
 // the language that `-x` flags give their sources (`language` at `start`), the way the loop of
-// prepare_c_flags_for_link reads them.
+// prepare_c_flags_for_link reads them. An object that is there more than once is listed once:
+// the file locks that keep two builds off one object are the process's, and do not keep two of
+// its threads off it. The loop finds the other mentions in the cache.
 fn c_link_object_jobs(flags []string, start int, language string) []CLinkObjectJob {
 	mut jobs := []CLinkObjectJob{}
+	mut listed := map[string]bool{}
 	mut active_language := language
 	mut i := start
 	for i < flags.len {
@@ -690,7 +693,8 @@ fn c_link_object_jobs(flags []string, start int, language string) []CLinkObjectJ
 		joined_language := c_joined_source_language(clean)
 		if joined_language.len > 0 {
 			active_language = joined_language
-		} else if c_flag_is_object_file(clean) && !os.exists(clean) {
+		} else if c_flag_is_object_file(clean) && !os.exists(clean) && clean !in listed {
+			listed[clean] = true
 			jobs << CLinkObjectJob{
 				index:    i
 				path:     clean
@@ -1944,12 +1948,10 @@ fn ensure_native_object_cache_dir(path string) ! {
 	}
 }
 
-// Keep this file in place: removing a lock file could let another process lock a
-// different inode while a build still owns the original one. The OS releases the
-// lock if the compiler exits unexpectedly. An unusable lock keeps the ordinary
-// atomic publication path available.
-// native_object_cache_lock_is_busy reports whether someone holds the build lock of the object
-// with the manifest at `manifest_path`.
+// native_object_cache_lock_is_busy reports whether another process holds the build lock of the
+// object with the manifest at `manifest_path`. On POSIX systems the lock belongs to the process:
+// this must not be asked about an object that another thread of this one builds, as that would
+// release its lock (c_link_object_jobs lists each object once).
 fn native_object_cache_lock_is_busy(manifest_path string) bool {
 	path := '${manifest_path}.lock'
 	mut file_lock := filelock.new_file(path, mode: .exclusive)
@@ -1962,6 +1964,12 @@ fn native_object_cache_lock_is_busy(manifest_path string) bool {
 	return true
 }
 
+// acquire_native_object_cache_lock waits for the build lock of the object with the manifest at
+// `manifest_path`, and reports whether it had to wait.
+// Keep this file in place: removing a lock file could let another process lock a
+// different inode while a build still owns the original one. The OS releases the
+// lock if the compiler exits unexpectedly. An unusable lock keeps the ordinary
+// atomic publication path available.
 fn acquire_native_object_cache_lock(manifest_path string) (filelock.FileLock, bool) {
 	path := '${manifest_path}.lock'
 	mut file_lock := filelock.new_file(path, mode: .exclusive)

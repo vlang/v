@@ -14,6 +14,14 @@ fn test_c_link_object_jobs_follow_the_language_flags_of_the_link_loop() {
 	assert c_link_object_jobs(flags, 0, '').map(it.language) == ['', 'c++', 'c', 'c']
 }
 
+// Two threads must not build one object: the lock of an object belongs to the process.
+fn test_c_link_object_jobs_list_an_object_once() {
+	flags := ['sub/a.o', 'b.o', '-x', 'c', 'sub/a.o', '-x', 'none', 'b.o', 'c.o']
+	jobs := c_link_object_jobs(flags, 0, '')
+	assert jobs.map(it.path) == ['sub/a.o', 'b.o', 'c.o']
+	assert jobs.map(it.index) == [0, 1, 8]
+}
+
 // A cold build compiles the native objects of its `#flag` lines ahead of the link loop,
 // several at a time, and links what it compiled.
 fn test_cold_build_links_the_objects_that_it_compiles_ahead() ! {

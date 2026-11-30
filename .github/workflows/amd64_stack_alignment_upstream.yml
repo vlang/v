@@ -1,0 +1,79 @@
+name: AMD64 upstream stack alignment verification
+on:
+  pull_request:
+    paths:
+      - .github/workflows/amd64_stack_alignment_upstream.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream-original-lane:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    env:
+      SANITIZER_GITHUB_JOB: sanitize-undefined-gcc
+      SANITIZER_BASE_PACKAGES: postgresql libpq-dev libssl-dev sqlite3 libsqlite3-dev valgrind
+      SANITIZER_GRAPHICS_PACKAGES: libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev libasound2-dev libegl-dev
+      SANITIZER_CLANG_PACKAGES: clang
+      VTEST_FAIL_FAST: 1
+      VFLAGS: -cc gcc -cflags -fno-omit-frame-pointer
+      VJOBS: 2
+      VTEST_SELF_SHARD_INDEX: 1
+      VTEST_SELF_SHARD_COUNT: 4
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_undefined.suppressions
+      VNATIVE_SKIP_LIBC_VV: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 2fdaed1562bc8b8f42a49fa223e6e058dcdd0c97
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: sanitizers
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: true
+      - name: Match original lane and rebuild upstream
+        run: |
+          set -euo pipefail
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          test "$(git rev-parse HEAD)" = 2fdaed1562bc8b8f42a49fa223e6e058dcdd0c97
+          test "$(git hash-object vlib/v/gen/amd64/gen.v)" = 68b9871d4f54be747a40758f7da6154b652db974
+          test "$(git hash-object vlib/v/gen/amd64/asm_test.v)" = e0df385c0b6d910871b98e1967c59a09a26e719d
+          test "$(git hash-object vlib/v/gen/amd64/native_debug_literal_test.v)" = 9e61fae7c4e2fb2df0ed6e26732a804d2cf65ab8
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES
+          gcc --version
+          ldd --version
+          ./v self
+          ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
+          ./v version
+          ./v2 version
+      - name: Upstream generator and C ABI regressions
+        run: |
+          set -euo pipefail
+          ./v -nocache -silent vlib/v/gen/amd64/asm_test.v
+          ./v -silent vlib/v/gen/amd64/c_extern_abi_test.v
+      - name: Original fixture and sanitizer shard
+        run: |
+          set -euo pipefail
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          ./v2 -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -silent vlib/v/gen/amd64/native_debug_literal_test.v
+          ./v2 -cflags -fsanitize=undefined -silent test-self vlib
+      - name: Independent nested global C initializer investigation
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          fixture=vlib/v/checker/tests/globals_run/global_nested_struct_test.vv
+          test "$(git hash-object "$fixture")" = e8017c49a42b11f18f1c6b9b31823d0a5e560057
+          ./v -enable-globals -cc gcc -o "$RUNNER_TEMP/nested-global.c" "$fixture"
+          grep -nE 'main__Foo baz|main__Bar' "$RUNNER_TEMP/nested-global.c" | tail -30
+          ./v -enable-globals -showcc -keepc run "$fixture"
+      - name: Compiler errors suite
+        if: ${{ !cancelled() }}
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Full compiler suite
+        if: ${{ !cancelled() }}
+        run: ./v -silent test vlib/v/

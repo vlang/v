@@ -10,7 +10,7 @@ const ownership_test_directive = '// vtest ownership'
 // compiler_unit_test_own_runner_prefixes are the folders of vlib/v whose tests do not run
 // with the compiler's unit tests (vlib/v/test_all.vsh, the V3 unit tests of compiler_ci):
 // `v test-self` and other jobs run them, or they have runners of their own.
-pub const compiler_unit_test_own_runner_prefixes = [
+const compiler_unit_test_own_runner_prefixes = [
 	'vlib/v/build_constraint/',
 	'vlib/v/checker/tests/',
 	'vlib/v/debug/',
@@ -29,9 +29,11 @@ pub const compiler_unit_test_own_runner_prefixes = [
 // is_compiler_unit_test reports whether the test file at `relative_path`, a path from the root
 // of the V repository with `/` separators, is one of the compiler's unit tests: the tests of
 // the compiler's modules in vlib/v, which vlib/v/test_all.vsh runs (compiler_errors_test.v
-// has a job of its own).
+// has a job of its own). It selects them with this function, so those that `v test-self` leaves
+// out run there. Tests of a backend or an architecture (`x_test.c.v`) are not among them.
 pub fn is_compiler_unit_test(relative_path string) bool {
-	return relative_path.starts_with('vlib/v/') && relative_path != 'vlib/v/compiler_errors_test.v'
+	return relative_path.starts_with('vlib/v/') && relative_path.ends_with('_test.v')
+		&& relative_path != 'vlib/v/compiler_errors_test.v'
 		&& !compiler_unit_test_own_runner_prefixes.any(relative_path.starts_with(it))
 }
 

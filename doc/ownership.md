@@ -340,18 +340,18 @@ Declared types with these names still follow the usual interface checks.
 
 ### Explicit lifetimes
 
-Ownership mode also supports explicit named lifetimes with `^name`.
+Ownership mode also supports explicit named lifetimes with `'name`.
 
-Use `&^a T` for a borrowed reference with an explicit lifetime and `[^a]`
+Use `&'a T` for a borrowed reference with an explicit lifetime and `['a]`
 in generic parameter and argument lists:
 
 ```v ignore
 struct Ignore {}
 
-struct IgnoreMatch[^a] {}
+struct IgnoreMatch['a] {}
 
-fn matched_dir_entry[^a](self &^a Ignore) IgnoreMatch[^a] {
-	return IgnoreMatch[^a]{}
+fn matched_dir_entry['a](self &'a Ignore) IgnoreMatch['a] {
+	return IgnoreMatch['a]{}
 }
 ```
 
@@ -363,17 +363,17 @@ struct Buffer {
 	data []u8
 }
 
-struct Slot[^a] {
-	data &^a []u8
+struct Slot['a] {
+	data &'a []u8
 }
 
-fn (buffer &^a Buffer) slot[^a]() Slot[^a] {
-	return Slot[^a]{
+fn (buffer &'a Buffer) slot['a]() Slot['a] {
+	return Slot['a]{
 		data: &buffer.data
 	}
 }
 
-fn (slot &Slot[^a]) bytes[^a]() &^a []u8 {
+fn (slot &Slot['a]) bytes['a]() &'a []u8 {
 	return slot.data
 }
 
@@ -386,8 +386,9 @@ fn main() {
 }
 ```
 
-`^` is used instead of Rust's `'` because `'` is already used for string and
-character literals in V.
+A lifetime is an apostrophe followed by a name, with no closing apostrophe.
+Single-quoted string literals (such as `'a'` and `'hello'`) and bitwise XOR (`^`)
+keep their existing spelling. The previous `^name` lifetime spelling is replaced.
 
 Multiple immutable borrows are allowed:
 
@@ -570,7 +571,7 @@ fn main() {
 
 ### Borrowed UTF-8 views
 
-`utf8.view(&bytes)` validates a byte array and returns an `utf8.View[^a]` that borrows it, or
+`utf8.view(&bytes)` validates a byte array and returns an `utf8.View['a]` that borrows it, or
 `none` for malformed UTF-8. The bytes are not copied; they may contain zero bytes and need no
 trailing zero. `as_bytes()` returns the borrowed bytes, and `str()` copies them into an owned
 string. Keep the source bytes alive and unchanged while the view is in use.

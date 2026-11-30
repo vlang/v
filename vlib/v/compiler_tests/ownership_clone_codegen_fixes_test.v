@@ -126,23 +126,23 @@ interface Reader {
 	value() int
 }
 
-struct Borrowed[^a] {
-	value &^a int
+struct Borrowed[\'a] {
+	value &\'a int
 }
 
-fn Borrowed.new[^a](value &^a int) Borrowed[^a] {
-	return Borrowed[^a]{
+fn Borrowed.new[\'a](value &\'a int) Borrowed[\'a] {
+	return Borrowed[\'a]{
 		value: value
 	}
 }
 
-fn (borrowed Borrowed[^a]) value[^a]() int {
+fn (borrowed Borrowed[\'a]) value[\'a]() int {
 	return *borrowed.value
 }
 
 struct Searcher {}
 
-fn (searcher Searcher) search[^a](reader &^a Reader) int {
+fn (searcher Searcher) search[\'a](reader &\'a Reader) int {
 	_ = searcher
 	return reader.value()
 }
