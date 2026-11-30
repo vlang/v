@@ -46,17 +46,22 @@ jobs:
           git diff --exit-code -- vlib/v/transform/string_slices.v vlib/v/compiler_tests/string_slice_consumers_test.v
       - name: Original and strengthened regression under GCC and Clang
         run: |
-          test "$(git hash-object vlib/v/compiler_tests/testdata/string_slice_consumers.vv)" = f9e43b7ebd068db5689991cdd9c6723186e2aa68
+          test "$(git hash-object vlib/v/compiler_tests/testdata/string_slice_consumers.vv)" = 7c503e3c3c7a44f252ad5781dfce9e4446075d04
           ./v -cc gcc -silent vlib/v/compiler_tests/string_slice_consumers_test.v
           ./v -cc clang -silent vlib/v/compiler_tests/string_slice_consumers_test.v
       - name: Original direct generated C and runtime
         run: |
           mkdir -p evidence
-          cp vlib/v/compiler_tests/testdata/string_slice_consumers.vv evidence/original.v
+          git show 802cc1fa13559c888287932c4a2045f6ca490321:vlib/v/compiler_tests/testdata/string_slice_consumers.vv > evidence/original.v
+          test "$(git hash-object evidence/original.v)" = f9e43b7ebd068db5689991cdd9c6723186e2aa68
+          cp vlib/v/compiler_tests/testdata/string_slice_consumers.vv evidence/current.v
           for cc in gcc clang; do
             ./v -autofree -nocache -cc "$cc" -o "evidence/$cc.c" evidence/original.v
             ./v -autofree -nocache -cc "$cc" -o "evidence/$cc.bin" evidence/original.v
             "evidence/$cc.bin" ownership
+            ./v -autofree -nocache -cc "$cc" -o "evidence/$cc-current.c" evidence/current.v
+            ./v -autofree -nocache -cc "$cc" -o "evidence/$cc-current.bin" evidence/current.v
+            "evidence/$cc-current.bin" ownership
           done
       - name: Transformer tests
         run: ./v -silent test vlib/v/transform/

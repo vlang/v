@@ -5,7 +5,7 @@ import v.flat
 // Order immediate consumer operands before selecting the slice representation.
 // Autofree retains owning calls. Deferred/spawned calls and explicit ownership
 // cleanup need separate lifetime proofs, so retain their ordinary lowering.
-fn (t &Transformer) immediate_string_slice_context(id flat.NodeId) bool {
+fn (t &Transformer) immediate_string_slice_order_context(id flat.NodeId) bool {
 	$if ownership ? {
 		return false
 	}
@@ -21,6 +21,11 @@ fn (t &Transformer) immediate_string_slice_context(id flat.NodeId) bool {
 		if node.kind in [.fn_decl, .fn_literal, .lambda_expr] { return true }
 	}
 	return false
+}
+
+// Borrowed copy consumers must retain their original autofree exclusion.
+fn (t &Transformer) immediate_string_slice_context(id flat.NodeId) bool {
+	return t.immediate_string_slice_order_context(id) && !t.tc.autofree_enabled()
 }
 
 fn (t &Transformer) immediate_string_slice(id flat.NodeId) ?flat.Node {
@@ -81,7 +86,7 @@ fn (mut t Transformer) lower_immediate_string_slice_comparison(id flat.NodeId, n
 	if !lhs_literal && !rhs_literal { return none }
 	range_id := if lhs_literal { rhs } else { lhs }
 	range := t.immediate_string_slice(range_id) or { return none }
-	if !t.immediate_string_slice_context(id) { return none }
+	if !t.immediate_string_slice_order_context(id) { return none }
 	// A literal has no effects and cannot invalidate the view before string.eq
 	// consumes it. Arbitrary comparison operands keep the snapshot allocation.
 	view := t.lower_immediate_string_slice(range)
@@ -106,7 +111,7 @@ fn (mut t Transformer) lower_immediate_string_slice_write(id flat.NodeId, node f
 		return none
 	}
 	range := t.immediate_string_slice(t.a.child(&node, 1)) or { return none }
-	if !t.immediate_string_slice_context(id)
+	if !t.immediate_string_slice_order_context(id)
 		|| !t.call_resolved_to_method(id, 'strings.Builder.write_string')
 		|| !t.is_known_fn_name('strings.Builder.write_string_borrowed') {
 		return none
