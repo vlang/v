@@ -189,28 +189,33 @@ pub fn (a Money) < (b Money) bool {
 	return a.cmp(b) < 0
 }
 
-// allocate splits an amount into `parts` parts without losing minor units.
-// The remainder is distributed one minor unit at a time to the first parts.
+// allocate splits a rounded amount into `parts` parts without losing minor
+// units: the sum of the allocated minor units always equals the original
+// rounded amount. Every part gets the truncating quotient, and the signed
+// remainder is distributed one minor unit at a time to the first parts,
+// subtracting for negative amounts and adding for positive ones.
 pub fn (a Money) allocate(parts int) ![]Money {
 	if parts <= 0 {
 		return error('money: parts must be positive')
 	}
 	rounded := a.round_to_currency()
 	minor := rounded.minor_units()!
-	mut base := minor / i64(parts)
-	mut rem := minor % i64(parts)
-	if rem < 0 {
-		rem = -rem
-		base = (minor - rem) / i64(parts)
+	base := minor / i64(parts)
+	// `%` takes the sign of the dividend, matching decimal.rem, so
+	// base * parts + rem == minor for both signs.
+	rem := minor % i64(parts)
+	mut n_extra := rem
+	if n_extra < 0 {
+		n_extra = -n_extra
 	}
 	mut result := []Money{cap: parts}
 	for i in 0 .. parts {
 		mut v := base
-		if i64(i) < rem {
-			if minor >= 0 {
-				v += 1
-			} else {
+		if i64(i) < n_extra {
+			if rem < 0 {
 				v -= 1
+			} else {
+				v += 1
 			}
 		}
 		m := from_minor_units(v, a.currency)!
