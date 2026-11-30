@@ -11,6 +11,10 @@ On Unix, `read_char()` returns a `failed to read character` error when input is 
 Unix line input accepts `ÿ` (U+00FF) as a character. Ctrl+W deletes the word to the left of the
 cursor, including on one-character lines, and has no effect on an empty line.
 
+Home and End (or Ctrl+A and Ctrl+E) move to the start and end of the line, and Ctrl or Alt
+(Option on macOS) with Left or Right move by word, for the escape sequences that the common
+terminals send for those keys.
+
 # Usage:
 
 ```v
