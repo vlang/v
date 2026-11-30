@@ -23,6 +23,10 @@ struct Handler {
 	on_value fn (x Wide) u64 = unsafe { nil }
 }
 
+struct CallbackHolder {
+	hook &WideHook = unsafe { nil }
+}
+
 struct Fields {
 mut:
 	small Small
@@ -58,6 +62,19 @@ fn test_backed_enum_through_fn_values() {
 		return u64(x) + offset
 	}
 	assert closure(.high) == 1099511627777
+}
+
+fn test_backed_enum_through_callback_pointer_field() {
+	holder := CallbackHolder{
+		hook: &wide_value
+	}
+	assert holder.hook(.high) == 1099511627776
+
+	callback := WideHook(wide_value)
+	holder = CallbackHolder{
+		hook: &callback
+	}
+	assert holder.hook(.high) == 1099511627776
 }
 
 fn test_flag_enum_through_fn_value() {
