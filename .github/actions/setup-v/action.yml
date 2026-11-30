@@ -1,5 +1,5 @@
 name: 'Setup V'
-description: 'Reuse or build an optimized V compiler without changing test flags'
+description: 'Reuse an optimized V compiler or build V locally without changing test flags'
 
 inputs:
   working-directory:
@@ -14,6 +14,10 @@ inputs:
     description: 'Reuse an optimized compiler for this exact commit and platform'
     required: false
     default: 'true'
+  bootstrap-fallback:
+    description: 'On Unix, stop after two bootstrap stages when a prebuilt compiler is unavailable'
+    required: false
+    default: 'false'
   symlink:
     description: 'Run ./v symlink after building V'
     required: false
@@ -47,6 +51,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         USE_PREBUILT: ${{ inputs.use-prebuilt }}
+        BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback }}
         RUN_DOCTOR: ${{ inputs.doctor }}
         RUN_SYMLINK: ${{ inputs.symlink }}
         RUN_VERSION: ${{ inputs.version }}
@@ -66,6 +71,7 @@ runs:
         validate_bool_input doctor "$RUN_DOCTOR"
         validate_bool_input version "$RUN_VERSION"
         validate_bool_input use-prebuilt "$USE_PREBUILT"
+        validate_bool_input bootstrap-fallback "$BOOTSTRAP_FALLBACK"
 
         platform=$(sh "$GITHUB_ACTION_PATH/../../workflows/prepare_v.sh" --platform)
         sha=$(git rev-parse 'HEAD^{commit}')
@@ -79,12 +85,11 @@ runs:
 
     # Platform producers run independently in CI master. Reusable workflows
     # share this run's available artifacts without a cross-repository token;
-    # missing artifacts fall back to a local optimized compiler build.
+    # missing artifacts fall back to a local build.
     - name: Download the bootstrapped compiler
       id: artifact
       if: inputs.use-prebuilt == 'true' && steps.compiler.outputs.platform != '' && (github.workflow == 'CI master' || github.workflow == 'CI master portability') && steps.compiler.outputs.sha == github.sha
       # A downstream-only rerun can outlive artifact cleanup or retention.
-      # Missing artifacts fall back to an optimized local build.
       continue-on-error: true
       uses: actions/download-artifact@v8
       with:
@@ -121,7 +126,7 @@ runs:
         fi
         echo "path=$prebuilt" >> "$GITHUB_OUTPUT"
 
-    - name: Prepare optimized V (Unix)
+    - name: Prepare V (Unix)
       if: runner.os != 'Windows'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
@@ -129,6 +134,7 @@ runs:
         MAKE_ARGS: ${{ inputs.make-args }}
         V_CI_PREBUILT: ${{ steps.binary.outputs.path }}
         V_CI_SOURCE_BUILD: ${{ steps.binary.outputs.path == '' && '1' || '0' }}
+        V_CI_BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback == 'true' && '1' || '0' }}
         RUN_DOCTOR: ${{ inputs.doctor }}
         RUN_SYMLINK: ${{ inputs.symlink }}
         RUN_VERSION: ${{ inputs.version }}

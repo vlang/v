@@ -145,18 +145,10 @@ jobs:
         with:
           profile: sanitizers
       - uses: ./.github/actions/setup-v
-        if: ${{ matrix.sanitizer != 'memory' }}
         with:
+          # The memory suites build their own optimized compiler after setup.
+          bootstrap-fallback: ${{ matrix.sanitizer == 'memory' }}
           symlink: true
-      - name: Bootstrap V for MemorySanitizer
-        if: ${{ matrix.sanitizer == 'memory' }}
-        env:
-          VFLAGS: ''
-        # The suite builds its own optimized compiler below. Stop bootstrapping
-        # once the compiler from the snapshot has built this checkout.
-        run: |
-          make -j4 BOOTSTRAP_STAGES=2
-          ./v symlink
       - name: V doctor
         if: ${{ matrix.sanitizer != 'memory' || matrix.name == 'memory-clang' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
