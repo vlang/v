@@ -1142,6 +1142,7 @@ mut:
 	needs_thread_type             bool
 	needs_thread_runtime          bool
 	spawn_detached                bool // the spawn being emitted has its handle discarded
+	spawn_coroutine               bool // the detached go being emitted can use Photon
 	spawn_comparable              bool // keep a discarded spawn's handle until its comparison finishes
 	detached_spawn_drop           bool // ownership traversal also joins nested handles and destroys closures
 	spawn_return_type             types.Type = cgen_void_type
@@ -21041,6 +21042,14 @@ fn (mut g FlatGen) preamble() {
 		}
 	}
 	g.thread_signal_stack_runtime()
+	if 'is_coroutine' in g.compile_defines {
+		g.writeln('bool __v_photon_active(void);')
+		g.writeln('bool __v_photon_try_spawn(__v_thread_start_fn start, void* arg);')
+		g.writeln('static inline __v_thread __v_coroutine_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
+		g.writeln('	if (!__v_photon_try_spawn(start, arg)) return __v_thread_spawn_detached(start, arg, cleanup);')
+		g.writeln('	return (__v_thread){0};')
+		g.writeln('}')
+	}
 	g.write_arch_macros()
 	g.panic_recovery_preamble()
 	g.writeln('')
@@ -21579,7 +21588,12 @@ fn (mut g FlatGen) thread_signal_stack_runtime() {
 		return
 	}
 	g.emit_c_runtime_declarations(['v_thread_signal_stack_enter', 'v_thread_signal_stack_leave'])
-	g.writeln('#define __v_thread_signal_stack_enter(stack_top) v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE)')
+	if 'is_coroutine' in g.compile_defines {
+		// A coroutine shares its native thread's signal stack.
+		g.writeln('#define __v_thread_signal_stack_enter(stack_top) (__v_photon_active() ? NULL : v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE))')
+	} else {
+		g.writeln('#define __v_thread_signal_stack_enter(stack_top) v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE)')
+	}
 	g.writeln('#define __v_thread_signal_stack_leave(alt_stack) v_thread_signal_stack_leave(alt_stack)')
 }
 
