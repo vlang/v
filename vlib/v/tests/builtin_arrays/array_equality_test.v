@@ -1,3 +1,5 @@
+import math
+
 struct Tester {
 	b bool
 	i int
@@ -90,4 +92,21 @@ fn test_array_of_alias_equality() {
 	literals = Literal('hello').concat(Literal('World'))
 	println(literals)
 	assert literals == Literals([Literal('hello'), Literal('World')])
+}
+
+fn test_float_array_equality_uses_element_values() {
+	negative_f32 := [math.f32_from_bits(0x80000000), f32(1)]
+	positive_f32 := [f32(0), f32(1)]
+	assert negative_f32 == positive_f32
+
+	negative_f64 := [math.copysign(0, -1), 1.0]
+	positive_f64 := [0.0, 1.0]
+	assert negative_f64 == positive_f64
+	assert negative_f64.equals(positive_f64)
+	assert negative_f64 != [0.0, 2.0]
+	assert negative_f64 != [0.0]
+	assert [negative_f64] == [positive_f64]
+
+	unordered := [math.nan()]
+	assert unordered != unordered.clone()
 }

@@ -4017,9 +4017,12 @@ fn (t &Transformer) array_elem_needs_element_eq(elem_type_id u32) bool {
 	if t.membership_type_is_pointer(elem_type_id) {
 		return false
 	}
-	clean_source_id_6 := t.membership_container_type(elem_type_id)
-
-	return clean_source_id_6 != flat.source_type_string && t.type_needs_semantic_eq(clean_source_id_6)
+	clean := t.membership_container_type(elem_type_id)
+	// Signed zeros compare equal even though their representations differ.
+	if clean in [flat.source_type_f32, flat.source_type_f64] {
+		return true
+	}
+	return clean != flat.source_type_string && t.type_needs_semantic_eq(clean)
 }
 
 fn (t &Transformer) map_value_needs_element_eq(value_type_id u32) bool {
