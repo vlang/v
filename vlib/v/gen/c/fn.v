@@ -17134,7 +17134,8 @@ fn (g &FlatGen) is_flag_enum_method(fn_node &flat.Node) bool {
 		return false
 	}
 	base_type := g.tc.resolve_type(g.a.child(fn_node, 0))
-	clean := types.unwrap_pointer(base_type)
+	// An alias of a flag enum has the methods of the enum.
+	clean := types.unalias_type(types.unwrap_pointer(base_type))
 	if clean is types.Enum {
 		return clean.is_flag || clean.source_type_id() in g.tc.flag_enums
 	} else if clean is types.Primitive {

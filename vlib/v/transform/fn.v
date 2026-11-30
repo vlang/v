@@ -11801,7 +11801,8 @@ fn (t &Transformer) resolve_flag_enum_type_name(typ_id u32) ?u32 {
 	clean_id := t.trim_pointer_type(typ_id)
 	if clean_id == 0 { return none }
 	if !isnil(t.tc) {
-		parsed := t.tc.parse_type(clean_id)
+		// An alias of a flag enum, like `type Mods = core.Mods`, has the methods of the enum.
+		parsed := types.unalias_type(t.tc.parse_type(clean_id))
 		if parsed is types.Enum {
 			if parsed.is_flag {
 				return parsed.source_type_id()
@@ -11898,11 +11899,9 @@ fn (mut t Transformer) try_lower_flag_enum_stmt(call_id flat.NodeId) ?flat.NodeI
 		return none
 	}
 	base_type_source_id := t.node_type(base_id)
-
-	if !t.is_flag_enum_type(base_type_source_id) {
-		return none
-	}
-	if fn_node.value == 'set_all' && t.flag_enum_has_backing_type(base_type_source_id) {
+	// The enum itself, also for a receiver whose type is an alias of it.
+	flag_type_source_id := t.resolve_flag_enum_type_name(base_type_source_id) or { return none }
+	if fn_node.value == 'set_all' && t.flag_enum_has_backing_type(flag_type_source_id) {
 		return none
 	}
 	base := t.stable_expr_for_reuse(base_id)
@@ -11920,7 +11919,7 @@ fn (mut t Transformer) try_lower_flag_enum_stmt(call_id flat.NodeId) ?flat.NodeI
 			return t.make_assign_op(base, arg, .xor_assign)
 		}
 		'set_all' {
-			mask := t.flag_enum_mask_for_type(base_type_source_id)
+			mask := t.flag_enum_mask_for_type(flag_type_source_id)
 			return t.make_assign(base, t.make_int_literal_typed(mask.str(), base_type_source_id))
 		}
 		'clear_all' {
