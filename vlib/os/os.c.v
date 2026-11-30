@@ -753,7 +753,17 @@ pub fn is_readable(path string) bool {
 pub fn rm(path string) ! {
 	$if !freestanding && !syscalls {
 		$if vlibc ? {
+			// C.remove() unlinks both files and empty directories; try both.
+			// unlinkat(..., 0) reports EISDIR for an empty directory, so fall
+			// back to rmdir, just like the freestanding/syscalls branch below.
 			e := vlibc_unlink(path)
+			if e == .eisdir {
+				e2 := vlibc_rmdir(path)
+				if e2 != .enoerror {
+					return error_with_code('rm failed: ${e2}', int(e2))
+				}
+				return
+			}
 			if e != .enoerror {
 				return error_with_code('rm failed: ${e}', int(e))
 			}
