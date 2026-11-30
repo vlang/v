@@ -389,7 +389,7 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace('v3-c-link-plan-v5', 'v3-c-link-plan-v4'))!
+	os.write_file(manifest, payload.replace('v3-c-link-plan-v7', 'v3-c-link-plan-v6'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!
@@ -404,15 +404,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	}
 	object := os.join_path(root, 'real.o')
 	os.write_file(object, 'existing object input')!
-	compiler := os.join_path(root, 'nonexistent-compiler')
+	compiler := os.find_abs_path_of_executable('cc') or { 'missing-compiler' }
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
-	// Seed the identity so this existing-object test needs no external compiler.
-	mut stats := CObjectCacheStats{
-		compiler_versions: {
-			compiler: 'fixture compiler identity'
-		}
-	}
+	assert !v3_c_link_plan_has_overrides(flags)
+	assert v3_c_link_plan_has_overrides(['-x', 'c++', object])
+	mut stats := CObjectCacheStats{}
 	target := pref.host_target()
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
 	object_flags := CObjectFlagPlan{
@@ -431,9 +428,53 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	assert stats.direct_objects == 1
 	assert stats.dependency_scans == 0
 	assert stats.temporary_objects.len == 0
-	plan := valid_c_link_plan(manifest, mut stats) or { panic('invalid mixed-input manifest') }
-	assert plan.flags == flags
-	assert plan.requests == 1
+	if v3_native_compiler_cacheable(compiler) {
+		plan := valid_c_link_plan(manifest, mut stats) or { panic('invalid mixed-input manifest') }
+		assert plan.flags == flags
+		assert plan.requests == 1
+	} else {
+		assert !os.exists(manifest)
+	}
+}
+
+fn test_shared_native_link_objects_outlive_the_producing_session() {
+	$if windows {
+		return
+	}
+	compiler := os.find_abs_path_of_executable('cc') or { return }
+	old_vtmp := os.getenv_opt('VTMP')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'shared_link_inputs_${os.getpid()}')
+	cache_dir := os.join_path(root, 'shared')
+	first := os.join_path(root, 'first')
+	second := os.join_path(root, 'second')
+	defer {
+		if value := old_vtmp {
+			os.setenv('VTMP', value, true)
+		} else {
+			os.unsetenv('VTMP')
+		}
+		os.rmdir_all(root) or { panic(err) }
+	}
+	os.mkdir_all(cache_dir)!
+	for session in [first, second] {
+		os.mkdir(session)!
+		os.symlink(cache_dir, os.join_path(session, 'v3_thirdparty_objs'))!
+	}
+	os.write_file(os.join_path(root, 'helper.c'), 'int helper(void) { return 42; }\n')!
+	flags := [os.join_path(root, 'helper.o')]
+	target := pref.host_target()
+	os.setenv('VTMP', first, true)
+	mut cold := CObjectCacheStats{}
+	produced := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+		compiler, false, root, mut cold)!
+	os.setenv('VTMP', second, true)
+	mut warm := CObjectCacheStats{}
+	reused := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+		compiler, false, root, mut warm)!
+	assert reused == produced
+	assert warm.dependency_scans == 0
+	os.rm(os.join_path(first, 'v3_thirdparty_objs'))!
+	assert os.is_file(reused[0]), reused[0]
 }
 
 fn test_c_source_language_flags_preserve_filename_case_and_explicit_languages() {
@@ -504,6 +545,7 @@ fn test_mingw_links_its_own_runtime_statically_after_the_program_libraries() {
 			// The driver adds winpthread and the other runtime libraries after the last
 			// argument, where they come from static archives.
 			assert args.last() == '-Wl,-Bstatic', c_compiler
+			assert ('-Wl,--export-all-symbols' in args) == is_shared, c_compiler
 			assert args.index('-lws2_32') < args.index('-Wl,-Bstatic')
 			assert args.index('-lmylib') < args.index('-Wl,-Bstatic')
 		}
