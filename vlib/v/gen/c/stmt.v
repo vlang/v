@@ -7092,7 +7092,7 @@ fn (g &FlatGen) option_c_name_for_base(base &types.Type) string {
 	if base is types.Void {
 		return '__v_option'
 	}
-	inner_ct := g.tc.c_type(base)
+	inner_ct := g.enum_pointer_c_type(base) or { g.tc.c_type(base) }
 	if inner_ct == 'int' {
 		return '__v_option'
 	}
