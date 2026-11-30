@@ -664,7 +664,9 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id flat.Node
 	if (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
 		return none
 	}
-	type_args := t.generic_call_type_args(node)
+	// The checker resolved the index as a method value. The selector alone can
+	// still have a cached indexable type from a method parameter.
+	type_args := t.generic_index_type_args(node)
 	if type_args.len == 0 || t.type_args_have_enclosing_generic_param(id, type_args) {
 		return none
 	}
@@ -7701,12 +7703,12 @@ fn (mut t Transformer) clear_resolved_call(id flat.NodeId) {
 		return
 	}
 	idx := int(id)
-	if t.tc.parallel_check_sparse && idx >= t.tc.resolved_call_names.len {
-		t.tc.sparse_resolved_call_names.delete(idx)
+	if t.tc.parallel_check_sparse && idx >= t.tc.resolved_calls.len {
+		t.tc.sparse_resolved_calls.delete(idx)
 		return
 	}
-	if idx >= 0 && idx < t.tc.resolved_call_names.len {
-		t.tc.resolved_call_names[idx] = unsafe { nil }
+	if idx >= 0 && idx < t.tc.resolved_calls.len {
+		t.tc.resolved_calls[idx] = 0
 		t.tc.resolved_call_set[idx] = false
 	}
 }
@@ -8685,15 +8687,6 @@ fn (t &Transformer) generic_receiver_decl_matches_type(base_type_id u32, decl Ge
 		// Receiver short names are not unique across modules. Once both sides can
 		// be resolved, do not let `json2.Decoder` match `decoder2.Decoder` merely
 		// because both declarations are named `Decoder`.
-		return false
-	}
-	// The types of the program are not qualified, those of modules are: a method that
-	// the program declares does not take a module's type of the same short name, as
-	// json2's `Decoder` for the program's `Decoder`. (Normalized while the transform is in
-	// json2's code, the program's `Decoder` reads as json2's.)
-	if decl.module in ['', 'main'] && flat.source_type_shape(qualified_call_base).has(.dotted)
-		&& !flat.source_type_shape(decl_receiver).has(.dotted)
-		&& flat.source_type_name(flat.source_type_syntax(qualified_call_base).qualifier()) != 'main' {
 		return false
 	}
 	mut call_receivers := []u32{}
@@ -10851,6 +10844,23 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id flat.NodeId) u32 {
 	if view_type := mut_optional_arg_view_type(node) {
 		// The `&?&T` built for a `mut a ?T` parameter: `T` is the payload's type.
 		return view_type
+	}
+	if t.scans_parsed_tree && t.cloning_generic_fn_depth == 0 && !isnil(t.tc) {
+		// A tree that was not lowered still has `s` here, where a build has the
+		// variant: only the checker knows what `is` or a `match` arm narrowed it to.
+		// It records that for `s` itself, not for `(s)`.
+		// The enclosing blocks do not tell every narrowing (an `!is` guard that
+		// returns, a captured value): the checker recorded those at the call.
+		operand := t.unwrap_parens(id)
+		mut narrowed := t.tc.smartcast_type_name(operand)
+		if narrowed == 0 {
+			narrowed = t.tc.smartcast_call_operand_type_name(operand)
+		}
+		if generic_inference_arg_type_usable(narrowed)
+			&& !t.generic_arg_is_unresolved(t.normalize_type_alias(narrowed)) {
+			return t.generic_inference_argument_type(narrowed, t.node_module_or(int(id),
+				t.cur_module))
+		}
 	}
 	if node.kind == .string_literal
 		&& !(node.children_count == 1 && node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new']) {
@@ -14216,18 +14226,19 @@ fn (mut t Transformer) copy_cloned_resolution(src_id flat.NodeId, dst_id flat.No
 
 fn (mut t Transformer) copy_cloned_resolution_forked(src_idx int, dst_idx int) {
 	mut overlay := t.tc.fork_overlay
-	mut call_name := if src_idx >= overlay.base_node_count {
-		overlay.resolved_call_names[src_idx] or { '' }
+	mut call_sym := if src_idx >= overlay.base_node_count {
+		overlay.resolved_calls[src_idx] or { types.SymbolId(0) }
 	} else {
-		''
+		types.SymbolId(0)
 	}
-	if call_name.len == 0 && src_idx < t.tc.resolved_call_set.len && t.tc.resolved_call_set[src_idx] {
-		call_name = t.tc.resolved_call_names[src_idx].value
+	if call_sym == 0 && src_idx < t.tc.resolved_call_set.len && t.tc.resolved_call_set[src_idx] {
+		call_sym = t.tc.resolved_calls[src_idx]
 	}
+	call_name := flat.source_type_name(call_sym)
 	if call_name.len > 0 && !t.cloned_call_has_exact_generic_callee(dst_idx)
 		&& (!t.resolved_call_is_generic_fn(call_name)
 			|| t.tc.c_backed_alias_method_name(call_name)) {
-		overlay.resolved_call_names[dst_idx] = call_name
+		overlay.resolved_calls[dst_idx] = call_sym
 	}
 	mut fn_value := if src_idx >= overlay.base_node_count {
 		overlay.resolved_fn_values[src_idx] or { '' }
