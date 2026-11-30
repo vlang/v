@@ -1,0 +1,81 @@
+name: String slice evaluation order diagnostic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/autofree_slice_order_diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - 2fdaed1562bc8b8f42a49fa223e6e058dcdd0c97
+          - 802cc1fa13559c888287932c4a2045f6ca490321
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+      - name: Build exact compiler
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git hash-object vlib/v/compiler_tests/string_slice_consumers_test.v)" = 864ddd4c455095bb7869e8baf4bc8532f797e08d
+          test "$(git hash-object vlib/v/compiler_tests/testdata/string_slice_consumers.vv)" = f9e43b7ebd068db5689991cdd9c6723186e2aa68
+          make -j2
+          ./v self
+          ./v version
+          gcc --version
+          clang --version
+      - name: Original fixture and independent generated-C replay
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p evidence
+          cp vlib/v/compiler_tests/testdata/string_slice_consumers.vv evidence/original.v
+          overall=0
+          for cc in gcc clang; do
+            ./v -cc "$cc" -silent vlib/v/compiler_tests/string_slice_consumers_test.v >"evidence/original-$cc.log" 2>&1
+            status=$?
+            echo "ORIGINAL_$cc=$status"
+            cat "evidence/original-$cc.log"
+            if [ "$status" -ne 0 ]; then overall=1; fi
+            for mode in default prod autofree; do
+              flags=()
+              arg=()
+              if [ "$mode" != default ]; then flags+=("-$mode"); fi
+              if [ "$mode" = autofree ]; then arg+=(ownership); fi
+              stem="evidence/$cc-$mode"
+              ./v -nocache -no-retry-compilation -cc "$cc" "${flags[@]}" -o "$stem.c" evidence/original.v >"$stem.codegen.log" 2>&1
+              status=$?
+              echo "CODEGEN_$cc-$mode=$status"
+              if [ "$status" -ne 0 ]; then overall=1; cat "$stem.codegen.log"; continue; fi
+              python3 - "$stem.c" <<'PY'
+          import re, sys
+          source = open(sys.argv[1]).read()
+          for name in ('ordered_equal','ordered_write','guarded_equal','guarded_or','snapshot_header'):
+              matches = list(re.finditer(r'^.*\bmain__'+name+r'\([^\n]*\)\s*\{', source, re.M))
+              for m in matches:
+                  end = source.find('\n}', m.end())
+                  print(source[m.start():end+2])
+          PY
+              ./v -nocache -no-retry-compilation -cc "$cc" "${flags[@]}" -o "$stem.bin" evidence/original.v >"$stem.build.log" 2>&1
+              status=$?
+              echo "BUILD_$cc-$mode=$status"
+              if [ "$status" -ne 0 ]; then overall=1; cat "$stem.build.log"; continue; fi
+              "$stem.bin" "${arg[@]}" >"$stem.run.log" 2>&1
+              status=$?
+              echo "RUN_$cc-$mode=$status"
+              cat "$stem.run.log"
+              if [ "$status" -ne 0 ] || [ "$(cat "$stem.run.log")" != ok ]; then overall=1; fi
+            done
+          done
+          exit "$overall"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slice-order-${{ matrix.revision }}
+          path: evidence/
