@@ -42,7 +42,8 @@ jobs:
       fail-fast: false
       matrix:
         # Distribute the same test corpus across runners.
-        name: [undefined-clang, undefined-gcc, address-gcc, memory-clang-compiler]
+        name:
+          [undefined-clang, undefined-gcc, address-gcc, memory-clang-compiler]
         shard: [0, 1, 2, 3]
         include:
           - name: undefined-clang
@@ -144,8 +145,18 @@ jobs:
         with:
           profile: sanitizers
       - uses: ./.github/actions/setup-v
+        if: ${{ matrix.sanitizer != 'memory' }}
         with:
           symlink: true
+      - name: Bootstrap V for MemorySanitizer
+        if: ${{ matrix.sanitizer == 'memory' }}
+        env:
+          VFLAGS: ''
+        # The suite builds its own optimized compiler below. Stop bootstrapping
+        # once the compiler from the snapshot has built this checkout.
+        run: |
+          make -j4 BOOTSTRAP_STAGES=2
+          ./v symlink
       - name: V doctor
         if: ${{ matrix.sanitizer != 'memory' || matrix.name == 'memory-clang' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
@@ -233,6 +244,9 @@ jobs:
         run: GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
       - name: Build examples (V compiled with -fsanitize=memory)
         if: ${{ matrix.name == 'memory-clang-examples' }}
+        env:
+          # These compile-only tasks can use all four runner CPUs.
+          VJOBS: '4'
         run: GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples
 
   sanitize-address-msvc:

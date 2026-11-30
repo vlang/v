@@ -64,6 +64,10 @@ vet for every input in `test-cleancode`, exhausting the bootstrap timeout. The c
 helper also sets a short `VTMP` path for nested compiler objects. Bootstrap retains
 the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
 
+`CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
+that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
+of the tools, sanitizer and other suites. If it fails, each of them builds its own.
+
 Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
 uses these artifacts within the same workflow run and verifies their checksum,
@@ -106,7 +110,7 @@ The dedicated Termux test workflow still builds from source.
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
 riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
 the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
-itself, which `make` ends with elsewhere, takes ten minutes there), then compile that C on the x86
+itself, which `make` ends with otherwise, takes ten minutes there), then compile that C on the x86
 host with Ubuntu's cross gcc (the same gcc and glibc releases as the container): a native
 `gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update, prebuilt-release and
 compiler-under-test checks retain their specific build recipes; ordinary tests use the optimized
@@ -381,6 +385,10 @@ these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer uses the explicit dependency install rather than the shared
 sanitizer apt cache, whose key does not distinguish Ubuntu versions.
+
+MemorySanitizer jobs use `make BOOTSTRAP_STAGES=2` before building their optimized
+compiler. The compiler tests use four shards with two workers each. The separate
+example build uses four workers on its runner.
 
 The `memory-clang` self-test job builds a pinned libpq with MemorySanitizer, including its
 bundled support objects. The distribution library is not instrumented and can leave sanitizer

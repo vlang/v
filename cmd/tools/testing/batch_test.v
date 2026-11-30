@@ -445,6 +445,10 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 		paths << path
 	}
 	batch := '${paths[2]}\n${paths[3]}'
+	// Many tests that start programs take longer than a batch of two such files.
+	many := os.join_path(root, 'many_test.v')
+	os.write_file(many, 'fn test_b() {\n\t_ = os.execute(@VEXE)\n}\n'.repeat(9))!
+	assert test_units_longest_first([batch, paths[1], many]) == [many, batch, paths[1]]
 	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6]]) == [
 		paths[5],
 		batch,
@@ -453,6 +457,100 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 		paths[4],
 		paths[6],
 	]
+}
+
+// Two files with many tests that start programs run at the same time, in binaries of their own,
+// but for the tests of a module, which would be compiled once more.
+fn test_units_batch_one_long_file_at_most() ! {
+	root := batch_test_root('long')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	many := []string{len: test_batch_long_tests, init: 'fn test_NAME_${index}() {\n\t_ = os.execute(@VEXE)\n}\n'}.join('')
+	files := {
+		'a_test.v': many.replace('NAME', 'a')
+		'b_test.v': many.replace('NAME', 'b')
+		'c_test.v': 'fn test_c() {\n\t_ = os.execute(@VEXE)\n}\n'
+		'd_test.v': many.replace('NAME', 'd').replace('os.execute(@VEXE)', '1')
+		'e_test.v': "fn test_e() {\n\t_ = os.execute(@VEXE + os.join_path('v', 'v.v'))\n}\n"
+		'm_test.v': 'module m\n' + many.replace('NAME', 'm')
+		'n_test.v': 'module m\n' + many.replace('NAME', 'n')
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['macos'], [])
+	}
+	assert ts.test_units(paths) == [[paths[0], paths[2], paths[3]].join('\n'), paths[1], paths[4],
+		'${paths[5]}\n${paths[6]}']
+	// A file that builds the compiler starts before one with a few more tests.
+	assert test_units_longest_first([paths[2], paths[0], paths[4]]) == [paths[4], paths[0], paths[2]]
+}
+
+// A file with `global` in its path is compiled with `-enable-globals`, apart from the others
+// unless the session passes that for all files.
+fn test_units_keep_global_files_apart_only_without_enable_globals() ! {
+	root := batch_test_root('paths')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	mut paths := []string{}
+	for name in ['a_test.v', 'b_global_test.v', 'c_test.v'] {
+		path := os.join_path(root, name)
+		os.write_file(path, 'fn test_${name[0].ascii_str()}() {}\n')!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['macos'], [])
+	}
+	assert ts.test_units(paths) == ['${paths[0]}\n${paths[2]}', paths[1]]
+	ts.vargs = '-gc none -enable-globals'
+	assert ts.test_units(paths) == [paths.join('\n')]
+}
+
+// Tests that import the compiler's modules, or the network ones, share their binaries with
+// each other: a batch compiles the modules of all its files.
+fn test_units_batch_tests_by_the_large_modules_they_import() ! {
+	root := batch_test_root('imports')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	files := {
+		'a_test.v': 'import os\n\nfn test_a() {\n\tassert os.getpid() > 0\n}\n'
+		'b_test.v': 'import v.types\n\nfn test_b() {\n\t_ := types.Type(types.void_)\n}\n'
+		'c_test.v': 'import net.http\n\nfn test_c() {\n\t_ := http.Request{}\n}\n'
+		'd_test.v': 'fn test_d() {}\n'
+		'e_test.v': 'import v.parser\n\nfn test_e() {\n\t_ := parser.Parser{}\n}\n'
+		'f_test.v': 'import veb\n\nfn test_f() {\n\t_ := veb.RawHtml("")\n}\n'
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['macos'], [])
+	}
+	assert ts.test_units(paths) == ['${paths[0]}\n${paths[3]}', '${paths[1]}\n${paths[4]}',
+		'${paths[2]}\n${paths[5]}']
+	// VTEST_LIST_UNITS: a line for each file, and an empty one after each unit but the last.
+	list := os.join_path(root, 'units.txt')
+	ts.write_units(list, [paths[0], paths[1], paths[3]])!
+	assert os.read_file(list)! == '${paths[0]}\n${paths[3]}\n\n${paths[1]}\n'
 }
 
 // The compiler renames a constant at the top level of two files of a batch; a constant

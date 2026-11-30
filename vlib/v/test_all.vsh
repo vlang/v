@@ -391,9 +391,7 @@ fn run_v3_unit_tests(cfg Config) {
 			}
 			// `v test` builds test files of one directory into shared binaries
 			// (cmd/tools/testing/batch.v); it needs the files of the directory together.
-			mut args := [cfg.vexe, '-gc', 'none', '-path', cfg.vlib_dir, '-enable-globals', '-silent',
-				'test']
-			args << group
+			args := unit_test_args(cfg, group)
 			println('> ${args.join(' ')}')
 			// The runner lists the files that failed; a failed batch already ran its files one
 			// by one, so the list names them exactly.
@@ -531,17 +529,60 @@ fn unit_test_chunks_of_shard(cfg Config) [][]string {
 	enabled := enabled_unit_tests(cfg, os.walk_ext(cfg.script_dir, '_test.v').sorted())
 	// With claims, each shard goes through all of the tests and runs those that it claims.
 	shard := if cfg.claims == '' { cfg.shard } else { UnitShard{} }
-	return unit_shard_chunks(enabled, shard)
+	if units := unit_test_units(cfg, enabled) {
+		return unit_shard_chunks(units, shard)
+	}
+	return unit_shard_chunks(unit_test_chunks(enabled), shard)
 }
 
-// unit_shard_chunks deals the sorted `paths` out to `shard.count` shards and returns the ones
-// of `shard.index`, in chunks (see unit_test_chunks). `v test` builds the tests of one module
-// in one folder into shared binaries, compiling the module once for each: the paths are dealt
-// in chunks of such tests, in turn, so that neighbouring chunks, which tend to be alike in
-// cost, land in different shards, and a batch is not split over the shards. Every path lands
-// in exactly one shard.
-fn unit_shard_chunks(paths []string, shard UnitShard) [][]string {
-	chunks := unit_test_chunks(paths)
+// unit_test_args returns the command that runs the unit tests `paths`.
+fn unit_test_args(cfg Config, paths []string) []string {
+	mut args := [cfg.vexe, '-gc', 'none', '-path', cfg.vlib_dir, '-enable-globals', '-silent',
+		'test']
+	args << paths
+	return args
+}
+
+// unit_test_units returns the files that `v test` would build into each test binary, if it ran
+// all of `paths` at once: it finds more files that fit together among all those of a folder
+// than in the slices of unit_test_chunks. It returns none when `v test` did not list all of
+// them, as on Windows, whose command lines are too short for so many paths.
+fn unit_test_units(cfg Config, paths []string) ?[][]string {
+	list := temp_path(cfg, 'unit_test_units.txt')
+	os.rm(list) or {}
+	os.setenv('VTEST_LIST_UNITS', list, true)
+	defer {
+		os.unsetenv('VTEST_LIST_UNITS')
+		os.rm(list) or {}
+	}
+	result := os.exec(unit_test_args(cfg, paths))
+	if result.exit_code != 0 {
+		return none
+	}
+	text := os.read_file(list) or { return none }
+	units := parse_unit_test_units(text)
+	mut listed := []string{}
+	for unit in units {
+		listed << unit
+	}
+	if listed.sorted() != paths.sorted() {
+		note(cfg, '  `v test` did not list the unit tests it was given; not using its batches')
+		return none
+	}
+	return units
+}
+
+// parse_unit_test_units reads the units that `v test` lists with VTEST_LIST_UNITS.
+fn parse_unit_test_units(text string) [][]string {
+	return text.split('\n\n').map(it.split_into_lines().filter(it != '')).filter(it.len > 0)
+}
+
+// unit_shard_chunks deals `chunks` out to `shard.count` shards and returns the ones of
+// `shard.index`. `v test` builds the tests of one module in one folder into shared binaries,
+// compiling the module once for each: the tests are dealt in chunks of such tests, in turn, so
+// that neighbouring chunks, which tend to be alike in cost, land in different shards, and a
+// batch is not split over the shards. Every chunk lands in exactly one shard.
+fn unit_shard_chunks(chunks [][]string, shard UnitShard) [][]string {
 	mut dealt := [][]string{cap: chunks.len / shard.count + 1}
 	for i := shard.index - 1; i < chunks.len; i += shard.count {
 		dealt << chunks[i]
@@ -549,10 +590,10 @@ fn unit_shard_chunks(paths []string, shard UnitShard) [][]string {
 	return dealt
 }
 
-// unit_shard_files is unit_shard_chunks, as one list of paths.
+// unit_shard_files is unit_shard_chunks of the unit_test_chunks of `paths`, as one list.
 fn unit_shard_files(paths []string, shard UnitShard) []string {
 	mut files := []string{}
-	for chunk in unit_shard_chunks(paths, shard) {
+	for chunk in unit_shard_chunks(unit_test_chunks(paths), shard) {
 		files << chunk
 	}
 	return files
@@ -575,13 +616,21 @@ fn unit_test_chunks(paths []string) [][]string {
 		mut by_module := map[string][]string{}
 		for path in paths[start..end] {
 			module_name := unit_test_module(path)
-			if module_name !in by_module {
-				modules << module_name
+			// Programs that import large modules share their binaries with each other.
+			imports := if module_name in ['', 'main'] {
+				vtest.test_import_group(os.read_file(path) or { '' })
+			} else {
+				''
 			}
-			by_module[module_name] << path
+			key := '${imports}\n${module_name}'
+			if key !in by_module {
+				modules << key
+			}
+			by_module[key] << path
 		}
-		for module_name in modules {
-			group := by_module[module_name]
+		for key in modules {
+			group := by_module[key]
+			module_name := key.all_after('\n')
 			chunk_size := if module_name in ['', 'main'] {
 				unit_test_batch_size
 			} else {
@@ -643,15 +692,23 @@ fn unit_test_windows(chunks [][]string) [][]string {
 const unit_test_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
 	'os.new_process(', 'os.execvp(']
 
-// unit_windows_heaviest_first orders `windows` by the number of their files that start other
-// programs, windows with equal numbers in their order. Windows differ by minutes; the shards
-// that claim them end at about the same time when the long ones are taken first.
+// A unit test that mentions one of these builds the compiler.
+const unit_test_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+
+// unit_windows_heaviest_first orders `windows` by the number of tests in their files that start
+// other programs, windows with equal numbers in their order. Windows differ by minutes; the
+// shards that claim them end at about the same time when the long ones are taken first.
 fn unit_windows_heaviest_first(windows [][]string) [][]string {
 	mut weights := []int{len: windows.len}
 	for i, window in windows {
 		for path in window {
 			source := os.read_file(path) or { continue }
-			weights[i] += if unit_test_program_markers.any(source.contains(it)) { 20 } else { 1 }
+			weights[i] += if unit_test_program_markers.any(source.contains(it)) {
+				5 + 3 * source.count('\nfn test_') +
+					if unit_test_compiler_build_markers.any(source.contains(it)) { 150 } else { 0 }
+			} else {
+				1
+			}
 		}
 	}
 	mut order := []int{len: windows.len, init: index}
@@ -753,6 +810,12 @@ fn self_check_unit_shards() {
 	assert unit_shard_files(paths, UnitShard{ index: 1, count: 3 }) == first_shard
 	assert unit_shard_files(paths, UnitShard{}) == paths
 	assert unit_test_windows(unit_test_chunks(paths)).map(it.len) == [16, 7]
+	assert parse_unit_test_units('') == []
+	assert parse_unit_test_units('a\nb\n\nc\n') == [['a', 'b'], ['c']]
+	assert unit_shard_chunks([['a', 'b'], ['c'], ['d']], UnitShard{ index: 1, count: 2 }) == [
+		['a', 'b'],
+		['d'],
+	]
 }
 
 fn shard_label(shard UnitShard) string {

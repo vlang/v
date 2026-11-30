@@ -6,6 +6,7 @@ import runtime
 import benchmark
 import sync.pool
 import v.cmdexec
+import v.util.vtest
 
 // Most of the time of a module's internal test (a `_test.v` file that declares the
 // module it tests) is the compilation of the whole module, and a small `main` test
@@ -29,6 +30,11 @@ const default_test_module_batch_size = 32
 const test_batch_memory_limit_env = 'VTEST_BATCH_MEMORY_LIMIT'
 const default_test_batch_memory_limit_mib = 4096
 
+// With VTEST_LIST_UNITS=path, `v test` only writes there what it would run: a line for each
+// file, and an empty line between those of two units, the files that it builds into one binary.
+// vlib/v/test_all.vsh deals the units out to several runners.
+const test_list_units_env = 'VTEST_LIST_UNITS'
+
 // A file that uses one of these is run on its own: test directives configure one
 // file (but see test_batch_directives_allow), `before_each` and `after_each` run
 // around every test of a binary, also those of the other files, and the rest change
@@ -48,13 +54,19 @@ const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.syste
 
 // A test file that asks for `-prod` (`// vtest vflags: -prod`) is compiled and linked by an
 // optimizing C compiler, with its native dependencies: minutes, where others take seconds.
-const test_unit_prod_weight = 100
+const test_unit_prod_weight = 1000
+
+// A test file that mentions one of these builds the compiler: half a minute for each build.
+const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+
+const test_unit_compiler_build_weight = 150
 
 // test_units_longest_first orders the units of a pool of several runners by how long they
-// are likely to take: those with the most files that start other programs, or are built with
-// `-prod`, first, the rest after them, each group in its order. A batch runs its files one
-// after the other, so one of several files that start programs can take minutes, as does a
-// `-prod` build; started last, it would keep the other runners waiting for it at the end.
+// are likely to take: those that are built with `-prod` first, then those with the most tests
+// in files that start other programs, the rest after them, each group in its order. A batch
+// runs its files one after the other, so one of several files that start programs can take
+// minutes, as do a file with a hundred such tests and a `-prod` build; started last, it would
+// keep the other runners waiting for it at the end.
 pub fn test_units_longest_first(units []string) []string {
 	mut weights := []int{len: units.len}
 	for i, unit in units {
@@ -64,7 +76,12 @@ pub fn test_units_longest_first(units []string) []string {
 			weights[i] += if '-prod' in test_file_vflags(source).fields() {
 				test_unit_prod_weight
 			} else if test_unit_program_markers.any(code.contains(it)) {
-				20
+				5 + 3 * code.count('fn test_') +
+					if test_unit_compiler_build_markers.any(source.contains(it)) {
+						test_unit_compiler_build_weight
+					} else {
+						0
+					}
 			} else {
 				1
 			}
@@ -131,6 +148,9 @@ struct TestBatchCandidate {
 	source string
 	// A module's internal test, as opposed to a `main` program of its own.
 	module_test bool
+	// A `main` program with test_batch_long_tests or more tests that start programs, or with
+	// tests that build the compiler.
+	long bool
 }
 
 struct TestBatch {
@@ -140,7 +160,14 @@ mut:
 	names   map[string]bool
 	consts  []string
 	sources []string
+	// A file of the batch is long, see TestBatchCandidate.
+	long bool
 }
+
+// A batch runs its files one after the other: it has no more than one file that builds the
+// compiler, or has this many tests that start programs. Those take minutes, and two of them
+// then run at the same time.
+const test_batch_long_tests = 20
 
 // fits reports whether `candidate` can join the batch: no top-level name of one
 // file is declared by another, and no constant of one is a word of another's
@@ -153,6 +180,9 @@ mut:
 // that an earlier file of the batch declares too (`struct Foo`, `fn helper()` in many
 // files), though the program still prints its name as spelled.
 fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
+	if batch.long && candidate.long {
+		return false
+	}
 	for name in candidate.names {
 		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names)
 			|| test_batch_renamed_value_name(name, candidate.consts)
@@ -285,6 +315,7 @@ fn (ts &TestSession) test_units(files []string) []string {
 			unit_batches << target
 		}
 		batches[target].files << file
+		batches[target].long = batches[target].long || candidate.long
 		for name in candidate.names {
 			batches[target].names[name] = true
 		}
@@ -301,6 +332,11 @@ fn (ts &TestSession) test_units(files []string) []string {
 		}
 	}
 	return units
+}
+
+// write_units writes the units of `files` to the file `list` (see test_list_units_env).
+fn (ts &TestSession) write_units(list string, files []string) ! {
+	os.write_file(list, ts.test_units(files).map(it + '\n').join('\n'))!
 }
 
 // test_batch_candidate returns the batch key (directory and module) and the
@@ -365,6 +401,10 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		// A test that says `module main` is compiled with the other `main` sources of
 		// its directory, one without a module clause is not; their batches differ.
 		module_name = if module_name == 'main' { 'main with its directory' } else { 'main' }
+		group := vtest.test_import_group(source)
+		if group != '' {
+			module_name += '\nimports of the ${group}'
+		}
 	}
 	names := test_file_top_level_names(source)
 	mut words := test_file_const_names(source)
@@ -378,12 +418,15 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 			''
 		} +
 			'\nvflags ' + test_file_vflags(source) + if restores_env { '\nenvironment' } else { '' } +
-			if test_path_enables_globals(real_file) { '\nglobals' } else { '' } +
+			if ts.adds_enable_globals(real_file) { '\nglobals' } else { '' } +
 			if test_file_retries(source) { '\nretry' } else { '' } +
 			if restores_cwd { '\nworking directory' } else { '' }
 		names:       names
 		consts:      words
 		module_test: module_test
+		long:        !module_test && test_unit_program_markers.any(source.contains(it))
+			&& (source.count('fn test_') >= test_batch_long_tests
+				|| test_unit_compiler_build_markers.any(original.contains(it)))
 		source:      source
 	}
 }
@@ -393,6 +436,13 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 // other files, so that a failure sends only them back to running one by one.
 fn test_file_retries(source string) bool {
 	return source.split_into_lines().any(it.starts_with('// vtest retry:'))
+}
+
+// adds_enable_globals reports whether the file at the real path `path` is compiled with other
+// flags than its neighbours because of test_path_enables_globals: not in a session that
+// compiles all of its files with `-enable-globals`.
+fn (ts &TestSession) adds_enable_globals(path string) bool {
+	return test_path_enables_globals(path) && '-enable-globals' !in ts.vargs.fields()
 }
 
 // test_path_enables_globals reports whether run_test_file compiles the file at the real

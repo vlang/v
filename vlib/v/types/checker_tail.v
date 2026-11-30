@@ -2550,6 +2550,8 @@ fn (mut tc TypeChecker) returned_receiver_call_source_borrows_storage(id flat.No
 // function. When that argument's type has a `drop()`, it can release what the reference points
 // to, even through pointer fields (`arc.Arc.get`), so the reference cannot outlive the argument.
 // Lifetime annotations are erased before checking; this is the elision rule they would spell.
+// A `drop()` of a field or element releases only what that value reaches: see
+// ownership_drop_can_release.
 fn (mut tc TypeChecker) returned_reference_drop_owner_arg(id flat.NodeId, node flat.Node) ?flat.NodeId {
 	$if ownership ? {
 		mut result_type := unalias_type(tc.resolve_type(id))
@@ -2586,7 +2588,8 @@ fn (mut tc TypeChecker) returned_reference_drop_owner_arg(id flat.NodeId, node f
 		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, owner_idx) or {
 			return none
 		}
-		if !tc.ownership_type_requires_drop(unwrap_all_pointers(tc.resolve_type(arg_id))) {
+		owner_type := unwrap_all_pointers(tc.resolve_type(arg_id))
+		if !tc.ownership_drop_can_release(owner_type, (result_type as Pointer).base_type) {
 			return none
 		}
 		return arg_id

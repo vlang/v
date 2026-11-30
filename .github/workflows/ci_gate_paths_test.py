@@ -53,7 +53,7 @@ class GatePathsTests(unittest.TestCase):
                 explicit_gates.add(f"inline_{key}" if entry.get("inline") else key)
         preflight = {
             "bootstrap-linux", "bootstrap-macos", "bootstrap-windows",
-            "bootstrap-termux", "windows-bootstrap-contracts", "preflight",
+            "bootstrap-termux", "windows-bootstrap-contracts", "preflight", "vprod-linux",
         }
         self.assertIn("gen_vc_ci", jobs)
         for name, body in jobs.items():
@@ -63,7 +63,7 @@ class GatePathsTests(unittest.TestCase):
                 needs = self.dependencies(body)
                 self.assertIsNotNone(needs)
                 if name == "gen_vc_ci":
-                    self.assertEqual(needs, {"preflight"})
+                    self.assertEqual(needs, {"preflight", "vprod-linux"})
                 else:
                     self.assertIn("gen_vc_ci", needs)
                     if name != "cleanup-vprod":
@@ -72,7 +72,8 @@ class GatePathsTests(unittest.TestCase):
                 if name in explicit_gates:
                     self.assertIsNotNone(condition)
                     self.assertIn("!cancelled()", condition[1])
-                    for dependency in needs:
+                    # Only the Linux compiler is not a gate: its users can build their own.
+                    for dependency in needs - {"vprod-linux"}:
                         self.assertIn(f"needs.{dependency}.result == 'success'", condition[1])
                 elif name not in {"cleanup-vprod", "record-tested-commit"}:
                     self.assertIsNotNone(condition)
@@ -87,7 +88,7 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn(f"platform: {platform}", body)
                 self.assertIsNone(self.dependencies(body))
         self.assertEqual(self.dependencies(jobs["preflight"]), {"bootstrap-linux"})
-        self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight"})
+        self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight", "vprod-linux"})
         for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci"):
             with self.subTest(job=job):
                 self.assertEqual(
@@ -141,9 +142,31 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("bootstrap-termux", self.dependencies(jobs["termux_ci"]))
         self.assertEqual(
             self.dependencies(jobs["cleanup-vprod"]),
-            {"gen_vc_ci", "bootstrap-macos", "bootstrap-windows",
+            {"gen_vc_ci", "vprod-linux", "bootstrap-macos", "bootstrap-windows",
              "bootstrap-termux", "windows-bootstrap-contracts"},
         )
+
+    def test_portability_linux_compiler_never_blocks_or_skips_the_suites(self):
+        jobs = self.caller_jobs()
+        job = jobs["vprod-linux"]
+        # A skipped job would skip every suite of CI master through gen_vc_ci: it has no
+        # condition of its own, and each of its steps belongs to one lane.
+        self.assertIsNone(re.search(r"(?m)^    if:", job))
+        self.assertIsNone(self.dependencies(job))
+        steps = re.split(r"(?m)^      - ", job)[1:]
+        self.assertEqual(steps[0].count("if: ${{ !inputs.portability }}"), 1)
+        for step in steps[1:]:
+            self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
+        # Every suite waits for it through gen_vc_ci, which does not ask for its result.
+        condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
+        self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)
+        self.assertNotIn("vprod-linux", condition)
+        # It builds on the platform, and under the name, of bootstrap-linux's compiler.
+        bootstrap = (gate.ROOT / "bootstrapping_ci.yml").read_text(encoding="utf-8")
+        self.assertIn('{"os":"ubuntu-22.04","platform":"linux-x64"', bootstrap)
+        self.assertIn("    runs-on: ubuntu-22.04\n", job)
+        self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
+        self.assertIn("use-prebuilt: 'false'\n", job)
 
     def test_bootstrap_failures_cannot_advance_the_lane_baseline(self):
         job = self.caller_jobs()["record-tested-commit"]
