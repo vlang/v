@@ -1,0 +1,7 @@
+adjacent_string_literals_newline_err.vv:3:9: error: expression evaluated but not used
+    1 | fn main() {
+    2 |     a := "a"
+    3 |         "b"
+      |         ~~~
+    4 |     println(a)
+    5 | }

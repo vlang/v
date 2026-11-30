@@ -1,0 +1,5 @@
+fn main() {
+    x := 'x'
+    a := 'a' "${x}"
+    println(a)
+}

@@ -1,0 +1,8 @@
+fn main() {
+    arr := [
+        'apple'
+        'banana'
+        'cherry'
+    ]
+    println(arr)
+}

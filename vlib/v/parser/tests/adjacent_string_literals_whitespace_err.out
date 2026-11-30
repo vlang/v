@@ -1,0 +1,7 @@
+adjacent_string_literals_whitespace_err.vv:3:14: error: adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'
+    1 | fn main() {
+    2 |     x := 'x'
+    3 |     a := 'a' "${x}"
+      |              ^
+    4 |     println(a)
+    5 | }
