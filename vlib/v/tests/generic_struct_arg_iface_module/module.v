@@ -83,3 +83,53 @@ pub fn total() Total {
 	})
 	return s.get()
 }
+
+struct PairMap {}
+
+fn (p PairMap) get() map[string]Pair[int, int] {
+	return {
+		'k': Pair[int, int]{2, 3}
+	}
+}
+
+// A builtin, then a map whose value is a generic struct.
+pub fn keyed() map[string]Pair[int, int] {
+	s := mapped[int, map[string]Pair[int, int]](Num{}, fn (n int) map[string]Pair[int, int] {
+		return {
+			'k': Pair[int, int]{n, n + 1}
+		}
+	})
+	return s.get()
+}
+
+// A map whose value is a generic struct, then a builtin.
+pub fn keyed_sum() int {
+	s := mapped[map[string]Pair[int, int], int](PairMap{}, fn (m map[string]Pair[int, int]) int {
+		p := m['k'] or { Pair[int, int]{} }
+		return p.x + p.y
+	})
+	return s.get()
+}
+
+// A builtin, then a pointer to a generic struct.
+pub fn boxed() &Pair[int, int] {
+	s := mapped[int, &Pair[int, int]](Num{}, fn (n int) &Pair[int, int] {
+		return &Pair[int, int]{n, n * 2}
+	})
+	return s.get()
+}
+
+// Two instantiations that differ only in the generic struct's arguments.
+pub fn int_pair() Pair[int, int] {
+	s := mapped[int, Pair[int, int]](Num{}, fn (n int) Pair[int, int] {
+		return Pair[int, int]{n, 1}
+	})
+	return s.get()
+}
+
+pub fn string_pair() Pair[int, string] {
+	s := mapped[int, Pair[int, string]](Num{}, fn (n int) Pair[int, string] {
+		return Pair[int, string]{n, 'four'}
+	})
+	return s.get()
+}

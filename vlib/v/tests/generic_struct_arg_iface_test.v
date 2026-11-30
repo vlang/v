@@ -18,3 +18,25 @@ fn test_generic_struct_first_then_builtin() {
 fn test_generic_struct_first_then_module_struct() {
 	assert m.total().n == 5
 }
+
+fn test_builtin_then_map_of_generic_struct() {
+	keyed := m.keyed()
+	p := keyed['k'] or { panic('missing key') }
+	assert p.x == 4 && p.y == 5
+}
+
+fn test_map_of_generic_struct_then_builtin() {
+	assert m.keyed_sum() == 5
+}
+
+fn test_builtin_then_pointer_to_generic_struct() {
+	p := m.boxed()
+	assert p.x == 4 && p.y == 8
+}
+
+fn test_two_instantiations_pick_their_own_specialization() {
+	a := m.int_pair()
+	b := m.string_pair()
+	assert a.x == 4 && a.y == 1
+	assert b.x == 4 && b.y == 'four'
+}
