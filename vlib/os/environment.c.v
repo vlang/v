@@ -25,32 +25,28 @@ pub fn getenv_opt(key string) ?string {
 		v, found := fsys_getenv(key)
 		return if found { v } else { none }
 	} $else {
+		// Hosted builds keep reading libc's live environment even when `-d vlibc`
+		// is set: vlibc has no mutable environment table yet, and its helpers
+		// read the startup snapshot from /proc/self/environ, which cannot see
+		// os.setenv/os.unsetenv changes. Reads and writes must use the same table.
 		unsafe {
-			$if vlibc ? {
-				val, found := vlibc_getenv(key)
-				if !found {
+			$if windows {
+				kw := key.to_wide()
+				defer {
+					unsafe { free(voidptr(kw)) }
+				}
+				s := C._wgetenv(kw)
+				if s == 0 {
 					return none
 				}
-				return val
+				return string_from_wide(s)
 			} $else {
-				$if windows {
-					kw := key.to_wide()
-					defer {
-						unsafe { free(voidptr(kw)) }
-					}
-					s := C._wgetenv(kw)
-					if s == 0 {
-						return none
-					}
-					return string_from_wide(s)
-				} $else {
-					s := C.getenv(&char(key.str))
-					if s == nil {
-						return none
-					}
-					// Note: C.getenv *requires* that the result be copied.
-					return cstring_to_vstring(s)
+				s := C.getenv(&char(key.str))
+				if s == nil {
+					return none
 				}
+				// Note: C.getenv *requires* that the result be copied.
+				return cstring_to_vstring(s)
 			}
 		}
 	}
@@ -134,14 +130,9 @@ pub fn environ() map[string]string {
 			if estrings != unsafe { nil } {
 				C.FreeEnvironmentStringsW(estrings)
 			}
-		} $else $if vlibc ? {
-			for key in vlibc_environ_keys() {
-				val, found := vlibc_getenv(key)
-				if found {
-					res[key] = val
-				}
-			}
 		} $else {
+			// As in getenv_opt, hosted builds read libc's live table even with
+			// `-d vlibc`, so the map reflects setenv/unsetenv mutations.
 			// if anything belongs to an unsafe block, this abomination absolutely does.
 			start := unsafe { &&char(voidptr(C.environ)) }
 			if start == unsafe { nil } { return res }
