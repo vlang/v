@@ -12,6 +12,15 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - name: Install Objective-C compiler and verify dependencies
+        run: |
+          sudo apt-get install -y gobjc
+          printf 'int main(void) { return 0; }\n' | gcc -x objective-c - -lobjc -o "$RUNNER_TEMP/objc-probe"
+          "$RUNNER_TEMP/objc-probe"
+          printf '#include <X11/Xcursor/Xcursor.h>\n' | gcc -x c -fsyntax-only -
       - name: Build baseline and verify original failure
         shell: bash
         run: |
@@ -39,8 +48,8 @@ jobs:
           make
           ./v self
           ./v version
-          ./v fmt -w vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/gen/c/global_nested_cinit_test.v
-          git diff --exit-code -- vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/gen/c/global_nested_cinit_test.v
+          ./v fmt -w vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/gen/c/global_nested_cinit_test.v vlib/v/compiler_tests/c_global_static_codegen_test.v
+          git diff --exit-code -- vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/gen/c/global_nested_cinit_test.v vlib/v/compiler_tests/c_global_static_codegen_test.v
       - name: Original and focused generator regression
         shell: bash
         run: |
@@ -51,6 +60,7 @@ jobs:
           ./v -enable-globals -cc gcc run "$fixture"
           ./v -enable-globals -cc clang run "$fixture"
           ./v -silent vlib/v/gen/c/global_nested_cinit_test.v
+          ./v -silent vlib/v/compiler_tests/c_global_static_codegen_test.v
       - name: Full C backend tests
         if: always()
         run: ./v -silent test vlib/v/gen/c/

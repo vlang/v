@@ -48,4 +48,10 @@ fn main() {
 		assert !line.contains('(main__Inner){'), line
 	}
 	assert code.contains('(main__Outer){'), 'ordinary struct expressions must keep their type'
+	$if linux {
+		for cc in ['gcc', 'clang'] {
+			result := os.exec([@VEXE, '-enable-globals', '-cc', cc, 'run', source])
+			assert result.exit_code == 0, result.output
+		}
+	}
 }
