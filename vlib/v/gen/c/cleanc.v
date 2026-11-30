@@ -2911,9 +2911,11 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 		}
 		if resolved.len > 0 && c_path_is_within_roots(resolved, shipped_roots) {
 			c_add_cache_external_input(mut inputs, owner_module, resolved)
-			// This compiler-owned guard contains no native declarations or includes.
-			// Keep its opaque file identity without invoking native dependency analysis.
-			if !c_include_arg_is_heap_guard(include_arg, vroot) {
+			// These compiler-owned headers need only their file identity in the
+			// cache key; invoking native dependency analysis on them would mark
+			// them unassignable and disable module caching for the whole build.
+			if !c_include_arg_is_heap_guard(include_arg, vroot)
+				&& !c_include_arg_is_builtin_alloc_helper(include_arg, vroot) {
 				result.native_paths[resolved] = true
 			}
 			continue
@@ -7577,6 +7579,14 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 
 fn c_include_arg_is_heap_guard(include_arg string, vroot string) bool {
 	return normalized_c_include_arg_path(include_arg) == os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')
+}
+
+// c_include_arg_is_builtin_alloc_helper matches the shipped allocation header
+// whose helpers are self-contained static inline C: tracking its file identity
+// is enough for cache invalidation, so it must not be treated as an opaque
+// native input that disables the whole module cache.
+fn c_include_arg_is_builtin_alloc_helper(include_arg string, vroot string) bool {
+	return normalized_c_include_arg_path(include_arg) == os.join_path(vroot, 'vlib', 'builtin', 'alloc_fastpaths.h').replace('\\', '/')
 }
 
 // c_builtin_abi_helper_header_paths are the superseded helper headers whose
