@@ -738,7 +738,10 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 		// Clang inserts the counters before link time optimization, so the profile
 		// still matches the final LTO build. Without LTO the linker does not optimize
 		// the generated unit a second time, which saves a quarter of this build.
-		generate_args << ['-cflags', '-fno-lto']
+		// The counters also precede the passes that differ between -O1 and -O2:
+		// -O1 records the same profile, saves another eighth of this build, and
+		// trains as fast.
+		generate_args << ['-cflags', '-fno-lto', '-cflags', '-O1']
 	}
 	generate_cmd := compose_v_cmd(vexe, generate_args, full_v_cli_source)
 	run_cmd(generate_cmd) or {
