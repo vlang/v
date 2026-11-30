@@ -64,6 +64,10 @@ vet for every input in `test-cleancode`, exhausting the bootstrap timeout. The c
 helper also sets a short `VTMP` path for nested compiler objects. Bootstrap retains
 the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
 
+`CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
+that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
+of the tools, sanitizer and other suites. If it fails, each of them builds its own.
+
 Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
 uses these artifacts within the same workflow run and verifies their checksum,
