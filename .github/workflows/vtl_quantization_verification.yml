@@ -92,7 +92,7 @@ jobs:
           test "$(git hash-object quantization/quantization_test.v)" = 91de06475737258a9493e874ef27ce1a38b03659
           test -z "$(find quantization -name '*.disabled' -print)"
           git diff --exit-code -- quantization
-          git -C "$HOME/.vmodules/vsl" rev-parse HEAD
+          test "$(git -C "$HOME/.vmodules/vsl" rev-parse HEAD)" = "$VSL_CI_REVISION"
       - name: Replay both original quantization test files
         shell: bash
         run: |
