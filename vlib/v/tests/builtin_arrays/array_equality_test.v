@@ -110,3 +110,19 @@ fn test_float_array_equality_uses_element_values() {
 	unordered := [math.nan()]
 	assert unordered != unordered.clone()
 }
+
+struct EqualityBox[T] {
+	values []T
+}
+
+fn (box &EqualityBox[T]) to_array() []T {
+	return box.values.clone()
+}
+
+fn test_float_array_equality_slices_of_generic_method_results() {
+	box := EqualityBox[f64]{ values: [math.copysign(0, -1), 1.0, 2.0] }
+	other := EqualityBox[f64]{ values: [0.0, 1.0, 2.0] }
+	assert box.to_array()[0..2] == [0.0, 1.0]
+	assert [1.0, 2.0] == box.to_array()[1..3]
+	assert box.to_array()[0..2] == other.to_array()[0..2]
+}
