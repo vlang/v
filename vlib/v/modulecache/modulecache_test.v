@@ -193,6 +193,79 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	assert !object_stamp_valid(copy, stamp, expected)
 }
 
+// Two programs can see different inputs for the object of a module that they share. Each of them
+// has to find its own in the stamp, whichever of them wrote it last.
+fn test_object_stamp_keeps_the_inputs_of_other_programs() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_inputs_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(root)!
+	manager := Manager{
+		dir:            root
+		enabled:        true
+		salt:           'salt'
+		pkg_probes:     &PkgConfigProbes{}
+		source_paths:   &SourcePaths{}
+		parsed_sources: &ParsedSources{}
+	}
+	source := os.join_path(root, 'lib.v')
+	os.write_file(source, 'module lib\n')!
+	mut inputs := map[string]string{}
+	for name in ['common', 'first', 'second'] {
+		path := os.join_path(root, '${name}.vh')
+		os.write_file(path, 'module ${name}\n')!
+		inputs[path] = file_signature(path)
+	}
+	common := os.join_path(root, 'common.vh')
+	first := os.join_path(root, 'first.vh')
+	second := os.join_path(root, 'second.vh')
+	first_program := {
+		common: inputs[common]
+		first:  inputs[first]
+	}
+	second_program := {
+		common: inputs[common]
+		second: inputs[second]
+	}
+	entry := manager.object_entry('lib', [source], 'flags')
+	os.write_file(entry.object, 'object')!
+	for _ in 0 .. 2 {
+		manager.write_stamp('lib', [source], first_program, 'flags')!
+		manager.write_stamp('lib', [source], second_program, 'flags')!
+	}
+	for program in [first_program, second_program, inputs] {
+		assert manager.reusable_object('lib', [source], 'flags', program) or {
+			panic('no object for ${program.keys()}')
+		}.object == entry.object
+	}
+	// An object for other flags has inputs of its own.
+	other := manager.object_entry('lib', [source], 'other flags')
+	os.write_file(other.object, 'object')!
+	manager.write_stamp('lib', [source], second_program, 'other flags')!
+	assert !os.read_file(other.object_stamp)!.contains('first.vh')
+	// An input that changed makes the object stale for all of them, and the next stamp forgets it.
+	os.write_file(first, 'module first\nfn changed()\n')!
+	if _ := manager.reusable_object('lib', [source], 'flags', second_program) {
+		assert false, 'an object with a changed input was reused'
+	}
+	manager.write_stamp('lib', [source], second_program, 'flags')!
+	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
+	assert manager.reusable_object('lib', [source], 'flags', second_program) or {
+		panic('no object')
+	}.object == entry.object
+	// So does the stamp for another version of the module.
+	manager.write_stamp('lib', [source], {
+		common: inputs[common]
+		first:  file_signature(first)
+	}, 'flags')!
+	assert os.read_file(entry.object_stamp)!.contains('first.vh')
+	os.write_file(source, 'module lib\nfn changed() {}\n')!
+	manager.write_stamp('lib', [source], second_program, 'flags')!
+	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
+}
+
 fn test_native_declaration_api_macro_definition_is_not_localized() {
 	source := '#ifdef LIB_IMPL\nLIB_API_DECL void exported(void) {\n}\n#else\nLIB_API_DECL void exported(void);\n#endif\nint helper(void) {\n\treturn 1;\n}\n'
 	declarations := c_native_declaration_directives(source)

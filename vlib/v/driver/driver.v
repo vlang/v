@@ -13956,7 +13956,7 @@ pub fn run(args []string) {
 			}
 			for module_name, header in modulecache.module_headers_with_const_order(a, pre_tc, header_modules, prefs.vroot, cache_state.module_import_paths, const_init_order) {
 				if header.len > 0 {
-					cache_state.headers[module_name] = header
+					cache_state.headers[module_name] = v3_header_with_cached_imports(&cache_state, module_name, header)
 					cache_module_calls_recover(mut cache_state, modulecache.header_text_calls_recover(header))
 				}
 			}
@@ -19216,6 +19216,19 @@ fn cached_file_signature(mut file_signatures map[string]string, path string) str
 	signature := modulecache.file_signature(path)
 	file_signatures[path] = signature
 	return signature
+}
+
+// v3_header_with_cached_imports returns the header that a build made of the module `module_name`,
+// with the implicit imports of the cached one: see modulecache.header_with_implicit_imports_of.
+fn v3_header_with_cached_imports(state &V3ModuleCacheState, module_name string, header string) string {
+	source_files := state.module_sources[module_name] or { return header }
+	cached := os.read_file(state.manager.entry(module_name, source_files).header) or { return header }
+	// The sources are only looked at for a header that is there and differs.
+	if cached == header || !modulecache.headers_declare_the_same(cached, header) {
+		return header
+	}
+	state.manager.valid_header(module_name, source_files) or { return header }
+	return modulecache.header_with_implicit_imports_of(cached, header)
 }
 
 fn invalidate_changed_cache_dependents(mut state V3ModuleCacheState, a &flat.FlatAst) bool {
