@@ -238,10 +238,11 @@ The same rule applies to references returned inside options, results, arrays, st
 interfaces, or sum-type payloads.
 
 A `drop()` method can release storage that its value reaches through pointer fields. When the
-receiver's type, or a field of it, has a `drop()` method, every reference that a method call
-returns borrows the receiver, even when it points to separate heap storage. For a function call,
-this applies to its only reference or `mut` parameter. Returning such a reference from the scope
-that owns the receiver is rejected:
+receiver's type has a `drop()` method, every reference that a method call returns borrows the
+receiver, even when it points to separate heap storage. When only a field or element of it has
+one, so does a reference to that value, or to a type that it holds or points to. For a function
+call, this applies to its only reference or `mut` parameter. Returning such a reference from the
+scope that owns the receiver is rejected:
 
 ```v okfmt
 @[heap]
