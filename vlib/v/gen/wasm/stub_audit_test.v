@@ -9,7 +9,8 @@
 // Each case compiles one small V program through the pipeline the backend's own
 // path uses - parser, checker, transform, the shared SSA builder, SSAGen -
 // runs the module under Node with WASI fd_write/proc_exit stubs, and compares
-// the module's stdout against the same source run natively. Each group of
+// both runs against their expected output, including differences in integer
+// width. Each group of
 // successful builds shares a Node process, with a fresh instance per module.
 // The native build
 // compiles the cases as separate modules and runs each in its own process. The
@@ -135,6 +136,7 @@ fn stub_build_native_reference(cases []StubCase) string {
 	launcher := '${imports.join('\n')}\n
 fn main() {
 	match os.args[1] {
+		"native_int_size" { println(sizeof(int)) }
 ${branches.join('\n')}
 		else { panic("unknown native stub fixture") }
 	}
@@ -682,6 +684,8 @@ struct StubCase {
 	stub   string
 	source string
 	native string
+	// native_64 overrides the shared native and wasm32 expectation on 64-bit C.
+	native_64 string
 	// refuses, when non-empty, is the fragment of the compiler's own output this
 	// case must see instead of a value. Two shapes end here: a wasm build that
 	// reaches a runtime function the stub set never registered panics the SSA
@@ -813,17 +817,20 @@ fn stub_cases() []StubCase {
 			native: 'true\nfalse\n516\n602\n'
 		},
 		StubCase{
-			tag:    'string_int'
-			stub:   'string.int (generate_string_int_body)'
-			source: stub_source_string_int
-			native: '0\n42\n-42\n42\n0\n31\n31\n5\n15\n12\n1000\n2147483647\n' +
+			tag:       'string_int'
+			stub:      'string.int (generate_string_int_body)'
+			source:    stub_source_string_int
+			native:    '0\n42\n-42\n42\n0\n31\n31\n5\n15\n12\n1000\n2147483647\n' +
 				'-2147483648\n0\n0\n-16\n0\n0\n0\n0\n42\n-42\n31\n5\n15\n0\n' +
 				'12\n1000\n2147483647\n49\n'
+			native_64: '0\n42\n-42\n42\n0\n31\n31\n5\n15\n12\n1000\n9223372036854775807\n' +
+				'-9223372036854775808\n0\n0\n-16\n0\n0\n0\n0\n42\n-42\n31\n5\n15\n0\n' +
+				'12\n1000\n9223372036854775807\n49\n'
 		},
 		StubCase{
-			tag:    'string_int_overflow'
-			stub:   'string.int stops at unsigned 32-bit overflow before signed clamping'
-			source: '
+			tag:       'string_int_overflow'
+			stub:      'string.int stops at unsigned 32-bit overflow before signed clamping'
+			source:    '
 fn parse(prefix string, last int, suffix string) int {
 	s := prefix + last.str() + suffix
 	return s.int()
@@ -844,7 +851,9 @@ fn main() {
 	println(parse("0o777777777777777777777", 7, ""))
 }
 '
-			native: '2147483647\n-2147483648\n2147483647\n0\n2147483647\n-2147483648\n0\n0\n2147483647\n-2147483648\n2147483647\n2147483647\n'
+			native:    '2147483647\n-2147483648\n2147483647\n0\n2147483647\n-2147483648\n0\n0\n2147483647\n-2147483648\n2147483647\n2147483647\n'
+			native_64: '9223372036854775807\n-9223372036854775808\n9223372036854775807\n0\n0\n0\n0\n0\n' +
+				'9223372036854775807\n-9223372036854775808\n9223372036854775807\n9223372036854775807\n'
 		},
 		StubCase{
 			tag:    'string_plus'
@@ -962,10 +971,11 @@ fn stub_child_refusal(child string) string {
 	return child.trim_space()
 }
 
-fn stub_build_audit_case(c StubCase, reference string, mut wrong []string) bool {
+fn stub_build_audit_case(c StubCase, reference string, native_int_size string, mut wrong []string) bool {
 	native := stub_native(reference, c.tag)
-	if native != c.native {
-		wrong << '${c.tag}: native printed `${stub_show(native)}`, expected `${stub_show(c.native)}`'
+	expected_native := if native_int_size == '8' && c.native_64.len > 0 { c.native_64 } else { c.native }
+	if native != expected_native {
+		wrong << '${c.tag}: native printed `${stub_show(native)}`, expected `${stub_show(expected_native)}`'
 		return false
 	}
 	child := stub_child_build(c.tag)
@@ -984,10 +994,10 @@ fn stub_build_audit_case(c StubCase, reference string, mut wrong []string) bool 
 	return true
 }
 
-fn stub_audit_batch(cases []StubCase, reference string, mut wrong []string) {
+fn stub_audit_batch(cases []StubCase, reference string, native_int_size string, mut wrong []string) {
 	mut built := []StubCase{cap: cases.len}
 	for c in cases {
-		if stub_build_audit_case(c, reference, mut wrong) {
+		if stub_build_audit_case(c, reference, native_int_size, mut wrong) {
 			built << c
 		}
 	}
@@ -1004,7 +1014,7 @@ fn stub_audit_batch(cases []StubCase, reference string, mut wrong []string) {
 			continue
 		}
 		if wasm_stdout != c.native {
-			wrong << '${c.tag}: wasm printed `${stub_show(wasm_stdout)}`, native `${stub_show(c.native)}`'
+			wrong << '${c.tag}: wasm printed `${stub_show(wasm_stdout)}`, expected `${stub_show(c.native)}`'
 			continue
 		}
 		println('  ${c.tag} MATCH')
@@ -1016,9 +1026,11 @@ fn test_stub_audit() {
 	batches := [stub_cases(), stub_additional_cases()]
 	cases := [...batches[0], ...batches[1]]
 	reference := stub_build_native_reference(cases)
+	native_int_size := stub_native(reference, 'native_int_size').trim_space()
+	assert native_int_size in ['4', '8']
 	mut wrong := []string{}
 	for batch in batches {
-		stub_audit_batch(batch, reference, mut wrong)
+		stub_audit_batch(batch, reference, native_int_size, mut wrong)
 	}
 	total := cases.len
 	println('STUB_AUDIT_DONE cases=${total} wrong=${wrong.len}')
