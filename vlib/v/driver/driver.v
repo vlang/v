@@ -589,8 +589,15 @@ mut:
 	lock_waits          int
 	temporary_objects   []string
 	compiler_versions   map[string]string
+	tinycc_compilers    map[string]bool // whether each compiler is TinyCC, which is asked of it
 	file_signatures     map[string]string
 	link_plan_signature string
+	// real_paths has the real paths of the dependencies, and settled_metadata the metadata they
+	// had before their contents were hashed (see modulecache.settled_file_metadata), both by the
+	// names that the C compiler gave them. A cold native dependency names the same headers in
+	// each of its objects: resolving and reading them again took most of its build.
+	real_paths       map[string]string
+	settled_metadata map[string]string
 }
 
 struct CObjectDependencies {
@@ -729,14 +736,13 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 	if worker_count == 1 {
 		results << prebuild_c_link_object_worker(jobs, 0, 1, defer_plan, c99, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, uncached_dir,
-			stats.compiler_versions.clone(), stats.file_signatures.clone())
+			stats)
 	} else {
 		mut threads := []thread CPrebuildWorkerResult{cap: worker_count}
 		for worker in 0 .. worker_count {
 			threads << spawn prebuild_c_link_object_worker(jobs, worker, worker_count, defer_plan,
 				c99, no_std, pic_flag, target_args, target, c_compiler,
-				use_platform_non_c_compiler, uncached_dir, stats.compiler_versions.clone(),
-				stats.file_signatures.clone())
+				use_platform_non_c_compiler, uncached_dir, stats)
 		}
 		results = threads.wait()
 	}
@@ -760,6 +766,9 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 		for key, value in worker_stats.file_signatures {
 			stats.file_signatures[key] = value
 		}
+		for key, value in worker_stats.real_paths {
+			stats.real_paths[key] = value
+		}
 		for object in result.objects {
 			prebuilt[object.index] = object
 		}
@@ -769,11 +778,13 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 
 // prebuild_c_link_object_worker builds every `step`th of `jobs` from `first` on, leaving the
 // objects that someone else builds.
-fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, compiler_versions map[string]string, file_signatures map[string]string) CPrebuildWorkerResult {
+fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, known &CObjectCacheStats) CPrebuildWorkerResult {
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
-			compiler_versions: compiler_versions
-			file_signatures:   file_signatures
+			compiler_versions: known.compiler_versions.clone()
+			tinycc_compilers:  known.tinycc_compilers.clone()
+			file_signatures:   known.file_signatures.clone()
+			real_paths:        known.real_paths.clone()
 		}
 	}
 	for j := first; j < jobs.len; j += step {
@@ -1999,9 +2010,9 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	}
 	mut compiler := c_source_object_compiler(language, c_compiler, use_platform_non_c_compiler, target.os)
 	mut platform_gc := false
-	if target.os == 'linux' && pref.ccompiler_is_tinycc(compiler)
-		&& (source_file == 'thirdparty/libgc/gc.c'
-			|| source_file.ends_with('/thirdparty/libgc/gc.c')) {
+	if target.os == 'linux' && (source_file == 'thirdparty/libgc/gc.c'
+		|| source_file.ends_with('/thirdparty/libgc/gc.c'))
+		&& c_object_compiler_is_tinycc(compiler, mut stats) {
 		host := pref.host_target()
 		if host.os == target.os && host.arch == target.arch {
 			// Bundled Boehm uses atomic builtins that TinyCC does not implement.
@@ -2030,7 +2041,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		// TinyCC's linker does not provide GCC's outlined atomic helpers.
 		args << '-mno-outline-atomics'
 	}
-	if target.os == 'macos' && pref.ccompiler_is_tinycc(compiler) {
+	if target.os == 'macos' && c_object_compiler_is_tinycc(compiler, mut stats) {
 		// Framework search paths are link flags that TCC also rejects in C helpers.
 		args = c_object_compile_flags(v3_tcc_macos_framework_flags(args, target.os, ''))
 	}
@@ -2075,7 +2086,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		return cached_obj
 	}
 	stats.dependency_scans++
-	dependencies := c_object_dependencies(compiler, args, source_file)
+	dependencies := c_object_dependencies_memo(compiler, args, source_file, '', mut stats.real_paths)
 	stats.dependency_files += dependencies.files.len
 	if dependencies.used_fallback {
 		stats.dependency_scan_fallbacks++
@@ -2233,6 +2244,17 @@ fn write_c_object_manifest(manifest_path string, object_path string, dependencie
 	os.mv(temp_path, manifest_path)!
 }
 
+// c_object_compiler_is_tinycc is pref.ccompiler_is_tinycc, which starts the compiler twice to
+// ask it, for a compiler that every native object of a build has.
+fn c_object_compiler_is_tinycc(compiler string, mut stats CObjectCacheStats) bool {
+	if known := stats.tinycc_compilers[compiler] {
+		return known
+	}
+	is_tinycc := pref.ccompiler_is_tinycc(compiler)
+	stats.tinycc_compilers[compiler] = is_tinycc
+	return is_tinycc
+}
+
 fn c_object_compiler_identity(compiler string, mut stats CObjectCacheStats) (string, string) {
 	compiler_path := os.find_abs_path_of_executable(compiler) or { compiler }
 	if compiler_path in stats.compiler_versions {
@@ -2276,13 +2298,35 @@ fn c_object_compiler_version(compiler string, compiler_path string) string {
 	return result.output
 }
 
+// c_object_file_signature returns the hash of the contents of the file at `path`, which it
+// remembers. With `refresh`, the file may have changed since: it is read again, unless its
+// metadata shows that it did not.
+@[direct_array_access]
 fn c_object_file_signature(path string, refresh bool, mut stats CObjectCacheStats) string {
-	canonical := os.real_path(path)
+	mut canonical := ''
+	if known := stats.real_paths[path] {
+		if signature := stats.file_signatures[known] {
+			if !refresh {
+				return signature
+			}
+			if settled := stats.settled_metadata[path] {
+				if modulecache.settled_file_metadata(path) == settled {
+					return signature
+				}
+			}
+		}
+		canonical = if refresh { os.real_path(path) } else { known }
+	} else {
+		canonical = os.real_path(path)
+	}
 	if refresh {
 		stats.file_signatures.delete(canonical)
 	} else if canonical in stats.file_signatures {
+		stats.real_paths[path] = canonical
 		return stats.file_signatures[canonical]
 	}
+	// The metadata comes first: a change while the file is read gives it other metadata.
+	settled_metadata := modulecache.settled_file_metadata(path)
 	mut file := os.open(canonical) or { return '' }
 	defer { file.close() }
 	// Hash without retaining dependency contents, including when the compiler
@@ -2305,6 +2349,12 @@ fn c_object_file_signature(path string, refresh bool, mut stats CObjectCacheStat
 	}
 	signature := hash.hex()
 	stats.file_signatures[canonical] = signature
+	stats.real_paths[path] = canonical
+	if settled_metadata != '' {
+		stats.settled_metadata[path] = settled_metadata
+	} else {
+		stats.settled_metadata.delete(path)
+	}
 	stats.dependency_file_reads++
 	return signature
 }
@@ -2321,6 +2371,13 @@ fn c_object_dependencies(compiler string, compile_args []string, source_file str
 }
 
 fn c_object_dependencies_in(compiler string, compile_args []string, source_file string, work_dir string) CObjectDependencies {
+	mut real_paths := map[string]string{}
+	return c_object_dependencies_memo(compiler, compile_args, source_file, work_dir, mut real_paths)
+}
+
+// c_object_dependencies_memo is c_object_dependencies_in, with the real paths of the dependencies
+// that earlier calls resolved.
+fn c_object_dependencies_memo(compiler string, compile_args []string, source_file string, work_dir string, mut real_paths map[string]string) CObjectDependencies {
 	mut args := compile_args.clone()
 	mt_target := 'v3cache'
 	// TinyCC names the dependency target with -o and does not support -MT.
@@ -2340,10 +2397,15 @@ fn c_object_dependencies_in(compiler string, compile_args []string, source_file 
 			used_fallback: true
 		}
 	}
-	return c_object_dependencies_from_output(result.output, source_file)
+	return c_object_dependencies_from_output_memo(result.output, source_file, mut real_paths)
 }
 
 fn c_object_dependencies_from_output(output string, source_file string) CObjectDependencies {
+	mut real_paths := map[string]string{}
+	return c_object_dependencies_from_output_memo(output, source_file, mut real_paths)
+}
+
+fn c_object_dependencies_from_output_memo(output string, source_file string, mut real_paths map[string]string) CObjectDependencies {
 	marker := 'v3cache:'
 	// Fail closed: any output we cannot fully and unambiguously interpret must
 	// use a build-local, uncached object. A malformed or unexpected depfile that
@@ -2377,10 +2439,11 @@ fn c_object_dependencies_from_output(output string, source_file string) CObjectD
 		if dep.len == 0 {
 			continue
 		}
-		canonical := os.real_path(dep)
+		canonical := real_paths[dep] or { os.real_path(dep) }
 		if !os.is_file(canonical) {
 			return fallback
 		}
+		real_paths[dep] = canonical
 		canonical_deps << dep
 		if canonical == source_real {
 			saw_source = true
@@ -2450,9 +2513,9 @@ fn c_object_cache_name(path string, compiler string, compile_args []string, depe
 		hash = c_hash_bytes(hash, identity.bytes())
 	}
 	for dependency in dependencies {
-		canonical := os.real_path(dependency)
+		signature := c_object_file_signature(dependency, refresh, mut stats)
+		canonical := stats.real_paths[dependency] or { os.real_path(dependency) }
 		hash = c_hash_bytes(hash, canonical.bytes())
-		signature := c_object_file_signature(canonical, refresh, mut stats)
 		hash = c_hash_bytes(hash, signature.bytes())
 	}
 	return '${base}_${hash.hex()}.o'
