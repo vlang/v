@@ -1,0 +1,22 @@
+@[params]
+struct Params {
+	key string
+}
+
+fn call(id string, opt ?string, req int, params Params) string {
+	return '${id} ${opt or { 'none' }} ${req} ${params.key}'
+}
+
+struct Receiver {
+	name string
+}
+
+fn (r Receiver) method(opt ?string, req int, params Params) string {
+	return '${r.name} ${opt or { 'none' }} ${req} ${params.key}'
+}
+
+fn main() {
+	println(call('42', key: 'k'))
+	r := Receiver{'r'}
+	println(r.method(key: 'k'))
+}
