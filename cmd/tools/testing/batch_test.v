@@ -262,6 +262,36 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 	assert ts.test_units(paths) == paths
 }
 
+// The include directories of a file apply to the whole batch, so a batch has those of one file.
+fn test_units_keep_files_with_different_include_directories_apart() ! {
+	root := batch_test_root('includes')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	files := {
+		'a_test.v': 'module util\n\$if !windows {\n\t#flag -I @VEXEROOT/mocks/a\n}\nfn test_a() {}\n'
+		'b_test.v': 'module util\nfn test_b() {}\n'
+		'c_test.v': 'module util\n#flag -I @VEXEROOT/mocks/c\nfn test_c() {}\n'
+		'd_test.v': 'module util\n#flag -I @VEXEROOT/mocks/a\n#flag -lm\nfn test_d() {}\n'
+		'e_test.v': 'module util\n#flag -lm\nfn test_e() {}\n'
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	assert ts.test_units(paths) == [
+		'${paths[0]}\n${paths[1]}\n${paths[3]}\n${paths[4]}',
+		paths[2],
+	]
+}
+
 // Globals of `main` tests are names like the others, which the compiler renames when an
 // earlier file of a batch declares them too; `before_each` and `after_each` would run
 // around the tests of every file of a batch.
