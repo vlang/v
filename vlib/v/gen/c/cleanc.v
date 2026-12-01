@@ -1142,7 +1142,7 @@ mut:
 	needs_thread_type             bool
 	needs_thread_runtime          bool
 	spawn_detached                bool // the spawn being emitted has its handle discarded
-	spawn_coroutine               bool // the detached go being emitted can use Photon
+	spawn_coroutine               bool // the detached go being emitted can use the native scheduler
 	spawn_comparable              bool // keep a discarded spawn's handle until its comparison finishes
 	detached_spawn_drop           bool // ownership traversal also joins nested handles and destroys closures
 	spawn_return_type             types.Type = cgen_void_type
