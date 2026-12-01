@@ -1,0 +1,14 @@
+import os
+
+struct Foo {}
+
+fn (f Foo) nothing() {}
+
+mut numbers := [1, 2, 3]
+println(numbers.clear())
+foo := Foo{}
+if numbers.len == 0 {
+	eprintln(foo.nothing())
+}
+print(os.flush())
+println(missing.clear())
