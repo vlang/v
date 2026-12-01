@@ -58,6 +58,28 @@ fn test_settled_file_metadata_is_only_there_for_files_that_changed_a_while_ago()
 	}
 }
 
+fn test_file_unchanged_since_compares_the_last_change() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_unchanged_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'input.h')
+	now := time.utc().unix()
+	assert !file_unchanged_since(path, now)
+	os.write_file(path, 'First')!
+	assert !file_unchanged_since(path, now)
+	assert !file_unchanged_since(path, now - 600)
+	// An old modification time does not help: setting it was a change.
+	os.utime(path, now - 600, now - 600)!
+	assert !file_unchanged_since(path, now)
+	assert !file_unchanged_since(@FILE, 0)
+	$if macos || linux || windows {
+		assert file_unchanged_since(path, now + 60)
+		assert file_unchanged_since(@FILE, now + 60)
+	}
+}
+
 // A whole-second modification time comes from a file system with coarse
 // timestamps (FAT and exFAT keep 2 second steps, HFS+ 1 second steps). While it
 // is that recent, a same-size edit can keep identical metadata, so the metadata

@@ -157,6 +157,7 @@ const v3_vvmrc_stop_paths = ['.git', '.hg', '.svn', '.v.mod.stop']
 const v3_crun_build_identity_env = 'V3_CRUN_BUILD_IDENTITY'
 const v3_internal_restart_env = 'V3_INTERNAL_RESTART'
 const v3_internal_cache_force_source_env = 'V3_INTERNAL_CACHE_FORCE_SOURCE'
+const v3_internal_cache_early_program_env = 'V3_INTERNAL_CACHE_EARLY_PROGRAM'
 const v3_internal_parser_diagnostics_printed_flag = '-v3-internal-parser-diagnostics-printed'
 const v3_internal_force_cache_source_flag = '-v3-internal-force-cache-source'
 const v3_internal_tcc_dylib_flag = '-v3-internal-tcc-dylib'
@@ -259,6 +260,11 @@ mut:
 	objects                   map[string]string
 	headers                   map[string]string
 	import_resolutions        V3ImportResolutions
+	// What is known of the module objects before the C of the program is generated, see
+	// find_early_cache_object_misses.
+	early_object_base string
+	early_program     string
+	early_scopes      V3InterfaceScopes
 }
 
 struct V3ParseTiming {
@@ -588,8 +594,10 @@ mut:
 	// lock_waits counts the objects that another process was building when they were needed.
 	lock_waits          int
 	temporary_objects   []string
+	vroot               string // the folder of V, whose folders of headers have a canonical order
 	compiler_versions   map[string]string
-	tinycc_compilers    map[string]bool // whether each compiler is TinyCC, which is asked of it
+	compiler_answers    map[string]os.Result // of `--version`, by the path of the compiler
+	tinycc_compilers    map[string]bool      // whether each compiler is TinyCC, which is asked of it
 	file_signatures     map[string]string
 	link_plan_signature string
 	// real_paths has the real paths of the dependencies, and settled_metadata the metadata they
@@ -782,6 +790,8 @@ fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, pla
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
 			compiler_versions: known.compiler_versions.clone()
+			vroot:             known.vroot
+			compiler_answers:  known.compiler_answers.clone()
 			tinycc_compilers:  known.tinycc_compilers.clone()
 			file_signatures:   known.file_signatures.clone()
 			real_paths:        known.real_paths.clone()
@@ -857,9 +867,15 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	// Test sessions can remove their aliases to this shared cache while another
 	// build is linking. Persist the underlying object paths in both manifests.
+	// Programs that import the same modules in another order share the objects.
 	compile_plan := CObjectFlagPlan{
 		...object_flag_plan
-		cache_dir: os.real_path(cache_dir)
+		cache_dir:    os.real_path(cache_dir)
+		common_flags: if stats.vroot.len > 0 {
+			canonical_c_object_flags(object_flag_plan.common_flags, stats.vroot)
+		} else {
+			object_flag_plan.common_flags
+		}
 	}
 	mut prepared := []string{}
 	mut active_language := ''
@@ -897,7 +913,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 		}
 		if c_flag_is_object_file(clean) {
 			stats.requests++
-			misses_before := stats.misses
+			scans_before := stats.dependency_scans
 			lock_waits_before := stats.lock_waits
 			adjacent_language := if !os.exists(clean) {
 				if source_file := c_source_from_object_file(clean) {
@@ -919,7 +935,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 					uncached_dir, mut stats)!
 			}
 			if !prebuilt
-				&& (stats.misses > misses_before || stats.lock_waits > lock_waits_before) {
+				&& (stats.dependency_scans > scans_before || stats.lock_waits > lock_waits_before) {
 				// The cache is cold (it lacked the object, or another process was building it):
 				// build the other objects now, several at a time.
 				prebuilt = true
@@ -2085,6 +2101,11 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	if cached_obj := valid_c_object_manifest_refreshed(manifest_path, waited, mut stats) {
 		return cached_obj
 	}
+	if shared_obj := share_preprocessed_c_object(cache_dir, obj_path, source_file, compiler, args,
+		target, manifest_path, mut stats)
+	{
+		return shared_obj
+	}
 	stats.dependency_scans++
 	dependencies := c_object_dependencies_memo(compiler, args, source_file, '', mut stats.real_paths)
 	stats.dependency_files += dependencies.files.len
@@ -2250,7 +2271,7 @@ fn c_object_compiler_is_tinycc(compiler string, mut stats CObjectCacheStats) boo
 	if known := stats.tinycc_compilers[compiler] {
 		return known
 	}
-	is_tinycc := pref.ccompiler_is_tinycc(compiler)
+	is_tinycc := pref.ccompiler_is_tinycc_knowing(compiler, stats.compiler_answers)
 	stats.tinycc_compilers[compiler] = is_tinycc
 	return is_tinycc
 }
@@ -2260,7 +2281,11 @@ fn c_object_compiler_identity(compiler string, mut stats CObjectCacheStats) (str
 	if compiler_path in stats.compiler_versions {
 		return compiler_path, stats.compiler_versions[compiler_path] + '\x00' + v3_link_environment_signature()
 	}
-	version := c_object_compiler_version(compiler, compiler_path)
+	version := if known := stats.compiler_answers[compiler_path] {
+		known.output
+	} else {
+		c_object_compiler_version(compiler, compiler_path)
+	}
 	stats.compiler_versions[compiler_path] = version
 	// Dependency manifests describe the previous header search, not the files
 	// selected after a change to CPATH, INCLUDE, or the active SDK.
@@ -7617,10 +7642,10 @@ fn v3_same_c_compiler_executable(first string, second string) bool {
 // v3_c_compiler_identity identifies the compiler that builds the module objects.
 // A changed binary or retargeted symlink invalidates them; the version probe
 // also identifies the selected backend behind compiler shims and wrappers.
-fn v3_c_compiler_identity(compiler string) string {
+fn v3_c_compiler_identity(compiler string, mut stats CObjectCacheStats) string {
 	cc_path := os.real_path(os.find_abs_path_of_executable(compiler) or { compiler })
 	identity := v3_cache_file_identity(cc_path)
-	version := cmdexec.run(cc_path, ['--version'])
+	version := c_compiler_answer(cc_path, mut stats)
 	return '${cc_path}\t${identity}\t${version.exit_code}\t${version.output.replace('\n', ' ')}'
 }
 
@@ -9740,7 +9765,7 @@ $if !skip_fastc ? {
 		mut flags := environment_flags.clone()
 		flags << source_flags
 		flags << user_flags
-		mut object_stats := CObjectCacheStats{}
+		mut object_stats := CObjectCacheStats{ vroot: prefs.vroot }
 		native_target_args := if sdk_root != '' { ['-isysroot', sdk_root] } else { []string{} }
 		wrapv_flag := c_wrapv_flag(prefs.normalized_target_os())
 		mut optimization_flags := [if prefs.is_prod { '-O2' } else { '-O0' }]
@@ -12198,7 +12223,7 @@ pub fn run(args []string) {
 	} else if cache_with_tcc {
 		'${bundled_tcc}\t${v3_cache_file_identity(bundled_tcc)}'
 	} else {
-		v3_c_compiler_identity(c_compiler)
+		v3_c_compiler_identity(c_compiler, mut c_object_cache_stats)
 	}
 	compiler_executable_identity := if cache_candidate_enabled {
 		v3_cache_compiler_executable_identity(prefs.vexe)
@@ -12435,13 +12460,14 @@ pub fn run(args []string) {
 	for source in bundle_sources {
 		cache_manager.remember_source_path(source, p.a.real_source_path(source))
 	}
+	module_object_compiler := if cache_with_tcc { bundled_tcc } else { c_compiler }
 	mut cache_state := V3ModuleCacheState{
 		manager:                   cache_manager
 		native_bridge:             tcc_dylib
 		object_compiler:           V3CachedObjectCompiler{
 			path:     c_compiler
 			identity: if cache_enabled {
-				v3_shared_c_compiler_identity(if cache_with_tcc { bundled_tcc } else { c_compiler })
+				v3_shared_c_compiler_identity_memo(module_object_compiler, mut c_object_cache_stats)
 			} else {
 				''
 			}
@@ -13121,7 +13147,8 @@ pub fn run(args []string) {
 		v3_tcc_dylib_native_closure(a, prefs, native_c_flags, c_compiler, &native_inputs)
 	} else {
 		v3_native_interface_closure_cached(a, prefs, native_c_flags, c_compiler, &native_inputs,
-			if cache_state.manager.enabled { cache_state.manager.dir } else { '' })
+			if cache_state.manager.enabled { cache_state.manager.dir } else { '' }, mut
+			c_object_cache_stats)
 	}
 	if tcc_dylib {
 		v3_tcc_dylib_add_embedded_inputs(mut native_closure, &cache_state, user_files, prefs.vroot)
@@ -14004,6 +14031,10 @@ pub fn run(args []string) {
 				}
 			}
 			if invalidate_changed_cache_dependents(mut cache_state, a) {
+				restart_v3_after_cache_invalidation('')
+			}
+			if !cgen_cache_hit && !generic_cache_hit && !incremental_cache_hit
+				&& prepare_early_cache_objects(mut cache_state, a, &pre_tc, '${c_compiler}\n${is_prod} ${is_shared}\n${canonical_c_object_flags(c_object_compile_flags(cache_c_flags).filter(!c_flag_is_object_file(it)), prefs.vroot).join('\n')}') {
 				restart_v3_after_cache_invalidation('')
 			}
 		}
@@ -15206,7 +15237,7 @@ pub fn run(args []string) {
 					eprintln(err.msg())
 					exit(1)
 				}
-				mut native_object_stats := CObjectCacheStats{}
+				mut native_object_stats := CObjectCacheStats{ vroot: prefs.vroot }
 				native_link_flags = prepare_c_flags_for_link(native_link_flags,
 					environment_c_flags, []string{}, amd64_object_optimization_flags, c99, no_std,
 					'', target_args, prefs.target, linker, false, os.vtmp_dir(),
@@ -16069,6 +16100,7 @@ pub fn run(args []string) {
 				early_dumped_flags << resolved_c_flags
 				write_v3_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
 			}
+			c_object_cache_stats.vroot = prefs.vroot
 			resolved_c_flags = prepare_c_flags_for_link(generated_c_flags, environment_c_flags,
 				primary_object_compiler_flags, object_optimization_flags, prefs.c99, no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,
@@ -16130,6 +16162,9 @@ pub fn run(args []string) {
 		} else {
 			resolved_c_flags
 		})
+		if cache_state.manager.enabled {
+			cached_object_c_flags = canonical_c_object_flags(cached_object_c_flags, prefs.vroot)
+		}
 		if tcc_dylib {
 			// The C compiler rejects time-sensitive inputs before publishing cached
 			// objects. V never opens headers to search for these macros.
@@ -16532,6 +16567,7 @@ pub fn run(args []string) {
 						cleanup_c_build_dir(cc_dir)
 						exit(1)
 					}
+					write_early_cache_program(&cache_state)
 				}
 				os.write_file(cc_src, prepared_cache.main_source) or {
 					eprintln('error writing cached main source ${cc_src}: ${err.msg()}')
@@ -18364,6 +18400,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		state.manager.write_stamp('builtin', state.bundle_sources, bundle_dependencies, bundle_signature)!
 		state.manager.write_object_alias('builtin', state.bundle_sources, v3_cached_object_alias_signature(object_base,
 			scopes, state, bundle_roots, common_visible), bundle_content)!
+		write_early_cache_object_alias(state, 'builtin', state.bundle_sources, bundle_roots, common_visible,
+			bundle_content)!
 		object_paths['builtin'] = entry.object
 		state.bundle_valid = true
 		if !bundle_is_compiled {
@@ -18441,6 +18479,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		state.manager.write_stamp(module_name, source_files, dependencies, module_signature)!
 		state.manager.write_object_alias(module_name, source_files, v3_cached_object_alias_signature(object_base,
 			scopes, state, [module_name], common_visible), module_content)!
+		write_early_cache_object_alias(state, module_name, source_files, [module_name], common_visible,
+			module_content)!
 		object_paths[module_name] = entry.object
 		if !module_is_compiled {
 			newly_cached_modules[module_name] = true
@@ -20560,6 +20600,95 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 		}
 	}
 	return missing
+}
+
+// find_early_cache_object_misses reports whether this build certainly has to start over for the
+// object of a module that it read from its header. resolve_flag_specific_cache_objects decides
+// that, but only with the C of the program at hand, and the build has generated that for nothing
+// then. The flags and the implementers of a program are known after its check, so a build records
+// its objects under those too (see write_early_cache_object_alias), and an object that no build
+// has recorded for the flags and the implementers of this one can not be there.
+fn find_early_cache_object_misses(mut state V3ModuleCacheState, a &flat.FlatAst) bool {
+	common := cache_common_visible_modules(state, a)
+	mut missing := false
+	for object_name in state.objects.keys() {
+		roots := if object_name == 'builtin' {
+			cache_builtin_bundle_roots(state, a)
+		} else {
+			[object_name]
+		}
+		source_files := if object_name == 'builtin' {
+			state.bundle_sources
+		} else {
+			state.module_sources[object_name] or { continue }
+		}
+		signature := v3_early_cached_object_alias_signature(state, roots, common)
+		if _ := state.manager.object_alias(object_name, source_files, signature) {
+			continue
+		}
+		if os.getenv('V3_CACHE_TRACE') != '' {
+			eprintln('  V3 module cache object miss: module=${object_name} reason=no build with these C compilation flags and interface implementations')
+		}
+		force_v3_cache_object_sources(object_name)
+		missing = true
+	}
+	return missing
+}
+
+// prepare_early_cache_objects takes down what is known of the objects of the program after its
+// check, and reports whether the build has to start over, see find_early_cache_object_misses.
+// A program like one that was built before has all of its objects, and costs no more than a
+// digest. An object can be recorded by the build that starts over only under what that one knows,
+// so it also records the program that it started over for, which then is known in any case.
+fn prepare_early_cache_objects(mut state V3ModuleCacheState, a &flat.FlatAst, tc &types.TypeChecker, object_base string) bool {
+	state.early_object_base = object_base
+	mut names := state.objects.keys()
+	mut reads_sources := false
+	for name, parsed in state.parsed_from_source {
+		if parsed {
+			reads_sources = true
+			if name !in state.objects {
+				names << name
+			}
+		}
+	}
+	names.sort()
+	state.early_program = 'program ' +
+		sha256.hexhash('${object_base}\n${tc.early_interface_impl_digest()}\n${names.join(',')}')
+	known := state.manager.object_alias('builtin', state.bundle_sources, state.early_program) or { '' }
+	if known != '' && !reads_sources {
+		state.early_program = ''
+		return false
+	}
+	state.early_scopes = parse_v3_interface_scopes(tc.early_interface_impl_set_signature())
+	if known != '' || !find_early_cache_object_misses(mut state, a) {
+		return false
+	}
+	os.setenv(v3_internal_cache_early_program_env, state.early_program, true)
+	return true
+}
+
+// write_early_cache_object_alias records the object of a module under what
+// find_early_cache_object_misses knows of it.
+fn write_early_cache_object_alias(state &V3ModuleCacheState, name string, source_files []string, roots []string, common []string, content_key string) ! {
+	if state.early_program != '' {
+		state.manager.write_object_alias(name, source_files, v3_early_cached_object_alias_signature(state,
+			roots, common), content_key)!
+	}
+}
+
+// write_early_cache_program records that the objects of the program are there.
+fn write_early_cache_program(state &V3ModuleCacheState) {
+	for program in [state.early_program, os.getenv(v3_internal_cache_early_program_env)] {
+		if program != '' {
+			state.manager.write_object_alias('builtin', state.bundle_sources, program, 'known') or {}
+		}
+	}
+}
+
+fn v3_early_cached_object_alias_signature(state &V3ModuleCacheState, roots []string, common []string) string {
+	return 'early\n' +
+		v3_cached_object_alias_signature(state.early_object_base, &state.early_scopes, state, roots, common)
 }
 
 // force_v3_cache_object_sources reparses only the objects whose configuration

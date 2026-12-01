@@ -108,6 +108,11 @@ Bionic libc and are separate from the glibc Linux compiler. The setup helper det
 before considering Linux artifacts and only reuses them for a verified 64-bit userland.
 The dedicated Termux test workflow still builds from source.
 
+In the tools suites, `tools-freebsd-compiler` and `tools-openbsd-compiler` build the optimized
+compiler in a VM like those of the tests, and share it as the artifact `v-tools-<system>-<sha>`:
+a VM needs 4 to 6 minutes for the build, more than for most of the test shards. A job that does
+not get the artifact builds its own compiler.
+
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
 riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
 the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
@@ -389,13 +394,15 @@ sanitizer apt cache, whose key does not distinguish Ubuntu versions.
 
 MemorySanitizer jobs start with the shared Linux compiler from the same run.
 The setup action's `bootstrap-fallback` option uses `make BOOTSTRAP_STAGES=2` when
-that artifact is unavailable. The jobs then build V with their own compiler flags.
-The compiler tests use four shards with two workers each. The separate example build
-uses four workers on its runner.
+that artifact is unavailable. A single job builds the instrumented compiler and
+publishes it with a checksum for the four compiler test shards and the examples job.
+The compiler test shards use two workers each and the examples job uses four. The
+strict C build runs independently of the instrumented compiler build.
 
-The `memory-clang` self-test job builds a pinned libpq with MemorySanitizer, including its
-bundled support objects. The distribution library is not instrumented and can leave sanitizer
-shadow memory stale when it constructs buffers inside `PQconnectdb`. The job selects the private
+The `memory-clang` self tests split the full `vlib` suite across four runners, with two workers
+per runner. Each shard builds the instrumented dependencies, and shard zero runs the strict C
+build. The pinned libpq build instruments its bundled support objects so that writes by
+`PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private
 build through `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH`; PostgreSQL tests keep their normal
 assertions.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system
