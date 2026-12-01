@@ -16860,7 +16860,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 	mut pointer_slot_call_args := []flat.NodeId{}
 	// The narrowed signature is authoritative for calls through smartcasts.
 	smartcast_fn := if info.name.len == 0 {
-		if narrowed := tc.smartcast_type(tc.a.child(&node, 0)) {
+		callee_id := tc.unwrap_paren_expr_id(tc.a.child(&node, 0))
+		if narrowed := tc.smartcast_type(callee_id) {
 			fn_type_from_type(narrowed)
 		} else {
 			none

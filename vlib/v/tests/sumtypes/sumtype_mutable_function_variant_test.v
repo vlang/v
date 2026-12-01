@@ -18,6 +18,10 @@ fn test_cast_function_to_sum_and_call_narrowed_variant() {
 		mut values := [i32(1)]
 		callback(mut values)
 		assert values == [i32(1), 10]
+		// vfmt off
+		(callback)(mut values)
+		// vfmt on
+		assert values == [i32(1), 10, 10]
 	} else {
 		assert false
 	}
