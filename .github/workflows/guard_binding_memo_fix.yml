@@ -80,6 +80,8 @@ jobs:
               ./v -W -cc "$cc" -o "$out/candidate-$cc-$order.c" "$@"
             done
           done
+      - name: Install Objective-C dependencies
+        run: sudo apt-get install -y gobjc libobjc-14-dev
       - name: Checker and compiler regression
         run: |
           ./v -silent test vlib/v/types/
