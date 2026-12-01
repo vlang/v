@@ -394,9 +394,10 @@ publishes it with a checksum for the four compiler test shards and the examples 
 The compiler test shards use two workers each and the examples job uses four. The
 strict C build runs independently of the instrumented compiler build.
 
-The `memory-clang` self-test job builds a pinned libpq with MemorySanitizer, including its
-bundled support objects. The distribution library is not instrumented and can leave sanitizer
-shadow memory stale when it constructs buffers inside `PQconnectdb`. The job selects the private
+The `memory-clang` self tests split the full `vlib` suite across four runners, with two workers
+per runner. Each shard builds the instrumented dependencies, and shard zero runs the strict C
+build. The pinned libpq build instruments its bundled support objects so that writes by
+`PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private
 build through `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH`; PostgreSQL tests keep their normal
 assertions.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system

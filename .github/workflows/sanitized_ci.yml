@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         # Distribute the same test corpus across runners.
-        name: [undefined-clang, undefined-gcc, address-gcc]
+        name: [undefined-clang, undefined-gcc, address-gcc, memory-clang]
         shard: [0, 1, 2, 3]
         include:
           - name: undefined-clang
@@ -85,6 +85,7 @@ jobs:
             sanitizer: memory
             gc: none
             timeout: 300
+            shard_count: 4
             # Some tests explicitly select Boehm. Build its source with MSan too;
             # the prebuilt archive cannot update the sanitizer's shadow memory.
             # AES-NI intrinsics let MSan track mbedTLS output writes on this x86_64 runner.

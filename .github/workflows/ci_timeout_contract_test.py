@@ -306,8 +306,8 @@ def check_windows_msvc(workflow):
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
     matrix = lane.split("\n    name:", 1)[0]
-    sharded = ["undefined-clang", "undefined-gcc", "address-gcc"]
-    standalone = ["address-clang", "memory-clang", "memory-clang-cstrict", "address-clang-without-gc"]
+    sharded = ["undefined-clang", "undefined-gcc", "address-gcc", "memory-clang"]
+    standalone = ["address-clang", "memory-clang-cstrict", "address-clang-without-gc"]
     require(axis(matrix, "name") == sharded, "wrong sharded sanitizer suites")
     require(axis(matrix, "shard") == ["0", "1", "2", "3"], "sanitizers must schedule all four shards")
     require("exclude:" not in matrix, "sanitizer matrix must retain all shards")
@@ -319,12 +319,19 @@ def check_sanitizer_shards(workflow):
             require(field(row, "shard_count", 12) == "4", f"{name} shard count")
         else:
             require("            shard_count:" not in row, f"{name} must run its full suite")
-        if name == "memory-clang-cstrict":
+        if name in ("memory-clang", "memory-clang-cstrict"):
             require(field(row, "cc", 12) == "clang", f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == "memory", f"{name} sanitizer changed")
             require(field(row, "gc", 12) == "none", f"{name} GC mode changed")
+        if name == "memory-clang-cstrict":
             require(field(row, "vflags", 12) == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
                     f"{name} flags changed")
+        elif name == "memory-clang":
+            require(
+                "-cc clang -gc none -d use_bundled_libgc -cflags -fno-omit-frame-pointer\n"
+                "              -cflags -maes -cflags -mpclmul" in row,
+                "MemorySanitizer library tests need instrumented Boehm and AES intrinsics",
+            )
         elif name in sharded:
             sanitizer, cc = name.split("-")
             require(field(row, "cc", 12) == cc, f"{name} compiler changed")
@@ -336,6 +343,15 @@ def check_sanitizer_shards(workflow):
     require(field(lane, "SANITIZER_GITHUB_JOB", 6) == "sanitize-${{ matrix.name }}", "sanitizer identity changed")
     require(field(lane, "VTEST_SELF_SHARD_INDEX", 6) == "${{ matrix.shard || 0 }}", "sanitizer shard index")
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "${{ matrix.shard_count || 1 }}", "sanitizer shard count")
+    require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
+    msan_condition = "${{ matrix.name == 'memory-clang' }}"
+    msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
+    routed_command(lane, msan_tests, msan_condition)
+    for library in ("libpq", "sqlite", "freetype"):
+        prepare = f'bash .github/workflows/build_msan_{library}.sh "$prefix"'
+        step = script_step(lane, prepare)
+        require(field(step, "if", 8) == msan_condition, f"all MSan library shards need {library}")
+        require(lane.index(prepare) < lane.index(msan_tests), f"build {library} before the MSan tests")
     build = "./v -prod -cflags -fsanitize=undefined -o v2 cmd/v"
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, build)
