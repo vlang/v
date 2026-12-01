@@ -389,9 +389,10 @@ sanitizer apt cache, whose key does not distinguish Ubuntu versions.
 
 MemorySanitizer jobs start with the shared Linux compiler from the same run.
 The setup action's `bootstrap-fallback` option uses `make BOOTSTRAP_STAGES=2` when
-that artifact is unavailable. The jobs then build V with their own compiler flags.
-The compiler tests use four shards with two workers each. The separate example build
-uses four workers on its runner.
+that artifact is unavailable. A single job builds the instrumented compiler and
+publishes it with a checksum for the four compiler test shards and the examples job.
+The compiler test shards use two workers each and the examples job uses four. The
+strict C build runs independently of the instrumented compiler build.
 
 The `memory-clang` self-test job builds a pinned libpq with MemorySanitizer, including its
 bundled support objects. The distribution library is not instrumented and can leave sanitizer

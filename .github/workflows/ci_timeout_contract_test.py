@@ -306,8 +306,8 @@ def check_windows_msvc(workflow):
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
     matrix = lane.split("\n    name:", 1)[0]
-    sharded = ["undefined-clang", "undefined-gcc", "address-gcc", "memory-clang-compiler"]
-    standalone = ["address-clang", "memory-clang", "memory-clang-examples", "address-clang-without-gc"]
+    sharded = ["undefined-clang", "undefined-gcc", "address-gcc"]
+    standalone = ["address-clang", "memory-clang", "memory-clang-cstrict", "address-clang-without-gc"]
     require(axis(matrix, "name") == sharded, "wrong sharded sanitizer suites")
     require(axis(matrix, "shard") == ["0", "1", "2", "3"], "sanitizers must schedule all four shards")
     require("exclude:" not in matrix, "sanitizer matrix must retain all shards")
@@ -319,11 +319,11 @@ def check_sanitizer_shards(workflow):
             require(field(row, "shard_count", 12) == "4", f"{name} shard count")
         else:
             require("            shard_count:" not in row, f"{name} must run its full suite")
-        if name in ("memory-clang-compiler", "memory-clang-examples"):
+        if name == "memory-clang-cstrict":
             require(field(row, "cc", 12) == "clang", f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == "memory", f"{name} sanitizer changed")
             require(field(row, "gc", 12) == "none", f"{name} GC mode changed")
-            require(field(row, "vflags", 12) == "-cc clang -gc none -cflags -fno-omit-frame-pointer",
+            require(field(row, "vflags", 12) == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
                     f"{name} flags changed")
         elif name in sharded:
             sanitizer, cc = name.split("-")
@@ -347,23 +347,50 @@ def check_sanitizer_shards(workflow):
         lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -silent build-examples',
         "${{ matrix.name == 'address-clang' || (matrix.name == 'address-gcc' && matrix.shard == 0) }}",
     )
-    msan_build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v"
-    msan_tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
-    msan_examples = "GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples"
     setup_action = "uses: ./.github/actions/setup-v"
     setup = next(step for step in lane.split("\n      - ") if step.startswith(setup_action + "\n"))
     require("\n        if:" not in setup, "all Linux sanitizer jobs need shared compiler setup")
     require("use-prebuilt:" not in setup, "sanitizer jobs should use the default artifact reuse")
     require(field(setup, "bootstrap-fallback", 10) == "${{ matrix.sanitizer == 'memory' }}",
             "MSan needs the short bootstrap fallback")
-    routed_command(lane, msan_build,
-                   "${{ matrix.name == 'memory-clang-compiler' || matrix.name == 'memory-clang-examples' }}")
-    routed_command(lane, msan_tests, "${{ matrix.name == 'memory-clang-compiler' }}")
-    routed_command(lane, msan_examples, "${{ matrix.name == 'memory-clang-examples' }}")
-    require(field(command_step(lane, msan_examples), "VJOBS", 10) == "'4'", "MSan example build workers")
-    require(lane.index(setup_action) < lane.index(msan_build), "MSan build needs a starting compiler")
-    require(lane.index(msan_build) < min(lane.index(msan_tests), lane.index(msan_examples)),
-            "MSan tests and examples need the instrumented compiler")
+    strict = next(step for step in lane.split("\n      - ") if step.startswith("name: Recompile optimized V with -cstrict\n"))
+    require(field(strict, "if", 8) == "${{ !matrix.shard_count || matrix.shard == 0 }}", "strict C build routing")
+    require("./v -prod -cc clang -cg -cstrict -o v cmd/v" in strict, "MSan needs its strict C build")
+    require("\n    needs:" not in lane, "other sanitizer jobs must run alongside the MSan compiler build")
+
+
+def check_msan_compiler(workflow):
+    producer = job(workflow, "build-memory-compiler")
+    consumers = job(workflow, "test-memory-compiler")
+    for lane in (producer, consumers):
+        require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
+        require(field(lane, "VFLAGS", 6) == "*msan_compiler_vflags", "MSan compiler flags must match")
+        require(field(lane, "bootstrap-fallback", 10) == "true", "MSan needs the short bootstrap fallback")
+    require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
+    require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples"], "MSan needs each shard and examples")
+    require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
+    require(field(consumers, "VJOBS", 6) == "'2'", "MSan test workers per shard")
+    require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
+    build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v"
+    command_step(producer, build)
+    require(workflow.count(build) == 1, "build the instrumented compiler once")
+    tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
+    examples = "GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples"
+    routed_command(consumers, tests, "matrix.shard != 'examples'")
+    routed_command(consumers, examples, "matrix.shard == 'examples'")
+    require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_INDEX", 10) == "${{ matrix.shard }}",
+            "MSan test shard index")
+    require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_COUNT", 10) == "'4'", "MSan test shard count")
+    require(field(command_step(consumers, examples), "VJOBS", 10) == "'4'", "MSan example build workers")
+    require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}",
+            "publish the MSan compiler for this commit")
+    require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the matching compiler")
+    install = 'install -m 755 v "$GITHUB_WORKSPACE/v"'
+    require(producer.index(build) < producer.index("sha256sum v > v.sha256") < producer.index("upload-artifact"),
+            "publish the MSan compiler with its checksum")
+    require(consumers.index("download-artifact") < consumers.index("sha256sum --check v.sha256")
+            < consumers.index(install) < min(consumers.index(tests), consumers.index(examples)),
+            "verify and install the instrumented compiler before use")
 
 
 def check_msvc(workflow):
@@ -392,8 +419,10 @@ if __name__ == "__main__":
     check_openbsd((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_windows_gcc((ROOT / ".github/workflows/windows_ci_gcc.yml").read_text())
     check_windows_msvc((ROOT / ".github/workflows/windows_ci_msvc.yml").read_text())
-    check_sanitizer_shards((ROOT / ".github/workflows/sanitized_ci.yml").read_text())
+    sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()
+    check_sanitizer_shards(sanitized)
+    check_msan_compiler(sanitized)
     check_riscv((ROOT / ".github/workflows/riscv64_linux_ci.yml").read_text())
     check_s390x((ROOT / ".github/workflows/s390x_linux_ci.yml").read_text())
-    check_msvc((ROOT / ".github/workflows/sanitized_ci.yml").read_text())
+    check_msvc(sanitized)
     print("CI suite routing, complete shard coverage, and bootstrap prerequisites passed")
