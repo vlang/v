@@ -5543,7 +5543,8 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		if clean_payload is SumType {
 			clean_actual := unalias_type(actual)
 			if (clean_actual is SumType && clean_actual.name_id == clean_payload.name_id)
-				|| tc.sum_type_contains_variant(clean_payload, actual) {
+				|| tc.sum_type_contains_variant(clean_payload, actual)
+				|| tc.sum_fn_alias_variant(clean_payload, actual) != none {
 				tc.register_synth_type(id, target)
 				return
 			}
@@ -5761,6 +5762,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		pointee_is_variant := clean_actual is Pointer
 			&& tc.sum_type_contains_variant(clean_target, clean_actual.base_type)
 		if !tc.sum_type_contains_variant(clean_target, actual) && !pointee_is_variant
+			&& tc.sum_fn_alias_variant(clean_target, actual) == none
 			&& !tc.smartcast_wrapper_cast_payload_compatible(child_id, actual, target)
 			&& !tc.sum_array_variant_accepts_elements(clean_target, actual) {
 			if !tc.named_variant_init_was_reported(child_id) {

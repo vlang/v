@@ -8791,6 +8791,34 @@ fn (tc &TypeChecker) sum_unique_variant_field_type_inner(sum_name_id u32, field 
 	return none
 }
 
+// sum_fn_alias_variant finds the unique direct function alias with the operand's signature.
+pub fn (tc &TypeChecker) sum_fn_alias_variant(sum SumType, actual &Type) ?u32 {
+	if actual !is FnType {
+		return none
+	}
+	sum_id := sum.source_type_id()
+	variants := tc.sum_types.type_ids(tc.sum_base_name(sum_id)) or { return none }
+	actual_id := actual.source_type_id()
+	mut matched := u32(0)
+	for source_id in variants {
+		variant_id := tc.concrete_sum_variant_name(sum_id, source_id)
+		variant := tc.parse_canonical_type(variant_id)
+		if variant !is Alias {
+			continue
+		}
+		base := unalias_type(variant)
+		if base !is FnType || base.source_type_id() != actual_id
+			|| !tc.fn_type_callconv_compatible(actual, variant) {
+			continue
+		}
+		if matched != 0 {
+			return none
+		}
+		matched = variant_id
+	}
+	return if matched != 0 { matched } else { none }
+}
+
 fn (tc &TypeChecker) sum_type_contains_variant(sum SumType, target &Type) bool {
 	mut visited := map[u32]bool{}
 	return tc.sum_type_contains_variant_seen(sum, target, mut visited)
