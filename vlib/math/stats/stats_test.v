@@ -426,6 +426,16 @@ fn test_covariance() {
 	assert math.alike(o_f32, 7.562500476837158)
 }
 
+fn test_covariance_ignores_unpaired_observations() {
+	x := [1.0, 3.0]
+	y := [2.0, 6.0]
+	assert stats.covariance(x, y) == 2.0
+	assert stats.covariance([1.0, 3.0, 1e20], y) == 2.0
+	assert stats.covariance(x, [2.0, 6.0, -1e20]) == 2.0
+	assert stats.covariance([]f64{}, y) == 0.0
+	assert stats.covariance(x, []f64{}) == 0.0
+}
+
 fn test_lag1_autocorrelation() {
 	mut data := [10.0, 4.45, 5.9, 2.7]
 	mut o := stats.lag1_autocorrelation(data)
