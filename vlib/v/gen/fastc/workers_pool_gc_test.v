@@ -74,9 +74,10 @@ fn test_fastc_gc_thread_redirects_precede_the_pthread_helper_header() {
 }
 
 // The C backend writes `#preinclude` headers at the top of its output, before its GC
-// redirects, and the other source includes after them. FastC writes the preincludes
-// after its preamble, so they come before the redirects and before every other source
-// include, even one written earlier in the V file.
+// redirects, and the other source includes after them. FastC writes a top-level preinclude
+// after its preamble, so it comes before the redirects and before the other source
+// includes, even one written earlier in the V file. One inside a C conditional, or of an
+// Objective-C file, keeps its place.
 fn test_fastc_preinclude_headers_precede_the_gc_thread_redirects() {
 	$if !macos && !linux {
 		return
@@ -139,4 +140,151 @@ fn test_fastc_preinclude_headers_precede_the_gc_thread_redirects() {
 			assert objc > redirect, 'the Objective-C #preinclude moved before the GC redirects'
 		}
 	}
+}
+
+// fastc_preinclude_build generates the C of `source` (or builds and runs it when `run` is set)
+// with FastC, the outer VFLAGS cleared, and returns the C text or the program's output.
+fn fastc_preinclude_build(root string, source string, gc string, run bool) string {
+	out := os.join_path(root, if run { 'prog_${gc}' } else { 'prog_${gc}.c' })
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin',
+		'-gc', gc, '-nocache', '-o', out, source], root, {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert built.exit_code == 0, built.output
+	if !run {
+		return os.read_file(out) or { panic(err) }
+	}
+	ran := cmdexec.run_in_merged(out, [], root)
+	assert ran.exit_code == 0, ran.output
+	return ran.output.trim_space()
+}
+
+// A `#preinclude` reaches the output with no mark on its line, in source order, also from a
+// module the program imports and after a closed C conditional; FastC hands the lines over in a
+// list of their own, not by a mark that other readers of `#include` lines would see.
+fn test_fastc_preincludes_keep_their_order_and_carry_no_mark() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_preinclude_order_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'sub')) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for name, value in {
+		'a_pre.h':     1
+		'b_pre.h':     2
+		'sub_pre.h':   3
+		'plain_inc.h': 4
+	} {
+		fname := name.all_before('.')
+		os.write_file(os.join_path(root, if name == 'sub_pre.h' { 'sub/${name}' } else { name }),
+			'static inline int ${fname}(void) { return ${value}; }\n') or { panic(err) }
+	}
+	os.write_file(os.join_path(root, 'sub', 'sub.v'), 'module sub\n\n#preinclude "@DIR/sub_pre.h"\n\nfn C.sub_pre() int\n\npub fn value() int {\n\treturn C.sub_pre()\n}\n') or {
+		panic(err)
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'import sub\n\n#include "@DIR/plain_inc.h"\n#ifdef V_PREINCLUDE_PROBE\n#else\n#endif\n#preinclude "@DIR/a_pre.h"\n#preinclude "@DIR/b_pre.h"\n\nfn C.a_pre() int\nfn C.b_pre() int\nfn C.plain_inc() int\n\nfn main() {\n\tprintln(C.a_pre() + C.b_pre() + C.plain_inc() + sub.value())\n}\n') or {
+		panic(err)
+	}
+	c_source := fastc_preinclude_build(root, source, 'boehm', false)
+	assert !c_source.contains('v:preinclude'), 'a #preinclude line carries a mark in the C output'
+	a := c_source.index('a_pre.h"') or { -1 }
+	b := c_source.index('b_pre.h"') or { -1 }
+	sub := c_source.index('sub_pre.h"') or { -1 }
+	inc := c_source.index('plain_inc.h"') or { -1 }
+	redirect := c_source.index('#define pthread_create v_gc_pthread_create') or { -1 }
+	assert a >= 0 && b >= 0 && sub >= 0 && inc >= 0 && redirect >= 0
+	assert a < b, 'two #preinclude headers of one file lost their order'
+	assert b < redirect, 'a #preinclude after a closed #ifdef block follows the GC redirects'
+	assert sub < redirect, 'the #preinclude of an imported module follows the GC redirects'
+	assert redirect < inc, 'the #include header precedes the GC redirects'
+	assert fastc_preinclude_build(root, source, 'none', true) == '10'
+}
+
+// An Objective-C file named by `#preinclude` is compiled apart by the TinyCC bridge, as on base,
+// in a C conditional too: its include line is not changed, so the bridge still finds its path.
+fn test_fastc_objective_c_preinclude_builds_and_runs() {
+	$if !macos {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_preinclude_objc_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'objm.m'), '#import <Foundation/Foundation.h>\nint objm_val(void) { @autoreleasepool { NSString *s = @"abcd"; return (int)[s length]; } }\n') or {
+		panic(err)
+	}
+	for name, directive in {
+		'plain.v':       '#preinclude "@DIR/objm.m"'
+		'conditional.v': '#ifdef __APPLE__\n#preinclude "@DIR/objm.m"\n#endif'
+	} {
+		source := os.join_path(root, name)
+		os.write_file(source, '#flag -framework Foundation\n${directive}\n\nfn C.objm_val() int\n\nfn main() {\n\tprintln(C.objm_val())\n}\n') or {
+			panic(err)
+		}
+		for gc in ['none', 'boehm'] {
+			assert fastc_preinclude_build(root, source, gc, true) == '4', '${name} with -gc ${gc}'
+		}
+	}
+}
+
+// For TinyCC on arm64, FastC writes `#define inline ...` and `#undef inline` around an include
+// of thirdparty/stdatomic/nix/atomic.h; a `#preinclude` of it moves with both lines.
+fn test_fastc_atomic_preinclude_keeps_its_inline_pair() {
+	$if !arm64 || (!macos && !linux) {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_preinclude_atomic_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '#preinclude "@VEXEROOT/thirdparty/stdatomic/nix/atomic.h"\n\nfn main() {\n\tprintln(\'atomic ok\')\n}\n') or {
+		panic(err)
+	}
+	c_lines := fastc_preinclude_build(root, source, 'none', false).split_into_lines()
+	includes := c_lines.filter(it.contains('thirdparty/stdatomic/nix/atomic.h"'))
+	assert includes.len == 1, 'the atomic.h include is missing or written twice'
+	at := c_lines.index(includes[0])
+	assert at > 0 && at + 1 < c_lines.len
+	assert c_lines[at - 1] == '#define inline __attribute((weak)) inline'
+	assert c_lines[at + 1] == '#undef inline'
+	assert fastc_preinclude_build(root, source, 'none', true) == 'atomic ok'
+}
+
+// An ordinary include of atomic.h keeps the same two lines around it, in place, and another
+// C compiler gets neither.
+fn test_fastc_atomic_include_keeps_its_inline_pair_in_place() {
+	$if !arm64 || (!macos && !linux) {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_include_atomic_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '#include "@VEXEROOT/thirdparty/stdatomic/nix/atomic.h"\n\nfn main() {\n\tprintln(\'atomic ok\')\n}\n') or {
+		panic(err)
+	}
+	c_lines := fastc_preinclude_build(root, source, 'none', false).split_into_lines()
+	includes := c_lines.filter(it.contains('thirdparty/stdatomic/nix/atomic.h"'))
+	assert includes.len == 1, 'the atomic.h include is missing or written twice'
+	at := c_lines.index(includes[0])
+	assert at > 0 && at + 1 < c_lines.len
+	assert c_lines[at - 1] == '#define inline __attribute((weak)) inline'
+	assert c_lines[at + 1] == '#undef inline'
+	clang_c := os.join_path(root, 'clang.c')
+	generated := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin',
+		'-gc', 'none', '-cc', 'clang', '-nocache', '-o', clang_c, source], root, {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert generated.exit_code == 0, generated.output
+	assert !(os.read_file(clang_c) or { panic(err) }).contains('#define inline __attribute((weak)) inline')
 }

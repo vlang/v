@@ -1776,9 +1776,13 @@ mut:
 	pending_fn_option_value_type u32
 	pending_fn_parameters        string
 	c_flags                      []string
-	fixed_array_types            flat.TypeTextBindings
-	composite_types              map[string]bool
-	expression_depth             int
+	// The lines of the file's top-level `#preinclude` directives, written before the GC thread
+	// redirects; `c_conditional_depth` counts the C conditionals open at a directive.
+	preinclude_lines    []string
+	c_conditional_depth int
+	fixed_array_types   flat.TypeTextBindings
+	composite_types     map[string]bool
+	expression_depth    int
 	// True while reading a value inside an enum-keyed map literal, so a `.field`
 	// on the next line is treated as the next key, not a member-chain continuation.
 	in_enum_keyed_map_value bool
@@ -2066,6 +2070,7 @@ mut:
 	spawn_helpers     map[string]string
 	mono_definitions  map[string]string
 	c_flags           []string
+	preinclude_lines  []string
 	failed            bool
 	error_message     string
 }
@@ -2224,6 +2229,7 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		spawn_helpers:     gen.spawn_helpers
 		mono_definitions:  gen.mono_definitions
 		c_flags:           gen.c_flags
+		preinclude_lines:  gen.preinclude_lines
 	}
 }
 
@@ -2649,6 +2655,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	mut spawn_helpers := map[string]string{}
 	mut mono_definitions := map[string]string{}
 	mut c_flags := []string{}
+	mut preinclude_lines := []string{}
 	generation_sources := fastc_wait_generation_fragments(mut pending_fragments)
 	timer.mark('wait_fragments')
 	// Asset encoding is independent of per-file rendering. Finish it before
@@ -2706,6 +2713,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 			spawn_helpers[name] = text
 		}
 		c_flags << output.c_flags
+		preinclude_lines << output.preinclude_lines
 	}
 	for thread_type, _ in type_output.thread_types {
 		if thread_type !in spawn_typedefs {
@@ -3059,9 +3067,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	// The `#preinclude` headers come before the GC redirects, as under the C backend. A
 	// header included by a V file can start or join threads in its static inline
 	// functions (vlib/v/pthread_helper.h), so the redirects precede the other includes.
-	preinclude_directives := fastc_take_preinclude_directives(mut directive_groups)
-	if preinclude_directives != '' {
-		pieces << preinclude_directives
+	if preinclude_lines.len > 0 {
+		pieces << preinclude_lines.join('\n') + '\n'
 	}
 	gc_thread_redirects := fastc_gc_thread_redirects(prefs)
 	if gc_thread_redirects != '' {
@@ -3793,36 +3800,6 @@ fn fastc_native_implementation_include(line string) bool {
 	}
 	path := clean.all_after('"').all_before('"')
 	return path.ends_with('.m') || path.ends_with('.mm')
-}
-
-// fastc_preinclude_tag ends the `#include` line that parse_c_directive writes for a
-// `#preinclude`.
-const fastc_preinclude_tag = '/* v:preinclude */'
-
-// fastc_take_preinclude_directives removes the lines that parse_c_directive tagged as
-// `#preinclude` from the directive groups and returns them in source order, so that they
-// can be written before the GC thread redirects, as the C backend writes its preincludes
-// before its own. A line that includes an Objective-C implementation file keeps its
-// place. A preinclude inside a C conditional is not in the groups at all: the
-// conditional blocks are kept apart (fastc_partition_c_directive_ranges), in place.
-fn fastc_take_preinclude_directives(mut groups []string) string {
-	mut taken := strings.new_builder(0)
-	for i, group in groups {
-		if !group.contains(fastc_preinclude_tag) {
-			continue
-		}
-		mut kept := strings.new_builder(group.len)
-		for line in group.split_into_lines() {
-			clean := line.trim_space()
-			if clean.ends_with(fastc_preinclude_tag) && !fastc_native_implementation_include(clean) {
-				taken.writeln(line)
-			} else {
-				kept.writeln(line)
-			}
-		}
-		groups[i] = kept.str()
-	}
-	return taken.str()
 }
 
 // fastc_split_native_directives keeps headers before V declarations and replays explicit
