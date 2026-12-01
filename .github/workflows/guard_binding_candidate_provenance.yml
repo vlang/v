@@ -1,0 +1,123 @@
+name: Guard binding candidate memo provenance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/guard_binding_candidate_provenance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: 1c307f9f8dc095256caabc961b6a10efb9375467
+            checker: 056899ac54101e4ecd5f850cfca895cbc05adbb2
+    env:
+      VFLAGS: -cc gcc
+      VJOBS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+      - name: Build exact original compiler
+        run: |
+          sudo apt-get -qq install libsqlite3-dev libgc-dev
+          test "$(git rev-parse HEAD)" = '${{ matrix.revision }}'
+          test "$(git hash-object vlib/v/types/checker.v)" = c9af6a6edc76aa16e8345dfd21bbdce9d4273b4d
+          test "$(git hash-object vlib/v/tests/return_guard_body_memo_shadow_test.v)" = 94e9eb901531e9f110f77a973bb2631d3edb06cd
+          test "$(git hash-object vlib/v/types/checker_tail_stmt.v)" = '${{ matrix.checker }}'
+          test "$(git hash-object vlib/v/tests/return_if_guard_binding_address_test.v)" = ff9b86204b2b3d809bfb3ce7647c9ad6c5eae0ad
+          test "$(git hash-object vlib/v/tests/sql_statement_inside_fn_call_test.v)" = fac27f9224f135ac0d42231720258db2f98fedc3
+          make
+          ./v self
+          ./v version
+      - name: Original and traced checker
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/guard-checker"
+          mkdir -p "$out"
+          guard=vlib/v/tests/return_if_guard_binding_address_test.v
+          movie=vlib/v/tests/sql_statement_inside_fn_call_test.v
+          checker=vlib/v/types/checker_tail_stmt.v
+          core=vlib/v/types/checker.v
+          reduced=vlib/v/tests/return_guard_body_memo_shadow_test.v
+          export V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS=1
+          result=0
+          probe() {
+            local label=$1
+            shift
+            local cc run gen
+            ./v -W -cc gcc -skip-running -memory-limit 4096 -o "$out/$label" "$@" >"$out/$label.compile.log" 2>&1
+            cc=$?
+            run=not-run
+            if [ "$cc" = 0 ]; then
+              "$out/$label" >"$out/$label.run.log" 2>&1
+              run=$?
+            fi
+            ./v -W -cc gcc -o "$out/$label.c" "$@" >"$out/$label.c.log" 2>&1
+            gen=$?
+            echo "PROBE $label COMPILE=$cc RUN=$run CODEGEN=$gen"
+            grep -E 'GUARD_TRACE|error:' "$out/$label.compile.log" || true
+            if [ "$cc" != 0 ] || [ "$run" != 0 ] || [ "$gen" != 0 ]; then result=1; fi
+          }
+          set +e
+          probe original-reduced "$reduced"
+          probe original-alone "$guard"
+          probe original-pair "$guard" "$movie"
+          probe original-reversed "$movie" "$guard"
+          set -e
+          cp "$checker" "$out/checker.original"
+          cp "$core" "$out/core.original"
+          trap 'cp "$out/checker.original" "$checker"; cp "$out/core.original" "$core"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("vlib/v/types/checker_tail_stmt.v")
+          s = p.read_text()
+          specs = [["resolve_type_slow","\tif memo.filled[mi] == memo.type_generation {\n","\tif memo.filled[mi] == memo.type_generation {\n\t\ttc.ci_guard_binding_trace(id, 'body memo hit', *memo.types[mi])\n"],["resolve_type_slow","\ttyp := tc.resolve_type_uncached(id)\n","\ttyp := tc.resolve_type_uncached(id)\n\ttc.ci_guard_binding_trace(id, 'body memo miss', typ)\n"],["resolve_type_nonliteral","\t\t\tif node.kind != .call || cached_type_ref2 !is Void {\n","\t\t\tif node.kind != .call || cached_type_ref2 !is Void {\n\t\t\t\ttc.ci_guard_binding_trace(id, 'checked cache', *cached_type_ref2)\n"],["resolve_type_nonliteral","\t\treturn *tc.parse_type(node.typ)\n\t}\n\tmatch node.kind {","\t\tresolved_annotation := *tc.parse_type(node.typ)\n\t\ttc.ci_guard_binding_trace(id, 'node annotation', resolved_annotation)\n\t\treturn resolved_annotation\n\t}\n\tmatch node.kind {"],["resolve_type_nonliteral","\t\t\t\tif typ := tc.non_file_scope_type(name) {\n\t\t\t\t\treturn typ\n","\t\t\t\tif typ := tc.non_file_scope_type(name) {\n\t\t\t\t\ttc.ci_guard_binding_trace(id, 'query lexical', typ)\n\t\t\t\t\treturn typ\n"],["resolve_type_nonliteral","\t\t\tif typ := tc.fn_value_type(name) {\n\t\t\t\treturn typ\n","\t\t\tif typ := tc.fn_value_type(name) {\n\t\t\t\ttc.ci_guard_binding_trace(id, 'query global function', typ)\n\t\t\t\treturn typ\n"],["check_ident","\t\t\ttc.register_synth_type(id, typ)\n\t\t\treturn\n\t\t}\n\t}\n\tqname := tc.qualify_name(name)","\t\t\ttc.ci_guard_binding_trace(id, 'check lexical', typ)\n\t\t\ttc.register_synth_type(id, typ)\n\t\t\treturn\n\t\t}\n\t}\n\tqname := tc.qualify_name(name)"],["check_ident","\tif typ := tc.fn_value_type(name) {\n","\tif typ := tc.fn_value_type(name) {\n\t\ttc.ci_guard_binding_trace(id, 'check global function', typ)\n"],["insert_branch_tail_locals","\t\t\ttyp := types[j]\n\t\t\ttc.cur_scope.insert(lhs.value, typ)","\t\t\ttyp := types[j]\n\t\t\ttc.ci_guard_binding_trace(lhs_id, 'branch local inference', typ)\n\t\t\ttc.cur_scope.insert(lhs.value, typ)"],["resolve_branch_tail_expr","\t\t\towner := tc.cur_scope.insert_with_owner(binding.name, binding.typ)\n","\t\t\towner := tc.cur_scope.insert_with_owner(binding.name, binding.typ)\n\t\t\ttc.ci_guard_binding_trace(tail, 'branch guard inserted ' + binding.name, binding.typ)\n"],["resolve_branch_tail_expr","\tactual := tc.resolve_expr(tail, expected)\n","\tactual := tc.resolve_expr(tail, expected)\n\ttc.ci_guard_binding_trace(tail, 'branch tail result', actual)\n"],["resolve_type_nonliteral","\t\t\t\tinner := tc.smartcast_type(child_id) or { tc.resolve_type(child_id) }\n","\t\t\t\tinner := tc.smartcast_type(child_id) or { tc.resolve_type(child_id) }\n\t\t\t\ttc.ci_guard_binding_trace(child_id, 'address operand', inner)\n"]]
+          for name, anchor, replacement in specs:
+              idx = s.index(') ' + name + '(')
+              start = s.rfind('\nfn ', 0, idx)
+              end = s.index('\nfn ', idx + 1)
+              body = s[start:end]
+              assert body.count(anchor) == 1, (name, anchor)
+              s = s[:start] + body.replace(anchor, replacement, 1) + s[end:]
+          p.write_text(s + "\nfn (tc &TypeChecker) ci_guard_binding_trace(id flat.NodeId, phase string, actual Type) {\n\tif !tc.valid_node_id(id) {\n\t\treturn\n\t}\n\tnode := tc.a.node(id)\n\tfile := tc.a.source_files[node.pos.id] or { return }\n\tif !file.name.ends_with('return_if_guard_binding_address_test.v') && !file.name.ends_with('return_guard_body_memo_shadow_test.v') {\n\t\treturn\n\t}\n\tmut name := node.value\n\tif node.kind == .prefix && node.op == .amp && node.children_count > 0 {\n\t\tchild := tc.a.child_node(node, 0)\n\t\tname = child.value\n\t} else if node.kind != .ident {\n\t\treturn\n\t}\n\tif name !in ['x', 'p', 'guard_tail_memo_shadow'] {\n\t\treturn\n\t}\n\tlocal := tc.non_file_scope_type(name) or { unknown_type('no lexical binding') }\n\tmut generation := u32(0)\n\tif !isnil(tc.body_resolve_memo) && tc.body_resolve_memo.active {\n\t\tgeneration = tc.body_resolve_memo.type_generation\n\t}\n\teprintln('GUARD_TRACE generation=${generation} scope=${voidptr(tc.cur_scope)} phase=${phase} id=${id} offset=${node.pos.offset} name=${name} kind=${node.kind} annotation=${node.typ} actual=${actual.name()} lexical=${local.name()}')\n}\n")
+          core = Path("vlib/v/types/checker.v")
+          c = core.read_text()
+          anchor = "fn (mut tc TypeChecker) remember_expr_type(id flat.NodeId, typ Type) {\n"
+          assert c.count(anchor) == 1
+          core.write_text(c.replace(anchor, anchor + "\ttc.ci_guard_binding_trace(id, 'remember expression type', typ)\n", 1))
+          PY
+          git diff -- "$checker" "$core" > "$out/trace.patch"
+          ./v fmt -w "$checker" "$core"
+          ./v self >"$out/rebuild.log" 2>&1 || { cat "$out/rebuild.log"; exit 1; }
+          set +e
+          probe traced-reduced "$reduced"
+          probe traced-alone "$guard"
+          probe traced-pair "$guard" "$movie"
+          probe traced-reversed "$movie" "$guard"
+          set -e
+          cp "$out/checker.original" "$checker"
+          cp "$out/core.original" "$core"
+          test "$(git hash-object "$core")" = c9af6a6edc76aa16e8345dfd21bbdce9d4273b4d
+          test "$(git hash-object "$checker")" = '${{ matrix.checker }}'
+          test "$(git hash-object "$guard")" = ff9b86204b2b3d809bfb3ce7647c9ad6c5eae0ad
+          test "$(git hash-object "$movie")" = fac27f9224f135ac0d42231720258db2f98fedc3
+          exit "$result"
+      - name: Retain trace and generated C
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: guard-checker-${{ matrix.revision }}
+          path: |
+            ${{ runner.temp }}/guard-checker/*.log
+            ${{ runner.temp }}/guard-checker/*.c
+            ${{ runner.temp }}/guard-checker/*.patch
+          if-no-files-found: warn
