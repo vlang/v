@@ -160,3 +160,26 @@ fn assert_shared_object_value(cc string, root string, object string, expected in
 	run := os.exec([program])
 	assert run.exit_code == 0, run.output
 }
+
+// The bundled TinyCC answers `--version` the same while its file is unchanged, so
+// the answer is recorded; the compiler identity is the one that asking gives.
+fn test_bundled_tinycc_version_is_recorded_with_its_identity() {
+	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	if !os.is_executable(tcc) {
+		return
+	}
+	path := os.real_path(tcc)
+	asked := cmdexec.run(path, ['--version'])
+	if asked.exit_code != 0 {
+		return
+	}
+	first := v3_c_compiler_version(path)
+	second := v3_c_compiler_version(path)
+	assert first.exit_code == 0 && second.exit_code == 0
+	assert first.output == asked.output
+	assert second.output == asked.output
+	marker := v3_tcc_probe_marker('version', path, ['--version'])
+	if marker.len > 0 {
+		assert os.read_file(marker) or { '' } == '0\n${asked.output}'
+	}
+}

@@ -238,8 +238,24 @@ fn (mut checker Decoder) check_nested_value(message string) ! {
 	}
 }
 
+// max_nesting_depth bounds recursive JSON parsing. V's C/WASM backends run on
+// fixed-size stacks, so reject deeper input before unchecked recursion exhausts them.
+const max_nesting_depth = 512
+
+// Pure dynamic Any at depth 256 passed on a 2 MiB TCC worker. This counts only Any
+// containers; surrounding typed recursion also contributes to total stack depth.
+const max_any_nesting_depth = 256
+
 @[markused]
 fn (mut checker Decoder) check_array() ! {
+	if checker.checker_depth >= max_nesting_depth {
+		return checker.checker_error('exceeded the maximum nesting depth')
+	}
+	checker.checker_depth++
+	defer {
+		checker.checker_depth--
+	}
+
 	checker.increment('expected array end')!
 
 	checker.skip_whitespace('expected array end')!
@@ -262,6 +278,14 @@ fn (mut checker Decoder) check_array() ! {
 
 @[markused]
 fn (mut checker Decoder) check_object() ! {
+	if checker.checker_depth >= max_nesting_depth {
+		return checker.checker_error('exceeded the maximum nesting depth')
+	}
+	checker.checker_depth++
+	defer {
+		checker.checker_depth--
+	}
+
 	checker.increment('expected object end')!
 
 	checker.skip_whitespace('expected object end')!

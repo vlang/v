@@ -1,7 +1,20 @@
-module driver
+module main
 
 import os
 import v.cmdexec
+
+fn deprecated_integer_backend_args(backend string) []string {
+	if backend != 'fastc' {
+		return ['-b', backend]
+	}
+	// GCC CI sets VFLAGS for the C backend. FastC needs its own supported C compiler.
+	$if !windows {
+		if os.exists_in_system_path('clang') {
+			return ['-b', backend, '-cc', 'clang']
+		}
+	}
+	return ['-b', backend, '-cc', 'tcc']
+}
 
 fn test_platform_signed_c_binding_preserves_values_above_32_bits() {
 	$if !macos && !linux {
@@ -22,14 +35,15 @@ fn main() {
 ') or { panic(err) }
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, backend)
-		built := cmdexec.run(@VEXE, ['-b', backend, '-o', program, root])
+		built := cmdexec.run(@VEXE, [...deprecated_integer_backend_args(backend), '-o', program,
+			root])
 		assert built.exit_code == 0, built.output
 		ran := cmdexec.run(program, [])
 		assert ran.exit_code == 0, ran.output
 	}
 }
 
-fn test_deprecated_integer_types_warn_and_respect_warnings_as_errors() {
+fn test_c_backend_deprecated_integer_types_warn_and_respect_warnings_as_errors() {
 	root := os.join_path(os.vtmp_dir(), 'deprecated_integer_types_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
@@ -44,9 +58,9 @@ fn main() {
 	assert y.str() == "1"
 }
 ') or { panic(err) }
-	for backend in ['c', 'fastc'] {
+	for backend in ['c'] {
 		output := os.join_path(root, backend + '.c')
-		args := ['-b', backend, '-o', output, root]
+		args := [...deprecated_integer_backend_args(backend), '-o', output, root]
 		built := cmdexec.run(@VEXE, args)
 		assert built.exit_code == 0, built.output
 		assert built.output.contains('`isize` is deprecated; use `int` instead'), built.output
@@ -55,7 +69,12 @@ fn main() {
 		assert built.output.contains('main.v:4:'), built.output
 		$if macos || linux {
 			program := os.join_path(root, backend)
-			compiled := cmdexec.run(@VEXE, ['-b', backend, '-o', program, root])
+			compiled := cmdexec.run(@VEXE, [
+				...deprecated_integer_backend_args(backend),
+				'-o',
+				program,
+				root,
+			])
 			assert compiled.exit_code == 0, compiled.output
 			ran := cmdexec.run(program, [])
 			assert ran.exit_code == 0, ran.output
@@ -65,6 +84,37 @@ fn main() {
 		assert strict.output.contains('error: `isize` is deprecated; use `int` instead'), strict.output
 		assert strict.output.contains('error: `usize` is deprecated; use `uint` instead'), strict.output
 	}
+}
+
+fn test_fastc_cli_reports_replacement_for_deprecated_integer_types() {
+	root := os.join_path(os.vtmp_dir(), 'unsupported_integer_forms_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	output := os.join_path(root, 'out.c')
+	for spelling, replacement in {
+		'isize': 'int'
+		'usize': 'uint'
+	} {
+		os.write_file(source, 'fn main() { _ = ${spelling}(1) }\n') or { panic(err) }
+		built := cmdexec.run(@VEXE, [...deprecated_integer_backend_args('fastc'), '-o', output,
+			root])
+		assert built.exit_code != 0, built.output
+		assert built.output.contains('type `${spelling}`; use `${replacement}` instead'), built.output
+	}
+}
+
+fn test_fastc_does_not_warn_about_a_mention_in_a_comment_or_string() {
+	root := os.join_path(os.vtmp_dir(), 'deprecated_integer_mentions_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), "// usize and isize\nfn main() {\n\tprintln('usize isize')\n}\n") or {
+		panic(err)
+	}
+	built := cmdexec.run(@VEXE, [...deprecated_integer_backend_args('fastc'), '-o',
+		os.join_path(root, 'out.c'), root])
+	assert built.exit_code == 0, built.output
+	assert !built.output.contains('is deprecated; use'), built.output
 }
 
 fn test_nested_explicit_generic_arguments_use_canonical_integer_names() {

@@ -6,35 +6,23 @@ import time
 import v.cmdexec
 import v.vmod
 
-// native_backend_replacement_message explains how to replace the removed native backend option.
-pub const native_backend_replacement_message = '`-b native` has been replaced by `-b arm64` and `-b x64`.\n' +
-	'Enable ARM64 support with `v -compile-backend arm64 self`, then use `v -b arm64 -gc none file.v`.\n' +
-	'On Linux AMD64, first run `v -compile-backend x64 self`, then `v -b x64 file.v`.'
-
 const macos_v3_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
 const macos_v3_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
 const macos_v3_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
 const macos_v3_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
-const macos_v3_caller_no_fallback_env = 'V_MACOS_V3_CALLER_NO_FALLBACK'
-const macos_v3_caller_no_fallback_present_env = 'V_MACOS_V3_CALLER_NO_FALLBACK_PRESENT'
 const macos_v3_private_environment_names = [
-	'V_MACOS_V3_FALLBACK_FILE',
-	'V_MACOS_V3_C_ERROR_DIR',
-	'V_MACOS_V3_SOURCE_MANIFEST',
 	'V_MACOS_V3_VHASH',
 	'V_MACOS_V3_VCURRENT_HASH',
 	'V_MACOS_V3_EMBEDDED',
-	'V_MACOS_V3_RETRY',
 	'V3_CRUN_BUILD_IDENTITY',
 	'V3_INTERNAL_RESTART',
 	'V3_INTERNAL_CACHE_RECOVERY',
 	'V3_INTERNAL_CACHE_FORCE_SOURCE',
+	'V3_INTERNAL_CACHE_EARLY_PROGRAM',
 	macos_v3_caller_vexe_env,
 	macos_v3_caller_vexe_present_env,
 	macos_v3_caller_vchild_env,
 	macos_v3_caller_vchild_present_env,
-	macos_v3_caller_no_fallback_env,
-	macos_v3_caller_no_fallback_present_env,
 ]
 
 // Subsystem selects the Windows executable subsystem.
@@ -184,6 +172,21 @@ pub fn host_arch() string {
 	}
 }
 
+// native_backend returns the native backend for the compiler's host architecture.
+pub fn native_backend() string {
+	return native_backend_for_arch(host_arch())
+}
+
+// native_backend_for_arch returns the native backend for the requested architecture.
+// Unsupported architectures retain `native` so the driver can diagnose the target.
+pub fn native_backend_for_arch(arch string) string {
+	return match normalized_arch(arch.trim_space().to_lower()) {
+		'amd64' { 'amd64' }
+		'arm64' { 'arm64' }
+		else { 'native' }
+	}
+}
+
 // host_target returns the platform on which the compiler process is running.
 pub fn host_target() Target {
 	return target_from(os.user_os(), host_arch()) or {
@@ -270,10 +273,10 @@ pub fn new_preferences() &Preferences {
 pub fn option_may_consume_value(option string) bool {
 	return option in ['-wasm-stack-top', '-arch', '-assert', '-e', '-subsystem', '-icon', '--icon',
 		'-seticon', '--seticon', '-gc', '-print_autofree_vars_in_fn', '-trace-fns', '-prof', '-profile',
-		'-cov', '-coverage', '-profile-fns', '-bug-report-url', '-run-only', '-exclude', '-file-list',
-		'-test-runner', '-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines',
-		'-generate-c-project', '-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags',
-		'-d', '-define', '-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
+		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
+		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
+		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
+		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
 		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
 		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
 		'-cmain', '-line-info', '-memory-limit', '--memory-limit']
@@ -315,14 +318,6 @@ pub fn macos_v3_caller_env_value(name string) string {
 			''
 		}
 	}
-	if name == 'V_MACOS_V3_NO_FALLBACK'
-		&& os.getenv(macos_v3_caller_no_fallback_present_env) in ['0', '1'] {
-		return if os.getenv(macos_v3_caller_no_fallback_present_env) == '1' {
-			os.getenv(macos_v3_caller_no_fallback_env)
-		} else {
-			''
-		}
-	}
 	return os.getenv(name)
 }
 
@@ -332,9 +327,6 @@ pub fn macos_v3_caller_environment() map[string]string {
 	if has_macos_v3_caller_environment() {
 		restore_macos_v3_caller_environment_value(mut environment, 'VEXE', macos_v3_caller_vexe_env, macos_v3_caller_vexe_present_env)
 		restore_macos_v3_caller_environment_value(mut environment, 'VCHILD', macos_v3_caller_vchild_env, macos_v3_caller_vchild_present_env)
-	}
-	if os.getenv(macos_v3_caller_no_fallback_present_env) in ['0', '1'] {
-		restore_macos_v3_caller_environment_value(mut environment, 'V_MACOS_V3_NO_FALLBACK', macos_v3_caller_no_fallback_env, macos_v3_caller_no_fallback_present_env)
 	}
 	for name in macos_v3_private_environment_names {
 		environment.delete(name)
@@ -358,8 +350,15 @@ fn target_build_time() time.Time {
 	return time.unix_nanosecond(source_date_epoch.i64(), 0)
 }
 
-// detect_vroot resolves detect vroot information for pref.
+// detect_vroot prefers the installed checkout and keeps the baked root for standalone compilers.
 fn detect_vroot() string {
+	executable := os.executable()
+	if executable.len > 0 {
+		vroot := detect_vroot_from(os.real_path(executable))
+		if vroot.len > 0 {
+			return vroot
+		}
+	}
 	baked_root := @VMODROOT
 	if baked_root.len > 0 {
 		return baked_root
@@ -669,7 +668,9 @@ fn module_alias_target_from_source(source string) ?string {
 	return target
 }
 
-fn vmod_root_for_dir(start string) ?string {
+// vmod_root_for_dir returns the nearest directory at or above `start` that holds a `v.mod`.
+// A `.v.mod.stop` marker or a `.git`, `.hg` or `.svn` entry ends the walk.
+pub fn vmod_root_for_dir(start string) ?string {
 	mut dir := os.real_path(start)
 	for dir.len > 0 {
 		if os.is_file(os.join_path_single(dir, 'v.mod')) {
@@ -698,11 +699,8 @@ fn dir_is_module(dir string) bool {
 	if dir.len == 0 || !os.is_dir(dir) {
 		return false
 	}
-	entries := os.ls(dir) or { return false }
-	for entry in entries {
-		if entry.ends_with('.v') {
-			return true
-		}
+	if dir_has_v_entry(dir) or { return false } {
+		return true
 	}
 	manifest := vmod.from_file(os.join_path_single(dir, 'v.mod')) or { return false }
 	source_root := manifest.source_root(dir)
@@ -1065,7 +1063,7 @@ pub fn is_test_file_for_backend(path string, backend string) bool {
 		if backend_suffix == 'native' {
 			// `.native.v` is the backend-specific file suffix shared by the
 			// architecture code generators.
-			return backend in ['native', 'arm64', 'x64']
+			return backend in ['native', 'arm64', 'amd64', 'x64']
 		}
 		return backend_suffix == backend
 	}
@@ -1324,6 +1322,8 @@ pub fn tcc_with_prod_requested_in(args []string, cwd string) bool {
 		arg := args[i]
 		if arg == '-prod' {
 			prod = true
+		} else if arg == '-native' {
+			backend = 'native'
 		} else if arg in ['-cc', '-b', '-backend'] && i + 1 < args.len {
 			i++
 			if arg == '-cc' { ccompiler = args[i] } else { backend = args[i] }
@@ -1364,7 +1364,17 @@ pub fn ccompiler_is_tinycc(ccompiler string) bool {
 	return ccompiler_is_tinycc_in(ccompiler, os.getwd())
 }
 
+// ccompiler_is_tinycc_knowing is ccompiler_is_tinycc, for callers that asked compilers for their
+// version already: `versions` has what `--version` answered, by the resolved path of the compiler.
+pub fn ccompiler_is_tinycc_knowing(ccompiler string, versions map[string]os.Result) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, os.getwd(), versions)
+}
+
 fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, cwd, map[string]os.Result{})
+}
+
+fn ccompiler_is_tinycc_in_knowing(ccompiler string, cwd string, versions map[string]os.Result) bool {
 	work_folder := if cwd == '' { os.getwd() } else { cwd }
 	path := ccompiler_path_in(ccompiler, work_folder)
 	if path == '' {
@@ -1385,8 +1395,29 @@ fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
 		if !os.is_executable(resolved) { return false }
 	}
 	for flag in ['--version', '-v'] {
-		version := cmdexec.run_in(resolved, [flag], work_folder).output
+		version := if flag == '--version' && resolved in versions {
+			versions[resolved].output
+		} else {
+			cmdexec.run_in(resolved, [flag], work_folder).output
+		}
 		if ccompiler_version_is_tinycc(version) {
+			return true
+		}
+		if ccompiler_version_is_gcc_or_clang(version) {
+			return false
+		}
+	}
+	return false
+}
+
+// ccompiler_version_is_gcc_or_clang reports whether `output` has the version line of Clang, or
+// the copyright line of GCC. A TinyCC has neither of them.
+fn ccompiler_version_is_gcc_or_clang(output string) bool {
+	for line in output.split_into_lines() {
+		banner := line.trim_space()
+		if banner.starts_with('clang version ') || banner.contains(' clang version ')
+			|| (banner.starts_with('Copyright (C) ')
+				&& banner.ends_with(' Free Software Foundation, Inc.')) {
 			return true
 		}
 	}
@@ -1623,17 +1654,17 @@ pub fn comptime_flag_value(p &Preferences, name string) bool {
 			return p.is_test
 		}
 		'native', 'builtin_write_buf_to_fd_should_use_c_write' {
-			return p.backend in ['arm64', 'x64']
+			return p.backend in ['arm64', 'amd64', 'x64']
 		}
 		'gcc', 'clang', 'mingw', 'msvc', 'cplusplus' {
 			return p.backend == 'c' && p.ccompiler == name
 		}
 		'tinyc' {
-			return p.backend in ['arm64', 'x64']
+			return p.backend in ['arm64', 'amd64', 'x64']
 				|| (p.backend in ['c', 'fastc'] && p.ccompiler == 'tinyc')
 		}
 		'no_backtrace' {
-			return p.backend in ['arm64', 'x64'] || name in p.user_defines
+			return p.backend in ['arm64', 'amd64', 'x64'] || name in p.user_defines
 		}
 		else {
 			return name in p.user_defines
@@ -1761,7 +1792,7 @@ pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	if name == 'new_int' {
 		// SSA currently lowers `int` to i32, including array and string headers.
 		// Its builtin limits must use that width even on a 64-bit target.
-		if p.backend in ['arm64', 'x64'] {
+		if p.backend in ['arm64', 'amd64', 'x64'] {
 			return false
 		}
 		// The C backend lowers `int` to the target pointer width.
@@ -1773,9 +1804,8 @@ pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	if name == 'test' && name !in p.compile_values {
 		return false
 	}
-	// Builtin spells its native backend check `$if native ?`, because the V1
-	// compatibility compiler, which still checks some fixtures, knows `native`
-	// only as a define. Here it also names the backend, as in `$if native`.
+	// Builtin spells its native backend check `$if native ?`, because the portable
+	// bootstrap knows `native` only as a define. Here it also names the backend, as in `$if native`.
 	if name == 'native' {
 		return comptime_flag_value(p, name) || name in p.user_defines
 	}
@@ -1787,6 +1817,11 @@ pub fn comptime_pkgconfig_value(name string) bool {
 	packages := cmdexec.split_args(name) or { return false }
 	if packages.len == 0 {
 		return false
+	}
+	// The module cache keys a source only by the answers its conditions asked for.
+	note_pkgconfig_condition(name)
+	for package in packages {
+		note_pkgconfig_condition(package)
 	}
 	mut args := ['--exists']
 	args << packages

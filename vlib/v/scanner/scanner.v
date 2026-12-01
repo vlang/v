@@ -29,9 +29,10 @@ pub struct Scanner {
 	mode               Mode
 	skip_interpolation bool
 mut:
-	file        &token.File = unsafe { nil }
-	insert_semi bool
-	after_dot   bool
+	file           &token.File = unsafe { nil }
+	insert_semi    bool
+	after_dot      bool
+	lifetime_probe bool
 pub mut:
 	src                 string
 	offset              int
@@ -94,6 +95,7 @@ pub fn (mut s Scanner) init(file &token.File, src string) {
 	s.lit = ''
 	s.insert_semi = false
 	s.after_dot = false
+	s.lifetime_probe = false
 	s.in_str_incomplete = false
 	s.in_str_inter = false
 	s.in_str_inter_format = false
@@ -501,6 +503,14 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		return tok
 	} else if c == `'` || c == `"` {
+		if c == `'` && !s.lifetime_probe {
+			if end := s.lifetime_name_end() {
+				s.offset = end
+				s.lit = s.source_lit(s.pos, end)
+				s.insert_semi = true
+				return .lifetime
+			}
+		}
 		s.offset++
 		nested_interpolation := s.in_str_inter && !s.skip_interpolation
 		if nested_interpolation {
@@ -526,6 +536,7 @@ pub fn (mut s Scanner) scan() token.Token {
 			if c2 >= `0` && c2 <= `9` {
 				s.number()
 				s.lit = s.source_lit(s.pos, s.offset)
+				s.insert_semi = true
 				return .number
 			} else if c2 == `.` {
 				s.offset++
@@ -776,6 +787,397 @@ pub fn (mut s Scanner) scan() token.Token {
 			return .unknown
 		}
 	}
+}
+
+// lifetime_name_end recognizes annotations at reference and generic boundaries.
+// Complete string expressions take precedence outside unambiguous type contexts.
+fn (s &Scanner) lifetime_name_end() ?int {
+	src := s.src
+	start := s.offset
+	mut end := start + 1
+	if end >= src.len || !(src[end].is_letter() || src[end] == `_`) { return none }
+	for end < src.len && identifier_tail_bytes[src[end]] { end++ }
+	if end < src.len && src[end] == `'` { return none }
+	left := s.lifetime_before(start)
+	right := s.lifetime_after(end)
+	if left < 0 || right >= src.len { return none }
+	opening := if src[left] in [`[`, `,`] { s.lifetime_generic_opening(left) } else { -1 }
+	generic := opening >= 0 && src[right] in [`,`, `]`]
+	mut_parameter := s.lifetime_after_mut_parameter(left)
+	reference := right > end && (src[right].is_letter() || src[right] in [`_`, `[`, `&`, `?`, `!`,
+		`(`])
+		&& (src[left] == `&` || mut_parameter)
+	if !generic && !reference { return none }
+	if (generic && s.lifetime_declaration_generic(opening))
+		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
+		return end
+	}
+	if s.lifetime_closed_string(generic) { return none }
+	return end
+}
+
+// lifetime_after skips the same whitespace and comments as the ordinary scanner.
+fn (s &Scanner) lifetime_after(start int) int {
+	mut i := start
+	for i < s.src.len {
+		if s.src[i].is_space() {
+			i++
+			continue
+		}
+		if i + 1 >= s.src.len || s.src[i] != `/` { break }
+		if s.src[i + 1] == `/` {
+			i += 2
+			for i < s.src.len && s.src[i] != `\n` { i++ }
+		} else if s.src[i + 1] == `*` {
+			i += 2
+			mut depth := 1
+			for i < s.src.len && depth > 0 {
+				if i + 1 < s.src.len && s.src[i..i + 2] == '/*'
+					&& (i + 2 >= s.src.len || s.src[i + 2] != `/`) {
+					depth++
+					i += 2
+				} else if i + 1 < s.src.len && s.src[i..i + 2] == '*/' {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+		} else {
+			break
+		}
+	}
+	return i
+}
+
+// lifetime_before walks token boundaries inside a type or generic argument list.
+fn (s &Scanner) lifetime_before(start int) int {
+	mut i := start - 1
+	mut crossed_line := false
+	for i >= 0 {
+		if s.src[i].is_space() {
+			if s.src[i] == `\n` { crossed_line = true }
+			i--
+			continue
+		}
+		if i > 0 && s.src[i - 1..i + 1] == '*/' {
+			i -= 2
+			mut depth := 1
+			for i >= 0 && depth > 0 {
+				if i > 0 && s.src[i - 1..i + 1] == '*/' {
+					depth++
+					i -= 2
+				} else if i > 0 && s.src[i - 1..i + 1] == '/*' {
+					depth--
+					i -= 2
+				} else {
+					i--
+				}
+			}
+			continue
+		}
+		if crossed_line {
+			mut line := i
+			for line > 0 && s.src[line - 1] != `\n` { line-- }
+			if comment := s.src[line..i + 1].index('//') {
+				i = line + comment - 1
+				crossed_line = false
+				continue
+			}
+		}
+		break
+	}
+	return i
+}
+
+fn (s &Scanner) lifetime_word_before(end int) (string, int) {
+	mut i := end
+	for i >= 0 && identifier_tail_bytes[s.src[i]] { i-- }
+	return s.src[i + 1..end + 1], i + 1
+}
+
+// lifetime_literal_end reports whether a string or character literal ends at `i`, which a walk
+// back over types must not enter: types hold no literals, and the brackets in one (`'][', 'x]'`)
+// are text. The apostrophe of a lifetime comes before its name instead.
+fn (s &Scanner) lifetime_literal_end(i int) bool {
+	c := s.src[i]
+	return c == `"` || c == `\`` || (c == `'` && !s.lifetime_name_starts(i + 1))
+}
+
+fn (s &Scanner) lifetime_name_starts(i int) bool {
+	return i < s.src.len && (s.src[i].is_letter() || s.src[i] == `_`)
+}
+
+fn (s &Scanner) lifetime_generic_opening(left int) int {
+	mut depth := 0
+	mut i := left
+	for i >= 0 {
+		c := s.src[i]
+		if s.lifetime_literal_end(i) {
+			return -1
+		}
+		if c == `]` {
+			depth++
+		} else if c == `[` {
+			if depth == 0 {
+				prev := s.lifetime_before(i)
+				if prev >= 0 && (identifier_tail_bytes[s.src[prev]] || s.src[prev] == `]`) {
+					if s.src[prev] != `]` {
+						owner, _ := s.lifetime_word_before(prev)
+						if token.Token.from_string_tinyv(owner).is_keyword() {
+							return -1
+						}
+					}
+					return i
+				}
+				return -1
+			}
+			depth--
+		} else if depth == 0 && c in [`{`, `}`, `;`] {
+			return -1
+		}
+		i = s.lifetime_before(i)
+	}
+	return -1
+}
+
+fn (s &Scanner) lifetime_declaration_generic(opening int) bool {
+	mut i := s.lifetime_before(opening)
+	for i >= 0 {
+		name, start := s.lifetime_word_before(i)
+		if name.len == 0 { return false }
+		i = s.lifetime_before(start)
+		if i >= 0 && s.src[i] == `.` {
+			i = s.lifetime_before(i)
+			continue
+		}
+		word, _ := s.lifetime_word_before(i)
+		if word in ['fn', 'struct', 'interface', 'type', 'union']
+			|| s.lifetime_reference_type(start) {
+			return true
+		}
+		if i >= 0 && s.src[i] in [`[`, `,`] {
+			outer := s.lifetime_generic_opening(i)
+			return outer >= 0 && outer < opening && s.lifetime_declaration_generic(outer)
+		}
+		// The first interface member follows its declaration's opening brace.
+		if i >= 0 && s.src[i] == `{` {
+			header := s.lifetime_before(i)
+			name_before, name_start := s.lifetime_word_before(header)
+			before := s.lifetime_before(name_start)
+			decl, _ := s.lifetime_word_before(before)
+			return name_before == 'interface' || decl == 'interface'
+		}
+		return false
+	}
+	return false
+}
+
+fn (s &Scanner) lifetime_reference_type(left int) bool {
+	mut prev := s.lifetime_before(left)
+	// Pointer, option and array prefixes belong to the same type position.
+	for prev >= 0 {
+		if s.src[prev] in [`&`, `?`, `!`] {
+			prev = s.lifetime_before(prev)
+			continue
+		}
+		if s.src[prev] == `]` {
+			mut depth := 1
+			prev = s.lifetime_before(prev)
+			// `[]` indexes nothing: it starts a type, also in an expression (`[]&'a T{}`).
+			if prev >= 0 && s.src[prev] == `[` { return true }
+			for prev >= 0 && depth > 0 {
+				if s.src[prev] == `]` {
+					depth++
+				} else if s.src[prev] == `[` {
+					depth--
+				}
+				prev = s.lifetime_before(prev)
+			}
+			continue
+		}
+		break
+	}
+	if prev < 0 { return false }
+	if s.src[prev] == `=` {
+		mut alias := s.lifetime_before(prev)
+		if alias >= 0 && s.src[alias] == `]` {
+			mut depth := 1
+			alias = s.lifetime_before(alias)
+			for alias >= 0 && depth > 0 {
+				if s.src[alias] == `]` {
+					depth++
+				} else if s.src[alias] == `[` {
+					depth--
+				}
+				alias = s.lifetime_before(alias)
+			}
+		}
+		_, start := s.lifetime_word_before(alias)
+		before := s.lifetime_before(start)
+		word, _ := s.lifetime_word_before(before)
+		return word == 'type'
+	}
+	if s.src[prev] == `)` {
+		mut opening := s.lifetime_before(prev)
+		mut depth := 1
+		for opening >= 0 {
+			if s.src[opening] == `)` {
+				depth++
+			} else if s.src[opening] == `(` {
+				depth--
+			}
+			if depth == 0 { break }
+			opening = s.lifetime_before(opening)
+		}
+		if opening < 0 { return false }
+		mut owner := s.lifetime_before(opening)
+		if owner >= 0 && s.src[owner] == `]` {
+			depth = 1
+			owner = s.lifetime_before(owner)
+			for owner >= 0 {
+				if s.src[owner] == `]` {
+					depth++
+				} else if s.src[owner] == `[` {
+					depth--
+				}
+				if depth == 0 { break }
+				owner = s.lifetime_before(owner)
+			}
+			return owner >= 0 && s.lifetime_declaration_generic(owner)
+		}
+		word, _ := s.lifetime_word_before(owner)
+		return word == 'fn' || s.lifetime_declaration_generic(opening)
+	}
+	name, _ := s.lifetime_word_before(prev)
+	if name.len > 0 && token.Token.from_string_tinyv(name) == .name { return true }
+	if s.src[prev] !in [`(`, `,`] { return false }
+	// C declarations and function types may have unnamed parameters.
+	mut depth := 0
+	for prev >= 0 {
+		c := s.src[prev]
+		if c == `)` {
+			depth++
+		} else if c == `(` {
+			if depth == 0 {
+				before := s.lifetime_before(prev)
+				word, _ := s.lifetime_word_before(before)
+				return word == 'fn' || s.lifetime_declaration_generic(prev)
+			}
+			depth--
+		} else if depth == 0 && c in [`{`, `}`, `;`] {
+			return false
+		}
+		prev = s.lifetime_before(prev)
+	}
+	return false
+}
+
+fn (s &Scanner) lifetime_after_mut_parameter(left int) bool {
+	name, start := s.lifetime_word_before(left)
+	if name == 'mut' { return true }
+	if name.len == 0 { return false }
+	prev := s.lifetime_before(start)
+	if prev < 0 { return false }
+	word, _ := s.lifetime_word_before(prev)
+	return word == 'mut'
+}
+
+// lifetime_closed_string uses the ordinary lexer to recognize an entire string,
+// including escapes and interpolation, then checks its expression continuation.
+// It never decides that a quote closes a string merely because it is on this line.
+fn (s &Scanner) lifetime_closed_string(generic bool) bool {
+	mut look := new_scanner(s.pref, .skip_interpolation)
+	look.init(s.file, s.src)
+	look.offset = s.offset
+	look.lifetime_probe = true
+	if look.scan() != .string || look.diagnostics.len > 0 { return false }
+	// A name right after the apostrophe: it starts another lifetime, or a string.
+	if s.lifetime_name_starts(look.offset) { return false }
+	text := s.src[s.offset + 1..look.offset - 1]
+	if generic && !text.contains('//') && !text.contains('/*') {
+		// As a list of lifetimes and types, the text up to the apostrophe either ends before
+		// the closing bracket, and the apostrophe is the one of another lifetime
+		// (`['a, 'b]`), or continues after it, and the apostrophe starts a literal, which
+		// cannot come right after the bracket. `m['a, b']` and `m['a]']` are neither.
+		list := text.all_before(']')
+		if list.len == text.len || text[list.len + 1..].trim_space() == '' {
+			return true
+		}
+	}
+	// A closed string before any generic closing bracket cannot be the prefix
+	// of a completed lifetime suffix. Its operator need not inspect the RHS.
+	short_string := !text.contains(']')
+	mut first := true
+	mut endings := []token.Token{}
+	if generic { endings << .rsbr }
+	mut complete := true
+	mut selector := false
+	for {
+		tok := look.scan()
+		if look.diagnostics.len > 0 { return false }
+		if first && short_string && (tok.is_infix() || tok.is_postfix() || tok.is_assignment()) {
+			return true
+		}
+		first = false
+		if tok == .eof { return endings.len == 0 && complete }
+		if tok == .semicolon {
+			if endings.len == 0 { return complete }
+			continue
+		}
+		if selector {
+			if tok != .name && !tok.is_keyword() { return false }
+			selector = false
+			complete = true
+			continue
+		}
+		if tok.is_postfix() { continue }
+		if tok.is_infix() || tok.is_assignment() {
+			complete = false
+			continue
+		}
+		match tok {
+			.name, .number, .string, .char, .key_true, .key_false, .key_none {
+				if complete {
+					// V allows the next statement to begin on this same line.
+					return endings.len == 0 && tok == .name
+				}
+				complete = true
+			}
+			.lpar, .lsbr, .lcbr {
+				// The block of a statement whose condition or range the string ends:
+				// `if m['a] b'] {`.
+				if tok == .lcbr && endings.len == 0 && complete { return true }
+				endings << match tok {
+					.lpar { token.Token.rpar }
+					.lsbr { .rsbr }
+					else { .rcbr }
+				}
+				complete = false
+			}
+			.rpar, .rsbr, .rcbr {
+				if endings.len > 0 {
+					if endings.last() != tok { return false }
+					endings.delete_last()
+				} else if tok == .rcbr {
+					return complete
+				}
+				complete = true
+			}
+			.dot {
+				if !complete { return false }
+				selector = true
+			}
+			.not, .question {}
+			.comma, .colon, .dotdot, .key_as { complete = false }
+			.key_if, .key_else, .key_match, .key_or, .key_unsafe, .key_mut, .key_shared,
+			.key_return, .key_assert {
+				complete = false
+			}
+			else { return false }
+		}
+	}
+	return false
 }
 
 @[direct_array_access]

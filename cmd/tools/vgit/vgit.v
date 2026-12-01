@@ -41,6 +41,12 @@ pub fn normalized_workpath_for_commit(workdir string, commit string) string {
 	return os.real_path(os.real_path(workdir) + os.path_separator + nc)
 }
 
+// tcc_make_command prefers GNU make, so GNUmakefile's fresh_tcc target is available on BSD too.
+pub fn tcc_make_command() string {
+	// Native BSD make reads the portable Makefile, which has no fresh_tcc target.
+	return os.find_abs_path_of_executable('gmake') or { 'make' }
+}
+
 fn get_current_folder_commit_hash() string {
 	vline := scripting.run_args(['git', 'rev-list', '-n1', '--timestamp', 'HEAD'])
 	_, v_commithash := line_to_timestamp_and_commit(vline)
@@ -223,13 +229,13 @@ pub fn (mut vgit_context VGitContext) compile_oldv_if_needed() {
 	// Recompilation is needed. Just to be sure, clean up everything first.
 	scripting.run_args(['git', 'clean', '-xf'])
 	if vgit_context.make_fresh_tcc {
-		scripting.run_args(['make', 'fresh_tcc'])
+		scripting.run_args([tcc_make_command(), 'fresh_tcc'])
 	}
 
 	// compiling the C sources with a C compiler:
 	mut command_for_building_v_from_c_source := ''
 	mut command_for_selfbuilding := ''
-	mut c_flags := '-std=gnu11 -I ./thirdparty/stdatomic/nix -w'
+	mut c_flags := '-std=gnu11 -I . -I ./thirdparty/stdatomic/nix -w'
 	mut c_ldflags := '-lm -lpthread'
 	mut vc_source_file_location := os.join_path_single(vgit_context.path_vc, 'v.c')
 	mut vc_v_cpermissive_flags := '${vgit_context.cc_options} -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion -fpermissive'
@@ -244,7 +250,7 @@ pub fn (mut vgit_context VGitContext) compile_oldv_if_needed() {
 	scripting.verbose_trace(@FN, 'vgit_context.commit_v__ts: ${vgit_context.commit_v__ts}')
 
 	if 'windows' == os.user_os() {
-		c_flags = '-std=c99 -I ./thirdparty/stdatomic/win -w'
+		c_flags = '-std=c99 -I . -I ./thirdparty/stdatomic/win -w'
 		c_ldflags = ''
 		v_win_c_location := os.join_path_single(vgit_context.path_vc, 'v_win.c')
 		if os.exists(v_win_c_location) {

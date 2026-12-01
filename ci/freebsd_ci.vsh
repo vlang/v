@@ -125,6 +125,8 @@ fn run_essential_tests() {
 fn build_examples() {
 	if common.is_github_job {
 		println('::group::Build examples')
+		// Two builds run at a time, one for each CPU of the 8 GiB FreeBSD VM. They need under 4 GiB
+		// with the compiler processes of the CI script; they exhausted swap before (#32267).
 		exec_args(['v', '-W', 'build-examples'])
 		println('::endgroup::')
 	} else {

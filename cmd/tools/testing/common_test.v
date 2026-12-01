@@ -1,6 +1,65 @@
 module testing
 
 import os
+import v.build_constraint
+
+fn test_shared_v3_preparation_requires_two_unskipped_candidates() {
+	root := os.join_path(os.vtmp_dir(), 'shared_v3_builders_${os.getpid()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	plain := os.join_path(root, 'plain_test.v')
+	first_ownership := os.join_path(root, 'first_ownership_test.v')
+	second_ownership := os.join_path(root, 'second_ownership_test.v')
+	os.write_file(plain, "const compiler_args = ['-gc', 'none', 'v.v']")!
+	for path in [first_ownership, second_ownership] {
+		os.write_file(path, "const compiler_args = ['-gc', 'none', '-d', 'ownership', 'v.v']")!
+	}
+	files := [plain, first_ownership, second_ownership]
+	mut session := TestSession{
+		vroot: root
+	}
+	build_plain, build_ownership := session.shared_v3_compilers_to_build(files, true, true)
+	assert build_plain
+	assert build_ownership
+	plain_when_supplied, only_ownership := session.shared_v3_compilers_to_build(files, false, true)
+	assert !plain_when_supplied
+	assert only_ownership
+	only_plain, ownership_when_supplied := session.shared_v3_compilers_to_build(files, true, false)
+	assert only_plain
+	assert !ownership_when_supplied
+	session.skip_files = [os.real_path(first_ownership), os.real_path(second_ownership)]
+	plain_after_skips, ownership_after_skips := session.shared_v3_compilers_to_build(files, true, true)
+	assert !plain_after_skips
+	assert !ownership_after_skips
+}
+
+fn test_shared_v3_preparation_respects_build_constraints() {
+	root := os.join_path(os.vtmp_dir(), 'shared_v3_constraints_${os.getpid()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut files := []string{}
+	for name, constraints in {
+		'optional':  '// vtest build: false\n// vtest build: sharing_enabled?'
+		'disabled':  '// vtest build: sharing_enabled?\n// vtest build: false'
+		'malformed': '// vtest build: ('
+		'cleared':   '// vtest build: false\n// vtest build:'
+	} {
+		path := os.join_path(root, '${name}_test.v')
+		os.write_file(path, "${constraints}\nconst compiler_args = ['-gc', 'none', '-d', 'ownership', 'v.v']\n")!
+		files << path
+	}
+	mut session := TestSession{
+		vroot:             root
+		build_environment: build_constraint.new_environment([], [])
+	}
+	default_plain, default_ownership := session.shared_v3_compilers_to_build(files, true, true)
+	assert !default_plain
+	assert !default_ownership
+	session.build_environment = build_constraint.new_environment([], ['sharing_enabled'])
+	enabled_plain, enabled_ownership := session.shared_v3_compilers_to_build(files, true, true)
+	assert enabled_plain
+	assert enabled_ownership
+}
 
 fn test_should_retry_execution() {
 	assert should_retry_execution(os.Result{
@@ -41,10 +100,11 @@ fn test_add_automatic_execution_retry() {
 }
 
 fn test_automatic_test_jobs_respects_memory_and_cpu_limits() {
-	assert automatic_test_jobs(18, u64(128) * 1024 * 1024 * 1024, 0) == 4
-	assert automatic_test_jobs(18, u64(32) * 1024 * 1024 * 1024, 0) == 4
-	assert automatic_test_jobs(18, u64(16) * 1024 * 1024 * 1024, 0) == 2
-	assert automatic_test_jobs(18, u64(8) * 1024 * 1024 * 1024, 0) == 1
+	assert automatic_test_jobs(18, u64(128) * 1024 * 1024 * 1024, 0) == 18
+	assert automatic_test_jobs(18, u64(32) * 1024 * 1024 * 1024, 0) == 16
+	assert automatic_test_jobs(10, u64(16) * 1024 * 1024 * 1024, 0) == 8
+	assert automatic_test_jobs(18, u64(8) * 1024 * 1024 * 1024, 0) == 4
+	assert automatic_test_jobs(18, u64(3) * 1024 * 1024 * 1024, 0) == 1
 	assert automatic_test_jobs(2, u64(128) * 1024 * 1024 * 1024, 0) == 2
 	assert automatic_test_jobs(0, 0, 0) == 1
 }
@@ -56,7 +116,7 @@ fn test_automatic_test_jobs_preserves_vjobs_override() {
 fn test_noncompiling_test_sessions_use_cpu_jobs() {
 	assert test_session_jobs(false, 18, u64(8) * 1024 * 1024 * 1024, 0) == 18
 	assert test_session_jobs(false, 7, u64(8) * 1024 * 1024 * 1024, 7) == 7
-	assert test_session_jobs(true, 18, u64(8) * 1024 * 1024 * 1024, 0) == 1
+	assert test_session_jobs(true, 18, u64(8) * 1024 * 1024 * 1024, 0) == 4
 }
 
 fn test_decode_mountinfo_path() {
@@ -155,6 +215,48 @@ fn test_effective_test_memory_uses_lower_cgroup_limit() {
 	assert effective_test_memory(cgroup_memory_limit, physical_memory) == cgroup_memory_limit
 }
 
+fn test_cgroup_v2_cpu_limit_uses_lowest_quota_in_parents() {
+	mount_point := os.join_path(os.vtmp_dir(), 'testing_cgroup_cpu_limit_${os.getpid()}')
+	defer {
+		os.rmdir_all(mount_point) or {}
+	}
+	os.mkdir_all(os.join_path(mount_point, 'container', 'work'))!
+	os.write_file(os.join_path(mount_point, 'container', 'cpu.max'), '150000 100000\n')!
+	os.write_file(os.join_path(mount_point, 'container', 'work', 'cpu.max'), 'max 100000\n')!
+	cgroups := '0::/container/work'
+	mountinfo := '36 25 0:32 / ${mount_point} rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw'
+	// 1.5 CPUs of quota allow 2 workers.
+	assert cgroup_cpu_limit_from_contents(cgroups, mountinfo)! == 2
+	os.write_file(os.join_path(mount_point, 'container', 'cpu.max'), 'max 100000\n')!
+	assert cgroup_cpu_limit_from_contents(cgroups, mountinfo) or { -1 } == -1
+}
+
+fn test_cgroup_v1_cpu_limit_reads_cfs_quota() {
+	mount_point := os.join_path(os.vtmp_dir(), 'testing_cgroup_cpu_limit_${os.getpid()}')
+	defer {
+		os.rmdir_all(mount_point) or {}
+	}
+	container := os.join_path(mount_point, 'docker', 'container')
+	os.mkdir_all(container)!
+	os.write_file(os.join_path(container, 'cpu.cfs_quota_us'), '200000\n')!
+	os.write_file(os.join_path(container, 'cpu.cfs_period_us'), '100000\n')!
+	cgroups := '4:cpu,cpuacct:/docker/container\n5:memory:/docker/container'
+	mountinfo := '29 23 0:26 / ${mount_point} rw,relatime - cgroup cgroup rw,cpu,cpuacct'
+	assert cgroup_cpu_limit_from_contents(cgroups, mountinfo)! == 2
+	// The memory controller is not mounted there, so it has no memory limit.
+	assert cgroup_memory_limit_from_contents(cgroups, mountinfo) or { u64(0) } == 0
+	os.write_file(os.join_path(container, 'cpu.cfs_quota_us'), '-1\n')!
+	assert cgroup_cpu_limit_from_contents(cgroups, mountinfo) or { -1 } == -1
+}
+
+fn test_effective_test_cpus_uses_lower_cgroup_limit() {
+	assert effective_test_cpus(64, 2) == 2
+	assert effective_test_cpus(4, 8) == 4
+	assert effective_test_cpus(10, 0) == 10
+	// A 2-CPU container on a 64-CPU host with 64 GiB runs 2 workers, not 32.
+	assert automatic_test_jobs(effective_test_cpus(64, 2), u64(64) * 1024 * 1024 * 1024, 0) == 2
+}
+
 fn test_os_suffix_selection_preserves_android_outside_termux() {
 	for suffix in ['_test.v', '_test.c.v'] {
 		file := 'fixture_android_outside_termux' + suffix
@@ -182,6 +284,32 @@ fn test_os_suffix_selection_preserves_simple_and_unspecified_targets() {
 fn test_build_v_args_failed_accepts_literal_arguments() {
 	assert !build_v_args_failed([@VEXE, 'version'])
 	assert build_v_args_failed([]string{})
+}
+
+// Two production builds of cmd/v, one with and one without debug information, must fit in the
+// memory budget of a 16 GB CI runner, but two with debug information must not.
+fn test_v_binaries_run_side_by_side_within_the_memory_budget() {
+	prod_g := v_binary_build_memory(['-o', 'v_prod_g', '-prod', '-g'])
+	prod := v_binary_build_memory(['-o', 'v_prod', '-prod'])
+	prod_cg := v_binary_build_memory(['-o', 'v_prod_cg', '-prod', '-cg'])
+	debug := v_binary_build_memory(['-o', 'v_g', '-g'])
+	limit := 16 * gib / 4 * 3
+	assert prod_g + prod <= limit
+	assert prod_g + prod_cg > limit
+	assert prod_g + debug + debug <= limit
+	mut budget := &VBinaryMemoryBudget{
+		limit: limit
+	}
+	budget.acquire(prod_g)
+	budget.acquire(prod)
+	assert budget.in_use == prod_g + prod
+	budget.release(prod_g)
+	budget.release(prod)
+	assert budget.in_use == 0
+	// A build bigger than the whole budget still starts when nothing else runs.
+	mut small := &VBinaryMemoryBudget{}
+	small.acquire(prod_g)
+	assert small.in_use == prod_g
 }
 
 fn test_find_started_redis_on_default_port_accepts_an_unrewritten_process_title() {

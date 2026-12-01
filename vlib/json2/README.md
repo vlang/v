@@ -52,6 +52,17 @@ text such as `"65"` for the code point of `A` should use `"A"` instead. A digit 
 such as `"1"` means the character `1`; empty and multi-character keys are rejected.
 `json2.decode[map[rune]int](json2.encode(values))` round-trips the rune keys.
 
+## Nesting depth limit
+
+JSON and JSON5 accept up to 512 nested arrays or objects. Exceeding the parser
+limit returns `JsonDecodeError` for standard JSON and `JsonScanError` for JSON5.
+Decoding text into dynamic `Any` values has an additional 256-container limit
+because building the tree uses several decoder frames per level. This applies to
+`parse`, `parse_text`, and `Any` fields or elements; exceeding it returns a
+positioned `JsonDecodeError`. Typed decoding without `Any` retains the 512-level
+parser limit. The Any limit counts only dynamic containers; nested typed recursion
+also consumes the runtime stack.
+
 ## JSON5
 
 Set `json5: true` on the existing encoding or decoding options to use JSON5:

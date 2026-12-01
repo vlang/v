@@ -55,6 +55,9 @@ fn (mut t Transformer) transform_infix_string_ops(_id flat.NodeId, node flat.Nod
 	if !is_string {
 		return none
 	}
+	if result := t.lower_immediate_string_slice_comparison(_id, node) {
+		return result
+	}
 
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
@@ -3078,6 +3081,9 @@ fn (t &Transformer) type_pattern_name(id flat.NodeId) u32 {
 
 // lower_array_membership_expr builds lower array membership expr data for transform.
 fn (mut t Transformer) lower_array_membership_expr(base_id flat.NodeId, needle_id flat.NodeId, base_type_id u32, receiver_first bool, src flat.Node) ?flat.NodeId {
+	if result := t.lower_literal_bytes_membership(base_id, needle_id) {
+		return result
+	}
 	clean_base_type_source_id := t.membership_container_type(base_type_id)
 	clean_base_shape := flat.source_type_shape(clean_base_type_source_id)
 	base_is_fixed := t.is_fixed_array_type(clean_base_type_source_id)
@@ -4011,9 +4017,12 @@ fn (t &Transformer) array_elem_needs_element_eq(elem_type_id u32) bool {
 	if t.membership_type_is_pointer(elem_type_id) {
 		return false
 	}
-	clean_source_id_6 := t.membership_container_type(elem_type_id)
-
-	return clean_source_id_6 != flat.source_type_string && t.type_needs_semantic_eq(clean_source_id_6)
+	clean := t.membership_container_type(elem_type_id)
+	// Signed zeros compare equal even though their representations differ.
+	if clean in [flat.source_type_f32, flat.source_type_f64] {
+		return true
+	}
+	return clean != flat.source_type_string && t.type_needs_semantic_eq(clean)
 }
 
 fn (t &Transformer) map_value_needs_element_eq(value_type_id u32) bool {
@@ -4076,8 +4085,20 @@ fn (mut t Transformer) make_array_elementwise_eq_call_with_seen(lhs flat.NodeId,
 	if t.is_fixed_array_type(clean_elem) {
 		clean_elem = t.resolved_fixed_array_canonical_type(clean_elem)
 	}
-	lhs_value := t.stable_transformed_expr_for_reuse(lhs, lhs_type_id, 'arr_eq_lhs')
-	rhs_value := t.stable_transformed_expr_for_reuse(rhs, rhs_type_id, 'arr_eq_rhs')
+	// A slice of a generic method's return can retain an unresolved element type.
+	// Use the comparison's resolved element type for the slice temporary.
+	lhs_storage_type := if t.is_range_index_expr(t.unwrap_parens(lhs)) {
+		flat.source_type_composition_one(.array, elem_type_id)
+	} else {
+		lhs_type_id
+	}
+	rhs_storage_type := if t.is_range_index_expr(t.unwrap_parens(rhs)) {
+		flat.source_type_composition_one(.array, elem_type_id)
+	} else {
+		rhs_type_id
+	}
+	lhs_value := t.stable_transformed_expr_for_reuse(lhs, lhs_storage_type, 'arr_eq_lhs')
+	rhs_value := t.stable_transformed_expr_for_reuse(rhs, rhs_storage_type, 'arr_eq_rhs')
 	result_name := t.new_temp('arr_eq')
 	idx_name := t.new_temp('arr_eq_idx')
 	len_eq := t.make_infix(.eq, t.make_selector(lhs_value, 'len', flat.source_type_int), t.make_selector(rhs_value, 'len', flat.source_type_int))

@@ -3,6 +3,7 @@ module types
 import os
 import strconv
 import strings
+import time
 import v.flat
 import v.gen.c.naming
 import v.token
@@ -3795,7 +3796,40 @@ fn (tc &TypeChecker) choose_translated_if_tail_type(id flat.NodeId, current Type
 	if tc.translated_numeric_expr_compatible(id, current, next) {
 		return tc.translated_common_numeric_type(current, next)
 	}
+	if ((is_byte_type(current) && next is Rune) || (current is Rune && is_byte_type(next)))
+		&& tc.if_rune_tails_fit_byte(id) {
+		return if is_byte_type(current) { current } else { next }
+	}
 	return tc.choose_if_tail_type(current, next)
+}
+
+// if_rune_tails_fit_byte only gives byte context to character literals that fit.
+// Explicit rune values and Unicode literals retain their rune result type.
+fn (tc &TypeChecker) if_rune_tails_fit_byte(id flat.NodeId) bool {
+	mut current := id
+	for tc.valid_node_id(current) {
+		node := tc.a.node(current)
+		if node.kind != .if_expr || node.children_count < 3 {
+			return false
+		}
+		for i in 1 .. 3 {
+			branch := tc.a.child(node, i)
+			if i == 2 && tc.a.node(branch).kind == .if_expr {
+				current = branch
+				break
+			}
+			tail := tc.branch_tail_expr_id(branch)
+			if !tc.valid_node_id(tail) { return false }
+			if !is_byte_type(tc.resolve_type(tail)) {
+				literal := tc.a.node(tail)
+				if literal.kind != .char_literal { return false }
+				value := match_char_literal_value(literal.value) or { return false }
+				if value < 0 || value > 255 { return false }
+			}
+			if i == 2 { return true }
+		}
+	}
+	return false
 }
 
 // translated_integer_literal_type returns the C type of an integer literal in a translated file:
@@ -4715,7 +4749,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			tc.check_generic_type_constraints(id, node.pos, generic_base_id, generic_args, TypeParamScope{})
 		}
 	}
-	if init_type_id != checker_tail_source_struct && !is_anonymous_struct_id(init_type_id)
+	if !tc.is_contextual_anonymous_struct_literal(init_type_id)
 		&& (!tc.type_name_known(init_type_id) || (init_syntax.c_qualified()
 			&& !tc.type_symbol_known(init_type_id))) {
 		if init_syntax.trimmed() == init_type_id && init_syntax.bare_generic()
@@ -4762,13 +4796,14 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		return
 	}
 	mut init_type := *tc.parse_type(init_type_id)
-	if is_contextual_anonymous_struct_literal(init_type_id) && tc.expected_expr_id >= 0
+	if tc.is_contextual_anonymous_struct_literal(init_type_id) && tc.expected_expr_id >= 0
 		&& tc.expr_is_value_tail_of(flat.NodeId(tc.expected_expr_id), id) {
 		expected := unalias_type(tc.expected_expr_type)
 		// Only a type the parser itself made up may be adopted here. A user-declared
 		// `AnonStruct_Secret` is an ordinary private type, and adopting it would let a
 		// bare literal stand in for a name the caller is not allowed to write.
-		if expected is Struct && tc.is_synthesized_anon_struct(expected.source_type_id()) {
+		if expected is Struct && tc.is_synthesized_anon_struct(expected.source_type_id())
+			&& (!is_anonymous_union_literal_id(init_type_id) || expected.source_type_id() in tc.unions) {
 			init_type = expected
 			tc.remember_expr_type(id, expected)
 		}
@@ -4826,7 +4861,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		// another module. Naming an anonymous declaration outright is a different thing
 		// and stays subject to the check, as does a type a user happened to call
 		// `AnonStruct_...`: neither is a name the parser made up for a literal.
-		if init_type_id != checker_tail_source_struct && !tc.a.contextual_anon_struct_types[init_type_id] {
+		if init_type_id !in [checker_tail_source_struct, checker_source_union]
+			&& !tc.a.contextual_anon_struct_types[init_type_id] {
 			if visibility_type_id := tc.struct_init_private_type_id(init_type, init_struct) {
 				private_name := if visibility_type_id == init_struct.source_type_id() {
 					init_struct.name()
@@ -5409,7 +5445,8 @@ fn (tc &TypeChecker) types_match_ignoring_module_qualification(expected &Type, a
 }
 
 fn (mut tc TypeChecker) check_union_struct_init_fields(id flat.NodeId, node flat.Node, init_name_id u32, supplied_fields map[string]bool) {
-	if init_name_id in tc.unions && tc.initialized_union_field_count(init_name_id, supplied_fields) > 1 {
+	if (init_name_id in tc.unions && tc.initialized_union_field_count(init_name_id, supplied_fields) > 1)
+		|| (init_name_id == checker_source_union && supplied_fields.len > 1) {
 		display := flat.source_type_name(init_name_id).all_after_last('.')
 		tc.record_error_at(.assignment_mismatch, 'union `${display}` can have only one field initialised', id, tc.struct_init_head_pos(node))
 		return
@@ -5793,8 +5830,11 @@ mut:
 	// enum_decls_complete is false when the qualified spelling of an enum was not
 	// interned yet: the scan that enum_decls replaces interns each one it passes.
 	enum_decls_complete bool
-	// decl_assign_names holds every identifier that a `decl_assign` declares.
-	decl_assign_names map[string]bool
+	// decl_assign_bloom is a filter of every identifier that a `decl_assign`
+	// among `nodes_len` nodes declares: no `decl_assign` declares a name that it
+	// excludes. Its storage is in `bloom_scope` when that is set.
+	decl_assign_bloom &ConstSelectorBloom = unsafe { nil }
+	bloom_scope       voidptr
 	// struct_decls maps the name, and the name qualified by the module declared
 	// before it, of each top-level `struct_decl` to those declarations, in
 	// top_level_idx order (see source_struct_field_decls).
@@ -5823,6 +5863,13 @@ struct CheckStructDeclRef {
 
 // new_check_decl_indexes builds the declaration indexes of the current AST.
 fn (tc &TypeChecker) new_check_decl_indexes() &CheckDeclIndexes {
+	return tc.new_check_decl_indexes_opt(true)
+}
+
+// new_check_decl_indexes_opt is new_check_decl_indexes; without `scan_nodes`,
+// it leaves out the index that reads every node (see
+// prepare_check_indexes_parallel).
+fn (tc &TypeChecker) new_check_decl_indexes_opt(scan_nodes bool) &CheckDeclIndexes {
 	mut indexes := &CheckDeclIndexes{
 		live:                true
 		top_level_len:       tc.top_level_idx.len
@@ -5918,16 +5965,14 @@ fn (tc &TypeChecker) new_check_decl_indexes() &CheckDeclIndexes {
 			names: names
 		}
 	}
-	for i in 0 .. tc.a.nodes.len {
-		node := tc.a.node(flat.NodeId(i))
-		if node.kind != .decl_assign {
-			continue
-		}
-		for child_idx := 0; child_idx < node.children_count; child_idx += 2 {
-			lhs := tc.a.node(tc.a.child(node, child_idx))
-			if lhs.kind == .ident && lhs.value !in indexes.decl_assign_names {
-				indexes.decl_assign_names[lhs.value] = true
-			}
+	if scan_nodes {
+		mask := decl_assign_bloom_mask(tc.a.nodes.len)
+		mut bits := []u64{len: int((mask + 1) >> 6)}
+		tc.scan_check_index_range(0, tc.a.nodes.len, mut bits, mask)
+		indexes.decl_assign_bloom = &ConstSelectorBloom{
+			count: tc.a.nodes.len
+			mask:  mask
+			bits:  bits
 		}
 	}
 	return indexes
@@ -5960,7 +6005,11 @@ fn (mut tc TypeChecker) retire_check_decl_indexes() {
 	mut indexes := tc.check_decl_indexes
 	if !isnil(indexes) {
 		indexes.live = false
+		indexes.decl_assign_bloom = unsafe { nil }
+		check_worker_scope_free(indexes.bloom_scope)
+		indexes.bloom_scope = unsafe { nil }
 	}
+	tc.release_prepared_check_inputs()
 	tc.check_decl_indexes = unsafe { nil }
 	tc.source_type_keyword_memo = unsafe { nil }
 }
@@ -7758,8 +7807,16 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		return
 	}
 	method_receiver := unalias_and_unwrap_pointer_type(base_type)
-	if method_receiver is Struct && flat.source_type_syntax(method_receiver.source_type_id()).unqualified() == checker_tail_source_struct {
+	if method_receiver is Struct && flat.source_type_syntax(method_receiver.source_type_id()).unqualified() in [
+		checker_tail_source_struct,
+		checker_source_union,
+	] {
 		if field_type := tc.inferred_anonymous_struct_field_type(base_id, node.value) {
+			if flat.source_type_syntax(method_receiver.source_type_id()).unqualified() == checker_source_union
+				&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)
+				&& !tc.translated_files[tc.cur_file] && !tc.selector_is_assignment_lhs(id) {
+				tc.record_warning_at(.unknown_field, 'reading a union field (or its address) requires `unsafe`', id, tc.selector_field_diagnostic_pos(id, node.value))
+			}
 			tc.register_synth_type(id, field_type)
 			return
 		}
@@ -8732,6 +8789,34 @@ fn (tc &TypeChecker) sum_unique_variant_field_type_inner(sum_name_id u32, field 
 		return found
 	}
 	return none
+}
+
+// sum_fn_alias_variant finds the unique direct function alias with the operand's signature.
+pub fn (tc &TypeChecker) sum_fn_alias_variant(sum SumType, actual &Type) ?u32 {
+	if actual !is FnType {
+		return none
+	}
+	sum_id := sum.source_type_id()
+	variants := tc.sum_types.type_ids(tc.sum_base_name(sum_id)) or { return none }
+	actual_id := actual.source_type_id()
+	mut matched := u32(0)
+	for source_id in variants {
+		variant_id := tc.concrete_sum_variant_name(sum_id, source_id)
+		variant := tc.parse_canonical_type(variant_id)
+		if variant !is Alias {
+			continue
+		}
+		base := unalias_type(variant)
+		if base !is FnType || base.source_type_id() != actual_id
+			|| !tc.fn_type_callconv_compatible(actual, variant) {
+			continue
+		}
+		if matched != 0 {
+			return none
+		}
+		matched = variant_id
+	}
+	return if matched != 0 { matched } else { none }
 }
 
 fn (tc &TypeChecker) sum_type_contains_variant(sum SumType, target &Type) bool {
@@ -9910,7 +9995,7 @@ fn (tc &TypeChecker) future_local_decl_id(name string, use_id flat.NodeId) ?flat
 	// Only an identifier that some `decl_assign` declares can be found below.
 	indexes := tc.check_decl_indexes
 	if !isnil(indexes) && indexes.live && indexes.nodes_len == tc.a.nodes.len
-		&& name !in indexes.decl_assign_names {
+		&& indexes.decl_assign_bloom.excludes(name, indexes.nodes_len) {
 		return none
 	}
 	fn_id := flat.NodeId(tc.fn_context.node_id)
@@ -10224,7 +10309,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	// When several anonymous structs share the same field names, or a contextual type is
 	// declared after the literal, the parser may leave or infer the literal too early.
 	// Its call/assignment/return context supplies the exact anonymous struct here.
-	if node.kind == .struct_init && is_contextual_anonymous_struct_literal(node.source_value_id())
+	if node.kind == .struct_init && tc.is_contextual_anonymous_struct_literal(node.source_value_id())
 		&& expected !is Pointer && tc.anonymous_struct_literal_compatible(node, expected) {
 		tc.register_synth_type(id, expected_raw)
 		return expected_raw
@@ -10246,7 +10331,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 && expected is Pointer {
 		child_id := tc.a.child(&node, 0)
 		child := tc.a.nodes[int(child_id)]
-		if child.kind == .struct_init && is_contextual_anonymous_struct_literal(child.source_value_id())
+		if child.kind == .struct_init && tc.is_contextual_anonymous_struct_literal(child.source_value_id())
 			&& tc.anonymous_struct_literal_compatible(child, expected.base_type) {
 			tc.register_synth_type(child_id, expected.base_type)
 			tc.register_synth_type(id, expected_raw)
@@ -10462,7 +10547,13 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 			}
 			return actual
 		}
-		if expected is SumType || expected is Enum {
+		if expected is SumType {
+			// The storage context is the sum, but lowering still needs the value's
+			// concrete type to choose its variant and promote numeric match arms.
+			tc.register_synth_type(id, actual)
+			return expected_raw
+		}
+		if expected is Enum {
 			tc.register_synth_type(id, expected_raw)
 			return expected_raw
 		}
@@ -10630,10 +10721,14 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 		if key := tc.static_assoc_fn_key_for_base(base.source_value_id(), node.value) {
 			return key
 		}
-		for type_id in tc.static_assoc_type_candidates(base.source_value_id()) {
-			key := '${flat.source_type_name(type_id)}.${node.value}'
-			if tc.fn_signature_known(key) {
-				return key
+		// `Type.method` names a function only when a registered signature ends in
+		// `.method`; every one is listed by its short name (add_receiver_method_suffix_index).
+		if tc.receiver_method_short_names[node.value] {
+			for type_id in tc.static_assoc_type_candidates(base.source_value_id()) {
+				key := '${flat.source_type_name(type_id)}.${node.value}'
+				if tc.fn_signature_known(key) {
+					return key
+				}
 			}
 		}
 		if key := tc.unbound_instance_method_key(base.source_value_id(), node.value) {
@@ -10806,9 +10901,33 @@ fn (tc &TypeChecker) fn_key_is_static_associated(key string) bool {
 	return tc.static_associated_fn_keys[key]
 }
 
+@[direct_array_access]
 fn (tc &TypeChecker) static_assoc_type_candidates(type_ident_id u32) []u32 {
 	if type_ident_id == 0 {
 		return []u32{}
+	}
+	// Most identifiers that reach this point are values the post-check phases can
+	// no longer see as bindings, and name no type at all. The answer depends only on
+	// the identifier, the file's imports, the module and the type tables, so an
+	// empty one is remembered until one of those changes.
+	slot := int(type_ident_id & 63)
+	if !isnil(tc.qualify_name_cache) {
+		mut cache := tc.qualify_name_cache
+		fingerprint := tc.qualify_table_fingerprint()
+		if !same_string(cache.no_static_type_module, tc.cur_module)
+			|| !same_string(cache.no_static_type_file, tc.cur_file)
+			|| cache.no_static_type_mode != tc.resolution_type_mode
+			|| cache.no_static_type_fingerprint != fingerprint
+			|| cache.no_static_type_generics != tc.struct_generic_params.len {
+			cache.no_static_type_module = tc.cur_module
+			cache.no_static_type_file = tc.cur_file
+			cache.no_static_type_mode = tc.resolution_type_mode
+			cache.no_static_type_fingerprint = fingerprint
+			cache.no_static_type_generics = tc.struct_generic_params.len
+			cache.no_static_type_ids = [64]u32{}
+		} else if cache.no_static_type_ids[slot] == type_ident_id {
+			return []u32{}
+		}
 	}
 	// Import aliases are keyed by symbol strings.
 	type_ident := flat.source_type_name(type_ident_id)
@@ -10826,6 +10945,10 @@ fn (tc &TypeChecker) static_assoc_type_candidates(type_ident_id u32) []u32 {
 		if tc.static_assoc_type_known(candidate_id) && candidate_id !in result {
 			result << candidate_id
 		}
+	}
+	if result.len == 0 && !isnil(tc.qualify_name_cache) {
+		mut cache := tc.qualify_name_cache
+		cache.no_static_type_ids[slot] = type_ident_id
 	}
 	return result
 }
@@ -12908,6 +13031,35 @@ fn interface_implements_interface_guarded(tc &TypeChecker, actual_name_id u32, e
 // fields are therefore compared directly, and everything else defers to type_compatible
 // as before.
 fn interface_field_types_compatible_guarded(tc &TypeChecker, actual Type, expected Type, visited []InterfaceSatisfactionPair) bool {
+	// An option, result, array or map field (`next ?&Node`, `children []&Node`) wraps the
+	// interface that refers back to the pair: compare what both wrap here, with the guard.
+	// An option or a result never matches a field type that is not one both ways, and
+	// asking type_compatible first would prove the wrapped interface again from scratch.
+	actual_clean := unalias_type(actual)
+	expected_clean := unalias_type(expected)
+	if actual_clean is OptionType || expected_clean is OptionType {
+		if actual_clean is OptionType && expected_clean is OptionType {
+			return interface_field_types_compatible_guarded(tc, *actual_clean.base_type,
+				*expected_clean.base_type, visited)
+		}
+		return false
+	}
+	if actual_clean is ResultType || expected_clean is ResultType {
+		if actual_clean is ResultType && expected_clean is ResultType {
+			return interface_field_types_compatible_guarded(tc, *actual_clean.base_type,
+				*expected_clean.base_type, visited)
+		}
+		return false
+	}
+	if actual_clean is Array && expected_clean is Array {
+		return interface_field_types_compatible_guarded(tc, *actual_clean.elem_type,
+			*expected_clean.elem_type, visited)
+	}
+	if actual_clean is Map && expected_clean is Map {
+		return tc.type_compatible(actual_clean.key_type, expected_clean.key_type)
+			&& tc.type_compatible(expected_clean.key_type, actual_clean.key_type)
+			&& interface_field_types_compatible_guarded(tc, *actual_clean.value_type, *expected_clean.value_type, visited)
+	}
 	actual_iface := guarded_interface_name(tc, actual)
 	expected_iface := guarded_interface_name(tc, expected)
 	if actual_iface != 0 && expected_iface != 0 {
@@ -13498,6 +13650,13 @@ fn (tc &TypeChecker) interface_impl_candidates(iface_name_id u32, excluded map[u
 // sorted once; the candidates that depend on the interface are merged in.
 // Sorting by spelling orders the IDs totally, since an ID names one spelling.
 fn (tc &TypeChecker) memo_interface_impl_candidates(iface_name_id u32) []u32 {
+	base := tc.memo_interface_impl_base_candidates()
+	return merge_interface_impl_candidates(base, tc.memo_interface_impl_extra_candidates(iface_name_id))
+}
+
+// memo_interface_impl_base_candidates lists, sorted by spelling, the structs,
+// enums and aliases, which every interface tests.
+fn (tc &TypeChecker) memo_interface_impl_base_candidates() []u32 {
 	mut memo := tc.interface_impl_memo
 	if !memo.base_candidates_ready {
 		mut base_set := map[u32]bool{}
@@ -13518,6 +13677,13 @@ fn (tc &TypeChecker) memo_interface_impl_candidates(iface_name_id u32) []u32 {
 		memo.base_candidates = base
 		memo.base_candidates_ready = true
 	}
+	return memo.base_candidates
+}
+
+// memo_interface_impl_extra_candidates is the set of candidates of
+// `iface_name_id` that depend on the interface (see memo_interface_impl_candidates).
+fn (tc &TypeChecker) memo_interface_impl_extra_candidates(iface_name_id u32) map[u32]bool {
+	mut memo := tc.interface_impl_memo
 	mut extra_set := map[u32]bool{}
 	has_no_requirements := tc.interface_has_no_requirements(iface_name_id)
 	accepts_implicit_str := tc.interface_accepts_implicit_str(iface_name_id)
@@ -13553,7 +13719,42 @@ fn (tc &TypeChecker) memo_interface_impl_candidates(iface_name_id u32) []u32 {
 			extra_set[short_name] = true
 		}
 	}
-	return merge_interface_impl_candidates(memo.base_candidates, extra_set)
+	return extra_set
+}
+
+// merge_interface_impls merges two lists of implementers that are each in
+// spelling order into one, without duplicates.
+fn merge_interface_impls(first []u32, second []u32) []u32 {
+	if second.len == 0 {
+		return first
+	}
+	mut merged := []u32{cap: first.len + second.len}
+	mut i := 0
+	mut j := 0
+	for i < first.len && j < second.len {
+		first_id := first[i]
+		second_id := second[j]
+		order := compare_interface_impl_spelling_ids(&first_id, &second_id)
+		if order <= 0 {
+			merged << first_id
+			i++
+			if order == 0 {
+				j++
+			}
+		} else {
+			merged << second_id
+			j++
+		}
+	}
+	for i < first.len {
+		merged << first[i]
+		i++
+	}
+	for j < second.len {
+		merged << second[j]
+		j++
+	}
+	return merged
 }
 
 // merge_interface_impl_candidates merges the sorted `base` candidates with the
@@ -13756,6 +13957,31 @@ fn compare_interface_impl_spelling_ids(a &u32, b &u32) int {
 // (`builtin` and the program share that spelling), and `#reach impl=name,name` for the
 // interfaces among the fields of an implementer.
 pub fn (tc &TypeChecker) interface_impl_set_signature() string {
+	return tc.interface_impl_set_signature_of(false)
+}
+
+// early_interface_impl_set_signature is the interface_impl_set_signature with the implementers
+// that prepare_interface_query_indexes found, before the program was checked and transformed.
+pub fn (tc &TypeChecker) early_interface_impl_set_signature() string {
+	return tc.interface_impl_set_signature_of(true)
+}
+
+// early_interface_impl_digest is a digest of the implementers that
+// early_interface_impl_set_signature lists, at a fraction of its cost.
+pub fn (tc &TypeChecker) early_interface_impl_digest() u64 {
+	mut digest := u64(0)
+	for iface_name, index in tc.interface_impl_indexes {
+		mut line := u64(flat.source_type_name(iface_name).hash())
+		for impl_name in index.names.ids {
+			line = line * 1_099_511_628_211 + u64(flat.source_type_name(impl_name).hash())
+		}
+		// The interfaces have the order in which their files were parsed.
+		digest += line
+	}
+	return digest
+}
+
+fn (tc &TypeChecker) interface_impl_set_signature_of(early bool) string {
 	mut iface_names := tc.interface_names.keys()
 	iface_names.sort_with_compare(compare_interface_impl_spelling_ids)
 	mut lines := []string{cap: iface_names.len}
@@ -13766,11 +13992,12 @@ pub fn (tc &TypeChecker) interface_impl_set_signature() string {
 	mut found := map[u32]bool{}
 	for iface_name in iface_names {
 		iface_name_id := iface_name
-		impl_names := if iface_name in [ierror_source_interface_name,
-			ierror_source_builtin_interface_name] {
+		impl_names := if early {
+			tc.pre_transform_interface_impl_names(iface_name) or { []u32{} }
+		} else if iface_name in [ierror_source_interface_name, ierror_source_builtin_interface_name] {
 			tc.ierror_impl_names()
 		} else {
-			tc.interface_impl_names(iface_name_id)
+			tc.interface_impl_names(iface_name)
 		}
 		lines << '${flat.source_type_name(iface_name)}=${impl_names.map(flat.source_type_name(it)).join(',')}'
 		if !impl_seen[iface_name_id] {
@@ -14080,21 +14307,34 @@ pub fn (tc &TypeChecker) ierror_impl_names() []u32 {
 			fallback = fallback.base
 		}
 	}
+	impls := tc.ierror_impls_among(tc.ierror_impl_candidates())
+	if tc.type_cache != unsafe { nil } {
+		mut cache := unsafe { tc.type_cache }
+		cache.ierror_impl_names = flat.TypeTextList{ ids: impls.clone() }
+		cache.ierror_impl_names_set = true
+	}
+	return impls
+}
+
+// ierror_impl_candidates lists, sorted by spelling, the structs that
+// ierror_impl_names tests.
+fn (tc &TypeChecker) ierror_impl_candidates() []u32 {
 	mut struct_names := []u32{}
 	for name, _ in tc.structs {
 		struct_names << name
 	}
 	struct_names.sort_with_compare(compare_interface_impl_spelling_ids)
+	return struct_names
+}
+
+// ierror_impls_among lists, in order, the `candidates` that are compatible
+// with the builtin `IError`.
+fn (tc &TypeChecker) ierror_impls_among(candidates []u32) []u32 {
 	mut impls := []u32{}
-	for name in struct_names {
+	for name in candidates {
 		if tc.named_type_compatible_with_ierror(name) {
 			impls << name
 		}
-	}
-	if tc.type_cache != unsafe { nil } {
-		mut cache := unsafe { tc.type_cache }
-		cache.ierror_impl_names = flat.TypeTextList{ ids: impls.clone() }
-		cache.ierror_impl_names_set = true
 	}
 	return impls
 }
@@ -14155,6 +14395,15 @@ fn (tc &TypeChecker) memo_interface_metadata_name(name_id u32) u32 {
 // memo_index_method_receivers records, for every method that an interface
 // requires, the last components of the receivers of the keys that declare it.
 fn (tc &TypeChecker) memo_index_method_receivers(mut memo InterfaceImplMemo) {
+	tc.memo_index_required_methods(mut memo)
+	tc.memo_index_method_receiver_keys(mut memo)
+	memo.method_keys_ready = true
+}
+
+// memo_index_required_methods records the methods that an interface requires.
+// A method that is missing here is only never proven absent
+// (memo_proves_no_receiver_method).
+fn (tc &TypeChecker) memo_index_required_methods(mut memo InterfaceImplMemo) {
 	for iface_name, _ in tc.interface_names {
 		for method in tc.interface_abstract_method_names(iface_name) {
 			// A key is split at its last dot: a dotted name is never indexed, and
@@ -14164,9 +14413,17 @@ fn (tc &TypeChecker) memo_index_method_receivers(mut memo InterfaceImplMemo) {
 			}
 			if method !in memo.required_methods {
 				memo.required_methods[method] = memo.required_methods.len
+				bit := required_method_bit(method)
+				memo.required_method_bits[bit >> 6] |= u64(1) << (bit & 63)
 			}
 		}
 	}
+}
+
+// memo_index_method_receiver_keys records the receivers of the keys of the
+// signature tables that declare a required method. It reads the keys of
+// those tables and writes `memo` alone.
+fn (tc &TypeChecker) memo_index_method_receiver_keys(mut memo InterfaceImplMemo) {
 	for key, _ in tc.fn_param_types {
 		memo.index_method_receiver_key(key)
 	}
@@ -14176,16 +14433,33 @@ fn (tc &TypeChecker) memo_index_method_receivers(mut memo InterfaceImplMemo) {
 	for key, _ in tc.receiver_method_suffix_index {
 		memo.index_method_receiver_key(key)
 	}
-	memo.method_keys_ready = true
 }
 
+// required_method_bit spreads method names over the bits of
+// InterfaceImplMemo.required_method_bits by their length and outer bytes.
+@[direct_array_access; inline]
+fn required_method_bit(name string) int {
+	if name.len == 0 {
+		return 0
+	}
+	return (name.len * 131 + int(name[0]) * 31 + int(name[name.len - 1])) & 4095
+}
+
+@[direct_array_access]
 fn (mut memo InterfaceImplMemo) index_method_receiver_key(key string) {
 	last_dot := key.last_index_u8(`.`)
 	if last_dot < 0 {
 		return
 	}
 	tail := unsafe { key.substr_unsafe(last_dot + 1, key.len) }
-	method_idx := memo.required_methods[tail] or { -1 }
+	// Most keys declare a method that no interface requires: the bit test
+	// settles them without hashing the name.
+	tail_bit := required_method_bit(tail)
+	method_idx := if memo.required_method_bits[tail_bit >> 6] & (u64(1) << (tail_bit & 63)) != 0 {
+		memo.required_methods[tail] or { -1 }
+	} else {
+		-1
+	}
 	// `X.@m` is probed for the method `m`.
 	escaped_idx := if tail.len > 1 && tail[0] == `@` {
 		memo.required_methods[unsafe { tail.substr_unsafe(1, tail.len) }] or { -1 }
@@ -15486,9 +15760,12 @@ mut:
 	metadata_names    map[u32]u32
 	method_keys_ready bool
 	required_methods  map[string]int
-	receiver_parts    map[string]int
-	method_receivers  map[u64]bool
-	receiver_lookups  map[u32]ReceiverMethodLookup
+	// One bit per required method, by required_method_bit of its name: a key
+	// whose last component has no bit set names no required method.
+	required_method_bits [64]u64
+	receiver_parts       map[string]int
+	method_receivers     map[u64]bool
+	receiver_lookups     map[u32]ReceiverMethodLookup
 }
 
 // ReceiverMethodLookup is what memo_proves_no_receiver_method knows of a
@@ -15518,17 +15795,20 @@ pub fn (tc &TypeChecker) begin_interface_impl_queries() bool {
 // begin_interface_impl_queries_sharing is begin_interface_impl_queries with the
 // method-receiver index of `shared` (see memo_index_method_receivers), which
 // only reads the declared signatures and is read-only once built, in place of
-// indexing every signature key again for this checker.
+// indexing every signature key again for this checker. The sorted base
+// candidates of `shared`, when it has them, are shared read-only the same way.
 fn (tc &TypeChecker) begin_interface_impl_queries_sharing(shared &InterfaceImplMemo) bool {
 	if !isnil(tc.interface_impl_memo) {
 		return false
 	}
 	mut writable := unsafe { tc }
 	writable.interface_impl_memo = &InterfaceImplMemo{
-		method_keys_ready: shared.method_keys_ready
-		required_methods:  shared.required_methods
-		receiver_parts:    shared.receiver_parts
-		method_receivers:  shared.method_receivers
+		method_keys_ready:     shared.method_keys_ready
+		required_methods:      shared.required_methods
+		receiver_parts:        shared.receiver_parts
+		method_receivers:      shared.method_receivers
+		base_candidates:       shared.base_candidates
+		base_candidates_ready: shared.base_candidates_ready
 	}
 	return true
 }
@@ -15542,9 +15822,12 @@ pub fn (tc &TypeChecker) end_interface_impl_queries(opened bool) {
 }
 
 pub fn (mut tc TypeChecker) prepare_interface_query_indexes() {
+	mut step_sw := time.new_stopwatch()
 	tc.prepare_interface_requirement_indexes()
+	tc.timing_step(mut step_sw, 'if requirements')
 	tc.interface_impl_indexes = map[u32]&InterfaceImplIndex{}
 	tc.interface_impl_candidates_at_index = tc.interface_impl_candidate_names()
+	tc.timing_step(mut step_sw, 'if candidates')
 	iface_names := tc.interface_names.keys()
 	if !tc.prepare_interface_impl_indexes_parallel(iface_names) {
 		tc.interface_impl_memo = &InterfaceImplMemo{}
@@ -15561,6 +15844,8 @@ pub fn (mut tc TypeChecker) prepare_interface_query_indexes() {
 		}
 		tc.interface_impl_memo = unsafe { nil }
 	}
+	tc.release_collected_interface_memo()
+	tc.timing_step(mut step_sw, 'if impls')
 	// The immutable transform indexes above preserve the pre-monomorphization
 	// order. Do not leave the same lists in the mutable query cache: generic
 	// materialization can add implementers before cgen queries it again.
@@ -16100,26 +16385,28 @@ fn (tc &TypeChecker) struct_field_type_inner(struct_name_id u32, field_name stri
 	}
 	fields := tc.structs[lookup_id] or { []StructField{} }
 	// The struct's own fields shadow promoted/embedded ones regardless of
-	// declaration order, so scan all direct fields before any embed.
-	for field in fields {
-		if field.name == field_name {
+	// declaration order, so scan all direct fields before any embed. Index the
+	// fields instead of copying each into a loop variable: structs such as the
+	// compiler's own have hundreds of fields, and this scan runs for each lookup.
+	for i in 0 .. fields.len {
+		if fields[i].name == field_name {
 			if is_generic {
-				return tc.substitute_generic_type(field.typ, generic_args, tc.struct_generic_params[base_name] or {
+				return tc.substitute_generic_type(fields[i].typ, generic_args, tc.struct_generic_params[base_name] or {
 					[]u32{}
 				})
 			}
-			return field.typ
+			return fields[i].typ
 		}
 	}
 	mut marked := false
 	embeds_indexed := tc.struct_embed_receivers.contains(lookup_id)
-	for field in fields {
+	for i in 0 .. fields.len {
+		if embeds_indexed && !fields[i].is_embed {
+			continue
+		}
+		field := fields[i]
 		mut embedded_type := field.typ
-		if embeds_indexed {
-			if !field.is_embed {
-				continue
-			}
-		} else {
+		if !embeds_indexed {
 			embedded_type = embedded_field_type(field) or { continue }
 		}
 		embedded_type = if is_generic {
@@ -17760,6 +18047,10 @@ fn (tc &TypeChecker) smartcast_type(id flat.NodeId) ?Type {
 	// types; walking the full arena to rediscover a parent for each such lookup
 	// makes self-host transformation quadratic.
 	parsed := idx < tc.direct_parent_ids.len
+	if !parsed && tc.smartcasts.len == 0 {
+		// No dynamic smartcast can match, so the expression key is not needed.
+		return none
+	}
 	// Neither the expression key nor the dynamic smartcast lookup below changes
 	// the cache, so one read of the cached state serves both of its checks.
 	state := if parsed && !isnil(cache) { cache.lexical_smartcast_state(idx) } else { u32(0) }
@@ -21821,7 +22112,10 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				}
 			}
 			if clean is Struct {
-				if flat.source_type_syntax(clean.source_type_id()).unqualified() == checker_tail_source_struct {
+				if flat.source_type_syntax(clean.source_type_id()).unqualified() in [
+					checker_tail_source_struct,
+					checker_source_union,
+				] {
 					if typ := tc.inferred_anonymous_struct_field_type(tc.a.child(node, 0), node.value) {
 						return typ
 					}

@@ -194,8 +194,8 @@ fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 	mut g := FlatGen.new()
 	for name in ['', '.', '9name', 'a..b', 'a__b.c', '__v3_internal_symbol_x',
 		'__v3_internal_symbol_x.y', 'x@static@y', 'x.[]=', 'x.+', '_str_123', 'C.name', 'C.SSL_CTX.str',
-		'complex', 'near', 'far', 'pascal', 'cdecl', 'min', 'max', 'alloca', 'v_alloca',
-		'__v3_internal_symbol_libc_alloca', 'C.alloca', 'int_str', 'malloc'] {
+		'complex', 'near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'alloca',
+		'v_alloca', '__v3_internal_symbol_libc_alloca', 'C.alloca', 'int_str', 'malloc'] {
 		for _ in 0 .. 2 {
 			assert g.cname(name) == c_name(name), name
 		}
@@ -409,7 +409,7 @@ fn test_main_function_names_avoid_windows_header_macros() {
 	mut g := FlatGen.new()
 	g.a = &a
 	g.tc = &tc
-	for name in ['near', 'far', 'pascal', 'cdecl'] {
+	for name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper'] {
 		internal := '__v3_internal_symbol_macro_${name}'
 		assert g.fn_c_name_in_module('main', name) == internal
 		assert g.fn_c_name_in_module('', name) == internal
@@ -424,7 +424,7 @@ fn test_main_function_names_avoid_windows_header_macros() {
 		assert g.callback_c_fn_name('C.${name}') == name
 	}
 	tc.cur_module = 'worker'
-	for name in ['near', 'far', 'pascal', 'cdecl'] {
+	for name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper'] {
 		assert g.direct_call_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
 		assert g.callback_c_fn_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
 	}
@@ -697,7 +697,7 @@ fn test_sum_name_lookup_preserves_qualified_type_identity() {
 	assert g.resolve_variant(flat.source_type_id('extra.left__Value'), flat.source_type_id('Raw__Name')) == flat.source_type_id('Raw__Name')
 }
 
-fn test_sum_type_index_emission_override_is_limited_to_flatgen() {
+fn test_compiler_interface_helpers_follow_reachability() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
 	mut used := {
@@ -707,10 +707,20 @@ fn test_sum_type_index_emission_override_is_limited_to_flatgen() {
 	g.a = &a
 	g.tc = &tc
 	g.used_fns = &used
-	assert g.should_emit_fn_node_in_module_known(flat.Node{
-		kind:  .fn_decl
-		value: 'FlatGen.sum_type_index'
-	}, -1, 'c', 'interface.v', 'c__FlatGen__sum_type_index', false)
+	for method in ['sum_type_index', 'sum_type_index_resolved', 'interface_tmp'] {
+		node := flat.Node{
+			kind:  .fn_decl
+			value: 'FlatGen.${method}'
+		}
+		qfn := g.cname('c.FlatGen.${method}')
+		for file in ['interface.v', '/compiler/vlib/v/gen/c/interface.v'] {
+			assert !g.should_emit_fn_node_in_module_known(node, -1, 'c', file, qfn, false)
+		}
+		used['c.FlatGen.${method}'] = true
+		for file in ['interface.v', '/compiler/vlib/v/gen/c/interface.v'] {
+			assert g.should_emit_fn_node_in_module_known(node, -1, 'c', file, qfn, false)
+		}
+	}
 	assert !g.should_emit_fn_node_in_module_known(flat.Node{
 		kind:  .fn_decl
 		value: 'Transformer.sum_type_index'

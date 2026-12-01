@@ -193,6 +193,14 @@ git apply "$V_REPO_ROOT/thirdparty/build_scripts/patches/tccmacho-page-count-fil
   exit 2
 }
 
+## On arm64, TinyCC copies every structure by calling memmove; x86_64 has an inline copy. A V
+## string is a 24 byte structure, so a TinyCC-built V compiler spent about 14% of a compile in
+## those calls. The patch copies structures of up to 64 bytes with SIMD loads and stores.
+git apply "$V_REPO_ROOT/thirdparty/build_scripts/patches/arm64-native-struct-copy.diff" || {
+  echo "arm64 struct copy patch failed to apply" >&2
+  exit 2
+}
+
 ### NB: the symlinks below are needed, to ensure proper support for bootstrapping tcc, otherwise backtraces will be disabled .
 for i in include/*.h; do echo $i; ln -s $i $(basename $i); done
 

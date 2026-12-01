@@ -998,7 +998,7 @@ fn (mut tc TypeChecker) check_comptime_static_variant_guard(id flat.NodeId, var_
 			memo.advance_context()
 		}
 	}
-	reflected := smartcasts.any(it.typ.source_type_id() == flat.source_type_id(var_name))
+	reflected := smartcasts.any(type_names_comptime_variant_var(it.typ, var_name))
 	variants := if reflected && field_cases.known {
 		field_cases.cases
 	} else {
@@ -1010,7 +1010,7 @@ fn (mut tc TypeChecker) check_comptime_static_variant_guard(id flat.NodeId, var_
 		saved_smartcasts := clone_smartcasts(tc.smartcasts)
 		tc.push_scope()
 		for binding in smartcasts {
-			typ := if binding.typ.source_type_id() == flat.source_type_id(var_name) {
+			typ := if type_names_comptime_variant_var(binding.typ, var_name) {
 				if variant.typ != 0 {
 					*tc.parse_type(variant.typ)
 				} else {
@@ -1030,6 +1030,19 @@ fn (mut tc TypeChecker) check_comptime_static_variant_guard(id flat.NodeId, var_
 		tc.smartcasts = saved_smartcasts
 	}
 	tc.invalidate_subtree_expr_types(id)
+}
+
+// type_names_comptime_variant_var reports whether `typ`, the type of a smartcast, names the
+// `$for` loop variable `var_name`. Outside `main`, `value is variant` resolves the name
+// in the current module, so it arrives qualified as `mod.variant`.
+fn type_names_comptime_variant_var(typ Type, var_name string) bool {
+	id := typ.source_type_id()
+	if id == flat.source_type_id(var_name) {
+		return true
+	}
+	syntax := flat.source_type_syntax(id)
+	return flat.source_type_shape(id).has(.dotted)
+		&& flat.source_type_name(syntax.unqualified()) == var_name
 }
 
 // comptime_static_condition_has_outer_metadata avoids evaluating an enclosing loop's
@@ -2964,7 +2977,7 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		if node.kind == .infix && node.op in [.eq, .ne] && node.children_count >= 2 {
 			child := tc.a.node(child_id)
 			if child.kind == .struct_init
-				&& is_contextual_anonymous_struct_literal(child.source_value_id()) {
+				&& tc.is_contextual_anonymous_struct_literal(child.source_value_id()) {
 				other_idx := if i == 0 { 1 } else { 0 }
 				other_type := tc.resolve_type(tc.a.child(&node, other_idx))
 				if tc.anonymous_struct_literal_compatible(child, other_type) {
@@ -4246,6 +4259,10 @@ fn (mut tc TypeChecker) record_implicit_slice_clone_notice(id flat.NodeId) {
 	if unalias_type(tc.resolve_type(id)) !is Array {
 		return
 	}
+	// The detail reads the source file; build it only for a notice that is reported.
+	if !tc.should_diagnose_notice(id) {
+		return
+	}
 	pos := tc.index_suffix_diagnostic_pos(id)
 	file := tc.a.source_files[pos.id] or { return }
 	detail := compiler_errors.formatted_source_error('details:', 'To silence this notice, use either an explicit `a[..].clone()`,\nor use an explicit `unsafe{ a[..] }`, if you do not want a copy of the slice.', file, pos)
@@ -5340,7 +5357,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		// `[]u8([1, 2])` does for a dynamic one.
 		tc.check_node_with_expected_context(child_id, unalias_type(target))
 	} else if cast_child.kind == .struct_init
-		&& is_contextual_anonymous_struct_literal(cast_child.source_value_id())
+		&& tc.is_contextual_anonymous_struct_literal(cast_child.source_value_id())
 		&& tc.anonymous_struct_literal_compatible(cast_child, unalias_type(target)) {
 		// An alias cast supplies the otherwise unnamed struct literal's shape:
 		// `AliasToAnon(struct { ... })` initializes the alias target directly.
@@ -5526,7 +5543,8 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		if clean_payload is SumType {
 			clean_actual := unalias_type(actual)
 			if (clean_actual is SumType && clean_actual.name_id == clean_payload.name_id)
-				|| tc.sum_type_contains_variant(clean_payload, actual) {
+				|| tc.sum_type_contains_variant(clean_payload, actual)
+				|| tc.sum_fn_alias_variant(clean_payload, actual) != none {
 				tc.register_synth_type(id, target)
 				return
 			}
@@ -5744,6 +5762,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		pointee_is_variant := clean_actual is Pointer
 			&& tc.sum_type_contains_variant(clean_target, clean_actual.base_type)
 		if !tc.sum_type_contains_variant(clean_target, actual) && !pointee_is_variant
+			&& tc.sum_fn_alias_variant(clean_target, actual) == none
 			&& !tc.smartcast_wrapper_cast_payload_compatible(child_id, actual, target)
 			&& !tc.sum_array_variant_accepts_elements(clean_target, actual) {
 			if !tc.named_variant_init_was_reported(child_id) {
@@ -6694,10 +6713,14 @@ fn (tc &TypeChecker) source_enclosing_fn_has_generic_param(id flat.NodeId, name 
 		return false
 	}
 	node_idx := int(id)
-	if name.len == 1 && name[0] >= `A` && name[0] <= `Z`
-		&& node_idx < tc.enclosing_generic_param_masks.len {
+	if name.len == 1 && name[0] >= `A` && name[0] <= `Z` {
 		mask := u32(1) << u32(name[0] - `A`)
-		return tc.enclosing_generic_param_masks[node_idx] & mask != 0
+		if node_idx < tc.enclosing_generic_param_masks.len {
+			return tc.enclosing_generic_param_masks[node_idx] & mask != 0
+		}
+		if node_idx < tc.enclosing_generic_param_ranges.nodes {
+			return tc.enclosing_generic_param_ranges.mask_at(node_idx) & mask != 0
+		}
 	}
 	if tc.fn_context.node_id >= 0 && int(id) >= tc.check_range_lo && int(id) <= tc.check_range_hi {
 		params := tc.enclosing_generic_params_by_node[tc.fn_context.node_id] or { return false }
@@ -10362,7 +10385,7 @@ fn (mut tc TypeChecker) array_append_rhs_compatible(rhs_id flat.NodeId, rhs_type
 		return true
 	}
 	rhs := tc.a.node(rhs_id)
-	if rhs.kind == .struct_init && is_contextual_anonymous_struct_literal(rhs.source_value_id())
+	if rhs.kind == .struct_init && tc.is_contextual_anonymous_struct_literal(rhs.source_value_id())
 		&& tc.anonymous_struct_literal_compatible(rhs, elem_type) {
 		tc.register_synth_type(rhs_id, elem_type)
 		return true
@@ -22376,6 +22399,7 @@ fn (mut tc TypeChecker) reachable_comptime_method_calls(root flat.NodeId) map[in
 	mut calls := map[int]bool{}
 	mut seen := map[int]bool{}
 	mut pending := [root]
+	mut methods := ComptimeMethodNameIndex{}
 	for pending.len > 0 {
 		id := pending.pop()
 		if seen[int(id)] { continue }
@@ -22389,16 +22413,43 @@ fn (mut tc TypeChecker) reachable_comptime_method_calls(root flat.NodeId) map[in
 		w.type_param_texts = map[u32]u32{}
 		w.fn_context.generic_params = tc.infer_decl_generic_param_ids(*node)
 		w.push_scope()
-		w.collect_comptime_method_calls(id, '', mut calls, mut pending)
+		w.collect_comptime_method_calls(id, '', mut calls, mut pending, mut methods)
 		w.pop_scope()
 	}
 	tc.comptime_method_calls_by_decl[int(root)] = calls
 	return calls
 }
 
+// ComptimeMethodNameIndex lists, by method name, the functions that
+// `receiver_method_suffix_index` names unambiguously, built on first use.
+struct ComptimeMethodNameIndex {
+mut:
+	built bool
+	names map[string][]string
+}
+
+// functions_named returns the indexed functions whose name ends with `.method`.
+fn (mut index ComptimeMethodNameIndex) functions_named(tc &TypeChecker, method string) []string {
+	if !index.built {
+		index.built = true
+		mut seen := map[string]bool{}
+		for _, name in tc.receiver_method_suffix_index {
+			if name == receiver_method_suffix_ambiguous || seen[name] {
+				continue
+			}
+			seen[name] = true
+			dot := name.last_index_u8(`.`)
+			if dot >= 0 {
+				index.names[name[dot + 1..]] << name
+			}
+		}
+	}
+	return index.names[method] or { []string{} }
+}
+
 // collect_comptime_method_calls keeps lexical bindings while finding reflected
 // calls and static generic forwarders, excluding nested function bodies.
-fn (mut tc TypeChecker) collect_comptime_method_calls(id flat.NodeId, method_var string, mut calls map[int]bool, mut pending []flat.NodeId) {
+fn (mut tc TypeChecker) collect_comptime_method_calls(id flat.NodeId, method_var string, mut calls map[int]bool, mut pending []flat.NodeId, mut methods ComptimeMethodNameIndex) {
 	node := tc.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr] { return }
 	if node.kind == .param {
@@ -22428,14 +22479,11 @@ fn (mut tc TypeChecker) collect_comptime_method_calls(id flat.NodeId, method_var
 				// An open generic receiver cannot yet select its concrete method.
 				// Keep candidate generic methods for eligibility and attribution;
 				// the scoped body check dispatches only the actual receiver method.
-				for _, name in tc.receiver_method_suffix_index {
-					if name != receiver_method_suffix_ambiguous
-						&& name.ends_with('.${callee.value}') {
-						module_name := tc.fn_type_modules[name] or { tc.cur_module }
-						if decl := tc.visible_mutation_fn_decl(name, module_name) {
-							if tc.fn_has_receiver_param(*tc.a.node(flat.NodeId(decl.idx))) {
-								tc.collect_comptime_generic_forwarder(name, mut pending)
-							}
+				for name in methods.functions_named(tc, callee.value) {
+					module_name := tc.fn_type_modules[name] or { tc.cur_module }
+					if decl := tc.visible_mutation_fn_decl(name, module_name) {
+						if tc.fn_has_receiver_param(*tc.a.node(flat.NodeId(decl.idx))) {
+							tc.collect_comptime_generic_forwarder(name, mut pending)
 						}
 					}
 				}
@@ -22443,7 +22491,8 @@ fn (mut tc TypeChecker) collect_comptime_method_calls(id flat.NodeId, method_var
 		}
 	}
 	for i in 0 .. node.children_count {
-		tc.collect_comptime_method_calls(tc.a.child(node, i), var_name, mut calls, mut pending)
+		tc.collect_comptime_method_calls(tc.a.child(node, i), var_name, mut calls, mut pending, mut
+			methods)
 	}
 	if node.kind == .decl_assign {
 		// Local callable values shadow static declarations only after their

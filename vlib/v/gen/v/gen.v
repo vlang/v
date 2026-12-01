@@ -1476,6 +1476,9 @@ fn (mut g Gen) array_literal(id flat.NodeId) {
 	}
 	line_break := source_break || (children.len > 1 && g.array_breaks[g.array_depth - 1])
 	mut indented := false
+	// If the source separates every pair of elements by a newline with no comma, the
+	// closing element keeps that style too instead of gaining a lone trailing comma.
+	mut source_omits_commas := children.len > 1
 	// An element's trailing comment is held back until its separating comma has been written,
 	// so that the source's `0, // 0` does not come out as `0 // 0` with the comma stranded on
 	// the next line (which the following run then read as an element of its own).
@@ -1495,6 +1498,7 @@ fn (mut g Gen) array_literal(id flat.NodeId) {
 					g.writeln('')
 				}
 			} else {
+				source_omits_commas = false
 				g.end_array_element(pending_comment_end, true)
 			}
 			pending_comment_end = -1
@@ -1537,7 +1541,11 @@ fn (mut g Gen) array_literal(id flat.NodeId) {
 	last := g.a.node(children.last())
 	has_trailing_comments := g.has_comment_between(last.pos.end, n.pos.end)
 	if line_break {
-		g.end_array_element(pending_comment_end, true)
+		break_line := !source_omits_commas
+		g.end_array_element(pending_comment_end, break_line)
+		if !break_line && !g.on_newline {
+			g.writeln('')
+		}
 		if has_trailing_comments {
 			g.advance_source_end_before_pending_comment(n.pos.end)
 			g.emit_comments_before(n.pos.end)
@@ -2054,15 +2062,41 @@ fn (mut g Gen) json_migration_call(kind string, callee flat.NodeId, args []flat.
 		g.write(')')
 		return
 	}
+	options := if kind == 'encode_pretty' {
+		['prettify', 'legacy_layout', 'escape_unicode', 'time_as_unix']
+	} else {
+		['escape_unicode', 'time_as_unix']
+	}
 	g.write('${g.json_qualifier}.encode(')
+	open_len := g.output_line_len()
+	args_start := g.out.len
 	g.expr_list(args, ', ')
+	inline := options.map('${it}: true').join(', ')
+	// Named arguments that do not fit go one per line, as call_args_expanded does for any
+	// call; otherwise formatting the migrated file again would change it. Like
+	// call_args_layout_source, a multi-line argument counts only with its last line.
+	written := g.out.after(args_start).all_after_last('\n').trim_left(' \t')
+	sep := if args.len > 0 { 2 } else { 0 }
+	if open_len + written.len + sep + inline.len + 1 > formatter_max_line_len {
+		mut width := 0
+		for option in options {
+			if option.len > width {
+				width = option.len
+			}
+		}
+		g.writeln(if args.len > 0 { ',' } else { '' })
+		g.indent++
+		for option in options {
+			g.writeln('${option}:${' '.repeat(width - option.len)} true')
+		}
+		g.indent--
+		g.write(')')
+		return
+	}
 	if args.len > 0 {
 		g.write(', ')
 	}
-	if kind == 'encode_pretty' {
-		g.write('prettify: true, legacy_layout: true, ')
-	}
-	g.write('escape_unicode: true, time_as_unix: true)')
+	g.write('${inline})')
 }
 
 // json_decode_type_arg_source returns the source of the type argument of

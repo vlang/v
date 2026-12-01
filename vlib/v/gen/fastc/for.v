@@ -45,8 +45,8 @@ fn (mut g Parser) parse_for() !bool {
 		if g.tok == .comma {
 			g.next()
 			if g.tok == .key_mut {
-				// `for k, mut v in m`: the value binds mutably (the map value is a
-				// pointer, so mutations through `v` persist).
+				// `for k, mut v in m` and `for i, mut x in arr`: the value binds
+				// to the collection's own slot, so assignments to it persist.
 				value_is_mut = true
 				g.next()
 			}
@@ -70,9 +70,16 @@ fn (mut g Parser) parse_for() !bool {
 			start := if value_name != '' && g.tok == .lcbr {
 				g.read_inferred_map_literal()!
 			} else {
-				g.read_expression([token.Token.dotdot, token.Token.lcbr])!
+				g.read_expression([token.Token.dotdot, token.Token.lcbr, token.Token.semicolon])!
 			}
 			start_expression_type := g.last_expression_type
+			if g.tok == .semicolon {
+				// The body may open on the next line after a multi-line collection.
+				mut look := g.s
+				if look.scan() == .lcbr {
+					g.next()
+				}
+			}
 			start_expression := g.last_expression
 			if g.tok == .dotdot {
 				if item_is_mut || value_name != '' {
@@ -97,7 +104,7 @@ fn (mut g Parser) parse_for() !bool {
 				c_name := if name == '_' {
 					g.temporary_name('range_index')
 				} else {
-					fastc_c_identifier(name)
+					fastc_c_value_identifier(name)
 				}
 				// V evaluates both range bounds exactly once, from left to right.
 				start_type := g.declaration_c_type(start_expression_type, start)
@@ -151,6 +158,12 @@ fn (mut g Parser) parse_for() !bool {
 				} else {
 					'&${collection_name}'
 				}
+				// A `mut` value is the map's own slot, as in `for mut x in arr`; a copy
+				// from `map.values()` would drop every assignment to it. Pointer values
+				// already reference mutable data and bind by value, like pointer elements.
+				value_slot := value_is_mut && value_name != '_'
+					&& !flat.source_type_query(map_value_type).has(.c_pointer_suffix)
+				key_c_type := g.collection_storage_type(key_type)
 				g.write_line('array ${keys_name} = builtin__map_keys((map *)${map_pointer});')
 				if value_name != '' {
 					g.write_line('array ${values_name} = builtin__map_values((map *)${map_pointer});')
@@ -158,13 +171,26 @@ fn (mut g Parser) parse_for() !bool {
 				g.write_line('for (int ${index_name} = 0; ${index_name} < ${keys_name}.len; ${index_name}++) {')
 				g.indent++
 				if name != '_' {
-					g.write_line('${g.collection_storage_type(key_type)} ${fastc_c_identifier(name)} = ((${g.collection_storage_type(key_type)} *)${keys_name}.data)[${index_name}];')
+					g.write_line('${key_c_type} ${fastc_c_value_identifier(name)} = ((${key_c_type} *)${keys_name}.data)[${index_name}];')
 					g.locals[name] = FastcLocal{
 						typ: key_type
 					}
 				}
-				if value_name != '' && value_name != '_' {
-					g.write_line('${g.collection_storage_type(map_value_type)} ${fastc_c_identifier(value_name)} = ((${g.collection_storage_type(map_value_type)} *)${values_name}.data)[${index_name}];')
+				if value_slot {
+					value_c_type := g.collection_storage_type(map_value_type)
+					c_value_name := fastc_c_value_identifier(value_name)
+					// The keys are a snapshot. As in cgen, an entry the body has deleted
+					// binds its snapshot value instead, so writes to it are dropped.
+					g.write_line('${value_c_type} *${c_value_name} = (${value_c_type} *)builtin__map_get_check((map *)${map_pointer}, &((${key_c_type} *)${keys_name}.data)[${index_name}]);')
+					g.write_line('if (${c_value_name} == NULL) ${c_value_name} = &((${value_c_type} *)${values_name}.data)[${index_name}];')
+					g.locals[value_name] = FastcLocal{
+						is_mut:       true
+						is_reference: true
+						typ:          flat.source_type_composition_two(.concat, map_value_type,
+							flat.source_type_id('*'))
+					}
+				} else if value_name != '' && value_name != '_' {
+					g.write_line('${g.collection_storage_type(map_value_type)} ${fastc_c_value_identifier(value_name)} = ((${g.collection_storage_type(map_value_type)} *)${values_name}.data)[${index_name}];')
 					g.locals[value_name] = FastcLocal{
 						is_mut:            value_is_mut
 						typ:               map_value_type
@@ -210,7 +236,7 @@ fn (mut g Parser) parse_for() !bool {
 			} else if name == '_' {
 				g.temporary_name('index')
 			} else {
-				fastc_c_identifier(name)
+				fastc_c_value_identifier(name)
 			}
 			access := if flat.source_type_query(collection_layout_type).has(.c_pointer_suffix) {
 				'->'
@@ -256,7 +282,7 @@ fn (mut g Parser) parse_for() !bool {
 			g.indent++
 			actual_value_name := if value_name == '' { name } else { value_name }
 			if actual_value_name != '_' {
-				c_value_name := fastc_c_identifier(actual_value_name)
+				c_value_name := fastc_c_value_identifier(actual_value_name)
 				// `for i, mut x in arr` makes the value variable a mutable reference to the
 				// element exactly like `for mut x in arr`; the `mut` is just carried on the
 				// second binding (`value_is_mut`) instead of the first.
@@ -303,7 +329,7 @@ fn (mut g Parser) parse_for() !bool {
 				if signature.callable_index_depth == 1 {
 					callback_name := if value_name == '' { name } else { value_name }
 					local := g.locals[callback_name] or { FastcLocal{} }
-					key := g.temporary_name('iter_callback_signature')
+					key := g.callback_signature_key()
 					g.mono_functions[key] = FastcFunctionSignature{ ...signature, callable_index_depth: 0 }
 					g.locals[callback_name] = FastcLocal{ ...local, fn_return_type: signature.return_type, fn_option_value_type: signature.option_type, fn_signature_key: key }
 				}
@@ -347,9 +373,9 @@ fn (mut g Parser) parse_for() !bool {
 			update := g.read_statement_expression([token.Token.lcbr])!
 			g.expect(.lcbr)!
 			initializer := if is_declaration {
-				'${g.declaration_c_type(initial_type, initial)} ${fastc_c_identifier(name)} = (${initial})'
+				'${g.declaration_c_type(initial_type, initial)} ${fastc_c_value_identifier(name)} = (${initial})'
 			} else {
-				'${fastc_c_identifier(name)} = (${initial})'
+				'${fastc_c_value_identifier(name)} = (${initial})'
 			}
 			g.write_line('for (${initializer}; ${condition}; ${update}) {')
 			g.indent++
@@ -512,7 +538,7 @@ fn (mut g Parser) parse_for_in_iterator(iterator FastcIteratorNext, start string
 	iterator_name := g.temporary_name('iterator')
 	option_name := g.temporary_name('iterator_next')
 	index_name := if value_name != '' && name != '_' {
-		fastc_c_identifier(name)
+		fastc_c_value_identifier(name)
 	} else {
 		g.temporary_name('index')
 	}
@@ -536,7 +562,7 @@ fn (mut g Parser) parse_for_in_iterator(iterator FastcIteratorNext, start string
 		} else {
 			'*((${flat.source_type_name(iterator.element_type)} *)${option_name}.data)'
 		}
-		g.write_line('${flat.source_type_name(iterator.element_type)} ${fastc_c_identifier(value)} = ${payload};')
+		g.write_line('${flat.source_type_name(iterator.element_type)} ${fastc_c_value_identifier(value)} = ${payload};')
 		g.locals[value] = FastcLocal{
 			typ: iterator.element_type
 		}

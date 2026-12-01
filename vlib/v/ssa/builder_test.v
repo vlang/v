@@ -7,6 +7,30 @@ import v.pref
 import v.transform
 import v.types
 
+fn test_qualified_selector_names_require_an_identifier_root() {
+	mut a := flat.FlatAst.new()
+	mut b := Builder{ a: &a }
+	for kind in [flat.NodeKind.ident, .index, .call, .prefix, .paren] {
+		root := a.add_node(flat.Node{ kind: kind, value: 'root' })
+		start := a.children.len
+		a.children << root
+		field := a.add_node(flat.Node{ kind: .selector, value: 'field', children_start: start, children_count: 1 })
+		nested_start := a.children.len
+		a.children << field
+		nested := a.add_node(flat.Node{ kind: .selector, value: 'nested', children_start: nested_start, children_count: 1 })
+		assert b.selector_qualified_name(a.nodes[field]) == if kind == .ident {
+			'root.field'
+		} else {
+			''
+		}
+		assert b.selector_qualified_name(a.nodes[nested]) == if kind == .ident {
+			'root.field.nested'
+		} else {
+			''
+		}
+	}
+}
+
 fn test_native_noreturn_calls_terminate_only_their_control_flow_edges() {
 	m := native_thread_test_module('noreturn', 'module main
 fn C.exit(int)
@@ -202,15 +226,15 @@ fn test_native_c_tm_uses_the_platform_abi_layout() {
 
 // test_native_task_basic_info_uses_the_platform_abi_layout validates this v3 regression case.
 fn test_native_task_basic_info_uses_the_platform_abi_layout() {
-	abi := native_c_struct_abi('C.task_basic_info', 8) or { panic('missing task info ABI') }
+	abi := native_c_struct_abi('C.task_basic_info', TargetData{ ptr_size: 8 }) or { panic('missing task info ABI') }
 	assert abi.field_names[1] == 'resident_size'
 	assert abi.field_types_text() == ['u64', 'u64', 'u64', 'i32', 'i32', 'i32', 'i32', 'i32', 'i32']
-	assert native_c_struct_abi('C.other', 8) == none
+	assert native_c_struct_abi('C.other', TargetData{ ptr_size: 8 }) == none
 }
 
 // test_native_rusage_uses_the_platform_abi_layout validates this v3 regression case.
 fn test_native_rusage_uses_the_platform_abi_layout() {
-	abi := native_c_struct_abi('C.rusage', 8) or { panic('missing rusage ABI') }
+	abi := native_c_struct_abi('C.rusage', TargetData{ ptr_size: 8 }) or { panic('missing rusage ABI') }
 	assert abi.field_names[4] == 'ru_maxrss'
 	assert abi.field_types_text().len == 18
 	assert abi.field_types_text().all(it == 'i64')
@@ -226,7 +250,7 @@ fn test_native_darwin_pthread_types_use_the_platform_abi_layout() {
 		'C.pthread_condattr_t':   '[2]u64'
 	}
 	for name, field_type in expected {
-		abi := native_c_struct_abi(name, 8) or { panic('missing ${name} ABI') }
+		abi := native_c_struct_abi(name, TargetData{ ptr_size: 8 }) or { panic('missing ${name} ABI') }
 		assert abi.field_names == ['opaque']
 		assert abi.field_types_text() == [field_type]
 	}
@@ -407,9 +431,10 @@ fn test_wasm32_and_native_string_layouts() {
 			pointer_type := m.type_store.types[string_type].fields[0]
 			assert m.type_size(pointer_type) == pointer_size
 			assert m.type_align(pointer_type) == pointer_size
+			assert m.type_store.types[m.type_store.types[string_type].fields[1]].width == pointer_size * 8
 			assert m.struct_field_offset(string_type, 1) == pointer_size
-			assert m.struct_field_offset(string_type, 2) == pointer_size + 4
-			assert m.type_size(string_type) == pointer_size + 8
+			assert m.struct_field_offset(string_type, 2) == pointer_size * 2
+			assert m.type_size(string_type) == pointer_size * 3
 			found = true
 		}
 		assert found
@@ -758,6 +783,31 @@ fn test_used_function_names_preserve_method_receivers() ! {
 	assert !m.funcs.any(it.name == 'os.CommandArgs.close')
 }
 
+fn test_used_main_function_does_not_retain_same_named_module_function() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('library.v', 'module library\nfn parse() { unreachable_generic_call() }\n')
+	p.parse_text('main.v', 'module main\nfn parse() int { return 17 }\nfn main() { parse() }\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	for library_used in [false, true] {
+		mut used := {
+			'parse': true
+		}
+		if library_used {
+			used['library.parse'] = true
+		}
+		mut b := Builder{ used_fns: used, a: p.a }
+		b.prepare_used_fn_lookups()
+		b.collect_export_fn_shadows()
+		assert b.source_fn_is_used('parse', 'main')
+		assert b.source_fn_is_used('parse', 'library') == library_used
+	}
+	m := build_with_used(p.a, {
+		'parse': true
+	}, unsafe { nil })
+	assert m.funcs.any(it.name == 'parse' && it.blocks.len > 0)
+	assert !m.funcs.any(it.name == 'library.parse')
+}
+
 fn test_enum_lookup_keeps_exact_keyword_members_before_fallback() {
 	b := Builder{
 		enum_values: {
@@ -881,7 +931,7 @@ fn main() { job := spawn stop(); job.wait() }
 	assert 'pthread_create' in native_thread_function_calls(m, main_function)
 	for block_id in main_function.blocks {
 		block := m.blocks[block_id]
-		if block.name.starts_with('thread_failed_') {
+		if block.name.starts_with('thread_failed') {
 			continue
 		}
 		for value_id in block.instrs {
@@ -1208,4 +1258,17 @@ return values[1] }
 		}
 	}
 	assert runtime_call_found
+}
+
+fn test_used_bare_name_does_not_materialize_unlowered_imported_body() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('library.v', 'module library\nfn run() { unreachable_generic_call() }\n')
+	p.parse_text('main.v', 'module main\nfn main() {}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	m := build_with_used(p.a, {
+		'main': true
+		'run':  true
+	}, unsafe { nil })
+	assert m.funcs.any(it.name == 'main' && it.blocks.len > 0)
+	assert !m.funcs.any(it.name == 'library.run')
 }

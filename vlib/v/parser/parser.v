@@ -167,7 +167,21 @@ mut:
 	prepass_lines PrepassLineFile
 	// The sources that a parallel parse batch read once for all of its passes
 	// (see parse_files_dispatch); nil outside of such a batch.
-	batch_sources                     &BatchSources = unsafe { nil }
+	batch_sources &BatchSources = unsafe { nil }
+	// C-allocated batch texts retained by unscoped parse chunks until source
+	// storage can be released after parsing and comptime declaration resolution.
+	batch_source_buffers []string
+	// The files that the caller expects in the batch after the next one, and the
+	// parse of such files that the batch before this one did ahead of time (see
+	// speculate_next_batch).
+	next_batch_paths []string
+	speculated_batch voidptr // &SpeculatedBatch
+	// Set for a worker that parses files of the batch after the current one.
+	parses_ahead bool
+	// Texts that the caller read for the next parallel parse batch, which owns
+	// them from then on (see preload_batch_source), and the index of each by path.
+	batch_preloads                    []string
+	batch_preload_index               map[string]int
 	local_binding_undos               []LocalBindingUndo
 	local_binding_scopes              []int
 	active_lambda_param_counts        map[string]int
@@ -208,6 +222,7 @@ mut:
 	local_type_decls_indexed          bool
 	local_type_scopes                 []LocalTypeScope
 	anonymous_struct_types            AnonymousStructShapeCache
+	anonymous_union_types             AnonymousStructShapeCache
 	anonymous_struct_count            int
 	sql_query_data_aliases            map[string]bool
 	export_records                    []ExportRecord
@@ -218,11 +233,16 @@ mut:
 	// intern_parsed_node_texts): nil outside of a batch.
 	text_value_cache &flat.TextProbeCache = unsafe { nil }
 	text_type_cache  &flat.TextProbeCache = unsafe { nil }
+	// The probe cache that rebinds node texts when a parallel parse is merged: a
+	// scoped worker's lives in its arena and dies with it, the caller's serves
+	// every merge (see parse_merge_copy_thread, merge_parsed_workers_parallel).
+	merge_text_cache &flat.TextProbeCache = unsafe { nil }
+	// What file_scan_hook answered for each file of the last parse batch.
+	batch_scan_flags []u8
 pub mut:
 	a &flat.FlatAst = unsafe { nil }
 	// no_source_digests leaves the SHA-256 of each parsed source out (see
-	// token.File.index_line_starts): the compiler driver sets it for a build
-	// that stages no fallback manifest, the only reader of those digests.
+	// token.File.index_line_starts). The driver enables this for ordinary builds.
 	no_source_digests bool
 	// quick_source_sums records the quick_sum of each parsed source instead of
 	// its SHA-256 (see token.File.index_lines_with_quick_sum).
@@ -232,7 +252,12 @@ pub mut:
 	keep_source_texts bool
 	// preloaded_sources holds the text of files that the caller read already and
 	// is about to parse (see preload_source).
-	preloaded_sources          map[string]string
+	preloaded_sources map[string]string
+	// file_scan_hook, when set, is called for every parsed file with the tree that
+	// holds its nodes and their range, on the thread that parsed it; it may only
+	// read those nodes. batch_file_scan_flags returns what it answered for the
+	// files of the last batch.
+	file_scan_hook             fn (&flat.FlatAst, int, int) u8 = unsafe { nil }
 	parsed_v_files             int
 	parsed_v_file_paths        []string
 	parsed_v_header_files      int
@@ -259,10 +284,13 @@ pub fn (mut p Parser) reserve_selfhost_ast() {
 	// reserve_parallel_transform_ast's targets (9/4 of the nodes, 8/3 of the
 	// children) with room for the compiler to grow: once the self-host AST
 	// outgrows them, transform copies the whole ~115 MB node slab. These fit
-	// 2.09M parsed nodes and 2.06M parsed children; the compiler had 1.78M of
-	// each in 2026-10. Untouched capacity costs no physical memory.
-	selfhost_node_capacity := 4_718_592
-	selfhost_child_capacity := 5_505_024
+	// 2.79M parsed nodes and 2.75M parsed children; the compiler had 1.89M of
+	// each in 2026-11. The parallel transform cuts its work into many small
+	// pieces, whose append regions need more slack than whole chunks do, so the
+	// slabs are also a third larger than those targets alone would make them.
+	// Untouched capacity costs no physical memory.
+	selfhost_node_capacity := 6_291_456
+	selfhost_child_capacity := 7_340_032
 	if p.a.nodes.cap < selfhost_node_capacity {
 		old_nodes := p.a.nodes
 		p.a.nodes = []flat.Node{cap: selfhost_node_capacity}
@@ -332,6 +360,7 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 		translated_sizeof_const_names:  map[string]bool{}
 		translated_sizeof_global_names: map[string]bool{}
 		anonymous_struct_types:         AnonymousStructShapeCache{}
+		anonymous_union_types:          AnonymousStructShapeCache{}
 		comptime_const_values:          map[string]string{}
 		comptime_local_values:          map[string]string{}
 		imported_module_names:          map[string]bool{}
@@ -350,6 +379,7 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 			comptime_skipped_names:        map[string]bool{}
 			comptime_skipped_read_names:   map[string]bool{}
 			comptime_skipped_decl_names:   map[string]bool{}
+			comptime_skipped_qualifiers:   map[string]bool{}
 			comptime_skipped_goto_labels:  map[string]bool{}
 			export_fn_names:               map[string]string{}
 			contextual_anon_struct_types:  map[u32]bool{}
@@ -411,6 +441,22 @@ pub fn (mut p Parser) release_source_storage() {
 	p.export_records = []ExportRecord{}
 	p.s.src = ''
 	p.s.lit = ''
+	// A kept file text is the whole buffer that the file was parsed from: such a
+	// C-allocated buffer stays, owned by the table of kept texts from here on,
+	// instead of being copied and freed. Ordinary node/metadata text has been
+	// interned, so nothing refers to the other buffers.
+	mut kept_buffers := map[u64]bool{}
+	if p.batch_source_buffers.len > 0 && p.keep_source_texts {
+		for _, text in p.a.source_texts {
+			kept_buffers[u64(voidptr(text.str))] = true
+		}
+	}
+	for src in p.batch_source_buffers {
+		if u64(voidptr(src.str)) !in kept_buffers {
+			unsafe { C.free(src.str) }
+		}
+	}
+	p.batch_source_buffers = []string{}
 	p.a.source_buffers = []string{}
 }
 
@@ -424,13 +470,24 @@ pub fn (mut p Parser) parse_files_with_starts(paths []string) []int {
 	p.reset_translated_sizeof_declarations()
 	defer { p.parse_batch_paths = previous_paths }
 	mut starts := []int{cap: paths.len}
+	p.batch_scan_flags = []u8{}
 	p.begin_text_cache_batch(paths.len)
 	for path in paths {
 		starts << p.a.nodes.len
 		p.parse_into(path)
+		if !isnil(p.file_scan_hook) {
+			p.batch_scan_flags << p.file_scan_hook(p.a, starts.last(), p.a.nodes.len)
+		}
 	}
 	p.end_text_cache_batch()
 	return starts
+}
+
+// batch_file_scan_flags returns what file_scan_hook answered for each file of
+// the batch that parse_files_dispatch or parse_files_with_starts parsed last,
+// in the order of its paths: an empty list without a hook.
+pub fn (p &Parser) batch_file_scan_flags() []u8 {
+	return p.batch_scan_flags
 }
 
 // begin_text_cache_batch gives the files of a batch one pair of probe caches to
@@ -527,6 +584,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.local_type_decls_by_block = map[int][]string{}
 	p.local_type_decls_indexed = false
 	p.anonymous_struct_types = AnonymousStructShapeCache{}
+	p.anonymous_union_types = AnonymousStructShapeCache{}
 	p.anonymous_struct_count = 0
 	p.sql_query_data_aliases.clear()
 	p.accepted_line_directives.clear()
@@ -586,7 +644,8 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	p.has_veb_template = false
 	p.may_have_local_types = source_has_struct_or_union(stable_src)
 	p.unsupported_inline_asm_guards.clear()
-	if !p.prefs.supports_inline_asm && !p.supports_c_inline_asm_lowering() {
+	if !p.prefs.supports_inline_asm && !p.supports_c_inline_asm_lowering()
+		&& !p.supports_native_inline_asm_lowering() {
 		p.precollect_unsupported_inline_asm_guards(stable_src, p.prefs.target.arch)
 	}
 	if path.ends_with('.v') || path.ends_with('.vv') {
@@ -2210,7 +2269,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			is_mut:         is_v_header_decl || is_trusted_c_decl
 		})
 		p.record_formatter_param_list_end(id, param_list_end)
-		p.pending_export = ''
+		if is_v_header_decl {
+			// Cached export wrappers still require the program's runtime initializer.
+			p.register_pending_export(name)
+		} else {
+			p.pending_export = ''
+		}
 		p.register_pending_noreturn(name, interop_prefix)
 		return id
 	}
@@ -3960,8 +4024,8 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 		mut method_generic_params := []string{}
 		method_generic_start := p.tok_pos
-		if p.tok == .lsbr && p.peek() in [.name, .xor] {
-			if p.peek() == .xor {
+		if p.tok == .lsbr && p.peek() in [.name, .lifetime] {
+			if p.peek() == .lifetime {
 				// Compiler parsing erases interface method lifetimes; formatter parsing keeps
 				// their source-facing generic parameter spelling.
 				lifetime_params := p.parse_generic_param_names()
@@ -4937,6 +5001,7 @@ fn (p &Parser) known_bare_comptime_flag(name string) bool {
 		'prealloc',
 		'no_bounds_checking',
 		'freestanding',
+		'syscalls',
 		'threads',
 		'js_node',
 		'js_browser',
@@ -7667,6 +7732,8 @@ fn eval_pkgconfig_cond(cond string) bool {
 	if !is_safe_pkgconfig_name(name) {
 		return false
 	}
+	// The module cache keys a source only by the answers its conditions asked for.
+	pref.note_pkgconfig_condition(name)
 	result := cmdexec.run_with_timeout('pkg-config', ['--exists', name], pkgconfig_probe_timeout_ms)
 	return result.exit_code == 0
 }
@@ -7762,6 +7829,8 @@ mut:
 	prev_tok  token.Token
 	prev_name string
 	qualifier string
+	// The previous name followed a dot, so it is a member rather than a module.
+	prev_name_is_member bool
 }
 
 fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
@@ -7780,6 +7849,10 @@ fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
 // unused checks report none of those; only the module's own qualifier, as in
 // `main.helper()`, still names one of its declarations.
 fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
+	// A name before a dot can be an import alias; the unused-import check reads it.
+	if p.tok == .dot && scan.prev_tok == .name && scan.prev_name.len > 0 && !scan.prev_name_is_member {
+		p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(p.cur_file, scan.prev_name)] = true
+	}
 	if scan.prev_tok != .dot || scan.qualifier == scan.own_module {
 		if p.tok == .name {
 			p.a.comptime_skipped_decl_names[flat.comptime_skipped_decl_key(p.cur_file, p.lit)] = true
@@ -7789,6 +7862,7 @@ fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
 	}
 	scan.qualifier = if p.tok == .dot { scan.prev_name } else { '' }
 	scan.prev_name = if p.tok == .name { p.lit } else { '' }
+	scan.prev_name_is_member = p.tok == .name && scan.prev_tok == .dot
 	scan.prev_tok = p.tok
 }
 
@@ -8114,12 +8188,15 @@ fn (mut p Parser) parse_generic_params() ([]string, []u32) {
 		} else if depth == 1 {
 			if p.tok == .comma {
 				expect_name = true
-			} else if expect_name && p.tok == .xor && p.peek() == .name {
-				p.next()
+			} else if expect_name && p.tok == .lifetime {
 				if p.prefs.is_fmt {
-					names << '^${p.lit}'
+					names << p.lit
 					constraints << u32(0)
 				}
+				expect_name = false
+			} else if expect_name && p.tok == .xor {
+				p.record_diagnostic_span("lifetime parameters use apostrophes (for example 'a), not ^", p.tok_pos,
+					p.tok_end)
 				expect_name = false
 			} else if expect_name && p.tok == .name {
 				name := p.lit
@@ -9023,6 +9100,9 @@ fn (mut p Parser) stmt() flat.NodeId {
 			return p.fn_decl()
 		}
 		.key_struct, .key_union {
+			if p.tok == .key_union && p.peek() == .lcbr {
+				return p.assign_or_expr_stmt()
+			}
 			return p.struct_decl()
 		}
 		.key_const {
@@ -11718,10 +11798,16 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 	}
 	asm_end := clamp_source_offset(p.prev_tok_end, p.s.src.len)
 	raw_source := if asm_pos >= 0 && asm_pos < asm_end { p.s.src[asm_pos..asm_end] } else { '' }
+	if !p.prefs.is_fmt && normalized_asm_arch == 'ppc' && !is_raw
+		&& (p.prefs.backend != 'c' || has_unsupported_content) {
+		p.record_diagnostic('PowerPC inline assembly requires the `raw` modifier', asm_pos)
+	}
 	// An empty template with only a memory clobber is architecture independent;
 	// it lowers to a compiler barrier even when the block names another ISA.
 	can_lower := (!has_unsupported_content && has_memory_clobber)
 		|| (p.supports_c_inline_asm_lowering()
+			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
+		|| (p.supports_native_inline_asm_lowering()
 			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
 	if !p.prefs.is_fmt && !p.prefs.supports_inline_asm && !can_lower
 		&& (has_memory_clobber || has_unsupported_content) {
@@ -11743,10 +11829,18 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 
 // inline_asm_c_lowering_arches are the architectures whose inline assembly the C backend
 // lowers to GNU `asm()`.
-const inline_asm_c_lowering_arches = ['amd64', 'arm64', 'x86', 'riscv64']
+const inline_asm_c_lowering_arches = ['amd64', 'arm64', 'x86', 'riscv64', 'ppc']
 
 fn (p &Parser) supports_c_inline_asm_lowering() bool {
 	return p.prefs.backend == 'c' && p.prefs.target.arch in inline_asm_c_lowering_arches
+}
+
+// supports_native_inline_asm_lowering reports whether the SSA native backend lowers
+// an inline assembly block for its own target architecture. A block for another
+// architecture is declined, which keeps a `$if` guard for it effective.
+fn (p &Parser) supports_native_inline_asm_lowering() bool {
+	return (p.prefs.backend in ['amd64', 'x64'] && p.prefs.target.arch == 'amd64')
+		|| (p.prefs.backend == 'arm64' && p.prefs.target.arch == 'arm64')
 }
 
 // inline_asm_comptime_flag returns the `$if` flag that is true only in a build for the
@@ -13804,22 +13898,34 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 		.key_fn {
 			return p.fn_literal()
 		}
-		.key_struct {
+		.key_struct, .key_union {
+			is_union := p.tok == .key_union
 			p.next()
-			mut init_id := p.struct_init(flat.source_type_id('struct'))
+			mut init_id := p.struct_init(flat.source_type_id(if is_union {
+				'union'
+			} else {
+				'struct'
+			}))
 			init := p.a.nodes[int(init_id)]
-			if name_id := p.anonymous_struct_type_for_literal(init) {
-				p.a.nodes[int(init_id)].set_source_value_id(name_id)
-				p.a.nodes[int(init_id)].typ = name_id
-			} else if name_id := p.create_anonymous_struct_type_for_literal(init) {
-				p.a.nodes[int(init_id)].set_source_value_id(name_id)
-				p.a.nodes[int(init_id)].typ = name_id
-			} else if name_id := p.create_anonymous_struct_type_from_type_init(init) {
-				if p.tok == .lcbr {
-					init_id = p.struct_init(name_id)
-				} else {
+			if is_union {
+				if name_id := p.anonymous_union_type_for_literal(init) {
 					p.a.nodes[int(init_id)].set_source_value_id(name_id)
 					p.a.nodes[int(init_id)].typ = name_id
+				}
+			} else {
+				if name_id := p.anonymous_struct_type_for_literal(init) {
+					p.a.nodes[int(init_id)].set_source_value_id(name_id)
+					p.a.nodes[int(init_id)].typ = name_id
+				} else if name_id := p.create_anonymous_struct_type_for_literal(init) {
+					p.a.nodes[int(init_id)].set_source_value_id(name_id)
+					p.a.nodes[int(init_id)].typ = name_id
+				} else if name_id := p.create_anonymous_struct_type_from_type_init(init) {
+					if p.tok == .lcbr {
+						init_id = p.struct_init(name_id)
+					} else {
+						p.a.nodes[int(init_id)].set_source_value_id(name_id)
+						p.a.nodes[int(init_id)].typ = name_id
+					}
 				}
 			}
 			if p.prefs.is_fmt {
@@ -14628,6 +14734,16 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
 }
 
 fn (mut p Parser) index_part_expr() flat.NodeId {
+	if p.tok == .lifetime {
+		start := p.span_start()
+		name := p.lit
+		p.next()
+		return p.add_node(flat.Node{
+			kind:         .ident
+			source_value: flat.source_type_id(name)
+			pos:          p.span_to(start)
+		})
+	}
 	// A generic call is initially parsed through the same bracket path as an index.
 	// Preserve type-only heads as a single type expression so `f[fn (int) int]()`
 	// does not turn the function signature into a body-less anonymous function.
@@ -14839,7 +14955,7 @@ fn (p &Parser) type_expr_is_lifetime_arg(id flat.NodeId) bool {
 		return false
 	}
 	node := p.a.nodes[int(id)]
-	return node.kind == .prefix && node.op == .xor && node.children_count == 1
+	return node.kind == .ident && is_named_lifetime_spelling(node.value_text())
 }
 
 fn (p &Parser) type_expr_name(id flat.NodeId) u32 {
@@ -17465,8 +17581,11 @@ fn generic_struct_init_suffix_arg_can_be_type(arg string) bool {
 		return false
 	}
 	first := clean[0]
+	if is_named_lifetime_spelling(clean) {
+		return true
+	}
 	if (first >= `A` && first <= `Z`) || first == `&` || first == `?` || first == `!`
-		|| first == `[` || first == `(` || first == `^` {
+		|| first == `[` || first == `(` {
 		return true
 	}
 	if clean == 'fn' || clean.starts_with('fn ') || clean.starts_with('fn(') {
@@ -17485,6 +17604,11 @@ fn generic_struct_init_suffix_arg_can_be_type(arg string) bool {
 		return after_dot.len > 0 && after_dot[0] >= `A` && after_dot[0] <= `Z`
 	}
 	return false
+}
+
+fn is_named_lifetime_spelling(name string) bool {
+	return name.len > 1 && name[0] == `\'` && (name[1].is_letter() || name[1] == `_`)
+		&& generic_suffix_first_ident(name[1..]).len == name.len - 1
 }
 
 fn generic_suffix_first_ident(s string) string {
@@ -17670,6 +17794,7 @@ fn (p &Parser) shared_token_gap_has_line_boundary() bool {
 
 fn token_can_start_type_name(tok token.Token) bool {
 	return tok == .name || tok == .amp || tok == .and || tok == .question || tok == .not || tok == .lsbr
+		|| tok == .lifetime
 		|| tok == .lpar || tok == .key_fn || tok == .key_struct || tok == .ellipsis
 		|| tok == .key_mut || tok == .key_shared || tok == .key_atomic || tok == .key_typeof
 }
@@ -17746,15 +17871,11 @@ fn (mut p Parser) record_variadic_modifier_diagnostic(typ string, end int) {
 }
 
 fn (mut p Parser) consume_lifetime_type_param() string {
-	if p.tok != .xor {
+	if p.tok != .lifetime {
 		return ''
 	}
-	mut lifetime := '^'
+	lifetime := p.lit
 	p.next()
-	if p.tok == .name {
-		lifetime += p.lit
-		p.next()
-	}
 	return lifetime
 }
 
@@ -17782,7 +17903,7 @@ fn (mut p Parser) parse_type_generic_suffix() string {
 		}
 	}
 	pk := p.peek()
-	if !token_can_start_type_name(pk) && pk !in [.and, .xor] {
+	if !token_can_start_type_name(pk) && pk !in [.and, .lifetime] {
 		return ''
 	}
 	p.next() // skip [
@@ -17903,7 +18024,7 @@ fn (mut p Parser) parse_type_name() u32 {
 }
 
 fn (mut p Parser) parse_type_name_bytes() string {
-	// Lifetime annotation `^a` has no runtime representation. Compiler parsing erases it;
+	// Lifetime annotation `'a` has no runtime representation. Compiler parsing erases it;
 	// formatter parsing retains it while consuming the same tokens.
 	lifetime := p.consume_lifetime_type_param()
 	if lifetime.len > 0 {
@@ -18180,6 +18301,45 @@ fn (mut p Parser) diagnose_map_second_key(key string) {
 		key_start, key_start + second_key.len)
 }
 
+// A literal supplies only the active member; contextual checking may later replace
+// this inferred shape with the full anonymous union declared by its field or parameter.
+fn (mut p Parser) anonymous_union_type_for_literal(init flat.Node) ?u32 {
+	mut field_names := []string{cap: int(init.children_count)}
+	mut field_types := []u32{cap: int(init.children_count)}
+	mut field_positions := []token.Pos{cap: int(init.children_count)}
+	for i in 0 .. init.children_count {
+		field := p.a.child_node(&init, i)
+		if field.kind != .field_init || field.value.len == 0 || field.children_count != 1 {
+			return none
+		}
+		value := p.a.child_node(field, 0)
+		typ := p.infer_anonymous_struct_literal_type(value) or { return none }
+		field_names << field.value
+		field_types << typ
+		field_positions << field.pos
+	}
+	// An empty literal needs the complete type from its context, when one exists.
+	if init.children_count == 0 { return none }
+	if candidates := p.anonymous_union_types.typed_candidates(field_names, field_types) {
+		for candidate in candidates {
+			if p.a.contextual_anon_struct_types[candidate]
+				&& flat.source_type_query(candidate).has(.anon_union_prefix) {
+				return candidate
+			}
+		}
+	}
+	mut fields := []flat.NodeId{cap: field_names.len}
+	for i, name in field_names {
+		fields << p.a.add_node(flat.Node{
+			kind:  .field_decl
+			value: name
+			typ:   field_types[i]
+			pos:   field_positions[i]
+		})
+	}
+	return p.register_anonymous_aggregate_type(fields, field_names, field_types, true, true, -1)
+}
+
 fn (mut p Parser) anonymous_struct_type_for_literal(init flat.Node) ?u32 {
 	mut field_names := []string{cap: int(init.children_count)}
 	mut field_types := []u32{cap: int(init.children_count)}
@@ -18410,7 +18570,9 @@ fn (p &Parser) infer_anonymous_struct_literal_type(node flat.Node) ?u32 {
 			}
 		}
 		.struct_init {
-			if node.source_value_id() != 0 && node.source_value_id() != flat.source_type_id('struct') {
+			if node.source_value_id() != 0
+				&& node.source_value_id() !in [flat.source_type_id('struct'),
+					flat.source_type_id('union')] {
 				return node.source_value_id()
 			}
 		}
@@ -18708,9 +18870,16 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 			p.a.formatter_sources[int(decl_id)] = p.s.src[source_start..source_end].clone()
 		}
 	}
-	p.anonymous_struct_types.append_typed(field_names, field_types, name_id)
-	if !inferred {
-		p.anonymous_struct_types.append_declared(field_names, name_id)
+	if is_union {
+		p.anonymous_union_types.append_typed(field_names, field_types, name_id)
+		if !inferred {
+			p.anonymous_union_types.append_declared(field_names, name_id)
+		}
+	} else {
+		p.anonymous_struct_types.append_typed(field_names, field_types, name_id)
+		if !inferred {
+			p.anonymous_struct_types.append_declared(field_names, name_id)
+		}
 	}
 	return name_id
 }
@@ -19540,8 +19709,7 @@ fn (p &Parser) type_expr_name_bytes(id flat.NodeId) string {
 				child_id := p.a.child(&node, i)
 				if p.type_expr_is_lifetime_arg(child_id) {
 					if p.prefs.is_fmt {
-						lifetime_node := p.a.child_node(p.a.node(child_id), 0)
-						args << '^${lifetime_node.value_text()}'
+						args << p.a.node(child_id).value_text()
 					}
 					continue
 				}

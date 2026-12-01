@@ -2,6 +2,73 @@ module driver
 
 import os
 import v.modulecache
+import v.pref
+
+fn test_msvc_native_objects_fit_a_nested_build_directory() ! {
+	$if windows && !msvc {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'native_msvc_path_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	// The compiler keeps Windows build directories shorter than 240 characters,
+	// but an original source basename plus a unique token can still exceed MAX_PATH.
+	build_dir := os.join_path(root, 'x'.repeat(239 - root.len - 1))
+	os.mkdir_all(build_dir)!
+	mut compiler := ''
+	mut saved := []MsvcSavedVariable{}
+	$if windows {
+		compiler = v3_c_compiler_command_alias('msvc', 'windows')
+		saved = msvc_require_cl(compiler, 'windows', pref.host_target())
+	} $else {
+		compiler = os.join_path(root, 'mock-msvc')
+		// Model cl's output path limit on hosts where MSVC cannot run.
+		os.write_file(compiler, '#!/bin/sh\nfor arg do\n case "$arg" in\n /Fo*) output=\${arg#/Fo};;\n *.c) source=$arg;;\n esac\ndone\n[ "\${#output}" -lt 260 ] || exit 1\ncp "$source" "$output"\n')!
+		os.chmod(compiler, 0o755)!
+	}
+	defer { msvc_restore_environment(saved) }
+	mut stats := CObjectCacheStats{}
+	flags := CObjectFlagPlan{}
+	for index in 0 .. 2 {
+		source := os.join_path(root, 'psa_crypto_driver_wrappers_no_static_${index}.c')
+		os.write_file(source, 'int native_value_${index}(void) { return ${index}; }\n')!
+		object := compile_cached_c_source_object(source + '.o', source, 'c', &flags, false,
+			false, '', [], pref.target_from('windows', 'amd64')!, compiler, false,
+			build_dir, mut stats)!
+		assert object.len < 260, object
+		assert os.is_file(object), object
+		assert stats.temporary_objects.len == index + 1
+		if index == 1 {
+			assert stats.temporary_objects[0] != object
+		}
+	}
+	// C-only exports have no private build directory and start with fresh stats.
+	// Their saved linker inputs must survive a later export in the same directory.
+	mut exports := []string{}
+	defer {
+		for object in exports {
+			os.rm(object) or {}
+		}
+	}
+	mut first_object := []u8{}
+	for index in 0 .. 2 {
+		source := os.join_path(root, 'export.c')
+		os.write_file(source, 'int exported_value(void) { return ${index}; }\n')!
+		mut export_stats := CObjectCacheStats{}
+		object := compile_cached_c_source_object(source + '.o', source, 'c', &flags, false,
+			false, '', [], pref.target_from('windows', 'amd64')!, compiler, false, '', mut
+			export_stats)!
+		assert object !in exports, 'a later C-only export overwrote ${object}'
+		exports << object
+		assert export_stats.temporary_objects == [object]
+		if index == 0 {
+			first_object = os.read_bytes(object)!
+			assert first_object.len > 0
+		} else {
+			assert os.read_bytes(exports[0])! == first_object
+		}
+	}
+}
 
 fn native_cache_publish_worker(root string, index int, gate chan bool) bool {
 	temporary := os.join_path(root, 'writer_${index}.o')
@@ -72,6 +139,80 @@ fn test_native_object_file_signature_preserves_content_and_refreshes() ! {
 	assert refreshed != previous
 	assert refreshed == modulecache.file_signature(path)
 	assert c_object_file_signature(path, false, mut stats) == refreshed
+}
+
+fn test_native_object_file_signature_rereads_only_what_may_have_changed() ! {
+	// A file of the checkout changed long ago. Systems without file metadata read it every time.
+	path := os.join_path(@VEXEROOT, 'LICENSE')
+	settled := modulecache.settled_file_metadata(path)
+	mut stats := CObjectCacheStats{}
+	signature := c_object_file_signature(path, false, mut stats)
+	assert signature == modulecache.file_signature(path)
+	assert c_object_file_signature(path, true, mut stats) == signature
+	assert stats.dependency_file_reads == if settled != '' { 1 } else { 2 }
+	// Other metadata, or none to rely on: the contents decide.
+	stats.settled_metadata[path] = 'other'
+	reads := stats.dependency_file_reads
+	assert c_object_file_signature(path, true, mut stats) == signature
+	assert stats.dependency_file_reads == reads + 1
+	stats.settled_metadata.delete(path)
+	assert c_object_file_signature(path, true, mut stats) == signature
+	assert stats.dependency_file_reads == reads + 2
+
+	// A file that was just written can change again without a trace in its metadata.
+	root := os.join_path(os.vtmp_dir(), 'native_cache_settled_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	fresh := os.join_path(root, 'fresh.h')
+	os.write_file(fresh, 'int a;')!
+	first := c_object_file_signature(fresh, false, mut stats)
+	assert fresh !in stats.settled_metadata
+	os.write_file(fresh, 'int b;')!
+	assert c_object_file_signature(fresh, true, mut stats) != first
+
+	// A name that becomes another file has other contents, and another real path.
+	$if !windows {
+		link := os.join_path(root, 'link.h')
+		os.symlink(path, link)!
+		assert c_object_file_signature(link, false, mut stats) == signature
+		assert stats.real_paths[link] == os.real_path(path)
+		target := pref.host_target()
+		before := c_object_cache_name('/probe.o', 'cc', [], [link], target, true, mut stats)
+		os.rm(link)!
+		readme := os.join_path(@VEXEROOT, 'README.md')
+		os.symlink(readme, link)!
+		after := c_object_cache_name('/probe.o', 'cc', [], [link], target, true, mut stats)
+		assert before != after
+		assert stats.real_paths[link] == os.real_path(readme)
+		assert c_object_file_signature(link, false, mut stats) == modulecache.file_signature(readme)
+	}
+}
+
+fn test_native_object_build_asks_a_compiler_once_whether_it_is_tinycc() ! {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'native_cache_tinycc_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	log := os.join_path(root, 'log')
+	for name, banner in {
+		'plain':   'some compiler 1.0'
+		'renamed': 'tcc version 0.9.28'
+	} {
+		compiler := os.join_path(root, name)
+		os.write_file(compiler, '#!/bin/sh\necho run >> "${log}"\necho "${banner}"\n')!
+		os.chmod(compiler, 0o755)!
+		os.rm(log) or {}
+		mut stats := CObjectCacheStats{}
+		expected := pref.ccompiler_is_tinycc(compiler)
+		assert c_object_compiler_is_tinycc(compiler, mut stats) == expected
+		runs := os.read_lines(log)!.len
+		for _ in 0 .. 3 {
+			assert c_object_compiler_is_tinycc(compiler, mut stats) == expected
+		}
+		assert os.read_lines(log)!.len == runs
+	}
 }
 
 fn native_cache_directory_worker(path string, gate chan bool) bool {

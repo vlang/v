@@ -47,6 +47,10 @@ shell, terminal = pty.fork()
 if shell == 0:
     os.chdir(root)
     os.environ.update(PS1="VPTY> ", ENV="", BASH_ENV="", TERM="xterm")
+    # A runner started in the background ignores SIGINT and SIGQUIT, and a shell cannot
+    # restore a signal that was ignored when it started; Ctrl-C would then reach nothing.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
     os.execv("/bin/sh", ["/bin/sh", "-i"])
 
 buffer = b""
@@ -246,13 +250,17 @@ int main(int argc, char **argv) {
             args.append("-DV3_TEST_HEADERLESS")
         subprocess.run(args, check=True, timeout=20)
         ready = Path(root) / (binary.name + ".ready")
-        send((shlex.join([str(binary), str(ready)]) + " & job=$!; echo JOB:$job; fg; echo EARLY_STATUS:$?\n").encode())
+        send((shlex.join([str(binary), str(ready)]) + " & job=$!; echo JOB:$job\n").encode())
         read_until(b"\r\nJOB:")
         compiler = int(read_until(b"\r\n").strip())
+        read_until(b"VPTY> ")
+        child = int(read_published_text(ready))
+        # Let the helper observe SIGTTOU and stop before foregrounding its job.
+        wait_job_stopped()
+        send(b"fg; echo EARLY_STATUS:$?\n")
         read_until(b"EARLY_WRITE_OK")
         read_until(b"EARLY_STATUS:0")
         read_until(b"VPTY> ")
-        child = int(ready.read_text())
     set_tostop(False)
     print("PTY deterministic early TOSTOP write recovered: native and headerless", flush=True)
 

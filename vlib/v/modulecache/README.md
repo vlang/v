@@ -12,6 +12,10 @@ Cached builds preserve the same module initialization order as uncached builds.
 Dependencies initialize before their importers, and direct imports are visited
 in source order even when the importer has no `init()` function of its own.
 
+Custom `free()` methods keep their original function scope during incremental rebuilds.
+Calling a module's own `free` or a selectively imported function preserves receiver mutations,
+while a direct call to builtin `free(receiver)` retains the shallow-copy behavior for named values.
+
 Declaration headers preserve macros that define static storage, including generated string literals.
 Parallel C compilation can include these definitions in each translation unit.
 GNU `__extension__` markers remain on typedefs and external declarations. Replication checks
@@ -26,3 +30,8 @@ prepared plan, generic and incremental snapshots, and cached executable for that
 It removes their validation stamps while preserving the artifact files and compiled module entries.
 When C compilation rejects an incrementally restored program, the driver uses this method before
 retrying from sources with incremental restoration disabled.
+
+A module's source signature includes the answers of its `$pkgconfig(...)` conditions. After a
+build parsed the module's sources, `Manager.note_parsed_sources` lets the signature include only
+the conditions that build evaluated: a condition in a branch that is never taken cannot change
+the module. Other builds with the same compile-time inputs then do not ask pkg-config about it.

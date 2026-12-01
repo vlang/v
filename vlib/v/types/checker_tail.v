@@ -2405,6 +2405,9 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				}
 			}
 			if node.kind == .call {
+				if owner_id := tc.returned_reference_drop_owner_arg(id, node) {
+					return tc.returned_receiver_local_storage(owner_id, ancestors, true, local_sources)
+				}
 				return none
 			}
 		}
@@ -2541,6 +2544,65 @@ fn (mut tc TypeChecker) returned_receiver_call_source_borrows_storage(id flat.No
 		}
 	}
 	return true
+}
+
+// A reference returned by a call borrows the receiver, or the only reference parameter of a
+// function. When that argument's type has a `drop()`, it can release what the reference points
+// to, even through pointer fields (`arc.Arc.get`), so the reference cannot outlive the argument.
+// Lifetime annotations are erased before checking; this is the elision rule they would spell.
+// A `drop()` of a field or element releases only what that value reaches: see
+// ownership_drop_can_release.
+fn (mut tc TypeChecker) returned_reference_drop_owner_arg(id flat.NodeId, node flat.Node) ?flat.NodeId {
+	$if ownership ? {
+		mut result_type := unalias_type(tc.resolve_type(id))
+		for result_type is OptionType || result_type is ResultType {
+			result_type = if result_type is OptionType {
+				unalias_type(result_type.base_type)
+			} else {
+				unalias_type((result_type as ResultType).base_type)
+			}
+		}
+		if result_type !is Pointer {
+			return none
+		}
+		info := tc.resolve_call_info(id, node) or { return none }
+		mut owner_idx := -1
+		if info.has_receiver {
+			if info.params.len == 0 || !tc.returned_reference_param_borrows(info, 0) {
+				return none
+			}
+			owner_idx = 0
+		} else {
+			for i in 0 .. info.params.len {
+				if tc.returned_reference_param_borrows(info, i) {
+					if owner_idx >= 0 {
+						return none
+					}
+					owner_idx = i
+				}
+			}
+			if owner_idx < 0 {
+				return none
+			}
+		}
+		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, owner_idx) or {
+			return none
+		}
+		owner_type := unwrap_all_pointers(tc.resolve_type(arg_id))
+		if !tc.ownership_drop_can_release(owner_type, (result_type as Pointer).base_type) {
+			return none
+		}
+		return arg_id
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) returned_reference_param_borrows(info CallInfo, idx int) bool {
+	$if ownership ? {
+		return unalias_type(info.params[idx]) is Pointer
+			|| tc.ownership_call_param_is_mut(info.name, idx)
+	}
+	return false
 }
 
 // Returned wrappers and aggregates can contain the same borrowed pointers as a direct return.
@@ -4913,7 +4975,8 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			return
 		}
 		if callee.kind == .ident && callee.value !in tc.a.disabled_fns
-			&& tc.source_declares_bodyless_function(callee.value) {
+			&& tc.source_declares_bodyless_function(callee.value)
+			&& !tc.name_has_local_binding(callee.value) {
 			tc.record_error_at(.unknown_fn, 'cannot call a function that does not have a body', id, node.pos)
 			return
 		}
@@ -5397,9 +5460,6 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			if arg_is_void || arg_is_send || has_wrapped_receiver || invalid_pointer_infix
 				|| invalid_index_call || invalid_interface_selector || invalid_struct_selector
 				|| invalid_unknown_method || invalid_import_function {
-				if arg_is_void && tc.unresolved_local_method_call(arg_id) {
-					return
-				}
 				tc.check_node(arg_id)
 				if tc.resolution_type_mode {
 					return
@@ -5505,6 +5565,9 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		}
 		if info.return_type !is Void && info.return_type !is Unknown {
 			tc.remember_expr_type(id, info.return_type)
+			if !semantic_types_equal(info0.return_type, info.return_type) {
+				tc.invalidate_body_resolved_type_chain(id)
+			}
 		}
 		tc.check_instantiated_comptime_method_args(id, node, info)
 		if tc.valid_resolution_fast {
@@ -5911,29 +5974,6 @@ fn (mut tc TypeChecker) check_os_file_raw_io_call(id flat.NodeId, node flat.Node
 	if reason := tc.os_raw_io_unsupported_type(raw_type, '', mut checked) {
 		tc.record_error_at(.call_arg_mismatch, '`os.File.${method}` only supports plain data types; `${raw_type.name()}` ${reason}', diagnostic_id, diagnostic_pos)
 	}
-}
-
-fn (tc &TypeChecker) unresolved_local_method_call(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	call := tc.a.node(id)
-	if call.kind != .call || call.children_count == 0 {
-		return false
-	}
-	callee := tc.a.child_node(call, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return false
-	}
-	receiver := tc.a.child_node(callee, 0)
-	if receiver.kind != .ident || receiver.value.len == 0 || receiver.value[0] < `a`
-		|| receiver.value[0] > `z` {
-		return false
-	}
-	if _ := tc.non_file_scope_type(receiver.value) {
-		return false
-	}
-	return true
 }
 
 fn (tc &TypeChecker) magic_call_diagnostic_pos(node flat.Node) token.Pos {
@@ -8375,13 +8415,14 @@ fn (tc &TypeChecker) array_accessor_type_has_overloaded_operator(typ &Type, op f
 		else { op }
 	}
 	key := raw.source_type_id()
+	// `seen` holds every type visited, not just the current path: the question is
+	// whether any reachable type overloads the operator, and a type explored once
+	// answers it. Forgetting types on the way back explored a type once per path,
+	// exponential with empty interfaces, whose implementers are every type.
 	if seen[key] {
 		return false
 	}
 	seen[key] = true
-	defer {
-		seen.delete(key)
-	}
 	if (raw is Struct || raw is Alias) && tc.type_has_infix_operator_method(raw, semantic_op) {
 		return true
 	}
@@ -9332,7 +9373,16 @@ fn (mut tc TypeChecker) index_module_import_lines_of_new_files(a &flat.FlatAst) 
 	// Reading and scanning one file does not depend on the others. The pool's
 	// threads keep what they allocate, so the texts outlive the batch.
 	pool := checker_worker_pool(a)
-	if !isnil(pool) && pool.size() > 0 && scans.len > 1 {
+	// The index preparation batch may have scanned exactly these files already.
+	prescanned := tc.import_line_prescans.len > 0
+		&& import_line_scans_match(scans, tc.import_line_prescans)
+	if prescanned {
+		scans = tc.import_line_prescans
+	}
+	tc.import_line_prescans = []ImportLineScan{}
+	if prescanned {
+		// Nothing left to scan.
+	} else if !isnil(pool) && pool.size() > 0 && scans.len > 1 {
 		queue := chan int{cap: scans.len}
 		for i in 0 .. scans.len {
 			queue <- i
@@ -9368,7 +9418,7 @@ fn (mut tc TypeChecker) index_module_import_lines_of_new_files(a &flat.FlatAst) 
 		tc.source_texts_by_file[scan.name] = scan.source
 		tc.source_texts_by_id[scan.file_id] = scan.source
 		if scan.file_id >= 0 && scan.file_id < tc.malformed_const_source_states.len {
-			tc.malformed_const_source_states[scan.file_id] = if scan.source.contains('cosnt') {
+			tc.malformed_const_source_states[scan.file_id] = if scan.has_cosnt {
 				u8(2)
 			} else {
 				u8(1)
@@ -9401,14 +9451,73 @@ mut:
 	read   bool
 	source string
 	lines  []int
+	// The text holds the misspelled keyword `cosnt` somewhere (see
+	// malformed_const_source_states).
+	has_cosnt bool
+	// run was called.
+	scanned bool
+}
+
+// new_import_line_prescans lists every source file of `a` for a scan that
+// runs before index_module_import_lines_of_new_files asks for it.
+fn new_import_line_prescans(a &flat.FlatAst) []ImportLineScan {
+	mut scans := []ImportLineScan{cap: a.source_files.len}
+	for file_id, file in a.source_files {
+		has_source := file_id in a.source_texts
+		scans << ImportLineScan{
+			file_id:    file_id
+			name:       file.name
+			has_source: has_source
+			source:     if has_source { a.source_texts[file_id] } else { '' }
+		}
+	}
+	return scans
+}
+
+// import_line_scans_match reports whether `prescans` holds the finished scans
+// of exactly the files of `scans`, in their order.
+fn import_line_scans_match(scans []ImportLineScan, prescans []ImportLineScan) bool {
+	if scans.len != prescans.len {
+		return false
+	}
+	for i, scan in scans {
+		prescan := prescans[i]
+		if !prescan.scanned || prescan.file_id != scan.file_id || prescan.has_source != scan.has_source
+			|| prescan.name != scan.name {
+			return false
+		}
+	}
+	return true
 }
 
 fn (mut scan ImportLineScan) run() {
+	scan.scanned = true
 	if !scan.has_source {
 		scan.source = os.read_file(scan.name) or { return }
 	}
 	scan.read = true
 	scan.lines = module_import_lines(scan.source)
+	scan.has_cosnt = source_has_cosnt(scan.source)
+}
+
+// source_has_cosnt is `source.contains('cosnt')`. It looks for the pair `sn`,
+// which source code rarely has, and then at the letters around it: a search
+// from the first letter stops at every `c` of the text.
+@[direct_array_access]
+fn source_has_cosnt(source string) bool {
+	mut from := 2
+	for from < source.len {
+		at := source.index_after_('sn', from)
+		if at < 0 {
+			break
+		}
+		if at + 2 < source.len && source[at - 2] == `c` && source[at - 1] == `o`
+			&& source[at + 2] == `t` {
+			return true
+		}
+		from = at + 1
+	}
+	return false
 }
 
 struct ImportLineScanArgs {
@@ -9613,6 +9722,18 @@ fn (tc &TypeChecker) call_has_smartcast_receiver(node flat.Node) bool {
 	return tc.smartcast_type(tc.a.child(fn_node, 0)) != none
 }
 
+// name_has_local_binding reports whether `name` is bound in the current function's
+// scope: a local variable or parameter there shadows a function of that name.
+fn (tc &TypeChecker) name_has_local_binding(name string) bool {
+	if tc.cur_scope == unsafe { nil } {
+		return false
+	}
+	if _ := tc.cur_scope.lookup(name) {
+		return true
+	}
+	return false
+}
+
 @[direct_array_access]
 fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Node) ?CallInfo {
 	if node.children_count == 0 {
@@ -9685,8 +9806,10 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		}
 		fn_id := tc.a.child(&node, 0)
 		mut binding_type := builtin_void_type
+		mut is_local_binding := false
 		if typ := tc.cur_scope.lookup(fn_node.value) {
 			binding_type = typ
+			is_local_binding = true
 		} else if typ := tc.file_scope.lookup(fn_node.value) {
 			binding_type = typ
 		} else if typ := tc.const_type_for_name(fn_node.value) {
@@ -9707,11 +9830,18 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			} else {
 				fn_typ
 			}
+			// A local function value shadows the functions of its name: only its own
+			// type says whether it is variadic, not a declaration found by the name.
+			is_variadic := if is_local_binding && !is_smartcasted {
+				selected.is_variadic || tc.current_binding_is_variadic_fn_value_local(fn_node.value)
+			} else {
+				tc.expr_is_variadic_fn_value(fn_id)
+			}
 			return CallInfo{
 				name:         ''
 				params:       selected.params.map(*it.typ)
 				return_type:  selected.return_type
-				is_variadic:  tc.expr_is_variadic_fn_value(fn_id)
+				is_variadic:  is_variadic
 				params_known: true
 			}
 		}
@@ -10275,12 +10405,14 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					}
 				}
 				'join' {
-					return CallInfo{
-						name:         'array.join'
-						params:       tarr2(base_type, builtin_string_type)
-						return_type:  builtin_string_type
-						has_receiver: true
-						params_known: true
+					if array_method_takes_element('join', clean_array.elem_type) {
+						return CallInfo{
+							name:         'array.join'
+							params:       tarr2(base_type, builtin_string_type)
+							return_type:  builtin_string_type
+							has_receiver: true
+							params_known: true
+						}
 					}
 				}
 				'index', 'last_index' {
@@ -11220,6 +11352,16 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 		return none
 	}
 	base_id := tc.a.child(&fn_node, 0)
+	// `callback[T]()` calls a local closure with explicit type arguments; the local
+	// shadows a function `callback` of the module, as it does for `callback()`.
+	local_base := tc.a.nodes[int(base_id)]
+	if local_base.kind == .ident && !local_base.value.contains('.') {
+		if local_type := tc.cur_scope.lookup(local_base.value) {
+			if _ := fn_type_from_type(local_type) {
+				return none
+			}
+		}
+	}
 	type_args_source_ids := tc.generic_call_type_arg_names(fn_node).clone()
 	if type_args_source_ids.len == 0 {
 		return none
@@ -12030,21 +12172,23 @@ fn (tc &TypeChecker) alias_return_type_from_text(fn_name string) ?Type {
 		&& scope_unqualified_type_name(clean_id) !in tc.alias_short_names {
 		return none
 	}
-	if tc.type_aliases.contains(clean_id) {
+	mod := tc.fn_type_modules[fn_name] or { '' }
+	if mod.len == 0 || mod in ['main', 'builtin'] || flat.source_type_shape(clean_id).has(.dotted) {
+		if tc.type_aliases.contains(clean_id) {
+			return tc.parse_canonical_type(clean_id)
+		}
+		return none
+	}
+	// A bare spelling in a module's function names that module's type first: the
+	// program's `type Parser = int` is not the `Parser` struct of `toml.parser`.
+	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
+	if tc.type_aliases.contains(qname_id) {
+		return tc.parse_canonical_type(qname_id)
+	}
+	if tc.type_aliases.contains(clean_id) && !tc.type_symbol_known(qname_id) {
 		return tc.parse_canonical_type(clean_id)
 	}
-	if flat.source_type_shape(clean_id).has(.dotted) {
-		return none
-	}
-	mod := tc.fn_type_modules[fn_name] or { '' }
-	if mod.len == 0 || mod in ['main', 'builtin'] {
-		return none
-	}
-	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
-	if !tc.type_aliases.contains(qname_id) {
-		return none
-	}
-	return tc.parse_canonical_type(qname_id)
+	return none
 }
 
 fn array_type_from_receiver(t Type) ?Array {
@@ -12752,14 +12896,23 @@ fn (mut tc TypeChecker) register_visible_mutation_fn_decl_with_lowered(idx int, 
 		return
 	}
 	tc.register_visible_mutation_fn_decl_keys(idx, module_name, qname, source_name, c_qname,
-		c_source_name, false)
-	tc.register_visible_mutation_fn_decl_keys(idx, module_name, qname, source_name, c_qname,
-		c_source_name, true)
+		c_source_name)
 }
 
-// register_visible_mutation_fn_decl_keys records one declaration under either its
-// module-less (`global`) or its module-qualified keys.
-fn (mut tc TypeChecker) register_visible_mutation_fn_decl_keys(idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string, global bool) {
+// register_visible_mutation_fn_decl_keys records one declaration under its
+// names. The first declaration of a name owns its module-less key; a later one
+// of another module is kept under its module-qualified key.
+fn (mut tc TypeChecker) register_visible_mutation_fn_decl_keys(idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
+	if isnil(tc.visible_mutation_cache) {
+		return
+	}
+	mut cache := tc.visible_mutation_cache
+	cache.register_fn_decl_keys(idx, module_name, qname, source_name, c_qname, c_source_name)
+}
+
+// register_fn_decl_keys is register_visible_mutation_fn_decl_keys for the
+// index `cache`.
+fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
 	decl_module := if module_name == '' { 'main' } else { module_name }
 	decl := VisibleMutationFnDecl{
 		idx: idx
@@ -12775,10 +12928,6 @@ fn (mut tc TypeChecker) register_visible_mutation_fn_decl_keys(idx int, module_n
 		candidates << c_qname
 		candidates << c_source_name
 	}
-	if isnil(tc.visible_mutation_cache) {
-		return
-	}
-	mut cache := tc.visible_mutation_cache
 	// An insert copies its key, so a short key is spelled in a stack buffer.
 	mut key_buf := [192]u8{}
 	for i, candidate in candidates {
@@ -12787,11 +12936,14 @@ fn (mut tc TypeChecker) register_visible_mutation_fn_decl_keys(idx int, module_n
 		if candidate in candidates[..i] {
 			continue
 		}
-		if global {
-			// The module-less key `\x01${candidate}` keeps `candidate` in global_decls.
-			if candidate !in cache.global_decls {
-				cache.global_decls[candidate] = decl
+		// The module-less key `\x01${candidate}` keeps `candidate` in global_decls.
+		if first := cache.global_decls[candidate] {
+			if first.mod == decl_module {
+				// The module's first declaration of the name is that one.
+				continue
 			}
+		} else {
+			cache.global_decls[candidate] = decl
 			continue
 		}
 		key_len := decl_module.len + 1 + candidate.len
@@ -12849,6 +13001,12 @@ fn (tc &TypeChecker) visible_mutation_fn_decl(name string, fallback_mod string) 
 				}
 			} else if decl := cache.decls[cache_key] {
 				return decl
+			} else if decl := cache.global_decls[lookup_name] {
+				// A module's first declaration of a name has no module-qualified
+				// key when it is the first one of the program.
+				if decl.mod == fallback_mod {
+					return decl
+				}
 			}
 			if cache.decl_misses[cache_key] {
 				return none
@@ -13897,6 +14055,13 @@ pub fn (tc &TypeChecker) call_param_storage_source_params(id flat.NodeId, target
 	decl := tc.visible_mutation_fn_decl(call_name, decl_module) or {
 		return tc.indirect_call_param_storage_source_params(call, target_param_idx)
 	}
+	if !isnil(tc.callback_param_flows) {
+		if targets := tc.callback_param_flows.storage_sources[decl.idx] {
+			if sources := targets[target_param_idx] {
+				return sources
+			}
+		}
+	}
 	mut visiting := map[u64]bool{}
 	return tc.param_storage_source_params_for_decl(decl, target_param_idx, mut visiting)
 }
@@ -13923,14 +14088,18 @@ pub fn (tc &TypeChecker) call_param_flows_to_callback(id flat.NodeId, callback_p
 	return tc.visible_fn_param_flows_to_callback(decl, callback_param_idx, source_param_idx, mut visiting)
 }
 
-// CallbackParamFlows holds call_param_flows_to_callback results computed while the
-// function bodies were still as checked.
+// CallbackParamFlows holds call_param_flows_to_callback and
+// call_param_storage_source_params results computed while the function bodies were
+// still as checked.
 @[heap]
 struct CallbackParamFlows {
 mut:
 	// fn_decl node index -> callback_param_flow_key -> whether the source parameter
 	// reaches an invocation of the callback parameter. A missing pair was not computed.
 	flows map[int]map[u32]bool
+	// fn_decl node index -> mutable target parameter index -> the parameters whose
+	// values the function may store into that target. A missing target was not computed.
+	storage_sources map[int]map[int][]int
 }
 
 fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
@@ -13938,12 +14107,16 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 }
 
 // prepare_callback_param_flows computes call_param_flows_to_callback for each
-// function-valued parameter of every source function before transform runs.
+// function-valued parameter of every source function, and the `mut` parameter storage
+// sources of the callees of functions that call `.map()`, before transform runs.
 // Transform lowers bodies in place, in parallel workers, so a later query can read
 // a callee that is already lowered or being lowered: `chosen := match c { true {
 // callback } else { other } }` then reads `chosen := __match_val_1`, and the flow
-// from `callback` to `chosen(value)` is lost. Only functions in `used_fns` are
-// summarized when it is not empty: the queries come from calls in reachable bodies.
+// from `callback` to `chosen(value)` is lost. Likewise a lowered helper that stores a
+// parameter through a rebound `mut` alias no longer shows that store, and lowering a
+// `.map()` then frees a source whose element address the helper kept. Only functions in
+// `used_fns` are summarized when it is not empty: the queries come from calls in
+// reachable bodies.
 // Queries for other pairs and functions, such as generic specializations created
 // later, still walk the body.
 pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]bool) {
@@ -13969,6 +14142,7 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 					}
 				}
 				tc.cur_module = if cur_mod.len > 0 { cur_mod } else { 'main' }
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
 				mut params := []flat.Node{}
 				for j in 0 .. node.children_count {
 					child := tc.a.child_node(&node, j)
@@ -14009,6 +14183,56 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 	tc.cur_file = old_file
 	tc.cur_module = old_module
 	tc.callback_param_flows = summary
+}
+
+// prepare_array_map_callee_storage_sources records call_param_storage_source_params for
+// the callees of a function that calls `.map()`. Transform asks about them only while it
+// lowers such a call, to learn whether a callee keeps the address of a mapped element.
+fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(fn_id flat.NodeId, mut summary CallbackParamFlows) {
+	mut stack := [fn_id]
+	mut calls := []flat.NodeId{}
+	mut maps_array := false
+	for stack.len > 0 {
+		id := stack.pop()
+		if !tc.valid_node_id(id) {
+			continue
+		}
+		node := tc.a.nodes[int(id)]
+		if node.kind == .call && node.children_count > 0 {
+			calls << id
+			callee := tc.a.child_node(&node, 0)
+			if callee.kind == .selector && callee.value == 'map' {
+				maps_array = true
+			}
+		}
+		for i in 0 .. node.children_count {
+			stack << tc.a.child(&node, i)
+		}
+	}
+	if !maps_array {
+		return
+	}
+	for id in calls {
+		call := tc.a.nodes[int(id)]
+		call_name := tc.resolved_call_name(id) or { continue }
+		decl := tc.visible_mutation_fn_decl(call_name, tc.visible_mutation_call_module(call,
+			call_name)) or { continue }
+		if decl.idx in summary.storage_sources {
+			continue
+		}
+		mut storage := map[int][]int{}
+		mut target_idx := 0
+		for {
+			param := tc.visible_mutation_fn_param(decl, target_idx) or { break }
+			if param.is_mut {
+				mut visiting := map[u64]bool{}
+				storage[target_idx] = tc.param_storage_source_params_for_decl(decl, target_idx, mut
+					visiting)
+			}
+			target_idx++
+		}
+		summary.storage_sources[decl.idx] = storage.move()
+	}
 }
 
 fn (tc &TypeChecker) visible_fn_param_flows_to_callback(decl VisibleMutationFnDecl, callback_param_idx int, source_param_idx int, mut visiting map[u64]bool) bool {
@@ -16608,6 +16832,17 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 	channel_method := channel_builtin_call_method(info.name)
 	mut expanded_arg_offset := 0
 	mut pointer_slot_call_args := []flat.NodeId{}
+	// The narrowed signature is authoritative for calls through smartcasts.
+	smartcast_fn := if info.name.len == 0 {
+		callee_id := tc.unwrap_paren_expr_id(tc.a.child(&node, 0))
+		if narrowed := tc.smartcast_type(callee_id) {
+			fn_type_from_type(narrowed)
+		} else {
+			none
+		}
+	} else {
+		none
+	}
 	// The declaration and generic source of the call, resolved once for all of
 	// its arguments.
 	mut param_hint := CallParamHint{}
@@ -17049,16 +17284,20 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			continue
 		}
-		param_is_mut := (channel_method == .try_pop
-			&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
-			|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
-			|| (info.name.len == 0
-				&& (tc.call_literal_param_is_mut(node, param_idx)
-					|| tc.call_field_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
-					|| tc.call_fn_typed_param_is_mut(node, param_idx)
-					|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		param_is_mut := if narrowed := smartcast_fn {
+			fn_param_is_mut(narrowed, param_idx)
+		} else {
+			(channel_method == .try_pop
+				&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
+				|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
+				|| (info.name.len == 0
+					&& (tc.call_literal_param_is_mut(node, param_idx)
+						|| tc.call_field_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
+						|| tc.call_fn_typed_param_is_mut(node, param_idx)
+						|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		}
 		if param_is_mut && mut_arg_node.is_mut {
 			tc.check_locked_shared_base_lvalue_mutation(arg_id)
 		}
@@ -21533,14 +21772,25 @@ fn (tc &TypeChecker) is_synthesized_anon_struct(name_id u32) bool {
 	return tc.a.synthesized_anon_struct_types[short_id]
 }
 
-fn is_contextual_anonymous_struct_literal(name_id u32) bool {
-	return name_id == checker_source_struct
-		|| is_anonymous_struct_id(name_id)
+fn is_anonymous_union_literal_id(name_id u32) bool {
+	return name_id == checker_source_union
+		|| flat.source_type_query(flat.source_type_syntax(name_id).unqualified()).has(.anon_union_prefix)
+}
+
+fn (tc &TypeChecker) is_contextual_anonymous_struct_literal(name_id u32) bool {
+	if name_id in [checker_source_struct, checker_source_union] { return true }
+	query := flat.source_type_query(flat.source_type_syntax(name_id).unqualified())
+	return query.has(.anon_struct_prefix)
+		|| (query.has(.anon_union_prefix)
+			&& tc.a.contextual_anon_struct_types[flat.source_type_syntax(name_id).unqualified()])
 }
 
 fn (mut tc TypeChecker) anonymous_struct_literal_compatible(node flat.Node, expected Type) bool {
 	struct_type := struct_type_from_type(expected) or { return false }
 	if !tc.is_synthesized_anon_struct(struct_type.source_type_id()) {
+		return false
+	}
+	if is_anonymous_union_literal_id(node.source_value_id()) && struct_type.source_type_id() !in tc.unions {
 		return false
 	}
 	fields := tc.struct_fields_for_init(struct_type.source_type_id())
@@ -23001,6 +23251,21 @@ fn (tc &TypeChecker) is_known_call(node flat.Node) bool {
 	return false
 }
 
+// array_method_takes_element reports whether builtin `method` applies to an array
+// of `elem`. A method belongs to the receiver type it is declared on, with no
+// fallback to the array shape (Go types2 LookupFieldOrMethod, Zig fieldCallBind).
+// A generic element is checked when the function is instantiated.
+fn array_method_takes_element(method string, elem Type) bool {
+	if method !in ['bytestr', 'join'] {
+		return true
+	}
+	clean := unalias_type(elem)
+	if clean is Unknown || (clean is Struct && is_bare_generic_param(clean.name())) {
+		return true
+	}
+	return if method == 'bytestr' { is_byte_type(clean) } else { clean is String }
+}
+
 fn (tc &TypeChecker) is_known_array_receiver_method(receiver &Type, method string) bool {
 	if receiver is Array {
 		for mname in receiver_method_name_candidates(receiver, method, tc.cur_module) {
@@ -23008,12 +23273,17 @@ fn (tc &TypeChecker) is_known_array_receiver_method(receiver &Type, method strin
 				return true
 			}
 		}
+		// These two are declared for one element type, as `fn (a []string) join`.
+		if !array_method_takes_element(method, receiver.elem_type) {
+			return false
+		}
 		// Keep this in sync with the synthetic array receiver methods handled in
 		// resolve_call_info/resolve_type, including `[]thread T.wait()`.
 		return method in ['first', 'last', 'pop', 'pop_left', 'contains', 'join', 'index', 'last_index',
 			'repeat', 'repeat_to_depth', 'delete', 'delete_last', 'clear', 'insert', 'prepend',
 			'filter', 'map', 'any', 'all', 'count', 'sort_with_compare', 'sorted_with_compare',
-			'sort', 'sorted', 'clone', 'reverse', 'reverse_in_place', 'equals', 'bytestr', 'wait']
+			'sort', 'sorted', 'clone', 'reverse', 'reverse_in_place', 'equals', 'wait']
+			|| (method == 'bytestr' && is_byte_type(receiver.elem_type))
 	}
 	if receiver is ArrayFixed {
 		array_type := Type(Array{

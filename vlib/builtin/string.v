@@ -449,6 +449,8 @@ struct RepIndex {
 
 // replace_each replaces all occurrences of the string pairs given in `vals`.
 // Pairs with an empty search string are ignored; empty replacement strings remove matches.
+// Earlier pairs take precedence over overlapping matches. Replacements are not searched again.
+// Search and replacement strings may contain NUL bytes.
 // Example: assert 'ABCD'.replace_each(['B','C/','C','D','D','C']) == 'AC/DC'
 @[direct_array_access]
 pub fn (s string) replace_each(vals []string) string {
@@ -459,86 +461,88 @@ pub fn (s string) replace_each(vals []string) string {
 		eprintln('string.replace_each(): odd number of strings')
 		return s.clone()
 	}
-	// `rep` - string to replace
-	// `with` - string to replace with
-	// Remember positions of all rep strings, and calculate the length
-	// of the new string to do just one allocation.
 	mut new_len := s.len
 	mut idxs := []RepIndex{cap: 6}
-	defer { unsafe { idxs.free() } }
-	mut idx := 0
-	s_ := s.clone()
+	mut consumed := []bool{len: s.len}
+	defer {
+		unsafe {
+			idxs.free()
+			consumed.free()
+		}
+	}
 	for rep_i := 0; rep_i < vals.len; rep_i += 2 {
-		// vals: ['rep1, 'with1', 'rep2', 'with2']
 		rep := vals[rep_i]
 		with := vals[rep_i + 1]
 		if rep.len == 0 {
-			// an empty needle matches at every position without advancing
-			// the scan below, so skip it instead of looping forever
 			continue
 		}
-
-		for {
-			idx = s_.index_after_(rep, idx)
-			if idx == -1 {
-				break
+		mut idx := 0
+		for idx < s.len {
+			for idx < s.len && consumed[idx] {
+				idx++
 			}
-			// The string already found is set to `/del`, to avoid duplicate searches.
-			for i in 0 .. rep.len {
-				unsafe {
-					s_.str[idx + i] = 0
+			mut end := idx
+			for end < s.len && !consumed[end] {
+				end++
+			}
+			// Search only unconsumed spans, so overlapping matches cannot restart the search.
+			span := s.substr_borrowed(idx, end)
+			span_start := idx
+			mut offset := 0
+			for {
+				offset = span.index_after_(rep, offset)
+				if offset == -1 {
+					break
 				}
+				idx = span_start + offset
+				// Track matches separately so every byte, including NUL, remains searchable.
+				for i in idx .. idx + rep.len {
+					consumed[i] = true
+				}
+				if with.len > rep.len && new_len > max_int - 1 - (with.len - rep.len) {
+					panic('string.replace_each(): result is too large')
+				}
+				new_len += with.len - rep.len
+				idxs << RepIndex{
+					idx:     idx
+					val_idx: rep_i
+				}
+				offset += rep.len
 			}
-			// We need to remember both the position in the string,
-			// and which rep/with pair it refers to.
-
-			idxs << RepIndex{
-				idx:     idx
-				val_idx: rep_i
-			}
-
-			idx += rep.len
-			new_len += with.len - rep.len
+			idx = end
 		}
 	}
-
-	// Dont change the string if there's nothing to replace
 	if idxs.len == 0 {
 		return s.clone()
 	}
 	idxs.sort(a.idx < b.idx)
-	mut buf := unsafe { malloc_string_buffer(new_len + 1) } // add space for 0 terminator
-	// Fill the new string
-	mut idx_pos := 0
-	mut cur_idx := idxs[idx_pos]
+	if new_len == max_int {
+		panic('string.replace_each(): result is too large')
+	}
+	mut buf := unsafe { malloc_string_buffer(new_len + 1) }
 	mut buf_i := 0
-	for i := 0; i < s.len; i++ {
-		if i == cur_idx.idx {
-			// Reached the location of rep, replace it with "with"
-			rep := vals[cur_idx.val_idx]
-			with := vals[cur_idx.val_idx + 1]
-			for j in 0 .. with.len {
-				unsafe {
-					buf[buf_i] = with[j]
-				}
-				buf_i++
-			}
-			// Skip the length of rep, since we just replaced it with "with"
-			i += rep.len - 1
-			// Go to the next index
-			idx_pos++
-			if idx_pos < idxs.len {
-				cur_idx = idxs[idx_pos]
-			}
-		} else {
-			// Rep doesnt start here, just copy
-			unsafe {
-				buf[buf_i] = s.str[i]
-			}
-			buf_i++
+	mut s_idx := 0
+	for match_idx in idxs {
+		before_len := match_idx.idx - s_idx
+		if before_len > new_len - buf_i {
+			panic('string.replace_each(): invalid result length')
 		}
+		unsafe { vmemcpy(buf + buf_i, s.str + s_idx, before_len) }
+		buf_i += before_len
+		with := vals[match_idx.val_idx + 1]
+		if with.len > new_len - buf_i {
+			panic('string.replace_each(): invalid result length')
+		}
+		unsafe { vmemcpy(buf + buf_i, with.str, with.len) }
+		buf_i += with.len
+		s_idx = match_idx.idx + vals[match_idx.val_idx].len
+	}
+	tail_len := s.len - s_idx
+	if tail_len != new_len - buf_i {
+		panic('string.replace_each(): invalid result length')
 	}
 	unsafe {
+		vmemcpy(buf + buf_i, s.str + s_idx, tail_len)
 		buf[new_len] = 0
 		return tos(buf, new_len)
 	}
@@ -1239,6 +1243,34 @@ pub fn (s string) split_nth(delim string, nth int) []string {
 	return res
 }
 
+// split_next returns the next part of `s.split(delim)` for a nonempty `delim`, starting at
+// `*pos`, and moves `*pos` past the delimiter that ends it, or past the end of `s` after the
+// last part. The compiler lowers `for part in s.split('lit') {` to calls of it, which yields
+// the same parts as `split` without building the array first.
+@[direct_array_access]
+fn (s string) split_next(delim string, pos &int) string {
+	start := *pos
+	mut end := -1
+	if delim.len == 1 {
+		i := string_index_byte(unsafe { s.str + start }, s.len - start, delim.str[0])
+		if i >= 0 {
+			end = start + i
+		}
+	} else {
+		end = s.index_after_(delim, start)
+	}
+	if end < 0 {
+		unsafe {
+			*pos = s.len + 1
+		}
+		return s.substr(start, s.len)
+	}
+	unsafe {
+		*pos = end + delim.len
+	}
+	return s.substr(start, end)
+}
+
 // rsplit_nth splits the string based on the passed `delim` substring in reverse order.
 // It returns the first Nth parts. When N=0, return all the splits.
 // The last returned element has the remainder of the string, even if
@@ -1524,7 +1556,7 @@ pub fn (s string) index_(p string) int {
 @[direct_array_access]
 fn (s string) index_multibyte(p string) int {
 	if p.len > max_direct_index_needle_len {
-		return s.index_kmp(p)
+		return s.index_long(p)
 	}
 	if p.len == 2 {
 		return s.index_two_bytes(p)
@@ -1554,9 +1586,69 @@ fn (s string) index_two_bytes(p string) int {
 	return string_index_pair(s.str, s.len, unsafe { p.str[0] }, unsafe { p.str[1] })
 }
 
-// Needles up to this length are searched directly; longer ones use KMP, which
-// keeps the search linear in `s.len` whatever the needle.
+// Needles up to this length are searched directly; longer ones by index_long,
+// which stays linear in `s.len` whatever the needle.
 const max_direct_index_needle_len = 16
+
+// index_long finds a needle longer than max_direct_index_needle_len. It skips
+// with memchr to the positions where the rarest-looking byte of the needle
+// matches, and compares the needle there. Long needles usually start with a
+// space, a newline or a common letter, which would stop the skip every few
+// bytes. Once the compares cost more than the bytes they skipped, KMP finishes
+// the search, so a needle that matches almost everywhere stays linear.
+@[direct_array_access]
+fn (s string) index_long(p string) int {
+	mut anchor := 0
+	mut anchor_rank := string_search_byte_rank(unsafe { p.str[0] })
+	for k := 1; k < p.len && anchor_rank > 0; k++ {
+		rank := string_search_byte_rank(unsafe { p.str[k] })
+		if rank < anchor_rank {
+			anchor = k
+			anchor_rank = rank
+		}
+	}
+	anchor_byte := unsafe { p.str[anchor] }
+	last_start := s.len - p.len
+	mut start := 0
+	mut compared := 0
+	for start <= last_start {
+		// A match at `start` has the anchor byte at `start + anchor`.
+		next := string_index_byte(unsafe { s.str + start + anchor }, last_start - start + 1,
+			anchor_byte)
+		if next < 0 {
+			return -1
+		}
+		start += next
+		if string_bytes_equal(unsafe { s.str + start }, p.str, p.len) {
+			return start
+		}
+		compared += p.len
+		if compared > 2 * start + 4096 {
+			rest := unsafe { tos(s.str + start + 1, s.len - start - 1) }
+			i := rest.index_kmp(p)
+			return if i < 0 { -1 } else { start + 1 + i }
+		}
+		start++
+	}
+	return -1
+}
+
+// string_search_byte_rank orders bytes by how often they occur in text and
+// source code: 0 for the rare ones, 3 for whitespace.
+@[inline]
+fn string_search_byte_rank(c u8) int {
+	if c == ` ` || c == `\n` || c == `\t` || c == `\r` {
+		return 3
+	}
+	if c >= `a` && c <= `z` {
+		return 2
+	}
+	if c == `_` || c == `(` || c == `)` || c == `;` || c == `,` || c == `.` || c == `*`
+		|| c == `=` || c == `"` || c == `'` {
+		return 1
+	}
+	return 0
+}
 
 // index returns the position of the first character of the first occurrence of the `needle` string in `s`.
 // It will return `none` if the `needle` string can't be found in `s`.
@@ -1842,6 +1934,25 @@ pub fn (s string) to_lower_ascii() string {
 	}
 }
 
+// to_lower_ascii_eq reports whether `s.to_lower_ascii() == a` without allocating the lowered
+// string. Only `s` is lowered. The compiler lowers that comparison to this call.
+@[direct_array_access]
+fn (s string) to_lower_ascii_eq(a string) bool {
+	if s.len != a.len {
+		return false
+	}
+	for i in 0 .. s.len {
+		mut c := s[i]
+		if c >= `A` && c <= `Z` {
+			c += 32
+		}
+		if c != a[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // to_lower returns the string in all lowercase characters.
 // Example: assert 'Hello V'.to_lower() == 'hello v'
 @[direct_array_access]
@@ -2047,6 +2158,25 @@ pub fn (s string) trim_space() string {
 	return s.trim(' \n\t\v\f\r')
 }
 
+// trim_space_eq reports whether `s.trim_space() == a` without allocating the trimmed string.
+// The compiler lowers that comparison to this call.
+@[direct_array_access]
+fn (s string) trim_space_eq(a string) bool {
+	mut start := 0
+	mut end := s.len
+	// `\t`, `\n`, `\v`, `\f` and `\r` are the consecutive bytes 9 to 13.
+	for start < end && (s[start] == ` ` || (s[start] >= `\t` && s[start] <= `\r`)) {
+		start++
+	}
+	for end > start && (s[end - 1] == ` ` || (s[end - 1] >= `\t` && s[end - 1] <= `\r`)) {
+		end--
+	}
+	if end - start != a.len {
+		return false
+	}
+	return a.len == 0 || unsafe { vmemcmp(s.str + start, a.str, a.len) } == 0
+}
+
 // trim_space_left strips any of ` `, `\n`, `\t`, `\v`, `\f`, `\r` from the start of the string.
 // Example: assert ' Hello V '.trim_space_left() == 'Hello V '
 @[inline]
@@ -2081,7 +2211,7 @@ pub fn (s string) trim_indexes(cutset string) (int, int) {
 	mut pos_left := 0
 	mut pos_right := s.len - 1
 	mut cs_match := true
-	for pos_left <= s.len && pos_right >= -1 && cs_match {
+	for pos_left < s.len && pos_right >= 0 && cs_match {
 		cs_match = false
 		for cs in cutset {
 			if s[pos_left] == cs {
@@ -2115,7 +2245,7 @@ fn (s string) trim_chars(cutset string, mode TrimMode) string {
 	mut pos_left := 0
 	mut pos_right := s.len - 1
 	mut cs_match := true
-	for pos_left <= s.len && pos_right >= -1 && cs_match {
+	for pos_left < s.len && pos_right >= 0 && cs_match {
 		cs_match = false
 		if mode in [.trim_left, .trim_both] {
 			for cs in cutset {
@@ -2149,7 +2279,7 @@ fn (s string) trim_runes(cutset string, mode TrimMode) string {
 	mut pos_left := 0
 	mut pos_right := s_runes.len - 1
 	mut cs_match := true
-	for pos_left <= s_runes.len && pos_right >= -1 && cs_match {
+	for pos_left < s_runes.len && pos_right >= 0 && cs_match {
 		cs_match = false
 		if mode in [.trim_left, .trim_both] {
 			for cs in cs_runes {
@@ -2803,8 +2933,13 @@ pub fn (s string) bytes() []u8 {
 	if s.len == 0 {
 		return []
 	}
-	mut buf := []u8{len: s.len}
-	unsafe { vmemcpy(buf.data, s.str, s.len) }
+	// Every byte is copied over below, so allocate without zeroing (`len: 0, cap: n` takes
+	// the uninitialized path), then expose the copied bytes.
+	mut buf := []u8{cap: s.len}
+	unsafe {
+		vmemcpy(buf.data, s.str, s.len)
+		buf.len = s.len
+	}
 	return buf
 }
 

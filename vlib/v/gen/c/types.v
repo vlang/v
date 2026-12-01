@@ -86,6 +86,67 @@ fn (g &FlatGen) wide_enum_signature_c_type(t &types.Type) ?string {
 	return none
 }
 
+// PlainEnumMember is the C name and value expression of a plain enum member.
+struct PlainEnumMember {
+	cfield     string
+	value_expr string
+}
+
+// msvc_wide_plain_enum_members returns the members of a plain (not backed, not flag)
+// enum when one of them can hold a value outside C `int`, and none otherwise.
+// MSVC gives every enumerator the type `int` and truncates wider values, while GCC,
+// Clang and TinyCC widen the enumeration. V's `int` has 64 bits, so `a = 2 ** 40`
+// must stay a 64 bit constant. A value V cannot fold (`int(C.one) + 2 ** 40`) can be
+// wide as well.
+fn (mut g FlatGen) msvc_wide_plain_enum_members(node_ref &flat.Node, cur_module string, enum_name u32, cn string, field_names map[string]bool, field_exprs map[string]flat.NodeId) ?[]PlainEnumMember {
+	mut members := []PlainEnumMember{cap: int(node_ref.children_count)}
+	mut has_wide := false
+	mut field_values := map[string]i64{}
+	mut next_value := i64(0)
+	mut next_value_known := true
+	mut next_value_expr := '0'
+	for i in 0 .. node_ref.children_count {
+		f := g.a.child_node(node_ref, i)
+		mut value := next_value
+		mut value_known := next_value_known
+		mut value_expr := if next_value_known { value.str() } else { next_value_expr }
+		if f.children_count > 0 {
+			expr_id := g.a.child(f, 0)
+			mut resolving := map[string]bool{}
+			if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_name, mut field_values, field_exprs, mut resolving) {
+				value = enum_val
+				value_known = true
+				value_expr = enum_val.str()
+			} else {
+				value_known = false
+				value_expr = g.enum_field_expr_to_string_with_enum(expr_id, cur_module, enum_name, cn, field_names) or {
+					g.expr_to_string(expr_id)
+				}
+			}
+		}
+		if value_known {
+			field_values[f.value] = value
+			if value < i64(min_i32) || value > i64(max_i32) {
+				has_wide = true
+			}
+			next_value = value + 1
+			next_value_expr = next_value.str()
+		} else {
+			has_wide = true
+			next_value_expr = '(${value_expr}) + 1'
+		}
+		next_value_known = value_known
+		members << PlainEnumMember{
+			cfield:     g.cname(f.value)
+			value_expr: value_expr
+		}
+	}
+	if !has_wide {
+		return none
+	}
+	return members
+}
+
 fn (g &FlatGen) enum_value_c_type(enum_type types.Enum) string {
 	if info := g.enum_backing_info(enum_type.source_type_id()) {
 		return info.c_name
@@ -973,6 +1034,35 @@ fn optional_payload_is_bare_struct(t &types.Type) bool {
 	return clean is types.Struct && !flat.source_type_shape(clean.source_type_id()).has(.dotted)
 }
 
+// is_generic_struct_instance_c_type reports whether `c_type` names an instance of
+// the generic struct whose C name prefix is `prefix`, either directly or behind a
+// module qualifier. Composite types such as `multi_return_http__Response_bool`,
+// `Array_...` or `Map_...` only mention a same-named struct, and are not instances.
+fn is_generic_struct_instance_c_type(c_type string, prefix string) bool {
+	if c_type.starts_with(prefix) {
+		return true
+	}
+	idx := c_type.index('__${prefix}') or { return false }
+	if idx == 0 {
+		return false
+	}
+	qualifier := c_type[..idx]
+	for composite in ['multi_return_', 'chan_', 'thread_'] {
+		if qualifier.starts_with(composite) {
+			return false
+		}
+	}
+	if !qualifier[0].is_letter() {
+		return false
+	}
+	for ch in qualifier {
+		if !(ch.is_digit() || ch == `_` || (ch >= `a` && ch <= `z`)) {
+			return false
+		}
+	}
+	return true
+}
+
 // optional_typedefs supports optional typedefs handling for FlatGen.
 fn (mut g FlatGen) optional_typedefs() {
 	g.collect_optional_typedefs()
@@ -981,11 +1071,38 @@ fn (mut g FlatGen) optional_typedefs() {
 	// every wrapper used by forward_decls() is already defined.
 	g.collect_selected_declaration_signature_types()
 	g.optional_pointer_struct_forward_decls()
+	// An unused generic callback can mention !Payload[T] even though Payload[T]
+	// was never materialized. Its function pointer only needs the opaque Result
+	// declaration; defining a Result with an incomplete by-value payload would
+	// generate invalid C. Keep definitions for materialized payloads unchanged.
+	mut declared_structs := map[string]bool{}
+	for name in g.c_struct_decl_names() {
+		declared_structs[g.struct_cname(name)] = true
+	}
+	mut generic_struct_prefixes := []string{}
+	for id, params in g.tc.struct_generic_params {
+		if params.len > 0 {
+			generic_struct_prefixes << '${g.struct_cname(flat.source_type_name(id))}_'
+		}
+	}
 	mut wrote := false
 	mut names := g.needed_optional_types.keys()
 	names.sort()
 	for opt_name in names {
 		val_type := flat.source_type_name(g.needed_optional_types.value_id(opt_name))
+		mut unused_generic_payload := false
+		if !val_type.ends_with('*') && !declared_structs[val_type]
+			&& !g.cached_support_has_c_type(val_type) && !g.is_known_sum_c_type(val_type) {
+			for prefix in generic_struct_prefixes {
+				if is_generic_struct_instance_c_type(val_type, prefix) {
+					unused_generic_payload = true
+					break
+				}
+			}
+		}
+		if unused_generic_payload {
+			continue
+		}
 		if g.emit_optional_typedef(opt_name, val_type) {
 			wrote = true
 		}
@@ -1204,10 +1321,9 @@ fn (mut g FlatGen) finish_declaration_signature_types() {
 
 fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 	mut seen := &PreseedTypeSeen{}
+	// Most signatures name no option, result or tuple. Rule those out before the
+	// cache demand check, which builds the C names of every checked function.
 	for name, ret in g.tc.fn_ret_types {
-		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
-			continue
-		}
 		// Generic template signatures keep unspecialized placeholder types
 		// (`!&Tls[T]`); their typedefs would reference C types that are never
 		// emitted. Specializations register concrete signatures under their
@@ -1218,16 +1334,20 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 		if name in g.tc.fn_generic_params {
 			continue
 		}
+		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
+			continue
+		}
 		if !seen.insert(ret) {
 			continue
 		}
 		g.collect_declaration_signature_type(ret)
 	}
 	for name, params in g.tc.fn_param_types {
-		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
+		if name in g.tc.fn_generic_params {
 			continue
 		}
-		if name in g.tc.fn_generic_params {
+		if g.cache_decl_demand && (!types_reach_decl_signature_typedef(params)
+			|| !g.cache_function_declaration_needed(name)) {
 			continue
 		}
 		for param in params {
@@ -1362,6 +1482,17 @@ fn type_reaches_decl_signature_typedef(t &types.Type) bool {
 			false
 		}
 	}
+}
+
+// types_reach_decl_signature_typedef reports whether any of `list` can register a
+// declaration typedef.
+fn types_reach_decl_signature_typedef(list []types.Type) bool {
+	for t in list {
+		if type_reaches_decl_signature_typedef(t) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut g FlatGen) collect_selected_declaration_signature_types() {
@@ -1639,7 +1770,7 @@ fn (g &FlatGen) type_contains_generic_placeholder(t &types.Type) bool {
 			// earlier checker entry has no nominal storage type; prefer the concrete
 			// lowered annotation instead of emitting `v_struct` for its container.
 			shape := flat.source_type_shape(t.name_id)
-			if shape.has(.anonymous_struct) {
+			if shape.has(.anonymous_struct) || flat.source_type_syntax(t.name_id).unqualified() == struct_init_union_source_type {
 				return true
 			}
 			// A stale generic-call annotation can carry the concrete C function name
@@ -2073,7 +2204,6 @@ fn (mut g FlatGen) enum_decls() {
 					g.writeln('')
 					continue
 				}
-				g.writeln('typedef enum {')
 				mut field_values := map[string]i64{}
 				mut field_exprs := map[string]flat.NodeId{}
 				mut field_names := map[string]bool{}
@@ -2084,6 +2214,18 @@ fn (mut g FlatGen) enum_decls() {
 						field_exprs[f.value] = g.a.child(f, 0)
 					}
 				}
+				if !is_flag && g.ccompiler == 'msvc' {
+					if members := g.msvc_wide_plain_enum_members(node_ref, cur_module, enum_name, cn, field_names, field_exprs) {
+						// MSVC keeps these values only outside a C enumeration.
+						g.writeln('typedef i64 ${type_cn};')
+						for member in members {
+							g.writeln('#define ${cn}__${member.cfield} ((${type_cn})(${member.value_expr}))')
+						}
+						g.writeln('')
+						continue
+					}
+				}
+				g.writeln('typedef enum {')
 				if is_flag {
 					mut val := 0
 					for i in 0 .. node.children_count {

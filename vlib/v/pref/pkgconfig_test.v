@@ -63,3 +63,12 @@ fn test_pkgconfig_flag_queries_reject_malformed_quotes_and_keep_empty_input_empt
 		}
 	}
 }
+
+fn test_pkgconfig_conditions_record_the_packages_asked_about() {
+	name := 'v3-pkgconfig-condition-${@LINE}'
+	assert !pkgconfig_condition_may_be_evaluated(name)
+	note_pkgconfig_condition(name)
+	note_pkgconfig_condition(name)
+	assert pkgconfig_condition_may_be_evaluated(name)
+	assert !pkgconfig_condition_may_be_evaluated(name + '-other')
+}

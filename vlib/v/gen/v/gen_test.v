@@ -1001,6 +1001,14 @@ fn test_formatter_preserves_anonymous_aggregate_types() {
 	assert vfmt('anonymous_aggregate_types_twice', out) == out
 }
 
+fn test_formatter_preserves_anonymous_union_literals() {
+	source := 'struct Box {\n\tvalue union { number int }\n}\n\nfn main() {\n\t_ = Box{ value: union { number: 42 } }\n}\n'
+	out := vfmt('anonymous_union_literal', source)
+	assert out.contains('union { number: 42 }'), out
+	assert !out.contains('AnonUnion_'), out
+	assert vfmt('anonymous_union_literal_twice', out) == out
+}
+
 fn test_formatter_fixes_indented_anonymous_union() {
 	source := 'struct LaborUnion {\n\trespect_workers bool\n\tcontent         union {\nworkers []string\n\t}\n}\n'
 	out := vfmt('indented_union', source)
@@ -1501,15 +1509,26 @@ fn test_formatter_preserves_inclusive_match_ranges() {
 }
 
 fn test_formatter_preserves_lifetime_annotations() {
-	source := 'interface Reader {\n\tread[^a](value &^a string) &^a string\n}\n\nstruct Borrowed[^a, T] {\n\tvalue &^a T\n}\n\nfn Borrowed.new[^a, T](value &^a T) Borrowed[^a, T] {\n\treturn Borrowed[^a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &^a Borrowed[^a, T]) get[^a]() &^a T {\n\treturn borrowed.value\n}\n'
+	source := "interface Reader {\n\tread['a](value &'a string) &'a string\n}\n\nstruct Borrowed['a, T] {\n\tvalue &'a T\n}\n\nfn Borrowed.new['a, T](value &'a T) Borrowed['a, T] {\n\treturn Borrowed['a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &'a Borrowed['a, T]) get['a]() &'a T {\n\treturn borrowed.value\n}\n"
 	out := vfmt('lifetime_annotations', source)
-	assert out.contains('read[^a](value &^a string) &^a string'), out
-	assert out.contains('struct Borrowed[^a, T]'), out
-	assert out.contains('value &^a T'), out
-	assert out.contains('fn Borrowed.new[^a, T](value &^a T) Borrowed[^a, T]'), out
-	assert out.contains('return Borrowed[^a, T]{'), out
-	assert out.contains('fn (borrowed &^a Borrowed[^a, T]) get[^a]() &^a T'), out
+	assert out.contains("read['a](value &'a string) &'a string"), out
+	assert out.contains("struct Borrowed['a, T]"), out
+	assert out.contains("value &'a T"), out
+	assert out.contains("fn Borrowed.new['a, T](value &'a T) Borrowed['a, T]"), out
+	assert out.contains("return Borrowed['a, T]{"), out
+	assert out.contains("fn (borrowed &'a Borrowed['a, T]) get['a]() &'a T"), out
 	assert vfmt('lifetime_annotations_twice', out) == out
+}
+
+fn test_formatter_preserves_lifetimes_inside_interpolation() {
+	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
+	assert reparse_diagnostics('lifetime_interpolation_source', source) == 0
+	out := vfmt('lifetime_interpolation', source)
+	assert out.contains("Slot['a]{ value: 7 }.value"), out
+	assert out.contains('prefix ') && out.contains(' suffix'), out
+	// Normalizing the outer quotes must not turn the inner lifetime into a string opener.
+	assert reparse_diagnostics('lifetime_interpolation_formatted', out) == 0, out
+	assert vfmt('lifetime_interpolation_twice', out) == out
 }
 
 fn test_formatter_ignores_vfmt_directives_inside_strings() {
@@ -1838,6 +1857,7 @@ fn test_json_migration_matches_formatter_fixtures() {
 		expected := os.read_file(expected_path) or { panic(err) }
 		actual := vfmt_file_with_json_migration(input)
 		assert actual == expected, os.file_name(input)
+		assert vfmt('json_fixed_point', actual) == actual, os.file_name(input)
 	}
 }
 
@@ -3088,4 +3108,23 @@ fn test_formatter_multiline_parenthesized_condition_with_comments() {
 		assert formatted.count('// ' + comment) == 1
 	}
 	assert vfmt('commented_parenthesized_condition_again', formatted) == formatted
+}
+
+// test_json_migration_expands_long_encode_calls checks that a migrated `json2.encode`
+// call too long for one line gets the named arguments one per line, as the formatter
+// gives any call, so formatting the result again changes nothing.
+fn test_json_migration_expands_long_encode_calls() {
+	source := "import json\n\nstruct Config {\n\tname string\n}\n\nfn main() {\n\tconfig_with_a_long_name := Config{\n\t\tname: 'x'\n\t}\n\tprintln(json.encode_pretty(config_with_a_long_name))\n}\n"
+	out := vfmt_with_json_migration('long_encode_pretty', source)
+	assert out.contains('json2.encode(config_with_a_long_name,\n\t\tprettify:       true\n'), out
+	assert vfmt('long_encode_pretty_twice', out) == out
+	// A multi-line struct literal argument: the width counts from the call's first line, as
+	// call_args_layout_source does, not from the literal's closing line.
+	literal := "import json\n\nstruct Response {\n\tstatus string\n}\n\nfn reply() string {\n\treturn json.encode_pretty(Response{\n\t\tstatus: 'ok'\n\t})\n}\n"
+	literal_out := vfmt_with_json_migration('long_encode_pretty_literal', literal)
+	assert vfmt('long_encode_pretty_literal_twice', literal_out) == literal_out, literal_out
+	// Without arguments the options alone push the call past 100 columns.
+	empty := 'import json\n\nfn reply() string {\n\treturn json.encode_pretty()\n}\n'
+	empty_out := vfmt_with_json_migration('encode_pretty_no_args', empty)
+	assert vfmt('encode_pretty_no_args_twice', empty_out) == empty_out, empty_out
 }

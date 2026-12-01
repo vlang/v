@@ -1,4 +1,4 @@
-module c
+module main
 
 import os
 
@@ -7,10 +7,13 @@ fn test_sumtype_pointer_owners_move_once_and_borrows_remain_copyable() {
 	dir := os.join_path(os.vtmp_dir(), 'sumtype_pointer_ownership_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	compiler := os.join_path(dir, 'v-ownership')
 	vlib := os.join_path(@VEXEROOT, 'vlib')
-	build := os.exec([@VEXE, '-new-compiler', '-b', 'c', '-cc', cc, '-gc', 'none', '-d', 'ownership',
-		'-path', vlib, '-o', compiler, os.join_path(vlib, 'v', 'v.v')])
+	// A quick build of the driver costs less than an optimized one for these few dozen
+	// compilations. -prealloc keeps it out of the test runner's shared -prod compiler, so the
+	// driver keeps its assertions.
+	compiler := os.join_path(os.real_path(dir), 'compiler') + $if windows { '.exe' } $else { '' }
+	build := os.exec([@VEXE, '-gc', 'none', '-prealloc', '-d', 'ownership', '-path', vlib, '-o',
+		compiler, os.join_path(vlib, 'v', 'v.v')])
 	assert build.exit_code == 0, build.output
 	header := os.join_path(dir, 'drops.h')
 	os.write_file(header, '#include <assert.h>
@@ -461,8 +464,8 @@ fn main() {
 		for mode in ['-autofree', '-ownership'] {
 			for prealloc in [false, true] {
 				for program in [source, ordinary_source, or_source] {
-					mut command := [compiler, '-new-compiler', '-nocache', '-no-closures', '-gc',
-						'none', '-cc', cc, mode]
+					mut command := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc',
+						cc, mode]
 					if prealloc { command << '-prealloc' }
 					command << ['run', program]
 					result := os.exec(command)
