@@ -226,7 +226,8 @@ fn (mut g Parser) parse_c_directive() ! {
 		c_directive = 'include ' + c_directive['insert '.len..]
 	}
 	// Ordinary headers already precede the generated V declarations.
-	if c_directive.starts_with('preinclude ') {
+	preinclude := c_directive.starts_with('preinclude ')
+	if preinclude {
 		c_directive = 'include ' + c_directive['preinclude '.len..]
 	}
 	if c_directive.starts_with('include ') {
@@ -242,18 +243,33 @@ fn (mut g Parser) parse_c_directive() ! {
 	if c_directive == '' {
 		return g.unsupported('empty C directive')
 	}
+	if c_directive.starts_with('if') {
+		// `#if`, `#ifdef` and `#ifndef` open a C conditional.
+		g.c_conditional_depth++
+	} else if c_directive.starts_with('endif') && g.c_conditional_depth > 0 {
+		g.c_conditional_depth--
+	}
+	mut lines := ['#${c_directive}']
 	if c_directive.starts_with('include ')
 		&& c_directive.contains('/thirdparty/stdatomic/nix/atomic.h')
 		&& g.prefs.target.arch == 'arm64' && g.prefs.ccompiler in ['tinyc', 'tcc'] {
 		// TinyCC emits C99 extern-inline ARM64 support functions in each split
 		// unit. Weak definitions let the linker share those identical helpers.
 		// glibc can define __attribute__ as an empty macro for TinyCC.
-		g.out.writeln('#define inline __attribute((weak)) inline')
-		g.out.writeln('#${c_directive}')
-		g.out.writeln('#undef inline')
+		lines = ['#define inline __attribute((weak)) inline', '#${c_directive}', '#undef inline']
+	}
+	// A top-level preinclude goes to a list of its own, with the lines written around it, and
+	// generate_source_pieces writes that list before the GC thread redirects, as the C backend
+	// writes its preincludes before its own. One inside a C conditional, or of an Objective-C
+	// implementation file, stays in place as an ordinary include.
+	if preinclude && g.c_conditional_depth == 0
+		&& !fastc_native_implementation_include('#${c_directive}') {
+		g.preinclude_lines << lines
 		return
 	}
-	g.out.writeln('#${c_directive}')
+	for line in lines {
+		g.out.writeln(line)
+	}
 }
 
 fn fastc_c_flag_args(raw string, vroot string, source_file string) ![]string {
