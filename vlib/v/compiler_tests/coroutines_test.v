@@ -100,7 +100,35 @@ fn main() {
 }
 '
 
-fn test_detached_go_schedules_on_photon_unless_recovery_is_enabled() ! {
+const coroutine_arena_program = '
+import arena
+import coroutines as co
+import time
+
+fn worker(seen chan bool) {
+	seen <- arena.active()
+}
+
+fn main() {
+	seen := chan bool{cap: 1}
+	mut scope := arena.new()
+	scope.push()
+	go worker(seen)
+	co.sleep(0)
+	select {
+		worker_inherited_arena := <-seen {
+			assert !worker_inherited_arena
+		}
+		5 * time.second {
+			panic("detached worker did not run")
+		}
+	}
+	scope.pop()
+	scope.free()
+}
+'
+
+fn test_detached_go_uses_photon_when_thread_local_state_allows_it() ! {
 	$if macos || linux {
 		dir := os.join_path(os.vtmp_dir(), 'photon_coroutines_${os.getpid()}')
 		os.mkdir_all(dir)!
@@ -123,6 +151,11 @@ fn test_detached_go_schedules_on_photon_unless_recovery_is_enabled() ! {
 		assert panic_run.exit_code != 0, panic_run.output
 		assert panic_run.output.contains('V panic: detached worker panic'), panic_run.output
 		assert !panic_run.output.contains('scheduler recovered'), panic_run.output
+
+		os.write_file(program, coroutine_arena_program)!
+		arena_run := os.exec(['env', 'V_PHOTON_LIBRARY=${library}', @VEXE, '-cc', 'cc',
+			'-use-coroutines', 'run', program])
+		assert arena_run.exit_code == 0, arena_run.output
 	}
 }
 
@@ -140,5 +173,11 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		assert code.contains('coroutines__init();')
 		assert code.contains('__v_coroutine_spawn(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 		assert code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
+
+		prealloc := os.exec([@VEXE, '-use-coroutines', '-prealloc', '-o', generated, program])
+		assert prealloc.exit_code == 0, prealloc.output
+		prealloc_code := os.read_file(generated)!
+		assert !prealloc_code.contains('__v_coroutine_spawn(')
+		assert prealloc_code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 	}
 }

@@ -7,9 +7,9 @@ the scheduler's thread.
 
 Waitable `go` handles, `spawn`, and calls that need separate thread-local closure
 storage use native threads. A detached `go` on a different OS thread also uses
-a native thread. In programs that use `recover()`, detached `go` calls use native
-threads so each stack has its own panic recovery state. `coroutines.sleep()` uses
-`time.sleep()` outside the scheduler.
+a native thread. Detached `go` calls also use native threads in programs that enable
+`recover()`, scoped arenas, or `-prealloc`. Panic frames and allocation scopes belong
+to the OS thread. `coroutines.sleep()` uses `time.sleep()` outside the scheduler.
 
 This mode uses `-gc none`. Set up a compatible Photon C wrapper before running
 the program. Download the one for your host from

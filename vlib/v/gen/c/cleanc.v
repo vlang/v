@@ -20876,11 +20876,12 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 	return name_id in g.tc.enum_names
 }
 
-// allows_photon_spawns keeps panic frames on their owning stack. The recovery
-// runtime stores them per OS thread, while Photon switches stacks on that thread.
+// allows_photon_spawns keeps panic frames and scoped allocators on their owning
+// stack. Both are tracked per OS thread, while Photon switches stacks on that thread.
 @[inline]
 fn (g &FlatGen) allows_photon_spawns() bool {
 	return !g.uses_recover && 'is_coroutine' in g.compile_defines
+		&& 'builtin_arena' !in g.compile_defines && 'prealloc' !in g.compile_defines
 }
 
 fn (mut g FlatGen) preamble() {
