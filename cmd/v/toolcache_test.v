@@ -28,6 +28,35 @@ const toolcache_wipe_child_env = 'VTEST_TOOLCACHE_WIPE_CHILD'
 const toolcache_wipe_ready_env = 'VTEST_TOOLCACHE_WIPE_READY'
 const toolcache_lock_probe_env = 'VTEST_TOOLCACHE_LOCK_PROBE'
 
+// A release ships its tools built alongside the compiler. The launcher must
+// use such a binary instead of rebuilding the tool, but must ignore one left
+// over from an older build, which need not match the current sources.
+fn test_bundled_tool_binary_release_and_stale() {
+	base := os.join_path(os.vtmp_dir(), 'vls_bundled_${os.getpid()}_${time.now().unix_nano()}')
+	os.mkdir_all(os.join_path(base, 'cmd', 'tools')) or { panic(err) }
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	compiler := os.join_path(base, 'v' + tool_exe_suffix())
+	tool := os.join_path(base, 'cmd', 'tools', 'vfmt' + tool_exe_suffix())
+	os.write_file(compiler, 'compiler') or { panic(err) }
+	os.write_file(tool, 'tool') or { panic(err) }
+	$if !windows {
+		os.system('chmod +x "${tool}"')
+	}
+	now := time.now().unix()
+	os.utime(compiler, now - 10, now - 10) or { panic(err) }
+	os.utime(tool, now, now) or { panic(err) }
+	found := bundled_tool_binary(base, 'vfmt', compiler) or {
+		assert false, 'a release tool must be found'
+		return
+	}
+	assert found == tool, 'the bundled tool is used directly'
+	os.utime(tool, now - 20, now - 20) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', compiler) == none, 'a stale bundled tool is ignored'
+	assert bundled_tool_binary(base, 'missing', compiler) == none, 'a missing tool is not found'
+}
+
 // Reuse the test executable for a bounded pruning probe. Reading a planted FIFO used to
 // block indefinitely while holding the tool's lock, so run that work in a child process.
 fn testsuite_begin() {
