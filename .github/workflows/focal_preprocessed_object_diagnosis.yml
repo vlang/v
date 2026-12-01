@@ -24,6 +24,8 @@ jobs:
       - name: Build unchanged compiler
         run: |
           set -eu
+          # Checkout uses a temporary HOME for its safe-directory entry.
+          git config --global --add safe.directory "$(pwd -P)"
           test "$(git rev-parse HEAD)" = 951e94037d43e542dceacd81c915e51c9a70d8c9
           test "$(git hash-object vlib/v/driver/c_preprocessed_object_test.v)" = f401ba91768c6bf7825599d0f6a31272d7a92f2f
           test "$(git hash-object vlib/v/driver/c_preprocessed_object.v)" = 8bbb791d6701f512490839592ca476cbcd7c3267
