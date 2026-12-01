@@ -8,9 +8,11 @@ import term
 import benchmark
 import sync
 import sync.pool
+import sync.stdatomic
 import v.pref
 import v.scanner
 import v.token
+import v.util.testsession
 import v.util.vtest
 import v.cmdexec
 import runtime
@@ -432,6 +434,7 @@ mut:
 	benchmark_mu  &sync.Mutex = sync.new_mutex()
 	resume_dir    string
 	compiler_jobs int
+	session_lock  testsession.Lock
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
 	shared_v3_env map[string]?string
 }
@@ -735,6 +738,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 	skip_files = skip_files.map(os.abs_path)
 	vargs := _vargs.replace('-progress', '')
 	hash := '${sync.thread_id().hex()}_${rand.ulid()}'
+	testsession.remove_stale(os.vtmp_dir())
 	new_vtmp_dir := setup_new_vtmp_folder(hash)
 	if term.can_show_color_on_stderr() {
 		os.setenv('VCOLORS', 'always', true)
@@ -753,6 +757,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 		silent_mode:   _vargs.contains('-silent')
 		progress_mode: _vargs.contains('-progress')
 		resume_dir:    test_resume_dir()
+		session_lock:  testsession.acquire(new_vtmp_dir, keep_session)
 	}
 	if keep_session {
 		ts.rm_binaries = false
@@ -839,6 +844,7 @@ fn test_file_is_target_of(this_os string, file string) bool {
 // test processes the selected files, matching exclusions by their resolved paths.
 pub fn (mut ts TestSession) test() {
 	unbuffer_stdout()
+	ts.clean_up_when_interrupted()
 	ts.skip_files = ts.skip_files.map(os.real_path)
 	// Ensure that .tmp.c files generated from compiling _test.v files,
 	// are easy to delete at the end, *without* affecting the existing ones.
@@ -872,7 +878,7 @@ pub fn (mut ts TestSession) test() {
 			eprintln('cannot write the test units to `${list}`: ${err}')
 			exit(1)
 		}
-		os.rmdir_all(ts.vtmp_dir) or {}
+		ts.discard()
 		exit(0)
 	}
 	ts.prepare_shared_v3(remaining_files)
@@ -929,18 +935,68 @@ pub fn (mut ts TestSession) test() {
 			os.rmdir_all(ts.vtmp_dir) or {}
 		}
 	}
+	ts.session_lock.release()
 	os.rm(os.join_path(ts.vtmp_dir, '.v.mod.stop')) or {}
 	shared_objects := os.join_path(ts.vtmp_dir, session_shared_object_cache)
 	if os.is_link(shared_objects) {
 		os.rm(shared_objects) or {}
 	}
-	// A session left after failures is for the test artifacts in it. The compiler's own `v3_*`
-	// caches and probe results are not; unless VTEST_KEEP_SESSION=1 asked to keep the session,
-	// one holding only them goes as well.
+	// A failed session is left for the test artifacts in it, but not for what the tests, or the
+	// compiler, built there. `v build-tools` installs its executables from the session later.
+	ts.remove_session_binaries()
+	if ts.rm_binaries {
+		testsession.remove_empty_folders(ts.vtmp_dir)
+	}
+	// The compiler's own `v3_*` caches and probe results are not test artifacts; unless
+	// VTEST_KEEP_SESSION=1 asked to keep the session, one holding only them goes as well.
 	entries := os.ls(ts.vtmp_dir) or { [] }
 	if entries.len == 0 || (ts.rm_binaries && entries.all(it.starts_with('v3_'))) {
 		os.rmdir_all(ts.vtmp_dir) or {}
 	}
+}
+
+// discard removes the folder of a session that will run no tests.
+pub fn (mut ts TestSession) discard() {
+	ts.session_lock.release()
+	testsession.remove(ts.vtmp_dir)
+}
+
+fn (ts &TestSession) remove_session_binaries() {
+	if !ts.build_tools && (ts.rm_binaries || ts.exec_mode == .compile_and_run) {
+		testsession.remove_binaries(ts.vtmp_dir)
+	}
+}
+
+const interrupt_signal = stdatomic.new_atomic(i64(0))
+
+fn note_interrupt(signal os.Signal) {
+	interrupt_signal.store(i64(signal))
+}
+
+// clean_up_when_interrupted removes the session folder when the runner is told to stop. The
+// cleanup is done by a thread, because a signal handler can not safely allocate memory.
+fn (mut ts TestSession) clean_up_when_interrupted() {
+	for signal in [os.Signal.int, .term, .hup] {
+		previous := os.signal_opt(signal, note_interrupt) or { continue }
+		// Keep inherited ignores (SIG_IGN is 1), as with nohup.
+		if voidptr(previous) == voidptr(1) {
+			os.signal_opt(signal, previous) or {}
+		}
+	}
+	spawn ts.wait_for_interrupt()
+}
+
+fn (mut ts TestSession) wait_for_interrupt() {
+	for interrupt_signal.load() == 0 {
+		time.sleep(50 * time.millisecond)
+	}
+	ts.session_lock.release()
+	if keep_session {
+		ts.remove_session_binaries()
+	} else {
+		testsession.remove(ts.vtmp_dir)
+	}
+	exit(128 + int(interrupt_signal.load()))
 }
 
 fn worker_trunner(mut p pool.PoolProcessor, idx int, thread_id int) voidptr {
@@ -1727,7 +1783,8 @@ const session_shared_object_cache = 'v3_thirdparty_objs'
 
 // setup_new_vtmp_folder creates a new nested folder inside VTMP, then resets VTMP to it,
 // so that V programs/tests will write their temporary files to new location.
-// The new nested folder, and its contents, will get removed after all tests/programs succeed.
+// The new nested folder, and its contents, will get removed after all tests/programs finish, except for
+// the non-binary artifacts of failed tests.
 pub fn setup_new_vtmp_folder(hash string) string {
 	// The V3 module cache defaults to VTMP. Keep it in the shared VTMP, so that each
 	// session does not rebuild every cached module, unless isolation was requested.
@@ -1736,21 +1793,9 @@ pub fn setup_new_vtmp_folder(hash string) string {
 		os.setenv('V3CACHE', os.vtmp_dir(), true)
 	}
 	parent_vtmp_dir := os.vtmp_dir()
-	new_vtmp_dir := os.join_path(parent_vtmp_dir, 'tsession_${hash}')
-	os.mkdir_all(new_vtmp_dir) or { panic(err) }
-	// The C objects of thirdparty code and native helpers are cached in VTMP too. Link the
-	// session's cache folder to one in the module cache root, which the driver accepts, so
-	// that each session does not compile them again (mbedtls alone is ~100 objects). Where
-	// links cannot be made, the session keeps its own folder, as before.
-	if !isolate_cache {
-		shared_objects := os.join_path(os.getenv('V3CACHE'), session_shared_object_cache)
-		os.mkdir_all(shared_objects) or {}
-		os.symlink(shared_objects, os.join_path(new_vtmp_dir, session_shared_object_cache)) or {}
+	new_vtmp_dir := testsession.create(parent_vtmp_dir, hash, os.getenv('V3CACHE'), isolate_cache) or {
+		panic(err)
 	}
-	// A test session must not inherit an unrelated `v.mod` from the shared temp
-	// directory, or from whatever contains it. The explicit project-boundary
-	// marker ends the upward search there.
-	os.write_file(os.join_path(new_vtmp_dir, '.v.mod.stop'), '') or { panic(err) }
 	os.setenv('VTMP', new_vtmp_dir, true)
 	return new_vtmp_dir
 }
