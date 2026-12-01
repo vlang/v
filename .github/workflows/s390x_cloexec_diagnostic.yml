@@ -116,7 +116,9 @@ jobs:
             cat "$out/direct.log"
             tail -n 200 "$out/qemu.log"
             test "$(git hash-object vlib/os/cloexec_nix_test.c.v)" = c135a64777735315149673c9a8acf4d639414c7f
-            test "$direct" = 0 && test "$traced" = 0
+            if test "$direct" != 0 || test "$traced" != 0; then
+              exit 1
+            fi
             # A passing isolated replay is not proof of a fix. Preserve the
             # complete original integration command to exercise contention.
             ./v test vlib/builtin vlib/os vlib/encoding/binary
