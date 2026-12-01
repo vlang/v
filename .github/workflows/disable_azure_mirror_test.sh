@@ -192,10 +192,47 @@ deb https://deb.nodesource.com/node_14.x focal main
 EOF
 sed -E 's@http://(archive|security)\.ubuntu\.com/@https://\1.ubuntu.com/@g' \
     "$work/root-container/sources.list" >"$work/root-container.expected"
-V_CI_APT_ROOT="$work/root-container" PATH="$work/no-sudo-bin" \
-    "$BASH" "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/root-container.log"
+# Replay the actual workflow's dependency step: the old one-line step must
+# fail against the HTTP-only transport outage, not just test the helper alone.
+cat >"$work/no-sudo-bin/apt-get" <<'EOF'
+#!/bin/bash
+set -eu
+case "$*" in
+    update)
+        if grep -Eq 'http://(archive|security)\.ubuntu\.com/' "$V_CI_APT_ROOT/sources.list"; then
+            exit 100
+        fi
+        test -f "$V_CI_APT_ROOT/apt.conf.d/80-v-ci-network"
+        printf 'update\n' >>"$V_CI_APT_ROOT/commands"
+        ;;
+    'install -y libsqlite3-dev pkgconf xz-utils')
+        test -f "$V_CI_APT_ROOT/commands"
+        printf 'install\n' >>"$V_CI_APT_ROOT/commands"
+        ;;
+    *) exit 99 ;;
+esac
+EOF
+chmod +x "$work/no-sudo-bin/apt-get"
+ln -s "$(command -v grep)" "$work/no-sudo-bin/grep"
+ln -s "$BASH" "$work/no-sudo-bin/bash"
+awk '
+    /^  docker-ubuntu-musl:$/ { job = 1; next }
+    job && /^  [^ ]/ { exit }
+    job && /^      - name: Add dependencies$/ { step = 1; next }
+    step && /^      - name:/ { exit }
+    step && /^        run: [^|]/ { print substr($0, 14); exit }
+    step && /^          / { print substr($0, 11) }
+' "$repo_root/.github/workflows/docker_ci.yml" >"$work/root-container-step.sh"
+test -s "$work/root-container-step.sh"
+(
+    cd "$repo_root"
+    V_CI_APT_ROOT="$work/root-container" PATH="$work/no-sudo-bin" \
+        "$BASH" -e "$work/root-container-step.sh" >"$work/root-container.log"
+)
 cmp "$work/root-container.expected" "$work/root-container/sources.list"
 test -f "$work/root-container/apt.conf.d/80-v-ci-network"
+printf 'update\ninstall\n' >"$work/root-container-commands.expected"
+cmp "$work/root-container-commands.expected" "$work/root-container/commands"
 cat >"$work/no-sudo-bin/id" <<'EOF'
 #!/bin/bash
 printf '1000\n'
