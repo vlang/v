@@ -5,6 +5,8 @@ on macOS and Linux. A detached `go work()` queues work on the main OS thread. Ca
 `coroutines.sleep()` to run queued work from the main function or suspend a coroutine.
 A zero duration gives the current ready tasks one turn. Blocking calls, including
 socket operations, block the scheduler's thread.
+An active `closure.Lifetime.frame()` tracks callbacks created on its own coroutine
+stack while other coroutines run.
 
 Waitable `go` handles, `spawn`, and calls that need separate thread-local closure storage
 use native threads. Detached `go` calls from other OS threads or in programs with

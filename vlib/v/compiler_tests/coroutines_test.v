@@ -140,6 +140,50 @@ fn main() {
 }
 '
 
+const coroutine_lifetime_program = '
+import builtin.closure
+import coroutines as co
+
+type Callback = fn () int
+
+fn make_callback(value int) Callback {
+	return fn [value] () int {
+		return value
+	}
+}
+
+fn worker(done chan Callback, owner u64, value int) {
+	assert v_gettid() == owner
+	mut lifetime := closure.new_lifetime()
+	lifetime.frame(fn [value] () {
+		cb := make_callback(value)
+		co.sleep(0)
+		assert cb() == value
+	}) or { panic(err) }
+	lifetime.dispose() or { panic(err) }
+	done <- make_callback(value)
+}
+
+fn main() {
+	done := chan Callback{cap: 2}
+	go worker(done, v_gettid(), 17)
+	go worker(done, v_gettid(), 42)
+	mut lifetime := closure.new_lifetime()
+	lifetime.frame(fn () {
+		cb := make_callback(23)
+		co.sleep(0)
+		co.sleep(0)
+		assert cb() == 23
+	}) or { panic(err) }
+	lifetime.dispose() or { panic(err) }
+	assert done.len == 2
+	first := <-done
+	second := <-done
+	assert first() == 17
+	assert second() == 42
+}
+'
+
 fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 	$if macos || linux {
 		dir := os.join_path(os.vtmp_dir(), 'native_coroutines_${os.getpid()}')
@@ -161,6 +205,10 @@ fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 		os.write_file(program, coroutine_arena_program)!
 		arena_run := os.exec(args)
 		assert arena_run.exit_code == 0, arena_run.output
+
+		os.write_file(program, coroutine_lifetime_program)!
+		lifetime_run := os.exec(args)
+		assert lifetime_run.exit_code == 0, lifetime_run.output
 	}
 }
 

@@ -47,6 +47,16 @@ pub fn in_local_coroutine() bool {
 	return mp != unsafe { nil } && mp.local
 }
 
+// current_closure_lifetime_slot returns the active lifetime slot on the current
+// coroutine, or nil when the caller is running on its OS thread's stack.
+pub fn current_closure_lifetime_slot() &voidptr {
+	mp := get_current_m()
+	if mp == unsafe { nil } || !mp.local || mp.curg == unsafe { nil } {
+		return unsafe { nil }
+	}
+	return &mp.curg.closure_lifetime
+}
+
 fn on_local_scheduler_thread() bool {
 	mp := get_current_m()
 	return mp != unsafe { nil } && (mp.local || is_main_g(mp.curg))
