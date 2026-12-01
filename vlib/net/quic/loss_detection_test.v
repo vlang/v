@@ -660,3 +660,109 @@ fn test_acks_a_sent_packet_needs_the_ack_to_cover_a_sent_packet() {
 		}]
 	})
 }
+
+// ld_test_ack acknowledges packets `smallest` to `largest`, and names
+// `largest_acknowledged` as the frame's Largest Acknowledged.
+fn ld_test_ack(smallest u64, largest u64, largest_acknowledged u64) AckFrame {
+	return AckFrame{
+		largest_acknowledged: largest_acknowledged
+		ranges:               [AckRange{
+			smallest: smallest
+			largest:  largest
+		}]
+	}
+}
+
+// RFC 9002 Appendix A.7: an ACK that newly acknowledges nothing returns
+// before SetLossDetectionTimer, so it neither moves the anti-deadlock
+// timer's start nor resets pto_count.
+fn test_ack_of_nothing_new_changes_no_timer_state() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.initial, 0, 1200, true, true, 1000)
+	ld.pto_count = 2
+	result := ld.on_ack_received(.initial, ld_test_ack(7, 7, 7), default_ack_delay_exponent,
+		time.Duration(0), false, none, 5000)
+	assert result.newly_acked.len == 0
+	assert ld.timer_set_at == 1000, 'an ACK of nothing moved the timer start to ${ld.timer_set_at}'
+	assert ld.pto_count == 2, 'an ACK of nothing reset pto_count'
+}
+
+// largest_acked_packet only grows (RFC 9002 Appendix A.7's max): a later ACK
+// with a smaller Largest Acknowledged leaves it where it was.
+fn test_largest_acked_packet_never_goes_down() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.application_data, 3, 1200, true, true, 1000)
+	ld.on_packet_sent(.application_data, 5, 1200, true, true, 1000)
+	ld.on_ack_received(.application_data, ld_test_ack(5, 5, 5), default_ack_delay_exponent,
+		time.Duration(0), true, none, 2000)
+	ld.on_ack_received(.application_data, ld_test_ack(3, 3, 3), default_ack_delay_exponent,
+		time.Duration(0), true, none, 2100)
+	assert ld.application_data.largest_acked_packet or { 0 } == 5
+}
+
+// An RTT sample needs one newly acknowledged ack-eliciting packet, which
+// need not be the largest one (RFC 9002 §5.1).
+fn test_rtt_sample_when_only_a_smaller_packet_is_ack_eliciting() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
+	ld.on_packet_sent(.application_data, 1, 50, false, false, 1500)
+	ld.on_ack_received(.application_data, ld_test_ack(0, 1, 1), default_ack_delay_exponent,
+		time.Duration(0), true, none, 4000)
+	assert ld.rtt.has_sample, 'no RTT sample though packet 0 was ack-eliciting'
+	assert ld.rtt.latest_rtt == 2500 * time.nanosecond, 'the sample is not taken from the largest packet, 1'
+}
+
+// No RTT sample when nothing newly acknowledged is ack-eliciting (RFC 9002
+// §5.1).
+fn test_no_rtt_sample_without_an_ack_eliciting_packet() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.application_data, 0, 50, false, false, 1000)
+	ld.on_ack_received(.application_data, ld_test_ack(0, 0, 0), default_ack_delay_exponent,
+		time.Duration(0), true, none, 4000)
+	assert !ld.rtt.has_sample, 'an ACK of an ACK-only packet gave an RTT sample'
+	assert ld.first_rtt_sample_time == none
+}
+
+// No RTT sample when the frame's Largest Acknowledged was not newly
+// acknowledged by it (RFC 9002 §5.1).
+fn test_no_rtt_sample_when_largest_acknowledged_is_not_newly_acked() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
+	ld.on_ack_received(.application_data, ld_test_ack(0, 2, 2), default_ack_delay_exponent,
+		time.Duration(0), true, none, 4000)
+	assert !ld.rtt.has_sample, 'a sample was taken though packet 2 was never sent'
+}
+
+// The sample is taken from the packet named by Largest Acknowledged,
+// whatever order the packets were recorded in.
+fn test_rtt_sample_uses_the_largest_acknowledged_packet() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.application_data, 1, 1200, true, true, 2000)
+	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
+	ld.on_ack_received(.application_data, ld_test_ack(0, 1, 1), default_ack_delay_exponent,
+		time.Duration(0), true, none, 5000)
+	assert ld.rtt.latest_rtt == 3000 * time.nanosecond, 'the sample came from packet 0, not 1'
+}
+
+// first_rtt_sample_time records the first sample only (RFC 9002 §7.6.2).
+fn test_first_rtt_sample_time_keeps_the_first_sample() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
+	ld.on_ack_received(.application_data, ld_test_ack(0, 0, 0), default_ack_delay_exponent,
+		time.Duration(0), true, none, 2000)
+	ld.on_packet_sent(.application_data, 1, 1200, true, true, 3000)
+	ld.on_ack_received(.application_data, ld_test_ack(1, 1, 1), default_ack_delay_exponent,
+		time.Duration(0), true, none, 4000)
+	assert ld.first_rtt_sample_time or { 0 } == 2000
+}
+
+// discard_space returns the in-flight packets only: a packet not in flight
+// was never counted in bytes in flight (RFC 9002 §6.4).
+fn test_discard_space_returns_in_flight_packets_only() {
+	mut ld := new_quic_loss_detection_timer()
+	ld.on_packet_sent(.initial, 0, 1200, true, true, 1000)
+	ld.on_packet_sent(.initial, 1, 50, false, false, 1100)
+	dropped := ld.discard_space(.initial, 2000)
+	assert dropped.len == 1
+	assert dropped[0].packet_number == 0
+}

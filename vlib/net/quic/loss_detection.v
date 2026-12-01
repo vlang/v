@@ -85,9 +85,10 @@ pub mut:
 	// is_persistent_congestion checks that against.
 	first_rtt_sample_time ?u64
 	// timer_set_at is when RFC 9002 Appendix A's SetLossDetectionTimer last
-	// ran: an in-flight packet sent, an ACK that acknowledged something, or
-	// the timer firing. The anti-deadlock PTO, armed with nothing in flight,
-	// counts from it (GetPtoTimeAndSpace's "now()").
+	// ran: an in-flight packet sent, an ACK that acknowledged something, the
+	// timer firing, or a packet number space discarded (Appendix A.5, A.7,
+	// A.9, A.11; A.6's call is server-only). The anti-deadlock PTO, armed
+	// with nothing in flight, counts from it (GetPtoTimeAndSpace's "now()").
 	timer_set_at u64
 }
 
@@ -173,9 +174,10 @@ pub fn (mut ld QuicLossDetectionTimer) note_ack_frame_sent(space QuicPacketNumbe
 
 // discard_space is RFC 9002 Appendix A.11's OnPacketNumberSpaceDiscarded for
 // the Initial or Handshake space: it drops that space's sent packets and
-// timers, resets pto_count, and returns the in-flight packets it dropped so
-// the caller can remove them from bytes in flight (RFC 9002 §6.4).
-pub fn (mut ld QuicLossDetectionTimer) discard_space(space QuicPacketNumberSpace) []SentPacketInfo {
+// timers, resets pto_count, records `now` as the timer's last reset (A.11
+// ends with SetLossDetectionTimer), and returns the in-flight packets it
+// dropped so the caller can remove them from bytes in flight (RFC 9002 §6.4).
+pub fn (mut ld QuicLossDetectionTimer) discard_space(space QuicPacketNumberSpace, now u64) []SentPacketInfo {
 	mut in_flight := []SentPacketInfo{}
 	for _, info in ld.space_state(space).sent_packets {
 		if info.in_flight {
@@ -188,6 +190,7 @@ pub fn (mut ld QuicLossDetectionTimer) discard_space(space QuicPacketNumberSpace
 		.application_data { ld.application_data = LossDetectionSpaceState{} }
 	}
 	ld.pto_count = 0
+	ld.timer_set_at = now
 	return in_flight
 }
 

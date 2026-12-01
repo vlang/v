@@ -677,7 +677,7 @@ fn (mut c QuicConn) process_one_packet(p CoalescedPacket, now u64, mut result Po
 	header, offset := parse_long_header(p.bytes) or { return }
 	match header.typ {
 		.retry {
-			c.process_retry(p.bytes)!
+			c.process_retry(p.bytes, now)!
 		}
 		.initial {
 			c.process_initial_or_handshake(.initial, p.bytes, header, offset, now, mut result)!
@@ -698,7 +698,7 @@ fn (mut c QuicConn) process_version_negotiation(raw []u8) ! {
 	handle_version_negotiation(vn, c.original_dcid, c.scid, c.processed_first_server_packet)!
 }
 
-fn (mut c QuicConn) process_retry(raw []u8) ! {
+fn (mut c QuicConn) process_retry(raw []u8, now u64) ! {
 	accepted := verify_retry_integrity_tag(c.original_dcid, raw, c.processed_first_server_packet)!
 	if !accepted {
 		return
@@ -723,7 +723,7 @@ fn (mut c QuicConn) process_retry(raw []u8) ! {
 	// RFC 9002 §6.3: "Clients that receive a Retry packet reset congestion
 	// control and loss recovery state, including resetting any pending
 	// timers." Only Initial packets can have been sent before a Retry.
-	c.loss_detection.discard_space(.initial)
+	c.loss_detection.discard_space(.initial, now)
 	c.initial_sent_frames = SentFrames{}
 	c.congestion_control = new_newreno_congestion_control()
 	c.pending_initial_crypto = c.client_hello
@@ -1077,7 +1077,7 @@ fn (mut c QuicConn) dispatch_one_rtt_frame(frame QuicFrame, now u64, mut result 
 			}
 			c.handshake_completion.mark_handshake_done_received()
 			if c.handshake_completion.is_confirmed() {
-				c.on_handshake_confirmed(mut result)
+				c.on_handshake_confirmed(now, mut result)
 			}
 		}
 		CryptoFrame {
@@ -1464,13 +1464,13 @@ fn (mut c QuicConn) dispatch_handshake_message(msg HandshakeMessage, framed []u8
 	}
 }
 
-fn (mut c QuicConn) on_handshake_confirmed(mut result PollResult) {
+fn (mut c QuicConn) on_handshake_confirmed(now u64, mut result PollResult) {
 	c.state = .established
 	result.events << QuicEvent{
 		kind: .handshake_confirmed
 	}
 	if !c.handshake_keys_discarded {
-		c.discard_handshake_keys()
+		c.discard_handshake_keys(now)
 	}
 }
 
@@ -1482,10 +1482,10 @@ fn (mut c QuicConn) on_handshake_confirmed(mut result PollResult) {
 // in the space stop counting toward bytes in flight (RFC 9002 §6.4: "The
 // sender MUST discard all recovery state associated with those packets and
 // MUST remove them from the count of bytes in flight").
-fn (mut c QuicConn) discard_initial_keys() {
+fn (mut c QuicConn) discard_initial_keys(now u64) {
 	c.initial_keys_discarded = true
 	c.pn_spaces.initial = PacketNumberSpaceState{}
-	c.congestion_control.discard_packets(c.loss_detection.discard_space(.initial))
+	c.congestion_control.discard_packets(c.loss_detection.discard_space(.initial, now))
 	c.initial_received = ReceivedPacketSet{}
 	c.initial_ack_eliciting_pending = false
 	c.pending_initial_crypto = none
@@ -1494,10 +1494,10 @@ fn (mut c QuicConn) discard_initial_keys() {
 
 // discard_handshake_keys implements RFC 9001 §4.9.2, with the same RFC 9002
 // §6.4 accounting as discard_initial_keys above.
-fn (mut c QuicConn) discard_handshake_keys() {
+fn (mut c QuicConn) discard_handshake_keys(now u64) {
 	c.handshake_keys_discarded = true
 	c.pn_spaces.handshake = PacketNumberSpaceState{}
-	c.congestion_control.discard_packets(c.loss_detection.discard_space(.handshake))
+	c.congestion_control.discard_packets(c.loss_detection.discard_space(.handshake, now))
 	c.handshake_received = ReceivedPacketSet{}
 	c.handshake_ack_eliciting_pending = false
 	c.pending_handshake_crypto = none
@@ -2010,7 +2010,7 @@ fn (mut c QuicConn) build_handshake_packet(payload []u8, is_ack_eliciting bool, 
 	// packet has been sent.
 	c.handshake_completion.mark_sent_first_handshake_packet()
 	if c.handshake_completion.should_discard_initial_keys() && !c.initial_keys_discarded {
-		c.discard_initial_keys()
+		c.discard_initial_keys(now)
 	}
 	return QuicDatagram{
 		bytes: protected

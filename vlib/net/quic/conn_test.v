@@ -1555,7 +1555,7 @@ fn test_discarding_initial_keys_removes_their_bytes_in_flight() {
 	}
 	assert c.congestion_control.bytes_in_flight > 0, 'the ClientHello is in flight'
 	c.loss_detection.pto_count = 2
-	c.discard_initial_keys()
+	c.discard_initial_keys(u64(0))
 	assert c.congestion_control.bytes_in_flight == 0
 	assert c.loss_detection.initial.sent_packets.len == 0
 	assert c.loss_detection.pto_count == 0
@@ -2616,9 +2616,9 @@ fn test_key_discard_forgets_the_frame() {
 				event_test_lose(mut c, space, pn, now)!
 			}
 			if space == .initial {
-				c.discard_initial_keys()
+				c.discard_initial_keys(now)
 			} else {
-				c.discard_handshake_keys()
+				c.discard_handshake_keys(now)
 			}
 			assert c.sent_frames(space).in_flight.len == 0, '${space} lost=${lost}'
 			assert c.sent_frames(space).lost.len == 0, '${space} lost=${lost}'
@@ -2896,6 +2896,60 @@ fn test_anti_deadlock_probe_is_handshake_packet_and_its_ack_resets_backoff() {
 	assert c.unvalidated_probe_space() == none, 'a repeated Handshake ACK undid the address validation'
 }
 
+// RFC 9002 Appendix A.11: dropping Initial keys resets the loss detection
+// timer, so the anti-deadlock PTO counts from the discard. An ACK-only first
+// Handshake packet is not in flight and resets nothing itself, but it is the
+// packet that discards the Initial keys (RFC 9001 §4.9.1).
+fn test_initial_key_discard_restarts_anti_deadlock_timer() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	anti_deadlock_test_ack(mut c, .initial)
+	c.handshake_keys_client = c.initial_keys_client
+	c.build_handshake_packet([]u8{len: 32}, false, u64(5000))!
+	assert c.initial_keys_discarded, 'the first Handshake packet kept the Initial keys'
+	deadline := c.compute_next_timeout() or {
+		assert false, 'no timer is armed before the server validated the address'
+		return
+	}
+	want := 5000 + u64(c.loss_detection.rtt.pto_period())
+	assert deadline == want, 'the anti-deadlock timer counts from ${deadline - u64(c.loss_detection.rtt.pto_period())}, not from the key discard at 5000'
+}
+
+// RFC 9002 §6.3 resets the timers on a Retry, which discards the Initial
+// space (Appendix A.11). In a poll the resent ClientHello resets the timer
+// again right after, so this checks the discard itself.
+fn test_retry_discard_restarts_loss_detection_timer() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	assert c.loss_detection.timer_set_at == 0
+	mut retry := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]
+	retry << c.scid
+	retry << [u8(4), 0x51, 0x52, 0x53, 0x54]
+	retry << [u8(0x70), 0x71, 0x72, 0x73]
+	retry << compute_retry_integrity_tag(c.original_dcid, retry)!
+	c.process_retry(retry, u64(10))!
+	assert c.retry_accepted
+	assert c.loss_detection.timer_set_at == 10, 'the Retry discard did not reset the timer at 10'
+}
+
+// Confirming the handshake discards the Handshake keys (RFC 9001 §4.9.2), and
+// that discard resets the timer (RFC 9002 Appendix A.11).
+fn test_handshake_key_discard_restarts_loss_detection_timer() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	assert c.loss_detection.timer_set_at == 0
+	mut result := PollResult{}
+	c.on_handshake_confirmed(u64(7000), mut result)
+	assert c.handshake_keys_discarded
+	assert c.loss_detection.timer_set_at == 7000, 'the Handshake key discard did not reset the timer at 7000'
+}
+
 // RFC 9002 Appendix A.7: an acknowledgment resets the PTO backoff only once
 // the peer has validated the client's address.
 fn test_initial_ack_keeps_pto_backoff_before_address_validation() {
@@ -2962,7 +3016,7 @@ fn test_one_rtt_only_in_flight_before_confirmation_does_not_spin_pto() {
 		c.handshake.free()
 	}
 	c.handshake_ack_received = true
-	c.loss_detection.discard_space(.initial)
+	c.loss_detection.discard_space(.initial, u64(0))
 	c.loss_detection.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
 	if deadline := c.compute_next_timeout() {
 		assert false, 'a timer is armed at ${deadline} with only 1-RTT packets in flight before confirmation'
@@ -3020,7 +3074,7 @@ fn test_established_connection_returns_pto_deadline() {
 	defer {
 		c.handshake.free()
 	}
-	c.loss_detection.discard_space(.initial)
+	c.loss_detection.discard_space(.initial, u64(0))
 	c.handshake_completion.mark_own_finished_sent()
 	c.handshake_completion.mark_peer_finished_verified()
 	c.handshake_completion.mark_handshake_done_received()
@@ -3037,4 +3091,349 @@ fn test_established_connection_returns_pto_deadline() {
 		return
 	}
 	assert got == want, 'got ${got}, want the PTO deadline ${want}'
+}
+
+// A closed connection has nothing left to time out: no event, no deadline.
+fn test_closed_connection_timeouts_report_nothing() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.own_max_idle_timeout_ms = 1000
+	c.state = .closed
+	result := c.process_timeouts(u64(1) << 40)!
+	assert result.events.len == 0, 'a closed connection reported ${result.events.len} events'
+	assert result.next_timeout == none
+}
+
+// The idle timeout closes the connection at its deadline, not before (RFC
+// 9000 §10.1).
+fn test_idle_timeout_waits_for_its_deadline() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.own_max_idle_timeout_ms = 1000
+	// 1000 ms after the connection started at 0, in nanoseconds.
+	deadline := u64(1_000_000_000)
+	assert c.idle_timeout_deadline() or { 0 } == deadline
+	result := c.process_timeouts(deadline - 1)!
+	assert c.state == .handshaking, 'the idle timeout closed the connection before its deadline'
+	assert !result.events.any(it.kind == .connection_closed)
+}
+
+// A closing connection becomes closed at its closing deadline, not before
+// (RFC 9000 §10.2).
+fn test_closing_connection_closes_at_its_deadline_and_not_before() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	mut r := PollResult{}
+	c.close_with_error(quic_error_protocol_violation, 'test', false, u64(1000), mut r)
+	assert c.state == .closing
+	deadline := c.closing_deadline or {
+		assert false, 'closing set no closing deadline'
+		return
+	}
+	c.process_timeouts(deadline - 1)!
+	assert c.state == .closing, 'the connection closed before its closing deadline'
+	result := c.process_timeouts(deadline)!
+	assert c.state == .closed, 'a closing connection did not close at its deadline'
+	assert result.events.any(it.kind == .connection_closed)
+}
+
+// process_timeouts retires a connection by closing_deadline only while it is
+// closing or draining. The field is set only on entering those states, so
+// this test sets it by hand to check the state gate on its own.
+fn test_closing_deadline_is_read_only_while_closing_or_draining() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.closing_deadline = u64(500)
+	c.process_timeouts(u64(1000))!
+	assert c.state == .handshaking, 'a handshaking connection was closed by a closing deadline'
+}
+
+// A probe that cannot be built closes the connection, and nothing else is
+// sent in that call: a closing endpoint sends only CONNECTION_CLOSE (RFC
+// 9000 §10.2.1).
+fn test_failed_probe_closes_and_drains_nothing_more() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	deadline := c.compute_next_timeout() or {
+		assert false, 'no PTO for the ClientHello'
+		return
+	}
+	c.pn_spaces.initial.next_send_pn = max_packet_number + 1
+	c.pending_initial_crypto = c.client_hello
+	result := c.process_timeouts(deadline) or {
+		assert false, 'process_timeouts failed after the probe failed: ${err}'
+		return
+	}
+	assert c.state == .closing
+	assert result.outgoing.len == 0
+}
+
+// process_timeouts hands back the next deadline to wait for.
+fn test_process_timeouts_returns_the_next_deadline() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	result := c.process_timeouts(u64(1))!
+	assert result.next_timeout != none, 'no next deadline with the ClientHello in flight'
+}
+
+fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
+	mut retry := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]
+	retry << c.scid
+	retry << u8(scid.len)
+	retry << scid
+	retry << token
+	retry << compute_retry_integrity_tag(c.original_dcid, retry)!
+	return retry
+}
+
+// RFC 9000 §17.2.5.2 and §7.2: a Retry switches the client to the server's
+// new connection ID and token, and RFC 9001 §5.2 rederives the Initial keys
+// from it. A second Retry is ignored.
+fn test_retry_switches_to_the_new_connection_id_and_token() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.initial_received.insert(3)
+	new_scid := [u8(0x51), 0x52, 0x53, 0x54]
+	token := [u8(0x70), 0x71, 0x72, 0x73]
+	c.process_retry(mutation_test_retry(c, new_scid, token)!, u64(10))!
+	assert c.retry_accepted
+	assert c.dcid == new_scid
+	assert c.peer_scid == new_scid
+	assert c.retry_scid or { []u8{} } == new_scid
+	assert c.token == token
+	secrets := derive_initial_secrets(new_scid)!
+	assert c.initial_keys_client == derive_packet_protection_keys(secrets.client)!
+	assert c.initial_keys_server == derive_packet_protection_keys(secrets.server)!
+	assert c.initial_received.is_empty(), 'packets received before the Retry are still recorded'
+	other_scid := [u8(0x61), 0x62, 0x63, 0x64]
+	c.process_retry(mutation_test_retry(c, other_scid, token)!, u64(20))!
+	assert c.dcid == new_scid, 'a second Retry was accepted'
+}
+
+// A Retry whose integrity tag does not verify is discarded (RFC 9000
+// §17.2.5.2).
+fn test_retry_with_a_bad_integrity_tag_is_ignored() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	old_dcid := c.dcid.clone()
+	mut retry := mutation_test_retry(c, [u8(0x51), 0x52, 0x53, 0x54], [u8(0x70)])!
+	retry[retry.len - 1] ^= 0xff
+	c.process_retry(retry, u64(10))!
+	assert !c.retry_accepted
+	assert c.dcid == old_dcid
+}
+
+// HANDSHAKE_DONE confirms the handshake only together with the rest of RFC
+// 9001 §4.1.2's condition; before this client's Finished is sent it does not.
+fn test_handshake_done_before_own_finished_does_not_confirm() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	mut r := PollResult{}
+	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), u64(10), mut r)!
+	assert !c.handshake_completion.is_confirmed()
+	assert c.state == .handshaking
+	assert !r.events.any(it.kind == .handshake_confirmed)
+}
+
+// A repeated HANDSHAKE_DONE does not discard the Handshake space again, so
+// it leaves loss detection as it was.
+fn test_repeated_handshake_done_leaves_loss_detection_alone() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	assert c.handshake_keys_discarded
+	c.loss_detection.pto_count = 3
+	before := c.loss_detection.timer_set_at
+	mut r := PollResult{}
+	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), now + 1000, mut r)!
+	assert c.loss_detection.pto_count == 3, 'a repeated HANDSHAKE_DONE reset pto_count'
+	assert c.loss_detection.timer_set_at == before
+}
+
+// MAX_STREAMS raises the limit of its own direction only, and never lowers
+// it (RFC 9000 §19.11).
+fn test_max_streams_only_raises_its_own_direction() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	bidi := c.peer_max_streams_bidi
+	uni := c.peer_max_streams_uni
+	mut r := PollResult{}
+	c.dispatch_one_rtt_frame(QuicFrame(MaxStreamsFrame{
+		direction:       .unidirectional
+		maximum_streams: uni + 5
+	}), u64(10), mut r)!
+	assert c.peer_max_streams_uni == uni + 5
+	assert c.peer_max_streams_bidi == bidi, 'a unidirectional MAX_STREAMS changed the bidirectional limit'
+	c.dispatch_one_rtt_frame(QuicFrame(MaxStreamsFrame{
+		direction:       .unidirectional
+		maximum_streams: uni + 2
+	}), u64(10), mut r)!
+	assert c.peer_max_streams_uni == uni + 5, 'a smaller unidirectional MAX_STREAMS lowered the limit'
+	c.dispatch_one_rtt_frame(QuicFrame(MaxStreamsFrame{
+		direction:       .bidirectional
+		maximum_streams: bidi + 7
+	}), u64(10), mut r)!
+	c.dispatch_one_rtt_frame(QuicFrame(MaxStreamsFrame{
+		direction:       .bidirectional
+		maximum_streams: bidi + 1
+	}), u64(10), mut r)!
+	assert c.peer_max_streams_bidi == bidi + 7, 'a smaller bidirectional MAX_STREAMS lowered the limit'
+	assert c.peer_max_streams_uni == uni + 5
+}
+
+// At most max_pending_path_responses PATH_RESPONSE echoes wait to be sent.
+fn test_path_challenges_beyond_the_cap_are_dropped() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	mut r := PollResult{}
+	for i in 0 .. max_pending_path_responses + 1 {
+		c.dispatch_one_rtt_frame(QuicFrame(PathChallengeFrame{
+			data: [u8(i), 0, 0, 0, 0, 0, 0, 0]
+		}), u64(10), mut r)!
+	}
+	assert c.pending_path_responses.len == max_pending_path_responses
+}
+
+// RFC 9000 §13.2.4: an acknowledged packet that carried an ACK lets the
+// receiver forget packets up to that ACK's Largest Acknowledged; with
+// several, the largest of them counts, whatever order they were sent in.
+fn test_acknowledged_acks_forget_through_their_largest() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	for pn in u64(0) .. 7 {
+		c.initial_received.insert(pn)
+	}
+	c.pn_spaces.initial.next_send_pn = 3
+	c.loss_detection.on_packet_sent(.initial, 1, 50, false, false, 100)
+	c.loss_detection.note_ack_frame_sent(.initial, 1, 5)
+	c.loss_detection.on_packet_sent(.initial, 2, 50, false, false, 200)
+	c.loss_detection.note_ack_frame_sent(.initial, 2, 3)
+	c.handle_ack_frame(.initial, AckFrame{
+		largest_acknowledged: 2
+		ranges:               [AckRange{
+			smallest: 0
+			largest:  2
+		}]
+	}, u64(1000))
+	assert c.initial_received.floor or { 0 } == 5, 'forgot through ${c.initial_received.floor}, not 5'
+	assert c.initial_received.ranges == [AckRange{
+		smallest: 6
+		largest:  6
+	}]
+}
+
+// An ACK of packets that carried no ACK forgets nothing.
+fn test_acknowledged_packets_without_an_ack_forget_nothing() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.initial_received.insert(0)
+	c.handle_ack_frame(.initial, AckFrame{
+		largest_acknowledged: 0
+		ranges:               [AckRange{
+			smallest: 0
+			largest:  0
+		}]
+	}, u64(1000))
+	assert c.initial_received.floor == none, 'an ACK of the ClientHello forgot received packets'
+	assert c.initial_received.ranges == [AckRange{
+		smallest: 0
+		largest:  0
+	}]
+}
+
+// Discarding the Initial keys drops the space's state (RFC 9001 §4.9.1, RFC
+// 9002 §6.4): nothing more is sent in it.
+fn test_discarding_initial_keys_drops_the_space_state() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.initial_received.insert(0)
+	c.initial_ack_eliciting_pending = true
+	c.pending_initial_crypto = c.client_hello
+	c.discard_initial_keys(u64(10))
+	assert c.pn_spaces.initial.next_send_pn == 0
+	assert !c.initial_ack_eliciting_pending
+	assert c.pending_initial_crypto == none
+	mut r := PollResult{}
+	c.drain_outgoing(u64(20), mut r)!
+	assert r.outgoing.len == 0, 'an Initial packet was sent after the Initial keys were discarded'
+}
+
+// Discarding the Handshake keys drops the space's state (RFC 9001 §4.9.2,
+// RFC 9002 §6.4): nothing more is sent in it.
+fn test_discarding_handshake_keys_drops_the_space_state() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.handshake_keys_client = c.initial_keys_client
+	c.pn_spaces.handshake.next_send_pn = 4
+	c.handshake_received.insert(0)
+	c.handshake_ack_eliciting_pending = true
+	c.pending_handshake_crypto = [u8(1), 2, 3]
+	c.discard_handshake_keys(u64(10))
+	assert c.pn_spaces.handshake.next_send_pn == 0
+	assert !c.handshake_ack_eliciting_pending
+	assert c.pending_handshake_crypto == none
+	mut r := PollResult{}
+	c.drain_outgoing(u64(20), mut r)!
+	assert r.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
+}
+
+// Discarded Handshake keys are no Handshake keys: the anti-deadlock probe
+// goes back to Initial.
+fn test_unvalidated_probe_space_skips_discarded_handshake_keys() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.handshake_keys_client = c.initial_keys_client
+	assert c.unvalidated_probe_space()? == .handshake
+	c.handshake_keys_discarded = true
+	assert c.unvalidated_probe_space()? == .initial
+}
+
+// compute_next_timeout returns the earliest of the deadlines it merges.
+fn test_next_timeout_is_the_earliest_deadline() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	// The ClientHello's PTO with the initial RTT of 333 ms: 333 + 4 * 166.5
+	// ms, before the 60 s idle deadline.
+	c.own_max_idle_timeout_ms = 60_000
+	assert c.compute_next_timeout() or { 0 } == u64(999_000_000)
+	// Draining: the closing deadline is three PTOs away, the 1 ms idle
+	// deadline comes first.
+	c.own_max_idle_timeout_ms = 1
+	c.enter_draining(u64(0))
+	assert c.compute_next_timeout() or { 0 } == u64(1_000_000)
 }
