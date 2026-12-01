@@ -183,10 +183,18 @@ cat >"$work/no-sudo-bin/id" <<'EOF'
 printf '0\n'
 EOF
 chmod +x "$work/no-sudo-bin/id"
-cp "$work/apt/sources.list" "$work/root-container/sources.list"
+# The Ubuntu/musl image still uses legacy focal HTTP entries.
+cat >"$work/root-container/sources.list" <<'EOF'
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu focal main universe
+deb http://archive.ubuntu.com/ubuntu focal-updates main
+deb http://security.ubuntu.com/ubuntu focal-security main
+deb https://deb.nodesource.com/node_14.x focal main
+EOF
+sed -E 's@http://(archive|security)\.ubuntu\.com/@https://\1.ubuntu.com/@g' \
+    "$work/root-container/sources.list" >"$work/root-container.expected"
 V_CI_APT_ROOT="$work/root-container" PATH="$work/no-sudo-bin" \
     "$BASH" "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/root-container.log"
-cmp "$work/apt/sources.list" "$work/root-container/sources.list"
+cmp "$work/root-container.expected" "$work/root-container/sources.list"
 test -f "$work/root-container/apt.conf.d/80-v-ci-network"
 cat >"$work/no-sudo-bin/id" <<'EOF'
 #!/bin/bash
