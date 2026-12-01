@@ -46,6 +46,7 @@ jobs:
             apt-get update -q -y
             apt-get install -q -y make gcc git file coreutils binutils
           run: |
+            set -euo pipefail
             # The checkout belongs to the host runner, not the container's root user.
             # Scope Git's ownership exception to this mounted repository only.
             git config --global --add safe.directory "$(pwd -P)"
@@ -100,7 +101,7 @@ jobs:
             # The previous job spent >78 minutes in the runtime phase of this tiny
             # fixture. Bound only this diagnostic and keep its actual exit status.
             set +e
-            timeout -k 10s 180s "$out/cloexec_test" > "$out/direct.log" 2>&1 &
+            timeout -k 10s 180s env -i PATH=/usr/bin:/bin HOME="$HOME" "$out/cloexec_test" > "$out/direct.log" 2>&1 &
             runner=$!
             sleep 15
             if kill -0 "$runner" 2>/dev/null; then
