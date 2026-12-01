@@ -20,6 +20,31 @@ jobs:
       - uses: ./.github/actions/cache-apt-packages-action
         with:
           profile: full
+      - name: Provision and verify the matching Clang profile toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(clang -dumpversion)
+          major=${version%%.*}
+          [[ "$major" =~ ^[0-9]+$ ]]
+          clang_path=$(readlink -f "$(command -v clang)")
+          sudo apt-get install -y "llvm-$major" "libclang-rt-$major-dev"
+          llvm_bin="/usr/lib/llvm-$major/bin"
+          test -x "$llvm_bin/llvm-profdata"
+          export PATH="$llvm_bin:$PATH"
+          test "$(readlink -f "$(command -v clang)")" = "$clang_path"
+          clang --version
+          llvm-profdata --version | grep -E "LLVM version ${major}\\."
+          # Exercise the same profile format and flags used by v self.
+          probe=$(mktemp -d "$RUNNER_TEMP/nested-cinit-pgo.XXXXXX")
+          mkdir "$probe/profile"
+          printf '%s\n' 'int main(void) { volatile int n = 1; return n - 1; }' > "$probe/probe.c"
+          clang -O2 "-fprofile-generate=$probe/profile" -fprofile-update=atomic "$probe/probe.c" -o "$probe/gen"
+          "$probe/gen"
+          llvm-profdata merge -output="$probe/test.profdata" "$probe/profile"
+          clang -O2 "-fprofile-use=$probe/test.profdata" "$probe/probe.c" -o "$probe/use"
+          "$probe/use"
+          echo "$llvm_bin" >> "$GITHUB_PATH"
       - name: Build matched production compilers and freeze source fixture
         shell: bash
         run: |
@@ -57,6 +82,10 @@ jobs:
             fi
             cp "$RUNNER_TEMP/nested-cinit-seed-v" ./v
             env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS SOURCE_DATE_EPOCH=0 ./v -prod -cc clang self 2>&1 | tee "$out/$role-build.log"
+            if grep -F "PGO self-build failed; falling back" "$out/$role-build.log"; then
+              echo "Matched PGO build did not complete for $role" >&2
+              exit 1
+            fi
             ./v version | tee "$out/$role.version"
             git diff --exit-code -- .
             cp ./v "$out/$role-v"
