@@ -409,10 +409,10 @@ MemorySanitizer jobs start with the shared Linux compiler from the same run.
 The setup action's `bootstrap-fallback` option uses `make BOOTSTRAP_STAGES=2` when
 that artifact is unavailable. A single job builds the instrumented compiler and
 publishes it with a checksum for the four compiler test shards and the examples job.
-The compiler test shards use two workers each and the examples job uses four. The
+The compiler test shards use three workers each and the examples job uses four. The
 strict C build runs independently of the instrumented compiler build.
 
-The `memory-clang` self tests split the full `vlib` suite across four runners, with two workers
+The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. Each shard builds the instrumented dependencies, and shard zero runs the strict C
 build. The pinned libpq build instruments its bundled support objects so that writes by
 `PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private

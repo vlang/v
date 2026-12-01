@@ -95,10 +95,11 @@ jobs:
       VTEST_FAIL_FAST: '1'
       SANITIZER_GITHUB_JOB: sanitize-${{ matrix.name }}
       VFLAGS: ${{ matrix.vflags }}
-      # Use two test workers on the four-CPU runners, in shards and in the
-      # suites that run whole: one worker kept them at 3-4 hours. Keep
-      # headroom for instrumented builds and tests that spawn compilers.
-      VJOBS: '2'
+      # Use three test workers on the four-CPU runners, in shards and in the
+      # suites that run whole: one worker kept them at 3-4 hours. A worker needs
+      # up to 4.5 GB of their 16 GB, when it builds the whole compiler with
+      # instrumentation, so four could run out of memory.
+      VJOBS: '3'
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard || 0 }}
       VTEST_SELF_SHARD_COUNT: ${{ matrix.shard_count || 1 }}
       UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
@@ -350,7 +351,7 @@ jobs:
     env:
       SANITIZER_GITHUB_JOB: sanitize-memory-clang
       VFLAGS: *msan_compiler_vflags
-      VJOBS: '2'
+      VJOBS: '3'
       VTEST_FAIL_FAST: '1'
       VNATIVE_SKIP_LIBC_VV: 1
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3

@@ -381,7 +381,7 @@ def check_sanitizer_shards(workflow):
         require(f"\n    {part}: &{anchor}" in lane, f"missing sanitizer {part}")
         require(field(undefined, part, 4) == f"*{anchor}", f"UBSan suites must have the {part} of the others")
     require(field(lane, "fail-fast", 6) == "false", "sanitizers must run every shard")
-    require(field(lane, "VJOBS", 6) == "'2'", "sanitizer suites use two workers per runner")
+    require(field(lane, "VJOBS", 6) == "'3'", "sanitizer suites use three workers per runner")
     require(field(lane, "SANITIZER_GITHUB_JOB", 6) == "sanitize-${{ matrix.name }}", "sanitizer identity changed")
     require(field(lane, "VTEST_SELF_SHARD_INDEX", 6) == "${{ matrix.shard || 0 }}", "sanitizer shard index")
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "${{ matrix.shard_count || 1 }}", "sanitizer shard count")
@@ -492,7 +492,7 @@ def check_msan_compiler(workflow):
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples"], "MSan needs each shard and examples")
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
-    require(field(consumers, "VJOBS", 6) == "'2'", "MSan test workers per shard")
+    require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
     build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v"
     command_step(producer, build)
