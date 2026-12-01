@@ -109,6 +109,18 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/ci_master.yml", portability)
         self.assertIn("portability: true", portability)
 
+    def test_status_reporting_runs_outside_the_master_lane_queues(self):
+        source = gate.STATUS_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [master]\n", source)
+        self.assertIn(
+            "    workflows: [CI master, CI master portability]\n"
+            "    branches: [master]\n"
+            "    types: [in_progress, completed]\n",
+            source,
+        )
+        self.assertNotIn("\nconcurrency:", source)
+        self.assertIn("    runs-on: ubuntu-24.04\n", source)
+
     def test_linux_lane_never_selects_a_suite_with_other_platform_runners(self):
         jobs = self.caller_jobs()
         for name, entry in self.entries.items():

@@ -29,6 +29,11 @@ delay the portability lane while Linux continues on later commits. Within the
 portability run, a failed bootstrap group fails the run and the suites that
 depend on that group. Other groups can finish their tests.
 
+`ci_master_status.yml` creates a commit check on each master push while the
+suite lanes wait in their queues. Its reporting job publishes the
+`Master CI suites` commit status and refreshes it when either lane completes.
+The status stays pending until both lanes finish and succeeds when both pass.
+
 Existing suites are called as reusable workflows via `workflow_call`, with
 eight small, formerly standalone checks inlined in the caller to respect
 GitHub Actions' 50-unique-reusable-workflow limit. Original ordered path
@@ -36,8 +41,9 @@ filters and lane assignments live in `ci_gate_filters/*.json`. Each lane selects
 changes since its last finished ancestor run that passed its bootstrap and VC
 gates, including changes from intervening pushes whose gates did not succeed.
 An unavailable diff runs every suite in the lane.
-The gate validator rejects newly added direct-push workflows that would
-bypass this dependency.
+The gate validator rejects newly added direct-push suites that would bypass
+this dependency. The independent status reporter only reads workflow results
+and publishes the commit status.
 
 When adding or changing a master-push suite, update the caller and path
 manifest together. Scheduled, manually dispatched and pull-request workflows
