@@ -594,6 +594,7 @@ mut:
 	// lock_waits counts the objects that another process was building when they were needed.
 	lock_waits          int
 	temporary_objects   []string
+	vroot               string // the folder of V, whose folders of headers have a canonical order
 	compiler_versions   map[string]string
 	compiler_answers    map[string]os.Result // of `--version`, by the path of the compiler
 	tinycc_compilers    map[string]bool      // whether each compiler is TinyCC, which is asked of it
@@ -789,6 +790,7 @@ fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, pla
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
 			compiler_versions: known.compiler_versions.clone()
+			vroot:             known.vroot
 			compiler_answers:  known.compiler_answers.clone()
 			tinycc_compilers:  known.tinycc_compilers.clone()
 			file_signatures:   known.file_signatures.clone()
@@ -865,9 +867,15 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	// Test sessions can remove their aliases to this shared cache while another
 	// build is linking. Persist the underlying object paths in both manifests.
+	// Programs that import the same modules in another order share the objects.
 	compile_plan := CObjectFlagPlan{
 		...object_flag_plan
-		cache_dir: os.real_path(cache_dir)
+		cache_dir:    os.real_path(cache_dir)
+		common_flags: if stats.vroot.len > 0 {
+			canonical_c_object_flags(object_flag_plan.common_flags, stats.vroot)
+		} else {
+			object_flag_plan.common_flags
+		}
 	}
 	mut prepared := []string{}
 	mut active_language := ''
@@ -905,7 +913,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 		}
 		if c_flag_is_object_file(clean) {
 			stats.requests++
-			misses_before := stats.misses
+			scans_before := stats.dependency_scans
 			lock_waits_before := stats.lock_waits
 			adjacent_language := if !os.exists(clean) {
 				if source_file := c_source_from_object_file(clean) {
@@ -927,7 +935,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 					uncached_dir, mut stats)!
 			}
 			if !prebuilt
-				&& (stats.misses > misses_before || stats.lock_waits > lock_waits_before) {
+				&& (stats.dependency_scans > scans_before || stats.lock_waits > lock_waits_before) {
 				// The cache is cold (it lacked the object, or another process was building it):
 				// build the other objects now, several at a time.
 				prebuilt = true
@@ -2092,6 +2100,11 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	}
 	if cached_obj := valid_c_object_manifest_refreshed(manifest_path, waited, mut stats) {
 		return cached_obj
+	}
+	if shared_obj := share_preprocessed_c_object(cache_dir, obj_path, source_file, compiler, args,
+		target, manifest_path, mut stats)
+	{
+		return shared_obj
 	}
 	stats.dependency_scans++
 	dependencies := c_object_dependencies_memo(compiler, args, source_file, '', mut stats.real_paths)
@@ -9752,7 +9765,7 @@ $if !skip_fastc ? {
 		mut flags := environment_flags.clone()
 		flags << source_flags
 		flags << user_flags
-		mut object_stats := CObjectCacheStats{}
+		mut object_stats := CObjectCacheStats{ vroot: prefs.vroot }
 		native_target_args := if sdk_root != '' { ['-isysroot', sdk_root] } else { []string{} }
 		wrapv_flag := c_wrapv_flag(prefs.normalized_target_os())
 		mut optimization_flags := [if prefs.is_prod { '-O2' } else { '-O0' }]
@@ -15224,7 +15237,7 @@ pub fn run(args []string) {
 					eprintln(err.msg())
 					exit(1)
 				}
-				mut native_object_stats := CObjectCacheStats{}
+				mut native_object_stats := CObjectCacheStats{ vroot: prefs.vroot }
 				native_link_flags = prepare_c_flags_for_link(native_link_flags,
 					environment_c_flags, []string{}, amd64_object_optimization_flags, c99, no_std,
 					'', target_args, prefs.target, linker, false, os.vtmp_dir(),
@@ -16087,6 +16100,7 @@ pub fn run(args []string) {
 				early_dumped_flags << resolved_c_flags
 				write_v3_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
 			}
+			c_object_cache_stats.vroot = prefs.vroot
 			resolved_c_flags = prepare_c_flags_for_link(generated_c_flags, environment_c_flags,
 				primary_object_compiler_flags, object_optimization_flags, prefs.c99, no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,
