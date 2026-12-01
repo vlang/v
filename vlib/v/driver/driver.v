@@ -14013,7 +14013,7 @@ pub fn run(args []string) {
 				restart_v3_after_cache_invalidation('')
 			}
 			if !cgen_cache_hit && !generic_cache_hit && !incremental_cache_hit
-				&& prepare_early_cache_objects(mut cache_state, a, &pre_tc, '${c_compiler}\n${is_prod} ${is_shared}\n${c_object_compile_flags(cache_c_flags).filter(!c_flag_is_object_file(it)).join('\n')}') {
+				&& prepare_early_cache_objects(mut cache_state, a, &pre_tc, '${c_compiler}\n${is_prod} ${is_shared}\n${canonical_c_object_flags(c_object_compile_flags(cache_c_flags).filter(!c_flag_is_object_file(it)), prefs.vroot).join('\n')}') {
 				restart_v3_after_cache_invalidation('')
 			}
 		}
@@ -16140,6 +16140,9 @@ pub fn run(args []string) {
 		} else {
 			resolved_c_flags
 		})
+		if cache_state.manager.enabled {
+			cached_object_c_flags = canonical_c_object_flags(cached_object_c_flags, prefs.vroot)
+		}
 		if tcc_dylib {
 			// The C compiler rejects time-sensitive inputs before publishing cached
 			// objects. V never opens headers to search for these macros.

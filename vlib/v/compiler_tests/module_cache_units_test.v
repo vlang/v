@@ -1,5 +1,5 @@
 import os
-import v.compiler_tests.module_cache_fixture { begin_module_cache_tests, changed_module_cache_objects, compile_module_cache_project, end_module_cache_tests, module_cache_artifact, module_cache_compiler, module_cache_object_hashes, run_module_cache_binary, write_module_cache_file }
+import v.compiler_tests.module_cache_fixture { begin_module_cache_tests, changed_module_cache_objects, compile_module_cache_project, create_module_cache_shipped_project, end_module_cache_tests, module_cache_artifact, module_cache_compiler, module_cache_object_hashes, run_module_cache_binary, write_module_cache_file }
 import v.flat
 import v.modulecache
 import v.types
@@ -1074,4 +1074,57 @@ fn main() {
 		outputs << run_module_cache_binary(output)
 	}
 	assert outputs == ['1', 'true\n2', 'true\n3', '4']
+}
+
+// The C flags of a program are in the order in which it imports its modules. That must not give
+// its modules other objects.
+fn test_the_order_of_imports_does_not_change_the_objects_of_modules() {
+	v3_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v3_module_cache_flag_order_${os.getpid()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for name in ['first', 'second'] {
+		write_module_cache_file(root, '${name}_headers/${name}.h', '#define ${name}_value VALUE_OF_${name}\n')
+		write_module_cache_file(root, '${name}/${name}.c.v', 'module ${name}
+
+#flag -I @DIR/../${name}_headers
+#flag -D VALUE_OF_${name}=${name.len}
+
+pub fn name() string {
+	return "${name}"
+}
+')
+	}
+	write_module_cache_file(root, 'plain/plain.v', 'module plain
+
+pub fn twice(n int) int {
+	return n * 2
+}
+')
+	mut outputs := []string{}
+	mut objects := [][]string{}
+	cache_dir := os.join_path(root, 'cache')
+	for i, imports in [['first', 'second'], ['second', 'first']] {
+		write_module_cache_file(root, 'main${i}.v', 'module main
+
+import ${imports[0]}
+import ${imports[1]}
+import plain
+
+fn main() {
+	println(first.name() + second.name() + plain.twice(${i + 1}).str())
+}
+')
+		output := os.join_path(root, 'output${i}')
+		built := os.exec(['env', 'V3CACHE=' + cache_dir, 'V3_CACHE_TRACE=1', v3_bin, '-cc', 'cc',
+			'-path', '${root}|@vlib|@vmodules', '-o', output, os.join_path(root, 'main${i}.v')])
+		assert built.exit_code == 0, built.output
+		assert i == 0 || !built.output.contains('object miss'), built.output
+		outputs << run_module_cache_binary(output)
+		objects << module_object_names(cache_dir, 'plain')
+	}
+	assert outputs == ['firstsecond2', 'firstsecond4']
+	assert objects[0].len == 1
+	assert objects[1] == objects[0]
 }
