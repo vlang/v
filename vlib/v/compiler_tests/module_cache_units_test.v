@@ -1013,3 +1013,65 @@ fn main() {
 	assert objects[0].len > 0
 	assert objects[1] == objects[0]
 }
+
+// Other implementers of an interface can need another object of a module that uses it. A build
+// knows those after its check, and starts over then, before it generates the C of the program.
+fn test_builds_start_over_for_a_missing_object_before_they_generate_c() {
+	v3_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v3_module_cache_early_misses_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_module_cache_file(root, 'checks/checks.v', 'module checks
+
+pub fn positive(n int) !int {
+	if n < 0 {
+		return error("negative")
+	}
+	return n
+}
+')
+	plain := 'module main
+
+import checks
+
+fn main() {
+	println(checks.positive(1) or { panic(err) })
+}
+'
+	with_error := 'module main
+
+import checks
+
+struct Refused {
+	Error
+}
+
+fn refuse() ! {
+	return Refused{}
+}
+
+fn main() {
+	refuse() or { println(err is Refused) }
+	println(checks.positive(2) or { panic(err) })
+}
+'
+	early := 'no build with these C compilation flags and interface implementations'
+	late := 'no object for these C compilation flags and interface implementations'
+	mut outputs := []string{}
+	for i, source in [plain, with_error, with_error.replace('positive(2)', 'positive(3)'),
+		plain.replace('positive(1)', 'positive(4)')] {
+		main_file := os.join_path(root, 'program_${i}', 'main.v')
+		write_module_cache_file(root, 'program_${i}/main.v', source)
+		write_module_cache_file(root, 'program_${i}/v.mod', "Module { name: 'program' }\n")
+		output := os.join_path(root, 'output_${i}')
+		built := os.exec(['env', 'V3CACHE=' + os.join_path(root, 'cache'), 'V3_CACHE_TRACE=1',
+			v3_bin, '-cc', 'cc', '-path', '${root}|@vlib|@vmodules', '-o', output, main_file])
+		assert built.exit_code == 0, built.output
+		assert built.output.contains('module=checks reason=${early}') == (i == 1), '${i}: ${built.output}'
+		assert !built.output.contains(late), '${i}: ${built.output}'
+		outputs << run_module_cache_binary(output)
+	}
+	assert outputs == ['1', 'true\n2', 'true\n3', '4']
+}

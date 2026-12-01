@@ -157,6 +157,7 @@ const v3_vvmrc_stop_paths = ['.git', '.hg', '.svn', '.v.mod.stop']
 const v3_crun_build_identity_env = 'V3_CRUN_BUILD_IDENTITY'
 const v3_internal_restart_env = 'V3_INTERNAL_RESTART'
 const v3_internal_cache_force_source_env = 'V3_INTERNAL_CACHE_FORCE_SOURCE'
+const v3_internal_cache_early_program_env = 'V3_INTERNAL_CACHE_EARLY_PROGRAM'
 const v3_internal_parser_diagnostics_printed_flag = '-v3-internal-parser-diagnostics-printed'
 const v3_internal_force_cache_source_flag = '-v3-internal-force-cache-source'
 const v3_internal_tcc_dylib_flag = '-v3-internal-tcc-dylib'
@@ -259,6 +260,11 @@ mut:
 	objects                   map[string]string
 	headers                   map[string]string
 	import_resolutions        V3ImportResolutions
+	// What is known of the module objects before the C of the program is generated, see
+	// find_early_cache_object_misses.
+	early_object_base string
+	early_program     string
+	early_scopes      V3InterfaceScopes
 }
 
 struct V3ParseTiming {
@@ -14006,6 +14012,10 @@ pub fn run(args []string) {
 			if invalidate_changed_cache_dependents(mut cache_state, a) {
 				restart_v3_after_cache_invalidation('')
 			}
+			if !cgen_cache_hit && !generic_cache_hit && !incremental_cache_hit
+				&& prepare_early_cache_objects(mut cache_state, a, &pre_tc, '${c_compiler}\n${is_prod} ${is_shared}\n${c_object_compile_flags(cache_c_flags).filter(!c_flag_is_object_file(it)).join('\n')}') {
+				restart_v3_after_cache_invalidation('')
+			}
 		}
 		// Ownership analysis only exists in `-d ownership` builds and runs
 		// interleaved inside check; report its accumulated time as a dedicated
@@ -16532,6 +16542,7 @@ pub fn run(args []string) {
 						cleanup_c_build_dir(cc_dir)
 						exit(1)
 					}
+					write_early_cache_program(&cache_state)
 				}
 				os.write_file(cc_src, prepared_cache.main_source) or {
 					eprintln('error writing cached main source ${cc_src}: ${err.msg()}')
@@ -18364,6 +18375,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		state.manager.write_stamp('builtin', state.bundle_sources, bundle_dependencies, bundle_signature)!
 		state.manager.write_object_alias('builtin', state.bundle_sources, v3_cached_object_alias_signature(object_base,
 			scopes, state, bundle_roots, common_visible), bundle_content)!
+		write_early_cache_object_alias(state, 'builtin', state.bundle_sources, bundle_roots, common_visible,
+			bundle_content)!
 		object_paths['builtin'] = entry.object
 		state.bundle_valid = true
 		if !bundle_is_compiled {
@@ -18441,6 +18454,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 		state.manager.write_stamp(module_name, source_files, dependencies, module_signature)!
 		state.manager.write_object_alias(module_name, source_files, v3_cached_object_alias_signature(object_base,
 			scopes, state, [module_name], common_visible), module_content)!
+		write_early_cache_object_alias(state, module_name, source_files, [module_name], common_visible,
+			module_content)!
 		object_paths[module_name] = entry.object
 		if !module_is_compiled {
 			newly_cached_modules[module_name] = true
@@ -20560,6 +20575,95 @@ fn resolve_flag_specific_cache_objects(mut state V3ModuleCacheState, a &flat.Fla
 		}
 	}
 	return missing
+}
+
+// find_early_cache_object_misses reports whether this build certainly has to start over for the
+// object of a module that it read from its header. resolve_flag_specific_cache_objects decides
+// that, but only with the C of the program at hand, and the build has generated that for nothing
+// then. The flags and the implementers of a program are known after its check, so a build records
+// its objects under those too (see write_early_cache_object_alias), and an object that no build
+// has recorded for the flags and the implementers of this one can not be there.
+fn find_early_cache_object_misses(mut state V3ModuleCacheState, a &flat.FlatAst) bool {
+	common := cache_common_visible_modules(state, a)
+	mut missing := false
+	for object_name in state.objects.keys() {
+		roots := if object_name == 'builtin' {
+			cache_builtin_bundle_roots(state, a)
+		} else {
+			[object_name]
+		}
+		source_files := if object_name == 'builtin' {
+			state.bundle_sources
+		} else {
+			state.module_sources[object_name] or { continue }
+		}
+		signature := v3_early_cached_object_alias_signature(state, roots, common)
+		if _ := state.manager.object_alias(object_name, source_files, signature) {
+			continue
+		}
+		if os.getenv('V3_CACHE_TRACE') != '' {
+			eprintln('  V3 module cache object miss: module=${object_name} reason=no build with these C compilation flags and interface implementations')
+		}
+		force_v3_cache_object_sources(object_name)
+		missing = true
+	}
+	return missing
+}
+
+// prepare_early_cache_objects takes down what is known of the objects of the program after its
+// check, and reports whether the build has to start over, see find_early_cache_object_misses.
+// A program like one that was built before has all of its objects, and costs no more than a
+// digest. An object can be recorded by the build that starts over only under what that one knows,
+// so it also records the program that it started over for, which then is known in any case.
+fn prepare_early_cache_objects(mut state V3ModuleCacheState, a &flat.FlatAst, tc &types.TypeChecker, object_base string) bool {
+	state.early_object_base = object_base
+	mut names := state.objects.keys()
+	mut reads_sources := false
+	for name, parsed in state.parsed_from_source {
+		if parsed {
+			reads_sources = true
+			if name !in state.objects {
+				names << name
+			}
+		}
+	}
+	names.sort()
+	state.early_program = 'program ' +
+		sha256.hexhash('${object_base}\n${tc.early_interface_impl_digest()}\n${names.join(',')}')
+	known := state.manager.object_alias('builtin', state.bundle_sources, state.early_program) or { '' }
+	if known != '' && !reads_sources {
+		state.early_program = ''
+		return false
+	}
+	state.early_scopes = parse_v3_interface_scopes(tc.early_interface_impl_set_signature())
+	if known != '' || !find_early_cache_object_misses(mut state, a) {
+		return false
+	}
+	os.setenv(v3_internal_cache_early_program_env, state.early_program, true)
+	return true
+}
+
+// write_early_cache_object_alias records the object of a module under what
+// find_early_cache_object_misses knows of it.
+fn write_early_cache_object_alias(state &V3ModuleCacheState, name string, source_files []string, roots []string, common []string, content_key string) ! {
+	if state.early_program != '' {
+		state.manager.write_object_alias(name, source_files, v3_early_cached_object_alias_signature(state,
+			roots, common), content_key)!
+	}
+}
+
+// write_early_cache_program records that the objects of the program are there.
+fn write_early_cache_program(state &V3ModuleCacheState) {
+	for program in [state.early_program, os.getenv(v3_internal_cache_early_program_env)] {
+		if program != '' {
+			state.manager.write_object_alias('builtin', state.bundle_sources, program, 'known') or {}
+		}
+	}
+}
+
+fn v3_early_cached_object_alias_signature(state &V3ModuleCacheState, roots []string, common []string) string {
+	return 'early\n' +
+		v3_cached_object_alias_signature(state.early_object_base, &state.early_scopes, state, roots, common)
 }
 
 // force_v3_cache_object_sources reparses only the objects whose configuration
