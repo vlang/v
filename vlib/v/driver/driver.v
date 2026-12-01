@@ -3207,6 +3207,44 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 	return false
 }
 
+// compiler_pool_modules are the modules of the compiler that import `v.workers`, directly or
+// not. The native interface of that module has no place in the objects of a module cache.
+const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
+	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
+	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.mir', 'v.modulecache',
+	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.workers']
+
+// inputs_use_compiler_pool reports whether one of the files `inputs` of the V source tree is a
+// part of one of the compiler_pool_modules, or imports one. Without this the build finds only
+// after parsing all of them that it can not use the module cache, and starts over.
+fn inputs_use_compiler_pool(inputs []string) bool {
+	for input in inputs {
+		path := os.real_path(input).replace('\\', '/')
+		if !path.ends_with('.v') || (!path.contains('/vlib/v/') && !path.contains('/cmd/')) {
+			continue
+		}
+		source := os.read_file(path) or { continue }
+		for line in source.split_into_lines() {
+			// An import can be in a `$if`.
+			if line.trim_left('\t').starts_with('import v.') {
+				name := line.all_after('import ').all_before(' ').all_before('{').trim_space()
+				if name in compiler_pool_modules {
+					return true
+				}
+			} else if line.starts_with('module ') && line != 'module main' {
+				dir := os.dir(path).all_after_last('/vlib/').replace('/', '.')
+				if dir in compiler_pool_modules && dir.all_after_last('.') == line['module '.len..].trim_space() {
+					return true
+				}
+			} else if line.starts_with('fn ') {
+				// Imports come before the first function.
+				break
+			}
+		}
+	}
+	return false
+}
+
 fn input_is_legacy_diagnostic_fixture(input_file string) bool {
 	resolved := os.real_path(input_file)
 	normalized := resolved.replace('\\', '/')
@@ -11309,6 +11347,10 @@ pub fn run(args []string) {
 		|| is_v3_test_file(input_file, backend, target)) {
 		// Test timing needs instrumented bodies. Ordinary C builds can keep their
 		// module cache, including the native-code bridge used by macOS TCC.
+		no_cache = true
+	}
+	if !no_cache && backend == 'c' && inputs_use_compiler_pool([input_file, ...extra_test_inputs]) {
+		trace_v3_cache_fallback('modules of the compiler are not cached')
 		no_cache = true
 	}
 	if backend == 'amd64' && (target.os != 'linux' || target.arch != 'amd64') {
