@@ -35,6 +35,8 @@ const test_moduli = [
 	make_test_modulus('13072341731781637478543110202182709643196526891726746125798087730494475533760525940644433783483689624697551241382508919700393467667516668276328127648845601'),
 ]!
 
+// The product of a digit and its inverse wraps on purpose; only its low digit_bits bits count.
+@[ignore_overflow]
 fn test_mod_inv_digit() {
 	for d in [u64(1), 3, 5, 7, 9, 12345, 987654321, max_digit] {
 		assert (d * mod_inv_digit(d)) & max_digit == 1, 'inverse of ${d}'
