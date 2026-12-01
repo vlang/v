@@ -45,8 +45,8 @@ jobs:
           test -x "$llvm_bin/llvm-profdata"
           export PATH="$llvm_bin:$PATH"
           test "$(readlink -f "$(command -v clang)")" = "$clang_path"
-          clang --version
-          llvm-profdata --version | grep -E "LLVM version ${major}\\."
+          clang --version | tee "$out/profile-clang-version.log"
+          llvm-profdata merge --version | tee "$out/profile-llvm-version.log" | grep -E "LLVM version ${major}\\."
           # Exercise the same profile format and flags used by v self.
           probe=$(mktemp -d "$RUNNER_TEMP/nested-cinit-pgo.XXXXXX")
           mkdir "$probe/profile"
@@ -82,7 +82,7 @@ jobs:
             lscpu
             clang --version
             gcc --version
-            llvm-profdata --version
+            llvm-profdata merge --version
             printf 'BASE=%s\nCANDIDATE=%s\nSOURCE_DATE_EPOCH=%s\n' "$BASE" "$CANDIDATE" "$SOURCE_DATE_EPOCH"
             printf 'build command: env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS SOURCE_DATE_EPOCH=0 ./v -prod -cc clang self\n'
             git -C thirdparty/tcc rev-parse HEAD
@@ -94,7 +94,7 @@ jobs:
             fi
             cp "$RUNNER_TEMP/nested-cinit-seed-v" ./v
             env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS SOURCE_DATE_EPOCH=0 ./v -prod -cc clang self 2>&1 | tee "$out/$role-build.log"
-            if grep -F "PGO self-build failed; falling back" "$out/$role-build.log"; then
+            if grep -E "PGO (self-build failed; falling back|disabled|step failed)" "$out/$role-build.log"; then
               echo "Matched PGO build did not complete for $role" >&2
               exit 1
             fi
