@@ -20876,10 +20876,10 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 	return name_id in g.tc.enum_names
 }
 
-// allows_photon_spawns keeps panic frames and scoped allocators on their owning
-// stack. Both are tracked per OS thread, while Photon switches stacks on that thread.
+// allows_coroutine_spawns keeps panic frames and scoped allocators on their owning
+// stack. Both are tracked per OS thread, while coroutines switch stacks on that thread.
 @[inline]
-fn (g &FlatGen) allows_photon_spawns() bool {
+fn (g &FlatGen) allows_coroutine_spawns() bool {
 	return !g.uses_recover && 'is_coroutine' in g.compile_defines
 		&& 'builtin_arena' !in g.compile_defines && 'prealloc' !in g.compile_defines
 }
@@ -21050,11 +21050,11 @@ fn (mut g FlatGen) preamble() {
 		}
 	}
 	g.thread_signal_stack_runtime()
-	if g.allows_photon_spawns() {
-		g.writeln('bool __v_photon_active(void);')
-		g.writeln('bool __v_photon_try_spawn(__v_thread_start_fn start, void* arg);')
+	if g.allows_coroutine_spawns() {
+		g.writeln('bool __v_coroutine_active(void);')
+		g.writeln('bool __v_coroutine_try_spawn(__v_thread_start_fn start, void* arg);')
 		g.writeln('static inline __v_thread __v_coroutine_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
-		g.writeln('	if (!__v_photon_try_spawn(start, arg)) return __v_thread_spawn_detached(start, arg, cleanup);')
+		g.writeln('	if (!__v_coroutine_try_spawn(start, arg)) return __v_thread_spawn_detached(start, arg, cleanup);')
 		g.writeln('	return (__v_thread){0};')
 		g.writeln('}')
 	}
@@ -21596,9 +21596,9 @@ fn (mut g FlatGen) thread_signal_stack_runtime() {
 		return
 	}
 	g.emit_c_runtime_declarations(['v_thread_signal_stack_enter', 'v_thread_signal_stack_leave'])
-	if g.allows_photon_spawns() {
+	if g.allows_coroutine_spawns() {
 		// A coroutine shares its native thread's signal stack.
-		g.writeln('#define __v_thread_signal_stack_enter(stack_top) (__v_photon_active() ? NULL : v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE))')
+		g.writeln('#define __v_thread_signal_stack_enter(stack_top) (__v_coroutine_active() ? NULL : v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE))')
 	} else {
 		g.writeln('#define __v_thread_signal_stack_enter(stack_top) v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE)')
 	}

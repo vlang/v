@@ -2,33 +2,9 @@ module main
 
 import os
 
-// Use a deferred queue so this test exercises the wrapper ABI without requiring
-// Photon to be installed in CI.
-const photon_stub = '
-#include <stdlib.h>
-typedef void* (*start_fn)(void*);
-static struct { start_fn start; void* arg; } queued[32];
-static int head;
-static int tail;
-
-int photon_init_default(void) { return 0; }
-void photon_set_log_output_null(void) {}
-void photon_thread_create(start_fn start, void* arg) {
-	if (tail >= 32) abort();
-	queued[tail].start = start;
-	queued[tail++].arg = arg;
-}
-void photon_sleep_ms(int ms) {
-	(void)ms;
-	while (head < tail) {
-		int i = head++;
-		queued[i].start(queued[i].arg);
-	}
-}
-'
-
 const coroutine_program = '
 import coroutines as co
+import goroutines
 import time
 
 struct Job {
@@ -51,12 +27,29 @@ fn thread_id() u64 {
 	return v_gettid()
 }
 
+fn delayed(done chan int) {
+	co.sleep(5 * time.millisecond)
+	done <- 3
+}
+
 fn send_native_id(done chan u64) {
 	done <- thread_id()
 }
 
 fn native_go(done chan u64) {
 	go send_native_id(done)
+}
+
+fn receive_from_thread(input &goroutines.Chan, done chan int) {
+	mut value := 0
+	received, ok := goroutines.chan_recv(input, &value, true)
+	assert received && ok
+	done <- value
+}
+
+fn send_to_coroutine(input &goroutines.Chan) {
+	value := 99
+	assert goroutines.chan_send(input, &value, true)
 }
 
 fn main() {
@@ -66,10 +59,19 @@ fn main() {
 	go start_nested(done)
 	_ = go Job{done: done}.send(7)
 	assert done.len == 0
-	co.sleep(time.millisecond)
+	co.sleep(0)
+	co.sleep(0)
 	assert done.len == 2
 	assert <-done == 7
 	assert <-done == 42
+
+	go delayed(done)
+	co.sleep(0)
+	assert done.len == 0
+	co.sleep(20 * time.millisecond)
+	co.sleep(0)
+	assert done.len == 1
+	assert <-done == 3
 
 	joinable := go thread_id()
 	assert joinable.wait() != owner
@@ -77,6 +79,16 @@ fn main() {
 	parent := spawn native_go(native_done)
 	parent.wait()
 	assert <-native_done != owner
+
+	input := goroutines.chan_make(int(sizeof(int)), 0)
+	go receive_from_thread(input, done)
+	co.sleep(0)
+	assert done.len == 0
+	worker := spawn send_to_coroutine(input)
+	worker.wait()
+	co.sleep(0)
+	assert done.len == 1
+	assert <-done == 99
 }
 '
 
@@ -128,40 +140,33 @@ fn main() {
 }
 '
 
-fn test_detached_go_uses_photon_when_thread_local_state_allows_it() ! {
+fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 	$if macos || linux {
-		dir := os.join_path(os.vtmp_dir(), 'photon_coroutines_${os.getpid()}')
+		dir := os.join_path(os.vtmp_dir(), 'native_coroutines_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
-		library_source := os.join_path(dir, 'photon.c')
-		library := os.join_path(dir, 'photon.so')
 		program := os.join_path(dir, 'main.v')
-		os.write_file(library_source, photon_stub)!
 		os.write_file(program, coroutine_program)!
-		built := os.exec(['cc', '-shared', '-fPIC', '-o', library, library_source])
-		assert built.exit_code == 0, built.output
-		run := os.exec(['env', 'V_PHOTON_LIBRARY=${library}', @VEXE, '-cc', 'cc', '-use-coroutines',
-			'run', program])
+		args := [@VEXE, '-cc', 'cc', '-use-coroutines', 'run', program]
+		run := os.exec(args)
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'ran no-arg coroutine', run.output
 
 		os.write_file(program, coroutine_recover_program)!
-		panic_run := os.exec(['env', 'V_PHOTON_LIBRARY=${library}', @VEXE, '-cc', 'cc',
-			'-use-coroutines', 'run', program])
+		panic_run := os.exec(args)
 		assert panic_run.exit_code != 0, panic_run.output
 		assert panic_run.output.contains('V panic: detached worker panic'), panic_run.output
 		assert !panic_run.output.contains('scheduler recovered'), panic_run.output
 
 		os.write_file(program, coroutine_arena_program)!
-		arena_run := os.exec(['env', 'V_PHOTON_LIBRARY=${library}', @VEXE, '-cc', 'cc',
-			'-use-coroutines', 'run', program])
+		arena_run := os.exec(args)
 		assert arena_run.exit_code == 0, arena_run.output
 	}
 }
 
 fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 	$if macos || linux {
-		dir := os.join_path(os.vtmp_dir(), 'photon_codegen_${os.getpid()}')
+		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_codegen_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
@@ -170,7 +175,8 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		built := os.exec([@VEXE, '-use-coroutines', '-o', generated, program])
 		assert built.exit_code == 0, built.output
 		code := os.read_file(generated)!
-		assert code.contains('coroutines__init();')
+		assert code.contains('goroutines__init();')
+		assert code.contains('__v_coroutine_try_spawn(')
 		assert code.contains('__v_coroutine_spawn(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 		assert code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 

@@ -5,12 +5,14 @@ module coroutines
 
 import time
 
-// sleep suspends the current coroutine, or sleeps the calling OS thread when
-// running outside the coroutine scheduler.
+$if is_coroutine ? {
+	import goroutines
+}
+
+// sleep yields to the local coroutine scheduler, or sleeps the calling OS thread.
 pub fn sleep(duration time.Duration) {
 	$if is_coroutine ? {
-		if photon_active() {
-			photon_sleep_ms(i32(duration.milliseconds()))
+		if goroutines.sleep_local(duration) {
 			return
 		}
 	}

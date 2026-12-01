@@ -119,11 +119,5 @@ fn C.FD_ISSET(fd i32, fdset &C.fd_set) i32
 
 fn C.inet_pton(family i32, saddr &char, addr voidptr) i32
 
-fn C.photon_socket(domain i32, typ i32, protocol i32) i32
-fn C.photon_connect(i32, voidptr, u32, timeout u64) i32
-fn C.photon_accept(i32, voidptr, i32, timeout u64) i32
-fn C.photon_send(i32, voidptr, i32, i32, timeout u64) i32
-fn C.photon_recv(i32, voidptr, i32, i32, timeout u64) i32
-
 @[typedef]
 pub struct C.fd_set {}
