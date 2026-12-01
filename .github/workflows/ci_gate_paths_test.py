@@ -100,9 +100,12 @@ class GatePathsTests(unittest.TestCase):
         portability = gate.LANE_WORKFLOWS["portability"].read_text(encoding="utf-8")
         self.assertIn("|| 'ci-master-linux' }}", linux)
         self.assertIn("group: ci-master-portability\n", portability)
-        for source in (linux, portability):
-            self.assertIn("  push:\n    branches: [master]\n", source)
-            self.assertIn("  cancel-in-progress: false\n", source)
+        for lane, source in (("Linux", linux), ("portability", portability)):
+            with self.subTest(lane=lane):
+                self.assertIn("  push:\n    branches: [master]\n", source)
+                concurrency = source.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0].splitlines()
+                self.assertIn("  cancel-in-progress: false", concurrency)
+                self.assertIn("  queue: max", concurrency)
         self.assertIn("uses: ./.github/workflows/ci_master.yml", portability)
         self.assertIn("portability: true", portability)
 

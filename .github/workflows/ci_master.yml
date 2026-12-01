@@ -14,6 +14,7 @@ on:
 concurrency:
   group: ${{ inputs.portability && format('ci-master-portability-call-{0}', github.run_id) || 'ci-master-linux' }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
