@@ -2420,9 +2420,48 @@ fn program_executable_of_stamp(stamp string, slot string) string {
 pub fn (m &Manager) write_stamp(module_name string, source_files []string, dependency_inputs map[string]string, compile_signature string) ! {
 	entry := m.entry(module_name, source_files)
 	object_entry := m.object_entry(module_name, source_files, compile_signature)
-	stamp := object_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs, compile_signature)
+	source_hash := m.source_signature(source_files)
+	inputs := m.with_recorded_dependencies(object_entry.object_stamp, source_hash, dependency_inputs, compile_signature)
+	stamp := object_entry_stamp(m.dir, m.salt, source_hash, inputs, compile_signature)
 	write_atomic(object_entry.object_stamp, stamp)!
 	write_atomic(entry.object_stamp, stamp)!
+}
+
+// with_recorded_dependencies returns `dependency_inputs` with the inputs that the stamp at
+// `stamp_path` has for the same object besides them, when their contents are still those that it
+// names. Programs that share an object can see different inputs for it, as the interfaces of the
+// modules that the compiler imports for one of them. A stamp with those of the last program only
+// made the object unusable for the others, each of which built it again and replaced the stamp:
+// with two such programs, every build of either of them did. A change to any of the inputs still
+// makes the stamp stale.
+fn (m &Manager) with_recorded_dependencies(stamp_path string, source_hash string, dependency_inputs map[string]string, compile_signature string) map[string]string {
+	stamp := os.read_file(stamp_path) or { return dependency_inputs }
+	if !stamp.starts_with(entry_stamp(m.salt, source_hash)) {
+		return dependency_inputs
+	}
+	lines := stamp.split_into_lines()
+	if 'compile=${hash_text(compile_signature)}' !in lines {
+		return dependency_inputs
+	}
+	mut recorded := map[string]string{}
+	for line in lines {
+		if !line.starts_with('dependency=') {
+			continue
+		}
+		dependency := parse_object_stamp_dependency(m.dir, line) or { return dependency_inputs }
+		if dependency.path !in dependency_inputs
+			&& file_signature(dependency.path) == dependency.signature {
+			recorded[dependency.path] = dependency.signature
+		}
+	}
+	if recorded.len == 0 {
+		return dependency_inputs
+	}
+	mut inputs := dependency_inputs.clone()
+	for path, signature in recorded {
+		inputs[path] = signature
+	}
+	return inputs
 }
 
 fn write_atomic(path string, content string) ! {
@@ -2531,12 +2570,19 @@ fn object_stamp_valid(dir string, stamp string, expected_entry string) bool {
 	return object_stamp_valid_with_metadata_cache(dir, stamp, expected_entry, mut dependency_metadata)
 }
 
+// A build validates the stamps of dozens of objects, with hundreds of dependencies each that are
+// nearly the same ones: the lines are looked at in place, and nothing is copied for those that the
+// build has validated before.
+@[direct_array_access]
 fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_entry string, mut dependency_metadata map[string]string) bool {
 	if !stamp.starts_with(expected_entry) {
 		return false
 	}
 	mut has_compile_signature := false
-	for line in stamp[expected_entry.len..].split_into_lines() {
+	mut start := expected_entry.len
+	for start < stamp.len {
+		line := stamp_line_at(stamp, start)
+		start += line.len + 1
 		if line.len == 0 {
 			continue
 		}
@@ -2547,12 +2593,9 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 			has_compile_signature = true
 			continue
 		}
-		if !line.starts_with('dependency=') {
-			return false
-		}
-		dependency := parse_object_stamp_dependency(dir, line) or { return false }
+		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
 		current_metadata := dependency_metadata[dependency.path] or {
-			metadata := file_metadata_signature(dependency.path)
+			metadata := file_metadata_signature(dependency.path.clone())
 			dependency_metadata[dependency.path] = metadata
 			metadata
 		}
@@ -2564,7 +2607,7 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 		// run even when it appears in many transitive object stamps.
 		signature_key := '\x00${dependency.path}'
 		current_signature := dependency_metadata[signature_key] or {
-			signature := file_signature(dependency.path)
+			signature := file_signature(dependency.path.clone())
 			dependency_metadata[signature_key] = signature
 			signature
 		}
@@ -2578,10 +2621,49 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 	return has_compile_signature
 }
 
+// stamp_line_at returns the line of `text` that starts at `start`, as a view of it.
+@[direct_array_access]
+fn stamp_line_at(text string, start int) string {
+	mut end := start
+	for end < text.len && text[end] != `\n` {
+		end++
+	}
+	// The view is within the text.
+	return unsafe { text.substr_unsafe(start, end) }
+}
+
 struct ObjectStampDependency {
 	path      string
 	signature string
 	metadata  string
+}
+
+// parse_object_stamp_dependency_view is parse_object_stamp_dependency with fields that are views of
+// `line`, other than a path in the cache directory.
+@[direct_array_access]
+fn parse_object_stamp_dependency_view(dir string, line string) ?ObjectStampDependency {
+	prefix := 'dependency='
+	if !line.starts_with(prefix) {
+		return none
+	}
+	mut metadata_tab := line.len - 1
+	for metadata_tab >= prefix.len && line[metadata_tab] != `\t` {
+		metadata_tab--
+	}
+	mut signature_tab := metadata_tab - 1
+	for signature_tab >= prefix.len && line[signature_tab] != `\t` {
+		signature_tab--
+	}
+	if signature_tab <= prefix.len || signature_tab + 1 >= metadata_tab {
+		return none
+	}
+	// The views are within the line.
+	name := unsafe { line.substr_unsafe(prefix.len, signature_tab) }
+	return ObjectStampDependency{
+		path:      stamp_dependency_path(dir, name)
+		signature: unsafe { line.substr_unsafe(signature_tab + 1, metadata_tab) }
+		metadata:  unsafe { line.substr_unsafe(metadata_tab + 1, line.len) }
+	}
 }
 
 fn parse_object_stamp_dependency(dir string, line string) ?ObjectStampDependency {
@@ -2605,27 +2687,95 @@ fn parse_object_stamp_dependency(dir string, line string) ?ObjectStampDependency
 	}
 }
 
+// object_stamp_dependencies_match reports whether the stamp has each of the `expected` dependencies,
+// once and with the same signature. It can have others.
+@[direct_array_access]
 fn object_stamp_dependencies_match(dir string, stamp string, expected map[string]string) bool {
-	mut actual := map[string]string{}
-	for line in stamp.split_into_lines() {
+	mut matched := 0
+	mut previous := ''
+	mut start := 0
+	for start < stamp.len {
+		line := stamp_line_at(stamp, start)
+		start += line.len + 1
 		if !line.starts_with('dependency=') {
 			continue
 		}
-		dependency := parse_object_stamp_dependency(dir, line) or { return false }
-		if dependency.path in actual {
+		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
+		// The dependencies of a stamp are sorted.
+		if dependency.path == previous {
 			return false
 		}
-		actual[dependency.path] = dependency.signature
+		previous = dependency.path
+		signature := expected[dependency.path] or { continue }
+		if signature != dependency.signature {
+			return false
+		}
+		matched++
 	}
-	for path, signature in expected {
-		if path !in actual {
-			return false
+	return matched == expected.len
+}
+
+// implicit_header_imports are the imports that the compiler adds to a program. One of them is
+// spliced into the module that first needs it, which differs from program to program, or joins a
+// header when the C of the module is known (closures).
+const implicit_header_imports = ['import sync', 'import v.embed_file',
+	'import builtin.closure as __v3_builtin_closure_runtime', 'import v.debug as __v3_debugger_runtime',
+	'import builtin.overflow as __v3_builtin_overflow_runtime']
+
+// split_implicit_imports returns `header` without its implicit imports, and these.
+fn split_implicit_imports(header string) (string, []string) {
+	mut rest := header
+	mut imports := []string{}
+	// Those that a header got at its end (header_with_implicit_imports_of, and the closure runtime).
+	for {
+		mut found := false
+		for text in implicit_header_imports {
+			if rest.ends_with('\n\n' + text + '\n') {
+				rest = rest[..rest.len - text.len - 2]
+				imports << text
+				found = true
+			}
 		}
-		if actual[path] != signature {
-			return false
+		if !found {
+			break
 		}
 	}
-	return true
+	for text in implicit_header_imports {
+		spliced := '\n' + text + '\n\n'
+		if index := rest.index(spliced) {
+			rest = rest[..index + 1] + rest[index + spliced.len..]
+			imports << text
+		}
+	}
+	return rest, imports
+}
+
+// headers_declare_the_same reports whether two headers of a module differ only in the imports that
+// the compiler adds to a program.
+pub fn headers_declare_the_same(first string, second string) bool {
+	first_declarations, _ := split_implicit_imports(first)
+	second_declarations, _ := split_implicit_imports(second)
+	return first_declarations == second_declarations
+}
+
+// header_with_implicit_imports_of returns `header`, which declares the same as the cached header
+// `cached` of the module, with the implicit imports of both. It is the cached text when that has
+// them all. Programs that share the module splice these imports into different modules; each of
+// them made the header look changed to the others, which discarded the objects of everything that
+// imports the module, and built them again. The object of the module can link against any of them.
+pub fn header_with_implicit_imports_of(cached string, header string) string {
+	_, cached_imports := split_implicit_imports(cached)
+	_, imports := split_implicit_imports(header)
+	if imports.all(it in cached_imports) {
+		return cached
+	}
+	mut merged := header
+	for text in cached_imports {
+		if text !in imports {
+			merged += '\n' + text + '\n'
+		}
+	}
+	return merged
 }
 
 // header_signature returns the stable content signature stored in dependent
@@ -7604,7 +7754,7 @@ fn decl_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node fl
 			global_text(a, tc, module_name, node)
 		}
 		.const_decl {
-			const_text(a, tc, node, source_is_public)
+			const_text(a, tc, module_name, node, source_is_public)
 		}
 		.enum_decl {
 			enum_text(a, node, declaration_attrs, source_is_public)
@@ -8198,7 +8348,37 @@ fn const_initializer_is_stored(a &flat.FlatAst, expr_id flat.NodeId, typ types.T
 		|| (a.node(expr_id).kind == .call && typ !is types.FnType)
 }
 
-fn const_text(a &flat.FlatAst, tc &types.TypeChecker, node flat.Node, source_is_public bool) string {
+// type_name_with_module returns the type spelling `name` with the prefix `module_name` before the
+// types that this module declares. The checker leaves it out for some of them, depending on what
+// else the program made it look at.
+fn type_name_with_module(tc &types.TypeChecker, name string, module_name string) string {
+	mut out := strings.new_builder(name.len + module_name.len + 1)
+	mut i := 0
+	for i < name.len {
+		mut end := i
+		for end < name.len && (name[end].is_letter() || name[end].is_digit() || name[end] in [
+			`_`,
+			`.`,
+		]) {
+			end++
+		}
+		if end == i {
+			out.write_u8(name[i])
+			i++
+			continue
+		}
+		word := name[i..end]
+		if word[0].is_capital() && !word.contains('.')
+			&& tc.is_locally_declared_bare_type(flat.source_type_id('${module_name}.${word}')) {
+			out.write_string('${module_name}.')
+		}
+		out.write_string(word)
+		i = end
+	}
+	return out.str()
+}
+
+fn const_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node flat.Node, source_is_public bool) string {
 	mut lines := []string{cap: node.children_count}
 	for i in 0 .. node.children_count {
 		field := a.child_node(&node, i)
@@ -8209,7 +8389,7 @@ fn const_text(a &flat.FlatAst, tc &types.TypeChecker, node flat.Node, source_is_
 			if const_initializer_is_stored(a, expr_id, typ) {
 				// Stored constants belong to the module object. Its interface needs
 				// the checked type, not the table or the code that initializes it.
-				lines << '${line} ${cached_type_source_name(typ)}'
+				lines << '${line} ${type_name_with_module(tc, cached_type_source_name(typ), module_name)}'
 				continue
 			}
 			value := expr_text(a, expr_id)

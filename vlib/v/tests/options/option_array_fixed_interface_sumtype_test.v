@@ -32,7 +32,7 @@ fn test_fixed_array_of_option_interface_and_sumtype() {
 			?Event(EventA{
 				a: 1
 			})
-			none,
+			none
 		]!
 	}
 	assert event_holder.events[0] != none

@@ -59,9 +59,22 @@ const temporarily_disabled_c_directive_order_test_functions = [
 
 // These suites are preserved under the canonical compiler namespace, but have
 // their own runners. The compiler unit-test batcher must not rediscover their
-// fixture programs as standalone unit tests. `v test-self` runs the rest only without
-// VTEST_SKIP_COMPILER_UNIT_TESTS=1.
-const separately_run_test_prefixes = vtest.compiler_unit_test_own_runner_prefixes
+// fixture programs as standalone unit tests.
+const separately_run_test_prefixes = [
+	'vlib/v/build_constraint/',
+	'vlib/v/checker/tests/',
+	'vlib/v/debug/',
+	'vlib/v/embed_file/',
+	'vlib/v/live/',
+	'vlib/v/parser/tests/',
+	'vlib/v/profile/',
+	'vlib/v/reflection/',
+	'vlib/v/scanner/tests/',
+	'vlib/v/slow_tests/',
+	'vlib/v/tests/',
+	'vlib/v/trace_calls/',
+	'vlib/v/vmod/',
+]
 
 struct Config {
 	vexe         string
@@ -78,6 +91,8 @@ struct Config {
 	units        UnitMode
 	shard        UnitShard
 	list_units   bool
+	// claims is the directory where the shards of `--claims` share out the unit tests, or ''.
+	claims string
 	// prepare_unit_cache is the directory that `--prepare-unit-cache` fills, or ''.
 	prepare_unit_cache string
 	prod_compiler      bool
@@ -89,6 +104,7 @@ struct Options {
 	units              UnitMode
 	shard              UnitShard
 	list_units         bool
+	claims             string
 	prepare_unit_cache string
 }
 
@@ -130,6 +146,7 @@ enum ExampleRunMode {
 fn main() {
 	self_check_gui_smoke_timeout_status()
 	self_check_unit_shards()
+	self_check_unit_claims()
 	self_check_compiler_commands()
 	// Parse the arguments first: an invalid one exits, and exit skips the deferred cleanup.
 	cfg := parse_config()
@@ -350,18 +367,21 @@ fn run_v3_unit_tests(cfg Config) {
 	} else {
 		unit_test_chunks_of_shard(cfg)
 	}
-	mut test_files := []string{}
-	for chunk in test_chunks {
-		test_files << chunk
+	mut windows := unit_test_windows(test_chunks)
+	if cfg.claims != '' {
+		windows = unit_windows_heaviest_first(windows)
+		start_unit_claims(cfg.claims, cfg.shard, windows)
 	}
 	// Run every file, so that one failure does not hide the others, and print how long each
 	// one took, so that the shards can be kept within the job time limit.
 	mut failed := []string{}
-	mut start := 0
-	for window_index, window in unit_test_windows(test_chunks) {
-		end := start + window.len
-		println('  Unit test batch ${window_index + 1}: ${start + 1}-${end}/${test_files.len}')
-		start = end
+	mut test_file_count := 0
+	for window_index, window in windows {
+		if cfg.claims != '' && !claim_unit_window(cfg.claims, window_index) {
+			continue
+		}
+		test_file_count += window.len
+		println('  Unit test batch ${window_index + 1}/${windows.len}: ${window.len} files')
 		for group in unit_test_groups(cfg, window) {
 			if group.len == 1 {
 				if !run_unit_test_file(cfg, group[0]) {
@@ -371,9 +391,7 @@ fn run_v3_unit_tests(cfg Config) {
 			}
 			// `v test` builds test files of one directory into shared binaries
 			// (cmd/tools/testing/batch.v); it needs the files of the directory together.
-			mut args := [cfg.vexe, '-gc', 'none', '-path', cfg.vlib_dir, '-enable-globals', '-silent',
-				'test']
-			args << group
+			args := unit_test_args(cfg, group)
 			println('> ${args.join(' ')}')
 			// The runner lists the files that failed; a failed batch already ran its files one
 			// by one, so the list names them exactly.
@@ -418,6 +436,7 @@ fn run_v3_unit_tests(cfg Config) {
 			}
 		}
 	}
+	claims_error := if cfg.claims == '' { '' } else { unit_claims_error(cfg.claims, windows) }
 	if owns_unit_cache_base {
 		os.rmdir_all(unit_cache_base) or {}
 	}
@@ -444,11 +463,17 @@ fn run_v3_unit_tests(cfg Config) {
 	restore_env(unit_shared_v3_env, old_shared_v3)
 	restore_env(unit_v3_src_env, old_v3_src)
 	cleanup_files([shared_v3, reuse_log])
+	if claims_error != '' {
+		println('  --claims: ${claims_error}')
+	}
 	if failed.len > 0 {
-		println('  ${failed.len} of ${test_files.len} unit test files failed:')
+		println('  ${failed.len} of ${test_file_count} unit test files failed:')
 		for path in failed {
 			println('    ${path}')
 		}
+		exit(1)
+	}
+	if claims_error != '' {
 		exit(1)
 	}
 }
@@ -502,17 +527,62 @@ fn unit_test_files(cfg Config) []string {
 // the chunks that unit_shard_chunks deals.
 fn unit_test_chunks_of_shard(cfg Config) [][]string {
 	enabled := enabled_unit_tests(cfg, os.walk_ext(cfg.script_dir, '_test.v').sorted())
-	return unit_shard_chunks(enabled, cfg.shard)
+	// With claims, each shard goes through all of the tests and runs those that it claims.
+	shard := if cfg.claims == '' { cfg.shard } else { UnitShard{} }
+	if units := unit_test_units(cfg, enabled) {
+		return unit_shard_chunks(units, shard)
+	}
+	return unit_shard_chunks(unit_test_chunks(enabled), shard)
 }
 
-// unit_shard_chunks deals the sorted `paths` out to `shard.count` shards and returns the ones
-// of `shard.index`, in chunks (see unit_test_chunks). `v test` builds the tests of one module
-// in one folder into shared binaries, compiling the module once for each: the paths are dealt
-// in chunks of such tests, in turn, so that neighbouring chunks, which tend to be alike in
-// cost, land in different shards, and a batch is not split over the shards. Every path lands
-// in exactly one shard.
-fn unit_shard_chunks(paths []string, shard UnitShard) [][]string {
-	chunks := unit_test_chunks(paths)
+// unit_test_args returns the command that runs the unit tests `paths`.
+fn unit_test_args(cfg Config, paths []string) []string {
+	mut args := [cfg.vexe, '-gc', 'none', '-path', cfg.vlib_dir, '-enable-globals', '-silent',
+		'test']
+	args << paths
+	return args
+}
+
+// unit_test_units returns the files that `v test` would build into each test binary, if it ran
+// all of `paths` at once: it finds more files that fit together among all those of a folder
+// than in the slices of unit_test_chunks. It returns none when `v test` did not list all of
+// them, as on Windows, whose command lines are too short for so many paths.
+fn unit_test_units(cfg Config, paths []string) ?[][]string {
+	list := temp_path(cfg, 'unit_test_units.txt')
+	os.rm(list) or {}
+	os.setenv('VTEST_LIST_UNITS', list, true)
+	defer {
+		os.unsetenv('VTEST_LIST_UNITS')
+		os.rm(list) or {}
+	}
+	result := os.exec(unit_test_args(cfg, paths))
+	if result.exit_code != 0 {
+		return none
+	}
+	text := os.read_file(list) or { return none }
+	units := parse_unit_test_units(text)
+	mut listed := []string{}
+	for unit in units {
+		listed << unit
+	}
+	if listed.sorted() != paths.sorted() {
+		note(cfg, '  `v test` did not list the unit tests it was given; not using its batches')
+		return none
+	}
+	return units
+}
+
+// parse_unit_test_units reads the units that `v test` lists with VTEST_LIST_UNITS.
+fn parse_unit_test_units(text string) [][]string {
+	return text.split('\n\n').map(it.split_into_lines().filter(it != '')).filter(it.len > 0)
+}
+
+// unit_shard_chunks deals `chunks` out to `shard.count` shards and returns the ones of
+// `shard.index`. `v test` builds the tests of one module in one folder into shared binaries,
+// compiling the module once for each: the tests are dealt in chunks of such tests, in turn, so
+// that neighbouring chunks, which tend to be alike in cost, land in different shards, and a
+// batch is not split over the shards. Every chunk lands in exactly one shard.
+fn unit_shard_chunks(chunks [][]string, shard UnitShard) [][]string {
 	mut dealt := [][]string{cap: chunks.len / shard.count + 1}
 	for i := shard.index - 1; i < chunks.len; i += shard.count {
 		dealt << chunks[i]
@@ -520,10 +590,10 @@ fn unit_shard_chunks(paths []string, shard UnitShard) [][]string {
 	return dealt
 }
 
-// unit_shard_files is unit_shard_chunks, as one list of paths.
+// unit_shard_files is unit_shard_chunks of the unit_test_chunks of `paths`, as one list.
 fn unit_shard_files(paths []string, shard UnitShard) []string {
 	mut files := []string{}
-	for chunk in unit_shard_chunks(paths, shard) {
+	for chunk in unit_shard_chunks(unit_test_chunks(paths), shard) {
 		files << chunk
 	}
 	return files
@@ -546,13 +616,21 @@ fn unit_test_chunks(paths []string) [][]string {
 		mut by_module := map[string][]string{}
 		for path in paths[start..end] {
 			module_name := unit_test_module(path)
-			if module_name !in by_module {
-				modules << module_name
+			// Programs that import large modules share their binaries with each other.
+			imports := if module_name in ['', 'main'] {
+				vtest.test_import_group(os.read_file(path) or { '' })
+			} else {
+				''
 			}
-			by_module[module_name] << path
+			key := '${imports}\n${module_name}'
+			if key !in by_module {
+				modules << key
+			}
+			by_module[key] << path
 		}
-		for module_name in modules {
-			group := by_module[module_name]
+		for key in modules {
+			group := by_module[key]
+			module_name := key.all_after('\n')
 			chunk_size := if module_name in ['', 'main'] {
 				unit_test_batch_size
 			} else {
@@ -609,6 +687,112 @@ fn unit_test_windows(chunks [][]string) [][]string {
 	return windows
 }
 
+// A unit test that uses one of these starts other programs, mostly compilers, and takes far
+// longer than one that does not.
+const unit_test_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
+	'os.new_process(', 'os.execvp(']
+
+// A unit test that mentions one of these builds the compiler.
+const unit_test_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+
+// unit_windows_heaviest_first orders `windows` by the number of tests in their files that start
+// other programs, windows with equal numbers in their order. Windows differ by minutes; the
+// shards that claim them end at about the same time when the long ones are taken first.
+fn unit_windows_heaviest_first(windows [][]string) [][]string {
+	mut weights := []int{len: windows.len}
+	for i, window in windows {
+		for path in window {
+			source := os.read_file(path) or { continue }
+			weights[i] += if unit_test_program_markers.any(source.contains(it)) {
+				5 + 3 * source.count('\nfn test_') +
+					if unit_test_compiler_build_markers.any(source.contains(it)) { 150 } else { 0 }
+			} else {
+				1
+			}
+		}
+	}
+	mut order := []int{len: windows.len, init: index}
+	order.sort_with_compare(fn [weights] (a &int, b &int) int {
+		if weights[*a] != weights[*b] {
+			return weights[*b] - weights[*a]
+		}
+		return *a - *b
+	})
+	return order.map(windows[it])
+}
+
+// start_unit_claims joins `shard` to the shards that share `windows` out in the directory
+// `claims`. A directory of an earlier run, whose claims would leave tests out, is an error.
+fn start_unit_claims(claims string, shard UnitShard, windows [][]string) {
+	shard_dir := os.join_path_single(claims, 'shard_${shard.index}')
+	os.mkdir(shard_dir) or {
+		fail('--claims needs an empty directory that the shards of one run share: ${claims}: ${err}')
+	}
+	os.write_file(os.join_path_single(shard_dir, 'batches'), unit_windows_text(windows)) or {
+		fail('failed to join the shards in ${claims}: ${err}')
+	}
+}
+
+// unit_claims_error returns what is wrong with the claims in the directory `claims` once a
+// shard has gone through `windows`, or ''. Shards claim the windows by their numbers: if one
+// of them had another list (a test that ran already added a test file to the tree), tests
+// would be left out.
+fn unit_claims_error(claims string, windows [][]string) string {
+	for entry in os.ls(claims) or { return 'failed to list ${claims}: ${err}' } {
+		// A shard that is only starting has not written its list yet; it checks this one then.
+		batches := os.join_path(claims, entry, 'batches')
+		if entry.starts_with('shard_') && os.is_file(batches)
+			&& os.read_file(batches) or { '' } != unit_windows_text(windows) {
+			return 'the list of unit tests of ${entry} differs from the one of this shard'
+		}
+	}
+	for index in 0 .. windows.len {
+		if !os.is_dir(os.join_path_single(claims, 'batch_${index}')) {
+			return 'no shard claimed unit test batch ${index + 1}/${windows.len}'
+		}
+	}
+	return ''
+}
+
+fn unit_windows_text(windows [][]string) string {
+	return windows.map(it.join('\n')).join('\n\n') + '\n'
+}
+
+// claim_unit_window reports whether this process is the one that runs the window `index` of
+// the list that all shards go through: whoever creates its directory first.
+fn claim_unit_window(claims string, index int) bool {
+	path := os.join_path_single(claims, 'batch_${index}')
+	os.mkdir(path) or {
+		if !os.is_dir(path) {
+			fail('failed to claim a unit test batch in ${claims}: ${err}')
+		}
+		return false
+	}
+	return true
+}
+
+fn self_check_unit_claims() {
+	claims := os.join_path(os.vtmp_dir(), '${temp_prefix}_claims_check_${os.getpid()}')
+	os.rmdir_all(claims) or {}
+	os.mkdir_all(claims) or { fail('failed to create ${claims}: ${err}') }
+	defer {
+		os.rmdir_all(claims) or {}
+	}
+	windows := [['a', 'b'], ['c']]
+	start_unit_claims(claims, UnitShard{ index: 1, count: 2 }, windows)
+	start_unit_claims(claims, UnitShard{ index: 2, count: 2 }, windows)
+	assert claim_unit_window(claims, 0)
+	assert !claim_unit_window(claims, 0)
+	assert unit_claims_error(claims, windows) == 'no shard claimed unit test batch 2/2'
+	assert claim_unit_window(claims, 1)
+	assert unit_claims_error(claims, windows) == ''
+	assert unit_claims_error(claims, [['a'], ['b', 'c']]).contains('differs')
+	// Files that cannot be read weigh nothing: their windows keep their order, after the others.
+	source := os.join_path_single(claims, 'starts_programs.v')
+	os.write_file(source, 'fn run() { os.execute(@VEXE) }') or { fail('${err}') }
+	assert unit_windows_heaviest_first([['a'], ['b'], [source]]) == [[source], ['a'], ['b']]
+}
+
 fn self_check_unit_shards() {
 	// Files that cannot be read declare no module: the folder alone groups them.
 	mut paths := []string{}
@@ -626,6 +810,12 @@ fn self_check_unit_shards() {
 	assert unit_shard_files(paths, UnitShard{ index: 1, count: 3 }) == first_shard
 	assert unit_shard_files(paths, UnitShard{}) == paths
 	assert unit_test_windows(unit_test_chunks(paths)).map(it.len) == [16, 7]
+	assert parse_unit_test_units('') == []
+	assert parse_unit_test_units('a\nb\n\nc\n') == [['a', 'b'], ['c']]
+	assert unit_shard_chunks([['a', 'b'], ['c'], ['d']], UnitShard{ index: 1, count: 2 }) == [
+		['a', 'b'],
+		['d'],
+	]
 }
 
 fn shard_label(shard UnitShard) string {
@@ -788,18 +978,22 @@ fn parse_config() Config {
 		units:              options.units
 		shard:              options.shard
 		list_units:         options.list_units
+		claims:             options.claims
 		prepare_unit_cache: options.prepare_unit_cache
 		prod_compiler:      os.getenv(prod_compiler_env) == '1'
 		prod_compiler_cc:   os.getenv_opt('V3_TEST_PROD_COMPILER_CC') or { 'clang' }
 	}
 }
 
-const usage = 'usage: test_all.vsh [-c99] [--units-only | --skip-units] [--shard i/n] [--list-units]
+const usage = 'usage: test_all.vsh [-c99] [--units-only | --skip-units] [--shard i/n] [--claims dir]
+                    [--list-units]
        test_all.vsh --prepare-unit-cache dir
 
   --units-only   run only section 1, the V3 unit tests
   --skip-units   run every section except section 1
   --shard i/n    run only the i-th of n near-equal parts of the unit tests (1 <= i <= n)
+  --claims dir   with --shard, let the n shards take the batches of unit tests one after the
+                 other, instead of a fixed part each: `dir` is an empty directory they share
   --list-units   print the unit tests that would run, and exit
   --prepare-unit-cache dir
                  build the modules that nearly every unit test compiles into the module
@@ -812,6 +1006,7 @@ fn parse_args() Options {
 	mut skip_units := false
 	mut shard := UnitShard{}
 	mut list_units := false
+	mut claims := ''
 	mut prepare_unit_cache := ''
 	args := os.args[1..]
 	mut i := 0
@@ -833,6 +1028,13 @@ fn parse_args() Options {
 				}
 				i++
 				shard = parse_unit_shard(args[i])
+			}
+			'-claims', '--claims' {
+				if i + 1 >= args.len || !os.is_dir(args[i + 1]) {
+					fail('--claims needs an existing directory')
+				}
+				i++
+				claims = absolute_path(args[i])
 			}
 			'-list-units', '--list-units' {
 				list_units = true
@@ -868,6 +1070,9 @@ fn parse_args() Options {
 	if shard.count > 1 && !units_only && !list_units {
 		fail('--shard needs --units-only')
 	}
+	if claims != '' && (!units_only || list_units || prepare_unit_cache != '') {
+		fail('--claims needs --units-only')
+	}
 	units := if units_only || prepare_unit_cache != '' {
 		UnitMode.units_only
 	} else if skip_units {
@@ -880,6 +1085,7 @@ fn parse_args() Options {
 		units:              units
 		shard:              shard
 		list_units:         list_units
+		claims:             claims
 		prepare_unit_cache: prepare_unit_cache
 	}
 }

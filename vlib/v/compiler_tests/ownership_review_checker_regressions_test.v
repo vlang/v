@@ -120,6 +120,93 @@ fn check_arc_receiver() {
 	assert updated.inner.get().text == "new"
 }
 
+fn (holder &Holder) value() &Value {
+	return holder.inner.get()
+}
+
+fn (mut holder Holder) value_mut() &Value {
+	return holder.inner.get()
+}
+
+fn borrowed_value(value &arc.Arc[Value]) &Value {
+	return value.get()
+}
+
+fn mutable_value(mut value arc.Arc[Value]) &Value {
+	return value.get()
+}
+
+fn either_value(left &arc.Arc[Value], right &arc.Arc[Value]) &Value {
+	return if left.strong_count() > right.strong_count() { right.get() } else { left.get() }
+}
+
+fn copied_text() string {
+	value := arc.new(Value{"copied".to_owned()})
+	return value.get().text.clone()
+}
+
+// References returned through a caller-owned Arc stay valid while it is alive.
+fn check_arc_borrowed_returns() {
+	mut holder := Holder{arc.new(Value{"held".to_owned()})}
+	assert holder.value().text == "held"
+	assert holder.value_mut().text == "held"
+	mut value := arc.new(Value{"shared".to_owned()})
+	assert borrowed_value(&value).text == "shared"
+	assert mutable_value(mut value).text == "shared"
+	assert either_value(&value, &value).text == "shared"
+	assert copied_text() == "copied"
+}
+
+@[heap]
+struct Tree { name string }
+
+struct Guard implements Drop { id int }
+
+fn (mut guard Guard) drop() { assert guard.id > 0 }
+
+struct TreeBuilder {
+	guard Guard
+	guards []Guard
+	tree &Tree
+}
+
+fn (mut builder TreeBuilder) build() &Tree {
+	return builder.tree
+}
+
+fn (builder &TreeBuilder) optional_tree() ?&Tree {
+	return builder.tree
+}
+
+fn tree_of(builder &TreeBuilder) &Tree {
+	return builder.tree
+}
+
+fn built(how int) &Tree {
+	mut builder := TreeBuilder{Guard{1}, [Guard{2}], &Tree{"built".to_owned()}}
+	if how == 0 { return builder.build() }
+	if how == 1 { return builder.optional_tree() or { panic("no tree") } }
+	return tree_of(&builder)
+}
+
+fn guards_copy(mut guards []Guard) &[]Guard {
+	return &[]Guard{len: guards.len, init: Guard{guards[index].id + 10}}
+}
+
+fn kept_guards() &[]Guard {
+	mut local := [Guard{3}]
+	return guards_copy(mut local)
+}
+
+// The drop() of a field or element does not release what that value cannot reach.
+fn check_unrelated_drops() {
+	for how in 0 .. 3 {
+		assert built(how).name == "built"
+	}
+	kept := kept_guards()
+	assert unsafe { (*kept)[0].id } == 13
+}
+
 fn normalize(value string) string {
 	return value.trim_space()
 }
@@ -135,6 +222,8 @@ fn check_chained_call() {
 fn main() {
 	check_arc_literal()
 	check_arc_receiver()
+	check_arc_borrowed_returns()
+	check_unrelated_drops()
 	check_chained_call()
 }
 ')!
@@ -178,7 +267,75 @@ fn main() {}
 		cases << OwnershipReviewRejection{fixture, ownership_review_local_receiver_error}
 	}
 	cases << ownership_review_aggregate_alias_rejections()
+	cases << ownership_review_drop_owner_reference_rejections()
 	check_ownership_review_rejections(root, cases)!
+}
+
+// A `drop()` can release what a returned reference points to, even through a pointer field,
+// so the reference cannot outlive its receiver or its only reference argument.
+fn ownership_review_drop_owner_reference_rejections() []OwnershipReviewRejection {
+	mut cases := []OwnershipReviewRejection{}
+	for body, local in {
+		'return local.get()':                                                       'local'
+		'reference := local.get(); return reference':                               'local'
+		'return if local.strong_count() == 1 { local.get() } else { local.get() }': 'local'
+		'holder := Holder{inner: local}; return holder.value()':                    'holder'
+		'holder := Holder{inner: local}; return holder.inner.get()':                'holder'
+	} {
+		cases << OwnershipReviewRejection{'import sync.arc
+struct Value { text string }
+struct Holder { inner arc.Arc[Value] }
+fn (holder &Holder) value() &Value { return holder.inner.get() }
+fn escaped() &Value {
+	local := arc.new(Value{"local".to_owned()})
+	${body}
+}
+fn main() {}
+', 'cannot return a reference to local storage `${local}`'}
+	}
+	for call in ['local.get()', 'get(&local)'] {
+		cases << OwnershipReviewRejection{'@[heap]
+struct Inner { text string }
+struct Handle implements Drop { inner &Inner }
+fn (mut handle Handle) drop() { unsafe { free(handle.inner) } }
+fn (handle &Handle) get() &string { return &handle.inner.text }
+fn get(handle &Handle) &string { return &handle.inner.text }
+fn escaped() ?&string {
+	local := Handle{inner: &Inner{"local".to_owned()}}
+	return ${call}
+}
+fn main() {}
+', ownership_review_local_receiver_error}
+	}
+	// The drop() of a field or element releases what that value reaches.
+	for body in [
+		'local := Outer{Handle{inner: &Inner{"local".to_owned()}}}; return local.text()',
+		'local := Outer{Handle{inner: &Inner{"local".to_owned()}}}; return text_of(&local)',
+		'local := [Handle{inner: &Inner{"local".to_owned()}}]; return first_text(&local)',
+	] {
+		cases << OwnershipReviewRejection{'@[heap]
+struct Inner { text string }
+struct Handle implements Drop { inner &Inner }
+fn (mut handle Handle) drop() { unsafe { free(handle.inner) } }
+fn (handle &Handle) get() &string { return &handle.inner.text }
+struct Outer { handle Handle }
+fn (outer &Outer) text() &string { return outer.handle.get() }
+fn text_of(outer &Outer) &string { return outer.handle.get() }
+fn first_text(handles &[]Handle) &string { return (*handles)[0].get() }
+fn escaped() &string {
+	${body}
+}
+fn main() {}
+', ownership_review_local_receiver_error}
+	}
+	cases << OwnershipReviewRejection{'import sync.arc
+struct Value { text string }
+fn escaped(local arc.Arc[Value]) &Value {
+	return local.get()
+}
+fn main() {}
+', ownership_review_local_receiver_error}
+	return cases
 }
 
 fn ownership_review_wrapped_receiver_and_pointer_checks() string {

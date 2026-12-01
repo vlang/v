@@ -11441,6 +11441,16 @@ fn (tc &TypeChecker) collapsed_call_arg_param_idx(node flat.Node, info CallInfo)
 	if info.is_variadic && info.params.len > 0 && param_idx >= info.params.len - 1 {
 		return info.params.len - 1
 	}
+	// `f(a, key: value)` may skip trailing optional params before a `@[params]` struct param.
+	if param_idx >= 0 {
+		mut idx := param_idx
+		for idx < info.params.len && info.params[idx] is OptionType {
+			idx++
+		}
+		if idx > param_idx && idx < info.params.len && tc.is_params_struct_type(info.params[idx]) {
+			return idx
+		}
+	}
 	return param_idx
 }
 

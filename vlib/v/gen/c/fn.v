@@ -7091,7 +7091,7 @@ fn (mut g FlatGen) gen_function_defer_prelude() {
 	for defer_id, count_name in g.fn_defer_counts {
 		g.writeln('int ${count_name} = 0;')
 		if g.cur_fn_panic_owner {
-			g.writeln('v_unwind_frame ${panic_frame_name(defer_id)};')
+			g.writeln('v_unwind_frame ${g.panic_frame_name(defer_id)};')
 		}
 	}
 	for name in g.defer_capture_names {
@@ -7271,7 +7271,7 @@ fn (mut g FlatGen) gen_defer_at(index int) {
 	body_id := g.defers[index]
 	mut frame := ''
 	if g.cur_fn_panic_owner {
-		frame = panic_frame_name(int(body_id))
+		frame = g.panic_frame_name(int(body_id))
 		g.writeln('panic_frame_pop(&${frame});')
 	}
 	g.gen_defer_block(body_id, frame)
@@ -7317,7 +7317,7 @@ fn (mut g FlatGen) gen_fn_defer_at(index int) {
 	if g.cur_fn_panic_owner && count_name != '0' {
 		// One frame stands for all pending runs of the block. It stays linked
 		// until the last run, so a panic in one run still runs the others.
-		frame := panic_frame_name(int(defer_id))
+		frame := g.panic_frame_name(int(defer_id))
 		g.writeln('while (${count_name} > 0) {')
 		g.indent++
 		g.writeln('${count_name}--;')
@@ -7346,8 +7346,16 @@ fn (mut g FlatGen) gen_test_panic_frames_reset() {
 	}
 }
 
-fn panic_frame_name(id int) string {
-	return '_v_pf_${id}'
+// panic_frame_name returns the name of the panic frame of the deferred block `id` of the current
+// function. The numbers count the frames of the function: node ids depend on the rest of the
+// program, and gave a module with a `defer` another C text, and object, in every program.
+fn (mut g FlatGen) panic_frame_name(id int) string {
+	number := g.panic_frame_numbers[id] or {
+		next := g.panic_frame_numbers.len
+		g.panic_frame_numbers[id] = next
+		next
+	}
+	return '_v_pf_${number}'
 }
 
 // gen_panic_owner_decl declares the local whose address tells the panic frames of
@@ -7355,6 +7363,7 @@ fn panic_frame_name(id int) string {
 // function that defers something, in a program that calls `recover()`, has one.
 fn (mut g FlatGen) gen_panic_owner_decl(defers bool) {
 	g.cur_panic_frame = ''
+	g.panic_frame_numbers.clear()
 	g.cur_fn_panic_owner = g.uses_recover && defers
 	if g.cur_fn_panic_owner {
 		g.writeln('char _v_unwind_owner;')
@@ -7388,7 +7397,7 @@ fn (g &FlatGen) node_defers(id flat.NodeId) bool {
 // gen_block_defer_panic_frame links the frame of a `defer` block that was just
 // reached. Its landing pad runs the block when a panic unwinds through it.
 fn (mut g FlatGen) gen_block_defer_panic_frame(body_id flat.NodeId) {
-	frame := panic_frame_name(int(body_id))
+	frame := g.panic_frame_name(int(body_id))
 	g.writeln('v_unwind_frame ${frame};')
 	g.gen_panic_frame_link(frame, body_id, '')
 	g.writeln('if (v_unwind_setjmp(${frame}.buf)) {')
@@ -7406,7 +7415,7 @@ fn (mut g FlatGen) gen_block_defer_panic_frame(body_id flat.NodeId) {
 // while others are left, so that the unwinding comes back for each of them.
 fn (mut g FlatGen) gen_fn_defer_panic_frame(defer_id flat.NodeId) {
 	count_name := g.fn_defer_counts[int(defer_id)] or { return }
-	frame := panic_frame_name(int(defer_id))
+	frame := g.panic_frame_name(int(defer_id))
 	defer_node := g.a.nodes[int(defer_id)]
 	body_id := g.a.child(&defer_node, 0)
 	g.writeln('if (${count_name} == 0) {')

@@ -1139,6 +1139,20 @@ fn test_fmt_preserves_and_wraps_array_layout_with_v3() {
 	assert wrapped_twice == wrapped
 }
 
+fn test_fmt_keeps_no_trailing_comma_for_comma_less_array_with_v3() {
+	source := "const values = [
+	'x'
+	'y'
+]
+"
+	res, formatted := run_vfmt_write('comma_less_array_layout', source, '')
+	assert res.exit_code == 0, res.output
+	assert formatted == source, formatted
+	second_res, formatted_twice := run_vfmt_write('comma_less_array_layout_twice', formatted, '')
+	assert second_res.exit_code == 0, second_res.output
+	assert formatted_twice == formatted
+}
+
 fn test_fmt_preserves_multiline_map_layout_with_v3() {
 	source := "numbers := {'one': 1, 'twentytwo': 22}\n"
 	res, formatted := run_vfmt_write('multiline_map_layout', source, '')
@@ -1198,16 +1212,16 @@ fn test_fmt_preserves_inclusive_match_ranges_with_v3() {
 }
 
 fn test_fmt_preserves_lifetime_annotations_with_v3() {
-	source := 'interface Reader {\n\tread[^a](value &^a string) &^a string\n}\n\nstruct Borrowed[^a, T] {\n\tvalue &^a T\n}\n\nfn Borrowed.new[^a, T](value &^a T) Borrowed[^a, T] {\n\treturn Borrowed[^a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &^a Borrowed[^a, T]) get[^a]() &^a T {\n\treturn borrowed.value\n}\n'
+	source := "interface Reader {\n\tread['a](value &'a string) &'a string\n}\n\nstruct Borrowed['a, T] {\n\tvalue &'a T\n}\n\nfn Borrowed.new['a, T](value &'a T) Borrowed['a, T] {\n\treturn Borrowed['a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &'a Borrowed['a, T]) get['a]() &'a T {\n\treturn borrowed.value\n}\n"
 	res, formatted := run_vfmt_write('lifetime_annotations', source, '')
 
 	assert res.exit_code == 0, res.output
-	assert formatted.contains('read[^a](value &^a string) &^a string'), formatted
-	assert formatted.contains('struct Borrowed[^a, T]'), formatted
-	assert formatted.contains('value &^a T'), formatted
-	assert formatted.contains('fn Borrowed.new[^a, T](value &^a T) Borrowed[^a, T]'), formatted
-	assert formatted.contains('return Borrowed[^a, T]{'), formatted
-	assert formatted.contains('fn (borrowed &^a Borrowed[^a, T]) get[^a]() &^a T'), formatted
+	assert formatted.contains("read['a](value &'a string) &'a string"), formatted
+	assert formatted.contains("struct Borrowed['a, T]"), formatted
+	assert formatted.contains("value &'a T"), formatted
+	assert formatted.contains("fn Borrowed.new['a, T](value &'a T) Borrowed['a, T]"), formatted
+	assert formatted.contains("return Borrowed['a, T]{"), formatted
+	assert formatted.contains("fn (borrowed &'a Borrowed['a, T]) get['a]() &'a T"), formatted
 	second_res, formatted_twice := run_vfmt_write('lifetime_annotations_twice', formatted, '')
 	assert second_res.exit_code == 0, second_res.output
 	assert formatted_twice == formatted

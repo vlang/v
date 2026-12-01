@@ -7,39 +7,44 @@ import os
 // ownership compiler or by passing `-ownership` to a compiler that it runs.
 const ownership_test_directive = '// vtest ownership'
 
-// compiler_unit_test_own_runner_prefixes are the folders of vlib/v whose tests do not run
-// with the compiler's unit tests (vlib/v/test_all.vsh, the V3 unit tests of compiler_ci):
-// `v test-self` and other jobs run them, or they have runners of their own.
-pub const compiler_unit_test_own_runner_prefixes = [
-	'vlib/v/build_constraint/',
-	'vlib/v/checker/tests/',
-	'vlib/v/debug/',
-	'vlib/v/embed_file/',
-	'vlib/v/live/',
-	'vlib/v/parser/tests/',
-	'vlib/v/profile/',
-	'vlib/v/reflection/',
-	'vlib/v/scanner/tests/',
-	'vlib/v/slow_tests/',
-	'vlib/v/tests/',
-	'vlib/v/trace_calls/',
-	'vlib/v/vmod/',
-]
+// The modules of the compiler that import most of it: a test program with one of them is five
+// to ten times larger than one without.
+const compiler_test_imports = ['v.driver', 'v.fastcdriver', 'v.transform', 'v.gen', 'v.ssa', 'v.insel',
+	'v.mir', 'v.markused', 'v.modulecache', 'v.types', 'v.parser', 'v.flat', 'v.eval', 'v.astquery',
+	'v.astjson']
 
-// is_compiler_unit_test reports whether the test file at `relative_path`, a path from the root
-// of the V repository with `/` separators, is one of the compiler's unit tests: the tests of
-// the compiler's modules in vlib/v, which vlib/v/test_all.vsh runs (compiler_errors_test.v
-// has a job of its own).
-pub fn is_compiler_unit_test(relative_path string) bool {
-	return relative_path.starts_with('vlib/v/') && relative_path != 'vlib/v/compiler_errors_test.v'
-		&& !compiler_unit_test_own_runner_prefixes.any(relative_path.starts_with(it))
-}
+// Modules that import net.http, or link mbedtls: such a program is twice as large.
+const network_test_imports = ['net', 'veb', 'mcp', 'x.sessions']
 
-// skip_compiler_unit_tests reports whether `v test-self` leaves out the compiler's unit tests
-// (is_compiler_unit_test), with VTEST_SKIP_COMPILER_UNIT_TESTS=1: CI jobs that run the rest of
-// vlib, where another job runs those already.
-pub fn skip_compiler_unit_tests() bool {
-	return os.getenv('VTEST_SKIP_COMPILER_UNIT_TESTS') == '1'
+// test_import_group returns the group of large modules that the test program `source` imports:
+// 'compiler', 'network', or '' for none. A batch of tests compiles the modules of all its files
+// (see cmd/tools/testing/batch.v), so one such file makes the whole batch as slow to build:
+// the tests of a group are batched with each other.
+pub fn test_import_group(source string) string {
+	mut group := ''
+	mut start := 0
+	for start < source.len {
+		newline := source.index_after_('\n', start)
+		line_end := if newline < 0 { source.len } else { newline }
+		line := source[start..line_end].trim_space()
+		start = line_end + 1
+		if line == '' || line.starts_with('//') || line.starts_with('module ')
+			|| line.starts_with('@[') || line.starts_with('#') {
+			continue
+		}
+		// Imports come before any code; a program in a string of the test comes after it.
+		if !line.starts_with('import ') {
+			break
+		}
+		name := line['import '.len..].trim_space().all_before(' ')
+		if compiler_test_imports.any(name == it || name.starts_with('${it}.')) {
+			return 'compiler'
+		}
+		if network_test_imports.any(name == it || name.starts_with('${it}.')) {
+			group = 'network'
+		}
+	}
+	return group
 }
 
 // skip_ownership_autofree_tests reports whether ownership/autofree test coverage is disabled.

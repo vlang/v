@@ -111,9 +111,18 @@ several programs built as one can need far more memory than each alone; over the
 run one by one. With `VTEST_SHOW_CMD=1` the runner names the files of a failed batch and why it
 failed: a batch that fails only together points to a compiler bug or to shared state.
 Batching applies only to plain `v test` runs, without `-stats`, `-b` or `VTEST_RESUME_DIR`.
+A batch compiles the modules that any of its files imports. Test programs that import the
+compiler's modules (`v.types`, `v.gen.c`, ...), which make a program several times larger, are
+batched with each other, and so are those that import `net`, `veb` and the like. A batch runs its
+files one after the other, so it has at most one `main` file that builds the compiler, or has 20
+tests or more that start programs.
+
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script
 records those, and runs the files of a failing group again one by one only when the list is empty.
+With `VTEST_LIST_UNITS=path`, `v test` runs nothing, and writes to `path` the files that it would
+build into each binary, an empty line between those of two; the script deals these out to its
+shards.
 
 `cmd/tools/test_if_v_test_system_works.v` checks direct and nested test invocations,
 including expected failures. It streams child output to stderr while retaining that output
@@ -273,11 +282,6 @@ Every test file belongs to exactly one shard. Leave both variables unset for the
 A shard gets the test files of one module in one folder in chunks of the batch size (see
 above), so that they still share their test binaries; the split
 depends only on the files of the checkout, so every machine computes the same one.
-
-`VTEST_SKIP_COMPILER_UNIT_TESTS=1` leaves out the unit tests of the compiler's modules in
-`vlib/v` (not `vlib/v/tests/`, `vlib/v/slow_tests/` and the other folders with runners of their
-own), which `vlib/v/test_all.vsh` runs. The Linux CI jobs of `v test-self` set it when the same
-CI run also runs those with `compiler_ci`.
 
 ## `v vlib/v/compiler_errors_test.v`
 

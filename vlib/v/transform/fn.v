@@ -2016,6 +2016,9 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 			break
 		}
 		if arg_node.kind == .field_init {
+			if t.append_skipped_optional_args(mut new_children, params, param_idx) {
+				continue
+			}
 			if variadic_idx >= 0 && param_idx == variadic_idx {
 				variadic_type := params[variadic_idx]
 				if variadic_type is types.Array {
@@ -5920,6 +5923,29 @@ fn (t &Transformer) is_pointer_like_type_name(typ u32) bool {
 	}
 	return shape.has(.pointer)
 		|| clean in [flat.source_type_voidptr, flat.source_type_byteptr, flat.source_type_charptr]
+}
+
+// append_skipped_optional_args appends `none` for the optional params, starting at
+// `param_idx`, that `key: value` args skip to reach a `@[params]` struct param, as in
+// `f(a, key: value)` for `fn f(a int, b ?int, p Params)`. It returns whether any were skipped.
+fn (mut t Transformer) append_skipped_optional_args(mut args []flat.NodeId, params []types.Type, param_idx int) bool {
+	mut idx := param_idx
+	for idx < params.len && params[idx] is types.OptionType {
+		idx++
+	}
+	if idx == param_idx || idx >= params.len {
+		return false
+	}
+	if _ := t.params_struct_type_name(t.semantic_type_name(params[idx])) {
+		for skipped_idx in param_idx .. idx {
+			args << t.a.add_node(flat.Node{
+				kind: .none_expr
+				typ:  t.semantic_type_name(params[skipped_idx])
+			})
+		}
+		return true
+	}
+	return false
 }
 
 fn (mut t Transformer) append_missing_params_struct_args(mut args []flat.NodeId, params []types.Type, param_offset int) {
@@ -14791,7 +14817,21 @@ fn (t &Transformer) current_source_module() string {
 	return if t.cur_module.len > 0 { t.cur_module } else { 'main' }
 }
 
+// new_fn_literal_name returns the name of the function that a literal becomes. In a function of an
+// imported module, it counts the literals of that function: a number that depended on the rest of
+// the program gave the module another C text, and object, in every program. A specialization of a
+// generic belongs to the program, and so do the functions of its own code.
 fn (mut t Transformer) new_fn_literal_name() string {
+	if t.fn_literal_owner.len > 0 && t.active_specialization_args.ids.len == 0 {
+		owner := fn_literal_owner_hash(t.cur_file, t.fn_literal_owner)
+		for {
+			name := '__anon_fn_${owner}_${t.fn_literal_count}'
+			t.fn_literal_count++
+			if !t.fn_literal_name_exists(name) {
+				return name
+			}
+		}
+	}
 	for {
 		name := t.new_global_temp('anon_fn')
 		if !t.fn_literal_name_exists(name) {
@@ -14799,6 +14839,31 @@ fn (mut t Transformer) new_fn_literal_name() string {
 		}
 	}
 	return t.new_global_temp('anon_fn')
+}
+
+// fn_literal_owner_hash identifies the function `name` of the file at `path` among those of a
+// program. Modules can share their last name and the names of their files, but seldom those of two
+// folders; the ones above these differ from machine to machine.
+fn fn_literal_owner_hash(path string, name string) string {
+	mut start := path.len
+	for _ in 0 .. 3 {
+		for start > 0 && path[start - 1] !in [`/`, `\\`] {
+			start--
+		}
+		if start > 0 {
+			start--
+		}
+	}
+	mut hash := u64(1469598103934665603)
+	for i in start .. path.len {
+		ch := if path[i] == `\\` { u8(`/`) } else { path[i] }
+		hash = (hash ^ u64(ch)) * u64(1099511628211)
+	}
+	hash = (hash ^ 0xff) * u64(1099511628211)
+	for ch in name {
+		hash = (hash ^ u64(ch)) * u64(1099511628211)
+	}
+	return hash.hex()
 }
 
 fn (t &Transformer) fn_literal_name_exists(name string) bool {
@@ -15049,7 +15114,7 @@ fn (mut t Transformer) try_lower_builtin_call(_id flat.NodeId, node flat.Node) ?
 	match name {
 		'copy' {
 			if t.is_builtin_copy_call(_id) {
-				return t.try_lower_copy_call(node)
+				return t.try_lower_copy_call(_id, node)
 			}
 			return none
 		}
@@ -15474,7 +15539,7 @@ fn (t &Transformer) pointer_str_receiver_type(id flat.NodeId) ?u32 {
 // which moves the elements bit by bit. Fixed size arrays and strings are passed as array
 // views of their storage, so the elements are written in place. With ownership, elements
 // that need destruction are copied one by one instead, see `lower_owned_copy_call`.
-fn (mut t Transformer) try_lower_copy_call(node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) try_lower_copy_call(call_id flat.NodeId, node flat.Node) ?flat.NodeId {
 	if node.children_count != 3 {
 		return none
 	}
@@ -15482,7 +15547,8 @@ fn (mut t Transformer) try_lower_copy_call(node flat.Node) ?flat.NodeId {
 	src_arg_id := t.a.child(&node, 2)
 	dst_id := t.copy_mut_arg_value(dst_arg_id)
 	dst_type_source_id := t.unaliased_value_type(dst_id)
-	elem_type := (if t.is_fixed_array_type(dst_type_source_id) {
+	dst_is_fixed := t.is_fixed_array_type(dst_type_source_id)
+	elem_type := (if dst_is_fixed {
 		fixed_array_elem_type(dst_type_source_id)
 	} else if flat.source_type_shape(dst_type_source_id).has(.array_type) {
 		flat.source_type_syntax(dst_type_source_id).raw_base()
@@ -15490,8 +15556,10 @@ fn (mut t Transformer) try_lower_copy_call(node flat.Node) ?flat.NodeId {
 		flat.source_type_u8
 	})
 	array_type := flat.source_type_composition_one(.array, elem_type)
-	dst := if t.is_range_index_expr(dst_id) || t.is_fixed_array_type(dst_type_source_id) {
-		view := if t.is_range_index_expr(dst_id) {
+	dst_is_range := t.is_range_index_expr(dst_id)
+	dst_is_view := dst_is_range || dst_is_fixed
+	dst := if dst_is_view {
+		view := if dst_is_range {
 			t.fixed_array_range_view(dst_id, array_type) or { t.transform_expr(dst_id) }
 		} else {
 			t.fixed_array_value_to_array_no_alloc(dst_id, dst_type_source_id, array_type)
@@ -15506,12 +15574,43 @@ fn (mut t Transformer) try_lower_copy_call(node flat.Node) ?flat.NodeId {
 	} else {
 		t.make_prefix(.amp, t.transform_expr(dst_id))
 	}
-	src := t.copy_source_array(src_arg_id, array_type)
+	mut borrowed_source := flat.empty_node
+	if range := t.immediate_string_slice(src_arg_id) {
+		// Only a staged view or plain lvalue can be passed without evaluating user code.
+		if (dst_is_view || t.expr_is_plain_lvalue(dst_id))
+			&& t.copy_has_own_statement(call_id)
+			&& t.immediate_string_slice_context(call_id) {
+			borrowed_source = t.lower_immediate_string_slice(range)
+		}
+	}
+	src_value := t.copy_source_array_value(src_arg_id, array_type, borrowed_source)
+	if borrowed_source != flat.empty_node {
+		return t.make_call_typed('copy', [dst, src_value], flat.source_type_int)
+	}
+	// Keep the source type even when the runtime copy signature names []u8.
+	src := t.stable_transformed_expr_for_reuse(src_value, array_type, 'copy_src')
 	if !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type)) {
 		return t.lower_owned_copy_call(dst, src, t.copy_source_is_temporary(src_arg_id),
 			elem_type, array_type)
 	}
 	return t.make_call_typed('copy', [dst, src], flat.source_type_int)
+}
+
+// The source prelude and the copy must execute without intervening enclosing operands.
+fn (t &Transformer) copy_has_own_statement(id flat.NodeId) bool {
+	mut parent_id := t.source_parent_id(int(id))
+	for parent_id >= 0 {
+		parent := t.a.nodes[parent_id]
+		match parent.kind {
+			.paren { parent_id = t.source_parent_id(parent_id) }
+			.expr_stmt, .return_stmt { return parent.children_count == 1 }
+			.decl_assign {
+				return parent.children_count == 2 && t.a.child_node(&parent, 0).kind == .ident
+			}
+			else { return false }
+		}
+	}
+	return false
 }
 
 // lower_owned_copy_call copies elements that need ownership destruction one by one:
@@ -16029,27 +16128,21 @@ fn (mut t Transformer) fixed_array_range_view_for_arg(id flat.NodeId, array_type
 	return t.transform_expr(slice_id)
 }
 
-// copy_source_array lowers a `copy` source to an array. It is kept in a typed temp, since
-// the runtime `copy` declares a `[]u8` source that would otherwise retype array literals.
-fn (mut t Transformer) copy_source_array(id flat.NodeId, array_type_id u32) flat.NodeId {
-	return t.stable_transformed_expr_for_reuse(t.copy_source_array_value(id, array_type_id),
-		array_type_id, 'copy_src')
-}
-
 // copy_source_array_value views strings and local fixed size arrays in place, and converts
 // other fixed size arrays to a new array.
-fn (mut t Transformer) copy_source_array_value(id flat.NodeId, array_type_id u32) flat.NodeId {
+fn (mut t Transformer) copy_source_array_value(id flat.NodeId, array_type_id u32, borrowed_source flat.NodeId) flat.NodeId {
 	src_type_source_id := t.unaliased_value_type(id)
 
 	if src_type_source_id == flat.source_type_string {
-		src := t.stable_transformed_expr_for_reuse(t.transform_expr(id), flat.source_type_string, 'copy_src')
-		t.mark_fn_used('new_array_from_c_array_no_alloc')
-		return t.make_array_storage_call('new_array_from_c_array_no_alloc', [
-			t.make_selector(src, 'len', flat.source_type_int),
-			t.make_selector(src, 'len', flat.source_type_int),
-			t.make_int_literal(1),
-			t.make_selector(src, 'str', flat.source_type_id('&u8')),
-		], array_type_id)
+		value := if borrowed_source != flat.empty_node {
+			borrowed_source
+		} else {
+			t.transform_expr(id)
+		}
+		src := t.stable_transformed_expr_for_reuse(value, flat.source_type_string, 'copy_src')
+		len := t.make_selector(src, 'len', flat.source_type_int)
+		return t.make_array_storage_call('new_array_from_c_array_no_alloc', [len, len,
+			t.make_int_literal(1), t.make_selector(src, 'str', flat.source_type_id('&u8'))], array_type_id)
 	}
 	if t.is_fixed_array_type(src_type_source_id) {
 		if t.copy_source_is_local_lvalue(id) {
@@ -19623,6 +19716,9 @@ fn (mut t Transformer) transform_receiver_method_args_with_params(node flat.Node
 			break
 		}
 		if arg_node.kind == .field_init {
+			if t.append_skipped_optional_args(mut args, params, param_idx) {
+				continue
+			}
 			struct_param_type := (if variadic_idx >= 0 && param_idx == variadic_idx
 				&& flat.source_type_shape(param_type).has(.array_type) {
 				flat.source_type_syntax(param_type).raw_base()
