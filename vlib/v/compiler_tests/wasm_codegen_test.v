@@ -110,6 +110,34 @@ fn run_wasi_expect(wasm string, expected []string) {
 	}
 }
 
+fn test_wasm_string_integer_conversions() {
+	source := '
+fn parse(s string) {
+	println(s.i8())
+	println(s.i16())
+	println(s.i32())
+	println(s.i64())
+	println(s.u8())
+	println(s.u16())
+	println(s.u32())
+	println(s.u64())
+}
+fn main() {
+	parse("+7")
+	parse("0x_80")
+	println("-32769".i16())
+	println("+_1".int())
+	println("255_".u8())
+	println("256_".u8())
+	println("123z".u32())
+	println("9223372036854775808".i64() == max_i64)
+	println("18446744073709551616".u64() == max_u64)
+}'
+	wasm := compile_to_wasm(v3_binary(), source, 'wasm_string_integers')
+	run_wasi_expect(wasm, ['7', '7', '7', '7', '0', '0', '0', '0', '127', '128', '128', '128',
+		'128', '128', '128', '128', '-32768', '0', '0', '255', '123', 'true', 'true'])
+}
+
 fn test_wasm_result_values_pass_cli_validation() {
 	src := "fn parse(text string) !int {
 	if text.len == 0 {
