@@ -245,6 +245,34 @@ def check_openbsd(workflow):
     )
 
 
+def check_bsd_compilers(workflow):
+    for system in ("freebsd", "openbsd"):
+        producer = job(workflow, f"tools-{system}-compiler")
+        consumers = job(workflow, f"tools-{system}")
+        require("\n    needs:" not in producer and "\n    if:" not in producer, f"{system} compiler must always build")
+        require(field(consumers, "needs", 4) == f"tools-{system}-compiler", f"{system} tests need the compiler")
+        require(field(consumers, "if", 4) == "${{ !cancelled() }}", f"{system} tests must run without the compiler")
+        for name in ("operating_system", "version"):
+            require(field(producer, name, 10) == field(consumers, name, 10), f"{system} VMs must be the same")
+        artifact = f"v-tools-{system}-${{{{ github.sha }}}}"
+        for lane in (producer, consumers):
+            require(lane.count(f"          name: {artifact}\n") == 1, f"{system} compiler of this commit")
+        build = ["          gmake BOOTSTRAP_STAGES=2\n", "          ./v self -prod -cc clang -parallel-cc -showcc\n",
+                 "sha256sum v > v.sha256", "uses: actions/upload-artifact@"]
+        require(all(producer.count(step) == 1 for step in build), f"{system} compiler build changed")
+        positions = [producer.index(step) for step in build]
+        require(positions == sorted(positions), f"publish the {system} compiler with its checksum")
+        require("shell: cpa.sh {0} --sync-files both\n" in producer, f"{system} VM must return the compiler")
+        require("VFLAGS" not in producer, f"the {system} compiler must not depend on the flags of a suite")
+        use = ["uses: actions/download-artifact@", "sha256sum --check v.sha256", "uses: cross-platform-actions/action@",
+               "gmake latest_vc latest_tcc", "install -m 755 tools-compiler/v v", "sudo ./v symlink"]
+        require(all(consumers.count(step) == 1 for step in use), f"{system} compiler use changed")
+        positions = [consumers.index(step) for step in use]
+        require(positions == sorted(positions), f"verify and install the {system} compiler before use")
+        download = next(step for step in consumers.split("\n      - ") if "actions/download-artifact@" in step)
+        require(field(download, "continue-on-error", 8) == "true", f"{system} jobs can build their own compiler")
+
+
 def check_windows_gcc(workflow):
     lane = job(workflow, "gcc-windows-self-tests")
     require(axis(lane, "shard") == ["0", "1", "2", "3"], "Windows GCC must schedule all four shards")
@@ -433,6 +461,7 @@ if __name__ == "__main__":
     check_macos_self_tests((ROOT / ".github/workflows/macos_ci.yml").read_text())
     check_macos((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_openbsd((ROOT / ".github/workflows/tools_ci.yml").read_text())
+    check_bsd_compilers((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_windows_gcc((ROOT / ".github/workflows/windows_ci_gcc.yml").read_text())
     check_windows_msvc((ROOT / ".github/workflows/windows_ci_msvc.yml").read_text())
     sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()

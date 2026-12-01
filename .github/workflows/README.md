@@ -108,6 +108,11 @@ Bionic libc and are separate from the glibc Linux compiler. The setup helper det
 before considering Linux artifacts and only reuses them for a verified 64-bit userland.
 The dedicated Termux test workflow still builds from source.
 
+In the tools suites, `tools-freebsd-compiler` and `tools-openbsd-compiler` build the optimized
+compiler in a VM like those of the tests, and share it as the artifact `v-tools-<system>-<sha>`:
+a VM needs 4 to 6 minutes for the build, more than for most of the test shards. A job that does
+not get the artifact builds its own compiler.
+
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
 riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
 the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
