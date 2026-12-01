@@ -100,7 +100,21 @@ jobs:
           find "$TRACE_ROOT/trace" -type f -name '*.i' -exec sha256sum {} +
           printf 'ORIGINAL_STATUS=%s\nTRACED_STATUS=%s\n' "$original" "$traced" | tee "$TRACE_ROOT/status.txt"
           git diff --exit-code -- vlib/v/driver/c_preprocessed_object.v vlib/v/driver/c_preprocessed_object_test.v vlib/v/modulecache/file_metadata.c
-          test "$original" = 0 && test "$traced" = 0
+          test "$original" = 1 && test "$traced" = 1
+          grep -F 'assert objects[4] == objects[8]' "$TRACE_ROOT/original.log"
+          grep -F 'assert objects[4] == objects[8]' "$TRACE_ROOT/traced.log"
+      - name: Verify corrected cache regression on the same compiler
+        run: |
+          set -eu
+          path=vlib/v/driver/c_preprocessed_object_test.v
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:$path" > "$path"
+          test "$(git hash-object "$path")" = "$(git rev-parse "$GITHUB_SHA:$path")"
+          ./v fmt -verify "$path"
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -silent "$path"
+          test "$(git hash-object vlib/v/driver/c_preprocessed_object.v)" = 8bbb791d6701f512490839592ca476cbcd7c3267
+          git restore -- "$path"
+          git diff --exit-code -- "$path" vlib/v/driver/c_preprocessed_object.v
       - name: Retain diagnostics
         if: always()
         uses: actions/upload-artifact@v7
