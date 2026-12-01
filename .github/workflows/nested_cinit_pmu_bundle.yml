@@ -28,8 +28,20 @@ jobs:
           major=${version%%.*}
           [[ "$major" =~ ^[0-9]+$ ]]
           clang_path=$(readlink -f "$(command -v clang)")
-          sudo apt-get install -y "llvm-$major" "libclang-rt-$major-dev"
+          out="$RUNNER_TEMP/nested-cinit-pmu"
+          mkdir -p "$out"
           llvm_bin="/usr/lib/llvm-$major/bin"
+          runtime=$(clang -print-file-name=libclang_rt.profile-x86_64.a)
+          packages=()
+          if [ ! -x "$llvm_bin/llvm-profdata" ]; then packages+=("llvm-$major"); fi
+          if [ ! -f "$runtime" ]; then packages+=("libclang-rt-$major-dev"); fi
+          # The restored apt package cache does not guarantee fresh package indexes.
+          # Refresh only when this additional profile toolchain is actually missing.
+          if [ "${#packages[@]}" -gt 0 ]; then
+            sudo apt-get update -o APT::Update::Error-Mode=any 2>&1 | tee "$out/profile-apt-update.log"
+            apt-cache policy "${packages[@]}" | tee "$out/profile-apt-policy.log"
+            sudo apt-get install -y "${packages[@]}" 2>&1 | tee "$out/profile-apt-install.log"
+          fi
           test -x "$llvm_bin/llvm-profdata"
           export PATH="$llvm_bin:$PATH"
           test "$(readlink -f "$(command -v clang)")" = "$clang_path"
