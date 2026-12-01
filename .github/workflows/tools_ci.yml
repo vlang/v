@@ -290,7 +290,8 @@ jobs:
   # one job builds it for all of them.
   tools-freebsd-compiler:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The build takes about 5 minutes. A host that was 6 times slower needed over 25.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -455,7 +456,8 @@ jobs:
   # one job builds it for all of them.
   tools-openbsd-compiler:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The build takes about 5 minutes. A host that was 6 times slower needed over 25.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:

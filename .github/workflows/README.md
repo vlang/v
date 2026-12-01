@@ -29,6 +29,11 @@ delay the portability lane while Linux continues on later commits. Within the
 portability run, a failed bootstrap group fails the run and the suites that
 depend on that group. Other groups can finish their tests.
 
+`ci_master_status.yml` creates a commit check on each master push while the
+suite lanes wait in their queues. Its reporting job publishes the
+`Master CI suites` commit status and refreshes it when either lane completes.
+The status stays pending until both lanes finish and succeeds when both pass.
+
 Existing suites are called as reusable workflows via `workflow_call`, with
 eight small, formerly standalone checks inlined in the caller to respect
 GitHub Actions' 50-unique-reusable-workflow limit. Original ordered path
@@ -36,8 +41,9 @@ filters and lane assignments live in `ci_gate_filters/*.json`. Each lane selects
 changes since its last finished ancestor run that passed its bootstrap and VC
 gates, including changes from intervening pushes whose gates did not succeed.
 An unavailable diff runs every suite in the lane.
-The gate validator rejects newly added direct-push workflows that would
-bypass this dependency.
+The gate validator rejects newly added direct-push suites that would bypass
+this dependency. The independent status reporter only reads workflow results
+and publishes the commit status.
 
 When adding or changing a master-push suite, update the caller and path
 manifest together. Scheduled, manually dispatched and pull-request workflows
@@ -112,6 +118,13 @@ In the tools suites, `tools-freebsd-compiler` and `tools-openbsd-compiler` build
 compiler in a VM like those of the tests, and share it as the artifact `v-tools-<system>-<sha>`:
 a VM needs 4 to 6 minutes for the build, more than for most of the test shards. A job that does
 not get the artifact builds its own compiler.
+
+In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
+`undefined-clang`, `undefined-gcc` and `address-gcc` once for the four shards of each, as the
+artifacts `v-<suite>-linux-x64-<sha>`. The UBSan shards wait for theirs, since all of their tests
+run with it; those of `address-gcc` need it only after their self tests. A shard that does not get
+a compiler that matches its checksum builds its own. The strict C build of the UBSan suites is
+also that of `address-clang` and `address-gcc`, which have the same compilers and flags.
 
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
 riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
@@ -396,10 +409,10 @@ MemorySanitizer jobs start with the shared Linux compiler from the same run.
 The setup action's `bootstrap-fallback` option uses `make BOOTSTRAP_STAGES=2` when
 that artifact is unavailable. A single job builds the instrumented compiler and
 publishes it with a checksum for the four compiler test shards and the examples job.
-The compiler test shards use two workers each and the examples job uses four. The
+The compiler test shards use three workers each and the examples job uses four. The
 strict C build runs independently of the instrumented compiler build.
 
-The `memory-clang` self tests split the full `vlib` suite across four runners, with two workers
+The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. Each shard builds the instrumented dependencies, and shard zero runs the strict C
 build. The pinned libpq build instruments its bundled support objects so that writes by
 `PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private
