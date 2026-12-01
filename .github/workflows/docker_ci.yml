@@ -121,10 +121,9 @@ jobs:
           ./cmd/tools/test_if_v_test_system_works
       - name: Add dependencies
         run: |
-          # The focal image uses HTTP Ubuntu archives, which have repeatedly failed in CI.
-          # Configure the existing signed HTTPS sources before refreshing package indexes.
           bash .github/workflows/disable_azure_mirror.sh
-          apt-get update && apt-get install -y libsqlite3-dev pkgconf xz-utils
+          bash .github/workflows/refresh_apt_package_lists.sh
+          apt-get install -y libsqlite3-dev pkgconf xz-utils
       - name: Build musl-native SQLite for V database tests
         run: |
           set -eu
