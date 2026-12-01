@@ -917,6 +917,13 @@ fn test_batch_output_head(output string) string {
 	return lines.join('\n')
 }
 
+// test_output_tail returns the last lines of `output`, which tell where a program that did
+// not finish was.
+fn test_output_tail(output string) string {
+	lines := output.trim_space().split_into_lines()
+	return lines#[-12..].join('\n')
+}
+
 // test_label is how the result line of `file` names it.
 fn (ts &TestSession) test_label(file string) string {
 	mut relative_file := file
@@ -937,6 +944,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 	folder := os.join_path(ts.vtmp_dir, test_id)
 	binary := os.join_path(folder, 'test_batch' + $if windows { '.exe' } $else { '' })
 	mut passed := false
+	mut timed_out := false
 	// What failed, for VTEST_SHOW_CMD=1: a batch that only fails together points to
 	// a compiler bug or to state that the tests share.
 	mut failure := 'its folder could not be created'
@@ -972,11 +980,16 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		if compiled.exit_code == 0 {
 			ts.append_message(.cmd_begin, os.quoted_path(binary), mtc)
 			run_sw := time.new_stopwatch()
-			run := ts.exec([binary], mtc)
+			run := ts.exec_test([binary], mtc)
 			run_duration = run_sw.elapsed()
 			ts.append_message_with_duration(.cmd_end, run.output, run_duration, mtc)
 			passed = run.exit_code == 0
-			failure = 'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
+			timed_out = !passed && test_timed_out(run_duration)
+			failure = if timed_out {
+				'it did not finish within ${test_run_timeout()}; its last output:\n${test_output_tail(run.output)}'
+			} else {
+				'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
+			}
 		} else {
 			failure = 'it did not compile:\n${test_batch_output_head(compiled.output)}'
 		}
@@ -990,7 +1003,8 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		}
 	}
 	if !passed {
-		if show_cmd {
+		// A batch that does not finish is a deadlock that may not happen again.
+		if show_cmd || timed_out {
 			labels := abs_files.map(ts.test_label(it)).join(' ')
 			ts.append_message(.info, '> the batch of ${files.len} test files failed; running them one by one: ${labels}\n> ${failure}',
 				mtc)
