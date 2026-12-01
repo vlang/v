@@ -167,7 +167,7 @@ class VtlShardingTest(unittest.TestCase):
         # A shard goes on when all of them have started, so none waits for another to end.
         test.write_text('''#!/bin/bash
 echo "shard $VTL_CI_SHARD_INDEX of $VTL_CI_SHARD_COUNT: $*"
-echo "$(command -v v) $VTL_CI_VEXE $VTL_CI_ROOT" > "$VTL_TEST_STARTED/$VTL_CI_SHARD_INDEX"
+echo "$(command -v v) $VTL_CI_VEXE $VTL_CI_ROOT $VMODULES $VTMP" > "$VTL_TEST_STARTED/$VTL_CI_SHARD_INDEX"
 for attempt in {1..400}; do
   started=("$VTL_TEST_STARTED"/*)
   if [ "${#started[@]}" -eq 3 ]; then
@@ -179,6 +179,9 @@ done
 exit 46
 ''')
         test.chmod(0o755)
+        vsl = home / ".vmodules" / "vsl"
+        vsl.mkdir()
+        (vsl / "revision").write_text("pinned dependency\n")
         for backend, options in [("pure", ""), ("cblas", "--use-cblas")]:
             for failing in ["", "0", "1", "2"]:
                 case = Path(self.temp.name) / f"{backend} {failing}"
@@ -193,8 +196,59 @@ exit 46
                 for shard in range(3):
                     self.assertEqual(result.stdout.count(f"shard {shard} of 3: {options}\n"), 1, result.stdout)
                     self.assertEqual((started / str(shard)).read_text(),
-                        f"{case}/vtl-shard-bin/v {self.root}/v {home}/.vmodules/vtl\n")
+                        f"{case}/vtl-shard-bin/v {self.root}/v {case}/vtl-shard-{shard}/modules/vtl "
+                        f"{case}/vtl-shard-{shard}/modules {case}/vtl-shard-{shard}/tmp\n")
+                    self.assertEqual((case / f"vtl-shard-{shard}/modules/vsl/revision").read_text(),
+                                     "pinned dependency\n")
                 self.assertEqual(f"VTL shard {failing} failed with status 45\n" in result.stderr, bool(failing))
+
+    def test_parallel_upstream_cleanup_cannot_remove_another_shards_binary(self):
+        script = self.workflow_script("vtl-compiles", "Test VTL with ${{ matrix.backend }} backend")
+        home = Path(self.temp.name) / "race-home"
+        root = home / ".vmodules" / "vtl"
+        test = root / "bin" / "test"
+        test.parent.mkdir(parents=True)
+        # Reproduce the upstream bin/test cleanup while another shard has a binary.
+        test.write_text('''#!/bin/bash
+set -e
+vtl_dir_path=$(dirname "$(dirname "$0")")
+case "$VTL_CI_SHARD_INDEX" in
+  0)
+    touch "$vtl_dir_path/race_test" "$vtl_dir_path/example.v.bin"
+    touch "$VTL_TEST_SYNC/ready"
+    for attempt in {1..400}; do
+      if [ -e "$VTL_TEST_SYNC/cleaned" ]; then
+        test -e "$vtl_dir_path/race_test" && test -e "$vtl_dir_path/example.v.bin" || exit 45
+        exit 0
+      fi
+      sleep 0.01
+    done
+    exit 46 ;;
+  1)
+    for attempt in {1..400}; do
+      if [ -e "$VTL_TEST_SYNC/ready" ]; then
+        find "${vtl_dir_path}" -name '*_test' -exec rm -f {} + 2>/dev/null || true
+        rm -f "$vtl_dir_path/example.v.bin"
+        touch "$VTL_TEST_SYNC/cleaned"
+        exit 0
+      fi
+      sleep 0.01
+    done
+    exit 46 ;;
+esac
+''')
+        test.chmod(0o755)
+        for backend in ["pure", "cblas"]:
+            case = Path(self.temp.name) / f"race-{backend}"
+            sync = case / "sync"
+            sync.mkdir(parents=True)
+            env = dict(os.environ, HOME=str(home), RUNNER_TEMP=str(case), VTL_CI_BACKEND=backend,
+                       VTL_CI_SHARD_COUNT="3", GITHUB_WORKSPACE=str(self.root), VTL_TEST_SYNC=str(sync))
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env,
+                                    cwd=WORKFLOW.parents[2], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((root / "race_test").exists())
+            self.assertFalse((root / "example.v.bin").exists())
 
     def test_workflow_resolves_both_revisions_and_rejects_invalid_output(self):
         script = self.workflow_script("module-revisions", "Resolve upstream revisions once for every backend and shard")

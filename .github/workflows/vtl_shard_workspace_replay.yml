@@ -1,0 +1,9 @@
+name: VTL isolated shard replay
+on:
+  push:
+    branches: [ci-fix-vtl-shard-workspaces-20261201]
+permissions:
+  contents: read
+jobs:
+  replay:
+    uses: ./.github/workflows/vsl_and_vtl_compile_ci.yml
