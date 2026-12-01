@@ -4149,7 +4149,11 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
 	saved_mut_local_owners_shared := tc.fn_context.mut_local_owners_shared
 	saved_mut_local_owners := tc.share_mut_local_owners()
 	defer {
+		changed_scope := voidptr(tc.cur_scope) != voidptr(saved_scope)
 		tc.cur_scope = saved_scope
+		if changed_scope {
+			tc.selected_file_resolve_context_changed()
+		}
 		tc.fn_context.mut_local_owners = saved_mut_local_owners
 		tc.fn_context.mut_local_owners_shared = saved_mut_local_owners_shared
 	}
@@ -4166,6 +4170,9 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
 				untyped << binding.name
 			}
 		}
+		// Earlier queries can have resolved a guard name in the outer scope.
+		// Do not reuse those body-memo entries under the newly bound names.
+		tc.selected_file_resolve_context_changed()
 	}
 	tc.insert_branch_tail_locals(branch_id, saved_scope, mut untyped)
 	for name in untyped {
@@ -4257,6 +4264,7 @@ fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &
 			}
 			typ := types[j]
 			tc.cur_scope.insert(lhs.value, typ)
+			tc.selected_file_resolve_context_changed()
 			if typ is Void || type_contains_unknown(typ) {
 				untyped << lhs.value
 			}
@@ -8789,6 +8797,34 @@ fn (tc &TypeChecker) sum_unique_variant_field_type_inner(sum_name_id u32, field 
 		return found
 	}
 	return none
+}
+
+// sum_fn_alias_variant finds the unique direct function alias with the operand's signature.
+pub fn (tc &TypeChecker) sum_fn_alias_variant(sum SumType, actual &Type) ?u32 {
+	if actual !is FnType {
+		return none
+	}
+	sum_id := sum.source_type_id()
+	variants := tc.sum_types.type_ids(tc.sum_base_name(sum_id)) or { return none }
+	actual_id := actual.source_type_id()
+	mut matched := u32(0)
+	for source_id in variants {
+		variant_id := tc.concrete_sum_variant_name(sum_id, source_id)
+		variant := tc.parse_canonical_type(variant_id)
+		if variant !is Alias {
+			continue
+		}
+		base := unalias_type(variant)
+		if base !is FnType || base.source_type_id() != actual_id
+			|| !tc.fn_type_callconv_compatible(actual, variant) {
+			continue
+		}
+		if matched != 0 {
+			return none
+		}
+		matched = variant_id
+	}
+	return if matched != 0 { matched } else { none }
 }
 
 fn (tc &TypeChecker) sum_type_contains_variant(sum SumType, target &Type) bool {

@@ -5460,9 +5460,6 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			if arg_is_void || arg_is_send || has_wrapped_receiver || invalid_pointer_infix
 				|| invalid_index_call || invalid_interface_selector || invalid_struct_selector
 				|| invalid_unknown_method || invalid_import_function {
-				if arg_is_void && tc.unresolved_local_method_call(arg_id) {
-					return
-				}
 				tc.check_node(arg_id)
 				if tc.resolution_type_mode {
 					return
@@ -5977,29 +5974,6 @@ fn (mut tc TypeChecker) check_os_file_raw_io_call(id flat.NodeId, node flat.Node
 	if reason := tc.os_raw_io_unsupported_type(raw_type, '', mut checked) {
 		tc.record_error_at(.call_arg_mismatch, '`os.File.${method}` only supports plain data types; `${raw_type.name()}` ${reason}', diagnostic_id, diagnostic_pos)
 	}
-}
-
-fn (tc &TypeChecker) unresolved_local_method_call(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	call := tc.a.node(id)
-	if call.kind != .call || call.children_count == 0 {
-		return false
-	}
-	callee := tc.a.child_node(call, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return false
-	}
-	receiver := tc.a.child_node(callee, 0)
-	if receiver.kind != .ident || receiver.value.len == 0 || receiver.value[0] < `a`
-		|| receiver.value[0] > `z` {
-		return false
-	}
-	if _ := tc.non_file_scope_type(receiver.value) {
-		return false
-	}
-	return true
 }
 
 fn (tc &TypeChecker) magic_call_diagnostic_pos(node flat.Node) token.Pos {
@@ -16858,6 +16832,17 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 	channel_method := channel_builtin_call_method(info.name)
 	mut expanded_arg_offset := 0
 	mut pointer_slot_call_args := []flat.NodeId{}
+	// The narrowed signature is authoritative for calls through smartcasts.
+	smartcast_fn := if info.name.len == 0 {
+		callee_id := tc.unwrap_paren_expr_id(tc.a.child(&node, 0))
+		if narrowed := tc.smartcast_type(callee_id) {
+			fn_type_from_type(narrowed)
+		} else {
+			none
+		}
+	} else {
+		none
+	}
 	// The declaration and generic source of the call, resolved once for all of
 	// its arguments.
 	mut param_hint := CallParamHint{}
@@ -17299,16 +17284,20 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			continue
 		}
-		param_is_mut := (channel_method == .try_pop
-			&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
-			|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
-			|| (info.name.len == 0
-				&& (tc.call_literal_param_is_mut(node, param_idx)
-					|| tc.call_field_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
-					|| tc.call_fn_typed_param_is_mut(node, param_idx)
-					|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		param_is_mut := if narrowed := smartcast_fn {
+			fn_param_is_mut(narrowed, param_idx)
+		} else {
+			(channel_method == .try_pop
+				&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
+				|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
+				|| (info.name.len == 0
+					&& (tc.call_literal_param_is_mut(node, param_idx)
+						|| tc.call_field_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
+						|| tc.call_fn_typed_param_is_mut(node, param_idx)
+						|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		}
 		if param_is_mut && mut_arg_node.is_mut {
 			tc.check_locked_shared_base_lvalue_mutation(arg_id)
 		}
