@@ -27,6 +27,37 @@ fn native_interface_manifest_input(closure &V3NativeInputClosure, path string) s
 	return ''
 }
 
+// A build asks its C compiler for the version once, and once for the native interfaces: the
+// preprocessor that validates them also lists what they include.
+fn assert_native_interface_closure_starts_the_compiler_once(a &flat.FlatAst, prefs &pref.Preferences, compiler string, inputs &cgen.CacheNativeInputs, root string) ! {
+	$if windows {
+		return
+	}
+	calls := os.join_path(root, 'calls')
+	wrapper := os.join_path(root, 'logged_cc')
+	os.write_file(wrapper, '#!/bin/sh\necho "$*" >> "${calls}"\nexec "${compiler}" "$@"\n')!
+	os.chmod(wrapper, 0o700)!
+	mut stats := CObjectCacheStats{}
+	identity := v3_c_compiler_identity(wrapper, mut stats)
+	assert identity.starts_with(wrapper + '\t')
+	assert v3_shared_c_compiler_identity_memo(wrapper, mut stats).starts_with(wrapper + '\t')
+	expected := v3_native_interface_closure(a, prefs, [], compiler, inputs)
+	closure := v3_native_interface_closure_cached(a, prefs, [], wrapper, inputs, '', mut stats)
+	assert closure.unassignable == ''
+	assert closure.inputs == expected.inputs
+	path, version := c_object_compiler_identity(wrapper, mut stats)
+	assert path == wrapper
+	assert version.starts_with(stats.compiler_answers[wrapper].output)
+	started := os.read_lines(calls)!
+	assert started.len == 2, started.str()
+	assert started[0] == '--version'
+	assert started[1].contains(' -E '), started[1]
+	// The answers belong to one build: the next one asks again.
+	mut next := CObjectCacheStats{}
+	assert v3_c_compiler_identity(wrapper, mut next) == identity
+	assert os.read_lines(calls)!.len == 3
+}
+
 fn test_native_interface_contract_requires_known_paths_and_complete_manifest() ! {
 	compiler := native_interface_test_compiler() or { return }
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_contract_${os.getpid()}')
@@ -59,6 +90,7 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 		assert os.is_file(input), input
 	}
 	assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).inputs == closure.inputs
+	assert_native_interface_closure_starts_the_compiler_once(&a, &prefs, compiler, &inputs, root)!
 	configuration_names := ['MBEDTLS_CONFIG_FILE', 'MBEDTLS_USER_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_CONFIG', 'MBEDTLS_PSA_CRYPTO_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_USER_CONFIG_FILE']

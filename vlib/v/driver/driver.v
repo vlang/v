@@ -595,7 +595,8 @@ mut:
 	lock_waits          int
 	temporary_objects   []string
 	compiler_versions   map[string]string
-	tinycc_compilers    map[string]bool // whether each compiler is TinyCC, which is asked of it
+	compiler_answers    map[string]os.Result // of `--version`, by the path of the compiler
+	tinycc_compilers    map[string]bool      // whether each compiler is TinyCC, which is asked of it
 	file_signatures     map[string]string
 	link_plan_signature string
 	// real_paths has the real paths of the dependencies, and settled_metadata the metadata they
@@ -788,6 +789,7 @@ fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, pla
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
 			compiler_versions: known.compiler_versions.clone()
+			compiler_answers:  known.compiler_answers.clone()
 			tinycc_compilers:  known.tinycc_compilers.clone()
 			file_signatures:   known.file_signatures.clone()
 			real_paths:        known.real_paths.clone()
@@ -2256,7 +2258,7 @@ fn c_object_compiler_is_tinycc(compiler string, mut stats CObjectCacheStats) boo
 	if known := stats.tinycc_compilers[compiler] {
 		return known
 	}
-	is_tinycc := pref.ccompiler_is_tinycc(compiler)
+	is_tinycc := pref.ccompiler_is_tinycc_knowing(compiler, stats.compiler_answers)
 	stats.tinycc_compilers[compiler] = is_tinycc
 	return is_tinycc
 }
@@ -2266,7 +2268,11 @@ fn c_object_compiler_identity(compiler string, mut stats CObjectCacheStats) (str
 	if compiler_path in stats.compiler_versions {
 		return compiler_path, stats.compiler_versions[compiler_path] + '\x00' + v3_link_environment_signature()
 	}
-	version := c_object_compiler_version(compiler, compiler_path)
+	version := if known := stats.compiler_answers[compiler_path] {
+		known.output
+	} else {
+		c_object_compiler_version(compiler, compiler_path)
+	}
 	stats.compiler_versions[compiler_path] = version
 	// Dependency manifests describe the previous header search, not the files
 	// selected after a change to CPATH, INCLUDE, or the active SDK.
@@ -7623,10 +7629,10 @@ fn v3_same_c_compiler_executable(first string, second string) bool {
 // v3_c_compiler_identity identifies the compiler that builds the module objects.
 // A changed binary or retargeted symlink invalidates them; the version probe
 // also identifies the selected backend behind compiler shims and wrappers.
-fn v3_c_compiler_identity(compiler string) string {
+fn v3_c_compiler_identity(compiler string, mut stats CObjectCacheStats) string {
 	cc_path := os.real_path(os.find_abs_path_of_executable(compiler) or { compiler })
 	identity := v3_cache_file_identity(cc_path)
-	version := cmdexec.run(cc_path, ['--version'])
+	version := c_compiler_answer(cc_path, mut stats)
 	return '${cc_path}\t${identity}\t${version.exit_code}\t${version.output.replace('\n', ' ')}'
 }
 
@@ -12204,7 +12210,7 @@ pub fn run(args []string) {
 	} else if cache_with_tcc {
 		'${bundled_tcc}\t${v3_cache_file_identity(bundled_tcc)}'
 	} else {
-		v3_c_compiler_identity(c_compiler)
+		v3_c_compiler_identity(c_compiler, mut c_object_cache_stats)
 	}
 	compiler_executable_identity := if cache_candidate_enabled {
 		v3_cache_compiler_executable_identity(prefs.vexe)
@@ -12441,13 +12447,14 @@ pub fn run(args []string) {
 	for source in bundle_sources {
 		cache_manager.remember_source_path(source, p.a.real_source_path(source))
 	}
+	module_object_compiler := if cache_with_tcc { bundled_tcc } else { c_compiler }
 	mut cache_state := V3ModuleCacheState{
 		manager:                   cache_manager
 		native_bridge:             tcc_dylib
 		object_compiler:           V3CachedObjectCompiler{
 			path:     c_compiler
 			identity: if cache_enabled {
-				v3_shared_c_compiler_identity(if cache_with_tcc { bundled_tcc } else { c_compiler })
+				v3_shared_c_compiler_identity_memo(module_object_compiler, mut c_object_cache_stats)
 			} else {
 				''
 			}
@@ -13127,7 +13134,8 @@ pub fn run(args []string) {
 		v3_tcc_dylib_native_closure(a, prefs, native_c_flags, c_compiler, &native_inputs)
 	} else {
 		v3_native_interface_closure_cached(a, prefs, native_c_flags, c_compiler, &native_inputs,
-			if cache_state.manager.enabled { cache_state.manager.dir } else { '' })
+			if cache_state.manager.enabled { cache_state.manager.dir } else { '' }, mut
+			c_object_cache_stats)
 	}
 	if tcc_dylib {
 		v3_tcc_dylib_add_embedded_inputs(mut native_closure, &cache_state, user_files, prefs.vroot)

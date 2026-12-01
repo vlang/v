@@ -1364,7 +1364,17 @@ pub fn ccompiler_is_tinycc(ccompiler string) bool {
 	return ccompiler_is_tinycc_in(ccompiler, os.getwd())
 }
 
+// ccompiler_is_tinycc_knowing is ccompiler_is_tinycc, for callers that asked compilers for their
+// version already: `versions` has what `--version` answered, by the resolved path of the compiler.
+pub fn ccompiler_is_tinycc_knowing(ccompiler string, versions map[string]os.Result) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, os.getwd(), versions)
+}
+
 fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, cwd, map[string]os.Result{})
+}
+
+fn ccompiler_is_tinycc_in_knowing(ccompiler string, cwd string, versions map[string]os.Result) bool {
 	work_folder := if cwd == '' { os.getwd() } else { cwd }
 	path := ccompiler_path_in(ccompiler, work_folder)
 	if path == '' {
@@ -1385,8 +1395,29 @@ fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
 		if !os.is_executable(resolved) { return false }
 	}
 	for flag in ['--version', '-v'] {
-		version := cmdexec.run_in(resolved, [flag], work_folder).output
+		version := if flag == '--version' && resolved in versions {
+			versions[resolved].output
+		} else {
+			cmdexec.run_in(resolved, [flag], work_folder).output
+		}
 		if ccompiler_version_is_tinycc(version) {
+			return true
+		}
+		if ccompiler_version_is_gcc_or_clang(version) {
+			return false
+		}
+	}
+	return false
+}
+
+// ccompiler_version_is_gcc_or_clang reports whether `output` has the version line of Clang, or
+// the copyright line of GCC. A TinyCC has neither of them.
+fn ccompiler_version_is_gcc_or_clang(output string) bool {
+	for line in output.split_into_lines() {
+		banner := line.trim_space()
+		if banner.starts_with('clang version ') || banner.contains(' clang version ')
+			|| (banner.starts_with('Copyright (C) ')
+				&& banner.ends_with(' Free Software Foundation, Inc.')) {
 			return true
 		}
 	}
