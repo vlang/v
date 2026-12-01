@@ -20876,6 +20876,13 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 	return name_id in g.tc.enum_names
 }
 
+// allows_photon_spawns keeps panic frames on their owning stack. The recovery
+// runtime stores them per OS thread, while Photon switches stacks on that thread.
+@[inline]
+fn (g &FlatGen) allows_photon_spawns() bool {
+	return !g.uses_recover && 'is_coroutine' in g.compile_defines
+}
+
 fn (mut g FlatGen) preamble() {
 	use_system_libc := g.c_directives_use_system_libc()
 	if g.target_libc_headers || use_system_libc {
@@ -21042,7 +21049,7 @@ fn (mut g FlatGen) preamble() {
 		}
 	}
 	g.thread_signal_stack_runtime()
-	if 'is_coroutine' in g.compile_defines {
+	if g.allows_photon_spawns() {
 		g.writeln('bool __v_photon_active(void);')
 		g.writeln('bool __v_photon_try_spawn(__v_thread_start_fn start, void* arg);')
 		g.writeln('static inline __v_thread __v_coroutine_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
@@ -21588,7 +21595,7 @@ fn (mut g FlatGen) thread_signal_stack_runtime() {
 		return
 	}
 	g.emit_c_runtime_declarations(['v_thread_signal_stack_enter', 'v_thread_signal_stack_leave'])
-	if 'is_coroutine' in g.compile_defines {
+	if g.allows_photon_spawns() {
 		// A coroutine shares its native thread's signal stack.
 		g.writeln('#define __v_thread_signal_stack_enter(stack_top) (__v_photon_active() ? NULL : v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE))')
 	} else {

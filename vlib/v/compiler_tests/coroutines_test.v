@@ -80,7 +80,27 @@ fn main() {
 }
 '
 
-fn test_detached_go_schedules_on_photon() ! {
+const coroutine_recover_program = '
+import coroutines as co
+import time
+
+fn worker() {
+	panic("detached worker panic")
+}
+
+fn main() {
+	defer {
+		if msg := recover() {
+			println("scheduler recovered: " + msg)
+		}
+	}
+	go worker()
+	co.sleep(0)
+	time.sleep(5 * time.second)
+}
+'
+
+fn test_detached_go_schedules_on_photon_unless_recovery_is_enabled() ! {
 	$if macos || linux {
 		dir := os.join_path(os.vtmp_dir(), 'photon_coroutines_${os.getpid()}')
 		os.mkdir_all(dir)!
@@ -96,6 +116,13 @@ fn test_detached_go_schedules_on_photon() ! {
 			'run', program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'ran no-arg coroutine', run.output
+
+		os.write_file(program, coroutine_recover_program)!
+		panic_run := os.exec(['env', 'V_PHOTON_LIBRARY=${library}', @VEXE, '-cc', 'cc',
+			'-use-coroutines', 'run', program])
+		assert panic_run.exit_code != 0, panic_run.output
+		assert panic_run.output.contains('V panic: detached worker panic'), panic_run.output
+		assert !panic_run.output.contains('scheduler recovered'), panic_run.output
 	}
 }
 

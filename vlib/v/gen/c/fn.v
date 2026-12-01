@@ -4639,7 +4639,7 @@ fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
 	g.spawn_detached = node.is_detached_spawn()
 	g.spawn_comparable = outer_comparable && g.spawn_detached
 	g.spawn_coroutine = g.spawn_detached && !g.spawn_comparable && node.value_text() == 'go'
-		&& 'is_coroutine' in g.compile_defines
+		&& g.allows_photon_spawns()
 	defer {
 		g.spawn_detached = outer_detached
 		g.spawn_comparable = outer_comparable
