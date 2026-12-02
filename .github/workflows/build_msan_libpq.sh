@@ -32,7 +32,9 @@ CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
 msan_cflags='-O1 -g -fno-omit-frame-pointer -fsanitize=memory'
 msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
-make -j2 -C src/interfaces/libpq CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+# PostgreSQL's libpq target generates headers automatically at Make depth zero.
+make -C src/backend generated-headers
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
 make -C src/interfaces/libpq install CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
 make -C src/include install
 

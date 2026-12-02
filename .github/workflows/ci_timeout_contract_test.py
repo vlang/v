@@ -424,17 +424,28 @@ def check_sanitizer_shards(workflow):
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
     require("restore-keys:" not in restore, "MSan library cache must match exactly")
     cache_key = field(restore, "key", 10)
-    require("hashFiles('.github/workflows/build_msan_*.sh')" in cache_key
+    require("hashFiles('.github/workflows/build_msan_*.sh', '.github/workflows/build_msan_libraries.mk')" in cache_key
             and "steps.msan_toolchain.outputs.fingerprint" in cache_key, "MSan library cache inputs")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
     require(field(build_libraries, "if", 8) == cache_miss and field(build_libraries, "CC", 10) == "clang",
             "build instrumented libraries with the fingerprinted compiler on cache misses")
+    makefile = ".github/workflows/build_msan_libraries.mk"
+    require(field(build_libraries, "run", 8) == f"make -j4 -f {makefile}",
+            "use one four-worker pool for the native library builds")
     require(lane.index(restore) < lane.index(build_libraries) < lane.index(select)
             < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
-    for library in ("libpq", "sqlite", "freetype"):
-        require(f'bash .github/workflows/build_msan_{library}.sh "$RUNNER_TEMP/v-msan-{library}"' in build_libraries,
-                f"build instrumented {library} at its cached prefix")
+    schedule = (ROOT / makefile).read_text()
+    require("all: sqlite libpq freetype\n" in schedule, "start the independent libraries together")
+    for library in ("sqlite", "libpq", "freetype"):
+        script = f".github/workflows/build_msan_{library}.sh"
+        require(f'\n{library}:\n\t+bash {script} "$$RUNNER_TEMP/v-msan-{library}"\n' in schedule,
+                f"build {library} at its cached prefix with jobserver access")
+        require('MAKEFLAGS="${MAKEFLAGS:--j2}" make ' in (ROOT / script).read_text(),
+                f"{library} must inherit the shared worker limit")
+    libpq = (ROOT / ".github/workflows/build_msan_libpq.sh").read_text()
+    require(0 <= libpq.find("make -C src/backend generated-headers")
+            < libpq.index("make -C src/interfaces/libpq CFLAGS"), "prepare PostgreSQL headers before the nested build")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'

@@ -163,25 +163,13 @@ jobs:
             ${{ runner.temp }}/v-msan-libpq
             ${{ runner.temp }}/v-msan-sqlite
             ${{ runner.temp }}/v-msan-freetype
-          key: &msan_library_key msan-libs-v1-${{ runner.arch }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}-${{ steps.msan_toolchain.outputs.fingerprint }}
+          key: &msan_library_key msan-libs-v1-${{ runner.arch }}-${{ hashFiles('.github/workflows/build_msan_*.sh', '.github/workflows/build_msan_libraries.mk') }}-${{ steps.msan_toolchain.outputs.fingerprint }}
       - name: Build instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
         shell: bash
         env:
           CC: clang
-        run: |
-          # Each library uses up to two make workers on the four-core runner.
-          bash .github/workflows/build_msan_sqlite.sh "$RUNNER_TEMP/v-msan-sqlite" &
-          sqlite_pid=$!
-          (
-            bash .github/workflows/build_msan_libpq.sh "$RUNNER_TEMP/v-msan-libpq" &&
-            bash .github/workflows/build_msan_freetype.sh "$RUNNER_TEMP/v-msan-freetype"
-          ) &
-          libpq_freetype_pid=$!
-          status=0
-          wait "$sqlite_pid" || status=$?
-          wait "$libpq_freetype_pid" || status=$?
-          exit "$status"
+        run: make -j4 -f .github/workflows/build_msan_libraries.mk
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         shell: bash

@@ -36,7 +36,7 @@ CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
   --with-png=no --with-harfbuzz=no --with-brotli=no
 # FreeType's generated CFLAGS contain required configuration defines and -c;
 # select instrumentation through CC to preserve those flags.
-make -j2 CC="$cc -fsanitize=memory" LDFLAGS='-fsanitize=memory'
+MAKEFLAGS="${MAKEFLAGS:--j2}" make CC="$cc -fsanitize=memory" LDFLAGS='-fsanitize=memory'
 make install CC="$cc -fsanitize=memory" LDFLAGS='-fsanitize=memory'
 
 sed -i '/^Libs:/s|$| -Wl,-rpath,${libdir}|' "$prefix/lib/pkgconfig/freetype2.pc"

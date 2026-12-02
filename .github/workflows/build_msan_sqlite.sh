@@ -30,7 +30,7 @@ cc=${CC:-clang}
 CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --disable-readline --disable-static --soname=legacy
 msan_cflags='-O1 -g -fno-omit-frame-pointer -fsanitize=memory'
-make -j2 libsqlite3.so CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
+MAKEFLAGS="${MAKEFLAGS:--j2}" make libsqlite3.so CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
 make install-dll install-headers install-pc \
   CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
 
