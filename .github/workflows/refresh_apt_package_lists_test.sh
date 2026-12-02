@@ -21,7 +21,11 @@ MOCK
 cat >"$work/bin/apt-get" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
-[ "$*" = 'update -q' ]
+expected='update -q'
+if [ "$V_CI_TEST_MODE" = recover ]; then
+    expected+=' -o Acquire::Languages=none'
+fi
+[ "$*" = "$expected" ]
 printf 'attempt\n' >> "$V_CI_APT_ROOT/attempts"
 if [ "$V_CI_TEST_MODE" = success ]; then exit 0; fi
 if [ "$V_CI_TEST_MODE" = signature ]; then
@@ -59,8 +63,12 @@ for mode in success recover connect failure signature unrelated; do
     mkdir -p "$V_CI_APT_ROOT"
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main' > "$V_CI_APT_ROOT/sources.list"
     cp "$V_CI_APT_ROOT/sources.list" "$work/original"
+    options=()
+    if [ "$mode" = recover ]; then
+        options=(-o Acquire::Languages=none)
+    fi
     status=0
-    bash "$script_dir/refresh_apt_package_lists.sh" >"$work/$mode.log" 2>&1 || status=$?
+    bash "$script_dir/refresh_apt_package_lists.sh" "${options[@]}" >"$work/$mode.log" 2>&1 || status=$?
     if [ "$mode" = success ]; then
         test "$status" -eq 0
         test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 1
@@ -72,7 +80,11 @@ for mode in success recover connect failure signature unrelated; do
     if [ "$mode" != success ]; then
         test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 3
     fi
-    grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
+    if [ "$mode" = recover ]; then
+        test "$(grep -Fxc 'sudo apt-get update -q -o Acquire::Languages=none' "$V_CI_APT_ROOT/sudo")" -eq 3
+    else
+        grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
+    fi
     if [ "$mode" = recover ] || [ "$mode" = connect ] || [ "$mode" = failure ]; then
         sed 's@archive.ubuntu.com@mirror.umd.edu@' "$work/original" > "$work/expected"
         cmp "$work/expected" "$V_CI_APT_ROOT/sources.list"

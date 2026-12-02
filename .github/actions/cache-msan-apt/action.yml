@@ -16,7 +16,8 @@ runs:
       run: |
         set -euo pipefail
         bash .github/workflows/disable_azure_mirror.sh
-        bash .github/workflows/refresh_apt_package_lists.sh
+        # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
+        bash .github/workflows/refresh_apt_package_lists.sh -o Acquire::Languages=none
         cache="$RUNNER_TEMP/msan-apt"
         mkdir -p "$cache/archives"
         # Key the cache on the filenames and SHA-256 hashes from the signed lists.

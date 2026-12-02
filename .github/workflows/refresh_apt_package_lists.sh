@@ -18,7 +18,7 @@ as_root() {
 # Use the existing signed Ubuntu fallback mirror for the last attempt only
 # when a canonical archive actually reports a transport failure.
 for attempt in 1 2 3; do
-    if as_root apt-get update -q 2>&1 | tee "$log"; then
+    if as_root apt-get update -q "$@" 2>&1 | tee "$log"; then
         exit 0
     fi
     echo "apt-get update failed (attempt $attempt)" >&2
