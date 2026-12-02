@@ -7327,12 +7327,18 @@ fn (mut g FlatGen) gen_generated_variant_access_selector(node flat.Node, base_id
 		g.write(')')
 	}
 	generated_base_type := g.generated_variant_access_type(base_id) or { base_type }
-	g.write(if node.op == .arrow || base_type is types.Pointer
-		|| generated_base_type is types.Pointer {
-		'->'
+	// A sum value is emitted as a C struct, so its variant fields must be
+	// selected with `.`. The transform can leave an `.arrow` hint on a generated
+	// variant access for a pointer sum even when the accessed base is the sum
+	// value itself; the resolved types decide the operator in that case.
+	base_is_sum_value := unalias_type(base_type) is types.SumType
+	generated_is_sum_value := unalias_type(generated_base_type) is types.SumType
+	use_arrow := if base_is_sum_value && generated_is_sum_value {
+		false
 	} else {
-		'.'
-	})
+		node.op == .arrow || base_type is types.Pointer || generated_base_type is types.Pointer
+	}
+	g.write(if use_arrow { '->' } else { '.' })
 	g.write(g.field_c_name(generated_base_type, node.value))
 	return true
 }
