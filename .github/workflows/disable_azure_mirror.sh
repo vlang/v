@@ -87,8 +87,9 @@ done
 # A regional mirror that is much slower than the archive comes after the other mirrors.
 download_speed() {
     local result
-    result=$(curl -sS -o /dev/null --max-time 8 -w '%{http_code} %{speed_download}' "$1" 2>/dev/null) || true
-    if [ "${result%% *}" = 200 ]; then
+    # curl can report HTTP 200 and a speed even when the transfer timed out.
+    if result=$(curl -sS -o /dev/null --max-time 8 -w '%{http_code} %{speed_download}' "$1" 2>/dev/null) \
+        && [ "${result%% *}" = 200 ]; then
         result=${result#* }
         echo "${result%%.*}"
     else

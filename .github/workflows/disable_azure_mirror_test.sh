@@ -307,18 +307,20 @@ case "$url" in
     *ec2.archive.ubuntu.com*) speed=$V_CI_TEST_REGIONAL_SPEED ;;
     *) speed=$V_CI_TEST_ARCHIVE_SPEED ;;
 esac
-if [ "$speed" = timeout ]; then
-    printf '000 0'
-    exit 28
-fi
+case "$speed" in
+    timeout) printf '000 0'; exit 28 ;;
+    stalled) printf '200 5000000'; exit 28 ;;
+esac
 printf '200 %s' "$speed"
 EOF
 chmod +x "$work/bin/curl"
 printf 'NAME="Ubuntu"\nVERSION_CODENAME=noble\n' >"$work/os-release"
-for scenario in slow dead fast both-slow; do
+for scenario in slow dead stalled-regional stalled-archive fast both-slow; do
     case "$scenario" in
         slow) regional=100000 archive=5000000 demoted=true ;;
         dead) regional=timeout archive=5000000 demoted=true ;;
+        stalled-regional) regional=stalled archive=5000000 demoted=true ;;
+        stalled-archive) regional=100000 archive=stalled demoted=false ;;
         fast) regional=40000000 archive=5000000 demoted=false ;;
         both-slow) regional=100000 archive=300000 demoted=false ;;
     esac
