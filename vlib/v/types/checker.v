@@ -1268,7 +1268,7 @@ pub mut:
 	fn_variadic                       map[string]bool
 	c_variadic_fns                    map[string]bool
 	fn_implicit_veb_ctx               map[string]bool
-	receiver_method_suffix_index      map[string]string
+	receiver_method_suffix_index      map[u32]u32 // suffix spelling ID -> method spelling ID, or zero if ambiguous
 	receiver_method_short_names       map[string]bool
 	collection_method_short_names     map[string]bool // short names of `[]T.m` and `map[K]V.m` methods
 	generic_receiver_method_index     map[string][]string
@@ -1808,7 +1808,7 @@ pub fn TypeChecker.new(a &flat.FlatAst) TypeChecker {
 		fn_variadic:                             map[string]bool{}
 		c_variadic_fns:                          map[string]bool{}
 		fn_implicit_veb_ctx:                     map[string]bool{}
-		receiver_method_suffix_index:            map[string]string{}
+		receiver_method_suffix_index:            map[u32]u32{}
 		receiver_method_short_names:             map[string]bool{}
 		collection_method_short_names:           map[string]bool{}
 		generic_receiver_method_index:           map[string][]string{}
@@ -2378,7 +2378,6 @@ pub fn (mut tc TypeChecker) ensure_private_transform_signatures() {
 		unsafe {
 			map_clone_sharing_keys(&tc.fn_ret_types, &tc.fn_ret_types)
 			map_clone_sharing_keys(&tc.fn_param_types, &tc.fn_param_types)
-			map_clone_sharing_keys(&tc.receiver_method_suffix_index, &tc.receiver_method_suffix_index)
 			map_clone_sharing_keys(&tc.receiver_method_short_names, &tc.receiver_method_short_names)
 			map_clone_sharing_keys(&tc.collection_method_short_names, &tc.collection_method_short_names)
 			map_clone_sharing_keys(&tc.fn_variadic, &tc.fn_variadic)
@@ -2386,6 +2385,7 @@ pub fn (mut tc TypeChecker) ensure_private_transform_signatures() {
 			map_clone_sharing_keys(&tc.fn_type_modules, &tc.fn_type_modules)
 			map_clone_sharing_keys(&tc.fn_type_files, &tc.fn_type_files)
 		}
+		tc.receiver_method_suffix_index = tc.receiver_method_suffix_index.clone()
 		tc.generic_receiver_method_index = clone_string_list_map(tc.generic_receiver_method_index)
 		tc.transform_signature_maps_shared = false
 		// Only the tables shared at fork time are known to outlive this fork.
@@ -2465,7 +2465,7 @@ pub fn (mut tc TypeChecker) clone_registered_fn_metadata_owned() {
 	tc.fn_implicit_veb_ctx = clone_owned_string_bool_map(tc.fn_implicit_veb_ctx)
 	tc.fn_type_modules = clone_owned_string_string_map(tc.fn_type_modules)
 	tc.fn_type_files = clone_owned_string_string_map(tc.fn_type_files)
-	tc.receiver_method_suffix_index = clone_owned_string_string_map(tc.receiver_method_suffix_index)
+	tc.receiver_method_suffix_index = tc.receiver_method_suffix_index.clone()
 	tc.receiver_method_short_names = clone_owned_string_bool_map(tc.receiver_method_short_names)
 	tc.collection_method_short_names = clone_owned_string_bool_map(tc.collection_method_short_names)
 }
@@ -9760,10 +9760,9 @@ pub fn (mut tc TypeChecker) register_generated_fn_param_types(name string, param
 // rebuild_fn_param_suffix_index refreshes the suffix index after a batch
 // replaces or removes synthesized signatures.
 pub fn (mut tc TypeChecker) rebuild_fn_param_suffix_index() {
-	// Allocate a new map so callers rebuilding after a disposable prealloc
-	// scope do not retain its keys, values, or backing storage.
+	// Allocate new lookup storage in the current arena.
 	tc.clear_generic_receiver_pattern_cache()
-	tc.receiver_method_suffix_index = map[string]string{}
+	tc.receiver_method_suffix_index = map[u32]u32{}
 	tc.receiver_method_short_names = map[string]bool{}
 	tc.collection_method_short_names = map[string]bool{}
 	tc.generic_receiver_method_index = map[string][]string{}
@@ -9791,8 +9790,7 @@ fn (mut tc TypeChecker) add_receiver_method_suffix_index(name string) {
 	// semantic methods already install both their full and short suffixes.
 	if tc.method_suffix_prescreen && !name.contains('.') { return }
 	// Split the registered name at its last raw dot, exactly as the source-type
-	// syntax view does, instead of interning and parsing every declaration
-	// spelling. Map insertion owns these borrowed views of `name`.
+	// syntax view does. Intern only the spellings stored in the suffix index.
 	last_dot := name.last_index_u8(`.`)
 	method := if last_dot < 0 {
 		name
@@ -9824,16 +9822,27 @@ fn (mut tc TypeChecker) add_receiver_method_suffix_index(name string) {
 			}
 		}
 	}
-	tc.set_receiver_method_suffix_index(name, name)
-	if last_dot >= 0 && receiver_bracket > 0 {
+	name_id := flat.source_type_id(name)
+	tc.set_receiver_method_suffix_index(name_id, name_id)
+	if last_dot < 0 {
+		return
+	}
+	method_id := flat.source_type_id(method)
+	if receiver_bracket > 0 {
 		// `Foo[T].method` is also reachable as `Foo.method`.
 		receiver_base := unsafe { receiver.substr_unsafe(0, receiver_bracket) }
-		tc.set_receiver_method_suffix_index('${receiver_base}.${method}', name)
+		key_id := flat.source_type_composition_two(.qualified, flat.source_type_id(receiver_base),
+			method_id)
+		tc.set_receiver_method_suffix_index(key_id, name_id)
 	}
-	for i in 0 .. name.len - 1 {
+	for i in 0 .. last_dot {
 		if name[i] == `.` {
-			tc.set_receiver_method_suffix_index(unsafe { name.substr_unsafe(i + 1, name.len) }, name)
+			suffix := unsafe { name.substr_unsafe(i + 1, name.len) }
+			tc.set_receiver_method_suffix_index(flat.source_type_id(suffix), name_id)
 		}
+	}
+	if method_id != 0 {
+		tc.set_receiver_method_suffix_index(method_id, name_id)
 	}
 }
 
@@ -9846,17 +9855,31 @@ fn (tc &TypeChecker) clear_generic_receiver_pattern_cache() {
 	cache.recv_pattern_misses.clear()
 }
 
-fn (mut tc TypeChecker) set_receiver_method_suffix_index(key string, name string) {
-	if key == '' {
-		return
-	}
-	if existing := tc.receiver_method_suffix_index[key] {
-		if existing != name {
-			tc.receiver_method_suffix_index[key] = receiver_method_suffix_ambiguous
+fn (mut tc TypeChecker) set_receiver_method_suffix_index(key_id u32, name_id u32) {
+	if existing := tc.receiver_method_suffix_index[key_id] {
+		if existing != 0 && existing != name_id {
+			tc.receiver_method_suffix_index[key_id] = 0
 		}
 		return
 	}
-	tc.receiver_method_suffix_index[key] = name
+	tc.receiver_method_suffix_index[key_id] = name_id
+}
+
+// receiver_method_suffix resolves an indexed suffix or returns the ambiguity marker.
+pub fn (tc &TypeChecker) receiver_method_suffix(key string) ?string {
+	key_id := flat.source_type_existing_id(key) or { return none }
+	name_id := tc.receiver_method_suffix_index[key_id] or { return none }
+	return if name_id == 0 {
+		receiver_method_suffix_ambiguous
+	} else {
+		flat.source_type_name(name_id)
+	}
+}
+
+// has_receiver_method_suffix reports whether a suffix is indexed, including ambiguous ones.
+pub fn (tc &TypeChecker) has_receiver_method_suffix(key string) bool {
+	key_id := flat.source_type_existing_id(key) or { return false }
+	return key_id in tc.receiver_method_suffix_index
 }
 
 fn (mut tc TypeChecker) register_c_variadic_fn(name string) {
@@ -11851,8 +11874,8 @@ pub fn (tc &TypeChecker) index_overload_call_info(typ Type, setter bool) ?CallIn
 	// The collected suffix index includes the bare name of every receiver method,
 	// including generic declarations. A missing operator has no receiver to resolve.
 	if tc.method_suffix_prescreen && tc.top_level_idx.len > 0
-		&& method !in tc.receiver_method_suffix_index
-		&& '@${method}' !in tc.receiver_method_suffix_index {
+		&& !tc.has_receiver_method_suffix(method)
+		&& !tc.has_receiver_method_suffix('@${method}') {
 		return none
 	}
 	clean := unwrap_pointer(typ)
@@ -12408,7 +12431,7 @@ pub fn (tc &TypeChecker) fn_param_types_for_name(name string) []Type {
 	if name == '' {
 		return []Type{}
 	}
-	if indexed := tc.receiver_method_suffix_index[name] {
+	if indexed := tc.receiver_method_suffix(name) {
 		if indexed == receiver_method_suffix_ambiguous {
 			return []Type{}
 		}
@@ -15638,8 +15661,8 @@ fn (tc &TypeChecker) selected_file_method_suffix_known(method string) bool {
 		return true
 	}
 	if method.contains('.') {
-		return method in tc.receiver_method_suffix_index
-			|| '@${method}' in tc.receiver_method_suffix_index
+		return tc.has_receiver_method_suffix(method)
+			|| tc.has_receiver_method_suffix('@${method}')
 	}
 	return method in tc.receiver_method_short_names
 }
