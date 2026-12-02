@@ -26,14 +26,14 @@ fn htonl64(payload_len u64) []u8 {
 // create_masking_key returns a new masking key to use when masking websocket messages.
 // It uses the OS random source (`crypto.rand`), because the global `rand` generator
 // is not thread safe, and frames can be written from several threads.
-fn create_masking_key() []u8 {
-	return rand.bytes(4) or { [u8(0), 0, 0, 0] }
+fn create_masking_key() ![]u8 {
+	return rand.bytes(4)!
 }
 
 // new_uuid_v4 returns a random version 4 UUID string, like `rand.uuid_v4()`,
 // but it is safe to call from several threads at once (it does not use the global `rand` generator).
-fn new_uuid_v4() string {
-	mut b := rand.bytes(16) or { panic('websocket: no system random source: ${err}') }
+fn new_uuid_v4() !string {
+	mut b := rand.bytes(16)!
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	h := b.hex()
@@ -58,9 +58,9 @@ fn create_key_challenge_response(seckey string) !string {
 }
 
 // get_nonce creates a randomized array used in handshake process
-fn get_nonce(nonce_size int) string {
+fn get_nonce(nonce_size int) !string {
 	charset := '0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz'
-	bytes := rand.bytes(nonce_size) or { panic('websocket: no system random source: ${err}') }
+	bytes := rand.bytes(nonce_size)!
 	mut nonce := []u8{cap: nonce_size}
 	for b in bytes {
 		nonce << charset[int(b) % charset.len]

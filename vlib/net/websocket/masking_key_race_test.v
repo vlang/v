@@ -9,10 +9,10 @@ const race_iterations = 2000
 fn make_random_values(results chan int) {
 	mut n := 0
 	for _ in 0 .. race_iterations {
-		if create_masking_key().len == 4 {
+		if (create_masking_key() or { []u8{} }).len == 4 {
 			n++
 		}
-		if get_nonce(16).len == 16 {
+		if (get_nonce(16) or { '' }).len == 16 {
 			n++
 		}
 		c := new_client('ws://127.0.0.1:1') or { continue }
