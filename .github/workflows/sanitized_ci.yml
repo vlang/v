@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         # Distribute the same test corpus across runners.
-        name: [undefined-clang, undefined-gcc, address-gcc, memory-clang]
+        name: [undefined-clang, undefined-gcc, address-gcc]
         shard: [0, 1, 2, 3]
         include:
           - name: undefined-clang
@@ -85,19 +85,18 @@ jobs:
             sanitizer: memory
             gc: none
             timeout: 300
-            shard_count: 4
             # Some tests explicitly select Boehm. Build its source with MSan too;
             # the prebuilt archive cannot update the sanitizer's shadow memory.
             # AES-NI intrinsics let MSan track mbedTLS output writes on this x86_64 runner.
             vflags: >-
               -cc clang -gc none -d use_bundled_libgc -cflags -fno-omit-frame-pointer
               -cflags -maes -cflags -mpclmul
-          - name: memory-clang-cstrict
+          - name: memory-clang-compiler
             cc: clang
             sanitizer: memory
             gc: none
             timeout: 300
-            vflags: &msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer
+            vflags: -cc clang -gc none -cflags -fno-omit-frame-pointer
           - name: address-clang-without-gc
             cc: clang
             sanitizer: address
@@ -138,14 +137,12 @@ jobs:
           profile: sanitizers
       - uses: ./.github/actions/setup-v
         with:
-          # The memory suites build their own optimized compiler after setup.
-          bootstrap-fallback: ${{ matrix.sanitizer == 'memory' }}
           symlink: true
       - name: V doctor
-        if: ${{ matrix.sanitizer != 'memory' || matrix.name == 'memory-clang' }}
+        if: ${{ matrix.name != 'memory-clang-compiler' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
       - name: Install dependencies
-        run: &install_sanitizer_dependencies |
+        run: |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
           .github/workflows/disable_azure_mirror.sh
           ./v retry -- sudo apt update
@@ -193,7 +190,7 @@ jobs:
         if: ${{ matrix.sanitizer == 'undefined' && matrix.shard == 0 }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v2 -silent build-examples
       - name: Self tests (-fsanitize=address)
-        if: ${{ matrix.sanitizer == 'address' }}
+        if: ${{ matrix.sanitizer == 'address' && matrix.name != 'memory-clang-compiler' && matrix.name != 'memory-clang' }}
         run: |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
           if [ "${{ matrix.cc }}" = "clang" ] && [ "${{ matrix.name }}" = "address-clang" ]; then
@@ -220,92 +217,13 @@ jobs:
       - name: Self tests (-fsanitize=memory)
         if: ${{ matrix.name == 'memory-clang' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib
-
-  build-memory-compiler:
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      VFLAGS: *msan_compiler_vflags
-      VJOBS: '2'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-v
-        with:
-          bootstrap-fallback: true
-          symlink: false
-      - name: Build V with MemorySanitizer
-        run: GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v
-      - name: Stage the instrumented compiler
-        shell: bash
-        run: |
-          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
-          mkdir -p "$RUNNER_TEMP/v-msan"
-          cp v "$RUNNER_TEMP/v-msan/v"
-          cd "$RUNNER_TEMP/v-msan"
-          sha256sum v > v.sha256
-      - name: Share the instrumented compiler
-        uses: actions/upload-artifact@v7
-        with:
-          name: &msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}
-          path: ${{ runner.temp }}/v-msan/
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-  test-memory-compiler:
-    if: github.ref == 'refs/heads/master'
-    needs: build-memory-compiler
-    runs-on: ubuntu-24.04
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, examples]
-    name: sanitize-memory-clang-${{ matrix.shard == 'examples' && 'examples' || format('compiler (shard {0})', matrix.shard) }}
-    env:
-      SANITIZER_GITHUB_JOB: sanitize-memory-clang
-      VFLAGS: *msan_compiler_vflags
-      VJOBS: '2'
-      VTEST_FAIL_FAST: '1'
-      VNATIVE_SKIP_LIBC_VV: 1
-      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
-      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
-      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-v
-        with:
-          bootstrap-fallback: true
-          symlink: true
-      - name: Install dependencies
-        run: *install_sanitizer_dependencies
-      - uses: actions/download-artifact@v8
-        with:
-          name: *msan_compiler_artifact
-          path: ${{ runner.temp }}/v-msan
-      - name: Install V with MemorySanitizer
-        shell: bash
-        run: |
-          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
-          cd "$RUNNER_TEMP/v-msan"
-          sha256sum --check v.sha256
-          install -m 755 v "$GITHUB_WORKSPACE/v"
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
-        if: matrix.shard != 'examples'
-        env:
-          VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
-          VTEST_SELF_SHARD_COUNT: '4'
-        run: GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
+        if: ${{ matrix.name == 'memory-clang-compiler' }}
+        run: |
+          GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v
+          GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
       - name: Build examples (V compiled with -fsanitize=memory)
-        if: matrix.shard == 'examples'
-        env:
-          # These compile-only tasks can use all four runner CPUs.
-          VJOBS: '4'
+        if: ${{ matrix.name == 'memory-clang-compiler' }}
         run: GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples
 
   sanitize-address-msvc:

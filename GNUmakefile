@@ -240,11 +240,14 @@ endif
 ifdef ANDROID
 ifneq ($(BOOTSTRAP_TCC_REQUESTED),)
 ifneq ($(CC),tcc)
+ifneq ($(V_ANDROID_TCC),1)
 	# There is no Android TCC bundle yet. If `-cc tcc` was requested anyway,
-	# keep both bootstrap stages on the system compiler.
+	# keep both bootstrap stages on the system compiler. V_ANDROID_TCC=1 opts out
+	# so the Termux tcc diagnostic (.github/workflows/termux_ci.yml) really runs tcc.
 	BOOTSTRAP_VC_CCOMPILER_VFLAG := -cc "$(CC)"
 	BOOTSTRAP_CCOMPILER_VFLAG := -cc "$(CC)"
 	POST_BOOTSTRAP_CCOMPILER_VFLAG := -cc "$(CC)"
+endif
 endif
 endif
 endif
@@ -276,13 +279,7 @@ endif
 ifdef NETBSD
 	paxctl +m v2$(EXE_EXT)
 endif
-# The emulated CI jobs build an optimized compiler with this one right away, and leave out the
-# build of the compiler with itself (`make BOOTSTRAP_STAGES=2`), which takes ten minutes there.
-ifeq ($(BOOTSTRAP_STAGES),2)
-	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)
-else
 	./v2$(EXE_EXT) -nocache -o $(VEXE)$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VFLAGS) cmd/v
-endif
 ifdef NETBSD
 	paxctl +m $(VEXE)$(EXE_EXT)
 endif
