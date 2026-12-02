@@ -422,8 +422,9 @@ bundled TCC and checksums for four compiler test shards and two example build sh
 Those jobs verify and install the shared compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the example shards use four.
 The example shards share the normal build list, and the first shard runs the complete live pass.
-These jobs install the client libraries and the SQLite CLI, which enables ORM tests.
-The broader sanitizer suites also install the PostgreSQL server and Valgrind.
+The compiler test shards install the SQLite CLI for ORM tests. The example shards install
+the PostgreSQL client headers for database examples. The broader sanitizer suites install
+both packages, the PostgreSQL server, and Valgrind.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. The shards can start while the instrumented compilers are building. They reuse

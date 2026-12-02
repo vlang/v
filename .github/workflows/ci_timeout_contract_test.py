@@ -648,10 +648,17 @@ def check_msan_compiler(workflow):
     require(field(consumers, "VFLAGS", 6) == "*msan_compiler_vflags", "MSan compiler flags must match")
     dependency = "uses: ./.github/actions/cache-msan-apt"
     require(dependency in consumers and "SANITIZER_RUNTIME_PACKAGES" not in consumers,
-            "the MSan compiler tests and examples only need the common packages")
-    packages = field(workflow, "SANITIZER_BASE_PACKAGES", 2).split()
-    require("sqlite3" in packages and not {"valgrind", "postgresql"}.intersection(packages),
-            "keep the SQLite CLI for ORM tests and leave runtime tools out of the common packages")
+            "the MSan compiler tests and examples do not need PostgreSQL or Valgrind at runtime")
+    packages = set(field(workflow, "SANITIZER_BASE_PACKAGES", 2).split())
+    require({"libssl-dev", "libsqlite3-dev"} <= packages
+            and not {"sqlite3", "libpq-dev", "valgrind", "postgresql"}.intersection(packages),
+            "keep the OpenSSL and SQLite headers shared and install suite-specific dependencies where used")
+    db_packages = "${{ startsWith(matrix.shard, 'examples-') && 'libpq-dev' || 'sqlite3' }}"
+    require(db_packages in consumers, "examples need libpq headers, and ORM tests need the SQLite CLI")
+    library_tests = job(workflow, "sanitize-linux")
+    require("$SANITIZER_BASE_PACKAGES libpq-dev sqlite3" in library_tests
+            and "${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3" in library_tests,
+            "keep both database packages for the full sanitizer suites")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
         require("bootstrap-fallback:" not in lane, "the MSan jobs use the compiler of the first job")
