@@ -172,9 +172,20 @@ jobs:
             ${{ runner.temp }}/v-msan-freetype
           key: &msan_library_key msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}
           restore-keys: msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-
+      - name: Check libpq recipe on a partial library cache hit
+        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key != '' && steps.msan_libraries.outputs.cache-hit != 'true' }}
+        id: msan_libpq_source
+        shell: bash
+        run: |
+          recipe=$(sha256sum .github/workflows/build_msan_libpq.sh)
+          cached_recipe=$(cat "$RUNNER_TEMP/v-msan-libpq/.recipe.sha256" 2>/dev/null || true)
+          if [ "$cached_recipe" != "${recipe%% *}" ]; then
+            echo 'needed=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Cache MemorySanitizer library source archives
-        # Reserve the grouped source download for a full library cache miss.
-        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key == '' }}
+        # The grouped cache is worth restoring for libpq's large archive.
+        if: ${{ matrix.name == 'memory-clang' && (steps.msan_libraries.outputs.cache-matched-key == '' || steps.msan_libpq_source.outputs.needed == 'true') }}
+        id: msan_sources
         continue-on-error: true
         uses: actions/cache@v6
         with:
@@ -186,7 +197,7 @@ jobs:
         shell: bash
         env:
           CC: clang
-          MSAN_SOURCE_CACHE: ${{ steps.msan_libraries.outputs.cache-matched-key == '' && format('{0}/msan-source-archives', runner.temp) || '' }}
+          MSAN_SOURCE_CACHE: ${{ steps.msan_sources.conclusion == 'success' && format('{0}/msan-source-archives', runner.temp) || '' }}
         run: bash .github/workflows/prepare_msan_libraries.sh
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}

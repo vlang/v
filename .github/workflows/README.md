@@ -440,8 +440,9 @@ and compile the library tests with MemorySanitizer. The producer still runs the 
 The shards reuse cached libpq, SQLite and FreeType builds when the architecture, runner image,
 Clang version, installed packages and absolute install paths match.
 The job checks each cached library's build recipe and instrumentation. GNU Make rebuilds missing
-or changed libraries with one shared four-worker limit. On a full library cache miss, the job can
-reuse source archives from earlier runs and verifies their pinned checksums before unpacking.
+or changed libraries with one shared four-worker limit. The job restores source archives on a
+full library cache miss or when a partial cache hit lacks the current libpq recipe. Builders verify
+the pinned checksums before unpacking.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds
 limit inlining to reduce compile time. The libpq build instruments its bundled support objects
 so writes by `PQconnectdb` update MemorySanitizer shadow memory.
