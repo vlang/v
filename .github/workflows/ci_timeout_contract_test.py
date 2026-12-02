@@ -704,14 +704,19 @@ def check_msan_compiler(workflow):
             "publish the MSan compiler for this commit")
     require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the matching compiler")
     package = 'tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc'
+    compress = "zstd -q -3 --rm v tcc.tar"
     require(producer.index(build) < producer.index(package) < producer.index("sha256sum v > v.sha256")
-            < producer.index("sha256sum tcc.tar > tcc.tar.sha256") < producer.index("upload-artifact"),
-            "publish the MSan compiler and bundled TCC with their checksums")
+            < producer.index("sha256sum tcc.tar > tcc.tar.sha256") < producer.index(compress)
+            < producer.index("upload-artifact"),
+            "compress and publish the MSan compiler and bundled TCC with their original checksums")
+    require(field(producer, "compression-level", 10) == "0", "avoid compressing the MSan artifact twice")
+    decompress = "zstd -q -d --rm v.zst tcc.tar.zst"
     install = 'bash .github/workflows/install_shared_v.sh "$artifact" v'
     unpack = 'tar -xf "$artifact/tcc.tar" -C thirdparty'
     register_path = 'echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"'
-    require(consumers.index("download-artifact") < consumers.index("sha256sum --check tcc.tar.sha256")
-            < consumers.index(install) < consumers.index(unpack) < consumers.index(register_path)
+    require(consumers.index("download-artifact") < consumers.index(decompress)
+            < consumers.index("sha256sum --check tcc.tar.sha256") < consumers.index(install)
+            < consumers.index(unpack) < consumers.index(register_path)
             < consumers.index(dependency) < min(consumers.index(tests), consumers.index(examples)),
             "install the verified compiler and TCC before using V")
     require("uses: ./.github/actions/setup-v" not in consumers,

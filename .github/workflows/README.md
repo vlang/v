@@ -421,7 +421,8 @@ same run after VC validation. The Windows sanitizer checks wait for their own co
 The instrumented compiler producer installs the shared Linux compiler and bundled TCC.
 It builds with four parallel C workers and publishes the instrumented compiler with
 bundled TCC and checksums for four compiler test shards and two example build shards.
-Those jobs verify and install the shared compiler and TCC before installing APT packages.
+The producer compresses both payloads with Zstandard and stores them in the artifact.
+The shards decompress, verify and install the compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the example shards use four.
 The example shards share the normal build list, and the first shard runs the complete live pass.
 The compiler test shards install the SQLite CLI for ORM tests. The example shards install

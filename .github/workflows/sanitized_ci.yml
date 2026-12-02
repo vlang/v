@@ -405,11 +405,13 @@ jobs:
           cd "$RUNNER_TEMP/v-msan"
           sha256sum v > v.sha256
           sha256sum tcc.tar > tcc.tar.sha256
+          zstd -q -3 --rm v tcc.tar
       - name: Share the instrumented compiler
         uses: actions/upload-artifact@v7
         with:
           name: &msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}/v-msan/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
           overwrite: true
@@ -446,7 +448,11 @@ jobs:
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
           artifact="$RUNNER_TEMP/v-msan"
-          (cd "$artifact" && sha256sum --check tcc.tar.sha256)
+          (
+            cd "$artifact"
+            zstd -q -d --rm v.zst tcc.tar.zst
+            sha256sum --check tcc.tar.sha256
+          )
           bash .github/workflows/install_shared_v.sh "$artifact" v
           tar -xf "$artifact/tcc.tar" -C thirdparty
           echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
