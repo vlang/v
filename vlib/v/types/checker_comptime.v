@@ -7619,6 +7619,32 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 			return
 		}
 	}
+
+	if clean_child is Interface && !is_ierror_type(clean_child) && node.value_text().len > 0
+		&& !interface_pattern_is_collapsed_container_id(node.source_value_id())
+		&& !tc.active_generic_param(node.value_text())
+		&& !tc.node_has_enclosing_generic_param(id, node.value_text())
+		&& !tc.source_enclosing_fn_has_generic_param(id, node.value_text()) {
+		// A concrete type that can never be in the interface is refused, as `is`
+		// refuses it; `iface as OtherIface` stays a run-time test.
+		if _ := tc.resolve_interface_pattern_interface(node.source_value_id()) {
+		} else if concrete_source_id := tc.resolve_interface_match_pattern(node.source_value_id()) {
+			concrete_type := unwrap_pointer(tc.parse_type(concrete_source_id))
+			if concrete_type !is Interface
+				&& !tc.named_type_implements_interface(method_type_name(concrete_type), clean_child.source_type_id())
+				&& tc.should_diagnose(id) {
+				pos := tc.as_operator_pos(id, node, child_id)
+				tc.record_interface_implementation_error(.assignment_mismatch, concrete_type,
+					clean_child, id, pos)
+				tc.record_error_at(.assignment_mismatch, "`${node.value_text()}` doesn't implement interface `${clean_child.name()}`", id, pos)
+				return
+			}
+		}
+	}
+	if node.value_text().len == 0 || !interface_pattern_is_collapsed_container_id(node.source_value_id()) {
+		return
+	}
+
 	if node.value_text().len == 0 || !interface_pattern_is_collapsed_container_id(node.source_value_id()) {
 		return
 	}
