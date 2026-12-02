@@ -84,7 +84,7 @@ def check_linux(workflow):
     require(field(binaries, "VFLAGS", 10) == "${{ env.VFLAGS }} -parallel-cc",
             "Linux TCC production build checks need parallel C compilation")
 
-    for compiler, prod_task in [("gcc", "prod_gcc"), ("clang", "vprod_clang")]:
+    for compiler in ["gcc", "clang"]:
         name = f"{compiler}-linux-self-tests"
         lane = job(workflow, name)
         require(field(lane, "if", 4) == "github.ref == 'refs/heads/master'", name)
@@ -100,7 +100,7 @@ def check_linux(workflow):
         require(len(excluded) == 3 and len(set(excluded)) == 3, f"{name} exclusions")
         require(set(excluded) <= set(cases), f"{name} excludes nonexistent cases")
         cases = [case for case in cases if case not in excluded]
-        expected = [(suite, str(shard)) for suite in ["default", "prod"] for shard in range(4)]
+        expected = [("default", str(shard)) for shard in range(4)]
         expected.append(("strict", "0"))
         require(sorted(cases) == sorted(expected), f"{name} loses or duplicates suite coverage")
         require(field(lane, "VFLAGS", 6) == f"-cc {compiler}", f"{name} compiler")
@@ -115,21 +115,12 @@ def check_linux(workflow):
         dependencies = f"v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_{compiler}"
         command_step(lane, dependencies)
         require(setup in lane and lane.index(setup) < lane.index(dependencies), f"{name} setup order")
-        for suite, task in [
-            ("default", compiler),
-            ("prod", prod_task),
-            ("strict", f"cstrict_{compiler}"),
-        ]:
+        for suite, task in [("default", compiler), ("strict", f"cstrict_{compiler}")]:
             command = f"v run ci/linux_ci.vsh self_tests_{task}"
             routed_command(lane, command, f"matrix.suite == '{suite}'")
             require(lane.index(dependencies) < lane.index(command), f"{name} dependency order")
-        if compiler == "clang":
-            build = "v -cc clang -o vprod -prod cmd/v"
-            routed_command(lane, build, "matrix.suite == 'strict'")
-            require(
-                lane.index(dependencies) < lane.index(build) < lane.index("run: v run ci/linux_ci.vsh self_tests_cstrict_clang"),
-                "clang strict suite must build its own vprod after dependency setup",
-            )
+        # The suites run the compiler of the run's first job, and do not build their own.
+        require(" cmd/v" not in lane and "-prod" not in lane, f"{name} must not build V")
         serial = job(workflow, f"{compiler}-linux")
         require("steps.self_tests" not in serial, f"{compiler} checks depend on a moved step")
         examples = command_step(serial, f"v run ci/linux_ci.vsh build_examples_{compiler}")
