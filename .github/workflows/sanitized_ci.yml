@@ -29,6 +29,7 @@ env:
     libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev
     libasound2-dev libegl-dev
   SANITIZER_CLANG_PACKAGES: clang
+  SANITIZER_RUNTIME_PACKAGES: postgresql valgrind
 
 permissions:
   contents: read
@@ -113,19 +114,25 @@ jobs:
       - name: V doctor
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
       - name: Install dependencies
+        if: ${{ matrix.sanitizer != 'memory' }}
         env:
           SANITIZER_APT_LISTS_READY: ${{ steps.sanitizer_apt_cache.outcome == 'success' }}
-          SANITIZER_RUNTIME_PACKAGES: postgresql valgrind
-          SANITIZER_EXTRA_PACKAGES: ${{ matrix.name == 'memory-clang' && 'bison flex' || '' }}
-        run: &install_sanitizer_dependencies |
+        run: |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
           if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then
             bash .github/workflows/disable_azure_mirror.sh
             bash .github/workflows/refresh_apt_package_lists.sh
           fi
           ./v retry -- sudo apt install --quiet -y \
-            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES \
-            ${SANITIZER_RUNTIME_PACKAGES:-} ${SANITIZER_EXTRA_PACKAGES:-}
+            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES \
+            $SANITIZER_CLANG_PACKAGES $SANITIZER_RUNTIME_PACKAGES
+      - name: Install MemorySanitizer dependencies
+        if: ${{ matrix.sanitizer == 'memory' }}
+        uses: ./.github/actions/cache-msan-apt
+        with:
+          packages: >-
+            ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
+            ${{ env.SANITIZER_CLANG_PACKAGES }} ${{ env.SANITIZER_RUNTIME_PACKAGES }} bison flex
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain
@@ -440,7 +447,11 @@ jobs:
           done
       - name: Install dependencies
         # The SQLite CLI enables ORM tests. Examples only need PostgreSQL client libraries.
-        run: *install_sanitizer_dependencies
+        uses: ./.github/actions/cache-msan-apt
+        with:
+          packages: >-
+            ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
+            ${{ env.SANITIZER_CLANG_PACKAGES }}
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: matrix.shard != 'examples'
         env:
