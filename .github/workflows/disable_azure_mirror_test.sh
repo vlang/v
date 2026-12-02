@@ -302,29 +302,46 @@ cat >"$work/bin/curl" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 url=${!#}
-printf '%s\n' "$url" >>"$V_CI_TEST_CURL_LOG"
+case " $* " in
+    *' --range 0-524287 --max-filesize 524288 '*) method=sample; code=206; size=524288 ;;
+    *' --range '*) exit 99 ;;
+    *) method=full; code=200; size=1808488 ;;
+esac
+printf '%s %s\n' "$method" "$url" >>"$V_CI_TEST_CURL_LOG"
 case "$url" in
     *ec2.archive.ubuntu.com*) speed=$V_CI_TEST_REGIONAL_SPEED ;;
     *) speed=$V_CI_TEST_ARCHIVE_SPEED ;;
 esac
 case "$speed" in
-    timeout) printf '000 0'; exit 28 ;;
-    stalled) printf '200 5000000'; exit 28 ;;
+    timeout) printf '000 0 0 8'; exit 28 ;;
+    stalled) printf '206 4096 0.1 0.101'; exit 28 ;;
+    short) printf '206 4096 0.1 0.101'; exit 0 ;;
+    full-*)
+        if [ "$method" = sample ]; then
+            printf '200 0 0.2 0.2'
+            exit 63
+        fi
+        speed=${speed#full-}
+        ;;
 esac
-printf '200 %s' "$speed"
+LC_ALL=C awk -v code="$code" -v size="$size" -v speed="$speed" \
+    'BEGIN { printf "%s %d 0.2 %.9f", code, size, 0.2 + size / speed }'
 EOF
 chmod +x "$work/bin/curl"
 printf 'NAME="Ubuntu"\nVERSION_CODENAME=noble\n' >"$work/os-release"
-for scenario in slow dead stalled-regional stalled-archive fast threshold both-slow; do
+for scenario in slow dead stalled-regional stalled-archive short-archive fast threshold both-slow full-regional full-archive; do
     probe_archive=true
     case "$scenario" in
         slow) regional=100000 archive=5000000 demoted=true ;;
         dead) regional=timeout archive=5000000 demoted=true ;;
         stalled-regional) regional=stalled archive=5000000 demoted=true ;;
         stalled-archive) regional=100000 archive=stalled demoted=false ;;
+        short-archive) regional=100000 archive=short demoted=false ;;
         fast) regional=40000000 archive=timeout demoted=false probe_archive=false ;;
         threshold) regional=1000000 archive=5000000 demoted=false probe_archive=false ;;
         both-slow) regional=100000 archive=300000 demoted=false ;;
+        full-regional) regional=full-5000000 archive=timeout demoted=false probe_archive=false ;;
+        full-archive) regional=100000 archive=full-5000000 demoted=true ;;
     esac
     root="$work/regional-$scenario"
     mkdir "$root"
@@ -340,9 +357,17 @@ for scenario in slow dead stalled-regional stalled-archive fast threshold both-s
         bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$root.log"
     cmp "$root.expected" "$root/apt-mirrors.txt"
     {
-        printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz'
+        regional_url=http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
+        archive_url=https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
+        printf 'sample %s\n' "$regional_url"
+        if [[ "$regional" = full-* ]]; then
+            printf 'full %s\n' "$regional_url"
+        fi
         if "$probe_archive"; then
-            printf '%s\n' 'https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz'
+            printf 'sample %s\n' "$archive_url"
+            if [[ "$archive" = full-* ]]; then
+                printf 'full %s\n' "$archive_url"
+            fi
         fi
     } >"$work/curl.expected"
     cmp "$work/curl.expected" "$work/curl.log"
