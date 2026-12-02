@@ -53,6 +53,11 @@ case "${V_CI_VPROD_PARALLEL_CC:-0}" in
   0|1) ;;
   *) echo 'V_CI_VPROD_PARALLEL_CC must be 0 or 1' >&2; exit 1 ;;
 esac
+tcc_only=${V_CI_PREBUILT_TCC_ONLY:-0}
+case "$tcc_only" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_TCC_ONLY must be 0 or 1' >&2; exit 1 ;;
+esac
 # Emulated jobs split the source build: `generate` writes the optimized compiler's
 # C project to vprod.project, the job's host compiles it with a cross compiler
 # (`make -C vprod.project`), and `install` installs the result.
@@ -103,9 +108,12 @@ if [ -n "$prebuilt" ]; then
     echo 'Prebuilt compiler checksum mismatch' >&2
     exit 1
   fi
-  # A binary alone is insufficient: the tests also need the platform's TCC,
-  # GC library, bootstrap sources and (on older macOS) legacy support files.
-  make "$@" latest_vc latest_tcc latest_legacy
+  if [ "$tcc_only" = 1 ]; then
+    make "$@" latest_tcc
+  else
+    # Tests also need the bootstrap sources and (on older macOS) legacy support.
+    make "$@" latest_vc latest_tcc latest_legacy
+  fi
   cp "$prebuilt" ./vprod
   chmod 755 ./vprod
   echo "Using optimized compiler $asset"
@@ -164,6 +172,9 @@ fi
   ./vprod -version
 )
 mv -f ./vprod ./v
+if [ -n "$prebuilt" ] && [ "$tcc_only" = 1 ]; then
+  exit 0
+fi
 ./v -gc none run cmd/tools/detect_tcc.v
 ./v -gc none run .github/problem-matchers/register_all.vsh
 make "$@" cache-basic-modules

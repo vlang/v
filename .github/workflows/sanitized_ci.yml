@@ -386,6 +386,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
+        env:
+          V_CI_PREBUILT_TCC_ONLY: '1'
         with:
           symlink: false
       - name: Build V with MemorySanitizer

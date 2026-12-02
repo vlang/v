@@ -595,6 +595,8 @@ def check_msan_compiler(workflow):
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
     build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v"
+    require(field(producer, "V_CI_PREBUILT_TCC_ONLY", 10) == "'1'",
+            "the MSan compiler producer only needs bundled TCC with the shared compiler")
     require(field(command_step(producer, build), "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"

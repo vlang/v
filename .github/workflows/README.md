@@ -414,8 +414,9 @@ packages. The library-test shards also install the native library build tools.
 
 In CI master portability, MemorySanitizer jobs start with the shared Linux compiler from the
 same run after VC validation. The Windows sanitizer checks wait for their own compiler.
-A single job builds the instrumented compiler with four parallel C workers and publishes
-it with bundled TCC and checksums for four compiler test shards and two example build shards.
+The instrumented compiler producer installs the shared Linux compiler and bundled TCC.
+It builds with four parallel C workers and publishes the instrumented compiler with
+bundled TCC and checksums for four compiler test shards and two example build shards.
 Those jobs verify and install the shared compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the example shards use four.
 The example shards share the normal build list, and the first shard runs the complete live pass.

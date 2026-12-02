@@ -229,6 +229,13 @@ class PrepareVTests(unittest.TestCase):
         self.assertIn(["-gc", "none", "run", "cmd/tools/detect_tcc.v"], compiler_args)
         self.assertIn(["-gc", "none", "run", ".github/problem-matchers/register_all.vsh"], compiler_args)
 
+    def test_prebuilt_tcc_only_installs_compiler_and_tcc(self):
+        (self.repo / "v").unlink()
+        result = self.run_prepare("-j2", V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_TCC_ONLY="1")
+        self.assert_success(result)
+        self.assertEqual([event["args"] for event in self.events("make")], [["-j2", "latest_tcc"]])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
         result = self.run_prepare(V_CI_PREBUILT=str(self.asset()))
@@ -435,10 +442,11 @@ class PrepareVTests(unittest.TestCase):
 
     def test_empty_checkout_bootstraps_before_optimized_build(self):
         (self.repo / "v").unlink()
-        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1")
+        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1")
         self.assert_success(result)
         self.assert_optimized_source_build()
         self.assertEqual(self.events("make")[0]["args"], ["-j2"])
+        self.assertEqual(self.events("make")[-1]["args"], ["-j2", "cache-basic-modules"])
 
     def test_incompatible_libc_builds_native_optimized_compiler(self):
         result = self.run_prepare(MOCK_LIBC="glibc 2.31")
