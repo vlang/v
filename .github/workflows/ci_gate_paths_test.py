@@ -157,6 +157,10 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("inputs.validate_only && format('gen-vc-validation-{0}', github.run_id)", source)
         self.assertIn("&& (inputs.validate_only ||", source)
         self.assertIn("&& !inputs.validate_only &&", source)
+        validation, deployment = source.split("\n  deploy:\n", 1)
+        self.assertIn("V_CI_PREBUILT_TCC_ONLY: '1'", validation)
+        self.assertIn("./gen_vc snapshot . vc_snapshot", validation)
+        self.assertNotIn("V_CI_PREBUILT_TCC_ONLY", deployment)
 
     def test_other_platforms_retain_bootstrap_gates(self):
         jobs = self.caller_jobs()
