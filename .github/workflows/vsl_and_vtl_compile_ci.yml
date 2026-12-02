@@ -118,7 +118,8 @@ jobs:
         backend: [pure, cblas]
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The macOS pure lane completed in 26m46s after two 25-minute cancellations.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && matrix.backend == 'pure' && 40 || 25 }}
     env:
       VFLAGS: -no-parallel
       VJOBS: 1
