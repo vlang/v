@@ -2,6 +2,7 @@ module main
 
 import os
 import v.help
+import v.vmod
 
 enum InstallResult {
 	installed
@@ -31,6 +32,16 @@ fn vpm_install(query []string) {
 		// workspace root, so members share one install and one lockfile.
 		root_dir, manifest := current_project()
 		if root_dir == '' {
+			// current_project() folds a v.mod parse failure into "no project". Read the
+			// manifest here so the real parse error is shown without -v.
+			project_root := current_project_root()
+			if project_root != '' {
+				vmod_path := os.join_path(project_root, 'v.mod')
+				vmod.from_file(vmod_path) or {
+					vpm_error('failed to read `${vmod_path}`: ${err.msg()}')
+					exit(1)
+				}
+			}
 			vpm_error('specify at least one module for installation.',
 				details: 'example: `v install publisher.package` or `v install https://github.com/owner/repository`'
 			)
