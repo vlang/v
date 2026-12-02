@@ -127,3 +127,34 @@ fn test_a_mut_parameter_of_a_flag_enum_with_a_backing_type_is_changed() {
 	p.set_all()
 	assert u8(s) == 7
 }
+
+fn test_the_methods_of_a_pointer_to_a_flag_enum_change_its_value() {
+	mut p := Perm.read
+	mut ptr := &p
+	ptr.set(.write)
+	ptr.toggle(.exec)
+	ptr.clear(.read)
+	assert p == .write | .exec
+	assert ptr.all(.write | .exec) && !ptr.has(.read)
+	ptr.set_all()
+	assert p.all(.read | .write | .exec)
+	ptr.clear_all()
+	assert ptr.is_empty()
+}
+
+struct PackedSmall {
+mut:
+	small SmallAlias
+	g1    u8 = 9
+	g2    u8 = 8
+	g3    u8 = 7
+}
+
+fn test_a_mut_parameter_of_an_alias_of_a_backed_flag_enum_keeps_the_next_fields() {
+	mut h := PackedSmall{
+		small: .a
+	}
+	set_all_small(mut h.small)
+	assert u8(h.small) == 7
+	assert h.g1 == 9 && h.g2 == 8 && h.g3 == 7
+}

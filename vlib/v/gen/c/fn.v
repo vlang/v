@@ -17217,10 +17217,10 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 }
 
 // gen_flag_enum_receiver writes the receiver `base_id` of a flag enum method, through its pointer
-// for a pointer or a `mut` parameter, so that `set_all` changes the value instead of the pointer.
+// for a pointer, like a `mut` parameter, so that `set_all` changes the value instead of the
+// pointer.
 fn (mut g FlatGen) gen_flag_enum_receiver(base_id flat.NodeId, receiver_type types.Type) {
-	base := g.a.nodes[int(base_id)]
-	if receiver_type is types.Pointer || (base.kind == .ident && g.current_param_is_mut(base.value)) {
+	if receiver_type is types.Pointer {
 		g.write('(*')
 		g.gen_expr(base_id)
 		g.write(')')

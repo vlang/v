@@ -10805,8 +10805,10 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				return tc.call_info(mname, true)
 			}
 		}
-		// An alias of a flag enum has the built-in methods of the enum, like `has`.
-		if clean is Enum || clean is Alias {
+		// An alias of a flag enum has the built-in methods of the enum, like `has`. They are on
+		// the enum or one pointer to it, which the C generation reads and writes through.
+		if (clean is Enum || clean is Alias)
+			&& !(base_type is Pointer && base_type.base_type is Pointer) {
 			if info := flag_enum_method_call_info(clean, base_type, fn_node.value) {
 				return info
 			}
