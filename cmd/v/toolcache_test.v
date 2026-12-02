@@ -131,6 +131,20 @@ fn testsuite_begin() {
 	}
 }
 
+// The cached tool build tries `-prod` first so frequently invoked tools run
+// an optimized binary, and falls back to a plain build when production
+// compilation fails for the selected toolchain.
+fn test_prod_tool_build_args_appends_prod_once() {
+	plain := prod_tool_build_args(['-o', 'vfmt', 'cmd/tools/vfmt.v']) or {
+		assert false, 'a plain build should gain a production attempt'
+		return
+	}
+	assert plain.last() == '-prod', 'production is attempted first'
+	assert plain.count(it == '-prod') == 1, 'the flag is added exactly once'
+	with_prod := prod_tool_build_args(['-o', 'vfmt', '-prod', 'cmd/tools/vfmt.v'])
+	assert with_prod == none, 'an explicit -prod is not duplicated'
+}
+
 fn test_cached_tool_publishes_and_tracks_its_application_manifest() ! {
 	directory := toolcache_test_dir('application_manifest')
 	defer { os.rmdir_all(directory) or {} }
