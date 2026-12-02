@@ -396,9 +396,13 @@ def check_sanitizer_shards(workflow):
     msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
     routed_command(lane, msan_tests, msan_condition)
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
+    require(field(lane, "symlink", 10) == "${{ matrix.sanitizer != 'memory' }}",
+            "the MSan library shards use the checkout on PATH")
     versions = script_step(lane, "./v version")
-    require(field(versions, "if", 8) == "${{ matrix.sanitizer == 'memory' }}" and "clang --version" in versions,
-            "report the MemorySanitizer toolchain without building a diagnostic tool")
+    require(field(versions, "if", 8) == "${{ matrix.sanitizer == 'memory' }}"
+            and 'echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"' in versions
+            and "clang --version" in versions and lane.index(versions) < lane.index(msan_tests),
+            "add V to PATH and report the MemorySanitizer toolchain before testing")
     apt = script_step(lane, 'if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then')
     require(field(apt, "SANITIZER_APT_LISTS_READY", 10) == "${{ steps.sanitizer_apt_cache.outcome == 'success' }}",
             "reuse package lists refreshed by the apt cache action")

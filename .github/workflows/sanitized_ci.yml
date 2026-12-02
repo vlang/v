@@ -110,13 +110,14 @@ jobs:
           profile: sanitizers
       - uses: ./.github/actions/setup-v
         with:
-          symlink: true
+          symlink: ${{ matrix.sanitizer != 'memory' }}
       - name: V doctor
         if: ${{ matrix.sanitizer != 'memory' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
-      - name: Report MemorySanitizer toolchain versions
+      - name: Add V to PATH and report MemorySanitizer toolchain versions
         if: ${{ matrix.sanitizer == 'memory' }}
         run: |
+          echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
           ./v version
           clang --version
       - name: Install dependencies
