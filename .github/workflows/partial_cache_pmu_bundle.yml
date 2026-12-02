@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
-      BASE: d3b927f8696cbea0f6e2e0f679e602098f334ee5
-      CANDIDATE: 5c959eacf8c506ff07a2e9679e1f9c3e5b686a8a
+      BASE: ca8db7cf7fdd5c9f5ef479462008eef5483d5081
+      CANDIDATE: 5c627669b30e532a46e60f7075946b2c8d3de1c5
       SOURCE_DATE_EPOCH: '0'
     steps:
       - uses: actions/checkout@v7
@@ -69,7 +69,7 @@ jobs:
           git cat-file -e "$BASE^{commit}"
           git cat-file -e "$CANDIDATE^{commit}"
           git diff --name-only "$BASE" "$CANDIDATE" | sort > "$out/changed-paths.txt"
-          printf '%s\n' .github/workflows/partial_cache_helper_prototypes_ci.yml vlib/v/gen/c/cache_declarations_test.v vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/tests/builtin_maps/map_fixed_array_keys_struct_default_test.v vlib/v/tests/module_cache_reuse_test.v | sort > "$out/expected-paths.txt"
+          printf '%s\n' .github/workflows/partial_cache_helper_prototypes_ci.yml .github/workflows/partial_cache_pmu_bundle.yml vlib/v/gen/c/cache_declarations_test.v vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/tests/builtin_maps/map_fixed_array_keys_struct_default_test.v vlib/v/tests/module_cache_reuse_test.v | sort > "$out/expected-paths.txt"
           diff -u "$out/expected-paths.txt" "$out/changed-paths.txt"
           git diff "$BASE" "$CANDIDATE" -- vlib > "$out/candidate.patch"
           git checkout --detach "$BASE"
