@@ -7713,7 +7713,9 @@ fn comptime_cond_split_top_level(cond string, op string) (string, string, bool) 
 		} else if ch == `)` && depth > 0 {
 			depth--
 		}
-		if depth == 0 && i + op.len <= cond.len && cond[i..i + op.len] == op {
+		// Compare in place once the remaining bytes can hold the operator.
+		if depth == 0 && op.len <= cond.len - i
+			&& unsafe { vmemcmp(cond.str + i, op.str, op.len) } == 0 {
 			return cond[..i], cond[i + op.len..], true
 		}
 		i++
