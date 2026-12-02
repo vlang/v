@@ -428,8 +428,10 @@ both packages, the PostgreSQL server, and Valgrind.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. The shards add the checkout to the runner's PATH and can start while the
-instrumented compilers are building. They reuse cached libpq, SQLite and FreeType builds when the
-architecture, runner image, Clang version, installed packages and absolute install paths match.
+instrumented compilers are building. With a shared compiler, they skip the plain module warmup
+and compile the library tests with MemorySanitizer. The producer still runs the module cache check.
+The shards reuse cached libpq, SQLite and FreeType builds when the architecture, runner image,
+Clang version, installed packages and absolute install paths match.
 The job checks each cached library's build recipe and instrumentation. GNU Make rebuilds missing
 or changed libraries with one shared four-worker limit. The libpq build instruments its bundled
 support objects so writes by `PQconnectdb` update MemorySanitizer shadow memory.

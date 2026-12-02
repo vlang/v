@@ -236,6 +236,18 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual([event["args"] for event in self.events("make")], [["-j2", "latest_tcc"]])
         self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
 
+    def test_prebuilt_can_skip_cache_warmup_and_keep_test_setup(self):
+        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_CACHE_WARMUP="0")
+        self.assert_success(result)
+        self.assertEqual([event["args"] for event in self.events("make")], [
+            ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
+        ])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [
+            ["-version"],
+            ["-gc", "none", "run", "cmd/tools/detect_tcc.v"],
+            ["-gc", "none", "run", ".github/problem-matchers/register_all.vsh"],
+        ])
+
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
         result = self.run_prepare(V_CI_PREBUILT=str(self.asset()))
@@ -442,7 +454,9 @@ class PrepareVTests(unittest.TestCase):
 
     def test_empty_checkout_bootstraps_before_optimized_build(self):
         (self.repo / "v").unlink()
-        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1")
+        result = self.run_prepare(
+            "-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1", V_CI_PREBUILT_CACHE_WARMUP="0"
+        )
         self.assert_success(result)
         self.assert_optimized_source_build()
         self.assertEqual(self.events("make")[0]["args"], ["-j2"])

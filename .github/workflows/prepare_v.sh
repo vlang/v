@@ -58,6 +58,11 @@ case "$tcc_only" in
   0|1) ;;
   *) echo 'V_CI_PREBUILT_TCC_ONLY must be 0 or 1' >&2; exit 1 ;;
 esac
+cache_warmup=${V_CI_PREBUILT_CACHE_WARMUP:-1}
+case "$cache_warmup" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_CACHE_WARMUP must be 0 or 1' >&2; exit 1 ;;
+esac
 # Emulated jobs split the source build: `generate` writes the optimized compiler's
 # C project to vprod.project, the job's host compiles it with a cross compiler
 # (`make -C vprod.project`), and `install` installs the result.
@@ -177,4 +182,6 @@ if [ -n "$prebuilt" ] && [ "$tcc_only" = 1 ]; then
 fi
 ./v -gc none run cmd/tools/detect_tcc.v
 ./v -gc none run .github/problem-matchers/register_all.vsh
-make "$@" cache-basic-modules
+if [ -z "$prebuilt" ] || [ "$cache_warmup" = 1 ]; then
+  make "$@" cache-basic-modules
+fi
