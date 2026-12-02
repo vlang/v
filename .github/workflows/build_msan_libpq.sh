@@ -14,13 +14,14 @@ esac
 # Match the libpq major version installed in the sanitizer runner, and verify
 # the upstream source archive before unpacking it.
 version=18.6
-checksum=555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f
+checksum=983ee554ec53dbeb9b70797bef9fcf4e67e117e7e48ca1463cc80b3ff8e8ff3f
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/v-msan-libpq.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
-archive="postgresql-$version.tar.bz2"
+# The gzip release archive takes less time to unpack.
+archive="postgresql-$version.tar.gz"
 bash "$(dirname "$0")/fetch_msan_source.sh" libpq "$checksum" \
   "https://ftp.postgresql.org/pub/source/v$version/$archive" "$build_dir/$archive"
-tar -xjf "$build_dir/$archive" -C "$build_dir"
+tar -xzf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/postgresql-$version"
 
 # Configure probes describe the host ABI; only the library and its bundled
