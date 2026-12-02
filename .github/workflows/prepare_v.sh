@@ -49,6 +49,10 @@ case "${V_CI_BOOTSTRAP_FALLBACK:-0}" in
   0|1) ;;
   *) echo 'V_CI_BOOTSTRAP_FALLBACK must be 0 or 1' >&2; exit 1 ;;
 esac
+case "${V_CI_VPROD_PARALLEL_CC:-0}" in
+  0|1) ;;
+  *) echo 'V_CI_VPROD_PARALLEL_CC must be 0 or 1' >&2; exit 1 ;;
+esac
 # Emulated jobs split the source build: `generate` writes the optimized compiler's
 # C project to vprod.project, the job's host compiles it with a cross compiler
 # (`make -C vprod.project`), and `install` installs the result.
@@ -144,6 +148,13 @@ else
   fi
   (
     unset VFLAGS VEXE VPROD MAKEFLAGS MFLAGS
+    if [ "${V_CI_VPROD_PARALLEL_CC:-0}" = 1 ]; then
+      if ./v self -prod -cc "$compiler" -parallel-cc -o ./vprod; then
+        exit 0
+      fi
+      rm -f ./vprod
+      echo 'Parallel C build failed, retrying with the exported C project' >&2
+    fi
     sh cmd/tools/build_vprod.sh ./v ./vprod "$compiler"
   )
 fi

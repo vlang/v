@@ -196,6 +196,8 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
         self.assertIn("use-prebuilt: 'false'\n", job)
         self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2'\n", job)
+        self.assertIn("V_CI_VPROD_PARALLEL_CC: '1'\n", job)
+        self.assertIn("VJOBS: '3'\n", job)
         self.assertIn("./v -o vprod-selfcheck cmd/v\n", job)
         self.assertIn("./vprod-selfcheck run examples/hello_world.v\n", job)
 
