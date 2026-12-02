@@ -920,10 +920,19 @@ pub:
 // walk_ext returns a recursive list of all files in `path` ending with `ext`.
 // The files of each directory come in the order of `os.ls`, which is not sorted and differs
 // between platforms and filesystems. Call `.sort()` on the result when a stable order is needed.
+// On Windows, what an entry below `path` is comes from the listing of its directory, as in
+// `os.walk`: an entry that was listed as a file or as a link is not entered, also when it has
+// been replaced by a directory before the walk reaches it, and a directory that was replaced by
+// a link is not entered. `path` itself is read by its name, and is entered when it is a link
+// to a directory.
 // For listing only one level deep, see: `os.ls`
 pub fn walk_ext(path string, ext string, opts WalkParams) []string {
 	mut res := []string{}
-	impl_walk_ext(path, ext, mut res, opts)
+	$if windows && !js {
+		walk_ext_windows(path, ext, mut res, opts)
+	} $else {
+		impl_walk_ext(path, ext, mut res, opts)
+	}
 	return res
 }
 
@@ -1031,6 +1040,16 @@ pub:
 	err    ?IError // why the entry could not be read or listed; none when it could
 }
 
+// WalkDirPending is a path that walk_dir still has to visit.
+struct WalkDirPending {
+	path string
+	// listed says that `typ` is what the listing of its directory said the entry is, so that
+	// the entry is not looked up. It is false for the root of a walk, and for every entry
+	// where a listing gives names alone, which is every system but Windows.
+	listed bool
+	typ    FileType
+}
+
 // WalkDirFn is the callback type for walk_dir.
 // `entry.err` is set in two cases, so a callback should look at it before relying
 // on the other fields:
@@ -1057,6 +1076,12 @@ pub type WalkDirFn = fn (path string, entry WalkDirEntry) WalkDirAction
 // Symlinks are reported but never followed, and that includes a symlinked `root`;
 // pass `os.real_path(root)` to walk the directory it points to.
 //
+// On Windows, what an entry below `root` is comes from the listing of its directory, so it is
+// not looked up, and arrives with no error: a link of any kind is reported as a symbolic link,
+// also one that leads nowhere. An entry that was listed as a file or as a link is not entered
+// when it has been replaced by a directory before the walk reaches it, and a directory that is
+// replaced by a link once it was reported is not entered. `root` itself is looked up by name.
+//
 // Like walk, walk_dir iterates rather than recurses, so tree depth costs no stack.
 //
 // Example:
@@ -1077,16 +1102,21 @@ pub fn walk_dir(root string, cb WalkDirFn) ! {
 	if root == '' {
 		return error('os: walk_dir needs a non-empty root path')
 	}
-	mut pending := []string{cap: 64}
-	pending << norm_path(root)
+	mut pending := []WalkDirPending{cap: 64}
+	pending << WalkDirPending{
+		path: norm_path(root)
+	}
 	for pending.len > 0 {
-		cpath := pending.pop()
+		cur := pending.pop()
+		cpath := cur.path
 		// Filled through locals and handed over in a single struct literal, so
 		// that the public fields can stay read-only for callers.
-		mut typ := FileType.unknown
-		mut is_directory := false
+		mut typ := cur.typ
+		mut is_directory := typ == .directory
 		mut entry_err := ?IError(none)
-		if attr := lstat(cpath) {
+		if cur.listed {
+			// The listing of its directory said what it is, so it is not looked up.
+		} else if attr := lstat(cpath) {
 			typ = attr.get_filetype()
 			$if windows {
 				// lstat follows reparse points there and never reports a link, so a
@@ -1121,7 +1151,25 @@ pub fn walk_dir(root string, cb WalkDirFn) ! {
 		if !descend || !entry.is_dir {
 			continue
 		}
-		mut children := ls(cpath) or {
+		mut children := []WalkDirPending{}
+		mut list_err := ?IError(none)
+		$if windows && !js {
+			children = walk_dir_children_windows(cpath, cur.listed) or {
+				list_err = err
+				[]WalkDirPending{}
+			}
+		} $else {
+			names := ls(cpath) or {
+				list_err = err
+				[]string{}
+			}
+			for name in names {
+				children << WalkDirPending{
+					path: join_path_single(cpath, name)
+				}
+			}
+		}
+		if err := list_err {
 			// The directory could not be listed. Like Go's WalkDir, it is reported a
 			// second time, as the directory it is, with the listing failure attached.
 			if cb(cpath, WalkDirEntry{ ...entry, err: err }) == .stop {
@@ -1130,10 +1178,10 @@ pub fn walk_dir(root string, cb WalkDirFn) ! {
 			continue
 		}
 		// Sorted so the visit order is lexical rather than whatever order the
-		// filesystem happened to hand back.
-		children.sort()
+		// filesystem happened to hand back. The paths differ in the name alone.
+		children.sort(a.path < b.path)
 		for i := children.len - 1; i >= 0; i-- {
-			pending << join_path_single(cpath, children[i])
+			pending << children[i]
 		}
 	}
 }

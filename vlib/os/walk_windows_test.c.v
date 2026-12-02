@@ -522,14 +522,14 @@ fn test_walk_list_by_name_adds_what_the_listing_through_the_handle_adds() {
 	assert walk_list_handle(handle, folder, walk_info_first, mut through_handle)
 	C.CloseHandle(handle)
 	mut by_name := []WalkPending{}
-	assert walk_list_by_name(folder, mut by_name)
+	assert walk_list_by_name(folder, folder + path_separator, mut by_name)
 	assert by_name.len == 43
 	assert walk_test_names(by_name) == walk_test_names(through_handle)
 	assert by_name.map(it.path) == through_handle.map(it.path)
 	// What can not be listed by name adds nothing, and says so.
 	mut none_added := []WalkPending{}
-	assert !walk_list_by_name(join_path_single(folder, 'missing'), mut none_added)
-	assert !walk_list_by_name(join_path_single(folder, 'file.txt'), mut none_added)
+	assert !walk_list_by_name(join_path_single(folder, 'missing'), folder, mut none_added)
+	assert !walk_list_by_name(join_path_single(folder, 'file.txt'), folder, mut none_added)
 	assert none_added.len == 0
 }
 

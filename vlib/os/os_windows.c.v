@@ -468,6 +468,8 @@ struct WalkPending {
 	// listed_as_dir is what the listing of its folder said: a directory that is not a link.
 	// It can be out of date by the time the path is visited, see walk_list.
 	listed_as_dir bool
+	// listed_as_link is what the listing said as well: a link, to a directory or to a file.
+	listed_as_link bool
 }
 
 // WalkKind is what walk_list found a pending path to be.
@@ -572,9 +574,10 @@ fn walk_list_handle(handle voidptr, path string, first_class int, mut remaining 
 			name := unsafe { string_from_wide2(&u16(entry + walk_entry_name), int(name_bytes / 2)) }
 			if name != '.' && name != '..' {
 				remaining << WalkPending{
-					path:          path + path_separator + name
-					listed_as_dir: (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
+					path:           path + path_separator + name
+					listed_as_dir:  (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
 						&& (attr & windows_file_attribute_reparse_point) == 0
+					listed_as_link: (attr & windows_file_attribute_reparse_point) != 0
 				}
 			}
 			if next == 0 {
@@ -587,10 +590,13 @@ fn walk_list_handle(handle voidptr, path string, first_class int, mut remaining 
 }
 
 // walk_list_by_name appends the entries of the directory `path` to `remaining` as
-// walk_list_handle does, and returns whether the directory could be listed. It finds the
-// directory by its name, as `ls` does and as a walk did before. walk_list_with uses it
-// only for a directory that walk_list_handle could not list.
-fn walk_list_by_name(path string, mut remaining []WalkPending) bool {
+// walk_list_handle does, each as `prefix` and its name, and returns whether the directory could
+// be listed. `prefix` is the path with a separator after it; walk_ext passes the root as its
+// caller wrote it, which may end in a separator already. It finds the
+// directory by its name, as `ls` does and as a walk did before, so it lists what a link leads
+// to. walk_list_with uses it only for a directory that walk_list_handle could not list.
+// walk_ext and walk_dir use it for their root, which they read by its name as they did before.
+fn walk_list_by_name(path string, prefix string, mut remaining []WalkPending) bool {
 	mut found := Win32finddata{}
 	wpattern := (path + path_separator + '*').to_wide()
 	search := C.FindFirstFile(wpattern, voidptr(&found))
@@ -602,9 +608,10 @@ fn walk_list_by_name(path string, mut remaining []WalkPending) bool {
 		name := unsafe { string_from_wide(&found.c_file_name[0]) }
 		if name != '.' && name != '..' {
 			remaining << WalkPending{
-				path:          path + path_separator + name
-				listed_as_dir: (found.dw_file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
+				path:           prefix + name
+				listed_as_dir:  (found.dw_file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
 					&& (found.dw_file_attributes & windows_file_attribute_reparse_point) == 0
+				listed_as_link: (found.dw_file_attributes & windows_file_attribute_reparse_point) != 0
 			}
 		}
 		if C.FindNextFile(search, voidptr(&found)) == 0 {
@@ -664,7 +671,7 @@ fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way in
 	mut listed := walk_list_handle(handle, pending.path, first_class, mut remaining)
 	if !listed && attr != walk_attributes_unknown {
 		// A listing by name follows a link, so it is only for what said that it is none.
-		listed = walk_list_by_name(pending.path, mut remaining)
+		listed = walk_list_by_name(pending.path, pending.path + path_separator, mut remaining)
 	}
 	C.CloseHandle(handle)
 	if attr == walk_attributes_unknown && !listed {
@@ -710,6 +717,79 @@ fn walk_with_context_windows(path string, context voidptr, fcb FnWalkContextCB) 
 		fcb(context, cur.path)
 		walk_list(cur, mut remaining)
 	}
+}
+
+// walk_ext_windows is the implementation of `walk_ext` on Windows. It adds to `out` what
+// impl_walk_ext adds, in the same order and with the same paths.
+// The root is found by its name, as impl_walk_ext finds it: every spelling of it is read the
+// way it was, a root that is a link to a directory is listed, and the paths start with the
+// root as the caller wrote it. Below the root an entry is what the listing of its directory
+// said it is, and a directory is opened and listed as walk_list does it, so no entry is looked
+// up by name.
+fn walk_ext_windows(path string, ext string, mut out []string, opts WalkParams) {
+	if !is_dir(path) {
+		return
+	}
+	// One separator comes between the root and a name, also where the root ends in one.
+	prefix := if path.ends_with(path_separator) { path } else { path + path_separator }
+	mut remaining := []WalkPending{cap: 1000}
+	if !walk_list_by_name(path, prefix, mut remaining) {
+		return
+	}
+	// Popping visits the entries in the order of the listing.
+	remaining.reverse_in_place()
+	for remaining.len > 0 {
+		cur := remaining.pop()
+		name := cur.path.all_after_last(path_separator)
+		if !opts.hidden && name.starts_with('.') {
+			continue
+		}
+		if walk_list(cur, mut remaining) == .entered {
+			continue
+		}
+		if name.ends_with(ext) {
+			out << cur.path
+		}
+	}
+}
+
+// walk_dir_children_windows returns the entries of the directory `cpath` for walk_dir, each
+// with what the listing says it is, in no order that walk_dir relies on: it sorts them.
+// `listed` says that `cpath` was itself listed as a directory. It is opened then without
+// following a link and listed through what was opened, as walk_list does it: when it has
+// become a link, it has no entries. When nothing was listed, the directory is empty, may not
+// be listed, or is gone; it is then asked for by name, as before, for the reason alone, and
+// names that this gives are not used, so that a link put there in between is not followed.
+// The root of a walk was not listed. It is found by its name, as before.
+fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
+	mut found := []WalkPending{}
+	if listed {
+		kind := walk_list(WalkPending{ path: cpath, listed_as_dir: true }, mut found)
+		if kind != .link && found.len == 0 {
+			ls(cpath)!
+		}
+	} else if !walk_list_by_name(cpath, cpath + path_separator, mut found) {
+		// It can not be listed with what each entry is. The names alone, or the reason.
+		names := ls(cpath)!
+		return names.map(WalkDirPending{
+			path: join_path_single(cpath, it)
+		})
+	}
+	mut children := []WalkDirPending{cap: found.len}
+	for entry in found {
+		children << WalkDirPending{
+			path:   join_path_single(cpath, entry.path.all_after_last(path_separator))
+			listed: true
+			typ:    if entry.listed_as_link {
+				FileType.symbolic_link
+			} else if entry.listed_as_dir {
+				FileType.directory
+			} else {
+				FileType.regular
+			}
+		}
+	}
+	return children
 }
 
 // mkdir creates a new directory with the specified path.
