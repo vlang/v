@@ -379,14 +379,17 @@ jobs:
         env:
           VJOBS: '4'
         run: GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v
-      - name: Stage the instrumented compiler
+      - name: Stage the instrumented compiler and bundled TCC
         shell: bash
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/v-msan"
           cp v "$RUNNER_TEMP/v-msan/v"
+          # Keep TCC's executable modes and libraries together.
+          tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc
           cd "$RUNNER_TEMP/v-msan"
           sha256sum v > v.sha256
+          sha256sum tcc.tar > tcc.tar.sha256
       - name: Share the instrumented compiler
         uses: actions/upload-artifact@v7
         with:
@@ -419,23 +422,25 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-v
-        with:
-          symlink: true
-      - name: Install dependencies
-        # The SQLite CLI enables ORM tests. Examples only need PostgreSQL client libraries.
-        run: *install_sanitizer_dependencies
       - uses: actions/download-artifact@v8
         with:
           name: *msan_compiler_artifact
           path: ${{ runner.temp }}/v-msan
-      - name: Install V with MemorySanitizer
+      - name: Install V with MemorySanitizer and bundled TCC
         shell: bash
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
-          cd "$RUNNER_TEMP/v-msan"
-          sha256sum --check v.sha256
-          install -m 755 v "$GITHUB_WORKSPACE/v"
+          artifact="$RUNNER_TEMP/v-msan"
+          (cd "$artifact" && sha256sum --check tcc.tar.sha256)
+          bash .github/workflows/install_shared_v.sh "$artifact" v
+          tar -xf "$artifact/tcc.tar" -C thirdparty
+          echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
+          for matcher in .github/problem-matchers/*.json; do
+            echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"
+          done
+      - name: Install dependencies
+        # The SQLite CLI enables ORM tests. Examples only need PostgreSQL client libraries.
+        run: *install_sanitizer_dependencies
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: matrix.shard != 'examples'
         env:

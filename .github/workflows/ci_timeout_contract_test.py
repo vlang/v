@@ -543,12 +543,19 @@ def check_msan_compiler(workflow):
     require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}",
             "publish the MSan compiler for this commit")
     require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the matching compiler")
-    install = 'install -m 755 v "$GITHUB_WORKSPACE/v"'
-    require(producer.index(build) < producer.index("sha256sum v > v.sha256") < producer.index("upload-artifact"),
-            "publish the MSan compiler with its checksum")
-    require(consumers.index("download-artifact") < consumers.index("sha256sum --check v.sha256")
-            < consumers.index(install) < min(consumers.index(tests), consumers.index(examples)),
-            "verify and install the instrumented compiler before use")
+    package = 'tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc'
+    require(producer.index(build) < producer.index(package) < producer.index("sha256sum v > v.sha256")
+            < producer.index("sha256sum tcc.tar > tcc.tar.sha256") < producer.index("upload-artifact"),
+            "publish the MSan compiler and bundled TCC with their checksums")
+    install = 'bash .github/workflows/install_shared_v.sh "$artifact" v'
+    unpack = 'tar -xf "$artifact/tcc.tar" -C thirdparty'
+    register_path = 'echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"'
+    require(consumers.index("download-artifact") < consumers.index("sha256sum --check tcc.tar.sha256")
+            < consumers.index(install) < consumers.index(unpack) < consumers.index(register_path)
+            < consumers.index("*install_sanitizer_dependencies") < min(consumers.index(tests), consumers.index(examples)),
+            "install the verified compiler and TCC before using V")
+    require("uses: ./.github/actions/setup-v" not in consumers,
+            "the MSan compiler consumers use a single compiler artifact")
 
 
 def check_msvc(workflow):

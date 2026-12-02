@@ -415,7 +415,8 @@ tools with the other test dependencies.
 In CI master portability, MemorySanitizer jobs start with the shared Linux compiler from the
 same run after VC validation. The Windows sanitizer checks wait for their own compiler.
 A single job builds the instrumented compiler with four parallel C workers and publishes
-it with a checksum for the four compiler test shards and the examples job.
+it with bundled TCC and checksums for the four compiler test shards and the examples job.
+Those jobs verify and install the shared compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the examples job uses four.
 These jobs install the client libraries and the SQLite CLI, which enables ORM tests.
 The broader sanitizer suites also install the PostgreSQL server and Valgrind.
