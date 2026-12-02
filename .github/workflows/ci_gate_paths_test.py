@@ -72,7 +72,8 @@ class GatePathsTests(unittest.TestCase):
                 if name in explicit_gates:
                     self.assertIsNotNone(condition)
                     self.assertIn("!cancelled()", condition[1])
-                    # Only the Linux compiler is not a gate: its users can build their own.
+                    # The Linux compiler is not a gate: without it, the Linux jobs fail in
+                    # their setup, and those of the other platforms still run.
                     for dependency in needs - {"vprod-linux"}:
                         self.assertIn(f"needs.{dependency}.result == 'success'", condition[1])
                 elif name not in {"cleanup-vprod", "record-tested-commit"}:
@@ -108,6 +109,18 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn("  queue: max", concurrency)
         self.assertIn("uses: ./.github/workflows/ci_master.yml", portability)
         self.assertIn("portability: true", portability)
+
+    def test_status_reporting_runs_outside_the_master_lane_queues(self):
+        source = gate.STATUS_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [master]\n", source)
+        self.assertIn(
+            "    workflows: [CI master, CI master portability]\n"
+            "    branches: [master]\n"
+            "    types: [in_progress, completed]\n",
+            source,
+        )
+        self.assertNotIn("\nconcurrency:", source)
+        self.assertIn("    runs-on: ubuntu-24.04\n", source)
 
     def test_linux_lane_never_selects_a_suite_with_other_platform_runners(self):
         jobs = self.caller_jobs()

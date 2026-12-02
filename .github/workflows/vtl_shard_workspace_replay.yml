@@ -5,5 +5,31 @@ on:
 permissions:
   contents: read
 jobs:
+  workspace-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Verify the original cleanup race and the corrected full contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow=.github/workflows/vsl_and_vtl_compile_ci.yml
+          test "$(git hash-object "$workflow")" = a5d74f2a86df265805fc3a5473f3d9aa767ef395
+          test "$(git hash-object cmd/tools/vtl_ci_test.py)" = c7ff41c812d962de645bfce18979fe63a9598b73
+          cp "$workflow" "$RUNNER_TEMP/candidate.yml"
+          trap 'cp "$RUNNER_TEMP/candidate.yml" "$workflow"' EXIT
+          git show 26dcf9e474007a845354d4c428431639796864dd:"$workflow" > "$workflow"
+          test "$(git hash-object "$workflow")" = 520dd25df883caead4fa90c670bcc9e072f447f4
+          set +e
+          python3 cmd/tools/vtl_ci_test.py VtlShardingTest.test_parallel_upstream_cleanup_cannot_remove_another_shards_binary > "$RUNNER_TEMP/baseline.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/baseline.log"
+          test "$status" -eq 1
+          grep -F 'VTL shard 0 failed with status 45' "$RUNNER_TEMP/baseline.log"
+          cp "$RUNNER_TEMP/candidate.yml" "$workflow"
+          python3 cmd/tools/vtl_ci_test.py -v
   replay:
     uses: ./.github/workflows/vsl_and_vtl_compile_ci.yml

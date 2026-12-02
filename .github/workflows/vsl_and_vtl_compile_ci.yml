@@ -93,6 +93,16 @@ jobs:
             [ -e "$file" ] || continue
             mv "$file" "${file%.v}_not_ci.v"
           done
+      - name: Skip the CUDA benchmark on CPU runners
+        if: matrix.backend == 'pure'
+        run: |
+          # vlang/vsl d9d34b52 added this example. It imports vsl.cuda without `-d cuda`
+          # too, which links the CUDA libraries, and the runners do not have them.
+          file="$HOME/.vmodules/vsl/cuda/examples/layernorm_bench.v"
+          if [ -f "$file" ] && grep -Fxq 'import vsl.cuda' "$file"; then
+            echo "Skipping $file"
+            mv "$file" "${file%.v}_not_ci.v"
+          fi
       - name: Test with Pure V Backend
         if: matrix.backend == 'pure'
         run: ~/.vmodules/vsl/bin/test

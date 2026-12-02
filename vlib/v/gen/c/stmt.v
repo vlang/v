@@ -3364,7 +3364,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_if(node)
 		}
 		.assert_stmt {
-			if g.is_prod {
+			if g.is_prod && !g.keeps_prod_assert(node) {
 				return
 			}
 			if g.show_test_stats && g.test_files.len > 0 {
@@ -3484,6 +3484,16 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_unsupported_node(node)
 		}
 	}
+}
+
+// keeps_prod_assert reports whether a `-prod` build has the assert statement `node`: it is one
+// of a test file.
+fn (g &FlatGen) keeps_prod_assert(node &flat.Node) bool {
+	if g.test_files.len == 0 {
+		return false
+	}
+	file := g.a.source_files[node.pos.id] or { return false }
+	return !g.tc.removes_asserts_of(file.name)
 }
 
 const assert_infix_values_marker = '__v3_assert_infix_values:'

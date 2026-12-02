@@ -2,6 +2,7 @@ module driver
 
 import os
 import time
+import v.cmdexec
 import v.modulecache
 import v.pref
 
@@ -77,8 +78,9 @@ fn test_c_objects_are_shared_by_flags_that_make_the_same_text_of_the_source() ! 
 	os.mkdir_all(cache)!
 	defer { os.rmdir_all(root) or {} }
 	mut objects := []string{}
-	for flags in [['-DUNUSED=1', '-I', root], ['-I' + cache, '-DUNUSED=2'], ['-O1', '-DUNUSED=1'],
-		['-Dv3_modulecache_file_metadata=other_name'], ['-O1', '-I', cache]] {
+	flag_sets := [['-DUNUSED=1', '-I', root], ['-I' + cache, '-DUNUSED=2'], ['-O1', '-DUNUSED=1'],
+		['-Dv3_modulecache_file_metadata=other_name'], ['-O1', '-I', cache], ['-O1', '-DUNUSED=2']]
+	for flags in flag_sets {
 		plan := CObjectFlagPlan{
 			cache_dir:    cache
 			common_flags: flags
@@ -95,13 +97,32 @@ fn test_c_objects_are_shared_by_flags_that_make_the_same_text_of_the_source() ! 
 		assert objects[i] == objects[i + 1] // by its manifest
 	}
 	assert objects[0] == objects[2]
-	assert objects[4] == objects[8]
+	// GCC 9 emits different command-line line markers when there is no -D flag.
+	// Compare the actual opaque preprocessor output, not just the presumed C tokens.
+	mut texts := []string{}
+	for index in [2, 4] {
+		text_path := os.join_path(root, 'comparison_${index}.i')
+		dep_path := os.join_path(root, 'comparison_${index}.d')
+		mut args := ['-std=gnu11', '-fwrapv', '-w']
+		args << flag_sets[index]
+		args << ['-x', 'c', '-E', '-MD', '-MF', dep_path, '-MT', 'v3cache', '-o', text_path, source]
+		result := cmdexec.run(compiler, args)
+		assert result.exit_code == 0, result.output
+		texts << os.read_file(text_path)!
+	}
+	same_text := texts[0] == texts[1]
+	assert (objects[4] == objects[8]) == same_text
+	// Always require sharing for two unused macro values at the same optimization level.
+	assert objects[4] == objects[10]
 	assert objects[0] != objects[4]
 	assert objects[0] != objects[6]
 	assert os.read_bytes(objects[0])! != os.read_bytes(objects[6])!
-	assert stats.misses == 3
-	assert stats.dependency_scans == 5
-	assert stats.dependency_manifest_hits == 5
+	assert objects[8] != objects[0]
+	assert objects[8] != objects[6]
+	expected_misses := if same_text { 3 } else { 4 }
+	assert stats.misses == expected_misses
+	assert stats.dependency_scans == 6
+	assert stats.dependency_manifest_hits == 6
 	// What the preprocessor wrote does not stay.
 	assert os.ls(cache)!.filter(it.contains('.tmp.')) == []
 

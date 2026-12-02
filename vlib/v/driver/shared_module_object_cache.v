@@ -5,6 +5,7 @@ import crypto.sha256
 import v.modulecache
 import v.tempname
 import v.cmdexec
+import time
 
 fn v3_shared_file_metadata_identity(metadata string) string {
 	// Source-signature memoization prefixes metadata with the V build hash.
@@ -147,5 +148,45 @@ fn v3_link_cache_artifact(source string, destination string) ! {
 	tmp := '${destination}.tmp.${tempname.unique_token()}'
 	defer { os.rm(tmp) or {} }
 	os.link(source, tmp) or { os.cp(source, tmp)! }
-	os.mv(tmp, destination)!
+	v3_place_cache_file(tmp, destination)!
+}
+
+// v3_place_cache_file puts the `temporary` file that a build wrote in place of `destination`,
+// and removes `temporary`. When that fails, a file that is already there is kept only when it
+// is the same, as one that a concurrent build of the same module placed: another would belong
+// to other C. On Windows, an antivirus or a linker can hold `destination` for a moment without
+// sharing it, which is waited out.
+fn v3_place_cache_file(temporary string, destination string) ! {
+	for attempt in 0 .. 20 {
+		v3_replace_cache_file(temporary, destination) or {
+			if v3_same_file_contents(temporary, destination) {
+				os.rm(temporary) or {}
+				return
+			}
+			if os.user_os() != 'windows' || err.code() !in [5, 32] || attempt == 19 {
+				os.rm(temporary) or {}
+				return err
+			}
+			time.sleep(50 * time.millisecond)
+			continue
+		}
+		return
+	}
+}
+
+// v3_replace_cache_file renames `source` to `destination`, replacing the file that is there.
+// Cache files can be hard links that other cache entries share, so `destination` gets another
+// file, not other contents: `os.mv` copies into a file that exists on Windows.
+fn v3_replace_cache_file(source string, destination string) ! {
+	$if windows {
+		windows_replace_file(source, destination)!
+	} $else {
+		os.rename(source, destination)!
+	}
+}
+
+fn v3_same_file_contents(first string, second string) bool {
+	first_contents := os.read_file(first) or { return false }
+	second_contents := os.read_file(second) or { return false }
+	return first_contents == second_contents
 }

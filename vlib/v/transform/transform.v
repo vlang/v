@@ -24608,9 +24608,10 @@ mut:
 }
 
 // assert_reports_operands reports whether a failed assert with this condition reports
-// the values of its operands. `-prod` builds remove all asserts.
+// the values of its operands. `-prod` builds remove all asserts but those of test files.
 fn (t &Transformer) assert_reports_operands(cond flat.Node) bool {
-	if isnil(t.tc) || t.tc.is_prod || cond.kind != .infix || cond.children_count != 2
+	if isnil(t.tc) || cond.kind != .infix || cond.children_count != 2
+		|| t.tc.removes_asserts_of(t.cur_file)
 		|| cond.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
 		return false
 	}

@@ -16004,6 +16004,12 @@ fn is_c_backend_test_file(path string) bool {
 	return pref.is_test_file_for_backend(file, 'c')
 }
 
+// removes_asserts_of reports whether a build leaves out the asserts of the source file `path`:
+// with `-prod`, they are only there for those of test files, which they are the purpose of.
+pub fn (tc &TypeChecker) removes_asserts_of(path string) bool {
+	return tc.is_prod && !is_regular_v_test_file(path)
+}
+
 fn is_regular_v_test_file(path string) bool {
 	if path.ends_with('_test.v') || path.ends_with('_test.vv') {
 		return true
@@ -22126,7 +22132,7 @@ fn (mut tc TypeChecker) check_unreachable_after_noreturn_call(node flat.Node) {
 			tc.record_warning_at(.return_mismatch, 'unreachable code after a @[noreturn] call', child_id, tc.noreturn_statement_diagnostic_pos(child_id))
 			return
 		}
-		if tc.is_prod && child.kind == .assert_stmt {
+		if child.kind == .assert_stmt && tc.removes_asserts_of(tc.cur_file) {
 			continue
 		}
 		previous_never_returns = tc.expr_never_returns(child_id)
