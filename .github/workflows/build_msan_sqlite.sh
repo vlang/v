@@ -28,7 +28,8 @@ cd "$build_dir/sqlite-autoconf-$version"
 cc=${CC:-clang}
 CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --disable-readline --disable-static --soname=legacy
-msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
+# Limiting inlining speeds up the instrumented build of the SQLite amalgamation.
+msan_cflags='-O1 -fno-inline-functions -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
 MAKEFLAGS="${MAKEFLAGS:--j2}" make install-dll install-headers install-pc \
   CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
 

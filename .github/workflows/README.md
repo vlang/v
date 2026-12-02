@@ -440,8 +440,9 @@ Clang version, installed packages and absolute install paths match.
 The job checks each cached library's build recipe and instrumentation. GNU Make rebuilds missing
 or changed libraries with one shared four-worker limit. On a full library cache miss, the job can
 reuse source archives from earlier runs and verifies their pinned checksums before unpacking.
-Clang emits source line tables for sanitizer stack traces. The libpq build instruments its
-bundled support objects so writes by `PQconnectdb` update MemorySanitizer shadow memory.
+Clang emits source line tables for sanitizer stack traces. The SQLite build limits inlining
+to compile its amalgamation faster. The libpq build instruments its bundled support objects
+so writes by `PQconnectdb` update MemorySanitizer shadow memory.
 Each shard selects the private libraries through `PKG_CONFIG_PATH` and the libpq
 `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system
