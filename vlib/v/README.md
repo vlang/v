@@ -62,6 +62,8 @@ Fixed-array channel elements retain their inline size and contents during sends,
 and `select`, including the nonblocking methods.
 Assignments to mutable native function parameters update the caller's storage, including
 generic sum-type parameters whose active variant changes during JSON decoding.
+Functions with `shared` parameters require the C backend. The ARM64 and AMD64 backends
+report a compile-time error when a reachable function has a `shared` parameter.
 Map lengths read through references, mutable parameters, and pointer-valued struct fields
 use the map's element count.
 Native field accesses on indexed, returned, and dereferenced values keep their field semantics
