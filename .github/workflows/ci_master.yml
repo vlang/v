@@ -157,7 +157,8 @@ jobs:
   preflight:
     needs: bootstrap-linux
     if: ${{ !cancelled() && (inputs.portability || needs.bootstrap-linux.result == 'success') }}
-    runs-on: ubuntu-24.04
+    # Portability preflight runs script checks and can use the ARM64 runner pool.
+    runs-on: ${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read

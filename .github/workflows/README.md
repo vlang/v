@@ -17,8 +17,9 @@ only the directories its helpers read. `gen_vc_ci.yml` then generates and checks
 owns VC publishing while the Actions publisher is enabled.
 
 `ci_master_portability.yml` calls the same gate for the macOS, Windows, Termux and
-mixed-platform suites. The validation job prepares bundled TCC when it uses the shared
-compiler, then generates and checks both C snapshots for the lane's commit.
+mixed-platform suites. Its preflight runs on Ubuntu ARM64. The validation job
+prepares bundled TCC when it uses the shared compiler, then generates and checks
+both C snapshots for the lane's commit.
 Platform bootstraps and Windows bootstrap contracts run in parallel. Dedicated
 platform suites require the corresponding bootstrap, and Windows suites also
 require the contracts. Mixed suites wait for the bootstraps of their platforms; their

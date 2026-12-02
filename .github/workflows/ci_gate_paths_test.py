@@ -89,6 +89,8 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn(f"platform: {platform}", body)
                 self.assertIsNone(self.dependencies(body))
         self.assertEqual(self.dependencies(jobs["preflight"]), {"bootstrap-linux"})
+        runner = "${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"
+        self.assertIn(f"    runs-on: {runner}\n", jobs["preflight"])
         self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight", "vprod-linux"})
         for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci"):
             with self.subTest(job=job):
