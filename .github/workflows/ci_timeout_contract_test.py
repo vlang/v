@@ -557,7 +557,8 @@ def check_instrumented_compiler_install():
 
 
 def check_msan_apt_cache():
-    action = (ROOT / ".github/actions/cache-msan-apt/action.yml").read_text()
+    action_dir = ROOT / ".github/actions/cache-msan-apt"
+    action = (action_dir / "action.yml").read_text()
     require('prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"' in action
             and "restore-keys: ${{ steps.plan.outputs.prefix }}" in action,
             "reuse archives across install plans for the same Ubuntu release and architecture")
@@ -571,10 +572,14 @@ def check_msan_apt_cache():
         archives.mkdir(parents=True)
         good, bad, link = "good_1_amd64.deb", "bad_1_amd64.deb", "link_1_amd64.deb"
         digest = hashlib.sha256(b"expected package").hexdigest()
-        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in (good, bad, link)))
+        other_digest = hashlib.sha256(b"alternate package").hexdigest()
+        (cache / "manifest").write_text(
+            "".join(f"{digest}  {name}\n" for name in (good, bad, link))
+            + f"{other_digest}  {good}\n"
+        )
         (archives / good).write_bytes(b"expected package")
         (archives / bad).write_bytes(b"different package")
-        (archives / "unlisted.deb").write_bytes(b"old package")
+        (archives / "unlisted.deb").write_bytes(b"expected package")
         (archives / link).symlink_to(archives / good)
         workflows = root / ".github/workflows"
         workflows.mkdir(parents=True)
@@ -589,6 +594,7 @@ def check_msan_apt_cache():
         sleep.chmod(0o755)
         run = subprocess.run(["bash", "-c", textwrap.dedent(commands[1])], cwd=root,
                              env=dict(os.environ, RUNNER_TEMP=temp, CACHE_KEY="fixture",
+                                      GITHUB_ACTION_PATH=str(action_dir),
                                       PACKAGES="sqlite3", PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}"),
                              capture_output=True, text=True)
         require(run.returncode == 0, f"APT cache install failed: {run.stderr}")

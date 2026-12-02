@@ -415,8 +415,9 @@ MemorySanitizer refreshes its APT package lists with the shared mirror fallback 
 skips translated package descriptions. It caches downloads by architecture and the
 SHA-256 hashes in those lists. When the package plan changes, a job can reuse matching
 downloads from a prior plan for the same Ubuntu release and architecture. It verifies
-every restored package and lets APT download any missing packages. The library-test
-shards also install the native library build tools.
+the checksums of the archives in the current plan, discards all other restored packages,
+and lets APT download any missing packages. The library-test shards also install the
+native library build tools.
 
 In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
 Linux compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
