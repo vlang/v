@@ -14,6 +14,7 @@ from msan_build_examples import example_filters
 
 
 ROOT = Path(__file__).resolve().parents[2]
+NATIVE_OBJECT_WRAPPER = ".github/workflows/run_with_native_object_cache.sh"
 
 
 def require(condition, message):
@@ -393,8 +394,9 @@ def check_sanitizer_shards(workflow):
     require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
     msan_condition = "${{ matrix.name == 'memory-clang' }}"
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
-    msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
-    test_step = script_step(lane, msan_tests)
+    msan_tests = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
+                  ' ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib')
+    test_step = command_step(lane, msan_tests)
     require(field(test_step, "if", 8) == msan_condition, "MSan library test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
     require(field(lane, "V_CI_PREBUILT_CACHE_WARMUP", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
@@ -708,10 +710,7 @@ def check_msan_example_filters():
             "a path with a comma must use the complete build")
 
 
-def check_msan_native_objects(workflow):
-    lane = job(workflow, "sanitize-linux")
-    step = script_step(lane, 'native_objects="$V3CACHE/v3_thirdparty_objs"')
-    source = textwrap.dedent(step.split("        run: |\n", 1)[1])
+def check_msan_native_objects():
     with tempfile.TemporaryDirectory(prefix="msan native objects ") as temp:
         root = Path(temp)
         compiler = root / "v"
@@ -729,12 +728,13 @@ exit "$TEST_EXIT"
         compiler.chmod(0o755)
         output = root / "output"
         env = dict(os.environ, GITHUB_OUTPUT=str(output), V3CACHE=str(root / "cache"),
-                   SANITIZER_GITHUB_JOB="sanitize-memory-clang")
+                   GITHUB_JOB="sanitize-memory-clang")
+        command = ["bash", str(ROOT / NATIVE_OBJECT_WRAPPER), "./v", "-cflags", "-fsanitize=memory",
+                   "-silent", "test-self", "-msan-compiler", "vlib"]
         for name, status, changed in (("example_o_abc.o", 0, True), ("", 0, False),
                                       ("example_o_def.o", 1, False)):
             output.write_text("")
-            run = subprocess.run(["bash", "-eo", "pipefail", "-c", source], cwd=root,
-                                 env=dict(env, NEW_OBJECT=name, TEST_EXIT=str(status)),
+            run = subprocess.run(command, cwd=root, env=dict(env, NEW_OBJECT=name, TEST_EXIT=str(status)),
                                  capture_output=True, text=True)
             require(run.returncode == status, f"MSan test exit status changed: {run.stderr}")
             require(output.read_text() == ("native-objects-changed=true\n" if changed else ""),
@@ -775,13 +775,44 @@ def check_msan_compiler(workflow):
     require(field(command_step(producer, build), "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
-    examples = 'GITHUB_JOB=sanitize-memory-clang python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"'
+    examples = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
+                ' python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"')
+    examples_only = "startsWith(matrix.shard, 'examples-')"
     routed_command(consumers, tests, "${{ !startsWith(matrix.shard, 'examples-') }}")
-    routed_command(consumers, examples, "startsWith(matrix.shard, 'examples-')")
+    routed_command(consumers, examples, examples_only)
     require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_INDEX", 10) == "${{ matrix.shard }}",
             "MSan test shard index")
     require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_COUNT", 10) == "'4'", "MSan test shard count")
-    require(field(command_step(consumers, examples), "VJOBS", 10) == "'4'", "MSan example build workers")
+    example_step = command_step(consumers, examples)
+    require(field(example_step, "VJOBS", 10) == "'4'", "MSan example build workers")
+    require(field(example_step, "id", 8) == "msan_example_builds"
+            and field(example_step, "V3CACHE", 10) == "${{ runner.temp }}/msan-test-cache",
+            "share the native object directory during example builds")
+    steps = re.split(r"^      - ", consumers, flags=re.M)[1:]
+    example_toolchain = next(step for step in steps if step.startswith("name: Identify the MemorySanitizer example toolchain\n"))
+    example_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer examples\n"))
+    example_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer examples\n"))
+    example_key = ("msan-example-objects-v1-${{ runner.arch }}-"
+                   "${{ steps.msan_example_toolchain.outputs.fingerprint }}-${{ matrix.shard }}-")
+    require(field(example_toolchain, "if", 8) == examples_only
+            and field(example_toolchain, "id", 8) == "msan_example_toolchain"
+            and "clang --version" in example_toolchain and "dpkg-query -W" in example_toolchain
+            and consumers.index(dependency) < consumers.index(example_toolchain) < consumers.index(example_restore),
+            "fingerprint the installed example toolchain before restoring its objects")
+    require(field(example_restore, "if", 8) == examples_only
+            and field(example_restore, "id", 8) == "msan_example_objects"
+            and field(example_restore, "uses", 8) == "actions/cache/restore@v6"
+            and field(example_restore, "path", 10) == "*msan_native_object_path"
+            and field(example_restore, "key", 10) == f"&msan_example_object_key {example_key}" + "${{ github.sha }}"
+            and field(example_restore, "restore-keys", 10) == example_key,
+            "reuse only C objects from the same example shard and toolchain")
+    require(field(example_save, "if", 8)
+            == "${{ startsWith(matrix.shard, 'examples-') && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}"
+            and field(example_save, "uses", 8) == "actions/cache/save@v6"
+            and field(example_save, "path", 10) == "*msan_native_object_path"
+            and field(example_save, "key", 10) == "*msan_example_object_key"
+            and consumers.index(example_restore) < consumers.index(example_step) < consumers.index(example_save),
+            "save updated native example objects after successful builds")
     require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}",
             "publish the MSan compiler for this commit")
     require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the matching compiler")
@@ -854,7 +885,7 @@ if __name__ == "__main__":
     check_instrumented_compiler_install()
     check_msan_apt_cache()
     check_msan_library_reuse(sanitized)
-    check_msan_native_objects(sanitized)
+    check_msan_native_objects()
     check_msan_example_filters()
     check_msan_compiler(sanitized)
     check_riscv((ROOT / ".github/workflows/riscv64_linux_ci.yml").read_text())

@@ -429,6 +429,8 @@ The producer compresses both payloads with Zstandard and stores them in the arti
 The shards decompress, verify and install the compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the example shards use four.
 The example shards share the normal build list, and the first shard runs the complete live pass.
+Each example shard reuses native C objects from prior builds with the same toolchain and
+keeps dependency manifests on the current runner.
 The compiler test shards install the SQLite CLI for ORM tests. The example shards install
 the PostgreSQL client headers for database examples. The broader sanitizer suites install
 both packages, the PostgreSQL server, and Valgrind.
