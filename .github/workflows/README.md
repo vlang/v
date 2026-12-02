@@ -416,6 +416,8 @@ same run after VC validation. The Windows sanitizer checks wait for their own co
 A single job builds the instrumented compiler with four parallel C workers and publishes
 it with a checksum for the four compiler test shards and the examples job.
 The compiler test shards use three workers each and the examples job uses four.
+These jobs install the client libraries and the SQLite CLI, which enables ORM tests.
+The broader sanitizer suites also install the PostgreSQL server and Valgrind.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. The shards can start while the instrumented compilers are building. They reuse

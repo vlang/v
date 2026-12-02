@@ -24,8 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SANITIZER_BASE_PACKAGES: >-
-    postgresql libpq-dev libssl-dev sqlite3 libsqlite3-dev valgrind
+  SANITIZER_BASE_PACKAGES: libpq-dev libssl-dev sqlite3 libsqlite3-dev
   SANITIZER_GRAPHICS_PACKAGES: >-
     libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev
     libasound2-dev libegl-dev
@@ -116,6 +115,7 @@ jobs:
       - name: Install dependencies
         env:
           SANITIZER_APT_LISTS_READY: ${{ steps.sanitizer_apt_cache.outcome == 'success' }}
+          SANITIZER_RUNTIME_PACKAGES: postgresql valgrind
           SANITIZER_EXTRA_PACKAGES: ${{ matrix.name == 'memory-clang' && 'bison flex' || '' }}
         run: &install_sanitizer_dependencies |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
@@ -124,7 +124,8 @@ jobs:
             bash .github/workflows/refresh_apt_package_lists.sh
           fi
           ./v retry -- sudo apt install --quiet -y \
-            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES ${SANITIZER_EXTRA_PACKAGES:-}
+            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES \
+            ${SANITIZER_RUNTIME_PACKAGES:-} ${SANITIZER_EXTRA_PACKAGES:-}
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain
@@ -422,6 +423,7 @@ jobs:
         with:
           symlink: true
       - name: Install dependencies
+        # The SQLite CLI enables ORM tests. Examples only need PostgreSQL client libraries.
         run: *install_sanitizer_dependencies
       - uses: actions/download-artifact@v8
         with:

@@ -395,6 +395,9 @@ def check_sanitizer_shards(workflow):
     apt = script_step(lane, 'if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then')
     require(field(apt, "SANITIZER_APT_LISTS_READY", 10) == "${{ steps.sanitizer_apt_cache.outcome == 'success' }}",
             "reuse package lists refreshed by the apt cache action")
+    require(field(apt, "SANITIZER_RUNTIME_PACKAGES", 10) == "postgresql valgrind"
+            and "${SANITIZER_RUNTIME_PACKAGES:-}" in apt,
+            "keep the runtime tools for the broader sanitizer suites")
     require(field(apt, "SANITIZER_EXTRA_PACKAGES", 10) == "${{ matrix.name == 'memory-clang' && 'bison flex' || '' }}",
             "include the MSan library build tools in the shared package install")
     refresh = "bash .github/workflows/refresh_apt_package_lists.sh"
@@ -513,6 +516,11 @@ def check_msan_compiler(workflow):
     require(field(producer, "VFLAGS", 6) == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
             "MSan compiler flags changed")
     require(field(consumers, "VFLAGS", 6) == "*msan_compiler_vflags", "MSan compiler flags must match")
+    require("*install_sanitizer_dependencies" in consumers and "SANITIZER_RUNTIME_PACKAGES" not in consumers,
+            "the MSan compiler tests and examples only need the common packages")
+    packages = field(workflow, "SANITIZER_BASE_PACKAGES", 2).split()
+    require("sqlite3" in packages and not {"valgrind", "postgresql"}.intersection(packages),
+            "keep the SQLite CLI for ORM tests and leave runtime tools out of the common packages")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
         require("bootstrap-fallback:" not in lane, "the MSan jobs use the compiler of the first job")
