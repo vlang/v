@@ -10826,8 +10826,8 @@ fn (c &CallCollector) has_receiver_method(method string) bool {
 	// Use the same complete declaration index as checker receiver-method queries.
 	// Incomplete manually built views and the compatibility switch keep the scan.
 	return !c.tc.method_suffix_prescreen || c.tc.top_level_idx.len == 0
-		|| method in c.tc.receiver_method_suffix_index
-		|| '@${method}' in c.tc.receiver_method_suffix_index
+		|| c.tc.has_receiver_method_suffix(method)
+		|| c.tc.has_receiver_method_suffix('@${method}')
 }
 
 fn (c &CallCollector) receiver_type_name(base_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings) u32 {

@@ -11133,7 +11133,7 @@ fn (tc &TypeChecker) lookup_c_struct_receiver_method_for_type(receiver Type, met
 	mut visible := []string{}
 	mut private_names := []string{}
 	for key in keys {
-		name := tc.receiver_method_suffix_index[key] or { continue }
+		name := tc.receiver_method_suffix(key) or { continue }
 		mut candidates := []string{}
 		if name == receiver_method_suffix_ambiguous {
 			for candidate, _ in tc.fn_ret_types {

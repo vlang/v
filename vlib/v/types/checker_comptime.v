@@ -22432,12 +22432,16 @@ mut:
 fn (mut index ComptimeMethodNameIndex) functions_named(tc &TypeChecker, method string) []string {
 	if !index.built {
 		index.built = true
-		mut seen := map[string]bool{}
-		for _, name in tc.receiver_method_suffix_index {
-			if name == receiver_method_suffix_ambiguous || seen[name] {
+		mut seen := map[u32]bool{}
+		for _, name_id in tc.receiver_method_suffix_index {
+			if name_id == 0 || seen[name_id] {
 				continue
 			}
-			seen[name] = true
+			name := flat.source_type_name(name_id)
+			if name == receiver_method_suffix_ambiguous {
+				continue
+			}
+			seen[name_id] = true
 			dot := name.last_index_u8(`.`)
 			if dot >= 0 {
 				index.names[name[dot + 1..]] << name
