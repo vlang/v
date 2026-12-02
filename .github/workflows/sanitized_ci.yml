@@ -145,27 +145,24 @@ jobs:
             ${{ runner.temp }}/v-msan-sqlite
             ${{ runner.temp }}/v-msan-freetype
           key: &msan_library_key msan-libs-v1-${{ runner.arch }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}-${{ steps.msan_toolchain.outputs.fingerprint }}
-      - name: Build instrumented libpq for MemorySanitizer
+      - name: Build instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
+        shell: bash
         env:
           CC: clang
         run: |
-          prefix="$RUNNER_TEMP/v-msan-libpq"
-          bash .github/workflows/build_msan_libpq.sh "$prefix"
-      - name: Build instrumented SQLite for MemorySanitizer
-        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
-        env:
-          CC: clang
-        run: |
-          prefix="$RUNNER_TEMP/v-msan-sqlite"
-          bash .github/workflows/build_msan_sqlite.sh "$prefix"
-      - name: Build instrumented FreeType for MemorySanitizer
-        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
-        env:
-          CC: clang
-        run: |
-          prefix="$RUNNER_TEMP/v-msan-freetype"
-          bash .github/workflows/build_msan_freetype.sh "$prefix"
+          # Each library uses up to two make workers on the four-core runner.
+          bash .github/workflows/build_msan_sqlite.sh "$RUNNER_TEMP/v-msan-sqlite" &
+          sqlite_pid=$!
+          (
+            bash .github/workflows/build_msan_libpq.sh "$RUNNER_TEMP/v-msan-libpq" &&
+            bash .github/workflows/build_msan_freetype.sh "$RUNNER_TEMP/v-msan-freetype"
+          ) &
+          libpq_freetype_pid=$!
+          status=0
+          wait "$sqlite_pid" || status=$?
+          wait "$libpq_freetype_pid" || status=$?
+          exit "$status"
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         shell: bash

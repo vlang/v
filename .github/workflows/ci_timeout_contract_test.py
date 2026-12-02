@@ -395,6 +395,7 @@ def check_sanitizer_shards(workflow):
     steps = re.split(r"^      - ", lane, flags=re.M)[1:]
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
     save = next(step for step in steps if step.startswith("name: Save instrumented MemorySanitizer libraries\n"))
+    build_libraries = next(step for step in steps if step.startswith("name: Build instrumented MemorySanitizer libraries\n"))
     select = script_step(lane, 'test -s "$libpq/pkgconfig/libpq.pc"')
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
     require("restore-keys:" not in restore, "MSan library cache must match exactly")
@@ -403,15 +404,13 @@ def check_sanitizer_shards(workflow):
             and "steps.msan_toolchain.outputs.fingerprint" in cache_key, "MSan library cache inputs")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
-    require(lane.index(select) < lane.index(save) < lane.index(msan_tests),
-            "select and cache the instrumented libraries before testing")
+    require(field(build_libraries, "if", 8) == cache_miss and field(build_libraries, "CC", 10) == "clang",
+            "build instrumented libraries with the fingerprinted compiler on cache misses")
+    require(lane.index(restore) < lane.index(build_libraries) < lane.index(select)
+            < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
     for library in ("libpq", "sqlite", "freetype"):
-        prepare = f'bash .github/workflows/build_msan_{library}.sh "$prefix"'
-        step = script_step(lane, prepare)
-        require(field(step, "if", 8) == cache_miss and field(step, "CC", 10) == "clang",
-                f"build instrumented {library} with the fingerprinted compiler on cache misses")
-        require(lane.index(restore) < lane.index(prepare) < lane.index(select),
-                f"restore or build {library} before selecting it")
+        require(f'bash .github/workflows/build_msan_{library}.sh "$RUNNER_TEMP/v-msan-{library}"' in build_libraries,
+                f"build instrumented {library} at its cached prefix")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'
