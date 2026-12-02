@@ -640,12 +640,26 @@ jobs:
     secrets: inherit
 
   sanitized_ci:
+    needs: [preflight, gen_vc_ci]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.preflight.outputs.sanitized_ci == 'true'
+    uses: ./.github/workflows/sanitized_ci.yml
+    with:
+      platform: linux
+    permissions:
+      contents: read
+    secrets: inherit
+
+  sanitized_ci_windows:
     needs: [preflight, gen_vc_ci, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
       needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.sanitized_ci == 'true'
     uses: ./.github/workflows/sanitized_ci.yml
+    with:
+      platform: windows
     permissions:
       contents: read
     secrets: inherit

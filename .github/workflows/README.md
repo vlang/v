@@ -407,19 +407,19 @@ The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer uses the explicit dependency install rather than the shared
 sanitizer apt cache, whose key does not distinguish Ubuntu versions.
 
-MemorySanitizer jobs start with the shared Linux compiler from the same run.
-The setup action's `bootstrap-fallback` option uses `make BOOTSTRAP_STAGES=2` when
-that artifact is unavailable. A single job builds the instrumented compiler and
-publishes it with a checksum for the four compiler test shards and the examples job.
-The compiler test shards use three workers each and the examples job uses four. The
-strict C build runs independently of the instrumented compiler build.
+In CI master portability, MemorySanitizer jobs start with the shared Linux compiler from the
+same run after VC validation. The Windows sanitizer checks wait for their own compiler.
+A single job builds the instrumented compiler and publishes it with a checksum
+for the four compiler test shards and the examples job.
+The compiler test shards use three workers each and the examples job uses four.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
-per runner. Each shard builds the instrumented dependencies, and shard zero runs the strict C
-build. The pinned libpq build instruments its bundled support objects so that writes by
-`PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private
-build through `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH`; PostgreSQL tests keep their normal
-assertions.
+per runner. The shards can start while the instrumented compilers are building. They reuse
+cached libpq, SQLite and FreeType builds when the scripts, architecture, runner image, Clang
+version, installed packages and absolute install paths match. A cache miss rebuilds the
+libraries from pinned sources. The libpq build instruments its bundled support objects so
+writes by `PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private
+libraries through `PKG_CONFIG_PATH` and the libpq `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system
 dependency, so this does not claim that every external library has MemorySanitizer coverage.
 
