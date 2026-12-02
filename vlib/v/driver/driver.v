@@ -20763,16 +20763,13 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 		os.rm(tmp_object) or {}
 		return error('failed to build cached module object ${entry.object}:\n${result.output}')
 	}
-	os.mv(tmp_object, entry.object) or {
-		os.rm(tmp_object) or {}
-		if !os.is_file(entry.object) {
-			return error('failed to publish cached module object ${entry.object}: ${err}')
-		}
+	// Keeping the files of other C after a failed move would give a later build of that C this
+	// object, so a different file at either place is an error.
+	v3_place_cache_file(tmp_object, entry.object) or {
+		return error('failed to publish cached module object ${entry.object}: ${err}')
 	}
-	os.mv(tmp_source, entry.c_source) or {
-		if !os.is_file(entry.c_source) {
-			return error('failed to publish cached module source ${entry.c_source}: ${err}')
-		}
+	v3_place_cache_file(tmp_source, entry.c_source) or {
+		return error('failed to publish cached module source ${entry.c_source}: ${err}')
 	}
 	v3_publish_shared_module_object(pooled, entry, c_source_hash)
 	return true
