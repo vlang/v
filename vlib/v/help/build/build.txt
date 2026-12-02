@@ -300,6 +300,14 @@ NB: the build flags are shared with the run command too:
   -v
     Enable verbosity in the V compiler while compiling
 
+    The trace reports generic specialization work for the build,
+    a standalone check, and the diagnostic child separately. Each round reports
+    queued instances at the start of the drain, newly cloned instances in the
+    round, and the drain wall time. The work totals count clones, type
+    substitutions, type and call resolution probes, body rechecks, and lowered
+    bodies. These are inclusive elapsed times summed across workers and can
+    overlap with other work totals. Times are reported in microseconds.
+
   -print-v-files
     Just print the list of all parsed .v files, then stop processing further.
     This is useful for running external processing tools:

@@ -1182,6 +1182,7 @@ pub mut:
 	module_search_paths              []string
 	fs_memo                          &CheckerFsMemo = unsafe { nil } // see check_import_diagnostics
 	verbose                          bool
+	specialization_diagnostic_child  bool
 	fast_parse_recent                bool
 	fast_type_text_refs              bool
 	fast_c_type_recent               bool

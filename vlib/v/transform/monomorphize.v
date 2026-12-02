@@ -252,6 +252,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
 	for changed {
 		debug_round++
 		debug_round_started := time.ticks()
+		instances_before := t.specialization_profile.instances()
 		changed = false
 		t.ensure_node_module_map()
 		t.monomorph_profile('mono round ${debug_round} modules: ${time.ticks() - debug_round_started} ms')
@@ -528,13 +529,15 @@ fn (mut t Transformer) monomorphize_pass() []string {
 			changed = true
 		}
 		t.monomorph_profile('mono round ${debug_round} methods: ${time.ticks() - method_started} ms')
+		queued := t.pending_generic_fn_specs.len
+		drain_started := t.specialization_profile.start()
 		if t.drain_pending_generic_fn_specs(struct_decls, sum_decls, mut emitted, mut generated) {
 			changed = true
 		}
+		t.specialization_profile.report_round(queued, instances_before, drain_started)
 		// Every specialization scans its own appended range while it is transformed,
 		// including on parallel workers; do not rescan those nodes next round.
 		interface_box_scan_start = t.a.nodes.len
-		t.monomorph_profile('mono round ${debug_round} drain: ${time.ticks() - debug_round_started} ms')
 	}
 	t.monomorph_profile('mono driver rounds: ${time.ticks() - debug_started} ms')
 	t.collect_generic_refresh_call_parents(generic_refresh_scan_start, t.a.nodes.len, mut generic_refresh_call_parents,
@@ -5037,11 +5040,13 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 			t.tc.library_headers++
 		}
 	}
+	clone_started := t.specialization_profile.start()
 	clone_id := if header_only {
 		t.clone_generic_fn_header(decl.node, concrete_args_source_ids)
 	} else {
 		t.clone_generic_fn_node(decl.node, concrete_args_source_ids)
 	}
+	t.specialization_profile.record(.instance_clone, clone_started)
 	t.set_cur_fn_ret_type(old_clone_ret_type_source_id)
 	t.cloning_generic_fn_depth--
 	// Declaration attributes are indexed by the parsed declaration node. A
@@ -5089,17 +5094,23 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	check_fixture_semantics := !isnil(t.tc) && t.tc.checker_fixture_mode && instance_satisfies
 	if check_fixture_semantics {
 		concrete_error_count = t.tc.errors.len
+		started := t.specialization_profile.start()
 		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
+		t.specialization_profile.record(.body_recheck, started)
 	} else if !isnil(t.tc) && t.tc.check_concrete_generic_bodies && instance_satisfies
 		&& (decl.file in t.tc.diagnostic_files || program_library_instance) {
+		started := t.specialization_profile.start()
 		t.tc.check_concrete_instance_members(int(clone_id), decl.file, decl.module, concrete_args_source_ids)
+		t.specialization_profile.record(.body_recheck, started)
 	}
 	// A check only looks at the program's own instances. A library clone stays as
 	// it was cloned, so the calls in its body start no specializations to lower.
 	check_skips_body := !isnil(t.tc) && t.tc.check_concrete_generic_bodies
 		&& decl.file !in t.tc.diagnostic_files
 	if !check_skips_body {
+		started := t.specialization_profile.start()
 		t.transform_specialized_fn_body(clone_id, specialization_nodes_start, decl.module, decl.file, generic_params, concrete_args_source_ids, decl.node.value, validate_return)
+		t.specialization_profile.record(.specialized_body_lowering, started)
 	}
 	was_boxed_types_frozen := t.interface_boxed_types_frozen
 	t.interface_boxed_types_frozen = false
@@ -5107,7 +5118,9 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	t.interface_boxed_types_frozen = was_boxed_types_frozen
 	t.mut_param_values = old_clone_mut_param_values.clone()
 	if check_fixture_semantics && t.tc.errors.len == concrete_error_count {
+		started := t.specialization_profile.start()
 		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
+		t.specialization_profile.record(.body_recheck, started)
 	}
 	t.ensure_node_context_map_capacity()
 	t.mark_node_context(clone_id, decl.module, decl.file)
@@ -5909,10 +5922,13 @@ fn (t &Transformer) generic_fn_return_type_text(decl GenericFnDecl) u32 {
 }
 
 fn (mut t Transformer) specialized_signature_type_text(decl GenericFnDecl, typ_id u32, args_ids []u32, params []string) u32 {
+	substitution_started := t.specialization_profile.start()
 	if direct_source_id := t.specialized_direct_generic_type_text(typ_id, args_ids, params) {
+		t.specialization_profile.record(.type_substitution, substitution_started)
 		return t.lock_colliding_main_generic_type_text(direct_source_id, decl.module)
 	}
 	substituted := substitute_generic_type_text_with_params(typ_id, args_ids, params)
+	t.specialization_profile.record(.type_substitution, substitution_started)
 	// The scalar `direct` branch above pins a colliding main type to `main.` before it can be
 	// rebased into the decl module. A composite (`fn (T)`, `[]T`, `map[string]T`) hides that
 	// type from the direct check, so lock it here too: otherwise the decl-module qualify below
@@ -5963,7 +5979,9 @@ fn (mut t Transformer) specialized_signature_type_text(decl GenericFnDecl, typ_i
 	t.cur_file = decl.file
 	t.tc.cur_module = decl.module
 	t.tc.cur_file = decl.file
+	resolution_started := t.specialization_profile.start()
 	parsed := t.tc.parse_resolution_type(qualified_source_id)
+	t.specialization_profile.record(.type_resolution, resolution_started)
 	t.cur_module = old_module
 	t.cur_file = old_file
 	t.tc.cur_module = old_tc_module
@@ -7764,6 +7782,8 @@ fn (mut t Transformer) unregister_generic_fn_signature(decl GenericFnDecl) {
 }
 
 fn (mut t Transformer) cached_generic_call_specialization(id flat.NodeId, node flat.Node, module_name string, decls map[string]GenericFnDecl) ?(string, []u32) {
+	started := t.specialization_profile.start()
+	defer { t.specialization_profile.record(.call_resolution, started) }
 	idx := int(id)
 	// Generated calls without source context cannot safely be re-inferred in the
 	// declaration module: a bare caller type in an encoded specialization can bind
@@ -15158,7 +15178,11 @@ fn generic_fn_type_param_head_is_name(head string, tail string) bool {
 // active generic parameter names (so non-canonical params resolve by name). Falls
 // back to positional substitution when no params are active.
 fn (t &Transformer) subst_type(typ_id u32, args_ids []u32) u32 {
-	return substitute_generic_type_text_with_params(typ_id, args_ids, t.active_generic_params)
+	mut profile := unsafe { t.specialization_profile } // Mutable counters belong to this worker.
+	started := profile.start()
+	result := substitute_generic_type_text_with_params(typ_id, args_ids, t.active_generic_params)
+	profile.record(.type_substitution, started)
+	return result
 }
 
 // subst_node_source_value substitutes type syntax while retaining its interned spelling.
@@ -15363,6 +15387,14 @@ fn (t &Transformer) qualify_generic_alias_cast_type_text_bytes(typ string) strin
 }
 
 fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
+	mut profile := unsafe { t.specialization_profile } // Mutable counters belong to this worker.
+	started := profile.start()
+	result := t.resolve_substituted_type_text_inner(typ_id)
+	profile.record(.type_resolution, started)
+	return result
+}
+
+fn (t &Transformer) resolve_substituted_type_text_inner(typ_id u32) u32 {
 	clean := transform_trimmed_type_id(typ_id)
 	if clean == 0 || isnil(t.tc) { return typ_id }
 	shape := flat.source_type_shape(clean)
@@ -15373,7 +15405,7 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 		} else {
 			flat.SourceTypeComposition.atomic_type
 		}
-		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text(syntax.raw_base()))
+		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text_inner(syntax.raw_base()))
 	}
 	if flat.source_type_query(clean).has(.main_prefix) && !t.ident_is_import_alias('main') {
 		bare := syntax.main_base()
@@ -15383,19 +15415,19 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 	}
 	if t.substituted_type_belongs_to_main_generic(clean) { return clean }
 	if kind := generic_type_wrapper_composition(shape) {
-		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text(syntax.raw_base()))
+		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text_inner(syntax.raw_base()))
 	}
 	// Resolve component types independently to preserve caller-module provenance.
 	if shape.has(.map_type) && syntax.bracket_closed() && syntax.bracket_suffix() != 0 {
-		return flat.source_type_composition_two(.map, t.resolve_substituted_type_text(syntax.bracket_raw_inner()), t.resolve_substituted_type_text(syntax.bracket_suffix()))
+		return flat.source_type_composition_two(.map, t.resolve_substituted_type_text_inner(syntax.bracket_raw_inner()), t.resolve_substituted_type_text_inner(syntax.bracket_suffix()))
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() && syntax.bracket_raw_inner() != 0 && syntax.bracket_suffix() != 0 {
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.resolve_substituted_type_text(syntax.bracket_suffix()))
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.resolve_substituted_type_text_inner(syntax.bracket_suffix()))
 	}
 	if (shape.has(.function_compact) || shape.has(.function_spaced)) && syntax.function_closed() {
 		mut parts := []u32{cap: syntax.function_params().len + 1}
-		for param in syntax.function_params() { parts << t.resolve_substituted_type_text(param) }
-		ret := t.resolve_substituted_type_text(syntax.function_result())
+		for param in syntax.function_params() { parts << t.resolve_substituted_type_text_inner(param) }
+		ret := t.resolve_substituted_type_text_inner(syntax.function_result())
 		if ret != 0 {
 			parts << ret
 			return flat.source_type_composition(.function_type_spaced, parts)
@@ -15412,7 +15444,7 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 		if qualified_base in t.tc.struct_generic_params || qualified_base in t.tc.sum_generic_params {
 			mut parts := []u32{cap: args.len + 1}
 			parts << qualified_base
-			for arg in args { parts << t.resolve_substituted_type_text(arg) }
+			for arg in args { parts << t.resolve_substituted_type_text_inner(arg) }
 			return flat.source_type_composition(.generic, parts)
 		}
 	}
@@ -15424,7 +15456,7 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 		if resolved_base != 0 && (resolved_base != base || flat.source_type_shape(base).has(.dotted)) {
 			mut parts := []u32{cap: args.len + 1}
 			parts << resolved_base
-			for arg in args { parts << t.resolve_substituted_type_text(arg) }
+			for arg in args { parts << t.resolve_substituted_type_text_inner(arg) }
 			return flat.source_type_composition(.generic, parts)
 		}
 	}
