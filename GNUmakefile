@@ -298,7 +298,10 @@ ifneq ($(strip $(VPROD)),)
 	@VPROD= MAKEFLAGS= MFLAGS= VFLAGS= sh "$(VROOT)/cmd/tools/build_vprod.sh" "$(VEXE)$(EXE_EXT)" "$(VPROD)$(EXE_EXT)" "$(CC)"
 	@"$(VPROD)$(EXE_EXT)" -version
 endif
+# A CI producer that immediately replaces the bootstrap compiler warms the cache after that build.
+ifneq ($(BOOTSTRAP_CACHE_WARMUP),0)
 	@$(MAKE) --no-print-directory cache-basic-modules
+endif
 
 cache-basic-modules:
 	@set -e; \

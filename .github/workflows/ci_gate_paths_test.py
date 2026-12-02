@@ -44,9 +44,9 @@ class GatePathsTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(self.dependencies(f"    needs:{value}\n"), expected)
 
-    def test_vc_generation_gates_every_downstream_job(self):
+    def test_vc_generation_gates_downstream_jobs_except_linux_sanitizers(self):
         jobs = self.caller_jobs()
-        explicit_gates = {"gen_vc_ci"}
+        explicit_gates = {"gen_vc_ci", "sanitized_ci_windows"}
         for name, entry in self.entries.items():
             if entry["shard"] == "portability":
                 key = Path(name).stem
@@ -57,7 +57,7 @@ class GatePathsTests(unittest.TestCase):
         }
         self.assertIn("gen_vc_ci", jobs)
         for name, body in jobs.items():
-            if name in preflight:
+            if name in preflight or name == "sanitized_ci":
                 continue
             with self.subTest(job=name):
                 needs = self.dependencies(body)
@@ -72,7 +72,8 @@ class GatePathsTests(unittest.TestCase):
                 if name in explicit_gates:
                     self.assertIsNotNone(condition)
                     self.assertIn("!cancelled()", condition[1])
-                    # Only the Linux compiler is not a gate: its users can build their own.
+                    # The Linux compiler is not a gate: without it, the Linux jobs fail in
+                    # their setup, and those of the other platforms still run.
                     for dependency in needs - {"vprod-linux"}:
                         self.assertIn(f"needs.{dependency}.result == 'success'", condition[1])
                 elif name not in {"cleanup-vprod", "record-tested-commit"}:
@@ -88,6 +89,8 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn(f"platform: {platform}", body)
                 self.assertIsNone(self.dependencies(body))
         self.assertEqual(self.dependencies(jobs["preflight"]), {"bootstrap-linux"})
+        runner = "${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"
+        self.assertIn(f"    runs-on: {runner}\n", jobs["preflight"])
         self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight", "vprod-linux"})
         for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci"):
             with self.subTest(job=job):
@@ -95,16 +98,60 @@ class GatePathsTests(unittest.TestCase):
                     self.dependencies(jobs[job]), {"preflight", "gen_vc_ci"}
                 )
 
+    def test_preflight_checks_out_ci_files_with_full_history(self):
+        preflight = self.caller_jobs()["preflight"]
+        checkout = re.search(r"(?m)^      - uses: actions/checkout@\S+\n((?:^        .+\n)+)", preflight)
+        self.assertIsNotNone(checkout)
+        self.assertIn("fetch-depth: 0\n", checkout[1])
+        self.assertIn("sparse-checkout: |\n            .github\n            cmd/tools\n", checkout[1])
+
+    def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
+        jobs = self.caller_jobs()
+        linux, windows = jobs["sanitized_ci"], jobs["sanitized_ci_windows"]
+        self.assertEqual(self.dependencies(linux), {"preflight", "vprod-linux"})
+        self.assertEqual(self.dependencies(windows), {"preflight", "gen_vc_ci", "bootstrap-windows"})
+        self.assertIn("&& inputs.portability &&", linux)
+        self.assertIn("needs.preflight.result == 'success'", linux)
+        self.assertIn("needs.vprod-linux.result == 'success'", linux)
+        self.assertIn("!cancelled()", linux)
+        for platform, job in (("linux", linux), ("windows", windows)):
+            with self.subTest(platform=platform):
+                self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", job)
+                self.assertIn(f"platform: {platform}", job)
+                self.assertIn("needs.preflight.outputs.sanitized_ci == 'true'", job)
+
+    def test_memory_sanitizer_helpers_select_sanitizers(self):
+        for name in ("run_with_native_object_cache.sh", "msan_build_examples.py"):
+            with self.subTest(helper=name):
+                self.assertTrue(gate.should_run(
+                    [f".github/workflows/{name}"], self.entries["sanitized_ci.yml"]
+                ))
+
     def test_master_lanes_have_independent_bounded_queues(self):
         linux = gate.CALLER.read_text(encoding="utf-8")
         portability = gate.LANE_WORKFLOWS["portability"].read_text(encoding="utf-8")
         self.assertIn("|| 'ci-master-linux' }}", linux)
         self.assertIn("group: ci-master-portability\n", portability)
-        for source in (linux, portability):
-            self.assertIn("  push:\n    branches: [master]\n", source)
-            self.assertIn("  cancel-in-progress: false\n", source)
+        for lane, source in (("Linux", linux), ("portability", portability)):
+            with self.subTest(lane=lane):
+                self.assertIn("  push:\n    branches: [master]\n", source)
+                concurrency = source.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0].splitlines()
+                self.assertIn("  cancel-in-progress: false", concurrency)
+                self.assertIn("  queue: max", concurrency)
         self.assertIn("uses: ./.github/workflows/ci_master.yml", portability)
         self.assertIn("portability: true", portability)
+
+    def test_status_reporting_runs_outside_the_master_lane_queues(self):
+        source = gate.STATUS_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [master]\n", source)
+        self.assertIn(
+            "    workflows: [CI master, CI master portability]\n"
+            "    branches: [master]\n"
+            "    types: [in_progress, completed]\n",
+            source,
+        )
+        self.assertNotIn("\nconcurrency:", source)
+        self.assertIn("    runs-on: ubuntu-24.04\n", source)
 
     def test_linux_lane_never_selects_a_suite_with_other_platform_runners(self):
         jobs = self.caller_jobs()
@@ -129,6 +176,10 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("inputs.validate_only && format('gen-vc-validation-{0}', github.run_id)", source)
         self.assertIn("&& (inputs.validate_only ||", source)
         self.assertIn("&& !inputs.validate_only &&", source)
+        validation, deployment = source.split("\n  deploy:\n", 1)
+        self.assertIn("V_CI_PREBUILT_TCC_ONLY: '1'", validation)
+        self.assertIn("./gen_vc snapshot . vc_snapshot", validation)
+        self.assertNotIn("V_CI_PREBUILT_TCC_ONLY", deployment)
 
     def test_other_platforms_retain_bootstrap_gates(self):
         jobs = self.caller_jobs()
@@ -146,18 +197,18 @@ class GatePathsTests(unittest.TestCase):
              "bootstrap-termux", "windows-bootstrap-contracts"},
         )
 
-    def test_portability_linux_compiler_never_blocks_or_skips_the_suites(self):
+    def test_portability_linux_compiler_runs_in_both_lane_graphs(self):
         jobs = self.caller_jobs()
         job = jobs["vprod-linux"]
-        # A skipped job would skip every suite of CI master through gen_vc_ci: it has no
-        # condition of its own, and each of its steps belongs to one lane.
+        # The Linux lane uses the bootstrap compiler. Keep the producer as a no-op there
+        # so VC has the same prerequisites in both lanes.
         self.assertIsNone(re.search(r"(?m)^    if:", job))
         self.assertIsNone(self.dependencies(job))
         steps = re.split(r"(?m)^      - ", job)[1:]
         self.assertEqual(steps[0].count("if: ${{ !inputs.portability }}"), 1)
         for step in steps[1:]:
             self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
-        # Every suite waits for it through gen_vc_ci, which does not ask for its result.
+        # VC waits for it and reports its own result if it fails.
         condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
         self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)
         self.assertNotIn("vprod-linux", condition)
@@ -167,6 +218,11 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("    runs-on: ubuntu-22.04\n", job)
         self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
         self.assertIn("use-prebuilt: 'false'\n", job)
+        self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
+        self.assertIn("V_CI_VPROD_PARALLEL_CC: '1'\n", job)
+        self.assertIn("VJOBS: '3'\n", job)
+        self.assertIn("./v -o vprod-selfcheck cmd/v\n", job)
+        self.assertIn("./vprod-selfcheck run examples/hello_world.v\n", job)
 
     def test_bootstrap_failures_cannot_advance_the_lane_baseline(self):
         job = self.caller_jobs()["record-tested-commit"]

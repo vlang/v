@@ -14915,6 +14915,12 @@ fn (g &FlatGen) sum_variant_for_actual_uncached(sum_name_id u32, actual &types.T
 	actual_clean := if actual is types.Alias { actual.base_type } else { actual }
 	variant = g.resolve_variant(sum_name_id, actual_clean.source_type_id())
 	if variant in variants { return variant }
+	// Prefer the V signature before comparing C types, which can erase mutability.
+	if actual is types.FnType {
+		if fn_variant := g.tc.sum_fn_alias_variant(types.SumType{ name_id: sum_name_id }, actual) {
+			return fn_variant
+		}
+	}
 	for candidate in variants {
 		candidate_type := g.tc.parse_type(candidate)
 		if g.sum_variant_accepts_actual(actual, candidate_type) { return candidate }

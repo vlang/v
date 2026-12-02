@@ -61,6 +61,26 @@ const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
 
 const test_unit_compiler_build_weight = 150
 
+// test_file_weight estimates a source file's scheduling cost relative to a small test.
+fn test_file_weight(source string) int {
+	if source.contains('-prod') && '-prod' in test_file_vflags(source).fields() {
+		return test_unit_prod_weight
+	}
+	if !test_unit_program_markers.any(source.contains(it)) {
+		return 1
+	}
+	code := test_code_text(source)
+	if test_unit_program_markers.any(code.contains(it)) {
+		return 5 + 3 * code.count('fn test_') +
+			if test_unit_compiler_build_markers.any(source.contains(it)) {
+				test_unit_compiler_build_weight
+			} else {
+				0
+			}
+	}
+	return 1
+}
+
 // test_units_longest_first orders the units of a pool of several runners by how long they
 // are likely to take: those that are built with `-prod` first, then those with the most tests
 // in files that start other programs, the rest after them, each group in its order. A batch
@@ -72,19 +92,7 @@ pub fn test_units_longest_first(units []string) []string {
 	for i, unit in units {
 		for file in unit.split('\n') {
 			source := os.read_file(file) or { continue }
-			code := test_code_text(source)
-			weights[i] += if '-prod' in test_file_vflags(source).fields() {
-				test_unit_prod_weight
-			} else if test_unit_program_markers.any(code.contains(it)) {
-				5 + 3 * code.count('fn test_') +
-					if test_unit_compiler_build_markers.any(source.contains(it)) {
-						test_unit_compiler_build_weight
-					} else {
-						0
-					}
-			} else {
-				1
-			}
+			weights[i] += test_file_weight(source)
 		}
 	}
 	mut order := []int{len: units.len, init: index}
@@ -495,6 +503,9 @@ fn test_restores_environment(source string) bool {
 // test_file_vflags returns the flags of the last `// vtest vflags:` line of `source`, which
 // get_test_details applies to a file that runs on its own.
 fn test_file_vflags(source string) string {
+	if !source.contains('// vtest vflags:') {
+		return ''
+	}
 	mut vflags := ''
 	for line in source.split_into_lines() {
 		if line.starts_with('// vtest vflags:') {
@@ -917,6 +928,13 @@ fn test_batch_output_head(output string) string {
 	return lines.join('\n')
 }
 
+// test_output_tail returns the last lines of `output`, which tell where a program that did
+// not finish was.
+fn test_output_tail(output string) string {
+	lines := output.trim_space().split_into_lines()
+	return lines#[-12..].join('\n')
+}
+
 // test_label is how the result line of `file` names it.
 fn (ts &TestSession) test_label(file string) string {
 	mut relative_file := file
@@ -937,6 +955,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 	folder := os.join_path(ts.vtmp_dir, test_id)
 	binary := os.join_path(folder, 'test_batch' + $if windows { '.exe' } $else { '' })
 	mut passed := false
+	mut timed_out := false
 	// What failed, for VTEST_SHOW_CMD=1: a batch that only fails together points to
 	// a compiler bug or to state that the tests share.
 	mut failure := 'its folder could not be created'
@@ -972,11 +991,16 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		if compiled.exit_code == 0 {
 			ts.append_message(.cmd_begin, os.quoted_path(binary), mtc)
 			run_sw := time.new_stopwatch()
-			run := ts.exec([binary], mtc)
+			run := ts.exec_test([binary], mtc)
 			run_duration = run_sw.elapsed()
 			ts.append_message_with_duration(.cmd_end, run.output, run_duration, mtc)
 			passed = run.exit_code == 0
-			failure = 'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
+			timed_out = !passed && test_timed_out(run_duration)
+			failure = if timed_out {
+				'it did not finish within ${test_run_timeout()}; its last output:\n${test_output_tail(run.output)}'
+			} else {
+				'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
+			}
 		} else {
 			failure = 'it did not compile:\n${test_batch_output_head(compiled.output)}'
 		}
@@ -990,7 +1014,8 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		}
 	}
 	if !passed {
-		if show_cmd {
+		// A batch that does not finish is a deadlock that may not happen again.
+		if show_cmd || timed_out {
 			labels := abs_files.map(ts.test_label(it)).join(' ')
 			ts.append_message(.info, '> the batch of ${files.len} test files failed; running them one by one: ${labels}\n> ${failure}',
 				mtc)

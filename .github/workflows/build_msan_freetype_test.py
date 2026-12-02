@@ -2,6 +2,7 @@
 """Exercise FreeType download retries and checksum enforcement without building."""
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,7 +11,7 @@ import unittest
 
 
 class FreeTypeDownloadTests(unittest.TestCase):
-    def download(self, failures=0, corrupt=False):
+    def download(self, failures=0, corrupt=False, cached=None):
         payload = b"FreeType download fixture"
         requests = []
 
@@ -42,33 +43,61 @@ class FreeTypeDownloadTests(unittest.TestCase):
                 f"http://127.0.0.1:{server.server_port}/",
             )
             with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                recipe = root / "build_msan_freetype.sh"
+                recipe.write_text(source)
+                helper = Path(__file__).with_name("fetch_msan_source.sh")
+                (root / helper.name).write_bytes(helper.read_bytes())
+                cache = root / "archives"
+                archive = cache / "freetype"
+                if cached is not None:
+                    cache.mkdir()
+                    archive.write_bytes(cached)
                 result = subprocess.run(
-                    ["bash", "-c", source, "download-test", directory],
+                    ["bash", str(recipe), directory],
+                    env=dict(os.environ, MSAN_SOURCE_CACHE=str(cache)),
                     capture_output=True, text=True, timeout=30,
                 )
-            return result, requests
+                return result, requests, archive.read_bytes() if archive.is_file() else None
         finally:
             server.shutdown()
             server.server_close()
             thread.join()
 
     def test_empty_replies_are_retried(self):
-        result, requests = self.download(failures=2)
+        result, requests, archived = self.download(failures=2)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(requests), 3)
         self.assertIn(": OK", result.stdout)
+        self.assertEqual(archived, b"FreeType download fixture")
 
     def test_persistent_failure_is_reported(self):
-        result, requests = self.download(failures=10)
+        result, requests, archived = self.download(failures=10)
         self.assertEqual(result.returncode, 52, result.stderr)
         self.assertEqual(len(requests), 4)
         self.assertNotIn(": OK", result.stdout)
+        self.assertIsNone(archived)
 
     def test_corrupt_archive_is_rejected(self):
-        result, requests = self.download(corrupt=True)
+        result, requests, archived = self.download(corrupt=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(requests), 1)
         self.assertIn("FAILED", result.stdout)
+        self.assertIsNone(archived)
+
+    def test_matching_archive_skips_the_download(self):
+        payload = b"FreeType download fixture"
+        result, requests, archived = self.download(cached=payload)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [])
+        self.assertIn("Using cached source archive for freetype", result.stdout)
+        self.assertEqual(archived, payload)
+
+    def test_corrupt_cached_archive_is_replaced(self):
+        result, requests, archived = self.download(cached=b"stale source")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(archived, b"FreeType download fixture")
 
 
 if __name__ == "__main__":

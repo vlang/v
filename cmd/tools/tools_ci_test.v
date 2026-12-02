@@ -19,7 +19,11 @@ fi
 return 0
 '
 
-const tools_ci_commands = ['pkg', 'pkg_add', 'hostname', 'uname', 'git', 'gmake', 'ulimit']!
+const tools_ci_commands = ['pkg', 'pkg_add', 'hostname', 'uname', 'git', 'gmake', 'ulimit', 'install',
+	'rm']!
+
+// The folder in which a job downloads the compiler that another job built.
+const tools_ci_compiler_dir = 'tools-compiler'
 
 // tools_ci_prelude redirects the output of a script (file-backed output cannot
 // block the child on a full pipe), and replaces its commands.
@@ -133,8 +137,11 @@ fn tools_ci_expected_commands(job string, compiler string, suite string, shard i
 	if job == 'tools-openbsd' {
 		commands << 'ulimit -d 6291456'
 	}
-	commands << ['gmake BOOTSTRAP_STAGES=2', 'v self -prod -cc clang -parallel-cc -showcc', 'v symlink',
-		'v doctor']
+	// The jobs install the compiler that another job built, and never build V.
+	commands << ['gmake latest_vc latest_tcc', 'install -m 755 tools-compiler/v v',
+		'v -gc none run cmd/tools/detect_tcc.v',
+		'v -gc none run .github/problem-matchers/register_all.vsh']
+	commands << ['rm -rf tools-compiler', 'v symlink', 'v doctor']
 	if suite == 'default' && shard == 0 {
 		commands << ['v fmt -verify cmd/', 'v -silent -N -W -check build-tools']
 	}
@@ -158,6 +165,14 @@ fn tools_ci_create_fixtures(root string, sh string) ! {
 	printf := os.find_abs_path_of_executable('printf')!
 	os.symlink(printf, os.join_path(bin_dir, 'printf'))!
 	tools_ci_write_executable(os.join_path(root, 'v'), '#!${sh}\nci_probe() {\n${tools_ci_probe}}\nci_probe v "$@"\n')!
+}
+
+// tools_ci_set_prebuilt_compiler puts the compiler that another job built in the workspace.
+fn tools_ci_set_prebuilt_compiler(root string) ! {
+	dir := os.join_path(root, tools_ci_compiler_dir)
+	os.rmdir_all(dir) or {}
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'v'), 'compiler')!
 }
 
 fn tools_ci_execute(root string, script string, shell string, errexit bool, compiler string, suite string, shard int, failure string, code int) !(os.Result, []string) {
@@ -259,6 +274,7 @@ fn test_tools_ci_bsd_failure_propagation() {
 					continue
 				}
 				for shard in 0 .. 3 {
+					tools_ci_set_prebuilt_compiler(root)!
 					expected := tools_ci_expected_commands(job.name, compiler, suite, shard)
 					for shell in shells {
 						for errexit in [false, true] {
@@ -282,7 +298,8 @@ fn test_tools_ci_bsd_failure_propagation() {
 			}
 		}
 	}
+	// 24 workloads, of 313 commands in all, for each shell with and without errexit.
 	assert successes == 48 * shells.len
-	assert failures == 482 * shells.len
+	assert failures == 626 * shells.len
 	println('BSD shell contracts: ${successes} successful workloads, ${failures} injected failures')
 }

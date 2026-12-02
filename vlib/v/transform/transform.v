@@ -5846,6 +5846,8 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []flat.Node, children []fl
 	return &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        t.a.guard_exhaustive_match
+		batch_renamed_types:           t.a.batch_renamed_types
 		user_code_start:               t.a.user_code_start
 		parsed_node_count:             t.a.parsed_node_count
 		disabled_fns:                  t.a.disabled_fns
@@ -23434,7 +23436,9 @@ fn comptime_condition_top_level_index(s string, needle string) int {
 			else {}
 		}
 
-		if paren_depth == 0 && bracket_depth == 0 && s[i..i + needle.len] == needle {
+		// The loop bounds leave room for every byte of the needle.
+		if paren_depth == 0 && bracket_depth == 0
+			&& unsafe { vmemcmp(s.str + i, needle.str, needle.len) } == 0 {
 			// A type can start with `&&` (for example `&&char`). That is two pointer
 			// indirections, not a logical AND with an empty left operand. Keep looking
 			// for a real binary operator later in the condition.
@@ -24606,9 +24610,10 @@ mut:
 }
 
 // assert_reports_operands reports whether a failed assert with this condition reports
-// the values of its operands. `-prod` builds remove all asserts.
+// the values of its operands. `-prod` builds remove all asserts but those of test files.
 fn (t &Transformer) assert_reports_operands(cond flat.Node) bool {
-	if isnil(t.tc) || t.tc.is_prod || cond.kind != .infix || cond.children_count != 2
+	if isnil(t.tc) || cond.kind != .infix || cond.children_count != 2
+		|| t.tc.removes_asserts_of(t.cur_file)
 		|| cond.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
 		return false
 	}

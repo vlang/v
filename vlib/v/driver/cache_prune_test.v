@@ -305,6 +305,82 @@ fn test_builtin_bundle_module_inputs_do_not_reuse_the_bundle_object() {
 		@VEXEROOT)
 }
 
+// compiler_modules_that_import returns the modules of the compiler that import the module
+// `name`, directly or not, and `name`.
+fn compiler_modules_that_import(name string) []string {
+	vlib := os.join_path(@VEXEROOT, 'vlib')
+	mut imports := map[string][]string{}
+	for path in os.walk_ext(os.join_path(vlib, 'v'), '.v') {
+		file := path.replace('\\', '/')
+		if file.ends_with('_test.v') || file.ends_with('_test.c.v') || file.contains('/tests/')
+			|| file.contains('/testdata/') || file.contains('_tests/') {
+			continue
+		}
+		dir := os.dir(file).all_after_last('/vlib/').replace('/', '.')
+		for line in os.read_lines(path) or { [] } {
+			if line.starts_with('import v.') {
+				imports[dir] << line['import '.len..].all_before(' ').all_before('{')
+			}
+		}
+	}
+	mut reached := {
+		name: true
+	}
+	for {
+		before := reached.len
+		for dir, names in imports {
+			if names.any(it in reached) {
+				reached[dir] = true
+			}
+		}
+		if reached.len == before {
+			break
+		}
+	}
+	// The directory of `v.v`, which is the main module of the compiler.
+	reached.delete('v')
+	mut modules := reached.keys()
+	modules.sort()
+	return modules
+}
+
+fn test_compiler_pool_modules_are_those_that_import_the_workers() {
+	assert compiler_modules_that_import('v.workers') == compiler_pool_modules
+}
+
+fn test_inputs_that_use_the_compiler_pool() {
+	vlib := os.join_path(@VEXEROOT, 'vlib')
+	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'v.v')])
+	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'types', 'checker.v')])
+	assert !inputs_use_compiler_pool([os.join_path(vlib, 'v', 'token', 'token.v')])
+	assert !inputs_use_compiler_pool([os.join_path(vlib, 'strings', 'builder_test.v')])
+	root := os.join_path(os.vtmp_dir(), 'compiler_pool_inputs_${os.getpid()}')
+	dir := os.join_path(root, 'cmd', 'tools')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	sources := {
+		'none.v':       'import os\n\nfn main() {}\n'
+		'parser.v':     'module main\n\nimport os\nimport v.parser { Parser }\n\nfn main() {}\n'
+		'alias.v':      'import v.gen.c as cgen\n\nfn main() {}\n'
+		'prefix.v':     'import v.parserx\nimport v.token\n\nfn main() {}\n'
+		'text.v':       "fn main() {\n\tprintln('\nimport v.parser\n')\n}\n"
+		'other_test.v': 'module types\n\nfn test_a() {}\n'
+	}
+	for name, source in sources {
+		os.write_file(os.join_path(dir, name), source)!
+		assert inputs_use_compiler_pool([os.join_path(dir, name)]) == (name in [
+			'parser.v',
+			'alias.v',
+		]), name
+	}
+	assert inputs_use_compiler_pool([os.join_path(dir, 'none.v'), os.join_path(dir, 'alias.v')])
+	outside := os.join_path(root, 'parser.v')
+	os.write_file(outside, sources['parser.v'])!
+	assert !inputs_use_compiler_pool([outside])
+}
+
 const test_wrapper_sections = "/* V3CACHE_PROGRAM_WRAPPERS */
 i64 Worker__value(main__Worker);
 typedef struct { main__Worker receiver; } _mvctx_1;

@@ -14,26 +14,28 @@ esac
 # Match the libpq major version installed in the sanitizer runner, and verify
 # the upstream source archive before unpacking it.
 version=18.6
-checksum=555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f
+checksum=983ee554ec53dbeb9b70797bef9fcf4e67e117e7e48ca1463cc80b3ff8e8ff3f
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/v-msan-libpq.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
-archive="postgresql-$version.tar.bz2"
-curl --fail --location --output "$build_dir/$archive" \
-  "https://ftp.postgresql.org/pub/source/v$version/$archive"
-printf '%s  %s\n' "$checksum" "$build_dir/$archive" | sha256sum --check
-tar -xjf "$build_dir/$archive" -C "$build_dir"
+# The gzip release archive takes less time to unpack.
+archive="postgresql-$version.tar.gz"
+bash "$(dirname "$0")/fetch_msan_source.sh" libpq "$checksum" \
+  "https://ftp.postgresql.org/pub/source/v$version/$archive" "$build_dir/$archive"
+tar -xzf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/postgresql-$version"
 
 # Configure probes describe the host ABI; only the library and its bundled
 # support objects need instrumentation. Running configure probes with MSan
 # would make intentional uninitialized configure tests unreliable.
 cc=${CC:-clang}
-CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
+CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
-msan_cflags='-O1 -g -fno-omit-frame-pointer -fsanitize=memory'
+msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
 msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
-make -j2 -C src/interfaces/libpq CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-make -C src/interfaces/libpq install CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+# PostgreSQL's libpq target generates headers automatically at Make depth zero.
+make -C src/backend generated-headers
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install \
+  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
 make -C src/include install
 
 # Verify the installed library is instrumented.

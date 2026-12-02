@@ -14,6 +14,7 @@ on:
 concurrency:
   group: ${{ inputs.portability && format('ci-master-portability-call-{0}', github.run_id) || 'ci-master-linux' }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -55,9 +56,9 @@ jobs:
       contents: read
       actions: read
 
-  # The Linux jobs of the portability lane reuse this compiler, as those of CI master reuse the
-  # one of bootstrap-linux, which only that workflow runs. Without it each of them builds its own,
-  # 5 to 9 minutes in about 65 jobs; they still do if this job fails.
+  # The Linux jobs of the portability lane use this compiler, as those of CI master use the
+  # one of bootstrap-linux, which only that workflow runs. Jobs never build their own: if this
+  # job fails, the Linux jobs of the lane fail in their setup.
   # It runs in both lanes, and has nothing to do in CI master: a skipped job would make Actions
   # skip, through gen_vc_ci, the suites whose conditions are only their selection.
   vprod-linux:
@@ -75,8 +76,13 @@ jobs:
       - name: Build the optimized compiler
         if: inputs.portability
         uses: ./.github/actions/setup-v
+        env:
+          V_CI_VPROD_PARALLEL_CC: '1'
+          VJOBS: '3'
         with:
           use-prebuilt: 'false'
+          # Build the module cache with the production compiler after it replaces the bootstrap.
+          make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'
           symlink: 'false'
       - name: Check the optimized compiler
         if: inputs.portability
@@ -151,7 +157,8 @@ jobs:
   preflight:
     needs: bootstrap-linux
     if: ${{ !cancelled() && (inputs.portability || needs.bootstrap-linux.result == 'success') }}
-    runs-on: ubuntu-24.04
+    # Portability preflight runs script checks and can use the ARM64 runner pool.
+    runs-on: ${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -217,14 +224,33 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # Suite selection compares commits across pushes. The checks below read these directories.
+          sparse-checkout: |
+            .github
+            cmd/tools
       - name: Test master-push path filter logic
         run: python3 .github/workflows/ci_gate_paths_test.py
-      - name: Test optimized compiler setup
-        run: python3 .github/workflows/prepare_v_test.py
+      - name: Test optimized compiler setup and FreeType downloads
+        shell: bash
+        run: |
+          logs=$(mktemp -d)
+          trap 'rm -rf -- "$logs"' EXIT
+          python3 .github/workflows/prepare_v_test.py >"$logs/compiler" 2>&1 &
+          compiler_pid=$!
+          python3 .github/workflows/build_msan_freetype_test.py >"$logs/freetype" 2>&1 &
+          freetype_pid=$!
+          status=0
+          wait "$compiler_pid" || status=1
+          wait "$freetype_pid" || status=1
+          echo '::group::Optimized compiler setup'
+          cat "$logs/compiler"
+          echo '::endgroup::'
+          echo '::group::FreeType download retries and checksums'
+          cat "$logs/freetype"
+          echo '::endgroup::'
+          exit "$status"
       - name: Test compiler artifact cleanup
         run: python3 .github/workflows/cleanup_vprod_test.py
-      - name: Test FreeType download retries and checksums
-        run: python3 .github/workflows/build_msan_freetype_test.py
       - name: Select suites using the original push path filters
         id: paths
         env:
@@ -263,8 +289,8 @@ jobs:
   # Portability skips bootstrap-linux. Use explicit results here and in its
   # suite conditions so Actions does not propagate that skip through preflight.
   gen_vc_ci:
-    # Every suite waits for this job. A failed vprod-linux does not stop it, and only makes the
-    # Linux jobs build their compiler.
+    # The Linux sanitizers share the vprod-linux prerequisite with VC validation.
+    # Other suites wait for VC. A failed vprod-linux still lets VC report its own result.
     needs: [preflight, vprod-linux]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
@@ -357,9 +383,10 @@ jobs:
     secrets: inherit
 
   cross_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.cross_ci == 'true'
     uses: ./.github/workflows/cross_ci.yml
     permissions:
@@ -399,9 +426,10 @@ jobs:
     secrets: inherit
 
   fastc_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.fastc_ci == 'true'
     uses: ./.github/workflows/fastc_ci.yml
     permissions:
@@ -521,9 +549,10 @@ jobs:
           prettier_options: --check cmd/tools/vdoc/theme
 
   more_extensive_but_slower_tests_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.more_extensive_but_slower_tests_ci == 'true'
     uses: ./.github/workflows/more_extensive_but_slower_tests_ci.yml
     permissions:
@@ -539,9 +568,10 @@ jobs:
     secrets: inherit
 
   notices_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.notices_ci == 'true'
     uses: ./.github/workflows/notices_ci.yml
     permissions:
@@ -575,9 +605,10 @@ jobs:
     secrets: inherit
 
   periodic_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.periodic_ci == 'true'
     uses: ./.github/workflows/periodic_ci.yml
     permissions:
@@ -585,9 +616,10 @@ jobs:
     secrets: inherit
 
   process_regressions_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.process_regressions_ci == 'true'
     uses: ./.github/workflows/process_regressions_ci.yml
     permissions:
@@ -632,11 +664,28 @@ jobs:
     secrets: inherit
 
   sanitized_ci:
-    needs: [preflight, gen_vc_ci]
+    # Linux sanitizers use the same-run compiler and do not use the generated VC snapshots.
+    needs: [preflight, vprod-linux]
     if: >-
-      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      !cancelled() && inputs.portability && needs.preflight.result == 'success' &&
+      needs.vprod-linux.result == 'success' &&
       needs.preflight.outputs.sanitized_ci == 'true'
     uses: ./.github/workflows/sanitized_ci.yml
+    with:
+      platform: linux
+    permissions:
+      contents: read
+    secrets: inherit
+
+  sanitized_ci_windows:
+    needs: [preflight, gen_vc_ci, bootstrap-windows]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-windows.result == 'success' &&
+      needs.preflight.outputs.sanitized_ci == 'true'
+    uses: ./.github/workflows/sanitized_ci.yml
+    with:
+      platform: windows
     permissions:
       contents: read
     secrets: inherit
@@ -650,9 +699,10 @@ jobs:
     secrets: inherit
 
   symlink_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.symlink_ci == 'true'
     uses: ./.github/workflows/symlink_ci.yml
     permissions:
@@ -679,9 +729,10 @@ jobs:
     secrets: inherit
 
   test_selection_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.test_selection_ci == 'true'
     uses: ./.github/workflows/test_selection_ci.yml
     permissions:
@@ -689,9 +740,10 @@ jobs:
     secrets: inherit
 
   time_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.time_ci == 'true'
     uses: ./.github/workflows/time_ci.yml
     permissions:
@@ -729,9 +781,10 @@ jobs:
         run: VTEST_TOML_DO_YAML_CONVERSION=1 VTEST_TOML_DO_LARGE_FILES=1 ./v test vlib/toml
 
   tools_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.tools_ci == 'true'
     uses: ./.github/workflows/tools_ci.yml
     permissions:
@@ -739,9 +792,10 @@ jobs:
     secrets: inherit
 
   v_apps_and_modules_compile_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.v_apps_and_modules_compile_ci == 'true'
     uses: ./.github/workflows/v_apps_and_modules_compile_ci.yml
     permissions:
@@ -819,9 +873,10 @@ jobs:
           make clean
 
   vpm_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.vpm_ci == 'true'
     uses: ./.github/workflows/vpm_ci.yml
     permissions:
@@ -829,9 +884,10 @@ jobs:
     secrets: inherit
 
   vsl_and_vtl_compile_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' &&
       needs.preflight.outputs.vsl_and_vtl_compile_ci == 'true'
     uses: ./.github/workflows/vsl_and_vtl_compile_ci.yml
     permissions:
@@ -839,9 +895,10 @@ jobs:
     secrets: inherit
 
   vup_works:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-macos]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-macos.result == 'success' &&
       needs.preflight.outputs.vup_works == 'true'
     uses: ./.github/workflows/vup_works.yml
     permissions:
@@ -849,9 +906,10 @@ jobs:
     secrets: inherit
 
   inline_wasm_backend_ci:
-    needs: [preflight, gen_vc_ci]
+    needs: [preflight, gen_vc_ci, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.wasm_backend_ci == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
