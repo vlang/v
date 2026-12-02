@@ -432,10 +432,12 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 
 // create_scope creates a child container for request scoping.
 // Singletons are shared with the parent, `request` instances are
-// cached per scope, transients are never cached.
-pub fn (mut c Container) create_scope() &Container {
+// cached per scope, transients are never cached. It takes an immutable
+// receiver so scopes can be created from shared references, e.g. inside
+// web handlers that only have `&App`.
+pub fn (c &Container) create_scope() &Container {
 	return &Container{
-		parent: &c
+		parent: c
 	}
 }
 

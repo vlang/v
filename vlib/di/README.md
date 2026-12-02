@@ -124,22 +124,19 @@ factory and lazy `resolve_ptr` inside the method, not the constructor.
 ## Web scoping
 
 `di` does not depend on `veb`. Create one scope per request and inject
-controllers from it:
+controllers from it. See `examples/veb/di/` for a runnable app:
 
-```v ignore
-// sketch, not compiled here
-import di
-import veb
-
-struct App {
-pub mut:
-	container &di.Container
+```v oksyntax
+mut scope := app.container.create_scope()
+defer {
+	scope.dispose() or {}
 }
-
-// before each request: create a scope, resolve controllers from it,
-// then dispose the scope at the end. Singletons stay shared while
-// `request` services stay isolated per scope.
+mut svc := scope.resolve[UserService]()!
 ```
+
+Singletons stay shared while `request` services stay isolated per scope.
+Warm up singletons with `container.start()` before serving, since
+`Container` performs no internal locking.
 
 ## Trade-offs
 
