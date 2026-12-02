@@ -9580,7 +9580,17 @@ fn (c &CallCollector) top_level_index_elem_type_name(id flat.NodeId, cur_module 
 @[heap]
 struct CallReturnTypeCache {
 mut:
-	types map[string]u32
+	// types maps a call node, a scope id and unwrap_optional_result to the
+	// call's return type.
+	types map[u64]u32
+	// scopes numbers each distinct module and set of local bindings, so the
+	// bindings are stored once per scope, not once per call.
+	scopes map[string]u32
+	// bases keeps every local type table whose address is part of a scope
+	// alive, so the address is never reused by another table.
+	bases           map[voidptr]bool
+	node_count      int
+	signature_count int
 }
 
 // top_level_call_return_type_name is the return type of a call, cached per call
@@ -9592,16 +9602,41 @@ fn (c &CallCollector) top_level_call_return_type_name(call_id flat.NodeId, cur_m
 		return c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
 			local_types, unwrap_optional_result)
 	}
-	mut key := '${int(call_id)}|${unwrap_optional_result}|${cur_module}|${local_values.len}|${voidptr(local_types.base)}'
-	for name, id in local_types.ids {
-		key += '|${name}=${id}'
+	mut cache := unsafe { &CallReturnTypeCache(c.call_return_cache) }
+	// A late body check may publish generated declarations, and a call that
+	// did not resolve before may resolve now: start again, as
+	// receiver_method_module does.
+	if cache.node_count != c.a.nodes.len || cache.signature_count != c.tc.fn_ret_types.len {
+		cache.types.clear()
+		cache.scopes.clear()
+		cache.bases.clear()
+		cache.node_count = c.a.nodes.len
+		cache.signature_count = c.tc.fn_ret_types.len
 	}
-	if cached := c.call_return_cache.types[key] {
+	// The scope names every local value and type binding. Two scopes that
+	// list the same names in a different order only miss the cache.
+	mut scope := '${cur_module}|${voidptr(local_types.base)}'
+	for name, visible in local_values {
+		scope += '|${name}:${visible}'
+	}
+	scope += '|'
+	for name, id in local_types.ids {
+		scope += '|${name}=${id}'
+	}
+	scope_id := cache.scopes[scope] or {
+		fresh := u32(cache.scopes.len)
+		cache.scopes[scope] = fresh
+		if !isnil(local_types.base) {
+			cache.bases[voidptr(local_types.base)] = true
+		}
+		fresh
+	}
+	key := (u64(u32(int(call_id))) << 32) | (u64(scope_id) << 1) | u64(unwrap_optional_result)
+	if cached := cache.types[key] {
 		return cached
 	}
 	typ := c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
 		local_types, unwrap_optional_result)
-	mut cache := unsafe { &CallReturnTypeCache(c.call_return_cache) }
 	cache.types[key] = typ
 	return typ
 }
