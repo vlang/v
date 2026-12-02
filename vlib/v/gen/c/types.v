@@ -90,8 +90,10 @@ fn (g &FlatGen) enum_pointer_c_type(t &types.Type) ?string {
 // `int*` to a `u8` field would overwrite the bytes after it.
 fn (g &FlatGen) wide_enum_signature_c_type(t &types.Type) ?string {
 	if t is types.Pointer {
-		if t.base_type is types.Enum {
-			if info := g.enum_backing_info(t.base_type.source_type_id()) {
+		// An alias of the enum, like `mut s SmallAlias`, needs the same pointer.
+		pointee := unalias_type(t.base_type)
+		if pointee is types.Enum {
+			if info := g.enum_backing_info(pointee.source_type_id()) {
 				if info.storage_c_type !in [flat.source_type_int, flat.source_type_i32] {
 					return info.c_name + '*'
 				}
@@ -101,8 +103,9 @@ fn (g &FlatGen) wide_enum_signature_c_type(t &types.Type) ?string {
 		base := g.wide_enum_signature_c_type(t.base_type)?
 		return base + '*'
 	}
-	if t is types.Enum {
-		if info := g.enum_backing_info(t.source_type_id()) {
+	clean := unalias_type(t)
+	if clean is types.Enum {
+		if info := g.enum_backing_info(clean.source_type_id()) {
 			if info.storage_c_type in [flat.source_type_i64, flat.source_type_u64] {
 				return info.c_name
 			}
