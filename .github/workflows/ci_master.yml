@@ -223,6 +223,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # Suite selection compares commits across pushes. The checks below read these directories.
+          sparse-checkout: |
+            .github
+            cmd/tools
       - name: Test master-push path filter logic
         run: python3 .github/workflows/ci_gate_paths_test.py
       - name: Test optimized compiler setup

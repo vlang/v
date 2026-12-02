@@ -96,6 +96,13 @@ class GatePathsTests(unittest.TestCase):
                     self.dependencies(jobs[job]), {"preflight", "gen_vc_ci"}
                 )
 
+    def test_preflight_checks_out_ci_files_with_full_history(self):
+        preflight = self.caller_jobs()["preflight"]
+        checkout = re.search(r"(?m)^      - uses: actions/checkout@\S+\n((?:^        .+\n)+)", preflight)
+        self.assertIsNotNone(checkout)
+        self.assertIn("fetch-depth: 0\n", checkout[1])
+        self.assertIn("sparse-checkout: |\n            .github\n            cmd/tools\n", checkout[1])
+
     def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
         jobs = self.caller_jobs()
         linux, windows = jobs["sanitized_ci"], jobs["sanitized_ci_windows"]
