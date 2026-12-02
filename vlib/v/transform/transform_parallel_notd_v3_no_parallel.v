@@ -1998,6 +1998,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		view.specialized_fn_files = map[int]string{}
 		mut wtc := t.tc.fork_for_parallel_transform(view)
 		mut w := t.fork_worker(view, wtc)
+		w.specialization_profile = t.specialization_profile.fork()
 		w.global_temp_counter = node_starts[ci]
 		w.generic_fn_decls_cache = decls.clone()
 		w.generic_fn_decls_ready = true
@@ -2113,6 +2114,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		t.monomorph_profile('mono worker ${ci}: ${args[ci].emitted_specs.len} specs, ${w.a.nodes.len - node_starts[ci]} nodes, ${w.a.children.len - child_starts[ci]} children')
 		mut node_shift := 0
 		if ci > 0 {
+			t.specialization_profile.merge(w.specialization_profile)
 			node_shift = t.a.nodes.len - node_starts[ci]
 			t.merge_worker_used_fns(w)
 			t.merge_worker(w, []FnWorkItem{}, node_starts[ci], child_starts[ci], false)
@@ -2301,6 +2303,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		} else {
 			t.fork_worker_with_state(wast, wtc, false, true)
 		}
+		w.specialization_profile = t.specialization_profile.fork()
 		// Log the worker's writes to the shared nodes below the batch, so that
 		// publication after the batch can skip every node the batch left alone.
 		w.scoped_base_nodes = base_nodes
@@ -2351,6 +2354,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			roots << root
 			emitted_specs << spec
 		}
+		t.specialization_profile.merge(w.specialization_profile)
 		// The emitted specs can carry worker-owned argument strings. Copy key and
 		// arguments while the worker scope is still alive, but with that scope
 		// suspended so the copies land in the arena the merge loops below use:
@@ -3272,12 +3276,16 @@ fn (mut t Transformer) transform_late_candidates_scoped(candidate_index map[stri
 		batch.ignored_comptime_log_active = true
 		new_node_start := t.a.nodes.len
 		batch.scoped_base_nodes = new_node_start
+		batch.specialization_profile = t.specialization_profile.fork()
 		for si, ci in selected {
 			node_starts[si] = t.a.nodes.len
 			batch.cur_file = candidates[ci].file
 			batch.cur_module = candidates[ci].module
+			started := batch.specialization_profile.start()
 			batch.transform_fn_body(candidates[ci].idx)
+			batch.specialization_profile.record(.late_body_lowering, started)
 		}
+		t.specialization_profile.merge(batch.specialization_profile)
 		node_starts[selected.len] = t.a.nodes.len
 		transform_worker_scope_leave(scratch_scope)
 		t.a.promote_transform_texts_from(text_start, scratch_scope)
