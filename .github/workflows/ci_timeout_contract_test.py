@@ -512,8 +512,8 @@ def check_msan_compiler(workflow):
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
-    build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v"
-    command_step(producer, build)
+    build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v"
+    require(field(command_step(producer, build), "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
     examples = "GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples"

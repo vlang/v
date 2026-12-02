@@ -373,7 +373,9 @@ jobs:
         with:
           symlink: false
       - name: Build V with MemorySanitizer
-        run: GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v
+        env:
+          VJOBS: '4'
+        run: GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v
       - name: Stage the instrumented compiler
         shell: bash
         run: |
