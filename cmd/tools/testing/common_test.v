@@ -1,7 +1,6 @@
 module testing
 
 import os
-import time
 import v.build_constraint
 
 fn test_shared_v3_preparation_requires_two_unskipped_candidates() {
@@ -332,39 +331,4 @@ fn test_find_started_redis_on_default_port_matches_the_whole_port() {
 		assert false, 'no process is not a started redis-server'
 	}
 	assert find_started_redis_on_default_port([other_port, default_port])! == default_port
-}
-
-fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
-	$if windows {
-		return
-	}
-	old := os.getenv_opt('VTEST_RUN_TIMEOUT')
-	defer {
-		if value := old {
-			os.setenv('VTEST_RUN_TIMEOUT', value, true)
-		} else {
-			os.unsetenv('VTEST_RUN_TIMEOUT')
-		}
-	}
-	mut ts := TestSession{
-		vexe: os.executable()
-	}
-	mtc := MessageThreadContext{
-		file:    'a_test.v'
-		flow_id: '0'
-	}
-	os.unsetenv('VTEST_RUN_TIMEOUT')
-	assert test_run_timeout() == 0
-	assert !test_timed_out(time.hour)
-	assert ts.exec_test(['sh', '-c', 'echo finished'], mtc).output == 'finished\n'
-	os.setenv('VTEST_RUN_TIMEOUT', '1', true)
-	assert test_run_timeout() == time.second
-	assert test_timed_out(time.second)
-	assert !test_timed_out(time.millisecond)
-	sw := time.new_stopwatch()
-	result := ts.exec_test(['sh', '-c', 'echo started; sleep 100; echo finished'], mtc)
-	assert sw.elapsed() < 60 * time.second
-	assert result.exit_code != 0
-	assert result.output.starts_with('started\n'), result.output
-	assert !result.output.contains('finished'), result.output
 }

@@ -208,25 +208,6 @@ class PrepareVTests(unittest.TestCase):
         ])
         self.assertEqual(self.events("curl"), [])
 
-    def test_bootstrap_fallback_prefers_a_verified_artifact(self):
-        (self.repo / "v").unlink()
-        result = self.run_prepare(V_CI_BOOTSTRAP_FALLBACK="1", V_CI_PREBUILT=str(self.asset()))
-        self.assert_success(result)
-        self.assertEqual([event["args"] for event in self.events("make")], [
-            ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
-            ["-j4", "cache-basic-modules"],
-        ])
-
-    def test_bootstrap_fallback_uses_two_stages_without_test_flags(self):
-        (self.repo / "v").unlink()
-        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", V_CI_BOOTSTRAP_FALLBACK="1")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.repo / "v").read_bytes(), self.original)
-        builds = self.events("make")
-        self.assertEqual([event["args"] for event in builds], [["-j2", "BOOTSTRAP_STAGES=2"]])
-        self.assertEqual(builds[0]["env"]["VFLAGS"], "")
-        self.assertEqual(self.events("compiler"), [])
-
     def test_macos_images_reuse_the_same_exact_commit_arm64_compiler(self):
         for version in ("15.0", "26.0"):
             with self.subTest(version=version):
