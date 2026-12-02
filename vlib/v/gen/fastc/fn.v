@@ -226,8 +226,7 @@ fn (mut g Parser) parse_c_directive() ! {
 		c_directive = 'include ' + c_directive['insert '.len..]
 	}
 	// Ordinary headers already precede the generated V declarations.
-	preinclude := c_directive.starts_with('preinclude ')
-	if preinclude {
+	if c_directive.starts_with('preinclude ') {
 		c_directive = 'include ' + c_directive['preinclude '.len..]
 	}
 	if c_directive.starts_with('include ') {
@@ -243,33 +242,18 @@ fn (mut g Parser) parse_c_directive() ! {
 	if c_directive == '' {
 		return g.unsupported('empty C directive')
 	}
-	if c_directive.starts_with('if') {
-		// `#if`, `#ifdef` and `#ifndef` open a C conditional.
-		g.c_conditional_depth++
-	} else if c_directive.starts_with('endif') && g.c_conditional_depth > 0 {
-		g.c_conditional_depth--
-	}
-	mut lines := ['#${c_directive}']
 	if c_directive.starts_with('include ')
 		&& c_directive.contains('/thirdparty/stdatomic/nix/atomic.h')
 		&& g.prefs.target.arch == 'arm64' && g.prefs.ccompiler in ['tinyc', 'tcc'] {
 		// TinyCC emits C99 extern-inline ARM64 support functions in each split
 		// unit. Weak definitions let the linker share those identical helpers.
 		// glibc can define __attribute__ as an empty macro for TinyCC.
-		lines = ['#define inline __attribute((weak)) inline', '#${c_directive}', '#undef inline']
-	}
-	// A top-level preinclude goes to a list of its own, with the lines written around it, and
-	// generate_source_pieces writes that list before the GC thread redirects, as the C backend
-	// writes its preincludes before its own. One inside a C conditional, or of an Objective-C
-	// implementation file, stays in place as an ordinary include.
-	if preinclude && g.c_conditional_depth == 0
-		&& !fastc_native_implementation_include('#${c_directive}') {
-		g.preinclude_lines << lines
+		g.out.writeln('#define inline __attribute((weak)) inline')
+		g.out.writeln('#${c_directive}')
+		g.out.writeln('#undef inline')
 		return
 	}
-	for line in lines {
-		g.out.writeln(line)
-	}
+	g.out.writeln('#${c_directive}')
 }
 
 fn fastc_c_flag_args(raw string, vroot string, source_file string) ![]string {
@@ -404,7 +388,10 @@ fn fastc_pkgconfig_flags(raw string) ![]string {
 	if args.len == 0 {
 		return error('fastc parser requires a package name after `#pkgconfig`')
 	}
-	result := cmdexec.run('pkg-config', args)
+	// Native directive resolution can run after FastC has reserved a large
+	// source graph. Use the lightweight POSIX spawn path instead of forking
+	// the compiler's address space just to query package flags.
+	result := os.exec(['pkg-config', ...args])
 	if result.exit_code != 0 {
 		return error('fastc parser cannot resolve `#pkgconfig ${raw}`: ${result.output.trim_space()}')
 	}
@@ -568,6 +555,7 @@ fn (mut g Parser) skip_attribute() !bool {
 	mut condition_value := true
 	mut at_item_start := true
 	mut has_noalloc := false
+	mut has_ffi := false
 	for depth > 0 {
 		if g.tok == .eof {
 			return g.unsupported('unfinished attribute')
@@ -589,6 +577,10 @@ fn (mut g Parser) skip_attribute() !bool {
 		}
 		if depth == 1 && at_item_start && g.tok == .name && g.lit == 'noalloc' {
 			has_noalloc = true
+		}
+		if depth == 1 && at_item_start && g.tok == .name
+			&& g.lit in ['nonnull', 'noescape', 'len_of', 'returns_owned', 'returns_borrowed'] {
+			has_ffi = true
 		}
 		if depth == 1 && at_item_start && g.tok == .key_unsafe {
 			// `@[unsafe]` marks the whole function body as an unsafe region.
@@ -619,6 +611,21 @@ fn (mut g Parser) skip_attribute() !bool {
 		}
 		if next != .key_fn || look.scan() != .name || look.lit != 'C' || look.scan() != .dot {
 			return g.unsupported('@[noalloc] contracts; use the C backend')
+		}
+	}
+	if has_ffi {
+		// FastC emits C without the FFI lifetime checker. Only foreign
+		// declarations may carry trusted contracts on this backend.
+		mut look := g.s
+		mut next := g.tok
+		for next == .semicolon || next == .attribute {
+			next = if next == .attribute { fastc_skip_attribute(mut look)! } else { look.scan() }
+		}
+		if next in [.key_pub, .key_static] {
+			next = look.scan()
+		}
+		if next != .key_fn || look.scan() != .name || look.lit != 'C' || look.scan() != .dot {
+			return g.unsupported('@[ffi] contracts; use the C backend')
 		}
 	}
 	return if has_condition { condition_value } else { true }

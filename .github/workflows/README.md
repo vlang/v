@@ -23,27 +23,20 @@ require the contracts. Mixed suites can build from source when their runner has
 no matching compiler artifact. Every bootstrap producer runs `test-cleancode`
 and `test-fmt` before uploading its optimized compiler.
 
-Each lane runs one workflow at a time and retains up to 100 pending runs. GitHub
-Actions cancels new arrivals if the lane's queue fills. A queued macOS worker can
-delay the portability lane while Linux continues on later commits. Within the
-portability run, a failed bootstrap group fails the run and the suites that
+Each lane keeps one active run and the newest pending run. A queued macOS worker
+can delay the portability lane while Linux continues on later commits. Within
+the portability run, a failed bootstrap group fails the run and the suites that
 depend on that group. Other groups can finish their tests.
-
-`ci_master_status.yml` creates a commit check on each master push while the
-suite lanes wait in their queues. Its reporting job publishes the
-`Master CI suites` commit status and refreshes it when either lane completes.
-The status stays pending until both lanes finish and succeeds when both pass.
 
 Existing suites are called as reusable workflows via `workflow_call`, with
 eight small, formerly standalone checks inlined in the caller to respect
 GitHub Actions' 50-unique-reusable-workflow limit. Original ordered path
 filters and lane assignments live in `ci_gate_filters/*.json`. Each lane selects
 changes since its last finished ancestor run that passed its bootstrap and VC
-gates, including changes from intervening pushes whose gates did not succeed.
-An unavailable diff runs every suite in the lane.
-The gate validator rejects newly added direct-push suites that would bypass
-this dependency. The independent status reporter only reads workflow results
-and publishes the commit status.
+gates, including changes from pushes that were replaced in the queue. An
+unavailable diff runs every suite in the lane.
+The gate validator rejects newly added direct-push workflows that would
+bypass this dependency.
 
 When adding or changing a master-push suite, update the caller and path
 manifest together. Scheduled, manually dispatched and pull-request workflows
@@ -70,10 +63,6 @@ Hosted Windows runners can otherwise reject the default cache's ownership and re
 vet for every input in `test-cleancode`, exhausting the bootstrap timeout. The cache
 helper also sets a short `VTMP` path for nested compiler objects. Bootstrap retains
 the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
-
-`CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
-that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
-of the tools, sanitizer and other suites. If it fails, each of them builds its own.
 
 Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
@@ -114,28 +103,14 @@ Bionic libc and are separate from the glibc Linux compiler. The setup helper det
 before considering Linux artifacts and only reuses them for a verified 64-bit userland.
 The dedicated Termux test workflow still builds from source.
 
-In the tools suites, `tools-freebsd-compiler` and `tools-openbsd-compiler` build the optimized
-compiler in a VM like those of the tests, and share it as the artifact `v-tools-<system>-<sha>`:
-a VM needs 4 to 6 minutes for the build, more than for most of the test shards. A job that does
-not get the artifact builds its own compiler.
-
-In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
-`undefined-clang`, `undefined-gcc` and `address-gcc` once for the four shards of each, as the
-artifacts `v-<suite>-linux-x64-<sha>`. The UBSan shards wait for theirs, since all of their tests
-run with it; those of `address-gcc` need it only after their self tests. A shard that does not get
-a compiler that matches its checksum builds its own. The strict C build of the UBSan suites is
-also that of `address-clang` and `address-gcc`, which have the same compilers and flags.
-
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
-riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
-the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
-itself, which `make` ends with otherwise, takes ten minutes there), then compile that C on the x86
-host with Ubuntu's cross gcc (the same gcc and glibc releases as the container): a native
-`gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update, prebuilt-release and
-compiler-under-test checks retain their specific build recipes; ordinary tests use the optimized
-driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`. Compiler
-self-build checks use separate executables or restore the optimized driver afterward. Setup still
-provisions TCC, libgc and bootstrap sources.
+riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container, then
+compile that C on the x86 host with Ubuntu's cross gcc (the same gcc and glibc releases as the
+container): a native `gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update,
+prebuilt-release and compiler-under-test checks retain their specific build recipes;
+ordinary tests use the optimized driver. Instrumented compiler builds retain their sanitizer
+flags and add `-prod`. Compiler self-build checks use separate executables or restore the
+optimized driver afterward. Setup still provisions TCC, libgc and bootstrap sources.
 
 Compiler CI also sets `V3_TEST_PROD_COMPILER=1` so `test_all.vsh` optimizes the separate
 V3 drivers it creates for unit tests and examples. Plain nested compiler builds share that
@@ -143,10 +118,8 @@ optimized driver; requests with custom build options still build their own compi
 job builds it once before starting its shards, which each receive a private copy. It also builds
 the modules that nearly every unit test compiles, builtin first, once with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
-and every batch starts from a copy of it. With `--claims dir` the shards take the batches from one
-list, those with the most tests that start programs first, instead of a fixed part each; a shard
-fails if another one listed other tests, or if nobody took a batch. Local runs can select another
-optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
+and every batch starts from a copy of it. Local runs can select another optimizing C compiler with
+`V3_TEST_PROD_COMPILER_CC`.
 
 Changes to shared compiler setup or the bootstrap workflow select all suites in both lanes, even
 when a suite's normal path filter would skip them. Local setup regression checks are
@@ -295,9 +268,9 @@ Workflows for FreeBSD, OpenBSD, Termux, `riscv64`, `s390x`, and similar lanes of
 depend on hosted runner behavior plus containers, VMs, or emulation layers. Treat their
 runner image as part of the tested environment.
 
-FreeBSD CI example builds run two at a time, as on OpenBSD. They had one worker while two builds
-could exhaust the memory of the 8 GiB VM; two of the largest examples, with their C compilers and
-the CI script's compiler processes, now need under 4 GiB.
+FreeBSD CI example builds use one worker (`VJOBS=1`) to leave memory for the CI script's
+compiler processes in the 8 GiB VM. The complete example selection is retained;
+the other FreeBSD test tasks keep their normal worker counts.
 
 Portable compiler snapshots keep signal masks in aligned opaque storage, so the
 OpenBSD bootstrap does not need the native SDK's `sigset_t` typedef.
@@ -405,17 +378,9 @@ The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer uses the explicit dependency install rather than the shared
 sanitizer apt cache, whose key does not distinguish Ubuntu versions.
 
-MemorySanitizer jobs start with the shared Linux compiler from the same run.
-The setup action's `bootstrap-fallback` option uses `make BOOTSTRAP_STAGES=2` when
-that artifact is unavailable. A single job builds the instrumented compiler and
-publishes it with a checksum for the four compiler test shards and the examples job.
-The compiler test shards use three workers each and the examples job uses four. The
-strict C build runs independently of the instrumented compiler build.
-
-The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
-per runner. Each shard builds the instrumented dependencies, and shard zero runs the strict C
-build. The pinned libpq build instruments its bundled support objects so that writes by
-`PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private
+The `memory-clang` self-test job builds a pinned libpq with MemorySanitizer, including its
+bundled support objects. The distribution library is not instrumented and can leave sanitizer
+shadow memory stale when it constructs buffers inside `PQconnectdb`. The job selects the private
 build through `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH`; PostgreSQL tests keep their normal
 assertions.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system
