@@ -26,7 +26,6 @@ fn windows_replace_file(source string, destination string) ! {
 	if C.MoveFileExW(wide_source, wide_destination, windows_movefile_replace_existing) == 0 {
 		// Read the code before another API call overwrites it.
 		code := C.GetLastError()
-		return error_with_code('failed to replace `${windows_destination}` with `${windows_source}` (Windows error ${code})',
-			int(code))
+		return error('failed to replace `${windows_destination}` with `${windows_source}` (Windows error ${code})')
 	}
 }
