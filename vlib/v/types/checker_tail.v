@@ -9931,7 +9931,18 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if base_node.kind == .call {
-			tc.check_node(base_id)
+			// A receiver call with a known concrete type has been checked:
+			// checking it again re-checks every earlier link of a method
+			// chain (`a.f(x).f(y).f(z)`), at a cost that doubles with each
+			// link. Its diagnostics still run where its call is visited.
+			checked := if cached := tc.cached_expr_type(base_id) {
+				!type_contains_unknown(cached) && !generic_semantic_type_has_placeholder(cached)
+			} else {
+				false
+			}
+			if !checked {
+				tc.check_node(base_id)
+			}
 		}
 		callee_id := tc.a.child(&node, 0)
 		if tc.integer_literal_source(base_id) != none {
