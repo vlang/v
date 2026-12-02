@@ -150,6 +150,7 @@ jobs:
               printf '%s\n' "$RUNNER_TEMP" "${ImageOS:-}" "${ImageVersion:-}"
               clang --version
               dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort
+              sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh
             } | sha256sum
           )
           echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
@@ -163,13 +164,14 @@ jobs:
             ${{ runner.temp }}/v-msan-libpq
             ${{ runner.temp }}/v-msan-sqlite
             ${{ runner.temp }}/v-msan-freetype
-          key: &msan_library_key msan-libs-v1-${{ runner.arch }}-${{ hashFiles('.github/workflows/build_msan_*.sh', '.github/workflows/build_msan_libraries.mk') }}-${{ steps.msan_toolchain.outputs.fingerprint }}
-      - name: Build instrumented MemorySanitizer libraries
-        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
+          key: &msan_library_key msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}
+          restore-keys: msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-
+      - name: Prepare instrumented MemorySanitizer libraries
+        if: ${{ matrix.name == 'memory-clang' }}
         shell: bash
         env:
           CC: clang
-        run: make -j4 -f .github/workflows/build_msan_libraries.mk
+        run: bash .github/workflows/prepare_msan_libraries.sh
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         shell: bash
@@ -177,12 +179,6 @@ jobs:
           libpq="$RUNNER_TEMP/v-msan-libpq/lib"
           sqlite="$RUNNER_TEMP/v-msan-sqlite/lib"
           freetype="$RUNNER_TEMP/v-msan-freetype/lib"
-          test -s "$libpq/pkgconfig/libpq.pc"
-          test -s "$sqlite/pkgconfig/sqlite3.pc"
-          test -s "$freetype/pkgconfig/freetype2.pc"
-          for library in "$libpq/libpq.so" "$sqlite/libsqlite3.so" "$freetype/libfreetype.so"; do
-            nm -D "$library" | grep '__msan_' > /dev/null
-          done
           # SQLite and FreeType use pkg-config rpaths. In particular, the system
           # sqlite3 CLI must keep loading the distribution library.
           {

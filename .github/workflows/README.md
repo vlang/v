@@ -425,10 +425,11 @@ The broader sanitizer suites also install the PostgreSQL server and Valgrind.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. The shards can start while the instrumented compilers are building. They reuse
-cached libpq, SQLite and FreeType builds when the scripts, architecture, runner image, Clang
-version, installed packages and absolute install paths match. On a cache miss, GNU Make builds
-the three libraries in parallel with one shared four-worker limit. The libpq build instruments its
-bundled support objects so writes by `PQconnectdb` update MemorySanitizer shadow memory.
+cached libpq, SQLite and FreeType builds when the architecture, runner image, Clang version,
+installed packages and absolute install paths match. The job checks each cached library's build
+recipe and instrumentation. GNU Make rebuilds the missing or changed libraries with one shared
+four-worker limit. The libpq build instruments its bundled support objects so writes by
+`PQconnectdb` update MemorySanitizer shadow memory.
 Each shard selects the private libraries through `PKG_CONFIG_PATH` and the libpq
 `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system
