@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare a compiler without changing the flags of its tests.
+# Install a compiler optimized with -prod without changing the flags of its tests.
 set -eu
 
 platform() {
@@ -44,10 +44,6 @@ fi
 case "${V_CI_SOURCE_BUILD:-0}" in
   0|1) ;;
   *) echo 'V_CI_SOURCE_BUILD must be 0 or 1' >&2; exit 1 ;;
-esac
-case "${V_CI_BOOTSTRAP_FALLBACK:-0}" in
-  0|1) ;;
-  *) echo 'V_CI_BOOTSTRAP_FALLBACK must be 0 or 1' >&2; exit 1 ;;
 esac
 # Emulated jobs split the source build: `generate` writes the optimized compiler's
 # C project to vprod.project, the job's host compiles it with a cross compiler
@@ -114,9 +110,6 @@ elif [ "$stage" = install ]; then
   chmod 755 ./vprod
   rm -rf "$vprod_project"
   echo 'Using optimized compiler compiled from vprod.project'
-elif [ -z "$stage" ] && [ "${V_CI_BOOTSTRAP_FALLBACK:-0}" = 1 ]; then
-  VFLAGS= make "$@" BOOTSTRAP_STAGES=2
-  exit 0
 else
   if [ ! -x ./v ]; then
     make "$@"

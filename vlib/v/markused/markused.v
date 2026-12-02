@@ -185,16 +185,6 @@ pub fn mark_all_used_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker, 
 	return mark_used_with_test_files(a, tc, file_map, map[string]bool{}, false, true, true, true, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false)
 }
 
-// mark_used_for_tests_with_generic_usage_cached is the decl_cache variant of
-// mark_used_for_tests_with_generic_usage.
-pub fn mark_used_for_tests_with_generic_usage_cached(a &flat.FlatAst, tc &types.TypeChecker, test_files []string, decl_cache &MarkusedDeclCache) (map[string]bool, bool) {
-	mut file_map := map[string]bool{}
-	for file in test_files {
-		file_map[file] = true
-	}
-	return mark_used_with_test_files(a, tc, file_map, map[string]bool{}, false, true, false, true, unsafe { nil }, unsafe { nil }, false, decl_cache, false)
-}
-
 // mark_used_for_cache roots every concrete function in modules being built for the object cache.
 pub fn mark_used_for_cache(a &flat.FlatAst, tc &types.TypeChecker, test_files []string, source_modules map[string]bool) map[string]bool {
 	used, _ := mark_used_for_cache_with_generic_usage(a, tc, test_files, source_modules)
@@ -209,16 +199,6 @@ pub fn mark_used_for_cache_with_generic_usage(a &flat.FlatAst, tc &types.TypeChe
 		file_map[file] = true
 	}
 	return mark_used_with_test_files(a, tc, file_map, source_modules, true, true, false, true, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false)
-}
-
-// mark_used_for_cache_with_generic_usage_cached is the decl_cache variant of
-// mark_used_for_cache_with_generic_usage.
-pub fn mark_used_for_cache_with_generic_usage_cached(a &flat.FlatAst, tc &types.TypeChecker, test_files []string, source_modules map[string]bool, decl_cache &MarkusedDeclCache) (map[string]bool, bool) {
-	mut file_map := map[string]bool{}
-	for file in test_files {
-		file_map[file] = true
-	}
-	return mark_used_with_test_files(a, tc, file_map, source_modules, true, true, false, true, unsafe { nil }, unsafe { nil }, false, decl_cache, false)
 }
 
 // mark_used_for_cache_without_generic_detection is the self-host cache variant for inputs
@@ -337,7 +317,6 @@ mut:
 	body_ids                     []int
 	body_modules                 []string
 	body_import_contexts         []int
-	body_in_cached_header        []bool // the declaration's file is a cached module header
 	cache_roots                  []string
 	cached_header_enum_str_roots []u32
 	marked_roots                 []string
@@ -349,10 +328,21 @@ mut:
 
 // build_markused_decl_scan indexes every top-level declaration. Its result is a
 // function of the AST, `tc.top_level_idx`, and the checker's file, module and
-// function-file tables only. A module cache build adds its roots with
-// markused_cache_roots.
-fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDeclScan {
+// function-file tables only.
+fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode bool, cache_modules map[string]bool) MarkusedDeclScan {
 	has_cached_headers := tc.file_modules.keys().any(it.ends_with('.vh'))
+	// A cached module's object calls into the modules it imports, which the program AST
+	// does not show. When such a module is compiled from source instead of cached (a
+	// module's own tests cache only builtin), its functions are roots too; otherwise the
+	// cached object, linked into a dynamically looked up dylib, calls a pruned function.
+	mut cached_header_imports := map[string]bool{}
+	if cache_mode && has_cached_headers {
+		for key, imported in tc.file_imports {
+			if key.all_before('\n').ends_with('.vh') {
+				cached_header_imports[imported] = true
+			}
+		}
+	}
 	mut result := MarkusedDeclScan{
 		fn_decls:                   map[string]FnDeclInfo{}
 		fn_decl_lists:              map[string][]FnDeclInfo{}
@@ -365,7 +355,6 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
 		body_ids:                   []int{cap: 8192}
 		body_modules:               []string{cap: 8192}
 		body_import_contexts:       []int{cap: 8192}
-		body_in_cached_header:      []bool{cap: 8192}
 		convergence_index_complete: true
 	}
 	result.import_contexts << map[string]string{}
@@ -465,7 +454,6 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
 				result.body_ids << node_idx
 				result.body_modules << fn_decl_module
 				result.body_import_contexts << fn_decl_import_context
-				result.body_in_cached_header << fn_decl_file.ends_with('.vh')
 			}
 			has_dot := node.value.index_u8(`.`) >= 0
 			can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
@@ -503,6 +491,17 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
 			if markused_fn_has_attribute(a, node_idx, 'markused') {
 				result.marked_roots << qname
 			}
+			// Cached headers retain bodies only when the warm pass must recreate
+			// generated specializations or closure support symbols. Root those bodies
+			// even though their ordinary caller can live entirely in another cached
+			// object and therefore be invisible to the program AST.
+			cached_header_body := fn_decl_file.ends_with('.vh') && !node.is_mut
+			cached_dependency_body := cached_header_imports[fn_decl_module]
+				&& !fn_decl_file.ends_with('.vh')
+			if cache_mode && node.kind == .fn_decl && node.generic_params().len == 0
+				&& (cache_modules[fn_decl_module] || cached_header_body || cached_dependency_body) {
+				result.cache_roots << qname
+			}
 			if qname != node.value {
 				add_fn_decl_info(mut result.fn_decls, mut result.fn_decl_lists, qname, info, true)
 				if can_suffix_match {
@@ -534,42 +533,6 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
 		}
 	}
 	return result
-}
-
-// markused_cache_roots returns, in declaration order, the functions that a module
-// cache build roots besides the program's own roots.
-fn markused_cache_roots(a &flat.FlatAst, tc &types.TypeChecker, scan &MarkusedDeclScan, cache_modules map[string]bool) []string {
-	// A cached module's object calls into the modules it imports, which the program AST
-	// does not show. When such a module is compiled from source instead of cached (a
-	// module's own tests cache only builtin), its functions are roots too; otherwise the
-	// cached object, linked into a dynamically looked up dylib, calls a pruned function.
-	mut cached_header_imports := map[string]bool{}
-	if tc.file_modules.keys().any(it.ends_with('.vh')) {
-		for key, imported in tc.file_imports {
-			if key.all_before('\n').ends_with('.vh') {
-				cached_header_imports[imported] = true
-			}
-		}
-	}
-	mut roots := []string{}
-	for k, node_idx in scan.body_ids {
-		node := unsafe { &a.nodes[node_idx] }
-		if node.kind != .fn_decl || node.generic_params().len > 0 {
-			continue
-		}
-		fn_decl_module := scan.body_modules[k]
-		in_cached_header := scan.body_in_cached_header[k]
-		// Cached headers retain bodies only when the warm pass must recreate
-		// generated specializations or closure support symbols. Root those bodies
-		// even though their ordinary caller can live entirely in another cached
-		// object and therefore be invisible to the program AST.
-		cached_header_body := in_cached_header && !node.is_mut
-		cached_dependency_body := cached_header_imports[fn_decl_module] && !in_cached_header
-		if cache_modules[fn_decl_module] || cached_header_body || cached_dependency_body {
-			roots << qualify_fn(fn_decl_module, node.value)
-		}
-	}
-	return roots
 }
 
 // MarkusedDeclCache lets a later reachability pass reuse the declaration scan
@@ -628,19 +591,10 @@ fn (cache &MarkusedDeclCache) matches(a &flat.FlatAst, tc &types.TypeChecker) bo
 }
 
 // markused_decl_scan returns the declaration indexes for this pass, reusing or
-// filling `decl_cache` when the caller supplied one. Only the roots of a module
-// cache build depend on the pass.
+// filling `decl_cache` when the caller supplied one.
 fn markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode bool, cache_modules map[string]bool, decl_cache &MarkusedDeclCache) MarkusedDeclScan {
-	mut scan := markused_shared_decl_scan(a, tc, decl_cache)
-	if cache_mode {
-		scan.cache_roots = markused_cache_roots(a, tc, &scan, cache_modules)
-	}
-	return scan
-}
-
-fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache &MarkusedDeclCache) MarkusedDeclScan {
-	if isnil(decl_cache) {
-		return build_markused_decl_scan(a, tc)
+	if isnil(decl_cache) || cache_mode || cache_modules.len > 0 {
+		return build_markused_decl_scan(a, tc, cache_mode, cache_modules)
 	}
 	mut cache := unsafe { decl_cache }
 	if cache.matches(a, tc) {
@@ -652,7 +606,7 @@ fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache 
 		cache.release()
 	}
 	scope := markused_worker_scope_begin(true)
-	cache.scan = build_markused_decl_scan(a, tc)
+	cache.scan = build_markused_decl_scan(a, tc, false, map[string]bool{})
 	cache.top_level = tc.top_level_idx.clone()
 	markused_worker_scope_leave(scope)
 	cache.scope = scope
@@ -796,6 +750,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		a:                     a
 		tc:                    tc
 		receiver_method_cache: &MarkusedMethodCache{}
+		call_return_cache:     &CallReturnTypeCache{}
 		local_walk_scratch:    &MarkusedLocalWalkScratch{}
 		decl_name_cache:       &DeclNameCache{}
 
@@ -1298,7 +1253,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 						symbol_keys << []i32{len: symbol + 1 - symbol_keys.len + 4096}
 					}
 					if symbol_keys[symbol] == 0 {
-						symbol_keys[symbol] = if info := fn_decls[tc.frozen_symbol_name(dependency)] {
+						symbol_keys[symbol] = if info := fn_decls[tc.symbol_name(dependency)] {
 							info.key_id + 1
 						} else {
 							i32(-1)
@@ -1577,7 +1532,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 						// What the loop below would skip first.
 						continue
 					}
-					calls << tc.frozen_symbol_name(dependency)
+					calls << tc.symbol_name(dependency)
 					call_keys << symbol_key
 					call_symbols << dependency
 				}
@@ -1591,7 +1546,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				}
 			} else {
 				for dependency in tc.direct_dependency_ids(node_key) {
-					calls << tc.frozen_symbol_name(dependency)
+					calls << tc.symbol_name(dependency)
 				}
 				calls << body.calls
 			}
@@ -3080,6 +3035,7 @@ struct CallCollector {
 	a                     &flat.FlatAst             = unsafe { nil }
 	tc                    &types.TypeChecker        = unsafe { nil }
 	receiver_method_cache &MarkusedMethodCache      = unsafe { nil }
+	call_return_cache     &CallReturnTypeCache      = unsafe { nil }
 	local_walk_scratch    &MarkusedLocalWalkScratch = unsafe { nil }
 	decl_name_cache       &DeclNameCache            = unsafe { nil }
 
@@ -3378,8 +3334,6 @@ fn test_file_module_name(a &flat.FlatAst, file_node flat.Node) string {
 fn is_test_harness_root_name(name string) bool {
 	return name.starts_with('test_')
 		|| name in ['testsuite_begin', 'testsuite_end', 'before_each', 'after_each']
-		|| name.starts_with('testsuite_begin__batch_file_')
-		|| name.starts_with('testsuite_end__batch_file_')
 }
 
 // is_trivial_literal_output_program reports whether the selected source consists
@@ -3799,7 +3753,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 				global_type := if field.value.starts_with('C.') {
 					tc.c_globals[field.value] or { *tc.parse_type(field.typ) }
 				} else {
-					tc.file_scope.lookup(global_name) or { *tc.parse_type(field.typ) }
+					tc.file_scope.lookup_id(flat.source_type_id(global_name)) or { *tc.parse_type(field.typ) }
 				}
 				if scan.type_needs_map_runtime(global_type, tc) {
 					scan.needs_map_runtime = true
@@ -5455,19 +5409,6 @@ fn (c &CallCollector) struct_decl_info_with_imports(name_id u32, cur_module stri
 	return none
 }
 
-// assoc_inits_generic_struct reports whether the `.assoc` node `id`, a struct init that
-// copies another value (`Foo[int]{...base, x: 1}`), makes an instance of a generic struct.
-// It does not spell its type as a struct init does: its checked type names it.
-fn (c &CallCollector) assoc_inits_generic_struct(id flat.NodeId, cur_module string, imports map[string]string) bool {
-	init_type := c.tc.resolve_type(id)
-	syntax := flat.source_type_syntax(init_type.source_type_id())
-	if !syntax.generic_app_valid() {
-		return false
-	}
-	return c.generic_type_base_is_known(syntax.generic_app_base(), cur_module, imports)
-		&& c.parsed_type_uses_concrete_generics(init_type, 0)
-}
-
 fn (c &CallCollector) generic_type_base_is_known(base_id u32, cur_module string, imports map[string]string) bool {
 	if base_id in c.generic_type_bases || base_id in c.tc.struct_generic_params || base_id in c.tc.sum_generic_params {
 		return true
@@ -6381,6 +6322,7 @@ fn (c &CallCollector) fork_with_tc(wtc &types.TypeChecker) CallCollector {
 		a:                     c.a
 		tc:                    wtc
 		receiver_method_cache: &MarkusedMethodCache{}
+		call_return_cache:     &CallReturnTypeCache{}
 		local_walk_scratch:    &MarkusedLocalWalkScratch{}
 		decl_name_cache:       &DeclNameCache{}
 
@@ -6488,10 +6430,6 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 		if detect_generics && !uses_generics && child.kind == .struct_init
 			&& c.generic_type_base_is_known(child.source_value_id(), cur_module, imports)
 			&& c.parsed_type_uses_concrete_generics(c.tc.resolve_type(child_id), 0) {
-			uses_generics = true
-		}
-		if detect_generics && !uses_generics && child.kind == .assoc
-			&& c.assoc_inits_generic_struct(child_id, cur_module, imports) {
 			uses_generics = true
 		}
 		match child.kind {
@@ -9573,7 +9511,72 @@ fn (c &CallCollector) top_level_index_elem_type_name(id flat.NodeId, cur_module 
 	return none
 }
 
+// CallReturnTypeCache memoizes top_level_call_return_type_name.
+@[heap]
+struct CallReturnTypeCache {
+mut:
+	// types maps a call node, a scope id and unwrap_optional_result to the
+	// call's return type.
+	types map[u64]u32
+	// scopes numbers each distinct module and set of local bindings, so the
+	// bindings are stored once per scope, not once per call.
+	scopes map[string]u32
+	// bases keeps every local type table whose address is part of a scope
+	// alive, so the address is never reused by another table.
+	bases           map[voidptr]bool
+	node_count      int
+	signature_count int
+}
+
+// top_level_call_return_type_name is the return type of a call, cached per call
+// and local scope: resolving a call resolves its receiver, which in a method
+// chain (`a.f(x).f(y).f(z)`) is the previous call, reached here along more than
+// one path, at a cost that would double with each link.
 fn (c &CallCollector) top_level_call_return_type_name(call_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings, unwrap_optional_result bool) u32 {
+	if isnil(c.call_return_cache) {
+		return c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
+			local_types, unwrap_optional_result)
+	}
+	mut cache := unsafe { &CallReturnTypeCache(c.call_return_cache) }
+	// A late body check may publish generated declarations, and a call that
+	// did not resolve before may resolve now: start again, as
+	// receiver_method_module does.
+	if cache.node_count != c.a.nodes.len || cache.signature_count != c.tc.fn_ret_types.len {
+		cache.types.clear()
+		cache.scopes.clear()
+		cache.bases.clear()
+		cache.node_count = c.a.nodes.len
+		cache.signature_count = c.tc.fn_ret_types.len
+	}
+	// The scope names every local value and type binding. Two scopes that
+	// list the same names in a different order only miss the cache.
+	mut scope := '${cur_module}|${voidptr(local_types.base)}'
+	for name, visible in local_values {
+		scope += '|${name}:${visible}'
+	}
+	scope += '|'
+	for name, id in local_types.ids {
+		scope += '|${name}=${id}'
+	}
+	scope_id := cache.scopes[scope] or {
+		fresh := u32(cache.scopes.len)
+		cache.scopes[scope] = fresh
+		if !isnil(local_types.base) {
+			cache.bases[voidptr(local_types.base)] = true
+		}
+		fresh
+	}
+	key := (u64(u32(int(call_id))) << 32) | (u64(scope_id) << 1) | u64(unwrap_optional_result)
+	if cached := cache.types[key] {
+		return cached
+	}
+	typ := c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
+		local_types, unwrap_optional_result)
+	cache.types[key] = typ
+	return typ
+}
+
+fn (c &CallCollector) top_level_call_return_type_name_uncached(call_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings, unwrap_optional_result bool) u32 {
 	call := c.a.node(call_id)
 	if call.kind != .call || call.children_count == 0 {
 		return u32(0)
@@ -10826,8 +10829,8 @@ fn (c &CallCollector) has_receiver_method(method string) bool {
 	// Use the same complete declaration index as checker receiver-method queries.
 	// Incomplete manually built views and the compatibility switch keep the scan.
 	return !c.tc.method_suffix_prescreen || c.tc.top_level_idx.len == 0
-		|| c.tc.has_receiver_method_suffix(method)
-		|| c.tc.has_receiver_method_suffix('@${method}')
+		|| method in c.tc.receiver_method_suffix_index
+		|| '@${method}' in c.tc.receiver_method_suffix_index
 }
 
 fn (c &CallCollector) receiver_type_name(base_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings) u32 {
@@ -11326,7 +11329,7 @@ fn (c &CallCollector) cached_c_name(name string) string {
 
 fn (c &CallCollector) value_type_name(name string, cur_module string, imports map[string]string) u32 {
 	for candidate in c.value_name_candidates(name, cur_module, imports) {
-		if typ := c.tc.file_scope.lookup(candidate) {
+		if typ := c.tc.file_scope.lookup_id(flat.source_type_id(candidate)) {
 			type_name_source_id_32 := resolve_type_name(typ)
 			if type_name_source_id_32 != 0 {
 				return type_name_source_id_32

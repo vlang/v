@@ -27,37 +27,6 @@ fn native_interface_manifest_input(closure &V3NativeInputClosure, path string) s
 	return ''
 }
 
-// A build asks its C compiler for the version once, and once for the native interfaces: the
-// preprocessor that validates them also lists what they include.
-fn assert_native_interface_closure_starts_the_compiler_once(a &flat.FlatAst, prefs &pref.Preferences, compiler string, inputs &cgen.CacheNativeInputs, root string) ! {
-	$if windows {
-		return
-	}
-	calls := os.join_path(root, 'calls')
-	wrapper := os.join_path(root, 'logged_cc')
-	os.write_file(wrapper, '#!/bin/sh\necho "$*" >> "${calls}"\nexec "${compiler}" "$@"\n')!
-	os.chmod(wrapper, 0o700)!
-	mut stats := CObjectCacheStats{}
-	identity := v3_c_compiler_identity(wrapper, mut stats)
-	assert identity.starts_with(wrapper + '\t')
-	assert v3_shared_c_compiler_identity_memo(wrapper, mut stats).starts_with(wrapper + '\t')
-	expected := v3_native_interface_closure(a, prefs, [], compiler, inputs)
-	closure := v3_native_interface_closure_cached(a, prefs, [], wrapper, inputs, '', mut stats)
-	assert closure.unassignable == ''
-	assert closure.inputs == expected.inputs
-	path, version := c_object_compiler_identity(wrapper, mut stats)
-	assert path == wrapper
-	assert version.starts_with(stats.compiler_answers[wrapper].output)
-	started := os.read_lines(calls)!
-	assert started.len == 2, started.str()
-	assert started[0] == '--version'
-	assert started[1].contains(' -E '), started[1]
-	// The answers belong to one build: the next one asks again.
-	mut next := CObjectCacheStats{}
-	assert v3_c_compiler_identity(wrapper, mut next) == identity
-	assert os.read_lines(calls)!.len == 3
-}
-
 fn test_native_interface_contract_requires_known_paths_and_complete_manifest() ! {
 	compiler := native_interface_test_compiler() or { return }
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_contract_${os.getpid()}')
@@ -90,7 +59,6 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 		assert os.is_file(input), input
 	}
 	assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).inputs == closure.inputs
-	assert_native_interface_closure_starts_the_compiler_once(&a, &prefs, compiler, &inputs, root)!
 	configuration_names := ['MBEDTLS_CONFIG_FILE', 'MBEDTLS_USER_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_CONFIG', 'MBEDTLS_PSA_CRYPTO_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_USER_CONFIG_FILE']
@@ -257,21 +225,6 @@ fn test_tinycc_interface_contract_pin_rejects_bundle_edits() ! {
 	assert !v3_pinned_web_native_interfaces(root)
 	os.rm(os.join_path(helper_dir, 'mbedtls_helpers.h'))!
 	assert !v3_pinned_web_native_interfaces(root)
-	os.cp(os.join_path(@VEXEROOT, 'vlib', 'net', 'mbedtls', 'mbedtls_helpers.h'), os.join_path(helper_dir,
-		'mbedtls_helpers.h'))!
-	// The digests that a record in a cache directory keeps follow the edits too.
-	cache_dir := os.join_path(root, 'digest_cache')
-	mut digests := map[string]string{}
-	assert v3_pinned_web_native_interfaces_digests_cached(root, mut digests, cache_dir)
-	mut recorded := map[string]string{}
-	assert v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
-	assert recorded == digests
-	header := os.join_path(headers, 'mbedtls', 'aes.h')
-	original := os.read_file(header)!
-	os.write_file(header, original + '\n#define LATER __DATE__\n')!
-	assert !v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
-	os.write_file(header, original)!
-	assert v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
 }
 
 // A module cache manifest must reuse the compiler's native bundled TinyCC
@@ -310,4 +263,62 @@ fn test_bundled_tinycc_native_manifest_uses_resource_headers() ! {
 			assert closure.inputs['__v3_c_flags__'].any(os.real_path(it) == sdk_mman), closure.inputs['__v3_c_flags__'].str()
 		}
 	}
+}
+
+fn test_compiler_native_interface_contract_covers_only_audited_headers() ! {
+	assert v3_pinned_compiler_native_interfaces(@VEXEROOT)
+	for relative, _ in v3_compiler_native_interfaces {
+		assert v3_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, ...relative.split('/'))),
+			@VEXEROOT), relative
+	}
+	assert !v3_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, 'vlib', 'v', 'gen',
+		'c', 'int128_helpers.h')), @VEXEROOT)
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'compiler_interfaces_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	for relative, _ in v3_compiler_native_interfaces {
+		target := os.join_path(root, ...relative.split('/'))
+		os.mkdir_all(os.dir(target))!
+		os.cp(os.join_path(@VEXEROOT, ...relative.split('/')), target)!
+	}
+	assert v3_pinned_compiler_native_interfaces(root)
+	// A header from another tree is not part of the contract of this one.
+	assert !v3_compiler_native_interface(os.real_path(os.join_path(root, 'vlib', 'v', 'pthread_helper.h')),
+		@VEXEROOT)
+	poll := os.join_path(root, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h')
+	os.write_file(poll, os.read_file(poll)! + '\n#define LATER __TIME__\n')!
+	assert !v3_pinned_compiler_native_interfaces(root)
+	os.rm(poll)!
+	assert !v3_pinned_compiler_native_interfaces(root)
+}
+
+fn test_compiler_native_interfaces_keep_the_module_cache() ! {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'compiler_interface_closure_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'v', 'workers'))!
+	defer { os.rmdir_all(root) or {} }
+	header := os.join_path(root, 'vlib', 'v', 'pthread_helper.h')
+	os.cp(os.join_path(@VEXEROOT, 'vlib', 'v', 'pthread_helper.h'), header)!
+	mut a := flat.FlatAst.new()
+	a.add_val(.file, os.join_path(root, 'vlib', 'v', 'workers', 'thread_nix.c.v'))
+	a.add_val(.module_decl, 'workers')
+	a.add_node(flat.Node{ kind: .directive, value: 'include', typ: flat.source_type_id('"${header}"') })
+	inputs := cgen.CacheNativeInputs{
+		module_inputs: {
+			'workers': [os.real_path(header)]
+		}
+		native_paths:  {
+			os.real_path(header): true
+		}
+	}
+	prefs := pref.Preferences{ vroot: root, target: pref.host_target() }
+	if compiler := os.find_abs_path_of_executable('clang') {
+		closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+		assert closure.unassignable == ''
+		assert os.real_path(header) in closure.inputs['__v3_c_flags__']
+	}
+	// TinyCC cannot diagnose date/time macros: an edited header keeps the fallback
+	// before any native tool runs.
+	os.write_file(header, os.read_file(header)! + '\n#define LATER __DATE__\n')!
+	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	assert v3_native_interface_closure(&a, &prefs, [], tcc, &inputs).unassignable != ''
 }

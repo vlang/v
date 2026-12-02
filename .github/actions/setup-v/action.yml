@@ -1,5 +1,5 @@
 name: 'Setup V'
-description: 'Reuse an optimized V compiler or build V locally without changing test flags'
+description: 'Reuse or build an optimized V compiler without changing test flags'
 
 inputs:
   working-directory:
@@ -11,15 +11,9 @@ inputs:
     required: false
     default: '-j4'
   use-prebuilt:
-    description: >-
-      Reuse an optimized compiler for this exact commit and platform. In CI master
-      runs it is the only way to get one: only the jobs that build it pass false.
+    description: 'Reuse an optimized compiler for this exact commit and platform'
     required: false
     default: 'true'
-  bootstrap-fallback:
-    description: 'On Unix, stop after two bootstrap stages when a prebuilt compiler is unavailable'
-    required: false
-    default: 'false'
   symlink:
     description: 'Run ./v symlink after building V'
     required: false
@@ -53,7 +47,6 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         USE_PREBUILT: ${{ inputs.use-prebuilt }}
-        BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback }}
         RUN_DOCTOR: ${{ inputs.doctor }}
         RUN_SYMLINK: ${{ inputs.symlink }}
         RUN_VERSION: ${{ inputs.version }}
@@ -73,7 +66,6 @@ runs:
         validate_bool_input doctor "$RUN_DOCTOR"
         validate_bool_input version "$RUN_VERSION"
         validate_bool_input use-prebuilt "$USE_PREBUILT"
-        validate_bool_input bootstrap-fallback "$BOOTSTRAP_FALLBACK"
 
         platform=$(sh "$GITHUB_ACTION_PATH/../../workflows/prepare_v.sh" --platform)
         sha=$(git rev-parse 'HEAD^{commit}')
@@ -85,13 +77,14 @@ runs:
         echo "sha=$sha" >> "$GITHUB_OUTPUT"
         echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
-    # The first jobs of a CI master run build the compiler of each platform, and the other jobs
-    # wait for them. Reusable workflows share this run's artifacts without a cross-repository
-    # token. Outside CI master, as in pull request workflows, a job builds its own compiler.
+    # Platform producers run independently in CI master. Reusable workflows
+    # share this run's available artifacts without a cross-repository token;
+    # missing artifacts fall back to a local optimized compiler build.
     - name: Download the bootstrapped compiler
       id: artifact
       if: inputs.use-prebuilt == 'true' && steps.compiler.outputs.platform != '' && (github.workflow == 'CI master' || github.workflow == 'CI master portability') && steps.compiler.outputs.sha == github.sha
       # A downstream-only rerun can outlive artifact cleanup or retention.
+      # Missing artifacts fall back to an optimized local build.
       continue-on-error: true
       uses: actions/download-artifact@v8
       with:
@@ -108,25 +101,8 @@ runs:
         ARTIFACT_DIRECTORY: ${{ steps.compiler.outputs.directory }}
         COMPILER_SHA: ${{ steps.compiler.outputs.sha }}
         COMPILER_PLATFORM: ${{ steps.compiler.outputs.platform }}
-        RUN_SHA: ${{ github.sha }}
-        # A job of CI master never builds V: it uses the compiler that the first job built.
-        PREBUILT_REQUIRED: ${{ inputs.use-prebuilt == 'true' && (github.workflow == 'CI master' || github.workflow == 'CI master portability') }}
       run: |
         set -euo pipefail
-        if [ "$PREBUILT_REQUIRED" = true ]; then
-          reason=
-          if [ -z "$COMPILER_PLATFORM" ]; then
-            reason="this runner ($(uname -sm)) has no platform with a prebuilt compiler"
-          elif [ "$COMPILER_SHA" != "$RUN_SHA" ]; then
-            reason="the checkout is at $COMPILER_SHA, not at the commit of the run, $RUN_SHA"
-          elif [ "$DOWNLOAD_OUTCOME" != success ]; then
-            reason="there is no artifact vprod-$COMPILER_PLATFORM-$RUN_SHA: did the job that builds it fail, or does this job not wait for it?"
-          fi
-          if [ -n "$reason" ]; then
-            echo "::error::CI master jobs use the compiler that the first job of the run built, and do not build V: $reason"
-            exit 1
-          fi
-        fi
         prebuilt=
         candidate="$ARTIFACT_DIRECTORY/$COMPILER_SHA-$COMPILER_PLATFORM"
         if [ "$DOWNLOAD_OUTCOME" = failure ] && [ -n "$(find "$ARTIFACT_DIRECTORY" -mindepth 1 -print -quit)" ]; then
@@ -145,7 +121,7 @@ runs:
         fi
         echo "path=$prebuilt" >> "$GITHUB_OUTPUT"
 
-    - name: Prepare V (Unix)
+    - name: Prepare optimized V (Unix)
       if: runner.os != 'Windows'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
@@ -153,7 +129,6 @@ runs:
         MAKE_ARGS: ${{ inputs.make-args }}
         V_CI_PREBUILT: ${{ steps.binary.outputs.path }}
         V_CI_SOURCE_BUILD: ${{ steps.binary.outputs.path == '' && '1' || '0' }}
-        V_CI_BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback == 'true' && '1' || '0' }}
         RUN_DOCTOR: ${{ inputs.doctor }}
         RUN_SYMLINK: ${{ inputs.symlink }}
         RUN_VERSION: ${{ inputs.version }}
