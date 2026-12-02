@@ -3,6 +3,7 @@ module driver
 import os
 import v.ansi
 import v.flat
+import v.transform
 import v.types
 
 // instance_check_child_env marks a compiler process that a build started to
@@ -23,9 +24,10 @@ const instance_check_report_marker = '\x1ev3 instance check report\x1e'
 // types of an instance lack, and the arrays and maps it reads as ones with
 // other elements, which a check reports too.
 struct ProgramInstanceCheck {
-	pid     int         = -1
-	output  i32         = -1           // the read end of what the child prints
-	process &os.Process = unsafe { nil } // the child, when it is a compiler process (no fork)
+	pid                    int         = -1
+	output                 i32         = -1           // the read end of what the child prints
+	process                &os.Process = unsafe { nil } // the child, when it is a compiler process (no fork)
+	specialization_profile bool
 }
 
 // is_instance_check_child reports whether this compiler process only checks the
@@ -41,7 +43,7 @@ fn is_instance_check_child() bool {
 // rebuilds both for itself. It parses and checks the program as the build did
 // and stops where the build starts the check (run_program_instance_check_child).
 // What it prints waits in a pipe until the build asks for it (finish).
-fn start_program_instance_check_process(args []string, library_instances bool) ProgramInstanceCheck {
+fn start_program_instance_check_process(args []string, library_instances bool, verbose bool) ProgramInstanceCheck {
 	executable := os.executable()
 	if executable == '' {
 		return ProgramInstanceCheck{}
@@ -72,7 +74,8 @@ fn start_program_instance_check_process(args []string, library_instances bool) P
 		return ProgramInstanceCheck{}
 	}
 	return ProgramInstanceCheck{
-		process: process
+		process:                process
+		specialization_profile: verbose
 	}
 }
 
@@ -86,11 +89,21 @@ fn (check ProgramInstanceCheck) finish_process() int {
 	code := process.code
 	process.close()
 	start := output.last_index(instance_check_report_marker) or { return -1 }
-	if code != 1 {
-		return if code == 0 { 0 } else { -1 }
+	if code == 1 {
+		eprint(output[start + instance_check_report_marker.len..].trim_left('\r\n'))
+		return 1
 	}
-	eprint(output[start + instance_check_report_marker.len..].trim_left('\r\n'))
-	return 1
+	if code != 0 {
+		return -1
+	}
+	if check.specialization_profile {
+		for line in output[start + instance_check_report_marker.len..].split_into_lines() {
+			if line.starts_with('${transform.specialization_profile_prefix} [diagnostic child] ') {
+				eprintln(line)
+			}
+		}
+	}
+	return 0
 }
 
 // run_program_instance_check_child is what a compiler process started by
@@ -103,6 +116,7 @@ fn run_program_instance_check_child(mut a flat.FlatAst, mut tc types.TypeChecker
 	flush_stderr()
 	println(instance_check_report_marker)
 	flush_stdout()
+	tc.specialization_diagnostic_child = true
 	check_concrete_generic_bodies_of_check(mut a, mut tc, os.getenv(instance_check_library_env) == '1')
 	code := if tc.errors.len > 0 { 1 } else { 0 }
 	if code == 1 {

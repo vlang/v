@@ -611,6 +611,7 @@ mut:
 	generic_specialization_args_log    []SpecializationArgsKey
 	generic_specialization_args_parent &SpecializationArgsBindings = unsafe { nil }
 	generic_fn_specs_in_progress       GenericFnSpecBoolMap
+	specialization_profile             &SpecializationProfile = unsafe { nil }
 	library_bodies                     LibraryBodies // which library instances a check clones without their bodies
 	generic_fn_spec_nodes              GenericFnSpecNodeMap
 	monomorph_cache_specs              GenericFnSpecCacheSpecMap
@@ -2808,6 +2809,17 @@ fn (t &Transformer) only_collects_diagnostics() bool {
 pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, parallel bool, stage_scope voidptr, cached_specs []MonomorphCacheSpec, after_transform bool) (map[string]bool, []string, []MonomorphCacheSpec) {
 	debug_started := time.ticks()
 	mut t := new_transformer(mut a, tc, used_fns)
+	if !isnil(tc) && tc.verbose {
+		t.specialization_profile = &SpecializationProfile{
+			phase: if tc.specialization_diagnostic_child {
+				'diagnostic child'
+			} else if tc.check_concrete_generic_bodies || tc.checker_fixture_mode {
+				'check'
+			} else {
+				'build'
+			}
+		}
+	}
 	// This transformer scans its declarations many times; keep the appended ones.
 	t.appended_decls_kept = true
 	// Checker fixtures fully re-check every specialized body
@@ -2927,6 +2939,7 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	}
 	t.report_alloc_warnings()
 	t.report_unevaluated_comptime_ifs()
+	t.specialization_profile.report()
 	return t.used_fns, t.monomorph_errors, final_specs
 }
 
@@ -7788,7 +7801,9 @@ fn (mut t Transformer) transform_late_candidate(ci int, mut candidates []LateFnC
 	t.cur_module = candidates[ci].module
 	log_start := t.used_fns_log.len
 	node_count_before := t.a.nodes.len
+	started := t.specialization_profile.start()
 	t.transform_fn_body(idx)
+	t.specialization_profile.record(.late_body_lowering, started)
 	if idx < t.lowered_fn_bodies.len {
 		t.lowered_fn_bodies[idx] = true
 	}
