@@ -394,7 +394,8 @@ def check_sanitizer_shards(workflow):
     msan_condition = "${{ matrix.name == 'memory-clang' }}"
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
     msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
-    routed_command(lane, msan_tests, msan_condition)
+    test_step = script_step(lane, msan_tests)
+    require(field(test_step, "if", 8) == msan_condition, "MSan library test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
     require(field(lane, "V_CI_PREBUILT_CACHE_WARMUP", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "skip the plain module warmup before compiling the MSan library tests")
@@ -464,6 +465,25 @@ def check_sanitizer_shards(workflow):
             "prepare only the instrumented libraries that need rebuilding")
     require(lane.index(restore) < lane.index(libpq_source) < lane.index(sources) < lane.index(build_libraries) < lane.index(select)
             < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
+    native_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer tests\n"))
+    native_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer tests\n"))
+    native_key = "msan-native-objects-v1-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-shard-${{ matrix.shard }}-"
+    native_cache = "${{ runner.temp }}/msan-test-cache"
+    require(field(test_step, "V3CACHE", 10) == native_cache and field(test_step, "id", 8) == "msan_library_tests",
+            "place the MSan test cache under runner.temp")
+    require(field(native_restore, "path", 10) == f"&msan_native_object_path {native_cache}/v3_thirdparty_objs/*_o_*.o"
+            and field(native_save, "path", 10) == "*msan_native_object_path",
+            "cache content-addressed C objects only")
+    require(field(native_restore, "id", 8) == "msan_native_objects"
+            and field(native_restore, "key", 10) == f"&msan_native_object_key {native_key}" + "${{ github.sha }}"
+            and field(native_restore, "restore-keys", 10) == native_key
+            and field(native_save, "key", 10) == "*msan_native_object_key",
+            "reuse objects for the same MSan shard and toolchain")
+    require(field(native_restore, "if", 8) == msan_condition
+            and field(native_save, "if", 8)
+            == "${{ matrix.name == 'memory-clang' && steps.msan_native_objects.outputs.cache-hit != 'true' && steps.msan_library_tests.outputs.native-objects-changed == 'true' }}"
+            and lane.index(save) < lane.index(native_restore) < lane.index(test_step) < lane.index(native_save),
+            "save updated native objects after the MSan library tests")
     schedule = (ROOT / makefile).read_text()
     require("all: sqlite libpq freetype\n" in schedule, "start the independent libraries together")
     for library in ("sqlite", "libpq", "freetype"):
@@ -688,6 +708,39 @@ def check_msan_example_filters():
             "a path with a comma must use the complete build")
 
 
+def check_msan_native_objects(workflow):
+    lane = job(workflow, "sanitize-linux")
+    step = script_step(lane, 'native_objects="$V3CACHE/v3_thirdparty_objs"')
+    source = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan native objects ") as temp:
+        root = Path(temp)
+        compiler = root / "v"
+        compiler.write_text('''#!/bin/bash
+set -euo pipefail
+[ "$GITHUB_JOB" = sanitize-memory-clang ]
+[ "$*" = '-cflags -fsanitize=memory -silent test-self -msan-compiler vlib' ]
+objects="$V3CACHE/v3_thirdparty_objs"
+touch "$objects/request_example.manifest" "$objects/atomic_abc_def.o"
+if [ -n "$NEW_OBJECT" ]; then
+    touch "$objects/$NEW_OBJECT"
+fi
+exit "$TEST_EXIT"
+''')
+        compiler.chmod(0o755)
+        output = root / "output"
+        env = dict(os.environ, GITHUB_OUTPUT=str(output), V3CACHE=str(root / "cache"),
+                   SANITIZER_GITHUB_JOB="sanitize-memory-clang")
+        for name, status, changed in (("example_o_abc.o", 0, True), ("", 0, False),
+                                      ("example_o_def.o", 1, False)):
+            output.write_text("")
+            run = subprocess.run(["bash", "-eo", "pipefail", "-c", source], cwd=root,
+                                 env=dict(env, NEW_OBJECT=name, TEST_EXIT=str(status)),
+                                 capture_output=True, text=True)
+            require(run.returncode == status, f"MSan test exit status changed: {run.stderr}")
+            require(output.read_text() == ("native-objects-changed=true\n" if changed else ""),
+                    "only a successful test run with changed C objects needs a cache update")
+
+
 def check_msan_compiler(workflow):
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
@@ -801,6 +854,7 @@ if __name__ == "__main__":
     check_instrumented_compiler_install()
     check_msan_apt_cache()
     check_msan_library_reuse(sanitized)
+    check_msan_native_objects(sanitized)
     check_msan_example_filters()
     check_msan_compiler(sanitized)
     check_riscv((ROOT / ".github/workflows/riscv64_linux_ci.yml").read_text())

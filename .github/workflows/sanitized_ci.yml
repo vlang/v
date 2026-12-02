@@ -260,9 +260,40 @@ jobs:
       - name: Build examples (V compiled with -fsanitize=address)
         if: ${{ matrix.name == 'address-clang' || (matrix.name == 'address-gcc' && matrix.shard == 0) }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -silent build-examples
+      - name: Restore native C objects for MemorySanitizer tests
+        if: ${{ matrix.name == 'memory-clang' }}
+        id: msan_native_objects
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          # V checks current inputs before reusing these objects. Keep dependency manifests local.
+          path: &msan_native_object_path ${{ runner.temp }}/msan-test-cache/v3_thirdparty_objs/*_o_*.o
+          key: &msan_native_object_key msan-native-objects-v1-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-shard-${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: msan-native-objects-v1-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-shard-${{ matrix.shard }}-
       - name: Self tests (-fsanitize=memory)
         if: ${{ matrix.name == 'memory-clang' }}
-        run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib
+        id: msan_library_tests
+        shell: bash
+        env:
+          V3CACHE: ${{ runner.temp }}/msan-test-cache
+        run: |
+          native_objects="$V3CACHE/v3_thirdparty_objs"
+          mkdir -p "$native_objects"
+          object_list_digest() {
+            find "$native_objects" -maxdepth 1 -type f -name '*_o_*.o' -print0 | LC_ALL=C sort -z | sha256sum
+          }
+          previous=$(object_list_digest)
+          GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib
+          if [ "$previous" != "$(object_list_digest)" ]; then
+            echo 'native-objects-changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save new native C objects from MemorySanitizer tests
+        if: ${{ matrix.name == 'memory-clang' && steps.msan_native_objects.outputs.cache-hit != 'true' && steps.msan_library_tests.outputs.native-objects-changed == 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *msan_native_object_path
+          key: *msan_native_object_key
 
   # A build of an instrumented compiler takes 7 to 10 minutes, as long as some shards need for
   # their tests. One job for each suite builds it for all of its jobs, which never build V.
