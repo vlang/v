@@ -1,0 +1,74 @@
+name: Native dependency scan fixture replay
+on:
+  pull_request:
+    paths:
+      - 'vlib/v/compiler_tests/secure_command_test.v'
+      - '.github/workflows/native_dependency_scan_fixture_replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    env:
+      VJOBS: '4'
+      CC_ROLE: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build V
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Original fixture negative and candidate native validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=vlib/v/compiler_tests/secure_command_test.v
+          test "$(git hash-object "$path")" = d8d2dbf3002d08145fbc46ac8174b371922e10b8
+          mkdir -p "$RUNNER_TEMP/native-fixture-cc" "$RUNNER_TEMP/native-fixture-logs"
+          ln -s "$(command -v "$CC_ROLE")" "$RUNNER_TEMP/native-fixture-cc/cc"
+          export PATH="$RUNNER_TEMP/native-fixture-cc:$PATH"
+          cc --version
+          ./v version
+          logs="$RUNNER_TEMP/native-fixture-logs"
+          cp "$path" "$logs/candidate.v"
+          trap 'cp "$logs/candidate.v" "$path"' EXIT
+          git show 99348ab8b6eed21686ccc8d85697a8369a748dd4:"$path" > "$path"
+          test "$(git hash-object "$path")" = 24a229a368169465864667359b99051e2d4c2545
+          # Settle fixture metadata only; preserve the original assertions.
+          python3 - "$path" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+          needle = "\tos.setenv('V3_CACHE_TRACE', '1', true)\n\tfirst_out :="
+          assert source.count(needle) == 3
+          source = source.replace("import rand\n", "import rand\nimport time\n", 1)
+          source = source.replace(needle, "\ttime.sleep(4 * time.second)\n" + needle)
+          path.write_text(source)
+          PY
+          set +e
+          ./v -cc "$CC_ROLE" -stats -run-only 'test_c_object_cache_bypasses_failed_dependency_scan,test_c_object_cache_falls_back_when_dependency_marker_is_missing,test_c_object_cache_detects_input_change_during_compile' "$path" > "$logs/baseline.log" 2>&1
+          result=$?
+          set -e
+          cat "$logs/baseline.log"
+          test "$result" = 1
+          grep -F 'fn test_c_object_cache_bypasses_failed_dependency_scan' "$logs/baseline.log"
+          grep -F 'fn test_c_object_cache_falls_back_when_dependency_marker_is_missing' "$logs/baseline.log"
+          grep -F 'fn test_c_object_cache_detects_input_change_during_compile' "$logs/baseline.log"
+          cp "$logs/candidate.v" "$path"
+          test "$(git hash-object "$path")" = d8d2dbf3002d08145fbc46ac8174b371922e10b8
+          ./v fmt -verify "$path"
+          ./v -cc "$CC_ROLE" -stats "$path" 2>&1 | tee "$logs/candidate.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-fixture-${{ matrix.cc }}
+          path: ${{ runner.temp }}/native-fixture-logs
