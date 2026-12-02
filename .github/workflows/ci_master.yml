@@ -81,8 +81,8 @@ jobs:
           VJOBS: '3'
         with:
           use-prebuilt: 'false'
-          # The production build immediately replaces the bootstrap compiler.
-          make-args: '-j4 BOOTSTRAP_STAGES=2'
+          # Build the module cache with the production compiler after it replaces the bootstrap.
+          make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'
           symlink: 'false'
       - name: Check the optimized compiler
         if: inputs.portability
