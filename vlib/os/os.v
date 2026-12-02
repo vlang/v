@@ -1043,6 +1043,10 @@ pub:
 // WalkDirPending is a path that walk_dir still has to visit.
 struct WalkDirPending {
 	path string
+	// name is the name its directory listed it under, which the siblings are sorted by. It can
+	// differ from the last part of `path`: joining a name into a path rewrites a `\` in it to `/`
+	// on systems other than Windows.
+	name string
 	// listed says that `typ` is what the listing of its directory said the entry is, so that
 	// the entry is not looked up. It is false for the root of a walk, and for every entry
 	// where a listing gives names alone, which is every system but Windows.
@@ -1081,6 +1085,9 @@ pub type WalkDirFn = fn (path string, entry WalkDirEntry) WalkDirAction
 // also one that leads nowhere. An entry that was listed as a file or as a link is not entered
 // when it has been replaced by a directory before the walk reaches it, and a directory that is
 // replaced by a link once it was reported is not entered. `root` itself is looked up by name.
+// A directory is opened under its name with a separator after it, as `os.walk` opens it, so a
+// space at the end of its name stays a part of it. A dot at the end does not: Windows reads
+// `x.` there as `x`, so such a directory is listed as the entry `x` beside it, as in `os.walk`.
 //
 // Like walk, walk_dir iterates rather than recurses, so tree depth costs no stack.
 //
@@ -1166,6 +1173,7 @@ pub fn walk_dir(root string, cb WalkDirFn) ! {
 			for name in names {
 				children << WalkDirPending{
 					path: join_path_single(cpath, name)
+					name: name
 				}
 			}
 		}
@@ -1178,8 +1186,8 @@ pub fn walk_dir(root string, cb WalkDirFn) ! {
 			continue
 		}
 		// Sorted so the visit order is lexical rather than whatever order the
-		// filesystem happened to hand back. The paths differ in the name alone.
-		children.sort(a.path < b.path)
+		// filesystem happened to hand back.
+		children.sort(a.name < b.name)
 		for i := children.len - 1; i >= 0; i-- {
 			pending << children[i]
 		}

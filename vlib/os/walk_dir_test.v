@@ -336,3 +336,26 @@ fn test_walk_dir_handles_a_deep_tree() {
 	}
 	os.rmdir_all(cur) or {}
 }
+
+// Siblings are visited in the lexical order of their names. Outside Windows a name may hold a
+// `\`, which joining it into a path rewrites to `/`, so their paths sort in another order: the
+// directory `a0` and what is in it come before the file `a\b` all the same.
+fn test_walk_dir_sorts_siblings_by_their_names() {
+	$if !windows {
+		root := os.join_path_single(tfolder, 'by_name')
+		os.mkdir_all(os.join_path_single(root, 'a0')) or { panic(err) }
+		defer {
+			// rmdir_all joins the names it lists into paths too, so it can not remove `a\b`.
+			os.rm(root + '/a\\b') or {}
+			os.rmdir_all(root) or {}
+		}
+		os.write_file(os.join_path_single(root, 'a-'), 'x') or { panic(err) }
+		os.write_file(os.join_path(root, 'a0', 'in_a0'), 'x') or { panic(err) }
+		os.write_file(root + '/a\\b', 'x') or { panic(err) }
+		assert os.ls(root)!.sorted() == ['a-', 'a0', 'a\\b']
+		mut c := Collector{}
+		walk_root(mut c, root)
+		// The entry `a\b` is looked up under the path that joining gave it, which does not exist.
+		assert c.visits == ['by_name', 'by_name/a-', 'by_name/a0', 'by_name/a0/in_a0', 'by_name/a/b'], 'visits = ${c.visits}'
+	}
+}

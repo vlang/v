@@ -65,6 +65,9 @@ fn test_walk_ext_returns_the_files_below_a_folder() {
 		'file.txt', 'link', 'sub\\in_sub.txt']
 	assert walk_ext_test_names(walk_ext(folder, '.md'), prefix) == ['deep\\deeper\\z.md']
 	assert walk_ext(folder, '.nothing') == []
+	// The ending is matched against the name, never against the path that leads to it.
+	assert walk_ext(folder, '\\file.txt') == []
+	assert walk_ext(folder, 'sub\\in_sub.txt') == []
 	// A directory is never an entry, also when its name ends as asked for.
 	assert walk_ext_test_names(walk_ext(folder, 'deeper'), prefix) == []
 	assert walk_ext_test_names(walk_ext(folder, 'ink'), prefix) == ['link']
@@ -121,7 +124,7 @@ fn test_walk_ext_returns_for_every_spelling_of_the_root_what_the_walk_by_name_re
 		} else if i == 0 {
 			chdir(dir(folder))!
 		}
-		for ext in ['', '.txt', '.md'] {
+		for ext in ['', '.txt', '.md', '\\in_sub.txt', 'sub\\in_sub.txt'] {
 			for hidden in [false, true] {
 				mut by_name := []string{}
 				impl_walk_ext(root, ext, mut by_name, hidden: hidden)
@@ -167,11 +170,14 @@ struct WalkDirSeen {
 mut:
 	lines []string
 	// When `at` is reported, `swap_from` is replaced: by a junction to `swap_to` when that is
-	// set, and by a folder with a file `born.txt` in it otherwise.
+	// set, by a file when `swap_to` is `<file>`, by nothing when it is `<gone>`, and by a folder
+	// with a file `born.txt` in it otherwise.
 	at        string
 	swap_from string
 	swap_to   string
 	stop_on   string
+	// msgs holds the message of every error reported, in order.
+	msgs []string
 }
 
 fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
@@ -181,6 +187,7 @@ fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
 	}
 	if err := entry.err {
 		line += ' err:${err.code()}'
+		s.msgs << err.msg()
 	}
 	s.lines << line
 	if s.at != '' && path == s.at {
@@ -191,7 +198,10 @@ fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
 		} else {
 			rm(s.swap_from) or { panic(err) }
 		}
-		if s.swap_to != '' {
+		if s.swap_to == '<gone>' {
+		} else if s.swap_to == '<file>' {
+			write_file(s.swap_from, 'x') or { panic(err) }
+		} else if s.swap_to != '' {
 			walk_ext_test_junction(s.swap_from, s.swap_to)
 		} else {
 			mkdir(s.swap_from) or { panic(err) }
@@ -349,6 +359,11 @@ fn test_walk_dir_reports_a_directory_it_can_not_list() {
 	assert reports[0] == 'deep directory dir:true'
 	assert reports[1].starts_with('deep directory dir:true err:'), reports[1]
 	assert !reports[1].ends_with('err:0'), reports[1]
+	// The reason is the one `ls` gives, as before.
+	mut ls_msg := ''
+	ls(locked) or { ls_msg = err.msg() }
+	assert ls_msg != ''
+	assert seen.msgs == [ls_msg]
 	assert 'file.txt regular dir:false' in lines
 	mut stopped := WalkDirSeen{
 		stop_on: ' err:'
@@ -356,4 +371,70 @@ fn test_walk_dir_reports_a_directory_it_can_not_list() {
 	stopped_lines := walk_dir_test_lines(folder, prefix, mut stopped)
 	assert stopped_lines.last().starts_with('deep directory dir:true err:')
 	assert 'file.txt regular dir:false' !in stopped_lines
+}
+
+// A reported directory that is removed, or replaced by a file, before walk_dir lists it is
+// reported a second time, with the reason, as before; it is not taken for an empty directory.
+fn test_walk_dir_reports_a_directory_that_went_away_a_second_time() {
+	folder := walk_ext_test_tree('walk_dir_gone')!
+	defer {
+		walk_ext_test_tree_remove(folder)
+	}
+	prefix := folder + '\\'
+	for swap_to in ['<gone>', '<file>'] {
+		mut seen := WalkDirSeen{
+			at:        prefix + 'empty'
+			swap_from: prefix + 'empty'
+			swap_to:   swap_to
+		}
+		lines := walk_dir_test_lines(folder, prefix, mut seen)
+		reports := lines.filter(it.starts_with('empty'))
+		assert reports.len == 2, '${swap_to}: ${reports}'
+		assert reports[0] == 'empty directory dir:true', swap_to
+		assert reports[1].starts_with('empty directory dir:true err:'), '${swap_to}: ${reports}'
+		assert !reports[1].ends_with('err:0'), '${swap_to}: ${reports}'
+		assert 'file.txt regular dir:false' in lines, swap_to
+		rm(prefix + 'empty') or {}
+		mkdir(prefix + 'empty')!
+	}
+}
+
+// An empty directory is reported once, with no error, also when its name ends in a space and
+// a file has the name without the space beside it. A walk that looked for it by its name would
+// find that file, or nothing, and report a directory that can not be listed.
+fn test_walk_dir_reports_an_empty_directory_whose_name_ends_in_a_space_once() {
+	root := join_path(vtmp_dir(), 'walk_dir_space_${getpid()}')
+	extended := r'\\?\' + root
+	exec(['cmd', '/c', 'rmdir', '/s', '/q', extended])
+	mkdir_all(root)!
+	defer {
+		exec(['cmd', '/c', 'rmdir', '/s', '/q', extended])
+	}
+	for name in ['lone ', 'twin '] {
+		assert exec(['cmd', '/c', 'mkdir', extended + '\\' + name]).exit_code == 0
+	}
+	write_file(join_path_single(root, 'twin'), 'x')!
+	mut seen := WalkDirSeen{}
+	assert walk_dir_test_lines(root, root + '\\', mut seen) == [
+		'${root} directory dir:true',
+		'lone  directory dir:true',
+		'twin regular dir:false',
+		'twin  directory dir:true',
+	]
+	// When such a directory is removed once it was reported, it is reported a second time, also
+	// when a directory with the name without the space is beside it, which `ls` would list.
+	mkdir_all(join_path(root, 'side', 'in_side'))!
+	assert exec(['cmd', '/c', 'mkdir', extended + '\\side ']).exit_code == 0
+	mut gone := WalkDirSeen{
+		at:        root + '\\side '
+		swap_from: extended + '\\side '
+		swap_to:   '<gone>'
+	}
+	lines := walk_dir_test_lines(root, root + '\\', mut gone)
+	// `side` and what is in it are listed as well, under their own name.
+	assert 'side\\in_side directory dir:true' in lines, lines.str()
+	reports := lines.filter(it.starts_with('side  '))
+	assert reports.len == 2, lines.str()
+	assert reports[0] == 'side  directory dir:true'
+	assert reports[1].starts_with('side  directory dir:true err:'), reports.str()
 }
