@@ -35,8 +35,7 @@ fn joint_repo(case string, name string) !string {
 	path := os.join_path(joint_root, case, name + '_repo')
 	os.mkdir_all(path)!
 	joint_git(path, ['init', '-q'])
-	joint_git(path, ['symbolic-ref', 'HEAD', 'refs/heads/main'])
-	assert joint_git(path, ['symbolic-ref', '--short', 'HEAD']) == 'main'
+	os.write_file(os.join_path(path, '.git', 'HEAD'), 'ref: refs/heads/main\n')!
 	return path.replace(os.path_separator, '/')
 }
 
@@ -46,7 +45,7 @@ fn joint_tag(repo string, name string, tag string, deps []string) !string {
 	joint_git(repo, ['add', 'v.mod'])
 	joint_git(repo, ['commit', '-m', tag])
 	joint_git(repo, ['tag', tag])
-	return joint_git(repo, ['rev-parse', 'HEAD'])
+	return head_revision(repo)
 }
 
 fn joint_project(case string, deps []string) !string {
@@ -60,7 +59,7 @@ fn joint_project(case string, deps []string) !string {
 }
 
 fn joint_head(case string, name string) string {
-	return joint_git(os.join_path(joint_root, case, 'store', name), ['rev-parse', 'HEAD'])
+	return head_revision(os.join_path(joint_root, case, 'store', name))
 }
 
 fn joint_cli(args []string) string {

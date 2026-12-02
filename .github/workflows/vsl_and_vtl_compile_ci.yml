@@ -93,6 +93,16 @@ jobs:
             [ -e "$file" ] || continue
             mv "$file" "${file%.v}_not_ci.v"
           done
+      - name: Skip the CUDA benchmark on CPU runners
+        if: matrix.backend == 'pure'
+        run: |
+          # vlang/vsl d9d34b52 added this example. It imports vsl.cuda without `-d cuda`
+          # too, which links the CUDA libraries, and the runners do not have them.
+          file="$HOME/.vmodules/vsl/cuda/examples/layernorm_bench.v"
+          if [ -f "$file" ] && grep -Fxq 'import vsl.cuda' "$file"; then
+            echo "Skipping $file"
+            mv "$file" "${file%.v}_not_ci.v"
+          fi
       - name: Test with Pure V Backend
         if: matrix.backend == 'pure'
         run: ~/.vmodules/vsl/bin/test
@@ -106,15 +116,14 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         backend: [pure, cblas]
-        shard: [0, 1, 2]
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The macOS pure lane completed in 26m46s after two 25-minute cancellations.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && matrix.backend == 'pure' && 40 || 25 }}
     env:
       VFLAGS: -no-parallel
       VJOBS: 1
       VTL_CI_BACKEND: ${{ matrix.backend }}
-      VTL_CI_SHARD_INDEX: ${{ matrix.shard }}
       VTL_CI_SHARD_COUNT: '3'
       VSL_CI_REVISION: ${{ needs.module-revisions.outputs.vsl }}
       VTL_CI_REVISION: ${{ needs.module-revisions.outputs.vtl }}
@@ -126,7 +135,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate VTL command sharding
-        if: matrix.backend == 'pure' && matrix.shard == 0
+        if: matrix.backend == 'pure'
         run: python3 cmd/tools/vtl_ci_test.py
       - name: Cache apt packages
         if: runner.os == 'Linux'
@@ -181,23 +190,54 @@ jobs:
             [ -e "$file" ] || continue
             mv "$file" "${file%.v}_not_ci.v"
           done
-      - name: Test VTL with ${{ matrix.backend }} backend (shard ${{ matrix.shard }})
+      - name: Test VTL with ${{ matrix.backend }} backend
         run: |
           # Keep upstream's scoped discovery, example builds, and smoke runs.
-          # The PATH adapter assigns each target to one job without raising VJOBS.
+          # The PATH adapter assigns each target to one shard without raising VJOBS.
           shard_bin="$RUNNER_TEMP/vtl-shard-bin"
           mkdir -p "$shard_bin"
           cp ci/vtl_v_shard.py "$shard_bin/v"
           chmod +x "$shard_bin/v"
-          export VTL_CI_ROOT="$HOME/.vmodules/vtl"
           export VTL_CI_VEXE="$GITHUB_WORKSPACE/v"
           export VTL_CI_PATH="$PATH"
           export PATH="$shard_bin:$PATH"
-          if [ "$VTL_CI_BACKEND" = "pure" ]; then
-            ~/.vmodules/vtl/bin/test
-          elif [ "$VTL_CI_BACKEND" = "cblas" ]; then
-            ~/.vmodules/vtl/bin/test --use-cblas
-          else
-            echo "Unsupported VTL backend: $VTL_CI_BACKEND" >&2
-            exit 1
-          fi
+          case "$VTL_CI_BACKEND" in
+            pure) options=() ;;
+            cblas) options=(--use-cblas) ;;
+            *)
+              echo "Unsupported VTL backend: $VTL_CI_BACKEND" >&2
+              exit 1
+              ;;
+          esac
+          # Each shard compiles one program after another, with a compiler that uses one CPU
+          # and up to 1.3 GB: the runner has room for all of them at the same time.
+          logs="$RUNNER_TEMP/vtl-logs"
+          mkdir -p "$logs"
+          show_logs() {
+            for log in "$logs"/*; do
+              echo "::group::VTL ${log##*/}"
+              cat "$log"
+              echo "::endgroup::"
+            done
+          }
+          trap show_logs EXIT
+          pids=()
+          for ((shard = 0; shard < VTL_CI_SHARD_COUNT; shard++)); do
+            # Upstream removes test binaries and example outputs even when its
+            # V invocation was assigned to another shard. Keep those writes local.
+            shard_dir="$RUNNER_TEMP/vtl-shard-$shard"
+            modules="$shard_dir/modules"
+            mkdir -p "$modules" "$shard_dir/tmp"
+            cp -a "$HOME/.vmodules/." "$modules/"
+            VMODULES="$modules" VTMP="$shard_dir/tmp" VTL_CI_ROOT="$modules/vtl" \
+              VTL_CI_SHARD_INDEX=$shard "$modules/vtl/bin/test" "${options[@]}" > "$logs/shard-$shard" 2>&1 &
+            pids+=("$!")
+          done
+          status=0
+          for shard in "${!pids[@]}"; do
+            wait "${pids[$shard]}" || {
+              status=$?
+              echo "VTL shard $shard failed with status $status" >&2
+            }
+          done
+          exit "$status"

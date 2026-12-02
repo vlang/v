@@ -62,7 +62,7 @@ const usage_lines = [
 	''
 	'Only proto3 is supported. Groups, `extend`, and `required` are reported'
 	'rather than accepted: a `required` field changes what a decoder must accept,'
-	'and quietly treating it as optional would hide that.',
+	'and quietly treating it as optional would hide that.'
 ]
 
 // usage returns the tool's help text.

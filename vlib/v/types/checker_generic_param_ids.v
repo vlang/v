@@ -39,10 +39,10 @@ fn clone_owned_id_list_map(source map[u32][]u32) map[u32][]u32 {
 }
 
 fn clone_owned_string_id_list_map(source map[string][]u32) map[string][]u32 {
-	mut result := map[string][]u32{}
-	result.reserve(u32(source.len))
-	for key, values in source {
-		result[key.clone()] = values.clone()
+	// A map clone stores its own copy of every key, in the same order.
+	mut result := unsafe { source.clone() }
+	for _, mut values in result {
+		values = values.clone()
 	}
 	return result
 }

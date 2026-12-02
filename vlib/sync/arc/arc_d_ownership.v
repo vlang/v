@@ -7,7 +7,7 @@ pub struct Arc[T] implements IClone, Drop {
 }
 
 // get returns a shared borrow of the value stored in this Arc.
-pub fn (a &^a Arc[T]) get[^a]() &^a T {
+pub fn (a &'a Arc[T]) get['a]() &'a T {
 	assert !isnil(a.inner)
 	return &a.inner.value
 }

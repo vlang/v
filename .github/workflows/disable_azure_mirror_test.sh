@@ -183,11 +183,94 @@ cat >"$work/no-sudo-bin/id" <<'EOF'
 printf '0\n'
 EOF
 chmod +x "$work/no-sudo-bin/id"
-cp "$work/apt/sources.list" "$work/root-container/sources.list"
-V_CI_APT_ROOT="$work/root-container" PATH="$work/no-sudo-bin" \
-    "$BASH" "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/root-container.log"
-cmp "$work/apt/sources.list" "$work/root-container/sources.list"
-test -f "$work/root-container/apt.conf.d/80-v-ci-network"
+# Exercise the actual focal dependency step without sudo. Preserve the archive
+# signing key, suites, components and unrelated NodeSource entry in both paths.
+cat >"$work/root-container/sources.list" <<'EOF_SOURCES'
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu focal main universe
+deb http://archive.ubuntu.com/ubuntu focal-updates main
+deb http://security.ubuntu.com/ubuntu focal-security main
+deb https://deb.nodesource.com/node_14.x focal main
+EOF_SOURCES
+sed -E 's@http://(archive|security)\.ubuntu\.com/@https://\1.ubuntu.com/@g' \
+    "$work/root-container/sources.list" >"$work/root-container.expected"
+sed -E 's@https://(archive|security)\.ubuntu\.com/@https://mirror.umd.edu/@g' \
+    "$work/root-container.expected" >"$work/root-fallback.expected"
+for command in dirname mktemp rm grep; do
+    ln -s "$(command -v "$command")" "$work/no-sudo-bin/$command"
+done
+ln -s "$BASH" "$work/no-sudo-bin/bash"
+cat >"$work/no-sudo-bin/sleep" <<'MOCK'
+#!/bin/bash
+exit 0
+MOCK
+cat >"$work/no-sudo-bin/apt-get" <<'MOCK'
+#!/bin/bash
+set -eu
+case "$*" in
+    update|'update -q')
+        printf 'update\n' >>"$V_CI_APT_ROOT/commands"
+        if grep -Eq 'http://(archive|security)\.ubuntu\.com/' "$V_CI_APT_ROOT/sources.list"; then
+            exit 100
+        fi
+        test -f "$V_CI_APT_ROOT/apt.conf.d/80-v-ci-network"
+        if [ "$V_CI_TEST_ROOT_MODE" != success ] && ! grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/sources.list"; then
+            echo 'Err:5 https://security.ubuntu.com/ubuntu focal-security InRelease'
+            echo '  Could not connect to security.ubuntu.com:443, connection timed out'
+            exit 100
+        fi
+        if [ "$V_CI_TEST_ROOT_MODE" = failure ]; then
+            echo 'Err:5 https://mirror.umd.edu/ubuntu focal-security InRelease'
+            echo '  Connection failed'
+            exit 100
+        fi
+        printf 'updated\n' >>"$V_CI_APT_ROOT/commands"
+        ;;
+    'install -y libsqlite3-dev pkgconf xz-utils')
+        grep -Fxq updated "$V_CI_APT_ROOT/commands"
+        printf 'install\n' >>"$V_CI_APT_ROOT/commands"
+        ;;
+    *) exit 99 ;;
+esac
+MOCK
+chmod +x "$work/no-sudo-bin/apt-get" "$work/no-sudo-bin/sleep"
+awk '
+    /^  docker-ubuntu-musl:$/ { job = 1; next }
+    job && /^  [^ ]/ { exit }
+    job && /^      - name: Add dependencies$/ { step = 1; next }
+    step && /^      - name:/ { exit }
+    step && /^        run: [^|]/ { print substr($0, 14); exit }
+    step && /^          / { print substr($0, 11) }
+' "$repo_root/.github/workflows/docker_ci.yml" >"$work/root-container-step.sh"
+test -s "$work/root-container-step.sh"
+for mode in success recover failure; do
+    root="$work/root-$mode"
+    mkdir "$root"
+    cp "$work/root-container/sources.list" "$root/sources.list"
+    status=0
+    (
+        cd "$repo_root"
+        V_CI_APT_ROOT="$root" V_CI_TEST_ROOT_MODE="$mode" PATH="$work/no-sudo-bin" \
+            "$BASH" -e "$work/root-container-step.sh"
+    ) >"$root.log" 2>&1 || status=$?
+    if [ "$mode" = success ]; then
+        test "$status" -eq 0
+        cmp "$work/root-container.expected" "$root/sources.list"
+        printf 'update\nupdated\ninstall\n' >"$root.expected"
+    else
+        cmp "$work/root-fallback.expected" "$root/sources.list"
+        grep -Fq 'APT TRANSPORT FALLBACK:' "$root.log"
+        if [ "$mode" = recover ]; then
+            test "$status" -eq 0
+            printf 'update\nupdate\nupdate\nupdated\ninstall\n' >"$root.expected"
+        else
+            test "$status" -ne 0
+            printf 'update\nupdate\nupdate\n' >"$root.expected"
+        fi
+    fi
+    cmp "$root.expected" "$root/commands"
+    grep -Fq 'APT::Update::Error-Mode "any";' "$root/apt.conf.d/80-v-ci-network"
+    echo "root focal $mode passed"
+done
 cat >"$work/no-sudo-bin/id" <<'EOF'
 #!/bin/bash
 printf '1000\n'
@@ -213,4 +296,63 @@ for command in sed tee; do
     fi
 done
 
+# A regional mirror of the runner's cloud that is much slower than the archive comes last;
+# a fast one, or one that is about as slow as the archive, keeps its place.
+cat >"$work/bin/curl" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+url=${!#}
+printf '%s\n' "$url" >>"$V_CI_TEST_CURL_LOG"
+case "$url" in
+    *ec2.archive.ubuntu.com*) speed=$V_CI_TEST_REGIONAL_SPEED ;;
+    *) speed=$V_CI_TEST_ARCHIVE_SPEED ;;
+esac
+case "$speed" in
+    timeout) printf '000 0'; exit 28 ;;
+    stalled) printf '200 5000000'; exit 28 ;;
+esac
+printf '200 %s' "$speed"
+EOF
+chmod +x "$work/bin/curl"
+printf 'NAME="Ubuntu"\nVERSION_CODENAME=noble\n' >"$work/os-release"
+for scenario in slow dead stalled-regional stalled-archive fast both-slow; do
+    case "$scenario" in
+        slow) regional=100000 archive=5000000 demoted=true ;;
+        dead) regional=timeout archive=5000000 demoted=true ;;
+        stalled-regional) regional=stalled archive=5000000 demoted=true ;;
+        stalled-archive) regional=100000 archive=stalled demoted=false ;;
+        fast) regional=40000000 archive=5000000 demoted=false ;;
+        both-slow) regional=100000 archive=300000 demoted=false ;;
+    esac
+    root="$work/regional-$scenario"
+    mkdir "$root"
+    printf 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3\n' \
+        >"$root/apt-mirrors.txt"
+    cp "$root/apt-mirrors.txt" "$root.expected"
+    if "$demoted"; then
+        sed -i 's@^\(http://us-west-2[^\t]*\t\)priority:1$@\1priority:99@' "$root.expected"
+    fi
+    : >"$work/curl.log"
+    V_CI_APT_ROOT="$root" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG="$work/curl.log" \
+        V_CI_TEST_REGIONAL_SPEED="$regional" V_CI_TEST_ARCHIVE_SPEED="$archive" \
+        bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$root.log"
+    cmp "$root.expected" "$root/apt-mirrors.txt"
+    printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' \
+        'https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' >"$work/curl.expected"
+    cmp "$work/curl.expected" "$work/curl.log"
+    if "$demoted"; then
+        grep -Fxq 'APT SLOW MIRROR: http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ comes last' "$root.log"
+    else
+        ! grep -q 'APT SLOW MIRROR' "$root.log"
+    fi
+    echo "regional mirror $scenario passed"
+done
+# Without a regional mirror, nothing is downloaded.
+: >"$work/curl.log"
+V_CI_APT_ROOT="$work/apt" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG="$work/curl.log" \
+    V_CI_TEST_REGIONAL_SPEED=0 V_CI_TEST_ARCHIVE_SPEED=0 \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >/dev/null
+test ! -s "$work/curl.log"
+
+bash "$repo_root/.github/workflows/refresh_apt_package_lists_test.sh"
 echo 'apt mirror setup contracts passed'

@@ -496,3 +496,49 @@ fn test_sql_literals_preserve_real_import_usage_after_them_and_in_interpolation(
 		assert tc.notices.len == 0, '${expression}: ${tc.notices}'
 	}
 }
+
+fn unused_import_notices(source string) ![]string {
+	path := os.join_path(os.vtmp_dir(), 'v3_skipped_comptime_import_${os.getpid()}.v')
+	os.write_file(path, source)!
+	defer {
+		os.rm(path) or {}
+	}
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	mut tc := TypeChecker.new(a)
+	tc.collect(a)
+	tc.check_unused_import_diagnostics()
+	return tc.notices.filter(it.msg.contains('is imported but never used')).map(it.msg)
+}
+
+// A `$if` branch this build does not take is never parsed, so an import used
+// only there has no node that uses it. It is still used on other targets.
+fn test_import_used_only_in_skipped_comptime_branch_is_used() {
+	for source in [
+		// A function body.
+		'import os\n\nfn f() string {\n\t\$if never_defined ? {\n\t\treturn os.getenv("X")\n\t}\n\treturn ""\n}\n',
+		// The `\$else` branch of a taken `\$if`.
+		'import os\n\nfn f() string {\n\t\$if !never_defined ? {\n\t\treturn ""\n\t} \$else {\n\t\treturn os.getenv("X")\n\t}\n}\n',
+		// A type in a declaration of a skipped top-level branch.
+		'import strings\n\n\$if never_defined ? {\n\tfn f(b &strings.Builder) {}\n}\n',
+		// An aliased import.
+		'import strings as s\n\nfn f() {\n\t\$if never_defined ? {\n\t\t_ = s.new_builder(1)\n\t}\n}\n',
+		// A selective import.
+		'import math { max }\n\nfn f() int {\n\t\$if never_defined ? {\n\t\treturn max(1, 2)\n\t}\n\treturn 0\n}\n',
+	] {
+		notices := unused_import_notices(source)!
+		assert notices.len == 0, '${source}: ${notices}'
+	}
+}
+
+fn test_member_name_in_skipped_comptime_branch_does_not_use_import() {
+	for source in [
+		// Nothing in the skipped branch names the import.
+		'import os\n\nfn f() int {\n\t\$if never_defined ? {\n\t\treturn 1\n\t}\n\treturn 0\n}\n',
+		// `os` follows a dot, so it is a field rather than the module.
+		'import os\n\nstruct S {\n\tos int\n}\n\nfn f(s S) int {\n\t\$if never_defined ? {\n\t\treturn s.os.str().len\n\t}\n\treturn 0\n}\n',
+	] {
+		notices := unused_import_notices(source)!
+		assert notices.any(it.contains("module 'os' is imported but never used")), '${source}: ${notices}'
+	}
+}

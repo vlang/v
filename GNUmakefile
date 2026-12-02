@@ -276,7 +276,13 @@ endif
 ifdef NETBSD
 	paxctl +m v2$(EXE_EXT)
 endif
+# The emulated CI jobs build an optimized compiler with this one right away, and leave out the
+# build of the compiler with itself (`make BOOTSTRAP_STAGES=2`), which takes ten minutes there.
+ifeq ($(BOOTSTRAP_STAGES),2)
+	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)
+else
 	./v2$(EXE_EXT) -nocache -o $(VEXE)$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VFLAGS) cmd/v
+endif
 ifdef NETBSD
 	paxctl +m $(VEXE)$(EXE_EXT)
 endif
@@ -292,7 +298,10 @@ ifneq ($(strip $(VPROD)),)
 	@VPROD= MAKEFLAGS= MFLAGS= VFLAGS= sh "$(VROOT)/cmd/tools/build_vprod.sh" "$(VEXE)$(EXE_EXT)" "$(VPROD)$(EXE_EXT)" "$(CC)"
 	@"$(VPROD)$(EXE_EXT)" -version
 endif
+# A CI producer that immediately replaces the bootstrap compiler warms the cache after that build.
+ifneq ($(BOOTSTRAP_CACHE_WARMUP),0)
 	@$(MAKE) --no-print-directory cache-basic-modules
+endif
 
 cache-basic-modules:
 	@set -e; \

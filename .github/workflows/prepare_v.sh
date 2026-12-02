@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a compiler optimized with -prod without changing the flags of its tests.
+# Prepare a compiler without changing the flags of its tests.
 set -eu
 
 platform() {
@@ -44,6 +44,24 @@ fi
 case "${V_CI_SOURCE_BUILD:-0}" in
   0|1) ;;
   *) echo 'V_CI_SOURCE_BUILD must be 0 or 1' >&2; exit 1 ;;
+esac
+case "${V_CI_BOOTSTRAP_FALLBACK:-0}" in
+  0|1) ;;
+  *) echo 'V_CI_BOOTSTRAP_FALLBACK must be 0 or 1' >&2; exit 1 ;;
+esac
+case "${V_CI_VPROD_PARALLEL_CC:-0}" in
+  0|1) ;;
+  *) echo 'V_CI_VPROD_PARALLEL_CC must be 0 or 1' >&2; exit 1 ;;
+esac
+tcc_only=${V_CI_PREBUILT_TCC_ONLY:-0}
+case "$tcc_only" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_TCC_ONLY must be 0 or 1' >&2; exit 1 ;;
+esac
+cache_warmup=${V_CI_PREBUILT_CACHE_WARMUP:-1}
+case "$cache_warmup" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_CACHE_WARMUP must be 0 or 1' >&2; exit 1 ;;
 esac
 # Emulated jobs split the source build: `generate` writes the optimized compiler's
 # C project to vprod.project, the job's host compiles it with a cross compiler
@@ -95,9 +113,12 @@ if [ -n "$prebuilt" ]; then
     echo 'Prebuilt compiler checksum mismatch' >&2
     exit 1
   fi
-  # A binary alone is insufficient: the tests also need the platform's TCC,
-  # GC library, bootstrap sources and (on older macOS) legacy support files.
-  make "$@" latest_vc latest_tcc latest_legacy
+  if [ "$tcc_only" = 1 ]; then
+    make "$@" latest_tcc
+  else
+    # Tests also need the bootstrap sources and (on older macOS) legacy support.
+    make "$@" latest_vc latest_tcc latest_legacy
+  fi
   cp "$prebuilt" ./vprod
   chmod 755 ./vprod
   echo "Using optimized compiler $asset"
@@ -110,6 +131,9 @@ elif [ "$stage" = install ]; then
   chmod 755 ./vprod
   rm -rf "$vprod_project"
   echo 'Using optimized compiler compiled from vprod.project'
+elif [ -z "$stage" ] && [ "${V_CI_BOOTSTRAP_FALLBACK:-0}" = 1 ]; then
+  VFLAGS= make "$@" BOOTSTRAP_STAGES=2
+  exit 0
 else
   if [ ! -x ./v ]; then
     make "$@"
@@ -137,6 +161,13 @@ else
   fi
   (
     unset VFLAGS VEXE VPROD MAKEFLAGS MFLAGS
+    if [ "${V_CI_VPROD_PARALLEL_CC:-0}" = 1 ]; then
+      if ./v self -prod -cc "$compiler" -parallel-cc -o ./vprod; then
+        exit 0
+      fi
+      rm -f ./vprod
+      echo 'Parallel C build failed, retrying with the exported C project' >&2
+    fi
     sh cmd/tools/build_vprod.sh ./v ./vprod "$compiler"
   )
 fi
@@ -146,6 +177,11 @@ fi
   ./vprod -version
 )
 mv -f ./vprod ./v
+if [ -n "$prebuilt" ] && [ "$tcc_only" = 1 ]; then
+  exit 0
+fi
 ./v -gc none run cmd/tools/detect_tcc.v
 ./v -gc none run .github/problem-matchers/register_all.vsh
-make "$@" cache-basic-modules
+if [ -z "$prebuilt" ] || [ "$cache_warmup" = 1 ]; then
+  make "$@" cache-basic-modules
+fi

@@ -1,0 +1,13 @@
+@[params]
+struct Params {
+	key string
+}
+
+fn call(id string, opt ?string, params Params) string {
+	return '${id} ${opt or { 'none' }} ${params.key}'
+}
+
+fn main() {
+	println(call('42', nope: '0'))
+	println(call('42', key: 5))
+}

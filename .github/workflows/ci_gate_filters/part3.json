@@ -123,8 +123,12 @@
       "vlib/v/markused/**.v",
       "vlib/json2/**.v",
       "**/sanitized_ci.yml",
+      ".github/workflows/build_msan_freetype.sh",
+      ".github/workflows/build_msan_libraries.mk",
       ".github/workflows/build_msan_libpq.sh",
       ".github/workflows/build_msan_sqlite.sh",
+      ".github/workflows/fetch_msan_source.sh",
+      ".github/workflows/prepare_msan_libraries.sh",
       "!vlib/v/gen/fastc/**",
       "!vlib/v/fastcdriver/**"
     ],
