@@ -1,35 +1,147 @@
-name: VTL isolated shard replay
+name: VTL macOS pure completion diagnostic
 on:
   push:
     branches: [ci-fix-vtl-shard-workspaces-20261201]
 permissions:
   contents: read
 jobs:
-  workspace-contract:
-    runs-on: ubuntu-24.04
+  vtl-compiles:
+    strategy:
+      matrix:
+        os: [macos-15]
+        backend: [pure]
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    # Diagnostic only: both earlier native jobs were canceled at the 25-minute job bound.
+    timeout-minutes: 40
+    env:
+      VFLAGS: -no-parallel
+      VJOBS: 1
+      VTL_CI_BACKEND: ${{ matrix.backend }}
+      VTL_CI_SHARD_COUNT: '3'
+      VSL_CI_REVISION: 49990e96c6842f34996886d5ef430c33950e7aa6
+      VTL_CI_REVISION: 3e9166af316fa0878b4203af67708b7568c742b7
+      # Fixes complaints about $TERM not being set when running the vtl test script
+      # (a warning on Linux, but an error on macOS).
+      TERM: xterm
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
-      - name: Verify the original cleanup race and the corrected full contract
-        shell: bash
+          persist-credentials: false
+          ref: 1835a0a4405d675643160c4c9ede38d77a28e6f2
+      - name: Check the exact candidate workflow and fixture
         run: |
-          set -euo pipefail
-          workflow=.github/workflows/vsl_and_vtl_compile_ci.yml
-          test "$(git hash-object "$workflow")" = a5d74f2a86df265805fc3a5473f3d9aa767ef395
+          test "$(git rev-parse HEAD)" = 1835a0a4405d675643160c4c9ede38d77a28e6f2
+          test "$(git hash-object .github/workflows/vsl_and_vtl_compile_ci.yml)" = a5d74f2a86df265805fc3a5473f3d9aa767ef395
           test "$(git hash-object cmd/tools/vtl_ci_test.py)" = c7ff41c812d962de645bfce18979fe63a9598b73
-          cp "$workflow" "$RUNNER_TEMP/candidate.yml"
-          trap 'cp "$RUNNER_TEMP/candidate.yml" "$workflow"' EXIT
-          git show 26dcf9e474007a845354d4c428431639796864dd:"$workflow" > "$workflow"
-          test "$(git hash-object "$workflow")" = 520dd25df883caead4fa90c670bcc9e072f447f4
-          set +e
-          python3 cmd/tools/vtl_ci_test.py VtlShardingTest.test_parallel_upstream_cleanup_cannot_remove_another_shards_binary > "$RUNNER_TEMP/baseline.log" 2>&1
-          status=$?
-          set -e
-          cat "$RUNNER_TEMP/baseline.log"
-          test "$status" -eq 1
-          grep -F 'VTL shard 0 failed with status 45' "$RUNNER_TEMP/baseline.log"
-          cp "$RUNNER_TEMP/candidate.yml" "$workflow"
-          python3 cmd/tools/vtl_ci_test.py -v
-  replay:
-    uses: ./.github/workflows/vsl_and_vtl_compile_ci.yml
+      - name: Validate VTL command sharding
+        if: matrix.backend == 'pure'
+        run: python3 cmd/tools/vtl_ci_test.py
+      - name: Cache apt packages
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/cache-apt-packages-action
+      - name: Cache Homebrew downloads
+        if: runner.os == 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-${{ matrix.os }}-vtl-${{ hashFiles('.github/workflows/vsl_and_vtl_compile_ci.yml') }}
+          restore-keys: |
+            brew-${{ matrix.os }}-vtl-
+            brew-${{ matrix.os }}-
+      - name: Build V
+        id: build
+        uses: ./.github/actions/setup-v
+      - name: Install dependencies
+        run: |
+          if [ "$RUNNER_OS" == 'Linux' ]; then
+            .github/workflows/disable_azure_mirror.sh
+            v retry -- sudo apt -qq update
+            v retry -- sudo apt -qq install \
+              libgc-dev libgl1-mesa-dev mesa-common-dev liblapacke-dev libopenblas-dev libopenmpi-dev
+          else
+            v retry brew install coreutils hdf5 open-mpi openblas lapack opencl-headers
+          fi
+      - name: Install vtl
+        run: |
+          vtl_dir="$HOME/.vmodules/vtl"
+          git init "$vtl_dir"
+          git -C "$vtl_dir" remote add origin https://github.com/vlang/vtl.git
+          v retry -- git -C "$vtl_dir" fetch --depth=1 origin "$VTL_CI_REVISION:refs/remotes/origin/ci-pinned"
+          git -C "$vtl_dir" checkout --detach "$VTL_CI_REVISION"
+          v retry -- git -C "$vtl_dir" submodule update --init --recursive --depth=1
+          cd "$vtl_dir"
+          # Install the pinned VTL manifest's dependencies, including its VSL version.
+          v retry -- v install
+      - name: Use VSL revision shared with VSL CI
+        run: |
+          # VTL's tagged VSL dependency predates APIs required by current VTL.
+          # Replace the manifest-installed version with the revision that all
+          # VSL and VTL backends/shards agreed on before this run started.
+          vsl_dir="$HOME/.vmodules/vsl"
+          test -d "$vsl_dir/.git" || { echo "VTL did not install the VSL dependency" >&2; exit 1; }
+          v retry -- git -C "$vsl_dir" fetch --depth=1 origin "$VSL_CI_REVISION:refs/remotes/origin/ci-pinned"
+          git -C "$vsl_dir" checkout --detach "$VSL_CI_REVISION"
+          v retry -- git -C "$vsl_dir" submodule update --init --recursive --depth=1
+      - name: Skip optional Vulkan examples on macOS
+        if: runner.os == 'macOS'
+        run: |
+          for file in "$HOME"/.vmodules/vtl/examples/*vulkan*/*.v; do
+            [ -e "$file" ] || continue
+            mv "$file" "${file%.v}_not_ci.v"
+          done
+      - name: Test VTL with ${{ matrix.backend }} backend
+        run: |
+          # Keep upstream's scoped discovery, example builds, and smoke runs.
+          # The PATH adapter assigns each target to one shard without raising VJOBS.
+          shard_bin="$RUNNER_TEMP/vtl-shard-bin"
+          mkdir -p "$shard_bin"
+          cp ci/vtl_v_shard.py "$shard_bin/v"
+          chmod +x "$shard_bin/v"
+          export VTL_CI_VEXE="$GITHUB_WORKSPACE/v"
+          export VTL_CI_PATH="$PATH"
+          export PATH="$shard_bin:$PATH"
+          case "$VTL_CI_BACKEND" in
+            pure) options=() ;;
+            cblas) options=(--use-cblas) ;;
+            *)
+              echo "Unsupported VTL backend: $VTL_CI_BACKEND" >&2
+              exit 1
+              ;;
+          esac
+          # Each shard compiles one program after another, with a compiler that uses one CPU
+          # and up to 1.3 GB: the runner has room for all of them at the same time.
+          logs="$RUNNER_TEMP/vtl-logs"
+          mkdir -p "$logs"
+          show_logs() {
+            for log in "$logs"/*; do
+              echo "::group::VTL ${log##*/}"
+              cat "$log"
+              echo "::endgroup::"
+            done
+          }
+          trap show_logs EXIT
+          pids=()
+          du -sk "$HOME/.vmodules"
+          for ((shard = 0; shard < VTL_CI_SHARD_COUNT; shard++)); do
+            # Upstream removes test binaries and example outputs even when its
+            # V invocation was assigned to another shard. Keep those writes local.
+            shard_dir="$RUNNER_TEMP/vtl-shard-$shard"
+            modules="$shard_dir/modules"
+            mkdir -p "$modules" "$shard_dir/tmp"
+            echo "Copying shard $shard at $(date -u +%FT%TZ)"
+            time cp -a "$HOME/.vmodules/." "$modules/"
+            echo "Starting shard $shard at $(date -u +%FT%TZ)"
+            VMODULES="$modules" VTMP="$shard_dir/tmp" VTL_CI_ROOT="$modules/vtl" \
+              VTL_CI_SHARD_INDEX=$shard "$modules/vtl/bin/test" "${options[@]}" > "$logs/shard-$shard" 2>&1 &
+            pids+=("$!")
+          done
+          status=0
+          for shard in "${!pids[@]}"; do
+            wait "${pids[$shard]}" || {
+              status=$?
+              echo "VTL shard $shard failed with status $status" >&2
+            }
+          done
+          echo "All shard waits completed at $(date -u +%FT%TZ), status=$status"
+          exit "$status"
