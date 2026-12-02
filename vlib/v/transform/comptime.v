@@ -4224,7 +4224,7 @@ fn (mut t Transformer) comptime_field_call_generic_args(node flat.Node, mut chil
 		if inference_type == 0 {
 			inference_type = fm.comptime_unaliased
 		}
-		infer_generic_type_args(inference_param_type, inference_type, mut inferred)
+		t.infer_generic_type_args(inference_param_type, inference_type, mut inferred)
 		param_idx++
 	}
 	mut inferred_args := []u32{cap: param_names.len}
