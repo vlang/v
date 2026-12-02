@@ -420,8 +420,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, examples]
-    name: sanitize-memory-clang-${{ matrix.shard == 'examples' && 'examples' || format('compiler (shard {0})', matrix.shard) }}
+        shard: [0, 1, 2, 3, examples-0, examples-1]
+    name: sanitize-memory-clang-${{ startsWith(matrix.shard, 'examples-') && matrix.shard || format('compiler (shard {0})', matrix.shard) }}
     env:
       SANITIZER_GITHUB_JOB: sanitize-memory-clang
       VFLAGS: *msan_compiler_vflags
@@ -459,17 +459,17 @@ jobs:
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.SANITIZER_CLANG_PACKAGES }}
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
-        if: matrix.shard != 'examples'
+        if: ${{ !startsWith(matrix.shard, 'examples-') }}
         env:
           VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
           VTEST_SELF_SHARD_COUNT: '4'
         run: GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
       - name: Build examples (V compiled with -fsanitize=memory)
-        if: matrix.shard == 'examples'
+        if: startsWith(matrix.shard, 'examples-')
         env:
           # These compile-only tasks can use all four runner CPUs.
           VJOBS: '4'
-        run: GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples
+        run: GITHUB_JOB=sanitize-memory-clang python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"
 
   sanitize-address-msvc:
     if: github.ref == 'refs/heads/master' && inputs.platform != 'linux'

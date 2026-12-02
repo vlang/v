@@ -13,6 +13,7 @@ on:
       - '.github/workflows/tools_ci.yml'
       - '.github/workflows/riscv64_linux_ci.yml'
       - '.github/workflows/sanitized_ci.yml'
+      - '.github/workflows/msan_build_examples.py'
       - '.github/workflows/windows_ci_gcc.yml'
       - '.github/workflows/v_apps_and_modules_compile_ci.yml'
       - '.github/workflows/disable_azure_mirror*'

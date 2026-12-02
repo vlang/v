@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import textwrap
 
+from msan_build_examples import example_filters
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -558,6 +560,19 @@ def check_msan_apt_cache():
                 and "sqlite3" in invocation, "retry APT with the verified archives and the original arguments")
 
 
+def check_msan_example_filters():
+    hot_reload = "/repo/examples/hot_reload/"
+    ordinary = [f"/repo/examples/{name}" for name in ("app", "client.v", "viewer")]
+    targets = [*ordinary, hot_reload + "reload.v"]
+    filters = example_filters(targets, hot_reload)
+    require(filters == [",".join([hot_reload, ordinary[0], ordinary[2]]), ordinary[1]],
+            "divide the ordinary example builds and keep the whole live pass on the first shard")
+    require(example_filters([ordinary[0], ordinary[0] + "_demo.v"], hot_reload) is None,
+            "a project path must not also select an example from the other shard")
+    require(example_filters([ordinary[0] + ",demo.v"], hot_reload) is None,
+            "a path with a comma must use the complete build")
+
+
 def check_msan_compiler(workflow):
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
@@ -574,7 +589,8 @@ def check_msan_compiler(workflow):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
         require("bootstrap-fallback:" not in lane, "the MSan jobs use the compiler of the first job")
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
-    require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples"], "MSan needs each shard and examples")
+    require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],
+            "MSan needs all compiler and example shards")
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
@@ -582,9 +598,9 @@ def check_msan_compiler(workflow):
     require(field(command_step(producer, build), "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
-    examples = "GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples"
-    routed_command(consumers, tests, "matrix.shard != 'examples'")
-    routed_command(consumers, examples, "matrix.shard == 'examples'")
+    examples = 'GITHUB_JOB=sanitize-memory-clang python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"'
+    routed_command(consumers, tests, "${{ !startsWith(matrix.shard, 'examples-') }}")
+    routed_command(consumers, examples, "startsWith(matrix.shard, 'examples-')")
     require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_INDEX", 10) == "${{ matrix.shard }}",
             "MSan test shard index")
     require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_COUNT", 10) == "'4'", "MSan test shard count")
@@ -655,6 +671,7 @@ if __name__ == "__main__":
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
     check_msan_apt_cache()
+    check_msan_example_filters()
     check_msan_compiler(sanitized)
     check_riscv((ROOT / ".github/workflows/riscv64_linux_ci.yml").read_text())
     check_s390x((ROOT / ".github/workflows/s390x_linux_ci.yml").read_text())
