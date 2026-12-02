@@ -437,6 +437,19 @@ def check_sanitizer_shards(workflow):
     identify = next(step for step in steps if step.startswith("name: Identify the MemorySanitizer library toolchain\n"))
     require("sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh" in identify
             and lane.index(identify) < lane.index(restore), "fingerprint the common build and cache helpers")
+    sources = next(step for step in steps if step.startswith("name: Cache MemorySanitizer library source archives\n"))
+    require(field(sources, "if", 8)
+            == "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key == '' }}"
+            and field(sources, "uses", 8) == "actions/cache@v6",
+            "only restore the grouped source cache on a full instrumented library cache miss")
+    require("s/^checksum=//p" in identify
+            and field(sources, "key", 10) == "msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}"
+            and field(sources, "restore-keys", 10) == "msan-source-archives-v1-",
+            "source archives can be shared across instrumented library toolchains")
+    require(field(sources, "path", 10) == "${{ runner.temp }}/msan-source-archives"
+            and field(build_libraries, "MSAN_SOURCE_CACHE", 10)
+            == "${{ steps.msan_libraries.outputs.cache-matched-key == '' && format('{0}/msan-source-archives', runner.temp) || '' }}",
+            "use the source cache directory only when restoring it")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
     require(field(build_libraries, "if", 8) == msan_condition and field(build_libraries, "CC", 10) == "clang",
@@ -444,7 +457,7 @@ def check_sanitizer_shards(workflow):
     makefile = ".github/workflows/build_msan_libraries.mk"
     require(field(build_libraries, "run", 8) == "bash .github/workflows/prepare_msan_libraries.sh",
             "prepare only the instrumented libraries that need rebuilding")
-    require(lane.index(restore) < lane.index(build_libraries) < lane.index(select)
+    require(lane.index(restore) < lane.index(sources) < lane.index(build_libraries) < lane.index(select)
             < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
     schedule = (ROOT / makefile).read_text()
     require("all: sqlite libpq freetype\n" in schedule, "start the independent libraries together")

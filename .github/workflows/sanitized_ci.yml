@@ -158,6 +158,8 @@ jobs:
             } | sha256sum
           )
           echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
+          source_pins=$(sed -n 's/^checksum=//p' .github/workflows/build_msan_{libpq,sqlite,freetype}.sh | sha256sum)
+          echo "source-pins=${source_pins%% *}" >> "$GITHUB_OUTPUT"
       - name: Restore instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_libraries
@@ -170,11 +172,21 @@ jobs:
             ${{ runner.temp }}/v-msan-freetype
           key: &msan_library_key msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}
           restore-keys: msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-
+      - name: Cache MemorySanitizer library source archives
+        # Reserve the grouped source download for a full library cache miss.
+        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key == '' }}
+        continue-on-error: true
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/msan-source-archives
+          key: msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}
+          restore-keys: msan-source-archives-v1-
       - name: Prepare instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         shell: bash
         env:
           CC: clang
+          MSAN_SOURCE_CACHE: ${{ steps.msan_libraries.outputs.cache-matched-key == '' && format('{0}/msan-source-archives', runner.temp) || '' }}
         run: bash .github/workflows/prepare_msan_libraries.sh
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}

@@ -18,9 +18,8 @@ checksum=555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/v-msan-libpq.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 archive="postgresql-$version.tar.bz2"
-curl --fail --location --output "$build_dir/$archive" \
-  "https://ftp.postgresql.org/pub/source/v$version/$archive"
-printf '%s  %s\n' "$checksum" "$build_dir/$archive" | sha256sum --check
+bash "$(dirname "$0")/fetch_msan_source.sh" libpq "$checksum" \
+  "https://ftp.postgresql.org/pub/source/v$version/$archive" "$build_dir/$archive"
 tar -xjf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/postgresql-$version"
 

@@ -20,11 +20,10 @@ trap 'rm -rf "$build_dir"' EXIT
 archive="freetype-$version.tar.xz"
 # Retry transport failures such as curl's empty-reply error (52), as well as
 # HTTP failures. Bound each attempt and the overall retry window.
-curl --fail --location --retry 3 --retry-all-errors --retry-delay 1 \
-  --connect-timeout 15 --max-time 60 --retry-max-time 180 \
-  --output "$build_dir/$archive" \
-  "https://download.savannah.gnu.org/releases/freetype/$archive"
-printf '%s  %s\n' "$checksum" "$build_dir/$archive" | sha256sum -c -
+bash "$(dirname "$0")/fetch_msan_source.sh" freetype "$checksum" \
+  "https://download.savannah.gnu.org/releases/freetype/$archive" "$build_dir/$archive" \
+  --retry 3 --retry-all-errors --retry-delay 1 \
+  --connect-timeout 15 --max-time 60 --retry-max-time 180
 tar -xJf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/freetype-$version"
 

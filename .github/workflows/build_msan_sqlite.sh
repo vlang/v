@@ -18,9 +18,8 @@ checksum=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/v-msan-sqlite.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 archive="sqlite-autoconf-$version.tar.gz"
-curl --fail --location --output "$build_dir/$archive" \
-  "https://www.sqlite.org/2026/$archive"
-printf '%s  %s\n' "$checksum" "$build_dir/$archive" | sha256sum --check
+bash "$(dirname "$0")/fetch_msan_source.sh" sqlite "$checksum" \
+  "https://www.sqlite.org/2026/$archive" "$build_dir/$archive"
 tar -xzf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/sqlite-autoconf-$version"
 
