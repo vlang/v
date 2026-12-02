@@ -269,9 +269,8 @@ jobs:
   # Portability skips bootstrap-linux. Use explicit results here and in its
   # suite conditions so Actions does not propagate that skip through preflight.
   gen_vc_ci:
-    # Every suite waits for this job. A failed vprod-linux does not stop it; the Linux jobs then
-    # fail in their setup, since they do not build V. The suites with macOS or Windows jobs also
-    # wait for bootstrap-macos and bootstrap-windows, whose compilers those jobs use.
+    # The Linux sanitizers share the vprod-linux prerequisite with VC validation.
+    # Other suites wait for VC. A failed vprod-linux still lets VC report its own result.
     needs: [preflight, vprod-linux]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
@@ -645,9 +644,11 @@ jobs:
     secrets: inherit
 
   sanitized_ci:
-    needs: [preflight, gen_vc_ci]
+    # Linux sanitizers use the same-run compiler and do not use the generated VC snapshots.
+    needs: [preflight, vprod-linux]
     if: >-
-      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      !cancelled() && inputs.portability && needs.preflight.result == 'success' &&
+      needs.vprod-linux.result == 'success' &&
       needs.preflight.outputs.sanitized_ci == 'true'
     uses: ./.github/workflows/sanitized_ci.yml
     with:

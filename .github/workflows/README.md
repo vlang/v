@@ -416,8 +416,8 @@ same Ubuntu release and architecture. It verifies every restored package and let
 APT download any missing packages. The library-test shards also install the native
 library build tools.
 
-In CI master portability, MemorySanitizer jobs start with the shared Linux compiler from the
-same run after VC validation. The Windows sanitizer checks wait for their own compiler.
+In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
+Linux compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
 The instrumented compiler producer installs the shared Linux compiler and bundled TCC.
 It builds with four parallel C workers and publishes the instrumented compiler with
 bundled TCC and checksums for four compiler test shards and two example build shards.

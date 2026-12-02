@@ -44,7 +44,7 @@ class GatePathsTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(self.dependencies(f"    needs:{value}\n"), expected)
 
-    def test_vc_generation_gates_every_downstream_job(self):
+    def test_vc_generation_gates_downstream_jobs_except_linux_sanitizers(self):
         jobs = self.caller_jobs()
         explicit_gates = {"gen_vc_ci", "sanitized_ci_windows"}
         for name, entry in self.entries.items():
@@ -57,7 +57,7 @@ class GatePathsTests(unittest.TestCase):
         }
         self.assertIn("gen_vc_ci", jobs)
         for name, body in jobs.items():
-            if name in preflight:
+            if name in preflight or name == "sanitized_ci":
                 continue
             with self.subTest(job=name):
                 needs = self.dependencies(body)
@@ -99,9 +99,12 @@ class GatePathsTests(unittest.TestCase):
     def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
         jobs = self.caller_jobs()
         linux, windows = jobs["sanitized_ci"], jobs["sanitized_ci_windows"]
-        common = {"preflight", "gen_vc_ci"}
-        self.assertEqual(self.dependencies(linux), common)
-        self.assertEqual(self.dependencies(windows), common | {"bootstrap-windows"})
+        self.assertEqual(self.dependencies(linux), {"preflight", "vprod-linux"})
+        self.assertEqual(self.dependencies(windows), {"preflight", "gen_vc_ci", "bootstrap-windows"})
+        self.assertIn("&& inputs.portability &&", linux)
+        self.assertIn("needs.preflight.result == 'success'", linux)
+        self.assertIn("needs.vprod-linux.result == 'success'", linux)
+        self.assertIn("!cancelled()", linux)
         for platform, job in (("linux", linux), ("windows", windows)):
             with self.subTest(platform=platform):
                 self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", job)
@@ -178,18 +181,18 @@ class GatePathsTests(unittest.TestCase):
              "bootstrap-termux", "windows-bootstrap-contracts"},
         )
 
-    def test_portability_linux_compiler_never_blocks_or_skips_the_suites(self):
+    def test_portability_linux_compiler_runs_in_both_lane_graphs(self):
         jobs = self.caller_jobs()
         job = jobs["vprod-linux"]
-        # A skipped job would skip every suite of CI master through gen_vc_ci: it has no
-        # condition of its own, and each of its steps belongs to one lane.
+        # The Linux lane uses the bootstrap compiler. Keep the producer as a no-op there
+        # so VC has the same prerequisites in both lanes.
         self.assertIsNone(re.search(r"(?m)^    if:", job))
         self.assertIsNone(self.dependencies(job))
         steps = re.split(r"(?m)^      - ", job)[1:]
         self.assertEqual(steps[0].count("if: ${{ !inputs.portability }}"), 1)
         for step in steps[1:]:
             self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
-        # Every suite waits for it through gen_vc_ci, which does not ask for its result.
+        # VC waits for it and reports its own result if it fails.
         condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
         self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)
         self.assertNotIn("vprod-linux", condition)
