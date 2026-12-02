@@ -15163,7 +15163,9 @@ fn (mut t Transformer) subst_node_source_value(node flat.Node, args_ids []u32) u
 			return if substituted == source {
 				source
 			} else {
-				t.resolve_substituted_type_text(substituted)
+				// Pin the substituted argument to its caller before resolving the operand.
+				locked := t.lock_colliding_main_substitution_type_text(source, substituted, t.cur_module, t.active_generic_params)
+				t.resolve_substituted_type_text(locked)
 			}
 		}
 		.array_literal {

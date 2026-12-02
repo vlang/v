@@ -49,3 +49,11 @@ fn test_fn_typed_generic_param_locks_nested_main_type_in_return() {
 	})
 	assert out == 'ret: hi!'
 }
+
+fn test_sizeof_generic_argument_keeps_its_module() {
+	out := gfp_run_project('generic_sizeof_main_type', {
+		'peer/peer.v': 'module peer\n\npub struct Layout {\n\tx i64\n}\n\npub fn size_of[T](_ T) int {\n\treturn int(sizeof(T))\n}\n'
+		'main.v':      'module main\n\nimport peer\n\nstruct Layout {\n\tx i64\n\ty i64\n}\n\nfn main() {\n\tprintln(peer.size_of(Layout{}))\n\tprintln(int(sizeof(Layout)))\n}\n'
+	})
+	assert out == '16\n16'
+}
