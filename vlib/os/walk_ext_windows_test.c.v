@@ -54,7 +54,6 @@ fn test_walk_dir_and_walk_ext_close_every_handle_they_open() {
 //   link -> sub and deep\jump -> sub (junctions)
 // The caller removes it with walk_ext_test_tree_remove.
 fn walk_ext_test_tree(name string) !string {
-	walk_ext_test_sweep(name)
 	folder := join_path(vtmp_dir(), '${name}_${getpid()}')
 	walk_ext_test_tree_remove(folder)
 	mkdir_all(join_path_single(folder, 'sub'))!
@@ -213,23 +212,49 @@ fn test_walk_ext_lists_a_folder_whose_name_ends_in_a_space_as_itself() {
 	mut expected := [in_plain, in_spaced, in_solo]
 	expected.sort()
 	assert files == expected
+	// A file `fsp ` beside a directory `fsp` is a file too. The walk by name took it for that
+	// directory, could not list it, and left it out.
+	mkdir_all(root + '\\fsp')!
+	write_file(r'\\?\' + root + '\\fsp ', 'f')!
+	assert root + '\\fsp ' in walk_ext(root, '')
+	mut by_name := []string{}
+	impl_walk_ext(root, '', mut by_name, WalkParams{})
+	assert root + '\\fsp ' !in by_name
 }
 
 // WalkDirSeen collects what walk_dir reports, and can change the tree on the way.
 struct WalkDirSeen {
 mut:
 	lines []string
-	// When `at` is reported, `swap_from` is changed: it is denied the listing when `swap_to` is
-	// `<deny>`, and otherwise replaced: by a file when `swap_to` is `<file>`, by nothing when it
-	// is `<gone>`, by a junction to `swap_to` when that is set, and by a folder with a file
-	// `born.txt` in it otherwise.
+	// When `at` is reported, `swap_from` is changed: it is held open with no sharing when
+	// `swap_to` is `<hold>`, and otherwise replaced: by a file when `swap_to` is `<file>`, by
+	// nothing when it is `<gone>`, by a link to the file after `<file-link>` when it starts so,
+	// by a junction to `swap_to` when that is set, and by a folder with a file `born.txt` in it
+	// otherwise.
 	at        string
 	swap_from string
 	swap_to   string
 	stop_on   string
+	// held is the handle of `<hold>`, which the test closes. It ends with the process too, so a
+	// panic can not leave the folder held.
+	held voidptr
+	// no_link says that `<file-link><target>` could not make the link (no right to make one);
+	// `swap_from` is then an empty folder again.
+	no_link bool
 	// codes and msgs hold the code and the message of every error reported, in order.
 	codes []int
 	msgs  []string
+}
+
+// walk_ext_test_hold opens the directory `path` so that no other open of it can share it, the
+// way walk_list opens one, and returns the handle, which the caller closes.
+fn walk_ext_test_hold(path string) voidptr {
+	wpath := (path + path_separator).to_wide()
+	handle := C.CreateFileW(wpath, walk_access_list, 0, unsafe { nil }, u32(C.OPEN_EXISTING),
+		walk_open_flags, unsafe { nil })
+	unsafe { free(wpath) }
+	assert handle != invalid_handle_value, path
+	return handle
 }
 
 fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
@@ -243,10 +268,9 @@ fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
 		s.msgs << err.msg()
 	}
 	s.lines << line
-	if s.at != '' && path == s.at && s.swap_to == '<deny>' {
+	if s.at != '' && path == s.at && s.swap_to == '<hold>' {
 		s.at = ''
-		// Everyone is denied the right to list it; its attributes stay readable.
-		exec(['icacls', s.swap_from, '/deny', '*S-1-1-0:(RD)'])
+		s.held = walk_ext_test_hold(s.swap_from)
 	} else if s.at != '' && path == s.at {
 		s.at = ''
 		if is_dir(s.swap_from) {
@@ -256,6 +280,11 @@ fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
 			rm(s.swap_from) or { panic(err) }
 		}
 		if s.swap_to == '<gone>' {
+		} else if s.swap_to.starts_with('<file-link>') {
+			symlink(s.swap_to.all_after('<file-link>'), s.swap_from) or {
+				s.no_link = true
+				mkdir(s.swap_from) or { panic(err) }
+			}
 		} else if s.swap_to == '<file>' {
 			write_file(s.swap_from, 'x') or { panic(err) }
 		} else if s.swap_to != '' {
@@ -385,20 +414,6 @@ fn test_walk_dir_does_not_enter_what_was_listed_as_a_file() {
 		prefix + 'file.txt\\', mut again)
 }
 
-// walk_ext_test_sweep removes what an earlier run of a test named `name` left behind in the
-// temporary folder: a panic ends a test without running its defers, and these tests deny the
-// listing of a folder, which keeps the folder from being removed. A folder of this run is left.
-fn walk_ext_test_sweep(name string) {
-	for entry in ls(vtmp_dir()) or { [] } {
-		if !entry.starts_with(name + '_') || entry == '${name}_${getpid()}' {
-			continue
-		}
-		folder := r'\\?\' + join_path_single(vtmp_dir(), entry)
-		exec(['icacls', folder, '/remove:d', '*S-1-1-0', '/t', '/c', '/q'])
-		exec(['cmd', '/c', 'rmdir', '/s', '/q', folder])
-	}
-}
-
 // walk_dir_test_reason is the message walk_dir gives for a directory `path` it can not list
 // for the reason `code`.
 fn walk_dir_test_reason(path string, code int) string {
@@ -406,60 +421,73 @@ fn walk_dir_test_reason(path string, code int) string {
 }
 
 // A directory that walk_dir reported and then can not list is reported a second time, with the
-// reason, whatever the cause; the reason is about the directory the walk opened, with the code
-// Windows gave for it. An empty directory, and one replaced by a link, which is not followed,
-// are reported once. `.stop` from the second report ends the walk.
+// reason, whatever the cause; the reason is about the directory the walk opened, and its code is
+// the one `ls` gave before. An empty directory, and one replaced by a link to a directory, which
+// is not followed, are reported once; a link to a file is no directory. `.stop` from the second
+// report ends the walk.
 fn test_walk_dir_reports_why_a_directory_can_not_be_listed() {
-	walk_ext_test_sweep('walk_dir_causes')
 	folder := walk_ext_test_tree('walk_dir_causes')!
 	empty := join_path_single(folder, 'empty')
 	defer {
-		exec(['icacls', empty, '/remove:d', '*S-1-1-0'])
-		rmdir(empty) or {}
+		rmdir(empty) or { rm(empty) or {} }
 		walk_ext_test_tree_remove(folder)
 	}
 	prefix := folder + '\\'
-	// What is done to `empty` when it is reported, and the codes its second report may carry.
-	// A path that is gone gives ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND; none for no report.
+	// What is done to `empty` when it is reported, and the code of its second report: 0 for no
+	// second report. A directory held with no sharing can not be opened (ERROR_SHARING_VIOLATION).
 	causes := {
-		'':          []int{}
-		'<gone>':    [2, 3]
-		'<file>':    [267]
-		'<deny>':    [5]
-		'sub':       []int{}
-		'<nowhere>': []int{}
+		'':            0
+		'<gone>':      error_code_noent
+		'<file>':      error_code_notdir
+		'<hold>':      32
+		'sub':         0
+		'<nowhere>':   0
+		'<file-link>': error_code_notdir
 	}
-	for swap_to, codes in causes {
+	for swap_to, code in causes {
 		mut seen := WalkDirSeen{
 			at:        if swap_to == '' { '' } else { empty }
 			swap_from: empty
-			swap_to:   if swap_to == '<nowhere>' {
-				prefix + 'nowhere'
-			} else if swap_to == 'sub' {
-				prefix + 'sub'
-			} else {
-				swap_to
+			swap_to:   match swap_to {
+				'<nowhere>' { prefix + 'nowhere' }
+				'sub' { prefix + 'sub' }
+				'<file-link>' { '<file-link>' + prefix + 'file.txt' }
+				else { swap_to }
 			}
 		}
 		lines := walk_dir_test_lines(folder, prefix, mut seen)
-		// The deny is undone right away: a panic before the defer would leave it in place.
-		exec(['icacls', empty, '/remove:d', '*S-1-1-0'])
+		if seen.held != unsafe { nil } {
+			C.CloseHandle(seen.held)
+		}
 		what := 'cause `${swap_to}`: ${lines}'
 		reports := lines.filter(it.starts_with('empty '))
 		assert 'file.txt regular dir:false' in lines, what
-		if codes.len == 0 {
+		if seen.no_link {
+			eprintln('> ${@FN}: skipping `${swap_to}`: this process may not make a link to a file')
+		} else if code == 0 {
 			assert reports == ['empty directory dir:true'], what
 			assert seen.codes == [], what
 		} else {
 			assert reports.len == 2, what
 			assert reports[0] == 'empty directory dir:true', what
-			assert seen.codes.len == 1 && seen.codes[0] in codes, what
-			assert seen.msgs == [walk_dir_test_reason(empty, seen.codes[0])], what
+			assert seen.codes == [code], what
+			assert seen.msgs == [walk_dir_test_reason(empty, code)], what
 		}
 		// Back to an empty directory for the next cause.
 		rmdir(empty) or { rm(empty) or {} }
 		mkdir(empty)!
 	}
+	// A directory above the one reported goes away: the code is the one for a path that is gone.
+	mkdir_all(prefix + 'pa\\ch')!
+	mut parent := WalkDirSeen{
+		at:        prefix + 'pa\\ch'
+		swap_from: prefix + 'pa'
+		swap_to:   '<gone>'
+	}
+	parent_lines := walk_dir_test_lines(folder, prefix, mut parent)
+	assert parent_lines.filter(it.starts_with('pa\\ch ')).len == 2, parent_lines.str()
+	assert parent.codes == [error_code_noent], parent_lines.str()
+	assert parent.msgs == [walk_dir_test_reason(prefix + 'pa\\ch', error_code_noent)]
 	// `.stop` from the second report ends the walk before the entries after `empty`.
 	mut stopped := WalkDirSeen{
 		at:        empty
@@ -472,33 +500,26 @@ fn test_walk_dir_reports_why_a_directory_can_not_be_listed() {
 	assert 'file.txt regular dir:false' !in stopped_lines
 }
 
-// A directory whose name ends in a space and that may not be listed is reported a second time
-// with the reason it has, access denied, and not with that of a lookup by its name, which
-// Windows reads without the space and finds nothing under.
+// A directory whose name ends in a space and that can not be opened is reported a second time
+// with the reason it has, and not with that of a lookup by its name, which Windows reads without
+// the space and finds nothing under.
 fn test_walk_dir_gives_the_reason_of_a_directory_whose_name_ends_in_a_space() {
-	walk_ext_test_sweep('walk_dir_space_denied')
-	root := join_path(vtmp_dir(), 'walk_dir_space_denied_${getpid()}')
+	root := join_path(vtmp_dir(), 'walk_dir_space_held_${getpid()}')
 	extended := r'\\?\' + root
 	exec(['cmd', '/c', 'rmdir', '/s', '/q', extended])
 	mkdir_all(root)!
-	locked := extended + '\\q '
 	defer {
-		exec(['icacls', locked, '/remove:d', '*S-1-1-0'])
 		exec(['cmd', '/c', 'rmdir', '/s', '/q', extended])
 	}
-	assert exec(['cmd', '/c', 'mkdir', locked]).exit_code == 0
-	denied := exec(['icacls', locked, '/deny', '*S-1-1-0:(RD)'])
-	if denied.exit_code != 0 {
-		exec(['icacls', locked, '/remove:d', '*S-1-1-0'])
-		eprintln('> skipping ${@FN}: could not deny the listing of ${locked}: ${denied.output}')
-		return
-	}
+	assert exec(['cmd', '/c', 'mkdir', extended + '\\q ']).exit_code == 0
+	// Held with no sharing; the handle ends with the process if the walk panics.
+	held := walk_ext_test_hold(root + '\\q ')
 	mut seen := WalkDirSeen{}
 	lines := walk_dir_test_lines(root, root + '\\', mut seen)
-	exec(['icacls', locked, '/remove:d', '*S-1-1-0'])
+	C.CloseHandle(held)
 	assert lines == ['${root} directory dir:true', 'q  directory dir:true',
-		'q  directory dir:true err:5']
-	assert seen.msgs == [walk_dir_test_reason(root + '\\q ', 5)]
+		'q  directory dir:true err:32']
+	assert seen.msgs == [walk_dir_test_reason(root + '\\q ', 32)]
 }
 
 // An empty directory is reported once, with no error, also when its name ends in a space and

@@ -457,6 +457,8 @@ const walk_info_next = 10
 const walk_info_attribute_tag = 9
 // INVALID_FILE_ATTRIBUTES: what a look that failed gives in place of attributes.
 const walk_attributes_unknown = u32(0xFFFFFFFF)
+// ERROR_PATH_NOT_FOUND: what a look gives for a path a directory above which is gone.
+const walk_error_path_not_found = 3
 // Where FILE_ID_BOTH_DIR_INFO, one entry of such a listing, keeps what a walk reads.
 const walk_entry_attributes = 56
 const walk_entry_name_bytes = 60
@@ -724,7 +726,10 @@ fn walk_with_context_windows(path string, context voidptr, fcb FnWalkContextCB) 
 }
 
 // walk_ext_windows is the implementation of `walk_ext` on Windows. It adds to `out` what
-// impl_walk_ext adds, in the same order and with the same paths.
+// impl_walk_ext adds, in the same order and with the same paths, except for a name that ends in
+// a space below the root: it is what the listing says it is, where impl_walk_ext looked it up
+// under the name without the space. So a directory `x ` is listed as itself, and a file `x `
+// beside a directory `x` is added, where impl_walk_ext took it for that directory.
 // The root is found by its name, as impl_walk_ext finds it: every spelling of it is read the
 // way it was, a root that is a link to a directory is listed, and the paths start with the
 // root as the caller wrote it. Below the root an entry is what the listing of its directory
@@ -760,8 +765,9 @@ fn walk_ext_windows(path string, ext string, mut out []string, opts WalkParams) 
 // walk_dir_children_windows returns the entries of the directory `cpath` for walk_dir, each
 // with what the listing says it is, in no order that walk_dir relies on: it sorts them.
 // `listed` says that `cpath` was itself listed as a directory. It is opened then without
-// following a link and listed through what was opened, as walk_list does it. A link (it was
-// replaced by one) has no entries and no error, as a link is not followed. When nothing else
+// following a link and listed through what was opened, as walk_list does it. A link to a
+// directory (it was replaced by one) has no entries and no error, as a link is not followed;
+// a link to a file is no directory, and is reported a second time like a file. When nothing else
 // was listed, walk_dir_list_error tells an empty directory from one that can not be listed,
 // looking at the path as walk_list does and never by its name, which Windows reads otherwise
 // when it ends in a space.
@@ -804,7 +810,7 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 // as a directory and which walk_list found no entries in, and returns nothing when `path` is an
 // empty directory. It looks at `path` as walk_list does, under its name with a separator after
 // it, so the reason is about the object that walk_list looked at:
-// - gone: the code of the failed look (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND);
+// - gone, or a directory above it gone: error_code_noent (ERROR_FILE_NOT_FOUND), as `ls` gives;
 // - no directory any more: error_code_notdir (ERROR_DIRECTORY), as `ls` gives;
 // - a directory that can not be opened: the code of the failed open (ERROR_ACCESS_DENIED).
 fn walk_dir_list_error(path string) ! {
@@ -817,6 +823,11 @@ fn walk_dir_list_error(path string) ! {
 	if attr == walk_attributes_unknown {
 		// Read before anything else can change it.
 		code = int(C.GetLastError())
+		if code == walk_error_path_not_found {
+			// A directory above `path` is gone as well. `ls` gives error_code_noent for every
+			// path that is gone, and so does walk_dir.
+			code = error_code_noent
+		}
 	} else if (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
 		code = error_code_notdir
 	} else {

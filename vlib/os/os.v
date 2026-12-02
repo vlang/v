@@ -924,7 +924,8 @@ pub:
 // `os.walk`: an entry that was listed as a file or as a link is not entered, also when it has
 // been replaced by a directory before the walk reaches it, and a directory that was replaced by
 // a link is not entered. `path` itself is read by its name, and is entered when it is a link
-// to a directory.
+// to a directory. An entry below `path` whose name ends in a space is read as itself: a
+// directory `x ` is listed, and a file `x ` beside a directory `x` is returned.
 // For listing only one level deep, see: `os.ls`
 pub fn walk_ext(path string, ext string, opts WalkParams) []string {
 	mut res := []string{}

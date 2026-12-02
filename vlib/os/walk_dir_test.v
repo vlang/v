@@ -22,6 +22,11 @@ fn build_tree() {
 }
 
 fn testsuite_begin() {
+	// A run that panicked can have left the file `a\b` of the sibling-order test, which
+	// rmdir_all can not remove: it joins the names it lists into paths, and `\` becomes `/`.
+	$if !windows {
+		os.rm(os.join_path_single(tfolder, 'by_name') + '/a\\b') or {}
+	}
 	os.rmdir_all(tfolder) or {}
 	assert !os.is_dir(tfolder)
 	os.mkdir_all(tfolder)!
