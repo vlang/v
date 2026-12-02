@@ -4,48 +4,60 @@ import v.flat
 import v.types
 
 fn test_variadic_inference_preserves_nested_array_element_types() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	for param, argument in {
 		'...T':     '[][]int'
 		'...[]T':   '[][][]int'
 		'...[][]T': '[][][][]int'
 	} {
 		mut inferred := map[string]u32{}
-		infer_generic_type_args(flat.source_type_id(param), flat.source_type_id(argument), mut inferred)
+		t.infer_generic_type_args(flat.source_type_id(param), flat.source_type_id(argument), mut inferred)
 		assert flat.source_type_name(inferred['T']) == '[]int'
 	}
 }
 
 fn test_single_array_argument_infers_variadic_array_element() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	mut inferred := map[string]u32{}
-	infer_generic_type_args(flat.source_type_id('[]T'), flat.source_type_id('[]int'), mut inferred)
+	t.infer_generic_type_args(flat.source_type_id('[]T'), flat.source_type_id('[]int'), mut inferred)
 	assert flat.source_type_name(inferred['T']) == 'int'
 }
 
 // https://github.com/vlang/v/issues/30842
 fn test_chan_argument_infers_element_type() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	mut inferred := map[string]u32{}
-	infer_generic_type_args(flat.source_type_id('chan T'), flat.source_type_id('chan string'), mut inferred)
+	t.infer_generic_type_args(flat.source_type_id('chan T'), flat.source_type_id('chan string'), mut inferred)
 	assert flat.source_type_name(inferred['T']) == 'string'
 	mut nested := map[string]u32{}
-	infer_generic_type_args(flat.source_type_id('chan Box[T]'), flat.source_type_id('chan Box[int]'), mut nested)
+	t.infer_generic_type_args(flat.source_type_id('chan Box[T]'), flat.source_type_id('chan Box[int]'), mut nested)
 	assert flat.source_type_name(nested['T']) == 'int'
 	mut mismatched := map[string]u32{}
-	infer_generic_type_args(flat.source_type_id('chan T'), flat.source_type_id('[]string'), mut mismatched)
+	t.infer_generic_type_args(flat.source_type_id('chan T'), flat.source_type_id('[]string'), mut mismatched)
 	assert 'T' !in mismatched
 }
 
 // sibling of https://github.com/vlang/v/issues/30842 for `thread T`
 fn test_thread_argument_infers_payload_type() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	mut inferred := map[string]u32{}
-	infer_generic_type_args(flat.source_type_id('thread T'), flat.source_type_id('thread string'),
+	t.infer_generic_type_args(flat.source_type_id('thread T'), flat.source_type_id('thread string'),
 		mut inferred)
 	assert inferred['T'] == flat.source_type_string
 	mut nested := map[string]u32{}
-	infer_generic_type_args(flat.source_type_id('thread []T'), flat.source_type_id('thread []int'),
+	t.infer_generic_type_args(flat.source_type_id('thread []T'), flat.source_type_id('thread []int'),
 		mut nested)
 	assert flat.source_type_name(nested['T']) == 'int'
 	mut mismatched := map[string]u32{}
-	infer_generic_type_args(flat.source_type_id('thread T'), flat.source_type_id('[]string'),
+	t.infer_generic_type_args(flat.source_type_id('thread T'), flat.source_type_id('[]string'),
 		mut mismatched)
 	assert 'T' !in mismatched
 }
