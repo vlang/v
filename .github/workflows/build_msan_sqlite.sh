@@ -27,9 +27,9 @@ cd "$build_dir/sqlite-autoconf-$version"
 # Configure probes describe the host ABI. Instrument only the library so that
 # configure does not need to execute MemorySanitizer probe programs.
 cc=${CC:-clang}
-CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
+CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --disable-readline --disable-static --soname=legacy
-msan_cflags='-O1 -g -fno-omit-frame-pointer -fsanitize=memory'
+msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
 MAKEFLAGS="${MAKEFLAGS:--j2}" make libsqlite3.so CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
 make install-dll install-headers install-pc \
   CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'

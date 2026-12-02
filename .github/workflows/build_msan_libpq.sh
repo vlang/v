@@ -28,9 +28,9 @@ cd "$build_dir/postgresql-$version"
 # support objects need instrumentation. Running configure probes with MSan
 # would make intentional uninitialized configure tests unreliable.
 cc=${CC:-clang}
-CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
+CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
-msan_cflags='-O1 -g -fno-omit-frame-pointer -fsanitize=memory'
+msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
 msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
 # PostgreSQL's libpq target generates headers automatically at Make depth zero.
 make -C src/backend generated-headers
