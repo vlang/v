@@ -1,5 +1,6 @@
 import os
 import rand
+import time
 import v.cmdexec
 
 const secure_tests_dir = os.dir(@FILE)
@@ -265,7 +266,7 @@ fn test_c_object_cache_bypasses_failed_dependency_scan() {
 	compiler := os.join_path(root, 'cc_without_dependencies')
 	os.write_file(compiler, '#!/bin/sh
 for arg in "\$@"; do
-	if [ "\$arg" = "-M" ]; then
+	if [ "\$arg" = "-M" ] || [ "\$arg" = "-MD" ]; then
 		exit 1
 	fi
 done
@@ -289,6 +290,8 @@ fn main() { println(int_str(C.fallback_value())) }
 ') or {
 		panic(err)
 	}
+	// Preprocessing sharing requires source and header metadata to be settled.
+	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
 	first := cmdexec.run(v3_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
@@ -305,7 +308,7 @@ fn main() { println(int_str(C.fallback_value())) }
 	assert second.output.contains('C object cache bypass:'), second.output
 }
 
-// A `cc -M` that succeeds but emits no `-MT` target marker must not be accepted
+// A dependency scan that succeeds but emits no `-MT` target marker must not be accepted
 // as a valid, source-only dependency set: `all_after` would return the whole
 // output, tokenize it into bogus paths, and let the header edit go unnoticed.
 // The dependency scan must fail closed to a build-local object instead.
@@ -321,17 +324,28 @@ fn test_c_object_cache_falls_back_when_dependency_marker_is_missing() {
 		os.unsetenv('V3_CACHE_TRACE')
 		os.rmdir_all(root) or {}
 	}
-	// On `-M` this wrapper succeeds but prints unrelated text with no `v3cache:`
-	// marker; every other invocation delegates to the real `cc`.
+	// Corrupt both the standalone dependency output and the dependency file
+	// emitted by preprocessing; leave the preprocessed source itself intact.
 	compiler := os.join_path(root, 'cc_without_marker')
 	os.write_file(compiler, '#!/bin/sh
+depfile=""
+prev=""
 for arg in "\$@"; do
 	if [ "\$arg" = "-M" ]; then
 		echo "no dependency marker here"
 		exit 0
 	fi
+	if [ "\$prev" = "-MF" ]; then
+		depfile="\$arg"
+	fi
+	prev="\$arg"
 done
-exec cc "\$@"
+cc "\$@"
+rc=\$?
+if [ "\$rc" = "0" ] && [ -n "\$depfile" ]; then
+	echo "no dependency marker here" > "\$depfile" || exit 1
+fi
+exit \$rc
 ') or {
 		panic(err)
 	}
@@ -350,6 +364,8 @@ fn main() { println(int_str(C.marker_value())) }
 ') or {
 		panic(err)
 	}
+	// Preprocessing sharing requires source and header metadata to be settled.
+	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
 	first := cmdexec.run(v3_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
@@ -372,6 +388,14 @@ fn main() { println(int_str(C.marker_value())) }
 // must detect this by re-hashing inputs after compilation and use a build-local
 // object rather than certifying the stale content under that key.
 fn test_c_object_cache_detects_input_change_during_compile() {
+	check_c_object_cache_input_change(true)
+}
+
+fn test_preprocessed_c_object_cache_detects_input_change_during_compile() {
+	check_c_object_cache_input_change(false)
+}
+
+fn check_c_object_cache_input_change(legacy bool) {
 	$if windows {
 		return
 	}
@@ -390,11 +414,18 @@ fn test_c_object_cache_detects_input_change_during_compile() {
 	// `helper.c` (`-c`) it mutates the header AFTER building the object —
 	// simulating a source edit that lands while the compiler is running. Runtime
 	// objects such as the GC are compiled through the same wrapper first.
+	// In the legacy case, reject preprocessing so it still exercises the
+	// standalone dependency scan and its build-local object race check.
+	// In the preprocessed case, the raced object must be discarded and rebuilt.
+	compile_log := os.join_path(root, 'helper_compiles')
 	compiler := os.join_path(root, 'cc_mutating_header')
 	os.write_file(compiler, '#!/bin/sh
 is_compile=0
 prev=""
 for arg in "\$@"; do
+	if [ "\$arg" = "-E" ] && [ "${legacy}" = "true" ]; then
+		exit 1
+	fi
 	if [ "\$prev" = "-c" ]; then
 		case "\$arg" in
 		*/helper.c) is_compile=1 ;;
@@ -404,8 +435,11 @@ for arg in "\$@"; do
 done
 cc "\$@"
 rc=\$?
-if [ "\$is_compile" = "1" ]; then
-	printf "#define RACE_VALUE 7\\n" > "${header}"
+if [ "\$is_compile" = "1" ] && [ "\$rc" = "0" ]; then
+	if [ ! -e "${compile_log}" ]; then
+		printf "#define RACE_VALUE 7\\n" > "${header}" || exit 1
+	fi
+	printf "compile\\n" >> "${compile_log}" || exit 1
 fi
 exit \$rc
 ') or {
@@ -423,6 +457,8 @@ fn main() { println(int_str(C.race_value())) }
 ') or {
 		panic(err)
 	}
+	// Preprocessing sharing requires source and header metadata to be settled.
+	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
 	first := cmdexec.run(v3_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
@@ -430,6 +466,25 @@ fn main() { println(int_str(C.race_value())) }
 	assert first.exit_code == 0, first.output
 	// The object was built from RACE_VALUE 1; the mid-compile edit to 7 means the
 	// object must not be published under the key that hashed the original header.
-	assert first.output.contains('inputs changed during compilation'), first.output
-	assert cmdexec.run(first_out, []string{}).output.trim_space() == '1'
+	if legacy {
+		assert first.output.contains('inputs changed during compilation'), first.output
+		assert cmdexec.run(first_out, []string{}).output.trim_space() == '1'
+		assert os.read_file(compile_log) or { panic(err) } == 'compile\n'
+	} else {
+		// The preprocessed attempt discards the raced object, then recompiles
+		// against the new dependency contents using the standalone scan.
+		first_run := cmdexec.run(first_out, []string{})
+		assert first_run.output.trim_space() == '7', first.output + '\nrun: ' + first_run.output + '\ncompiles: ' + (os.read_file(compile_log) or { err.msg() })
+		assert os.read_file(compile_log) or { panic(err) } == 'compile\ncompile\n'
+		// Restore the original input: no stale object may have been published
+		// under the earlier preprocessed key. The mutation occurs only once.
+		os.write_file(header, '#define RACE_VALUE 1\n') or { panic(err) }
+		time.sleep(4 * time.second)
+		second_out := os.join_path(root, 'second')
+		second := cmdexec.run(v3_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options',
+			'-o', second_out])
+		assert second.exit_code == 0, second.output
+		assert cmdexec.run(second_out, []string{}).output.trim_space() == '1'
+		assert os.read_file(compile_log) or { panic(err) } == 'compile\ncompile\ncompile\n'
+	}
 }
