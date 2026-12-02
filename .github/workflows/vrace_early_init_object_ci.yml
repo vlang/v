@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container:
-      image: thevlang/vlang:ubuntu-build
+      image: thevlang/vlang:ubuntu-build@sha256:6bdb6206d0523c91b4ffeccd7eacecad41c2c9621a3f02da87ace639fd6e5255
       env:
         V_CI_UBUNTU_MUSL: 1
         V_CI_MUSL: 1
@@ -33,6 +33,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          clang_version="$(clang --version)"
+          printf '%s\n' "$clang_version"
+          grep -E '^clang version 10\.' <<< "$clang_version"
           git config --global --add safe.directory "$(pwd -P)"
           git config --global --add safe.directory "$(pwd -P)/baseline"
           (cd baseline && make -j4 && ./v -prod -cg -o v cmd/v)
