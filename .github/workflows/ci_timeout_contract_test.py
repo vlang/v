@@ -246,7 +246,7 @@ def check_bsd_compilers(workflow):
         consumers = job(workflow, f"tools-{system}")
         require("\n    needs:" not in producer and "\n    if:" not in producer, f"{system} compiler must always build")
         require(field(consumers, "needs", 4) == f"tools-{system}-compiler", f"{system} tests need the compiler")
-        require(field(consumers, "if", 4) == "${{ !cancelled() }}", f"{system} tests must run without the compiler")
+        require("\n    if:" not in consumers, f"{system} tests need the compiler of their producer")
         for name in ("operating_system", "version"):
             require(field(producer, name, 10) == field(consumers, name, 10), f"{system} VMs must be the same")
         artifact = f"v-tools-{system}-${{{{ github.sha }}}}"
@@ -265,7 +265,17 @@ def check_bsd_compilers(workflow):
         positions = [consumers.index(step) for step in use]
         require(positions == sorted(positions), f"verify and install the {system} compiler before use")
         download = next(step for step in consumers.split("\n      - ") if "actions/download-artifact@" in step)
-        require(field(download, "continue-on-error", 8) == "true", f"{system} jobs can build their own compiler")
+        require("continue-on-error:" not in download, f"{system} jobs do not build their own compiler")
+        require("BOOTSTRAP_STAGES" not in consumers and "v self" not in consumers, f"{system} jobs must not build V")
+    producer = job(workflow, "tools-docker-ubuntu-musl-compiler")
+    consumers = job(workflow, "tools-docker-ubuntu-musl")
+    require("\n    needs:" not in producer, "the musl compiler must not wait for tests")
+    require(field(consumers, "needs", 4) == "tools-docker-ubuntu-musl-compiler", "musl tests need their compiler")
+    require(field(producer, "image", 6) == field(consumers, "image", 6), "musl compiler and tests need one container")
+    artifact = "          name: v-tools-ubuntu-musl-${{ github.sha }}\n"
+    require(producer.count(artifact) == 1 and consumers.count(artifact) == 1, "musl compiler of this commit")
+    require("BOOTSTRAP_STAGES" not in consumers and "v self" not in consumers, "musl jobs must not build V")
+    require("install_shared_v.sh tools-compiler v" in consumers, "musl jobs verify their compiler")
 
 
 def check_windows_gcc(workflow):
