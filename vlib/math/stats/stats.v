@@ -113,22 +113,35 @@ pub fn mode[T](data []T) T {
 	return data[max_idx]
 }
 
-// rms, Root Mean Square, calculates the sqrt of the mean of the squares of the given input array
-// Based on
-// https://en.wikipedia.org/wiki/Root_mean_square
+// rms returns the root mean square of the data. Empty data returns zero.
+// Floating-point inputs are scaled before squaring to handle extreme magnitudes.
 pub fn rms[T](data []T) T {
 	if data.len == 0 {
 		return T(0)
 	}
 
-	$if T is f64 {
-		mut sum := f64(0)
-		for v in data {
-			sum += math.pow(v, 2)
+	$if T is $float {
+		mut scale := f64(0)
+		for value in data {
+			magnitude := math.abs(f64(value))
+			if math.is_nan(magnitude) {
+				return T(magnitude)
+			}
+			if magnitude > scale {
+				scale = magnitude
+			}
 		}
-		return math.sqrt(sum / data.len)
+		if scale == 0 || math.is_inf(scale, 1) {
+			return T(scale)
+		}
+		mut sum := f64(0)
+		for value in data {
+			scaled := f64(value) / scale
+			sum += scaled * scaled
+		}
+		return T(scale * math.sqrt(sum / data.len))
 	} $else {
-		// use f32 for f32/int/...
+		// Preserve the conversion and rounding for integer inputs.
 		mut sum := f32(0)
 		for v in data {
 			sum += math.powf(f32(v), 2)
