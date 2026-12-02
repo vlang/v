@@ -93,6 +93,16 @@ jobs:
             [ -e "$file" ] || continue
             mv "$file" "${file%.v}_not_ci.v"
           done
+      - name: Skip the CUDA benchmark on CPU runners
+        if: matrix.backend == 'pure'
+        run: |
+          # vlang/vsl d9d34b52 added this example. It imports vsl.cuda without `-d cuda`
+          # too, which links the CUDA libraries, and the runners do not have them.
+          file="$HOME/.vmodules/vsl/cuda/examples/layernorm_bench.v"
+          if [ -f "$file" ] && grep -Fxq 'import vsl.cuda' "$file"; then
+            echo "Skipping $file"
+            mv "$file" "${file%.v}_not_ci.v"
+          fi
       - name: Test with Pure V Backend
         if: matrix.backend == 'pure'
         run: ~/.vmodules/vsl/bin/test
@@ -108,7 +118,8 @@ jobs:
         backend: [pure, cblas]
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The macOS pure lane completed in 26m46s after two 25-minute cancellations.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && matrix.backend == 'pure' && 40 || 25 }}
     env:
       VFLAGS: -no-parallel
       VJOBS: 1
@@ -187,7 +198,6 @@ jobs:
           mkdir -p "$shard_bin"
           cp ci/vtl_v_shard.py "$shard_bin/v"
           chmod +x "$shard_bin/v"
-          export VTL_CI_ROOT="$HOME/.vmodules/vtl"
           export VTL_CI_VEXE="$GITHUB_WORKSPACE/v"
           export VTL_CI_PATH="$PATH"
           export PATH="$shard_bin:$PATH"
@@ -213,7 +223,14 @@ jobs:
           trap show_logs EXIT
           pids=()
           for ((shard = 0; shard < VTL_CI_SHARD_COUNT; shard++)); do
-            VTL_CI_SHARD_INDEX=$shard "$VTL_CI_ROOT/bin/test" "${options[@]}" > "$logs/shard-$shard" 2>&1 &
+            # Upstream removes test binaries and example outputs even when its
+            # V invocation was assigned to another shard. Keep those writes local.
+            shard_dir="$RUNNER_TEMP/vtl-shard-$shard"
+            modules="$shard_dir/modules"
+            mkdir -p "$modules" "$shard_dir/tmp"
+            cp -a "$HOME/.vmodules/." "$modules/"
+            VMODULES="$modules" VTMP="$shard_dir/tmp" VTL_CI_ROOT="$modules/vtl" \
+              VTL_CI_SHARD_INDEX=$shard "$modules/vtl/bin/test" "${options[@]}" > "$logs/shard-$shard" 2>&1 &
             pids+=("$!")
           done
           status=0

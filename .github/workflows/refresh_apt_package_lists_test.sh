@@ -7,6 +7,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 cat >"$work/bin/sudo" <<'MOCK'
 #!/bin/bash
+echo "sudo $*" >> "$V_CI_APT_ROOT/sudo"
 exec "$@"
 MOCK
 cat >"$work/bin/getent" <<'MOCK'
@@ -33,6 +34,15 @@ if [ "$V_CI_TEST_MODE" = unrelated ]; then
     echo '  Could not wait for server fd - select (11: Resource temporarily unavailable)'
     exit 100
 fi
+# The messages of an archive that does not answer.
+if [ "$V_CI_TEST_MODE" = connect ]; then
+    if grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/sources.list"; then exit 0; fi
+    echo 'Err:5 http://security.ubuntu.com/ubuntu focal-security InRelease'
+    echo '  Could not connect to security.ubuntu.com:80 (91.189.92.22), connection timed out'
+    echo 'Err:7 http://archive.ubuntu.com/ubuntu focal InRelease'
+    echo '  Connection failed [IP: 91.189.92.22 80]'
+    exit 100
+fi
 if grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/sources.list"; then
     if [ "$V_CI_TEST_MODE" = recover ]; then exit 0; fi
     echo 'Err:2 https://mirror.umd.edu/ubuntu noble InRelease'
@@ -44,7 +54,7 @@ exit 100
 MOCK
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
-for mode in success recover failure signature unrelated; do
+for mode in success recover connect failure signature unrelated; do
     export V_CI_TEST_MODE="$mode" V_CI_APT_ROOT="$work/$mode"
     mkdir -p "$V_CI_APT_ROOT"
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main' > "$V_CI_APT_ROOT/sources.list"
@@ -54,7 +64,7 @@ for mode in success recover failure signature unrelated; do
     if [ "$mode" = success ]; then
         test "$status" -eq 0
         test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 1
-    elif [ "$mode" = recover ]; then
+    elif [ "$mode" = recover ] || [ "$mode" = connect ]; then
         test "$status" -eq 0
     else
         test "$status" -eq 1
@@ -62,7 +72,8 @@ for mode in success recover failure signature unrelated; do
     if [ "$mode" != success ]; then
         test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 3
     fi
-    if [ "$mode" = recover ] || [ "$mode" = failure ]; then
+    grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
+    if [ "$mode" = recover ] || [ "$mode" = connect ] || [ "$mode" = failure ]; then
         sed 's@archive.ubuntu.com@mirror.umd.edu@' "$work/original" > "$work/expected"
         cmp "$work/expected" "$V_CI_APT_ROOT/sources.list"
         grep -Fq 'APT TRANSPORT FALLBACK:' "$work/$mode.log"

@@ -122,7 +122,7 @@ fn tools_ci_matrix_values(job string, axis string) ![]string {
 	return matrices[0].split(',').map(it.trim_space())
 }
 
-fn tools_ci_expected_commands(job string, compiler string, suite string, shard int, prebuilt bool) []string {
+fn tools_ci_expected_commands(job string, compiler string, suite string, shard int) []string {
 	mut commands := []string{}
 	if job == 'tools-freebsd' {
 		commands << 'pkg install -y git pkgconf sqlite3 gmake boehm-gc-threaded libiconv'
@@ -137,13 +137,10 @@ fn tools_ci_expected_commands(job string, compiler string, suite string, shard i
 	if job == 'tools-openbsd' {
 		commands << 'ulimit -d 6291456'
 	}
-	if prebuilt {
-		commands << ['gmake latest_vc latest_tcc', 'install -m 755 tools-compiler/v v',
-			'v -gc none run cmd/tools/detect_tcc.v',
-			'v -gc none run .github/problem-matchers/register_all.vsh']
-	} else {
-		commands << ['gmake BOOTSTRAP_STAGES=2', 'v self -prod -cc clang -parallel-cc -showcc']
-	}
+	// The jobs install the compiler that another job built, and never build V.
+	commands << ['gmake latest_vc latest_tcc', 'install -m 755 tools-compiler/v v',
+		'v -gc none run cmd/tools/detect_tcc.v',
+		'v -gc none run .github/problem-matchers/register_all.vsh']
 	commands << ['rm -rf tools-compiler', 'v symlink', 'v doctor']
 	if suite == 'default' && shard == 0 {
 		commands << ['v fmt -verify cmd/', 'v -silent -N -W -check build-tools']
@@ -170,15 +167,12 @@ fn tools_ci_create_fixtures(root string, sh string) ! {
 	tools_ci_write_executable(os.join_path(root, 'v'), '#!${sh}\nci_probe() {\n${tools_ci_probe}}\nci_probe v "$@"\n')!
 }
 
-// tools_ci_set_prebuilt_compiler puts the compiler that another job built in the workspace, or
-// removes it, as when that job failed.
-fn tools_ci_set_prebuilt_compiler(root string, prebuilt bool) ! {
+// tools_ci_set_prebuilt_compiler puts the compiler that another job built in the workspace.
+fn tools_ci_set_prebuilt_compiler(root string) ! {
 	dir := os.join_path(root, tools_ci_compiler_dir)
 	os.rmdir_all(dir) or {}
-	if prebuilt {
-		os.mkdir(dir)!
-		os.write_file(os.join_path(dir, 'v'), 'compiler')!
-	}
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'v'), 'compiler')!
 }
 
 fn tools_ci_execute(root string, script string, shell string, errexit bool, compiler string, suite string, shard int, failure string, code int) !(os.Result, []string) {
@@ -280,30 +274,23 @@ fn test_tools_ci_bsd_failure_propagation() {
 					continue
 				}
 				for shard in 0 .. 3 {
-					for prebuilt in [false, true] {
-						tools_ci_set_prebuilt_compiler(root, prebuilt)!
-						expected := tools_ci_expected_commands(job.name, compiler, suite, shard,
-							prebuilt)
-						for shell in shells {
-							for errexit in [false, true] {
-								// One shell shows that each of the two ways to get a compiler stops.
-								if prebuilt && (shell != sh || errexit) {
-									continue
-								}
-								label := '${job.name}, ${compiler}, ${suite}, shard=${shard}, prebuilt=${prebuilt}, ${shell}, errexit=${errexit}'
-								result, trace := tools_ci_execute(root, script, shell, errexit, compiler, suite, shard, '', 0)!
-								assert result.exit_code == 0, '${label}: ${result.output}'
-								assert trace == expected, '${label}: ${trace}'
-								successes++
-								for index, failure in expected {
-									// Distinct non-1 codes must survive unchanged.
-									code := 41 + index
-									failed, stopped_trace := tools_ci_execute(root, script, shell, errexit, compiler, suite, shard,
-										failure, code)!
-									assert failed.exit_code == code, '${label}, ${failure}: ${failed.output}'
-									assert stopped_trace == expected[..index + 1], '${label}, ${failure}: ${stopped_trace}'
-									failures++
-								}
+					tools_ci_set_prebuilt_compiler(root)!
+					expected := tools_ci_expected_commands(job.name, compiler, suite, shard)
+					for shell in shells {
+						for errexit in [false, true] {
+							label := '${job.name}, ${compiler}, ${suite}, shard=${shard}, ${shell}, errexit=${errexit}'
+							result, trace := tools_ci_execute(root, script, shell, errexit, compiler, suite, shard, '', 0)!
+							assert result.exit_code == 0, '${label}: ${result.output}'
+							assert trace == expected, '${label}: ${trace}'
+							successes++
+							for index, failure in expected {
+								// Distinct non-1 codes must survive unchanged.
+								code := 41 + index
+								failed, stopped_trace := tools_ci_execute(root, script, shell, errexit, compiler, suite, shard,
+									failure, code)!
+								assert failed.exit_code == code, '${label}, ${failure}: ${failed.output}'
+								assert stopped_trace == expected[..index + 1], '${label}, ${failure}: ${stopped_trace}'
+								failures++
 							}
 						}
 					}
@@ -311,7 +298,8 @@ fn test_tools_ci_bsd_failure_propagation() {
 			}
 		}
 	}
-	assert successes == 48 * shells.len + 24
-	assert failures == 530 * shells.len + 313
+	// 24 workloads, of 313 commands in all, for each shell with and without errexit.
+	assert successes == 48 * shells.len
+	assert failures == 626 * shells.len
 	println('BSD shell contracts: ${successes} successful workloads, ${failures} injected failures')
 }

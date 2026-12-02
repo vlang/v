@@ -117,6 +117,10 @@ batched with each other, and so are those that import `net`, `veb` and the like.
 files one after the other, so it has at most one `main` file that builds the compiler, or has 20
 tests or more that start programs.
 
+With `VTEST_RUN_TIMEOUT=seconds`, a test program that runs for longer than that is killed and
+fails. The runner names the files of such a batch, shows its last output, and runs them one by one.
+Without it, the runner waits for as long as a test takes.
+
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script
 records those, and runs the files of a failing group again one by one only when the list is empty.
