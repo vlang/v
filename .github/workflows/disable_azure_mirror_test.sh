@@ -296,5 +296,61 @@ for command in sed tee; do
     fi
 done
 
+# A regional mirror of the runner's cloud that is much slower than the archive comes last;
+# a fast one, or one that is about as slow as the archive, keeps its place.
+cat >"$work/bin/curl" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+url=${!#}
+printf '%s\n' "$url" >>"$V_CI_TEST_CURL_LOG"
+case "$url" in
+    *ec2.archive.ubuntu.com*) speed=$V_CI_TEST_REGIONAL_SPEED ;;
+    *) speed=$V_CI_TEST_ARCHIVE_SPEED ;;
+esac
+if [ "$speed" = timeout ]; then
+    printf '000 0'
+    exit 28
+fi
+printf '200 %s' "$speed"
+EOF
+chmod +x "$work/bin/curl"
+printf 'NAME="Ubuntu"\nVERSION_CODENAME=noble\n' >"$work/os-release"
+for scenario in slow dead fast both-slow; do
+    case "$scenario" in
+        slow) regional=100000 archive=5000000 demoted=true ;;
+        dead) regional=timeout archive=5000000 demoted=true ;;
+        fast) regional=40000000 archive=5000000 demoted=false ;;
+        both-slow) regional=100000 archive=300000 demoted=false ;;
+    esac
+    root="$work/regional-$scenario"
+    mkdir "$root"
+    printf 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3\n' \
+        >"$root/apt-mirrors.txt"
+    cp "$root/apt-mirrors.txt" "$root.expected"
+    if "$demoted"; then
+        sed -i 's@^\(http://us-west-2[^\t]*\t\)priority:1$@\1priority:99@' "$root.expected"
+    fi
+    : >"$work/curl.log"
+    V_CI_APT_ROOT="$root" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG="$work/curl.log" \
+        V_CI_TEST_REGIONAL_SPEED="$regional" V_CI_TEST_ARCHIVE_SPEED="$archive" \
+        bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$root.log"
+    cmp "$root.expected" "$root/apt-mirrors.txt"
+    printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' \
+        'https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' >"$work/curl.expected"
+    cmp "$work/curl.expected" "$work/curl.log"
+    if "$demoted"; then
+        grep -Fxq 'APT SLOW MIRROR: http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ comes last' "$root.log"
+    else
+        ! grep -q 'APT SLOW MIRROR' "$root.log"
+    fi
+    echo "regional mirror $scenario passed"
+done
+# Without a regional mirror, nothing is downloaded.
+: >"$work/curl.log"
+V_CI_APT_ROOT="$work/apt" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG="$work/curl.log" \
+    V_CI_TEST_REGIONAL_SPEED=0 V_CI_TEST_ARCHIVE_SPEED=0 \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >/dev/null
+test ! -s "$work/curl.log"
+
 bash "$repo_root/.github/workflows/refresh_apt_package_lists_test.sh"
 echo 'apt mirror setup contracts passed'

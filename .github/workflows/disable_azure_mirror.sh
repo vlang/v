@@ -81,6 +81,44 @@ for source in "${sources[@]}"; do
     cat "$source"
 done
 
+# Hosted runners list the regional mirror of their cloud first in apt-mirrors.txt, and apt moves
+# on to the next mirror after an error, but not when one is slow. The us-west-2 mirror of the
+# runners sent packages at about 100 kB/s for hours, and jobs ran out of time installing them.
+# A regional mirror that is much slower than the archive comes after the other mirrors.
+download_speed() {
+    local result
+    result=$(curl -sS -o /dev/null --max-time 8 -w '%{http_code} %{speed_download}' "$1" 2>/dev/null) || true
+    if [ "${result%% *}" = 200 ]; then
+        result=${result#* }
+        echo "${result%%.*}"
+    else
+        echo 0
+    fi
+}
+
+mirrors="$apt_root/apt-mirrors.txt"
+regional=
+if [ -f "$mirrors" ] && command -v curl >/dev/null 2>&1; then
+    regional=$(awk '$1 ~ /^https?:\/\/[^\/]+\.ec2\.archive\.ubuntu\.com\// { print $1; exit }' "$mirrors")
+fi
+codename=
+if [ -n "$regional" ]; then
+    codename=$(. "${V_CI_OS_RELEASE:-/etc/os-release}" 2>/dev/null && echo "${VERSION_CODENAME:-}") || true
+fi
+if [ -n "$codename" ]; then
+    index="dists/$codename/main/binary-amd64/Packages.gz"
+    regional_speed=$(download_speed "$regional$index")
+    archive_speed=$(download_speed "https://$archive_host/ubuntu/$index")
+    echo "APT MIRROR SPEED: $regional $regional_speed B/s, https://$archive_host/ubuntu/ $archive_speed B/s"
+    if [ "$regional_speed" -lt 1000000 ] && [ "$archive_speed" -gt $((regional_speed * 4)) ]; then
+        echo "APT SLOW MIRROR: $regional comes last"
+        awk -v url="$regional" '$1 == url { sub(/priority:[0-9]+/, "priority:99") } { print }' \
+            "$mirrors" | as_root tee "$mirrors.new" >/dev/null
+        as_root mv "$mirrors.new" "$mirrors"
+        cat "$mirrors"
+    fi
+fi
+
 for source in "$apt_root/sources.list.d/azure-cli.list" \
     "$apt_root/sources.list.d/azure-cli.sources"; do
     if [ -f "$source" ]; then
