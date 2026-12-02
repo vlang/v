@@ -428,7 +428,9 @@ bundled TCC and checksums for four compiler test shards and two example build sh
 The producer compresses both payloads with Zstandard and stores them in the artifact.
 The shards decompress, verify and install the compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the example shards use four.
-The example shards share the normal build list, and the first shard runs the complete live pass.
+The example shards alternate ordinary targets from the normal build list. The first shard builds
+the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra
+ordinary build for each hot-reload example.
 Each example shard reuses native C objects from prior builds with the same toolchain and
 keeps dependency manifests on the current runner.
 The compiler test shards install the SQLite CLI for ORM tests. The example shards install

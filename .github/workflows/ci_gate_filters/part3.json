@@ -128,6 +128,7 @@
       ".github/workflows/build_msan_libpq.sh",
       ".github/workflows/build_msan_sqlite.sh",
       ".github/workflows/fetch_msan_source.sh",
+      ".github/workflows/msan_build_examples.py",
       ".github/workflows/prepare_msan_libraries.sh",
       ".github/workflows/run_with_native_object_cache.sh",
       "!vlib/v/gen/fastc/**",

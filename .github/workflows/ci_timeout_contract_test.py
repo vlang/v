@@ -702,8 +702,14 @@ def check_msan_example_filters():
     ordinary = [f"/repo/examples/{name}" for name in ("app", "client.v", "viewer")]
     targets = [*ordinary, hot_reload + "reload.v"]
     filters = example_filters(targets, hot_reload)
-    require(filters == [",".join([hot_reload, ordinary[0], ordinary[2]]), ordinary[1]],
-            "divide the ordinary example builds and keep the whole live pass on the first shard")
+    require(filters == [",".join([hot_reload, ordinary[0]]), ",".join(ordinary[1:])],
+            "offset the extra hot-reload pass by moving an ordinary build to the second shard")
+    require(example_filters(list(reversed(targets)), hot_reload) == filters,
+            "the example split must be independent of discovery order")
+    require(example_filters(ordinary, hot_reload) == [",".join([hot_reload, *ordinary[::2]]), ordinary[1]],
+            "keep the alternating assignment when there are no live builds")
+    require(example_filters([ordinary[0], hot_reload + "reload.v", hot_reload + "extra.v"], hot_reload)
+            == [hot_reload, ordinary[0]], "keep every live build when ordinary targets run out")
     require(example_filters([ordinary[0], ordinary[0] + "_demo.v"], hot_reload) is None,
             "a project path must not also select an example from the other shard")
     require(example_filters([ordinary[0] + ",demo.v"], hot_reload) is None,

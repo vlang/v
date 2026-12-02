@@ -120,10 +120,12 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn(f"platform: {platform}", job)
                 self.assertIn("needs.preflight.outputs.sanitized_ci == 'true'", job)
 
-    def test_native_object_cache_changes_select_sanitizers(self):
-        self.assertTrue(gate.should_run(
-            [".github/workflows/run_with_native_object_cache.sh"], self.entries["sanitized_ci.yml"]
-        ))
+    def test_memory_sanitizer_helpers_select_sanitizers(self):
+        for name in ("run_with_native_object_cache.sh", "msan_build_examples.py"):
+            with self.subTest(helper=name):
+                self.assertTrue(gate.should_run(
+                    [f".github/workflows/{name}"], self.entries["sanitized_ci.yml"]
+                ))
 
     def test_master_lanes_have_independent_bounded_queues(self):
         linux = gate.CALLER.read_text(encoding="utf-8")
