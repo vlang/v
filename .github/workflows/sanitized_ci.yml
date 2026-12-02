@@ -25,9 +25,8 @@ concurrency:
 
 env:
   SANITIZER_BASE_PACKAGES: libssl-dev libsqlite3-dev
-  SANITIZER_GRAPHICS_PACKAGES: >-
-    libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev
-    libasound2-dev libegl-dev
+  SANITIZER_GRAPHICS_PACKAGES: libxi-dev libxcursor-dev libgl-dev libxrandr-dev libegl-dev
+  SANITIZER_FREETYPE_ALSA_PACKAGES: libfreetype6-dev libasound2-dev
   SANITIZER_CLANG_PACKAGES: clang
   SANITIZER_RUNTIME_PACKAGES: postgresql valgrind
 
@@ -135,6 +134,7 @@ jobs:
           fi
           ./v retry -- sudo apt install --quiet -y \
             $SANITIZER_BASE_PACKAGES libpq-dev sqlite3 $SANITIZER_GRAPHICS_PACKAGES \
+            $SANITIZER_FREETYPE_ALSA_PACKAGES \
             $SANITIZER_CLANG_PACKAGES $SANITIZER_RUNTIME_PACKAGES
       - name: Install MemorySanitizer dependencies
         if: ${{ matrix.sanitizer == 'memory' }}
@@ -142,6 +142,7 @@ jobs:
         with:
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3 ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
+            ${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}
             ${{ env.SANITIZER_CLANG_PACKAGES }} ${{ env.SANITIZER_RUNTIME_PACKAGES }} bison flex
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
@@ -492,13 +493,13 @@ jobs:
             echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"
           done
       - name: Install dependencies
-        # The compiler tests run the SQLite CLI. The examples link against libpq.
+        # Compiler tests need OpenGL, X11 and the SQLite CLI. Examples also use FreeType and ALSA.
         uses: ./.github/actions/cache-msan-apt
         with:
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.SANITIZER_CLANG_PACKAGES }}
-            ${{ startsWith(matrix.shard, 'examples-') && 'libpq-dev' || 'sqlite3' }}
+            ${{ startsWith(matrix.shard, 'examples-') && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: ${{ !startsWith(matrix.shard, 'examples-') }}
         env:

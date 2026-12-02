@@ -760,12 +760,24 @@ def check_msan_compiler(workflow):
     require({"libssl-dev", "libsqlite3-dev"} <= packages
             and not {"sqlite3", "libpq-dev", "valgrind", "postgresql"}.intersection(packages),
             "keep the OpenSSL and SQLite headers shared and install suite-specific dependencies where used")
-    db_packages = "${{ startsWith(matrix.shard, 'examples-') && 'libpq-dev' || 'sqlite3' }}"
-    require(db_packages in consumers, "examples need libpq headers, and ORM tests need the SQLite CLI")
+    graphics_packages = set(field(workflow, "SANITIZER_GRAPHICS_PACKAGES", 2).split())
+    freetype_alsa = set(field(workflow, "SANITIZER_FREETYPE_ALSA_PACKAGES", 2).split())
+    require({"libxi-dev", "libxcursor-dev", "libgl-dev", "libxrandr-dev", "libegl-dev"} <= graphics_packages
+            and freetype_alsa == {"libfreetype6-dev", "libasound2-dev"}
+            and not graphics_packages.intersection(freetype_alsa)
+            and not packages.intersection(freetype_alsa)
+            and "${{ env.SANITIZER_GRAPHICS_PACKAGES }}" in consumers,
+            "keep OpenGL and X11 for compiler tests and examples")
+    shard_packages = ("${{ startsWith(matrix.shard, 'examples-') && "
+                      "format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}")
+    require(shard_packages in consumers and "${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}" not in consumers,
+            "install libpq, FreeType and ALSA for examples and the SQLite CLI for compiler ORM tests")
     library_tests = job(workflow, "sanitize-linux")
     require("$SANITIZER_BASE_PACKAGES libpq-dev sqlite3" in library_tests
-            and "${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3" in library_tests,
-            "keep both database packages for the full sanitizer suites")
+            and "${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3" in library_tests
+            and "$SANITIZER_FREETYPE_ALSA_PACKAGES" in library_tests
+            and "${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}" in library_tests,
+            "keep both database packages, FreeType and ALSA for the full sanitizer suites")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
         require("bootstrap-fallback:" not in lane, "the MSan jobs use the compiler of the first job")

@@ -433,9 +433,10 @@ the hot-reload examples in both the ordinary and live passes, so the second shar
 ordinary build for each hot-reload example.
 Each example shard reuses native C objects from prior builds with the same toolchain and
 keeps dependency manifests on the current runner.
-The compiler test shards install the SQLite CLI for ORM tests. The example shards install
-the PostgreSQL client headers for database examples. The broader sanitizer suites install
-both packages, the PostgreSQL server, and Valgrind.
+The compiler test shards install the SQLite CLI for ORM tests. Both sets of shards install the
+OpenGL and X11 development packages. The example shards also install FreeType, ALSA and the
+PostgreSQL client headers. The broader sanitizer suites install these packages, the PostgreSQL
+server, and Valgrind.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. The shards add the checkout to the runner's PATH and can start while the
