@@ -315,13 +315,15 @@ printf '200 %s' "$speed"
 EOF
 chmod +x "$work/bin/curl"
 printf 'NAME="Ubuntu"\nVERSION_CODENAME=noble\n' >"$work/os-release"
-for scenario in slow dead stalled-regional stalled-archive fast both-slow; do
+for scenario in slow dead stalled-regional stalled-archive fast threshold both-slow; do
+    probe_archive=true
     case "$scenario" in
         slow) regional=100000 archive=5000000 demoted=true ;;
         dead) regional=timeout archive=5000000 demoted=true ;;
         stalled-regional) regional=stalled archive=5000000 demoted=true ;;
         stalled-archive) regional=100000 archive=stalled demoted=false ;;
-        fast) regional=40000000 archive=5000000 demoted=false ;;
+        fast) regional=40000000 archive=timeout demoted=false probe_archive=false ;;
+        threshold) regional=1000000 archive=5000000 demoted=false probe_archive=false ;;
         both-slow) regional=100000 archive=300000 demoted=false ;;
     esac
     root="$work/regional-$scenario"
@@ -337,8 +339,12 @@ for scenario in slow dead stalled-regional stalled-archive fast both-slow; do
         V_CI_TEST_REGIONAL_SPEED="$regional" V_CI_TEST_ARCHIVE_SPEED="$archive" \
         bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$root.log"
     cmp "$root.expected" "$root/apt-mirrors.txt"
-    printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' \
-        'https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' >"$work/curl.expected"
+    {
+        printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz'
+        if "$probe_archive"; then
+            printf '%s\n' 'https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz'
+        fi
+    } >"$work/curl.expected"
     cmp "$work/curl.expected" "$work/curl.log"
     if "$demoted"; then
         grep -Fxq 'APT SLOW MIRROR: http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ comes last' "$root.log"

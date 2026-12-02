@@ -109,14 +109,19 @@ fi
 if [ -n "$codename" ]; then
     index="dists/$codename/main/binary-amd64/Packages.gz"
     regional_speed=$(download_speed "$regional$index")
-    archive_speed=$(download_speed "https://$archive_host/ubuntu/$index")
-    echo "APT MIRROR SPEED: $regional $regional_speed B/s, https://$archive_host/ubuntu/ $archive_speed B/s"
-    if [ "$regional_speed" -lt 1000000 ] && [ "$archive_speed" -gt $((regional_speed * 4)) ]; then
-        echo "APT SLOW MIRROR: $regional comes last"
-        awk -v url="$regional" '$1 == url { sub(/priority:[0-9]+/, "priority:99") } { print }' \
-            "$mirrors" | as_root tee "$mirrors.new" >/dev/null
-        as_root mv "$mirrors.new" "$mirrors"
-        cat "$mirrors"
+    echo "APT MIRROR SPEED: $regional $regional_speed B/s"
+    # Only a slow regional mirror needs a comparison with the archive.
+    if [ "$regional_speed" -lt 1000000 ]; then
+        archive="https://$archive_host/ubuntu/"
+        archive_speed=$(download_speed "$archive$index")
+        echo "APT MIRROR SPEED: $archive $archive_speed B/s"
+        if [ "$archive_speed" -gt $((regional_speed * 4)) ]; then
+            echo "APT SLOW MIRROR: $regional comes last"
+            awk -v url="$regional" '$1 == url { sub(/priority:[0-9]+/, "priority:99") } { print }' \
+                "$mirrors" | as_root tee "$mirrors.new" >/dev/null
+            as_root mv "$mirrors.new" "$mirrors"
+            cat "$mirrors"
+        fi
     fi
 fi
 
