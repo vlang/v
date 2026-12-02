@@ -46,7 +46,7 @@ class GatePathsTests(unittest.TestCase):
 
     def test_vc_generation_gates_every_downstream_job(self):
         jobs = self.caller_jobs()
-        explicit_gates = {"gen_vc_ci"}
+        explicit_gates = {"gen_vc_ci", "sanitized_ci_windows"}
         for name, entry in self.entries.items():
             if entry["shard"] == "portability":
                 key = Path(name).stem
@@ -95,6 +95,18 @@ class GatePathsTests(unittest.TestCase):
                 self.assertEqual(
                     self.dependencies(jobs[job]), {"preflight", "gen_vc_ci"}
                 )
+
+    def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
+        jobs = self.caller_jobs()
+        linux, windows = jobs["sanitized_ci"], jobs["sanitized_ci_windows"]
+        common = {"preflight", "gen_vc_ci"}
+        self.assertEqual(self.dependencies(linux), common)
+        self.assertEqual(self.dependencies(windows), common | {"bootstrap-windows"})
+        for platform, job in (("linux", linux), ("windows", windows)):
+            with self.subTest(platform=platform):
+                self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", job)
+                self.assertIn(f"platform: {platform}", job)
+                self.assertIn("needs.preflight.outputs.sanitized_ci == 'true'", job)
 
     def test_master_lanes_have_independent_bounded_queues(self):
         linux = gate.CALLER.read_text(encoding="utf-8")

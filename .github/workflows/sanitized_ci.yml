@@ -14,9 +14,13 @@ name: Sanitized CI
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      platform:
+        type: string
+        default: all
 
 concurrency:
-  group: sanitized-sanitized_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: sanitized-sanitized_ci-${{ inputs.platform || 'all' }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -33,17 +37,14 @@ permissions:
 jobs:
   sanitize-linux:
     needs: build-sanitizer-compilers
-    if: ${{ github.ref == 'refs/heads/master' && !cancelled() }}
-    # Ubuntu 22.04's Clang 14 lacks the stat64/lstat64 MSan interceptors used
-    # by SQLite's large-file pathname checks. Keep all MSan builds on the
-    # Ubuntu 24.04 Clang 18 toolchain, including the private database libraries.
-    runs-on: ${{ matrix.sanitizer == 'memory' && 'ubuntu-24.04' || 'ubuntu-22.04' }}
+    if: ${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && !cancelled() }}
+    runs-on: ubuntu-22.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         # Distribute the same test corpus across runners.
-        name: [address-gcc, memory-clang]
+        name: [address-gcc]
         shard: [0, 1, 2, 3]
         include:
           - name: address-gcc
@@ -53,6 +54,7 @@ jobs:
             timeout: 240
             shard_count: 4
             vflags: -cc gcc -cflags -fno-omit-frame-pointer
+            ubsan_options: ''
             asan_options: detect_leaks=1
             lsan_options: max_leaks=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_leak.suppressions
           - name: address-clang
@@ -61,26 +63,17 @@ jobs:
             gc: default
             timeout: 300
             vflags: -cc clang -cflags -fno-omit-frame-pointer
+            ubsan_options: ''
             asan_options: detect_leaks=1
             lsan_options: max_leaks=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_leak.suppressions
-          - name: memory-clang
-            cc: clang
-            sanitizer: memory
-            gc: none
-            timeout: 300
-            shard_count: 4
-            # Some tests explicitly select Boehm. Build its source with MSan too;
-            # the prebuilt archive cannot update the sanitizer's shadow memory.
-            # AES-NI intrinsics let MSan track mbedTLS output writes on this x86_64 runner.
-            vflags: >-
-              -cc clang -gc none -d use_bundled_libgc -cflags -fno-omit-frame-pointer
-              -cflags -maes -cflags -mpclmul
           - name: address-clang-without-gc
             cc: clang
             sanitizer: address
             gc: none
             timeout: 300
             vflags: -cc clang -gc none -cflags -fno-omit-frame-pointer
+            ubsan_options: ''
+            asan_options: ''
             lsan_options: detect_leaks=0
     name: &sanitizer_job_name sanitize-${{ matrix.name }}${{ matrix.shard_count && format(' (shard {0})', matrix.shard) || '' }}
     env: &sanitizer_env
@@ -194,7 +187,7 @@ jobs:
   # A build of an instrumented compiler takes 7 to 10 minutes, as long as some shards need for
   # their tests. One job for each suite builds it for all of its jobs, which never build V.
   build-sanitizer-compilers:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -244,7 +237,7 @@ jobs:
   # The suites whose tests run with the instrumented compiler from the start.
   sanitize-undefined-linux:
     needs: build-sanitizer-compilers
-    if: ${{ github.ref == 'refs/heads/master' && !cancelled() }}
+    if: ${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -262,6 +255,8 @@ jobs:
             shard_count: 4
             vflags: -cc clang -cflags -fno-omit-frame-pointer
             ubsan_options: print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_undefined.suppressions
+            asan_options: ''
+            lsan_options: ''
           - name: undefined-gcc
             cc: gcc
             sanitizer: undefined
@@ -272,12 +267,46 @@ jobs:
             shard_count: 4
             vflags: -cc gcc -cflags -fno-omit-frame-pointer
             ubsan_options: print_stacktrace=1:halt_on_error=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_undefined.suppressions
+            asan_options: ''
+            lsan_options: ''
+    name: *sanitizer_job_name
+    env: *sanitizer_env
+    steps: *sanitizer_steps
+
+  # These shards use the first job's compiler to instrument the tests themselves,
+  # so they can start while the instrumented compilers are still building.
+  sanitize-memory-linux:
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
+    # Clang 18 provides the stat64/lstat64 MSan interceptors SQLite needs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [memory-clang]
+        shard: [0, 1, 2, 3]
+        include:
+          - name: memory-clang
+            cc: clang
+            sanitizer: memory
+            gc: none
+            timeout: 300
+            shard_count: 4
+            # Some tests explicitly select Boehm. Build its source with MSan too;
+            # the prebuilt archive cannot update the sanitizer's shadow memory.
+            # AES-NI intrinsics let MSan track mbedTLS output writes on this x86_64 runner.
+            vflags: >-
+              -cc clang -gc none -d use_bundled_libgc -cflags -fno-omit-frame-pointer
+              -cflags -maes -cflags -mpclmul
+            ubsan_options: ''
+            asan_options: ''
+            lsan_options: ''
     name: *sanitizer_job_name
     env: *sanitizer_env
     steps: *sanitizer_steps
 
   build-memory-compiler:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -310,7 +339,7 @@ jobs:
           overwrite: true
 
   test-memory-compiler:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
     needs: build-memory-compiler
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -362,7 +391,7 @@ jobs:
         run: GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples
 
   sanitize-address-msvc:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'linux'
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:
