@@ -539,6 +539,9 @@ def check_instrumented_compiler_install():
 
 def check_msan_apt_cache():
     action = (ROOT / ".github/actions/cache-msan-apt/action.yml").read_text()
+    require('prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"' in action
+            and "restore-keys: ${{ steps.plan.outputs.prefix }}" in action,
+            "reuse archives across install plans for the same Ubuntu release and architecture")
     commands = re.search(r"^    - name: Install packages with APT\n.*?^      run: \|\n(.*?)(?=^    - )",
                          action, re.M | re.S)
     require(commands is not None, "missing MemorySanitizer package install step")

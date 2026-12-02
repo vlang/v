@@ -30,8 +30,12 @@ runs:
               print hash "  " $2
             }
           ' | LC_ALL=C sort -u > "$cache/manifest" && [ -s "$cache/manifest" ]; then
+          prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"
           key=$(sha256sum "$cache/manifest")
-          echo "key=msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-${key%% *}" >> "$GITHUB_OUTPUT"
+          {
+            echo "key=$prefix${key%% *}"
+            echo "prefix=$prefix"
+          } >> "$GITHUB_OUTPUT"
         fi
     - name: Restore downloaded packages
       id: restore
@@ -41,6 +45,7 @@ runs:
       with:
         path: ${{ runner.temp }}/msan-apt/archives/*.deb
         key: ${{ steps.plan.outputs.key }}
+        restore-keys: ${{ steps.plan.outputs.prefix }}
     - name: Install packages with APT
       shell: bash
       env:
@@ -51,6 +56,7 @@ runs:
         options=()
         if [ -n "$CACHE_KEY" ]; then
           cache="$RUNNER_TEMP/msan-apt"
+          # A partial restore can include packages from a different install plan.
           (
             cd "$cache/archives"
             shopt -s nullglob

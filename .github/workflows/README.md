@@ -408,9 +408,11 @@ a successful `lstat64` call when opening a database on disk. Clang 18 supplies
 these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer refreshes its APT lists with the shared mirror fallback. It caches
-downloaded packages by architecture and the SHA-256 hashes in those lists. Each job
-verifies the restored packages before APT installs them and downloads any missing
-packages. The library-test shards also install the native library build tools.
+downloaded packages by architecture and the SHA-256 hashes in those lists. When the
+package plan changes, a job can reuse matching downloads from a prior plan for the
+same Ubuntu release and architecture. It verifies every restored package and lets
+APT download any missing packages. The library-test shards also install the native
+library build tools.
 
 In CI master portability, MemorySanitizer jobs start with the shared Linux compiler from the
 same run after VC validation. The Windows sanitizer checks wait for their own compiler.
