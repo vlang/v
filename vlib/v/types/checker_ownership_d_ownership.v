@@ -1940,91 +1940,6 @@ fn (tc &TypeChecker) ownership_type_has_explicit_drop(type_name_id u32) bool {
 		|| ownership_generic_base_type_name(clean_id) in tc.ownership.drop_structs
 }
 
-// ownership_drop_can_release reports whether dropping a value of type `owner` can release what
-// a reference to a `target` points to: the `drop()` of `owner` itself may release anything, the
-// one of a value that it contains only what that value holds or reaches through pointers.
-fn (tc &TypeChecker) ownership_drop_can_release(owner Type, target Type) bool {
-	mut names := []u32{}
-	mut seen := map[u32]bool{}
-	tc.ownership_collect_drop_type_names(owner, mut names, mut seen, false)
-	if names.len == 0 {
-		return false
-	}
-	clean := unalias_type(owner)
-	if clean is Struct && tc.ownership_type_has_explicit_drop(clean.source_type_id()) {
-		return true
-	}
-	target_id := unalias_type(target).source_type_id()
-	for name_id in names {
-		mut visited := map[u32]bool{}
-		if tc.ownership_type_reaches(tc.parse_type(name_id), target_id, mut visited) {
-			return true
-		}
-	}
-	return false
-}
-
-// ownership_type_reaches reports whether a value of type `typ` is, holds or points to a value of
-// the type `target_id`. An untyped pointer or an interface can point to any.
-fn (tc &TypeChecker) ownership_type_reaches(typ Type, target_id u32, mut visited map[u32]bool) bool {
-	clean := unalias_type(typ)
-	id := clean.source_type_id()
-	if id == target_id {
-		return true
-	}
-	if visited[id] {
-		return false
-	}
-	visited[id] = true
-	match clean {
-		Pointer {
-			return unalias_type(clean.base_type) is Void
-				|| tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
-		}
-		OptionType {
-			return tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
-		}
-		ResultType {
-			return tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
-		}
-		Array {
-			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
-		}
-		ArrayFixed {
-			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
-		}
-		Channel {
-			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
-		}
-		Map {
-			return tc.ownership_type_reaches(clean.key_type, target_id, mut visited)
-				|| tc.ownership_type_reaches(clean.value_type, target_id, mut visited)
-		}
-		Interface {
-			return true
-		}
-		Struct {
-			for field in tc.struct_fields_for_type(id) {
-				if tc.ownership_type_reaches(field.typ, target_id, mut visited) {
-					return true
-				}
-			}
-			return false
-		}
-		SumType {
-			for variant_id in tc.sum_types.type_ids(ownership_generic_base_type_name(id)) or { []u32{} } {
-				if tc.ownership_type_reaches(tc.parse_type(variant_id), target_id, mut visited) {
-					return true
-				}
-			}
-			return false
-		}
-		else {
-			return false
-		}
-	}
-}
-
 fn (tc &TypeChecker) ownership_collect_drop_type_names(typ Type, mut names []u32, mut seen map[u32]bool, first_only bool) {
 	if first_only && names.len > 0 {
 		return
@@ -2133,6 +2048,17 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 		}
 	}
 	return entries
+}
+
+// ownership_drop_methods_for_type lists the concrete receiver types whose
+// destructors are needed when an explicit drop is lowered.
+pub fn (tc &TypeChecker) ownership_drop_methods_for_type(typ Type) []u32 {
+	if tc.ownership == unsafe { nil } {
+		return []u32{}
+	}
+	mut names := []u32{}
+	tc.ownership_collect_drop_type_names(typ, mut names, mut map[u32]bool{}, false)
+	return names
 }
 
 fn (mut tc TypeChecker) ownership_note_drop_types(_ string, entries []OwnershipDropEntry) {
@@ -9390,7 +9316,7 @@ fn (mut tc TypeChecker) ownership_alias_storage(lhs_name string, rhs_name string
 	mut has_direct_alias := false
 	root := rhs_name.all_before('.').all_before('[')
 	mut source_type := Type(Unknown{})
-	if root_type := tc.cur_scope.lookup(root) {
+	if root_type := tc.cur_scope.lookup_id(flat.source_type_id(root)) {
 		source_type = tc.returned_receiver_projection_type(root_type, rhs_name[root.len..]) or { Type(Unknown{}) }
 	}
 	for var_name, borrows in st.borrowed_vars {
@@ -10179,7 +10105,7 @@ fn (mut tc TypeChecker) ownership_consume_named_sum_drop_arg(call flat.Node, cal
 	callee_id := tc.ownership_unwrap_expr(tc.a.child(&call, 0))
 	callee := tc.a.node(callee_id)
 	if callee.kind == .ident {
-		if _ := tc.cur_scope.lookup(callee.value) {
+		if _ := tc.cur_scope.lookup_id(callee.name_id()) {
 			return false
 		}
 	}
@@ -12014,7 +11940,7 @@ fn (tc &TypeChecker) ownership_call_name_in_module(id flat.NodeId, module_name s
 	call_id := tc.ownership_unwrap_expr(id)
 	idx := int(call_id)
 	if idx >= 0 && idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
-		return tc.resolved_call_names[idx].value
+		return flat.source_type_name(tc.resolved_calls[idx])
 	}
 	if !tc.valid_node_id(call_id) {
 		return ''
@@ -12495,7 +12421,7 @@ fn (tc &TypeChecker) ownership_expr_ident_name(id flat.NodeId) string {
 				base_id := tc.a.child(&node, 0)
 				base_node := tc.a.nodes[int(base_id)]
 				base := if base_node.kind == .ident {
-					if _ := tc.cur_scope.lookup(base_node.value) {
+					if _ := tc.cur_scope.lookup_id(base_node.name_id()) {
 						tc.ownership_expr_ident_name(base_id)
 					} else {
 						tc.resolve_import_alias(base_node.value) or {
@@ -12748,7 +12674,7 @@ fn (tc &TypeChecker) ownership_call_receiver_id(node flat.Node) ?flat.NodeId {
 fn (tc &TypeChecker) ownership_call_name(id flat.NodeId) string {
 	call_id := tc.ownership_unwrap_expr(id)
 	idx := int(call_id)
-	if name := tc.cached_resolved_call(call_id) {
+	if name := tc.resolved_call_name(call_id) {
 		return name
 	}
 	if !tc.valid_node_id(call_id) {

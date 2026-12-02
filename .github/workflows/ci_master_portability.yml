@@ -7,7 +7,6 @@ on:
 concurrency:
   group: ci-master-portability
   cancel-in-progress: false
-  queue: max
 
 jobs:
   portability:
