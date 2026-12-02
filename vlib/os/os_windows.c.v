@@ -760,26 +760,18 @@ fn walk_ext_windows(path string, ext string, mut out []string, opts WalkParams) 
 // walk_dir_children_windows returns the entries of the directory `cpath` for walk_dir, each
 // with what the listing says it is, in no order that walk_dir relies on: it sorts them.
 // `listed` says that `cpath` was itself listed as a directory. It is opened then without
-// following a link and listed through what was opened, as walk_list does it. What it found
-// decides the error:
-// - a link (it was replaced by one): no entries and no error, as a link is not followed;
-// - no directory any more (it was removed, or replaced by a file): the reason, from `ls`;
-// - a directory with no entries: it is empty, or it may not be opened. walk_dir_open_error
-//   tells the two apart by opening it again the way walk_list does, so that an empty
-//   directory whose name ends in a space is not looked for under another name.
+// following a link and listed through what was opened, as walk_list does it. A link (it was
+// replaced by one) has no entries and no error, as a link is not followed. When nothing else
+// was listed, walk_dir_list_error tells an empty directory from one that can not be listed,
+// looking at the path as walk_list does and never by its name, which Windows reads otherwise
+// when it ends in a space.
 // The root of a walk was not listed. It is found by its name, as before.
 fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 	mut found := []WalkPending{}
 	if listed {
 		kind := walk_list(WalkPending{ path: cpath, listed_as_dir: true }, mut found)
-		if kind == .other {
-			// Names that this lists are not used, so that what was put there is not followed.
-			ls(cpath)!
-			return error_with_code('walk_dir: "${cpath}" is no directory any more',
-				error_code_notdir)
-		}
-		if kind == .entered && found.len == 0 {
-			walk_dir_open_error(cpath)!
+		if kind != .link && found.len == 0 {
+			walk_dir_list_error(cpath)!
 		}
 	} else if !walk_list_by_name(cpath, cpath + path_separator, mut found) {
 		// It can not be listed with what each entry is. The names alone, or the reason.
@@ -808,24 +800,35 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 	return children
 }
 
-// walk_dir_open_error returns the reason why the directory `path` can not be opened as walk_list
-// opens it, under its name with a separator after it, and returns nothing when it can be.
-// walk_dir asks it about a directory that walk_list listed with no entries, which is either
-// empty or may not be opened. The reason is that of `ls` where `ls` fails as well, so that
-// walk_dir reports what it did before.
-fn walk_dir_open_error(path string) ! {
+// walk_dir_list_error returns why walk_dir can not list the directory `path`, which it reported
+// as a directory and which walk_list found no entries in, and returns nothing when `path` is an
+// empty directory. It looks at `path` as walk_list does, under its name with a separator after
+// it, so the reason is about the object that walk_list looked at:
+// - gone: the code of the failed look (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND);
+// - no directory any more: error_code_notdir (ERROR_DIRECTORY), as `ls` gives;
+// - a directory that can not be opened: the code of the failed open (ERROR_ACCESS_DENIED).
+fn walk_dir_list_error(path string) ! {
 	wpath := (path + path_separator).to_wide()
-	handle := C.CreateFileW(wpath, walk_access_list, walk_share_all, unsafe { nil }, u32(C.OPEN_EXISTING),
-		walk_open_flags, unsafe { nil })
-	// Read before anything else can change it.
-	code := int(C.GetLastError())
-	unsafe { free(wpath) }
-	if handle != invalid_handle_value {
-		C.CloseHandle(handle)
-		return
+	defer {
+		unsafe { free(wpath) }
 	}
-	ls(path)!
-	return error_with_code('walk_dir could not open "${path}": ' + get_error_msg(code), code)
+	mut code := 0
+	attr := C.GetFileAttributesW(wpath)
+	if attr == walk_attributes_unknown {
+		// Read before anything else can change it.
+		code = int(C.GetLastError())
+	} else if (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
+		code = error_code_notdir
+	} else {
+		handle := C.CreateFileW(wpath, walk_access_list, walk_share_all, unsafe { nil },
+			u32(C.OPEN_EXISTING), walk_open_flags, unsafe { nil })
+		if handle != invalid_handle_value {
+			C.CloseHandle(handle)
+			return
+		}
+		code = int(C.GetLastError())
+	}
+	return error_with_code('walk_dir could not list "${path}": ' + get_error_msg(code), code)
 }
 
 // mkdir creates a new directory with the specified path.

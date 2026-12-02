@@ -1,10 +1,60 @@
 module os
 
+#define v_os_walk_ext_test_handle_count(address, process, count) (((BOOL (WINAPI *)(HANDLE, PDWORD))(address))((process), (count)))
+
+fn C.v_os_walk_ext_test_handle_count(address voidptr, process voidptr, count &C.DWORD) i32
+
+// walk_ext_test_handles is the number of handles this process holds.
+fn walk_ext_test_handles() int {
+	// The bundled TCC import library omits GetProcessHandleCount, so it is looked up by name,
+	// as in walk_windows_test.c.v.
+	kernel32 := C.GetModuleHandleA(c'kernel32.dll')
+	assert kernel32 != 0
+	address := C.GetProcAddress(kernel32, c'GetProcessHandleCount')
+	assert address != unsafe { nil }
+	mut count := C.DWORD(0)
+	assert C.v_os_walk_ext_test_handle_count(address, C.GetCurrentProcess(), &count) != 0
+	return int(count)
+}
+
+// walk_dir opens every directory it lists, and opens one with nothing in it a second time to
+// tell it from one that may not be listed; walk_ext opens every directory it lists. A handle
+// that is not closed again stays open for the life of the process, and no result shows it.
+fn test_walk_dir_and_walk_ext_close_every_handle_they_open() {
+	root := join_path(vtmp_dir(), 'walk_dir_handles_${getpid()}')
+	rmdir_all(root) or {}
+	for i in 0 .. 50 {
+		mkdir_all(join_path_single(root, 'empty_${i}'))!
+	}
+	mkdir_all(join_path(root, 'full', 'inner'))!
+	write_file(join_path(root, 'full', 'inner', 'file.txt'), 'x')!
+	defer {
+		rmdir_all(root) or {}
+	}
+	nothing := fn (path string, entry WalkDirEntry) WalkDirAction {
+		return .proceed
+	}
+	// One walk of each first, so that whatever the first use of anything opens is open already.
+	walk_dir(root, nothing)!
+	walk_ext(root, '')
+	before := walk_ext_test_handles()
+	rounds := 20
+	for _ in 0 .. rounds {
+		walk_dir(root, nothing)!
+		walk_ext(root, '')
+	}
+	// 50 empty folders are opened a second time per walk_dir: 1000 handles would stay open if
+	// those were not closed, and more if the folders listed were not.
+	grown := walk_ext_test_handles() - before
+	assert grown < rounds, 'the process holds ${grown} more handles after ${2 * rounds} walks'
+}
+
 // walk_ext_test_tree makes a folder for the tests of walk_ext and walk_dir on Windows:
 //   .dot.txt  .hidden\in_hidden.txt  deep\deeper\z.md  empty\  file.txt  sub\in_sub.txt
 //   link -> sub and deep\jump -> sub (junctions)
 // The caller removes it with walk_ext_test_tree_remove.
 fn walk_ext_test_tree(name string) !string {
+	walk_ext_test_sweep(name)
 	folder := join_path(vtmp_dir(), '${name}_${getpid()}')
 	walk_ext_test_tree_remove(folder)
 	mkdir_all(join_path_single(folder, 'sub'))!
@@ -169,15 +219,17 @@ fn test_walk_ext_lists_a_folder_whose_name_ends_in_a_space_as_itself() {
 struct WalkDirSeen {
 mut:
 	lines []string
-	// When `at` is reported, `swap_from` is replaced: by a junction to `swap_to` when that is
-	// set, by a file when `swap_to` is `<file>`, by nothing when it is `<gone>`, and by a folder
-	// with a file `born.txt` in it otherwise.
+	// When `at` is reported, `swap_from` is changed: it is denied the listing when `swap_to` is
+	// `<deny>`, and otherwise replaced: by a file when `swap_to` is `<file>`, by nothing when it
+	// is `<gone>`, by a junction to `swap_to` when that is set, and by a folder with a file
+	// `born.txt` in it otherwise.
 	at        string
 	swap_from string
 	swap_to   string
 	stop_on   string
-	// msgs holds the message of every error reported, in order.
-	msgs []string
+	// codes and msgs hold the code and the message of every error reported, in order.
+	codes []int
+	msgs  []string
 }
 
 fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
@@ -187,10 +239,15 @@ fn (mut s WalkDirSeen) add(path string, entry WalkDirEntry) WalkDirAction {
 	}
 	if err := entry.err {
 		line += ' err:${err.code()}'
+		s.codes << err.code()
 		s.msgs << err.msg()
 	}
 	s.lines << line
-	if s.at != '' && path == s.at {
+	if s.at != '' && path == s.at && s.swap_to == '<deny>' {
+		s.at = ''
+		// Everyone is denied the right to list it; its attributes stay readable.
+		exec(['icacls', s.swap_from, '/deny', '*S-1-1-0:(RD)'])
+	} else if s.at != '' && path == s.at {
 		s.at = ''
 		if is_dir(s.swap_from) {
 			rmdir(join_path_single(s.swap_from, 'jump')) or {}
@@ -328,75 +385,120 @@ fn test_walk_dir_does_not_enter_what_was_listed_as_a_file() {
 		prefix + 'file.txt\\', mut again)
 }
 
-// A directory that can not be listed is reported a second time, with the reason, and `.stop`
-// from that report ends the walk. An empty directory is reported once, with no error.
-fn test_walk_dir_reports_a_directory_it_can_not_list() {
-	folder := walk_ext_test_tree('walk_dir_denied')!
-	locked := join_path_single(folder, 'deep')
+// walk_ext_test_sweep removes what an earlier run of a test named `name` left behind in the
+// temporary folder: a panic ends a test without running its defers, and these tests deny the
+// listing of a folder, which keeps the folder from being removed. A folder of this run is left.
+fn walk_ext_test_sweep(name string) {
+	for entry in ls(vtmp_dir()) or { [] } {
+		if !entry.starts_with(name + '_') || entry == '${name}_${getpid()}' {
+			continue
+		}
+		folder := r'\\?\' + join_path_single(vtmp_dir(), entry)
+		exec(['icacls', folder, '/remove:d', '*S-1-1-0', '/t', '/c', '/q'])
+		exec(['cmd', '/c', 'rmdir', '/s', '/q', folder])
+	}
+}
+
+// walk_dir_test_reason is the message walk_dir gives for a directory `path` it can not list
+// for the reason `code`.
+fn walk_dir_test_reason(path string, code int) string {
+	return 'walk_dir could not list "${path}": ' + get_error_msg(code)
+}
+
+// A directory that walk_dir reported and then can not list is reported a second time, with the
+// reason, whatever the cause; the reason is about the directory the walk opened, with the code
+// Windows gave for it. An empty directory, and one replaced by a link, which is not followed,
+// are reported once. `.stop` from the second report ends the walk.
+fn test_walk_dir_reports_why_a_directory_can_not_be_listed() {
+	walk_ext_test_sweep('walk_dir_causes')
+	folder := walk_ext_test_tree('walk_dir_causes')!
+	empty := join_path_single(folder, 'empty')
 	defer {
-		exec(['icacls', locked, '/remove:d', '*S-1-1-0'])
+		exec(['icacls', empty, '/remove:d', '*S-1-1-0'])
+		rmdir(empty) or {}
 		walk_ext_test_tree_remove(folder)
 	}
 	prefix := folder + '\\'
-	mut empty := WalkDirSeen{}
-	assert walk_dir_test_lines(folder, prefix, mut empty).filter(it.starts_with('empty')) == [
-		'empty directory dir:true',
-	]
-	// Deny everyone the right to list the folder; its attributes stay readable.
-	denied := exec(['icacls', locked, '/deny', '*S-1-1-0:(RD)'])
-	mut listable := denied.exit_code != 0
-	if _ := ls(locked) {
-		listable = true
+	// What is done to `empty` when it is reported, and the codes its second report may carry.
+	// A path that is gone gives ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND; none for no report.
+	causes := {
+		'':          []int{}
+		'<gone>':    [2, 3]
+		'<file>':    [267]
+		'<deny>':    [5]
+		'sub':       []int{}
+		'<nowhere>': []int{}
 	}
-	if listable {
-		eprintln('> skipping ${@FN}: could not make ${locked} unlistable')
-		return
+	for swap_to, codes in causes {
+		mut seen := WalkDirSeen{
+			at:        if swap_to == '' { '' } else { empty }
+			swap_from: empty
+			swap_to:   if swap_to == '<nowhere>' {
+				prefix + 'nowhere'
+			} else if swap_to == 'sub' {
+				prefix + 'sub'
+			} else {
+				swap_to
+			}
+		}
+		lines := walk_dir_test_lines(folder, prefix, mut seen)
+		// The deny is undone right away: a panic before the defer would leave it in place.
+		exec(['icacls', empty, '/remove:d', '*S-1-1-0'])
+		what := 'cause `${swap_to}`: ${lines}'
+		reports := lines.filter(it.starts_with('empty '))
+		assert 'file.txt regular dir:false' in lines, what
+		if codes.len == 0 {
+			assert reports == ['empty directory dir:true'], what
+			assert seen.codes == [], what
+		} else {
+			assert reports.len == 2, what
+			assert reports[0] == 'empty directory dir:true', what
+			assert seen.codes.len == 1 && seen.codes[0] in codes, what
+			assert seen.msgs == [walk_dir_test_reason(empty, seen.codes[0])], what
+		}
+		// Back to an empty directory for the next cause.
+		rmdir(empty) or { rm(empty) or {} }
+		mkdir(empty)!
 	}
-	mut seen := WalkDirSeen{}
-	lines := walk_dir_test_lines(folder, prefix, mut seen)
-	reports := lines.filter(it.starts_with('deep'))
-	assert reports.len == 2, reports.str()
-	assert reports[0] == 'deep directory dir:true'
-	assert reports[1].starts_with('deep directory dir:true err:'), reports[1]
-	assert !reports[1].ends_with('err:0'), reports[1]
-	// The reason is the one `ls` gives, as before.
-	mut ls_msg := ''
-	ls(locked) or { ls_msg = err.msg() }
-	assert ls_msg != ''
-	assert seen.msgs == [ls_msg]
-	assert 'file.txt regular dir:false' in lines
+	// `.stop` from the second report ends the walk before the entries after `empty`.
 	mut stopped := WalkDirSeen{
-		stop_on: ' err:'
+		at:        empty
+		swap_from: empty
+		swap_to:   '<gone>'
+		stop_on:   ' err:'
 	}
 	stopped_lines := walk_dir_test_lines(folder, prefix, mut stopped)
-	assert stopped_lines.last().starts_with('deep directory dir:true err:')
+	assert stopped_lines.last().starts_with('empty directory dir:true err:'), stopped_lines.str()
 	assert 'file.txt regular dir:false' !in stopped_lines
 }
 
-// A reported directory that is removed, or replaced by a file, before walk_dir lists it is
-// reported a second time, with the reason, as before; it is not taken for an empty directory.
-fn test_walk_dir_reports_a_directory_that_went_away_a_second_time() {
-	folder := walk_ext_test_tree('walk_dir_gone')!
+// A directory whose name ends in a space and that may not be listed is reported a second time
+// with the reason it has, access denied, and not with that of a lookup by its name, which
+// Windows reads without the space and finds nothing under.
+fn test_walk_dir_gives_the_reason_of_a_directory_whose_name_ends_in_a_space() {
+	walk_ext_test_sweep('walk_dir_space_denied')
+	root := join_path(vtmp_dir(), 'walk_dir_space_denied_${getpid()}')
+	extended := r'\\?\' + root
+	exec(['cmd', '/c', 'rmdir', '/s', '/q', extended])
+	mkdir_all(root)!
+	locked := extended + '\\q '
 	defer {
-		walk_ext_test_tree_remove(folder)
+		exec(['icacls', locked, '/remove:d', '*S-1-1-0'])
+		exec(['cmd', '/c', 'rmdir', '/s', '/q', extended])
 	}
-	prefix := folder + '\\'
-	for swap_to in ['<gone>', '<file>'] {
-		mut seen := WalkDirSeen{
-			at:        prefix + 'empty'
-			swap_from: prefix + 'empty'
-			swap_to:   swap_to
-		}
-		lines := walk_dir_test_lines(folder, prefix, mut seen)
-		reports := lines.filter(it.starts_with('empty'))
-		assert reports.len == 2, '${swap_to}: ${reports}'
-		assert reports[0] == 'empty directory dir:true', swap_to
-		assert reports[1].starts_with('empty directory dir:true err:'), '${swap_to}: ${reports}'
-		assert !reports[1].ends_with('err:0'), '${swap_to}: ${reports}'
-		assert 'file.txt regular dir:false' in lines, swap_to
-		rm(prefix + 'empty') or {}
-		mkdir(prefix + 'empty')!
+	assert exec(['cmd', '/c', 'mkdir', locked]).exit_code == 0
+	denied := exec(['icacls', locked, '/deny', '*S-1-1-0:(RD)'])
+	if denied.exit_code != 0 {
+		exec(['icacls', locked, '/remove:d', '*S-1-1-0'])
+		eprintln('> skipping ${@FN}: could not deny the listing of ${locked}: ${denied.output}')
+		return
 	}
+	mut seen := WalkDirSeen{}
+	lines := walk_dir_test_lines(root, root + '\\', mut seen)
+	exec(['icacls', locked, '/remove:d', '*S-1-1-0'])
+	assert lines == ['${root} directory dir:true', 'q  directory dir:true',
+		'q  directory dir:true err:5']
+	assert seen.msgs == [walk_dir_test_reason(root + '\\q ', 5)]
 }
 
 // An empty directory is reported once, with no error, also when its name ends in a space and
@@ -436,5 +538,6 @@ fn test_walk_dir_reports_an_empty_directory_whose_name_ends_in_a_space_once() {
 	reports := lines.filter(it.starts_with('side  '))
 	assert reports.len == 2, lines.str()
 	assert reports[0] == 'side  directory dir:true'
-	assert reports[1].starts_with('side  directory dir:true err:'), reports.str()
+	assert gone.codes.len == 1 && gone.codes[0] in [2, 3], lines.str()
+	assert gone.msgs == [walk_dir_test_reason(root + '\\side ', gone.codes[0])]
 }

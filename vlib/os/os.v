@@ -1088,6 +1088,8 @@ pub type WalkDirFn = fn (path string, entry WalkDirEntry) WalkDirAction
 // A directory is opened under its name with a separator after it, as `os.walk` opens it, so a
 // space at the end of its name stays a part of it. A dot at the end does not: Windows reads
 // `x.` there as `x`, so such a directory is listed as the entry `x` beside it, as in `os.walk`.
+// Why a directory below `root` can not be listed is told by the same look at it, and its error
+// has the code Windows gave for that look, with a message that is not the one `ls` gives.
 //
 // Like walk, walk_dir iterates rather than recurses, so tree depth costs no stack.
 //
