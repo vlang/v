@@ -8893,8 +8893,8 @@ fn option_result_selector_type(typ Type, field string) ?Type {
 // index_operator_call_info resolves a declared index operator for the receiver type.
 pub fn (tc &TypeChecker) index_operator_call_info(base_type Type, op string) ?CallInfo {
 	if tc.method_suffix_prescreen && tc.top_level_idx.len > 0
-		&& op !in tc.receiver_method_suffix_index
-		&& '@${op}' !in tc.receiver_method_suffix_index {
+		&& !tc.has_receiver_method_suffix(op)
+		&& !tc.has_receiver_method_suffix('@${op}') {
 		return none
 	}
 	clean := unwrap_pointer(base_type)
@@ -14438,8 +14438,8 @@ fn (tc &TypeChecker) memo_index_method_receiver_keys(mut memo InterfaceImplMemo)
 	for key, _ in tc.fn_ret_types {
 		memo.index_method_receiver_key(key)
 	}
-	for key, _ in tc.receiver_method_suffix_index {
-		memo.index_method_receiver_key(key)
+	for key_id, _ in tc.receiver_method_suffix_index {
+		memo.index_method_receiver_key(flat.source_type_name(key_id))
 	}
 }
 
@@ -14477,17 +14477,13 @@ fn (mut memo InterfaceImplMemo) index_method_receiver_key(key string) {
 	if method_idx < 0 && escaped_idx < 0 {
 		return
 	}
-	part := receiver_method_part(unsafe { key.substr_unsafe(0, last_dot) })
-	part_idx := memo.receiver_parts[part] or {
-		idx := memo.receiver_parts.len
-		memo.receiver_parts[part] = idx
-		idx
-	}
+	part_id := flat.source_type_id(receiver_method_part(unsafe { key.substr_unsafe(0, last_dot) }))
+	memo.receiver_parts[part_id] = true
 	if method_idx >= 0 {
-		memo.method_receivers[(u64(method_idx) << 32) | u64(part_idx)] = true
+		memo.method_receivers[(u64(method_idx) << 32) | u64(part_id)] = true
 	}
 	if escaped_idx >= 0 {
-		memo.method_receivers[(u64(escaped_idx) << 32) | u64(part_idx)] = true
+		memo.method_receivers[(u64(escaped_idx) << 32) | u64(part_id)] = true
 	}
 }
 
@@ -14534,7 +14530,7 @@ fn (tc &TypeChecker) receiver_method_lookup(mut memo InterfaceImplMemo, name_id 
 	if flat.source_type_syntax(name_id).application_valid() {
 		return ReceiverMethodLookup{}
 	}
-	mut parts := []int{}
+	mut parts := []u32{}
 	// resolve_generic_struct_method
 	if !tc.generic_struct_method_parts(memo, name_id, mut parts) {
 		return ReceiverMethodLookup{}
@@ -14576,7 +14572,7 @@ fn (tc &TypeChecker) receiver_method_lookup(mut memo InterfaceImplMemo, name_id 
 
 // receiver_candidate_parts adds the receivers of receiver_method_name_candidates
 // for `typ`, which do not depend on the method name.
-fn (tc &TypeChecker) receiver_candidate_parts(memo &InterfaceImplMemo, typ Type, mut parts []int) bool {
+fn (tc &TypeChecker) receiver_candidate_parts(memo &InterfaceImplMemo, typ Type, mut parts []u32) bool {
 	for candidate in receiver_method_name_candidates(typ, 'x', tc.cur_module) {
 		if candidate.ends_with('.@x') {
 			add_receiver_method_part(memo, mut parts, candidate[..candidate.len - 3])
@@ -14589,16 +14585,16 @@ fn (tc &TypeChecker) receiver_candidate_parts(memo &InterfaceImplMemo, typ Type,
 	return true
 }
 
-fn add_receiver_method_part(memo &InterfaceImplMemo, mut parts []int, receiver string) {
-	part := memo.receiver_parts[receiver_method_part(receiver)] or { return }
-	if part !in parts {
-		parts << part
+fn add_receiver_method_part(memo &InterfaceImplMemo, mut parts []u32, receiver string) {
+	part_id := flat.source_type_existing_id(receiver_method_part(receiver)) or { return }
+	if part_id in memo.receiver_parts && part_id !in parts {
+		parts << part_id
 	}
 }
 
 // embedded_receiver_method_parts adds the receivers that embedded_method_call_info
 // probes for `name_id`.
-fn (tc &TypeChecker) embedded_receiver_method_parts(memo &InterfaceImplMemo, name_id u32, mut parts []int, mut seen map[u32]bool) bool {
+fn (tc &TypeChecker) embedded_receiver_method_parts(memo &InterfaceImplMemo, name_id u32, mut parts []u32, mut seen map[u32]bool) bool {
 	if seen[name_id] {
 		return true
 	}
@@ -14623,7 +14619,7 @@ fn (tc &TypeChecker) embedded_receiver_method_parts(memo &InterfaceImplMemo, nam
 // resolve_generic_struct_method probes for `name_id` without generic arguments:
 // the generic declarations that it, or the type it aliases, can name. One with
 // arguments is matched in other ways, and is not plain.
-fn (tc &TypeChecker) generic_struct_method_parts(memo &InterfaceImplMemo, name_id u32, mut parts []int) bool {
+fn (tc &TypeChecker) generic_struct_method_parts(memo &InterfaceImplMemo, name_id u32, mut parts []u32) bool {
 	if tc.struct_generic_params.len == 0 && tc.type_alias_generic_params.len == 0
 		&& tc.generic_receiver_method_index.len == 0 {
 		return true
@@ -14694,7 +14690,7 @@ fn (tc &TypeChecker) concrete_method_signature_key_seen(concrete_name_id u32, me
 			if candidate in tc.fn_param_types || candidate in tc.fn_ret_types {
 				return candidate
 			}
-			if indexed := tc.receiver_method_suffix_index[candidate] {
+			if indexed := tc.receiver_method_suffix(candidate) {
 				if indexed != receiver_method_suffix_ambiguous
 					&& tc.suffix_indexed_method_fits_receiver(receiver_type.base_type, indexed) {
 					return indexed
@@ -14703,7 +14699,7 @@ fn (tc &TypeChecker) concrete_method_signature_key_seen(concrete_name_id u32, me
 		}
 	}
 	for candidate in receiver_candidates {
-		if indexed := tc.receiver_method_suffix_index[candidate] {
+		if indexed := tc.receiver_method_suffix(candidate) {
 			if indexed != receiver_method_suffix_ambiguous
 				&& tc.suffix_indexed_method_fits_receiver(receiver_type, indexed) {
 				return indexed
@@ -14714,13 +14710,13 @@ fn (tc &TypeChecker) concrete_method_signature_key_seen(concrete_name_id u32, me
 		if candidate in tc.fn_param_types || candidate in tc.fn_ret_types {
 			return candidate
 		}
-		if indexed := tc.receiver_method_suffix_index[candidate] {
+		if indexed := tc.receiver_method_suffix(candidate) {
 			if indexed != receiver_method_suffix_ambiguous {
 				return indexed
 			}
 		}
 	}
-	if indexed := tc.receiver_method_suffix_index[key] {
+	if indexed := tc.receiver_method_suffix(key) {
 		if indexed != receiver_method_suffix_ambiguous
 			&& tc.suffix_indexed_method_fits_receiver(receiver_type, indexed) {
 			return indexed
@@ -15771,7 +15767,7 @@ mut:
 	// One bit per required method, by required_method_bit of its name: a key
 	// whose last component has no bit set names no required method.
 	required_method_bits [64]u64
-	receiver_parts       map[string]int
+	receiver_parts       map[u32]bool
 	method_receivers     map[u64]bool
 	receiver_lookups     map[u32]ReceiverMethodLookup
 }
@@ -15779,11 +15775,11 @@ mut:
 // ReceiverMethodLookup is what memo_proves_no_receiver_method knows of a
 // candidate type: whether every key that a method lookup on it probes is
 // `<receiver>.<method>` (or `.@<method>`) with a receiver whose last component
-// is one of `parts` (indexes in InterfaceImplMemo.receiver_parts; a component
-// that no key of a required method has is left out).
+// is one of `parts` (interned spelling IDs in InterfaceImplMemo.receiver_parts).
+// A component that no key of a required method has is left out.
 struct ReceiverMethodLookup {
 	plain bool
-	parts []int
+	parts []u32
 }
 
 // begin_interface_impl_queries opens an InterfaceImplMemo for a caller's loop of
@@ -23212,7 +23208,7 @@ pub fn (tc &TypeChecker) resolve_generic_struct_method(type_name_id u32, method 
 					break
 				}
 				for method_spelling in [method, '@${method}'] {
-					if indexed := tc.receiver_method_suffix_index['${method_base}.${method_spelling}'] {
+					if indexed := tc.receiver_method_suffix('${method_base}.${method_spelling}') {
 						if indexed != receiver_method_suffix_ambiguous && indexed in tc.fn_ret_types
 							&& indexed.all_before_last('.').contains('[') {
 							mut indexed_params := generic_method_receiver_params_from_key(indexed, candidate_params)
@@ -23970,7 +23966,7 @@ fn push_receiver_method_candidate(mut names []string, name string) {
 fn (tc &TypeChecker) unique_receiver_method_suffix_match(receiver &Type, candidates []string) ?string {
 	mut found := ''
 	for candidate in candidates {
-		name := tc.receiver_method_suffix_index[candidate] or { continue }
+		name := tc.receiver_method_suffix(candidate) or { continue }
 		if name == receiver_method_suffix_ambiguous {
 			return none
 		}

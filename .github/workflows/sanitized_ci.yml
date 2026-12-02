@@ -24,12 +24,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SANITIZER_BASE_PACKAGES: >-
-    postgresql libpq-dev libssl-dev sqlite3 libsqlite3-dev valgrind
+  SANITIZER_BASE_PACKAGES: libpq-dev libssl-dev sqlite3 libsqlite3-dev
   SANITIZER_GRAPHICS_PACKAGES: >-
     libfreetype6-dev libxi-dev libxcursor-dev libgl-dev libxrandr-dev
     libasound2-dev libegl-dev
   SANITIZER_CLANG_PACKAGES: clang
+  SANITIZER_RUNTIME_PACKAGES: postgresql valgrind
 
 permissions:
   contents: read
@@ -102,6 +102,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cache-apt-packages-action
+        id: sanitizer_apt_cache
         # The shared cache key does not include the Ubuntu version. MSan uses
         # the explicit install below to avoid restoring 22.04 packages on 24.04.
         if: ${{ matrix.sanitizer != 'memory' }}
@@ -111,20 +112,38 @@ jobs:
         with:
           symlink: true
       - name: V doctor
+        if: ${{ matrix.sanitizer != 'memory' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
+      - name: Report MemorySanitizer toolchain versions
+        if: ${{ matrix.sanitizer == 'memory' }}
+        run: |
+          ./v version
+          clang --version
       - name: Install dependencies
-        run: &install_sanitizer_dependencies |
+        if: ${{ matrix.sanitizer != 'memory' }}
+        env:
+          SANITIZER_APT_LISTS_READY: ${{ steps.sanitizer_apt_cache.outcome == 'success' }}
+        run: |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
-          .github/workflows/disable_azure_mirror.sh
-          ./v retry -- sudo apt update
+          if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then
+            bash .github/workflows/disable_azure_mirror.sh
+            bash .github/workflows/refresh_apt_package_lists.sh
+          fi
           ./v retry -- sudo apt install --quiet -y \
-            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES
+            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES \
+            $SANITIZER_CLANG_PACKAGES $SANITIZER_RUNTIME_PACKAGES
+      - name: Install MemorySanitizer dependencies
+        if: ${{ matrix.sanitizer == 'memory' }}
+        uses: ./.github/actions/cache-msan-apt
+        with:
+          packages: >-
+            ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
+            ${{ env.SANITIZER_CLANG_PACKAGES }} ${{ env.SANITIZER_RUNTIME_PACKAGES }} bison flex
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain
         shell: bash
         run: |
-          ./v retry -- sudo apt install --quiet -y bison flex
           # The pkg-config files contain absolute install paths.
           fingerprint=$(
             {
@@ -145,27 +164,24 @@ jobs:
             ${{ runner.temp }}/v-msan-sqlite
             ${{ runner.temp }}/v-msan-freetype
           key: &msan_library_key msan-libs-v1-${{ runner.arch }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}-${{ steps.msan_toolchain.outputs.fingerprint }}
-      - name: Build instrumented libpq for MemorySanitizer
+      - name: Build instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
+        shell: bash
         env:
           CC: clang
         run: |
-          prefix="$RUNNER_TEMP/v-msan-libpq"
-          bash .github/workflows/build_msan_libpq.sh "$prefix"
-      - name: Build instrumented SQLite for MemorySanitizer
-        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
-        env:
-          CC: clang
-        run: |
-          prefix="$RUNNER_TEMP/v-msan-sqlite"
-          bash .github/workflows/build_msan_sqlite.sh "$prefix"
-      - name: Build instrumented FreeType for MemorySanitizer
-        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
-        env:
-          CC: clang
-        run: |
-          prefix="$RUNNER_TEMP/v-msan-freetype"
-          bash .github/workflows/build_msan_freetype.sh "$prefix"
+          # Each library uses up to two make workers on the four-core runner.
+          bash .github/workflows/build_msan_sqlite.sh "$RUNNER_TEMP/v-msan-sqlite" &
+          sqlite_pid=$!
+          (
+            bash .github/workflows/build_msan_libpq.sh "$RUNNER_TEMP/v-msan-libpq" &&
+            bash .github/workflows/build_msan_freetype.sh "$RUNNER_TEMP/v-msan-freetype"
+          ) &
+          libpq_freetype_pid=$!
+          status=0
+          wait "$sqlite_pid" || status=$?
+          wait "$libpq_freetype_pid" || status=$?
+          exit "$status"
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         shell: bash
@@ -373,15 +389,20 @@ jobs:
         with:
           symlink: false
       - name: Build V with MemorySanitizer
-        run: GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v
-      - name: Stage the instrumented compiler
+        env:
+          VJOBS: '4'
+        run: GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v
+      - name: Stage the instrumented compiler and bundled TCC
         shell: bash
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/v-msan"
           cp v "$RUNNER_TEMP/v-msan/v"
+          # Keep TCC's executable modes and libraries together.
+          tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc
           cd "$RUNNER_TEMP/v-msan"
           sha256sum v > v.sha256
+          sha256sum tcc.tar > tcc.tar.sha256
       - name: Share the instrumented compiler
         uses: actions/upload-artifact@v7
         with:
@@ -414,22 +435,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-v
-        with:
-          symlink: true
-      - name: Install dependencies
-        run: *install_sanitizer_dependencies
       - uses: actions/download-artifact@v8
         with:
           name: *msan_compiler_artifact
           path: ${{ runner.temp }}/v-msan
-      - name: Install V with MemorySanitizer
+      - name: Install V with MemorySanitizer and bundled TCC
         shell: bash
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
-          cd "$RUNNER_TEMP/v-msan"
-          sha256sum --check v.sha256
-          install -m 755 v "$GITHUB_WORKSPACE/v"
+          artifact="$RUNNER_TEMP/v-msan"
+          (cd "$artifact" && sha256sum --check tcc.tar.sha256)
+          bash .github/workflows/install_shared_v.sh "$artifact" v
+          tar -xf "$artifact/tcc.tar" -C thirdparty
+          echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
+          for matcher in .github/problem-matchers/*.json; do
+            echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"
+          done
+      - name: Install dependencies
+        # The SQLite CLI enables ORM tests. Examples only need PostgreSQL client libraries.
+        uses: ./.github/actions/cache-msan-apt
+        with:
+          packages: >-
+            ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
+            ${{ env.SANITIZER_CLANG_PACKAGES }}
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: matrix.shard != 'examples'
         env:

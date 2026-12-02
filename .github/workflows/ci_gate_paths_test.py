@@ -195,6 +195,11 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("    runs-on: ubuntu-22.04\n", job)
         self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
         self.assertIn("use-prebuilt: 'false'\n", job)
+        self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2'\n", job)
+        self.assertIn("V_CI_VPROD_PARALLEL_CC: '1'\n", job)
+        self.assertIn("VJOBS: '3'\n", job)
+        self.assertIn("./v -o vprod-selfcheck cmd/v\n", job)
+        self.assertIn("./vprod-selfcheck run examples/hello_world.v\n", job)
 
     def test_bootstrap_failures_cannot_advance_the_lane_baseline(self):
         job = self.caller_jobs()["record-tested-commit"]

@@ -76,8 +76,13 @@ jobs:
       - name: Build the optimized compiler
         if: inputs.portability
         uses: ./.github/actions/setup-v
+        env:
+          V_CI_VPROD_PARALLEL_CC: '1'
+          VJOBS: '3'
         with:
           use-prebuilt: 'false'
+          # The production build immediately replaces the bootstrap compiler.
+          make-args: '-j4 BOOTSTRAP_STAGES=2'
           symlink: 'false'
       - name: Check the optimized compiler
         if: inputs.portability

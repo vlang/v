@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import textwrap
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -392,9 +393,31 @@ def check_sanitizer_shards(workflow):
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
     msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
     routed_command(lane, msan_tests, msan_condition)
+    routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
+    versions = script_step(lane, "./v version")
+    require(field(versions, "if", 8) == "${{ matrix.sanitizer == 'memory' }}" and "clang --version" in versions,
+            "report the MemorySanitizer toolchain without building a diagnostic tool")
+    apt = script_step(lane, 'if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then')
+    require(field(apt, "SANITIZER_APT_LISTS_READY", 10) == "${{ steps.sanitizer_apt_cache.outcome == 'success' }}",
+            "reuse package lists refreshed by the apt cache action")
+    require(field(workflow, "SANITIZER_RUNTIME_PACKAGES", 2) == "postgresql valgrind"
+            and "$SANITIZER_RUNTIME_PACKAGES" in apt,
+            "keep the runtime tools for the broader sanitizer suites")
+    refresh = "bash .github/workflows/refresh_apt_package_lists.sh"
+    require(refresh in apt and field(apt, "if", 8) == "${{ matrix.sanitizer != 'memory' }}",
+            "keep the existing mirror fallback for ASan and UBSan")
     steps = re.split(r"^      - ", lane, flags=re.M)[1:]
+    msan_apt = next(step for step in steps if step.startswith("name: Install MemorySanitizer dependencies\n"))
+    require(field(msan_apt, "if", 8) == "${{ matrix.sanitizer == 'memory' }}"
+            and field(msan_apt, "uses", 8) == "./.github/actions/cache-msan-apt",
+            "only MemorySanitizer uses the Ubuntu 24.04 package cache")
+    require("${{ env.SANITIZER_RUNTIME_PACKAGES }} bison flex" in msan_apt,
+            "keep the runtime packages and native library build tools for the MSan library tests")
+    require(lane.index(msan_apt) < lane.index("name: Identify the MemorySanitizer library toolchain"),
+            "fingerprint the installed packages after the package install")
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
     save = next(step for step in steps if step.startswith("name: Save instrumented MemorySanitizer libraries\n"))
+    build_libraries = next(step for step in steps if step.startswith("name: Build instrumented MemorySanitizer libraries\n"))
     select = script_step(lane, 'test -s "$libpq/pkgconfig/libpq.pc"')
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
     require("restore-keys:" not in restore, "MSan library cache must match exactly")
@@ -403,15 +426,13 @@ def check_sanitizer_shards(workflow):
             and "steps.msan_toolchain.outputs.fingerprint" in cache_key, "MSan library cache inputs")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
-    require(lane.index(select) < lane.index(save) < lane.index(msan_tests),
-            "select and cache the instrumented libraries before testing")
+    require(field(build_libraries, "if", 8) == cache_miss and field(build_libraries, "CC", 10) == "clang",
+            "build instrumented libraries with the fingerprinted compiler on cache misses")
+    require(lane.index(restore) < lane.index(build_libraries) < lane.index(select)
+            < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
     for library in ("libpq", "sqlite", "freetype"):
-        prepare = f'bash .github/workflows/build_msan_{library}.sh "$prefix"'
-        step = script_step(lane, prepare)
-        require(field(step, "if", 8) == cache_miss and field(step, "CC", 10) == "clang",
-                f"build instrumented {library} with the fingerprinted compiler on cache misses")
-        require(lane.index(restore) < lane.index(prepare) < lane.index(select),
-                f"restore or build {library} before selecting it")
+        require(f'bash .github/workflows/build_msan_{library}.sh "$RUNNER_TEMP/v-msan-{library}"' in build_libraries,
+                f"build instrumented {library} at its cached prefix")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'
@@ -498,12 +519,57 @@ def check_instrumented_compiler_install():
         require(os.access(output, os.X_OK), "the shared compiler must be executable")
 
 
+def check_msan_apt_cache():
+    action = (ROOT / ".github/actions/cache-msan-apt/action.yml").read_text()
+    commands = re.search(r"^    - name: Install packages with APT\n.*?^      run: \|\n(.*?)(?=^    - )",
+                         action, re.M | re.S)
+    require(commands is not None, "missing MemorySanitizer package install step")
+    with tempfile.TemporaryDirectory(prefix="msan apt ") as temp:
+        root = Path(temp)
+        cache = root / "msan-apt"
+        archives = cache / "archives"
+        archives.mkdir(parents=True)
+        good, bad, link = "good_1_amd64.deb", "bad_1_amd64.deb", "link_1_amd64.deb"
+        digest = hashlib.sha256(b"expected package").hexdigest()
+        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in (good, bad, link)))
+        (archives / good).write_bytes(b"expected package")
+        (archives / bad).write_bytes(b"different package")
+        (archives / "unlisted.deb").write_bytes(b"old package")
+        (archives / link).symlink_to(archives / good)
+        workflows = root / ".github/workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "retry.sh").write_bytes((ROOT / ".github/workflows/retry.sh").read_bytes())
+        commands_dir = root / "bin"
+        commands_dir.mkdir()
+        sudo = commands_dir / "sudo"
+        sudo.write_text('#!/bin/sh\nif [ ! -f retry ]; then touch retry; exit 1; fi\nprintf "%s\\n" "$@"\n')
+        sudo.chmod(0o755)
+        sleep = commands_dir / "sleep"
+        sleep.write_text("#!/bin/sh\nexit 0\n")
+        sleep.chmod(0o755)
+        run = subprocess.run(["bash", "-c", textwrap.dedent(commands[1])], cwd=root,
+                             env=dict(os.environ, RUNNER_TEMP=temp, CACHE_KEY="fixture",
+                                      PACKAGES="sqlite3", PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}"),
+                             capture_output=True, text=True)
+        require(run.returncode == 0, f"APT cache install failed: {run.stderr}")
+        require(list(archives.iterdir()) == [archives / good], "only verified packages can reach APT")
+        invocation = run.stdout.splitlines()
+        require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
+                and "sqlite3" in invocation, "retry APT with the verified archives and the original arguments")
+
+
 def check_msan_compiler(workflow):
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
     require(field(producer, "VFLAGS", 6) == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
             "MSan compiler flags changed")
     require(field(consumers, "VFLAGS", 6) == "*msan_compiler_vflags", "MSan compiler flags must match")
+    dependency = "uses: ./.github/actions/cache-msan-apt"
+    require(dependency in consumers and "SANITIZER_RUNTIME_PACKAGES" not in consumers,
+            "the MSan compiler tests and examples only need the common packages")
+    packages = field(workflow, "SANITIZER_BASE_PACKAGES", 2).split()
+    require("sqlite3" in packages and not {"valgrind", "postgresql"}.intersection(packages),
+            "keep the SQLite CLI for ORM tests and leave runtime tools out of the common packages")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
         require("bootstrap-fallback:" not in lane, "the MSan jobs use the compiler of the first job")
@@ -512,8 +578,8 @@ def check_msan_compiler(workflow):
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
-    build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v"
-    command_step(producer, build)
+    build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v"
+    require(field(command_step(producer, build), "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
     examples = "GITHUB_JOB=sanitize-memory-clang ./v -silent build-examples"
@@ -526,12 +592,19 @@ def check_msan_compiler(workflow):
     require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}",
             "publish the MSan compiler for this commit")
     require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the matching compiler")
-    install = 'install -m 755 v "$GITHUB_WORKSPACE/v"'
-    require(producer.index(build) < producer.index("sha256sum v > v.sha256") < producer.index("upload-artifact"),
-            "publish the MSan compiler with its checksum")
-    require(consumers.index("download-artifact") < consumers.index("sha256sum --check v.sha256")
-            < consumers.index(install) < min(consumers.index(tests), consumers.index(examples)),
-            "verify and install the instrumented compiler before use")
+    package = 'tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc'
+    require(producer.index(build) < producer.index(package) < producer.index("sha256sum v > v.sha256")
+            < producer.index("sha256sum tcc.tar > tcc.tar.sha256") < producer.index("upload-artifact"),
+            "publish the MSan compiler and bundled TCC with their checksums")
+    install = 'bash .github/workflows/install_shared_v.sh "$artifact" v'
+    unpack = 'tar -xf "$artifact/tcc.tar" -C thirdparty'
+    register_path = 'echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"'
+    require(consumers.index("download-artifact") < consumers.index("sha256sum --check tcc.tar.sha256")
+            < consumers.index(install) < consumers.index(unpack) < consumers.index(register_path)
+            < consumers.index(dependency) < min(consumers.index(tests), consumers.index(examples)),
+            "install the verified compiler and TCC before using V")
+    require("uses: ./.github/actions/setup-v" not in consumers,
+            "the MSan compiler consumers use a single compiler artifact")
 
 
 def check_msvc(workflow):
@@ -581,6 +654,7 @@ if __name__ == "__main__":
     check_sanitizer_shards(sanitized)
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
+    check_msan_apt_cache()
     check_msan_compiler(sanitized)
     check_riscv((ROOT / ".github/workflows/riscv64_linux_ci.yml").read_text())
     check_s390x((ROOT / ".github/workflows/s390x_linux_ci.yml").read_text())

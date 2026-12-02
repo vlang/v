@@ -1,0 +1,74 @@
+name: Cache MemorySanitizer APT packages
+description: Reuse downloaded Ubuntu packages selected by APT
+inputs:
+  packages:
+    description: Space-separated list of packages to install
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve packages from the current APT lists
+      id: plan
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        bash .github/workflows/disable_azure_mirror.sh
+        bash .github/workflows/refresh_apt_package_lists.sh
+        cache="$RUNNER_TEMP/msan-apt"
+        mkdir -p "$cache/archives"
+        # Key the cache on the filenames and SHA-256 hashes from the signed lists.
+        if LC_ALL=C apt-get -qq --print-uris -o Acquire::ForceHash=SHA256 \
+          -o "Dir::Cache::archives=$cache/archives" install $PACKAGES |
+          awk '
+            {
+              hash = $4
+              if (NF != 4 || $2 !~ /^[a-zA-Z0-9][a-zA-Z0-9_.+%~:-]*\.deb$/ ||
+                  sub(/^SHA256:/, "", hash) != 1 || length(hash) != 64 || hash !~ /^[0-9a-f]+$/) exit 1
+              print hash "  " $2
+            }
+          ' | LC_ALL=C sort -u > "$cache/manifest" && [ -s "$cache/manifest" ]; then
+          key=$(sha256sum "$cache/manifest")
+          echo "key=msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-${key%% *}" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Restore downloaded packages
+      id: restore
+      if: steps.plan.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/msan-apt/archives/*.deb
+        key: ${{ steps.plan.outputs.key }}
+    - name: Install packages with APT
+      shell: bash
+      env:
+        CACHE_KEY: ${{ steps.plan.outputs.key }}
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        options=()
+        if [ -n "$CACHE_KEY" ]; then
+          cache="$RUNNER_TEMP/msan-apt"
+          (
+            cd "$cache/archives"
+            shopt -s nullglob
+            for archive in *.deb; do
+              if [ -f "$archive" ] && [ ! -L "$archive" ] && digest=$(sha256sum -- "$archive") &&
+                grep -Fxq "${digest%% *}  $archive" "$cache/manifest"; then
+                continue
+              fi
+              rm -f -- "$archive"
+            done
+          )
+          options=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
+        fi
+        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
+    - name: Save downloaded packages
+      if: steps.plan.outputs.key != '' && steps.restore.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ runner.temp }}/msan-apt/archives/*.deb
+        key: ${{ steps.plan.outputs.key }}
