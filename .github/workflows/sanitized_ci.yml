@@ -102,6 +102,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cache-apt-packages-action
+        id: sanitizer_apt_cache
         # The shared cache key does not include the Ubuntu version. MSan uses
         # the explicit install below to avoid restoring 22.04 packages on 24.04.
         if: ${{ matrix.sanitizer != 'memory' }}
@@ -113,18 +114,22 @@ jobs:
       - name: V doctor
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
       - name: Install dependencies
+        env:
+          SANITIZER_APT_LISTS_READY: ${{ steps.sanitizer_apt_cache.outcome == 'success' }}
+          SANITIZER_EXTRA_PACKAGES: ${{ matrix.name == 'memory-clang' && 'bison flex' || '' }}
         run: &install_sanitizer_dependencies |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
-          .github/workflows/disable_azure_mirror.sh
-          ./v retry -- sudo apt update
+          if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then
+            bash .github/workflows/disable_azure_mirror.sh
+            bash .github/workflows/refresh_apt_package_lists.sh
+          fi
           ./v retry -- sudo apt install --quiet -y \
-            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES
+            $SANITIZER_BASE_PACKAGES $SANITIZER_GRAPHICS_PACKAGES $SANITIZER_CLANG_PACKAGES ${SANITIZER_EXTRA_PACKAGES:-}
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain
         shell: bash
         run: |
-          ./v retry -- sudo apt install --quiet -y bison flex
           # The pkg-config files contain absolute install paths.
           fingerprint=$(
             {

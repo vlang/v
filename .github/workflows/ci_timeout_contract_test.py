@@ -392,6 +392,16 @@ def check_sanitizer_shards(workflow):
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
     msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
     routed_command(lane, msan_tests, msan_condition)
+    apt = script_step(lane, 'if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then')
+    require(field(apt, "SANITIZER_APT_LISTS_READY", 10) == "${{ steps.sanitizer_apt_cache.outcome == 'success' }}",
+            "reuse package lists refreshed by the apt cache action")
+    require(field(apt, "SANITIZER_EXTRA_PACKAGES", 10) == "${{ matrix.name == 'memory-clang' && 'bison flex' || '' }}",
+            "include the MSan library build tools in the shared package install")
+    refresh = "bash .github/workflows/refresh_apt_package_lists.sh"
+    require(refresh in apt and "${SANITIZER_EXTRA_PACKAGES:-}" in apt,
+            "keep mirror fallback and the extra packages in the dependency setup")
+    require(lane.index(apt) < lane.index("name: Identify the MemorySanitizer library toolchain"),
+            "fingerprint the installed packages after the package install")
     steps = re.split(r"^      - ", lane, flags=re.M)[1:]
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
     save = next(step for step in steps if step.startswith("name: Save instrumented MemorySanitizer libraries\n"))
