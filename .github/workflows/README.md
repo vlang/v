@@ -19,8 +19,8 @@ owns VC publishing while the Actions publisher is enabled.
 mixed-platform suites. This lane validates VC generation for its commit. Its
 platform bootstraps and Windows bootstrap contracts run in parallel. Dedicated
 platform suites require the corresponding bootstrap, and Windows suites also
-require the contracts. Mixed suites can build from source when their runner has
-no matching compiler artifact. Every bootstrap producer runs `test-cleancode`
+require the contracts. Mixed suites wait for the bootstraps of their platforms; their
+jobs never build V. Every bootstrap producer runs `test-cleancode`
 and `test-fmt` before uploading its optimized compiler.
 
 Each lane runs one workflow at a time and retains up to 100 pending runs. GitHub
@@ -61,8 +61,8 @@ macOS x64, Windows x64, Termux ARM64 and Termux x64. Linux is built on Ubuntu 22
 the binary also runs on the newer glibc runners. Termux uses Clang inside the official
 `termux/termux-docker` images on matching native ARM64 and x64 runners. Each Termux
 producer runs a sample program and rebuilds the compiler before uploading its binary.
-Each platform-specific suite waits for its producer. Mixed-platform suites may
-build an optimized compiler locally if a matching artifact is unavailable.
+Every suite waits for the producers of its platforms. A CI master job that finds no compiler
+of its commit and platform fails in its setup: it does not build one.
 
 The Windows producer creates a private tool cache before building V and verifies
 that two vet invocations reuse the same executable before running formatting checks.
@@ -73,7 +73,7 @@ the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
 
 `CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
 that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
-of the tools, sanitizer and other suites. If it fails, each of them builds its own.
+of the tools, sanitizer and other suites. If it fails, they fail.
 
 Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
@@ -97,10 +97,12 @@ An older commit's rerun cannot remove newer binaries. Cleanup uses the automatic
 permissions. Cleanup failure does not block tests, and seven-day expiry bounds retention
 when no later successful master gate performs cleanup.
 
-Standalone jobs and reruns whose artifacts were removed build an optimized compiler
-locally. The setup action also supports `use-prebuilt: false` for jobs that require a native
-build. Shell-only jobs can call `prepare_v.sh`; set `V_CI_SOURCE_BUILD=1` to ignore a supplied
-prebuilt compiler and optionally `V_CI_CC` to choose the optimizing C compiler.
+Outside CI master, as in pull request workflows, jobs build an optimized compiler locally. In
+CI master, a rerun of a job whose artifact was removed fails: rerun its producer too. Only the
+jobs that build a compiler pass `use-prebuilt: false`, and the VC deploy job, which checks out
+master's tip, when master is ahead of the run's commit. Shell-only jobs can call
+`prepare_v.sh`; set `V_CI_SOURCE_BUILD=1` to ignore a supplied prebuilt compiler and optionally
+`V_CI_CC` to choose the optimizing C compiler.
 `prepare_v.ps1` provides the corresponding Windows build/install step.
 `V_CI_VPROD_STAGE=generate` (with `V_CI_SOURCE_BUILD=1`) stops after writing the optimized
 compiler's C project to `vprod.project`; after `make -C vprod.project` has built `vprod.project/v`,

@@ -11,7 +11,9 @@ inputs:
     required: false
     default: '-j4'
   use-prebuilt:
-    description: 'Reuse an optimized compiler for this exact commit and platform'
+    description: >-
+      Reuse an optimized compiler for this exact commit and platform. In CI master
+      runs it is the only way to get one: only the jobs that build it pass false.
     required: false
     default: 'true'
   bootstrap-fallback:
@@ -83,9 +85,9 @@ runs:
         echo "sha=$sha" >> "$GITHUB_OUTPUT"
         echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
-    # Platform producers run independently in CI master. Reusable workflows
-    # share this run's available artifacts without a cross-repository token;
-    # missing artifacts fall back to a local build.
+    # The first jobs of a CI master run build the compiler of each platform, and the other jobs
+    # wait for them. Reusable workflows share this run's artifacts without a cross-repository
+    # token. Outside CI master, as in pull request workflows, a job builds its own compiler.
     - name: Download the bootstrapped compiler
       id: artifact
       if: inputs.use-prebuilt == 'true' && steps.compiler.outputs.platform != '' && (github.workflow == 'CI master' || github.workflow == 'CI master portability') && steps.compiler.outputs.sha == github.sha
@@ -106,8 +108,25 @@ runs:
         ARTIFACT_DIRECTORY: ${{ steps.compiler.outputs.directory }}
         COMPILER_SHA: ${{ steps.compiler.outputs.sha }}
         COMPILER_PLATFORM: ${{ steps.compiler.outputs.platform }}
+        RUN_SHA: ${{ github.sha }}
+        # A job of CI master never builds V: it uses the compiler that the first job built.
+        PREBUILT_REQUIRED: ${{ inputs.use-prebuilt == 'true' && (github.workflow == 'CI master' || github.workflow == 'CI master portability') }}
       run: |
         set -euo pipefail
+        if [ "$PREBUILT_REQUIRED" = true ]; then
+          reason=
+          if [ -z "$COMPILER_PLATFORM" ]; then
+            reason="this runner ($(uname -sm)) has no platform with a prebuilt compiler"
+          elif [ "$COMPILER_SHA" != "$RUN_SHA" ]; then
+            reason="the checkout is at $COMPILER_SHA, not at the commit of the run, $RUN_SHA"
+          elif [ "$DOWNLOAD_OUTCOME" != success ]; then
+            reason="there is no artifact vprod-$COMPILER_PLATFORM-$RUN_SHA: did the job that builds it fail, or does this job not wait for it?"
+          fi
+          if [ -n "$reason" ]; then
+            echo "::error::CI master jobs use the compiler that the first job of the run built, and do not build V: $reason"
+            exit 1
+          fi
+        fi
         prebuilt=
         candidate="$ARTIFACT_DIRECTORY/$COMPILER_SHA-$COMPILER_PLATFORM"
         if [ "$DOWNLOAD_OUTCOME" = failure ] && [ -n "$(find "$ARTIFACT_DIRECTORY" -mindepth 1 -print -quit)" ]; then

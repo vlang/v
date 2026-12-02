@@ -72,7 +72,8 @@ class GatePathsTests(unittest.TestCase):
                 if name in explicit_gates:
                     self.assertIsNotNone(condition)
                     self.assertIn("!cancelled()", condition[1])
-                    # Only the Linux compiler is not a gate: its users can build their own.
+                    # The Linux compiler is not a gate: without it, the Linux jobs fail in
+                    # their setup, and those of the other platforms still run.
                     for dependency in needs - {"vprod-linux"}:
                         self.assertIn(f"needs.{dependency}.result == 'success'", condition[1])
                 elif name not in {"cleanup-vprod", "record-tested-commit"}:
