@@ -17,8 +17,7 @@ fn walk_ext_test_handles() int {
 	return int(count)
 }
 
-// walk_dir opens every directory it lists, and opens one with nothing in it a second time to
-// tell it from one that may not be listed; walk_ext opens every directory it lists. A handle
+// walk_dir and walk_ext open every directory they list. A handle
 // that is not closed again stays open for the life of the process, and no result shows it.
 fn test_walk_dir_and_walk_ext_close_every_handle_they_open() {
 	root := join_path(vtmp_dir(), 'walk_dir_handles_${getpid()}')
@@ -43,8 +42,8 @@ fn test_walk_dir_and_walk_ext_close_every_handle_they_open() {
 		walk_dir(root, nothing)!
 		walk_ext(root, '')
 	}
-	// 50 empty folders are opened a second time per walk_dir: 1000 handles would stay open if
-	// those were not closed, and more if the folders listed were not.
+	// Each round lists the 53 folders twice: about 2,000 handles would stay open if those were
+	// not closed.
 	grown := walk_ext_test_handles() - before
 	assert grown < rounds, 'the process holds ${grown} more handles after ${2 * rounds} walks'
 }
@@ -220,6 +219,16 @@ fn test_walk_ext_lists_a_folder_whose_name_ends_in_a_space_as_itself() {
 	mut by_name := []string{}
 	impl_walk_ext(root, '', mut by_name, WalkParams{})
 	assert root + '\\fsp ' !in by_name
+	// A root is read by its name as before, so one whose name ends in a space is the folder
+	// without the space. `solo` does not exist, and nothing is listed, also not what is in
+	// `solo `; `gsp` does, and the walk by name listed `gsp ` under it.
+	for spaced in ['solo ', 'gsp '] {
+		mut by_name_root := []string{}
+		impl_walk_ext(root + '\\' + spaced, '', mut by_name_root, WalkParams{})
+		assert walk_ext(root + '\\' + spaced, '') == by_name_root, spaced
+	}
+	assert walk_ext(root + '\\solo ', '') == []
+	assert walk_ext(root + '\\gsp ', '') == [root + '\\gsp \\in_gsp_space.txt']
 }
 
 // WalkDirSeen collects what walk_dir reports, and can change the tree on the way.
@@ -559,6 +568,6 @@ fn test_walk_dir_reports_an_empty_directory_whose_name_ends_in_a_space_once() {
 	reports := lines.filter(it.starts_with('side  '))
 	assert reports.len == 2, lines.str()
 	assert reports[0] == 'side  directory dir:true'
-	assert gone.codes.len == 1 && gone.codes[0] in [2, 3], lines.str()
-	assert gone.msgs == [walk_dir_test_reason(root + '\\side ', gone.codes[0])]
+	assert gone.codes == [error_code_noent], lines.str()
+	assert gone.msgs == [walk_dir_test_reason(root + '\\side ', error_code_noent)]
 }
