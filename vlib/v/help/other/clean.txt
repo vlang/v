@@ -18,6 +18,8 @@ named after the directory; for a `.v` file, after the file.
 Options:
   -n, --dry-run    Print what would be removed, change nothing.
   -x, --verbose    Print each removal as a command.
+      --no-mcp     Do not stop a process holding the output binary open.
+      --kill-mcp   Stop it without asking. The default answer is no.
 
 Output is one line per path:
 
@@ -36,6 +38,9 @@ rather than guessed, and `v clean` exits 1:
   v clean: cannot tell which executable `notes.txt` would produce, skipping it
 
 The other paths in the same invocation are still cleaned.
+
+On Windows, a process holding the output binary open prevents its removal.
+`v clean` offers to stop such processes before removing the binary.
 
 This does not touch the build cache. `v wipe-cache` clears the build cache and
 the temporary folder instead; it is a separate command because it affects every

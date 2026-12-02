@@ -3,6 +3,7 @@ module main
 import os
 import testing
 import v.util
+import v.util.vprocessguard
 
 // Note: tools like vdoc are compiled in their own subfolder
 // => cmd/tools/vdoc/vdoc.exe
@@ -26,7 +27,11 @@ fn main() {
 	if os.getenv('VTEST_SANDBOXED_PACKAGING') == '' {
 		util.ensure_modules_for_all_tools_are_installed('-v' in os.args)
 	}
-	args_string := os.args[1..].join(' ')
+	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	args_string := parsed_guard.rest.join(' ')
 	vexe := os.getenv('VEXE')
 	vroot := os.dir(vexe)
 	os.chdir(vroot)!
@@ -57,8 +62,12 @@ fn main() {
 		exit(1)
 	}
 	// Check-only invocations do not produce a temporary directory of executables to install.
-	if os.args[1..].any(it in ['-check', '-c']) {
+	if parsed_guard.rest.any(it in ['-check', '-c']) {
 		return
+	}
+	if os.user_os() == 'windows' {
+		vprocessguard.stop_managed(vprocessguard.discover([tfolder]), parsed_guard.opts,
+			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
 	}
 
 	mut executables := os.ls(session.vtmp_dir)!
