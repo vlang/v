@@ -61,6 +61,26 @@ const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
 
 const test_unit_compiler_build_weight = 150
 
+// test_file_weight estimates a source file's scheduling cost relative to a small test.
+fn test_file_weight(source string) int {
+	if source.contains('-prod') && '-prod' in test_file_vflags(source).fields() {
+		return test_unit_prod_weight
+	}
+	if !test_unit_program_markers.any(source.contains(it)) {
+		return 1
+	}
+	code := test_code_text(source)
+	if test_unit_program_markers.any(code.contains(it)) {
+		return 5 + 3 * code.count('fn test_') +
+			if test_unit_compiler_build_markers.any(source.contains(it)) {
+				test_unit_compiler_build_weight
+			} else {
+				0
+			}
+	}
+	return 1
+}
+
 // test_units_longest_first orders the units of a pool of several runners by how long they
 // are likely to take: those that are built with `-prod` first, then those with the most tests
 // in files that start other programs, the rest after them, each group in its order. A batch
@@ -72,19 +92,7 @@ pub fn test_units_longest_first(units []string) []string {
 	for i, unit in units {
 		for file in unit.split('\n') {
 			source := os.read_file(file) or { continue }
-			code := test_code_text(source)
-			weights[i] += if '-prod' in test_file_vflags(source).fields() {
-				test_unit_prod_weight
-			} else if test_unit_program_markers.any(code.contains(it)) {
-				5 + 3 * code.count('fn test_') +
-					if test_unit_compiler_build_markers.any(source.contains(it)) {
-						test_unit_compiler_build_weight
-					} else {
-						0
-					}
-			} else {
-				1
-			}
+			weights[i] += test_file_weight(source)
 		}
 	}
 	mut order := []int{len: units.len, init: index}
@@ -495,6 +503,9 @@ fn test_restores_environment(source string) bool {
 // test_file_vflags returns the flags of the last `// vtest vflags:` line of `source`, which
 // get_test_details applies to a file that runs on its own.
 fn test_file_vflags(source string) string {
+	if !source.contains('// vtest vflags:') {
+		return ''
+	}
 	mut vflags := ''
 	for line in source.split_into_lines() {
 		if line.starts_with('// vtest vflags:') {

@@ -66,9 +66,10 @@ fn self_test_shards(files []string, count int) map[string]int {
 	mut groups := map[string][]string{}
 	mut group_keys := []string{}
 	for file in sorted {
-		module_name := self_test_file_module(file)
+		source := os.read_file(file) or { '' }
+		module_name := self_test_source_module(source)
 		group := if module_name in ['', 'main'] {
-			vtest.test_import_group(os.read_file(file) or { '' })
+			vtest.test_import_group(source)
 		} else {
 			''
 		}
@@ -115,10 +116,8 @@ fn self_test_shards(files []string, count int) map[string]int {
 	return shards
 }
 
-// self_test_file_module returns the module that the test file at `path` declares in
-// its `module` clause, or '' for none. It only groups the files of a shard.
-fn self_test_file_module(path string) string {
-	source := os.read_file(path) or { return '' }
+// self_test_source_module returns the module declared in the test source, or '' if absent.
+fn self_test_source_module(source string) string {
 	// The clause comes before any code: read lines only up to the first other one.
 	mut start := 0
 	for start < source.len {
