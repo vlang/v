@@ -469,7 +469,7 @@ def check_sanitizer_shards(workflow):
                 f"{library} must inherit the shared worker limit")
     libpq = (ROOT / ".github/workflows/build_msan_libpq.sh").read_text()
     require(0 <= libpq.find("make -C src/backend generated-headers")
-            < libpq.index("make -C src/interfaces/libpq CFLAGS"), "prepare PostgreSQL headers before the nested build")
+            < libpq.index("make -C src/interfaces/libpq install"), "prepare PostgreSQL headers before the nested build")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'

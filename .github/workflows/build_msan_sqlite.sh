@@ -29,8 +29,7 @@ cc=${CC:-clang}
 CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --disable-readline --disable-static --soname=legacy
 msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
-MAKEFLAGS="${MAKEFLAGS:--j2}" make libsqlite3.so CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
-make install-dll install-headers install-pc \
+MAKEFLAGS="${MAKEFLAGS:--j2}" make install-dll install-headers install-pc \
   CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
 
 # Select the instrumented library only for programs linked through pkg-config.

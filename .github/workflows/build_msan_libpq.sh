@@ -33,8 +33,8 @@ msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
 msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
 # PostgreSQL's libpq target generates headers automatically at Make depth zero.
 make -C src/backend generated-headers
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-make -C src/interfaces/libpq install CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install \
+  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
 make -C src/include install
 
 # Verify the installed library is instrumented.
