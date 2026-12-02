@@ -21427,11 +21427,12 @@ fn (mut g FlatGen) system_libc_headers() {
 	for header in posix_preamble_headers {
 		g.writeln('#include <${header}>')
 	}
-	// Solaris ships no sys/ptrace.h. Only user code declaring fn C.ptrace needs
-	// it, so the include is skipped there rather than failing the build.
-	g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
-	g.writeln('#include <sys/ptrace.h>')
-	g.writeln('#endif')
+	// The header is unavailable on iOS, Solaris, and Emscripten.
+	if g.target.os != 'ios' {
+		g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
+		g.writeln('#include <sys/ptrace.h>')
+		g.writeln('#endif')
+	}
 	g.writeln('#if defined(__linux__) && defined(__GLIBC__)')
 	g.writeln('#include <sys/poll.h>')
 	g.writeln('#else')
