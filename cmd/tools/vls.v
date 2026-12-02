@@ -11,6 +11,7 @@ module main
 
 import os
 import flag
+import v.util.vprocessguard
 import x.json2
 import net.http
 import runtime
@@ -46,6 +47,7 @@ mut:
 	is_force      bool   // --force
 	is_help       bool   // --help
 	args          []string
+	guard         vprocessguard.Options
 }
 
 const vexe = os.real_path(os.getenv_opt('VEXE') or { @VEXE })
@@ -466,6 +468,10 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 	if upd.is_check {
 		upd.check_installation()
 	} else if upd.setup_kind != .none {
+		if os.user_os() == 'windows' {
+			vprocessguard.stop_managed(vprocessguard.discover([]), upd.guard, os.is_atty(0) == 1,
+				vprocessguard.ask_default, vprocessguard.kill_default)
+		}
 		upd.check_or_create_vls_folder()!
 
 		match upd.update_source {
@@ -494,8 +500,14 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 }
 
 fn main() {
-	mut fp := flag.new_flag_parser(os.args)
-	mut upd := VlsUpdater{}
+	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	mut fp := flag.new_flag_parser([os.executable(), ...parsed_guard.rest])
+	mut upd := VlsUpdater{
+		guard: parsed_guard.opts
+	}
 
 	fp.application('v ls')
 	fp.description('Installs, updates, and runs the V language server (VLS).\n\n${vls_repo_url}')

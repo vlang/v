@@ -8,6 +8,7 @@ import os
 import os.filelock
 import time
 import v.util
+import v.util.vprocessguard
 import v.vmod
 
 // The external `cmd/tools/*` programs are compiled once and then cached, so that
@@ -1464,6 +1465,7 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	if is_updater {
 		mut environment := os.environ()
 		environment['VUP_DEFER_CACHE_WIPE'] = '1'
+		environment[vprocessguard.rebuild_marker_env] = os.join_path(os.vtmp_dir(), 'v-mcp-rebuild-${os.getpid()}')
 		process.set_environment(environment)
 	}
 	process.wait()
@@ -1493,6 +1495,11 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	}
 	for line in lines {
 		println(line)
+	}
+	if vprocessguard.pending_rebuild() {
+		vprocessguard.clear_rebuild()
+		vprocessguard.rebuild_mcp_tool(os.executable())
+		vprocessguard.reconnect_hint()
 	}
 	return 0
 }
@@ -1552,6 +1559,8 @@ Options:
       --vcache    Wipe only the V module/object cache (VCACHE or ~/.vmodules/.cache).
       --vtmp      Wipe only the V temporary folder (VTMP), keeping tool entries a build holds.
       --v3cache   Wipe only the V3 module and object caches (V3CACHE).
+      --no-mcp    Do not stop running V processes before wiping caches.
+      --kill-mcp  Stop them without asking. The default answer is no.
   -h, --help      Display this help message.'
 
 fn parse_wipe_cache_options(prefix_args []string, command_args []string) !WipeCacheOptions {

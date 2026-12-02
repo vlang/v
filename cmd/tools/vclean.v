@@ -8,6 +8,7 @@ module main
 
 import os
 import flag
+import v.util.vprocessguard
 
 // input_kind classifies what the user named, because the compiler derives a
 // different output name for a directory and for a single source file.
@@ -154,7 +155,11 @@ fn remove_one(input Input, dry_run bool, verbose bool) bool {
 }
 
 fn main() {
-	args := os.args[1..]
+	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	args := parsed_guard.rest
 	// `v clean ...` reaches this tool with the `clean` word still in the arguments.
 	passed := if args.len > 0 && args[0] == 'clean' { args[1..] } else { args }
 	mut fp := flag.new_flag_parser(passed)
@@ -170,6 +175,11 @@ fn main() {
 		exit(1)
 	}
 	inputs := classify_all(paths)
+	if os.user_os() == 'windows' && !dry_run {
+		extra := inputs.filter(it.kind != .unsupported).map(it.bin_file)
+		vprocessguard.stop_managed(vprocessguard.discover(extra), parsed_guard.opts,
+			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
+	}
 	mut failed := report_refused(inputs)
 	report_nothing(inputs)
 	for input in inputs {
