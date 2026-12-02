@@ -328,7 +328,7 @@ fn C.WTERMSIG(status i32) i32
 @[trusted]
 fn C.isatty(fd i32) i32
 
-fn C.syscall(number i32, va ...voidptr) i32
+fn C.syscall(number i64, va ...voidptr) i64
 
 fn C.sysctl(name &i32, namelen u32, oldp voidptr, oldlenp voidptr, newp voidptr, newlen uint) i32
 
