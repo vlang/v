@@ -393,6 +393,10 @@ def check_sanitizer_shards(workflow):
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
     msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
     routed_command(lane, msan_tests, msan_condition)
+    routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
+    versions = script_step(lane, "./v version")
+    require(field(versions, "if", 8) == "${{ matrix.sanitizer == 'memory' }}" and "clang --version" in versions,
+            "report the MemorySanitizer toolchain without building a diagnostic tool")
     apt = script_step(lane, 'if [ "${SANITIZER_APT_LISTS_READY:-}" != true ]; then')
     require(field(apt, "SANITIZER_APT_LISTS_READY", 10) == "${{ steps.sanitizer_apt_cache.outcome == 'success' }}",
             "reuse package lists refreshed by the apt cache action")
@@ -520,7 +524,7 @@ def check_msan_apt_cache():
     commands = re.search(r"^    - name: Install packages with APT\n.*?^      run: \|\n(.*?)(?=^    - )",
                          action, re.M | re.S)
     require(commands is not None, "missing MemorySanitizer package install step")
-    with tempfile.TemporaryDirectory(prefix="msan-apt-") as temp:
+    with tempfile.TemporaryDirectory(prefix="msan apt ") as temp:
         root = Path(temp)
         cache = root / "msan-apt"
         archives = cache / "archives"
@@ -532,17 +536,26 @@ def check_msan_apt_cache():
         (archives / bad).write_bytes(b"different package")
         (archives / "unlisted.deb").write_bytes(b"old package")
         (archives / link).symlink_to(archives / good)
-        compiler = root / "v"
-        compiler.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-        compiler.chmod(0o755)
+        workflows = root / ".github/workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "retry.sh").write_bytes((ROOT / ".github/workflows/retry.sh").read_bytes())
+        commands_dir = root / "bin"
+        commands_dir.mkdir()
+        sudo = commands_dir / "sudo"
+        sudo.write_text('#!/bin/sh\nif [ ! -f retry ]; then touch retry; exit 1; fi\nprintf "%s\\n" "$@"\n')
+        sudo.chmod(0o755)
+        sleep = commands_dir / "sleep"
+        sleep.write_text("#!/bin/sh\nexit 0\n")
+        sleep.chmod(0o755)
         run = subprocess.run(["bash", "-c", textwrap.dedent(commands[1])], cwd=root,
                              env=dict(os.environ, RUNNER_TEMP=temp, CACHE_KEY="fixture",
-                                      PACKAGES="sqlite3", SANITIZER_GITHUB_JOB="sanitize-memory-clang"),
+                                      PACKAGES="sqlite3", PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}"),
                              capture_output=True, text=True)
         require(run.returncode == 0, f"APT cache install failed: {run.stderr}")
         require(list(archives.iterdir()) == [archives / good], "only verified packages can reach APT")
-        require(f"Dir::Cache::archives={archives}" in run.stdout and "sqlite3" in run.stdout,
-                "APT must install the requested packages using the verified archives")
+        invocation = run.stdout.splitlines()
+        require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
+                and "sqlite3" in invocation, "retry APT with the verified archives and the original arguments")
 
 
 def check_msan_compiler(workflow):

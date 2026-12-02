@@ -48,7 +48,6 @@ runs:
         PACKAGES: ${{ inputs.packages }}
       run: |
         set -euo pipefail
-        export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
         options=()
         if [ -n "$CACHE_KEY" ]; then
           cache="$RUNNER_TEMP/msan-apt"
@@ -65,7 +64,7 @@ runs:
           )
           options=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
         fi
-        ./v retry -- sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
+        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
     - name: Save downloaded packages
       if: steps.plan.outputs.key != '' && steps.restore.outputs.cache-hit != 'true'
       continue-on-error: true

@@ -16,6 +16,7 @@ on:
       - '.github/workflows/windows_ci_gcc.yml'
       - '.github/workflows/v_apps_and_modules_compile_ci.yml'
       - '.github/workflows/disable_azure_mirror*'
+      - '.github/workflows/retry.sh'
       - '.github/workflows/ci_timeout_contract_test.py'
       - '.github/workflows/prepare_v*'
       - '.github/workflows/setup_windows_tool_cache.ps1'

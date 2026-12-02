@@ -112,7 +112,13 @@ jobs:
         with:
           symlink: true
       - name: V doctor
+        if: ${{ matrix.sanitizer != 'memory' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
+      - name: Report MemorySanitizer toolchain versions
+        if: ${{ matrix.sanitizer == 'memory' }}
+        run: |
+          ./v version
+          clang --version
       - name: Install dependencies
         if: ${{ matrix.sanitizer != 'memory' }}
         env:
