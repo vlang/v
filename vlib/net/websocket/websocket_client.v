@@ -10,7 +10,6 @@ import net.ssl
 import net.urllib
 import time
 import log
-import rand
 
 const empty_bytearr = []u8{}
 
@@ -117,7 +116,7 @@ pub fn new_client(address string, opt ClientOpt) !&Client {
 		client_state:      ClientState{
 			state: .closed
 		}
-		id:                rand.uuid_v4()
+		id:                new_uuid_v4()
 		header:            http.new_header()
 		read_timeout:      opt.read_timeout
 		write_timeout:     opt.write_timeout
