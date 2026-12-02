@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
-      BASE: 1d0a3348e75283bc7075de89fc8ea617294266e8
-      CANDIDATE: 7c0717a12cde3c758bad35e5ef7e0f2cf425a22c
+      BASE: 26dcf9e474007a845354d4c428431639796864dd
+      CANDIDATE: 7d251e17dd8cb056650e4a204edf01e4a25ac752
       SOURCE_DATE_EPOCH: '0'
     steps:
       - uses: actions/checkout@v7
@@ -69,7 +69,7 @@ jobs:
           git cat-file -e "$BASE^{commit}"
           git cat-file -e "$CANDIDATE^{commit}"
           git diff --name-only "$BASE" "$CANDIDATE" | sort > "$out/changed-paths.txt"
-          printf '%s\n' .github/workflows/guard_binding_batch_diagnostic.yml .github/workflows/guard_binding_candidate_provenance.yml .github/workflows/guard_binding_checker_provenance.yml .github/workflows/guard_binding_memo_fix.yml vlib/v/tests/return_guard_body_memo_shadow_test.v vlib/v/types/checker_tail.v vlib/v/types/checker_tail_stmt.v | sort > "$out/expected-paths.txt"
+          printf '%s\n' .github/workflows/guard_binding_batch_diagnostic.yml .github/workflows/guard_binding_candidate_provenance.yml .github/workflows/guard_binding_checker_provenance.yml .github/workflows/guard_binding_memo_fix.yml .github/workflows/guard_binding_pmu_bundle.yml vlib/v/tests/return_guard_body_memo_shadow_test.v vlib/v/types/checker_tail.v vlib/v/types/checker_tail_stmt.v | sort > "$out/expected-paths.txt"
           diff -u "$out/expected-paths.txt" "$out/changed-paths.txt"
           git diff "$BASE" "$CANDIDATE" -- vlib > "$out/candidate.patch"
           git checkout --detach "$BASE"
