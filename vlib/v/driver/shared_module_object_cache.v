@@ -20,9 +20,25 @@ fn v3_shared_file_identity(path string) string {
 }
 
 fn v3_shared_c_compiler_identity(compiler string) string {
+	mut stats := CObjectCacheStats{}
+	return v3_shared_c_compiler_identity_memo(compiler, mut stats)
+}
+
+fn v3_shared_c_compiler_identity_memo(compiler string, mut stats CObjectCacheStats) string {
 	path := os.real_path(os.find_abs_path_of_executable(compiler) or { compiler })
-	version := v3_c_compiler_version(path)
+	version := c_compiler_answer(path, mut stats)
 	return '${path}\t${v3_shared_file_identity(path)}\t${version.exit_code}\t${version.output.replace('\n', ' ')}'
+}
+
+// c_compiler_answer is v3_c_compiler_version, which starts a compiler, remembered in `stats`
+// for the build that they belong to.
+fn c_compiler_answer(path string, mut stats CObjectCacheStats) os.Result {
+	if known := stats.compiler_answers[path] {
+		return known
+	}
+	answer := v3_c_compiler_version(path)
+	stats.compiler_answers[path] = answer
+	return answer
 }
 
 // v3_c_compiler_version is the answer of `path --version`. A compiler shim such as

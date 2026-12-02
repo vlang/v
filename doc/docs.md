@@ -6875,7 +6875,8 @@ which is handy when developing new functionality, to keep your invariants in che
 Failure reports keep type names and string literals as written in the assertion.
 
 > [!NOTE]
-> All `assert` statements are *removed*, when you compile your program with the `-prod` flag.
+> All `assert` statements are *removed*, when you compile your program with the `-prod` flag,
+> except for those in `_test.v` files: `v -prod test` checks them too.
 
 ### Asserts with an extra message
 

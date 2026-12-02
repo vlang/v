@@ -13965,6 +13965,31 @@ fn compare_interface_impl_spelling_ids(a &u32, b &u32) int {
 // (`builtin` and the program share that spelling), and `#reach impl=name,name` for the
 // interfaces among the fields of an implementer.
 pub fn (tc &TypeChecker) interface_impl_set_signature() string {
+	return tc.interface_impl_set_signature_of(false)
+}
+
+// early_interface_impl_set_signature is the interface_impl_set_signature with the implementers
+// that prepare_interface_query_indexes found, before the program was checked and transformed.
+pub fn (tc &TypeChecker) early_interface_impl_set_signature() string {
+	return tc.interface_impl_set_signature_of(true)
+}
+
+// early_interface_impl_digest is a digest of the implementers that
+// early_interface_impl_set_signature lists, at a fraction of its cost.
+pub fn (tc &TypeChecker) early_interface_impl_digest() u64 {
+	mut digest := u64(0)
+	for iface_name, index in tc.interface_impl_indexes {
+		mut line := u64(flat.source_type_name(iface_name).hash())
+		for impl_name in index.names.ids {
+			line = line * 1_099_511_628_211 + u64(flat.source_type_name(impl_name).hash())
+		}
+		// The interfaces have the order in which their files were parsed.
+		digest += line
+	}
+	return digest
+}
+
+fn (tc &TypeChecker) interface_impl_set_signature_of(early bool) string {
 	mut iface_names := tc.interface_names.keys()
 	iface_names.sort_with_compare(compare_interface_impl_spelling_ids)
 	mut lines := []string{cap: iface_names.len}
@@ -13975,11 +14000,12 @@ pub fn (tc &TypeChecker) interface_impl_set_signature() string {
 	mut found := map[u32]bool{}
 	for iface_name in iface_names {
 		iface_name_id := iface_name
-		impl_names := if iface_name in [ierror_source_interface_name,
-			ierror_source_builtin_interface_name] {
+		impl_names := if early {
+			tc.pre_transform_interface_impl_names(iface_name) or { []u32{} }
+		} else if iface_name in [ierror_source_interface_name, ierror_source_builtin_interface_name] {
 			tc.ierror_impl_names()
 		} else {
-			tc.interface_impl_names(iface_name_id)
+			tc.interface_impl_names(iface_name)
 		}
 		lines << '${flat.source_type_name(iface_name)}=${impl_names.map(flat.source_type_name(it)).join(',')}'
 		if !impl_seen[iface_name_id] {

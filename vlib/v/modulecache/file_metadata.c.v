@@ -71,6 +71,18 @@ pub fn settled_file_metadata(path string) string {
 	return metadata.signature()
 }
 
+// file_unchanged_since reports whether the file at `path` is known to be what it was at the time
+// `unix_seconds`, and before: it last changed so long before that time that no change after it
+// can have the same time. Without metadata to rely on, it is not known.
+pub fn file_unchanged_since(path string, unix_seconds i64) bool {
+	if file_metadata_disabled_for(path) {
+		return false
+	}
+	metadata := read_file_metadata(path) or { return false }
+	latest := unix_seconds - settled_seconds
+	return i64(metadata.mtime_seconds) <= latest && i64(metadata.ctime_seconds) <= latest
+}
+
 // file_metadata_signature returns a precise identity for an unchanged cache input.
 // Include the running compiler build so a memoized source signature cannot survive
 // a compiler update and make a new checker replay stale cached diagnostics.
