@@ -339,14 +339,10 @@ def check_sanitizer_matrix(lane, sharded, standalone):
             require(field(row, "shard_count", 12) == "4", f"{name} shard count")
         else:
             require("            shard_count:" not in row, f"{name} must run its full suite")
-        if name in ("memory-clang", "memory-clang-cstrict"):
+        if name == "memory-clang":
             require(field(row, "cc", 12) == "clang", f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == "memory", f"{name} sanitizer changed")
             require(field(row, "gc", 12) == "none", f"{name} GC mode changed")
-        if name == "memory-clang-cstrict":
-            require(field(row, "vflags", 12) == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
-                    f"{name} flags changed")
-        elif name == "memory-clang":
             require(
                 "-cc clang -gc none -d use_bundled_libgc -cflags -fno-omit-frame-pointer\n"
                 "              -cflags -maes -cflags -mpclmul" in row,
@@ -363,7 +359,7 @@ def check_sanitizer_matrix(lane, sharded, standalone):
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
     check_sanitizer_matrix(lane, ["address-gcc", "memory-clang"],
-                           ["address-clang", "memory-clang-cstrict", "address-clang-without-gc"])
+                           ["address-clang", "address-clang-without-gc"])
     undefined = job(workflow, "sanitize-undefined-linux")
     check_sanitizer_matrix(undefined, ["undefined-clang", "undefined-gcc"], [])
     require(field(undefined, "fail-fast", 6) == "false", "sanitizers must run every shard")
@@ -387,8 +383,8 @@ def check_sanitizer_shards(workflow):
         require(lane.index(prepare) < lane.index(msan_tests), f"build {library} before the MSan tests")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
-    require(0 <= step.find("./v -prod -cflags -fsanitize=undefined -o v2 cmd/v\n          fi\n") < step.index(tests),
-            "UBSan tests need their instrumented compiler")
+    install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'
+    require(0 <= step.find(install) < step.index(tests), "UBSan tests need their instrumented compiler")
     require(field(step, "if", 8) == "${{ matrix.sanitizer == 'undefined' }}", "UBSan self-test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v2 -silent build-examples',
                    "${{ matrix.sanitizer == 'undefined' && matrix.shard == 0 }}")
@@ -400,14 +396,12 @@ def check_sanitizer_shards(workflow):
     setup = next(step for step in lane.split("\n      - ") if step.startswith(setup_action + "\n"))
     require("\n        if:" not in setup, "all Linux sanitizer jobs need shared compiler setup")
     require("use-prebuilt:" not in setup, "sanitizer jobs should use the default artifact reuse")
-    require(field(setup, "bootstrap-fallback", 10) == "${{ matrix.sanitizer == 'memory' }}",
-            "MSan needs the short bootstrap fallback")
-    strict = next(step for step in lane.split("\n      - ") if step.startswith("name: Recompile optimized V with -cstrict\n"))
-    # The first shards of the UBSan suites do the strict build of address-clang and address-gcc.
-    require(field(strict, "if", 8) == "${{ (!matrix.shard_count || matrix.shard == 0)"
-            " && matrix.name != 'address-clang' && matrix.name != 'address-gcc' }}", "strict C build routing")
-    require("./v -prod -cc clang -cg -cstrict -o v cmd/v" in strict, "MSan needs its strict C build")
-    require("\n    needs:" not in lane, "other sanitizer jobs must run alongside the MSan compiler build")
+    require("bootstrap-fallback:" not in setup, "sanitizer jobs use the compiler of the first job")
+    # The tests run the compiler of the first job and the shared instrumented compilers.
+    require(" cmd/v" not in lane and "-cstrict" not in lane, "sanitizer test jobs must not build V")
+    require(field(lane, "needs", 4) == "build-sanitizer-compilers", "sanitizer tests need their compilers")
+    require(field(lane, "if", 4) == "${{ github.ref == 'refs/heads/master' && !cancelled() }}",
+            "a failed instrumented compiler must not skip the other sanitizer suites")
 
 
 def check_sanitizer_compilers(workflow):
@@ -417,17 +411,17 @@ def check_sanitizer_compilers(workflow):
     require("\n    needs:" not in producer, "the instrumented compilers must not wait for tests")
     require(field(consumers, "needs", 4) == "build-sanitizer-compilers", "UBSan tests need their compilers")
     require(field(consumers, "if", 4) == "${{ github.ref == 'refs/heads/master' && !cancelled() }}",
-            "UBSan shards build their own compilers when those are not there")
+            "UBSan shard conditions changed")
     for part in (producer, consumers):
         require(field(part, "runs-on", 4) == "ubuntu-22.04", "instrumented compilers and tests need the same runner")
     rows = dict(entry.split("\n", 1) for entry in re.split(r"^          - name: ", producer, flags=re.M)[1:])
-    require(list(rows) == ["undefined-clang", "undefined-gcc", "address-gcc"], "wrong instrumented compilers")
+    require(list(rows) == ["undefined-clang", "undefined-gcc", "address-gcc", "address-clang"],
+            "wrong instrumented compilers")
+    sanitizers = {"undefined-clang": "undefined", "undefined-gcc": "undefined",
+                  "address-gcc": "address,pointer-compare,pointer-subtract", "address-clang": "address"}
     for name, row in rows.items():
-        flags = "undefined" if name.startswith("undefined") else "address,pointer-compare,pointer-subtract"
         require(field(row, "cc", 12) == name.split("-")[1], f"{name} compiler changed")
-        require(field(row, "sanitizer", 12) == flags, f"{name} sanitizer changed")
-        # The shards of the suite build it with the same flags.
-        require(lane.count(f"./v -prod -cflags -fsanitize={flags} -o v") == 1, f"{name} flags changed")
+        require(field(row, "sanitizer", 12) == sanitizers[name], f"{name} sanitizer changed")
     require(field(producer, "VFLAGS", 6) == "-cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer", "compiler flags changed")
     build = ("GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -cflags -fsanitize=${{ matrix.sanitizer }}"
              " -o v2 cmd/v")
@@ -439,13 +433,13 @@ def check_sanitizer_compilers(workflow):
     steps = re.split(r"^      - ", lane, flags=re.MULTILINE)[1:]
     for sanitizer, condition, output in [
         ("undefined", "${{ matrix.sanitizer == 'undefined' }}", "v2"),
-        ("address", "${{ matrix.name == 'address-gcc' }}", "v"),
+        ("address", "${{ matrix.name == 'address-clang' || matrix.name == 'address-gcc' }}", "v"),
     ]:
         index = next(i for i, step in enumerate(steps)
                      if step.startswith(f"name: Download V compiled with -fsanitize={sanitizer}\n"))
         require(field(steps[index], "if", 8) == condition, f"{sanitizer} compiler routing")
-        require(field(steps[index], "continue-on-error", 8) == "true", f"{sanitizer} shards can build their own compiler")
-        install = f'install_instrumented_v.sh "$RUNNER_TEMP/instrumented-compiler" {output}; then\n'
+        require("continue-on-error:" not in steps[index], f"{sanitizer} shards do not build their own compiler")
+        install = f'install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" {output}\n'
         require(install in steps[index + 1], f"{sanitizer} shards must install the shared compiler right before its use")
     require(lane.index("./v -cflags -fsanitize=address -silent test-self vlib")
             < lane.index("name: Download V compiled with -fsanitize=address"),
@@ -453,7 +447,7 @@ def check_sanitizer_compilers(workflow):
 
 
 def check_instrumented_compiler_install():
-    script = ROOT / ".github/workflows/install_instrumented_v.sh"
+    script = ROOT / ".github/workflows/install_shared_v.sh"
     with tempfile.TemporaryDirectory(prefix="v instrumented ") as temp:
         folder, output = Path(temp) / "shared", Path(temp) / "v2"
         folder.mkdir()
@@ -476,10 +470,12 @@ def check_instrumented_compiler_install():
 def check_msan_compiler(workflow):
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
+    require(field(producer, "VFLAGS", 6) == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
+            "MSan compiler flags changed")
+    require(field(consumers, "VFLAGS", 6) == "*msan_compiler_vflags", "MSan compiler flags must match")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
-        require(field(lane, "VFLAGS", 6) == "*msan_compiler_vflags", "MSan compiler flags must match")
-        require(field(lane, "bootstrap-fallback", 10) == "true", "MSan needs the short bootstrap fallback")
+        require("bootstrap-fallback:" not in lane, "the MSan jobs use the compiler of the first job")
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples"], "MSan needs each shard and examples")
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")

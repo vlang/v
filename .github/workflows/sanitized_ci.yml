@@ -32,7 +32,8 @@ permissions:
 
 jobs:
   sanitize-linux:
-    if: github.ref == 'refs/heads/master'
+    needs: build-sanitizer-compilers
+    if: ${{ github.ref == 'refs/heads/master' && !cancelled() }}
     # Ubuntu 22.04's Clang 14 lacks the stat64/lstat64 MSan interceptors used
     # by SQLite's large-file pathname checks. Keep all MSan builds on the
     # Ubuntu 24.04 Clang 18 toolchain, including the private database libraries.
@@ -74,12 +75,6 @@ jobs:
             vflags: >-
               -cc clang -gc none -d use_bundled_libgc -cflags -fno-omit-frame-pointer
               -cflags -maes -cflags -mpclmul
-          - name: memory-clang-cstrict
-            cc: clang
-            sanitizer: memory
-            gc: none
-            timeout: 300
-            vflags: &msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer
           - name: address-clang-without-gc
             cc: clang
             sanitizer: address
@@ -121,11 +116,8 @@ jobs:
           profile: sanitizers
       - uses: ./.github/actions/setup-v
         with:
-          # The memory suites build their own optimized compiler after setup.
-          bootstrap-fallback: ${{ matrix.sanitizer == 'memory' }}
           symlink: true
       - name: V doctor
-        if: ${{ matrix.sanitizer != 'memory' || matrix.name == 'memory-clang' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor
       - name: Install dependencies
         run: &install_sanitizer_dependencies |
@@ -154,23 +146,10 @@ jobs:
           prefix="$RUNNER_TEMP/v-msan-freetype"
           bash .github/workflows/build_msan_freetype.sh "$prefix"
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
-      # The setup compiler is the optimized one for this commit. Building V again with
-      # -cstrict and the suite's C compiler is a check of the generated C, which the first
-      # shard of a sharded suite does for all of them. The undefined suites do it with the
-      # compilers and flags of address-clang and address-gcc.
-      - name: Recompile optimized V with -cstrict
-        if: ${{ (!matrix.shard_count || matrix.shard == 0) && matrix.name != 'address-clang' && matrix.name != 'address-gcc' }}
-        run: |
-          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
-          if [ "${{ matrix.sanitizer }}" = "memory" ]; then
-            ./v -prod -cc clang -cg -cstrict -o v cmd/v
-          else
-            ./v -prod -cg -cstrict -o v cmd/v
-          fi
-      # Without the compiler of build-sanitizer-compilers, a shard builds its own.
+      # The tests run the compiler of the first job of the run, and the instrumented compilers
+      # of build-sanitizer-compilers. The jobs do not build V.
       - name: Download V compiled with -fsanitize=undefined
         if: ${{ matrix.sanitizer == 'undefined' }}
-        continue-on-error: true
         uses: actions/download-artifact@v8
         with: &instrumented_compiler
           name: v-${{ matrix.name }}-linux-x64-${{ github.sha }}
@@ -179,9 +158,7 @@ jobs:
         if: ${{ matrix.sanitizer == 'undefined' }}
         run: |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
-          if ! bash .github/workflows/install_instrumented_v.sh "$RUNNER_TEMP/instrumented-compiler" v2; then
-            ./v -prod -cflags -fsanitize=undefined -o v2 cmd/v
-          fi
+          bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2
           ./v2 -cflags -fsanitize=undefined -silent test-self vlib
       - name: Build examples (V compiled with -fsanitize=undefined)
         if: ${{ matrix.sanitizer == 'undefined' && matrix.shard == 0 }}
@@ -198,23 +175,15 @@ jobs:
             ./v -cflags -fsanitize=address -silent test-self vlib
           fi
       - name: Download V compiled with -fsanitize=address
-        if: ${{ matrix.name == 'address-gcc' }}
-        continue-on-error: true
+        if: ${{ matrix.name == 'address-clang' || matrix.name == 'address-gcc' }}
         uses: actions/download-artifact@v8
         with: *instrumented_compiler
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=address)
-        if: ${{ matrix.sanitizer == 'address' && (matrix.name == 'address-clang' || matrix.name == 'address-gcc') }}
+        if: ${{ matrix.name == 'address-clang' || matrix.name == 'address-gcc' }}
         run: |
           export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
-          if [ "${{ matrix.name }}" = "address-clang" ]; then
-            ./v -prod -cflags -fsanitize=address -o v cmd/v
-            ./v -cc tcc -silent test-self -asan-compiler vlib/v/tests/
-          else
-            if ! bash .github/workflows/install_instrumented_v.sh "$RUNNER_TEMP/instrumented-compiler" v; then
-              ./v -prod -cflags -fsanitize=address,pointer-compare,pointer-subtract -o v cmd/v
-            fi
-            ./v -cc tcc -silent test-self -asan-compiler vlib/v/tests/
-          fi
+          bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v
+          ./v -cc tcc -silent test-self -asan-compiler vlib/v/tests/
       - name: Build examples (V compiled with -fsanitize=address)
         if: ${{ matrix.name == 'address-clang' || (matrix.name == 'address-gcc' && matrix.shard == 0) }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -silent build-examples
@@ -222,8 +191,8 @@ jobs:
         if: ${{ matrix.name == 'memory-clang' }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib
 
-  # A shard needs 7 to 10 minutes to build the instrumented compiler of its suite, as long as
-  # some need for the tests. One job for each suite builds it for all of the shards.
+  # A build of an instrumented compiler takes 7 to 10 minutes, as long as some shards need for
+  # their tests. One job for each suite builds it for all of its jobs, which never build V.
   build-sanitizer-compilers:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-22.04
@@ -241,6 +210,9 @@ jobs:
           - name: address-gcc
             cc: gcc
             sanitizer: address,pointer-compare,pointer-subtract
+          - name: address-clang
+            cc: clang
+            sanitizer: address
     env:
       VFLAGS: -cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer
       VJOBS: '2'
@@ -309,7 +281,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      VFLAGS: *msan_compiler_vflags
+      VFLAGS: &msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer
       VJOBS: '2'
     steps:
       - uses: actions/checkout@v7
@@ -317,7 +289,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         with:
-          bootstrap-fallback: true
           symlink: false
       - name: Build V with MemorySanitizer
         run: GITHUB_JOB=sanitize-memory-clang ./v -prod -cflags -fsanitize=memory -o v cmd/v
@@ -363,7 +334,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         with:
-          bootstrap-fallback: true
           symlink: true
       - name: Install dependencies
         run: *install_sanitizer_dependencies

@@ -122,11 +122,10 @@ a VM needs 4 to 6 minutes for the build, more than for most of the test shards. 
 not get the artifact builds its own compiler.
 
 In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
-`undefined-clang`, `undefined-gcc` and `address-gcc` once for the four shards of each, as the
-artifacts `v-<suite>-linux-x64-<sha>`. The UBSan shards wait for theirs, since all of their tests
-run with it; those of `address-gcc` need it only after their self tests. A shard that does not get
-a compiler that matches its checksum builds its own. The strict C build of the UBSan suites is
-also that of `address-clang` and `address-gcc`, which have the same compilers and flags.
+`undefined-clang`, `undefined-gcc`, `address-gcc` and `address-clang` once for all the jobs of
+each, as the artifacts `v-<suite>-linux-x64-<sha>`, and `build-memory-compiler` that of
+MemorySanitizer. The test jobs wait for them and never build V: a job without a compiler that
+matches its checksum fails.
 
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
 riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
