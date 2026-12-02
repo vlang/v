@@ -414,11 +414,12 @@ for the four compiler test shards and the examples job.
 The compiler test shards use three workers each and the examples job uses four.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
-per runner. The shards can start while the instrumented compilers are building. Each shard
-builds the instrumented dependencies. The pinned libpq build instruments its bundled support
-objects so writes by `PQconnectdb` update MemorySanitizer shadow memory. Each shard selects
-its private build through `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH`. PostgreSQL tests retain
-their normal assertions.
+per runner. The shards can start while the instrumented compilers are building. They reuse
+cached libpq, SQLite and FreeType builds when the scripts, architecture, runner image, Clang
+version, installed packages and absolute install paths match. A cache miss rebuilds the
+libraries from pinned sources. The libpq build instruments its bundled support objects so
+writes by `PQconnectdb` update MemorySanitizer shadow memory. Each shard selects the private
+libraries through `PKG_CONFIG_PATH` and the libpq `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system
 dependency, so this does not claim that every external library has MemorySanitizer coverage.
 

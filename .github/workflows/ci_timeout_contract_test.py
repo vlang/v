@@ -389,13 +389,29 @@ def check_sanitizer_shards(workflow):
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "${{ matrix.shard_count || 1 }}", "sanitizer shard count")
     require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
     msan_condition = "${{ matrix.name == 'memory-clang' }}"
+    cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
     msan_tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib'
     routed_command(lane, msan_tests, msan_condition)
+    steps = re.split(r"^      - ", lane, flags=re.M)[1:]
+    restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
+    save = next(step for step in steps if step.startswith("name: Save instrumented MemorySanitizer libraries\n"))
+    select = script_step(lane, 'test -s "$libpq/pkgconfig/libpq.pc"')
+    require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
+    require("restore-keys:" not in restore, "MSan library cache must match exactly")
+    cache_key = field(restore, "key", 10)
+    require("hashFiles('.github/workflows/build_msan_*.sh')" in cache_key
+            and "steps.msan_toolchain.outputs.fingerprint" in cache_key, "MSan library cache inputs")
+    require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
+            and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
+    require(lane.index(select) < lane.index(save) < lane.index(msan_tests),
+            "select and cache the instrumented libraries before testing")
     for library in ("libpq", "sqlite", "freetype"):
         prepare = f'bash .github/workflows/build_msan_{library}.sh "$prefix"'
         step = script_step(lane, prepare)
-        require(field(step, "if", 8) == msan_condition, f"all MSan library shards need {library}")
-        require(lane.index(prepare) < lane.index(msan_tests), f"build {library} before the MSan tests")
+        require(field(step, "if", 8) == cache_miss and field(step, "CC", 10) == "clang",
+                f"build instrumented {library} with the fingerprinted compiler on cache misses")
+        require(lane.index(restore) < lane.index(prepare) < lane.index(select),
+                f"restore or build {library} before selecting it")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'
