@@ -87,11 +87,12 @@ fn (g &FlatGen) enum_pointer_c_type(t &types.Type) ?string {
 // values need for an enum with a backing type (`enum E as u64`). Those pass other
 // enums as `int`. A narrower value round-trips through `int`, but a 64 bit value
 // would be truncated, and a pointer (`mut e E`) must address the real storage: an
-// `int*` to a `u8` field would overwrite the bytes after it.
+// `int*` to a `u8` field would overwrite the bytes after it. An alias of the enum, or of a
+// pointer to it (`type EPtr = &E`), needs the same C type as the enum or the pointer.
 fn (g &FlatGen) wide_enum_signature_c_type(t &types.Type) ?string {
-	if t is types.Pointer {
-		// An alias of the enum, like `mut s SmallAlias`, needs the same pointer.
-		pointee := unalias_type(t.base_type)
+	unaliased := unalias_type(t)
+	if unaliased is types.Pointer {
+		pointee := unalias_type(unaliased.base_type)
 		if pointee is types.Enum {
 			if info := g.enum_backing_info(pointee.source_type_id()) {
 				if info.storage_c_type !in [flat.source_type_int, flat.source_type_i32] {
@@ -100,10 +101,10 @@ fn (g &FlatGen) wide_enum_signature_c_type(t &types.Type) ?string {
 			}
 			return none
 		}
-		base := g.wide_enum_signature_c_type(t.base_type)?
+		base := g.wide_enum_signature_c_type(unaliased.base_type)?
 		return base + '*'
 	}
-	clean := unalias_type(t)
+	clean := unaliased
 	if clean is types.Enum {
 		if info := g.enum_backing_info(clean.source_type_id()) {
 			if info.storage_c_type in [flat.source_type_i64, flat.source_type_u64] {

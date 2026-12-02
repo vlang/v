@@ -158,3 +158,54 @@ fn test_a_mut_parameter_of_an_alias_of_a_backed_flag_enum_keeps_the_next_fields(
 	assert u8(h.small) == 7
 	assert h.g1 == 9 && h.g2 == 8 && h.g3 == 7
 }
+
+// A value of an alias of a 64 bit enum is passed with the C type of the enum, not as an `int`.
+enum Huge as u64 {
+	a = 1
+	b = 0x100000000
+}
+
+type HugeAlias = Huge
+
+fn pass_through(h HugeAlias) HugeAlias {
+	return h
+}
+
+fn test_an_alias_of_a_u64_enum_keeps_its_value() {
+	a := pass_through(HugeAlias(Huge.b))
+	assert u64(Huge(a)) == 0x100000000
+}
+
+// An alias of a pointer to a backed enum is a pointer to the enum's C type in a signature.
+type SmallPtr = &Small
+
+fn store_small_c(p SmallPtr) {
+	unsafe {
+		*p = Small.c
+	}
+}
+
+fn test_an_alias_of_a_pointer_to_a_backed_enum_keeps_the_next_fields() {
+	mut h := PackedSmall{
+		small: .a
+	}
+	store_small_c(&h.small)
+	assert h.small == .c
+	assert h.g1 == 9 && h.g2 == 8 && h.g3 == 7
+}
+
+fn test_the_methods_of_a_flag_enum_change_the_items_of_a_for_mut_loop() {
+	mut perms := [Perm.read, Perm.write]
+	for mut p in perms {
+		p.set(.exec)
+	}
+	assert perms == [Perm.read | .exec, Perm.write | .exec]
+	mut other := Perm.write
+	q := &other
+	mut first := perms[0]
+	mut ptr := &first
+	// A pointer argument is read through, like a value.
+	ptr.set(q)
+	assert first == .read | .write | .exec
+	assert ptr.all(.read | .write | .exec) && ptr.has(q)
+}
