@@ -1058,14 +1058,17 @@ printf 'expected package' > "$5"
                 "start the largest archive even when it comes last in the APT plan")
 
         partial = archives / "partial" / good
-        for source, status, expected in (("interrupted", "124", b"expected"),
-                                          ("interrupted", "100", b"expected"),
-                                          ("idle", "100", b"expected"),
-                                          ("rejected", "100", None)):
+        for source, status, expected, defer in (
+                ("interrupted", "124", b"expected", False),
+                ("interrupted", "100", b"expected", False),
+                ("idle", "100", b"expected", True),
+                ("connection-failed", "100", b"expected", True),
+                ("rejected", "100", None, False)):
             (archives / good).unlink(missing_ok=True)
             (archives / bad).unlink(missing_ok=True)
             partial.unlink(missing_ok=True)
             prefetch.unlink(missing_ok=True)
+            (root / "deferred").unlink(missing_ok=True)
             (cache / "plan").write_text(
                 f"'https://archive.example/{source}.deb' {good} 16 SHA256:{digest}\n"
                 f"'https://archive.example/good.deb' {bad} 16 SHA256:{digest}\n"
@@ -1074,9 +1077,10 @@ printf 'expected package' > "$5"
                            env=dict(parallel_env, PREFETCH_EXIT_STATUS=status),
                            capture_output=True, check=True)
             contents = partial.read_bytes() if partial.exists() else None
-            require(prefetch.exists() and contents == expected and not (archives / good).exists(),
+            require(contents == expected and not (archives / good).exists(),
                     f"leave only resumable bytes in APT's partial directory after {source} ({status})")
-            require(not (root / "deferred").exists(), "keep the serial attempt when a worker downloads a package")
+            require((root / "deferred").is_file() == defer and prefetch.exists() != defer,
+                    "switch mirrors when the last missing archive has a confirmed connection failure")
 
         for source, status, defer_status in (("interrupted", "124", "0"), ("interrupted", "124", "1"),
                                               ("idle", "100", "0"), ("idle", "100", "1"),

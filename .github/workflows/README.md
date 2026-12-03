@@ -448,9 +448,10 @@ resume partial files from interrupted prefetches and verifies the complete archi
 When the regional mirror is preferred and an alternate is available, APT gets one minute for the
 first index refresh and one minute total for parallel and serial package prefetch. The serial
 prefetch leaves retries to the normal install.
-If a prefetch request times out or fails to connect, the job moves the regional mirror last when
-an alternate is configured and either no archive has finished or two workers have stalled. A
-failed serial prefetch or an expired regional budget also moves the regional mirror last.
+When an alternate is configured, the job moves the regional mirror last if two workers stall,
+prefetch ends with a stalled worker and zero completed archives, or the only remaining archive
+reports a connection failure. A failed serial prefetch or an expired regional budget also triggers
+this fallback.
 The final install gives idle HTTP and HTTPS connections 15 seconds before APT retries or tries
 another mirror. Active connections can keep downloading.
 After APT installs the packages, the shards upload the package cache alongside test setup or

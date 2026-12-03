@@ -2,6 +2,7 @@
 
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+from enum import Enum, auto
 import hashlib
 import os
 from pathlib import Path
@@ -11,6 +12,13 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+class FetchResult(Enum):
+    COMPLETE = auto()
+    FAILED = auto()
+    DEADLINE = auto()
+    TRANSPORT_FAILURE = auto()
 
 
 def matches_archive(archive, checksums):
@@ -49,11 +57,10 @@ def prefetch_missing(cache, expected, missing):
     workers = min(3, len(downloads))
     helper_env = dict(os.environ, LC_ALL="C")
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
-        # A None result means a connection failed or the shared deadline expired.
         def fetch(name):
             seconds = deadline - time.monotonic()
             if seconds < 0.001:
-                return False
+                return FetchResult.FAILED
             size, uri, checksum = downloads[name]
             target = Path(temporary) / name
             try:
@@ -70,7 +77,7 @@ def prefetch_missing(cache, expected, missing):
                 sys.stderr.write(result.stderr)
                 if result.returncode == 0:
                     target.replace(archives / name)
-                    return True
+                    return FetchResult.COMPLETE
                 if (not target.is_symlink() and target.is_file()
                         and 0 < target.stat().st_size < size and not partial.is_symlink()):
                     # APT leaves resumable bytes at the target and marks rejected files separately.
@@ -79,12 +86,13 @@ def prefetch_missing(cache, expected, missing):
                     if not resume_target.exists():
                         os.link(target, resume_target)
                 error = result.stderr.lower()
-                if (result.returncode in (124, 137) or "connection timed out" in error
-                        or "connection failed [ip:" in error):
-                    return None
+                if "connection timed out" in error or "connection failed [ip:" in error:
+                    return FetchResult.TRANSPORT_FAILURE
+                if result.returncode in (124, 137):
+                    return FetchResult.DEADLINE
             except OSError as error:
                 print(f"APT archive prefetch unavailable: {error}", file=sys.stderr)
-            return False
+            return FetchResult.FAILED
 
         # Start large archives while the other workers have more downloads to overlap.
         pending = deque(sorted(downloads, key=lambda name: downloads[name][0], reverse=True))
@@ -95,22 +103,30 @@ def prefetch_missing(cache, expected, missing):
                 try:
                     name = pending.popleft()
                 except IndexError:
-                    return completed, False
+                    return completed, FetchResult.COMPLETE
                 # Stop this worker on failure without interrupting the others.
                 fetched = fetch(name)
-                if not fetched:
-                    return completed, fetched is None
+                if fetched is not FetchResult.COMPLETE:
+                    return completed, fetched
                 completed.append(name)
 
         results = [pool.submit(prefetch) for _ in range(workers)]
         stalled_workers = 0
+        transport_failure = False
         for result in results:
-            completed, worker_stalled = result.result()
+            completed, outcome = result.result()
             missing.difference_update(completed)
-            stalled_workers += int(worker_stalled)
+            stalled_workers += int(outcome in (FetchResult.DEADLINE, FetchResult.TRANSPORT_FAILURE))
+            transport_failure = transport_failure or outcome is FetchResult.TRANSPORT_FAILURE
     if len(missing) < original_count:
         print(f"APT archive prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
-    return stalled_workers >= 2 or (stalled_workers == 1 and len(missing) == original_count)
+    # A lone package with a confirmed connection failure can try the next mirror
+    # immediately, even if other packages downloaded from the current mirror.
+    return (
+        stalled_workers >= 2
+        or (stalled_workers == 1 and len(missing) == original_count)
+        or (transport_failure and len(missing) == 1)
+    )
 
 
 def main():
