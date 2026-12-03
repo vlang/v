@@ -660,6 +660,9 @@ jobs:
         run: *fetch_msan_bootstrap_vc
       - uses: ./.github/actions/setup-v
         if: steps.msan_bootstrap.outputs.ready != 'true'
+        env:
+          # The bundled compiler has already passed the TCC compatibility probe.
+          V_CI_REPORT_TCC: '0'
         with:
           # The second bootstrap compiler builds the instrumented one directly.
           use-prebuilt: 'false'

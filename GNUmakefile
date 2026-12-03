@@ -288,7 +288,9 @@ ifdef NETBSD
 endif
 	rm -rf v1$(EXE_EXT) v2$(EXE_EXT)
 endif
+ifneq ($(V_CI_REPORT_TCC),0)
 	@$(VEXE)$(EXE_EXT) $(POST_BOOTSTRAP_CCOMPILER_VFLAG) -gc none run cmd/tools/detect_tcc.v
+endif
 	@echo "V has been successfully built"
 	@$(VEXE)$(EXE_EXT) -version
 ifdef LINUX

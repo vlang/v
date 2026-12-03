@@ -1696,11 +1696,14 @@ def check_msan_compiler(workflow):
             "keep both database packages, FreeType and ALSA for the full sanitizer suites")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
-    require(field(producer, "use-prebuilt", 10) == "'false'"
-            and field(producer, "bootstrap-fallback", 10) == "'true'"
-            and field(producer, "make-args", 10) == "${{ env.MSAN_BOOTSTRAP_ARGS }}"
+    setup = next(step for step in re.split(r"^      - ", producer, flags=re.M)[1:]
+                 if step.startswith("uses: ./.github/actions/setup-v\n"))
+    require(field(setup, "use-prebuilt", 10) == "'false'"
+            and field(setup, "bootstrap-fallback", 10) == "'true'"
+            and field(setup, "V_CI_REPORT_TCC", 10) == "'0'"
+            and field(setup, "make-args", 10) == "${{ env.MSAN_BOOTSTRAP_ARGS }}"
             and field(producer, "MSAN_BOOTSTRAP_ARGS", 6) == "'-j4 local=1 CC=clang BOOTSTRAP_CACHE_WARMUP=0'",
-            "use Clang to bootstrap the compiler that builds the instrumented one")
+            "bootstrap with Clang and skip the extra report for the already probed TCC")
     check_msan_bootstrap_cache(producer)
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],

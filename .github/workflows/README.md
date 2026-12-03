@@ -473,6 +473,7 @@ checkout starts with a shallow partial clone and falls back to a full shallow ch
 the normal checkout if needed.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
+The bootstrap skips the separate TCC report because the bundle has already passed the host probe.
 The producer verifies the cached binary before use and saves a new entry only when the fetched VC
 and selected TCC match the looked-up revisions. It builds the instrumented compiler from the
 current checkout.
