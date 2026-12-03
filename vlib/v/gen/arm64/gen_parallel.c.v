@@ -42,8 +42,9 @@ struct Arm64GenChunk {
 }
 
 struct Arm64GenBatch {
-	parent &Gen
-	ranges []Arm64GenRange
+	parent    &Gen
+	ranges    []Arm64GenRange
+	reachable []bool
 mut:
 	next   u32
 	chunks []Arm64GenChunk
@@ -53,7 +54,8 @@ mut:
 // produces the same object as gen. Module state must be frozen before workers
 // share it, so this runs after the SSA module is final.
 pub fn (mut g Gen) gen_parallel(pool &workers.Pool) {
-	if isnil(pool) || pool.size() == 0 || g.prune_unused
+	if isnil(pool) || pool.size() == 0
+		|| (g.prune_unused && g.freestanding)
 		|| g.m.funcs.len < arm64_parallel_min_functions {
 		g.gen()
 		return
@@ -62,11 +64,13 @@ pub fn (mut g Gen) gen_parallel(pool &workers.Pool) {
 	// Freeze all lazily-computed layout data before workers share the SSA module.
 	g.m.freeze_type_layouts()
 	job_count := pool.size() + 1
-	ranges := arm64_function_ranges(g.m, job_count * arm64_chunks_per_worker)
+	reachable := if g.prune_unused { g.reachable_functions() } else { []bool{} }
+	ranges := arm64_function_ranges(g.m, job_count * arm64_chunks_per_worker, reachable)
 	mut batch := &Arm64GenBatch{
-		parent: g
-		ranges: ranges
-		chunks: []Arm64GenChunk{len: ranges.len}
+		parent:    g
+		ranges:    ranges
+		reachable: reachable
+		chunks:    []Arm64GenChunk{len: ranges.len}
 	}
 	mut tasks := []workers.Task{cap: job_count}
 	for i in 0 .. job_count {
@@ -87,27 +91,39 @@ pub fn (mut g Gen) gen_parallel(pool &workers.Pool) {
 	g.gen_post_pass()
 }
 
-fn arm64_function_ranges(m &ssa.Module, wanted int) []Arm64GenRange {
-	mut weights := []int{len: m.funcs.len, init: 1}
+fn arm64_function_ranges(m &ssa.Module, wanted int, reachable []bool) []Arm64GenRange {
+	mut weights := []int{len: m.funcs.len}
 	mut total := 0
+	mut active := 0
 	for fi, function in m.funcs {
+		if reachable.len > 0 && !reachable[fi] {
+			continue
+		}
 		mut weight := 1
 		for block in function.blocks {
 			weight += m.blocks[block].instrs.len
 		}
 		weights[fi] = weight
 		total += weight
+		active++
 	}
-	worker_count := arm64_min_int(wanted, m.funcs.len)
+	if active == 0 {
+		return []Arm64GenRange{}
+	}
+	worker_count := arm64_min_int(wanted, active)
 	mut ranges := []Arm64GenRange{cap: worker_count}
 	mut start := 0
 	mut accumulated := 0
 	mut range_weight := 0
+	mut remaining_functions := active
 	for fi, weight in weights {
+		if weight == 0 {
+			continue
+		}
+		remaining_functions--
 		accumulated += weight
 		range_weight += weight
 		remaining_workers := worker_count - ranges.len
-		remaining_functions := m.funcs.len - fi - 1
 		target := total / worker_count * (ranges.len + 1)
 		if ranges.len + 1 < worker_count && remaining_functions >= remaining_workers - 1
 			&& accumulated >= target {
@@ -120,7 +136,7 @@ fn arm64_function_ranges(m &ssa.Module, wanted int) []Arm64GenRange {
 			range_weight = 0
 		}
 	}
-	if start < m.funcs.len {
+	if range_weight > 0 {
 		ranges << Arm64GenRange{
 			start: start
 			end:   m.funcs.len
@@ -198,6 +214,9 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 		r := batch.ranges[index]
 		g.begin_gen_chunk(r.cap)
 		for fi in r.start .. r.end {
+			if batch.reachable.len > 0 && !batch.reachable[fi] {
+				continue
+			}
 			g.gen_func(fi)
 		}
 		batch.chunks[index] = Arm64GenChunk{
