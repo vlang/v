@@ -7,10 +7,14 @@ import itertools
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 import textwrap
+from threading import Barrier, local
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from msan_build_examples import example_filters
 
@@ -1360,6 +1364,56 @@ touch warm-prefetch-overlapped
                     f"{tool} preparation is optional even when it fails")
 
 
+def check_msan_apt_slow_archive():
+    action = ROOT / ".github/actions/cache-msan-apt/prune_archives.py"
+    prefetch = runpy.run_path(str(action))["prefetch_missing"]
+    completed, remaining = "complete.deb", "remaining.deb"
+    digest = hashlib.sha256(b"package").hexdigest()
+    expected = {name: {digest} for name in (completed, remaining)}
+    mib = 1024 * 1024
+    for elapsed, size, received, should_switch in (
+        (25, 8 * mib, 1536 * 1024, True),
+        (25, 8 * mib, 4 * mib, False),
+        (25, mib, mib - 1024, False),
+        (2, 8 * mib, 128 * 1024, False),
+        (25, 8 * mib, 0, False),
+    ):
+        with tempfile.TemporaryDirectory(prefix="msan slow archive ") as temp:
+            cache = Path(temp)
+            (cache / "archives").mkdir()
+            (cache / "plan").write_text(
+                f"'https://archive.example/complete' {completed} 7 SHA256:{digest}\n"
+                f"'https://archive.example/remaining' {remaining} {size} SHA256:{digest}\n"
+            )
+            clock = local()
+            workers = Barrier(2, timeout=5)
+
+            def download(command, **_options):
+                target = Path(command[-2])
+                workers.wait()
+                if target.name == completed:
+                    target.write_bytes(b"package")
+                    return subprocess.CompletedProcess(command, 0, stderr="")
+                clock.elapsed = elapsed
+                if received:
+                    with target.open("wb") as archive:
+                        archive.truncate(received)
+                return subprocess.CompletedProcess(command, 124, stderr="")
+
+            missing = set(expected)
+            command_runner = SimpleNamespace(run=download, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE)
+            with patch.dict(prefetch.__globals__,
+                            shutil=SimpleNamespace(which=lambda _: "apt-helper"),
+                            subprocess=command_runner,
+                            time=SimpleNamespace(monotonic=lambda: getattr(clock, "elapsed", 0))):
+                require(prefetch(cache, expected, missing) == should_switch,
+                        f"APT mirror choice after {received}/{size} bytes in {elapsed} seconds")
+            partial = cache / "archives/partial" / remaining
+            require(missing == {remaining} and (cache / "archives" / completed).read_bytes() == b"package"
+                    and (partial.stat().st_size if partial.exists() else 0) == received,
+                    "retain verified and resumable archives across the prefetch deadline")
+
+
 def check_msan_library_fingerprints(step):
     script = textwrap.dedent(step.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory(prefix="msan toolchain ") as directory:
@@ -2137,6 +2191,7 @@ if __name__ == "__main__":
     check_test_compilers()
     check_msan_apt_refresh(sanitized)
     check_msan_apt_cache(sanitized)
+    check_msan_apt_slow_archive()
     check_msan_native_objects()
     check_msan_example_filters()
     check_msan_compiler(sanitized)

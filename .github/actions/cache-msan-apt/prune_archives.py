@@ -20,9 +20,13 @@ class FetchResult(Enum):
     FAILED = auto()
     DEADLINE = auto()
     MIRROR_FAILURE = auto()
+    SLOW_TRANSFER = auto()
 
 
 MIRROR_HTTP_FAILURE = re.compile(r"^e: failed to fetch \S+[ \t]+(?:404|408|429|500|502|503|504)(?:[ \t]|$)", re.M)
+MIN_SLOW_SAMPLE_SECONDS = 12
+SLOW_ARCHIVE_RATE = 128 * 1024
+MIN_SLOW_REMAINING_SECONDS = 10
 
 
 def matches_archive(archive, checksums):
@@ -62,7 +66,8 @@ def prefetch_missing(cache, expected, missing):
     helper_env = dict(os.environ, LC_ALL="C")
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
         def fetch(name):
-            seconds = deadline - time.monotonic()
+            started = time.monotonic()
+            seconds = deadline - started
             if seconds < 0.001:
                 return FetchResult.FAILED
             size, uri, checksum = downloads[name]
@@ -82,8 +87,8 @@ def prefetch_missing(cache, expected, missing):
                 if result.returncode == 0:
                     target.replace(archives / name)
                     return FetchResult.COMPLETE
-                if (not target.is_symlink() and target.is_file()
-                        and 0 < target.stat().st_size < size and not partial.is_symlink()):
+                received = target.stat().st_size if not target.is_symlink() and target.is_file() else 0
+                if 0 < received < size and not partial.is_symlink():
                     # APT leaves resumable bytes at the target and marks rejected files separately.
                     partial.mkdir(exist_ok=True)
                     resume_target = partial / name
@@ -94,6 +99,13 @@ def prefetch_missing(cache, expected, missing):
                         or MIRROR_HTTP_FAILURE.search(error)):
                     return FetchResult.MIRROR_FAILURE
                 if result.returncode in (124, 137):
+                    elapsed = time.monotonic() - started
+                    if 0 < received < size and elapsed >= MIN_SLOW_SAMPLE_SECONDS:
+                        rate = received / elapsed
+                        if rate < SLOW_ARCHIVE_RATE and (size - received) / rate > MIN_SLOW_REMAINING_SECONDS:
+                            print(f"APT archive {name} reached the prefetch deadline at {rate / 1024:.0f} KiB/s",
+                                  file=sys.stderr)
+                            return FetchResult.SLOW_TRANSFER
                     return FetchResult.DEADLINE
             except OSError as error:
                 print(f"APT archive prefetch unavailable: {error}", file=sys.stderr)
@@ -117,20 +129,20 @@ def prefetch_missing(cache, expected, missing):
 
         results = [pool.submit(prefetch) for _ in range(workers)]
         failed_workers = 0
-        mirror_failure = False
+        mirror_problems = (FetchResult.MIRROR_FAILURE, FetchResult.SLOW_TRANSFER)
+        last_archive_should_switch = False
         for result in results:
             completed, outcome = result.result()
             missing.difference_update(completed)
-            failed_workers += int(outcome in (FetchResult.DEADLINE, FetchResult.MIRROR_FAILURE))
-            mirror_failure = mirror_failure or outcome is FetchResult.MIRROR_FAILURE
+            failed_workers += int(outcome is FetchResult.DEADLINE or outcome in mirror_problems)
+            last_archive_should_switch = last_archive_should_switch or outcome in mirror_problems
     if len(missing) < original_count:
         print(f"APT archive prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
-    # A lone package with a confirmed mirror failure can try the next mirror
-    # immediately, even if other packages downloaded from the current mirror.
+    # Let the last archive resume on an alternate after a mirror error or a slow transfer.
     return (
         failed_workers >= 2
         or (failed_workers == 1 and len(missing) == original_count)
-        or (mirror_failure and len(missing) == 1)
+        or (last_archive_should_switch and len(missing) == 1)
     )
 
 

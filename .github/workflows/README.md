@@ -455,8 +455,10 @@ prefetch leaves retries to the normal install.
 When an alternate is configured, the job moves the regional mirror last if two workers hit a
 deadline or report a mirror error, if one does and no archive completes, or if the last archive
 reports a mirror error. Mirror errors include connection failures and HTTP errors for missing
-archives, timeouts, rate limits, and unavailable mirrors. A failed serial prefetch or an expired
-regional budget also triggers this fallback.
+archives, timeouts, rate limits, and unavailable mirrors. At the parallel deadline, the last
+archive can also switch mirrors if its average transfer rate is below 128 KiB/s after at least
+12 seconds and more than 10 seconds of download remains at that rate. A failed serial prefetch
+or an expired regional budget also triggers this fallback.
 Serial prefetch and final installation give idle HTTP and HTTPS connections 15 seconds before APT
 retries or tries another mirror. Active connections can keep downloading.
 The compiler and example shards skip the post-install `needrestart` service scan. Their tests
