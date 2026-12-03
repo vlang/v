@@ -469,10 +469,11 @@ cache. SQLite and FreeType rebuilds can restore their individual source archives
 already available. Builders verify the pinned checksums before unpacking.
 On a source cache miss, the download retries transient failures with a three-minute deadline.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds
-limit inlining to reduce compile time. The libpq build generates catalog and error-code headers,
-then builds the shared library's support archives alongside libpq's own objects under the
-shared worker limit. MemorySanitizer instrumentation in those archives tracks writes by
-`PQconnectdb`. The cache includes the shared library, its headers, and its pkg-config file.
+limit inlining to reduce compile time. The libpq build generates the catalog, error-code, and
+configuration path headers before compiling. It skips the duplicate object compilation that
+PostgreSQL uses to track dependencies in incremental builds. The shared library's support archives
+build alongside libpq's own objects under the shared worker limit. Their instrumentation tracks
+writes by `PQconnectdb`. The cache stores the shared library, its headers, and its pkg-config file.
 Each shard selects the private libraries through `PKG_CONFIG_PATH` and the libpq
 `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system

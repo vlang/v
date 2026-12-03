@@ -536,8 +536,10 @@ def check_sanitizer_shards(workflow):
     require(0 <= libpq.find("export NO_GENERATED_HEADERS=1")
             < libpq.index("make -C src/include/catalog generated-headers")
             < libpq.index("make -C src/backend/utils errcodes.h")
+            < libpq.index("make -C src/port pg_config_paths.h")
+            < libpq.index("src/port/Makefile src/common/Makefile src/interfaces/libpq/Makefile")
             < libpq.index("make -C src/interfaces/libpq -f Makefile -f -"),
-            "build the catalog headers and error codes before compiling libpq")
+            "generate the headers before removing the incremental prerequisites and compiling libpq")
     require("SHLIB_PREREQS='client-port client-common'" in libpq
             and "client-port:\n\t$(MAKE) -C $(top_builddir)/src/port libpgport_shlib.a\n" in libpq
             and "client-common:\n\t$(MAKE) -C $(top_builddir)/src/common libpgcommon_shlib.a\n" in libpq

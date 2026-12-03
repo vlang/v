@@ -38,6 +38,12 @@ export NO_GENERATED_HEADERS=1
 make -C src/include/catalog generated-headers
 make -C src/backend/utils errcodes.h
 ln -s ../../backend/utils/errcodes.h src/include/utils/errcodes.h
+# libpq and its port archive both need this header during the parallel build.
+make -C src/port pg_config_paths.h
+# PostgreSQL builds non-PIC siblings to track header changes in incremental builds.
+# This is a fresh tree with its generated headers in place, so compile the PIC objects directly.
+sed -i 's/^%_shlib\.o: %\.c %\.o$/%_shlib.o: %.c/' \
+  src/port/Makefile src/common/Makefile src/interfaces/libpq/Makefile
 # The V tests link libpq.so. Keep upstream's shared install, including its
 # headers and pkg-config file, while skipping the static archive targets.
 # The shared link waits for the two PIC support archives.
