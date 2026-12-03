@@ -33,9 +33,9 @@ def prefetch_missing(cache, expected, missing):
         return
     downloads = {}
     for line in plan.read_text(encoding="ascii").splitlines():
-        uri, name, _, checksum = shlex.split(line)
+        uri, name, size, checksum = shlex.split(line)
         if name in missing and checksum.startswith("SHA256:") and checksum[7:] in expected[name]:
-            downloads.setdefault(name, (uri, checksum))
+            downloads.setdefault(name, (int(size), uri, checksum))
     if len(downloads) < 2:
         return
 
@@ -48,7 +48,7 @@ def prefetch_missing(cache, expected, missing):
             seconds = min(12, deadline - time.monotonic())
             if stop.is_set() or seconds < 0.001:
                 return False
-            uri, checksum = downloads[name]
+            _, uri, checksum = downloads[name]
             target = Path(temporary) / name
             try:
                 result = subprocess.run(
@@ -64,8 +64,10 @@ def prefetch_missing(cache, expected, missing):
             stop.set()
             return False
 
-        results = pool.map(fetch, downloads)
-        missing.difference_update(name for name, ok in zip(downloads, results) if ok)
+        # Start large archives while the other workers have more downloads to overlap.
+        ordered = sorted(downloads, key=lambda name: downloads[name][0], reverse=True)
+        results = pool.map(fetch, ordered)
+        missing.difference_update(name for name, ok in zip(ordered, results) if ok)
     if len(missing) < original_count:
         print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
 

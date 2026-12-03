@@ -733,6 +733,12 @@ def check_msan_apt_cache():
         downloader.write_text('''#!/bin/bash
 set -eu
 test "$1 $2 $3" = "-o Acquire::Retries=0 download-file"
+if [ "$4" = https://archive.example/large.deb ]; then
+    test "$6" = "SHA256:$LARGE_PACKAGE_SHA"
+    printf 'expected packageexpected package' > "$5"
+    touch released
+    exit 0
+fi
 test "$6" = "SHA256:$PACKAGE_SHA"
 case "$4" in
   https://archive.example/bad.deb) /bin/sleep 1.1; exit 100 ;;
@@ -781,6 +787,21 @@ printf 'expected package' > "$5"
                        capture_output=True, check=True)
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
                 "a free worker starts the next archive even while the first download is waiting")
+
+        (root / "released").unlink()
+        for name in downloads:
+            (archives / name).unlink()
+        large_payload = b"expected package" * 2
+        large_digest = hashlib.sha256(large_payload).hexdigest()
+        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in downloads[:-1])
+                                         + f"{large_digest}  {downloads[-1]}\n")
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/wait.deb' {name} 16 SHA256:{digest}\n" for name in downloads[:-1]
+        ) + f"'https://archive.example/large.deb' {downloads[-1]} {len(large_payload)} SHA256:{large_digest}\n")
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                       env=dict(parallel_env, LARGE_PACKAGE_SHA=large_digest), capture_output=True, check=True)
+        require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
+                "start the largest archive even when it comes last in the APT plan")
 
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
