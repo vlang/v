@@ -255,6 +255,38 @@ test "$name" != "$FAILED_COMMAND"
                          {f"memory-sanitizer / sanitize-memory-clang-{suffix}" for suffix in suffixes})
         self.assertNotIn("record-msan-tested", jobs)
 
+    def test_memory_sanitizer_runs_on_a_selector_timeout(self):
+        selection = self.caller_jobs(gate.ROOT / "sanitized_ci.yml")["select-memory-compiler"]
+        step = selection.split("      - name: Select the MemorySanitizer compiler suite\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            timeout = root / "timeout"
+            timeout.write_text('''#!/bin/sh
+set -eu
+test "$*" = "--kill-after=5s 45s python3 .github/workflows/ci_gate_paths.py msan-compiler"
+printf 'sanitized_ci=%s\\n' "$SELECTION" >> "$GITHUB_OUTPUT"
+exit "$SELECTOR_STATUS"
+''')
+            timeout.chmod(0o755)
+            output = root / "output"
+            for status, result, expected in (
+                    (0, "true", "sanitized_ci=true\n"),
+                    (0, "false", "sanitized_ci=false\n"),
+                    (124, "false", "sanitized_ci=true\n"),
+                    (137, "false", "sanitized_ci=true\n"),
+                    (1, "false", "")):
+                with self.subTest(status=status, result=result):
+                    output.write_text("")
+                    env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                               RUNNER_TEMP=directory, GITHUB_OUTPUT=str(output),
+                               SELECTOR_STATUS=str(status), SELECTION=result)
+                    run = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env,
+                                         text=True, capture_output=True, timeout=5)
+                    self.assertEqual(run.returncode, status if status == 1 else 0, run.stderr)
+                    self.assertEqual(output.read_text(), expected)
+                    self.assertFalse(list(root.glob("msan-selection.*")))
+
     def test_status_reporting_runs_outside_the_master_lane_queues(self):
         source = gate.STATUS_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("  push:\n    branches: [master]\n", source)

@@ -577,11 +577,25 @@ jobs:
         wait: msan_artifacts
       - name: Select the MemorySanitizer compiler suite
         id: paths
+        shell: bash
         env:
           CI_AFTER: ${{ github.sha }}
           CI_MSAN_ARTIFACTS: ${{ steps.msan_artifacts.outputs.path }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/workflows/ci_gate_paths.py msan-compiler
+        run: |
+          selection=$(mktemp "$RUNNER_TEMP/msan-selection.XXXXXX")
+          trap 'rm -f -- "$selection"' EXIT
+          status=0
+          GITHUB_OUTPUT="$selection" timeout --kill-after=5s 45s \
+            python3 .github/workflows/ci_gate_paths.py msan-compiler || status=$?
+          case "$status" in
+            0) cat "$selection" >> "$GITHUB_OUTPUT" ;;
+            124|137)
+              echo 'MemorySanitizer path selection timed out. Running the compiler suite.'
+              echo 'sanitized_ci=true' >> "$GITHUB_OUTPUT"
+              ;;
+            *) exit "$status" ;;
+          esac
 
   build-memory-compiler:
     needs: select-memory-compiler

@@ -468,7 +468,7 @@ ancestor, even while the rest of that portability run is pending. The path check
 the selector queries GitHub again. It checks the run metadata and all six shard results in
 parallel. The selector checks out 128 commits and fetches up to 1,001 if a passing candidate
 or its comparison needs older history. It runs the suite when no tested range can be verified
-or the range exceeds 1,000 commits.
+within 45 seconds of selection or the range exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
 The producer looks up the VC revision while checking out V. The Clang bootstrap cache key covers
