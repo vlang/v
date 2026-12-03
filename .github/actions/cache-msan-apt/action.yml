@@ -68,7 +68,7 @@ runs:
         cache="$RUNNER_TEMP/msan-apt"
         mkdir -p "$cache/archives"
         # Key the cache on the filenames and SHA-256 hashes from the signed lists.
-        if LC_ALL=C apt-get -qq --print-uris -o Acquire::ForceHash=SHA256 \
+        if LC_ALL=C apt-get -qq --no-install-recommends --print-uris -o Acquire::ForceHash=SHA256 \
           -o "Dir::Cache::archives=$cache/archives" install $PACKAGES |
           awk '
             {
@@ -109,12 +109,12 @@ runs:
         PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}
       run: |
         set -euo pipefail
-        options=()
+        options=(--no-install-recommends)
         if [ -n "$CACHE_KEY" ]; then
           cache="$RUNNER_TEMP/msan-apt"
           # A partial restore can include packages from a different install plan.
           missing=$(python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
-          options=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
+          options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
           if [ "$missing" -gt 0 ]; then
             bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
               sudo apt-get --quiet -y --download-only "${options[@]}" install $PACKAGES

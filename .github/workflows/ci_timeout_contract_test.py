@@ -440,7 +440,8 @@ def check_sanitizer_shards(workflow):
             and lane.index(versions) < lane.index(msan_apt),
             "use the shared compiler to select Valgrind while refreshing the APT indexes")
     require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
-    require("postgresql bison flex" in msan_apt, "keep PostgreSQL and the native library build tools")
+    require("${{ env.MSAN_CLANG_PACKAGES }} postgresql bison flex" in msan_apt,
+            "keep the MSan runtime, PostgreSQL and native library build tools")
     require(lane.index(msan_apt) < lane.index("name: Identify the MemorySanitizer library toolchain"),
             "fingerprint the installed packages after the package install")
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
@@ -689,11 +690,13 @@ def check_msan_apt_cache():
         require(list(archives.iterdir()) == [archives / good], "only verified packages can reach APT")
         invocation = run.stdout.splitlines()
         require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
-                and "sqlite3" in invocation, "retry APT with the verified archives and the original arguments")
+                and "--no-install-recommends" in invocation and "sqlite3" in invocation,
+                "retry APT with the verified archives and without optional packages")
         prefetch = root / "prefetch"
         require(prefetch.read_text().splitlines()
                 == ["--try-regional-download", "sudo", "apt-get", "--quiet", "-y", "--download-only",
-                    "-o", f"Dir::Cache::archives={archives}", "-o", "APT::Keep-Downloaded-Packages=true",
+                    "--no-install-recommends", "-o", f"Dir::Cache::archives={archives}", "-o",
+                    "APT::Keep-Downloaded-Packages=true",
                     "install", "sqlite3"],
                 "use the same APT arguments to prefetch missing archives without installing")
         prefetch.unlink()
@@ -702,6 +705,10 @@ def check_msan_apt_cache():
                        env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                        capture_output=True, check=True)
         require(not prefetch.exists(), "a complete archive cache needs no prefetch")
+        uncached = subprocess.check_output(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                                           env=dict(env, CACHE_KEY="", PACKAGES="sqlite3"), text=True)
+        require("--no-install-recommends" in uncached.splitlines() and not prefetch.exists(),
+                "uncached installs also skip optional packages")
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
@@ -726,6 +733,8 @@ def check_msan_apt_cache():
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
         plan = resolve("bison postgresql", digest)
+        require("--no-install-recommends" in (root / "requested").read_text().splitlines(),
+                "plan the same packages that prefetch and install use")
         require(plan["valgrind-package"] == "", "leave Valgrind selection disabled by default")
         require(resolve("postgresql bison bison", digest) == plan, "package order must not change the key")
         updated = resolve("bison postgresql", other_digest)
@@ -1048,6 +1057,8 @@ exit "$COMPILER_STATUS"
 
 
 def check_msan_compiler(workflow):
+    require(field(workflow, "MSAN_CLANG_PACKAGES", 2) == "clang libclang-rt-18-dev",
+            "install the Clang runtime explicitly when skipping APT recommendations")
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
     compiler_vflags = field(producer, "VFLAGS", 6)
@@ -1069,6 +1080,7 @@ def check_msan_compiler(workflow):
             and not packages.intersection(freetype_alsa)
             and "${{ env.SANITIZER_GRAPHICS_PACKAGES }}" in consumers,
             "keep OpenGL and X11 for compiler tests and examples")
+    require("${{ env.MSAN_CLANG_PACKAGES }}" in consumers, "keep the Clang runtime in every MSan test job")
     shard_packages = ("${{ startsWith(matrix.shard, 'examples-') && "
                       "format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}")
     require(shard_packages in consumers and "${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}" not in consumers,

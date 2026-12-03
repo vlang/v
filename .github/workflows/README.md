@@ -425,7 +425,9 @@ verifies the checksums of the archives in the current plan, discards other resto
 lets APT download any missing packages. When a regional mirror is preferred and an alternate is
 available, APT gets one minute for the first index refresh and for package prefetch. On timeout,
 the job moves the regional mirror to the end of the list before retrying.
-The library-test shards also install the native library build tools.
+The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
+is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
+shards also install the native library build tools.
 
 In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
 Linux compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.

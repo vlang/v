@@ -28,6 +28,8 @@ env:
   SANITIZER_GRAPHICS_PACKAGES: libxi-dev libxcursor-dev libgl-dev libxrandr-dev libegl-dev
   SANITIZER_FREETYPE_ALSA_PACKAGES: libfreetype6-dev libasound2-dev
   SANITIZER_CLANG_PACKAGES: clang
+  # Clang recommends its runtime indirectly. Keep it when APT skips recommendations.
+  MSAN_CLANG_PACKAGES: clang libclang-rt-18-dev
   SANITIZER_RUNTIME_PACKAGES: postgresql valgrind
 
 permissions:
@@ -157,7 +159,7 @@ jobs:
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3 ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}
-            ${{ env.SANITIZER_CLANG_PACKAGES }} postgresql bison flex
+            ${{ env.MSAN_CLANG_PACKAGES }} postgresql bison flex
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain
@@ -538,7 +540,7 @@ jobs:
           warm-test-tool: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
-            ${{ env.SANITIZER_CLANG_PACKAGES }}
+            ${{ env.MSAN_CLANG_PACKAGES }}
             ${{ startsWith(matrix.shard, 'examples-') && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: ${{ !startsWith(matrix.shard, 'examples-') }}
