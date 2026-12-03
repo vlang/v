@@ -1583,10 +1583,12 @@ def check_msan_bootstrap_cache(producer):
     fetch_tcc = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc")
     vc_lookup = "lookup_revision https://github.com/vlang/vc HEAD"
     tcc_lookup = 'lookup_revision https://github.com/vlang/tccbin refs/heads/thirdparty-linux-amd64 > "$tcc_result" &'
-    prepare = script_step(producer, "lookup_revision() {")
+    revisions = script_step(producer, "lookup_revision() {")
+    wait_revisions = "wait: msan_bootstrap_revisions"
+    prepare = script_step(producer, 'echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"')
     wait_tcc = "wait: msan_bootstrap_tcc"
     matching_tcc = ("steps.msan_bootstrap_tcc.outputs.revision == "
-                    "steps.msan_bootstrap_inputs.outputs.tcc-revision")
+                    "steps.msan_bootstrap_revisions.outputs.tcc-revision")
     partial_clone = 'git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"'
     checkout = script_step(producer, "repository=https://github.com/vlang/vc")
     retry_checkout = command_step(producer, "*fetch_msan_bootstrap_vc")
@@ -1599,7 +1601,11 @@ def check_msan_bootstrap_cache(producer):
                           if f"uses: actions/cache/{action}@v6" in step)
                      for action in ("restore", "save"))
     require("git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib" in prepare
-            and 'echo "vc-revision=$vc"' in prepare and 'echo "tcc-revision=$tcc"' in prepare
+            and field(prepare, "if", 8) == ("steps.msan_bootstrap_revisions.outputs.vc-revision != '' && "
+                                        "steps.msan_bootstrap_revisions.outputs.tcc-revision != ''")
+            and field(prepare, "VC_REVISION", 10) == "${{ steps.msan_bootstrap_revisions.outputs.vc-revision }}"
+            and field(prepare, "TCC_REVISION", 10) == "${{ steps.msan_bootstrap_revisions.outputs.tcc-revision }}"
+            and '"$sources" "$VC_REVISION" "$TCC_REVISION" "$clang_version" "$packages"' in prepare
             and "clang --version" in prepare and "dpkg-query -W" in prepare,
             "fingerprint the exact sources and runner toolchain")
     require(field(fetch_tcc, "id", 8) == "msan_bootstrap_tcc"
@@ -1608,12 +1614,15 @@ def check_msan_bootstrap_cache(producer):
             and "git -C thirdparty/tcc rev-parse HEAD" in fetch_tcc
             and 'echo "revision=$revision"' in fetch_tcc,
             "select and report the host-compatible TCC in the background")
-    require('timeout 10s git ls-remote --exit-code "$1" "$2"' in prepare
-            and 'awk -v ref="$2"' in prepare and '$2 == ref' in prepare
-            and prepare.index(tcc_lookup) < prepare.index(vc_lookup) < prepare.index('if wait "$tcc_pid"; then')
-            < prepare.index('tcc=$(<"$tcc_result")') < prepare.index('! "$vc" =~ ^[0-9a-f]{40}$')
-            < prepare.index('! "$tcc" =~ ^[0-9a-f]{40}$') < prepare.index('echo "fingerprint='),
-            "look up the exact VC and x64 TCC revisions concurrently before requesting a compiler cache")
+    require(field(revisions, "id", 8) == "msan_bootstrap_revisions"
+            and field(revisions, "background", 8) == "true"
+            and 'timeout 10s git ls-remote --exit-code "$1" "$2"' in revisions
+            and 'awk -v ref="$2"' in revisions and '$2 == ref' in revisions
+            and revisions.index(tcc_lookup) < revisions.index(vc_lookup) < revisions.index('if wait "$tcc_pid"; then')
+            < revisions.index('tcc=$(<"$tcc_result")') < revisions.index('! "$vc" =~ ^[0-9a-f]{40}$')
+            < revisions.index('! "$tcc" =~ ^[0-9a-f]{40}$') < revisions.index('echo "vc-revision=$vc"')
+            < revisions.index('echo "tcc-revision=$tcc"'),
+            "look up the exact VC and x64 TCC revisions concurrently during checkout")
     require(field(restore, "if", 8) == "steps.msan_bootstrap_inputs.outputs.fingerprint != ''"
             and "steps.msan_bootstrap_inputs.outputs.fingerprint" in field(restore, "key", 10)
             and "restore-keys:" not in restore
@@ -1637,12 +1646,13 @@ def check_msan_bootstrap_cache(producer):
             < checkout.index("git -C vc rev-parse HEAD") < checkout.index('echo "revision=$revision"'),
             "fetch the Linux snapshot and let the full checkout fallback recover from stalled transfers")
     require("steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&" in stage
-            and "steps.msan_bootstrap_inputs.outputs.vc-revision != '' &&" in stage
-            and "steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_inputs.outputs.vc-revision" in stage
+            and "steps.msan_bootstrap_revisions.outputs.vc-revision != '' &&" in stage
+            and "steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_revisions.outputs.vc-revision" in stage
             and matching_tcc in stage,
             "save the bootstrap only when the VC and host-compatible TCC match the cache key")
     require(field(save, "if", 8) == "steps.msan_bootstrap_stage.outcome == 'success'"
-            and producer.index(fetch_tcc) < producer.index(prepare) < producer.index(restore)
+            and producer.index(revisions) < producer.index("uses: actions/checkout@v7") < producer.index(fetch_tcc)
+            < producer.index(wait_revisions) < producer.index(prepare) < producer.index(restore)
             < producer.index(checkout) < producer.index(wait_tcc) < producer.index(verify)
             < producer.index(retry_checkout)
             < producer.index("uses: ./.github/actions/setup-v") < producer.index(stage)

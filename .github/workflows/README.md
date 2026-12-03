@@ -467,8 +467,8 @@ and all six shard results in parallel. The selector uses a Git checkout depth of
 the suite when the tested range crosses a shallow boundary or exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
-The producer looks up the VC and TCC revisions in parallel before restoring the bootstrap cache.
-It does this while fetching and probing TCC. It uses the cached compiler only if the selected TCC
+The producer looks up the VC and TCC revisions while checking out V. It restores the bootstrap
+cache while fetching and probing TCC. It uses the cached compiler only if the selected TCC
 matches the looked-up revision. The cache key also includes the V source, VC revision, build
 options, and installed toolchain. On a cache miss, the producer starts fetching `vc/v.c` before
 waiting for TCC. It also fetches the snapshot after a restored compiler fails validation. The

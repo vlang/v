@@ -556,19 +556,9 @@ jobs:
       VJOBS: '2'
       MSAN_BOOTSTRAP_ARGS: '-j4 local=1 CC=clang BOOTSTRAP_CACHE_WARMUP=0'
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Fetch and probe bundled TCC for MemorySanitizer
-        id: msan_bootstrap_tcc
+      - name: Look up the MemorySanitizer bootstrap revisions
+        id: msan_bootstrap_revisions
         background: true
-        shell: bash
-        run: |
-          VFLAGS= make -j4 CC=clang latest_tcc
-          revision=$(git -C thirdparty/tcc rev-parse HEAD)
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-      - name: Identify the MemorySanitizer bootstrap inputs
-        id: msan_bootstrap_inputs
         shell: bash
         run: |
           lookup_revision() {
@@ -594,19 +584,40 @@ jobs:
             echo 'TCC revision unavailable. The job will build the bootstrap compiler.'
             exit 0
           fi
+          {
+            echo "vc-revision=$vc"
+            echo "tcc-revision=$tcc"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch and probe bundled TCC for MemorySanitizer
+        id: msan_bootstrap_tcc
+        background: true
+        shell: bash
+        run: |
+          VFLAGS= make -j4 CC=clang latest_tcc
+          revision=$(git -C thirdparty/tcc rev-parse HEAD)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Wait for the MemorySanitizer bootstrap revision lookup
+        wait: msan_bootstrap_revisions
+      - name: Identify the MemorySanitizer bootstrap inputs
+        if: steps.msan_bootstrap_revisions.outputs.vc-revision != '' && steps.msan_bootstrap_revisions.outputs.tcc-revision != ''
+        id: msan_bootstrap_inputs
+        shell: bash
+        env:
+          VC_REVISION: ${{ steps.msan_bootstrap_revisions.outputs.vc-revision }}
+          TCC_REVISION: ${{ steps.msan_bootstrap_revisions.outputs.tcc-revision }}
+        run: |
           sources=$(git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib \
             .github/actions/setup-v .github/problem-matchers .github/workflows/prepare_v.sh)
           clang_version=$(clang --version)
           packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
           fingerprint=$(
             printf '%s\n' "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "${ImageOS:-}" "${ImageVersion:-}" \
-              "$MSAN_BOOTSTRAP_ARGS" "$sources" "$vc" "$tcc" "$clang_version" "$packages" | sha256sum
+              "$MSAN_BOOTSTRAP_ARGS" "$sources" "$VC_REVISION" "$TCC_REVISION" "$clang_version" "$packages" | sha256sum
           )
-          {
-            echo "fingerprint=${fingerprint%% *}"
-            echo "vc-revision=$vc"
-            echo "tcc-revision=$tcc"
-          } >> "$GITHUB_OUTPUT"
+          echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
       - name: Restore the MemorySanitizer bootstrap compiler
         if: steps.msan_bootstrap_inputs.outputs.fingerprint != ''
         id: msan_bootstrap_cache
@@ -642,7 +653,7 @@ jobs:
       - name: Verify the cached MemorySanitizer bootstrap compiler
         if: >-
           steps.msan_bootstrap_cache.outputs.cache-hit == 'true' &&
-          steps.msan_bootstrap_tcc.outputs.revision == steps.msan_bootstrap_inputs.outputs.tcc-revision
+          steps.msan_bootstrap_tcc.outputs.revision == steps.msan_bootstrap_revisions.outputs.tcc-revision
         id: msan_bootstrap
         shell: bash
         run: |
@@ -674,9 +685,9 @@ jobs:
       - name: Stage the MemorySanitizer bootstrap compiler for caching
         if: >-
           steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&
-          steps.msan_bootstrap_inputs.outputs.vc-revision != '' &&
-          steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_inputs.outputs.vc-revision &&
-          steps.msan_bootstrap_tcc.outputs.revision == steps.msan_bootstrap_inputs.outputs.tcc-revision
+          steps.msan_bootstrap_revisions.outputs.vc-revision != '' &&
+          steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_revisions.outputs.vc-revision &&
+          steps.msan_bootstrap_tcc.outputs.revision == steps.msan_bootstrap_revisions.outputs.tcc-revision
         id: msan_bootstrap_stage
         continue-on-error: true
         shell: bash
