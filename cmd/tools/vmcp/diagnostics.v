@@ -208,6 +208,12 @@ struct JsonDiagnostic {
 	message     string
 	details     string
 	called_from []JsonCallSite
+	// The agent envelope is added by `-agent-errors` on top of `-json-errors`.
+	error_code      string
+	context_snippet string
+	explanation     string
+	suggested_fix   string
+	doc_url         string
 }
 
 // JsonCallSite is one entry of `called_from` in `-json-errors` output.
@@ -238,16 +244,21 @@ fn decode_json_diagnostic(line string) ?Diagnostic {
 		}
 	}
 	return Diagnostic{
-		path:        decoded.file
-		line:        decoded.line
-		column:      decoded.col
-		end_line:    decoded.end_line
-		end_column:  decoded.end_col
-		kind:        decoded.severity
-		label:       decoded.label
-		message:     decoded.message
-		details:     decoded.details
-		called_from: called_from
+		path:            decoded.file
+		line:            decoded.line
+		column:          decoded.col
+		end_line:        decoded.end_line
+		end_column:      decoded.end_col
+		kind:            decoded.severity
+		label:           decoded.label
+		message:         decoded.message
+		details:         decoded.details
+		called_from:     called_from
+		error_code:      decoded.error_code
+		context_snippet: decoded.context_snippet
+		explanation:     decoded.explanation
+		suggested_fix:   decoded.suggested_fix
+		doc_url:         decoded.doc_url
 	}
 }
 
@@ -291,32 +302,28 @@ fn parse_text_diagnostics(lines []string) ([]Diagnostic, []string) {
 	return out, unclaimed
 }
 
-// parse_json_diagnostic reads one agent diagnostic JSON object.
+// parse_json_diagnostic reads one compiler diagnostic JSON object.
+//
+// A compiler diagnostic has an envelope: a supported `severity` and a
+// `message`. Requiring both keeps a program that prints `{"message":"ready"}`
+// as output instead of turning it into a fabricated error. A diagnostic with
+// no source position still has this envelope, so it is accepted too.
 fn parse_json_diagnostic(line string) ?Diagnostic {
 	obj := json2.decode[map[string]json2.Any](line) or { return none }
+	severity := json_field_string(obj, 'severity')
+	if severity !in diagnostic_kinds {
+		return none
+	}
+	message_value := obj['message'] or { return none }
 	path := json_field_string(obj, 'file', 'path')
 	line_no := json_int(obj, 'line')
 	column := json_int(obj, 'column', 'col')
-	kind := json_field_string(obj, 'kind', 'severity')
-	message := json_field_string(obj, 'message')
-	if path == '' && line_no == 0 && message == '' {
-		return none
-	}
-	mut k := kind
-	if k == '' {
-		k = 'error'
-	}
-	if k == 'warning' || k == 'notice' || k == 'error' {
-		// keep
-	} else {
-		// severity may be "error"; kind from text path already normalized.
-	}
 	return Diagnostic{
 		path:            path
 		line:            line_no
 		column:          column
-		kind:            k
-		message:         message
+		kind:            severity
+		message:         message_value.str()
 		error_code:      json_field_string(obj, 'error_code')
 		context_snippet: json_field_string(obj, 'context_snippet')
 		explanation:     json_field_string(obj, 'explanation')
@@ -448,6 +455,17 @@ pub fn (r CompilerRun) started() bool {
 	return r.launch_error == ''
 }
 
+// run_compiler_agent runs a compiler command whose output is read as diagnostics.
+//
+// Only the tools that parse diagnostics ask for the agent envelope. Passing the
+// flag to every invocation would hand it to programs that do not understand it,
+// for example a PATH-resolved utility used in place of the compiler.
+fn run_compiler_agent(ws &Workspace, args []string) CompilerRun {
+	mut all_args := ['-agent-errors']
+	all_args << args
+	return run_compiler(ws, all_args)
+}
+
 // run_compiler runs the workspace compiler with `args`.
 //
 // `args` is a real argument array, and `os.Process` starts the process with it
@@ -460,10 +478,7 @@ pub fn (r CompilerRun) started() bool {
 // changes its working directory, so relative flags and program file accesses
 // use the workspace without changing the MCP server's own directory.
 pub fn run_compiler(ws &Workspace, args []string) CompilerRun {
-	// MCP always asks for the agent-optimized diagnostic payload.
-	mut all_args := ['-agent-errors']
-	all_args << args
-	command := compiler_command_line(ws.compiler, all_args)
+	command := compiler_command_line(ws.compiler, args)
 	executable := os.find_abs_path_of_executable(ws.compiler) or {
 		return CompilerRun{
 			exit_code:    -1
@@ -495,7 +510,7 @@ pub fn run_compiler(ws &Workspace, args []string) CompilerRun {
 		}
 	}
 	$if windows {
-		result := run_compiler_windows(executable, all_args, ws.root)
+		result := run_compiler_windows(executable, args, ws.root)
 		return CompilerRun{
 			exit_code:    result.exit_code
 			output:       result.output
@@ -504,7 +519,7 @@ pub fn run_compiler(ws &Workspace, args []string) CompilerRun {
 		}
 	}
 	mut process := os.new_process(executable)
-	process.set_args(all_args)
+	process.set_args(args)
 	process.set_work_folder(ws.root)
 	process.set_redirect_stdio_merged()
 	// MCP owns stdin. Programs receive EOF instead of an unwritten input pipe.

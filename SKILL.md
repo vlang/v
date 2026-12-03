@@ -106,8 +106,9 @@ The declaration is never used, which usually indicates dead code or a typo.
 
 **Resolution:**
 
-Remove the declaration or use it; prefix the name with `_` to mark it
-intentionally unused.
+Remove the declaration, use its value, or discard the value with `_`
+(for example `_ := value`). V does not allow a variable name to start
+with `_`, so renaming it to `_name` is not a valid fix.
 
 ```v
 fn main() {
