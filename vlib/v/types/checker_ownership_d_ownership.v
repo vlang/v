@@ -3389,7 +3389,10 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 			r = tc.fork_for_parallel_check()
 			r.verbose = tc.verbose
 			r.ownership_return_item_by_name = tc.ownership_return_item_by_name
-			r.ownership_return_edges = []u64{cap: items.len * 8}
+			// Retain dependencies recorded in earlier rounds: later rounds scan only
+			// pending functions, so callers that are not scanned this round must
+			// still be queued when one of their callees changes.
+			r.ownership_return_edges = tc.ownership_return_edges.clone()
 			r.ownership_return_record_calls = true
 		}
 		mut scanned_items := 0
@@ -3463,6 +3466,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 			}
 		}
 		$if prealloc {
+			tc.ownership_return_edges = r.ownership_return_edges.clone()
 			tc.ownership_merge_parallel_check_worker(r)
 			unsafe { prealloc_scope_free_after(round_scope) }
 		}
