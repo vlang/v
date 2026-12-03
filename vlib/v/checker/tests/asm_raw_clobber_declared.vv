@@ -3258,3 +3258,15 @@ fn raw_fred_supervisor_return_is_not_checked(x u64) u64 {
 	}
 	return y
 }
+
+fn raw_shift_by_a_count_masked_to_zero_needs_no_cc(x u64) u64 {
+	mut y := x
+	asm amd64 raw {
+		"shlq $0, %[y]\n\t"
+		"shrq $64, %[y]"
+		; [y] "+b" (y)
+		; 
+		; 
+	}
+	return y
+}

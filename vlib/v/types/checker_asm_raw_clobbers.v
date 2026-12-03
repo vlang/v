@@ -1111,18 +1111,54 @@ fn inline_asm_raw_changes_nothing(instruction InlineAsmRawInstruction, family st
 	return match family {
 		'add', 'sub', 'or', 'xor' { value & mask == 0 }
 		'and' { value & mask == mask }
-		// A count is one byte, which the CPU masks to 6 bits for a 64-bit operand, 5 otherwise.
-		'shl', 'shr', 'sar' { value & 0xff & u64(if width == 64 { 63 } else { 31 }) == 0 }
+		'shl', 'shr', 'sar' { inline_asm_raw_shift_count_is_zero(src, width) }
 		else { false }
 	}
+}
+
+// inline_asm_raw_shift_count_is_zero reports whether `count` is an immediate shift count that the
+// CPU masks to zero for an operand `width` bits wide. A count is one byte, which the CPU masks to
+// 6 bits for a 64-bit operand and to 5 bits otherwise. A width of 0 stands for one the check does
+// not know, and uses the 6-bit mask, as a count it makes zero is zero at every width. An immediate
+// is read by inline_asm_raw_integer_value; one it cannot read is not zero.
+fn inline_asm_raw_shift_count_is_zero(count InlineAsmRawOperand, width int) bool {
+	text := count.text.to_lower_ascii().replace_each(['%', '', ' ', '', '\t', ''])
+	if !text.starts_with('$') {
+		return false
+	}
+	value := inline_asm_raw_integer_value(text[1..]) or { return false }
+	return value & u64(if width in [8, 16, 32] { 31 } else { 63 }) == 0
+}
+
+// inline_asm_raw_keeps_flags reports whether `instruction`, named `name` without its prefixes,
+// is a `shl`, `shr` or `sar` with two operands whose count inline_asm_raw_shift_count_is_zero
+// finds zero: such a shift leaves the condition flags as they were. The width comes from a
+// register destination, else from the size suffix of the mnemonic, else from the modifier of an
+// operand reference such as `%k[x]`; with none of them it is 0, which
+// inline_asm_raw_shift_count_is_zero reads as unknown.
+fn inline_asm_raw_keeps_flags(instruction InlineAsmRawInstruction, name string, arch_bits int) bool {
+	family := inline_asm_raw_base_mnemonic(name, ['shl', 'shr', 'sar'])
+	if family.len == 0 || instruction.operands.len != 2 {
+		return false
+	}
+	dst := instruction.operands[1]
+	width := if dst.kind == .register {
+		inline_asm_att_register_width(dst.name, arch_bits)
+	} else if name != family {
+		inline_asm_att_suffix_width(name[name.len - 1])
+	} else {
+		inline_asm_att_modifier_width(dst.modifier)
+	}
+	return inline_asm_raw_shift_count_is_zero(instruction.operands[0], width)
 }
 
 // check_inline_asm_raw_clobbers reports a GNU x86 raw template that writes a general-purpose
 // register, or sets the flags, without declaring it. It reads the template in order, without
 // following jumps, and reports a destination register operand, the registers that `mul`, `div`,
 // `cqo` and `rep` write implicitly, and a flag-setting instruction without `cc` or `flags`. It does
-// not report other mnemonics, nor flags that inline_asm_raw_restored_regions shows are restored. A
-// write to a register that inline_asm_raw_restored_regions shows is restored, or that
+// not report other mnemonics, nor flags that inline_asm_raw_restored_regions shows are restored or
+// that a shift leaves as they were (inline_asm_raw_keeps_flags). A write to a register that
+// inline_asm_raw_restored_regions shows is restored, or that
 // inline_asm_raw_mov_restored returns, is not reported either, unless the compiler may place
 // an operand in it (InlineAsmRawConstraint.is_free and may_sit). A template that inline_asm_raw_template_is_linear does not accept, that has a
 // prefix inline_asm_raw_has_unread_prefix finds or a suffix inline_asm_raw_has_encoding_suffix
@@ -1329,7 +1365,8 @@ fn (mut tc TypeChecker) check_inline_asm_raw_clobbers(id flat.NodeId, node flat.
 			}
 		}
 		if inline_asm_raw_base_mnemonic(name, inline_asm_raw_flag_families).len > 0 && !has_cc
-			&& !inline_asm_raw_is_restored(regions, 'flags', index) {
+			&& !inline_asm_raw_is_restored(regions, 'flags', index)
+			&& !inline_asm_raw_keeps_flags(instruction, name, arch_bits) {
 			tc.record_error_at(.compile_error, '`${instruction.mnemonic}` sets the condition flags in this raw assembly template, but the clobbers do not list `cc`; add `cc` to the clobbers',
 				id, token.new_span(node.pos.id, base + mnemonic_start, base + mnemonic_end))
 		}

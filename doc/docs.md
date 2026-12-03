@@ -11913,11 +11913,14 @@ given by number. An instruction that cannot change its destination is not a writ
 set the flags: `mov`, `or` or `and` of a register with itself, a `lea` of the register itself
 (`leaq 0(%%rsi), %%rsi`, `leaq (,%%rsi,1), %%rsi`), `add`, `sub`, `or` or `xor` of an immediate
 that is zero at the destination's width, `and` of one that is all ones there (`andb $255, %%bl`),
-and a shift by a count that the CPU masks to zero (`shlq $64, %%rbx`). The immediate is read as a
-number in decimal, octal, hex or binary, with `-`, `+`, `~`, `!` and parentheses; any other form,
-such as `1-1` or a symbol, counts as a change. A 32-bit destination in an amd64 block is
-always written, as the upper half is cleared. A value changed and changed back, as by two `notq`,
-is reported.
+and a shift by a count that the CPU masks to zero (`shlq $64, %%rbx`). Such a shift also leaves
+the flags as they were, so it needs no `cc`; the `add`, `sub`, `or`, `xor` and `and` forms here
+still set them. The check takes the shift's width from a register, a size suffix or an operand
+modifier such as `%k[x]`. Without one, as in `shl $32, %[x]`, it masks the count to 6 bits, so a
+count that only a narrower operand makes zero is still reported. The immediate is read as a number
+in decimal, octal, hex or binary, with `-`, `+`, `~`, `!` and parentheses; any other form, such as
+`1-1` or a symbol, counts as a change. A 32-bit destination in an amd64 block is always written,
+as the upper half is cleared. A value changed and changed back, as by two `notq`, is reported.
 
 Both checks read only plain instructions, labels, comments, and the `.cfi_` directives and the
 alignment and symbol directives `.align`, `.p2align`, `.balign`, `.globl`, `.global`, `.weak`,

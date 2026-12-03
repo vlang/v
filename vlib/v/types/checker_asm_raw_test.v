@@ -1338,6 +1338,52 @@ fn main() {
 	assert raw_block_errors('identity_flags', ['orq %%rbx, %%rbx'], ';\n;').any(it.contains('condition flags'))
 }
 
+// A shift whose count the CPU masks to zero leaves the flags as they were, so it needs no `cc`.
+// Every other flag-setting form still does, also one that leaves its destination unchanged.
+fn test_shift_by_zero_keeps_flags() {
+	for index, row in [
+		['ok', 'shlq $0, %[o]'],
+		['ok', 'shlq $64, %[o]'],
+		['ok', 'shrq $0x40, %[o]'],
+		['ok', 'sarq $128, %[o]'],
+		['ok', 'shll $32, %k[o]'],
+		['ok', 'shlb $32, %b[o]'],
+		['ok', 'shl $0, %[o]'],
+		['ok', 'shl $64, %[o]'],
+		['ok', 'shl $32, %k[o]'],
+		['ok', 'shl $32, %w[o]'],
+		['ok', 'shl $32, %b[o]'],
+		['ok', 'shl $32, %h[o]'],
+		['no', 'shl $16, %w[o]'],
+		['no', 'shl $32, %q[o]'],
+		['ok', 'shlq $0, %%rbx'],
+		['ok', 'shrw $32, %%bx'],
+		// One width source each: the register alone, the suffix alone, and the suffix over the modifier.
+		['ok', 'shl $32, %%ebx'],
+		['ok', 'shll $32, (%%rsi)'],
+		['no', 'shlq $32, %k[o]'],
+		['ok', 'shlq $0, (%%rsi)'],
+		['no', 'shlq $1, %[o]'],
+		['no', 'shlq $63, %[o]'],
+		['no', 'shlq $32, %[o]'],
+		['no', 'shl $32, %[o]'],
+		['no', 'shlq %%cl, %[o]'],
+		['no', 'shlq %[o]'],
+		['no', 'addq $0, %[o]'],
+		['no', 'orq %[o], %[o]'],
+		['no', 'shlq $s, %[o]'],
+		['no', 'shlq 0, %[o]'],
+		['no', 'shlq 00, %[o]'],
+	] {
+		errors := raw_block_errors('zero_shift_${index}', [row[1]], '; [o] "+b" (o)\n;')
+		if row[0] == 'ok' {
+			assert errors.len == 0, '${row} ${errors}'
+		} else {
+			assert errors.any(it.contains('condition flags')), '${row} ${errors}'
+		}
+	}
+}
+
 // One place may save two registers, one after the other or one inside the other.
 fn test_one_place_saves_two_registers() {
 	for index, lines in [
