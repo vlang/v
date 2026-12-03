@@ -4616,6 +4616,9 @@ fn (g &FlatGen) spawn_start_fn() string {
 	if g.spawn_comparable {
 		return '__v_thread_spawn_comparable'
 	}
+	if g.spawn_coroutine {
+		return '__v_coroutine_spawn'
+	}
 	return if g.spawn_detached { '__v_thread_spawn_detached' } else { '__v_thread_spawn' }
 }
 
@@ -4632,11 +4635,15 @@ fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
 	// after emitting it.
 	outer_detached := g.spawn_detached
 	outer_comparable := g.spawn_comparable
+	outer_coroutine := g.spawn_coroutine
 	g.spawn_detached = node.is_detached_spawn()
 	g.spawn_comparable = outer_comparable && g.spawn_detached
+	g.spawn_coroutine = g.spawn_detached && !g.spawn_comparable && node.value_text() == 'go'
+		&& g.allows_coroutine_spawns()
 	defer {
 		g.spawn_detached = outer_detached
 		g.spawn_comparable = outer_comparable
+		g.spawn_coroutine = outer_coroutine
 	}
 	if node.children_count == 0 {
 		g.write(g.empty_spawn_value())
@@ -5065,6 +5072,10 @@ fn (mut g FlatGen) ensure_args_spawn_wrapper(cfn string, args []SpawnPackedArg, 
 fn (mut g FlatGen) emit_args_spawn_expr(cfn string, args []SpawnPackedArg, ret_ct string) {
 	wrapper, struct_name := g.ensure_args_spawn_wrapper(cfn, args, ret_ct)
 	captures := g.spawn_fn_literal_captures(cfn)
+	// These captures live in OS-thread-local slots across the user call.
+	if captures.len > 0 {
+		g.spawn_coroutine = false
+	}
 	tmp := g.tmp_count
 	g.tmp_count++
 	g.write('({ ${struct_name}* _sa${tmp} = (${struct_name}*)__v_thread_alloc(sizeof(${struct_name})); ')
@@ -5130,6 +5141,10 @@ fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPacke
 fn (mut g FlatGen) emit_fn_value_spawn_expr(call_id flat.NodeId, fn_node flat.Node, fn_type types.FnType, args []SpawnPackedArg, ret_ct string) {
 	fn_ct := g.value_c_type(types.Type(fn_type))
 	captures := g.spawn_fn_value_captures(fn_node)
+	// These captures live in OS-thread-local slots across the user call.
+	if captures.len > 0 {
+		g.spawn_coroutine = false
+	}
 	mut callable := fn_node
 	for callable.kind == .paren && callable.children_count > 0 {
 		callable = g.a.nodes[int(g.a.child(&callable, 0))]
