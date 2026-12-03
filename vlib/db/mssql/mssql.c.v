@@ -89,6 +89,78 @@ fn is_insert_statement(q string) bool {
 	return c == ` ` || c == `\t` || c == `\r` || c == `\n` || c == `(` || c == `;`
 }
 
+// has_output_clause reports whether q contains a T-SQL OUTPUT clause that
+// returns rows to the caller (OUTPUT INSERTED... or OUTPUT DELETED...).
+// Detection is token-based: any whitespace — spaces, tabs, newlines — may
+// separate the keywords, and matching is case-insensitive. String literals
+// and quoted identifiers are skipped, so data like 'output inserted' is not
+// mistaken for a clause.
+fn has_output_clause(q string) bool {
+	upper := q.to_upper()
+	mut prev_was_output := false
+	mut i := 0
+	for i < upper.len {
+		c := upper[i]
+		if c == `'` {
+			// Skip string literals; '' is an escaped quote.
+			i++
+			for i < upper.len {
+				if upper[i] == `'` {
+					if i + 1 < upper.len && upper[i + 1] == `'` {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			prev_was_output = false
+			continue
+		}
+		if c == `"` || c == `[` {
+			// Skip quoted identifiers like "output" or [inserted].
+			close := if c == `"` { `"` } else { `]` }
+			i++
+			for i < upper.len && upper[i] != close {
+				i++
+			}
+			if i < upper.len {
+				i++
+			}
+			prev_was_output = false
+			continue
+		}
+		if c == `_` || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) {
+			mut j := i + 1
+			for j < upper.len {
+				d := upper[j]
+				if d == `_` || (d >= `A` && d <= `Z`) || (d >= `0` && d <= `9`) {
+					j++
+				} else {
+					break
+				}
+			}
+			word := upper[i..j]
+			if prev_was_output && (word == 'INSERTED' || word == 'DELETED') {
+				return true
+			}
+			prev_was_output = word == 'OUTPUT'
+			i = j
+			continue
+		}
+		i++
+	}
+	return false
+}
+
+// is_identity_insert reports whether exec takes the identity-capture path
+// for q: a plain INSERT batch that returns no rows. Batches with an OUTPUT
+// clause already return rows, which exec passes through unchanged.
+fn is_identity_insert(q string) bool {
+	return is_insert_statement(q) && !has_output_clause(q)
+}
+
 // identity_batch_query appends an identity retrieval to an INSERT so the
 // identity is captured in the same batch (scope) as the INSERT itself.
 fn identity_batch_query(q string) string {
@@ -100,7 +172,7 @@ fn identity_batch_query(q string) string {
 // For INSERT statements the identity value is captured from the same batch
 // and retained for last_id().
 pub fn (mut conn Connection) exec(q string, params []?string) !Result {
-	is_insert := is_insert_statement(q)
+	is_insert := is_identity_insert(q)
 	batch_q := if is_insert { identity_batch_query(q) } else { q }
 	mut hstmt := new_hstmt(conn.hdbc)!
 	defer {

@@ -110,3 +110,44 @@ fn test_is_null_indicator_matches_sqllen_width() {
 	}
 	assert !is_null_indicator(cell2)
 }
+
+fn test_has_output_clause_detects_row_returning_batches() {
+	// Single-space control: the only form a literal substring check catches.
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT INSERTED."id" VALUES (1)')
+	// Any whitespace — newlines, tabs, repeated spaces — may separate the keywords.
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT\nINSERTED."id" VALUES (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT  INSERTED."id" VALUES (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") output\tinserted."id" values (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT\r\nINSERTED."id" VALUES (1)')
+	// Both row-returning pseudo-tables count, on any statement kind.
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT DELETED."id" VALUES (1)')
+	assert has_output_clause('DELETE FROM "t" OUTPUT DELETED."id" WHERE "n" = 1')
+}
+
+fn test_has_output_clause_rejects_plain_batches() {
+	assert !has_output_clause('INSERT INTO "t" ("n") VALUES (?)')
+	assert !has_output_clause('SELECT 1')
+	assert !has_output_clause('')
+	assert !has_output_clause('UPDATE "t" SET "n" = 1 OUTPUT')
+	// Keywords inside a string literal are data, not a clause.
+	assert !has_output_clause('INSERT INTO "t" ("n") VALUES (\'output inserted\')')
+	// ... and neither are quoted identifiers.
+	assert !has_output_clause('INSERT INTO "t" ("output", "inserted") VALUES (?, ?)')
+}
+
+fn test_output_inserts_skip_identity_capture() {
+	// Plain INSERTs still take the identity-capture path.
+	assert is_identity_insert('INSERT INTO "t" ("n") VALUES (?)')
+	// INSERTs with an OUTPUT clause already return rows: exec must pass them
+	// through unchanged instead of discarding them for SCOPE_IDENTITY().
+	for q in [
+		'INSERT INTO "t" ("n") OUTPUT INSERTED."id" VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT\nINSERTED."id" VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT  INSERTED."id" VALUES (1)',
+		'INSERT INTO "t" ("n") output\tdeleted."id" VALUES (1)',
+	] {
+		assert is_insert_statement(q)
+		assert has_output_clause(q)
+		assert !is_identity_insert(q)
+	}
+}
