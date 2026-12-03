@@ -130,6 +130,7 @@
       ".github/workflows/fetch_msan_source.sh",
       ".github/workflows/msan_build_examples.py",
       ".github/workflows/prepare_msan_libraries.sh",
+      ".github/workflows/refresh_apt_package_lists.sh",
       ".github/workflows/run_with_native_object_cache.sh",
       "!vlib/v/gen/fastc/**",
       "!vlib/v/fastcdriver/**"

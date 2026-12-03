@@ -121,7 +121,9 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn("needs.preflight.outputs.sanitized_ci == 'true'", job)
 
     def test_memory_sanitizer_helpers_select_sanitizers(self):
-        for name in ("run_with_native_object_cache.sh", "msan_build_examples.py"):
+        for name in (
+            "msan_build_examples.py", "refresh_apt_package_lists.sh", "run_with_native_object_cache.sh"
+        ):
             with self.subTest(helper=name):
                 self.assertTrue(gate.should_run(
                     [f".github/workflows/{name}"], self.entries["sanitized_ci.yml"]
