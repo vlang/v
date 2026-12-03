@@ -230,23 +230,23 @@ jobs:
             cmd/tools
       - name: Test master-push path filter logic
         run: python3 .github/workflows/ci_gate_paths_test.py
-      - name: Test optimized compiler setup and FreeType downloads
+      - name: Test optimized compiler setup and MemorySanitizer source downloads
         shell: bash
         run: |
           logs=$(mktemp -d)
           trap 'rm -rf -- "$logs"' EXIT
           python3 .github/workflows/prepare_v_test.py >"$logs/compiler" 2>&1 &
           compiler_pid=$!
-          python3 .github/workflows/build_msan_freetype_test.py >"$logs/freetype" 2>&1 &
-          freetype_pid=$!
+          python3 .github/workflows/build_msan_freetype_test.py >"$logs/sources" 2>&1 &
+          sources_pid=$!
           status=0
           wait "$compiler_pid" || status=1
-          wait "$freetype_pid" || status=1
+          wait "$sources_pid" || status=1
           echo '::group::Optimized compiler setup'
           cat "$logs/compiler"
           echo '::endgroup::'
-          echo '::group::FreeType download retries and checksums'
-          cat "$logs/freetype"
+          echo '::group::MemorySanitizer source downloads'
+          cat "$logs/sources"
           echo '::endgroup::'
           exit "$status"
       - name: Test compiler artifact cleanup

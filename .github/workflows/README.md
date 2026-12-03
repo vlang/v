@@ -463,6 +463,7 @@ The job checks each cached library's build recipe and instrumentation. GNU Make 
 or changed libraries with one shared four-worker limit. A libpq rebuild uses the grouped source
 cache. SQLite and FreeType rebuilds can restore their individual source archives when libpq is
 already available. Builders verify the pinned checksums before unpacking.
+On a source cache miss, the download retries transient failures with a three-minute deadline.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds
 limit inlining to reduce compile time. The libpq build generates catalog and error-code headers,
 then builds the client support archives alongside libpq's own objects under the shared worker

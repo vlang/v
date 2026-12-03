@@ -21,7 +21,11 @@ if [[ -n "$cache_dir" ]]; then
   fi
 fi
 
-curl --fail --location "$@" --output "$output" "$url"
+# Bound the whole download, including retries. Callers can supply curl options
+# for archives that need a different per-attempt limit.
+timeout --kill-after=5s 3m curl --fail --location \
+  --retry 3 --retry-all-errors --retry-delay 1 --connect-timeout 15 --max-time 90 \
+  "$@" --output "$output" "$url"
 check_archive
 
 # Publish only a complete archive. The cache is optional if it cannot be written.
