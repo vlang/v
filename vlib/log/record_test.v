@@ -298,3 +298,51 @@ fn test_invalid_utf8_is_replaced() {
 	assert out.contains('\\ufffd')
 	_ = json2.decode[map[string]string](out.trim_space()) or { panic('bad json: ${out}') }
 }
+
+fn test_json_with_group_nests_attributes() {
+	mut cap := &Capture{}
+	h := new_json_handler(io.Writer(cap), HandlerOptions{})
+	new_logger(h).with_group('http').info('request', iattr('status', 200))
+	out := cap.text().trim_space()
+	assert out.contains('"http":{"status":200}'), out
+	assert !out.contains(',"status":200}'), out
+
+	mut bcap := &Capture{}
+	bh := new_json_handler(io.Writer(bcap), HandlerOptions{})
+	new_logger(bh).with(sattr('service', 'api')).with_group('http').info('done', iattr('status', 200))
+	bout := bcap.text()
+	assert bout.contains('"http":{"service":"api","status":200}'), bout
+}
+
+fn test_replace_attr_applies_to_nested_group_members() {
+	path_redact := fn (groups []string, a Attr) Attr {
+		if a.key == 'password' && groups.len == 1 && groups[0] == 'user' {
+			return Attr{}
+		}
+		return a
+	}
+	opts := HandlerOptions{ replace_attr: path_redact }
+	mut cap := &Capture{}
+	h := new_json_handler(io.Writer(cap), opts)
+	new_logger(h).info('login',
+		sattr('password', 'top'),
+		group('user', sattr('name', 'bob'), sattr('password', 'inner')),
+		group('other', sattr('password', 'stays')))
+	out := cap.text()
+	assert out.contains('"password":"top"'), out
+	assert !out.contains('inner'), out
+	assert out.contains('"name":"bob"'), out
+	assert out.contains('"password":"stays"'), out
+
+	mut tcap := &Capture{}
+	th := new_text_handler(io.Writer(tcap), HandlerOptions{ color: false, replace_attr: path_redact })
+	new_logger(th).info('login', group('user', sattr('password', 'secret')))
+	tout := tcap.text()
+	assert !tout.contains('secret'), tout
+
+	mut fcap := &Capture{}
+	fh := new_json_handler(io.Writer(fcap), opts)
+	f := fixed1(group('user', sattr('password', 'fixed-secret')))
+	new_logger(fh).log_fixed(.info, 'fixed', &f)
+	assert !fcap.text().contains('fixed-secret'), fcap.text()
+}

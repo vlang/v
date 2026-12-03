@@ -152,26 +152,59 @@ fn (c HandlerConfig) enabled(level Level) bool {
 }
 
 // apply_one runs the configured ReplaceAttr on a single attribute. Returning
-// an Attr with an empty key drops it. Callers must invoke this OUTSIDE the
+// an Attr with an empty key drops it, and a group value is traversed so the
+// callback also sees nested members. Callers must invoke this OUTSIDE the
 // handler mutex: the callback is user code and may log re-entrantly.
 fn (c HandlerConfig) apply_one(groups []string, a Attr) Attr {
 	replace := c.st.opts.replace_attr or { return a }
-	return replace(groups, a)
+	return apply_attr_tree(groups, replace, a)
 }
 
 // apply_replace runs the configured ReplaceAttr over a list of attributes.
 // Returning an Attr with an empty key drops the attribute, so a caller that
 // legitimately uses an empty key must not rely on it being rendered.
+// Group values are traversed so the callback also sees nested members.
 fn (c HandlerConfig) apply_replace(groups []string, attrs []Attr) []Attr {
 	replace := c.st.opts.replace_attr or { return attrs }
 	mut out := []Attr{cap: attrs.len}
 	for a in attrs {
-		na := replace(groups, a)
+		na := apply_attr_tree(groups, replace, a)
 		if na.key != '' {
 			out << na
 		}
 	}
 	return out
+}
+
+// apply_attr_tree runs the replacement callback on a single attribute and,
+// when the (possibly replaced) value is a group, recurses into its members
+// with the extended group path, so redaction also covers nested attributes.
+fn apply_attr_tree(groups []string, replace ReplaceAttr, a Attr) Attr {
+	na := replace(groups, a)
+	if na.key == '' {
+		return na
+	}
+	val := na.value
+	match val {
+		[]Attr {
+			mut path := groups.clone()
+			path << na.key
+			mut out := []Attr{cap: val.len}
+			for child in val {
+				nc := apply_attr_tree(path, replace, child)
+				if nc.key != '' {
+					out << nc
+				}
+			}
+			return Attr{
+				key:   na.key
+				value: out
+			}
+		}
+		else {
+			return na
+		}
+	}
 }
 
 // set_handler_level changes the minimum level of a handler.

@@ -42,12 +42,13 @@ pub fn (h &TextHandler) handle(ctx context.Context, r Record) ! {
 			fixed_fields << a
 		}
 	}
-	line := h.render(r, cfg_fields, fixed_fields, call_fields)
-	mut s := h.cfg.st
-	s.writer.write(line) or {}
+	h.render_and_write(r, cfg_fields, fixed_fields, call_fields)
 }
 
-fn (h &TextHandler) render(r Record, cfg_fields []Attr, fixed_fields []Attr, call_fields []Attr) []u8 {
+// render_and_write formats the record and writes it while holding the shared
+// handler lock, so loggers sharing one writer cannot interleave their output.
+// ReplaceAttr callbacks already ran in handle, outside the lock.
+fn (h &TextHandler) render_and_write(r Record, cfg_fields []Attr, fixed_fields []Attr, call_fields []Attr) {
 	mut s := h.cfg.st
 	s.mu.lock()
 	defer { s.mu.unlock() }
@@ -87,7 +88,7 @@ fn (h &TextHandler) render(r Record, cfg_fields []Attr, fixed_fields []Attr, cal
 		}
 	}
 	append_byte(mut s.buf, '\n')
-	return s.buf.clone()
+	s.writer.write(s.buf) or {}
 }
 
 pub fn (h &TextHandler) set_level(level Level) {

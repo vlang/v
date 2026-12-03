@@ -41,12 +41,13 @@ pub fn (h &JSONHandler) handle(ctx context.Context, r Record) ! {
 			fixed_fields << a
 		}
 	}
-	line := h.render(r, cfg_fields, fixed_fields, call_fields)
-	mut s := h.cfg.st
-	s.writer.write(line) or {}
+	h.render_and_write(r, cfg_fields, fixed_fields, call_fields)
 }
 
-fn (h &JSONHandler) render(r Record, cfg_fields []Attr, fixed_fields []Attr, call_fields []Attr) []u8 {
+// render_and_write formats the record and writes it while holding the shared
+// handler lock, so loggers sharing one writer cannot interleave their output.
+// ReplaceAttr callbacks already ran in handle, outside the lock.
+fn (h &JSONHandler) render_and_write(r Record, cfg_fields []Attr, fixed_fields []Attr, call_fields []Attr) {
 	mut s := h.cfg.st
 	s.mu.lock()
 	defer { s.mu.unlock() }
@@ -79,30 +80,67 @@ fn (h &JSONHandler) render(r Record, cfg_fields []Attr, fixed_fields []Attr, cal
 		}
 	}
 
-	for a in cfg_fields {
-		if is_reserved_key(a.key) {
-			continue
-		}
-		append_byte(mut s.buf, ',')
-		append_json_attr(mut s.buf, a.key, a.value)
-	}
-	for a in fixed_fields {
-		if is_reserved_key(a.key) {
-			continue
-		}
-		append_byte(mut s.buf, ',')
-		append_json_attr(mut s.buf, a.key, a.value)
-	}
-	for a in call_fields {
-		if is_reserved_key(a.key) {
-			continue
-		}
-		append_byte(mut s.buf, ',')
-		append_json_attr(mut s.buf, a.key, a.value)
+	if same_groups(h.cfg.groups, r.groups) {
+		mut all_fields := []Attr{cap: cfg_fields.len + fixed_fields.len + call_fields.len}
+		all_fields << cfg_fields
+		all_fields << fixed_fields
+		all_fields << call_fields
+		emit_grouped(mut s.buf, h.cfg.groups, all_fields)
+	} else {
+		emit_grouped(mut s.buf, h.cfg.groups, cfg_fields)
+		mut rec_fields := []Attr{cap: fixed_fields.len + call_fields.len}
+		rec_fields << fixed_fields
+		rec_fields << call_fields
+		emit_grouped(mut s.buf, r.groups, rec_fields)
 	}
 	append_byte(mut s.buf, '}')
 	append_byte(mut s.buf, '\n')
-	return s.buf.clone()
+	s.writer.write(s.buf) or {}
+}
+
+// same_groups reports whether two group paths are equal.
+fn same_groups(a []string, b []string) bool {
+	if a.len != b.len {
+		return false
+	}
+	for i in 0 .. a.len {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// emit_grouped appends attrs nested under path (`"g1":{"g2":{...}}`), or flat
+// when the path is empty. Sections without renderable fields are skipped, so
+// an all-reserved section emits no empty object.
+fn emit_grouped(mut buf []u8, path []string, attrs []Attr) {
+	mut fields := []Attr{cap: attrs.len}
+	for a in attrs {
+		if !is_reserved_key(a.key) {
+			fields << a
+		}
+	}
+	if fields.len == 0 {
+		return
+	}
+	append_byte(mut buf, ',')
+	for g in path {
+		append_json_string(mut buf, g)
+		append_byte(mut buf, ':')
+		append_byte(mut buf, '{')
+	}
+	mut first := true
+	for a in fields {
+		if !first {
+			append_byte(mut buf, ',')
+		}
+		first = false
+		append_json_attr(mut buf, a.key, a.value)
+	}
+	for _ in path {
+		append_byte(mut buf, '}')
+	}
 }
 
 pub fn (h &JSONHandler) set_level(level Level) {
