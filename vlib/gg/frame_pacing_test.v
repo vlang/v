@@ -13,6 +13,53 @@ fn test_swap_interval_frame_budget() {
 	assert swap_interval_frame_budget(3) == time.second / 20
 }
 
+fn test_uses_software_frame_pacing_matches_backend() {
+	$if emscripten ? {
+		assert !uses_software_frame_pacing()
+	} $else $if ios {
+		assert !uses_software_frame_pacing()
+	} $else $if macos && !darwin_sokol_glcore33 ? {
+		assert !uses_software_frame_pacing()
+	} $else {
+		assert uses_software_frame_pacing()
+	}
+}
+
+fn test_pace_frame_skips_software_sleep_on_display_synced_backends() {
+	mut ctx := Context{
+		frame:       2
+		config:      Config{
+			swap_interval: 3
+		}
+		frame_timer: time.new_stopwatch()
+	}
+	mut sw := time.new_stopwatch()
+	ctx.frame_timer.restart()
+	ctx.pace_frame()
+	elapsed := sw.elapsed()
+	if !uses_software_frame_pacing() {
+		assert elapsed < 25 * time.millisecond, 'display-synced backend should not sleep in pace_frame (elapsed=${elapsed})'
+	} else {
+		assert elapsed >= 40 * time.millisecond, 'software-paced backend should sleep toward the 60 Hz budget (elapsed=${elapsed})'
+	}
+}
+
+fn test_pace_frame_restarts_timer_when_skipping_sleep() {
+	if uses_software_frame_pacing() {
+		return
+	}
+	mut ctx := Context{
+		frame:       2
+		config:      Config{
+			swap_interval: 3
+		}
+		frame_timer: time.new_stopwatch()
+	}
+	time.sleep(30 * time.millisecond)
+	ctx.pace_frame()
+	assert ctx.frame_timer.elapsed() < 20 * time.millisecond
+}
+
 fn test_parse_screenshot_frames_ignores_blank_entries() {
 	assert parse_screenshot_frames('') == []u64{}
 	assert parse_screenshot_frames('1, 2,,4 ') == [u64(1), 2, 4]
