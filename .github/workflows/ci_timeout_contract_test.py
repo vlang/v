@@ -1766,7 +1766,7 @@ def check_msan_compiler(workflow):
             and field(download, "background", 8) == "true"
             and "continue-on-error:" not in download,
             "download the required same-run compiler outside the checkout in the background")
-    package = 'tar --exclude=.git -cf - v thirdparty/tcc | zstd -q -4 -T2 -c > "$artifact/v-msan.tar.zst"'
+    package = 'tar --exclude=.git -cf - v thirdparty/tcc | zstd -q -4 -T4 --long=24 -c > "$artifact/v-msan.tar.zst"'
     checksum = "sha256sum v-msan.tar.zst > v-msan.tar.zst.sha256"
     require(producer.index(build) < producer.index(package) < producer.index(checksum)
             < producer.index("upload-artifact"),

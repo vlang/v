@@ -701,7 +701,7 @@ jobs:
           artifact="$RUNNER_TEMP/v-msan"
           mkdir -p "$artifact"
           # Preserve executable modes and stream straight into the compressed artifact.
-          tar --exclude=.git -cf - v thirdparty/tcc | zstd -q -4 -T2 -c > "$artifact/v-msan.tar.zst"
+          tar --exclude=.git -cf - v thirdparty/tcc | zstd -q -4 -T4 --long=24 -c > "$artifact/v-msan.tar.zst"
           cd "$artifact"
           sha256sum v-msan.tar.zst > v-msan.tar.zst.sha256
       - name: Share the instrumented compiler
