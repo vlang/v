@@ -111,6 +111,8 @@ jobs:
         env:
           # The library tests compile their programs with -fsanitize=memory.
           V_CI_PREBUILT_CACHE_WARMUP: ${{ matrix.sanitizer == 'memory' && '0' || '1' }}
+          # MemorySanitizer uses Clang and reports its version below.
+          V_CI_REPORT_TCC: ${{ matrix.sanitizer == 'memory' && '0' || '1' }}
         with:
           symlink: ${{ matrix.sanitizer != 'memory' }}
       - name: V doctor

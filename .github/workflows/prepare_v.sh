@@ -68,6 +68,11 @@ case "$cache_warmup" in
   0|1) ;;
   *) echo 'V_CI_PREBUILT_CACHE_WARMUP must be 0 or 1' >&2; exit 1 ;;
 esac
+report_tcc=${V_CI_REPORT_TCC:-1}
+case "$report_tcc" in
+  0|1) ;;
+  *) echo 'V_CI_REPORT_TCC must be 0 or 1' >&2; exit 1 ;;
+esac
 # Emulated jobs split the source build: `generate` writes the optimized compiler's
 # C project to vprod.project, the job's host compiles it with a cross compiler
 # (`make -C vprod.project`), and `install` installs the result.
@@ -187,7 +192,9 @@ mv -f ./vprod ./v
 if [ -n "$prebuilt" ] && { [ "$tcc_only" = 1 ] || [ "$compiler_only" = 1 ]; }; then
   exit 0
 fi
-./v -gc none run cmd/tools/detect_tcc.v
+if [ "$report_tcc" = 1 ]; then
+  ./v -gc none run cmd/tools/detect_tcc.v
+fi
 if [ -n "${GITHUB_JOB:-}" ]; then
   find "$(pwd -P)/.github/problem-matchers" -type f -name '*.json' -print |
     LC_ALL=C sort | while IFS= read -r matcher; do

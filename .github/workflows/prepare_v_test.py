@@ -272,6 +272,18 @@ class PrepareVTests(unittest.TestCase):
         ])
         self.assertNotIn("::add-matcher::", result.stdout)
 
+    def test_clang_ci_setup_can_skip_tcc_diagnostic(self):
+        result = self.run_prepare(
+            V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_CACHE_WARMUP="0",
+            V_CI_REPORT_TCC="0", VFLAGS="-cc clang -gc none", GITHUB_JOB="sanitize-memory-clang",
+        )
+        self.assert_success(result)
+        self.assertEqual([event["args"] for event in self.events("make")], [
+            ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
+        ])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+        self.assertIn(f"::add-matcher::{self.repo.resolve()}/.github/problem-matchers/v.json", result.stdout)
+
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
         result = self.run_prepare(V_CI_PREBUILT=str(self.asset()))

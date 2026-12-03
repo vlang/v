@@ -401,6 +401,8 @@ def check_sanitizer_shards(workflow):
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
     require(field(lane, "V_CI_PREBUILT_CACHE_WARMUP", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "skip the plain module warmup before compiling the MSan library tests")
+    require(field(lane, "V_CI_REPORT_TCC", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
+            "the MSan library tests explicitly select Clang")
     require(field(lane, "symlink", 10) == "${{ matrix.sanitizer != 'memory' }}",
             "the MSan library shards use the checkout on PATH")
     versions = script_step(lane, "./v version")

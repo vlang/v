@@ -444,9 +444,10 @@ PostgreSQL client headers. The broader sanitizer suites install these packages, 
 server, and Valgrind.
 
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
-per runner. The shards add the checkout to the runner's PATH and can start while the
-instrumented compilers are building. With a shared compiler, they skip the plain module warmup
-and compile the library tests with MemorySanitizer. The producer still runs the module cache check.
+per runner. The shards add the checkout to the runner's PATH, report Clang directly, and can
+start while the instrumented compilers are building. With a shared compiler, they skip the plain
+module warmup and compile the library tests with MemorySanitizer. The producer runs the module
+cache check.
 Each shard reuses native C objects from earlier successful runs with the same toolchain. V
 recomputes object keys from the current inputs before reuse. Dependency manifests stay local,
 and the shard saves a new cache entry when a successful test run changes the object list.
