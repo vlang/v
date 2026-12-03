@@ -464,14 +464,16 @@ ancestor, even while the rest of that portability run is pending. The path check
 `ubuntu-slim` and uses the compiler artifact to find candidate runs. It checks the run metadata
 and all six shard results in parallel. The selector uses a Git checkout depth of 1,001. It runs
 the suite when the tested range crosses a shallow boundary or exceeds 1,000 commits.
-The producer looks up the VC revision while fetching TCC. It can restore the bootstrap compiler
-when its V source, VC and TCC revisions, build options, and installed toolchain match. When the
-cache is unavailable or unusable, the producer fetches `vc/v.c` from a shallow partial clone. It
-falls back to a full shallow checkout and then the normal checkout if needed. Git aborts a VC
-transfer that stays below one byte per second for 15 seconds, so a stalled connection can fall
-back. Clang builds the C snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
+The producer looks up the VC and TCC revisions and restores the bootstrap cache while fetching
+and probing TCC. It uses the cached compiler only if the selected TCC matches the looked-up
+revision. The cache key also includes the V source, VC revision, build options, and installed
+toolchain. If the cache is unavailable or unusable, the producer fetches `vc/v.c` from a shallow
+partial clone. It falls back to a full shallow checkout and then the normal checkout if needed.
+Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
+snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
 The producer verifies the cached binary before use and saves a new entry only when the fetched VC
-revision matches the lookup. It builds the instrumented compiler from the current checkout.
+and selected TCC match the looked-up revisions. It builds the instrumented compiler from the
+current checkout.
 Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and VC validation start
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.

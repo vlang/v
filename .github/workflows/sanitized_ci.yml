@@ -557,22 +557,34 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Fetch and probe bundled TCC for MemorySanitizer
+        id: msan_bootstrap_tcc
+        background: true
+        shell: bash
+        run: |
+          VFLAGS= make -j4 CC=clang latest_tcc
+          revision=$(git -C thirdparty/tcc rev-parse HEAD)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Identify the MemorySanitizer bootstrap inputs
         id: msan_bootstrap_inputs
         shell: bash
         run: |
-          VFLAGS= make -j4 CC=clang latest_tcc &
-          tcc_pid=$!
           vc=$(timeout 10s git ls-remote --exit-code https://github.com/vlang/vc HEAD |
             awk '$2 == "HEAD" { print $1 }') || vc=
-          wait "$tcc_pid"
           if [[ ! "$vc" =~ ^[0-9a-f]{40}$ ]]; then
             echo 'VC revision unavailable. The job will fetch VC and build the bootstrap compiler.'
             exit 0
           fi
+          # This job uses the x64 Ubuntu runner. Confirm the selected revision after the host probe.
+          ref=refs/heads/thirdparty-linux-amd64
+          tcc=$(timeout 10s git ls-remote --exit-code https://github.com/vlang/tccbin "$ref" |
+            awk -v ref="$ref" '$2 == ref { print $1 }') || tcc=
+          if [[ ! "$tcc" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'TCC revision unavailable. The job will build the bootstrap compiler.'
+            exit 0
+          fi
           sources=$(git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib \
             .github/actions/setup-v .github/problem-matchers .github/workflows/prepare_v.sh)
-          tcc=$(git -C thirdparty/tcc rev-parse HEAD)
           clang_version=$(clang --version)
           packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
           fingerprint=$(
@@ -582,6 +594,7 @@ jobs:
           {
             echo "fingerprint=${fingerprint%% *}"
             echo "vc-revision=$vc"
+            echo "tcc-revision=$tcc"
           } >> "$GITHUB_OUTPUT"
       - name: Restore the MemorySanitizer bootstrap compiler
         if: steps.msan_bootstrap_inputs.outputs.fingerprint != ''
@@ -592,8 +605,12 @@ jobs:
         with:
           path: &msan_bootstrap_path ${{ runner.temp }}/v-msan-bootstrap
           key: &msan_bootstrap_key msan-bootstrap-v1-${{ runner.arch }}-${{ steps.msan_bootstrap_inputs.outputs.fingerprint }}
+      - name: Wait for bundled TCC before using the bootstrap compiler
+        wait: msan_bootstrap_tcc
       - name: Verify the cached MemorySanitizer bootstrap compiler
-        if: steps.msan_bootstrap_cache.outputs.cache-hit == 'true'
+        if: >-
+          steps.msan_bootstrap_cache.outputs.cache-hit == 'true' &&
+          steps.msan_bootstrap_tcc.outputs.revision == steps.msan_bootstrap_inputs.outputs.tcc-revision
         id: msan_bootstrap
         shell: bash
         run: |
@@ -639,7 +656,8 @@ jobs:
         if: >-
           steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&
           steps.msan_bootstrap_inputs.outputs.vc-revision != '' &&
-          steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_inputs.outputs.vc-revision
+          steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_inputs.outputs.vc-revision &&
+          steps.msan_bootstrap_tcc.outputs.revision == steps.msan_bootstrap_inputs.outputs.tcc-revision
         id: msan_bootstrap_stage
         continue-on-error: true
         shell: bash
