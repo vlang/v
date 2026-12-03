@@ -108,10 +108,10 @@ when no later successful master gate performs cleanup.
 
 Outside CI master, as in pull request workflows, jobs build an optimized compiler locally. In
 CI master, a rerun of a job whose artifact was removed fails: rerun its producer too. Only the
-jobs that build a compiler pass `use-prebuilt: false`, and the VC deploy job, which checks out
-master's tip, when master is ahead of the run's commit. Shell-only jobs can call
-`prepare_v.sh`; set `V_CI_SOURCE_BUILD=1` to ignore a supplied prebuilt compiler and optionally
-`V_CI_CC` to choose the optimizing C compiler.
+jobs that build a compiler pass `use-prebuilt: false`. A job that checks out another commit than
+the run's, as the VC deploy job does with master's tip, builds the compiler of that commit.
+Shell-only jobs can call `prepare_v.sh`; set `V_CI_SOURCE_BUILD=1` to ignore a supplied prebuilt
+compiler and optionally `V_CI_CC` to choose the optimizing C compiler.
 `prepare_v.ps1` provides the corresponding Windows build/install step.
 During Unix setup, GitHub Actions registers the repository's JSON problem matchers from the shell.
 `V_CI_VPROD_STAGE=generate` (with `V_CI_SOURCE_BUILD=1`) stops after writing the optimized
