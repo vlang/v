@@ -266,6 +266,10 @@ fn prealloc_block_pool_release(keep i64) {
 			}
 			// Unmapped outside the lock: other threads keep taking and putting blocks.
 			unsafe { C.munmap(start, uint(size)) }
+			// The block stayed counted as mapped while pooled, so returning it
+			// to the OS must drop it from the live mapped total, like every
+			// other unmap path (see vmemory_block_free).
+			prealloc_stats_add_mapped(-i64(size))
 		}
 	}
 }
@@ -1608,6 +1612,13 @@ fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
 			new_end := old_data + new_size
 			if new_end <= mb.stop {
 				mb.current = new_end
+				// Rewinding into storage the bumped region had already passed
+				// invalidates the known-zero boundary: bytes past the new end
+				// may hold old data, so calloc must zero them again even when
+				// the block came from fresh mmap pages.
+				if i64(mb.zero_until) > i64(new_end) {
+					mb.zero_until = new_end
+				}
 				$if prealloc_stats ? {
 					mb.mallocs++
 					C.v_prealloc_atomic_add_i64(&g_prealloc_allocation_count, 1)
