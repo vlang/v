@@ -425,12 +425,13 @@ from the APT lists. When the plan changes, the cache prefers an earlier plan wit
 requested packages before trying other plans for the Ubuntu release and architecture. The job
 verifies the checksums of the archives in the current plan, discards other restored packages, and
 uses up to three APT workers to prefetch missing archives by URI and SHA-256 hash. The largest
-archives start first, and each free worker takes the next available archive. APT gives idle HTTP
-and HTTPS connections 12 seconds. Active downloads share a 25-second deadline, after which the
-normal APT download handles any remaining packages. It can resume partial files from interrupted
-prefetches and verifies the complete archive. When the regional mirror is preferred and an
-alternate is available, APT gets one minute for the first index refresh and one minute total for
-parallel and serial package prefetch. The serial prefetch leaves retries to the normal install.
+archives start first. A worker that hits an error stops taking new archives while the other
+workers continue. APT gives idle HTTP and HTTPS connections 12 seconds. Active downloads share
+a 25-second deadline, after which the normal APT download handles any remaining packages.
+It can resume partial files from interrupted prefetches and verifies the complete archive.
+When the regional mirror is preferred and an alternate is available, APT gets one minute for the
+first index refresh and one minute total for parallel and serial package prefetch. The serial
+prefetch leaves retries to the normal install.
 If the serial prefetch fails or either budget expires, the job moves the regional mirror to the
 end of the list before retrying.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime

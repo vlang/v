@@ -745,7 +745,19 @@ if [ "$4" = https://archive.example/large.deb ]; then
 fi
 test "$6" = "SHA256:$PACKAGE_SHA"
 case "$4" in
-  https://archive.example/bad.deb) /bin/sleep 1.1; exit 100 ;;
+  https://archive.example/bad.deb) /bin/sleep 1.1; touch failed-download; exit 100 ;;
+  https://archive.example/after-failure.deb)
+    for _ in {1..250}; do
+      [ -f failed-download ] && break
+      /bin/sleep 0.01
+    done
+    test -f failed-download
+    /bin/sleep 0.1
+    ;;
+  https://archive.example/unavailable.deb)
+    printf '%s\\n' attempt >> prefetch-attempts
+    exit 100
+    ;;
   https://archive.example/interrupted.deb)
     printf 'expected' > "$5"
     exit "$PREFETCH_EXIT_STATUS"
@@ -766,22 +778,34 @@ esac
 printf 'expected package' > "$5"
 ''')
         downloader.chmod(0o755)
-        downloads = (good, bad, link)
+        downloads = (good, bad, link, "extra_1_amd64.deb")
+        (archives / good).unlink()
         (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in downloads))
         (cache / "plan").write_text("".join(
             f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
-            for source, name in zip(("good", "bad", "link"), downloads)
+            for source, name in zip(("after-failure", "bad", "after-failure", "good"), downloads)
         ))
         parallel_env = dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3", PACKAGE_SHA=digest)
         subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
                        capture_output=True, check=True)
-        require(prefetch.exists() and (archives / link).read_bytes() == b"expected package"
-                and not (archives / bad).exists(), "keep verified downloads and fall back for failures")
+        require(prefetch.exists() and not (archives / bad).exists()
+                and all((archives / name).read_bytes() == b"expected package" for name in downloads if name != bad),
+                "other workers keep taking archives after one download fails")
         require(int(prefetch.read_text().splitlines()[2]) >= 1,
                 "charge time spent in parallel prefetch against the regional mirror timeout")
         prefetch.unlink()
-        (cache / "plan").write_text((cache / "plan").read_text().replace("/bad.deb", "/good.deb"))
-        (archives / link).unlink()
+        for name in downloads:
+            (archives / name).unlink(missing_ok=True)
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/unavailable.deb' {name} 16 SHA256:{digest}\n" for name in downloads
+        ))
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(prefetch.exists() and (root / "prefetch-attempts").read_text().splitlines() == ["attempt"] * 3
+                and not any((archives / name).exists() for name in downloads),
+                "leave the rest for APT if all three workers encounter errors")
+        prefetch.unlink()
+        (cache / "plan").write_text((cache / "plan").read_text().replace("/unavailable.deb", "/good.deb"))
         subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
                        capture_output=True, check=True)
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
@@ -789,8 +813,6 @@ printf 'expected package' > "$5"
 
         for name in downloads:
             (archives / name).unlink()
-        downloads = (*downloads, "extra_1_amd64.deb")
-        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in downloads))
         (cache / "plan").write_text("".join(
             f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
             for source, name in zip(("wait", "good", "link", "release"), downloads)

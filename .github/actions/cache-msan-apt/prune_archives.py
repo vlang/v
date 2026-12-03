@@ -1,6 +1,6 @@
 """Validate restored packages and prefetch missing archives from the APT plan."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 
@@ -42,14 +41,14 @@ def prefetch_missing(cache, expected, missing):
 
     # Leave time for the normal APT mirror fallback when a download stalls.
     deadline = time.monotonic() + 25
-    stop = threading.Event()
     original_count = len(missing)
     archives = cache / "archives"
     partial = archives / "partial"
-    with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=3) as pool:
+    workers = min(3, len(downloads))
+    with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
         def fetch(name):
             seconds = deadline - time.monotonic()
-            if stop.is_set() or seconds < 0.001:
+            if seconds < 0.001:
                 return False
             size, uri, checksum = downloads[name]
             target = Path(temporary) / name
@@ -72,13 +71,27 @@ def prefetch_missing(cache, expected, missing):
                         os.link(target, resume_target)
             except OSError as error:
                 print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
-            stop.set()
             return False
 
         # Start large archives while the other workers have more downloads to overlap.
-        ordered = sorted(downloads, key=lambda name: downloads[name][0], reverse=True)
-        results = pool.map(fetch, ordered)
-        missing.difference_update(name for name, ok in zip(ordered, results) if ok)
+        pending = deque(sorted(downloads, key=lambda name: downloads[name][0], reverse=True))
+
+        def prefetch():
+            completed = []
+            while True:
+                try:
+                    name = pending.popleft()
+                except IndexError:
+                    break
+                # Stop this worker on failure without interrupting the others.
+                if not fetch(name):
+                    break
+                completed.append(name)
+            return completed
+
+        results = [pool.submit(prefetch) for _ in range(workers)]
+        for result in results:
+            missing.difference_update(result.result())
     if len(missing) < original_count:
         print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
 
