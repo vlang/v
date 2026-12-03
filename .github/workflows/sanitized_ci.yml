@@ -720,13 +720,21 @@ jobs:
           )
 
           if { [[ -d "$snapshot/.git" ]] ||
-            git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"; } &&
+            timeout --kill-after=5s 10s git clone --quiet --depth=1 --single-branch \
+              --filter=blob:none --no-checkout "$repository" "$snapshot"; } &&
             { fetch_snapshot_file ||
               timeout --kill-after=5s 30s git -C "$snapshot" checkout --quiet HEAD -- v.c; }; then
             mv -- "$snapshot" vc
+          elif timeout --kill-after=5s 60s git clone --quiet --depth=1 --single-branch "$repository" "$snapshot/full"; then
+            mv -- "$snapshot/full" vc
           else
-            git clone --quiet --depth=1 --single-branch "$repository" vc ||
-              VFLAGS= make -j4 CC=clang latest_vc
+            echo 'The shallow VC checkout failed. Trying the standard checkout.'
+            VFLAGS= timeout --kill-after=5s 60s make -j4 CC=clang latest_vc "VC=$snapshot/standard" || {
+              status=$?
+              echo "The standard VC checkout failed with status $status" >&2
+              exit "$status"
+            }
+            mv -- "$snapshot/standard" vc
           fi
           revision=$(git -C vc rev-parse HEAD)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"

@@ -481,6 +481,8 @@ The snapshot checkout reuses the prepared Git metadata when available. It tries 
 for the Linux snapshot first and verifies the downloaded file against the Git blob. The raw
 download and the single-file Git fallback each have a 30-second deadline. The full shallow
 checkout and normal checkout are available if neither single-file transfer succeeds.
+Retrying the metadata checkout has a 10-second deadline. The full shallow checkout and the
+normal checkout each have a 60-second deadline and install their results only after success.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
 The TCC download and compatibility probe run alongside the bootstrap and instrumented compiler
