@@ -865,7 +865,13 @@ fn test_vup_help_lists_the_flags_without_touching_anything() ! {
 		// Every flag the tool reads is named, which is how `-skip_v_self` and
 		// `-skip_current` stop being invisible.
 		for flag in [
-			'-v', '-prod', '-skills', '-skip_v_self', '-skip_current', '--no-mcp', '--kill-mcp',
+			'-v',
+			'-prod',
+			'-skills',
+			'-skip_v_self',
+			'-skip_current',
+			'--no-mcp',
+			'--kill-mcp',
 			'-h, -help, --help',
 		] {
 			assert result.output.contains(flag), '${help}: ${flag} missing from:\n${result.output}'
