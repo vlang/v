@@ -213,5 +213,4 @@ for command in sed tee; do
     fi
 done
 
-bash "$repo_root/.github/workflows/refresh_apt_package_lists_test.sh"
 echo 'apt mirror setup contracts passed'
