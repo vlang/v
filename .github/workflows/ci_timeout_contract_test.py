@@ -813,10 +813,11 @@ printf '%s\\n' "$@" > prefetch
         require(run.returncode == 0, f"APT cache install failed: {run.stderr}")
         require(list(archives.iterdir()) == [archives / good], "only verified packages can reach APT")
         invocation = run.stdout.splitlines()
+        idle_timeouts = {"Acquire::http::Timeout=15", "Acquire::https::Timeout=15"}
         require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
-                and not any(arg.startswith("Acquire::") for arg in invocation)
+                and {arg for arg in invocation if arg.startswith("Acquire::")} == idle_timeouts
                 and "--no-install-recommends" in invocation and "sqlite3" in invocation,
-                "retry APT with the verified archives and without optional packages")
+                "retry APT with verified archives and short idle timeouts")
         prefetch = root / "prefetch"
         prefetch_args = prefetch.read_text().splitlines()
         require(prefetch_args[:2] == ["--try-regional-download", "--elapsed"] and prefetch_args[2].isdigit()
@@ -834,8 +835,8 @@ printf '%s\\n' "$@" > prefetch
         require(not prefetch.exists(), "a complete archive cache needs no prefetch")
         uncached = subprocess.check_output(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
                                            env=dict(env, CACHE_KEY="", PACKAGES="sqlite3"), text=True)
-        require("--no-install-recommends" in uncached.splitlines() and not prefetch.exists(),
-                "uncached installs also skip optional packages")
+        require({"--no-install-recommends", *idle_timeouts}.issubset(uncached.splitlines()) and not prefetch.exists(),
+                "uncached installs also use short idle timeouts and skip optional packages")
 
         # Try the signed URIs with the parallel APT downloader before the mirror fallback.
         downloader = commands_dir / "apt-helper"

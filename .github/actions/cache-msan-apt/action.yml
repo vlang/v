@@ -135,7 +135,9 @@ runs:
             echo 'The test step will prepare its tool again'
           fi
         fi
-        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
+        # End stalled connections sooner while allowing active downloads to finish.
+        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y \
+          -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "${options[@]}" install $PACKAGES
     - name: Save downloaded packages
       if: steps.plan.outputs.key != '' && steps.restore.outputs.cache-hit != 'true'
       continue-on-error: true

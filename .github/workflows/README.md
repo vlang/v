@@ -450,6 +450,8 @@ prefetch leaves retries to the normal install.
 If a prefetch request times out or fails to connect, the job moves the regional mirror last when
 an alternate is configured and either no archive has finished or two workers have stalled. A
 failed serial prefetch or an expired regional budget also moves the regional mirror last.
+The final install gives idle HTTP and HTTPS connections 15 seconds before APT retries or tries
+another mirror. Active connections can keep downloading.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.
