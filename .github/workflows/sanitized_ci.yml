@@ -595,7 +595,8 @@ jobs:
     env:
       VFLAGS: &msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer
       VJOBS: '2'
-      MSAN_BOOTSTRAP_ARGS: '-j4 local=1 CC=clang BOOTSTRAP_CACHE_WARMUP=0'
+      MSAN_BOOTSTRAP_ARGS: '-j4 local=1 CC=clang --old-file=latest_tcc BOOTSTRAP_CACHE_WARMUP=0'
+      MSAN_BOOTSTRAP_VFLAGS: -cc clang
     steps:
       - name: Look up the MemorySanitizer bootstrap revisions
         id: msan_bootstrap_revisions
@@ -651,12 +652,13 @@ jobs:
           TCC_REVISION: ${{ steps.msan_bootstrap_revisions.outputs.tcc-revision }}
         run: |
           sources=$(git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib \
-            .github/actions/setup-v .github/problem-matchers .github/workflows/prepare_v.sh)
+            .github/problem-matchers .github/workflows/prepare_v.sh)
           clang_version=$(clang --version)
           packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
           fingerprint=$(
             printf '%s\n' "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "${ImageOS:-}" "${ImageVersion:-}" \
-              "$MSAN_BOOTSTRAP_ARGS" "$sources" "$VC_REVISION" "$TCC_REVISION" "$clang_version" "$packages" | sha256sum
+              "$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "$sources" \
+              "$VC_REVISION" "$TCC_REVISION" "$clang_version" "$packages" | sha256sum
           )
           echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
       - name: Restore the MemorySanitizer bootstrap compiler
@@ -707,6 +709,18 @@ jobs:
           fi
           revision=$(git -C vc rev-parse HEAD)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Build V from the snapshot on a cache miss
+        if: steps.msan_bootstrap_cache.outputs.cache-hit != 'true'
+        shell: bash
+        env: &msan_bootstrap_env
+          # TCC is probed independently of the Clang bootstrap.
+          V_CI_REPORT_TCC: '0'
+          V_CI_SOURCE_BUILD: '1'
+          # The second bootstrap compiler builds the instrumented one directly.
+          V_CI_BOOTSTRAP_FALLBACK: '1'
+        run: &msan_bootstrap_build |
+          read -r -a make_args <<< "$MSAN_BOOTSTRAP_ARGS"
+          bash .github/workflows/prepare_v.sh "${make_args[@]}" "VFLAGS=$MSAN_BOOTSTRAP_VFLAGS"
       - name: Wait for bundled TCC before using the bootstrap compiler
         wait: msan_bootstrap_tcc
       - name: Verify the cached MemorySanitizer bootstrap compiler
@@ -730,17 +744,11 @@ jobs:
         shell: bash
         env: *msan_vc_transport
         run: *fetch_msan_bootstrap_vc
-      - uses: ./.github/actions/setup-v
-        if: steps.msan_bootstrap.outputs.ready != 'true'
-        env:
-          # The bundled compiler has already passed the TCC compatibility probe.
-          V_CI_REPORT_TCC: '0'
-        with:
-          # The second bootstrap compiler builds the instrumented one directly.
-          use-prebuilt: 'false'
-          bootstrap-fallback: 'true'
-          make-args: ${{ env.MSAN_BOOTSTRAP_ARGS }}
-          symlink: false
+      - name: Rebuild V after rejecting the cached bootstrap compiler
+        if: steps.msan_bootstrap_cache.outputs.cache-hit == 'true' && steps.msan_bootstrap.outputs.ready != 'true'
+        shell: bash
+        env: *msan_bootstrap_env
+        run: *msan_bootstrap_build
       - name: Stage the MemorySanitizer bootstrap compiler for caching
         if: >-
           steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&

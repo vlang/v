@@ -1700,6 +1700,8 @@ def check_msan_bootstrap_cache(producer):
     partial_clone = 'git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"'
     checkout = script_step(producer, "repository=https://github.com/vlang/vc")
     retry_checkout = command_step(producer, "*fetch_msan_bootstrap_vc")
+    cold_build = "name: Build V from the snapshot on a cache miss"
+    retry_build = "name: Rebuild V after rejecting the cached bootstrap compiler"
     stage = script_step(producer, 'directory="$RUNNER_TEMP/v-msan-bootstrap"')
     verify = script_step(
         producer,
@@ -1713,7 +1715,8 @@ def check_msan_bootstrap_cache(producer):
                                         "steps.msan_bootstrap_revisions.outputs.tcc-revision != ''")
             and field(prepare, "VC_REVISION", 10) == "${{ steps.msan_bootstrap_revisions.outputs.vc-revision }}"
             and field(prepare, "TCC_REVISION", 10) == "${{ steps.msan_bootstrap_revisions.outputs.tcc-revision }}"
-            and '"$sources" "$VC_REVISION" "$TCC_REVISION" "$clang_version" "$packages"' in prepare
+            and '"$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "$sources"' in prepare
+            and '"$VC_REVISION" "$TCC_REVISION" "$clang_version" "$packages"' in prepare
             and "clang --version" in prepare and "dpkg-query -W" in prepare,
             "fingerprint the exact sources and runner toolchain")
     require(field(fetch_tcc, "id", 8) == "msan_bootstrap_tcc"
@@ -1764,11 +1767,11 @@ def check_msan_bootstrap_cache(producer):
     require(field(save, "if", 8) == "steps.msan_bootstrap_stage.outcome == 'success'"
             and producer.index(revisions) < producer.index("uses: actions/checkout@v7") < producer.index(fetch_tcc)
             < producer.index(wait_revisions) < producer.index(prepare) < producer.index(restore)
-            < producer.index(checkout) < producer.index(wait_tcc) < producer.index(verify)
-            < producer.index(retry_checkout)
-            < producer.index("uses: ./.github/actions/setup-v") < producer.index(stage)
+            < producer.index(checkout) < producer.index(cold_build) < producer.index(wait_tcc)
+            < producer.index(verify) < producer.index(retry_checkout) < producer.index(retry_build)
+            < producer.index(stage)
             < producer.index("name: Build V with MemorySanitizer") < producer.index(save),
-            "stage the bootstrap compiler and save it only after it builds the instrumented compiler")
+            "bootstrap cache misses while TCC is fetching and check TCC before reusing cached V")
     require(field(save, "background", 8) == "true"
             and field(save, "timeout-minutes", 8) == "1"
             and field(save, "continue-on-error", 8) == "true"
@@ -1840,14 +1843,26 @@ def check_msan_compiler(workflow):
             "keep both database packages, FreeType and ALSA for the full sanitizer suites")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
-    setup = next(step for step in re.split(r"^      - ", producer, flags=re.M)[1:]
-                 if step.startswith("uses: ./.github/actions/setup-v\n"))
-    require(field(setup, "use-prebuilt", 10) == "'false'"
-            and field(setup, "bootstrap-fallback", 10) == "'true'"
-            and field(setup, "V_CI_REPORT_TCC", 10) == "'0'"
-            and field(setup, "make-args", 10) == "${{ env.MSAN_BOOTSTRAP_ARGS }}"
-            and field(producer, "MSAN_BOOTSTRAP_ARGS", 6) == "'-j4 local=1 CC=clang BOOTSTRAP_CACHE_WARMUP=0'",
-            "bootstrap with Clang and skip the extra report for the already probed TCC")
+    steps = re.split(r"^      - ", producer, flags=re.M)[1:]
+    setup = next(step for step in steps if step.startswith("name: Build V from the snapshot on a cache miss\n"))
+    retry_setup = next(step for step in steps
+                       if step.startswith("name: Rebuild V after rejecting the cached bootstrap compiler\n"))
+    require(field(setup, "V_CI_REPORT_TCC", 10) == "'0'"
+            and field(setup, "V_CI_SOURCE_BUILD", 10) == "'1'"
+            and field(setup, "V_CI_BOOTSTRAP_FALLBACK", 10) == "'1'"
+            and 'bash .github/workflows/prepare_v.sh "${make_args[@]}" "VFLAGS=$MSAN_BOOTSTRAP_VFLAGS"' in setup
+            and field(producer, "MSAN_BOOTSTRAP_ARGS", 6)
+            == "'-j4 local=1 CC=clang --old-file=latest_tcc BOOTSTRAP_CACHE_WARMUP=0'"
+            and field(producer, "MSAN_BOOTSTRAP_VFLAGS", 6) == "-cc clang",
+            "select Clang for both bootstrap stages and probe TCC separately")
+    require(field(setup, "if", 8) == "steps.msan_bootstrap_cache.outputs.cache-hit != 'true'"
+            and field(retry_setup, "if", 8) == ("steps.msan_bootstrap_cache.outputs.cache-hit == 'true' && "
+                                               "steps.msan_bootstrap.outputs.ready != 'true'")
+            and field(setup, "env", 8) == "&msan_bootstrap_env"
+            and field(retry_setup, "env", 8) == "*msan_bootstrap_env"
+            and field(setup, "run", 8) == "&msan_bootstrap_build |"
+            and field(retry_setup, "run", 8) == "*msan_bootstrap_build",
+            "use the same Clang bootstrap settings on a cache miss and after rejecting a cached compiler")
     check_msan_bootstrap_cache(producer)
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],
