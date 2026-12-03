@@ -279,7 +279,7 @@ jobs:
         shell: bash
         env:
           V3CACHE: ${{ runner.temp }}/msan-test-cache
-        run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash .github/workflows/run_with_native_object_cache.sh ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib
+        run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash .github/workflows/run_with_native_object_cache.sh ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib
       - name: Save new native C objects from MemorySanitizer tests
         if: ${{ matrix.name == 'memory-clang' && steps.msan_native_objects.outputs.cache-hit != 'true' && steps.msan_library_tests.outputs.native-objects-changed == 'true' }}
         continue-on-error: true

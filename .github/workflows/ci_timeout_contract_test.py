@@ -395,7 +395,7 @@ def check_sanitizer_shards(workflow):
     msan_condition = "${{ matrix.name == 'memory-clang' }}"
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
     msan_tests = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
-                  ' ./v -cflags -fsanitize=memory -silent test-self -msan-compiler vlib')
+                  ' ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib')
     test_step = command_step(lane, msan_tests)
     require(field(test_step, "if", 8) == msan_condition, "MSan library test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
@@ -764,7 +764,7 @@ def check_msan_native_objects():
         compiler.write_text('''#!/bin/bash
 set -euo pipefail
 [ "$GITHUB_JOB" = sanitize-memory-clang ]
-[ "$*" = '-cflags -fsanitize=memory -silent test-self -msan-compiler vlib' ]
+[ "$*" = '-cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib' ]
 objects="$V3CACHE/v3_thirdparty_objs"
 touch "$objects/request_example.manifest" "$objects/atomic_abc_def.o"
 if [ -n "$NEW_OBJECT" ]; then
@@ -777,7 +777,7 @@ exit "$TEST_EXIT"
         env = dict(os.environ, GITHUB_OUTPUT=str(output), V3CACHE=str(root / "cache"),
                    GITHUB_JOB="sanitize-memory-clang")
         command = ["bash", str(ROOT / NATIVE_OBJECT_WRAPPER), "./v", "-cflags", "-fsanitize=memory",
-                   "-silent", "test-self", "-msan-compiler", "vlib"]
+                   "-ldflags", "-fuse-ld=lld-18", "-silent", "test-self", "-msan-compiler", "vlib"]
         for name, status, changed in (("example_o_abc.o", 0, True), ("", 0, False),
                                       ("example_o_def.o", 1, False)):
             output.write_text("")
