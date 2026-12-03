@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -18,11 +19,9 @@ ISOLATED = ("VFLAGS", "VEXE", "VPROD", "MAKEFLAGS", "MFLAGS")
 MOCK = r'''
 import json
 import os
-from pathlib import Path
-import shutil
 import sys
 
-tool = Path(sys.argv[0]).name
+tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 with open(os.environ["MOCK_LOG"], "a") as log:
     log.write(json.dumps({"tool": tool, "args": args, "cwd": os.getcwd(),
@@ -43,7 +42,21 @@ elif tool == "sw_vers":
     print(os.environ.get("MOCK_MACOS", "15.0"))
 elif tool == "curl":
     sys.exit("Compiler setup must not download a binary")
+elif tool == "tcc.exe":
+    from pathlib import Path
+
+    output = Path(args[args.index("-o") + 1])
+    assert "GC_MALLOC" in output.with_suffix(".c").read_text()
+    assert "thirdparty/tcc/lib/libgc.a" in args
+    libgc = Path("thirdparty/tcc/lib/libgc.a")
+    assert libgc.read_text() == "shared libgc"
+    assert "C_INCLUDE_PATH" not in os.environ and "CPATH" not in os.environ
+    output.write_text("#!/bin/sh\nexit " + os.environ.get("MOCK_TCC_STATUS", "0") + "\n")
+    output.chmod(0o755)
 elif tool == "make":
+    from pathlib import Path
+    import shutil
+
     if "-C" in args:
         project = Path(args[args.index("-C") + 1])
         assert (project / "generated").is_file(), project
@@ -60,7 +73,6 @@ elif tool == "make":
 COMPILER = r'''
 import json
 import os
-from pathlib import Path
 import sys
 
 args = sys.argv[1:]
@@ -69,9 +81,13 @@ with open(os.environ["MOCK_LOG"], "a") as log:
         "args": args, "env": {key: os.environ.get(key) for key in
         ("VFLAGS", "VEXE", "VPROD", "MAKEFLAGS", "MFLAGS")}}) + "\n")
 if "-generate-c-project" in args:
+    from pathlib import Path
+
     assert args[0] == "self" and "-prod" in args, args
     Path(args[args.index("-generate-c-project") + 1], "generated").touch()
 elif args and args[0] == "self":
+    from pathlib import Path
+
     assert "-prod" in args and "-parallel-cc" in args, args
     output = Path(args[args.index("-o") + 1])
     if os.environ.get("MOCK_FAIL_PARALLEL"):
@@ -95,6 +111,11 @@ class PrepareVTests(unittest.TestCase):
         workflows = self.repo / ".github/workflows"
         workflows.mkdir(parents=True)
         shutil.copyfile(ROOT / ".github/workflows/prepare_v.sh", workflows / "prepare_v.sh")
+        matchers = self.repo / ".github/problem-matchers"
+        (matchers / "nested folder").mkdir(parents=True)
+        (matchers / "v.json").write_text("{}\n")
+        (matchers / "nested folder" / "test.json").write_text("{}\n")
+        (matchers / "register_all.vsh").touch()
         build_tools = self.repo / "cmd/tools"
         build_tools.mkdir(parents=True)
         shutil.copyfile(ROOT / "cmd/tools/build_vprod.sh", build_tools / "build_vprod.sh")
@@ -115,7 +136,9 @@ class PrepareVTests(unittest.TestCase):
         temporary_files.mkdir()
         self.env = dict(os.environ)
         for key in list(self.env):
-            if key.startswith(("V_CI_", "MOCK_")) or key in (*ISOLATED, "TERMUX_VERSION", "PREFIX"):
+            if key.startswith(("V_CI_", "MOCK_")) or key in (
+                *ISOLATED, "TERMUX_VERSION", "PREFIX", "GITHUB_JOB"
+            ):
                 self.env.pop(key)
         self.env.update({
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
@@ -137,7 +160,8 @@ class PrepareVTests(unittest.TestCase):
         })
 
     def executable(self, path, source):
-        path.write_text("#!" + sys.executable + "\n" + source)
+        # The stand-ins only use the standard library and run many times per case.
+        path.write_text("#!" + sys.executable + " -S\n" + source)
         path.chmod(0o755)
 
     def run_prepare(self, *args, **env):
@@ -217,23 +241,40 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual(self.events("curl"), [])
 
     def test_verified_artifact_reuses_compiler_and_provisions_dependencies(self):
-        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()))
+        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()), GITHUB_JOB="sanitize-memory-clang")
         self.assert_success(result)
         self.assertEqual(self.events("curl"), [])
         self.assertEqual([event["args"] for event in self.events("make")], [
             ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
             ["-j4", "cache-basic-modules"],
         ])
-        compiler_args = [event["args"] for event in self.events("compiler")]
-        self.assertFalse(any("self" in args for args in compiler_args))
-        self.assertIn(["-gc", "none", "run", "cmd/tools/detect_tcc.v"], compiler_args)
-        self.assertIn(["-gc", "none", "run", ".github/problem-matchers/register_all.vsh"], compiler_args)
+        self.assertEqual([event["args"] for event in self.events("compiler")], [
+            ["-version"],
+            ["-gc", "none", "run", "cmd/tools/detect_tcc.v"],
+        ])
+        matchers = self.repo.resolve() / ".github/problem-matchers"
+        self.assertEqual(
+            [line for line in result.stdout.splitlines() if line.startswith("::add-matcher::")],
+            [
+                f"::add-matcher::{matchers / 'nested folder/test.json'}",
+                f"::add-matcher::{matchers / 'v.json'}",
+            ],
+        )
 
     def test_prebuilt_tcc_only_installs_compiler_and_tcc(self):
         (self.repo / "v").unlink()
         result = self.run_prepare("-j2", V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_TCC_ONLY="1")
         self.assert_success(result)
         self.assertEqual([event["args"] for event in self.events("make")], [["-j2", "latest_tcc"]])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+
+    def test_prebuilt_compiler_only_skips_dependency_setup(self):
+        (self.repo / "v").unlink()
+        result = self.run_prepare(
+            V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_COMPILER_ONLY="1"
+        )
+        self.assert_success(result)
+        self.assertEqual(self.events("make"), [])
         self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
 
     def test_prebuilt_can_skip_cache_warmup_and_keep_test_setup(self):
@@ -245,8 +286,49 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual([event["args"] for event in self.events("compiler")], [
             ["-version"],
             ["-gc", "none", "run", "cmd/tools/detect_tcc.v"],
-            ["-gc", "none", "run", ".github/problem-matchers/register_all.vsh"],
         ])
+        self.assertNotIn("::add-matcher::", result.stdout)
+
+    def test_msan_prebuilt_setup_retains_tcc_and_problem_matchers(self):
+        result = self.run_prepare(
+            V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_CACHE_WARMUP="0",
+            V_CI_REPORT_TCC="0", VFLAGS="-cc clang -gc none", GITHUB_JOB="sanitize-memory-clang",
+            V_CI_PREBUILT_BOOTSTRAP_SOURCES="0",
+        )
+        self.assert_success(result)
+        self.assertEqual([event["args"] for event in self.events("make")], [
+            ["-j4", "latest_tcc"],
+        ])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+        self.assertIn(f"::add-matcher::{self.repo.resolve()}/.github/problem-matchers/v.json", result.stdout)
+
+    def test_shared_tcc_is_verified_and_checked_on_the_consumer(self):
+        installed = self.repo / "thirdparty/tcc"
+        installed.parent.mkdir()
+        fixture = self.base / "tcc"
+        (fixture / "lib").mkdir(parents=True)
+        (fixture / "lib/libgc.a").write_text("shared libgc")
+        self.executable(fixture / "tcc.exe", MOCK)
+        shared = self.base / "workflow tcc artifact"
+        shared.mkdir()
+        archive = shared / "tcc.tar"
+        with tarfile.open(archive, "w") as tar:
+            tar.add(fixture, arcname="tcc")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        for checksum, probe_status, reused in (("0" * 64, "0", False), (digest, "7", False), (digest, "0", True)):
+            with self.subTest(checksum=checksum, probe_status=probe_status):
+                self.log.write_text("")
+                (shared / "tcc.tar.sha256").write_text(f"{checksum}  tcc.tar\n")
+                result = self.run_prepare(
+                    "-j2", V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_TCC=str(shared),
+                    V_CI_PREBUILT_BOOTSTRAP_SOURCES="0", V_CI_PREBUILT_CACHE_WARMUP="0",
+                    V_CI_REPORT_TCC="0", MOCK_TCC_STATUS=probe_status,
+                )
+                self.assert_success(result)
+                self.assertEqual(bool(self.events("make")), not reused)
+                self.assertEqual(installed.is_dir(), reused)
+                self.assertEqual(list(installed.parent.glob(".v-ci-tcc.*")), [])
+                self.assertEqual(len(self.events("tcc.exe")), int(checksum == digest))
 
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
@@ -269,11 +351,16 @@ class PrepareVTests(unittest.TestCase):
 
     def test_bootstrap_fallback_uses_two_stages_without_test_flags(self):
         (self.repo / "v").unlink()
-        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", V_CI_BOOTSTRAP_FALLBACK="1")
+        result = self.run_prepare(
+            "-j4", "BOOTSTRAP_CACHE_WARMUP=0",
+            V_CI_SOURCE_BUILD="1", V_CI_BOOTSTRAP_FALLBACK="1", V_CI_PREBUILT_COMPILER_ONLY="1",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.repo / "v").read_bytes(), self.original)
         builds = self.events("make")
-        self.assertEqual([event["args"] for event in builds], [["-j2", "BOOTSTRAP_STAGES=2"]])
+        self.assertEqual([event["args"] for event in builds], [
+            ["-j4", "BOOTSTRAP_CACHE_WARMUP=0", "BOOTSTRAP_STAGES=2"],
+        ])
         self.assertEqual(builds[0]["env"]["VFLAGS"], "")
         self.assertEqual(self.events("compiler"), [])
 
@@ -455,7 +542,8 @@ class PrepareVTests(unittest.TestCase):
     def test_empty_checkout_bootstraps_before_optimized_build(self):
         (self.repo / "v").unlink()
         result = self.run_prepare(
-            "-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1", V_CI_PREBUILT_CACHE_WARMUP="0"
+            "-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1", V_CI_PREBUILT_CACHE_WARMUP="0",
+            V_CI_PREBUILT_BOOTSTRAP_SOURCES="0",
         )
         self.assert_success(result)
         self.assert_optimized_source_build()

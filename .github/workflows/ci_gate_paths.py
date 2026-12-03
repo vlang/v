@@ -9,6 +9,7 @@ intervening pushes whose gates did not succeed.
 No external Python packages are required.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -221,28 +222,47 @@ def is_ancestor(commit, after):
 
 def tested_base(api, after, run_id, lane, ancestor=is_ancestor):
     """Return the head of the newest finished run in the lane that started its suites."""
-    runs = api.get(
-        f"actions/workflows/{LANE_WORKFLOWS[lane].name}/runs"
-        f"?branch=master&event=push&status=completed&per_page={MAX_RUNS}"
-    ).get("workflow_runs")
-    if not isinstance(runs, list):
-        raise ValueError("invalid workflow run listing")
-    for run in runs:
-        sha = run.get("head_sha")
-        if (run.get("id") == run_id or run.get("conclusion") not in FINISHED
-                or not isinstance(sha, str) or sha == after or not ancestor(sha, after)):
-            continue
-        artifacts = api.get(
-            f"actions/runs/{run['id']}/artifacts?name={TESTED_MARK}"
-        ).get("artifacts")
-        if any(a.get("name") == TESTED_MARK and not a.get("expired")
-               for a in artifacts or []):
-            print(f"Selecting suites from changes since run {run['id']} at {sha}",
-                  file=sys.stderr)
-            return sha
-    print(f"No finished run among the newest {MAX_RUNS} marked its suites as started",
-          file=sys.stderr)
-    return None
+    def list_runs(status):
+        runs = api.get(
+            f"actions/workflows/{LANE_WORKFLOWS[lane].name}/runs"
+            f"?branch=master&event=push&status={status}&per_page={MAX_RUNS}"
+        ).get("workflow_runs")
+        if not isinstance(runs, list):
+            raise ValueError("invalid workflow run listing")
+        return runs
+
+    checked = set()
+
+    def find_marked(runs):
+        for run in runs:
+            sha = run.get("head_sha")
+            candidate_id = run["id"]
+            if (candidate_id == run_id or candidate_id in checked or run.get("conclusion") not in FINISHED
+                    or not isinstance(sha, str) or sha == after or not ancestor(sha, after)):
+                continue
+            checked.add(candidate_id)
+            artifacts = api.get(
+                f"actions/runs/{candidate_id}/artifacts?name={TESTED_MARK}"
+            ).get("artifacts")
+            if any(a.get("name") == TESTED_MARK and not a.get("expired")
+                   for a in artifacts or []):
+                print(f"Selecting suites from changes since run {candidate_id} at {sha}", file=sys.stderr)
+                return sha
+        return None
+
+    completed = list_runs("completed")
+    base = find_marked(completed)
+    if base is None and len(completed) == MAX_RUNS:
+        # A full page of cancelled runs can hide a recent baseline.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            successful = pool.submit(list_runs, "success")
+            failed = pool.submit(list_runs, "failure")
+            finished = successful.result() + failed.result()
+        finished.sort(key=lambda run: run["run_number"], reverse=True)
+        base = find_marked(finished[:MAX_RUNS])
+    if base is None:
+        print("No recent finished run marked its suites as started", file=sys.stderr)
+    return base
 
 
 def main_base(after, lane):

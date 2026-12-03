@@ -5,36 +5,68 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
-# The containers of some jobs run as root and have no sudo.
-as_root() {
-    if command -v sudo >/dev/null 2>&1; then
-        sudo "$@"
-    else
-        "$@"
-    fi
-}
+try_regional=false
+if [ "${1:-}" = --try-regional ]; then
+    try_regional=true
+    shift
+fi
+apt_update=(apt-get update -q "$@")
+# Some CI containers already run as root.
+if command -v sudo >/dev/null 2>&1; then
+    apt_update=(sudo "${apt_update[@]}")
+fi
 
-# A successful DNS lookup does not imply that the HTTPS archive is reachable.
-# Use the existing signed Ubuntu fallback mirror for the last attempt only
-# when a canonical archive actually reports a transport failure.
-for attempt in 1 2 3; do
-    if as_root apt-get update -q "$@" 2>&1 | tee "$log"; then
-        exit 0
-    fi
-    echo "apt-get update failed (attempt $attempt)" >&2
-    if [ "$attempt" -eq 2 ] && awk '
+# APT already retries individual requests. Switch mirrors before retrying an
+# update that still reports a transport failure.
+archive_transport_failure() {
+    awk -v url_pattern="$1" -v include_ignored="${2:-false}" '
+        /^Ign:[0-9]+ / && include_ignored == "true" && $0 ~ url_pattern {
+            tried[substr($1, 5)] = 1
+        }
         /^Err:[0-9]+ / {
-            ubuntu = ($0 ~ /https?:\/\/(archive|security)\.ubuntu\.com\/ubuntu([ /]|$)/)
+            archive = ($0 ~ url_pattern || substr($1, 5) in tried)
             next
         }
-        ubuntu && /^[[:space:]]+.*(Could not wait for server fd|Could not connect to|Unable to connect to|Connection failed|[Cc]onnection timed out)/ { failed = 1 }
-        !/^[[:space:]]/ { ubuntu = 0 }
+        archive && /^[[:space:]]+.*(Could not wait for server fd|Could not connect to|Unable to connect to|Connection failed|[Cc]onnection timed out)/ { failed = 1 }
+        !/^[[:space:]]/ { archive = 0 }
         END { exit !failed }
-    ' "$log"; then
-        bash "$script_dir/disable_azure_mirror.sh" --fallback
+    ' "$log"
+}
+
+fallback_used=false
+for attempt in 1 2 3; do
+    update=("${apt_update[@]}")
+    if "$try_regional" && [ "$attempt" -eq 1 ]; then
+        update=(bash "$script_dir/disable_azure_mirror.sh" --try-regional-update "${update[@]}")
+    fi
+    if "${update[@]}" 2>&1 | tee "$log"; then
+        exit 0
+    else
+        status=${PIPESTATUS[0]}
+    fi
+    echo "apt-get update failed (attempt $attempt)" >&2
+    if "$try_regional" && [ "$attempt" -eq 1 ] &&
+       { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; }; then
+        # Retry immediately after the bounded regional attempt.
+        continue
     fi
     if [ "$attempt" -lt 3 ]; then
-        sleep $((attempt * 10))
+        changed_mirrors=false
+        # APT can report the final error under a different mirror for the same request.
+        if "$try_regional" &&
+           archive_transport_failure 'https?://[^ /]+[.]ec2[.]archive[.]ubuntu[.]com/ubuntu([ /]|$)' true &&
+           bash "$script_dir/disable_azure_mirror.sh" --defer-regional; then
+            changed_mirrors=true
+        fi
+        if ! "$fallback_used" &&
+           archive_transport_failure 'https?://(archive|security)[.]ubuntu[.]com/ubuntu([ /]|$)'; then
+            bash "$script_dir/disable_azure_mirror.sh" --fallback
+            fallback_used=true
+            changed_mirrors=true
+        fi
+        if ! "$changed_mirrors"; then
+            sleep $((attempt * 10))
+        fi
     fi
 done
 exit 1

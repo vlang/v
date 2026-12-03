@@ -52,15 +52,11 @@ jobs:
         with:
           persist-credentials: false
           ref: master
-      - name: Check whether master is still at the commit of the run
-        id: tip
-        run: echo "same=$(test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && echo true || echo false)" >> "$GITHUB_OUTPUT"
       # The only job of CI master that can build V: when master is ahead of the run's commit,
-      # no job of the run built a compiler of the commit that it publishes.
+      # no job of the run built a compiler of the commit that it publishes, and the action builds it.
       - name: Build V
         uses: ./.github/actions/setup-v
         with:
-          use-prebuilt: ${{ steps.tip.outputs.same }}
           symlink: false
       - name: Regenerate v.c and v_win.c
         run: |

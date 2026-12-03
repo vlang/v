@@ -62,7 +62,7 @@ const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
 const test_unit_compiler_build_weight = 150
 
 // test_file_weight estimates a source file's scheduling cost relative to a small test.
-fn test_file_weight(source string) int {
+pub fn test_file_weight(source string) int {
 	if source.contains('-prod') && '-prod' in test_file_vflags(source).fields() {
 		return test_unit_prod_weight
 	}

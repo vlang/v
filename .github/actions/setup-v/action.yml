@@ -118,7 +118,10 @@ runs:
           if [ -z "$COMPILER_PLATFORM" ]; then
             reason="this runner ($(uname -sm)) has no platform with a prebuilt compiler"
           elif [ "$COMPILER_SHA" != "$RUN_SHA" ]; then
-            reason="the checkout is at $COMPILER_SHA, not at the commit of the run, $RUN_SHA"
+            # A job that checks out another commit, as the VC deploy job does with master's tip,
+            # gets no compiler of it from the run. That job, or an older run's version of it, which
+            # uses this action from the commit it checked out, builds one.
+            echo "The checkout is at $COMPILER_SHA, not at the commit of the run, $RUN_SHA: building its compiler"
           elif [ "$DOWNLOAD_OUTCOME" != success ]; then
             reason="there is no artifact vprod-$COMPILER_PLATFORM-$RUN_SHA: did the job that builds it fail, or does this job not wait for it?"
           fi
