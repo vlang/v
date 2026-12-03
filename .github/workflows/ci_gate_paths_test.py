@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Focused regression checks for CI push path selectors and gated callers."""
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 import ci_gate_paths as gate
 
@@ -105,6 +109,57 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("fetch-depth: 0\n", checkout[1])
         self.assertIn("sparse-checkout: |\n            .github\n            cmd/tools\n", checkout[1])
 
+    def test_preflight_publishes_selection_only_after_all_checks(self):
+        preflight = self.caller_jobs()["preflight"]
+        step = preflight.split("      - name: Check preflight and select suites\n", 1)[1]
+        run = re.search(r"^        run: \|\n((?:^          [^\n]*\n)+)", step, re.M)
+        self.assertIsNotNone(run)
+        script = textwrap.dedent(run[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            python = root / "python3"
+            python.write_text(r'''#!/bin/bash
+set -eu
+name=${1##*/}
+name=${name%.py}
+if [ "$name" = ci_gate_paths ]; then
+    test "$GH_TOKEN" = fixture-token
+    test "$2" = master
+    test "$GITHUB_OUTPUT" != "$PUBLISHED_OUTPUT"
+    printf 'sanitized_ci=true\n' >> "$GITHUB_OUTPUT"
+    touch selector-started
+else
+    test -z "${GH_TOKEN+x}${GITHUB_OUTPUT+x}"
+    for _ in {1..100}; do
+        [ -f selector-started ] && break
+        sleep 0.05
+    done
+    test -f selector-started
+    test ! -s "$PUBLISHED_OUTPUT"
+fi
+touch "$name.done"
+test "$name" != "$FAILED_COMMAND"
+''')
+            python.chmod(0o755)
+            output = root / "outputs"
+            marker = root / "selector-started"
+            names = ("ci_gate_paths_test", "prepare_v_test", "build_msan_freetype_test",
+                     "cleanup_vprod_test", "ci_gate_paths")
+            for failure in ("", "prepare_v_test", "ci_gate_paths"):
+                with self.subTest(failed_command=failure):
+                    marker.unlink(missing_ok=True)
+                    for name in names:
+                        (root / f"{name}.done").unlink(missing_ok=True)
+                    output.write_text("")
+                    env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                               GITHUB_OUTPUT=str(output), PUBLISHED_OUTPUT=str(output),
+                               GH_TOKEN="fixture-token", FAILED_COMMAND=failure)
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
+                                            env=env, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, int(bool(failure)), result.stderr + result.stdout)
+                    self.assertTrue(all((root / f"{name}.done").is_file() for name in names))
+                    self.assertEqual(output.read_text(), "" if failure else "sanitized_ci=true\n")
+
     def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
         jobs = self.caller_jobs()
         linux, windows = jobs["sanitized_ci"], jobs["sanitized_ci_windows"]
@@ -121,11 +176,16 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn("needs.preflight.outputs.sanitized_ci == 'true'", job)
 
     def test_memory_sanitizer_helpers_select_sanitizers(self):
-        for name in ("run_with_native_object_cache.sh", "msan_build_examples.py"):
-            with self.subTest(helper=name):
-                self.assertTrue(gate.should_run(
-                    [f".github/workflows/{name}"], self.entries["sanitized_ci.yml"]
-                ))
+        for path in (
+            ".github/actions/cache-msan-apt/action.yml",
+            ".github/workflows/disable_azure_mirror.sh",
+            ".github/workflows/msan_build_examples.py",
+            ".github/workflows/prepare_msan_compiler.sh",
+            ".github/workflows/refresh_apt_package_lists.sh",
+            ".github/workflows/run_with_native_object_cache.sh",
+        ):
+            with self.subTest(helper=path):
+                self.assertTrue(gate.should_run([path], self.entries["sanitized_ci.yml"]))
 
     def test_master_lanes_have_independent_bounded_queues(self):
         linux = gate.CALLER.read_text(encoding="utf-8")
@@ -206,8 +266,13 @@ class GatePathsTests(unittest.TestCase):
         self.assertIsNone(self.dependencies(job))
         steps = re.split(r"(?m)^      - ", job)[1:]
         self.assertEqual(steps[0].count("if: ${{ !inputs.portability }}"), 1)
+        upload_tcc = next(step for step in steps if step.startswith("name: Share the bundled Linux TCC\n"))
+        self.assertIn("if: inputs.portability && steps.bundled_tcc.outputs.ready == 'true'", upload_tcc)
+        self.assertIn("name: vprod-tcc-linux-x64-${{ github.sha }}", upload_tcc)
+        self.assertIn("continue-on-error: true", upload_tcc)
         for step in steps[1:]:
-            self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
+            if step != upload_tcc:
+                self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
         # VC waits for it and reports its own result if it fails.
         condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
         self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)
@@ -356,15 +421,17 @@ class GatePathsTests(unittest.TestCase):
         self.assertFalse(gate.should_run([], self.entries["linux_ci.yml"]))
 
     class FakeAPI:
-        def __init__(self, runs, marked):
+        def __init__(self, runs, marked, filtered=None):
             self.runs = runs
             self.marked = marked
+            self.filtered = filtered or {}
             self.paths = []
 
         def get(self, path):
             self.paths.append(path)
             if path.startswith("actions/workflows/"):
-                return {"workflow_runs": self.runs}
+                status = re.search(r"[?&]status=([^&]+)", path)[1]
+                return {"workflow_runs": self.runs if status == "completed" else self.filtered[status]}
             run_id = int(path.split("/")[2])
             names = [gate.TESTED_MARK] if run_id in self.marked else []
             return {"artifacts": [{"name": name, "expired": False} for name in names]}
@@ -397,6 +464,23 @@ class GatePathsTests(unittest.TestCase):
         api = self.FakeAPI(runs, marked={10, 4, 3})
         ancestor = lambda commit, after: commit != "rewritten"
         self.assertIsNone(gate.tested_base(api, "after", 10, "master", ancestor))
+        self.assertEqual(len(api.paths), 1)
+
+    def test_base_looks_past_a_full_page_of_cancellations(self):
+        unmarked = {"id": 100, "head_sha": "c100", "conclusion": "success", "run_number": 100}
+        completed = [unmarked] + [
+            {"id": n, "head_sha": f"c{n}", "conclusion": "cancelled", "run_number": n}
+            for n in range(99, 100 - gate.MAX_RUNS, -1)
+        ]
+        filtered = {
+            "success": [unmarked, {"id": 8, "head_sha": "c8", "conclusion": "success", "run_number": 8}],
+            "failure": [{"id": 9, "head_sha": "c9", "conclusion": "failure", "run_number": 9}],
+        }
+        api = self.FakeAPI(completed, marked={8, 9}, filtered=filtered)
+        self.assertEqual(gate.tested_base(api, "after", 101, "portability", lambda c, a: True), "c9")
+        self.assertEqual(api.paths.count("actions/runs/100/artifacts?name=ci-tested-commit"), 1)
+        self.assertEqual(api.paths[-1], "actions/runs/9/artifacts?name=ci-tested-commit")
+        self.assertEqual(len(api.paths), 5)
 
     def test_failure_to_compute_diff_runs_all(self):
         self.assertTrue(all(gate.should_run(None, e) for e in self.entries.values()))

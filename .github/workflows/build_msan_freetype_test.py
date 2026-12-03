@@ -1,25 +1,60 @@
 #!/usr/bin/env python3
-"""Exercise FreeType download retries and checksum enforcement without building."""
+"""Check MemorySanitizer source archive downloads without building the libraries."""
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 import threading
 import unittest
 
 
-class FreeTypeDownloadTests(unittest.TestCase):
-    def download(self, failures=0, corrupt=False, cached=None):
-        payload = b"FreeType download fixture"
+class MemorySanitizerSourceDownloadTests(unittest.TestCase):
+    def download(self, failures=0, corrupt=False, cached=None, library="freetype", stalled=False,
+                 resume_behavior=None):
+        urls = {
+            "libpq": "https://ftp.postgresql.org/pub/source/",
+            "sqlite": "https://www.sqlite.org/2026/",
+            "freetype": "https://download.savannah.gnu.org/releases/freetype/",
+        }
+        payload = b"MemorySanitizer source archive fixture"
+        prefix_size = 12
         requests = []
+        release = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                requests.append(self.path)
+                offset = self.headers.get("Range")
+                requests.append(offset)
+                if stalled:
+                    release.wait(6)
+                    return
                 if len(requests) <= failures:
                     self.close_connection = True
+                    return
+                if resume_behavior and len(requests) == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    prefix = payload[:prefix_size]
+                    self.wfile.write(b"!" + prefix[1:] if resume_behavior == "corrupt-prefix" else prefix)
+                    self.close_connection = True
+                    return
+                if offset and resume_behavior == "reject-range":
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(payload)}")
+                    self.end_headers()
+                    return
+                if offset and resume_behavior != "ignore-range":
+                    start = int(offset.removeprefix("bytes=").split("-")[0])
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                    self.send_header("Content-Length", str(len(payload) - start))
+                    self.end_headers()
+                    self.wfile.write(payload[start:])
                     return
                 self.send_response(200)
                 self.end_headers()
@@ -29,37 +64,55 @@ class FreeTypeDownloadTests(unittest.TestCase):
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         try:
-            source = Path(__file__).with_name("build_msan_freetype.sh").read_text()
+            source = Path(__file__).with_name(f"build_msan_{library}.sh").read_text()
             # Execute the real download/checksum stage with a local fixture.
-            source = source.split('\ntar -xJf ', 1)[0]
-            source = source.replace(
-                "12991c4e55c506dd7f9b765933e62fd2be2e06d421505d7950a132e4f1bb484d",
-                hashlib.sha256(payload).hexdigest(),
-            ).replace(
-                "https://download.savannah.gnu.org/releases/freetype/",
-                f"http://127.0.0.1:{server.server_port}/",
-            )
+            source = source.split("\ntar -x", 1)[0]
+            source = re.sub(r"^checksum=[0-9a-f]{64}$", f"checksum={hashlib.sha256(payload).hexdigest()}",
+                            source, flags=re.M)
+            source = source.replace(urls[library], f"http://127.0.0.1:{server.server_port}/")
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                recipe = root / "build_msan_freetype.sh"
+                recipe = root / f"build_msan_{library}.sh"
                 recipe.write_text(source)
                 helper = Path(__file__).with_name("fetch_msan_source.sh")
                 (root / helper.name).write_bytes(helper.read_bytes())
                 cache = root / "archives"
-                archive = cache / "freetype"
+                archive = cache / library
                 if cached is not None:
                     cache.mkdir()
                     archive.write_bytes(cached)
+                # Keep checking the retry delays without waiting for each one.
+                delays = root / "retry_delays"
+                delays.touch()
+                sleep = root / "sleep"
+                sleep.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$RETRY_DELAYS"\n')
+                sleep.chmod(0o755)
+                env = dict(os.environ, MSAN_SOURCE_CACHE=str(cache), RETRY_DELAYS=str(delays),
+                           PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+                if stalled:
+                    # Shorten the deadline while exercising the real timeout and a stalled transfer.
+                    timeout = root / "timeout"
+                    timeout.write_text(
+                        '#!/bin/sh\n'
+                        '[ "$1" = --kill-after=5s ] && [ "$2" = 3m ] || exit 90\n'
+                        'shift 2\nexec "$REAL_TIMEOUT" --kill-after=1s 2s "$@"\n'
+                    )
+                    timeout.chmod(0o755)
+                    system_timeout = shutil.which("timeout")
+                    self.assertIsNotNone(system_timeout)
+                    env["REAL_TIMEOUT"] = system_timeout
                 result = subprocess.run(
                     ["bash", str(recipe), directory],
-                    env=dict(os.environ, MSAN_SOURCE_CACHE=str(cache)),
+                    env=env,
                     capture_output=True, text=True, timeout=30,
                 )
+                self.assertEqual(delays.read_text().splitlines(), ["1"] * max(0, len(requests) - 1))
                 return result, requests, archive.read_bytes() if archive.is_file() else None
         finally:
+            release.set()
             server.shutdown()
             server.server_close()
             thread.join()
@@ -69,7 +122,35 @@ class FreeTypeDownloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(requests), 3)
         self.assertIn(": OK", result.stdout)
-        self.assertEqual(archived, b"FreeType download fixture")
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_sqlite_and_libpq_retry_empty_replies(self):
+        for library in ("sqlite", "libpq"):
+            with self.subTest(library=library):
+                result, requests, archived = self.download(failures=1, library=library)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_stalled_download_reaches_deadline(self):
+        result, requests, archived = self.download(library="libpq", stalled=True)
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertEqual(len(requests), 1)
+        self.assertIsNone(archived)
+
+    def test_interrupted_download_resumes(self):
+        result, requests, archived = self.download(library="libpq", resume_behavior="resume")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [None, "bytes=12-"])
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_unsuccessful_resume_restarts_the_download(self):
+        for behavior in ("ignore-range", "reject-range", "corrupt-prefix"):
+            with self.subTest(behavior=behavior):
+                result, requests, archived = self.download(resume_behavior=behavior)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(requests, [None, "bytes=12-", None])
+                self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
     def test_persistent_failure_is_reported(self):
         result, requests, archived = self.download(failures=10)
@@ -86,7 +167,7 @@ class FreeTypeDownloadTests(unittest.TestCase):
         self.assertIsNone(archived)
 
     def test_matching_archive_skips_the_download(self):
-        payload = b"FreeType download fixture"
+        payload = b"MemorySanitizer source archive fixture"
         result, requests, archived = self.download(cached=payload)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(requests, [])
@@ -97,7 +178,7 @@ class FreeTypeDownloadTests(unittest.TestCase):
         result, requests, archived = self.download(cached=b"stale source")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(requests), 1)
-        self.assertEqual(archived, b"FreeType download fixture")
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
 
 if __name__ == "__main__":
