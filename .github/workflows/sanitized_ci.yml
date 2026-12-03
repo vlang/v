@@ -680,8 +680,25 @@ jobs:
           repository=https://github.com/vlang/vc
           snapshot=$(mktemp -d .vc-snapshot.XXXXXX)
           trap 'rm -rf -- "$snapshot"' EXIT
+
+          fetch_snapshot_file() {
+            local commit blob downloaded
+            commit=$(git -C "$snapshot" rev-parse --verify HEAD) || return
+            blob=$(git -C "$snapshot" rev-parse --verify 'HEAD:v.c') || return
+            echo "Fetching v.c for VC commit $commit from the raw endpoint"
+            curl -q --fail --silent --show-error --location --compressed --proto '=https' --proto-redir '=https' \
+              --connect-timeout 10 --max-time 60 --speed-limit 1 --speed-time 15 \
+              --output "$snapshot/v.c" "https://raw.githubusercontent.com/vlang/vc/$commit/v.c" || return
+            downloaded=$(git -C "$snapshot" hash-object -w --no-filters v.c) || return
+            if [[ "$downloaded" != "$blob" ]]; then
+              echo 'Downloaded v.c does not match the VC commit' >&2
+              return 1
+            fi
+            git -C "$snapshot" reset --quiet HEAD -- v.c
+          }
+
           if git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
-            git -C "$snapshot" checkout --quiet HEAD -- v.c; then
+            { git -C "$snapshot" checkout --quiet HEAD -- v.c || fetch_snapshot_file; }; then
             mv -- "$snapshot" vc
           else
             git clone --quiet --depth=1 --single-branch "$repository" vc ||

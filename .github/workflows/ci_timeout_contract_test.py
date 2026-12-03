@@ -1611,6 +1611,71 @@ def check_test_compilers():
         require(os.access(runner / "v-test-compilers/shared-v3", os.X_OK), "the test compilers must be executable")
 
 
+def check_msan_bootstrap_snapshot(step):
+    script = textwrap.dedent(step.split("        run: &fetch_msan_bootstrap_vc |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan snapshot ") as directory:
+        root = Path(directory)
+        source, commands = root / "source", root / "bin"
+        source.mkdir()
+        commands.mkdir()
+        git = shutil.which("git")
+        require(git is not None, "the snapshot check needs Git")
+        contents = b"verified snapshot\n"
+        (source / "v.c").write_bytes(contents)
+        (source / "v_win.c").write_bytes(b"Windows snapshot\n")
+        subprocess.run([git, "init", "--quiet", str(source)], check=True)
+        subprocess.run([git, "-C", str(source), "add", "v.c", "v_win.c"], check=True)
+        subprocess.run([git, "-C", str(source), "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture"], check=True)
+        revision = subprocess.check_output([git, "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+        (commands / "git").write_text(r'''#!/bin/bash
+set -eu
+if [ "$1" = clone ]; then
+  if [[ " $* " == *" --no-checkout "* ]]; then
+    exec "$GIT_BIN" clone --quiet --no-checkout "$VC_SOURCE" "${!#}"
+  fi
+  exec "$GIT_BIN" clone --quiet "$VC_SOURCE" "${!#}"
+fi
+if [ "$1" = -C ] && [ "$3" = checkout ] && [ "$VC_MODE" != git ]; then
+  exit 1
+fi
+exec "$GIT_BIN" "$@"
+''')
+        (commands / "curl").write_text(r'''#!/bin/bash
+set -eu
+test "${!#}" = "https://raw.githubusercontent.com/vlang/vc/$VC_REVISION/v.c"
+test "${@: -3:1}" = --output
+touch raw-requested
+if [ "$VC_MODE" = unavailable ]; then
+  exit 22
+fi
+if [ "$VC_MODE" = corrupt ]; then
+  printf 'corrupt snapshot\n' > "${@: -2:1}"
+else
+  cp "$VC_SOURCE/v.c" "${@: -2:1}"
+fi
+''')
+        for tool in commands.iterdir():
+            tool.chmod(0o755)
+        for mode in ("git", "raw", "corrupt", "unavailable"):
+            workspace = root / mode
+            workspace.mkdir()
+            output = workspace / "output"
+            env = dict(os.environ, PATH=f"{commands}{os.pathsep}{os.environ['PATH']}", GIT_BIN=git,
+                       VC_SOURCE=str(source), VC_MODE=mode, VC_REVISION=revision, GITHUB_OUTPUT=str(output))
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=workspace, env=env,
+                                    capture_output=True, text=True, check=True)
+            require(output.read_text() == f"revision={revision}\n"
+                    and (workspace / "vc/v.c").read_bytes() == contents
+                    and (workspace / "raw-requested").exists() == (mode != "git")
+                    and (workspace / "vc/v_win.c").exists() == (mode in ("corrupt", "unavailable"))
+                    and ("does not match the VC commit" in result.stderr) == (mode == "corrupt"),
+                    f"use the raw snapshot only after Git fails and reject wrong contents ({mode})")
+            require(not subprocess.check_output(
+                [git, "-C", str(workspace / "vc"), "status", "--porcelain", "--", "v.c"], text=True
+            ), f"leave the verified snapshot in the Git index ({mode})")
+
+
 def check_msan_bootstrap_cache(producer):
     fetch_tcc = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc")
     vc_lookup = "lookup_revision https://github.com/vlang/vc HEAD"
@@ -1671,12 +1736,14 @@ def check_msan_bootstrap_cache(producer):
                                                    "steps.msan_bootstrap.outputs.ready != 'true'")
             and field(checkout, "GIT_HTTP_LOW_SPEED_LIMIT", 10) == "'1'"
             and field(checkout, "GIT_HTTP_LOW_SPEED_TIME", 10) == "'15'"
-            and checkout.index(partial_clone) < checkout.index('git -C "$snapshot" checkout --quiet HEAD -- v.c')
+            and checkout.index(partial_clone) < checkout.index(
+                'git -C "$snapshot" checkout --quiet HEAD -- v.c || fetch_snapshot_file')
             < checkout.index('mv -- "$snapshot" vc')
             < checkout.index('git clone --quiet --depth=1 --single-branch "$repository" vc ||')
             < checkout.index("VFLAGS= make -j4 CC=clang latest_vc")
             < checkout.index("git -C vc rev-parse HEAD") < checkout.index('echo "revision=$revision"'),
-            "fetch the Linux snapshot and let the full checkout fallback recover from stalled transfers")
+            "fetch the verified Linux snapshot before trying the full checkout fallback")
+    check_msan_bootstrap_snapshot(checkout)
     require("steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&" in stage
             and "steps.msan_bootstrap_revisions.outputs.vc-revision != '' &&" in stage
             and "steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_revisions.outputs.vc-revision" in stage
