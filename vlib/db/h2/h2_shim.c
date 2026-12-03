@@ -269,13 +269,16 @@ void h2_close(H2Conn *conn) {
 }
 
 /* Bind the parameters of a PreparedStatement.
- * Values are passed as strings by the V layer. Pure integers use setInt so
- * that LIMIT/OFFSET placeholders are accepted by H2; everything else uses
- * setString, and nulls use setNull. */
+ * The V layer passes every value as a string plus an explicit type tag, so
+ * this function never guesses a type from the text contents. Type tags are:
+ * 0 for strings (setString, preserving values such as "00123" verbatim), 1
+ * for integers including LIMIT/OFFSET (setLong), and 2 for floats (setDouble).
+ * Nulls use setNull. */
 static int h2_bind(JNIEnv *env, jobject pstmt, jclass ps_cls, const char **params,
-	const long long *nulls, int nparams) {
+	const long long *nulls, const long long *types, int nparams) {
 	jmethodID set_string = h2_mid(env, ps_cls, "setString", "(ILjava/lang/String;)V");
-	jmethodID set_int = h2_mid(env, ps_cls, "setInt", "(II)V");
+	jmethodID set_long = h2_mid(env, ps_cls, "setLong", "(IJ)V");
+	jmethodID set_double = h2_mid(env, ps_cls, "setDouble", "(ID)V");
 	jmethodID set_null = h2_mid(env, ps_cls, "setNull", "(II)V");
 	int i;
 	if (set_string == NULL || set_null == NULL) {
@@ -283,20 +286,42 @@ static int h2_bind(JNIEnv *env, jobject pstmt, jclass ps_cls, const char **param
 	}
 	for (i = 0; i < nparams; ++i) {
 		const char *s = params[i];
+		long long tag = (types != NULL) ? types[i] : 0;
 		if (nulls[i]) {
 			(*env)->CallVoidMethod(env, pstmt, set_null, i + 1, 0 /* java.sql.Types.NULL */);
 			continue;
 		}
-		if (s != NULL && set_int != NULL && *s != '\0') {
-			char *end = NULL;
-			long v = strtol(s, &end, 10);
-			if (end != NULL && *end == '\0' && v >= -2147483647L && v <= 2147483647L) {
-				(*env)->CallVoidMethod(env, pstmt, set_int, i + 1, (jint)v);
-				continue;
-			}
+		if (s == NULL) {
+			s = "";
 		}
-		{
-			jstring js = (*env)->NewStringUTF(env, s != NULL ? s : "");
+		if (tag == 1) {
+			/* Integer family, booleans as 1/0, and LIMIT/OFFSET. */
+			char *end = NULL;
+			long long v;
+			if (set_long == NULL) {
+				return 0;
+			}
+			v = strtoll(s, &end, 10);
+			if (end == NULL || *end != '\0') {
+				h2_set_error("h2: invalid integer parameter");
+				return 0;
+			}
+			(*env)->CallVoidMethod(env, pstmt, set_long, i + 1, (jlong)v);
+		} else if (tag == 2) {
+			/* Floating point family. */
+			char *end = NULL;
+			double d;
+			if (set_double == NULL) {
+				return 0;
+			}
+			d = strtod(s, &end);
+			if (end == NULL || *end != '\0') {
+				h2_set_error("h2: invalid floating-point parameter");
+				return 0;
+			}
+			(*env)->CallVoidMethod(env, pstmt, set_double, i + 1, (jdouble)d);
+		} else {
+			jstring js = (*env)->NewStringUTF(env, s);
 			if (js == NULL) {
 				return 0;
 			}
@@ -395,7 +420,7 @@ done:
 }
 
 H2Result *h2_exec(H2Conn *conn, const char *sql, const char **params, const long long *nulls,
-	int nparams) {
+	const long long *types, int nparams) {
 	JNIEnv *env;
 	H2Result *res;
 	jstring jsql;
@@ -434,7 +459,7 @@ H2Result *h2_exec(H2Conn *conn, const char *sql, const char **params, const long
 		return NULL;
 	}
 	ps_cls = (*env)->GetObjectClass(env, pstmt);
-	if (ps_cls == NULL || !h2_bind(env, pstmt, ps_cls, params, nulls, nparams)) {
+	if (ps_cls == NULL || !h2_bind(env, pstmt, ps_cls, params, nulls, types, nparams)) {
 		if (ps_cls != NULL) {
 			(*env)->DeleteLocalRef(env, ps_cls);
 		}

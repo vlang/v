@@ -23,7 +23,7 @@ const char *h2_last_error(void);
 H2Conn *h2_open(const char *url, const char *jar_path);
 void h2_close(H2Conn *conn);
 H2Result *h2_exec(H2Conn *conn, const char *sql, const char **params, const long long *nulls,
-	int nparams);
+	const long long *types, int nparams);
 void h2_result_free(H2Result *res);
 long long h2_last_id(H2Conn *conn);
 

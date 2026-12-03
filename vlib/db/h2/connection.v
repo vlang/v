@@ -64,14 +64,24 @@ pub fn (db H2Connection) last_id() int {
 }
 
 // exec runs a raw SQL query with `?` placeholders and returns the result rows.
+// Raw string parameters bind with setString, preserving values such as
+// "00123" verbatim instead of inferring integer types from their contents.
 pub fn (db H2Connection) exec(query string, params []string) !Result {
 	return db.exec_nullable(query, params, []bool{len: params.len, init: false})
 }
 
 // exec_nullable is like exec, but lets individual parameters bind as SQL NULL.
 pub fn (db H2Connection) exec_nullable(query string, params []string, nulls []bool) !Result {
+	return db.exec_typed(query, params, nulls, []i64{len: params.len, init: 0})
+}
+
+// exec_typed binds each parameter using its explicit type tag: 0 for strings
+// (setString), 1 for integers including LIMIT/OFFSET (setLong), and 2 for
+// floats (setDouble). The ORM uses this so numeric-looking strings never get
+// inferred as integers.
+pub fn (db H2Connection) exec_typed(query string, params []string, nulls []bool, types []i64) !Result {
 	if isnil(db.state.ptr) {
 		return error('h2: connection is closed')
 	}
-	return c_exec(db.state.ptr, query, params, nulls)
+	return c_exec(db.state.ptr, query, params, nulls, types)
 }

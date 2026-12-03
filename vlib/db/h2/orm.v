@@ -10,9 +10,10 @@ pub fn (db H2Connection) select(config orm.SelectConfig, data orm.QueryData, whe
 	query := orm.orm_select_gen(config, '"', true, '?', 1, where_with_tenant)
 	mut params := []string{}
 	mut nulls := []bool{}
-	bind_where_data(where_with_tenant, mut params, mut nulls)
-	bind_data(data, mut params, mut nulls)
-	res := db.exec_nullable(query, params, nulls)!
+	mut types := []i64{}
+	bind_where_data(where_with_tenant, mut params, mut nulls, mut types)
+	bind_data(data, mut params, mut nulls, mut types)
+	res := db.exec_typed(query, params, nulls, types)!
 
 	mut ret := [][]orm.Primitive{}
 	for row_idx, row in res.vals {
@@ -32,8 +33,9 @@ pub fn (db H2Connection) insert(table orm.Table, data orm.QueryData) ! {
 		orm.QueryData{})
 	mut params := []string{}
 	mut nulls := []bool{}
-	bind_data(converted_data, mut params, mut nulls)
-	db.exec_nullable(query, params, nulls)!
+	mut types := []i64{}
+	bind_data(converted_data, mut params, mut nulls, mut types)
+	db.exec_typed(query, params, nulls, types)!
 }
 
 // update is used internally by V's ORM for `UPDATE` queries.
@@ -42,9 +44,10 @@ pub fn (db H2Connection) update(table orm.Table, data orm.QueryData, where orm.Q
 	query, _ := orm.orm_stmt_gen(.h2, table, '"', .update, true, '?', 1, data, where_with_tenant)
 	mut params := []string{}
 	mut nulls := []bool{}
-	bind_data(data, mut params, mut nulls)
-	bind_where_data(where_with_tenant, mut params, mut nulls)
-	db.exec_nullable(query, params, nulls)!
+	mut types := []i64{}
+	bind_data(data, mut params, mut nulls, mut types)
+	bind_where_data(where_with_tenant, mut params, mut nulls, mut types)
+	db.exec_typed(query, params, nulls, types)!
 }
 
 // delete is used internally by V's ORM for `DELETE` queries.
@@ -54,8 +57,9 @@ pub fn (db H2Connection) delete(table orm.Table, where orm.QueryData) ! {
 		where_with_tenant)
 	mut params := []string{}
 	mut nulls := []bool{}
-	bind_where_data(where_with_tenant, mut params, mut nulls)
-	db.exec_nullable(query, params, nulls)!
+	mut types := []i64{}
+	bind_where_data(where_with_tenant, mut params, mut nulls, mut types)
+	db.exec_typed(query, params, nulls, types)!
 }
 
 // create is used internally by V's ORM for table creation queries (DDL).
@@ -78,7 +82,7 @@ pub fn (db H2Connection) drop(table orm.Table) ! {
 // execute runs a raw SQL query and returns driver-agnostic rows, with column
 // names populated from the JDBC result metadata. SQL NULL becomes ''.
 pub fn (db H2Connection) execute(query string) ![]orm.Row {
-	res := db.exec(query, [], [])!
+	res := db.exec(query, [])!
 	mut rows := []orm.Row{}
 	for row in res.vals {
 		rows << orm.Row{
@@ -121,125 +125,144 @@ pub fn (db H2Connection) orm_release_savepoint(name string) ! {
 
 // ---- helpers ----
 
+// JDBC bind type tags carried alongside each string parameter. Strings use
+// setString so values like "00123" survive verbatim; integers (including
+// LIMIT/OFFSET and booleans as 1/0) use setLong; floats use setDouble.
+const h2_param_string = i64(0)
+const h2_param_int = i64(1)
+const h2_param_float = i64(2)
+
 // bind_where_data skips the values of unary predicates (IS NULL / IS NOT NULL),
 // which do not consume a JDBC placeholder.
-fn bind_where_data(d orm.QueryData, mut params []string, mut nulls []bool) {
+fn bind_where_data(d orm.QueryData, mut params []string, mut nulls []bool, mut types []i64) {
 	mut idx := 0
 	for kind in d.kinds {
 		if kind in [.is_null, .is_not_null] {
 			continue
 		}
 		if idx < d.data.len {
-			bind_primitive(d.data[idx], mut params, mut nulls)
+			bind_primitive(d.data[idx], mut params, mut nulls, mut types)
 		}
 		idx++
 	}
 }
 
-fn bind_data(d orm.QueryData, mut params []string, mut nulls []bool) {
+fn bind_data(d orm.QueryData, mut params []string, mut nulls []bool, mut types []i64) {
 	for value in d.data {
-		bind_primitive(value, mut params, mut nulls)
+		bind_primitive(value, mut params, mut nulls, mut types)
 	}
 }
 
-fn bind_primitive(value orm.Primitive, mut params []string, mut nulls []bool) {
+fn bind_primitive(value orm.Primitive, mut params []string, mut nulls []bool, mut types []i64) {
 	match value {
 		orm.Null {
 			params << ''
 			nulls << true
+			types << h2_param_string
 		}
 		bool {
-			params << if value { 'true' } else { 'false' }
+			// H2 maps bool through orm.nums to BIGINT, so bind 1/0. Binding
+			// 'true'/'false' strings fails with data conversion error 22018.
+			params << if value { '1' } else { '0' }
 			nulls << false
+			types << h2_param_int
 		}
-		int, i8, i16, i64, u8, u16, u32, u64, f32, f64 {
+		int, i8, i16, i64, u8, u16, u32, u64 {
 			params << value.str()
 			nulls << false
+			types << h2_param_int
+		}
+		f32, f64 {
+			params << value.str()
+			nulls << false
+			types << h2_param_float
 		}
 		string {
 			params << value
 			nulls << false
+			types << h2_param_string
 		}
 		time.Time {
 			params << value.unix().str()
 			nulls << false
+			types << h2_param_int
 		}
 		orm.InfixType {
-			bind_primitive(value.right, mut params, mut nulls)
+			bind_primitive(value.right, mut params, mut nulls, mut types)
 		}
 		[]orm.Primitive {
 			for element in value {
-				bind_primitive(element, mut params, mut nulls)
+				bind_primitive(element, mut params, mut nulls, mut types)
 			}
 		}
 		[]bool {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]int {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]i8 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]i16 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]i64 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]u8 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]u16 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]u32 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]u64 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]f32 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]f64 {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]string {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]time.Time {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 		[]orm.InfixType {
 			for element in value {
-				bind_primitive(orm.Primitive(element), mut params, mut nulls)
+				bind_primitive(orm.Primitive(element), mut params, mut nulls, mut types)
 			}
 		}
 	}

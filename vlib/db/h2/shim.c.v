@@ -25,7 +25,7 @@ fn C.h2_open(url &char, jar_path &char) voidptr
 
 fn C.h2_close(conn voidptr)
 
-fn C.h2_exec(conn voidptr, query &char, params voidptr, nulls voidptr, nparams int) &C.H2Result
+fn C.h2_exec(conn voidptr, query &char, params voidptr, nulls voidptr, types voidptr, nparams int) &C.H2Result
 
 fn C.h2_result_free(res &C.H2Result)
 
@@ -51,17 +51,22 @@ pub mut:
 	nulls [][]bool   = [][]bool{}
 }
 
-fn c_exec(conn voidptr, query string, params []string, null_flags []bool) !Result {
+fn c_exec(conn voidptr, query string, params []string, null_flags []bool, param_types []i64) !Result {
 	mut param_ptrs := []&char{len: params.len, init: unsafe { nil }}
 	mut null_ints := []i64{len: params.len, init: 0}
+	mut type_ints := []i64{len: params.len, init: 0}
 	for i, p in params {
 		is_null := i < null_flags.len && null_flags[i]
 		if !is_null {
 			param_ptrs[i] = p.str
 		}
 		null_ints[i] = if is_null { 1 } else { 0 }
+		if i < param_types.len {
+			type_ints[i] = param_types[i]
+		}
 	}
-	mut res := C.h2_exec(conn, query.str, param_ptrs.data, null_ints.data, params.len)
+	mut res := C.h2_exec(conn, query.str, param_ptrs.data, null_ints.data, type_ints.data,
+		params.len)
 	if isnil(res) {
 		return error('h2: ${c_last_error()}')
 	}
