@@ -512,7 +512,7 @@ fn pgo_compiler_kind(args []string, require_pgo bool) string {
 	ccompiler := self_build_c_compiler(args)
 	cc_file_name := os.file_name(ccompiler)
 	if cc_file_name.contains('clang') || cc_file_name.contains('gcc')
-		|| cc_file_name.contains('g++') || ccompiler == 'cc' {
+		|| cc_file_name.contains('g++') || cc_file_name == 'cc' {
 		cc_ver := os.exec([ccompiler, '--version']).output
 		if cc_ver.contains('clang') {
 			_ := find_llvm_profdata(ccompiler) or { return '' }

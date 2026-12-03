@@ -49,6 +49,7 @@ esac
 printf "profile\n" > "$(dirname "$0")/profile/training-$VJOBS.profraw"
 '
 		'bin/clang':              '#!/bin/sh\nprintf "clang version mock\\n"\n'
+		'bin/cc':                 '#!/bin/sh\nprintf "Apple clang version mock\\n"\n'
 		'bin/gcc':                '#!/bin/sh\nprintf "gcc (GCC) mock\\n"\n'
 		'bin/llvm-profdata':      r'#!/bin/sh
 printf "MERGE %s\n" "$*" >> "$VSELF_PGO_TEST_LOG"
@@ -151,7 +152,7 @@ done
 		assert !plain_calls.contains('TRAIN '), plain_calls
 	}
 	os.write_file(os.join_path(root, 'calls'), '')!
-	explicit_args := ['-parallel-cc', '-profile', '-pgo', '-cflags', '-flto']
+	explicit_args := ['-parallel-cc', '-profile', '-pgo', '-cflags', '-flto', '-cc', '${root}/bin/cc']
 	explicit := pgo_test_run(root, tool, explicit_args, false, '2', '')
 	assert explicit.exit_code == 0, explicit.output
 	explicit_calls := os.read_file(os.join_path(root, 'calls'))!
