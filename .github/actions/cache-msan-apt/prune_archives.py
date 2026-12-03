@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -40,32 +41,31 @@ def prefetch_missing(cache, expected, missing):
 
     # Leave time for the normal APT mirror fallback when a download stalls.
     deadline = time.monotonic() + 25
-    workers = 3
+    stop = threading.Event()
     original_count = len(missing)
-    with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
+    with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=3) as pool:
         def fetch(name):
+            seconds = min(12, deadline - time.monotonic())
+            if stop.is_set() or seconds < 0.001:
+                return False
             uri, checksum = downloads[name]
             target = Path(temporary) / name
-            seconds = min(12, deadline - time.monotonic())
-            if seconds < 0.001:
-                return False
-            result = subprocess.run(
-                ["timeout", "--kill-after=1s", f"{seconds:.3f}s", helper,
-                 "-o", "Acquire::Retries=0", "download-file", uri, str(target), checksum],
-                stdout=subprocess.DEVNULL,
-            )
-            if result.returncode != 0:
-                return False
-            target.replace(cache / "archives" / name)
-            return True
+            try:
+                result = subprocess.run(
+                    ["timeout", "--kill-after=1s", f"{seconds:.3f}s", helper,
+                     "-o", "Acquire::Retries=0", "download-file", uri, str(target), checksum],
+                    stdout=subprocess.DEVNULL,
+                )
+                if result.returncode == 0:
+                    target.replace(cache / "archives" / name)
+                    return True
+            except OSError as error:
+                print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
+            stop.set()
+            return False
 
-        names = list(downloads)
-        for start in range(0, len(names), workers):
-            batch = names[start:start + workers]
-            results = list(pool.map(fetch, batch))
-            missing.difference_update(name for name, ok in zip(batch, results) if ok)
-            if not all(results):
-                break
+        results = pool.map(fetch, downloads)
+        missing.difference_update(name for name, ok in zip(downloads, results) if ok)
     if len(missing) < original_count:
         print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
 

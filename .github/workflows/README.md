@@ -422,8 +422,9 @@ MemorySanitizer caches downloads by architecture, the requested packages, and th
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job
 verifies the checksums of the archives in the current plan, discards other restored packages, and
-uses up to three APT workers to prefetch missing archives by URI and SHA-256 hash. It gives the
-parallel prefetch 25 seconds before leaving any remaining packages to the normal APT download.
+uses up to three APT workers to prefetch missing archives by URI and SHA-256 hash. A worker starts
+the next archive as soon as it finishes. After a failure or 25 seconds, the normal APT download
+handles any remaining packages.
 When a regional mirror is preferred and an alternate is available, APT gets one minute for the
 first index refresh and for serial package prefetch. On timeout, the job moves the regional mirror
 to the end of the list before retrying.

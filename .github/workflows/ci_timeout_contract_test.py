@@ -716,7 +716,17 @@ def check_msan_apt_cache():
 set -eu
 test "$1 $2 $3" = "-o Acquire::Retries=0 download-file"
 test "$6" = "SHA256:$PACKAGE_SHA"
-if [ "$4" = "https://archive.example/bad.deb" ]; then exit 100; fi
+case "$4" in
+  https://archive.example/bad.deb) exit 100 ;;
+  https://archive.example/wait.deb)
+    for _ in {1..250}; do
+      [ -f released ] && break
+      /bin/sleep 0.01
+    done
+    test -f released
+    ;;
+  https://archive.example/release.deb) touch released ;;
+esac
 printf 'expected package' > "$5"
 ''')
         downloader.chmod(0o755)
@@ -738,6 +748,19 @@ printf 'expected package' > "$5"
                        capture_output=True, check=True)
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
                 "a successful parallel prefetch needs no fallback")
+
+        for name in downloads:
+            (archives / name).unlink()
+        downloads = (*downloads, "extra_1_amd64.deb")
+        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in downloads))
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
+            for source, name in zip(("wait", "good", "link", "release"), downloads)
+        ))
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
+                "a free worker starts the next archive even while the first download is waiting")
 
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
