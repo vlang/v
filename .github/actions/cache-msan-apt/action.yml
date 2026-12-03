@@ -96,6 +96,8 @@ runs:
       if: steps.plan.outputs.key != ''
       continue-on-error: true
       uses: actions/cache/restore@v6
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
       with:
         path: ${{ runner.temp }}/msan-apt/archives/*.deb
         key: ${{ steps.plan.outputs.key }}

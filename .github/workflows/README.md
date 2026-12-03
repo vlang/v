@@ -418,6 +418,8 @@ come from Ubuntu. The archive and security DNS checks run in parallel. A reporte
 archive transport failure triggers an immediate retry against the signed fallback mirror.
 The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
 range request.
+The APT, instrumented library, source archive and native object caches allow one minute per
+download segment before falling back to the normal download or rebuild.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job

@@ -449,6 +449,10 @@ def check_sanitizer_shards(workflow):
     build_libraries = next(step for step in steps if step.startswith("name: Prepare instrumented MemorySanitizer libraries\n"))
     select = script_step(lane, 'libpq="$RUNNER_TEMP/v-msan-libpq/lib"')
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
+    require(field(restore, "env", 8) == "&msan_cache_download_env"
+            and field(restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 10) == "'1'"
+            and field(restore, "continue-on-error", 8) == "true",
+            "fall back to building instrumented libraries when a cache segment times out")
     prefix = "msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-"
     require(field(restore, "restore-keys", 10) == prefix,
             "only restore partial library caches for the same architecture and toolchain")
@@ -473,6 +477,9 @@ def check_sanitizer_shards(workflow):
             "source archives can be shared across instrumented library toolchains")
     require(field(sources, "path", 10) == "${{ runner.temp }}/msan-source-archives",
             "preserve the grouped source cache path")
+    require(field(sources, "env", 8) == "*msan_cache_download_env"
+            and field(sources, "continue-on-error", 8) == "true",
+            "fall back to downloading source archives if the grouped cache restore times out")
     for name, label in (("sqlite", "SQLite"), ("freetype", "FreeType")):
         step = next(step for step in steps
                     if step.startswith(f"name: Cache MemorySanitizer {label} source archive\n"))
@@ -482,6 +489,8 @@ def check_sanitizer_shards(workflow):
         require(field(step, "if", 8) == needs_cache
                 and field(step, "id", 8) == f"msan_{name}_sources"
                 and field(step, "uses", 8) == "actions/cache@v6"
+                and field(step, "env", 8) == "*msan_cache_download_env"
+                and field(step, "continue-on-error", 8) == "true"
                 and field(step, "path", 10) == "${{ runner.temp }}/msan-source-archives/" + name
                 and field(step, "key", 10) == f"msan-{name}-source-archive-v1-{pin}"
                 and "restore-keys:" not in step
@@ -516,6 +525,8 @@ def check_sanitizer_shards(workflow):
             and field(native_save, "path", 10) == "*msan_native_object_path",
             "cache content-addressed C objects only")
     require(field(native_restore, "id", 8) == "msan_native_objects"
+            and field(native_restore, "env", 8) == "*msan_cache_download_env"
+            and field(native_restore, "continue-on-error", 8) == "true"
             and field(native_restore, "key", 10) == f"&msan_native_object_key {native_key}" + "${{ github.sha }}"
             and field(native_restore, "restore-keys", 10) == native_key
             and field(native_save, "key", 10) == "*msan_native_object_key",
@@ -642,6 +653,10 @@ def check_msan_apt_cache():
     require('prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"' in action
             and restore_order in action,
             "restore an exact legacy cache or prefer the requested packages before other profiles")
+    apt_restore = action.split("    - name: Restore downloaded packages\n", 1)[1].split("\n    - ", 1)[0]
+    require(field(apt_restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 8) == "'1'"
+            and field(apt_restore, "continue-on-error", 6) == "true",
+            "install packages normally if an APT cache segment takes more than one minute")
     require("    default: 'false'" in action
             and "PLAN_VALGRIND: ${{ inputs.plan-valgrind }}" in action
             and "PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}" in action,
@@ -1198,6 +1213,8 @@ def check_msan_compiler(workflow):
             "fingerprint the installed example toolchain before restoring its objects")
     require(field(example_restore, "if", 8) == examples_only
             and field(example_restore, "id", 8) == "msan_example_objects"
+            and field(example_restore, "env", 8) == "*msan_cache_download_env"
+            and field(example_restore, "continue-on-error", 8) == "true"
             and field(example_restore, "uses", 8) == "actions/cache/restore@v6"
             and field(example_restore, "path", 10) == "*msan_native_object_path"
             and field(example_restore, "key", 10) == f"&msan_example_object_key {example_key}" + "${{ github.sha }}"
