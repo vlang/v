@@ -471,21 +471,18 @@ or its comparison needs older history. It runs the suite when no tested range ca
 or the range exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
-The producer looks up the VC and TCC revisions while checking out V. It restores the bootstrap
-cache while fetching and probing TCC. It uses the cached compiler only if the selected TCC
-matches the looked-up revision. The cache key also includes the V source, VC revision, build
-options, and installed toolchain. On a cache miss, the producer fetches `vc/v.c` and bootstraps V
-with Clang while it fetches and probes TCC. It also fetches the snapshot after a restored compiler
-fails validation. The checkout starts with a shallow partial clone and gives the initial Git
-download of the Linux snapshot 30 seconds. If Git has the commit but the file fetch fails or times
-out, the producer downloads only that file from the raw endpoint and verifies its Git blob.
+The producer looks up the VC revision while checking out V. The Clang bootstrap cache key covers
+the V source, VC revision, build options, and installed toolchain. The producer verifies the
+cached binary before use and saves a new entry only when the fetched VC matches the looked-up
+revision. On a cache miss or failed validation it fetches `vc/v.c` and bootstraps V with Clang.
+The checkout starts with a shallow partial clone and gives Git 30 seconds to download the Linux
+snapshot. If Git has the commit but the file fetch fails or times out, the producer downloads
+only that file from the raw endpoint and verifies its Git blob.
 The full shallow checkout and normal checkout are still available if that recovery fails.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
-The bootstrap skips the separate TCC report because the producer probes the bundle independently.
-The producer verifies the cached binary before use and saves a new entry only when the fetched VC
-and selected TCC match the looked-up revisions. It builds the instrumented compiler from the
-current checkout.
+The TCC download and compatibility probe run alongside the bootstrap and instrumented compiler
+build. The producer waits for TCC before packaging the bundle for the tests.
 Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and VC validation start
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.
