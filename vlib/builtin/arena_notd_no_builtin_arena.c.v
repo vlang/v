@@ -562,10 +562,21 @@ pub fn v_arena_push(handle voidptr) {
 		panic('arena: push() of an arena that is already active on this or another thread')
 	}
 	$if prealloc {
-		a.scope = unsafe { prealloc_scope_begin() }
-		if a.scope == unsafe { nil } {
-			C.v_prealloc_atomic_cas_i32(&a.state, 1, 0)
-			panic('arena: could not start a prealloc scope')
+		// Reuse the arena's existing scope when it was left by a previous
+		// pop or reset: replacing it here would lose the only handle to its
+		// blocks, so owns()/used()/capacity() would forget them and free()
+		// could release only the newest scope. Reactivation re-links the
+		// same blocks without rewinding, preserving allocations made before
+		// the pop; only a first push (or an unrecoverable scope) begins anew.
+		if a.scope == unsafe { nil } || !unsafe { prealloc_scope_reactivate(a.scope) } {
+			// Unrecoverable (retained, abandoned, or being freed): the old
+			// scope stays alive through its own refs/finalizer while the
+			// arena tracks the new batch from here on.
+			a.scope = unsafe { prealloc_scope_begin() }
+			if a.scope == unsafe { nil } {
+				C.v_prealloc_atomic_cas_i32(&a.state, 1, 0)
+				panic('arena: could not start a prealloc scope')
+			}
 		}
 	}
 	a.below = g_arena_top

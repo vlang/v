@@ -274,7 +274,10 @@ fn prealloc_block_pool_release(keep i64) {
 				break
 			}
 			// Unmapped outside the lock: other threads keep taking and putting blocks.
+			// The block leaves mapped storage, so the mapped-bytes counter
+			// (checked by -d prealloc_limits) must drop with the pool bytes.
 			unsafe { C.munmap(start, uint(size)) }
+			prealloc_stats_add_mapped(-i64(size))
 		}
 	}
 }
@@ -917,6 +920,7 @@ fn vmemory_block_free(mb &VMemoryBlock) {
 	$if windows {
 		// Warning! On windows, we always use _aligned_free to free memory.
 		C._aligned_free(mb.start)
+		prealloc_stats_add_mapped(-i64(vmemory_block_size(mb)))
 		_ht_free(mb.start)
 	} $else {
 		$if !freestanding && !vinix {
@@ -1360,6 +1364,44 @@ pub fn prealloc_scope_leave(scope_ptr voidptr) {
 	}
 }
 
+// prealloc_scope_reactivate makes a scope that was left (see
+// `prealloc_scope_leave`) current again without rewinding it, so a caller
+// that pushed, popped, and pushes the same arena again keeps the allocations
+// it made before the pop. Unlike `prealloc_scope_reenter` nothing is freed
+// or zeroed: every block stays as it was when the scope was left. It returns
+// false, leaving the scope untouched, when the scope is still current,
+// retained by another owner, or already being freed; the caller then starts
+// a new scope.
+@[unsafe]
+pub fn prealloc_scope_reactivate(scope_ptr voidptr) bool {
+	$if prealloc {
+		if scope_ptr == unsafe { nil } {
+			return false
+		}
+		unsafe {
+			scope := &VPreallocScope(scope_ptr)
+			if scope.previous != 0 || scope.first == 0
+				|| C.v_prealloc_atomic_load_i32(&scope.refs) != 0
+				|| C.v_prealloc_atomic_load_i32(&scope.free_requested) != 0
+				|| C.v_prealloc_atomic_load_i32(&scope.abandoned) != 0
+				|| C.v_prealloc_atomic_load_i32(&scope.finalized) != 0 {
+				return false
+			}
+			parent := vmemory_block_current_or_new()
+			scope.previous = parent
+			scope.saved_next = parent.next
+			parent.next = scope.first
+			scope.first.previous = parent
+			// Restart bumps in the first block; the grow path reuses later
+			// blocks of this scope that still have room before mapping more.
+			g_memory_block = scope.first
+			prealloc_trace_scope(c'reactivate', scope)
+			return true
+		}
+	}
+	return false
+}
+
 // prealloc_scope_reenter makes a scope that was left (see
 // `prealloc_scope_leave`) current again with all of its blocks rewound, so a
 // caller that processes a sequence of batches can reuse memory that is already
@@ -1616,6 +1658,15 @@ fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
 			&& old_data + old_size == mb.current {
 			new_end := old_data + new_size
 			if new_end <= mb.stop {
+				// Shrinking rewinds the bump pointer over bytes that were
+				// already handed out and may hold nonzero data. The fresh-zero
+				// region (fresh mmap pages past zero_until need no memset)
+				// must end at the rewind point, or a later calloc reusing
+				// [new_end, old current) would skip its memset and return
+				// stale bytes.
+				if new_end < mb.current && new_end < mb.zero_until {
+					mb.zero_until = new_end
+				}
 				mb.current = new_end
 				$if prealloc_stats ? {
 					mb.mallocs++

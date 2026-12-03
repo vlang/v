@@ -2300,7 +2300,11 @@ fn (g &FlatGen) vgc_upper_words(typ &types.Type, mut seen map[u32]bool) int {
 			return 1
 		}
 		types.String {
-			return 2
+			// A V string is 24 bytes (pointer, length, capacity): three
+			// pointer-sized words on a 64-bit target. Counting only two
+			// would underestimate later pointer offsets and emit a 64-bit
+			// map that cannot name them (for example `1ULL << 66`).
+			return 3
 		}
 		types.Primitive {
 			// size is in bits; size 0 is the platform int. Round up to words.
@@ -2398,7 +2402,14 @@ fn (g &FlatGen) vgc_struct_ptrmap_expr(source_id u32, c_name string) (string, in
 		cfield := g.init_field_c_name(source_id, field.name)
 		terms << '((u64)1 << ((offsetof(${c_name}, ${cfield})) / sizeof(voidptr)))'
 		words++
-		off_words += if typ is types.String { 2 } else { 1 }
+		off_words += if typ is types.String {
+			// Three words per string: see vgc_upper_words above. A 22-string
+			// prefix already reaches word 66, past the 64-bit map, so the
+			// off_words >= 64 guard falls back to conservative scanning.
+			3
+		} else {
+			1
+		}
 	}
 	if words == 0 {
 		return '', 0
