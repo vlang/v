@@ -453,8 +453,8 @@ When an alternate is configured, the job moves the regional mirror last if two w
 prefetch ends with a stalled worker and zero completed archives, or the only remaining archive
 reports a connection failure. A failed serial prefetch or an expired regional budget also triggers
 this fallback.
-The final install gives idle HTTP and HTTPS connections 15 seconds before APT retries or tries
-another mirror. Active connections can keep downloading.
+Serial prefetch and final installation give idle HTTP and HTTPS connections 15 seconds before APT
+retries or tries another mirror. Active connections can keep downloading.
 After APT installs the packages, the shards upload the package cache alongside test setup or
 execution. The instrumented library cache also uploads during testing. Each upload has a
 two-minute timeout.

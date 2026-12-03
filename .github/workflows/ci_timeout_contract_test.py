@@ -923,10 +923,11 @@ printf '%s\\n' "$@" > prefetch
         require(prefetch_args[:2] == ["--try-regional-download", "--elapsed"] and prefetch_args[2].isdigit()
                 and prefetch_args[3:] == ["sudo", "apt-get", "--quiet", "-y", "--download-only",
                     "-o", "Acquire::Retries=0",
-                    "--no-install-recommends", "-o", f"Dir::Cache::archives={archives}", "-o",
+                    "--no-install-recommends", "-o", "Acquire::http::Timeout=15",
+                    "-o", "Acquire::https::Timeout=15", "-o", f"Dir::Cache::archives={archives}", "-o",
                     "APT::Keep-Downloaded-Packages=true",
                     "install", "sqlite3"],
-                "leave package retries to the normal APT install")
+                "bound idle serial downloads and leave package retries to the normal APT install")
         prefetch.unlink()
         (cache / "manifest").write_text(f"{digest}  {good}\n")
         subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,

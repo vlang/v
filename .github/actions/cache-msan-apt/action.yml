@@ -113,7 +113,8 @@ runs:
         WARM_DIRECTORY: ${{ steps.plan.outputs.warm-directory }}
       run: |
         set -euo pipefail
-        options=(--no-install-recommends)
+        # Bound idle connections while allowing active downloads to finish.
+        options=(--no-install-recommends -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
         if [ -n "$CACHE_KEY" ]; then
           cache="$RUNNER_TEMP/msan-apt"
           # A partial restore can include packages from a different install plan.
@@ -139,6 +140,4 @@ runs:
             echo 'The test step will prepare its tool again'
           fi
         fi
-        # End stalled connections sooner while allowing active downloads to finish.
-        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y \
-          -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "${options[@]}" install $PACKAGES
+        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
