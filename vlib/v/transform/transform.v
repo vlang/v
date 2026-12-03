@@ -32131,6 +32131,23 @@ fn (t &Transformer) resolve_nonident_expr_type(id flat.NodeId) u32 {
 					&& t.is_integer_type_name(lhs_type_source_id) {
 					return rhs_type_source_id
 				}
+				if node.op in [.plus, .minus, .mul, .div] {
+					// Generic specializations can retain aliases in their operand types.
+					// Resolve the full chain before deciding whether arithmetic is floating point,
+					// and run ahead of the C-selector fallback so typed C integers promote too.
+					left_numeric := t.normalize_type_alias_chain(lhs_type_source_id)
+					right_numeric := t.normalize_type_alias_chain(rhs_type_source_id)
+					if left_numeric in [flat.source_type_f32, flat.source_type_f64]
+						&& t.is_integer_type_name(right_numeric)
+						&& right_numeric !in [transform_source_type_i128, transform_source_type_u128] {
+						return left_numeric
+					}
+					if right_numeric in [flat.source_type_f32, flat.source_type_f64]
+						&& t.is_integer_type_name(left_numeric)
+						&& left_numeric !in [transform_source_type_i128, transform_source_type_u128] {
+						return right_numeric
+					}
+				}
 				if node.op in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor] {
 					if t.expr_is_c_selector(lhs_id) || t.expr_is_c_selector(rhs_id) {
 						if t.is_numeric_stringify_type(lhs_type_source_id) {
