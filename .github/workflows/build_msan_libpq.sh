@@ -38,16 +38,18 @@ export NO_GENERATED_HEADERS=1
 make -C src/include/catalog generated-headers
 make -C src/backend/utils errcodes.h
 ln -s ../../backend/utils/errcodes.h src/include/utils/errcodes.h
-# The client archive targets can run alongside libpq's own object compilation.
-# Use the upstream link prerequisites to wait for both archives.
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq -f Makefile -f - install \
+# The V tests link libpq.so. Keep upstream's shared install, including its
+# headers and pkg-config file, while skipping the static archive targets.
+# The shared link waits for the two PIC support archives.
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq -f Makefile -f - \
+  -o all-static-lib -o install-lib-static install \
   SHLIB_PREREQS='client-port client-common' CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags" <<'MAKE'
 .PHONY: client-port client-common
 client-port:
-	$(MAKE) -C $(top_builddir)/src/port libpgport.a libpgport_shlib.a
+	$(MAKE) -C $(top_builddir)/src/port libpgport_shlib.a
 
 client-common:
-	$(MAKE) -C $(top_builddir)/src/common libpgcommon.a libpgcommon_shlib.a
+	$(MAKE) -C $(top_builddir)/src/common libpgcommon_shlib.a
 MAKE
 # Install the headers used by the client interfaces. The upstream install
 # target also copies the entire server development tree into the cache.
