@@ -63,9 +63,9 @@ def prefetch_missing(cache, expected, missing):
                 if result.returncode == 0:
                     target.replace(archives / name)
                     return True
-                if (result.returncode in (124, 137) and not target.is_symlink() and target.is_file()
+                if (not target.is_symlink() and target.is_file()
                         and 0 < target.stat().st_size < size and not partial.is_symlink()):
-                    # Leave incomplete files where APT can resume and verify them.
+                    # APT leaves resumable bytes at the target and marks rejected files separately.
                     partial.mkdir(exist_ok=True)
                     resume_target = partial / name
                     if not resume_target.exists():

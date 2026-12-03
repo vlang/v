@@ -746,7 +746,11 @@ case "$4" in
   https://archive.example/bad.deb) /bin/sleep 1.1; exit 100 ;;
   https://archive.example/interrupted.deb)
     printf 'expected' > "$5"
-    exit 124
+    exit "$PREFETCH_EXIT_STATUS"
+    ;;
+  https://archive.example/rejected.deb)
+    printf 'rejected' > "$5.FAILED"
+    exit 100
     ;;
   https://archive.example/wait.deb)
     for _ in {1..250}; do
@@ -809,16 +813,24 @@ printf 'expected package' > "$5"
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
                 "start the largest archive even when it comes last in the APT plan")
 
-        (archives / good).unlink()
-        (archives / bad).unlink()
-        (cache / "plan").write_text(
-            f"'https://archive.example/interrupted.deb' {good} 16 SHA256:{digest}\n"
-            f"'https://archive.example/good.deb' {bad} 16 SHA256:{digest}\n"
-        )
-        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
-                       capture_output=True, check=True)
-        require(prefetch.exists() and (archives / "partial" / good).read_bytes() == b"expected"
-                and not (archives / good).exists(), "leave timed-out bytes in APT's partial directory")
+        partial = archives / "partial" / good
+        for source, status, expected in (("interrupted", "124", b"expected"),
+                                          ("interrupted", "100", b"expected"),
+                                          ("rejected", "100", None)):
+            (archives / good).unlink(missing_ok=True)
+            (archives / bad).unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
+            prefetch.unlink(missing_ok=True)
+            (cache / "plan").write_text(
+                f"'https://archive.example/{source}.deb' {good} 16 SHA256:{digest}\n"
+                f"'https://archive.example/good.deb' {bad} 16 SHA256:{digest}\n"
+            )
+            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                           env=dict(parallel_env, PREFETCH_EXIT_STATUS=status),
+                           capture_output=True, check=True)
+            contents = partial.read_bytes() if partial.exists() else None
+            require(prefetch.exists() and contents == expected and not (archives / good).exists(),
+                    f"leave only resumable bytes in APT's partial directory after {source} ({status})")
 
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
