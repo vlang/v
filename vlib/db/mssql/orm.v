@@ -308,11 +308,17 @@ fn mssql_type_from_v(typ int) !string {
 		orm.type_idx['i8'], orm.type_idx['i16'], orm.type_idx['u8'] {
 			'SMALLINT'
 		}
-		orm.type_idx['int'], orm.type_idx['u16'], orm.type_idx['u32'] {
+		orm.type_idx['int'], orm.type_idx['u16'] {
 			'INT'
 		}
-		orm.type_idx['i64'], orm.type_idx['u64'], orm.time_, orm.enum_ {
+		orm.type_idx['u32'] {
 			'BIGINT'
+		}
+		orm.type_idx['i64'], orm.time_, orm.enum_ {
+			'BIGINT'
+		}
+		orm.type_idx['u64'] {
+			'NUMERIC(20,0)'
 		}
 		orm.float[0] {
 			'REAL'

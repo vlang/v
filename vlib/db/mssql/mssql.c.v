@@ -81,7 +81,72 @@ fn is_insert_stmt(q string) bool {
 	if !upper.starts_with('INSERT') {
 		return false
 	}
-	return !upper.contains('OUTPUT INSERTED') && !upper.contains('OUTPUT DELETED')
+	return !has_output_clause(q)
+}
+
+// has_output_clause reports whether q contains a T-SQL OUTPUT clause that
+// returns rows to the caller (OUTPUT INSERTED... or OUTPUT DELETED...).
+// Detection is token-based: any whitespace (spaces, tabs, newlines) may
+// separate the keywords, and matching is case-insensitive. String literals
+// and quoted identifiers are skipped, so data like 'output inserted' is not
+// mistaken for a clause.
+fn has_output_clause(q string) bool {
+	upper := q.to_upper()
+	mut prev_was_output := false
+	mut i := 0
+	for i < upper.len {
+		c := upper[i]
+		if c == `'` {
+			// Skip string literals; '' is an escaped quote.
+			i++
+			for i < upper.len {
+				if upper[i] == `'` {
+					if i + 1 < upper.len && upper[i + 1] == `'` {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			prev_was_output = false
+			continue
+		}
+		if c == `"` || c == `[` {
+			// Skip quoted identifiers like "output" or [inserted].
+			close := if c == `"` { `"` } else { `]` }
+			i++
+			for i < upper.len && upper[i] != close {
+				i++
+			}
+			if i < upper.len {
+				i++
+			}
+			prev_was_output = false
+			continue
+		}
+		if c == `_` || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) {
+			mut j := i + 1
+			for j < upper.len {
+				d := upper[j]
+				if d == `_` || (d >= `A` && d <= `Z`) || (d >= `0` && d <= `9`) {
+					j++
+				} else {
+					break
+				}
+			}
+			word := upper[i..j]
+			if prev_was_output && (word == 'INSERTED' || word == 'DELETED') {
+				return true
+			}
+			prev_was_output = word == 'OUTPUT'
+			i = j
+			continue
+		}
+		i++
+	}
+	return false
 }
 
 // insert_batch_query appends a same-batch identity lookup to an INSERT so the
