@@ -1776,13 +1776,9 @@ mut:
 	pending_fn_option_value_type u32
 	pending_fn_parameters        string
 	c_flags                      []string
-	// The lines of the file's top-level `#preinclude` directives, written before the GC thread
-	// redirects; `c_conditional_depth` counts the C conditionals open at a directive.
-	preinclude_lines    []string
-	c_conditional_depth int
-	fixed_array_types   flat.TypeTextBindings
-	composite_types     map[string]bool
-	expression_depth    int
+	fixed_array_types            flat.TypeTextBindings
+	composite_types              map[string]bool
+	expression_depth             int
 	// True while reading a value inside an enum-keyed map literal, so a `.field`
 	// on the next line is treated as the next key, not a member-chain continuation.
 	in_enum_keyed_map_value bool
@@ -2070,7 +2066,6 @@ mut:
 	spawn_helpers     map[string]string
 	mono_definitions  map[string]string
 	c_flags           []string
-	preinclude_lines  []string
 	failed            bool
 	error_message     string
 }
@@ -2229,7 +2224,6 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		spawn_helpers:     gen.spawn_helpers
 		mono_definitions:  gen.mono_definitions
 		c_flags:           gen.c_flags
-		preinclude_lines:  gen.preinclude_lines
 	}
 }
 
@@ -2589,7 +2583,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	mut output_body_offsets := []int{cap: sources.len + 16}
 	mut output_proto_offsets := []int{cap: sources.len + 16}
 	mut body_directive_lines := []FastcCDirectiveLine{}
-	mut directive_groups := []string{}
+	mut directive_groups_by_module := map[string][]string{}
 	mut fixed_array_types := constant_output.fixed_array_types.clone()
 	for name, array_type_id in global_output.fixed_array_types.ids {
 		fixed_array_types.set_id(name, array_type_id)
@@ -2655,7 +2649,6 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	mut spawn_helpers := map[string]string{}
 	mut mono_definitions := map[string]string{}
 	mut c_flags := []string{}
-	mut preinclude_lines := []string{}
 	generation_sources := fastc_wait_generation_fragments(mut pending_fragments)
 	timer.mark('wait_fragments')
 	// Asset encoding is independent of per-file rendering. Finish it before
@@ -2667,7 +2660,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	fastc_deduplicate_fragment_prototypes(mut outputs, generation_sources)
 	timer.mark('file_outputs')
 
-	for output in outputs {
+	for output_index, output in outputs {
 		if output.failed {
 			return error(output.error_message)
 		}
@@ -2684,7 +2677,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 			partition := fastc_partition_c_directive_ranges(output.body.len, output.directive_lines)
 			mut directives := strings.new_builder(256)
 			fastc_write_c_source_ranges(mut directives, output.body, partition.directive_ranges)
-			directive_groups << directives.str()
+			module_name := generation_sources[output_index].header.module_name
+			directive_groups_by_module[module_name] << directives.str()
 		}
 		for line in output.directive_lines {
 			kind := line.kind
@@ -2713,7 +2707,6 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 			spawn_helpers[name] = text
 		}
 		c_flags << output.c_flags
-		preinclude_lines << output.preinclude_lines
 	}
 	for thread_type, _ in type_output.thread_types {
 		if thread_type !in spawn_typedefs {
@@ -3050,7 +3043,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	mut extern_indexes := []int{}
 	mut extern_texts := []string{}
 	mut define_texts := []string{}
-	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts, preamble)
+	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts,
+		preamble + '\n#define _unlikely_(condition) (condition)\n')
 	if prefs.building_v && !prefs.selfhost {
 		payloads := fastc_wait_embedded_payloads(mut pending_payloads)!
 		mut names := payloads.keys()
@@ -3064,15 +3058,16 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		}
 	}
 	fastc_append_split_head_piece(mut pieces, mut extern_indexes, mut extern_texts, mut define_texts, c_integer_comparison_helpers)
-	// The `#preinclude` headers come before the GC redirects, as under the C backend. A
-	// header included by a V file can start or join threads in its static inline
-	// functions (vlib/v/pthread_helper.h), so the redirects precede the other includes.
-	if preinclude_lines.len > 0 {
-		pieces << preinclude_lines.join('\n') + '\n'
-	}
-	gc_thread_redirects := fastc_gc_thread_redirects(prefs)
-	if gc_thread_redirects != '' {
-		pieces << gc_thread_redirects
+	// Header declarations in an imported module can supply types or macros
+	// to an importer's native includes. Keep that order independently of
+	// the order in which the source-resolution and file-output passes run.
+	mut directive_groups := []string{}
+	for source in ordered_sources {
+		module_name := source.header.module_name
+		if groups := directive_groups_by_module[module_name] {
+			directive_groups << groups
+			directive_groups_by_module.delete(module_name)
+		}
 	}
 	header_directives, native_source_includes := fastc_split_native_directives(directive_groups)
 	pieces << header_directives
@@ -3141,7 +3136,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	}
 	units.native_headers = fastc_native_function_only_headers(sources, functions, declared_types, native_context)
 	pieces << fastc_c_extern_prototypes_for_source_inputs(functions, c_flags, native_context,
-		prefs.vroot)
+		prefs.vroot) + fastc_gc_thread_redirects(prefs)
 	if prefs.target_libc_headers {
 		pieces << fastc_target_c_extern_prototypes_for_context(functions, used_function_names, prefs, native_context)
 	}
@@ -3501,14 +3496,8 @@ fn fastc_gc_startup_initializer(prefs &pref.Preferences, functions map[string]Fa
 
 // fastc_gc_thread_redirects routes thread calls through V's collector helpers
 // (builtin/gc_boehm_helpers.c), as the C backend does: the collector must stop and scan
-// every thread that can hold a collected pointer. As under the C backend, they follow the
-// `#preinclude` headers and precede the other source includes; they also follow the
-// preamble, whose <pthread.h> and <signal.h> declare their types. So a header that a V
-// file includes calls the collector's versions too: a thread such a header joins, detaches
-// or cancels must have been created through the collector, and a redirect such a header
-// makes only `#ifndef` it is not yet defined gives way to these. A redirect defined before
-// them, such as one in a preinclude header, is kept; Boehm's gc_pthread_redirects.h
-// undefines each name before defining its own.
+// every thread that can hold a collected pointer. A header that already redirects a
+// call keeps its own redirect.
 fn fastc_gc_thread_redirects(prefs &pref.Preferences) string {
 	if !fastc_program_uses_gc(prefs) || prefs.normalized_target_os() == 'windows' {
 		return ''

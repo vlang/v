@@ -21,10 +21,10 @@ fn start_program_instance_check(mut a flat.FlatAst, mut tc types.TypeChecker, ar
 		// Before musl 1.2.2, a multithreaded fork can inherit libc locks held
 		// by the compiler's memory sampler, even while its worker pool is idle.
 		// Start a fresh process while preserving this build's library checks.
-		return start_program_instance_check_process(args, program_instance_check_includes_library_instances())
+		return start_program_instance_check_process(args, program_instance_check_includes_library_instances(), tc.verbose)
 	}
 	if os.getenv('V_CHECK_INSTANCES_IN_BUILD') == 'process' {
-		return start_program_instance_check_process(args, false)
+		return start_program_instance_check_process(args, false, tc.verbose)
 	}
 	mut fds := [2]i32{}
 	if C.pipe(&fds[0]) != 0 {
@@ -45,6 +45,7 @@ fn start_program_instance_check(mut a flat.FlatAst, mut tc types.TypeChecker, ar
 		C.dup2(fds[1], 2)
 		// The parent's workers stayed in the parent: the child's pools start their own.
 		workers.note_fork()
+		tc.specialization_diagnostic_child = true
 		check_concrete_generic_bodies_of_check(mut a, mut tc, true)
 		code := if tc.errors.len > 0 { 1 } else { 0 }
 		if code == 1 {

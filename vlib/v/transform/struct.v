@@ -798,7 +798,7 @@ fn (mut t Transformer) infer_bare_generic_struct_init_type(node flat.Node) ?u32 
 		value_type_source_id_2 := t.generic_struct_init_value_type(t.a.child(field, 0))
 
 		if value_type_source_id_2 != 0 {
-			infer_generic_type_args(field_type_id, value_type_source_id_2, mut inferred)
+			t.infer_generic_type_args(field_type_id, value_type_source_id_2, mut inferred)
 		}
 	}
 	mut parts := []u32{cap: params.len + 1}

@@ -100,3 +100,37 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	assert forwarded.exit_code == 0, forwarded.output
 	assert forwarded.output.trim_space() == 'hello timings\n-show-timings', forwarded.output
 }
+
+fn test_verbose_specialization_profiles_build_and_diagnostic_child() {
+	root := os.join_path(os.vtmp_dir(), 'specialization_timings_${os.getpid()}_${time.now().unix_nano()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn twice[T](x T) T { return x + x }\nfn main() { println(twice(21)) }\n')!
+	output := os.join_path(root, 'main.c')
+	mut env := os.environ()
+	env['VFLAGS'] = ''
+	for child_mode in ['', 'process'] {
+		env['V_CHECK_INSTANCES_IN_BUILD'] = child_mode
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-v', '-o', output, source], root,
+			env)
+		assert result.exit_code == 0, result.output
+		lines := result.output.split_into_lines()
+		for phase in ['build', 'diagnostic child'] {
+			prefix := '  [ttime] specialization [${phase}] '
+			assert lines.any(it.starts_with('${prefix}round=1 queued=') && it.contains('new_instances=')
+				&& it.contains('drain_wall_us=')), result.output
+			for work in ['instance_clone', 'type_substitution', 'type_resolution', 'call_resolution',
+				'body_recheck', 'specialized_body_lowering', 'late_body_lowering'] {
+				assert lines.any(it.starts_with('${prefix}${work} calls=')
+					&& it.contains('summed_elapsed_us=')), result.output
+			}
+			assert lines.any(it.starts_with('${prefix}instance_clone calls=')
+				&& !it.contains('calls=0 ')), result.output
+		}
+	}
+	summary := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-show-timings', '-o', output,
+		source],
+		root, env)
+	assert_compiler_timings(summary, ['monomorphize'])
+}
