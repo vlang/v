@@ -27,7 +27,7 @@ def matches_archive(archive, checksums):
 
 
 def prefetch_missing(cache, expected, missing):
-    """Prefetch missing archives and report a transport failure with no completed downloads."""
+    """Prefetch missing archives and report repeated stalls or a stall with no progress."""
     helper = shutil.which("apt-helper")
     plan = cache / "plan"
     if len(missing) < 2 or not helper or not plan.is_file():
@@ -52,7 +52,7 @@ def prefetch_missing(cache, expected, missing):
         def fetch(name):
             seconds = deadline - time.monotonic()
             if seconds < 0.001:
-                return None
+                return False
             size, uri, checksum = downloads[name]
             target = Path(temporary) / name
             try:
@@ -102,14 +102,14 @@ def prefetch_missing(cache, expected, missing):
                 completed.append(name)
 
         results = [pool.submit(prefetch) for _ in range(workers)]
-        stalled = False
+        stalled_workers = 0
         for result in results:
             completed, worker_stalled = result.result()
             missing.difference_update(completed)
-            stalled |= worker_stalled
+            stalled_workers += int(worker_stalled)
     if len(missing) < original_count:
         print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
-    return stalled and len(missing) == original_count
+    return stalled_workers >= 2 or (stalled_workers == 1 and len(missing) == original_count)
 
 
 def main():

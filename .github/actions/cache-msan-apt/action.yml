@@ -120,7 +120,7 @@ runs:
           options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
           if [ "$missing" -gt 0 ]; then
             if [ "$stalled" = true ] && bash .github/workflows/disable_azure_mirror.sh --defer-regional; then
-              echo 'Parallel APT downloads stalled without a complete archive'
+              echo 'Parallel APT downloads stalled. Switching mirrors for the remaining archives.'
             else
               bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
                 --elapsed "$((SECONDS - download_start))" \

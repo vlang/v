@@ -999,6 +999,26 @@ printf 'expected package' > "$5"
             if source in ("idle", "connection-failed"):
                 require("Connection " in result.stderr, "keep the APT transport error in the logs")
 
+        mixed = (good, bad, link)
+        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in mixed))
+        for second, defer in (("unavailable", False), ("idle", True)):
+            for name in mixed:
+                (archives / name).unlink(missing_ok=True)
+                (archives / "partial" / name).unlink(missing_ok=True)
+            prefetch.unlink(missing_ok=True)
+            (root / "deferred").unlink(missing_ok=True)
+            (cache / "plan").write_text("".join(
+                f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
+                for source, name in zip(("idle", second, "good"), mixed)
+            ))
+            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                           capture_output=True, check=True)
+            require((root / "deferred").is_file() == defer and prefetch.exists() != defer,
+                    "switch mirrors after two observed stalls even if another archive completed")
+            require((archives / link).read_bytes() == b"expected package"
+                    and (archives / "partial" / good).read_bytes() == b"expected",
+                    "keep the verified archive and the resumable partial when switching mirrors")
+
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
