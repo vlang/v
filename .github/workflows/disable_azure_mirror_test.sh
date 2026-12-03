@@ -22,6 +22,18 @@ cat >"$work/bin/getent" <<'EOF'
 set -euo pipefail
 [ "$#" -eq 2 ] && [ "$1" = ahosts ] || exit 99
 printf '%s\n' "$2" >>"$V_CI_TEST_DNS_LOG"
+if [ -n "${V_CI_TEST_DNS_SYNC:-}" ] && [ "$2" != mirror.umd.edu ]; then
+    touch "$V_CI_TEST_DNS_SYNC/$2"
+    for _ in {1..200}; do
+        if [ -f "$V_CI_TEST_DNS_SYNC/archive.ubuntu.com" ] &&
+           [ -f "$V_CI_TEST_DNS_SYNC/security.ubuntu.com" ]; then
+            break
+        fi
+        sleep .01
+    done
+    [ -f "$V_CI_TEST_DNS_SYNC/archive.ubuntu.com" ] &&
+        [ -f "$V_CI_TEST_DNS_SYNC/security.ubuntu.com" ] || exit 1
+fi
 case " ${V_CI_TEST_DNS_FAILURES:-} " in
     *" $2 "*) exit 2 ;;
 esac
@@ -84,7 +96,9 @@ deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] ht
 EOF
 cp "$work/microsoft.expected" "$work/apt/sources.list.d/microsoft-prod.list"
 
-V_CI_APT_ROOT="$work/apt" bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/setup.log"
+mkdir "$work/dns-ready"
+V_CI_APT_ROOT="$work/apt" V_CI_TEST_DNS_SYNC="$work/dns-ready" \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/setup.log"
 
 cat >"$work/mirrors.expected" <<'EOF'
 https://archive.ubuntu.com/ubuntu/ priority:1
@@ -174,6 +188,14 @@ for scenario in archive security both timeout; do
     diff -ru "$root.expected" "$root"
     test ! -s "$V_CI_TEST_DNS_LOG"
 done
+
+# A transport failure already selects the fallback mirror.
+cp -R "$work/apt" "$work/transport"
+: >"$V_CI_TEST_DNS_LOG"
+V_CI_APT_ROOT="$work/transport" \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" --fallback >"$work/transport.log"
+grep -Fxq 'APT TRANSPORT FALLBACK: https://mirror.umd.edu/ubuntu/' "$work/transport.log"
+printf '%s\n' mirror.umd.edu | cmp - "$V_CI_TEST_DNS_LOG"
 
 # No reachable mirror must fail before modifying the existing configuration.
 cp -R "$work/apt" "$work/all-dns-fail"

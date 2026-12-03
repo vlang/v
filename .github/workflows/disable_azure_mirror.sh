@@ -84,11 +84,19 @@ if [ "${1:-}" = --fallback ] && has_source_host 'https?://(azure[.]archive|archi
     need_fallback=true
     fallback_reason=TRANSPORT
 fi
-if has_source_host 'https?://(azure[.]archive|archive)[.]ubuntu[.]com/'; then
-    resolves "$archive_host" || need_fallback=true
-fi
-if has_source_host 'https?://security[.]ubuntu[.]com/'; then
-    resolves "$security_host" || need_fallback=true
+if ! "$need_fallback"; then
+    dns_pids=()
+    if has_source_host 'https?://(azure[.]archive|archive)[.]ubuntu[.]com/'; then
+        resolves "$archive_host" &
+        dns_pids+=("$!")
+    fi
+    if has_source_host 'https?://security[.]ubuntu[.]com/'; then
+        resolves "$security_host" &
+        dns_pids+=("$!")
+    fi
+    for pid in "${dns_pids[@]}"; do
+        wait "$pid" || need_fallback=true
+    done
 fi
 if "$need_fallback"; then
     # Launchpad lists this exact HTTPS URL as an enabled, official Ubuntu mirror:
