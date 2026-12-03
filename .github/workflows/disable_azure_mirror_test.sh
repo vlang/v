@@ -41,7 +41,7 @@ EOF
 cat >"$work/bin/timeout" <<'EOF'
 #!/bin/bash
 set -euo pipefail
-if [ "$1" = --kill-after=5s ] && [ "$2" = 60s ]; then
+if [ "$1" = --kill-after=5s ] && [ "$2" = "${V_CI_TEST_REGIONAL_TIMEOUT:-60s}" ]; then
     shift 2
     exec "$@"
 fi
@@ -454,6 +454,19 @@ for status in 0 100 124; do
         cmp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
     else
         cmp "$work/regional-fast.expected" "$root/apt-mirrors.txt"
+    fi
+done
+for elapsed in 25 60; do
+    cp "$work/regional-fast.expected" "$root/apt-mirrors.txt"
+    : >"$work/download.log"
+    V_CI_APT_ROOT="$root" V_CI_TEST_DOWNLOAD_LOG="$work/download.log" V_CI_TEST_DOWNLOAD_STATUS=124 \
+        V_CI_TEST_REGIONAL_TIMEOUT=35s bash "$repo_root/.github/workflows/disable_azure_mirror.sh" \
+        --try-regional-download --elapsed "$elapsed" download --download-only sqlite3
+    cmp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
+    if [ "$elapsed" = 25 ]; then
+        printf '%s\n' --download-only sqlite3 | cmp - "$work/download.log"
+    else
+        test ! -s "$work/download.log"
     fi
 done
 cp "$work/regional-fast.expected" "$root/apt-mirrors.txt"

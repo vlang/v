@@ -49,6 +49,16 @@ has_source_host() {
 mode="${1:-}"
 if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ]; then
     shift
+    remaining=60
+    if [ "$mode" = --try-regional-download ] && [ "${1:-}" = --elapsed ]; then
+        elapsed=${2:-}
+        if ! [[ "$elapsed" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+            echo 'Elapsed prefetch time must be a non-negative integer' >&2
+            exit 2
+        fi
+        remaining=$((remaining - elapsed))
+        shift 2
+    fi
     if [ "$mode" = --try-regional-update ] &&
        ! has_source_host 'mirror[+]file:/+etc/apt/apt-mirrors[.]txt([[:space:]]|$)'; then
         exec "$@"
@@ -60,7 +70,11 @@ if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ];
         $1 != url && $1 ~ /^https?:\/\// { alternate = 1 }
         END { exit !(preferred && alternate) }
     ' "$mirrors"; then
-        timeout --kill-after=5s 60s "$@" || status=$?
+        if [ "$remaining" -gt 0 ]; then
+            timeout --kill-after=5s "${remaining}s" "$@" || status=$?
+        else
+            status=124
+        fi
         if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
             move_regional_mirror_last || echo 'APT mirror order could not be updated' >&2
         fi

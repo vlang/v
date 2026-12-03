@@ -693,8 +693,9 @@ def check_msan_apt_cache():
                 and "--no-install-recommends" in invocation and "sqlite3" in invocation,
                 "retry APT with the verified archives and without optional packages")
         prefetch = root / "prefetch"
-        require(prefetch.read_text().splitlines()
-                == ["--try-regional-download", "sudo", "apt-get", "--quiet", "-y", "--download-only",
+        prefetch_args = prefetch.read_text().splitlines()
+        require(prefetch_args[:2] == ["--try-regional-download", "--elapsed"] and prefetch_args[2].isdigit()
+                and prefetch_args[3:] == ["sudo", "apt-get", "--quiet", "-y", "--download-only",
                     "--no-install-recommends", "-o", f"Dir::Cache::archives={archives}", "-o",
                     "APT::Keep-Downloaded-Packages=true",
                     "install", "sqlite3"],
@@ -717,7 +718,7 @@ set -eu
 test "$1 $2 $3" = "-o Acquire::Retries=0 download-file"
 test "$6" = "SHA256:$PACKAGE_SHA"
 case "$4" in
-  https://archive.example/bad.deb) exit 100 ;;
+  https://archive.example/bad.deb) /bin/sleep 1.1; exit 100 ;;
   https://archive.example/wait.deb)
     for _ in {1..250}; do
       [ -f released ] && break
@@ -741,6 +742,8 @@ printf 'expected package' > "$5"
                        capture_output=True, check=True)
         require(prefetch.exists() and (archives / link).read_bytes() == b"expected package"
                 and not (archives / bad).exists(), "keep verified downloads and fall back for failures")
+        require(int(prefetch.read_text().splitlines()[2]) >= 1,
+                "charge time spent in parallel prefetch against the regional mirror timeout")
         prefetch.unlink()
         (cache / "plan").write_text((cache / "plan").read_text().replace("/bad.deb", "/good.deb"))
         (archives / link).unlink()
