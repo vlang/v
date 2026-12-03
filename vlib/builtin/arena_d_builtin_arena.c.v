@@ -558,7 +558,22 @@ pub fn v_arena_push(handle voidptr) {
 		panic('arena: push() of an arena that is already active on this or another thread')
 	}
 	$if prealloc {
-		a.scope = unsafe { prealloc_scope_begin() }
+		if a.scope != unsafe { nil } {
+			// A repushed arena reuses the scope it already owns instead of
+			// leaking it: reenter rewinds the blocks the arena mapped before,
+			// so the arena keeps recognizing its earlier allocations.
+			keep := if a.max_chunk_size > 0 { a.max_chunk_size } else { a.chunk_size }
+			reused := unsafe { prealloc_scope_reenter(a.scope, keep) }
+			if !reused {
+				// Retained or being freed elsewhere: release the old scope
+				// per its lifecycle before serving this push from a new one.
+				old := a.scope
+				a.scope = unsafe { prealloc_scope_begin() }
+				unsafe { prealloc_scope_end(old) }
+			}
+		} else {
+			a.scope = unsafe { prealloc_scope_begin() }
+		}
 		if a.scope == unsafe { nil } {
 			C.v_prealloc_atomic_cas_i32(&a.state, 1, 0)
 			panic('arena: could not start a prealloc scope')
@@ -600,8 +615,11 @@ pub fn v_arena_reset(handle voidptr) {
 		keep := if a.max_chunk_size > 0 { a.max_chunk_size } else { a.chunk_size }
 		reused := unsafe { prealloc_scope_reenter(a.scope, keep) }
 		if !reused {
-			// Retained or being freed: start a fresh scope for the next batch.
+			// Retained or being freed: release the old scope per its lifecycle
+			// instead of leaking it, and start a fresh scope for the next batch.
+			old := a.scope
 			a.scope = unsafe { prealloc_scope_begin() }
+			unsafe { prealloc_scope_end(old) }
 		}
 		// reset() leaves the arena inactive, so leave the rewound scope.
 		if a.scope != unsafe { nil } {
