@@ -200,8 +200,10 @@ def changed_paths(before, after):
         if set(history).intersection(shallow_commits):
             print("Shallow history crosses the tested range; conservatively run all suites", file=sys.stderr)
             return None
+        # Path filters need both names of a moved file. Skip rename detection
+        # so a sparse checkout does not have to fetch blobs for similarity checks.
         result = subprocess.run(
-            ["git", "diff", "--name-only", "-z", before, after, "--"],
+            ["git", "diff", "--no-renames", "--name-only", "-z", before, after, "--"],
             check=True, capture_output=True,
         )
         return [x.decode("utf-8") for x in result.stdout.split(b"\0") if x]

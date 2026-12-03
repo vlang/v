@@ -465,6 +465,8 @@ ancestor, even while the rest of that portability run is pending. The path check
 `ubuntu-slim` and uses the compiler artifact to find candidate runs. It checks the run metadata
 and all six shard results in parallel. The selector uses a Git checkout depth of 1,001. It runs
 the suite when the tested range crosses a shallow boundary or exceeds 1,000 commits.
+Path selection reads Git trees without fetching file contents for rename detection. A move
+reports both the old and new paths.
 The producer looks up the VC and TCC revisions in parallel before restoring the bootstrap cache.
 It does this while fetching and probing TCC. It uses the cached compiler only if the selected TCC
 matches the looked-up revision. The cache key also includes the V source, VC revision, build

@@ -636,6 +636,40 @@ test "$name" != "$FAILED_COMMAND"
     def test_failure_to_compute_diff_runs_all(self):
         self.assertTrue(all(gate.should_run(None, e) for e in self.entries.values()))
 
+    def test_path_selection_includes_both_names_of_a_moved_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.com",
+                     "-C", directory, *args], text=True,
+                ).strip()
+
+            git("init", "--quiet")
+            git("config", "diff.renames", "true")
+            old_path, new_path = "vlib/v/parser/parser.v", "archived notes.md"
+            source = root / old_path
+            source.parent.mkdir(parents=True)
+            source.write_text("module parser\n")
+            git("add", old_path)
+            git("commit", "--quiet", "-m", "add source")
+            before = git("rev-parse", "HEAD")
+            git("mv", old_path, new_path)
+            git("commit", "--quiet", "-m", "move source")
+            after = git("rev-parse", "HEAD")
+
+            cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                changed = gate.changed_paths(before, after)
+            finally:
+                os.chdir(cwd)
+            self.assertCountEqual(changed, [old_path, new_path])
+            sanitizer = self.entries["sanitized_ci.yml"]
+            self.assertFalse(gate.should_run_in_lane([new_path], sanitizer, "portability"))
+            self.assertTrue(gate.should_run_in_lane(changed, sanitizer, "portability"))
+
     def test_shallow_diff_requires_complete_history_after_the_tested_base(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"
