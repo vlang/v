@@ -11,6 +11,7 @@ No external Python packages are required.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -176,7 +177,7 @@ def validate(entries):
                                 ["vlib/net/http/**", "!**.md"])
 
 
-def changed_paths(before, after):
+def changed_paths(before, after, expand_history=None):
     if not before or not after or set(before) == {"0"}:
         print("No tested base commit; conservatively run all suites", file=sys.stderr)
         return None
@@ -198,6 +199,8 @@ def changed_paths(before, after):
             shallow_commits = []
         # Even with a known ancestor, a merged branch may extend past the checkout depth.
         if set(history).intersection(shallow_commits):
+            if expand_history is not None and expand_history():
+                return changed_paths(before, after)
             print("Shallow history crosses the tested range; conservatively run all suites", file=sys.stderr)
             return None
         # Path filters need both names of a moved file. Skip rename detection
@@ -243,6 +246,30 @@ def is_ancestor(commit, after):
     return subprocess.run(
         ["git", "merge-base", "--is-ancestor", commit, after], capture_output=True,
     ).returncode == 0
+
+
+def msan_history_expander(after):
+    """Return a fetch operation that can expand the selector's history once."""
+    @cache
+    def expand():
+        if not re.fullmatch(r"[0-9a-f]{40}", after):
+            return False
+        try:
+            shallow = subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], text=True)
+            if shallow.strip() != "true":
+                return False
+            subprocess.run(
+                ["git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                 f"--depth={MAX_DIFF_COMMITS + 1}", "--filter=blob:none", "origin", after],
+                check=True, capture_output=True, timeout=30,
+                env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Cannot expand MemorySanitizer history ({exc})", file=sys.stderr)
+            return False
+        return True
+
+    return expand
 
 
 def tested_base(api, after, run_id, lane, ancestor=is_ancestor):
@@ -311,7 +338,7 @@ def msan_shards_passed(api, run_id, sha):
     return False
 
 
-def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None):
+def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, expand_history=None):
     """Find a successful MSan compiler suite even while its workflow continues."""
     if not isinstance(artifacts, list):
         artifacts = api.get(f"actions/artifacts?name={MSAN_COMPILER_ARTIFACT}&per_page={MAX_RUNS}").get("artifacts")
@@ -326,7 +353,10 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None):
         sha = source.get("head_sha")
         if (type(candidate_id) is not int or candidate_id <= 0 or candidate_id == run_id
                 or source.get("head_branch") != "master" or not isinstance(sha, str)
-                or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == after or not ancestor(sha, after)):
+                or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == after):
+            continue
+        known_ancestor = ancestor(sha, after)
+        if not known_ancestor and expand_history is None:
             continue
         with ThreadPoolExecutor(max_workers=1) as pool:
             shards = pool.submit(msan_shards_passed, api, candidate_id, sha)
@@ -336,12 +366,14 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None):
                     and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
                             for key in ("repository", "head_repository"))
                     and shards.result()):
+                if not known_ancestor and not (expand_history() and ancestor(sha, after)):
+                    continue
                 print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
                 return sha
     return None
 
 
-def main_base(after, lane, msan_compiler=False):
+def main_base(after, lane, msan_compiler=False, expand_history=None):
     try:
         api = GitHubAPI(os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY"))
         run_id = int(os.environ.get("GITHUB_RUN_ID") or 0)
@@ -353,7 +385,7 @@ def main_base(after, lane, msan_compiler=False):
                 except (OSError, ValueError):
                     print("Cannot read the prefetched MemorySanitizer artifact list. Looking it up again.",
                           file=sys.stderr)
-            return msan_tested_base(api, after, run_id, artifacts=artifacts)
+            return msan_tested_base(api, after, run_id, artifacts=artifacts, expand_history=expand_history)
         return tested_base(api, after, run_id, lane)
     except (RuntimeError, ValueError, KeyError, AttributeError, TypeError) as exc:
         print(f"Cannot find the last tested commit ({exc})", file=sys.stderr)
@@ -378,7 +410,9 @@ def main():
     lane = "portability" if msan_compiler else os.environ.get("CI_LANE", "master")
     if lane not in LANE_WORKFLOWS:
         parser.error(f"unknown CI_LANE: {lane}")
-    changed = changed_paths(main_base(after, lane, msan_compiler) if after else None, after)
+    expand_history = msan_history_expander(after) if msan_compiler and after else None
+    before = main_base(after, lane, msan_compiler, expand_history=expand_history) if after else None
+    changed = changed_paths(before, after, expand_history=expand_history)
     output_path = os.environ.get("GITHUB_OUTPUT")
     lines = []
     for entry in entries:

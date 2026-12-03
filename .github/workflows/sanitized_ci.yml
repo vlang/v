@@ -570,8 +570,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          # Include the tested base for a diff of up to 1,000 commits.
-          fetch-depth: 1001
+          # Fetch older history only if the MemorySanitizer selector needs it.
+          fetch-depth: 128
           sparse-checkout: .github
       - name: Wait for the MemorySanitizer artifact lookup
         wait: msan_artifacts

@@ -9,7 +9,7 @@ import tempfile
 import textwrap
 from threading import Barrier
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import ci_gate_paths as gate
 
 
@@ -223,7 +223,7 @@ test "$name" != "$FAILED_COMMAND"
         jobs = self.caller_jobs(gate.ROOT / "sanitized_ci.yml")
         selection = jobs["select-memory-compiler"]
         self.assertIn("ci_gate_paths.py msan-compiler", selection)
-        self.assertIn(f"fetch-depth: {gate.MAX_DIFF_COMMITS + 1}\n", selection)
+        self.assertIn("fetch-depth: 128\n", selection)
         self.assertIn("actions: read", selection)
         self.assertIn("runs-on: ubuntu-slim\n", selection)
         prefetch, remaining = selection.split("      - uses: actions/checkout@v7\n", 1)
@@ -639,6 +639,33 @@ test "$name" != "$FAILED_COMMAND"
             self.assertTrue(gate.msan_shards_passed(api, 100, sha))
             get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2")
 
+    def test_memory_sanitizer_expands_history_for_a_passing_candidate(self):
+        sha = "a" * 40
+        artifacts = [{"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+                      "workflow_run": {"id": 20, "head_branch": "master", "head_sha": sha}}]
+        repository = {"full_name": "vlang/v"}
+        run = {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+               "head_branch": "master", "head_sha": sha, "repository": repository,
+               "head_repository": repository}
+        for recent, passing, fetched in ((True, True, False), (False, False, False),
+                                         (False, True, False), (False, True, True)):
+            with self.subTest(recent=recent, passing=passing, fetched=fetched):
+                ancestor = Mock(side_effect=[recent, fetched])
+                expand = Mock(return_value=fetched)
+                jobs = self.successful_msan_jobs(sha)
+                if not passing:
+                    jobs.pop()
+                responses = {
+                    "actions/runs/20": run,
+                    "actions/runs/20/jobs?filter=latest&per_page=100&page=1": {"jobs": jobs},
+                }
+                api = gate.GitHubAPI("fixture-token", "vlang/v")
+                with patch.object(api, "get", side_effect=responses.__getitem__):
+                    base = gate.msan_tested_base(api, "after", 21, ancestor, artifacts,
+                                                 expand_history=expand)
+                self.assertEqual(base, sha if passing and (recent or fetched) else None)
+                self.assertEqual(expand.call_count, int(passing and not recent))
+
     def test_memory_sanitizer_requires_every_shard_to_pass_at_the_candidate_sha(self):
         api = gate.GitHubAPI("fixture-token", "vlang/v")
         sha = "a" * 40
@@ -656,12 +683,14 @@ test "$name" != "$FAILED_COMMAND"
                                 (["vlib/v/ast/ast.v"], "true")):
             with self.subTest(paths=paths), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "output"
+                expand_history = Mock()
                 with (patch.dict(os.environ, {"CI_AFTER": "after", "GITHUB_OUTPUT": str(output)}),
                       patch("sys.argv", ["ci_gate_paths.py", "msan-compiler"]),
+                      patch.object(gate, "msan_history_expander", return_value=expand_history),
                       patch.object(gate, "main_base", return_value=None) as base,
                       patch.object(gate, "changed_paths", return_value=paths)):
                     gate.main()
-                base.assert_called_once_with("after", "portability", True)
+                base.assert_called_once_with("after", "portability", True, expand_history=expand_history)
                 self.assertEqual(output.read_text(), f"sanitized_ci={selected}\n")
 
     def test_failure_to_compute_diff_runs_all(self):
@@ -724,6 +753,7 @@ test "$name" != "$FAILED_COMMAND"
             merge = git("commit-tree", docs, "-p", main, "-p", side, "-m", "merge")
             git("update-ref", "HEAD", merge)
             git("branch", "docs", main)
+            git("config", "uploadpack.allowFilter", "true")
 
             cases = ((None, 3, merge, None), (None, 6, merge, ["README.md"]), ("docs", 2, main, ["README.md"]))
             for branch, depth, head, expected in cases:
@@ -740,6 +770,17 @@ test "$name" != "$FAILED_COMMAND"
                         os.chdir(checkout)
                         self.assertTrue(gate.is_ancestor(base, head))
                         self.assertEqual(gate.changed_paths(base, head), expected)
+                        expand = gate.msan_history_expander(head)
+                        with patch.object(subprocess, "run", wraps=subprocess.run) as command:
+                            self.assertEqual(gate.changed_paths(base, head, expand), ["README.md"])
+                            if expected is None:
+                                self.assertTrue(expand())
+                            fetches = [call.args[0] for call in command.call_args_list
+                                       if call.args[0][:2] == ["git", "fetch"]]
+                        self.assertEqual(len(fetches), int(expected is None))
+                        if fetches:
+                            self.assertEqual(fetches[0][-1], head)
+                            self.assertIn(f"--depth={gate.MAX_DIFF_COMMITS + 1}", fetches[0])
                         if head == merge and expected is not None:
                             with patch.object(gate, "MAX_DIFF_COMMITS", 4):
                                 self.assertIsNone(gate.changed_paths(base, head))
