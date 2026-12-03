@@ -261,6 +261,61 @@ class CleanupTests(unittest.TestCase):
             self.clean()
         self.assertEqual(self.api.deleted, [])
 
+    def test_delete_transient_server_errors_retry_same_artifact(self):
+        for status in (500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.setUp()
+                endpoint = f"{cleanup.API_ROOT}/artifacts/{artifacts(self.old)[0]['id']}"
+                self.api.errors["DELETE", endpoint] = status
+                def recover(_delay):
+                    del self.api.errors["DELETE", endpoint]
+                with patch("time.sleep", side_effect=recover) as sleep:
+                    self.assertEqual(self.clean(), 6)
+                sleep.assert_called_once_with(1)
+                self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 2)
+                self.assertEqual(set(self.api.deleted), {a["id"] for a in artifacts(self.old)})
+
+    def test_delete_retry_is_bounded_and_persistent_error_propagates(self):
+        endpoint = f"{cleanup.API_ROOT}/artifacts/{artifacts(self.old)[0]['id']}"
+        self.api.errors["DELETE", endpoint] = 500
+        with patch("time.sleep") as sleep, self.assertRaises(cleanup.APIError) as error:
+            self.clean()
+        self.assertEqual(error.exception.status, 500)
+        self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 3)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,)])
+        self.assertEqual(self.api.deleted, [])
+
+    def test_delete_retry_already_removed(self):
+        first = artifacts(self.old)[0]["id"]
+        endpoint = f"{cleanup.API_ROOT}/artifacts/{first}"
+        self.api.errors["DELETE", endpoint] = 500
+        def removed(_delay):
+            self.api.artifacts = [a for a in self.api.artifacts if a["id"] != first]
+            self.api.errors["DELETE", endpoint] = 404
+        with patch("time.sleep", side_effect=removed):
+            self.assertEqual(self.clean(), 5)
+        self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 2)
+        self.assertNotIn(first, self.api.deleted)
+
+    def test_delete_retry_rechecks_replacement_and_owner(self):
+        for change in ("replacement", "owner"):
+            with self.subTest(change=change):
+                self.setUp()
+                endpoint = f"{cleanup.API_ROOT}/artifacts/{artifacts(self.old)[0]['id']}"
+                self.api.errors["DELETE", endpoint] = 500
+                def invalidate(_delay):
+                    del self.api.errors["DELETE", endpoint]
+                    if change == "replacement":
+                        self.api.artifacts.pop(0)
+                    else:
+                        self.api.runs[100].update(status="queued", run_attempt=2)
+                with patch("time.sleep", side_effect=invalidate) as sleep:
+                    with self.assertRaises((ValueError, cleanup.APIError)):
+                        self.clean()
+                sleep.assert_called_once_with(1)
+                self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 1)
+                self.assertEqual(self.api.deleted, [])
+
     def test_current_run_must_match_the_trusted_context(self):
         for change in [{"head_sha": "f" * 40}, {"event": "workflow_dispatch"},
                        {"path": ".github/workflows/other.yml"}, {"id": 201}]:
