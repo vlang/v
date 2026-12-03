@@ -165,6 +165,11 @@ for mode in success recover connect delayed failure signature unrelated regional
             test "$(wc -l < "$V_CI_APT_ROOT/timeouts")" -eq 1
             if [ "$mode" = regional-connect-fallback ]; then
                 grep -Fxq 'https://mirror.umd.edu/ubuntu/ priority:2' "$V_CI_APT_ROOT/apt-mirrors.txt"
+                awk '
+                    /^APT SLOW MIRROR:/ { deferred = 1 }
+                    /^APT TRANSPORT FALLBACK:/ { deferred_before_fallback = deferred }
+                    END { exit !deferred_before_fallback }
+                ' "$work/$mode.log"
             fi
             ;;
         regional-no-alternate|regional-direct|*signature|regional-connect-no-alternate|regional-unrelated)

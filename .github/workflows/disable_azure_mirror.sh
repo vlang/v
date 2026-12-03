@@ -186,7 +186,7 @@ download_speed() {
 }
 
 codename=
-if [ -n "$regional" ] && command -v curl >/dev/null 2>&1; then
+if prefers_regional_mirror && command -v curl >/dev/null 2>&1; then
     codename=$(. "${V_CI_OS_RELEASE:-/etc/os-release}" 2>/dev/null && echo "${VERSION_CODENAME:-}") || true
 fi
 if [ -n "$codename" ]; then

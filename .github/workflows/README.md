@@ -419,7 +419,7 @@ mirror for an index that fails to download due to a transport error, the retry p
 last when an alternate is available. Canonical archive transport failures use the signed
 fallback mirror.
 The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
-range request.
+range request. A regional mirror that already comes last needs no speed check.
 The APT, instrumented library, source archive and native object caches allow one minute per
 download segment before falling back to the normal download or rebuild.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes

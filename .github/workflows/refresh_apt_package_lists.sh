@@ -52,16 +52,16 @@ for attempt in 1 2 3; do
     fi
     if [ "$attempt" -lt 3 ]; then
         changed_mirrors=false
-        if ! "$fallback_used" &&
-           archive_transport_failure 'https?://(archive|security)[.]ubuntu[.]com/ubuntu([ /]|$)'; then
-            bash "$script_dir/disable_azure_mirror.sh" --fallback
-            fallback_used=true
-            changed_mirrors=true
-        fi
         # APT can report the final error under a different mirror for the same request.
         if "$try_regional" &&
            archive_transport_failure 'https?://[^ /]+[.]ec2[.]archive[.]ubuntu[.]com/ubuntu([ /]|$)' true &&
            bash "$script_dir/disable_azure_mirror.sh" --defer-regional; then
+            changed_mirrors=true
+        fi
+        if ! "$fallback_used" &&
+           archive_transport_failure 'https?://(archive|security)[.]ubuntu[.]com/ubuntu([ /]|$)'; then
+            bash "$script_dir/disable_azure_mirror.sh" --fallback
+            fallback_used=true
             changed_mirrors=true
         fi
         if ! "$changed_mirrors"; then

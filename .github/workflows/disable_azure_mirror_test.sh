@@ -434,6 +434,18 @@ V_CI_APT_ROOT="$work/apt" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG=
     bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >/dev/null
 test ! -s "$work/curl.log"
 
+# A fallback only needs to change the canonical URL once the regional mirror is last.
+root="$work/regional-deferred"
+mkdir "$root"
+cp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
+sed -E 's@^https://(archive|security)[.]ubuntu[.]com/@https://mirror.umd.edu/@' \
+    "$root/apt-mirrors.txt" >"$root.expected"
+V_CI_APT_ROOT="$root" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG="$work/curl.log" \
+    V_CI_TEST_REGIONAL_SPEED=timeout V_CI_TEST_ARCHIVE_SPEED=timeout \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" --fallback >"$root.log"
+cmp "$root.expected" "$root/apt-mirrors.txt"
+test ! -s "$work/curl.log"
+
 # A failed or timed-out package download moves the regional mirror last.
 root="$work/regional-download"
 mkdir "$root"
