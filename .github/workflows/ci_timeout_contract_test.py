@@ -459,16 +459,16 @@ def check_sanitizer_shards(workflow):
     plan = command_step(lane, "bash .github/workflows/prepare_msan_libraries.sh --plan")
     require(field(plan, "if", 8) == msan_condition and field(plan, "id", 8) == "msan_library_plan",
             "validate the library artifacts on every cache result before picking source archives")
-    sources = next(step for step in steps if step.startswith("name: Cache MemorySanitizer library source archives\n"))
+    sources = next(step for step in steps if step.startswith("name: Restore MemorySanitizer library source archives\n"))
     require(field(sources, "if", 8)
             == "${{ steps.msan_library_plan.outputs.libpq == 'true' }}"
-            and field(sources, "uses", 8) == "actions/cache@v6" and field(sources, "id", 8) == "msan_sources",
+            and field(sources, "uses", 8) == "actions/cache/restore@v6" and field(sources, "id", 8) == "msan_sources",
             "restore grouped source archives when libpq needs a rebuild")
     require("s/^checksum=//p" in identify
             and field(sources, "key", 10) == "msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}"
             and field(sources, "restore-keys", 10) == "msan-source-archives-v1-",
             "source archives can be shared across instrumented library toolchains")
-    require(field(sources, "path", 10) == "${{ runner.temp }}/msan-source-archives",
+    require(field(sources, "path", 10) == "&msan_source_archive_path ${{ runner.temp }}/msan-source-archives",
             "preserve the grouped source cache path")
     require(field(sources, "env", 8) == "*msan_cache_download_env"
             and field(sources, "continue-on-error", 8) == "true",
@@ -489,17 +489,18 @@ def check_sanitizer_shards(workflow):
             "wait for the individual source restores before preparing the libraries")
     for name, label in (("sqlite", "SQLite"), ("freetype", "FreeType")):
         step = next(step for step in steps
-                    if step.startswith(f"name: Cache MemorySanitizer {label} source archive\n"))
+                    if step.startswith(f"name: Restore MemorySanitizer {label} source archive\n"))
         needs_cache = (f"${{{{ steps.msan_library_plan.outputs.{name} == 'true' && "
                        f"steps.msan_grouped_sources.outputs.{name} != 'true' }}}}")
         pin = "${{ steps.msan_toolchain.outputs." + f"{name}-source-pin" + " }}"
         require(field(step, "if", 8) == needs_cache
                 and field(step, "id", 8) == f"msan_{name}_sources"
                 and field(step, "background", 8) == "true"
-                and field(step, "uses", 8) == "actions/cache@v6"
+                and field(step, "uses", 8) == "actions/cache/restore@v6"
                 and field(step, "env", 8) == "*msan_cache_download_env"
                 and field(step, "continue-on-error", 8) == "true"
-                and field(step, "path", 10) == "${{ runner.temp }}/msan-source-archives/" + name
+                and field(step, "path", 10)
+                == f"&msan_{name}_source_archive_path " + "${{ runner.temp }}/msan-source-archives/" + name
                 and field(step, "key", 10) == f"msan-{name}-source-archive-v1-{pin}"
                 and "restore-keys:" not in step
                 and lane.index(grouped_sources) < lane.index(step) < lane.index(wait_sources),
@@ -511,6 +512,24 @@ def check_sanitizer_shards(workflow):
     require(field(build_libraries, "MSAN_SOURCE_CACHE", 10)
             == "${{ (" + sources_available + ") && format('{0}/msan-source-archives', runner.temp) || '' }}",
             "enable the source cache when any applicable source cache step succeeds")
+    for label, restore_id, path in (
+        ("library source archives", "msan_sources", "*msan_source_archive_path"),
+        ("SQLite source archive", "msan_sqlite_sources", "*msan_sqlite_source_archive_path"),
+        ("FreeType source archive", "msan_freetype_sources", "*msan_freetype_source_archive_path"),
+    ):
+        source_save = next(step for step in steps
+                           if step.startswith(f"name: Save MemorySanitizer {label}\n"))
+        primary_key = f"steps.{restore_id}.outputs.cache-primary-key"
+        require(field(source_save, "if", 8)
+                == f"{primary_key} != '' && steps.{restore_id}.outputs.cache-hit != 'true'"
+                and field(source_save, "path", 10) == path
+                and field(source_save, "key", 10) == "${{ " + primary_key + " }}"
+                and field(source_save, "uses", 8) == "actions/cache/save@v6"
+                and field(source_save, "background", 8) == "true"
+                and field(source_save, "timeout-minutes", 8) == "2"
+                and field(source_save, "continue-on-error", 8) == "true"
+                and lane.index(build_libraries) < lane.index(source_save) < lane.index(select),
+                f"save {label} after building and during testing when the exact cache is missing")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths"
             and field(save, "background", 8) == "true" and field(save, "timeout-minutes", 8) == "2"
