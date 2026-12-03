@@ -87,17 +87,18 @@ done
 # A regional mirror that is much slower than the archive comes after the other mirrors.
 download_speed() {
     local sample_bytes=524288 result status=0 code bytes start end
-    local flags=(-sS -o /dev/null --max-time 8 -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}')
-    result=$(curl "${flags[@]}" --range "0-$((sample_bytes - 1))" --max-filesize "$sample_bytes" "$1" 2>/dev/null) || status=$?
-    # A mirror can ignore Range and return the full index. Retry without the
-    # size limit when curl rejected that response for exceeding it (exit 63).
-    if [[ "$status" = 63 && "$result" = '200 '* ]]; then
-        status=0
-        result=$(curl "${flags[@]}" "$1" 2>/dev/null) || status=$?
-    fi
-    read -r code bytes start end <<< "$result"
-    # Curl can report a status and byte count even after a failed transfer.
-    if [[ "$status" = 0 && ( "$code" = 200 || ( "$code" = 206 && "$bytes" = "$sample_bytes" ) ) ]]; then
+    result=$(
+        # Write curl's timing fields separately from the bounded response body.
+        exec 3>&1
+        bytes=$(curl -q -s --max-time 8 --range "0-$((sample_bytes - 1))" \
+            -w '%{stderr}%{http_code} %{time_starttransfer} %{time_total} ' "$1" 2>&3 |
+            head -c "$sample_bytes" | wc -c) || status=$?
+        printf '%s %s\n' "$status" "$bytes"
+    )
+    read -r code start end status bytes <<< "$result"
+    # Curl reports a write error (23) when head closes the pipe on a full response.
+    if [[ "$code" = 200 && ( "$status" = 0 || ( "$status" = 23 && "$bytes" = "$sample_bytes" ) ) ]] ||
+        [[ "$code" = 206 && "$status" = 0 && "$bytes" = "$sample_bytes" ]]; then
         # Measure the body transfer so connection setup does not skew the shorter sample.
         LC_ALL=C awk -v bytes="$bytes" -v start="$start" -v end="$end" \
             'BEGIN { printf "%.0f\n", (end > start ? bytes / (end - start) : 0) }'

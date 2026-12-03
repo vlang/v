@@ -123,6 +123,7 @@ class GatePathsTests(unittest.TestCase):
     def test_memory_sanitizer_helpers_select_sanitizers(self):
         for path in (
             ".github/actions/cache-msan-apt/action.yml",
+            ".github/workflows/disable_azure_mirror.sh",
             ".github/workflows/msan_build_examples.py",
             ".github/workflows/prepare_msan_compiler.sh",
             ".github/workflows/refresh_apt_package_lists.sh",

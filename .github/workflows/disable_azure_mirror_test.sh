@@ -303,29 +303,31 @@ cat >"$work/bin/curl" <<'EOF'
 set -euo pipefail
 url=${!#}
 case " $* " in
-    *' --range 0-524287 --max-filesize 524288 '*) method=sample; code=206; size=524288 ;;
-    *' --range '*) exit 99 ;;
-    *) method=full; code=200; size=1808488 ;;
+    *' --range 0-524287 -w %{stderr}%{http_code} %{time_starttransfer} %{time_total} '*) ;;
+    *) exit 99 ;;
 esac
-printf '%s %s\n' "$method" "$url" >>"$V_CI_TEST_CURL_LOG"
+printf '%s\n' "$url" >>"$V_CI_TEST_CURL_LOG"
 case "$url" in
     *ec2.archive.ubuntu.com*) speed=$V_CI_TEST_REGIONAL_SPEED ;;
     *) speed=$V_CI_TEST_ARCHIVE_SPEED ;;
 esac
+code=206
+size=524288
+status=0
 case "$speed" in
-    timeout) printf '000 0 0 8'; exit 28 ;;
-    stalled) printf '206 4096 0.1 0.101'; exit 28 ;;
-    short) printf '206 4096 0.1 0.101'; exit 0 ;;
+    timeout) printf '000 0 8 ' >&2; exit 28 ;;
+    stalled) size=4096; speed=4096000; status=28 ;;
+    short) size=4096; speed=4096000 ;;
     full-*)
-        if [ "$method" = sample ]; then
-            printf '200 0 0.2 0.2'
-            exit 63
-        fi
+        code=200
+        status=23
         speed=${speed#full-}
         ;;
 esac
+head -c "$size" /dev/zero
 LC_ALL=C awk -v code="$code" -v size="$size" -v speed="$speed" \
-    'BEGIN { printf "%s %d 0.2 %.9f", code, size, 0.2 + size / speed }'
+    'BEGIN { printf "%s 0.2 %.9f ", code, 0.2 + size / speed }' >&2
+exit "$status"
 EOF
 chmod +x "$work/bin/curl"
 printf 'NAME="Ubuntu"\nVERSION_CODENAME=noble\n' >"$work/os-release"
@@ -359,15 +361,9 @@ for scenario in slow dead stalled-regional stalled-archive short-archive fast th
     {
         regional_url=http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
         archive_url=https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
-        printf 'sample %s\n' "$regional_url"
-        if [[ "$regional" = full-* ]]; then
-            printf 'full %s\n' "$regional_url"
-        fi
+        printf '%s\n' "$regional_url"
         if "$probe_archive"; then
-            printf 'sample %s\n' "$archive_url"
-            if [[ "$archive" = full-* ]]; then
-                printf 'full %s\n' "$archive_url"
-            fi
+            printf '%s\n' "$archive_url"
         fi
     } >"$work/curl.expected"
     cmp "$work/curl.expected" "$work/curl.log"

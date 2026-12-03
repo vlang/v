@@ -413,8 +413,8 @@ these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer refreshes its APT package lists with the shared mirror fallback and
 skips translated package descriptions. A reported Ubuntu archive transport failure triggers an
-immediate retry against the signed fallback mirror. The mirror check measures a 512 KiB range of a
-package index and uses the full index if the mirror ignores the range and exceeds the limit.
+immediate retry against the signed fallback mirror. The mirror check samples up to 512 KiB of a
+package index, including when a mirror ignores the range request.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job
