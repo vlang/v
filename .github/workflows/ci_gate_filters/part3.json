@@ -123,6 +123,7 @@
       "vlib/v/markused/**.v",
       "vlib/json2/**.v",
       "**/sanitized_ci.yml",
+      ".github/actions/cache-msan-apt/**",
       ".github/workflows/build_msan_freetype.sh",
       ".github/workflows/build_msan_libraries.mk",
       ".github/workflows/build_msan_libpq.sh",

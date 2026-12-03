@@ -415,10 +415,11 @@ MemorySanitizer refreshes its APT package lists with the shared mirror fallback 
 skips translated package descriptions. A reported Ubuntu archive transport failure triggers an
 immediate retry against the signed fallback mirror. The mirror check measures a 512 KiB range of a
 package index and uses the full index if the mirror ignores the range and exceeds the limit.
-MemorySanitizer caches downloads by architecture and the SHA-256 hashes in those lists.
-When the package plan changes, a job can reuse matching downloads from a prior plan for the same
-Ubuntu release and architecture. It verifies the checksums of the archives in the current plan,
-discards all other restored packages, and lets APT download any missing packages.
+MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
+from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
+requested packages before trying other plans for the Ubuntu release and architecture. The job
+verifies the checksums of the archives in the current plan, discards other restored packages, and
+lets APT download any missing packages.
 The library-test shards also install the native library build tools.
 
 In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared

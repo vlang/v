@@ -586,12 +586,19 @@ def check_instrumented_compiler_install():
 def check_msan_apt_cache():
     action_dir = ROOT / ".github/actions/cache-msan-apt"
     action = (action_dir / "action.yml").read_text()
+    restore_order = ("restore-keys: |\n"
+                     "          ${{ steps.plan.outputs.legacy-key }}\n"
+                     "          ${{ steps.plan.outputs.profile-prefix }}\n"
+                     "          ${{ steps.plan.outputs.prefix }}\n")
     require('prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"' in action
-            and "restore-keys: ${{ steps.plan.outputs.prefix }}" in action,
-            "reuse archives across install plans for the same Ubuntu release and architecture")
-    commands = re.search(r"^    - name: Install packages with APT\n.*?^      run: \|\n(.*?)(?=^    - )",
-                         action, re.M | re.S)
-    require(commands is not None, "missing MemorySanitizer package install step")
+            and restore_order in action,
+            "restore an exact legacy cache or prefer the requested packages before other profiles")
+
+    def apt_step(name):
+        match = re.search(rf"^    - name: {name}\n.*?^      run: \|\n(.*?)(?=^    - )", action, re.M | re.S)
+        require(match is not None, f"missing MemorySanitizer APT step: {name}")
+        return textwrap.dedent(match[1])
+
     with tempfile.TemporaryDirectory(prefix="msan apt ") as temp:
         root = Path(temp)
         cache = root / "msan-apt"
@@ -619,16 +626,48 @@ def check_msan_apt_cache():
         sleep = commands_dir / "sleep"
         sleep.write_text("#!/bin/sh\nexit 0\n")
         sleep.chmod(0o755)
-        run = subprocess.run(["bash", "-c", textwrap.dedent(commands[1])], cwd=root,
-                             env=dict(os.environ, RUNNER_TEMP=temp, CACHE_KEY="fixture",
-                                      GITHUB_ACTION_PATH=str(action_dir),
-                                      PACKAGES="sqlite3", PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}"),
+        env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_ACTION_PATH=str(action_dir),
+                   PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}")
+        run = subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                             env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                              capture_output=True, text=True)
         require(run.returncode == 0, f"APT cache install failed: {run.stderr}")
         require(list(archives.iterdir()) == [archives / good], "only verified packages can reach APT")
         invocation = run.stdout.splitlines()
         require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
                 and "sqlite3" in invocation, "retry APT with the verified archives and the original arguments")
+        for name in ("disable_azure_mirror.sh", "refresh_apt_package_lists.sh"):
+            (workflows / name).write_text("exit 0\n")
+        apt_get = commands_dir / "apt-get"
+        apt_get.write_text(
+            "#!/bin/sh\nprintf \"'%s' good_1_amd64.deb 100 SHA256:%s\\n\" "
+            "https://archive.example/good.deb \"$PACKAGE_SHA\"\n"
+        )
+        apt_get.chmod(0o755)
+        output = root / "outputs"
+
+        def resolve(packages, package_sha):
+            output.write_text("")
+            run = subprocess.run(
+                ["bash", "-c", apt_step("Resolve packages from the current APT lists")], cwd=root,
+                env=dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
+                         RUNNER_ARCH="X64"), capture_output=True, text=True,
+            )
+            require(run.returncode == 0, f"APT plan failed: {run.stderr}")
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        plan = resolve("bison postgresql", digest)
+        require(resolve("postgresql bison bison", digest) == plan, "package order must not change the key")
+        updated = resolve("bison postgresql", other_digest)
+        require(updated["profile-prefix"] == plan["profile-prefix"] and updated["key"] != plan["key"],
+                "package updates need a new exact key under the same profile")
+        other = resolve("sqlite3", digest)
+        require(other["profile-prefix"] != plan["profile-prefix"] and other["prefix"] == plan["prefix"],
+                "profiles separate plans and share an Ubuntu and architecture fallback")
+        manifest_key = hashlib.sha256(f"{digest}  {good}\n".encode()).hexdigest()
+        require(plan["key"] == plan["profile-prefix"] + manifest_key
+                and other["legacy-key"] == plan["legacy-key"] == plan["prefix"] + manifest_key,
+                "both exact keys cover each archive filename and its signed hash")
 
 
 def check_msan_library_reuse(workflow):
