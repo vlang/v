@@ -15854,6 +15854,10 @@ pub fn run(args []string) {
 					pre_tc.monomorphize_for_diagnostics = false
 				}
 			}
+			// The check-only tree is never lowered, but both contract scanners
+			// resolve the calls a lowering would introduce (overloaded
+			// operators, string interpolation) themselves, so this scan
+			// agrees with the lowered one a build runs.
 			pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 			pre_tc.check_ffi_lifetime_contracts(true)
 			pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
