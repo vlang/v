@@ -172,11 +172,12 @@ pub fn (bindings &TypeTextBindings) fork_sharing_keys() TypeTextBindings {
 // clone_owned copies binding keys and lookup storage into the current arena.
 // Indexed spellings already outlive every disposable worker arena.
 pub fn (bindings &TypeTextBindings) clone_owned() TypeTextBindings {
-	// A map clone stores its own copy of every key, in the same order, without
-	// hashing the keys again.
-	return TypeTextBindings{
-		ids: unsafe { bindings.ids.clone() }
+	mut result := TypeTextBindings{}
+	result.ids.reserve(u32(bindings.ids.len))
+	for name, id in bindings.ids {
+		result.ids[name.clone()] = id
 	}
+	return result
 }
 
 // clear removes bindings while preserving the spelling table and existing IDs.

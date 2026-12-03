@@ -4,8 +4,8 @@
 GitHub's workflow_call trigger cannot have a paths filter. The manifests store
 the original, ordered on.push paths/paths-ignore patterns. The caller runs this
 script in each master-push lane. It selects suites from the changes since that
-lane's newest finished run whose suites started. Later runs cover changes from
-intervening pushes whose gates did not succeed.
+lane's newest finished run whose suites started. A newer push can replace a
+waiting run, so a later run must cover the commits it skipped.
 No external Python packages are required.
 """
 import argparse
@@ -22,7 +22,6 @@ ROOT = Path(".github/workflows")
 MANIFEST_DIR = ROOT / "ci_gate_filters"
 CALLER = ROOT / "ci_master.yml"
 LANE_WORKFLOWS = {"master": CALLER, "portability": ROOT / "ci_master_portability.yml"}
-STATUS_WORKFLOW = ROOT / "ci_master_status.yml"
 SHARED_COMPILER_FILES = {
     ".github/workflows/bootstrapping_ci.yml",
     ".github/workflows/prepare_v.sh",
@@ -142,9 +141,6 @@ def validate(entries):
         if f"needs.preflight.outputs.{key} == 'true'" not in caller:
             raise ValueError(f"{name} can bypass preflight")
     for path in ROOT.glob("*.yml"):
-        # The status reporter surfaces the suite queues without running a suite.
-        if path == STATUS_WORKFLOW:
-            continue
         if path.name in known or path in LANE_WORKFLOWS.values():
             continue
         if re.search(r"(?m)^  push:\s*$", path.read_text(encoding="utf-8")):
