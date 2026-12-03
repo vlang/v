@@ -49,9 +49,9 @@ fn test_bool_const_getter() {
 	}
 	mut warnings := []string{}
 	code, infos := generate_wrappers(m, mut warnings)
-	assert code.contains('fn capi_const_0() int {')
-	assert code.contains('return if true { 1 } else { 0 }')
-	assert infos[0].signature == 'int boolconst_get_flag(void)'
+	assert code.contains('fn capi_const_0() bool {')
+	assert code.contains('return true')
+	assert infos[0].signature == 'bool boolconst_get_flag(void)'
 }
 
 fn test_enum_explicit_values() {
@@ -77,6 +77,77 @@ fn test_enum_explicit_values() {
 	assert h.contains('enumvals_Mode_fast = 1,')
 	assert h.contains('enumvals_Mode_slow = 5,')
 	assert h.contains('enumvals_Mode_medium = 6,')
+}
+
+fn test_enum_negative_values() {
+	dir := os.join_path(@VEXEROOT, 'vlib', 'v', 'capi', 'testdata', 'enumneg')
+	m := collect_model(dir, '') or {
+		assert false, 'collect_model failed: ${err.msg()}'
+		return
+	}
+	mut warnings := []string{}
+	_, infos := generate_wrappers(m, mut warnings)
+	res := emit_files(m, infos, EmitOptions{
+		out_dir:  os.join_path(os.vtmp_dir(), 'v-capi-enumneg-test')
+		lib_name: 'enumneg'
+	}) or {
+		assert false, 'emit_files failed: ${err.msg()}'
+		return
+	}
+	_ = res
+	h := os.read_file(os.join_path(os.vtmp_dir(), 'v-capi-enumneg-test', 'enumneg.h')) or {
+		assert false, 'header missing'
+		return
+	}
+	assert h.contains('enumneg_Status_negative = -7,')
+	assert h.contains('enumneg_Status_zero = -6,')
+	assert h.contains('enumneg_Status_positive = 3,')
+}
+
+fn test_enum_flag_values() {
+	dir := os.join_path(@VEXEROOT, 'vlib', 'v', 'capi', 'testdata', 'enumflag')
+	m := collect_model(dir, '') or {
+		assert false, 'collect_model failed: ${err.msg()}'
+		return
+	}
+	mut warnings := []string{}
+	_, infos := generate_wrappers(m, mut warnings)
+	res := emit_files(m, infos, EmitOptions{
+		out_dir:  os.join_path(os.vtmp_dir(), 'v-capi-enumflag-test')
+		lib_name: 'enumflag'
+	}) or {
+		assert false, 'emit_files failed: ${err.msg()}'
+		return
+	}
+	_ = res
+	h := os.read_file(os.join_path(os.vtmp_dir(), 'v-capi-enumflag-test', 'enumflag.h')) or {
+		assert false, 'header missing'
+		return
+	}
+	assert h.contains('enumflag_Perm_read = 1,')
+	assert h.contains('enumflag_Perm_write = 2,')
+	assert h.contains('enumflag_Perm_execute = 4,')
+}
+
+fn test_mut_struct_param_writeback() {
+	dir := os.join_path(@VEXEROOT, 'vlib', 'v', 'capi', 'testdata', 'mutparam')
+	m := collect_model(dir, '') or {
+		assert false, 'collect_model failed: ${err.msg()}'
+		return
+	}
+	mut warnings := []string{}
+	code, _ := generate_wrappers(m, mut warnings)
+	assert warnings.len == 0, warnings.join('\n')
+	assert code.contains('defer { unsafe { *(&Counter(p0)) = p0_v } }')
+}
+
+fn test_int_abi_sizes() {
+	// V `int` is 64-bit on 64-bit targets; the C boundary must use fixed-width
+	// 64-bit storage, not 32-bit `int`, to avoid overwriting adjacent memory.
+	assert c_decl_type('int', ApiModel{}) or { '' } == 'int64_t'
+	assert c_decl_type('i32', ApiModel{}) or { '' } == 'int32_t'
+	assert c_decl_type('u8', ApiModel{}) or { '' } == 'uint8_t'
+	assert c_elem_type('int') == 'int64_t'
 }
 
 fn test_plain_struct_by_value() {
@@ -131,8 +202,8 @@ fn test_slice_return_wrappers() {
 	assert code.contains('out &&u8')
 	assert code.contains('out_len &int')
 	assert code.contains('capi_rt_slice_copy(')
-	assert infos[0].signature == 'int slices_bytes(unsigned char **out, int *out_len)'
-	assert infos[1].signature == 'int slices_maybe_bytes(unsigned char **out, int *out_len)'
+	assert infos[0].signature == 'int slices_bytes(uint8_t **out, int64_t *out_len)'
+	assert infos[1].signature == 'int slices_maybe_bytes(uint8_t **out, int64_t *out_len)'
 }
 
 fn test_qualified_wrappers_for_combined_build() {
@@ -179,7 +250,7 @@ fn test_generate_wrappers() {
 	assert code.contains('fn capi_export_1(self voidptr, p1 &u8, p1_len int, out &int) int {')
 	assert code.contains("@[export: 'mockpkg_get_version']")
 	assert infos.len == 3
-	assert infos[0].signature == 'int mockpkg_add(int p0, int p1)'
+	assert infos[0].signature == 'int64_t mockpkg_add(int64_t p0, int64_t p1)'
 }
 
 fn test_emit_artifacts() {
@@ -205,7 +276,7 @@ fn test_emit_artifacts() {
 		return
 	}
 	assert h.contains('#define MOCKPKG_VERSION "1.2.3"')
-	assert h.contains('int mockpkg_add(int p0, int p1);')
+	assert h.contains('int64_t mockpkg_add(int64_t p0, int64_t p1);')
 	assert h.contains('typedef struct mockpkg_Client mockpkg_Client;')
 	d := os.read_file(os.join_path(dir, 'mockpkg.def')) or {
 		assert false, 'def missing'

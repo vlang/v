@@ -53,13 +53,13 @@ fn scalar_v_type(t string) string {
 		return '&char'
 	}
 	if t == 'bool' {
-		return 'int'
+		return 'bool'
 	}
 	if t == 'byte' {
 		return 'u8'
 	}
 	if t == 'rune' {
-		return 'int'
+		return 'rune'
 	}
 	return t
 }
@@ -69,10 +69,10 @@ fn scalar_c_type(t string) string {
 		return 'char *'
 	}
 	if t == 'bool' {
-		return 'int'
+		return 'bool'
 	}
 	if t == 'byte' || t == 'u8' {
-		return 'unsigned char'
+		return 'uint8_t'
 	}
 	if t == 'u16' {
 		return 'uint16_t'
@@ -92,8 +92,11 @@ fn scalar_c_type(t string) string {
 	if t == 'i16' {
 		return 'int16_t'
 	}
-	if t == 'int' || t == 'i32' || t == 'rune' {
-		return 'int'
+	if t == 'i32' || t == 'rune' {
+		return 'int32_t'
+	}
+	if t == 'int' {
+		return 'int64_t'
 	}
 	if t == 'i64' {
 		return 'int64_t'
@@ -240,7 +243,7 @@ pub fn c_decl_type(t string, m ApiModel) ?string {
 		return 'void *'
 	}
 	if m.is_enum(base) {
-		return 'int'
+		return 'int64_t'
 	}
 	if m.is_struct(base) {
 		if !t.starts_with('&') && is_plain_struct(m, base) {

@@ -198,7 +198,7 @@ fn wrapper_for_func(m ApiModel, idx int, f ApiFunc, mut b strings.Builder, mut w
 			decl_params << '${name} &${c_prim(elem)}'
 			decl_params << '${name}_len int'
 			c_params << 'const ${c_elem_type(elem)} *${name}'
-			c_params << 'int ${name}_len'
+			c_params << 'int64_t ${name}_len'
 			mut arr := '\tmut ${name}_v := []${c_prim(elem)}{len: ${name}_len}'
 			setup << arr
 			setup << '\tif ${name}_len > 0 { unsafe { C.memcpy(${name}_v.data, ${name}, ${name}_len * sizeof(${c_prim(elem)})) } }'
@@ -220,16 +220,18 @@ fn wrapper_for_func(m ApiModel, idx int, f ApiFunc, mut b strings.Builder, mut w
 			setup << '\t${name}_v := capi_rt_cstr(${name})'
 			call_args << '${name}_v'
 		} else if p.type_name == 'bool' {
-			call_args << '${name} != 0'
+			call_args << name
 		} else if is_local_enum(m, p.type_name, f.qualifier) {
 			etype := unqualified(strip_ref(p.type_name))
 			call_args << 'unsafe { ${type_qname(m, etype, f.qualifier)}(${name}) }'
 		} else if p.type_name.starts_with('&') && m.is_struct(unqualified(strip_ref(p.type_name))) {
 			stype := unqualified(strip_ref(p.type_name))
 			if p.is_mut {
-				// `mut c T` is encoded as `&T` with the mut flag; pass a mutable
-				// copy of the pointed-to value rather than the pointer itself.
+				// `mut c T` is encoded as `&T` with the mut flag. Copy the
+				// caller's object into a mutable local, then write it back on
+				// exit so mutations are preserved on every return path.
 				setup << '\tmut ${name}_v := unsafe { *(&${type_qname(m, stype, f.qualifier)}(${name})) }'
+				setup << '\tdefer { unsafe { *(&${type_qname(m, stype, f.qualifier)}(${name})) = ${name}_v } }'
 				call_args << 'mut ${name}_v'
 			} else {
 				setup << '\t${name}_v := unsafe { &${type_qname(m, stype, f.qualifier)}(${name}) }'
@@ -255,7 +257,7 @@ fn wrapper_for_func(m ApiModel, idx int, f ApiFunc, mut b strings.Builder, mut w
 		decl_params << 'out &&${elem}'
 		decl_params << 'out_len &int'
 		c_params << '${c_elem_type(slice_elem(inner))} **out'
-		c_params << 'int *out_len'
+		c_params << 'int64_t *out_len'
 		ret_c = 'int'
 		ret_spelling = ' int'
 	} else if has_result {
@@ -330,7 +332,7 @@ fn out_value(t string, m ApiModel, expr string) string {
 		return '&char(capi_rt_strdup(${expr}))'
 	}
 	if t == 'bool' {
-		return 'if ${expr} { 1 } else { 0 }'
+		return expr
 	}
 	if m.is_enum(unqualified(strip_ref(t))) {
 		return 'int(${expr})'
@@ -395,16 +397,18 @@ fn wrapper_for_const(m ApiModel, idx int, c ApiConst, mut b strings.Builder, mut
 	if t == 'string' {
 		b.writeln('\treturn &char(capi_rt_strdup(${value}))')
 	} else if t == 'bool' {
-		b.writeln('\treturn if ${value} { 1 } else { 0 }')
+		b.writeln('\treturn ${value}')
 	} else if t == 'u64' {
 		b.writeln('\treturn u64(${value})')
 	} else {
 		b.writeln('\treturn ${value}')
 	}
 	b.writeln('}')
-	mut sig_type := 'int'
+	mut sig_type := 'int64_t'
 	if t == 'string' {
 		sig_type = 'char *'
+	} else if t == 'bool' {
+		sig_type = 'bool'
 	} else if t == 'u64' {
 		sig_type = 'uint64_t'
 	}

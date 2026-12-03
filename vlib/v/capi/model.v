@@ -213,27 +213,38 @@ pub fn collect_model_qualified(dir string, prefix string, qualifier string) !Api
 				if node.op != .arrow {
 					continue
 				}
+				enum_attrs := attrs_by_node[ni] or { []string{} }
+				is_flag := has_attr(enum_attrs, 'flag', 'flag')
 				mut members := []string{}
 				mut enum_members := []ApiEnumMember{}
-				mut next_value := 0
+				mut next_value := if is_flag { 1 } else { 0 }
+				mut skip_enum := false
 				for i in 0 .. node.children_count {
 					child := a.child_node(node, i)
 					if child.kind != .enum_field {
 						continue
 					}
 					members << child.value
-					mut value := next_value.str()
-					for ci in 0 .. child.children_count {
-						val_child := a.child_node(child, ci)
-						if val_child.kind == .int_literal {
-							value = val_child.value
+					mut cur_value := next_value
+					if child.children_count > 0 {
+						expr := a.child_node(child, 0)
+						if resolved := resolve_enum_int(a, expr) {
+							cur_value = resolved
+						} else {
+							parse_warnings << 'skipped enum ${node.value}: unsupported value for member ${child.value}'
+							skip_enum = true
 							break
 						}
 					}
-					enum_members << ApiEnumMember{ name: child.value, value: value }
-					if parsed := parse_int_strict(value) {
-						next_value = parsed + 1
+					enum_members << ApiEnumMember{ name: child.value, value: cur_value.str() }
+					if is_flag {
+						next_value = if cur_value <= 0 { 1 } else { cur_value * 2 }
+					} else {
+						next_value = cur_value + 1
 					}
+				}
+				if skip_enum {
+					continue
 				}
 				types << ApiType{
 					name:         node.value
@@ -356,10 +367,50 @@ fn custom_name_of(attrs []string) string {
 	return ''
 }
 
+// resolve_enum_int obtains the resolved integer value of an enum field
+// initializer. It handles direct literals, signed prefixes (`-7`), simple
+// shifts (`1 << 2`) and parenthesized forms. Anything else (identifiers,
+// calls, complex expressions) returns none so the caller can reject the
+// enum instead of emitting an incorrect constant.
+fn resolve_enum_int(a &flat.FlatAst, node &flat.Node) ?int {
+	if node.kind == .int_literal {
+		return parse_int_strict(node.value)
+	}
+	if node.kind == .prefix && node.children_count == 1 {
+		inner := a.child_node(node, 0)
+		val := resolve_enum_int(a, inner) or { return none }
+		if node.op == .minus {
+			return -val
+		}
+		if node.op == .plus {
+			return val
+		}
+		return none
+	}
+	if node.kind == .paren && node.children_count == 1 {
+		inner := a.child_node(node, 0)
+		return resolve_enum_int(a, inner)
+	}
+	if node.kind == .infix && node.children_count == 2 {
+		if node.op == .left_shift {
+			left := a.child_node(node, 0)
+			right := a.child_node(node, 1)
+			l := resolve_enum_int(a, left) or { return none }
+			r := resolve_enum_int(a, right) or { return none }
+			if r < 0 || r > 60 {
+				return none
+			}
+			return l << r
+		}
+		return none
+	}
+	return none
+}
+
 // parse_int_strict accepts only decimal/hex integer text, unlike V's lenient
 // `.int()` which returns the leading digits of arbitrary text.
 fn parse_int_strict(value string) ?int {
-	s := value.trim_space()
+	s := value.trim_space().replace('_', '')
 	if s.len == 0 {
 		return none
 	}
