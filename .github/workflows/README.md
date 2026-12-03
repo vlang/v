@@ -434,7 +434,9 @@ alternate is available. The first regional refresh uses a 15-second idle timeout
 HTTPS and leaves retries to the refresh helper. The same errors from the canonical Ubuntu
 archives trigger the signed fallback mirror.
 The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
-range request. A regional mirror that already comes last needs no speed check.
+range request. Each probe allows three seconds to connect and stops after three seconds below one
+byte per second. An active probe gets up to eight seconds. A regional mirror that already comes
+last needs no speed check.
 The APT, instrumented library, source archive and native object caches allow one minute per
 download segment before falling back to the normal download or rebuild.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes

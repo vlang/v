@@ -172,7 +172,8 @@ download_speed() {
     result=$(
         # Write curl's timing fields separately from the bounded response body.
         exec 3>&1
-        bytes=$(curl -q -s --max-time 8 --range "0-$((sample_bytes - 1))" \
+        bytes=$(curl -q -s --connect-timeout 3 --speed-limit 1 --speed-time 3 \
+            --max-time 8 --range "0-$((sample_bytes - 1))" \
             -w '%{stderr}%{http_code} %{time_starttransfer} %{time_total} ' "$1" 2>&3 |
             head -c "$sample_bytes" | wc -c) || status=$?
         printf '%s %s\n' "$status" "$bytes"
