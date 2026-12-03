@@ -744,6 +744,10 @@ fi
 test "$6" = "SHA256:$PACKAGE_SHA"
 case "$4" in
   https://archive.example/bad.deb) /bin/sleep 1.1; exit 100 ;;
+  https://archive.example/interrupted.deb)
+    printf 'expected' > "$5"
+    exit 124
+    ;;
   https://archive.example/wait.deb)
     for _ in {1..250}; do
       [ -f released ] && break
@@ -804,6 +808,17 @@ printf 'expected package' > "$5"
                        env=dict(parallel_env, LARGE_PACKAGE_SHA=large_digest), capture_output=True, check=True)
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
                 "start the largest archive even when it comes last in the APT plan")
+
+        (archives / good).unlink()
+        (archives / bad).unlink()
+        (cache / "plan").write_text(
+            f"'https://archive.example/interrupted.deb' {good} 16 SHA256:{digest}\n"
+            f"'https://archive.example/good.deb' {bad} 16 SHA256:{digest}\n"
+        )
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(prefetch.exists() and (archives / "partial" / good).read_bytes() == b"expected"
+                and not (archives / good).exists(), "leave timed-out bytes in APT's partial directory")
 
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")

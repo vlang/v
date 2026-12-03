@@ -3,6 +3,7 @@
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -43,12 +44,14 @@ def prefetch_missing(cache, expected, missing):
     deadline = time.monotonic() + 25
     stop = threading.Event()
     original_count = len(missing)
+    archives = cache / "archives"
+    partial = archives / "partial"
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=3) as pool:
         def fetch(name):
             seconds = deadline - time.monotonic()
             if stop.is_set() or seconds < 0.001:
                 return False
-            _, uri, checksum = downloads[name]
+            size, uri, checksum = downloads[name]
             target = Path(temporary) / name
             try:
                 result = subprocess.run(
@@ -58,8 +61,15 @@ def prefetch_missing(cache, expected, missing):
                     stdout=subprocess.DEVNULL,
                 )
                 if result.returncode == 0:
-                    target.replace(cache / "archives" / name)
+                    target.replace(archives / name)
                     return True
+                if (result.returncode in (124, 137) and not target.is_symlink() and target.is_file()
+                        and 0 < target.stat().st_size < size and not partial.is_symlink()):
+                    # Leave incomplete files where APT can resume and verify them.
+                    partial.mkdir(exist_ok=True)
+                    resume_target = partial / name
+                    if not resume_target.exists():
+                        os.link(target, resume_target)
             except OSError as error:
                 print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
             stop.set()

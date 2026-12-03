@@ -427,7 +427,8 @@ verifies the checksums of the archives in the current plan, discards other resto
 uses up to three APT workers to prefetch missing archives by URI and SHA-256 hash. The largest
 archives start first, and each free worker takes the next available archive. APT gives idle HTTP
 and HTTPS connections 12 seconds. Active downloads share a 25-second deadline, after which the
-normal APT download handles any remaining packages. When the regional mirror is preferred and an
+normal APT download handles any remaining packages. It can resume partial files from timed-out
+prefetches and verifies the complete archive. When the regional mirror is preferred and an
 alternate is available, APT gets one minute for the first index refresh and one minute total for
 parallel and serial package prefetch. When either budget expires, the job moves
 the regional mirror to the end of the list before retrying.
