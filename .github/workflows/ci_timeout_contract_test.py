@@ -732,7 +732,9 @@ def check_msan_apt_cache():
         downloader = commands_dir / "apt-helper"
         downloader.write_text('''#!/bin/bash
 set -eu
-test "$1 $2 $3" = "-o Acquire::Retries=0 download-file"
+test "$1 $2 $3 $4" = "-o Acquire::Retries=0 -o Acquire::http::Timeout=12"
+shift 4
+test "$1 $2 $3" = "-o Acquire::https::Timeout=12 download-file"
 if [ "$4" = https://archive.example/large.deb ]; then
     test "$6" = "SHA256:$LARGE_PACKAGE_SHA"
     printf 'expected packageexpected package' > "$5"

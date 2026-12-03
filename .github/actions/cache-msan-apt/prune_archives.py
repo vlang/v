@@ -45,7 +45,7 @@ def prefetch_missing(cache, expected, missing):
     original_count = len(missing)
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=3) as pool:
         def fetch(name):
-            seconds = min(12, deadline - time.monotonic())
+            seconds = deadline - time.monotonic()
             if stop.is_set() or seconds < 0.001:
                 return False
             _, uri, checksum = downloads[name]
@@ -53,7 +53,8 @@ def prefetch_missing(cache, expected, missing):
             try:
                 result = subprocess.run(
                     ["timeout", "--kill-after=1s", f"{seconds:.3f}s", helper,
-                     "-o", "Acquire::Retries=0", "download-file", uri, str(target), checksum],
+                     "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=12",
+                     "-o", "Acquire::https::Timeout=12", "download-file", uri, str(target), checksum],
                     stdout=subprocess.DEVNULL,
                 )
                 if result.returncode == 0:
