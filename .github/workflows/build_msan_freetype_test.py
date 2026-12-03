@@ -21,7 +21,7 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
             "freetype": "https://download.savannah.gnu.org/releases/freetype/",
         }
         payload = b"MemorySanitizer source archive fixture"
-        prefix_size = 12
+        prefix_size = 1 if resume_behavior == "idle" else 12
         requests = []
         release = threading.Event()
 
@@ -49,6 +49,9 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                     self.end_headers()
                     prefix = payload[:prefix_size]
                     self.wfile.write(b"!" + prefix[1:] if resume_behavior == "corrupt-prefix" else prefix)
+                    if resume_behavior == "idle":
+                        self.wfile.flush()
+                        release.wait(12)
                     self.close_connection = True
                     return
                 if offset and resume_behavior == "reject-range":
@@ -86,7 +89,13 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                 recipe = root / f"build_msan_{library}.sh"
                 recipe.write_text(source)
                 helper = Path(__file__).with_name("fetch_msan_source.sh")
-                (root / helper.name).write_bytes(helper.read_bytes())
+                helper_source = helper.read_text()
+                if resume_behavior == "idle":
+                    # Exercise curl's low-speed timeout without waiting for the production limit.
+                    timeout_option = "--speed-limit 1 --speed-time 15"
+                    self.assertIn(timeout_option, helper_source)
+                    helper_source = helper_source.replace(timeout_option, "--speed-limit 1 --speed-time 1")
+                (root / helper.name).write_text(helper_source)
                 cache = root / "archives"
                 archive = cache / library
                 if cached is not None:
@@ -150,6 +159,13 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
         result, requests, archived = self.download(library="libpq", resume_behavior="resume")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(requests, [None, "bytes=12-"])
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_idle_download_resumes(self):
+        result, requests, archived = self.download(library="libpq", resume_behavior="idle")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("curl: (28)", result.stderr)
+        self.assertEqual(requests, [None, "bytes=1-"])
         self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
     def test_interrupted_download_keeps_a_checksum_verified_archive(self):

@@ -17,6 +17,7 @@ download_archive() {
     fi
     # A new curl process computes the resume offset from the bytes already on disk.
     if curl -q --fail --location --connect-timeout 15 --max-time 90 \
+      --speed-limit 1 --speed-time 15 \
       "$@" --continue-at "$offset" --output "$output" "$url"; then
       if check_archive "$checksum" "$output"; then
         return 0
