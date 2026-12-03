@@ -447,10 +447,10 @@ The package plan skips APT recommendations such as GDB and documentation. Clang'
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.
 
-In CI master portability, the MemorySanitizer compiler producer starts after preflight. It uses
-the second bootstrap compiler and bundled TCC, as in a standalone Sanitized CI dispatch. The other
-Linux sanitizers and VC validation start when the shared Linux compiler is ready. The Windows
-sanitizer checks wait for VC validation and their compiler.
+In CI master portability, the MemorySanitizer compiler producer starts after preflight. Clang builds
+the C snapshot, and the second bootstrap compiler builds instrumented V. Standalone Sanitized CI
+uses the same bootstrap. The other Linux sanitizers and VC validation start when the shared Linux
+compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
 LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and checksums
 for four compiler test shards and two example build shards.

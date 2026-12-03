@@ -1328,8 +1328,8 @@ def check_msan_compiler(workflow):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
     require(field(producer, "use-prebuilt", 10) == "'false'"
             and field(producer, "bootstrap-fallback", 10) == "'true'"
-            and field(producer, "make-args", 10) == "'-j4 BOOTSTRAP_CACHE_WARMUP=0'",
-            "the MSan compiler always builds from the second bootstrap compiler")
+            and field(producer, "make-args", 10) == "'-j4 CC=clang BOOTSTRAP_CACHE_WARMUP=0'",
+            "use Clang to bootstrap the compiler that builds the instrumented one")
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],
             "MSan needs all compiler and example shards")

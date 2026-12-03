@@ -463,7 +463,7 @@ jobs:
           # The second bootstrap compiler builds the instrumented one directly.
           use-prebuilt: 'false'
           bootstrap-fallback: 'true'
-          make-args: '-j4 BOOTSTRAP_CACHE_WARMUP=0'
+          make-args: '-j4 CC=clang BOOTSTRAP_CACHE_WARMUP=0'
           symlink: false
       - name: Build V with MemorySanitizer
         env:
