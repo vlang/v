@@ -2044,7 +2044,7 @@ struct FastcTransparentBlockResult {
 // fastc_is_operator_token reports whether tok is an infix or prefix operator, so a
 // transparent block next to it must keep its value grouped.
 fn fastc_is_operator_token(tok token.Token) bool {
-	return tok in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .and, .logical_or, .eq, .ne, .lt, .gt, .le, .ge, .not, .bit_not]
+	return tok.is_infix() || tok.is_prefix()
 }
 
 fn (mut g Parser) read_transparent_expression_block(previous_token token.Token, brace_depth int, input_unsafe_expression_depth int, mut unsafe_open_brace_depths []int) !FastcTransparentBlockResult {

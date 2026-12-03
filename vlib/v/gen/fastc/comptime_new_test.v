@@ -2,6 +2,38 @@ module fastc
 
 import os
 import v.cmdexec
+import v.pref
+import v.scanner
+import v.token
+
+fn fastc_dollar_keyword_parser_at_dollar(source string) Parser {
+	prefs := pref.new_preferences()
+	mut scan := scanner.new_scanner(prefs, .normal)
+	scan.init(token.File.unindexed('dollar_keyword.v', source.len), source)
+	first := scan.scan()
+	mut g := Parser{
+		prefs: prefs
+		s:     scan
+		tok:   first
+		lit:   scan.lit
+	}
+	for g.tok != .dollar && g.tok != .eof {
+		g.next()
+	}
+	return g
+}
+
+// A keyword that ends the source is matched without reading the byte after it, which does not
+// exist: `1 + $new` with nothing after `new` must not index past the end of the source.
+fn test_fastc_dollar_keyword_at_the_end_of_the_source_is_matched() {
+	mut at_end := fastc_dollar_keyword_parser_at_dollar('1 + \$new')
+	assert at_end.tok == .dollar
+	assert at_end.dollar_keyword_is('new')
+	mut followed := fastc_dollar_keyword_parser_at_dollar('1 + \$new(')
+	assert followed.dollar_keyword_is('new')
+	mut short := fastc_dollar_keyword_parser_at_dollar('1 + \$ne')
+	assert !short.dollar_keyword_is('new')
+}
 
 fn test_fastc_comptime_new_allocates_a_default_initialised_pointer() {
 	$if !macos && !linux {
@@ -91,6 +123,7 @@ fn main() {
 	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
 	// `$newer` is not `$new`: it must be rejected rather than lowered as an allocation.
 	assert build.exit_code != 0, build.output
+	assert build.output.contains('does not support `if` after `newer`'), build.output
 }
 
 fn test_fastc_comptime_new_member_chain_at_expression_start() {
@@ -161,7 +194,30 @@ fn main() {
 	assert run.output.trim_space() == 'true', run.output
 }
 
-fn test_fastc_comptime_zero_rejects_an_undeclared_type_with_a_diagnostic() {
+fn test_fastc_comptime_zero_rejects_a_sum_type_with_a_diagnostic() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_sumtype_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+type Val = int | string
+
+fn main() {
+	v := $zero(Val)
+	println(v is int)
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	// A non-struct declared type must not read as the struct kind: refuse it with a diagnostic.
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('`$zero`'), build.output
+}
+
+fn test_fastc_comptime_zero_of_a_function_type_is_a_null_pointer() {
 	$if !macos && !linux {
 		return
 	}
@@ -177,14 +233,133 @@ fn main() {
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
 	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
-	// An undeclared key must not read as the struct kind: refuse it with a diagnostic.
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'true', run.output
+}
+
+// A named function alias resolves to a layout without the callable name, so `$zero` must
+// recognise it through its own name, as the unnamed form is recognised through its layout.
+fn test_fastc_comptime_zero_of_a_named_function_alias_is_a_null_pointer() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_named_fn_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+type Cb = fn (int) int
+
+fn main() {
+	f := $zero(Cb)
+	println(f == unsafe { nil })
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'true', run.output
+}
+
+fn test_fastc_comptime_zero_of_an_unnamed_function_type_with_arguments_is_a_null_pointer() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_unnamed_args_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+fn main() {
+	f := $zero(fn (int) int)
+	println(f == unsafe { nil })
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'true', run.output
+}
+
+// An alias of a named function alias is refused: V itself rejects `type Cb2 = Cb`, so `$zero`
+// must not accept it by following the chain.
+fn test_fastc_comptime_zero_refuses_an_alias_of_a_named_function_alias() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_alias_chain_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+type Cb = fn (int) int
+type Cb2 = Cb
+
+fn main() {
+	f := $zero(Cb2)
+	println(f == unsafe { nil })
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
 	assert build.exit_code != 0, build.output
 	assert build.output.contains('`$zero`'), build.output
 }
 
-// `$newer` in the middle of an expression must not reach the `$new` reader. Without the
-// identifier boundary the inline lowering hands it to the `$new`/`if` parser and reports
-// "does not support `if` after `newer`"; with the boundary it is left to the C compiler.
+// An interface is declared, but not as a struct, so `$zero` must refuse it rather than read the
+// struct kind's enum zero value.
+fn test_fastc_comptime_zero_refuses_an_interface() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_iface_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+interface Shape {
+	area() int
+}
+
+fn main() {
+	s := $zero(Shape)
+	println(s == unsafe { nil })
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('`$zero`'), build.output
+}
+
+// A result type is not a declared struct either: its key `__v_result` is absent from
+// `declared_kinds`, so `$zero` must refuse it rather than read the enum zero value.
+fn test_fastc_comptime_zero_refuses_a_result_type() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_result_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+fn main() {
+	r := $zero(!int)
+	println(r)
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('`$zero`'), build.output
+}
+
 fn test_fastc_dollar_keyword_boundary_holds_mid_expression() {
 	$if !macos && !linux {
 		return
@@ -257,4 +432,182 @@ fn main() {
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '7', run.output
+}
+
+fn test_fastc_zero_comparison_in_if_condition_is_a_comptime_operand() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_zero_condition_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+fn main() {
+	if $zero(bool) == false {
+		println("ok")
+	}
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+// Each identifier character after `$new` ends the keyword, so `$newA`, `$new9` and `$new_` are
+// other names and must be refused, not lowered as an allocation.
+fn test_fastc_dollar_keyword_boundary_covers_every_identifier_character() {
+	$if !macos && !linux {
+		return
+	}
+	for suffix in ['A', '9', '_'] {
+		root := os.join_path(os.vtmp_dir(), 'fastc_comptime_boundary_${suffix}_${os.getpid()}')
+		os.mkdir_all(root) or { panic(err) }
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'main.v'), 'module main
+
+struct Foo {
+	a int = 7
+}
+
+fn main() {
+		n := 1 + \$new${suffix}(Foo).a
+		println(n)
+}
+') or { panic(err) }
+		program := os.join_path(root, 'program')
+		build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+		assert build.exit_code != 0, 'suffix ${suffix}: ${build.output}'
+		assert build.output.contains('\$new${suffix}'), 'suffix ${suffix}: ${build.output}'
+	}
+}
+
+// A declared enum is not a struct: `$new` of it must be refused with a diagnostic, not lowered
+// as an allocation.
+fn test_fastc_comptime_new_rejects_an_enum_with_a_diagnostic() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_new_enum_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+
+enum Color {
+	red
+}
+
+fn main() {
+	n := $new(Color)
+	println(n)
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('`$new` for `Color`'), build.output
+}
+
+// A character after `$new` that is above `z`, `Z` or `9` in ASCII still ends the keyword, and a
+// keyword cut off at the end of the file is an unresolved name, not an out-of-range read.
+fn test_fastc_dollar_keyword_boundary_holds_above_each_class_and_at_end_of_file() {
+	$if !macos && !linux {
+		return
+	}
+	for next_char in ['{', '|', '[', ':'] {
+		root := os.join_path(os.vtmp_dir(), 'fastc_comptime_boundary_char_${os.getpid()}')
+		os.mkdir_all(root) or { panic(err) }
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'main.v'), 'fn main() {\n\tn := 1 + \$new${next_char}\n}\n') or {
+			panic(err)
+		}
+		program := os.join_path(root, 'program')
+		build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+		assert build.exit_code != 0, 'char ${next_char}: ${build.output}'
+		assert build.output.contains('after `${next_char}`'), 'char ${next_char}: ${build.output}'
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_boundary_eof_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), 'fn main() {\n\tn := 1 + \$ne') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('unfinished block'), build.output
+}
+
+// An inline `$embed_file` is read as a value inside an expression, not as an unknown `$` form.
+fn test_fastc_inline_embed_file_is_read_as_a_value() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_inline_embed_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'data.txt'), 'hello') or { panic(err) }
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+fn main() {
+	n := 1 + \$embed_file('data.txt').len
+	println(n)
+}
+") or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o', program, root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '6', run.output
+}
+
+// A `$if` value whose condition holds needs no `$else`: V accepts `x := $if !windows { 1 }`, and
+// the reader must not demand an `$else` after the selected branch.
+fn test_fastc_comptime_if_value_without_else_takes_the_selected_branch() {
+	for building_v in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.building_v = building_v
+		c_source := generate('module main
+
+fn main() {
+	x := \$if !windows { 1 }
+	println(x)
+}
+',
+			'comptime_if_value_without_else.v', prefs) or { panic('building_v=${building_v}: ${err}') }
+		assert c_source.contains(' x = (1);'), c_source
+	}
+}
+
+// `$zero` of a `@[flag]` enum is the empty set, 0, not its first member (which is 1); a plain enum's
+// zero value is its first member.
+fn test_fastc_comptime_zero_of_a_flag_enum_is_the_empty_set() {
+	for building_v in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.building_v = building_v
+		c_source := generate('module main
+
+@[flag]
+enum Perm {
+	read
+	write
+}
+
+enum Mode {
+	first
+	second
+}
+
+fn main() {
+	z := \$zero(Perm)
+	m := \$zero(Mode)
+	println(int(z) + int(m))
+}
+',
+			'comptime_zero_flag_enum.v', prefs) or { panic('building_v=${building_v}: ${err}') }
+		assert c_source.contains(' z = (((Perm)0));'), c_source
+		assert c_source.contains(' m = (Mode__first);'), c_source
+	}
 }
