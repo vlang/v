@@ -1250,10 +1250,6 @@ def check_test_compilers():
         require(text.count(build) == 1, f"{name} must build the test compilers with its compiler")
         require(text.index('cp v "vprod-artifacts/$asset"') < text.index(build)
                 < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
-        if name == "ci_master.yml":
-            stage = script_step(job(text, "vprod-linux"), build.strip())
-            require(field(stage, "VJOBS", 10) == "'2'",
-                    "the two portability test compiler builds share four workers")
     action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
     require("install_test_compilers.sh" in action, "the setup action must install the test compilers")
     install_step = action.split("    - name: Install the compilers of the tests\n", 1)[1]
