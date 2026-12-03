@@ -16965,13 +16965,18 @@ fn (mut g FlatGen) gen_flag_enum_zero_call(id flat.NodeId, fn_node flat.Node, no
 		|| g.selector_call_resolves_to_user_fn(id, base.source_value_id(), fn_node.value) {
 		return false
 	}
+	// A module-qualified selector (`mod.Enum.zero()`) must resolve through its
+	// module prefix first: the short name alone can match an unrelated enum in
+	// the caller's module and select the wrong type (or miss the lowering).
 	mut enum_name := g.enum_selector_base_name(base.source_value_id())
-	if enum_name == none && base.kind == .selector && base.children_count > 0 {
+	if base.kind == .selector && base.children_count > 0 {
 		inner := g.a.child_node(base, 0)
 		mod_name := g.import_alias_module(inner.value_text()) or { inner.value_text() }
 		qualified := flat.source_type_composition_two(.qualified, flat.source_type_id(mod_name),
 			flat.source_type_id(base.value_text()))
-		enum_name = g.enum_selector_base_name(qualified)
+		if qualified_name := g.enum_selector_base_name(qualified) {
+			enum_name = qualified_name
+		}
 	}
 	resolved_enum := enum_name or { return false }
 	if resolved_enum !in g.tc.flag_enums {
