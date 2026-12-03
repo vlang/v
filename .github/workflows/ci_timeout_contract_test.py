@@ -1558,9 +1558,9 @@ def check_test_compilers():
 
 def check_msan_bootstrap_cache(producer):
     fetch_tcc = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc")
-    vc_lookup = "timeout 10s git ls-remote --exit-code https://github.com/vlang/vc HEAD"
-    tcc_lookup = 'timeout 10s git ls-remote --exit-code https://github.com/vlang/tccbin "$ref"'
-    prepare = script_step(producer, f"vc=$({vc_lookup} |")
+    vc_lookup = "lookup_revision https://github.com/vlang/vc HEAD"
+    tcc_lookup = 'lookup_revision https://github.com/vlang/tccbin refs/heads/thirdparty-linux-amd64 > "$tcc_result" &'
+    prepare = script_step(producer, "lookup_revision() {")
     wait_tcc = "wait: msan_bootstrap_tcc"
     matching_tcc = ("steps.msan_bootstrap_tcc.outputs.revision == "
                     "steps.msan_bootstrap_inputs.outputs.tcc-revision")
@@ -1585,11 +1585,12 @@ def check_msan_bootstrap_cache(producer):
             and "git -C thirdparty/tcc rev-parse HEAD" in fetch_tcc
             and 'echo "revision=$revision"' in fetch_tcc,
             "select and report the host-compatible TCC in the background")
-    require(prepare.index(vc_lookup) < prepare.index('! "$vc" =~ ^[0-9a-f]{40}$')
-            < prepare.index(tcc_lookup) < prepare.index('! "$tcc" =~ ^[0-9a-f]{40}$')
-            < prepare.index('echo "fingerprint=') and '$2 == "HEAD"' in prepare
-            and "ref=refs/heads/thirdparty-linux-amd64" in prepare,
-            "require the VC and x64 TCC revisions before requesting a compiler cache")
+    require('timeout 10s git ls-remote --exit-code "$1" "$2"' in prepare
+            and 'awk -v ref="$2"' in prepare and '$2 == ref' in prepare
+            and prepare.index(tcc_lookup) < prepare.index(vc_lookup) < prepare.index('if wait "$tcc_pid"; then')
+            < prepare.index('tcc=$(<"$tcc_result")') < prepare.index('! "$vc" =~ ^[0-9a-f]{40}$')
+            < prepare.index('! "$tcc" =~ ^[0-9a-f]{40}$') < prepare.index('echo "fingerprint='),
+            "look up the exact VC and x64 TCC revisions concurrently before requesting a compiler cache")
     require(field(restore, "if", 8) == "steps.msan_bootstrap_inputs.outputs.fingerprint != ''"
             and "steps.msan_bootstrap_inputs.outputs.fingerprint" in field(restore, "key", 10)
             and "restore-keys:" not in restore

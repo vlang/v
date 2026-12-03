@@ -569,16 +569,25 @@ jobs:
         id: msan_bootstrap_inputs
         shell: bash
         run: |
-          vc=$(timeout 10s git ls-remote --exit-code https://github.com/vlang/vc HEAD |
-            awk '$2 == "HEAD" { print $1 }') || vc=
+          lookup_revision() {
+            timeout 10s git ls-remote --exit-code "$1" "$2" |
+              awk -v ref="$2" '$2 == ref { print $1 }'
+          }
+
+          # This job uses the x64 Ubuntu runner. Confirm the selected revision after the host probe.
+          tcc_result=$(mktemp "$RUNNER_TEMP/msan-tcc-ref.XXXXXX")
+          trap 'rm -f -- "$tcc_result"' EXIT
+          lookup_revision https://github.com/vlang/tccbin refs/heads/thirdparty-linux-amd64 > "$tcc_result" &
+          tcc_pid=$!
+          vc=$(lookup_revision https://github.com/vlang/vc HEAD) || vc=
+          tcc=
+          if wait "$tcc_pid"; then
+            tcc=$(<"$tcc_result")
+          fi
           if [[ ! "$vc" =~ ^[0-9a-f]{40}$ ]]; then
             echo 'VC revision unavailable. The job will fetch VC and build the bootstrap compiler.'
             exit 0
           fi
-          # This job uses the x64 Ubuntu runner. Confirm the selected revision after the host probe.
-          ref=refs/heads/thirdparty-linux-amd64
-          tcc=$(timeout 10s git ls-remote --exit-code https://github.com/vlang/tccbin "$ref" |
-            awk -v ref="$ref" '$2 == ref { print $1 }') || tcc=
           if [[ ! "$tcc" =~ ^[0-9a-f]{40}$ ]]; then
             echo 'TCC revision unavailable. The job will build the bootstrap compiler.'
             exit 0
