@@ -18,9 +18,13 @@ on:
       platform:
         type: string
         default: all
+      suite:
+        description: Run all selected sanitizers, only the MSan compiler tests, or the other sanitizer jobs
+        type: string
+        default: all
 
 concurrency:
-  group: sanitized-sanitized_ci-${{ inputs.platform || 'all' }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: sanitized-sanitized_ci-${{ inputs.platform || 'all' }}-${{ inputs.suite || 'all' }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -38,7 +42,7 @@ permissions:
 jobs:
   sanitize-linux:
     needs: build-sanitizer-compilers
-    if: ${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && !cancelled() }}
+    if: ${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'msan-compiler' && !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -325,7 +329,7 @@ jobs:
   # A build of an instrumented compiler takes 7 to 10 minutes, as long as some shards need for
   # their tests. One job for each suite builds it for all of its jobs, which never build V.
   build-sanitizer-compilers:
-    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'msan-compiler'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -375,7 +379,7 @@ jobs:
   # The suites whose tests run with the instrumented compiler from the start.
   sanitize-undefined-linux:
     needs: build-sanitizer-compilers
-    if: ${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && !cancelled() }}
+    if: ${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'msan-compiler' && !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -414,7 +418,7 @@ jobs:
   # These shards use the first job's compiler to instrument the tests themselves,
   # so they can start while the instrumented compilers are still building.
   sanitize-memory-linux:
-    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'msan-compiler'
     # Clang 18 provides the stat64/lstat64 MSan interceptors SQLite needs.
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout }}
@@ -444,7 +448,7 @@ jobs:
     steps: *sanitizer_steps
 
   build-memory-compiler:
-    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'other-sanitizers'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -489,7 +493,7 @@ jobs:
           overwrite: true
 
   test-memory-compiler:
-    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'other-sanitizers'
     needs: build-memory-compiler
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -586,7 +590,7 @@ jobs:
           key: *msan_example_object_key
 
   sanitize-address-msvc:
-    if: github.ref == 'refs/heads/master' && inputs.platform != 'linux'
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'linux' && inputs.suite != 'msan-compiler'
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:

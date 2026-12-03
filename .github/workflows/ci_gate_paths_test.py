@@ -58,16 +58,17 @@ class GatePathsTests(unittest.TestCase):
         preflight = {
             "bootstrap-linux", "bootstrap-macos", "bootstrap-windows",
             "bootstrap-termux", "windows-bootstrap-contracts", "preflight", "vprod-linux",
+            "vprod-linux-test-compilers",
         }
         self.assertIn("gen_vc_ci", jobs)
         for name, body in jobs.items():
-            if name in preflight or name == "sanitized_ci":
+            if name in preflight or name in {"sanitized_ci", "sanitized_ci_memory_compiler"}:
                 continue
             with self.subTest(job=name):
                 needs = self.dependencies(body)
                 self.assertIsNotNone(needs)
                 if name == "gen_vc_ci":
-                    self.assertEqual(needs, {"preflight", "vprod-linux"})
+                    self.assertEqual(needs, {"preflight", "vprod-linux", "vprod-linux-test-compilers"})
                 else:
                     self.assertIn("gen_vc_ci", needs)
                     if name != "cleanup-vprod":
@@ -78,7 +79,7 @@ class GatePathsTests(unittest.TestCase):
                     self.assertIn("!cancelled()", condition[1])
                     # The Linux compiler is not a gate: without it, the Linux jobs fail in
                     # their setup, and those of the other platforms still run.
-                    for dependency in needs - {"vprod-linux"}:
+                    for dependency in needs - {"vprod-linux", "vprod-linux-test-compilers"}:
                         self.assertIn(f"needs.{dependency}.result == 'success'", condition[1])
                 elif name not in {"cleanup-vprod", "record-tested-commit"}:
                     self.assertIsNotNone(condition)
@@ -95,7 +96,8 @@ class GatePathsTests(unittest.TestCase):
         self.assertEqual(self.dependencies(jobs["preflight"]), {"bootstrap-linux"})
         runner = "${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"
         self.assertIn(f"    runs-on: {runner}\n", jobs["preflight"])
-        self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight", "vprod-linux"})
+        self.assertEqual(self.dependencies(jobs["gen_vc_ci"]),
+                         {"preflight", "vprod-linux", "vprod-linux-test-compilers"})
         for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci"):
             with self.subTest(job=job):
                 self.assertEqual(
@@ -163,13 +165,20 @@ test "$name" != "$FAILED_COMMAND"
     def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
         jobs = self.caller_jobs()
         linux, windows = jobs["sanitized_ci"], jobs["sanitized_ci_windows"]
-        self.assertEqual(self.dependencies(linux), {"preflight", "vprod-linux"})
+        memory = jobs["sanitized_ci_memory_compiler"]
         self.assertEqual(self.dependencies(windows), {"preflight", "gen_vc_ci", "bootstrap-windows"})
-        self.assertIn("&& inputs.portability &&", linux)
-        self.assertIn("needs.preflight.result == 'success'", linux)
-        self.assertIn("needs.vprod-linux.result == 'success'", linux)
-        self.assertIn("!cancelled()", linux)
-        for platform, job in (("linux", linux), ("windows", windows)):
+        for body, dependency, suite in (
+            (linux, "vprod-linux-test-compilers", "other-sanitizers"),
+            (memory, "vprod-linux", "msan-compiler"),
+        ):
+            with self.subTest(suite=suite):
+                self.assertEqual(self.dependencies(body), {"preflight", dependency})
+                self.assertIn("&& inputs.portability &&", body)
+                self.assertIn("needs.preflight.result == 'success'", body)
+                self.assertIn(f"needs.{dependency}.result == 'success'", body)
+                self.assertIn("!cancelled()", body)
+                self.assertIn(f"suite: {suite}\n", body)
+        for platform, job in (("linux", linux), ("linux", memory), ("windows", windows)):
             with self.subTest(platform=platform):
                 self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", job)
                 self.assertIn(f"platform: {platform}", job)
@@ -277,11 +286,16 @@ test "$name" != "$FAILED_COMMAND"
         condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
         self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)
         self.assertNotIn("vprod-linux", condition)
-        # It builds on the platform, and under the name, of bootstrap-linux's compiler.
+        # Both jobs use the platform of bootstrap-linux's compiler.
+        drivers = jobs["vprod-linux-test-compilers"]
+        self.assertEqual(self.dependencies(drivers), {"vprod-linux"})
+        self.assertIn("if: inputs.portability\n", drivers)
         bootstrap = (gate.ROOT / "bootstrapping_ci.yml").read_text(encoding="utf-8")
         self.assertIn('{"os":"ubuntu-22.04","platform":"linux-x64"', bootstrap)
         self.assertIn("    runs-on: ubuntu-22.04\n", job)
-        self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
+        self.assertIn("    runs-on: ubuntu-22.04\n", drivers)
+        self.assertIn("name: vprod-base-linux-x64-${{ github.sha }}\n", job)
+        self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", drivers)
         self.assertIn("use-prebuilt: 'false'\n", job)
         self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
         self.assertIn("V_CI_VPROD_PARALLEL_CC: '1'\n", job)

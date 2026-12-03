@@ -102,14 +102,13 @@ jobs:
           asset="$sha-$VPROD_PLATFORM"
           mkdir -p vprod-artifacts
           cp v "vprod-artifacts/$asset"
-          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"
           cd vprod-artifacts
           shasum -a 256 "$asset" > "$asset.sha256"
-      - name: Share the optimized compiler with downstream jobs
+      - name: Share the optimized compiler
         if: inputs.portability
         uses: actions/upload-artifact@v7
         with:
-          name: vprod-linux-x64-${{ github.sha }}
+          name: vprod-base-linux-x64-${{ github.sha }}
           path: vprod-artifacts/
           if-no-files-found: error
           retention-days: 7
@@ -135,6 +134,38 @@ jobs:
         with:
           name: vprod-tcc-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}/vprod-tcc/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  vprod-linux-test-compilers:
+    if: inputs.portability
+    needs: vprod-linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download the optimized compiler
+        uses: actions/download-artifact@v8
+        with:
+          name: vprod-base-linux-x64-${{ github.sha }}
+          path: vprod-artifacts/
+      - name: Build the shared test compilers
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$GITHUB_SHA"
+          asset="$sha-linux-x64"
+          V_CI_PREBUILT_COMPILER_ONLY=1 V_CI_PREBUILT="$PWD/vprod-artifacts/$asset" \
+            sh .github/workflows/prepare_v.sh
+          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"
+      - name: Share the optimized compiler and test compilers
+        uses: actions/upload-artifact@v7
+        with:
+          name: vprod-linux-x64-${{ github.sha }}
+          path: vprod-artifacts/
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -314,9 +345,9 @@ jobs:
   # Portability skips bootstrap-linux. Use explicit results here and in its
   # suite conditions so Actions does not propagate that skip through preflight.
   gen_vc_ci:
-    # The Linux sanitizers share the vprod-linux prerequisite with VC validation.
-    # Other suites wait for VC. A failed vprod-linux still lets VC report its own result.
-    needs: [preflight, vprod-linux]
+    # VC and the general suites use the complete compiler artifact. Run VC on
+    # failure too so it can report its own setup result.
+    needs: [preflight, vprod-linux, vprod-linux-test-compilers]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
       needs.preflight.outputs.gen_vc_ci == 'true'
@@ -689,7 +720,21 @@ jobs:
     secrets: inherit
 
   sanitized_ci:
-    # Linux sanitizers use the same-run compiler and do not use the generated VC snapshots.
+    # The library tests can use the shared test compilers.
+    needs: [preflight, vprod-linux-test-compilers]
+    if: >-
+      !cancelled() && inputs.portability && needs.preflight.result == 'success' &&
+      needs.vprod-linux-test-compilers.result == 'success' &&
+      needs.preflight.outputs.sanitized_ci == 'true'
+    uses: ./.github/workflows/sanitized_ci.yml
+    with:
+      platform: linux
+      suite: other-sanitizers
+    permissions:
+      contents: read
+    secrets: inherit
+
+  sanitized_ci_memory_compiler:
     needs: [preflight, vprod-linux]
     if: >-
       !cancelled() && inputs.portability && needs.preflight.result == 'success' &&
@@ -698,6 +743,7 @@ jobs:
     uses: ./.github/workflows/sanitized_ci.yml
     with:
       platform: linux
+      suite: msan-compiler
     permissions:
       contents: read
     secrets: inherit

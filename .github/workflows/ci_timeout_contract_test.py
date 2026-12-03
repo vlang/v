@@ -571,7 +571,7 @@ def check_sanitizer_shards(workflow):
     # The tests run the compiler of the first job and the shared instrumented compilers.
     require(" cmd/v" not in lane and "-cstrict" not in lane, "sanitizer test jobs must not build V")
     require(field(lane, "needs", 4) == "build-sanitizer-compilers", "sanitizer tests need their compilers")
-    require(field(lane, "if", 4) == "${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && !cancelled() }}",
+    require("!cancelled()" in field(lane, "if", 4),
             "a failed instrumented compiler must not skip the other sanitizer suites")
 
 
@@ -581,8 +581,8 @@ def check_sanitizer_compilers(workflow):
     lane = job(workflow, "sanitize-linux")
     require("\n    needs:" not in producer, "the instrumented compilers must not wait for tests")
     require(field(consumers, "needs", 4) == "build-sanitizer-compilers", "UBSan tests need their compilers")
-    require(field(consumers, "if", 4) == "${{ github.ref == 'refs/heads/master' && inputs.platform != 'windows' && !cancelled() }}",
-            "UBSan shard conditions changed")
+    require("!cancelled()" in field(consumers, "if", 4),
+            "a failed instrumented compiler must not skip the other UBSan shards")
     for part in (producer, consumers):
         require(field(part, "runs-on", 4) == "ubuntu-22.04", "instrumented compilers and tests need the same runner")
     rows = dict(entry.split("\n", 1) for entry in re.split(r"^          - name: ", producer, flags=re.M)[1:])
@@ -1245,17 +1245,28 @@ exit "$COMPILER_STATUS"
 def check_test_compilers():
     """The first jobs build the compilers that tests build from vlib/v/v.v; test jobs install them."""
     build = 'sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"\n'
-    for name in ("bootstrapping_ci.yml", "ci_master.yml"):
-        text = (ROOT / ".github/workflows" / name).read_text()
-        require(text.count(build) == 1, f"{name} must build the test compilers with its compiler")
-        require(text.index('cp v "vprod-artifacts/$asset"') < text.index(build)
-                < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
+    bootstrap = (ROOT / ".github/workflows/bootstrapping_ci.yml").read_text()
+    require(bootstrap.count(build) == 1
+            and bootstrap.index('cp v "vprod-artifacts/$asset"') < bootstrap.index(build)
+            < bootstrap.index("name: vprod-"), "bootstrap must stage the test compilers before the upload")
+    caller = (ROOT / ".github/workflows/ci_master.yml").read_text()
+    base = job(caller, "vprod-linux")
+    drivers = job(caller, "vprod-linux-test-compilers")
+    require("build_test_compilers.sh" not in base and caller.count(build) == 1
+            and field(drivers, "needs", 4) == "vprod-linux",
+            "prepare the ordinary test compilers after publishing the base compiler")
+    require(drivers.index("name: vprod-base-linux-x64-${{ github.sha }}")
+            < drivers.index('V_CI_PREBUILT_COMPILER_ONLY=1 V_CI_PREBUILT="$PWD/vprod-artifacts/$asset"')
+            < drivers.index("sh .github/workflows/prepare_v.sh") < drivers.index(build)
+            < drivers.index("name: vprod-linux-x64-${{ github.sha }}"),
+            "verify the base compiler before using it to produce the complete artifact")
     action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
     require("install_test_compilers.sh" in action, "the setup action must install the test compilers")
     install_step = action.split("    - name: Install the compilers of the tests\n", 1)[1]
     require('COMPILER_PATH: ${{ steps.binary.outputs.path }}' in install_step
+            and "env.V_CI_PREBUILT_COMPILER_ONLY != '1'" in install_step
             and '"$(dirname "$COMPILER_PATH")" "$COMPILER_ASSET"' in install_step,
-            "install test compilers from the same download as the selected compiler")
+            "install test compilers only for jobs selecting a complete artifact")
     unit = (ROOT / ".github/workflows/compiler_ci.yml").read_text()
     require("vlib/v/v.v" not in unit.replace("$PWD/vlib/v/v.v", ""), "compiler_ci must not build the test driver")
     script = ROOT / ".github/workflows/install_test_compilers.sh"
@@ -1427,17 +1438,20 @@ def check_msvc(workflow):
 
 
 def check_sanitizer_platforms(workflow):
-    require("group: sanitized-sanitized_ci-${{ inputs.platform || 'all' }}-" in workflow,
-            "the Linux and Windows invocations need separate concurrency groups")
-    for name in (
-        "sanitize-linux", "sanitize-undefined-linux", "sanitize-memory-linux",
-        "build-sanitizer-compilers", "build-memory-compiler", "test-memory-compiler",
+    require("group: sanitized-sanitized_ci-${{ inputs.platform || 'all' }}-${{ inputs.suite || 'all' }}-" in workflow,
+            "each sanitizer invocation needs its own concurrency group")
+    for excluded, jobs in (
+        ("msan-compiler", ("sanitize-linux", "sanitize-undefined-linux", "sanitize-memory-linux",
+                           "build-sanitizer-compilers")),
+        ("other-sanitizers", ("build-memory-compiler", "test-memory-compiler")),
     ):
-        condition = field(job(workflow, name), "if", 4)
-        require("github.ref == 'refs/heads/master' && inputs.platform != 'windows'" in condition,
-                f"{name} needs the Linux platform and master")
+        for name in jobs:
+            condition = field(job(workflow, name), "if", 4)
+            require("github.ref == 'refs/heads/master' && inputs.platform != 'windows'" in condition
+                    and f"inputs.suite != '{excluded}'" in condition,
+                    f"{name} needs the Linux platform, master, and its selected suite")
     condition = field(job(workflow, "sanitize-address-msvc"), "if", 4)
-    require(condition == "github.ref == 'refs/heads/master' && inputs.platform != 'linux'",
+    require(condition == "github.ref == 'refs/heads/master' && inputs.platform != 'linux' && inputs.suite != 'msan-compiler'",
             "the MSVC sanitizer needs the Windows platform and master")
 
 

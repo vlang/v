@@ -84,7 +84,11 @@ optimized compiler and verifies that it can rebuild V.
 If the parallel build fails, the producer exports a C project and compiles it after V exits to
 reduce peak memory. If the producer fails, those jobs fail.
 
-Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
+The portability Linux producer uploads its checked compiler as
+`vprod-base-linux-x64-<full-commit-sha>`. A second job uses that verified compiler to build
+the two shared test compilers and publishes all three binaries in the regular compiler artifact.
+
+The regular seven-day artifact is named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
 uses these artifacts within the same workflow run and verifies their checksum,
 checkout commit and platform before installing them as `v` or `v.exe`. Rerunning a
@@ -447,9 +451,10 @@ The package plan skips APT recommendations such as GDB and documentation. Clang'
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.
 
-In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
-Linux compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
-The instrumented compiler producer installs the shared Linux compiler, then fetches bundled TCC
+In CI master portability, the MemorySanitizer compiler producer starts when the checked Linux
+compiler is available. The other Linux sanitizers and VC validation start when the shared test
+compilers are ready. The Windows sanitizer checks wait for VC validation and their compiler.
+The instrumented compiler producer installs the base Linux artifact, then fetches bundled TCC
 while four Clang workers compile V at `-O2` with V's production mode enabled. LLD 18 links the
 instrumented compiler. The producer publishes it with bundled TCC and checksums for four compiler
 test shards and two example build shards.
