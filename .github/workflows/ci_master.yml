@@ -113,6 +113,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
+      - name: Stage the bundled Linux TCC
+        if: inputs.portability
+        id: bundled_tcc
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ -x thirdparty/tcc/tcc.exe ] && [ -s thirdparty/tcc/lib/libgc.a ]; then
+            bundle="$RUNNER_TEMP/vprod-tcc"
+            mkdir -p "$bundle"
+            tar --exclude=.git -C thirdparty -cf "$bundle/tcc.tar" tcc
+            cd "$bundle"
+            sha256sum tcc.tar > tcc.tar.sha256
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Share the bundled Linux TCC
+        if: inputs.portability && steps.bundled_tcc.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: vprod-tcc-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/vprod-tcc/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   cleanup-vprod:
     # Wait for all replacement compilers in this lane before pruning.

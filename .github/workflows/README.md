@@ -448,7 +448,10 @@ PostgreSQL client headers. The broader sanitizer suites also install the Postgre
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. The shards add the checkout to the runner's PATH, report Clang directly, and can
 start while the instrumented compilers are building. With a shared compiler, they prepare bundled
-TCC and skip the bootstrap sources and plain module warmup. They compile the library tests with
+TCC and skip the bootstrap sources and plain module warmup. The portability producer shares its
+TCC bundle with these shards. Each shard checks its checksum and builds and runs a small program
+with TCC and Boehm before using it. If the bundle is missing or unusable, the shard fetches TCC
+directly. The shards compile the library tests with
 MemorySanitizer and link the test executables with the runner's LLD 18. The producer runs the module
 cache check. The library shards refresh the APT lists while the test runner checks which shard
 contains the Valgrind test. They install Valgrind on that shard and when the test listing fails.

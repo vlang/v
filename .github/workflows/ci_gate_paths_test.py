@@ -211,8 +211,13 @@ class GatePathsTests(unittest.TestCase):
         self.assertIsNone(self.dependencies(job))
         steps = re.split(r"(?m)^      - ", job)[1:]
         self.assertEqual(steps[0].count("if: ${{ !inputs.portability }}"), 1)
+        upload_tcc = next(step for step in steps if step.startswith("name: Share the bundled Linux TCC\n"))
+        self.assertIn("if: inputs.portability && steps.bundled_tcc.outputs.ready == 'true'", upload_tcc)
+        self.assertIn("name: vprod-tcc-linux-x64-${{ github.sha }}", upload_tcc)
+        self.assertIn("continue-on-error: true", upload_tcc)
         for step in steps[1:]:
-            self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
+            if step != upload_tcc:
+                self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
         # VC waits for it and reports its own result if it fails.
         condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
         self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)

@@ -402,6 +402,15 @@ def check_sanitizer_shards(workflow):
     require(field(lane, "V_CI_PREBUILT_BOOTSTRAP_SOURCES", 10)
             == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "MSan library shards can use the prebuilt compiler with bundled TCC alone")
+    tcc_step = next(step for step in lane.split("\n      - ")
+                    if step.startswith("name: Download the shared TCC for MemorySanitizer\n"))
+    require(field(tcc_step, "if", 8) == "matrix.sanitizer == 'memory' && github.workflow == 'CI master portability'"
+            and field(tcc_step, "continue-on-error", 8) == "true"
+            and field(tcc_step, "name", 10) == "vprod-tcc-linux-x64-${{ github.sha }}"
+            and field(lane, "V_CI_PREBUILT_TCC", 10)
+            == "${{ steps.sanitizer_tcc.outcome == 'success' && format('{0}/vprod-tcc', runner.temp) || '' }}"
+            and lane.index(tcc_step) < lane.index("uses: ./.github/actions/setup-v"),
+            "only the portability MSan library shards try to reuse the same-run TCC")
     require(field(lane, "V_CI_PREBUILT_CACHE_WARMUP", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "skip the plain module warmup before compiling the MSan library tests")
     require(field(lane, "V_CI_REPORT_TCC", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",

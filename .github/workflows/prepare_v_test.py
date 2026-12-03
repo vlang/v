@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -43,6 +44,15 @@ elif tool == "sw_vers":
     print(os.environ.get("MOCK_MACOS", "15.0"))
 elif tool == "curl":
     sys.exit("Compiler setup must not download a binary")
+elif tool == "tcc.exe":
+    output = Path(args[args.index("-o") + 1])
+    assert "GC_MALLOC" in output.with_suffix(".c").read_text()
+    assert "thirdparty/tcc/lib/libgc.a" in args
+    libgc = Path("thirdparty/tcc/lib/libgc.a")
+    assert libgc.read_text() == "shared libgc"
+    assert "C_INCLUDE_PATH" not in os.environ and "CPATH" not in os.environ
+    output.write_text("#!/bin/sh\nexit " + os.environ.get("MOCK_TCC_STATUS", "0") + "\n")
+    output.chmod(0o755)
 elif tool == "make":
     if "-C" in args:
         project = Path(args[args.index("-C") + 1])
@@ -284,6 +294,34 @@ class PrepareVTests(unittest.TestCase):
         ])
         self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
         self.assertIn(f"::add-matcher::{self.repo.resolve()}/.github/problem-matchers/v.json", result.stdout)
+
+    def test_shared_tcc_is_verified_and_checked_on_the_consumer(self):
+        installed = self.repo / "thirdparty/tcc"
+        installed.parent.mkdir()
+        fixture = self.base / "tcc"
+        (fixture / "lib").mkdir(parents=True)
+        (fixture / "lib/libgc.a").write_text("shared libgc")
+        self.executable(fixture / "tcc.exe", MOCK)
+        shared = self.base / "workflow tcc artifact"
+        shared.mkdir()
+        archive = shared / "tcc.tar"
+        with tarfile.open(archive, "w") as tar:
+            tar.add(fixture, arcname="tcc")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        for checksum, probe_status, reused in (("0" * 64, "0", False), (digest, "7", False), (digest, "0", True)):
+            with self.subTest(checksum=checksum, probe_status=probe_status):
+                self.log.write_text("")
+                (shared / "tcc.tar.sha256").write_text(f"{checksum}  tcc.tar\n")
+                result = self.run_prepare(
+                    "-j2", V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_TCC=str(shared),
+                    V_CI_PREBUILT_BOOTSTRAP_SOURCES="0", V_CI_PREBUILT_CACHE_WARMUP="0",
+                    V_CI_REPORT_TCC="0", MOCK_TCC_STATUS=probe_status,
+                )
+                self.assert_success(result)
+                self.assertEqual(bool(self.events("make")), not reused)
+                self.assertEqual(installed.is_dir(), reused)
+                self.assertEqual(list(installed.parent.glob(".v-ci-tcc.*")), [])
+                self.assertEqual(len(self.events("tcc.exe")), int(checksum == digest))
 
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
