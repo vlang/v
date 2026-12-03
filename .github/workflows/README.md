@@ -444,8 +444,9 @@ It can resume partial files from interrupted prefetches and verifies the complet
 When the regional mirror is preferred and an alternate is available, APT gets one minute for the
 first index refresh and one minute total for parallel and serial package prefetch. The serial
 prefetch leaves retries to the normal install.
-If the serial prefetch fails or either budget expires, the job moves the regional mirror to the
-end of the list before retrying.
+If the parallel prefetch reaches its deadline without completing an archive, the job moves the
+regional mirror last and skips the serial attempt when an alternate is configured. A failed serial
+prefetch or an expired regional budget also moves the regional mirror last before retrying.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.

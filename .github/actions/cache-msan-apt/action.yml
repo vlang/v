@@ -115,12 +115,17 @@ runs:
           # A partial restore can include packages from a different install plan.
           # Prefetch in parallel when the verified cache is missing several archives.
           download_start=$SECONDS
-          missing=$(PATH="$PATH:/usr/lib/apt" python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
+          prefetch=$(PATH="$PATH:/usr/lib/apt" python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
+          read -r missing stalled <<< "$prefetch"
           options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
           if [ "$missing" -gt 0 ]; then
-            bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
-              --elapsed "$((SECONDS - download_start))" \
-              sudo apt-get --quiet -y --download-only -o Acquire::Retries=0 "${options[@]}" install $PACKAGES
+            if [ "$stalled" = true ] && bash .github/workflows/disable_azure_mirror.sh --defer-regional; then
+              echo 'Parallel APT downloads timed out without a complete archive'
+            else
+              bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
+                --elapsed "$((SECONDS - download_start))" \
+                sudo apt-get --quiet -y --download-only -o Acquire::Retries=0 "${options[@]}" install $PACKAGES
+            fi
           fi
         fi
         if [ -n "$WARM_DIRECTORY" ]; then

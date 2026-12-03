@@ -27,17 +27,18 @@ def matches_archive(archive, checksums):
 
 
 def prefetch_missing(cache, expected, missing):
+    """Prefetch missing archives and report a timeout with no completed downloads."""
     helper = shutil.which("apt-helper")
     plan = cache / "plan"
     if len(missing) < 2 or not helper or not plan.is_file():
-        return
+        return False
     downloads = {}
     for line in plan.read_text(encoding="ascii").splitlines():
         uri, name, size, checksum = shlex.split(line)
         if name in missing and checksum.startswith("SHA256:") and checksum[7:] in expected[name]:
             downloads.setdefault(name, (int(size), uri, checksum))
     if len(downloads) < 2:
-        return
+        return False
 
     # Leave time for the normal APT mirror fallback when a download stalls.
     deadline = time.monotonic() + 25
@@ -46,10 +47,11 @@ def prefetch_missing(cache, expected, missing):
     partial = archives / "partial"
     workers = min(3, len(downloads))
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
+        # A None result means the shared deadline expired.
         def fetch(name):
             seconds = deadline - time.monotonic()
             if seconds < 0.001:
-                return False
+                return None
             size, uri, checksum = downloads[name]
             target = Path(temporary) / name
             try:
@@ -69,6 +71,8 @@ def prefetch_missing(cache, expected, missing):
                     resume_target = partial / name
                     if not resume_target.exists():
                         os.link(target, resume_target)
+                if result.returncode in (124, 137):
+                    return None
             except OSError as error:
                 print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
             return False
@@ -82,18 +86,22 @@ def prefetch_missing(cache, expected, missing):
                 try:
                     name = pending.popleft()
                 except IndexError:
-                    break
+                    return completed, False
                 # Stop this worker on failure without interrupting the others.
-                if not fetch(name):
-                    break
+                fetched = fetch(name)
+                if not fetched:
+                    return completed, fetched is None
                 completed.append(name)
-            return completed
 
         results = [pool.submit(prefetch) for _ in range(workers)]
+        timed_out = False
         for result in results:
-            missing.difference_update(result.result())
+            completed, worker_timed_out = result.result()
+            missing.difference_update(completed)
+            timed_out |= worker_timed_out
     if len(missing) < original_count:
         print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
+    return timed_out and len(missing) == original_count
 
 
 def main():
@@ -111,11 +119,12 @@ def main():
             missing.discard(archive.name)
         else:
             archive.unlink(missing_ok=True)
+    stalled = False
     try:
-        prefetch_missing(cache, expected, missing)
+        stalled = prefetch_missing(cache, expected, missing)
     except (OSError, ValueError) as error:
         print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
-    print(len(missing))
+    print(len(missing), "true" if stalled else "false")
 
 
 if __name__ == "__main__":

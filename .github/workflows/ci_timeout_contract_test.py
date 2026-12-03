@@ -790,7 +790,13 @@ def check_msan_apt_cache():
         workflows.mkdir(parents=True)
         (workflows / "retry.sh").write_bytes((ROOT / ".github/workflows/retry.sh").read_bytes())
         mirror_helper = workflows / "disable_azure_mirror.sh"
-        mirror_helper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > prefetch\n')
+        mirror_helper.write_text('''#!/bin/sh
+if [ "$1" = --defer-regional ]; then
+    touch deferred
+    exit "${DEFER_STATUS:-0}"
+fi
+printf '%s\\n' "$@" > prefetch
+''')
         commands_dir = root / "bin"
         commands_dir.mkdir()
         sudo = commands_dir / "sudo"
@@ -956,6 +962,24 @@ printf 'expected package' > "$5"
             contents = partial.read_bytes() if partial.exists() else None
             require(prefetch.exists() and contents == expected and not (archives / good).exists(),
                     f"leave only resumable bytes in APT's partial directory after {source} ({status})")
+            require(not (root / "deferred").exists(), "keep the serial attempt when a worker downloads a package")
+
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/interrupted.deb' {name} 16 SHA256:{digest}\n" for name in (good, bad)
+        ))
+        for defer_status in ("0", "1"):
+            for name in (good, bad):
+                (archives / name).unlink(missing_ok=True)
+                (archives / "partial" / name).unlink(missing_ok=True)
+            prefetch.unlink(missing_ok=True)
+            (root / "deferred").unlink(missing_ok=True)
+            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                           env=dict(parallel_env, PREFETCH_EXIT_STATUS="124", DEFER_STATUS=defer_status),
+                           capture_output=True, check=True)
+            require((root / "deferred").is_file() and prefetch.exists() == (defer_status != "0"),
+                    "skip a stalled regional mirror only if the helper can put an alternate first")
+            require(all((archives / "partial" / name).read_bytes() == b"expected" for name in (good, bad)),
+                    "keep interrupted downloads for the alternate mirror to resume")
 
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
