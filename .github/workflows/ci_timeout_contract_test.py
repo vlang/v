@@ -1617,9 +1617,10 @@ if [ "$1" = clone ]; then
     fi
     exec "$GIT_BIN" clone --quiet --no-checkout "$VC_SOURCE" "${!#}"
   fi
+  echo full >> transfers
   exec "$GIT_BIN" clone --quiet "$VC_SOURCE" "${!#}"
 fi
-if [ "$1" = -C ] && [ "$3" = checkout ] && [ "$VC_MODE" != git ]; then
+if [ "$1" = -C ] && [ "$3" = checkout ] && [ "$VC_MODE" = unavailable ]; then
   exit 1
 fi
 exec "$GIT_BIN" "$@"
@@ -1632,7 +1633,8 @@ if [ "$1" = 5s ]; then
   exec "$@"
 fi
 test "$1 $2 $3" = "--kill-after=5s 30s git"
-touch timed-checkout
+test ! -e "$5/v.c.download"
+echo git >> transfers
 if [ "$VC_MODE" = deadline ]; then
   exit 124
 fi
@@ -1643,19 +1645,22 @@ exec "$@"
 set -eu
 test "${!#}" = "https://raw.githubusercontent.com/vlang/vc/$VC_REVISION/v.c"
 test "${@: -3:1}" = --output
-touch raw-requested
-if [ "$VC_MODE" = unavailable ]; then
-  exit 22
-fi
-if [ "$VC_MODE" = corrupt ]; then
-  printf 'corrupt snapshot\n' > "${@: -2:1}"
-else
-  cp "$VC_SOURCE/v.c" "${@: -2:1}"
-fi
+[[ " $* " == *" --max-time 30 "* ]]
+echo raw >> transfers
+case "$VC_MODE" in
+  git|unavailable) exit 22 ;;
+  deadline) printf 'partial snapshot\n' > "${@: -2:1}"; exit 28 ;;
+  corrupt) printf 'corrupt snapshot\n' > "${@: -2:1}" ;;
+  raw) cp "$VC_SOURCE/v.c" "${@: -2:1}" ;;
+esac
 ''')
         for tool in commands.iterdir():
             tool.chmod(0o755)
-        cases = [(mode, "prepared") for mode in ("git", "raw", "deadline", "corrupt", "unavailable")]
+        expected_transfers = {
+            "raw": ["raw"], "git": ["raw", "git"], "corrupt": ["raw", "git"],
+            "deadline": ["raw", "git", "full"], "unavailable": ["raw", "git", "full"],
+        }
+        cases = [(mode, "prepared") for mode in expected_transfers]
         cases.extend((("git", "revision-only"), ("git", "unavailable")))
         for mode, preparation in cases:
             workspace = root / f"{mode}-{preparation}"
@@ -1686,11 +1691,11 @@ fi
                     f"reuse the prepared checkout and clean up temporary directories ({preparation})")
             require(output.read_text() == f"revision={revision}\n"
                     and (workspace / "vc/v.c").read_bytes() == contents
-                    and (workspace / "timed-checkout").exists()
-                    and (workspace / "raw-requested").exists() == (mode != "git")
-                    and (workspace / "vc/v_win.c").exists() == (mode in ("corrupt", "unavailable"))
+                    and not (workspace / "vc/v.c.download").exists()
+                    and (workspace / "transfers").read_text().splitlines() == expected_transfers[mode]
+                    and (workspace / "vc/v_win.c").exists() == (mode in ("deadline", "unavailable"))
                     and ("does not match the VC commit" in result.stderr) == (mode == "corrupt"),
-                    f"use the raw snapshot only after Git fails and reject wrong contents ({mode})")
+                    f"prefer the verified raw snapshot and fall back to Git when necessary ({mode})")
             require(not subprocess.check_output(
                 [git, "-C", str(workspace / "vc"), "status", "--porcelain", "--", "v.c"], text=True
             ), f"leave the verified snapshot in the Git index ({mode})")
@@ -1744,9 +1749,8 @@ def check_msan_bootstrap_cache(producer):
             and field(checkout, "GIT_HTTP_LOW_SPEED_LIMIT", 10) == "'1'"
             and field(checkout, "GIT_HTTP_LOW_SPEED_TIME", 10) == "'15'"
             and field(checkout, "VC_SNAPSHOT", 10) == "${{ steps.msan_bootstrap_revision.outputs.snapshot-directory }}"
-            and checkout.index(partial_clone) < checkout.index(
-                'timeout --kill-after=5s 30s git -C "$snapshot" checkout --quiet HEAD -- v.c')
-            < checkout.index('fetch_snapshot_file; }; then')
+            and checkout.index(partial_clone) < checkout.index('fetch_snapshot_file ||')
+            < checkout.index('timeout --kill-after=5s 30s git -C "$snapshot" checkout --quiet HEAD -- v.c')
             < checkout.index('mv -- "$snapshot" vc')
             < checkout.index('git clone --quiet --depth=1 --single-branch "$repository" vc ||')
             < checkout.index("VFLAGS= make -j4 CC=clang latest_vc")

@@ -477,10 +477,10 @@ The Clang bootstrap cache key covers the V source, VC revision, build options, a
 toolchain. The producer verifies the cached binary before use and saves a new entry only when the
 fetched VC matches the cache key. On a cache miss or failed validation it fetches `vc/v.c` and
 bootstraps V with Clang.
-The snapshot checkout reuses the prepared Git metadata when available and gives Git 30 seconds to
-download the Linux snapshot. If Git has the commit but the file fetch fails or times out, the
-producer downloads only that file from the raw endpoint and verifies its Git blob.
-The full shallow checkout and normal checkout are still available if that recovery fails.
+The snapshot checkout reuses the prepared Git metadata when available. It tries the raw endpoint
+for the Linux snapshot first and verifies the downloaded file against the Git blob. The raw
+download and the single-file Git fallback each have a 30-second deadline. The full shallow
+checkout and normal checkout are available if neither single-file transfer succeeds.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
 The TCC download and compatibility probe run alongside the bootstrap and instrumented compiler
