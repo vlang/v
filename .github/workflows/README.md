@@ -461,16 +461,16 @@ shards also install the native library build tools.
 
 The MemorySanitizer compiler suite in CI master portability selects paths using its last successful
 ancestor, even while the rest of that portability run is pending. The path check runs on
-`ubuntu-slim` and uses the compiler artifact to find candidate runs, then checks that all six
-shards passed at that commit. The selector uses a Git checkout depth of 1,001. It runs the suite
-when the tested range crosses a shallow boundary or exceeds 1,000 commits. The producer looks up
-the VC revision while fetching TCC. It can restore the bootstrap compiler when its V source,
-VC and TCC revisions, build options, and installed toolchain match. When the cache is unavailable
-or unusable, the producer fetches just `vc/v.c` from a shallow partial clone. It falls back to a
-full shallow checkout and then the normal checkout if needed. Clang builds the C snapshot, and
-the second bootstrap compiler builds V with MemorySanitizer. The producer verifies the cached
-binary before use and saves a new entry only when the fetched VC revision matches the lookup.
-It builds the instrumented compiler from the current checkout.
+`ubuntu-slim` and uses the compiler artifact to find candidate runs. It checks the run metadata
+and all six shard results in parallel. The selector uses a Git checkout depth of 1,001. It runs
+the suite when the tested range crosses a shallow boundary or exceeds 1,000 commits.
+The producer looks up the VC revision while fetching TCC. It can restore the bootstrap compiler
+when its V source, VC and TCC revisions, build options, and installed toolchain match. When the
+cache is unavailable or unusable, the producer fetches `vc/v.c` from a shallow partial clone. It
+falls back to a full shallow checkout and then the normal checkout if needed. Clang builds the C
+snapshot, and the second bootstrap compiler builds V with MemorySanitizer. The producer verifies
+the cached binary before use and saves a new entry only when the fetched VC revision matches the
+lookup. It builds the instrumented compiler from the current checkout.
 Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and VC validation start
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.

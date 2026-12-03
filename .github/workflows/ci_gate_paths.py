@@ -325,14 +325,16 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor):
                 or source.get("head_branch") != "master" or not isinstance(sha, str)
                 or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == after or not ancestor(sha, after)):
             continue
-        run = api.get(f"actions/runs/{candidate_id}")
-        if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
-                and run.get("head_branch") == "master" and run.get("head_sha") == sha
-                and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
-                        for key in ("repository", "head_repository"))
-                and msan_shards_passed(api, candidate_id, sha)):
-            print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
-            return sha
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            shards = pool.submit(msan_shards_passed, api, candidate_id, sha)
+            run = api.get(f"actions/runs/{candidate_id}")
+            if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
+                    and run.get("head_branch") == "master" and run.get("head_sha") == sha
+                    and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
+                            for key in ("repository", "head_repository"))
+                    and shards.result()):
+                print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
+                return sha
     return None
 
 

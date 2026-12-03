@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import textwrap
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 import ci_gate_paths as gate
@@ -568,6 +569,30 @@ test "$name" != "$FAILED_COMMAND"
             self.assertEqual(gate.msan_tested_base(api, "after", 10, ancestor), f"{4:040x}")
             responses["actions/runs/4"]["head_sha"] = f"{3:040x}"
             self.assertIsNone(gate.msan_tested_base(api, "after", 10, ancestor))
+
+    def test_memory_sanitizer_reads_run_and_job_results_concurrently(self):
+        sha = "a" * 40
+        repository = {"full_name": "vlang/v"}
+        responses = {
+            f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}": {
+                "artifacts": [{"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+                               "workflow_run": {"id": 20, "head_branch": "master", "head_sha": sha}}],
+            },
+            "actions/runs/20": {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+                                "head_branch": "master", "head_sha": sha,
+                                "repository": repository, "head_repository": repository},
+            "actions/runs/20/jobs?filter=latest&per_page=100&page=1": {"jobs": self.successful_msan_jobs(sha)},
+        }
+        requests = Barrier(2, timeout=5)
+
+        def get(path):
+            if path.startswith("actions/runs/"):
+                requests.wait()
+            return responses[path]
+
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        with patch.object(api, "get", side_effect=get):
+            self.assertEqual(gate.msan_tested_base(api, "after", 21, lambda commit, after: True), sha)
 
     @staticmethod
     def successful_msan_jobs(sha):
