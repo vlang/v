@@ -309,8 +309,8 @@ class PrepareVTests(unittest.TestCase):
         (fixture / "lib").mkdir(parents=True)
         (fixture / "lib/libgc.a").write_text("shared libgc")
         self.executable(fixture / "tcc.exe", MOCK)
-        shared = self.base / "workflow tcc artifact"
-        shared.mkdir()
+        compiler = self.asset()
+        shared = compiler.parent
         archive = shared / "tcc.tar"
         with tarfile.open(archive, "w") as tar:
             tar.add(fixture, arcname="tcc")
@@ -320,7 +320,7 @@ class PrepareVTests(unittest.TestCase):
                 self.log.write_text("")
                 (shared / "tcc.tar.sha256").write_text(f"{checksum}  tcc.tar\n")
                 result = self.run_prepare(
-                    "-j2", V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_TCC=str(shared),
+                    "-j2", V_CI_PREBUILT=str(compiler), V_CI_PREBUILT_TCC=str(shared),
                     V_CI_PREBUILT_BOOTSTRAP_SOURCES="0", V_CI_PREBUILT_CACHE_WARMUP="0",
                     V_CI_REPORT_TCC="0", MOCK_TCC_STATUS=probe_status,
                 )

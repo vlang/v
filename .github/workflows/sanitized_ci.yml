@@ -109,24 +109,16 @@ jobs:
         if: ${{ matrix.sanitizer != 'memory' }}
         with:
           profile: sanitizers
-      - name: Download the shared TCC for MemorySanitizer
-        if: matrix.sanitizer == 'memory' && github.workflow == 'CI master portability'
-        id: sanitizer_tcc
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: vprod-tcc-linux-x64-${{ github.sha }}
-          path: ${{ runner.temp }}/vprod-tcc
       - uses: ./.github/actions/setup-v
         env:
           # The shared compiler and bundled TCC suffice for the MSan library tests.
           V_CI_PREBUILT_BOOTSTRAP_SOURCES: ${{ matrix.sanitizer == 'memory' && '0' || '1' }}
-          V_CI_PREBUILT_TCC: ${{ steps.sanitizer_tcc.outcome == 'success' && format('{0}/vprod-tcc', runner.temp) || '' }}
           # The library tests compile their programs with -fsanitize=memory.
           V_CI_PREBUILT_CACHE_WARMUP: ${{ matrix.sanitizer == 'memory' && '0' || '1' }}
           # MemorySanitizer uses Clang and reports its version below.
           V_CI_REPORT_TCC: ${{ matrix.sanitizer == 'memory' && '0' || '1' }}
         with:
+          reuse-bundled-tcc: ${{ matrix.sanitizer == 'memory' }}
           symlink: ${{ matrix.sanitizer != 'memory' }}
       - name: V doctor
         if: ${{ matrix.sanitizer != 'memory' }}

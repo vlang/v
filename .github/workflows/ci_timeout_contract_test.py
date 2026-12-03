@@ -402,15 +402,8 @@ def check_sanitizer_shards(workflow):
     require(field(lane, "V_CI_PREBUILT_BOOTSTRAP_SOURCES", 10)
             == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "MSan library shards can use the prebuilt compiler with bundled TCC alone")
-    tcc_step = next(step for step in lane.split("\n      - ")
-                    if step.startswith("name: Download the shared TCC for MemorySanitizer\n"))
-    require(field(tcc_step, "if", 8) == "matrix.sanitizer == 'memory' && github.workflow == 'CI master portability'"
-            and field(tcc_step, "continue-on-error", 8) == "true"
-            and field(tcc_step, "name", 10) == "vprod-tcc-linux-x64-${{ github.sha }}"
-            and field(lane, "V_CI_PREBUILT_TCC", 10)
-            == "${{ steps.sanitizer_tcc.outcome == 'success' && format('{0}/vprod-tcc', runner.temp) || '' }}"
-            and lane.index(tcc_step) < lane.index("uses: ./.github/actions/setup-v"),
-            "only the portability MSan library shards try to reuse the same-run TCC")
+    require(field(lane, "reuse-bundled-tcc", 10) == "${{ matrix.sanitizer == 'memory' }}",
+            "only the MemorySanitizer library shards request the shared TCC")
     require(field(lane, "V_CI_PREBUILT_CACHE_WARMUP", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "skip the plain module warmup before compiling the MSan library tests")
     require(field(lane, "V_CI_REPORT_TCC", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
@@ -643,6 +636,50 @@ def check_instrumented_compiler_install():
         (folder / "v.sha256").write_text(f"{hashlib.sha256(b'shared compiler').hexdigest()}  v\n")
         require(install() and output.read_text() == "shared compiler", "the shared compiler was not installed")
         require(os.access(output, os.X_OK), "the shared compiler must be executable")
+
+
+def check_msan_bundle_download():
+    action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
+    steps = re.split(r"^    - ", action, flags=re.M)[1:]
+    download = next(step for step in steps if step.startswith("name: Download the compiler and bundled TCC\n"))
+    select = next(step for step in steps if step.startswith("name: Select the combined download\n"))
+    fallback = next(step for step in steps if step.startswith("name: Download the bootstrapped compiler\n"))
+    require("inputs.reuse-bundled-tcc == 'true'" in download
+            and "steps.compiler.outputs.platform == 'linux-x64'" in download
+            and "github.workflow == 'CI master portability'" in download
+            and "steps.compiler.outputs.sha == github.sha" in download,
+            "only opt-in jobs can download the same-run Linux pair")
+    require(field(download, "pattern", 8) == "vprod-{linux-x64,tcc-linux-x64}-${{ steps.compiler.outputs.sha }}"
+            and field(download, "merge-multiple", 8) == "true"
+            and field(download, "continue-on-error", 6) == "true"
+            and field(download, "path", 8) == "${{ steps.compiler.outputs.directory }}-bundle"
+            and field(fallback, "path", 8) == "${{ steps.compiler.outputs.directory }}"
+            and "steps.bundle.outputs.directory == ''" in fallback
+            and field(select, "if", 6) == "steps.bundle_download.outcome == 'success'",
+            "fall back to the named download without using partially downloaded bundle files")
+    require(field(action, "ARTIFACT_DIRECTORY", 8)
+            == "${{ steps.bundle.outputs.directory || steps.compiler.outputs.directory }}"
+            and 'export V_CI_PREBUILT_TCC="$BUNDLED_TCC"' in action,
+            "use the selected bundle through the existing compiler and TCC verification")
+
+    script = textwrap.dedent(select.split("      run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan bundle ") as directory:
+        root = Path(directory)
+        output = root / "outputs"
+        compiler = root / "fixture-linux-x64"
+        checksum = root / "fixture-linux-x64.sha256"
+        tcc = root / "tcc.tar"
+        env = dict(os.environ, BUNDLE_DIRECTORY=directory, COMPILER_SHA="fixture", GITHUB_OUTPUT=str(output))
+        for files, expected in (([tcc], ""), ([compiler, tcc], ""),
+                                ([compiler, checksum], f"directory={directory}\n"),
+                                ([compiler, checksum, tcc], f"directory={directory}\n")):
+            for path in (output, compiler, checksum, tcc):
+                path.unlink(missing_ok=True)
+            for path in files:
+                path.touch()
+            subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
+            selection = output.read_text() if output.is_file() else ""
+            require(selection == expected, "the shared compiler needs both files and the TCC bundle is optional")
 
 
 def check_msan_apt_cache():
@@ -1215,6 +1252,10 @@ def check_test_compilers():
                 < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
     action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
     require("install_test_compilers.sh" in action, "the setup action must install the test compilers")
+    install_step = action.split("    - name: Install the compilers of the tests\n", 1)[1]
+    require('COMPILER_PATH: ${{ steps.binary.outputs.path }}' in install_step
+            and '"$(dirname "$COMPILER_PATH")" "$COMPILER_ASSET"' in install_step,
+            "install test compilers from the same download as the selected compiler")
     unit = (ROOT / ".github/workflows/compiler_ci.yml").read_text()
     require("vlib/v/v.v" not in unit.replace("$PWD/vlib/v/v.v", ""), "compiler_ci must not build the test driver")
     script = ROOT / ".github/workflows/install_test_compilers.sh"
@@ -1411,6 +1452,7 @@ if __name__ == "__main__":
     sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()
     check_sanitizer_platforms(sanitized)
     check_sanitizer_shards(sanitized)
+    check_msan_bundle_download()
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
     check_test_compilers()
