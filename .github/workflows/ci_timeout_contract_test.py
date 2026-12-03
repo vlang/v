@@ -473,6 +473,11 @@ def check_sanitizer_shards(workflow):
     require(field(sources, "env", 8) == "*msan_cache_download_env"
             and field(sources, "continue-on-error", 8) == "true",
             "fall back to downloading source archives if the grouped cache restore times out")
+    wait_sources = next(step for step in steps
+                        if step.startswith("name: Wait for the SQLite and FreeType source archive restores\n"))
+    require(field(wait_sources, "wait", 8) == "[msan_sqlite_sources, msan_freetype_sources]"
+            and lane.index(wait_sources) < lane.index(build_libraries),
+            "wait for the individual source restores before preparing the libraries")
     for name, label in (("sqlite", "SQLite"), ("freetype", "FreeType")):
         step = next(step for step in steps
                     if step.startswith(f"name: Cache MemorySanitizer {label} source archive\n"))
@@ -481,13 +486,14 @@ def check_sanitizer_shards(workflow):
         pin = "${{ steps.msan_toolchain.outputs." + f"{name}-source-pin" + " }}"
         require(field(step, "if", 8) == needs_cache
                 and field(step, "id", 8) == f"msan_{name}_sources"
+                and field(step, "background", 8) == "true"
                 and field(step, "uses", 8) == "actions/cache@v6"
                 and field(step, "env", 8) == "*msan_cache_download_env"
                 and field(step, "continue-on-error", 8) == "true"
                 and field(step, "path", 10) == "${{ runner.temp }}/msan-source-archives/" + name
                 and field(step, "key", 10) == f"msan-{name}-source-archive-v1-{pin}"
                 and "restore-keys:" not in step
-                and lane.index(plan) < lane.index(step) < lane.index(build_libraries),
+                and lane.index(plan) < lane.index(step) < lane.index(wait_sources),
                 f"restore the pinned {label} archive when it is needed independently of libpq")
     sources_available = " || ".join(
         f"steps.{step_id}.conclusion == 'success'"
@@ -1305,6 +1311,10 @@ done
         (root / "v-msan-freetype/lib/libfreetype.so").write_text("uninstrumented fixture\n")
         check_plan("freetype")
         prepare(["freetype"])
+        for library in ("sqlite", "freetype"):
+            (workflows / f"build_msan_{library}.sh").write_text("updated recipe\n")
+        check_plan("sqlite", "freetype")
+        prepare(["sqlite freetype"])
         (workflows / "build_msan_libpq.sh").write_text("changed recipe\n")
         check_plan("libpq")
         prepare(["libpq"])

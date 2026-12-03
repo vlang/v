@@ -246,6 +246,7 @@ jobs:
       - name: Cache MemorySanitizer SQLite source archive
         if: ${{ steps.msan_library_plan.outputs.libpq != 'true' && steps.msan_library_plan.outputs.sqlite == 'true' }}
         id: msan_sqlite_sources
+        background: true
         continue-on-error: true
         uses: actions/cache@v6
         env: *msan_cache_download_env
@@ -255,12 +256,15 @@ jobs:
       - name: Cache MemorySanitizer FreeType source archive
         if: ${{ steps.msan_library_plan.outputs.libpq != 'true' && steps.msan_library_plan.outputs.freetype == 'true' }}
         id: msan_freetype_sources
+        background: true
         continue-on-error: true
         uses: actions/cache@v6
         env: *msan_cache_download_env
         with:
           path: ${{ runner.temp }}/msan-source-archives/freetype
           key: msan-freetype-source-archive-v1-${{ steps.msan_toolchain.outputs.freetype-source-pin }}
+      - name: Wait for the SQLite and FreeType source archive restores
+        wait: [msan_sqlite_sources, msan_freetype_sources]
       - name: Prepare instrumented MemorySanitizer libraries
         if: ${{ steps.msan_library_plan.outputs.libpq == 'true' || steps.msan_library_plan.outputs.sqlite == 'true' || steps.msan_library_plan.outputs.freetype == 'true' }}
         shell: bash
