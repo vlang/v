@@ -12,6 +12,7 @@ No external Python packages are required.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,8 @@ TESTED_MARK = "ci-tested-commit"
 # The artifact identifies runs that built the compiler. Only the job results
 # establish that all of its tests passed.
 MSAN_COMPILER_ARTIFACT = "v-msan-linux-x64"
+MSAN_BASELINE_BATCH_SIZE = 3
+MSAN_API_TIMEOUT = 5
 MSAN_TEST_JOBS = {
     f"memory-sanitizer / sanitize-memory-clang-{shard}"
     for shard in ("compiler (shard 0)", "compiler (shard 1)", "compiler (shard 2)",
@@ -216,11 +219,12 @@ def changed_paths(before, after, expand_history=None):
 
 
 class GitHubAPI:
-    def __init__(self, token, repository):
+    def __init__(self, token, repository, *, timeout=30):
         if not token or not repository:
             raise ValueError("GH_TOKEN and GITHUB_REPOSITORY are required")
         self.token = token
         self.repository = repository
+        self.timeout = timeout
 
     def get(self, path):
         request = Request(
@@ -235,7 +239,7 @@ class GitHubAPI:
         last_error = None
         for _ in range(3):
             try:
-                with urlopen(request, timeout=30) as response:
+                with urlopen(request, timeout=self.timeout) as response:
                     return json.load(response)
             except (HTTPError, URLError, OSError, ValueError) as error:
                 last_error = error
@@ -338,13 +342,7 @@ def msan_shards_passed(api, run_id, sha):
     return False
 
 
-def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, expand_history=None):
-    """Find a successful MSan compiler suite even while its workflow continues."""
-    if not isinstance(artifacts, list):
-        artifacts = api.get(f"actions/artifacts?name={MSAN_COMPILER_ARTIFACT}&per_page={MAX_RUNS}").get("artifacts")
-    if not isinstance(artifacts, list):
-        raise ValueError("invalid MemorySanitizer artifact listing")
-    repository = api.repository.casefold()
+def msan_baseline_candidates(artifacts, after, run_id, ancestor, expand_history):
     for artifact in artifacts:
         if artifact.get("name") != MSAN_COMPILER_ARTIFACT or artifact.get("expired") is not False:
             continue
@@ -356,26 +354,47 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, e
                 or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == after):
             continue
         known_ancestor = ancestor(sha, after)
-        if not known_ancestor and expand_history is None:
-            continue
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            shards = pool.submit(msan_shards_passed, api, candidate_id, sha)
-            run = api.get(f"actions/runs/{candidate_id}")
-            if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
-                    and run.get("head_branch") == "master" and run.get("head_sha") == sha
-                    and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
-                            for key in ("repository", "head_repository"))
-                    and shards.result()):
-                if not known_ancestor and not (expand_history() and ancestor(sha, after)):
-                    continue
-                print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
-                return sha
+        if known_ancestor or expand_history is not None:
+            yield candidate_id, sha, known_ancestor
+
+
+def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, expand_history=None):
+    """Find a successful MSan compiler suite even while its workflow continues."""
+    if not isinstance(artifacts, list):
+        artifacts = api.get(f"actions/artifacts?name={MSAN_COMPILER_ARTIFACT}&per_page={MAX_RUNS}").get("artifacts")
+    if not isinstance(artifacts, list):
+        raise ValueError("invalid MemorySanitizer artifact listing")
+    repository = api.repository.casefold()
+    candidates = msan_baseline_candidates(artifacts, after, run_id, ancestor, expand_history)
+    # The newest candidate usually passes. Only look up several runs after a miss.
+    batch_size = 1
+    with ThreadPoolExecutor(max_workers=2 * MSAN_BASELINE_BATCH_SIZE) as pool:
+        while batch := list(islice(candidates, batch_size)):
+            batch_size = MSAN_BASELINE_BATCH_SIZE
+            lookups = [
+                (candidate_id, sha, known_ancestor,
+                 pool.submit(api.get, f"actions/runs/{candidate_id}"),
+                 pool.submit(msan_shards_passed, api, candidate_id, sha))
+                for candidate_id, sha, known_ancestor in batch
+            ]
+            for candidate_id, sha, known_ancestor, details, shards in lookups:
+                run = details.result()
+                if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
+                        and run.get("head_branch") == "master" and run.get("head_sha") == sha
+                        and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
+                                for key in ("repository", "head_repository"))
+                        and shards.result()):
+                    if not known_ancestor and not (expand_history() and ancestor(sha, after)):
+                        continue
+                    print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
+                    return sha
     return None
 
 
 def main_base(after, lane, msan_compiler=False, expand_history=None):
     try:
-        api = GitHubAPI(os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY"))
+        api = GitHubAPI(os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY"),
+                        timeout=MSAN_API_TIMEOUT if msan_compiler else 30)
         run_id = int(os.environ.get("GITHUB_RUN_ID") or 0)
         if msan_compiler:
             artifacts = None

@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 import textwrap
-from threading import Barrier
+from threading import Barrier, Event
 import unittest
 from unittest.mock import Mock, patch
 import ci_gate_paths as gate
@@ -614,7 +614,9 @@ exit "$SELECTOR_STATUS"
         responses = {
             f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}": {
                 "artifacts": [{"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
-                               "workflow_run": {"id": 20, "head_branch": "master", "head_sha": sha}}],
+                               "workflow_run": {"id": 20, "head_branch": "master", "head_sha": sha}},
+                              {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+                               "workflow_run": {"id": 19, "head_branch": "master", "head_sha": "b" * 40}}],
             },
             "actions/runs/20": {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
                                 "head_branch": "master", "head_sha": sha,
@@ -638,6 +640,38 @@ exit "$SELECTOR_STATUS"
                         sha,
                     )
                     self.assertEqual(request.call_count, 3 if artifacts is None else 2)
+
+    def test_memory_sanitizer_checks_older_runs_concurrently_in_artifact_order(self):
+        artifacts = [
+            {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+             "workflow_run": {"id": number, "head_branch": "master", "head_sha": f"{number:040x}"}}
+            for number in (10, 9, 8, 7, 6)
+        ]
+        repository = {"full_name": "vlang/v"}
+        requests = Barrier(3, timeout=5)
+        older_returned = Event()
+
+        def get(path):
+            _, _, number, *suffix = path.split("/")
+            number = int(number)
+            sha = f"{number:040x}"
+            if suffix:
+                return {"jobs": self.successful_msan_jobs(sha) if number in (9, 8) else []}
+            if number in (9, 8, 7):
+                requests.wait()
+            if number == 9:
+                self.assertTrue(older_returned.wait(5))
+            if number == 8:
+                older_returned.set()
+            return {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+                    "head_branch": "master", "head_sha": sha,
+                    "repository": repository, "head_repository": repository}
+
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        with patch.object(api, "get", side_effect=get) as request:
+            self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda c, a: True, artifacts),
+                             f"{9:040x}")
+        self.assertEqual(request.call_count, 8)
 
     def test_memory_sanitizer_retries_an_unavailable_artifact_prefetch(self):
         listing = f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"

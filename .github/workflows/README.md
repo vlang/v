@@ -473,9 +473,11 @@ The MemorySanitizer compiler suite in CI master portability selects paths using 
 ancestor, even while the rest of that portability run is pending. The path check runs on
 `ubuntu-slim` and lists candidate compiler artifacts during checkout. If that lookup is unavailable,
 the selector queries GitHub again. It checks the run metadata and all six shard results in
-parallel. The selector checks out 128 commits and fetches up to 1,001 if a passing candidate
-or its comparison needs older history. It runs the suite when no tested range can be verified
-within 45 seconds of selection or the range exceeds 1,000 commits.
+parallel. If the newest candidate fails validation, it checks up to three older runs at a time
+and considers the results in their original order. Individual API requests have a five-second
+connection and read timeout. The selector checks out 128 commits and fetches up to 1,001 if a
+passing candidate or its comparison needs older history. It runs the suite when no tested range
+can be verified within 45 seconds of selection or the range exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
 The producer prepares a shallow partial VC checkout while checking out V. It keeps the Git
