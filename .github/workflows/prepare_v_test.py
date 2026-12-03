@@ -236,6 +236,15 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual([event["args"] for event in self.events("make")], [["-j2", "latest_tcc"]])
         self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
 
+    def test_prebuilt_compiler_only_skips_dependency_setup(self):
+        (self.repo / "v").unlink()
+        result = self.run_prepare(
+            V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_COMPILER_ONLY="1"
+        )
+        self.assert_success(result)
+        self.assertEqual(self.events("make"), [])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+
     def test_prebuilt_can_skip_cache_warmup_and_keep_test_setup(self):
         result = self.run_prepare(V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_CACHE_WARMUP="0")
         self.assert_success(result)

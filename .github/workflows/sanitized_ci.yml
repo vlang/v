@@ -420,13 +420,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         env:
-          V_CI_PREBUILT_TCC_ONLY: '1'
+          V_CI_PREBUILT_COMPILER_ONLY: '1'
         with:
           symlink: false
       - name: Build V with MemorySanitizer
         env:
           VJOBS: '4'
-        run: GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v
+        run: bash .github/workflows/prepare_msan_compiler.sh
       - name: Stage the instrumented compiler and bundled TCC
         shell: bash
         run: |

@@ -423,9 +423,9 @@ The library-test shards also install the native library build tools.
 
 In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
 Linux compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
-The instrumented compiler producer installs the shared Linux compiler and bundled TCC.
-It builds with four parallel C workers and publishes the instrumented compiler with
-bundled TCC and checksums for four compiler test shards and two example build shards.
+The instrumented compiler producer installs the shared Linux compiler, then fetches bundled TCC
+while four Clang workers compile V. It publishes the instrumented compiler with bundled TCC and
+checksums for four compiler test shards and two example build shards.
 The producer compresses both payloads with Zstandard and stores them in the artifact.
 The shards decompress, verify and install the compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the example shards use four.

@@ -747,6 +747,72 @@ exit "$TEST_EXIT"
                     "only a successful test run with changed C objects needs a cache update")
 
 
+def check_msan_compiler_preparation():
+    script = ROOT / ".github/workflows/prepare_msan_compiler.sh"
+    with tempfile.TemporaryDirectory(prefix="msan-compiler-") as directory:
+        root = Path(directory)
+        tools = root / "tools"
+        tools.mkdir()
+        make = tools / "make"
+        make.write_text('''#!/usr/bin/env bash
+set -eu
+test "$2" = latest_tcc
+stage=${1#VROOT=}
+test -L "$stage/cmd"
+test -L "$stage/thirdparty/libgc"
+touch "$RUNNER_TEMP/tcc-started"
+for _ in {1..300}; do
+    if [ -f "$RUNNER_TEMP/compiler-started" ]; then break; fi
+    sleep 0.01
+done
+test -f "$RUNNER_TEMP/compiler-started"
+mkdir "$stage/thirdparty/tcc"
+exit "$TCC_STATUS"
+''')
+        make.chmod(0o755)
+        for compiler_status, tcc_status, installed in ((0, 0, False), (0, 0, True),
+                                                       (32, 0, False), (0, 33, False)):
+            workspace = root / f"repo-{compiler_status}-{tcc_status}-{installed}"
+            runner = workspace / "runner temp"
+            runner.mkdir(parents=True)
+            bundled_tcc = workspace / "thirdparty/tcc"
+            (workspace / "thirdparty/libgc").mkdir(parents=True)
+            if installed:
+                bundled_tcc.mkdir()
+            (workspace / "cmd").mkdir()
+            compiler = workspace / "v"
+            compiler.write_text(r'''#!/usr/bin/env bash
+set -eu
+test "$GITHUB_JOB" = sanitize-memory-clang
+test "$1 $2 $3 $4 $5 $7" = "-prod -parallel-cc -cflags -fsanitize=memory -o cmd/v"
+if [ ! -d thirdparty/tcc ]; then
+    for _ in {1..300}; do
+        if [ -f "$RUNNER_TEMP/tcc-started" ]; then break; fi
+        sleep 0.01
+    done
+    test -f "$RUNNER_TEMP/tcc-started"
+fi
+touch "$RUNNER_TEMP/compiler-started"
+printf 'instrumented V\n' > "$6"
+exit "$COMPILER_STATUS"
+''')
+            compiler.chmod(0o755)
+            original = compiler.read_text()
+            env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                       RUNNER_TEMP=str(runner), COMPILER_STATUS=str(compiler_status),
+                       TCC_STATUS=str(tcc_status))
+            run = subprocess.run(["bash", str(script)], cwd=workspace, env=env, timeout=10,
+                                 capture_output=True, text=True)
+            status = compiler_status or tcc_status
+            require(run.returncode == status, f"MSan compiler or TCC setup exit changed: {run.stderr}")
+            require((runner / "tcc-started").exists() != installed,
+                    "an existing TCC bundle needs no checkout")
+            require(compiler.read_text() == (original if status else "instrumented V\n")
+                    and bundled_tcc.exists() == (installed or not status)
+                    and not list(runner.glob("v-msan-build.*")),
+                    "publish V and TCC only after both tasks finish successfully")
+
+
 def check_msan_compiler(workflow):
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
@@ -787,9 +853,9 @@ def check_msan_compiler(workflow):
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
-    build = "GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory -o v cmd/v"
-    require(field(producer, "V_CI_PREBUILT_TCC_ONLY", 10) == "'1'",
-            "the MSan compiler producer only needs bundled TCC with the shared compiler")
+    build = "bash .github/workflows/prepare_msan_compiler.sh"
+    require(field(producer, "V_CI_PREBUILT_COMPILER_ONLY", 10) == "'1'",
+            "install the shared compiler before starting TCC checkout and the MSan build")
     require(field(command_step(producer, build), "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
@@ -905,6 +971,7 @@ if __name__ == "__main__":
     check_msan_library_reuse(sanitized)
     check_msan_native_objects()
     check_msan_example_filters()
+    check_msan_compiler_preparation()
     check_msan_compiler(sanitized)
     check_riscv((ROOT / ".github/workflows/riscv64_linux_ci.yml").read_text())
     check_s390x((ROOT / ".github/workflows/s390x_linux_ci.yml").read_text())

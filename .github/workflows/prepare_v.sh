@@ -58,6 +58,11 @@ case "$tcc_only" in
   0|1) ;;
   *) echo 'V_CI_PREBUILT_TCC_ONLY must be 0 or 1' >&2; exit 1 ;;
 esac
+compiler_only=${V_CI_PREBUILT_COMPILER_ONLY:-0}
+case "$compiler_only" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_COMPILER_ONLY must be 0 or 1' >&2; exit 1 ;;
+esac
 cache_warmup=${V_CI_PREBUILT_CACHE_WARMUP:-1}
 case "$cache_warmup" in
   0|1) ;;
@@ -113,11 +118,13 @@ if [ -n "$prebuilt" ]; then
     echo 'Prebuilt compiler checksum mismatch' >&2
     exit 1
   fi
-  if [ "$tcc_only" = 1 ]; then
-    make "$@" latest_tcc
-  else
-    # Tests also need the bootstrap sources and (on older macOS) legacy support.
-    make "$@" latest_vc latest_tcc latest_legacy
+  if [ "$compiler_only" = 0 ]; then
+    if [ "$tcc_only" = 1 ]; then
+      make "$@" latest_tcc
+    else
+      # Tests also need the bootstrap sources and (on older macOS) legacy support.
+      make "$@" latest_vc latest_tcc latest_legacy
+    fi
   fi
   cp "$prebuilt" ./vprod
   chmod 755 ./vprod
@@ -177,7 +184,7 @@ fi
   ./vprod -version
 )
 mv -f ./vprod ./v
-if [ -n "$prebuilt" ] && [ "$tcc_only" = 1 ]; then
+if [ -n "$prebuilt" ] && { [ "$tcc_only" = 1 ] || [ "$compiler_only" = 1 ]; }; then
   exit 0
 fi
 ./v -gc none run cmd/tools/detect_tcc.v

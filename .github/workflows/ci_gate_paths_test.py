@@ -122,7 +122,8 @@ class GatePathsTests(unittest.TestCase):
 
     def test_memory_sanitizer_helpers_select_sanitizers(self):
         for name in (
-            "msan_build_examples.py", "refresh_apt_package_lists.sh", "run_with_native_object_cache.sh"
+            "msan_build_examples.py", "prepare_msan_compiler.sh",
+            "refresh_apt_package_lists.sh", "run_with_native_object_cache.sh",
         ):
             with self.subTest(helper=name):
                 self.assertTrue(gate.should_run(
