@@ -548,7 +548,8 @@ def check_sanitizer_shards(workflow):
     native_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer tests\n"))
     native_wait = next(step for step in steps if step.startswith("name: Wait for the MemorySanitizer native object restore\n"))
     native_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer tests\n"))
-    native_key = "msan-native-objects-v1-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-shard-${{ matrix.shard }}-"
+    native_prefix = "msan-native-objects-v1-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-shard-"
+    native_key = native_prefix + "${{ matrix.shard }}-"
     native_cache = "${{ runner.temp }}/msan-test-cache"
     require(field(test_step, "V3CACHE", 10) == native_cache and field(test_step, "id", 8) == "msan_library_tests",
             "place the MSan test cache under runner.temp")
@@ -560,9 +561,11 @@ def check_sanitizer_shards(workflow):
             and field(native_restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 10) == "'1'"
             and field(native_restore, "continue-on-error", 8) == "true"
             and field(native_restore, "key", 10) == f"&msan_native_object_key {native_key}" + "${{ github.sha }}"
-            and field(native_restore, "restore-keys", 10) == native_key
+            and field(native_restore, "restore-keys", 10) == "|"
+            and re.findall(r"^ {12}(msan-native-objects-v1-.+)$", native_restore, re.M)
+            == [native_key, native_prefix]
             and field(native_save, "key", 10) == "*msan_native_object_key",
-            "reuse objects for the same MSan shard and toolchain")
+            "prefer the same MSan shard and fall back to another shard with the same toolchain")
     require(field(native_restore, "if", 8) == msan_condition
             and field(native_restore, "background", 8) == "true"
             and field(native_wait, "wait", 8) == field(native_restore, "id", 8)
