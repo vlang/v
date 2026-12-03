@@ -35,6 +35,14 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                 if len(requests) <= failures:
                     self.close_connection = True
                     return
+                if resume_behavior == "complete-before-error":
+                    if len(requests) == 1:
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(payload) + 1))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                    self.close_connection = True
+                    return
                 if resume_behavior and len(requests) == 1:
                     self.send_response(200)
                     self.send_header("Content-Length", str(len(payload)))
@@ -142,6 +150,12 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
         result, requests, archived = self.download(library="libpq", resume_behavior="resume")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(requests, [None, "bytes=12-"])
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_interrupted_download_keeps_a_checksum_verified_archive(self):
+        result, requests, archived = self.download(resume_behavior="complete-before-error")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [None])
         self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
     def test_unsuccessful_resume_restarts_the_download(self):

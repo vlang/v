@@ -29,6 +29,11 @@ download_archive() {
       : > "$output"
     else
       status=$?
+      # An interrupted response may have already written the complete archive.
+      if [[ -s "$output" ]] && check_archive "$checksum" "$output" >/dev/null 2>&1; then
+        echo "Source archive checksum matches after curl exited with status $status"
+        return 0
+      fi
       if [[ "$status" -eq 33 ]]; then
         # The server did not honor the resume offset.
         : > "$output"
