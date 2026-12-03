@@ -471,13 +471,15 @@ or its comparison needs older history. It runs the suite when no tested range ca
 within 45 seconds of selection or the range exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
-The producer looks up the VC revision while checking out V. The Clang bootstrap cache key covers
-the V source, VC revision, build options, and installed toolchain. The producer verifies the
-cached binary before use and saves a new entry only when the fetched VC matches the looked-up
-revision. On a cache miss or failed validation it fetches `vc/v.c` and bootstraps V with Clang.
-The checkout starts with a shallow partial clone and gives Git 30 seconds to download the Linux
-snapshot. If Git has the commit but the file fetch fails or times out, the producer downloads
-only that file from the raw endpoint and verifies its Git blob.
+The producer prepares a shallow partial VC checkout while checking out V. It keeps the Git
+metadata for a later cache miss and looks up the VC revision directly if that preparation fails.
+The Clang bootstrap cache key covers the V source, VC revision, build options, and installed
+toolchain. The producer verifies the cached binary before use and saves a new entry only when the
+fetched VC matches the cache key. On a cache miss or failed validation it fetches `vc/v.c` and
+bootstraps V with Clang.
+The snapshot checkout reuses the prepared Git metadata when available and gives Git 30 seconds to
+download the Linux snapshot. If Git has the commit but the file fetch fails or times out, the
+producer downloads only that file from the raw endpoint and verifies its Git blob.
 The full shallow checkout and normal checkout are still available if that recovery fails.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.

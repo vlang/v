@@ -1584,8 +1584,9 @@ def check_test_compilers():
         require(os.access(runner / "v-test-compilers/shared-v3", os.X_OK), "the test compilers must be executable")
 
 
-def check_msan_bootstrap_snapshot(step):
-    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+def check_msan_bootstrap_snapshot(prepare, checkout):
+    prepare_script, checkout_script = (textwrap.dedent(step.split("        run: |\n", 1)[1])
+                                       for step in (prepare, checkout))
     with tempfile.TemporaryDirectory(prefix="msan snapshot ") as directory:
         root = Path(directory)
         source, commands = root / "source", root / "bin"
@@ -1603,8 +1604,17 @@ def check_msan_bootstrap_snapshot(step):
         revision = subprocess.check_output([git, "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
         (commands / "git").write_text(r'''#!/bin/bash
 set -eu
+if [ "$1" = ls-remote ]; then
+  test "$VC_PREPARATION" != unavailable || exit 1
+  printf '%s\tHEAD\n' "$VC_REVISION"
+  exit 0
+fi
 if [ "$1" = clone ]; then
   if [[ " $* " == *" --no-checkout "* ]]; then
+    printf '%s\n' "$VC_PHASE" >> metadata-clones
+    if [ "$VC_PHASE" = prepare ] && [ "$VC_PREPARATION" != prepared ]; then
+      exit 1
+    fi
     exec "$GIT_BIN" clone --quiet --no-checkout "$VC_SOURCE" "${!#}"
   fi
   exec "$GIT_BIN" clone --quiet "$VC_SOURCE" "${!#}"
@@ -1616,6 +1626,11 @@ exec "$GIT_BIN" "$@"
 ''')
         (commands / "timeout").write_text('''#!/bin/sh
 set -eu
+if [ "$1" = 5s ]; then
+  test "$2" = git
+  shift
+  exec "$@"
+fi
 test "$1 $2 $3" = "--kill-after=5s 30s git"
 touch timed-checkout
 if [ "$VC_MODE" = deadline ]; then
@@ -1640,14 +1655,35 @@ fi
 ''')
         for tool in commands.iterdir():
             tool.chmod(0o755)
-        for mode in ("git", "raw", "deadline", "corrupt", "unavailable"):
-            workspace = root / mode
+        cases = [(mode, "prepared") for mode in ("git", "raw", "deadline", "corrupt", "unavailable")]
+        cases.extend((("git", "revision-only"), ("git", "unavailable")))
+        for mode, preparation in cases:
+            workspace = root / f"{mode}-{preparation}"
             workspace.mkdir()
+            runner = workspace / "runner"
+            runner.mkdir()
             output = workspace / "output"
+            output.write_text("")
             env = dict(os.environ, PATH=f"{commands}{os.pathsep}{os.environ['PATH']}", GIT_BIN=git,
-                       VC_SOURCE=str(source), VC_MODE=mode, VC_REVISION=revision, GITHUB_OUTPUT=str(output))
-            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=workspace, env=env,
+                       VC_SOURCE=str(source), VC_MODE=mode, VC_REVISION=revision, GITHUB_OUTPUT=str(output),
+                       RUNNER_TEMP=str(runner), VC_PREPARATION=preparation, VC_PHASE="prepare")
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", prepare_script], cwd=workspace, env=env,
+                           capture_output=True, text=True, check=True)
+            prepared = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            snapshot = prepared.get("snapshot-directory", "")
+            require(prepared.get("vc-revision") == (None if preparation == "unavailable" else revision)
+                    and bool(snapshot) == (preparation == "prepared")
+                    and (not snapshot or ((Path(snapshot) / ".git").is_dir()
+                                         and not (Path(snapshot) / "v.c").exists())),
+                    f"prepare only VC metadata or fall back to looking up its revision ({preparation})")
+            output.write_text("")
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", checkout_script], cwd=workspace,
+                                    env=dict(env, VC_PHASE="checkout", VC_SNAPSHOT=snapshot),
                                     capture_output=True, text=True, check=True)
+            clones = (workspace / "metadata-clones").read_text().splitlines()
+            require(clones == (["prepare"] if snapshot else ["prepare", "checkout"])
+                    and not any(runner.iterdir()),
+                    f"reuse the prepared checkout and clean up temporary directories ({preparation})")
             require(output.read_text() == f"revision={revision}\n"
                     and (workspace / "vc/v.c").read_bytes() == contents
                     and (workspace / "timed-checkout").exists()
@@ -1662,13 +1698,13 @@ fi
 
 def check_msan_bootstrap_cache(producer):
     fetch_tcc = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc")
-    vc_lookup = "vc=$(timeout 10s git ls-remote --exit-code https://github.com/vlang/vc HEAD |"
+    vc_lookup = 'vc=$(timeout 5s git ls-remote --exit-code "$repository" HEAD |'
     revision = script_step(producer, vc_lookup)
     wait_revision = "wait: msan_bootstrap_revision"
     prepare = script_step(producer, 'echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"')
     wait_tcc = "wait: msan_bootstrap_tcc"
     partial_clone = 'git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"'
-    checkout = script_step(producer, "repository=https://github.com/vlang/vc")
+    checkout = script_step(producer, "snapshot=${VC_SNAPSHOT:-}")
     bootstrap = "name: Build V from the snapshot when needed"
     stage = script_step(producer, 'directory="$RUNNER_TEMP/v-msan-bootstrap"')
     verify = script_step(
@@ -1692,9 +1728,11 @@ def check_msan_bootstrap_cache(producer):
             "select and report the host-compatible TCC in the background")
     require(field(revision, "id", 8) == "msan_bootstrap_revision"
             and field(revision, "background", 8) == "true"
+            and revision.index(f"timeout 5s {partial_clone}") < revision.index("rev-parse --verify HEAD")
+            < revision.index("snapshot-directory=%s") < revision.index(vc_lookup)
             and revision.index(vc_lookup) < revision.index('! "$vc" =~ ^[0-9a-f]{40}$')
             < revision.index('echo "vc-revision=$vc"'),
-            "look up the exact VC revision during checkout")
+            "prepare VC metadata during checkout and fall back to looking up the exact revision")
     require(field(restore, "if", 8) == "steps.msan_bootstrap_inputs.outputs.fingerprint != ''"
             and "steps.msan_bootstrap_inputs.outputs.fingerprint" in field(restore, "key", 10)
             and "restore-keys:" not in restore
@@ -1705,6 +1743,7 @@ def check_msan_bootstrap_cache(producer):
             and field(checkout, "id", 8) == "msan_bootstrap_vc"
             and field(checkout, "GIT_HTTP_LOW_SPEED_LIMIT", 10) == "'1'"
             and field(checkout, "GIT_HTTP_LOW_SPEED_TIME", 10) == "'15'"
+            and field(checkout, "VC_SNAPSHOT", 10) == "${{ steps.msan_bootstrap_revision.outputs.snapshot-directory }}"
             and checkout.index(partial_clone) < checkout.index(
                 'timeout --kill-after=5s 30s git -C "$snapshot" checkout --quiet HEAD -- v.c')
             < checkout.index('fetch_snapshot_file; }; then')
@@ -1713,7 +1752,7 @@ def check_msan_bootstrap_cache(producer):
             < checkout.index("VFLAGS= make -j4 CC=clang latest_vc")
             < checkout.index("git -C vc rev-parse HEAD") < checkout.index('echo "revision=$revision"'),
             "fetch the verified Linux snapshot before trying the full checkout fallback")
-    check_msan_bootstrap_snapshot(checkout)
+    check_msan_bootstrap_snapshot(revision, checkout)
     require("steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&" in stage
             and "steps.msan_bootstrap_revision.outputs.vc-revision != '' &&" in stage
             and "steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_revision.outputs.vc-revision" in stage,

@@ -612,12 +612,20 @@ jobs:
       MSAN_BOOTSTRAP_ARGS: '-j4 local=1 CC=clang --old-file=latest_tcc BOOTSTRAP_CACHE_WARMUP=0'
       MSAN_BOOTSTRAP_VFLAGS: -cc clang
     steps:
-      - name: Look up the MemorySanitizer VC revision
+      - name: Prepare the MemorySanitizer VC checkout
         id: msan_bootstrap_revision
         background: true
         shell: bash
         run: |
-          vc=$(timeout 10s git ls-remote --exit-code https://github.com/vlang/vc HEAD |
+          repository=https://github.com/vlang/vc
+          snapshot=$(mktemp -d "$RUNNER_TEMP/msan-vc.XXXXXX")
+          if timeout 5s git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
+            vc=$(git -C "$snapshot" rev-parse --verify HEAD) && [[ "$vc" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'vc-revision=%s\nsnapshot-directory=%s\n' "$vc" "$snapshot" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -rf -- "$snapshot"
+          vc=$(timeout 5s git ls-remote --exit-code "$repository" HEAD |
             awk '$2 == "HEAD" { print $1 }') || vc=
           if [[ ! "$vc" =~ ^[0-9a-f]{40}$ ]]; then
             echo 'VC revision unavailable. The job will fetch VC and build the bootstrap compiler.'
@@ -634,7 +642,7 @@ jobs:
         run: |
           VFLAGS= make -j4 CC=clang latest_tcc
           git -C thirdparty/tcc rev-parse --verify HEAD
-      - name: Wait for the MemorySanitizer VC revision lookup
+      - name: Wait for the MemorySanitizer VC checkout preparation
         wait: msan_bootstrap_revision
       - name: Identify the MemorySanitizer bootstrap inputs
         if: steps.msan_bootstrap_revision.outputs.vc-revision != ''
@@ -684,9 +692,13 @@ jobs:
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: '1'
           GIT_HTTP_LOW_SPEED_TIME: '15'
+          VC_SNAPSHOT: ${{ steps.msan_bootstrap_revision.outputs.snapshot-directory }}
         run: |
           repository=https://github.com/vlang/vc
-          snapshot=$(mktemp -d .vc-snapshot.XXXXXX)
+          snapshot=${VC_SNAPSHOT:-}
+          if [[ -z "$snapshot" || ! -d "$snapshot/.git" ]]; then
+            snapshot=$(mktemp -d .vc-snapshot.XXXXXX)
+          fi
           trap 'rm -rf -- "$snapshot"' EXIT
 
           fetch_snapshot_file() {
@@ -705,7 +717,8 @@ jobs:
             git -C "$snapshot" reset --quiet HEAD -- v.c
           }
 
-          if git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
+          if { [[ -d "$snapshot/.git" ]] ||
+            git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"; } &&
             { timeout --kill-after=5s 30s git -C "$snapshot" checkout --quiet HEAD -- v.c ||
               fetch_snapshot_file; }; then
             mv -- "$snapshot" vc
