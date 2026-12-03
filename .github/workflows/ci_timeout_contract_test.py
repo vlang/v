@@ -444,8 +444,9 @@ def check_sanitizer_shards(workflow):
     select = script_step(lane, 'libpq="$RUNNER_TEMP/v-msan-libpq/lib"')
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
     require(field(restore, "env", 8) == "*msan_cache_download_env"
+            and field(restore, "timeout-minutes", 8) == "1"
             and field(restore, "continue-on-error", 8) == "true",
-            "fall back to building instrumented libraries when a cache segment times out")
+            "fall back to building instrumented libraries when the restore step times out")
     prefix = "msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-"
     require(field(restore, "restore-keys", 10) == prefix,
             "only restore partial library caches for the same architecture and toolchain")
@@ -456,9 +457,11 @@ def check_sanitizer_shards(workflow):
     require("sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh" in identify
             and lane.index(identify) < lane.index(restore), "fingerprint the common build and cache helpers")
     check_msan_library_fingerprints(identify)
-    plan = command_step(lane, "bash .github/workflows/prepare_msan_libraries.sh --plan")
-    require(field(plan, "if", 8) == msan_condition and field(plan, "id", 8) == "msan_library_plan",
-            "validate the library artifacts on every cache result before picking source archives")
+    plan = script_step(lane, "bash .github/workflows/prepare_msan_libraries.sh --plan")
+    require(field(plan, "if", 8) == msan_condition and field(plan, "id", 8) == "msan_library_plan"
+            and field(plan, "LIBRARY_CACHE_MATCHED_KEY", 10) == "${{ steps.msan_libraries.outputs.cache-matched-key }}",
+            "validate library artifacts from a completed cache restore before picking source archives")
+    check_msan_library_reuse(plan)
     libpq_sources = next(step for step in steps
                         if step.startswith("name: Restore MemorySanitizer libpq source archive\n"))
     sources = next(step for step in steps if step.startswith("name: Restore MemorySanitizer library source archives\n"))
@@ -1396,12 +1399,14 @@ def check_msan_grouped_source_archives(step):
         check(["freetype=true"])
 
 
-def check_msan_library_reuse():
+def check_msan_library_reuse(plan):
     script = ROOT / ".github/workflows/prepare_msan_libraries.sh"
+    plan_script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory(prefix="msan libraries ") as temp:
         root = Path(temp)
         workflows = root / ".github/workflows"
         workflows.mkdir(parents=True)
+        (workflows / script.name).write_bytes(script.read_bytes())
         for name in ("sqlite", "libpq", "freetype"):
             (workflows / f"build_msan_{name}.sh").write_text("original recipe\n")
         (root / "make").write_text(r'''#!/bin/bash
@@ -1433,17 +1438,26 @@ done
             require((root / "built").read_text().splitlines() == expected,
                     f"expected instrumented library builds: {expected}")
 
-        def check_plan(*libraries):
+        def check_plan(*libraries, cache_key="restored-cache"):
             output = root / "output"
             output.write_text("")
             (root / "built").write_text("")
-            run = subprocess.run(["bash", str(script), "--plan"], cwd=root,
-                                 env=dict(env, GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
+            run = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", plan_script], cwd=root,
+                                 env=dict(env, GITHUB_OUTPUT=str(output), LIBRARY_CACHE_MATCHED_KEY=cache_key),
+                                 capture_output=True, text=True)
             require(run.returncode == 0, f"MSan library planning failed: {run.stderr}")
             require(output.read_text().splitlines() == [f"{library}=true" for library in libraries]
                     and not (root / "built").read_text(), "plan only the libraries that need a rebuild")
 
         check_plan("sqlite", "libpq", "freetype")
+        prepare(["sqlite libpq freetype"])
+        check_plan()
+        prepare([])
+        source_cache = root / "msan-source-archives"
+        source_cache.mkdir()
+        check_plan("sqlite", "libpq", "freetype", cache_key="")
+        require(not list(root.glob("v-msan-*")) and source_cache.is_dir(),
+                "discard all partial library installs when extraction did not complete")
         prepare(["sqlite libpq freetype"])
         check_plan()
         prepare([])
@@ -2062,7 +2076,6 @@ if __name__ == "__main__":
     check_test_compilers()
     check_msan_apt_refresh(sanitized)
     check_msan_apt_cache(sanitized)
-    check_msan_library_reuse()
     check_msan_native_objects()
     check_msan_example_filters()
     check_msan_compiler(sanitized)

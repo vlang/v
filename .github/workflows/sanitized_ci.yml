@@ -221,6 +221,7 @@ jobs:
       - name: Restore instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_libraries
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@v6
         env: *msan_cache_download_env
@@ -235,7 +236,14 @@ jobs:
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_library_plan
         shell: bash
-        run: bash .github/workflows/prepare_msan_libraries.sh --plan
+        env:
+          LIBRARY_CACHE_MATCHED_KEY: ${{ steps.msan_libraries.outputs.cache-matched-key }}
+        run: |
+          if [[ -z "$LIBRARY_CACHE_MATCHED_KEY" ]]; then
+            # An interrupted extraction can leave valid libraries beside truncated headers.
+            rm -rf -- "${RUNNER_TEMP:?}"/v-msan-{libpq,sqlite,freetype}
+          fi
+          bash .github/workflows/prepare_msan_libraries.sh --plan
       - name: Restore MemorySanitizer libpq source archive
         if: >-
           steps.msan_library_plan.outputs.libpq == 'true' &&
