@@ -31,12 +31,18 @@ $if audio_no_sokol {
 	}
 
 	fn sokol_setup(cfg DeviceConfig) !bool {
-		sokol_channels = if cfg.channels > 0 { cfg.channels } else { 2 }
+		channels := if cfg.channels > 0 { cfg.channels } else { 2 }
 		// sokol asserts on a second setup; gg may already have initialized audio.
 		if sokol_audio.is_valid() {
+			// Reuse the already-open device format instead of silently
+			// overwriting the channel count it was opened with.
+			if channels != sokol_channels {
+				return error('sokol audio device already open with $sokol_channels channels, requested $channels')
+			}
 			return true
 		}
-		sokol_audio.setup(sample_rate: cfg.sample_rate, num_channels: cfg.channels)
+		sokol_channels = channels
+		sokol_audio.setup(sample_rate: cfg.sample_rate, num_channels: channels)
 		return true
 	}
 
