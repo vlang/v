@@ -892,7 +892,11 @@ jobs:
       - name: Wait for the MemorySanitizer compiler download
         wait: msan_compiler_download
       - name: Install V with MemorySanitizer and bundled TCC
+        id: msan_compiler_setup
+        background: true
         shell: bash
+        env:
+          WARM_TEST_TOOL: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
           artifact="$RUNNER_TEMP/v-msan"
@@ -905,18 +909,20 @@ jobs:
           for matcher in .github/problem-matchers/*.json; do
             echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"
           done
-      - name: Start preparing the MemorySanitizer test tool
-        continue-on-error: true
-        shell: bash
-        env:
-          WARM_TEST_TOOL: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
-        run: |
+          # The runner applies GITHUB_PATH to later steps after the wait.
+          export PATH="$GITHUB_WORKSPACE:$PATH"
           helper=.github/actions/cache-msan-apt
-          directory=$(bash "$helper/background_task.sh" --start bash "$helper/warm_test_tool.sh" "$WARM_TEST_TOOL")
-          printf 'WARM_DIRECTORY=%s\n' "$directory" >> "$GITHUB_ENV"
+          if directory=$(bash "$helper/background_task.sh" --start \
+            bash "$helper/warm_test_tool.sh" "$WARM_TEST_TOOL"); then
+            printf 'WARM_DIRECTORY=%s\n' "$directory" >> "$GITHUB_ENV"
+          else
+            echo 'The test step will prepare its tool'
+          fi
       - name: Wait for the MemorySanitizer package plan
         wait: msan_apt
       - *restore_msan_apt
+      - name: Wait for the installed MemorySanitizer compiler
+        wait: msan_compiler_setup
       - *install_msan_apt
       - *save_msan_apt
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)

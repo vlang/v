@@ -509,10 +509,11 @@ artifact staging and publication, with a one-minute limit.
 The producer streams the compiler and TCC into one Zstandard archive using four compression
 workers and a 16 MiB window for long-distance matches. The shards download it into the runner's
 temporary directory while checking out the source. APT refreshes its indexes and resolves
-dependencies while the download finishes and the shards verify and unpack the archive.
-Once V is installed, the shards prepare `vtest-self` or `vbuild-examples` alongside package
-prefetch. APT waits for tool preparation before installing packages. The test commands then
-select their files with the installed dependencies available.
+dependencies while the download finishes. The shards verify and unpack the archive alongside
+the APT cache restore, then start preparing `vtest-self` or `vbuild-examples`. Package prefetch
+starts once the compiler is installed and the cache restore finishes. APT waits for tool
+preparation before installing packages. The test commands then select their files with the
+installed dependencies available.
 The compiler test shards use three workers each and the example shards use four.
 The example shards alternate ordinary targets from the normal build list. The first shard builds
 the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra

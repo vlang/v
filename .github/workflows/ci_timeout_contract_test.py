@@ -880,22 +880,25 @@ def check_msan_apt_cache(workflow):
     compiler_steps = re.split(r"^      - ", compiler, flags=re.M)[1:]
     compiler_plan = next(step for step in compiler_steps
                          if step.startswith("name: Plan MemorySanitizer dependencies\n"))
-    warm = script_step(compiler, "printf 'WARM_DIRECTORY=%s\\n' \"$directory\" >> \"$GITHUB_ENV\"")
+    warm_start = 'export PATH="$GITHUB_WORKSPACE:$PATH"'
+    setup = script_step(compiler, warm_start)
     require(f"        id: msan_apt\n        {planner}\n" in library
             and field(compiler_plan, "id", 8) == "msan_apt" and planner in compiler_plan
             and field(compiler_plan, "background", 8) == "true"
             and library.index(planner) < library.index(restore) < library.index(install) < library.index(save)
             < library.index("name: Identify the MemorySanitizer library toolchain")
             and compiler.index(compiler_plan) < compiler.index("wait: msan_compiler_download\n")
-            < compiler.index("name: Install V with MemorySanitizer and bundled TCC") < compiler.index(warm)
+            < compiler.index(setup)
             < compiler.index("wait: msan_apt\n") < compiler.index("      - *restore_msan_apt\n")
+            < compiler.index("wait: msan_compiler_setup\n")
             < compiler.index("      - *install_msan_apt\n") < compiler.index("      - *save_msan_apt\n")
             < compiler.index("name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)"),
-            "begin planning packages during the compiler download and wait before using the plan")
-    require(field(warm, "continue-on-error", 8) == "true" and field(warm, "shell", 8) == "bash"
-            and field(warm, "WARM_TEST_TOOL", 10)
+            "plan packages during the download and restore them while installing the compiler")
+    require(field(setup, "id", 8) == "msan_compiler_setup" and field(setup, "background", 8) == "true"
+            and field(setup, "shell", 8) == "bash" and "continue-on-error:" not in setup
+            and field(setup, "WARM_TEST_TOOL", 10)
             == "${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}",
-            "prepare each shard's tool once V is installed, even if package planning is still running")
+            "require compiler installation and start each shard's tool as soon as V is available")
     restore_order = ("restore-keys: |\n"
                      "            ${{ steps.msan_apt.outputs.legacy-key }}\n"
                      "            ${{ steps.msan_apt.outputs.profile-prefix }}\n"
@@ -913,7 +916,8 @@ def check_msan_apt_cache(workflow):
             "skip the post-install service scan only in compiler and example jobs")
 
     plan_command = ["bash", "-c", textwrap.dedent(action.split("      run: |\n", 1)[1])]
-    warm_command = ["bash", "-e", "-o", "pipefail", "-c", textwrap.dedent(warm.split("        run: |\n", 1)[1])]
+    setup_script = textwrap.dedent(setup.split("        run: |\n", 1)[1])
+    warm_command = ["bash", "-e", "-o", "pipefail", "-c", setup_script[setup_script.index(warm_start):]]
     install_command = ["bash", str(action_dir / "install.sh")]
 
     with tempfile.TemporaryDirectory(prefix="msan apt ") as temp:
@@ -1344,7 +1348,8 @@ touch warm-prefetch-overlapped
                 pending = pool.submit(resolve, "bison postgresql", digest)
                 subprocess.run(
                     warm_command, cwd=root, capture_output=True, check=True, timeout=5,
-                    env=dict(env, GITHUB_ENV=str(warm_output), WARM_TEST_TOOL=tool, PLAN=selection,
+                    env=dict(env, GITHUB_WORKSPACE=str(root), GITHUB_ENV=str(warm_output),
+                             WARM_TEST_TOOL=tool, PLAN=selection,
                              PLAN_VALGRIND="false", SANITIZER_GITHUB_JOB="sanitize-memory-clang"),
                 )
                 result = pending.result(timeout=10)
@@ -2125,7 +2130,8 @@ def check_msan_compiler(workflow):
             < consumers.index("name: Start refreshing MemorySanitizer APT lists")
             < consumers.index(dependency) < consumers.index(wait) < consumers.index(verify)
             < consumers.index(unpack) < consumers.index(register_path)
-            < consumers.index("name: Start preparing the MemorySanitizer test tool")
+            < consumers.index('bash "$helper/warm_test_tool.sh"')
+            < consumers.index("wait: msan_compiler_setup")
             < min(consumers.index(tests), consumers.index(examples)),
             "install the verified compiler and TCC before using V")
     require("uses: ./.github/actions/setup-v" not in consumers,
