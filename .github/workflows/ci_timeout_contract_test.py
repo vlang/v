@@ -846,7 +846,10 @@ def check_msan_compiler(workflow):
             "keep both database packages, FreeType and ALSA for the full sanitizer suites")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
-        require("bootstrap-fallback:" not in lane, "the MSan jobs use the compiler of the first job")
+    require(field(producer, "bootstrap-fallback", 10)
+            == "${{ github.workflow == 'Sanitized CI' && github.event_name == 'workflow_dispatch' }}"
+            and field(producer, "make-args", 10) == "'-j4 BOOTSTRAP_CACHE_WARMUP=0'",
+            "only a standalone MSan dispatch bootstraps its compiler and skips cache warmup")
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],
             "MSan needs all compiler and example shards")

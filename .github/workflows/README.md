@@ -426,6 +426,8 @@ Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 The instrumented compiler producer installs the shared Linux compiler, then fetches bundled TCC
 while four Clang workers compile V. It publishes the instrumented compiler with bundled TCC and
 checksums for four compiler test shards and two example build shards.
+A standalone Sanitized CI dispatch builds the instrumented compiler with the second bootstrap
+compiler and skips the temporary optimized build and its module cache warmup.
 The producer compresses both payloads with Zstandard and stores them in the artifact.
 The shards decompress, verify and install the compiler and TCC before installing APT packages.
 The compiler test shards use three workers each and the example shards use four.

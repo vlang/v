@@ -278,11 +278,16 @@ class PrepareVTests(unittest.TestCase):
 
     def test_bootstrap_fallback_uses_two_stages_without_test_flags(self):
         (self.repo / "v").unlink()
-        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", V_CI_BOOTSTRAP_FALLBACK="1")
+        result = self.run_prepare(
+            "-j4", "BOOTSTRAP_CACHE_WARMUP=0",
+            V_CI_SOURCE_BUILD="1", V_CI_BOOTSTRAP_FALLBACK="1", V_CI_PREBUILT_COMPILER_ONLY="1",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.repo / "v").read_bytes(), self.original)
         builds = self.events("make")
-        self.assertEqual([event["args"] for event in builds], [["-j2", "BOOTSTRAP_STAGES=2"]])
+        self.assertEqual([event["args"] for event in builds], [
+            ["-j4", "BOOTSTRAP_CACHE_WARMUP=0", "BOOTSTRAP_STAGES=2"],
+        ])
         self.assertEqual(builds[0]["env"]["VFLAGS"], "")
         self.assertEqual(self.events("compiler"), [])
 

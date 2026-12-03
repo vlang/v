@@ -422,6 +422,9 @@ jobs:
         env:
           V_CI_PREBUILT_COMPILER_ONLY: '1'
         with:
+          # A standalone run only uses the bootstrap compiler for the next build.
+          bootstrap-fallback: ${{ github.workflow == 'Sanitized CI' && github.event_name == 'workflow_dispatch' }}
+          make-args: '-j4 BOOTSTRAP_CACHE_WARMUP=0'
           symlink: false
       - name: Build V with MemorySanitizer
         env:
