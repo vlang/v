@@ -6,6 +6,7 @@ from enum import Enum, auto
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,7 +19,10 @@ class FetchResult(Enum):
     COMPLETE = auto()
     FAILED = auto()
     DEADLINE = auto()
-    TRANSPORT_FAILURE = auto()
+    MIRROR_FAILURE = auto()
+
+
+MIRROR_HTTP_FAILURE = re.compile(r"^e: failed to fetch \S+[ \t]+(?:404|408|429|500|502|503|504)(?:[ \t]|$)", re.M)
 
 
 def matches_archive(archive, checksums):
@@ -35,7 +39,7 @@ def matches_archive(archive, checksums):
 
 
 def prefetch_missing(cache, expected, missing):
-    """Prefetch missing archives and report repeated stalls or a stall with no progress."""
+    """Prefetch missing archives and report when the remaining downloads should switch mirrors."""
     helper = shutil.which("apt-helper")
     plan = cache / "plan"
     if not missing or not helper or not plan.is_file():
@@ -86,8 +90,9 @@ def prefetch_missing(cache, expected, missing):
                     if not resume_target.exists():
                         os.link(target, resume_target)
                 error = result.stderr.lower()
-                if "connection timed out" in error or "connection failed [ip:" in error:
-                    return FetchResult.TRANSPORT_FAILURE
+                if ("connection timed out" in error or "connection failed [ip:" in error
+                        or MIRROR_HTTP_FAILURE.search(error)):
+                    return FetchResult.MIRROR_FAILURE
                 if result.returncode in (124, 137):
                     return FetchResult.DEADLINE
             except OSError as error:
@@ -111,21 +116,21 @@ def prefetch_missing(cache, expected, missing):
                 completed.append(name)
 
         results = [pool.submit(prefetch) for _ in range(workers)]
-        stalled_workers = 0
-        transport_failure = False
+        failed_workers = 0
+        mirror_failure = False
         for result in results:
             completed, outcome = result.result()
             missing.difference_update(completed)
-            stalled_workers += int(outcome in (FetchResult.DEADLINE, FetchResult.TRANSPORT_FAILURE))
-            transport_failure = transport_failure or outcome is FetchResult.TRANSPORT_FAILURE
+            failed_workers += int(outcome in (FetchResult.DEADLINE, FetchResult.MIRROR_FAILURE))
+            mirror_failure = mirror_failure or outcome is FetchResult.MIRROR_FAILURE
     if len(missing) < original_count:
         print(f"APT archive prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
-    # A lone package with a confirmed connection failure can try the next mirror
+    # A lone package with a confirmed mirror failure can try the next mirror
     # immediately, even if other packages downloaded from the current mirror.
     return (
-        stalled_workers >= 2
-        or (stalled_workers == 1 and len(missing) == original_count)
-        or (transport_failure and len(missing) == 1)
+        failed_workers >= 2
+        or (failed_workers == 1 and len(missing) == original_count)
+        or (mirror_failure and len(missing) == 1)
     )
 
 
@@ -144,12 +149,12 @@ def main():
             missing.discard(archive.name)
         else:
             archive.unlink(missing_ok=True)
-    stalled = False
+    switch_mirrors = False
     try:
-        stalled = prefetch_missing(cache, expected, missing)
+        switch_mirrors = prefetch_missing(cache, expected, missing)
     except (OSError, ValueError) as error:
         print(f"APT archive prefetch unavailable: {error}", file=sys.stderr)
-    print(len(missing), "true" if stalled else "false")
+    print(len(missing), "true" if switch_mirrors else "false")
 
 
 if __name__ == "__main__":

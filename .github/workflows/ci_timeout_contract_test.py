@@ -989,6 +989,11 @@ case "$4" in
     echo "E: Failed to fetch $4  Connection failed [IP: 127.0.0.1 80]" >&2
     exit 100
     ;;
+  https://archive.example/http-*.deb)
+    status=${4##*/http-}
+    printf 'E: Failed to fetch %s  %s  HTTP error [IP: 127.0.0.1 80]\\n' "$4" "${status%.deb}" >&2
+    exit 100
+    ;;
   https://archive.example/rejected.deb)
     printf 'rejected' > "$5.FAILED"
     echo "E: Failed to fetch $4  Hash Sum mismatch" >&2
@@ -1071,6 +1076,10 @@ printf 'expected package' > "$5"
                 ("interrupted", "100", b"expected", False),
                 ("idle", "100", b"expected", True),
                 ("connection-failed", "100", b"expected", True),
+                ("http-404", "100", None, True),
+                ("http-429", "100", None, True),
+                ("http-503", "100", None, True),
+                ("http-403", "100", None, False),
                 ("rejected", "100", None, False)):
             (archives / good).unlink(missing_ok=True)
             (archives / bad).unlink(missing_ok=True)
@@ -1088,11 +1097,12 @@ printf 'expected package' > "$5"
             require(contents == expected and not (archives / good).exists(),
                     f"leave only resumable bytes in APT's partial directory after {source} ({status})")
             require((root / "deferred").is_file() == defer and prefetch.exists() != defer,
-                    "switch mirrors when the last missing archive has a confirmed connection failure")
+                    f"switch mirrors for a confirmed mirror error on the last missing archive ({source})")
 
         for source, status, defer_status in (("interrupted", "124", "0"), ("interrupted", "124", "1"),
                                               ("idle", "100", "0"), ("idle", "100", "1"),
-                                              ("connection-failed", "100", "0"), ("rejected", "100", "0")):
+                                              ("connection-failed", "100", "0"), ("http-404", "100", "1"),
+                                              ("rejected", "100", "0")):
             (cache / "plan").write_text("".join(
                 f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n" for name in (good, bad)
             ))
@@ -1107,7 +1117,8 @@ printf 'expected package' > "$5"
             require((root / "deferred").is_file() == (source != "rejected")
                     and prefetch.exists() == (source == "rejected" or defer_status != "0"),
                     "skip a stalled regional mirror only if the helper can put an alternate first")
-            require(all((archives / "partial" / name).is_file() == (source != "rejected") for name in (good, bad)),
+            has_partial = source not in ("http-404", "rejected")
+            require(all((archives / "partial" / name).is_file() == has_partial for name in (good, bad)),
                     "keep interrupted downloads for the alternate mirror to resume")
             if source in ("idle", "connection-failed"):
                 require("Connection " in result.stderr, "keep the APT transport error in the logs")
