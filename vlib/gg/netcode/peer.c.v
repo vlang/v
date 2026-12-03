@@ -105,6 +105,9 @@ pub fn (mut p Peer) recv() !Packet {
 	for b in body {
 		payload.write_u8(b)
 	}
+	// writes advance the cursor; rewind so typed reads start at zero while
+	// the full payload length is retained for bytes()/remaining().
+	payload.pos = 0
 	return payload
 }
 

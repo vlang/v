@@ -51,17 +51,26 @@ pub fn decode_astc_sized(block []u8, width int, height int) ![]gg.Color {
 	}
 	mut out := []gg.Color{len: width * height}
 	first := int(astc_read_bits(block, 0, 11)!)
-	if first & 0x1ff == 0x1ff {
-		mut r := f32(math.ldexp(f64(int(astc_read_bits(block, 11, 16)!)), 0)) / 65535
-		mut g := f32(math.ldexp(f64(int(astc_read_bits(block, 27, 16)!)), 0)) / 65535
-		mut b := f32(math.ldexp(f64(int(astc_read_bits(block, 43, 16)!)), 0)) / 65535
-		if (first >> 9) & 1 != 0 {
+	// Void extent uses low nine bits 0x1fc (C.2.9); the RGBA16 payload lives
+	// at bits 64/80/96/112 (C.2.23).
+	if first & 0x1ff == 0x1fc {
+		is_hdr := (first >> 9) & 1 != 0
+		r16 := u16(astc_read_bits(block, 64, 16)!)
+		g16 := u16(astc_read_bits(block, 80, 16)!)
+		b16 := u16(astc_read_bits(block, 96, 16)!)
+		a16 := u16(astc_read_bits(block, 112, 16)!)
+		mut r := f32(r16) / 65535
+		mut g := f32(g16) / 65535
+		mut b := f32(b16) / 65535
+		mut a := f32(a16) / 65535
+		if is_hdr {
 			// HDR: 16-bit half-float channels.
-			r = half_to_f32(u16(astc_read_bits(block, 11, 16)!))
-			g = half_to_f32(u16(astc_read_bits(block, 27, 16)!))
-			b = half_to_f32(u16(astc_read_bits(block, 43, 16)!))
+			r = half_to_f32(r16)
+			g = half_to_f32(g16)
+			b = half_to_f32(b16)
+			a = half_to_f32(a16)
 		}
-		c := gg.Color{astc_clamp(int(r * 255)), astc_clamp(int(g * 255)), astc_clamp(int(b * 255)), 255}
+		c := gg.Color{astc_clamp(int(r * 255)), astc_clamp(int(g * 255)), astc_clamp(int(b * 255)), astc_clamp(int(a * 255))}
 		for i in 0 .. out.len {
 			out[i] = c
 		}

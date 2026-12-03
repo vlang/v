@@ -1,6 +1,8 @@
 module loaders
 
 import encoding.base64
+import gg
+import gg.anim
 import os
 import time
 
@@ -115,4 +117,68 @@ fn test_skin_rejects_unsafe_gltf() {
 	if _ := load_gltf_skin(huge_path) {
 		assert false, 'huge accessor count was accepted'
 	}
+}
+
+fn test_skin_omitted_ibm_defaults_to_identity() {
+	// An omitted inverseBindMatrices property means identity matrices, not
+	// accessor 0. This file has no accessors at all and must still load.
+	json := '{
+		"nodes":[{"name":"only"}],
+		"skins":[{"joints":[0]}]
+	}'
+	path := os.join_path(os.temp_dir(), 'gg_skin_noibm_${time.now().unix_nano()}.gltf')
+	os.write_file(path, json) or { panic('write failed') }
+	defer { os.rm(path) or {} }
+	s := load_gltf_skin(path) or { panic('skin with omitted IBM failed: ${err}') }
+	assert s.joints.len == 1
+	assert s.inverse_bind.len == 0
+}
+
+fn test_skin_parent_remapped_to_joints() {
+	// Document nodes: 0 (unused root), 1 (joint root), 2 (child of 1).
+	// Skin joints [1,2]: the child must get parent 0 (joint space), not 1
+	// (document space), and must not become its own parent.
+	json := '{
+		"nodes":[{"name":"unused"},{"name":"root","children":[2]},{"name":"child"}],
+		"skins":[{"joints":[1,2]}]
+	}'
+	path := os.join_path(os.temp_dir(), 'gg_skin_parent_${time.now().unix_nano()}.gltf')
+	os.write_file(path, json) or { panic('write failed') }
+	defer { os.rm(path) or {} }
+	s := load_gltf_skin(path) or { panic('skin failed: ${err}') }
+	assert s.joints.len == 2
+	assert s.joints[0].parent == -1
+	assert s.joints[1].parent == 0
+}
+
+fn test_clips_preserve_separate_channels() {
+	// Translation and rotation channels target the same node with different
+	// key times; sampling must keep translation from the first channel and
+	// not erase it with the second channel's defaults.
+	mut clip := &anim.AnimClip{
+		name:     'mixed'
+		duration: 1
+		tracks:   [
+			anim.AnimTrack{
+				joint:    0
+				property: 'translation'
+				keys:     [anim.AnimKey{ time: 0, translation: gg.Vec3{10, 0, 0} }, anim.AnimKey{
+					time:        1
+					translation: gg.Vec3{10, 0, 0}
+				}]
+			},
+			anim.AnimTrack{
+				joint:    0
+				property: 'rotation'
+				keys:     [anim.AnimKey{ time: 0, rotation: gg.Vec3{} }, anim.AnimKey{
+					time:     0.5
+					rotation: gg.Vec3{}
+				}]
+			},
+		]
+	}
+	mut player := anim.new_player(clip)
+	player.time = 0
+	poses := player.sample(1)
+	assert poses[0].translation.x == 10
 }

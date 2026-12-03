@@ -15,6 +15,18 @@ fn test_collider_overlaps() {
 	assert overlaps(a, cap)
 }
 
+fn test_capsule_capsule_endpoint_overlap() {
+	// Two vertical capsules with height 2, radius 0.5 and centers (0,0,0) and
+	// (0,2.5,0): segments are only 0.5 apart (< 1 combined radius), but each
+	// center-to-segment distance is 1.5. Segment-to-segment must report contact.
+	a := capsule(gg.Vec3{0, 0, 0}, 0.5, 2)
+	b := capsule(gg.Vec3{0, 2.5, 0}, 0.5, 2)
+	assert overlaps(a, b)
+	assert overlaps(b, a)
+	far := capsule(gg.Vec3{0, 5, 0}, 0.5, 2)
+	assert !overlaps(a, far)
+}
+
 fn test_broadphase() {
 	cs := [ball(gg.Vec3{0, 0, 0}, 1), ball(gg.Vec3{10, 0, 0}, 1), ball(gg.Vec3{1, 0, 0}, 1)]
 	pairs := broadphase(cs)

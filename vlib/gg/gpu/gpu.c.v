@@ -23,9 +23,24 @@ fn create_shader_with_images(source ShaderSource, image_names []string) !&Shader
 	}
 	mut desc := gfx.ShaderDesc{}
 	desc.attrs[0].name = c'position'
-	desc.attrs[1].name = c'texcoord0'
-	desc.attrs[2].name = c'color0'
-	desc.set_vert_uniform_block_size(0, 128)
+	if source.vs.contains('texcoord0') {
+		desc.attrs[1].name = c'texcoord0'
+	} else {
+		desc.attrs[1].name = c'color0'
+	}
+	if source.vs.contains('particle') {
+		desc.attrs[2].name = c'particle'
+	} else {
+		desc.attrs[2].name = c'color0'
+	}
+	// Only declare a vertex uniform block for shaders that use one. The
+	// default shader uses `uniform vs_params { mat4 mvp; }` (64 bytes);
+	// fullscreen and particle shaders have no vertex uniforms and must omit
+	// the block, otherwise sokol's debug validator rejects the descriptor.
+	if source.vs.contains('uniform') && source.vs.contains('mvp') {
+		desc.set_vert_uniform_block_size(0, 64)
+		desc.set_vert_uniform(0, 0, 'mvp', .mat4, 1)
+	}
 	desc.set_vert_src(source.vs)
 	desc.set_frag_src(source.fs)
 	for i, name in image_names {

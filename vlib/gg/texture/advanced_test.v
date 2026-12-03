@@ -21,29 +21,47 @@ fn test_etc1_modifiers() {
 	assert different
 }
 
-fn test_bc7_mode3() {
-	// Mode 3: leading 3 ones => byte0 = 0x07. Endpoints are 4-bit values.
+fn test_bc7_mode6_zero_block() {
+	// Mode 6 is 6 zero bits followed by a one: byte0 = 0x40. All endpoints
+	// and indices zero decodes to 16 transparent black texels.
 	mut block := []u8{len: 16, init: 0}
-	block[0] = 0x07
-	// R0=15,R1=0,G0=15,G1=0,B0=15,B1=0,A0=15,A1=0 packed LSB-first.
-	block[1] = 0x0F
-	block[2] = 0xF0
-	block[3] = 0x0F
-	block[4] = 0xF0
-	block[5] = 0x0F
-	block[6] = 0xF0
-	block[7] = 0x0F
-	colors := decode_bc7(block) or { panic('bc7 failed') }
+	block[0] = 0x40
+	colors := decode_bc7(block) or { panic('bc7 mode 6 failed: ${err}') }
 	assert colors.len == 16
-	assert colors.len == 16
+	for c in colors {
+		assert c.r == 0 && c.g == 0 && c.b == 0 && c.a == 0
+	}
 }
 
-fn test_bc7_modes_4_to_7() {
-	for mode in 4 .. 8 {
+fn test_bc7_mode6_white_block() {
+	// All 7-bit endpoints 127 with both P-bits set decode to 255, so an
+	// all-zero index block must yield 16 opaque white texels. This covers
+	// nonzero endpoint interpolation (a truncated shift gives (3,3,3,3)).
+	block := [u8(0xC0), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00]
+	colors := decode_bc7(block) or { panic('bc7 mode 6 white failed: ${err}') }
+	assert colors.len == 16
+	for c in colors {
+		assert c.r == 255 && c.g == 255 && c.b == 255 && c.a == 255
+	}
+}
+
+fn test_bc7_unsupported_modes_rejected() {
+	// Modes other than 6 use partition/endpoint layouts this decoder does
+	// not implement; they must be rejected instead of mis-decoded.
+	for mode in [0, 1, 2, 3, 4, 5, 7] {
 		mut block := []u8{len: 16, init: 0}
-		block[0] = u8((1 << u8(mode)) - 1)
-		colors := decode_bc7(block) or { panic('mode ${mode} should decode') }
-		assert colors.len == 16
+		block[0] = u8(1 << u8(mode))
+		// mode 0 is 0x01, mode 1 is 0x02, ..., mode 7 is 0x80.
+		if _ := decode_bc7(block) {
+			assert false, 'BC7 mode ${mode} should be rejected'
+		} else {
+			assert err.msg().contains('unsupported')
+		}
+	}
+	// An all-zero first byte encodes no valid mode.
+	if _ := decode_bc7([]u8{len: 16, init: 0}) {
+		assert false, 'zero BC7 mode should be invalid'
 	}
 }
 
@@ -92,20 +110,42 @@ fn test_astc_short_block_rejected() {
 }
 
 fn test_astc_void_extent() {
+	// Void extent per C.2.9: low nine bits 0x1fc with LDR bit clear, payload
+	// at bits 64/80/96/112 per C.2.23.
 	mut block := []u8{len: 16, init: 0}
-	// Void extent: low 9 bits set, LDR bit clear.
-	block[0] = 0xFF
-	block[1] = 0x01
-	// R,G,B = 0x8000 each (mid gray).
-	block[2] = 0x00
-	block[3] = 0x80
-	block[4] = 0x00
-	block[5] = 0x80
-	block[6] = 0x00
-	block[7] = 0x80
+	block[0] = 0xFC
+	block[1] = 0xFD
+	block[2] = 0xFF
+	block[3] = 0xFF
+	block[4] = 0xFF
+	block[5] = 0xFF
+	block[6] = 0xFF
+	block[7] = 0xFF
+	// R,G,B = 0x8000 each (mid gray), A = 0xFFFF (opaque).
+	block[8] = 0x00
+	block[9] = 0x80
+	block[10] = 0x00
+	block[11] = 0x80
+	block[12] = 0x00
+	block[13] = 0x80
+	block[14] = 0xFF
+	block[15] = 0xFF
 	colors := decode_astc(block) or { panic('astc failed') }
 	assert colors.len == 16
 	assert colors[0] == colors[15]
-	assert colors[0].r == colors[0].r
+	assert colors[0].r > 120 && colors[0].r < 136
+	assert colors[0].g > 120 && colors[0].g < 136
+	assert colors[0].b > 120 && colors[0].b < 136
 	assert colors[0].a == 255
+}
+
+fn test_astc_void_extent_opaque_black() {
+	// Valid opaque-black void-extent block from the ASTC format.
+	block := [u8(0xFC), 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0xFF, 0xFF]
+	colors := decode_astc(block) or { panic('astc failed: ${err}') }
+	assert colors.len == 16
+	for c in colors {
+		assert c.r == 0 && c.g == 0 && c.b == 0 && c.a == 255
+	}
 }

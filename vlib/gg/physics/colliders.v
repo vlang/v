@@ -54,6 +54,55 @@ fn segment_distance(a gg.Vec3, b gg.Vec3, p gg.Vec3) gg.Vec3 {
 	return p - (a + ab.scale(t))
 }
 
+// segment_segment_distance returns the minimal distance between segments
+// a0-a1 and b0-b1. Center-to-segment tests miss contacts between end
+// regions, so capsule/capsule must use the true segment distance.
+fn segment_segment_distance(a0 gg.Vec3, a1 gg.Vec3, b0 gg.Vec3, b1 gg.Vec3) f32 {
+	d1 := a1 - a0
+	d2 := b1 - b0
+	r := a0 - b0
+	a := d1.dot(d1)
+	e := d2.dot(d2)
+	f := d2.dot(r)
+	eps := f32(1e-8)
+	mut s := f32(0)
+	mut t := f32(0)
+	if a <= eps && e <= eps {
+		d := a0 - b0
+		return f32(math.sqrt(f64(d.dot(d))))
+	}
+	if a <= eps {
+		s = 0
+		t = math.clip(f / e, 0, 1)
+	} else {
+		c := d1.dot(r)
+		if e <= eps {
+			t = 0
+			s = math.clip(-c / a, 0, 1)
+		} else {
+			b := d1.dot(d2)
+			denom := a * e - b * b
+			s = if denom > eps || denom < -eps {
+				math.clip((b * f - c * e) / denom, 0, 1)
+			} else {
+				f32(0)
+			}
+			t = (b * s + f) / e
+			if t < 0 {
+				t = 0
+				s = math.clip(-c / a, 0, 1)
+			} else if t > 1 {
+				t = 1
+				s = math.clip((b - c) / a, 0, 1)
+			}
+		}
+	}
+	c1 := a0 + d1.scale(s)
+	c2 := b0 + d2.scale(t)
+	d := c1 - c2
+	return f32(math.sqrt(f64(d.dot(d))))
+}
+
 // overlaps reports whether two colliders touch.
 pub fn overlaps(a Collider, b Collider) bool {
 	match a.kind {
@@ -110,17 +159,12 @@ pub fn overlaps(a Collider, b Collider) bool {
 				.capsule {
 					ah := a.height / 2
 					bh := b.height / 2
-					mut d := segment_distance(a.center - gg.Vec3{0, ah, 0}, a.center + gg.Vec3{0, ah, 0},
-						b.center)
+					a0 := a.center - gg.Vec3{0, ah, 0}
+					a1 := a.center + gg.Vec3{0, ah, 0}
+					b0 := b.center - gg.Vec3{0, bh, 0}
+					b1 := b.center + gg.Vec3{0, bh, 0}
 					r := a.radius + b.radius
-					if d.dot(d) > r * r {
-						d = segment_distance(b.center - gg.Vec3{0, bh, 0}, b.center + gg.Vec3{0, bh, 0},
-							a.center)
-						if d.dot(d) > r * r {
-							return false
-						}
-					}
-					return true
+					return segment_segment_distance(a0, a1, b0, b1) <= r
 				}
 			}
 		}

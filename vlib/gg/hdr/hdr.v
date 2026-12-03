@@ -287,7 +287,7 @@ fn color_to_rgbe(c ColorHDR) [4]u8 {
 		u8(math.clip(c.r * scale, 0, 255))
 		u8(math.clip(c.g * scale, 0, 255))
 		u8(math.clip(c.b * scale, 0, 255))
-		u8(exponent + 128),
+		u8(exponent + 128)
 	]!
 }
 
@@ -382,9 +382,10 @@ pub fn decode_rgbe(data []u8) !HDRImage {
 			for x in 0 .. width {
 				dst_y := if flipped { height - 1 - y } else { y }
 				at := (dst_y * width + x) * 4
-				img.pixels[at] = f32(channels[0][x])
-				img.pixels[at + 1] = f32(channels[1][x])
-				img.pixels[at + 2] = f32(channels[2][x])
+				c := rgbe_to_color(channels[0][x], channels[1][x], channels[2][x], channels[3][x])
+				img.pixels[at] = c.r
+				img.pixels[at + 1] = c.g
+				img.pixels[at + 2] = c.b
 				img.pixels[at + 3] = 1
 			}
 		} else {
