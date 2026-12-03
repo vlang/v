@@ -611,8 +611,16 @@ jobs:
         id: msan_bootstrap_vc
         shell: bash
         run: |
-          git clone --quiet --depth=1 --single-branch https://github.com/vlang/vc vc ||
-            VFLAGS= make -j4 CC=clang latest_vc
+          repository=https://github.com/vlang/vc
+          snapshot=$(mktemp -d .vc-snapshot.XXXXXX)
+          trap 'rm -rf -- "$snapshot"' EXIT
+          if git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
+            git -C "$snapshot" checkout --quiet HEAD -- v.c; then
+            mv -- "$snapshot" vc
+          else
+            git clone --quiet --depth=1 --single-branch "$repository" vc ||
+              VFLAGS= make -j4 CC=clang latest_vc
+          fi
           revision=$(git -C vc rev-parse HEAD)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-v

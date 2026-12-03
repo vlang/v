@@ -466,11 +466,11 @@ shards passed at that commit. The selector uses a Git checkout depth of 1,001. I
 when the tested range crosses a shallow boundary or exceeds 1,000 commits. The producer looks up
 the VC revision while fetching TCC. It can restore the bootstrap compiler when its V source,
 VC and TCC revisions, build options, and installed toolchain match. When the cache is unavailable
-or unusable, the producer fetches a shallow VC checkout and falls back to the normal checkout if
-needed. Clang builds the C snapshot, and the second bootstrap compiler builds V with
-MemorySanitizer. The producer verifies the cached binary before use and saves a new entry only
-when the fetched VC revision matches the lookup. It builds the instrumented compiler from the
-current checkout.
+or unusable, the producer fetches just `vc/v.c` from a shallow partial clone. It falls back to a
+full shallow checkout and then the normal checkout if needed. Clang builds the C snapshot, and
+the second bootstrap compiler builds V with MemorySanitizer. The producer verifies the cached
+binary before use and saves a new entry only when the fetched VC revision matches the lookup.
+It builds the instrumented compiler from the current checkout.
 Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and VC validation start
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.

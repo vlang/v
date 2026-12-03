@@ -1559,8 +1559,8 @@ def check_test_compilers():
 def check_msan_bootstrap_cache(producer):
     prepare = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc &")
     lookup = "timeout 10s git ls-remote --exit-code https://github.com/vlang/vc HEAD"
-    clone = "git clone --quiet --depth=1 --single-branch https://github.com/vlang/vc vc ||"
-    checkout = script_step(producer, clone)
+    partial_clone = 'git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"'
+    checkout = script_step(producer, "repository=https://github.com/vlang/vc")
     stage = script_step(producer, 'directory="$RUNNER_TEMP/v-msan-bootstrap"')
     verify = script_step(
         producer,
@@ -1586,9 +1586,12 @@ def check_msan_bootstrap_cache(producer):
     require(field(verify, "if", 8) == "steps.msan_bootstrap_cache.outputs.cache-hit == 'true'"
             and field(checkout, "if", 8) == "steps.msan_bootstrap.outputs.ready != 'true'"
             and field(checkout, "id", 8) == "msan_bootstrap_vc"
-            and checkout.index(clone) < checkout.index("VFLAGS= make -j4 CC=clang latest_vc")
+            and checkout.index(partial_clone) < checkout.index('git -C "$snapshot" checkout --quiet HEAD -- v.c')
+            < checkout.index('mv -- "$snapshot" vc')
+            < checkout.index('git clone --quiet --depth=1 --single-branch "$repository" vc ||')
+            < checkout.index("VFLAGS= make -j4 CC=clang latest_vc")
             < checkout.index("git -C vc rev-parse HEAD") < checkout.index('echo "revision=$revision"'),
-            "fetch the snapshot only when bootstrapping and retain the normal VC fallback")
+            "fetch only the Linux snapshot when bootstrapping and retain the full checkout fallback")
     require("steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&" in stage
             and "steps.msan_bootstrap_inputs.outputs.vc-revision != '' &&" in stage
             and "steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_inputs.outputs.vc-revision" in stage,
