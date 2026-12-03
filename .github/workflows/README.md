@@ -486,7 +486,8 @@ The compiler test shards use three workers each and the example shards use four.
 The example shards alternate ordinary targets from the normal build list. The first shard builds
 the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra
 ordinary build for each hot-reload example.
-Each example shard reuses native C objects from prior builds with the same toolchain and
+Each example shard prefers its own native C object cache and can fall back to the other shard's
+cache for the same toolchain. V checks the current inputs before using a restored object and
 keeps dependency manifests on the current runner.
 The compiler test shards install the SQLite CLI for ORM tests. Both sets of shards install the
 OpenGL and X11 development packages. The example shards also install FreeType, ALSA and the

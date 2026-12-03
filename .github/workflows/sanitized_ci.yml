@@ -740,7 +740,9 @@ jobs:
         with:
           path: *msan_native_object_path
           key: &msan_example_object_key msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-${{ matrix.shard }}-${{ github.sha }}
-          restore-keys: msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-${{ matrix.shard }}-
+          restore-keys: |
+            msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-${{ matrix.shard }}-
+            msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-examples-
       - name: Build examples (V compiled with -fsanitize=memory)
         if: startsWith(matrix.shard, 'examples-')
         id: msan_example_builds

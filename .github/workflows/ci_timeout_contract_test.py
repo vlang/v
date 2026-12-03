@@ -1692,8 +1692,9 @@ def check_msan_compiler(workflow):
     example_toolchain = next(step for step in steps if step.startswith("name: Identify the MemorySanitizer example toolchain\n"))
     example_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer examples\n"))
     example_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer examples\n"))
-    example_key = ("msan-example-objects-v1-${{ runner.arch }}-"
-                   "${{ steps.msan_example_toolchain.outputs.fingerprint }}-${{ matrix.shard }}-")
+    example_prefix = ("msan-example-objects-v1-${{ runner.arch }}-"
+                      "${{ steps.msan_example_toolchain.outputs.fingerprint }}-")
+    example_key = example_prefix + "${{ matrix.shard }}-"
     require(field(example_toolchain, "if", 8) == examples_only
             and field(example_toolchain, "id", 8) == "msan_example_toolchain"
             and "clang --version" in example_toolchain and "dpkg-query -W" in example_toolchain
@@ -1706,8 +1707,10 @@ def check_msan_compiler(workflow):
             and field(example_restore, "uses", 8) == "actions/cache/restore@v6"
             and field(example_restore, "path", 10) == "*msan_native_object_path"
             and field(example_restore, "key", 10) == f"&msan_example_object_key {example_key}" + "${{ github.sha }}"
-            and field(example_restore, "restore-keys", 10) == example_key,
-            "reuse only C objects from the same example shard and toolchain")
+            and field(example_restore, "restore-keys", 10) == "|"
+            and re.findall(r"^ {12}(msan-example-objects-v1-.+)$", example_restore, re.M)
+            == [example_key, example_prefix + "examples-"],
+            "prefer the same example shard and fall back to another shard with the same toolchain")
     require(field(example_save, "if", 8)
             == "${{ startsWith(matrix.shard, 'examples-') && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}"
             and field(example_save, "uses", 8) == "actions/cache/save@v6"
