@@ -841,6 +841,7 @@ printf '%s\\n' "$@" > prefetch
         downloader = commands_dir / "apt-helper"
         downloader.write_text('''#!/bin/bash
 set -eu
+test "$LC_ALL" = "C"
 test "$1 $2 $3 $4" = "-o Acquire::Retries=0 -o Acquire::http::Timeout=12"
 shift 4
 test "$1 $2 $3" = "-o Acquire::https::Timeout=12 download-file"
@@ -869,8 +870,19 @@ case "$4" in
     printf 'expected' > "$5"
     exit "$PREFETCH_EXIT_STATUS"
     ;;
+  https://archive.example/idle.deb)
+    printf 'expected' > "$5"
+    echo "E: Failed to fetch $4  Connection timed out [IP: 127.0.0.1 80]" >&2
+    exit 100
+    ;;
+  https://archive.example/connection-failed.deb)
+    printf 'expected' > "$5"
+    echo "E: Failed to fetch $4  Connection failed [IP: 127.0.0.1 80]" >&2
+    exit 100
+    ;;
   https://archive.example/rejected.deb)
     printf 'rejected' > "$5.FAILED"
+    echo "E: Failed to fetch $4  Hash Sum mismatch" >&2
     exit 100
     ;;
   https://archive.example/wait.deb)
@@ -947,6 +959,7 @@ printf 'expected package' > "$5"
         partial = archives / "partial" / good
         for source, status, expected in (("interrupted", "124", b"expected"),
                                           ("interrupted", "100", b"expected"),
+                                          ("idle", "100", b"expected"),
                                           ("rejected", "100", None)):
             (archives / good).unlink(missing_ok=True)
             (archives / bad).unlink(missing_ok=True)
@@ -964,22 +977,27 @@ printf 'expected package' > "$5"
                     f"leave only resumable bytes in APT's partial directory after {source} ({status})")
             require(not (root / "deferred").exists(), "keep the serial attempt when a worker downloads a package")
 
-        (cache / "plan").write_text("".join(
-            f"'https://archive.example/interrupted.deb' {name} 16 SHA256:{digest}\n" for name in (good, bad)
-        ))
-        for defer_status in ("0", "1"):
+        for source, status, defer_status in (("interrupted", "124", "0"), ("interrupted", "124", "1"),
+                                              ("idle", "100", "0"), ("idle", "100", "1"),
+                                              ("connection-failed", "100", "0"), ("rejected", "100", "0")):
+            (cache / "plan").write_text("".join(
+                f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n" for name in (good, bad)
+            ))
             for name in (good, bad):
                 (archives / name).unlink(missing_ok=True)
                 (archives / "partial" / name).unlink(missing_ok=True)
             prefetch.unlink(missing_ok=True)
             (root / "deferred").unlink(missing_ok=True)
-            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
-                           env=dict(parallel_env, PREFETCH_EXIT_STATUS="124", DEFER_STATUS=defer_status),
-                           capture_output=True, check=True)
-            require((root / "deferred").is_file() and prefetch.exists() == (defer_status != "0"),
+            result = subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                                    env=dict(parallel_env, PREFETCH_EXIT_STATUS=status, DEFER_STATUS=defer_status),
+                                    capture_output=True, text=True, check=True)
+            require((root / "deferred").is_file() == (source != "rejected")
+                    and prefetch.exists() == (source == "rejected" or defer_status != "0"),
                     "skip a stalled regional mirror only if the helper can put an alternate first")
-            require(all((archives / "partial" / name).read_bytes() == b"expected" for name in (good, bad)),
+            require(all((archives / "partial" / name).is_file() == (source != "rejected") for name in (good, bad)),
                     "keep interrupted downloads for the alternate mirror to resume")
+            if source in ("idle", "connection-failed"):
+                require("Connection " in result.stderr, "keep the APT transport error in the logs")
 
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")

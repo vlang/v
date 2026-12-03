@@ -27,7 +27,7 @@ def matches_archive(archive, checksums):
 
 
 def prefetch_missing(cache, expected, missing):
-    """Prefetch missing archives and report a timeout with no completed downloads."""
+    """Prefetch missing archives and report a transport failure with no completed downloads."""
     helper = shutil.which("apt-helper")
     plan = cache / "plan"
     if len(missing) < 2 or not helper or not plan.is_file():
@@ -46,8 +46,9 @@ def prefetch_missing(cache, expected, missing):
     archives = cache / "archives"
     partial = archives / "partial"
     workers = min(3, len(downloads))
+    helper_env = dict(os.environ, LC_ALL="C")
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
-        # A None result means the shared deadline expired.
+        # A None result means a connection failed or the shared deadline expired.
         def fetch(name):
             seconds = deadline - time.monotonic()
             if seconds < 0.001:
@@ -60,7 +61,12 @@ def prefetch_missing(cache, expected, missing):
                      "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=12",
                      "-o", "Acquire::https::Timeout=12", "download-file", uri, str(target), checksum],
                     stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
+                    env=helper_env,
                 )
+                sys.stderr.write(result.stderr)
                 if result.returncode == 0:
                     target.replace(archives / name)
                     return True
@@ -71,7 +77,9 @@ def prefetch_missing(cache, expected, missing):
                     resume_target = partial / name
                     if not resume_target.exists():
                         os.link(target, resume_target)
-                if result.returncode in (124, 137):
+                error = result.stderr.lower()
+                if (result.returncode in (124, 137) or "connection timed out" in error
+                        or "connection failed [ip:" in error):
                     return None
             except OSError as error:
                 print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
@@ -94,14 +102,14 @@ def prefetch_missing(cache, expected, missing):
                 completed.append(name)
 
         results = [pool.submit(prefetch) for _ in range(workers)]
-        timed_out = False
+        stalled = False
         for result in results:
-            completed, worker_timed_out = result.result()
+            completed, worker_stalled = result.result()
             missing.difference_update(completed)
-            timed_out |= worker_timed_out
+            stalled |= worker_stalled
     if len(missing) < original_count:
         print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
-    return timed_out and len(missing) == original_count
+    return stalled and len(missing) == original_count
 
 
 def main():
