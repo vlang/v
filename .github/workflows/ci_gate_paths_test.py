@@ -235,6 +235,8 @@ test "$name" != "$FAILED_COMMAND"
         self.assertEqual(self.dependencies(record), {"test-memory-compiler"})
         self.assertIn("if: inputs.suite == 'msan-compiler'\n", record)
         self.assertIn(f"name: {gate.MSAN_TESTED_MARK}\n", record)
+        for job in (selection, record):
+            self.assertIn("runs-on: ubuntu-slim\n", job)
 
     def test_status_reporting_runs_outside_the_master_lane_queues(self):
         source = gate.STATUS_WORKFLOW.read_text(encoding="utf-8")

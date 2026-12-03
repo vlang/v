@@ -451,8 +451,9 @@ is requested explicitly, and Valgrind still depends on the libc debug symbols. T
 shards also install the native library build tools.
 
 The MemorySanitizer compiler suite in CI master portability selects paths using its last successful
-ancestor, even while the rest of that portability run is pending. When selected, Clang builds the C
-snapshot and the second bootstrap compiler builds instrumented V. Standalone Sanitized CI uses the
+ancestor, even while the rest of that portability run is pending. Path selection and recording the
+tested commit run on `ubuntu-slim`. When selected, Clang builds the C snapshot and the second
+bootstrap compiler builds instrumented V. Standalone Sanitized CI uses the
 same bootstrap. The other Linux sanitizers and VC validation start when the shared Linux compiler
 is ready. The Windows sanitizer checks wait for VC validation and their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.

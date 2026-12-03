@@ -455,7 +455,7 @@ jobs:
 
   select-memory-compiler:
     if: inputs.suite == 'msan-compiler'
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       actions: read
@@ -629,7 +629,7 @@ jobs:
   record-msan-tested:
     needs: test-memory-compiler
     if: inputs.suite == 'msan-compiler'
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Write the tested commit
