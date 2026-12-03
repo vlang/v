@@ -58,8 +58,13 @@ recursively.
 `v -stats test folder` - same, but will also produce timing reports
 about how fast each test_ function in each _test.v file ran.
 
-Test binaries are removed after execution even with `VTEST_KEEP_SESSION=1`. That setting keeps
-the session folder and other artifacts for inspection.
+Each run has its own session folder, `tsession_*` in `VTMP`, and the tests get it as their `VTMP`.
+This applies to `v file_test.v` too. The folder is removed after the run, except that a failed
+`v test` keeps the files that its tests left there, without executables, objects and libraries.
+`VTEST_KEEP_SESSION=1` keeps the session folder for inspection, also without its binaries. An
+interrupted run removes its folder as well, and that of a killed run is removed by a later one.
+Programs that a test writes outside of `VTMP`, for example in `os.temp_dir()`, are its own to
+remove.
 
 The `v test` runner is built for the host using the C backend. Backend and target options such
 as `-b arm64` apply to the test programs it compiles. Architecture-suffixed test discovery

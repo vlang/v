@@ -8,9 +8,11 @@ import term
 import benchmark
 import sync
 import sync.pool
+import sync.stdatomic
 import v.pref
 import v.scanner
 import v.token
+import v.util.testsession
 import v.util.vtest
 import v.cmdexec
 import runtime
@@ -456,9 +458,11 @@ pub mut:
 	build_environment build_constraint.Environment // see the documentation in v.build_constraint
 	custom_defines    []string                     // for adding custom defines, known only to the individual runners
 mut:
-	benchmark_mu  &sync.Mutex = sync.new_mutex()
-	resume_dir    string
-	compiler_jobs int
+	benchmark_mu       &sync.Mutex = sync.new_mutex()
+	resume_dir         string
+	compiler_jobs      int
+	session_lock       testsession.Lock
+	session_cleanup_mu &sync.Mutex = sync.new_mutex()
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
 	shared_v3_env map[string]?string
 }
@@ -792,6 +796,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 	skip_files = skip_files.map(os.abs_path)
 	vargs := _vargs.replace('-progress', '')
 	hash := '${sync.thread_id().hex()}_${rand.ulid()}'
+	testsession.remove_stale(os.vtmp_dir())
 	new_vtmp_dir := setup_new_vtmp_folder(hash)
 	if term.can_show_color_on_stderr() {
 		os.setenv('VCOLORS', 'always', true)
@@ -811,6 +816,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 		progress_mode: _vargs.contains('-progress')
 		resume_dir:    test_resume_dir()
 		nocache:       os.getenv('VTEST_NOCACHE') == '1'
+		session_lock:  testsession.acquire(new_vtmp_dir, keep_session)
 	}
 	ts.timeout_s = get_test_timeout_s()
 	ts.retry_timeouts = os.getenv(retry_timeout_env) == '1'
@@ -911,7 +917,7 @@ fn cancel_tests(sig os.Signal) {
 // tests are running: every test that has an owner is ended by that owner first. When the
 // tests were over before the signal was seen here, the thread that finished them ends the
 // runner (see the end of the testing in TestSession.test), and this one stands back.
-fn exit_when_tests_are_cancelled() {
+fn (mut ts TestSession) exit_when_tests_are_cancelled() {
 	for cmdexec.bounded_runs_cancelled() == 0 {
 		time.sleep(20 * time.millisecond)
 	}
@@ -919,6 +925,7 @@ fn exit_when_tests_are_cancelled() {
 		return
 	}
 	cmdexec.end_cancelled_bounded_runs(10 * time.second)
+	ts.clean_up_interrupted_session()
 	exit(128 + cmdexec.bounded_runs_cancelled())
 }
 
@@ -927,9 +934,15 @@ pub fn (mut ts TestSession) test() {
 	unbuffer_stdout()
 	if ts.timeout_s > 0 {
 		cmdexec.begin_cancellable_work()
-		os.signal_opt(.int, cancel_tests) or {}
-		os.signal_opt(.term, cancel_tests) or {}
-		spawn exit_when_tests_are_cancelled()
+		for signal in [os.Signal.int, .term, .hup] {
+			previous := os.signal_opt(signal, cancel_tests) or { continue }
+			if voidptr(previous) == voidptr(1) {
+				os.signal_opt(signal, previous) or {}
+			}
+		}
+		spawn ts.exit_when_tests_are_cancelled()
+	} else {
+		ts.clean_up_when_interrupted()
 	}
 	ts.skip_files = ts.skip_files.map(os.real_path)
 	// Ensure that .tmp.c files generated from compiling _test.v files,
@@ -983,15 +996,6 @@ pub fn (mut ts TestSession) test() {
 	// all the testing happens here:
 	pool_of_test_runners.work_on_pointers(unsafe { units.pointers() })
 
-	if ts.timeout_s > 0 {
-		// The tests are over. A signal that was accepted before this moment decides how the
-		// runner ends, whichever thread saw it and however near the last test's end it came;
-		// one that arrives from here on ends the runner by itself.
-		cancelled_by := cmdexec.finish_bounded_runs()
-		if cancelled_by != 0 {
-			exit(128 + cancelled_by)
-		}
-	}
 	ts.benchmark_stop()
 	ts.append_message(.sentinel, '', MessageThreadContext{ flow_id: '-1' }) // send the sentinel
 	printing_thread.wait()
@@ -1013,23 +1017,91 @@ pub fn (mut ts TestSession) test() {
 			os.rm(shared_v3 + '.reused') or {}
 		}
 	}
+	// Keep normal completion and the cancellation watcher from closing the same lock twice.
+	ts.session_cleanup_mu.@lock()
 	// cleanup the session folder, if everything was ok:
 	if ts.benchmark.nfail == 0 {
 		if ts.rm_binaries {
 			os.rmdir_all(ts.vtmp_dir) or {}
 		}
 	}
+	ts.session_lock.release()
 	os.rm(os.join_path(ts.vtmp_dir, '.v.mod.stop')) or {}
 	shared_objects := os.join_path(ts.vtmp_dir, session_shared_object_cache)
 	if os.is_link(shared_objects) {
 		os.rm(shared_objects) or {}
 	}
-	// A session left after failures is for the test artifacts in it. The compiler's own `v3_*`
-	// caches and probe results are not; unless VTEST_KEEP_SESSION=1 asked to keep the session,
-	// one holding only them goes as well.
+	// A failed session is left for the test artifacts in it, but not for what the tests, or the
+	// compiler, built there. `v build-tools` installs its executables from the session later.
+	ts.remove_session_binaries()
+	if ts.rm_binaries {
+		testsession.remove_empty_folders(ts.vtmp_dir)
+	}
+	// The compiler's own `v3_*` caches and probe results are not test artifacts; unless
+	// VTEST_KEEP_SESSION=1 asked to keep the session, one holding only them goes as well.
 	entries := os.ls(ts.vtmp_dir) or { [] }
 	if entries.len == 0 || (ts.rm_binaries && entries.all(it.starts_with('v3_'))) {
 		os.rmdir_all(ts.vtmp_dir) or {}
+	}
+	ts.session_cleanup_mu.unlock()
+	if ts.timeout_s > 0 {
+		// Keep cancellation owned until session cleanup is complete. After this call a
+		// later signal exits immediately and no longer needs a cleanup watcher.
+		cancelled_by := cmdexec.finish_bounded_runs()
+		if cancelled_by != 0 {
+			exit(128 + cancelled_by)
+		}
+	}
+}
+
+// discard removes the folder of a session that will run no tests.
+pub fn (mut ts TestSession) discard() {
+	ts.session_lock.release()
+	testsession.remove(ts.vtmp_dir)
+}
+
+fn (ts &TestSession) remove_session_binaries() {
+	if !ts.build_tools && (ts.rm_binaries || ts.exec_mode == .compile_and_run) {
+		testsession.remove_binaries(ts.vtmp_dir)
+	}
+}
+
+const interrupt_signal = stdatomic.new_atomic(i64(0))
+
+fn note_interrupt(signal os.Signal) {
+	interrupt_signal.store(i64(signal))
+}
+
+// clean_up_when_interrupted removes the session folder when the runner is told to stop. The
+// cleanup is done by a thread, because a signal handler can not safely allocate memory.
+fn (mut ts TestSession) clean_up_when_interrupted() {
+	for signal in [os.Signal.int, .term, .hup] {
+		previous := os.signal_opt(signal, note_interrupt) or { continue }
+		// Keep inherited ignores (SIG_IGN is 1), as with nohup.
+		if voidptr(previous) == voidptr(1) {
+			os.signal_opt(signal, previous) or {}
+		}
+	}
+	spawn ts.wait_for_interrupt()
+}
+
+fn (mut ts TestSession) wait_for_interrupt() {
+	for interrupt_signal.load() == 0 {
+		time.sleep(50 * time.millisecond)
+	}
+	ts.clean_up_interrupted_session()
+	exit(128 + int(interrupt_signal.load()))
+}
+
+// clean_up_interrupted_session removes session artifacts after the runner's child cleanup.
+fn (mut ts TestSession) clean_up_interrupted_session() {
+	ts.session_cleanup_mu.@lock()
+	defer { ts.session_cleanup_mu.unlock() }
+	ts.session_lock.release()
+	if keep_session {
+		ts.remove_session_binaries()
+	} else {
+		testsession.remove(ts.vtmp_dir)
 	}
 }
 
@@ -1904,7 +1976,8 @@ pub fn shared_test_module_cache_dir() string {
 
 // setup_new_vtmp_folder creates a new nested folder inside VTMP, then resets VTMP to it,
 // so that V programs/tests will write their temporary files to new location.
-// The new nested folder, and its contents, will get removed after all tests/programs succeed.
+// The new nested folder, and its contents, will get removed after all tests/programs finish, except for
+// the non-binary artifacts of failed tests.
 pub fn setup_new_vtmp_folder(hash string) string {
 	// Test builds share a module cache of their own across sessions, so that each
 	// session does not rebuild every cached module, unless isolation was requested.
@@ -1915,21 +1988,9 @@ pub fn setup_new_vtmp_folder(hash string) string {
 		os.setenv('V3CACHE', shared_test_module_cache_dir(), true)
 	}
 	parent_vtmp_dir := os.vtmp_dir()
-	new_vtmp_dir := os.join_path(parent_vtmp_dir, 'tsession_${hash}')
-	os.mkdir_all(new_vtmp_dir) or { panic(err) }
-	// The C objects of thirdparty code and native helpers are cached in VTMP too. Link the
-	// session's cache folder to one in the module cache root, which the driver accepts, so
-	// that each session does not compile them again (mbedtls alone is ~100 objects). Where
-	// links cannot be made, the session keeps its own folder, as before.
-	if !isolate_cache {
-		shared_objects := os.join_path(os.getenv('V3CACHE'), session_shared_object_cache)
-		os.mkdir_all(shared_objects) or {}
-		os.symlink(shared_objects, os.join_path(new_vtmp_dir, session_shared_object_cache)) or {}
+	new_vtmp_dir := testsession.create(parent_vtmp_dir, hash, os.getenv('V3CACHE'), isolate_cache) or {
+		panic(err)
 	}
-	// A test session must not inherit an unrelated `v.mod` from the shared temp
-	// directory, or from whatever contains it. The explicit project-boundary
-	// marker ends the upward search there.
-	os.write_file(os.join_path(new_vtmp_dir, '.v.mod.stop'), '') or { panic(err) }
 	os.setenv('VTMP', new_vtmp_dir, true)
 	return new_vtmp_dir
 }

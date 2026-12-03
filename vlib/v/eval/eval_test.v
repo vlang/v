@@ -4031,7 +4031,7 @@ fn assert_linux_arm64_object(path string) {
 }
 
 fn test_v3_eval_backend_cli() {
-	v3_bin := os.join_path(os.temp_dir(), 'v3_eval_backend_test')
+	v3_bin := os.join_path(os.vtmp_dir(), 'v3_eval_backend_test')
 	build :=
 		os.exec([vexe, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
 			'${vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin, '${v3_src}'])

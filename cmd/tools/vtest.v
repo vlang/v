@@ -92,6 +92,7 @@ fn main() {
 		} else {
 			eprintln('\nUnrecognized test file `${targ}`.\n `v test` can only be used with folders and/or _test.v files.\n')
 			show_usage()
+			ts.discard()
 			exit(1)
 		}
 	}
