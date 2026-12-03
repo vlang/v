@@ -106,6 +106,48 @@ if [ "$#" -eq 0 ]; then
   set -- -j4
 fi
 
+reuse_prebuilt_tcc() (
+  [ "$host_platform" = linux-x64 ] && [ -n "${V_CI_PREBUILT_TCC:-}" ] || exit 1
+  [ ! -e thirdparty/tcc ] && [ ! -L thirdparty/tcc ] || exit 1
+  archive="$V_CI_PREBUILT_TCC/tcc.tar"
+  [ -f "$archive" ] && [ -f "$archive.sha256" ] || exit 1
+  expected=$(awk 'NR == 1 {print $1}' "$archive.sha256") || exit 1
+  actual=$(sha256sum "$archive") || exit 1
+  if [ "${actual%% *}" != "$expected" ]; then
+    echo 'Shared TCC checksum mismatch' >&2
+    exit 1
+  fi
+  staging=$(mktemp -d thirdparty/.v-ci-tcc.XXXXXX) || exit 1
+  trap 'rm -rf -- "$staging"' EXIT
+  mkdir "$staging/thirdparty" || exit 1
+  tar -xf "$archive" -C "$staging/thirdparty" || exit 1
+  bundle="$staging/thirdparty/tcc"
+  [ -x "$bundle/tcc.exe" ] && [ -s "$bundle/lib/libgc.a" ] || exit 1
+  # TCC looks up its bundled resources relative to the checkout.
+  # Invoke it directly so the Boehm probe cannot fall back to the system compiler.
+  gc_include="$PWD/thirdparty/libgc/include"
+  cat > "$staging/check.c" <<'C' || exit 1
+#include <gc/gc.h>
+int main(void) {
+    GC_INIT();
+    return GC_MALLOC(32) == 0;
+}
+C
+  if ! (
+    unset C_INCLUDE_PATH CPATH
+    cd "$staging" || exit 1
+    thirdparty/tcc/tcc.exe -I"$gc_include" \
+      -DGC_THREADS=1 -DTHREAD_LOCAL_ALLOC=1 -DGC_BUILTIN_ATOMIC=1 \
+      -o check check.c thirdparty/tcc/lib/libgc.a -ldl -lpthread &&
+      ./check
+  ); then
+    echo 'Shared TCC did not pass the host compatibility check' >&2
+    exit 1
+  fi
+  mv "$bundle" thirdparty/tcc || exit 1
+  echo 'Using the shared TCC after checking host compatibility'
+)
+
 if [ -n "$prebuilt" ]; then
   asset="$sha-$host_platform"
   if [ -z "$host_platform" ] || [ "$(basename "$prebuilt")" != "$asset" ]; then
@@ -130,7 +172,7 @@ if [ -n "$prebuilt" ]; then
   fi
   if [ "$compiler_only" = 0 ]; then
     if [ "$tcc_only" = 1 ] || [ "$bootstrap_sources" = 0 ]; then
-      make "$@" latest_tcc
+      reuse_prebuilt_tcc || make "$@" latest_tcc
     else
       # Tests also need the bootstrap sources and (on older macOS) legacy support.
       make "$@" latest_vc latest_tcc latest_legacy

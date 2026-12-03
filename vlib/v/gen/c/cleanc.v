@@ -1132,6 +1132,7 @@ mut:
 	global_linker_sections        map[string]string
 	global_cinit_names            map[string]bool
 	static_c_initializer          bool
+	spawn_coroutine               bool                            // the detached go being emitted can use the native scheduler
 	const_init_depth              int                             // >0 while a const initializer is inlined; see ident_is_local_binding
 	shared_type_names             map[string]SharedTypeInfo       // __shared__ wrapper name -> wrapped type metadata
 	shared_alias_pointer_cache    map[u32]map[string][]types.Type // source spelling -> file/module resolution results
@@ -20884,6 +20885,14 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 	return name_id in g.tc.enum_names
 }
 
+// allows_coroutine_spawns keeps panic frames and scoped allocators on their owning
+// stack. Both are tracked per OS thread, while coroutines switch stacks on that thread.
+@[inline]
+fn (g &FlatGen) allows_coroutine_spawns() bool {
+	return !g.uses_recover && 'is_coroutine' in g.compile_defines
+		&& 'builtin_arena' !in g.compile_defines && 'prealloc' !in g.compile_defines
+}
+
 fn (mut g FlatGen) preamble() {
 	use_system_libc := g.c_directives_use_system_libc()
 	if g.target_libc_headers || use_system_libc {
@@ -21050,6 +21059,14 @@ fn (mut g FlatGen) preamble() {
 		}
 	}
 	g.thread_signal_stack_runtime()
+	if g.allows_coroutine_spawns() {
+		g.writeln('bool __v_coroutine_active(void);')
+		g.writeln('bool __v_coroutine_try_spawn(__v_thread_start_fn start, void* arg);')
+		g.writeln('static inline __v_thread __v_coroutine_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
+		g.writeln('	if (!__v_coroutine_try_spawn(start, arg)) return __v_thread_spawn_detached(start, arg, cleanup);')
+		g.writeln('	return (__v_thread){0};')
+		g.writeln('}')
+	}
 	g.write_arch_macros()
 	g.panic_recovery_preamble()
 	g.writeln('')
@@ -21588,7 +21605,12 @@ fn (mut g FlatGen) thread_signal_stack_runtime() {
 		return
 	}
 	g.emit_c_runtime_declarations(['v_thread_signal_stack_enter', 'v_thread_signal_stack_leave'])
-	g.writeln('#define __v_thread_signal_stack_enter(stack_top) v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE)')
+	if g.allows_coroutine_spawns() {
+		// A coroutine shares its native thread's signal stack.
+		g.writeln('#define __v_thread_signal_stack_enter(stack_top) (__v_coroutine_active() ? NULL : v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE))')
+	} else {
+		g.writeln('#define __v_thread_signal_stack_enter(stack_top) v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE)')
+	}
 	g.writeln('#define __v_thread_signal_stack_leave(alt_stack) v_thread_signal_stack_leave(alt_stack)')
 }
 

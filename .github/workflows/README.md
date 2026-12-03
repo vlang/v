@@ -10,11 +10,11 @@ early compatibility feedback.
 
 ## Master push gate
 
-`ci_master.yml` runs Linux-only suites. After Linux bootstrap, preflight checks
-the CI helpers and selects suites. Preflight keeps full Git history and checks out
-only the directories its helpers read. `gen_vc_ci.yml` then generates and checks
-`v.c` and `v_win.c`, even for documentation-only changes and empty diffs. It also
-owns VC publishing while the Actions publisher is enabled.
+`ci_master.yml` runs Linux-only suites. After Linux bootstrap, preflight checks the CI
+helpers while selecting suites, and publishes the selection after the checks pass.
+Preflight keeps full Git history and checks out only the directories its helpers read.
+`gen_vc_ci.yml` then generates and checks `v.c` and `v_win.c`, even for documentation-only
+changes and empty diffs. It also owns VC publishing while the Actions publisher is enabled.
 
 `ci_master_portability.yml` calls the same gate for the macOS, Windows, Termux and
 mixed-platform suites. Its preflight runs on Ubuntu ARM64. The validation job
@@ -43,6 +43,8 @@ GitHub Actions' 50-unique-reusable-workflow limit. Original ordered path
 filters and lane assignments live in `ci_gate_filters/*.json`. Each lane selects
 changes since its last finished ancestor run that passed its bootstrap and VC
 gates, including changes from intervening pushes whose gates did not succeed.
+If the newest completed runs lack a usable baseline, the gate can look past a
+full page of cancellations by fetching successful and failed runs directly.
 An unavailable diff runs every suite in the lane.
 The gate validator rejects newly added direct-push suites that would bypass
 this dependency. The independent status reporter only reads workflow results
@@ -106,10 +108,10 @@ when no later successful master gate performs cleanup.
 
 Outside CI master, as in pull request workflows, jobs build an optimized compiler locally. In
 CI master, a rerun of a job whose artifact was removed fails: rerun its producer too. Only the
-jobs that build a compiler pass `use-prebuilt: false`, and the VC deploy job, which checks out
-master's tip, when master is ahead of the run's commit. Shell-only jobs can call
-`prepare_v.sh`; set `V_CI_SOURCE_BUILD=1` to ignore a supplied prebuilt compiler and optionally
-`V_CI_CC` to choose the optimizing C compiler.
+jobs that build a compiler pass `use-prebuilt: false`. A job that checks out another commit than
+the run's, as the VC deploy job does with master's tip, builds the compiler of that commit.
+Shell-only jobs can call `prepare_v.sh`; set `V_CI_SOURCE_BUILD=1` to ignore a supplied prebuilt
+compiler and optionally `V_CI_CC` to choose the optimizing C compiler.
 `prepare_v.ps1` provides the corresponding Windows build/install step.
 During Unix setup, GitHub Actions registers the repository's JSON problem matchers from the shell.
 `V_CI_VPROD_STAGE=generate` (with `V_CI_SOURCE_BUILD=1`) stops after writing the optimized
@@ -149,8 +151,13 @@ provisions TCC, libgc and bootstrap sources.
 
 Compiler CI also sets `V3_TEST_PROD_COMPILER=1` so `test_all.vsh` optimizes the separate
 V3 drivers it creates for unit tests and examples. Plain nested compiler builds share that
-optimized driver; requests with custom build options still build their own compiler. The unit
-job builds it once before starting its shards, which each receive a private copy. It also builds
+optimized driver; requests with custom build options still build their own compiler. The Linux
+and macOS producers of the compilers build it too, as `<sha>-<platform>-shared-v3`, and one with
+`-d ownership` as `<sha>-<platform>-shared-v3-ownership`, in the artifact of the compiler
+(`build_test_compilers.sh`). The setup action installs both and names them in
+`V3_TEST_UNIT_SHARED_V3`, `V3_TEST_UNIT_SHARED_V3_OWNERSHIP` and `V3_TEST_UNIT_V3_SRC`, so that
+`v test` sessions and the unit job use them instead of building V; each unit shard receives a
+private copy. Windows sessions still build their own. The unit job also builds
 the modules that nearly every unit test compiles, builtin first, once with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
 and every batch starts from a copy of it. With `--claims dir` the shards take the batches from one
@@ -412,26 +419,46 @@ checks. Even an instrumented SQLite library then sees stale shadow memory after
 a successful `lstat64` call when opening a database on disk. Clang 18 supplies
 these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
-MemorySanitizer refreshes its APT package lists with the shared mirror fallback and
-skips translated package descriptions. A reported Ubuntu archive transport failure triggers an
-immediate retry against the signed fallback mirror. The mirror check samples up to 512 KiB of a
-package index, including when a mirror ignores the range request.
+MemorySanitizer refreshes its APT package lists with the shared mirror fallback and skips translated
+package descriptions and the hosted runner's dedicated Microsoft product feed. Its dependencies
+come from Ubuntu. The archive and security DNS checks run in parallel. If APT tries a regional
+mirror for an index that fails to download due to a transport error, the retry puts that mirror
+last when an alternate is available. Canonical archive transport failures use the signed
+fallback mirror.
+The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
+range request. A regional mirror that already comes last needs no speed check.
+The APT, instrumented library, source archive and native object caches allow one minute per
+download segment before falling back to the normal download or rebuild.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job
 verifies the checksums of the archives in the current plan, discards other restored packages, and
-lets APT download any missing packages.
-The library-test shards also install the native library build tools.
+uses up to three APT workers to prefetch missing archives by URI and SHA-256 hash. The largest
+archives start first. A worker that hits an error stops taking new archives while the other
+workers continue. APT gives idle HTTP and HTTPS connections 12 seconds. Active downloads share
+a 25-second deadline, after which the normal APT download handles any remaining packages.
+It can resume partial files from interrupted prefetches and verifies the complete archive.
+When the regional mirror is preferred and an alternate is available, APT gets one minute for the
+first index refresh and one minute total for parallel and serial package prefetch. The serial
+prefetch leaves retries to the normal install.
+If the serial prefetch fails or either budget expires, the job moves the regional mirror to the
+end of the list before retrying.
+The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
+is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
+shards also install the native library build tools.
 
 In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
 Linux compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
 The instrumented compiler producer installs the shared Linux compiler, then fetches bundled TCC
-while four Clang workers compile V. LLD 18 links the instrumented compiler. The producer publishes
-it with bundled TCC and checksums for four compiler test shards and two example build shards.
+while four Clang workers compile V at `-O2` with V's production mode enabled. LLD 18 links the
+instrumented compiler. The producer publishes it with bundled TCC and checksums for four compiler
+test shards and two example build shards.
 A standalone Sanitized CI dispatch builds the instrumented compiler with the second bootstrap
 compiler and skips the temporary optimized build and its module cache warmup.
 The producer compresses both payloads with Zstandard and stores them in the artifact.
 The shards decompress, verify and install the compiler and TCC before installing APT packages.
+They prepare `vtest-self` or `vbuild-examples` while refreshing APT's indexes. The test commands
+select their files after APT installs the dependencies.
 The compiler test shards use three workers each and the example shards use four.
 The example shards alternate ordinary targets from the normal build list. The first shard builds
 the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra
@@ -445,24 +472,35 @@ PostgreSQL client headers. The broader sanitizer suites also install the Postgre
 The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
 per runner. The shards add the checkout to the runner's PATH, report Clang directly, and can
 start while the instrumented compilers are building. With a shared compiler, they prepare bundled
-TCC and skip the bootstrap sources and plain module warmup. They compile the library tests with
+TCC and skip the bootstrap sources and plain module warmup. The portability shards download the
+shared compiler and TCC in parallel, and retry with the named compiler artifact if the combined
+download fails. Each shard checks the TCC checksum and runs a small program
+with TCC and Boehm before using it. If the bundle is missing or unusable, the shard fetches TCC
+directly. The shards compile the library tests with
 MemorySanitizer and link the test executables with the runner's LLD 18. The producer runs the module
-cache check. The library shards ask the test runner which shard contains the Valgrind test and
-install Valgrind on that shard. A failed test listing also installs Valgrind. The other sanitizer
-suites install it with the runtime packages.
+cache check. The library shards refresh the APT lists while the test runner checks which shard
+contains the Valgrind test. They install Valgrind on that shard and when the test listing fails.
+The other sanitizer suites install it with the runtime packages.
 Each shard reuses native C objects from earlier successful runs with the same toolchain. V
 recomputes object keys from the current inputs before reuse. Dependency manifests stay local,
 and the shard saves a new cache entry when a successful test run changes the object list.
 The shards reuse cached libpq, SQLite and FreeType builds when the architecture, runner image,
-Clang version, installed packages and absolute install paths match.
+Clang version, library package fingerprint and absolute install paths match. The native test
+object cache also includes Valgrind and its detached glibc debug symbols. Both caches include
+the glibc runtime and development package versions.
 The job checks each cached library's build recipe and instrumentation. GNU Make rebuilds missing
-or changed libraries with one shared four-worker limit. The job restores source archives on a
-full library cache miss or when a partial cache hit lacks the current libpq recipe. Builders verify
-the pinned checksums before unpacking.
-Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds
-limit inlining to reduce compile time. The libpq build generates the catalog and error-code
-headers used by the client support archives. MemorySanitizer instrumentation in those archives
-tracks writes by `PQconnectdb`. The cache includes the headers used by libpq consumers.
+or changed libraries with one shared four-worker limit. A libpq rebuild uses the grouped source
+cache. SQLite and FreeType rebuilds can restore their individual source archives when libpq is
+already available. Builders verify the pinned checksums before unpacking.
+On a source cache miss, interrupted downloads resume when the server supports it. The full
+archive must match the pinned checksum, and all attempts share a three-minute deadline.
+Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds disable
+optimization passes. The libpq build keeps PostgreSQL's
+per-target flags, including ARM CRC support, and generates the catalog, error-code, and
+configuration path headers before compiling. It skips the duplicate object
+compilation that PostgreSQL uses to track dependencies in incremental builds. The support archives
+build alongside libpq's own objects under the shared worker limit. Their instrumentation tracks
+writes by `PQconnectdb`. The cache stores the shared library, its headers, and its pkg-config file.
 Each shard selects the private libraries through `PKG_CONFIG_PATH` and the libpq
 `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system

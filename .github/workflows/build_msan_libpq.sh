@@ -30,22 +30,33 @@ cd "$build_dir/postgresql-$version"
 cc=${CC:-clang}
 CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
-msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
-msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
+# Use PostgreSQL's additive flags so the instrumented objects retain per-target options.
+msan_copt='-fsanitize=memory'
 # Generate the catalog definitions and error codes used by client support code.
 # Skip the implicit top-level rules that generate all PostgreSQL headers.
 export NO_GENERATED_HEADERS=1
 make -C src/include/catalog generated-headers
 make -C src/backend/utils errcodes.h
 ln -s ../../backend/utils/errcodes.h src/include/utils/errcodes.h
-# The upstream libpq prerequisite builds both client and server archives.
-# Build the client archives explicitly and mark that prerequisite up to date.
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/port libpgport.a libpgport_shlib.a \
-  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/common libpgcommon.a libpgcommon_shlib.a \
-  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install -o submake-libpgport \
-  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+# libpq and its port archive both need this header during the parallel build.
+make -C src/port pg_config_paths.h
+# PostgreSQL builds non-PIC siblings to track header changes in incremental builds.
+# This is a fresh tree with its generated headers in place, so compile the PIC objects directly.
+sed -i 's/^%_shlib\.o: %\.c %\.o$/%_shlib.o: %.c/' \
+  src/port/Makefile src/common/Makefile src/interfaces/libpq/Makefile
+# The V tests link libpq.so. Keep upstream's shared install, including its
+# headers and pkg-config file, while skipping the static archive targets.
+# The shared link waits for the two PIC support archives.
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq -f Makefile -f - \
+  -o all-static-lib -o install-lib-static install \
+  SHLIB_PREREQS='client-port client-common' COPT="$msan_copt" <<'MAKE'
+.PHONY: client-port client-common
+client-port:
+	$(MAKE) -C $(top_builddir)/src/port libpgport_shlib.a
+
+client-common:
+	$(MAKE) -C $(top_builddir)/src/common libpgcommon_shlib.a
+MAKE
 # Install the headers used by the client interfaces. The upstream install
 # target also copies the entire server development tree into the cache.
 make -C src/include -f Makefile -f - install-client-headers <<'MAKE'

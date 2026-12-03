@@ -15,6 +15,7 @@ from msan_build_examples import example_filters
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE_OBJECT_WRAPPER = ".github/workflows/run_with_native_object_cache.sh"
+MSAN_LIBRARY_TEST_ARGS = "-cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib"
 
 
 def require(condition, message):
@@ -370,35 +371,6 @@ def check_sanitizer_matrix(lane, sharded, standalone):
             require(field(row, "vflags", 12) == f"-cc {cc} -cflags -fno-omit-frame-pointer", f"{name} flags changed")
 
 
-def check_msan_valgrind_plan(step, test_args):
-    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-    with tempfile.TemporaryDirectory(prefix="msan valgrind ") as directory:
-        root = Path(directory)
-        compiler = root / "v"
-        compiler.write_text('''#!/usr/bin/env bash
-set -eu
-test "$*" = "$EXPECTED_ARGS"
-test "$GITHUB_JOB" = sanitize-memory-clang
-test "$VTEST_ONLY" = vlib/v/slow_tests/valgrind/valgrind_test.v
-case "$PLAN" in
-  selected) echo "$VTEST_ONLY" > "$VTEST_LIST_UNITS" ;;
-  empty) touch "$VTEST_LIST_UNITS" ;;
-  missing) ;;
-  failed) exit 1 ;;
-esac
-''')
-        compiler.chmod(0o755)
-        output = root / "output"
-        env = dict(os.environ, GITHUB_OUTPUT=str(output), SANITIZER_GITHUB_JOB="sanitize-memory-clang",
-                   EXPECTED_ARGS=test_args)
-        for plan in ("selected", "empty", "missing", "failed"):
-            output.write_text("")
-            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
-                           env=dict(env, PLAN=plan), check=True)
-            expected = "" if plan == "empty" else "packages=valgrind\n"
-            require(output.read_text() == expected, f"incorrect Valgrind dependency for {plan} plan")
-
-
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
     check_sanitizer_matrix(lane, ["address-gcc"],
@@ -422,14 +394,16 @@ def check_sanitizer_shards(workflow):
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "${{ matrix.shard_count || 1 }}", "sanitizer shard count")
     msan_condition = "${{ matrix.name == 'memory-clang' }}"
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
-    test_args = "-cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib"
-    msan_tests = f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER} ./v {test_args}'
+    msan_tests = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
+                  f' ./v {MSAN_LIBRARY_TEST_ARGS}')
     test_step = command_step(lane, msan_tests)
     require(field(test_step, "if", 8) == msan_condition, "MSan library test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
     require(field(lane, "V_CI_PREBUILT_BOOTSTRAP_SOURCES", 10)
             == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "MSan library shards can use the prebuilt compiler with bundled TCC alone")
+    require(field(lane, "reuse-bundled-tcc", 10) == "${{ matrix.sanitizer == 'memory' }}",
+            "only the MemorySanitizer library shards request the shared TCC")
     require(field(lane, "V_CI_PREBUILT_CACHE_WARMUP", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "skip the plain module warmup before compiling the MSan library tests")
     require(field(lane, "V_CI_REPORT_TCC", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
@@ -455,16 +429,12 @@ def check_sanitizer_shards(workflow):
     require(field(msan_apt, "if", 8) == "${{ matrix.sanitizer == 'memory' }}"
             and field(msan_apt, "uses", 8) == "./.github/actions/cache-msan-apt",
             "only MemorySanitizer uses the Ubuntu 24.04 package cache")
-    valgrind = next(step for step in steps
-                    if step.startswith("name: Check whether this MemorySanitizer shard needs Valgrind\n"))
-    require(field(valgrind, "if", 8) == field(msan_apt, "if", 8)
-            and field(valgrind, "id", 8) == "msan_valgrind"
-            and lane.index(versions) < lane.index(valgrind) < lane.index(msan_apt),
-            "resolve the Valgrind dependency with the shared compiler before installing packages")
-    require("VTEST_ONLY" not in lane.replace(valgrind, ""), "sanitizers must retain the full suite selection")
-    require("postgresql bison flex ${{ steps.msan_valgrind.outputs.packages }}" in msan_apt,
-            "keep PostgreSQL and the native library build tools and install Valgrind where needed")
-    check_msan_valgrind_plan(valgrind, test_args)
+    require(field(msan_apt, "plan-valgrind", 10) == "'true'"
+            and lane.index(versions) < lane.index(msan_apt),
+            "use the shared compiler to select Valgrind while refreshing the APT indexes")
+    require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
+    require("${{ env.MSAN_CLANG_PACKAGES }} postgresql bison flex" in msan_apt,
+            "keep the MSan runtime, PostgreSQL and native library build tools")
     require(lane.index(msan_apt) < lane.index("name: Identify the MemorySanitizer library toolchain"),
             "fingerprint the installed packages after the package install")
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
@@ -472,7 +442,11 @@ def check_sanitizer_shards(workflow):
     build_libraries = next(step for step in steps if step.startswith("name: Prepare instrumented MemorySanitizer libraries\n"))
     select = script_step(lane, 'libpq="$RUNNER_TEMP/v-msan-libpq/lib"')
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
-    prefix = "msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-"
+    require(field(restore, "env", 8) == "&msan_cache_download_env"
+            and field(restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 10) == "'1'"
+            and field(restore, "continue-on-error", 8) == "true",
+            "fall back to building instrumented libraries when a cache segment times out")
+    prefix = "msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-"
     require(field(restore, "restore-keys", 10) == prefix,
             "only restore partial library caches for the same architecture and toolchain")
     cache_key = field(restore, "key", 10)
@@ -481,32 +455,58 @@ def check_sanitizer_shards(workflow):
     identify = next(step for step in steps if step.startswith("name: Identify the MemorySanitizer library toolchain\n"))
     require("sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh" in identify
             and lane.index(identify) < lane.index(restore), "fingerprint the common build and cache helpers")
-    libpq_source = script_step(lane, 'recipe=$(sha256sum .github/workflows/build_msan_libpq.sh)')
-    require(field(libpq_source, "if", 8)
-            == "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key != '' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
-            and field(libpq_source, "id", 8) == "msan_libpq_source",
-            "inspect the libpq recipe on a partial library cache hit")
+    check_msan_library_fingerprints(identify)
+    plan = command_step(lane, "bash .github/workflows/prepare_msan_libraries.sh --plan")
+    require(field(plan, "if", 8) == msan_condition and field(plan, "id", 8) == "msan_library_plan",
+            "validate the library artifacts on every cache result before picking source archives")
     sources = next(step for step in steps if step.startswith("name: Cache MemorySanitizer library source archives\n"))
     require(field(sources, "if", 8)
-            == "${{ matrix.name == 'memory-clang' && (steps.msan_libraries.outputs.cache-matched-key == '' || steps.msan_libpq_source.outputs.needed == 'true') }}"
+            == "${{ steps.msan_library_plan.outputs.libpq == 'true' }}"
             and field(sources, "uses", 8) == "actions/cache@v6" and field(sources, "id", 8) == "msan_sources",
-            "restore source archives on a full miss or when libpq needs its source on a partial hit")
+            "restore grouped source archives when libpq needs a rebuild")
     require("s/^checksum=//p" in identify
             and field(sources, "key", 10) == "msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}"
             and field(sources, "restore-keys", 10) == "msan-source-archives-v1-",
             "source archives can be shared across instrumented library toolchains")
-    require(field(sources, "path", 10) == "${{ runner.temp }}/msan-source-archives"
-            and field(build_libraries, "MSAN_SOURCE_CACHE", 10)
-            == "${{ steps.msan_sources.conclusion == 'success' && format('{0}/msan-source-archives', runner.temp) || '' }}",
-            "use the source cache directory only when restoring it")
+    require(field(sources, "path", 10) == "${{ runner.temp }}/msan-source-archives",
+            "preserve the grouped source cache path")
+    require(field(sources, "env", 8) == "*msan_cache_download_env"
+            and field(sources, "continue-on-error", 8) == "true",
+            "fall back to downloading source archives if the grouped cache restore times out")
+    for name, label in (("sqlite", "SQLite"), ("freetype", "FreeType")):
+        step = next(step for step in steps
+                    if step.startswith(f"name: Cache MemorySanitizer {label} source archive\n"))
+        needs_cache = ("${{ steps.msan_library_plan.outputs.libpq != 'true' && "
+                       f"steps.msan_library_plan.outputs.{name} == 'true'" " }}")
+        pin = "${{ steps.msan_toolchain.outputs." + f"{name}-source-pin" + " }}"
+        require(field(step, "if", 8) == needs_cache
+                and field(step, "id", 8) == f"msan_{name}_sources"
+                and field(step, "uses", 8) == "actions/cache@v6"
+                and field(step, "env", 8) == "*msan_cache_download_env"
+                and field(step, "continue-on-error", 8) == "true"
+                and field(step, "path", 10) == "${{ runner.temp }}/msan-source-archives/" + name
+                and field(step, "key", 10) == f"msan-{name}-source-archive-v1-{pin}"
+                and "restore-keys:" not in step
+                and lane.index(plan) < lane.index(step) < lane.index(build_libraries),
+                f"restore the pinned {label} archive when it is needed independently of libpq")
+    sources_available = " || ".join(
+        f"steps.{step_id}.conclusion == 'success'"
+        for step_id in ("msan_sources", "msan_sqlite_sources", "msan_freetype_sources")
+    )
+    require(field(build_libraries, "MSAN_SOURCE_CACHE", 10)
+            == "${{ (" + sources_available + ") && format('{0}/msan-source-archives', runner.temp) || '' }}",
+            "enable the source cache when any applicable source cache step succeeds")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
-    require(field(build_libraries, "if", 8) == msan_condition and field(build_libraries, "CC", 10) == "clang",
-            "validate instrumented libraries on both exact cache hits and misses")
+    need_build = " || ".join(
+        f"steps.msan_library_plan.outputs.{name} == 'true'" for name in ("libpq", "sqlite", "freetype")
+    )
+    require(field(build_libraries, "if", 8) == "${{ " + need_build + " }}"
+            and field(build_libraries, "CC", 10) == "clang", "build only when the library plan needs a rebuild")
     makefile = ".github/workflows/build_msan_libraries.mk"
     require(field(build_libraries, "run", 8) == "bash .github/workflows/prepare_msan_libraries.sh",
             "prepare only the instrumented libraries that need rebuilding")
-    require(lane.index(restore) < lane.index(libpq_source) < lane.index(sources) < lane.index(build_libraries) < lane.index(select)
+    require(lane.index(restore) < lane.index(plan) < lane.index(sources) < lane.index(build_libraries) < lane.index(select)
             < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
     native_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer tests\n"))
     native_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer tests\n"))
@@ -518,6 +518,8 @@ def check_sanitizer_shards(workflow):
             and field(native_save, "path", 10) == "*msan_native_object_path",
             "cache content-addressed C objects only")
     require(field(native_restore, "id", 8) == "msan_native_objects"
+            and field(native_restore, "env", 8) == "*msan_cache_download_env"
+            and field(native_restore, "continue-on-error", 8) == "true"
             and field(native_restore, "key", 10) == f"&msan_native_object_key {native_key}" + "${{ github.sha }}"
             and field(native_restore, "restore-keys", 10) == native_key
             and field(native_save, "key", 10) == "*msan_native_object_key",
@@ -539,10 +541,17 @@ def check_sanitizer_shards(workflow):
     require(0 <= libpq.find("export NO_GENERATED_HEADERS=1")
             < libpq.index("make -C src/include/catalog generated-headers")
             < libpq.index("make -C src/backend/utils errcodes.h")
-            < libpq.index("make -C src/port libpgport.a libpgport_shlib.a")
-            < libpq.index("make -C src/common libpgcommon.a libpgcommon_shlib.a")
-            < libpq.index("make -C src/interfaces/libpq install -o submake-libpgport"),
-            "build the catalog headers, error codes and client libraries before installing libpq")
+            < libpq.index("make -C src/port pg_config_paths.h")
+            < libpq.index("src/port/Makefile src/common/Makefile src/interfaces/libpq/Makefile")
+            < libpq.index("make -C src/interfaces/libpq -f Makefile -f -"),
+            "generate the headers before removing the incremental prerequisites and compiling libpq")
+    require("SHLIB_PREREQS='client-port client-common'" in libpq
+            and "client-port:\n\t$(MAKE) -C $(top_builddir)/src/port libpgport_shlib.a\n" in libpq
+            and "client-common:\n\t$(MAKE) -C $(top_builddir)/src/common libpgcommon_shlib.a\n" in libpq
+            and "-o all-static-lib -o install-lib-static install" in libpq,
+            "build only the archives needed by the shared client library under the shared worker limit")
+    require('COPT="$msan_copt"' in libpq and "msan_copt='-fsanitize=memory'" in libpq,
+            "append the libpq instrumentation flags so PostgreSQL keeps per-target compiler flags")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'
@@ -629,6 +638,50 @@ def check_instrumented_compiler_install():
         require(os.access(output, os.X_OK), "the shared compiler must be executable")
 
 
+def check_msan_bundle_download():
+    action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
+    steps = re.split(r"^    - ", action, flags=re.M)[1:]
+    download = next(step for step in steps if step.startswith("name: Download the compiler and bundled TCC\n"))
+    select = next(step for step in steps if step.startswith("name: Select the combined download\n"))
+    fallback = next(step for step in steps if step.startswith("name: Download the bootstrapped compiler\n"))
+    require("inputs.reuse-bundled-tcc == 'true'" in download
+            and "steps.compiler.outputs.platform == 'linux-x64'" in download
+            and "github.workflow == 'CI master portability'" in download
+            and "steps.compiler.outputs.sha == github.sha" in download,
+            "only opt-in jobs can download the same-run Linux pair")
+    require(field(download, "pattern", 8) == "vprod-{linux-x64,tcc-linux-x64}-${{ steps.compiler.outputs.sha }}"
+            and field(download, "merge-multiple", 8) == "true"
+            and field(download, "continue-on-error", 6) == "true"
+            and field(download, "path", 8) == "${{ steps.compiler.outputs.directory }}-bundle"
+            and field(fallback, "path", 8) == "${{ steps.compiler.outputs.directory }}"
+            and "steps.bundle.outputs.directory == ''" in fallback
+            and field(select, "if", 6) == "steps.bundle_download.outcome == 'success'",
+            "fall back to the named download without using partially downloaded bundle files")
+    require(field(action, "ARTIFACT_DIRECTORY", 8)
+            == "${{ steps.bundle.outputs.directory || steps.compiler.outputs.directory }}"
+            and 'export V_CI_PREBUILT_TCC="$BUNDLED_TCC"' in action,
+            "use the selected bundle through the existing compiler and TCC verification")
+
+    script = textwrap.dedent(select.split("      run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan bundle ") as directory:
+        root = Path(directory)
+        output = root / "outputs"
+        compiler = root / "fixture-linux-x64"
+        checksum = root / "fixture-linux-x64.sha256"
+        tcc = root / "tcc.tar"
+        env = dict(os.environ, BUNDLE_DIRECTORY=directory, COMPILER_SHA="fixture", GITHUB_OUTPUT=str(output))
+        for files, expected in (([tcc], ""), ([compiler, tcc], ""),
+                                ([compiler, checksum], f"directory={directory}\n"),
+                                ([compiler, checksum, tcc], f"directory={directory}\n")):
+            for path in (output, compiler, checksum, tcc):
+                path.unlink(missing_ok=True)
+            for path in files:
+                path.touch()
+            subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
+            selection = output.read_text() if output.is_file() else ""
+            require(selection == expected, "the shared compiler needs both files and the TCC bundle is optional")
+
+
 def check_msan_apt_cache():
     action_dir = ROOT / ".github/actions/cache-msan-apt"
     action = (action_dir / "action.yml").read_text()
@@ -639,6 +692,14 @@ def check_msan_apt_cache():
     require('prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"' in action
             and restore_order in action,
             "restore an exact legacy cache or prefer the requested packages before other profiles")
+    apt_restore = action.split("    - name: Restore downloaded packages\n", 1)[1].split("\n    - ", 1)[0]
+    require(field(apt_restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 8) == "'1'"
+            and field(apt_restore, "continue-on-error", 6) == "true",
+            "install packages normally if an APT cache segment takes more than one minute")
+    require("    default: 'false'" in action
+            and "PLAN_VALGRIND: ${{ inputs.plan-valgrind }}" in action
+            and "PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}" in action,
+            "only opted-in jobs plan for Valgrind and install it when selected")
 
     def apt_step(name):
         match = re.search(rf"^    - name: {name}\n.*?^      run: \|\n(.*?)(?=^    - )", action, re.M | re.S)
@@ -664,6 +725,8 @@ def check_msan_apt_cache():
         workflows = root / ".github/workflows"
         workflows.mkdir(parents=True)
         (workflows / "retry.sh").write_bytes((ROOT / ".github/workflows/retry.sh").read_bytes())
+        mirror_helper = workflows / "disable_azure_mirror.sh"
+        mirror_helper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > prefetch\n')
         commands_dir = root / "bin"
         commands_dir.mkdir()
         sudo = commands_dir / "sudo"
@@ -681,28 +744,184 @@ def check_msan_apt_cache():
         require(list(archives.iterdir()) == [archives / good], "only verified packages can reach APT")
         invocation = run.stdout.splitlines()
         require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
-                and "sqlite3" in invocation, "retry APT with the verified archives and the original arguments")
-        for name in ("disable_azure_mirror.sh", "refresh_apt_package_lists.sh"):
-            (workflows / name).write_text("exit 0\n")
+                and not any(arg.startswith("Acquire::") for arg in invocation)
+                and "--no-install-recommends" in invocation and "sqlite3" in invocation,
+                "retry APT with the verified archives and without optional packages")
+        prefetch = root / "prefetch"
+        prefetch_args = prefetch.read_text().splitlines()
+        require(prefetch_args[:2] == ["--try-regional-download", "--elapsed"] and prefetch_args[2].isdigit()
+                and prefetch_args[3:] == ["sudo", "apt-get", "--quiet", "-y", "--download-only",
+                    "-o", "Acquire::Retries=0",
+                    "--no-install-recommends", "-o", f"Dir::Cache::archives={archives}", "-o",
+                    "APT::Keep-Downloaded-Packages=true",
+                    "install", "sqlite3"],
+                "leave package retries to the normal APT install")
+        prefetch.unlink()
+        (cache / "manifest").write_text(f"{digest}  {good}\n")
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                       env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
+                       capture_output=True, check=True)
+        require(not prefetch.exists(), "a complete archive cache needs no prefetch")
+        uncached = subprocess.check_output(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                                           env=dict(env, CACHE_KEY="", PACKAGES="sqlite3"), text=True)
+        require("--no-install-recommends" in uncached.splitlines() and not prefetch.exists(),
+                "uncached installs also skip optional packages")
+
+        # Try the signed URIs with the parallel APT downloader before the mirror fallback.
+        downloader = commands_dir / "apt-helper"
+        downloader.write_text('''#!/bin/bash
+set -eu
+test "$1 $2 $3 $4" = "-o Acquire::Retries=0 -o Acquire::http::Timeout=12"
+shift 4
+test "$1 $2 $3" = "-o Acquire::https::Timeout=12 download-file"
+if [ "$4" = https://archive.example/large.deb ]; then
+    test "$6" = "SHA256:$LARGE_PACKAGE_SHA"
+    printf 'expected packageexpected package' > "$5"
+    touch released
+    exit 0
+fi
+test "$6" = "SHA256:$PACKAGE_SHA"
+case "$4" in
+  https://archive.example/bad.deb) /bin/sleep 1.1; touch failed-download; exit 100 ;;
+  https://archive.example/after-failure.deb)
+    for _ in {1..250}; do
+      [ -f failed-download ] && break
+      /bin/sleep 0.01
+    done
+    test -f failed-download
+    /bin/sleep 0.1
+    ;;
+  https://archive.example/unavailable.deb)
+    printf '%s\\n' attempt >> prefetch-attempts
+    exit 100
+    ;;
+  https://archive.example/interrupted.deb)
+    printf 'expected' > "$5"
+    exit "$PREFETCH_EXIT_STATUS"
+    ;;
+  https://archive.example/rejected.deb)
+    printf 'rejected' > "$5.FAILED"
+    exit 100
+    ;;
+  https://archive.example/wait.deb)
+    for _ in {1..250}; do
+      [ -f released ] && break
+      /bin/sleep 0.01
+    done
+    test -f released
+    ;;
+  https://archive.example/release.deb) touch released ;;
+esac
+printf 'expected package' > "$5"
+''')
+        downloader.chmod(0o755)
+        downloads = (good, bad, link, "extra_1_amd64.deb")
+        (archives / good).unlink()
+        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in downloads))
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
+            for source, name in zip(("after-failure", "bad", "after-failure", "good"), downloads)
+        ))
+        parallel_env = dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3", PACKAGE_SHA=digest)
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(prefetch.exists() and not (archives / bad).exists()
+                and all((archives / name).read_bytes() == b"expected package" for name in downloads if name != bad),
+                "other workers keep taking archives after one download fails")
+        require(int(prefetch.read_text().splitlines()[2]) >= 1,
+                "charge time spent in parallel prefetch against the regional mirror timeout")
+        prefetch.unlink()
+        for name in downloads:
+            (archives / name).unlink(missing_ok=True)
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/unavailable.deb' {name} 16 SHA256:{digest}\n" for name in downloads
+        ))
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(prefetch.exists() and (root / "prefetch-attempts").read_text().splitlines() == ["attempt"] * 3
+                and not any((archives / name).exists() for name in downloads),
+                "leave the rest for APT if all three workers encounter errors")
+        prefetch.unlink()
+        (cache / "plan").write_text((cache / "plan").read_text().replace("/unavailable.deb", "/good.deb"))
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
+                "a successful parallel prefetch needs no fallback")
+
+        for name in downloads:
+            (archives / name).unlink()
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
+            for source, name in zip(("wait", "good", "link", "release"), downloads)
+        ))
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
+                "a free worker starts the next archive even while the first download is waiting")
+
+        (root / "released").unlink()
+        for name in downloads:
+            (archives / name).unlink()
+        large_payload = b"expected package" * 2
+        large_digest = hashlib.sha256(large_payload).hexdigest()
+        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in downloads[:-1])
+                                         + f"{large_digest}  {downloads[-1]}\n")
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/wait.deb' {name} 16 SHA256:{digest}\n" for name in downloads[:-1]
+        ) + f"'https://archive.example/large.deb' {downloads[-1]} {len(large_payload)} SHA256:{large_digest}\n")
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                       env=dict(parallel_env, LARGE_PACKAGE_SHA=large_digest), capture_output=True, check=True)
+        require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
+                "start the largest archive even when it comes last in the APT plan")
+
+        partial = archives / "partial" / good
+        for source, status, expected in (("interrupted", "124", b"expected"),
+                                          ("interrupted", "100", b"expected"),
+                                          ("rejected", "100", None)):
+            (archives / good).unlink(missing_ok=True)
+            (archives / bad).unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
+            prefetch.unlink(missing_ok=True)
+            (cache / "plan").write_text(
+                f"'https://archive.example/{source}.deb' {good} 16 SHA256:{digest}\n"
+                f"'https://archive.example/good.deb' {bad} 16 SHA256:{digest}\n"
+            )
+            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                           env=dict(parallel_env, PREFETCH_EXIT_STATUS=status),
+                           capture_output=True, check=True)
+            contents = partial.read_bytes() if partial.exists() else None
+            require(prefetch.exists() and contents == expected and not (archives / good).exists(),
+                    f"leave only resumable bytes in APT's partial directory after {source} ({status})")
+
+        mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
+        (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
         apt_get.write_text(
-            "#!/bin/sh\nprintf \"'%s' good_1_amd64.deb 100 SHA256:%s\\n\" "
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > requested\n"
+            "printf \"'%s' good_1_amd64.deb 100 SHA256:%s\\n\" "
             "https://archive.example/good.deb \"$PACKAGE_SHA\"\n"
         )
         apt_get.chmod(0o755)
         output = root / "outputs"
 
-        def resolve(packages, package_sha):
+        def resolve(packages, package_sha, expected_status=0, **overrides):
             output.write_text("")
+            plan_env = dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
+                            RUNNER_ARCH="X64", PLAN_VALGRIND="false", WARM_TEST_TOOL="")
+            plan_env.update(overrides)
             run = subprocess.run(
                 ["bash", "-c", apt_step("Resolve packages from the current APT lists")], cwd=root,
-                env=dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
-                         RUNNER_ARCH="X64"), capture_output=True, text=True,
+                env=plan_env, capture_output=True, text=True, timeout=10,
             )
-            require(run.returncode == 0, f"APT plan failed: {run.stderr}")
+            require(run.returncode == expected_status, f"unexpected APT plan status {run.returncode}: {run.stderr}")
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
         plan = resolve("bison postgresql", digest)
+        require((cache / "plan").read_text().startswith("'https://archive.example/good.deb'"),
+                "keep the signed plan's URIs for prefetching")
+        require("--no-install-recommends" in (root / "requested").read_text().splitlines(),
+                "plan the same packages that prefetch and install use")
+        require(plan["valgrind-package"] == "", "leave Valgrind selection disabled by default")
         require(resolve("postgresql bison bison", digest) == plan, "package order must not change the key")
         updated = resolve("bison postgresql", other_digest)
         require(updated["profile-prefix"] == plan["profile-prefix"] and updated["key"] != plan["key"],
@@ -715,11 +934,124 @@ def check_msan_apt_cache():
                 and other["legacy-key"] == plan["legacy-key"] == plan["prefix"] + manifest_key,
                 "both exact keys cover each archive filename and its signed hash")
 
+        compiler = root / "v"
+        compiler.write_text('''#!/usr/bin/env bash
+set -eu
+test "$GITHUB_JOB" = sanitize-memory-clang
+if [ "$PLAN_VALGRIND" = true ]; then
+  test "$*" = "$EXPECTED_ARGS"
+  test "$VTEST_ONLY" = vlib/v/slow_tests/valgrind/valgrind_test.v
+else
+  test "$VTEST_ONLY" = "$(dirname "$VTEST_LIST_UNITS")/no-tests"
+  case "$WARM_TEST_TOOL" in
+    test-self) test "$*" = "-cc tcc -silent test-self -msan-compiler .github" ;;
+    build-examples) test "$*" = "-silent build-examples" && test "$VJOBS" = 4 ;;
+    *) exit 1 ;;
+  esac
+fi
+for _ in {1..300}; do
+  [ -f refresh-started ] && break
+  /bin/sleep 0.01
+done
+test -f refresh-started
+touch planner-overlapped
+case "$PLAN" in
+  selected) echo "$VTEST_ONLY" > "$VTEST_LIST_UNITS" ;;
+  empty) touch "$VTEST_LIST_UNITS" ;;
+  missing) ;;
+  failed) touch "$VTEST_LIST_UNITS"; exit 1 ;;
+esac
+''')
+        compiler.chmod(0o755)
+        refresh = workflows / "refresh_apt_package_lists.sh"
+        refresh.write_text('''set -eu
+test "$*" = "--try-regional -o Acquire::Languages=none"
+touch refresh-started
+for _ in {1..300}; do
+  [ -f planner-overlapped ] && exit "${REFRESH_STATUS:-0}"
+  /bin/sleep 0.01
+done
+exit 1
+''')
+        planner_env = dict(PLAN_VALGRIND="true", SANITIZER_GITHUB_JOB="sanitize-memory-clang",
+                           EXPECTED_ARGS=MSAN_LIBRARY_TEST_ARGS)
+        overlap_markers = ("planner-overlapped", "refresh-started")
+        for selection in ("selected", "empty", "missing", "failed"):
+            for marker in overlap_markers:
+                (root / marker).unlink(missing_ok=True)
+            result = resolve("bison postgresql", digest, PLAN=selection, **planner_env)
+            require((root / "planner-overlapped").exists(), "refresh APT indexes during Valgrind test selection")
+            expected = "" if selection == "empty" else "valgrind"
+            require(result["valgrind-package"] == expected and result["legacy-key"] == plan["legacy-key"],
+                    f"incorrect Valgrind dependency for {selection} plan")
+            requested = (root / "requested").read_text().splitlines()
+            require(requested[requested.index("install") + 1:] == ["bison", "postgresql", *expected.split()],
+                    f"resolve packages with the Valgrind dependency for {selection}")
+            require((result["profile-prefix"] == plan["profile-prefix"]) == (selection == "empty"),
+                    "keep the existing cache profiles for the final package sets")
+        for marker in (*overlap_markers, "requested"):
+            (root / marker).unlink(missing_ok=True)
+        result = resolve("bison postgresql", digest, expected_status=9, PLAN="selected", REFRESH_STATUS="9",
+                         **planner_env)
+        require((root / "planner-overlapped").exists() and not result and not (root / "requested").exists(),
+                "wait for the planner and propagate an index refresh failure before resolving packages")
+        for tool, selection in (("test-self", "empty"), ("build-examples", "empty"),
+                                ("test-self", "failed")):
+            for marker in overlap_markers:
+                (root / marker).unlink(missing_ok=True)
+            result = resolve("bison postgresql", digest, WARM_TEST_TOOL=tool, PLAN=selection,
+                             SANITIZER_GITHUB_JOB="sanitize-memory-clang")
+            require((root / "planner-overlapped").exists() and result == plan,
+                    f"prepare {tool} during APT refresh and resolve the normal packages even if it fails")
 
-def check_msan_library_reuse(workflow):
+
+def check_msan_library_fingerprints(step):
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan toolchain ") as directory:
+        root = Path(directory)
+        (root / "clang").write_text('#!/bin/sh\nprintf "clang version 18\\nTarget: x86_64-unknown-linux-gnu\\n"\n')
+        (root / "dpkg-query").write_text('#!/bin/sh\nprintf "%s\\n" "$PACKAGES"\n')
+        for tool in ("clang", "dpkg-query"):
+            (root / tool).chmod(0o755)
+        output = root / "output"
+        env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                   RUNNER_TEMP=directory, GITHUB_OUTPUT=str(output),
+                   ImageOS="ubuntu24", ImageVersion="current")
+
+        def fingerprints(packages, **overrides):
+            output.write_text("")
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=ROOT,
+                           env=dict(env, PACKAGES="\n".join(packages), **overrides), check=True)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        packages = ["libc6:amd64=1", "libc6-dev:amd64=1", "libssl-dev:amd64=3"]
+        baseline = fingerprints(packages)
+        for library in ("sqlite", "freetype"):
+            recipe = (ROOT / f".github/workflows/build_msan_{library}.sh").read_text()
+            pin = re.search(r"^checksum=([a-f0-9]{64})$", recipe, re.M)
+            require(pin is not None and baseline.get(f"{library}-source-pin") == pin[1],
+                    f"key the {library} source archive by its pinned checksum")
+        recipes = subprocess.check_output(["sha256sum", ".github/workflows/build_msan_libraries.mk",
+                                           ".github/workflows/prepare_msan_libraries.sh"], cwd=ROOT, text=True)
+        original_input = "\n".join([directory, "ubuntu24", "current", "clang version 18",
+                                    "Target: x86_64-unknown-linux-gnu", *sorted(packages), recipes])
+        original_key = hashlib.sha256(original_input.encode()).hexdigest()
+        require(baseline["fingerprint"] == baseline["library-fingerprint"] == original_key,
+                "preserve existing cache keys for the base packages")
+        with_valgrind = fingerprints(packages + ["valgrind=2", "libc6-dbg:amd64=1"])
+        require(with_valgrind["library-fingerprint"] == baseline["library-fingerprint"]
+                and with_valgrind["fingerprint"] != baseline["fingerprint"],
+                "only the library cache can ignore Valgrind and detached glibc debug symbols")
+        for changed in (fingerprints(["libc6:amd64=2", *packages[1:]]),
+                        fingerprints(["libc6-dev:amd64=2", packages[0], packages[2]]),
+                        fingerprints(packages, ImageVersion="updated"),
+                        fingerprints(packages, RUNNER_TEMP=f"{directory}/other")):
+            require(all(changed[key] != baseline[key] for key in ("fingerprint", "library-fingerprint")),
+                    "both caches cover the runner, install path and glibc build inputs")
+
+
+def check_msan_library_reuse():
     script = ROOT / ".github/workflows/prepare_msan_libraries.sh"
-    source_step = script_step(job(workflow, "sanitize-linux"), 'recipe=$(sha256sum .github/workflows/build_msan_libpq.sh)')
-    source_check = textwrap.dedent(source_step.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory(prefix="msan libraries ") as temp:
         root = Path(temp)
         workflows = root / ".github/workflows"
@@ -755,30 +1087,37 @@ done
             require((root / "built").read_text().splitlines() == expected,
                     f"expected instrumented library builds: {expected}")
 
-        def check_libpq_source(needed):
+        def check_plan(*libraries):
             output = root / "output"
             output.write_text("")
-            run = subprocess.run(["bash", "-e", "-c", source_check], cwd=root,
+            (root / "built").write_text("")
+            run = subprocess.run(["bash", str(script), "--plan"], cwd=root,
                                  env=dict(env, GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
-            require(run.returncode == 0, f"MSan libpq recipe check failed: {run.stderr}")
-            require(output.read_text() == ("needed=true\n" if needed else ""),
-                    "only a missing or outdated libpq recipe needs its source archive")
+            require(run.returncode == 0, f"MSan library planning failed: {run.stderr}")
+            require(output.read_text().splitlines() == [f"{library}=true" for library in libraries]
+                    and not (root / "built").read_text(), "plan only the libraries that need a rebuild")
 
-        check_libpq_source(True)
+        check_plan("sqlite", "libpq", "freetype")
         prepare(["sqlite libpq freetype"])
-        check_libpq_source(False)
+        check_plan()
         prepare([])
         (workflows / "build_msan_sqlite.sh").write_text("changed recipe\n")
-        check_libpq_source(False)
-        (root / "v-msan-sqlite/old-file").touch()
+        marker = root / "v-msan-sqlite/old-file"
+        marker.touch()
+        check_plan("sqlite")
+        require(marker.exists(), "planning leaves cached libraries in place")
         prepare(["sqlite"])
-        require(not (root / "v-msan-sqlite/old-file").exists(), "discard stale files before rebuilding")
+        require(not marker.exists(), "discard stale files before rebuilding")
         (root / "v-msan-freetype/lib/libfreetype.so").write_text("uninstrumented fixture\n")
+        check_plan("freetype")
         prepare(["freetype"])
         (workflows / "build_msan_libpq.sh").write_text("changed recipe\n")
-        check_libpq_source(True)
+        check_plan("libpq")
         prepare(["libpq"])
-        check_libpq_source(False)
+        (root / "v-msan-libpq/lib/libpq.so").unlink()
+        check_plan("libpq")
+        prepare(["libpq"])
+        check_plan()
         prepare([])
 
 
@@ -871,7 +1210,9 @@ exit "$TCC_STATUS"
             compiler.write_text(r'''#!/usr/bin/env bash
 set -eu
 test "$GITHUB_JOB" = sanitize-memory-clang
-test "$1 $2 $3 $4 $5 $7" = "-prod -parallel-cc -cflags -fsanitize=memory -o cmd/v"
+test "$1 $2 $3 $4 $5" = "-prod -parallel-cc -no-prod-options -cflags -O2"
+shift 5
+test "$1 $2 $3 $5" = "-cflags -fsanitize=memory -o cmd/v"
 test "$VFLAGS" = "-cc clang -gc none -cflags -fno-omit-frame-pointer -ldflags -fuse-ld=lld-18"
 if [ ! -d thirdparty/tcc ]; then
     for _ in {1..300}; do
@@ -881,7 +1222,7 @@ if [ ! -d thirdparty/tcc ]; then
     test -f "$RUNNER_TEMP/tcc-started"
 fi
 touch "$RUNNER_TEMP/compiler-started"
-printf 'instrumented V\n' > "$6"
+printf 'instrumented V\n' > "$4"
 exit "$COMPILER_STATUS"
 ''')
             compiler.chmod(0o755)
@@ -901,7 +1242,53 @@ exit "$COMPILER_STATUS"
                     "publish V and TCC only after both tasks finish successfully")
 
 
+def check_test_compilers():
+    """The first jobs build the compilers that tests build from vlib/v/v.v; test jobs install them."""
+    build = 'sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"\n'
+    for name in ("bootstrapping_ci.yml", "ci_master.yml"):
+        text = (ROOT / ".github/workflows" / name).read_text()
+        require(text.count(build) == 1, f"{name} must build the test compilers with its compiler")
+        require(text.index('cp v "vprod-artifacts/$asset"') < text.index(build)
+                < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
+    action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
+    require("install_test_compilers.sh" in action, "the setup action must install the test compilers")
+    install_step = action.split("    - name: Install the compilers of the tests\n", 1)[1]
+    require('COMPILER_PATH: ${{ steps.binary.outputs.path }}' in install_step
+            and '"$(dirname "$COMPILER_PATH")" "$COMPILER_ASSET"' in install_step,
+            "install test compilers from the same download as the selected compiler")
+    unit = (ROOT / ".github/workflows/compiler_ci.yml").read_text()
+    require("vlib/v/v.v" not in unit.replace("$PWD/vlib/v/v.v", ""), "compiler_ci must not build the test driver")
+    script = ROOT / ".github/workflows/install_test_compilers.sh"
+    with tempfile.TemporaryDirectory(prefix="v test compilers ") as temp:
+        folder, runner, env = Path(temp) / "artifact", Path(temp) / "runner", Path(temp) / "env"
+        folder.mkdir()
+        runner.mkdir()
+
+        def install():
+            environment = dict(os.environ, RUNNER_TEMP=str(runner), GITHUB_ENV=str(env))
+            return subprocess.run(["bash", str(script), str(folder), "abc-linux-x64"], capture_output=True,
+                                  env=environment, cwd=ROOT).returncode == 0
+
+        require(not install(), "installed missing test compilers")
+        for variant in ("shared-v3", "shared-v3-ownership"):
+            data = variant.encode()
+            (folder / f"abc-linux-x64-{variant}").write_bytes(data)
+            (folder / f"abc-linux-x64-{variant}.sha256").write_text(
+                f"{hashlib.sha256(data).hexdigest()}  abc-linux-x64-{variant}\n")
+        (folder / "abc-linux-x64-shared-v3").write_bytes(b"tampered")
+        require(not install() and not env.exists(), "installed a test compiler that does not match its checksum")
+        (folder / "abc-linux-x64-shared-v3").write_bytes(b"shared-v3")
+        require(install(), "the test compilers were not installed")
+        lines = env.read_text().splitlines()
+        require(lines == [f"V3_TEST_UNIT_SHARED_V3={runner}/v-test-compilers/shared-v3",
+                          f"V3_TEST_UNIT_SHARED_V3_OWNERSHIP={runner}/v-test-compilers/shared-v3-ownership",
+                          f"V3_TEST_UNIT_V3_SRC={ROOT}/vlib/v/v.v"], "test compiler variables changed")
+        require(os.access(runner / "v-test-compilers/shared-v3", os.X_OK), "the test compilers must be executable")
+
+
 def check_msan_compiler(workflow):
+    require(field(workflow, "MSAN_CLANG_PACKAGES", 2) == "clang libclang-rt-18-dev",
+            "install the Clang runtime explicitly when skipping APT recommendations")
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
     compiler_vflags = field(producer, "VFLAGS", 6)
@@ -923,10 +1310,14 @@ def check_msan_compiler(workflow):
             and not packages.intersection(freetype_alsa)
             and "${{ env.SANITIZER_GRAPHICS_PACKAGES }}" in consumers,
             "keep OpenGL and X11 for compiler tests and examples")
+    require("${{ env.MSAN_CLANG_PACKAGES }}" in consumers, "keep the Clang runtime in every MSan test job")
     shard_packages = ("${{ startsWith(matrix.shard, 'examples-') && "
                       "format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}")
     require(shard_packages in consumers and "${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}" not in consumers,
             "install libpq, FreeType and ALSA for examples and the SQLite CLI for compiler ORM tests")
+    require(field(consumers, "warm-test-tool", 10)
+            == "${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}",
+            "prepare each shard's test tool during APT index refresh")
     library_tests = job(workflow, "sanitize-linux")
     require("$SANITIZER_BASE_PACKAGES libpq-dev sqlite3" in library_tests
             and "${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3" in library_tests
@@ -979,6 +1370,8 @@ def check_msan_compiler(workflow):
             "fingerprint the installed example toolchain before restoring its objects")
     require(field(example_restore, "if", 8) == examples_only
             and field(example_restore, "id", 8) == "msan_example_objects"
+            and field(example_restore, "env", 8) == "*msan_cache_download_env"
+            and field(example_restore, "continue-on-error", 8) == "true"
             and field(example_restore, "uses", 8) == "actions/cache/restore@v6"
             and field(example_restore, "path", 10) == "*msan_native_object_path"
             and field(example_restore, "key", 10) == f"&msan_example_object_key {example_key}" + "${{ github.sha }}"
@@ -1059,10 +1452,12 @@ if __name__ == "__main__":
     sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()
     check_sanitizer_platforms(sanitized)
     check_sanitizer_shards(sanitized)
+    check_msan_bundle_download()
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
+    check_test_compilers()
     check_msan_apt_cache()
-    check_msan_library_reuse(sanitized)
+    check_msan_library_reuse()
     check_msan_native_objects()
     check_msan_example_filters()
     check_msan_compiler(sanitized)

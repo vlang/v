@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -18,11 +19,9 @@ ISOLATED = ("VFLAGS", "VEXE", "VPROD", "MAKEFLAGS", "MFLAGS")
 MOCK = r'''
 import json
 import os
-from pathlib import Path
-import shutil
 import sys
 
-tool = Path(sys.argv[0]).name
+tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 with open(os.environ["MOCK_LOG"], "a") as log:
     log.write(json.dumps({"tool": tool, "args": args, "cwd": os.getcwd(),
@@ -43,7 +42,21 @@ elif tool == "sw_vers":
     print(os.environ.get("MOCK_MACOS", "15.0"))
 elif tool == "curl":
     sys.exit("Compiler setup must not download a binary")
+elif tool == "tcc.exe":
+    from pathlib import Path
+
+    output = Path(args[args.index("-o") + 1])
+    assert "GC_MALLOC" in output.with_suffix(".c").read_text()
+    assert "thirdparty/tcc/lib/libgc.a" in args
+    libgc = Path("thirdparty/tcc/lib/libgc.a")
+    assert libgc.read_text() == "shared libgc"
+    assert "C_INCLUDE_PATH" not in os.environ and "CPATH" not in os.environ
+    output.write_text("#!/bin/sh\nexit " + os.environ.get("MOCK_TCC_STATUS", "0") + "\n")
+    output.chmod(0o755)
 elif tool == "make":
+    from pathlib import Path
+    import shutil
+
     if "-C" in args:
         project = Path(args[args.index("-C") + 1])
         assert (project / "generated").is_file(), project
@@ -60,7 +73,6 @@ elif tool == "make":
 COMPILER = r'''
 import json
 import os
-from pathlib import Path
 import sys
 
 args = sys.argv[1:]
@@ -69,9 +81,13 @@ with open(os.environ["MOCK_LOG"], "a") as log:
         "args": args, "env": {key: os.environ.get(key) for key in
         ("VFLAGS", "VEXE", "VPROD", "MAKEFLAGS", "MFLAGS")}}) + "\n")
 if "-generate-c-project" in args:
+    from pathlib import Path
+
     assert args[0] == "self" and "-prod" in args, args
     Path(args[args.index("-generate-c-project") + 1], "generated").touch()
 elif args and args[0] == "self":
+    from pathlib import Path
+
     assert "-prod" in args and "-parallel-cc" in args, args
     output = Path(args[args.index("-o") + 1])
     if os.environ.get("MOCK_FAIL_PARALLEL"):
@@ -144,7 +160,8 @@ class PrepareVTests(unittest.TestCase):
         })
 
     def executable(self, path, source):
-        path.write_text("#!" + sys.executable + "\n" + source)
+        # The stand-ins only use the standard library and run many times per case.
+        path.write_text("#!" + sys.executable + " -S\n" + source)
         path.chmod(0o755)
 
     def run_prepare(self, *args, **env):
@@ -284,6 +301,34 @@ class PrepareVTests(unittest.TestCase):
         ])
         self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
         self.assertIn(f"::add-matcher::{self.repo.resolve()}/.github/problem-matchers/v.json", result.stdout)
+
+    def test_shared_tcc_is_verified_and_checked_on_the_consumer(self):
+        installed = self.repo / "thirdparty/tcc"
+        installed.parent.mkdir()
+        fixture = self.base / "tcc"
+        (fixture / "lib").mkdir(parents=True)
+        (fixture / "lib/libgc.a").write_text("shared libgc")
+        self.executable(fixture / "tcc.exe", MOCK)
+        compiler = self.asset()
+        shared = compiler.parent
+        archive = shared / "tcc.tar"
+        with tarfile.open(archive, "w") as tar:
+            tar.add(fixture, arcname="tcc")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        for checksum, probe_status, reused in (("0" * 64, "0", False), (digest, "7", False), (digest, "0", True)):
+            with self.subTest(checksum=checksum, probe_status=probe_status):
+                self.log.write_text("")
+                (shared / "tcc.tar.sha256").write_text(f"{checksum}  tcc.tar\n")
+                result = self.run_prepare(
+                    "-j2", V_CI_PREBUILT=str(compiler), V_CI_PREBUILT_TCC=str(shared),
+                    V_CI_PREBUILT_BOOTSTRAP_SOURCES="0", V_CI_PREBUILT_CACHE_WARMUP="0",
+                    V_CI_REPORT_TCC="0", MOCK_TCC_STATUS=probe_status,
+                )
+                self.assert_success(result)
+                self.assertEqual(bool(self.events("make")), not reused)
+                self.assertEqual(installed.is_dir(), reused)
+                self.assertEqual(list(installed.parent.glob(".v-ci-tcc.*")), [])
+                self.assertEqual(len(self.events("tcc.exe")), int(checksum == digest))
 
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
@@ -570,6 +615,58 @@ class PrepareVTests(unittest.TestCase):
                                   PREFIX="/data/data/comXtermux/files/usr")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "")
+
+
+class SetupVSelectionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="setup-v-selection-")
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.artifacts = self.base / "artifacts"
+        self.artifacts.mkdir()
+        self.output = self.base / "output"
+        action = (ROOT / ".github/actions/setup-v/action.yml").read_text(encoding="utf-8")
+        step = action.split("    - name: Select the downloaded compiler\n", 1)[1]
+        step = step.split("\n    - name: ", 1)[0]
+        script = step.split("      run: |\n", 1)[1]
+        self.script = "\n".join(line[8:] for line in script.splitlines())
+
+    def select(self, **overrides):
+        env = dict(os.environ, USE_PREBUILT="true", PREBUILT_REQUIRED="true",
+                   DOWNLOAD_OUTCOME="skipped", COMPILER_SHA=SHA, RUN_SHA=SHA,
+                   COMPILER_PLATFORM="linux-x64", RUNNER_OS="Linux",
+                   ARTIFACT_DIRECTORY=str(self.artifacts), GITHUB_OUTPUT=str(self.output))
+        env.update(overrides)
+        return subprocess.run(["bash", "-c", self.script], env=env, cwd=self.base,
+                              capture_output=True, text=True, timeout=10)
+
+    def test_advanced_checkout_builds_its_own_compiler(self):
+        old_sha = "f" * 40
+        (self.artifacts / f"{old_sha}-linux-x64").touch()
+        result = self.select(RUN_SHA=old_sha)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.output.read_text(), "path=\n")
+
+    def test_same_checkout_requires_artifact(self):
+        result = self.select(DOWNLOAD_OUTCOME="failure")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("there is no artifact", result.stdout + result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_successful_download_requires_binary_and_checksum(self):
+        (self.artifacts / f"{SHA}-linux-x64").touch()
+        result = self.select(DOWNLOAD_OUTCOME="success")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing its binary or checksum", result.stdout + result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_same_checkout_selects_matching_artifact(self):
+        candidate = self.artifacts / f"{SHA}-linux-x64"
+        candidate.touch()
+        candidate.with_suffix(".sha256").touch()
+        result = self.select(DOWNLOAD_OUTCOME="success")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.output.read_text(), f"path={candidate}\n")
 
 
 if __name__ == "__main__":

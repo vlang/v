@@ -112,20 +112,23 @@ fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
 	os.mkdir_all(markers)!
 	literal_markers := markers.replace('\\', '\\\\').replace("'", "\\'")
 	folders := {
-		'alpha': ['a1', 'a2', 'a3']
+		'alpha': ['a1', 'a2', 'a3', 'a4']
 		'beta':  ['b1', 'b2', 'b3']
-		'gamma': ['c1']
+		'gamma': ['c1', 'c2']
+		'delta': ['d1']
 	}
 	for folder, names in folders {
 		dir := os.join_path(root, 'suite', folder)
 		os.mkdir_all(dir)!
 		for name in names {
+			// Give two folders the same source marker as tests that invoke V.
+			cost_marker := if name in ['a1', 'd1'] { 'const compiler = @VEXE\n' } else { '' }
 			os.write_file(os.join_path(dir, '${name}_test.v'),
-				"import os\nfn test_${name}() { os.write_file(os.join_path('${literal_markers}', '${name}_' + os.getenv('VTEST_SELF_SHARD_INDEX')), '')! }\n")!
+				"import os\n${cost_marker}fn test_${name}() { os.write_file(os.join_path('${literal_markers}', '${name}_' + os.getenv('VTEST_SELF_SHARD_INDEX')), '')! }\n")!
 		}
 	}
-	keys := ['VEXE', 'VFLAGS', 'VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_SELF_SHARD_COUNT',
-		'VTEST_SELF_SHARD_INDEX']
+	keys := ['VEXE', 'VFLAGS', 'VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_LIST_UNITS',
+		'VTEST_SELF_SHARD_COUNT', 'VTEST_SELF_SHARD_INDEX']
 	mut old_values := map[string]string{}
 	for key in keys {
 		if value := os.getenv_opt(key) { old_values[key] = value }
@@ -152,7 +155,7 @@ fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
 	mut ran := os.ls(markers)!
 	ran.sort()
 	// Every file runs once, in the shard of the other files of its folder.
-	assert ran.len == 7, ran.str()
+	assert ran.len == 10, ran.str()
 	for _, names in folders {
 		mut shards := map[string]bool{}
 		for name in names {
@@ -162,4 +165,29 @@ fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
 		}
 		assert shards.len == 1, '${names}: ${ran}'
 	}
+	assert ran.contains('a1_0') && ran.contains('d1_0'), ran.str()
+
+	// Only list the MemorySanitizer plan so the test works on hosts without MSan.
+	mut planned := map[string]int{}
+	plan := os.join_path(root, 'units')
+	os.setenv('VTEST_LIST_UNITS', plan, true)
+	for shard in 0 .. 2 {
+		os.setenv('VTEST_SELF_SHARD_INDEX', shard.str(), true)
+		result := cmdexec.run_with_timeout(self_selection_tool, ['-gc', 'none', '-cflags',
+			'-fsanitize=memory', 'test-self', suite], 120_000)
+		assert result.exit_code == 0, result.output
+		for file in os.read_lines(plan)!.filter(it != '') {
+			name := os.base(file).all_before('_test.v')
+			assert name !in planned, '${name} appears in both shards'
+			planned[name] = shard
+		}
+	}
+	assert planned.len == ran.len, planned.str()
+	for _, names in folders {
+		for name in names {
+			assert name in planned
+			assert planned[name] == planned[names[0]], '${names}: ${planned}'
+		}
+	}
+	assert planned['a1'] != planned['d1'], planned.str()
 }

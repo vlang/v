@@ -22,6 +22,18 @@ cat >"$work/bin/getent" <<'EOF'
 set -euo pipefail
 [ "$#" -eq 2 ] && [ "$1" = ahosts ] || exit 99
 printf '%s\n' "$2" >>"$V_CI_TEST_DNS_LOG"
+if [ -n "${V_CI_TEST_DNS_SYNC:-}" ] && [ "$2" != mirror.umd.edu ]; then
+    touch "$V_CI_TEST_DNS_SYNC/$2"
+    for _ in {1..200}; do
+        if [ -f "$V_CI_TEST_DNS_SYNC/archive.ubuntu.com" ] &&
+           [ -f "$V_CI_TEST_DNS_SYNC/security.ubuntu.com" ]; then
+            break
+        fi
+        sleep .01
+    done
+    [ -f "$V_CI_TEST_DNS_SYNC/archive.ubuntu.com" ] &&
+        [ -f "$V_CI_TEST_DNS_SYNC/security.ubuntu.com" ] || exit 1
+fi
 case " ${V_CI_TEST_DNS_FAILURES:-} " in
     *" $2 "*) exit 2 ;;
 esac
@@ -29,6 +41,10 @@ EOF
 cat >"$work/bin/timeout" <<'EOF'
 #!/bin/bash
 set -euo pipefail
+if [ "$1" = --kill-after=5s ] && [ "$2" = "${V_CI_TEST_REGIONAL_TIMEOUT:-60s}" ]; then
+    shift 2
+    exec "$@"
+fi
 [ "$#" -eq 5 ] && [ "$1" = --kill-after=1s ] && [ "$2" = 5s ] || exit 99
 [ "$3" = getent ] && [ "$4" = ahosts ] || exit 99
 if [ "${V_CI_TEST_DNS_TIMEOUT:-}" = "$5" ]; then
@@ -74,8 +90,15 @@ printf '%s\n' 'deb https://packages.microsoft.com/repos/azure-cli noble main' \
     >"$work/apt/sources.list.d/azure-cli.list"
 printf '%s\n' 'URIs: https://packages.microsoft.com/repos/azure-cli' \
     >"$work/apt/sources.list.d/azure-cli.sources"
+cat >"$work/microsoft.expected" <<'EOF'
+# Microsoft product packages
+deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main
+EOF
+cp "$work/microsoft.expected" "$work/apt/sources.list.d/microsoft-prod.list"
 
-V_CI_APT_ROOT="$work/apt" bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/setup.log"
+mkdir "$work/dns-ready"
+V_CI_APT_ROOT="$work/apt" V_CI_TEST_DNS_SYNC="$work/dns-ready" \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/setup.log"
 
 cat >"$work/mirrors.expected" <<'EOF'
 https://archive.ubuntu.com/ubuntu/ priority:1
@@ -98,6 +121,28 @@ test ! -e "$work/apt/sources.list.d/azure-cli.list"
 test ! -e "$work/apt/sources.list.d/azure-cli.sources"
 test -f "$work/apt/sources.list.d/azure-cli.list.disabled"
 test -f "$work/apt/sources.list.d/azure-cli.sources.disabled"
+cmp "$work/microsoft.expected" "$work/apt/sources.list.d/microsoft-prod.list"
+
+# MSan skips the dedicated feed. Keep Ubuntu and sources that combine other feeds.
+for scenario in dedicated mixed; do
+    root="$work/microsoft-$scenario"
+    cp -R "$work/apt" "$root"
+    microsoft="$root/sources.list.d/microsoft-prod.list"
+    if [ "$scenario" = mixed ]; then
+        printf '%s\n' 'deb https://archive.ubuntu.com/ubuntu noble main' >>"$microsoft"
+    fi
+    cp "$microsoft" "$root.expected"
+    V_CI_APT_ROOT="$root" bash "$repo_root/.github/workflows/disable_azure_mirror.sh" \
+        --skip-microsoft-prod >"$root.log"
+    cmp "$work/apt/sources.list.d/ubuntu.sources" "$root/sources.list.d/ubuntu.sources"
+    if [ "$scenario" = dedicated ]; then
+        test ! -e "$microsoft"
+        cmp "$root.expected" "$microsoft.disabled"
+    else
+        cmp "$root.expected" "$microsoft"
+        test ! -e "$microsoft.disabled"
+    fi
+done
 
 apt-config -c "$work/apt/apt.conf.d/80-v-ci-network" dump >"$work/config.dump"
 grep -Fxq 'Acquire::Retries "3";' "$work/config.dump"
@@ -143,6 +188,14 @@ for scenario in archive security both timeout; do
     diff -ru "$root.expected" "$root"
     test ! -s "$V_CI_TEST_DNS_LOG"
 done
+
+# A transport failure already selects the fallback mirror.
+cp -R "$work/apt" "$work/transport"
+: >"$V_CI_TEST_DNS_LOG"
+V_CI_APT_ROOT="$work/transport" \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" --fallback >"$work/transport.log"
+grep -Fxq 'APT TRANSPORT FALLBACK: https://mirror.umd.edu/ubuntu/' "$work/transport.log"
+printf '%s\n' mirror.umd.edu | cmp - "$V_CI_TEST_DNS_LOG"
 
 # No reachable mirror must fail before modifying the existing configuration.
 cp -R "$work/apt" "$work/all-dns-fail"
@@ -380,6 +433,71 @@ V_CI_APT_ROOT="$work/apt" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG=
     V_CI_TEST_REGIONAL_SPEED=0 V_CI_TEST_ARCHIVE_SPEED=0 \
     bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >/dev/null
 test ! -s "$work/curl.log"
+
+# A fallback only needs to change the canonical URL once the regional mirror is last.
+root="$work/regional-deferred"
+mkdir "$root"
+cp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
+sed -E 's@^https://(archive|security)[.]ubuntu[.]com/@https://mirror.umd.edu/@' \
+    "$root/apt-mirrors.txt" >"$root.expected"
+V_CI_APT_ROOT="$root" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG="$work/curl.log" \
+    V_CI_TEST_REGIONAL_SPEED=timeout V_CI_TEST_ARCHIVE_SPEED=timeout \
+    bash "$repo_root/.github/workflows/disable_azure_mirror.sh" --fallback >"$root.log"
+cmp "$root.expected" "$root/apt-mirrors.txt"
+test ! -s "$work/curl.log"
+
+# A failed or timed-out package download moves the regional mirror last.
+root="$work/regional-download"
+mkdir "$root"
+cat >"$work/bin/download" <<'EOF'
+#!/bin/bash
+set -eu
+printf '%s\n' "$@" >>"$V_CI_TEST_DOWNLOAD_LOG"
+exit "$V_CI_TEST_DOWNLOAD_STATUS"
+EOF
+chmod +x "$work/bin/download"
+for status in 0 100 124 137; do
+    cp "$work/regional-fast/apt-mirrors.txt" "$root/apt-mirrors.txt"
+    : >"$work/download.log"
+    V_CI_APT_ROOT="$root" V_CI_TEST_DOWNLOAD_LOG="$work/download.log" V_CI_TEST_DOWNLOAD_STATUS="$status" \
+        bash "$repo_root/.github/workflows/disable_azure_mirror.sh" --try-regional-download download --download-only sqlite3
+    printf '%s\n' --download-only sqlite3 | cmp - "$work/download.log"
+    if [ "$status" -eq 0 ]; then
+        cmp "$work/regional-fast.expected" "$root/apt-mirrors.txt"
+    else
+        cmp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
+    fi
+done
+for elapsed in 25 60; do
+    cp "$work/regional-fast.expected" "$root/apt-mirrors.txt"
+    : >"$work/download.log"
+    V_CI_APT_ROOT="$root" V_CI_TEST_DOWNLOAD_LOG="$work/download.log" V_CI_TEST_DOWNLOAD_STATUS=124 \
+        V_CI_TEST_REGIONAL_TIMEOUT=35s bash "$repo_root/.github/workflows/disable_azure_mirror.sh" \
+        --try-regional-download --elapsed "$elapsed" download --download-only sqlite3
+    cmp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
+    if [ "$elapsed" = 25 ]; then
+        printf '%s\n' --download-only sqlite3 | cmp - "$work/download.log"
+    else
+        test ! -s "$work/download.log"
+    fi
+done
+cp "$work/regional-fast.expected" "$root/apt-mirrors.txt"
+V_CI_APT_ROOT="$root" V_CI_TEST_DOWNLOAD_LOG="$work/download.log" V_CI_TEST_DOWNLOAD_STATUS=124 \
+    V_CI_TEST_FAIL_COMMAND=mv bash "$repo_root/.github/workflows/disable_azure_mirror.sh" \
+    --try-regional-download download --download-only sqlite3 2>"$work/download.error"
+cmp "$work/regional-fast.expected" "$root/apt-mirrors.txt"
+grep -Fxq 'APT mirror order could not be updated' "$work/download.error"
+# Leave downloads to the installer when the mirror is already last or has no alternate.
+for mirrors in "$work/regional-slow.expected" "$work/regional-fast.expected"; do
+    cp "$mirrors" "$root/apt-mirrors.txt"
+    if [ "$mirrors" = "$work/regional-fast.expected" ]; then
+        head -n 1 "$mirrors" >"$root/apt-mirrors.txt"
+    fi
+    : >"$work/download.log"
+    V_CI_APT_ROOT="$root" V_CI_TEST_DOWNLOAD_LOG="$work/download.log" V_CI_TEST_DOWNLOAD_STATUS=124 \
+        bash "$repo_root/.github/workflows/disable_azure_mirror.sh" --try-regional-download download --download-only sqlite3
+    test ! -s "$work/download.log"
+done
 
 bash "$repo_root/.github/workflows/refresh_apt_package_lists_test.sh"
 echo 'apt mirror setup contracts passed'
