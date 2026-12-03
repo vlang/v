@@ -83,18 +83,12 @@ runs:
 
         platform=$(sh "$GITHUB_ACTION_PATH/../../workflows/prepare_v.sh" --platform)
         sha=$(git rev-parse 'HEAD^{commit}')
-        artifact="vprod-$platform-$sha"
-        if [ "${GITHUB_WORKFLOW:-}" = 'CI master portability' ] && [ "$platform" = linux-x64 ] &&
-           [ "${V_CI_PREBUILT_COMPILER_ONLY:-0}" = 1 ]; then
-          artifact="vprod-base-$platform-$sha"
-        fi
         directory=$(mktemp -d "$RUNNER_TEMP/vprod-artifact.XXXXXX")
         if [ "$RUNNER_OS" = Windows ]; then
           directory=$(cygpath -w "$directory")
         fi
         echo "platform=$platform" >> "$GITHUB_OUTPUT"
         echo "sha=$sha" >> "$GITHUB_OUTPUT"
-        echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
         echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
     # The first jobs of a CI master run build the compiler of each platform, and the other jobs
@@ -104,7 +98,6 @@ runs:
       id: bundle_download
       if: >-
         inputs.use-prebuilt == 'true' && inputs.reuse-bundled-tcc == 'true' &&
-        env.V_CI_PREBUILT_COMPILER_ONLY != '1' &&
         steps.compiler.outputs.platform == 'linux-x64' && github.workflow == 'CI master portability' &&
         steps.compiler.outputs.sha == github.sha
       continue-on-error: true
@@ -137,7 +130,7 @@ runs:
       continue-on-error: true
       uses: actions/download-artifact@v8
       with:
-        name: ${{ steps.compiler.outputs.artifact }}
+        name: vprod-${{ steps.compiler.outputs.platform }}-${{ steps.compiler.outputs.sha }}
         path: ${{ steps.compiler.outputs.directory }}
 
     - name: Select the downloaded compiler
@@ -150,7 +143,6 @@ runs:
         ARTIFACT_DIRECTORY: ${{ steps.bundle.outputs.directory || steps.compiler.outputs.directory }}
         COMPILER_SHA: ${{ steps.compiler.outputs.sha }}
         COMPILER_PLATFORM: ${{ steps.compiler.outputs.platform }}
-        COMPILER_ARTIFACT: ${{ steps.compiler.outputs.artifact }}
         RUN_SHA: ${{ github.sha }}
         # A job of CI master never builds V: it uses the compiler that the first job built.
         PREBUILT_REQUIRED: ${{ inputs.use-prebuilt == 'true' && (github.workflow == 'CI master' || github.workflow == 'CI master portability') }}
@@ -166,7 +158,7 @@ runs:
             # uses this action from the commit it checked out, builds one.
             echo "The checkout is at $COMPILER_SHA, not at the commit of the run, $RUN_SHA: building its compiler"
           elif [ "$DOWNLOAD_OUTCOME" != success ]; then
-            reason="there is no artifact $COMPILER_ARTIFACT: did the job that builds it fail, or does this job not wait for it?"
+            reason="there is no artifact vprod-$COMPILER_PLATFORM-$RUN_SHA: did the job that builds it fail, or does this job not wait for it?"
           fi
           if [ -n "$reason" ]; then
             echo "::error::CI master jobs use the compiler that the first job of the run built, and do not build V: $reason"
@@ -226,11 +218,10 @@ runs:
           ./v version
         fi
 
-    # The complete artifact includes the builds of vlib/v/v.v made by build_test_compilers.sh.
+    # The first job of a CI master run also builds the compilers that tests build from vlib/v/v.v
+    # (build_test_compilers.sh). The test sessions copy them instead of building V.
     - name: Install the compilers of the tests
-      if: >-
-        steps.binary.outputs.path != '' && env.V_CI_PREBUILT_COMPILER_ONLY != '1' &&
-        contains(fromJSON('["linux-x64", "macos-arm64", "macos-x64"]'), steps.compiler.outputs.platform)
+      if: steps.binary.outputs.path != '' && contains(fromJSON('["linux-x64", "macos-arm64", "macos-x64"]'), steps.compiler.outputs.platform)
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:

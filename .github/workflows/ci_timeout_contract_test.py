@@ -1245,28 +1245,17 @@ exit "$COMPILER_STATUS"
 def check_test_compilers():
     """The first jobs build the compilers that tests build from vlib/v/v.v; test jobs install them."""
     build = 'sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"\n'
-    bootstrap = (ROOT / ".github/workflows/bootstrapping_ci.yml").read_text()
-    require(bootstrap.count(build) == 1
-            and bootstrap.index('cp v "vprod-artifacts/$asset"') < bootstrap.index(build)
-            < bootstrap.index("name: vprod-"), "bootstrap must stage the test compilers before the upload")
-    caller = (ROOT / ".github/workflows/ci_master.yml").read_text()
-    base = job(caller, "vprod-linux")
-    drivers = job(caller, "vprod-linux-test-compilers")
-    require("build_test_compilers.sh" not in base and caller.count(build) == 1
-            and field(drivers, "needs", 4) == "vprod-linux",
-            "prepare the ordinary test compilers after publishing the base compiler")
-    require(drivers.index("name: vprod-base-linux-x64-${{ github.sha }}")
-            < drivers.index('V_CI_PREBUILT_COMPILER_ONLY=1 V_CI_PREBUILT="$PWD/vprod-artifacts/$asset"')
-            < drivers.index("sh .github/workflows/prepare_v.sh") < drivers.index(build)
-            < drivers.index("name: vprod-linux-x64-${{ github.sha }}"),
-            "verify the base compiler before using it to produce the complete artifact")
+    for name in ("bootstrapping_ci.yml", "ci_master.yml"):
+        text = (ROOT / ".github/workflows" / name).read_text()
+        require(text.count(build) == 1, f"{name} must build the test compilers with its compiler")
+        require(text.index('cp v "vprod-artifacts/$asset"') < text.index(build)
+                < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
     action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
     require("install_test_compilers.sh" in action, "the setup action must install the test compilers")
     install_step = action.split("    - name: Install the compilers of the tests\n", 1)[1]
     require('COMPILER_PATH: ${{ steps.binary.outputs.path }}' in install_step
-            and "env.V_CI_PREBUILT_COMPILER_ONLY != '1'" in install_step
             and '"$(dirname "$COMPILER_PATH")" "$COMPILER_ASSET"' in install_step,
-            "install test compilers only for jobs selecting a complete artifact")
+            "install test compilers from the same download as the selected compiler")
     unit = (ROOT / ".github/workflows/compiler_ci.yml").read_text()
     require("vlib/v/v.v" not in unit.replace("$PWD/vlib/v/v.v", ""), "compiler_ci must not build the test driver")
     script = ROOT / ".github/workflows/install_test_compilers.sh"
@@ -1337,10 +1326,10 @@ def check_msan_compiler(workflow):
             "keep both database packages, FreeType and ALSA for the full sanitizer suites")
     for lane in (producer, consumers):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
-    require(field(producer, "bootstrap-fallback", 10)
-            == "${{ github.workflow == 'Sanitized CI' && github.event_name == 'workflow_dispatch' }}"
+    require(field(producer, "use-prebuilt", 10) == "'false'"
+            and field(producer, "bootstrap-fallback", 10) == "'true'"
             and field(producer, "make-args", 10) == "'-j4 BOOTSTRAP_CACHE_WARMUP=0'",
-            "only a standalone MSan dispatch bootstraps its compiler and skips cache warmup")
+            "the MSan compiler always builds from the second bootstrap compiler")
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],
             "MSan needs all compiler and example shards")
@@ -1348,8 +1337,6 @@ def check_msan_compiler(workflow):
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
     build = 'VFLAGS="$VFLAGS -ldflags -fuse-ld=lld-18" bash .github/workflows/prepare_msan_compiler.sh'
-    require(field(producer, "V_CI_PREBUILT_COMPILER_ONLY", 10) == "'1'",
-            "install the shared compiler before starting TCC checkout and the MSan build")
     build_step = command_step(producer, build)
     require(field(build_step, "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")

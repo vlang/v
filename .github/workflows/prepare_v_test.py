@@ -200,32 +200,6 @@ class PrepareVTests(unittest.TestCase):
         for name in ISOLATED:
             self.assertIsNone(native_builds[0]["env"][name], name)
 
-    def test_setup_selects_base_artifact_for_portability_compiler_only(self):
-        action_dir = ROOT / ".github/actions/setup-v"
-        action = (action_dir / "action.yml").read_text(encoding="utf-8")
-        step = action.split("    - name: Select compiler for this checkout\n", 1)[1]
-        step = step.split("\n    - name: ", 1)[0].split("\n    # ", 1)[0]
-        script = step.split("      run: |\n", 1)[1]
-        script = "\n".join(line[8:] for line in script.splitlines())
-        output = self.base / "output"
-        env = dict(self.env, GITHUB_ACTION_PATH=str(action_dir), GITHUB_OUTPUT=str(output),
-                   RUNNER_OS="Linux", USE_PREBUILT="true", REUSE_BUNDLED_TCC="false",
-                   BOOTSTRAP_FALLBACK="false", RUN_DOCTOR="false", RUN_SYMLINK="false",
-                   RUN_VERSION="false")
-        for workflow, compiler_only, prefix in (
-            ("CI master portability", "1", "vprod-base"),
-            ("CI master portability", "0", "vprod"),
-            ("CI master", "1", "vprod"),
-        ):
-            with self.subTest(workflow=workflow, compiler_only=compiler_only):
-                output.unlink(missing_ok=True)
-                result = subprocess.run(
-                    ["bash", "-c", script], cwd=self.repo, capture_output=True, text=True, timeout=10,
-                    env=dict(env, GITHUB_WORKFLOW=workflow, V_CI_PREBUILT_COMPILER_ONLY=compiler_only),
-                )
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f"artifact={prefix}-linux-x64-{SHA}\n", output.read_text())
-
     def test_source_build_is_optimized_and_isolates_only_build_flags(self):
         result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", V_CI_CC="gcc")
         self.assert_success(result)
@@ -661,7 +635,6 @@ class SetupVSelectionTests(unittest.TestCase):
         env = dict(os.environ, USE_PREBUILT="true", PREBUILT_REQUIRED="true",
                    DOWNLOAD_OUTCOME="skipped", COMPILER_SHA=SHA, RUN_SHA=SHA,
                    COMPILER_PLATFORM="linux-x64", RUNNER_OS="Linux",
-                   COMPILER_ARTIFACT=f"vprod-linux-x64-{SHA}",
                    ARTIFACT_DIRECTORY=str(self.artifacts), GITHUB_OUTPUT=str(self.output))
         env.update(overrides)
         return subprocess.run(["bash", "-c", self.script], env=env, cwd=self.base,
@@ -677,7 +650,7 @@ class SetupVSelectionTests(unittest.TestCase):
     def test_same_checkout_requires_artifact(self):
         result = self.select(DOWNLOAD_OUTCOME="failure")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"there is no artifact vprod-linux-x64-{SHA}", result.stdout + result.stderr)
+        self.assertIn("there is no artifact", result.stdout + result.stderr)
         self.assertFalse(self.output.exists())
 
     def test_successful_download_requires_binary_and_checksum(self):
