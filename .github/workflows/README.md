@@ -437,9 +437,9 @@ The mirror check samples up to 512 KiB of a package index, including when a mirr
 range request. Each probe allows three seconds to connect and stops after three seconds below one
 byte per second. An active probe gets up to eight seconds. A regional mirror that already comes
 last needs no speed check.
-MemorySanitizer cache restores allow one minute per download segment. The bootstrap compiler,
-instrumented library, and source archive restores also limit the entire step to one minute,
-including lookup and extraction. The job can download or rebuild any missing inputs.
+MemorySanitizer cache restores allow one minute per download segment. Bootstrap compiler,
+instrumented library, source archive, and native object restores also limit the entire step to
+one minute, including lookup and extraction. The job can download or rebuild any missing inputs.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job
@@ -515,9 +515,10 @@ The example shards alternate ordinary targets from the normal build list. The fi
 the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra
 ordinary build for each hot-reload example.
 Each example shard prefers its own native C object cache and can fall back to the other shard's
-cache for the same toolchain. V checks the current inputs before using a restored object and
-keeps dependency manifests on the current runner. Optional native object uploads after library
-tests and example builds have a two-minute timeout.
+cache for the same toolchain. Library and example shards discard incomplete native object
+restores and compile the objects they need. V checks the current inputs before using a restored
+object and keeps dependency manifests on the current runner. Optional native object uploads
+after library tests and example builds have a two-minute timeout.
 The compiler test shards install the SQLite CLI for ORM tests. Both sets of shards install the
 OpenGL and X11 development packages. The example shards also install FreeType, ALSA and the
 PostgreSQL client headers. The broader sanitizer suites also install the PostgreSQL server.

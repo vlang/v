@@ -582,14 +582,17 @@ def check_sanitizer_shards(workflow):
     native_prefix = "msan-native-objects-v1-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-shard-"
     native_key = native_prefix + "${{ matrix.shard }}-"
     native_cache = "${{ runner.temp }}/msan-test-cache"
-    require(field(test_step, "V3CACHE", 10) == native_cache and field(test_step, "id", 8) == "msan_library_tests",
-            "place the MSan test cache under runner.temp")
+    require(field(test_step, "V3CACHE", 10) == native_cache and field(test_step, "id", 8) == "msan_library_tests"
+            and field(test_step, "NATIVE_OBJECT_CACHE_MATCHED_KEY", 10)
+            == "${{ steps.msan_native_objects.outputs.cache-matched-key }}",
+            "pass the completed MSan test restore key to the private native cache launcher")
     require(field(native_restore, "path", 10) == f"&msan_native_object_path {native_cache}/v3_thirdparty_objs/*_o_*.o"
             and field(native_save, "path", 10) == "*msan_native_object_path",
             "cache content-addressed C objects only")
     require(field(native_restore, "id", 8) == "msan_native_objects"
             and field(native_restore, "env", 8) == "&msan_cache_download_env"
             and field(native_restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 10) == "'1'"
+            and field(native_restore, "timeout-minutes", 8) == "1"
             and field(native_restore, "continue-on-error", 8) == "true"
             and field(native_restore, "key", 10) == f"&msan_native_object_key {native_key}" + "${{ github.sha }}"
             and field(native_restore, "restore-keys", 10) == "|"
@@ -1523,6 +1526,7 @@ exit "$TEST_EXIT"
         output = root / "output"
         env = dict(os.environ, GITHUB_OUTPUT=str(output), V3CACHE=str(root / "cache"),
                    GITHUB_JOB="sanitize-memory-clang")
+        env.pop("NATIVE_OBJECT_CACHE_MATCHED_KEY", None)
         command = ["bash", str(ROOT / NATIVE_OBJECT_WRAPPER), "./v", "-cflags", "-fsanitize=memory",
                    "-ldflags", "-fuse-ld=lld-18", "-silent", "test-self", "-msan-compiler", "vlib"]
         for name, status, changed in (("example_o_abc.o", 0, True), ("", 0, False),
@@ -1533,6 +1537,25 @@ exit "$TEST_EXIT"
             require(run.returncode == status, f"MSan test exit status changed: {run.stderr}")
             require(output.read_text() == ("native-objects-changed=true\n" if changed else ""),
                     "only a successful test run with changed C objects needs a cache update")
+
+        cache = Path(env["V3CACHE"])
+        cached_object = cache / "v3_thirdparty_objs/restored_o_fixture.o"
+        other_cache = cache / "other-cache"
+        other_cache.touch()
+        for key, keep in ((None, True), ("fallback-key", True), ("", False)):
+            cached_object.write_bytes(b"restored object")
+            output.write_text("")
+            restore_env = env if key is None else dict(env, NATIVE_OBJECT_CACHE_MATCHED_KEY=key)
+            check = ["test", "-f"] if keep else ["test", "!", "-e"]
+            subprocess.run([*command[:2], *check, str(cached_object)], cwd=root, env=restore_env, check=True)
+            require(other_cache.is_file() and not output.read_text(),
+                    "clear only the native object directory after an incomplete restore")
+
+        cached_object.write_bytes(b"incomplete object")
+        subprocess.run(command, cwd=root, env=dict(env, NATIVE_OBJECT_CACHE_MATCHED_KEY="",
+                                                   NEW_OBJECT=cached_object.name, TEST_EXIT="0"), check=True)
+        require(cached_object.read_bytes() == b"" and output.read_text() == "native-objects-changed=true\n",
+                "rebuild and save an object with the same name after an incomplete restore")
 
 
 def check_msan_compiler_preparation(command, vflags):
@@ -1954,8 +1977,10 @@ def check_msan_compiler(workflow):
     example_step = command_step(consumers, examples)
     require(field(example_step, "VJOBS", 10) == "'4'", "MSan example build workers")
     require(field(example_step, "id", 8) == "msan_example_builds"
-            and field(example_step, "V3CACHE", 10) == "${{ runner.temp }}/msan-test-cache",
-            "share the native object directory during example builds")
+            and field(example_step, "V3CACHE", 10) == "${{ runner.temp }}/msan-test-cache"
+            and field(example_step, "NATIVE_OBJECT_CACHE_MATCHED_KEY", 10)
+            == "${{ steps.msan_example_objects.outputs.cache-matched-key }}",
+            "pass the completed example restore key to the private native cache launcher")
     steps = re.split(r"^      - ", consumers, flags=re.M)[1:]
     example_toolchain = next(step for step in steps if step.startswith("name: Identify the MemorySanitizer example toolchain\n"))
     example_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer examples\n"))
@@ -1971,6 +1996,7 @@ def check_msan_compiler(workflow):
     require(field(example_restore, "if", 8) == examples_only
             and field(example_restore, "id", 8) == "msan_example_objects"
             and field(example_restore, "env", 8) == "*msan_cache_download_env"
+            and field(example_restore, "timeout-minutes", 8) == "1"
             and field(example_restore, "continue-on-error", 8) == "true"
             and field(example_restore, "uses", 8) == "actions/cache/restore@v6"
             and field(example_restore, "path", 10) == "*msan_native_object_path"
