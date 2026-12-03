@@ -370,6 +370,35 @@ def check_sanitizer_matrix(lane, sharded, standalone):
             require(field(row, "vflags", 12) == f"-cc {cc} -cflags -fno-omit-frame-pointer", f"{name} flags changed")
 
 
+def check_msan_valgrind_plan(step, test_args):
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan valgrind ") as directory:
+        root = Path(directory)
+        compiler = root / "v"
+        compiler.write_text('''#!/usr/bin/env bash
+set -eu
+test "$*" = "$EXPECTED_ARGS"
+test "$GITHUB_JOB" = sanitize-memory-clang
+test "$VTEST_ONLY" = vlib/v/slow_tests/valgrind/valgrind_test.v
+case "$PLAN" in
+  selected) echo "$VTEST_ONLY" > "$VTEST_LIST_UNITS" ;;
+  empty) touch "$VTEST_LIST_UNITS" ;;
+  missing) ;;
+  failed) exit 1 ;;
+esac
+''')
+        compiler.chmod(0o755)
+        output = root / "output"
+        env = dict(os.environ, GITHUB_OUTPUT=str(output), SANITIZER_GITHUB_JOB="sanitize-memory-clang",
+                   EXPECTED_ARGS=test_args)
+        for plan in ("selected", "empty", "missing", "failed"):
+            output.write_text("")
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
+                           env=dict(env, PLAN=plan), check=True)
+            expected = "" if plan == "empty" else "packages=valgrind\n"
+            require(output.read_text() == expected, f"incorrect Valgrind dependency for {plan} plan")
+
+
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
     check_sanitizer_matrix(lane, ["address-gcc"],
@@ -391,11 +420,10 @@ def check_sanitizer_shards(workflow):
     require(field(lane, "SANITIZER_GITHUB_JOB", 6) == "sanitize-${{ matrix.name }}", "sanitizer identity changed")
     require(field(lane, "VTEST_SELF_SHARD_INDEX", 6) == "${{ matrix.shard || 0 }}", "sanitizer shard index")
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "${{ matrix.shard_count || 1 }}", "sanitizer shard count")
-    require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
     msan_condition = "${{ matrix.name == 'memory-clang' }}"
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
-    msan_tests = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
-                  ' ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib')
+    test_args = "-cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib"
+    msan_tests = f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER} ./v {test_args}'
     test_step = command_step(lane, msan_tests)
     require(field(test_step, "if", 8) == msan_condition, "MSan library test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
@@ -424,8 +452,16 @@ def check_sanitizer_shards(workflow):
     require(field(msan_apt, "if", 8) == "${{ matrix.sanitizer == 'memory' }}"
             and field(msan_apt, "uses", 8) == "./.github/actions/cache-msan-apt",
             "only MemorySanitizer uses the Ubuntu 24.04 package cache")
-    require("${{ env.SANITIZER_RUNTIME_PACKAGES }} bison flex" in msan_apt,
-            "keep the runtime packages and native library build tools for the MSan library tests")
+    valgrind = next(step for step in steps
+                    if step.startswith("name: Check whether this MemorySanitizer shard needs Valgrind\n"))
+    require(field(valgrind, "if", 8) == field(msan_apt, "if", 8)
+            and field(valgrind, "id", 8) == "msan_valgrind"
+            and lane.index(versions) < lane.index(valgrind) < lane.index(msan_apt),
+            "resolve the Valgrind dependency with the shared compiler before installing packages")
+    require("VTEST_ONLY" not in lane.replace(valgrind, ""), "sanitizers must retain the full suite selection")
+    require("postgresql bison flex ${{ steps.msan_valgrind.outputs.packages }}" in msan_apt,
+            "keep PostgreSQL and the native library build tools and install Valgrind where needed")
+    check_msan_valgrind_plan(valgrind, test_args)
     require(lane.index(msan_apt) < lane.index("name: Identify the MemorySanitizer library toolchain"),
             "fingerprint the installed packages after the package install")
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
