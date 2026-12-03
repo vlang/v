@@ -151,8 +151,13 @@ provisions TCC, libgc and bootstrap sources.
 
 Compiler CI also sets `V3_TEST_PROD_COMPILER=1` so `test_all.vsh` optimizes the separate
 V3 drivers it creates for unit tests and examples. Plain nested compiler builds share that
-optimized driver; requests with custom build options still build their own compiler. The unit
-job builds it once before starting its shards, which each receive a private copy. It also builds
+optimized driver; requests with custom build options still build their own compiler. The Linux
+and macOS producers of the compilers build it too, as `<sha>-<platform>-shared-v3`, and one with
+`-d ownership` as `<sha>-<platform>-shared-v3-ownership`, in the artifact of the compiler
+(`build_test_compilers.sh`). The setup action installs both and names them in
+`V3_TEST_UNIT_SHARED_V3`, `V3_TEST_UNIT_SHARED_V3_OWNERSHIP` and `V3_TEST_UNIT_V3_SRC`, so that
+`v test` sessions and the unit job use them instead of building V; each unit shard receives a
+private copy. Windows sessions still build their own. The unit job also builds
 the modules that nearly every unit test compiles, builtin first, once with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
 and every batch starts from a copy of it. With `--claims dir` the shards take the batches from one

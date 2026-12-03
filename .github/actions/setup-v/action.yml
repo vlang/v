@@ -179,6 +179,17 @@ runs:
           ./v version
         fi
 
+    # The first job of a CI master run also builds the compilers that tests build from vlib/v/v.v
+    # (build_test_compilers.sh). The test sessions copy them instead of building V.
+    - name: Install the compilers of the tests
+      if: steps.binary.outputs.path != '' && contains(fromJSON('["linux-x64", "macos-arm64", "macos-x64"]'), steps.compiler.outputs.platform)
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ARTIFACT_DIRECTORY: ${{ steps.compiler.outputs.directory }}
+        COMPILER_ASSET: ${{ steps.compiler.outputs.sha }}-${{ steps.compiler.outputs.platform }}
+      run: bash "$GITHUB_ACTION_PATH/../../workflows/install_test_compilers.sh" "$ARTIFACT_DIRECTORY" "$COMPILER_ASSET"
+
     - name: Prepare optimized V (Windows)
       if: runner.os == 'Windows'
       shell: pwsh

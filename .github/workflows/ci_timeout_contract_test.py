@@ -1205,6 +1205,46 @@ exit "$COMPILER_STATUS"
                     "publish V and TCC only after both tasks finish successfully")
 
 
+def check_test_compilers():
+    """The first jobs build the compilers that tests build from vlib/v/v.v; test jobs install them."""
+    build = 'sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"\n'
+    for name in ("bootstrapping_ci.yml", "ci_master.yml"):
+        text = (ROOT / ".github/workflows" / name).read_text()
+        require(text.count(build) == 1, f"{name} must build the test compilers with its compiler")
+        require(text.index('cp v "vprod-artifacts/$asset"') < text.index(build)
+                < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
+    action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
+    require("install_test_compilers.sh" in action, "the setup action must install the test compilers")
+    unit = (ROOT / ".github/workflows/compiler_ci.yml").read_text()
+    require("vlib/v/v.v" not in unit.replace("$PWD/vlib/v/v.v", ""), "compiler_ci must not build the test driver")
+    script = ROOT / ".github/workflows/install_test_compilers.sh"
+    with tempfile.TemporaryDirectory(prefix="v test compilers ") as temp:
+        folder, runner, env = Path(temp) / "artifact", Path(temp) / "runner", Path(temp) / "env"
+        folder.mkdir()
+        runner.mkdir()
+
+        def install():
+            environment = dict(os.environ, RUNNER_TEMP=str(runner), GITHUB_ENV=str(env))
+            return subprocess.run(["bash", str(script), str(folder), "abc-linux-x64"], capture_output=True,
+                                  env=environment, cwd=ROOT).returncode == 0
+
+        require(not install(), "installed missing test compilers")
+        for variant in ("shared-v3", "shared-v3-ownership"):
+            data = variant.encode()
+            (folder / f"abc-linux-x64-{variant}").write_bytes(data)
+            (folder / f"abc-linux-x64-{variant}.sha256").write_text(
+                f"{hashlib.sha256(data).hexdigest()}  abc-linux-x64-{variant}\n")
+        (folder / "abc-linux-x64-shared-v3").write_bytes(b"tampered")
+        require(not install() and not env.exists(), "installed a test compiler that does not match its checksum")
+        (folder / "abc-linux-x64-shared-v3").write_bytes(b"shared-v3")
+        require(install(), "the test compilers were not installed")
+        lines = env.read_text().splitlines()
+        require(lines == [f"V3_TEST_UNIT_SHARED_V3={runner}/v-test-compilers/shared-v3",
+                          f"V3_TEST_UNIT_SHARED_V3_OWNERSHIP={runner}/v-test-compilers/shared-v3-ownership",
+                          f"V3_TEST_UNIT_V3_SRC={ROOT}/vlib/v/v.v"], "test compiler variables changed")
+        require(os.access(runner / "v-test-compilers/shared-v3", os.X_OK), "the test compilers must be executable")
+
+
 def check_msan_compiler(workflow):
     require(field(workflow, "MSAN_CLANG_PACKAGES", 2) == "clang libclang-rt-18-dev",
             "install the Clang runtime explicitly when skipping APT recommendations")
@@ -1373,6 +1413,7 @@ if __name__ == "__main__":
     check_sanitizer_shards(sanitized)
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
+    check_test_compilers()
     check_msan_apt_cache()
     check_msan_library_reuse()
     check_msan_native_objects()

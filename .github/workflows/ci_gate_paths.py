@@ -26,6 +26,8 @@ LANE_WORKFLOWS = {"master": CALLER, "portability": ROOT / "ci_master_portability
 STATUS_WORKFLOW = ROOT / "ci_master_status.yml"
 SHARED_COMPILER_FILES = {
     ".github/workflows/bootstrapping_ci.yml",
+    ".github/workflows/build_test_compilers.sh",
+    ".github/workflows/install_test_compilers.sh",
     ".github/workflows/prepare_v.sh",
     ".github/workflows/prepare_v.ps1",
     "cmd/tools/build_vprod.sh",
