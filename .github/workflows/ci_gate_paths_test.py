@@ -222,7 +222,7 @@ test "$name" != "$FAILED_COMMAND"
         jobs = self.caller_jobs(gate.ROOT / "sanitized_ci.yml")
         selection = jobs["select-memory-compiler"]
         self.assertIn("ci_gate_paths.py msan-compiler", selection)
-        self.assertIn("fetch-depth: 0", selection)
+        self.assertIn(f"fetch-depth: {gate.MAX_DIFF_COMMITS + 1}\n", selection)
         self.assertIn("actions: read", selection)
         self.assertIn("runs-on: ubuntu-slim\n", selection)
         build = jobs["build-memory-compiler"]
@@ -610,6 +610,51 @@ test "$name" != "$FAILED_COMMAND"
 
     def test_failure_to_compute_diff_runs_all(self):
         self.assertTrue(all(gate.should_run(None, e) for e in self.entries.values()))
+
+    def test_shallow_diff_requires_complete_history_after_the_tested_base(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            subprocess.run(["git", "init", "--quiet", "--initial-branch=master", str(source)], check=True)
+
+            def git(*args, data=None):
+                return subprocess.run(
+                    ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.com", "-C", str(source), *args],
+                    input=data, capture_output=True, check=True, text=True,
+                ).stdout.strip()
+
+            empty = git("mktree", data="")
+            blob = git("hash-object", "-w", "--stdin", data="Docs\n")
+            docs = git("mktree", data=f"100644 blob {blob}\tREADME.md\n")
+            earlier = git("commit-tree", empty, "-m", "earlier")
+            base = git("commit-tree", empty, "-p", earlier, "-m", "base")
+            main = git("commit-tree", docs, "-p", base, "-m", "docs")
+            side = base
+            for index in range(3):
+                side = git("commit-tree", empty, "-p", side, "-m", f"side {index}")
+            merge = git("commit-tree", docs, "-p", main, "-p", side, "-m", "merge")
+            git("update-ref", "HEAD", merge)
+            git("branch", "docs", main)
+
+            cases = ((None, 3, merge, None), (None, 6, merge, ["README.md"]), ("docs", 2, main, ["README.md"]))
+            for branch, depth, head, expected in cases:
+                with self.subTest(branch=branch, depth=depth):
+                    checkout = Path(directory) / f"depth-{depth}"
+                    branch_args = ["--branch", branch] if branch else []
+                    subprocess.run(
+                        ["git", "clone", "--quiet", "--no-checkout", "--depth", str(depth),
+                         *branch_args, source.as_uri(), checkout],
+                        check=True,
+                    )
+                    cwd = Path.cwd()
+                    try:
+                        os.chdir(checkout)
+                        self.assertTrue(gate.is_ancestor(base, head))
+                        self.assertEqual(gate.changed_paths(base, head), expected)
+                        if head == merge and expected is not None:
+                            with patch.object(gate, "MAX_DIFF_COMMITS", 4):
+                                self.assertIsNone(gate.changed_paths(base, head))
+                    finally:
+                        os.chdir(cwd)
 
     def test_shared_compiler_changes_run_all_consumers(self):
         for path in sorted(gate.SHARED_COMPILER_FILES | {".github/actions/setup-v/action.yml"}):

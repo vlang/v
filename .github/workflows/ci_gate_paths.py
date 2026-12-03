@@ -46,6 +46,7 @@ MSAN_TEST_JOBS = {
 # Conclusions of runs whose started suites all ran to the end.
 FINISHED = {"success", "failure"}
 MAX_RUNS = 50
+MAX_DIFF_COMMITS = 1000
 
 
 def glob_pattern(pattern):
@@ -180,19 +181,30 @@ def changed_paths(before, after):
         print("No tested base commit; conservatively run all suites", file=sys.stderr)
         return None
     try:
+        # Mirrors GitHub's >1000-commit safety rule (run rather than skip).
+        history = subprocess.run(
+            ["git", "rev-list", f"--max-count={MAX_DIFF_COMMITS + 1}", f"{before}..{after}"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        if len(history) > MAX_DIFF_COMMITS:
+            return None
+        shallow_path = subprocess.run(
+            ["git", "rev-parse", "--git-path", "shallow"],
+            check=True, capture_output=True, text=True,
+        ).stdout.rstrip("\n")
+        try:
+            shallow_commits = Path(shallow_path).read_text().splitlines()
+        except FileNotFoundError:
+            shallow_commits = []
+        # Even with a known ancestor, a merged branch may extend past the checkout depth.
+        if set(history).intersection(shallow_commits):
+            print("Shallow history crosses the tested range; conservatively run all suites", file=sys.stderr)
+            return None
         result = subprocess.run(
             ["git", "diff", "--name-only", "-z", before, after, "--"],
             check=True, capture_output=True,
         )
-        names = [x.decode("utf-8") for x in result.stdout.split(b"\0") if x]
-        # Mirrors GitHub's >1000-commit safety rule (run rather than skip).
-        count = subprocess.run(
-            ["git", "rev-list", "--count", f"{before}..{after}"],
-            check=True, capture_output=True, text=True,
-        )
-        if int(count.stdout.strip()) > 1000:
-            return None
-        return names
+        return [x.decode("utf-8") for x in result.stdout.split(b"\0") if x]
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         print(f"Cannot determine changed paths ({exc}); run all", file=sys.stderr)
         return None
