@@ -459,11 +459,27 @@ def check_sanitizer_shards(workflow):
     plan = command_step(lane, "bash .github/workflows/prepare_msan_libraries.sh --plan")
     require(field(plan, "if", 8) == msan_condition and field(plan, "id", 8) == "msan_library_plan",
             "validate the library artifacts on every cache result before picking source archives")
+    libpq_sources = next(step for step in steps
+                        if step.startswith("name: Restore MemorySanitizer libpq source archive\n"))
     sources = next(step for step in steps if step.startswith("name: Restore MemorySanitizer library source archives\n"))
+    require("          steps.msan_library_plan.outputs.libpq == 'true' &&\n"
+            "          steps.msan_library_plan.outputs.sqlite != 'true' &&\n"
+            "          steps.msan_library_plan.outputs.freetype != 'true'\n" in libpq_sources
+            and field(libpq_sources, "id", 8) == "msan_libpq_sources"
+            and field(libpq_sources, "uses", 8) == "actions/cache/restore@v6"
+            and field(libpq_sources, "env", 8) == "*msan_cache_download_env"
+            and field(libpq_sources, "continue-on-error", 8) == "true"
+            and field(libpq_sources, "path", 10)
+            == "&msan_libpq_source_archive_path ${{ runner.temp }}/msan-source-archives/libpq"
+            and field(libpq_sources, "key", 10) == "msan-libpq-source-archive-v1-${{ steps.msan_toolchain.outputs.libpq-source-pin }}"
+            and "restore-keys:" not in libpq_sources
+            and lane.index(plan) < lane.index(libpq_sources) < lane.index(sources),
+            "prefer the exact libpq archive for a libpq-only rebuild")
     require(field(sources, "if", 8)
-            == "${{ steps.msan_library_plan.outputs.libpq == 'true' }}"
+            == ("${{ steps.msan_library_plan.outputs.libpq == 'true' && "
+                "steps.msan_libpq_sources.outputs.cache-hit != 'true' }}")
             and field(sources, "uses", 8) == "actions/cache/restore@v6" and field(sources, "id", 8) == "msan_sources",
-            "restore grouped source archives when libpq needs a rebuild")
+            "use the grouped source cache when libpq has no individual cache hit")
     require("s/^checksum=//p" in identify
             and field(sources, "key", 10) == "msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}"
             and field(sources, "restore-keys", 10) == "msan-source-archives-v1-",
@@ -507,22 +523,30 @@ def check_sanitizer_shards(workflow):
                 f"restore the pinned {label} archive when it is missing from the grouped cache")
     sources_available = " || ".join(
         f"steps.{step_id}.conclusion == 'success'"
-        for step_id in ("msan_sources", "msan_sqlite_sources", "msan_freetype_sources")
+        for step_id in ("msan_sources", "msan_libpq_sources", "msan_sqlite_sources", "msan_freetype_sources")
     )
     require(field(build_libraries, "MSAN_SOURCE_CACHE", 10)
             == "${{ (" + sources_available + ") && format('{0}/msan-source-archives', runner.temp) || '' }}",
             "enable the source cache when any applicable source cache step succeeds")
     for label, restore_id, path in (
         ("library source archives", "msan_sources", "*msan_source_archive_path"),
+        ("libpq source archive", "msan_libpq_sources", "*msan_libpq_source_archive_path"),
         ("SQLite source archive", "msan_sqlite_sources", "*msan_sqlite_source_archive_path"),
         ("FreeType source archive", "msan_freetype_sources", "*msan_freetype_source_archive_path"),
     ):
         source_save = next(step for step in steps
                            if step.startswith(f"name: Save MemorySanitizer {label}\n"))
         primary_key = f"steps.{restore_id}.outputs.cache-primary-key"
-        require(field(source_save, "if", 8)
-                == f"{primary_key} != '' && steps.{restore_id}.outputs.cache-hit != 'true'"
-                and field(source_save, "path", 10) == path
+        if restore_id == "msan_sources":
+            require(f"          {primary_key} != '' &&\n"
+                    f"          steps.{restore_id}.outputs.cache-hit != 'true' &&\n"
+                    "          steps.msan_libpq_sources.outputs.cache-primary-key == ''\n" in source_save,
+                    "save only the individual archive after a libpq-only cache miss")
+        else:
+            require(field(source_save, "if", 8)
+                    == f"{primary_key} != '' && steps.{restore_id}.outputs.cache-hit != 'true'",
+                    f"save {label} when its exact cache is missing")
+        require(field(source_save, "path", 10) == path
                 and field(source_save, "key", 10) == "${{ " + primary_key + " }}"
                 and field(source_save, "uses", 8) == "actions/cache/save@v6"
                 and field(source_save, "background", 8) == "true"
@@ -1281,7 +1305,7 @@ def check_msan_library_fingerprints(step):
 
         packages = ["libc6:amd64=1", "libc6-dev:amd64=1", "libssl-dev:amd64=3"]
         baseline = fingerprints(packages)
-        for library in ("sqlite", "freetype"):
+        for library in ("libpq", "sqlite", "freetype"):
             recipe = (ROOT / f".github/workflows/build_msan_{library}.sh").read_text()
             pin = re.search(r"^checksum=([a-f0-9]{64})$", recipe, re.M)
             require(pin is not None and baseline.get(f"{library}-source-pin") == pin[1],
