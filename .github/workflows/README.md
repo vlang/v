@@ -522,7 +522,8 @@ On a source cache miss, a transfer ends its attempt if it stays below one byte p
 the pinned checksum, and all attempts share a three-minute deadline.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds disable
 optimization passes. The libpq build limits inlining and keeps PostgreSQL's per-target flags,
-including ARM CRC support. It generates the catalog, error-code, and
+including ARM CRC support. It prefers the runner's LLD 18 for configure probes and the shared
+library link when no linker flags were supplied. It generates the catalog, error-code, and
 configuration path headers before compiling. It skips the duplicate object
 compilation that PostgreSQL uses to track dependencies in incremental builds. The support archives
 build alongside libpq's own objects under the shared worker limit. Their instrumentation tracks

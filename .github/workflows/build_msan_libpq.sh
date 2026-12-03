@@ -28,7 +28,11 @@ cd "$build_dir/postgresql-$version"
 # support objects need instrumentation. Running configure probes with MSan
 # would make intentional uninitialized configure tests unreliable.
 cc=${CC:-clang}
-CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
+ldflags=${LDFLAGS:-}
+if [[ -z "$ldflags" ]] && command -v ld.lld-18 >/dev/null; then
+  ldflags='-fuse-ld=lld-18'
+fi
+CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' LDFLAGS="$ldflags" ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
 # Limit inlining while keeping PostgreSQL's per-target compiler flags.
 msan_copt='-fno-inline-functions -fsanitize=memory'
