@@ -65,7 +65,7 @@ fn test_backed_enum_through_fn_values() {
 }
 
 fn test_backed_enum_through_callback_pointer_field() {
-	holder := CallbackHolder{
+	mut holder := CallbackHolder{
 		hook: &wide_value
 	}
 	assert holder.hook(.high) == 1099511627776
