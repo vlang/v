@@ -46,7 +46,23 @@ has_source_host() {
     ' "${sources[@]}"
 }
 
+uses_apt_mirror_list() {
+    has_source_host 'mirror[+]file:/+etc/apt/apt-mirrors[.]txt([[:space:]]|$)'
+}
+
+prefers_regional_mirror() {
+    [ -n "$regional" ] && awk -v url="$regional" '
+        $1 == url && $0 !~ /[[:space:]]priority:99([[:space:]]|$)/ { preferred = 1 }
+        $1 != url && $1 ~ /^https?:\/\// { alternate = 1 }
+        END { exit !(preferred && alternate) }
+    ' "$mirrors"
+}
+
 mode="${1:-}"
+if [ "$mode" = --defer-regional ]; then
+    uses_apt_mirror_list && prefers_regional_mirror && move_regional_mirror_last
+    exit "$?"
+fi
 if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ]; then
     shift
     remaining=60
@@ -59,17 +75,12 @@ if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ];
         remaining=$((remaining - elapsed))
         shift 2
     fi
-    if [ "$mode" = --try-regional-update ] &&
-       ! has_source_host 'mirror[+]file:/+etc/apt/apt-mirrors[.]txt([[:space:]]|$)'; then
+    if [ "$mode" = --try-regional-update ] && ! uses_apt_mirror_list; then
         exec "$@"
     fi
     status=0
     # Give the regional mirror a limited attempt when another mirror is available.
-    if [ -n "$regional" ] && awk -v url="$regional" '
-        $1 == url && $0 !~ /[[:space:]]priority:99([[:space:]]|$)/ { preferred = 1 }
-        $1 != url && $1 ~ /^https?:\/\// { alternate = 1 }
-        END { exit !(preferred && alternate) }
-    ' "$mirrors"; then
+    if prefers_regional_mirror; then
         if [ "$remaining" -gt 0 ]; then
             timeout --kill-after=5s "${remaining}s" "$@" || status=$?
         else

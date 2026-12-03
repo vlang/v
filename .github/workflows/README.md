@@ -414,8 +414,10 @@ these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer refreshes its APT package lists with the shared mirror fallback and skips translated
 package descriptions and the hosted runner's dedicated Microsoft product feed. Its dependencies
-come from Ubuntu. The archive and security DNS checks run in parallel. A reported Ubuntu
-archive transport failure triggers an immediate retry against the signed fallback mirror.
+come from Ubuntu. The archive and security DNS checks run in parallel. If APT tries a regional
+mirror for an index that fails to download due to a transport error, the retry puts that mirror
+last when an alternate is available. Canonical archive transport failures use the signed
+fallback mirror.
 The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
 range request.
 The APT, instrumented library, source archive and native object caches allow one minute per

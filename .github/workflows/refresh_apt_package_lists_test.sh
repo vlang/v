@@ -45,6 +45,34 @@ if [ "$V_CI_TEST_MODE" = regional ]; then
     if grep -q 'priority:99' "$V_CI_APT_ROOT/apt-mirrors.txt"; then exit 0; fi
     exit 124
 fi
+case "$V_CI_TEST_MODE" in
+    regional-connect|regional-connect-no-alternate)
+        if grep -q 'priority:99' "$V_CI_APT_ROOT/apt-mirrors.txt"; then exit 0; fi
+        echo 'Err:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo '  Could not connect to us-west-2.ec2.archive.ubuntu.com:80'
+        exit 100
+        ;;
+    regional-connect-fallback)
+        if grep -q 'priority:99' "$V_CI_APT_ROOT/apt-mirrors.txt" &&
+           grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/apt-mirrors.txt"; then exit 0; fi
+        echo 'Ign:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo 'Err:2 http://archive.ubuntu.com/ubuntu noble InRelease'
+        echo '  Connection failed [IP: 91.189.92.22 80]'
+        exit 100
+        ;;
+    regional-signature)
+        echo 'Ign:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo 'Err:2 http://archive.ubuntu.com/ubuntu noble InRelease'
+        echo '  The following signatures were invalid'
+        exit 100
+        ;;
+    regional-unrelated)
+        echo 'Ign:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo 'Err:3 https://custom.example/ubuntu noble InRelease'
+        echo '  Connection failed [IP: 91.189.92.22 80]'
+        exit 100
+        ;;
+esac
 if [ "$V_CI_TEST_MODE" = signature ]; then
     echo 'Err:2 https://archive.ubuntu.com/ubuntu noble InRelease'
     echo '  The following signatures were invalid'
@@ -75,8 +103,9 @@ echo '  Could not wait for server fd - select (11: Resource temporarily unavaila
 exit 100
 MOCK
 chmod +x "$work/bin/"*
-export PATH="$work/bin:$PATH"
-for mode in success recover connect delayed failure signature unrelated regional regional-no-alternate regional-direct; do
+export PATH="$work/bin:$PATH" V_CI_OS_RELEASE=/dev/null
+for mode in success recover connect delayed failure signature unrelated regional regional-no-alternate regional-direct \
+    regional-connect regional-connect-fallback regional-connect-no-alternate regional-signature regional-unrelated; do
     export V_CI_TEST_MODE="$mode" V_CI_APT_ROOT="$work/$mode"
     mkdir -p "$V_CI_APT_ROOT"
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main' > "$V_CI_APT_ROOT/sources.list"
@@ -86,12 +115,12 @@ for mode in success recover connect delayed failure signature unrelated regional
     case "$mode" in
         recover) options=(-o Acquire::Languages=none) ;;
         regional) options=(--try-regional -o Acquire::Languages=none) ;;
-        regional-no-alternate|regional-direct|signature) options=(--try-regional) ;;
+        regional-*|signature) options=(--try-regional) ;;
     esac
     if [ "${options[0]:-}" = --try-regional ]; then
         printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:1' \
             > "$V_CI_APT_ROOT/apt-mirrors.txt"
-        if [ "$mode" != regional-no-alternate ]; then
+        if [[ "$mode" != *-no-alternate ]]; then
             printf '%s\n' 'https://archive.ubuntu.com/ubuntu/ priority:2' >> "$V_CI_APT_ROOT/apt-mirrors.txt"
         fi
         if [ "$mode" != regional-direct ]; then
@@ -105,15 +134,15 @@ for mode in success recover connect delayed failure signature unrelated regional
     expected_attempts=3
     case "$mode" in
         success|regional-no-alternate|regional-direct) expected_attempts=1 ;;
-        recover|connect|regional) expected_attempts=2 ;;
-        failure|signature|unrelated) expected_status=1 ;;
+        recover|connect|regional|regional-connect|regional-connect-fallback) expected_attempts=2 ;;
+        failure|*signature|*unrelated|regional-connect-no-alternate) expected_status=1 ;;
     esac
     test "$status" -eq "$expected_status"
     test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq "$expected_attempts"
     case "$mode" in
         delayed) printf '10\n' ;;
         failure) printf '20\n' ;;
-        signature|unrelated) printf '10\n20\n' ;;
+        *signature|*unrelated|regional-connect-no-alternate) printf '10\n20\n' ;;
     esac > "$work/expected-sleeps"
     cmp "$work/expected-sleeps" "$V_CI_APT_ROOT/sleeps"
     if [ "$mode" = recover ] || [ "$mode" = regional ]; then
@@ -130,15 +159,18 @@ for mode in success recover connect delayed failure signature unrelated regional
         cmp "$work/original" "$V_CI_APT_ROOT/sources.list"
     fi
     case "$mode" in
-        regional)
+        regional|regional-connect|regional-connect-fallback)
             grep -Fxq 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:99' \
                 "$V_CI_APT_ROOT/apt-mirrors.txt"
             test "$(wc -l < "$V_CI_APT_ROOT/timeouts")" -eq 1
+            if [ "$mode" = regional-connect-fallback ]; then
+                grep -Fxq 'https://mirror.umd.edu/ubuntu/ priority:2' "$V_CI_APT_ROOT/apt-mirrors.txt"
+            fi
             ;;
-        regional-no-alternate|regional-direct|signature)
+        regional-no-alternate|regional-direct|*signature|regional-connect-no-alternate|regional-unrelated)
             grep -Fxq 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:1' \
                 "$V_CI_APT_ROOT/apt-mirrors.txt"
-            if [ "$mode" = signature ]; then
+            if [[ "$mode" = *signature || "$mode" = regional-unrelated ]]; then
                 test "$(wc -l < "$V_CI_APT_ROOT/timeouts")" -eq 1
             else
                 test ! -s "$V_CI_APT_ROOT/timeouts"

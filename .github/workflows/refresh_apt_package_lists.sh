@@ -16,8 +16,23 @@ if command -v sudo >/dev/null 2>&1; then
     apt_update=(sudo "${apt_update[@]}")
 fi
 
-# APT already retries the individual requests. Switch mirrors before the
-# next update when a canonical archive still reports a transport failure.
+# APT already retries individual requests. Switch mirrors before retrying an
+# update that still reports a transport failure.
+archive_transport_failure() {
+    awk -v url_pattern="$1" -v include_ignored="${2:-false}" '
+        /^Ign:[0-9]+ / && include_ignored == "true" && $0 ~ url_pattern {
+            tried[substr($1, 5)] = 1
+        }
+        /^Err:[0-9]+ / {
+            archive = ($0 ~ url_pattern || substr($1, 5) in tried)
+            next
+        }
+        archive && /^[[:space:]]+.*(Could not wait for server fd|Could not connect to|Unable to connect to|Connection failed|[Cc]onnection timed out)/ { failed = 1 }
+        !/^[[:space:]]/ { archive = 0 }
+        END { exit !failed }
+    ' "$log"
+}
+
 fallback_used=false
 for attempt in 1 2 3; do
     update=("${apt_update[@]}")
@@ -35,21 +50,23 @@ for attempt in 1 2 3; do
         # Retry immediately after the bounded regional attempt.
         continue
     fi
-    if [ "$attempt" -lt 3 ] && [ "$fallback_used" = false ] && awk '
-        /^Err:[0-9]+ / {
-            ubuntu = ($0 ~ /https?:\/\/(archive|security)\.ubuntu\.com\/ubuntu([ /]|$)/)
-            next
-        }
-        ubuntu && /^[[:space:]]+.*(Could not wait for server fd|Could not connect to|Unable to connect to|Connection failed|[Cc]onnection timed out)/ { failed = 1 }
-        !/^[[:space:]]/ { ubuntu = 0 }
-        END { exit !failed }
-    ' "$log"; then
-        bash "$script_dir/disable_azure_mirror.sh" --fallback
-        fallback_used=true
-        continue
-    fi
     if [ "$attempt" -lt 3 ]; then
-        sleep $((attempt * 10))
+        changed_mirrors=false
+        if ! "$fallback_used" &&
+           archive_transport_failure 'https?://(archive|security)[.]ubuntu[.]com/ubuntu([ /]|$)'; then
+            bash "$script_dir/disable_azure_mirror.sh" --fallback
+            fallback_used=true
+            changed_mirrors=true
+        fi
+        # APT can report the final error under a different mirror for the same request.
+        if "$try_regional" &&
+           archive_transport_failure 'https?://[^ /]+[.]ec2[.]archive[.]ubuntu[.]com/ubuntu([ /]|$)' true &&
+           bash "$script_dir/disable_azure_mirror.sh" --defer-regional; then
+            changed_mirrors=true
+        fi
+        if ! "$changed_mirrors"; then
+            sleep $((attempt * 10))
+        fi
     fi
 done
 exit 1
