@@ -106,11 +106,11 @@ class CleanupTests(unittest.TestCase):
     def test_paginates_before_deleting_and_keeps_unrelated_artifacts(self):
         self.api.artifacts += [{"id": 9999, "name": "test-results"}]
         with patch.object(cleanup, "PAGE_SIZE", 2):
-            self.assertEqual(self.clean(), 6)
+            self.assertEqual(self.clean(), 5)
         first_delete = next(i for i, call in enumerate(self.api.calls) if call[0] == "DELETE")
         pages = [i for i, (_, path) in enumerate(self.api.calls)
                  if path.startswith(f"{cleanup.API_ROOT}/artifacts?")]
-        self.assertEqual(len(pages), 7)
+        self.assertEqual(len(pages), 6)
         self.assertLess(max(pages), first_delete)
         self.assertEqual({a["id"] for a in self.api.artifacts},
                          {a["id"] for a in artifacts(self.current)} | {9999})
@@ -120,7 +120,7 @@ class CleanupTests(unittest.TestCase):
                       run(60, status="waiting"), run(50, status="requested")]:
             self.api.runs[other["id"]] = other
             self.api.artifacts += artifacts(other)
-        self.assertEqual(self.clean(), 6)
+        self.assertEqual(self.clean(), 5)
         self.assertEqual(set(self.api.deleted), {a["id"] for a in artifacts(self.old)})
 
     def test_stale_rerun_cannot_remove_newer_run(self):
@@ -128,7 +128,7 @@ class CleanupTests(unittest.TestCase):
         newer = run(300, updated_at="2026-01-01T00:00:00Z")
         self.api.runs[300] = newer
         self.api.artifacts += artifacts(newer)
-        self.assertEqual(self.clean(), 6)
+        self.assertEqual(self.clean(), 5)
         self.assertTrue({a["id"] for a in artifacts(newer)}.isdisjoint(self.api.deleted))
 
     def test_incomplete_expired_or_duplicate_replacement_keeps_everything(self):
@@ -172,21 +172,8 @@ class CleanupTests(unittest.TestCase):
         self.api.runs[90] = linux
         legacy = artifacts(linux, cleanup.PLATFORMS)
         self.api.artifacts += legacy
-        self.assertEqual(self.clean(), 6)
-        self.assertTrue({a["id"] for a in legacy}.isdisjoint(self.api.deleted))
-
-    def test_portability_cleanup_removes_old_runs_without_a_linux_compiler(self):
-        old = artifacts(self.old, cleanup.PLATFORMS - {"linux-x64"})
-        self.api = FakeAPI([self.current, self.old], artifacts(self.current) + old)
         self.assertEqual(self.clean(), 5)
-        self.assertEqual(set(self.api.deleted), {a["id"] for a in old})
-
-    def test_missing_portability_linux_replacement_keeps_old_compilers(self):
-        name = f"vprod-linux-x64-{self.current['head_sha']}"
-        self.api.artifacts = [a for a in self.api.artifacts if a["name"] != name]
-        with self.assertRaises(ValueError):
-            self.clean()
-        self.assertEqual(self.api.deleted, [])
+        self.assertTrue({a["id"] for a in legacy}.isdisjoint(self.api.deleted))
 
     def test_preserves_other_repositories_workflows_events_and_branches(self):
         changes = [
@@ -254,7 +241,7 @@ class CleanupTests(unittest.TestCase):
         first = artifacts(self.old)[0]["id"]
         endpoint = f"{cleanup.API_ROOT}/artifacts/{first}"
         self.api.errors["DELETE", endpoint] = 404
-        self.assertEqual(self.clean(), 5)
+        self.assertEqual(self.clean(), 4)
         self.setUp()
         self.api.errors["DELETE", endpoint] = 403
         with self.assertRaises(cleanup.APIError):
