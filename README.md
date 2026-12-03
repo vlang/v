@@ -419,6 +419,18 @@ production compiler. Other C toolchains and failed PGO attempts use a regular pr
 Use `v -prod -parallel-cc self` to skip PGO and compile the generated C units in parallel.
 Explicit `-no-prod-options` or profile-related `-cflags` also skip automatic PGO.
 
+Pass `-pgo` after `self` to require profiling, including when using `-parallel-cc`.
+For example, build a separate production compiler with PGO and full LTO on Linux:
+
+```bash
+./v self -prod -cc clang -parallel-cc -pgo \
+  -cflags '-flto' -cflags '-fuse-ld=lld' -o v-pgo
+```
+
+This example uses Clang, LLD and a matching `llvm-profdata`. Add `-cflags '-mcpu=native'`
+for a compiler tuned to the build host. The instrumented build skips LTO and the final compiler
+uses the requested C flags. Explicit `-pgo` reports a failure if it cannot complete profiling.
+
 Use `v -native file.v` or `v -b native file.v` to select the native backend for the target
 architecture: `-b amd64` (`-b x64` remains an alias) for AMD64, or `-b arm64` for ARM64.
 Without `-arch`, the target defaults to the compiler's host architecture. Pass `-arch arm64`
