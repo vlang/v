@@ -417,6 +417,7 @@ jobs:
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash .github/workflows/run_with_native_object_cache.sh ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib
       - name: Save new native C objects from MemorySanitizer tests
         if: ${{ matrix.name == 'memory-clang' && steps.msan_native_objects.outputs.cache-hit != 'true' && steps.msan_library_tests.outputs.native-objects-changed == 'true' }}
+        timeout-minutes: 2
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -858,6 +859,7 @@ jobs:
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash .github/workflows/run_with_native_object_cache.sh python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"
       - name: Save new native C objects from MemorySanitizer examples
         if: ${{ startsWith(matrix.shard, 'examples-') && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}
+        timeout-minutes: 2
         continue-on-error: true
         uses: actions/cache/save@v6
         with:

@@ -501,7 +501,8 @@ the hot-reload examples in both the ordinary and live passes, so the second shar
 ordinary build for each hot-reload example.
 Each example shard prefers its own native C object cache and can fall back to the other shard's
 cache for the same toolchain. V checks the current inputs before using a restored object and
-keeps dependency manifests on the current runner.
+keeps dependency manifests on the current runner. Optional native object uploads after library
+tests and example builds have a two-minute timeout.
 The compiler test shards install the SQLite CLI for ORM tests. Both sets of shards install the
 OpenGL and X11 development packages. The example shards also install FreeType, ALSA and the
 PostgreSQL client headers. The broader sanitizer suites also install the PostgreSQL server.

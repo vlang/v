@@ -598,8 +598,11 @@ def check_sanitizer_shards(workflow):
             "restore native objects alongside library preparation and wait before testing")
     require(field(native_save, "if", 8)
             == "${{ matrix.name == 'memory-clang' && steps.msan_native_objects.outputs.cache-hit != 'true' && steps.msan_library_tests.outputs.native-objects-changed == 'true' }}"
+            and field(native_save, "timeout-minutes", 8) == "2"
+            and field(native_save, "continue-on-error", 8) == "true"
+            and field(native_save, "uses", 8) == "actions/cache/save@v6"
             and lane.index(test_step) < lane.index(native_save),
-            "save updated native objects after the MSan library tests")
+            "give the optional native object upload two minutes after the MSan library tests")
     schedule = (ROOT / makefile).read_text()
     require("all: sqlite libpq freetype\n" in schedule, "start the independent libraries together")
     for library in ("sqlite", "libpq", "freetype"):
@@ -1812,11 +1815,13 @@ def check_msan_compiler(workflow):
             "prefer the same example shard and fall back to another shard with the same toolchain")
     require(field(example_save, "if", 8)
             == "${{ startsWith(matrix.shard, 'examples-') && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}"
+            and field(example_save, "timeout-minutes", 8) == "2"
+            and field(example_save, "continue-on-error", 8) == "true"
             and field(example_save, "uses", 8) == "actions/cache/save@v6"
             and field(example_save, "path", 10) == "*msan_native_object_path"
             and field(example_save, "key", 10) == "*msan_example_object_key"
             and consumers.index(example_restore) < consumers.index(example_step) < consumers.index(example_save),
-            "save updated native example objects after successful builds")
+            "give the optional native object upload two minutes after successful example builds")
     require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64",
             "publish the MSan compiler under the path selector's discovery name")
     download = next(step for step in steps if "uses: actions/download-artifact@v8" in step)
