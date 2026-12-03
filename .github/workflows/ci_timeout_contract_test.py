@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check that CI scheduling changes retain every suite and all shard indices."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import itertools
 import os
@@ -859,7 +860,6 @@ def check_msan_apt_cache(workflow):
             and field(install, "run", 8) == "bash .github/actions/cache-msan-apt/install.sh"
             and field(install, "PACKAGES", 10) == "${{ steps.msan_apt.outputs.packages }}"
             and field(install, "CACHE_KEY", 10) == cache_key
-            and field(install, "WARM_DIRECTORY", 10) == "${{ steps.msan_apt.outputs.warm-directory }}"
             and field(install, "NEEDRESTART_SUSPEND", 10) == "${{ steps.msan_apt.outputs.needrestart-suspend }}",
             "verify and install the planned packages even if the cache restore fails")
     require(field(library, "SAVE_MSAN_APT_CACHE", 6) == "'true'"
@@ -873,13 +873,25 @@ def check_msan_apt_cache(workflow):
             and field(save, "uses", 8) == "actions/cache/save@v6"
             and field(save, "path", 10) == cache_path and field(save, "key", 10) == cache_key,
             "allow each library shard and one shard per shared compiler or example profile to save its cache")
-    require(all(f"        id: msan_apt\n        {planner}\n" in lane for lane in (library, compiler))
+    compiler_steps = re.split(r"^      - ", compiler, flags=re.M)[1:]
+    compiler_plan = next(step for step in compiler_steps
+                         if step.startswith("name: Plan MemorySanitizer dependencies\n"))
+    warm = script_step(compiler, "printf 'WARM_DIRECTORY=%s\\n' \"$directory\" >> \"$GITHUB_ENV\"")
+    require(f"        id: msan_apt\n        {planner}\n" in library
+            and field(compiler_plan, "id", 8) == "msan_apt" and planner in compiler_plan
+            and field(compiler_plan, "background", 8) == "true"
             and library.index(planner) < library.index(restore) < library.index(install) < library.index(save)
             < library.index("name: Identify the MemorySanitizer library toolchain")
-            and compiler.index(planner) < compiler.index("      - *restore_msan_apt\n")
+            and compiler.index(compiler_plan) < compiler.index("wait: msan_compiler_download\n")
+            < compiler.index("name: Install V with MemorySanitizer and bundled TCC") < compiler.index(warm)
+            < compiler.index("wait: msan_apt\n") < compiler.index("      - *restore_msan_apt\n")
             < compiler.index("      - *install_msan_apt\n") < compiler.index("      - *save_msan_apt\n")
             < compiler.index("name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)"),
-            "plan, restore, install and save the same APT caches before preparing or running tests")
+            "begin planning packages during the compiler download and wait before using the plan")
+    require(field(warm, "continue-on-error", 8) == "true" and field(warm, "shell", 8) == "bash"
+            and field(warm, "WARM_TEST_TOOL", 10)
+            == "${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}",
+            "prepare each shard's tool once V is installed, even if package planning is still running")
     restore_order = ("restore-keys: |\n"
                      "            ${{ steps.msan_apt.outputs.legacy-key }}\n"
                      "            ${{ steps.msan_apt.outputs.profile-prefix }}\n"
@@ -897,6 +909,7 @@ def check_msan_apt_cache(workflow):
             "skip the post-install service scan only in compiler and example jobs")
 
     plan_command = ["bash", "-c", textwrap.dedent(action.split("      run: |\n", 1)[1])]
+    warm_command = ["bash", "-e", "-o", "pipefail", "-c", textwrap.dedent(warm.split("        run: |\n", 1)[1])]
     install_command = ["bash", str(action_dir / "install.sh")]
 
     with tempfile.TemporaryDirectory(prefix="msan apt ") as temp:
@@ -935,7 +948,8 @@ printf '%s\\n' "$@" > prefetch
         sleep.write_text("#!/bin/sh\nexit 0\n")
         sleep.chmod(0o755)
         env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_ACTION_PATH=str(action_dir),
-                   PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}", WARM_DIRECTORY="", NEEDRESTART_SUSPEND="")
+                   PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}", NEEDRESTART_SUSPEND="")
+        env.pop("WARM_DIRECTORY", None)
         run = subprocess.run(install_command, cwd=root,
                              env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                              capture_output=True, text=True)
@@ -1201,8 +1215,7 @@ printf 'expected package' > "$5"
         def resolve(packages, package_sha, expected_status=0, **overrides):
             output.write_text("")
             plan_env = dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
-                            RUNNER_ARCH="X64", PLAN_VALGRIND="false", WARM_TEST_TOOL="",
-                            APT_REFRESH_DIRECTORY="")
+                            RUNNER_ARCH="X64", PLAN_VALGRIND="false", APT_REFRESH_DIRECTORY="")
             plan_env.update(overrides)
             run = subprocess.run(
                 plan_command, cwd=root,
@@ -1313,19 +1326,31 @@ printf 'expected package' > "$9"
 touch warm-prefetch-overlapped
 ''')
         sudo.write_text('#!/bin/sh\ntest -f warm-finished\n')
+        actions = root / ".github/actions"
+        actions.mkdir()
+        (actions / "cache-msan-apt").symlink_to(action_dir, target_is_directory=True)
+        warm_output = root / "environment"
         for tool, selection in (("test-self", "empty"), ("build-examples", "empty"),
                                 ("test-self", "failed")):
             for marker in (*overlap_markers, "warm-finished", "warm-prefetch-overlapped"):
                 (root / marker).unlink(missing_ok=True)
             (archives / good).unlink(missing_ok=True)
-            result = resolve("bison postgresql", digest, WARM_TEST_TOOL=tool, PLAN=selection,
-                             SANITIZER_GITHUB_JOB="sanitize-memory-clang")
-            warm_directory = result.pop("warm-directory")
+            warm_output.write_text("")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(resolve, "bison postgresql", digest)
+                subprocess.run(
+                    warm_command, cwd=root, capture_output=True, check=True, timeout=5,
+                    env=dict(env, GITHUB_ENV=str(warm_output), WARM_TEST_TOOL=tool, PLAN=selection,
+                             PLAN_VALGRIND="false", SANITIZER_GITHUB_JOB="sanitize-memory-clang"),
+                )
+                result = pending.result(timeout=10)
+            warm_env = dict(line.split("=", 1) for line in warm_output.read_text().splitlines())
             require(result == plan and not (root / "warm-finished").exists(),
                     f"resolve the normal packages before {tool} is ready")
             install = subprocess.run(
                 install_command, cwd=root,
-                env=dict(parallel_env, WARM_DIRECTORY=warm_directory), capture_output=True, text=True, timeout=10,
+                env=dict(parallel_env, WARM_DIRECTORY=warm_env["WARM_DIRECTORY"]),
+                capture_output=True, text=True, timeout=10,
             )
             require(install.returncode == 0 and (root / "warm-prefetch-overlapped").is_file()
                     and (root / "warm-finished").is_file()
@@ -1945,9 +1970,6 @@ def check_msan_compiler(workflow):
                       "format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}")
     require(shard_packages in consumers and "${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}" not in consumers,
             "install libpq, FreeType and ALSA for examples and the SQLite CLI for compiler ORM tests")
-    require(field(consumers, "warm-test-tool", 10)
-            == "${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}",
-            "prepare each shard's test tool during APT index refresh")
     library_tests = job(workflow, "sanitize-linux")
     require("$SANITIZER_BASE_PACKAGES libpq-dev sqlite3" in library_tests
             and "${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3" in library_tests
@@ -2047,9 +2069,10 @@ def check_msan_compiler(workflow):
     wait = "wait: msan_compiler_download"
     require(consumers.index(download) < consumers.index("uses: actions/checkout@v7")
             < consumers.index("name: Start refreshing MemorySanitizer APT lists")
-            < consumers.index(wait) < consumers.index(verify)
+            < consumers.index(dependency) < consumers.index(wait) < consumers.index(verify)
             < consumers.index(unpack) < consumers.index(register_path)
-            < consumers.index(dependency) < min(consumers.index(tests), consumers.index(examples)),
+            < consumers.index("name: Start preparing the MemorySanitizer test tool")
+            < min(consumers.index(tests), consumers.index(examples)),
             "install the verified compiler and TCC before using V")
     require("uses: ./.github/actions/setup-v" not in consumers,
             "the MSan compiler consumers use a single compiler artifact")

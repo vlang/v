@@ -8,10 +8,6 @@ inputs:
     description: Add Valgrind if this test shard selects its tests
     required: false
     default: 'false'
-  warm-test-tool:
-    description: Prepare test-self or build-examples while planning and downloading dependencies
-    required: false
-    default: ''
   refresh-directory:
     description: Directory reported by the early APT refresh step
     required: false
@@ -36,9 +32,6 @@ outputs:
   packages:
     description: Packages to install, including Valgrind when selected
     value: ${{ format('{0} {1}', inputs.packages, steps.plan.outputs.valgrind-package) }}
-  warm-directory:
-    description: Directory for the optional test tool preparation
-    value: ${{ steps.plan.outputs.warm-directory }}
   needrestart-suspend:
     description: Set when the install should skip the service scan
     value: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}
@@ -52,7 +45,6 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
         PLAN_VALGRIND: ${{ inputs.plan-valgrind }}
-        WARM_TEST_TOOL: ${{ inputs.warm-test-tool }}
         APT_REFRESH_DIRECTORY: ${{ inputs.refresh-directory }}
       run: |
         set -euo pipefail
@@ -69,13 +61,6 @@ runs:
               && [ -f "$plan" ] && [ ! -s "$plan" ]
           ) &
           tool_pid=$!
-        elif [ -n "$WARM_TEST_TOOL" ]; then
-          if warm_directory=$(bash "$GITHUB_ACTION_PATH/background_task.sh" --start \
-            bash "$GITHUB_ACTION_PATH/warm_test_tool.sh" "$WARM_TEST_TOOL"); then
-            printf 'warm-directory=%s\n' "$warm_directory" >> "$GITHUB_OUTPUT"
-          else
-            echo 'The test step will prepare its tool'
-          fi
         fi
         apt_status=0
         # Fetch the indexes APT needs to resolve dependencies and verify package hashes.

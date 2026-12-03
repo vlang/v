@@ -186,7 +186,6 @@ jobs:
         env:
           CACHE_KEY: ${{ steps.msan_apt.outputs.key }}
           PACKAGES: ${{ steps.msan_apt.outputs.packages }}
-          WARM_DIRECTORY: ${{ steps.msan_apt.outputs.warm-directory }}
           NEEDRESTART_SUSPEND: ${{ steps.msan_apt.outputs.needrestart-suspend }}
         run: bash .github/actions/cache-msan-apt/install.sh
       - &save_msan_apt
@@ -878,6 +877,18 @@ jobs:
         id: msan_apt_refresh
         continue-on-error: true
         run: bash .github/actions/cache-msan-apt/refresh_lists.sh --start
+      - name: Plan MemorySanitizer dependencies
+        # Compiler tests need OpenGL, X11 and the SQLite CLI. Examples also use FreeType and ALSA.
+        id: msan_apt
+        background: true
+        uses: ./.github/actions/cache-msan-apt
+        with:
+          refresh-directory: ${{ steps.msan_apt_refresh.outputs.directory }}
+          skip-service-scan: 'true'
+          packages: >-
+            ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
+            ${{ env.MSAN_CLANG_PACKAGES }}
+            ${{ startsWith(matrix.shard, 'examples-') && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
       - name: Wait for the MemorySanitizer compiler download
         wait: msan_compiler_download
       - name: Install V with MemorySanitizer and bundled TCC
@@ -894,18 +905,17 @@ jobs:
           for matcher in .github/problem-matchers/*.json; do
             echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"
           done
-      - name: Plan MemorySanitizer dependencies
-        # Compiler tests need OpenGL, X11 and the SQLite CLI. Examples also use FreeType and ALSA.
-        id: msan_apt
-        uses: ./.github/actions/cache-msan-apt
-        with:
-          refresh-directory: ${{ steps.msan_apt_refresh.outputs.directory }}
-          skip-service-scan: 'true'
-          warm-test-tool: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
-          packages: >-
-            ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
-            ${{ env.MSAN_CLANG_PACKAGES }}
-            ${{ startsWith(matrix.shard, 'examples-') && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
+      - name: Start preparing the MemorySanitizer test tool
+        continue-on-error: true
+        shell: bash
+        env:
+          WARM_TEST_TOOL: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
+        run: |
+          helper=.github/actions/cache-msan-apt
+          directory=$(bash "$helper/background_task.sh" --start bash "$helper/warm_test_tool.sh" "$WARM_TEST_TOOL")
+          printf 'WARM_DIRECTORY=%s\n' "$directory" >> "$GITHUB_ENV"
+      - name: Wait for the MemorySanitizer package plan
+        wait: msan_apt
       - *restore_msan_apt
       - *install_msan_apt
       - *save_msan_apt

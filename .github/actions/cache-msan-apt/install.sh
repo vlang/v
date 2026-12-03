@@ -22,7 +22,7 @@ if [ -n "$CACHE_KEY" ]; then
     fi
   fi
 fi
-if [ -n "$WARM_DIRECTORY" ]; then
+if [ -n "${WARM_DIRECTORY:-}" ]; then
   # Wait before dpkg can replace headers or libraries used by the compiler.
   bash "$action_dir/background_task.sh" --wait "$WARM_DIRECTORY"
   if [ ! -s "$WARM_DIRECTORY/status" ] || [ "$(cat "$WARM_DIRECTORY/status")" != 0 ]; then
