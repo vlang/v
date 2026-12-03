@@ -41,6 +41,9 @@ pub fn (tc &TypeChecker) has_nosuspend_contracts() bool {
 // check_nosuspend_contracts checks every annotated V function and its reachable
 // callees. Suspension points cover `spawn`, channel operations, `select`,
 // `lock`, and known blocking calls. Unknown operations fail conservatively.
+// Overloaded operators and string interpolation lower to calls only during a
+// build, so the scan resolves those implicit callees itself to keep `-check`
+// (which never runs the transformer) in agreement with builds.
 pub fn (mut tc TypeChecker) check_nosuspend_contracts(lowered bool, unsupported_modes string) {
 	if !tc.has_nosuspend_contracts() {
 		return
@@ -550,6 +553,8 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 	mut reason := ''
 	match node.kind {
 		.spawn_expr { reason = '`spawn` may suspend' }
+		.asm_stmt { reason = 'inline assembly may suspend' }
+		.debugger_stmt { reason = 'interactive debugger statement may suspend' }
 		.lock_expr { reason = '`lock` may suspend' }
 		.select_stmt { reason = '`select` may suspend' }
 		.sql_expr { reason = 'SQL query may suspend on IO' }
@@ -571,7 +576,19 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 		.infix {
 			if node.op == .arrow {
 				reason = 'channel send may suspend'
+			} else {
+				// The check-only tree never runs the transformer, so an
+				// overloaded `a + b` is still an `.infix` node while a build
+				// lowers it to a call. Resolve the operator method here so
+				// both modes follow the same callee.
+				s.walk_infix_operator(id, *node, decl, chain, anchor, bindings)
 			}
+		}
+		.string_interp {
+			// Like overloaded operators, interpolation still holds the
+			// unexpanded `.string_interp` node in check mode while a build
+			// lowers each part to explicit `str` calls.
+			s.walk_string_interp(id, decl, chain, anchor, bindings)
 		}
 		.call {
 			name := s.tc.resolved_call_name(id) or { s.tc.call_display_name(*node) }
@@ -622,26 +639,10 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 				return
 			} else if nosuspend_blocking_call(name, display) {
 				reason = 'call to `${name}` may suspend'
-			} else if target := s.function(name, decl.module) {
-				target_node := s.tc.a.node(target.id)
-				if nosuspend_foreign(*target_node) {
-					if !s.tc.declaration_has_attribute(target.id, 'nosuspend') {
-						reason = 'C function `${target.name}` has no @[nosuspend] contract'
-					}
-				} else {
-					// Interface declarations have no body to verify.
-					if target_node.kind == .empty {
-						reason = 'call to `${name}` has no analyzable function body'
-					} else {
-						mut next_chain := chain.clone()
-						next_chain << target.name
-						first_call := if s.tc.valid_node_id(anchor) { anchor } else { id }
-						s.walk_function(target, next_chain, first_call)
-					}
-				}
 			} else {
-				// Unresolvable targets include interface dispatch and missing bodies.
-				reason = 'call to `${name}` has no analyzable function body or C contract'
+				if target_reason := s.follow_nosuspend_call(name, decl, chain, anchor, id) {
+					reason = target_reason
+				}
 			}
 		}
 		else {}
@@ -656,4 +657,291 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, mut bindings, false)
 		}
 	}
+}
+
+// follow_nosuspend_call walks a resolved callee for suspension effects. It
+// returns a reason when the callee itself must be reported, and none after
+// following the callee (nested reports are recorded during that walk).
+fn (mut s NoSuspendScan) follow_nosuspend_call(name string, decl NoSuspendFunction, chain []string, anchor flat.NodeId, at flat.NodeId) ?string {
+	target := s.function(name, decl.module) or {
+		// Unresolvable targets include interface dispatch and missing bodies.
+		return 'call to `${name}` has no analyzable function body or C contract'
+	}
+	target_node := s.tc.a.node(target.id)
+	if nosuspend_foreign(*target_node) {
+		if !s.tc.declaration_has_attribute(target.id, 'nosuspend') {
+			return 'C function `${target.name}` has no @[nosuspend] contract'
+		}
+		return none
+	}
+	// Interface declarations have no body to verify.
+	if target_node.kind == .empty {
+		return 'call to `${name}` has no analyzable function body'
+	}
+	mut next_chain := chain.clone()
+	next_chain << target.name
+	first_call := if s.tc.valid_node_id(anchor) { anchor } else { at }
+	s.walk_function(target, next_chain, first_call)
+	return none
+}
+
+// nosuspend_infix_operator_symbol maps an overloadable operator to its method
+// name, matching the transformer's struct_operator_symbol.
+fn nosuspend_infix_operator_symbol(op flat.Op) ?string {
+	match op {
+		.plus {
+			return '+'
+		}
+		.minus {
+			return '-'
+		}
+		.mul {
+			return '*'
+		}
+		.power {
+			return '**'
+		}
+		.div {
+			return '/'
+		}
+		.mod {
+			return '%'
+		}
+		.eq {
+			return '=='
+		}
+		.ne {
+			return '!='
+		}
+		.lt {
+			return '<'
+		}
+		.gt {
+			return '>'
+		}
+		.le {
+			return '<='
+		}
+		.ge {
+			return '>='
+		}
+		else {
+			return none
+		}
+	}
+}
+
+// walk_infix_operator follows the user-defined operator method backing an
+// infix expression. The check-only tree never runs the transformer, so an
+// overloaded `a + b` is still an `.infix` node while a build lowers it to a
+// call that the lowered scan follows. Resolving the method here keeps both
+// modes in agreement.
+fn (mut s NoSuspendScan) walk_infix_operator(id flat.NodeId, node flat.Node, decl NoSuspendFunction, chain []string, anchor flat.NodeId, bindings map[string]u32) {
+	if node.op == .arrow || node.children_count < 2 {
+		return
+	}
+	if node.op in [.plus, .eq, .ne, .lt, .gt, .le, .ge]
+		&& s.nosuspend_infix_lowes_to_string_call(node, bindings) {
+		// String concatenation, comparison, and ordering lower to builtin
+		// `string__plus`/`string__eq`/comparison calls that have no
+		// analyzable body (a literal `+` is folded instead and needs no
+		// call), so the lowered scan always rejects them.
+		s.report(id, chain, anchor, 'string operation may suspend')
+	}
+	if nosuspend_infix_operator_symbol(node.op) == none {
+		return
+	}
+	lhs := s.tc.a.child(node, 0)
+	lhs_sid := s.type_name(lhs, bindings)
+	mut typ := s.tc.parse_type(lhs_sid)
+	if lhs_sid == 0 || lhs_sid == flat.source_type_unknown {
+		typ = s.tc.resolve_type(lhs)
+	}
+	if typ.source_type_id() == 0 || typ.source_type_id() == flat.source_type_unknown {
+		return
+	}
+	if !s.tc.comparison_calls_operator_method(typ, node.op) {
+		return
+	}
+	mut seen := map[u32]bool{}
+	s.walk_operator_overloads(typ, node.op, decl, chain, anchor, id, mut seen)
+}
+
+// nosuspend_infix_lowes_to_string_call reports whether an infix expression
+// lowers to a builtin string helper call. It mirrors the transformer's string
+// operator handling: with a string on either side the operation becomes a
+// `string__plus`, `string__eq`, or comparison call, except a `+` of two string
+// literals, which is folded into a single literal and needs no call.
+fn (s &NoSuspendScan) nosuspend_infix_lowes_to_string_call(node flat.Node, bindings map[string]u32) bool {
+	if node.op == .plus && node.children_count >= 2
+		&& s.tc.a.child_node(node, 0).kind == .string_literal
+		&& s.tc.a.child_node(node, 1).kind == .string_literal {
+		return false
+	}
+	for i in 0 .. 2 {
+		if i >= int(node.children_count) {
+			break
+		}
+		sid := s.type_name(s.tc.a.child(node, i), bindings)
+		mut clean := sid
+		if clean == 0 || clean == flat.source_type_unknown {
+			clean = s.tc.resolve_type(s.tc.a.child(node, i)).source_type_id()
+		}
+		if clean == 0 || clean == flat.source_type_unknown {
+			continue
+		}
+		if unalias_type(s.tc.parse_type(clean)) is String {
+			return true
+		}
+	}
+	return false
+}
+
+// walk_operator_overloads walks every user-defined operator method that an
+// infix operation on `typ` can invoke. It mirrors the checker's overload
+// predicate: a direct method on the type itself, or (for `==`/`!=`) the
+// element, field, and variant overloads a structural comparison expands to.
+fn (mut s NoSuspendScan) walk_operator_overloads(typ Type, op flat.Op, decl NoSuspendFunction, chain []string, anchor flat.NodeId, at flat.NodeId, mut seen map[u32]bool) {
+	// `!=` lowers to `==`, and `>`, `>=`, `<=` all lower to the type's `<`
+	// method (reversed or negated); normalize to the underlying operator so
+	// the overload is found however the comparison is spelled.
+	sem_op := match op {
+		.ne { flat.Op.eq }
+		.gt, .ge, .le { flat.Op.lt }
+		else { op }
+	}
+	raw := unalias_type(unwrap_pointer(typ))
+	key := raw.source_type_id()
+	// `seen` holds every type visited, not just the current path, matching the
+	// checker's predicate: the question is whether any reachable type overloads
+	// the operator, and a type explored once answers it.
+	if seen[key] {
+		return
+	}
+	seen[key] = true
+	if raw is Struct || raw is Alias {
+		if s.tc.type_has_infix_operator_method(raw, sem_op) {
+			lookup := match op {
+				.ne { '==' }
+				.gt, .ge, .le { '<' }
+				else { nosuspend_infix_operator_symbol(op) or { '' } }
+			}
+			mut resolved := false
+			if lookup != '' {
+				if info := s.tc.c_struct_infix_operator_call_info(op, typ) {
+					if reason := s.follow_nosuspend_call(info.name, decl, chain,
+						anchor, at)
+					{
+						s.report(at, chain, anchor, reason)
+					}
+					return
+				}
+				recv := resolve_type_name_for_method(raw)
+				if recv != 0 {
+					if method_key := s.tc.concrete_method_signature_key(recv, lookup) {
+						if reason := s.follow_nosuspend_call(method_key, decl, chain,
+							anchor, at)
+						{
+							s.report(at, chain, anchor, reason)
+						}
+						resolved = true
+					}
+				}
+			}
+			if !resolved {
+				s.report(at, chain, anchor, 'operator `${lookup}` on this type may suspend')
+			}
+			return
+		}
+	}
+	if sem_op != .eq {
+		return
+	}
+	match raw {
+		Alias {
+			s.walk_operator_overloads(raw.base_type, op, decl, chain, anchor, at, mut seen)
+		}
+		Array, ArrayFixed {
+			s.walk_operator_overloads(raw.elem_type, op, decl, chain, anchor, at, mut seen)
+		}
+		Map {
+			s.walk_operator_overloads(raw.key_type, op, decl, chain, anchor, at, mut seen)
+			s.walk_operator_overloads(raw.value_type, op, decl, chain, anchor, at, mut seen)
+		}
+		OptionType, ResultType {
+			s.walk_operator_overloads(raw.base_type, op, decl, chain, anchor, at, mut seen)
+		}
+		Struct {
+			for field in s.tc.struct_fields_for_type(raw.source_type_id()) {
+				s.walk_operator_overloads(field.typ, op, decl, chain, anchor, at, mut seen)
+			}
+		}
+		Interface {
+			for impl_name_source_id in s.tc.interface_impl_names(raw.source_type_id()) {
+				s.walk_operator_overloads(s.tc.parse_type(impl_name_source_id), op, decl,
+					chain, anchor, at, mut seen)
+			}
+		}
+		SumType {
+			base := s.tc.sum_base_name(raw.source_type_id())
+			for variant_source_id in s.tc.sum_types.type_ids(base) or { []u32{} } {
+				variant_type := s.tc.parse_type(s.tc.concrete_sum_variant_name(raw.source_type_id(),
+					variant_source_id))
+				s.walk_operator_overloads(variant_type, op, decl, chain, anchor, at, mut seen)
+			}
+		}
+		String {
+			// A structural comparison reaching a string expands to a builtin
+			// `string__eq` call, which the lowered scan cannot resolve.
+			s.report(at, chain, anchor, 'string comparison may suspend')
+		}
+		else {}
+	}
+}
+
+// walk_string_interp resolves the `str` conversions a string interpolation
+// performs. The check-only tree still holds the unexpanded `.string_interp`
+// node while a build lowers each part to explicit conversions; mirroring that
+// lowering here keeps both modes in agreement: an interpolation that lowers
+// to no calls (a single part of exactly `string` type, or nothing at all) is
+// accepted, a part with a custom `str` method follows that method, and every
+// other shape lowers to builtin conversion or join calls that the lowered
+// scan rejects, so it is rejected here as well.
+fn (mut s NoSuspendScan) walk_string_interp(id flat.NodeId, decl NoSuspendFunction, chain []string, anchor flat.NodeId, bindings map[string]u32) {
+	node := s.tc.a.node(id)
+	if node.children_count == 0 {
+		return
+	}
+	if node.children_count == 1 {
+		part := s.tc.a.child(node, 0)
+		part_node := s.tc.a.child_node(node, 0)
+		if part_node.kind != .directive {
+			sid := s.type_name(part, bindings)
+			mut clean := sid
+			if clean == 0 || clean == flat.source_type_unknown {
+				clean = s.tc.resolve_type(part).source_type_id()
+			}
+			if clean == flat.source_type_string {
+				return
+			}
+			if clean != 0 && clean != flat.source_type_unknown {
+				typ := s.tc.parse_type(clean)
+				raw := unalias_type(unwrap_pointer(typ))
+				if s.tc.array_accessor_type_has_custom_str_method(raw) {
+					recv := resolve_type_name_for_method(raw)
+					if recv != 0 {
+						if method_key := s.tc.concrete_method_signature_key(recv, 'str') {
+							if reason := s.follow_nosuspend_call(method_key, decl, chain,
+								anchor, part)
+							{
+								s.report(part, chain, anchor, reason)
+							}
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+	s.report(id, chain, anchor, 'string interpolation may suspend')
 }

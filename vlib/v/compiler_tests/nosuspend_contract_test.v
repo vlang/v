@@ -201,6 +201,56 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			accepted: true
 			source:   'fn pair() (int, int) { return 1, 2 }\n@[nosuspend]\nfn handler() int { a, b := pair()\nreturn a + b }\nfn main() { assert handler() == 3 }\n'
 		},
+		NosuspendCase{
+			name:     'inline_asm'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler() { unsafe { asm amd64 { nop } } }\nfn main() { handler() }\n'
+		},
+		NosuspendCase{
+			name:     'debugger_stmt'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler() int { $dbg;\nreturn 1 }\nfn main() { _ = handler() }\n'
+		},
+		NosuspendCase{
+			name:     'overloaded_operator_blocking'
+			accepted: false
+			source:   'import time\nstruct Tick { n int }\nfn (a Tick) + (b Tick) Tick { time.sleep(1)\nreturn Tick{a.n + b.n} }\n@[nosuspend]\nfn handler(a Tick, b Tick) Tick { return a + b }\nfn main() { _ = handler(Tick{1}, Tick{2}) }\n'
+		},
+		NosuspendCase{
+			name:     'overloaded_operator_pure'
+			accepted: true
+			source:   'struct Pair { x int y int }\nfn (a Pair) + (b Pair) Pair { return Pair{a.x + b.x, a.y + b.y} }\n@[nosuspend]\nfn handler(a Pair, b Pair) Pair { return a + b }\nfn main() { assert handler(Pair{1, 2}, Pair{3, 4}) == Pair{4, 6} }\n'
+		},
+		NosuspendCase{
+			name:     'interp_blocking_str'
+			accepted: false
+			source:   'import time\nstruct Slow { s string }\nfn (s Slow) str() string { time.sleep(1)\nreturn s.s }\n@[nosuspend]\nfn handler(s Slow) string { return "\${s}" }\nfn main() { println(handler(Slow{"x"})) }\n'
+		},
+		NosuspendCase{
+			name:     'interp_pure_str'
+			accepted: true
+			source:   'struct Fast { s string }\nfn (f Fast) str() string { return f.s }\n@[nosuspend]\nfn handler(f Fast) string { return "\${f}" }\nfn main() { assert handler(Fast{"x"}) == "x" }\n'
+		},
+		NosuspendCase{
+			name:     'interp_multi'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler(a string, b string) string { return "\${a}\${b}" }\nfn main() { assert handler("a", "b") == "ab" }\n'
+		},
+		NosuspendCase{
+			name:     'string_plus'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler(a string, b string) string { return a + b }\nfn main() { assert handler("a", "b") == "ab" }\n'
+		},
+		NosuspendCase{
+			name:     'string_plus_folded'
+			accepted: true
+			source:   '@[nosuspend]\nfn handler() string { return "a" + "b" }\nfn main() { assert handler() == "ab" }\n'
+		},
+		NosuspendCase{
+			name:     'string_eq'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler(a string, b string) bool { return a == b }\nfn main() { assert handler("a", "a") }\n'
+		},
 	]
 	// The standalone FastC parser must reject contracts it cannot check.
 	fastc_source := os.join_path(root, 'fastc.v')

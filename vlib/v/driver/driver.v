@@ -14019,6 +14019,10 @@ pub fn run(args []string) {
 					_, _ = transform.monomorphize_with_used_checked_config(mut a, &pre_tc, check_used_fns, false)
 				}
 			}
+			// The check-only tree is never lowered, but both contract scanners
+			// resolve the calls a lowering would introduce (overloaded
+			// operators, string interpolation) themselves, so this scan
+			// agrees with the lowered one a build runs.
 			pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 			pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
 			if pre_tc.errors.len > 0 {
