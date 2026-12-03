@@ -476,8 +476,9 @@ cache while fetching and probing TCC. It uses the cached compiler only if the se
 matches the looked-up revision. The cache key also includes the V source, VC revision, build
 options, and installed toolchain. On a cache miss, the producer starts fetching `vc/v.c` before
 waiting for TCC. It also fetches the snapshot after a restored compiler fails validation. The
-checkout starts with a shallow partial clone. If Git has the commit but cannot fetch its Linux
-snapshot, the producer downloads only that file from the raw endpoint and verifies its Git blob.
+checkout starts with a shallow partial clone and gives the initial Git download of the Linux
+snapshot 30 seconds. If Git has the commit but the file fetch fails or times out, the producer
+downloads only that file from the raw endpoint and verifies its Git blob.
 The full shallow checkout and normal checkout are still available if that recovery fails.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.

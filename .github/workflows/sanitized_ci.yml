@@ -698,7 +698,8 @@ jobs:
           }
 
           if git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
-            { git -C "$snapshot" checkout --quiet HEAD -- v.c || fetch_snapshot_file; }; then
+            { timeout --kill-after=5s 30s git -C "$snapshot" checkout --quiet HEAD -- v.c ||
+              fetch_snapshot_file; }; then
             mv -- "$snapshot" vc
           else
             git clone --quiet --depth=1 --single-branch "$repository" vc ||

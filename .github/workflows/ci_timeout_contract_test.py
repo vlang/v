@@ -1641,6 +1641,16 @@ if [ "$1" = -C ] && [ "$3" = checkout ] && [ "$VC_MODE" != git ]; then
 fi
 exec "$GIT_BIN" "$@"
 ''')
+        (commands / "timeout").write_text('''#!/bin/sh
+set -eu
+test "$1 $2 $3" = "--kill-after=5s 30s git"
+touch timed-checkout
+if [ "$VC_MODE" = deadline ]; then
+  exit 124
+fi
+shift 2
+exec "$@"
+''')
         (commands / "curl").write_text(r'''#!/bin/bash
 set -eu
 test "${!#}" = "https://raw.githubusercontent.com/vlang/vc/$VC_REVISION/v.c"
@@ -1657,7 +1667,7 @@ fi
 ''')
         for tool in commands.iterdir():
             tool.chmod(0o755)
-        for mode in ("git", "raw", "corrupt", "unavailable"):
+        for mode in ("git", "raw", "deadline", "corrupt", "unavailable"):
             workspace = root / mode
             workspace.mkdir()
             output = workspace / "output"
@@ -1667,6 +1677,7 @@ fi
                                     capture_output=True, text=True, check=True)
             require(output.read_text() == f"revision={revision}\n"
                     and (workspace / "vc/v.c").read_bytes() == contents
+                    and (workspace / "timed-checkout").exists()
                     and (workspace / "raw-requested").exists() == (mode != "git")
                     and (workspace / "vc/v_win.c").exists() == (mode in ("corrupt", "unavailable"))
                     and ("does not match the VC commit" in result.stderr) == (mode == "corrupt"),
@@ -1737,7 +1748,8 @@ def check_msan_bootstrap_cache(producer):
             and field(checkout, "GIT_HTTP_LOW_SPEED_LIMIT", 10) == "'1'"
             and field(checkout, "GIT_HTTP_LOW_SPEED_TIME", 10) == "'15'"
             and checkout.index(partial_clone) < checkout.index(
-                'git -C "$snapshot" checkout --quiet HEAD -- v.c || fetch_snapshot_file')
+                'timeout --kill-after=5s 30s git -C "$snapshot" checkout --quiet HEAD -- v.c')
+            < checkout.index('fetch_snapshot_file; }; then')
             < checkout.index('mv -- "$snapshot" vc')
             < checkout.index('git clone --quiet --depth=1 --single-branch "$repository" vc ||')
             < checkout.index("VFLAGS= make -j4 CC=clang latest_vc")
