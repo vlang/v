@@ -6,9 +6,9 @@ import encoding.vorbis
 // stb_vorbis decoder from vlib/encoding/vorbis. Only 16-bit PCM is produced.
 pub fn load_ogg(path string) !Buffer {
 	song := vorbis.decode_file(path) or { return error('audio: cannot decode ogg "${path}": ${err}') }
-	mut samples := []i16{len: song.sample_len}
+	mut samples := []i16{len: int(song.sample_len) * int(song.channels)}
 	unsafe {
-		for i in 0 .. song.sample_len {
+		for i in 0 .. (int(song.sample_len) * int(song.channels)) {
 			samples[i] = song.data[i]
 		}
 		song.free()
@@ -24,9 +24,9 @@ pub fn decode_ogg_memory(data []u8) !Buffer {
 	song := vorbis.decode_memory(data.data, i32(data.len)) or {
 		return error('audio: cannot decode ogg memory: ${err}')
 	}
-	mut samples := []i16{len: song.sample_len}
+	mut samples := []i16{len: int(song.sample_len) * int(song.channels)}
 	unsafe {
-		for i in 0 .. song.sample_len {
+		for i in 0 .. (int(song.sample_len) * int(song.channels)) {
 			samples[i] = song.data[i]
 		}
 		song.free()
