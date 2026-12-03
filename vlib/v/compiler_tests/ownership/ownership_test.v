@@ -464,7 +464,7 @@ fn main() {
 }
 
 fn test_ownership_reassigned_reference_releases_old_borrow() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	ok := run_ownership_check(v3_bin, 'reassign_ref_releases_borrow', "
 fn main() {
 	mut s := 's'.to_owned()
@@ -561,7 +561,7 @@ fn main() {
 }
 
 fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	// NLL-lite (see #32455): `s` is never read after `s.run()`, so its loan on
 	// `conn` is dead and the reassignment below must be accepted.
 	ok := run_autofree_check(v3_bin, 'dead_borrow_reassign', "
@@ -635,7 +635,7 @@ fn main() {
 // test_ownership_dead_borrower_in_branch extends NLL-lite to writes inside a
 // branch: a borrower read only before the branch is dead at the write.
 fn test_ownership_dead_borrower_in_branch() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	ok := run_ownership_check(v3_bin, 'dead_borrow_branch', "
 struct Conn {
 mut:
@@ -711,7 +711,7 @@ fn main() {
 // test_ownership_dead_borrower_releases_borrow_on_move extends NLL-lite to
 // move sites: a borrower that is never read after the move must not block it.
 fn test_ownership_dead_borrower_releases_borrow_on_move() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	ok := run_ownership_check(v3_bin, 'dead_borrow_move', "
 struct Conn {
 mut:
@@ -785,7 +785,7 @@ fn main() {
 // hole: releasing one dead loan must not accept the move/reassign while a
 // second loan on the same place is still live.
 fn test_ownership_dead_plus_live_borrow_still_rejects() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	fail_move := run_ownership_check(v3_bin, 'dead_plus_live_borrow_move', "
 struct Conn {
 mut:
