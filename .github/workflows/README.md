@@ -456,7 +456,9 @@ Each shard reuses native C objects from earlier successful runs with the same to
 recomputes object keys from the current inputs before reuse. Dependency manifests stay local,
 and the shard saves a new cache entry when a successful test run changes the object list.
 The shards reuse cached libpq, SQLite and FreeType builds when the architecture, runner image,
-Clang version, installed packages and absolute install paths match.
+Clang version, library package fingerprint and absolute install paths match. The native test
+object cache also includes Valgrind and its detached glibc debug symbols. Both caches include
+the glibc runtime and development package versions.
 The job checks each cached library's build recipe and instrumentation. GNU Make rebuilds missing
 or changed libraries with one shared four-worker limit. The job restores source archives on a
 full library cache miss or when a partial cache hit lacks the current libpq recipe. Builders verify

@@ -170,17 +170,26 @@ jobs:
         shell: bash
         run: |
           # The pkg-config files contain absolute install paths.
-          fingerprint=$(
-            {
-              printf '%s\n' "$RUNNER_TEMP" "${ImageOS:-}" "${ImageVersion:-}"
-              clang --version
-              dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort
-              sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh
-            } | sha256sum
+          runner=$(
+            printf '%s\n' "$RUNNER_TEMP" "${ImageOS:-}" "${ImageVersion:-}"
+            clang --version
           )
-          echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
+          packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
+          recipes=$(sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh)
+          fingerprint_toolchain() {
+            printf '%s\n' "$runner" "$1" "$recipes" | sha256sum | cut -d ' ' -f 1
+          }
+          # Valgrind and detached glibc debug symbols are used by one test shard.
+          # The library recipes use neither. Keep libc6 itself in both keys.
+          library_packages=$(awk '!/^(valgrind|libc6-dbg)(:[^=]+)?=/' <<< "$packages")
+          fingerprint=$(fingerprint_toolchain "$packages")
+          library_fingerprint=$(fingerprint_toolchain "$library_packages")
           source_pins=$(sed -n 's/^checksum=//p' .github/workflows/build_msan_{libpq,sqlite,freetype}.sh | sha256sum)
-          echo "source-pins=${source_pins%% *}" >> "$GITHUB_OUTPUT"
+          {
+            echo "fingerprint=$fingerprint"
+            echo "library-fingerprint=$library_fingerprint"
+            echo "source-pins=${source_pins%% *}"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_libraries
@@ -191,8 +200,8 @@ jobs:
             ${{ runner.temp }}/v-msan-libpq
             ${{ runner.temp }}/v-msan-sqlite
             ${{ runner.temp }}/v-msan-freetype
-          key: &msan_library_key msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}
-          restore-keys: msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-
+          key: &msan_library_key msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}
+          restore-keys: msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-
       - name: Check libpq recipe on a partial library cache hit
         if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key != '' && steps.msan_libraries.outputs.cache-hit != 'true' }}
         id: msan_libpq_source

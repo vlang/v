@@ -472,7 +472,7 @@ def check_sanitizer_shards(workflow):
     build_libraries = next(step for step in steps if step.startswith("name: Prepare instrumented MemorySanitizer libraries\n"))
     select = script_step(lane, 'libpq="$RUNNER_TEMP/v-msan-libpq/lib"')
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
-    prefix = "msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-"
+    prefix = "msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-"
     require(field(restore, "restore-keys", 10) == prefix,
             "only restore partial library caches for the same architecture and toolchain")
     cache_key = field(restore, "key", 10)
@@ -481,6 +481,7 @@ def check_sanitizer_shards(workflow):
     identify = next(step for step in steps if step.startswith("name: Identify the MemorySanitizer library toolchain\n"))
     require("sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh" in identify
             and lane.index(identify) < lane.index(restore), "fingerprint the common build and cache helpers")
+    check_msan_library_fingerprints(identify)
     libpq_source = script_step(lane, 'recipe=$(sha256sum .github/workflows/build_msan_libpq.sh)')
     require(field(libpq_source, "if", 8)
             == "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key != '' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
@@ -730,6 +731,46 @@ def check_msan_apt_cache():
         require(plan["key"] == plan["profile-prefix"] + manifest_key
                 and other["legacy-key"] == plan["legacy-key"] == plan["prefix"] + manifest_key,
                 "both exact keys cover each archive filename and its signed hash")
+
+
+def check_msan_library_fingerprints(step):
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan toolchain ") as directory:
+        root = Path(directory)
+        (root / "clang").write_text('#!/bin/sh\nprintf "clang version 18\\nTarget: x86_64-unknown-linux-gnu\\n"\n')
+        (root / "dpkg-query").write_text('#!/bin/sh\nprintf "%s\\n" "$PACKAGES"\n')
+        for tool in ("clang", "dpkg-query"):
+            (root / tool).chmod(0o755)
+        output = root / "output"
+        env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                   RUNNER_TEMP=directory, GITHUB_OUTPUT=str(output),
+                   ImageOS="ubuntu24", ImageVersion="current")
+
+        def fingerprints(packages, **overrides):
+            output.write_text("")
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=ROOT,
+                           env=dict(env, PACKAGES="\n".join(packages), **overrides), check=True)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        packages = ["libc6:amd64=1", "libc6-dev:amd64=1", "libssl-dev:amd64=3"]
+        baseline = fingerprints(packages)
+        recipes = subprocess.check_output(["sha256sum", ".github/workflows/build_msan_libraries.mk",
+                                           ".github/workflows/prepare_msan_libraries.sh"], cwd=ROOT, text=True)
+        original_input = "\n".join([directory, "ubuntu24", "current", "clang version 18",
+                                    "Target: x86_64-unknown-linux-gnu", *sorted(packages), recipes])
+        original_key = hashlib.sha256(original_input.encode()).hexdigest()
+        require(baseline["fingerprint"] == baseline["library-fingerprint"] == original_key,
+                "preserve existing cache keys for the base packages")
+        with_valgrind = fingerprints(packages + ["valgrind=2", "libc6-dbg:amd64=1"])
+        require(with_valgrind["library-fingerprint"] == baseline["library-fingerprint"]
+                and with_valgrind["fingerprint"] != baseline["fingerprint"],
+                "only the library cache can ignore Valgrind and detached glibc debug symbols")
+        for changed in (fingerprints(["libc6:amd64=2", *packages[1:]]),
+                        fingerprints(["libc6-dev:amd64=2", packages[0], packages[2]]),
+                        fingerprints(packages, ImageVersion="updated"),
+                        fingerprints(packages, RUNNER_TEMP=f"{directory}/other")):
+            require(all(changed[key] != baseline[key] for key in ("fingerprint", "library-fingerprint")),
+                    "both caches cover the runner, install path and glibc build inputs")
 
 
 def check_msan_library_reuse(workflow):
