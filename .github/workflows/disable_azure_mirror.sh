@@ -81,6 +81,10 @@ if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ];
     status=0
     # Give the regional mirror a limited attempt when another mirror is available.
     if prefers_regional_mirror; then
+        if [ "$mode" = --try-regional-update ]; then
+            # The refresh helper can retry on another mirror after a transport failure.
+            set -- "$@" -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15
+        fi
         if [ "$remaining" -gt 0 ]; then
             timeout --kill-after=5s "${remaining}s" "$@" || status=$?
         else

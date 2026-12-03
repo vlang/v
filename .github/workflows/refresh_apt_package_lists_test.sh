@@ -22,7 +22,10 @@ cat >"$work/bin/timeout" <<'MOCK'
 #!/bin/bash
 set -eu
 case "$1 $2" in
-    '--kill-after=5s 60s') printf 'regional timeout\n' >> "$V_CI_APT_ROOT/timeouts" ;;
+    '--kill-after=5s 60s')
+        printf 'regional timeout\n' >> "$V_CI_APT_ROOT/timeouts"
+        export V_CI_TEST_REGIONAL_ATTEMPT=1
+        ;;
     '--kill-after=1s 5s') ;;
     *) exit 99 ;;
 esac
@@ -35,6 +38,9 @@ set -euo pipefail
 expected='update -q'
 if [ "$V_CI_TEST_MODE" = recover ] || [ "$V_CI_TEST_MODE" = regional ]; then
     expected+=' -o Acquire::Languages=none'
+fi
+if [ "${V_CI_TEST_REGIONAL_ATTEMPT:-}" = 1 ]; then
+    expected+=' -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15'
 fi
 [ "$*" = "$expected" ]
 printf 'attempt\n' >> "$V_CI_APT_ROOT/attempts"
@@ -145,11 +151,7 @@ for mode in success recover connect delayed failure signature unrelated regional
         *signature|*unrelated|regional-connect-no-alternate) printf '10\n20\n' ;;
     esac > "$work/expected-sleeps"
     cmp "$work/expected-sleeps" "$V_CI_APT_ROOT/sleeps"
-    if [ "$mode" = recover ] || [ "$mode" = regional ]; then
-        test "$(grep -Fxc 'sudo apt-get update -q -o Acquire::Languages=none' "$V_CI_APT_ROOT/sudo")" -eq "$expected_attempts"
-    else
-        grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
-    fi
+    test "$(grep -c '^sudo apt-get update -q' "$V_CI_APT_ROOT/sudo")" -eq "$expected_attempts"
     if [ "$mode" = recover ] || [ "$mode" = connect ] || [ "$mode" = delayed ] || [ "$mode" = failure ]; then
         sed 's@archive.ubuntu.com@mirror.umd.edu@' "$work/original" > "$work/expected"
         cmp "$work/expected" "$V_CI_APT_ROOT/sources.list"
