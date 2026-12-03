@@ -2,7 +2,8 @@
 set -euo pipefail
 
 check_archive() {
-  printf '%s  %s\n' "$1" "$2" | sha256sum -c -
+  [[ -f "$2" && ! -L "$2" ]] &&
+    printf '%s  %s\n' "$1" "$2" | sha256sum -c -
 }
 
 download_archive() {
@@ -46,6 +47,11 @@ download_archive() {
   done
   return "$status"
 }
+
+if [[ "$1" = --check ]]; then
+  check_archive "$2" "$3"
+  exit
+fi
 
 if [[ "$1" = --download ]]; then
   shift

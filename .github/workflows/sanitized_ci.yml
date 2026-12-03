@@ -243,8 +243,25 @@ jobs:
           path: ${{ runner.temp }}/msan-source-archives
           key: msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}
           restore-keys: msan-source-archives-v1-
+      - name: Check SQLite and FreeType archives restored with libpq
+        if: >-
+          steps.msan_library_plan.outputs.libpq == 'true' &&
+          (steps.msan_library_plan.outputs.sqlite == 'true' || steps.msan_library_plan.outputs.freetype == 'true')
+        id: msan_grouped_sources
+        shell: bash
+        env:
+          SQLITE_SOURCE_PIN: ${{ steps.msan_toolchain.outputs.sqlite-source-pin }}
+          FREETYPE_SOURCE_PIN: ${{ steps.msan_toolchain.outputs.freetype-source-pin }}
+        run: |
+          cache="$RUNNER_TEMP/msan-source-archives"
+          if bash .github/workflows/fetch_msan_source.sh --check "$SQLITE_SOURCE_PIN" "$cache/sqlite"; then
+            echo 'sqlite=true' >> "$GITHUB_OUTPUT"
+          fi
+          if bash .github/workflows/fetch_msan_source.sh --check "$FREETYPE_SOURCE_PIN" "$cache/freetype"; then
+            echo 'freetype=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Cache MemorySanitizer SQLite source archive
-        if: ${{ steps.msan_library_plan.outputs.libpq != 'true' && steps.msan_library_plan.outputs.sqlite == 'true' }}
+        if: ${{ steps.msan_library_plan.outputs.sqlite == 'true' && steps.msan_grouped_sources.outputs.sqlite != 'true' }}
         id: msan_sqlite_sources
         background: true
         continue-on-error: true
@@ -254,7 +271,7 @@ jobs:
           path: ${{ runner.temp }}/msan-source-archives/sqlite
           key: msan-sqlite-source-archive-v1-${{ steps.msan_toolchain.outputs.sqlite-source-pin }}
       - name: Cache MemorySanitizer FreeType source archive
-        if: ${{ steps.msan_library_plan.outputs.libpq != 'true' && steps.msan_library_plan.outputs.freetype == 'true' }}
+        if: ${{ steps.msan_library_plan.outputs.freetype == 'true' && steps.msan_grouped_sources.outputs.freetype != 'true' }}
         id: msan_freetype_sources
         background: true
         continue-on-error: true

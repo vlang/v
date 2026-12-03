@@ -473,6 +473,15 @@ def check_sanitizer_shards(workflow):
     require(field(sources, "env", 8) == "*msan_cache_download_env"
             and field(sources, "continue-on-error", 8) == "true",
             "fall back to downloading source archives if the grouped cache restore times out")
+    grouped_sources = next(step for step in steps
+                           if step.startswith("name: Check SQLite and FreeType archives restored with libpq\n"))
+    require(field(grouped_sources, "id", 8) == "msan_grouped_sources"
+            and "          steps.msan_library_plan.outputs.libpq == 'true' &&\n"
+            "          (steps.msan_library_plan.outputs.sqlite == 'true' || steps.msan_library_plan.outputs.freetype == 'true')\n"
+            in grouped_sources
+            and lane.index(sources) < lane.index(grouped_sources),
+            "check grouped archives when libpq and another library need rebuilding")
+    check_msan_grouped_source_archives(grouped_sources)
     wait_sources = next(step for step in steps
                         if step.startswith("name: Wait for the SQLite and FreeType source archive restores\n"))
     require(field(wait_sources, "wait", 8) == "[msan_sqlite_sources, msan_freetype_sources]"
@@ -481,8 +490,8 @@ def check_sanitizer_shards(workflow):
     for name, label in (("sqlite", "SQLite"), ("freetype", "FreeType")):
         step = next(step for step in steps
                     if step.startswith(f"name: Cache MemorySanitizer {label} source archive\n"))
-        needs_cache = ("${{ steps.msan_library_plan.outputs.libpq != 'true' && "
-                       f"steps.msan_library_plan.outputs.{name} == 'true'" " }}")
+        needs_cache = (f"${{{{ steps.msan_library_plan.outputs.{name} == 'true' && "
+                       f"steps.msan_grouped_sources.outputs.{name} != 'true' }}}}")
         pin = "${{ steps.msan_toolchain.outputs." + f"{name}-source-pin" + " }}"
         require(field(step, "if", 8) == needs_cache
                 and field(step, "id", 8) == f"msan_{name}_sources"
@@ -493,8 +502,8 @@ def check_sanitizer_shards(workflow):
                 and field(step, "path", 10) == "${{ runner.temp }}/msan-source-archives/" + name
                 and field(step, "key", 10) == f"msan-{name}-source-archive-v1-{pin}"
                 and "restore-keys:" not in step
-                and lane.index(plan) < lane.index(step) < lane.index(wait_sources),
-                f"restore the pinned {label} archive when it is needed independently of libpq")
+                and lane.index(grouped_sources) < lane.index(step) < lane.index(wait_sources),
+                f"restore the pinned {label} archive when it is missing from the grouped cache")
     sources_available = " || ".join(
         f"steps.{step_id}.conclusion == 'success'"
         for step_id in ("msan_sources", "msan_sqlite_sources", "msan_freetype_sources")
@@ -1252,6 +1261,40 @@ def check_msan_library_fingerprints(step):
                         fingerprints(packages, RUNNER_TEMP=f"{directory}/other")):
             require(all(changed[key] != baseline[key] for key in ("fingerprint", "library-fingerprint")),
                     "both caches cover the runner, install path and glibc build inputs")
+
+
+def check_msan_grouped_source_archives(step):
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan source caches ") as directory:
+        root = Path(directory)
+        cache = root / "msan-source-archives"
+        cache.mkdir()
+        (cache / "libpq").write_bytes(b"libpq archive")
+        sqlite_archive = b"pinned SQLite archive"
+        freetype_archive = b"pinned FreeType archive"
+        sqlite = cache / "sqlite"
+        freetype = cache / "freetype"
+        output = root / "outputs"
+        env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_OUTPUT=str(output),
+                   SQLITE_SOURCE_PIN=hashlib.sha256(sqlite_archive).hexdigest(),
+                   FREETYPE_SOURCE_PIN=hashlib.sha256(freetype_archive).hexdigest())
+
+        def check(expected):
+            output.write_text("")
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=ROOT, env=env, check=True,
+                           capture_output=True)
+            require(output.read_text().splitlines() == expected,
+                    f"expected verified grouped archives: {expected}")
+
+        check([])
+        sqlite.write_bytes(sqlite_archive)
+        freetype.write_bytes(b"stale FreeType archive")
+        check(["sqlite=true"])
+        freetype.write_bytes(freetype_archive)
+        check(["sqlite=true", "freetype=true"])
+        sqlite.rename(root / "valid-sqlite")
+        sqlite.symlink_to(root / "valid-sqlite")
+        check(["freetype=true"])
 
 
 def check_msan_library_reuse():
