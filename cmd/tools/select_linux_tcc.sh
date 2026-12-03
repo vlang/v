@@ -169,11 +169,16 @@ origin_branch_sha() {
 
 clone_branch() (
 	local branch="$1"
+	local clone_options=(--filter=blob:none)
+	if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$branch" = "$expected_branch" ]; then
+		# CI normally needs only the current bundle. Fetch its history if the host rejects it.
+		clone_options=(--depth=1)
+	fi
 	local staged
 	staged=$(mktemp -d "${tcc_dir}.XXXXXX") || return
 	trap 'rm -rf -- "$staged"' EXIT
 	# Limit the initial transfer to this platform's history. Retain the usual refspec for later fetches.
-	run_git clone --filter=blob:none --quiet --single-branch --branch "$branch" "$tcc_repo" "$staged" &&
+	run_git clone "${clone_options[@]}" --quiet --single-branch --branch "$branch" "$tcc_repo" "$staged" &&
 		run_git -C "$staged" config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' &&
 		rm -rf -- "$tcc_dir" &&
 		mv -- "$staged" "$tcc_dir"
@@ -250,6 +255,9 @@ select_compatible_history() {
 	local compatible_sha
 	echo "TCC ${expected_branch}@${remote_head_sha} is not host-compatible:" >&2
 	sed 's/^/  /' "$probe_log" >&2
+	if [ "$(run_git -C "$tcc_dir" rev-parse --is-shallow-repository)" = true ]; then
+		run_git -C "$tcc_dir" fetch --quiet --unshallow --filter=blob:none origin "$remote_head_sha" || return
+	fi
 	if compatible_sha="$(find_compatible_ancestor "$remote_head_sha" "$remote_head_sha")"; then
 		run_git -C "$tcc_dir" checkout --detach --quiet "$compatible_sha"
 		write_marker "$remote_head_sha" "$compatible_sha"
