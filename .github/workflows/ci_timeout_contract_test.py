@@ -709,6 +709,36 @@ def check_msan_apt_cache():
                                            env=dict(env, CACHE_KEY="", PACKAGES="sqlite3"), text=True)
         require("--no-install-recommends" in uncached.splitlines() and not prefetch.exists(),
                 "uncached installs also skip optional packages")
+
+        # Try the signed URIs with the parallel APT downloader before the mirror fallback.
+        downloader = commands_dir / "apt-helper"
+        downloader.write_text('''#!/bin/bash
+set -eu
+test "$1 $2 $3" = "-o Acquire::Retries=0 download-file"
+test "$6" = "SHA256:$PACKAGE_SHA"
+if [ "$4" = "https://archive.example/bad.deb" ]; then exit 100; fi
+printf 'expected package' > "$5"
+''')
+        downloader.chmod(0o755)
+        downloads = (good, bad, link)
+        (cache / "manifest").write_text("".join(f"{digest}  {name}\n" for name in downloads))
+        (cache / "plan").write_text("".join(
+            f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
+            for source, name in zip(("good", "bad", "link"), downloads)
+        ))
+        parallel_env = dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3", PACKAGE_SHA=digest)
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(prefetch.exists() and (archives / link).read_bytes() == b"expected package"
+                and not (archives / bad).exists(), "keep verified downloads and fall back for failures")
+        prefetch.unlink()
+        (cache / "plan").write_text((cache / "plan").read_text().replace("/bad.deb", "/good.deb"))
+        (archives / link).unlink()
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                       capture_output=True, check=True)
+        require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
+                "a successful parallel prefetch needs no fallback")
+
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
@@ -733,6 +763,8 @@ def check_msan_apt_cache():
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
         plan = resolve("bison postgresql", digest)
+        require((cache / "plan").read_text().startswith("'https://archive.example/good.deb'"),
+                "keep the signed plan's URIs for prefetching")
         require("--no-install-recommends" in (root / "requested").read_text().splitlines(),
                 "plan the same packages that prefetch and install use")
         require(plan["valgrind-package"] == "", "leave Valgrind selection disabled by default")

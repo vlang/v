@@ -70,6 +70,7 @@ runs:
         # Key the cache on the filenames and SHA-256 hashes from the signed lists.
         if LC_ALL=C apt-get -qq --no-install-recommends --print-uris -o Acquire::ForceHash=SHA256 \
           -o "Dir::Cache::archives=$cache/archives" install $PACKAGES |
+          tee "$cache/plan" |
           awk '
             {
               hash = $4
@@ -113,7 +114,8 @@ runs:
         if [ -n "$CACHE_KEY" ]; then
           cache="$RUNNER_TEMP/msan-apt"
           # A partial restore can include packages from a different install plan.
-          missing=$(python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
+          # Prefetch in parallel when the verified cache is missing several archives.
+          missing=$(PATH="$PATH:/usr/lib/apt" python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
           options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
           if [ "$missing" -gt 0 ]; then
             bash .github/workflows/disable_azure_mirror.sh --try-regional-download \

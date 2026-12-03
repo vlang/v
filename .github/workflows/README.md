@@ -422,9 +422,11 @@ MemorySanitizer caches downloads by architecture, the requested packages, and th
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job
 verifies the checksums of the archives in the current plan, discards other restored packages, and
-lets APT download any missing packages. When a regional mirror is preferred and an alternate is
-available, APT gets one minute for the first index refresh and for package prefetch. On timeout,
-the job moves the regional mirror to the end of the list before retrying.
+uses up to three APT workers to prefetch missing archives by URI and SHA-256 hash. It gives the
+parallel prefetch 25 seconds before leaving any remaining packages to the normal APT download.
+When a regional mirror is preferred and an alternate is available, APT gets one minute for the
+first index refresh and for serial package prefetch. On timeout, the job moves the regional mirror
+to the end of the list before retrying.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.

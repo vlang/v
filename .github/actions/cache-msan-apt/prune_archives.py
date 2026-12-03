@@ -1,9 +1,15 @@
-"""Keep restored packages whose filenames and checksums match the APT plan."""
+"""Validate restored packages and prefetch missing archives from the APT plan."""
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 
 
 def matches_archive(archive, checksums):
@@ -17,6 +23,51 @@ def matches_archive(archive, checksums):
     except OSError:
         return False
     return digest.hexdigest() in checksums
+
+
+def prefetch_missing(cache, expected, missing):
+    helper = shutil.which("apt-helper")
+    plan = cache / "plan"
+    if len(missing) < 2 or not helper or not plan.is_file():
+        return
+    downloads = {}
+    for line in plan.read_text(encoding="ascii").splitlines():
+        uri, name, _, checksum = shlex.split(line)
+        if name in missing and checksum.startswith("SHA256:") and checksum[7:] in expected[name]:
+            downloads.setdefault(name, (uri, checksum))
+    if len(downloads) < 2:
+        return
+
+    # Leave time for the normal APT mirror fallback when a download stalls.
+    deadline = time.monotonic() + 25
+    workers = 3
+    original_count = len(missing)
+    with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
+        def fetch(name):
+            uri, checksum = downloads[name]
+            target = Path(temporary) / name
+            seconds = min(12, deadline - time.monotonic())
+            if seconds < 0.001:
+                return False
+            result = subprocess.run(
+                ["timeout", "--kill-after=1s", f"{seconds:.3f}s", helper,
+                 "-o", "Acquire::Retries=0", "download-file", uri, str(target), checksum],
+                stdout=subprocess.DEVNULL,
+            )
+            if result.returncode != 0:
+                return False
+            target.replace(cache / "archives" / name)
+            return True
+
+        names = list(downloads)
+        for start in range(0, len(names), workers):
+            batch = names[start:start + workers]
+            results = list(pool.map(fetch, batch))
+            missing.difference_update(name for name, ok in zip(batch, results) if ok)
+            if not all(results):
+                break
+    if len(missing) < original_count:
+        print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
 
 
 def main():
@@ -34,6 +85,10 @@ def main():
             missing.discard(archive.name)
         else:
             archive.unlink(missing_ok=True)
+    try:
+        prefetch_missing(cache, expected, missing)
+    except (OSError, ValueError) as error:
+        print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
     print(len(missing))
 
 
