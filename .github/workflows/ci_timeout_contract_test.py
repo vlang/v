@@ -707,16 +707,18 @@ def check_msan_apt_cache():
         require(list(archives.iterdir()) == [archives / good], "only verified packages can reach APT")
         invocation = run.stdout.splitlines()
         require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
+                and not any(arg.startswith("Acquire::") for arg in invocation)
                 and "--no-install-recommends" in invocation and "sqlite3" in invocation,
                 "retry APT with the verified archives and without optional packages")
         prefetch = root / "prefetch"
         prefetch_args = prefetch.read_text().splitlines()
         require(prefetch_args[:2] == ["--try-regional-download", "--elapsed"] and prefetch_args[2].isdigit()
                 and prefetch_args[3:] == ["sudo", "apt-get", "--quiet", "-y", "--download-only",
+                    "-o", "Acquire::Retries=0",
                     "--no-install-recommends", "-o", f"Dir::Cache::archives={archives}", "-o",
                     "APT::Keep-Downloaded-Packages=true",
                     "install", "sqlite3"],
-                "use the same APT arguments to prefetch missing archives without installing")
+                "leave package retries to the normal APT install")
         prefetch.unlink()
         (cache / "manifest").write_text(f"{digest}  {good}\n")
         subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,

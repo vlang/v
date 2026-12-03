@@ -75,7 +75,8 @@ if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ];
         else
             status=124
         fi
-        if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+        if [ "$status" -eq 124 ] || [ "$status" -eq 137 ] ||
+           { [ "$mode" = --try-regional-download ] && [ "$status" -ne 0 ]; }; then
             move_regional_mirror_last || echo 'APT mirror order could not be updated' >&2
         fi
     elif [ "$mode" = --try-regional-update ]; then

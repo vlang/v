@@ -123,7 +123,7 @@ runs:
           if [ "$missing" -gt 0 ]; then
             bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
               --elapsed "$((SECONDS - download_start))" \
-              sudo apt-get --quiet -y --download-only "${options[@]}" install $PACKAGES
+              sudo apt-get --quiet -y --download-only -o Acquire::Retries=0 "${options[@]}" install $PACKAGES
           fi
         fi
         timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES

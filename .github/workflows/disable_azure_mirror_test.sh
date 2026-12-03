@@ -434,10 +434,9 @@ V_CI_APT_ROOT="$work/apt" V_CI_OS_RELEASE="$work/os-release" V_CI_TEST_CURL_LOG=
     bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >/dev/null
 test ! -s "$work/curl.log"
 
-# The package download gets a deadline, and only a timeout changes the mirror list.
+# A failed or timed-out package download moves the regional mirror last.
 root="$work/regional-download"
 mkdir "$root"
-cp "$work/regional-fast/apt-mirrors.txt" "$root/apt-mirrors.txt"
 cat >"$work/bin/download" <<'EOF'
 #!/bin/bash
 set -eu
@@ -445,15 +444,16 @@ printf '%s\n' "$@" >>"$V_CI_TEST_DOWNLOAD_LOG"
 exit "$V_CI_TEST_DOWNLOAD_STATUS"
 EOF
 chmod +x "$work/bin/download"
-for status in 0 100 124; do
+for status in 0 100 124 137; do
+    cp "$work/regional-fast/apt-mirrors.txt" "$root/apt-mirrors.txt"
     : >"$work/download.log"
     V_CI_APT_ROOT="$root" V_CI_TEST_DOWNLOAD_LOG="$work/download.log" V_CI_TEST_DOWNLOAD_STATUS="$status" \
         bash "$repo_root/.github/workflows/disable_azure_mirror.sh" --try-regional-download download --download-only sqlite3
     printf '%s\n' --download-only sqlite3 | cmp - "$work/download.log"
-    if [ "$status" -eq 124 ]; then
-        cmp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
-    else
+    if [ "$status" -eq 0 ]; then
         cmp "$work/regional-fast.expected" "$root/apt-mirrors.txt"
+    else
+        cmp "$work/regional-slow.expected" "$root/apt-mirrors.txt"
     fi
 done
 for elapsed in 25 60; do

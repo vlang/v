@@ -430,8 +430,9 @@ and HTTPS connections 12 seconds. Active downloads share a 25-second deadline, a
 normal APT download handles any remaining packages. It can resume partial files from interrupted
 prefetches and verifies the complete archive. When the regional mirror is preferred and an
 alternate is available, APT gets one minute for the first index refresh and one minute total for
-parallel and serial package prefetch. When either budget expires, the job moves
-the regional mirror to the end of the list before retrying.
+parallel and serial package prefetch. The serial prefetch leaves retries to the normal install.
+If the serial prefetch fails or either budget expires, the job moves the regional mirror to the
+end of the list before retrying.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.
