@@ -13,13 +13,15 @@ fi
 apt_update=(apt-get update -q "$@")
 # Some CI containers already run as root.
 if command -v sudo >/dev/null 2>&1; then
-    apt_update=(sudo "${apt_update[@]}")
+    apt_update=(sudo LC_ALL=C "${apt_update[@]}")
+else
+    export LC_ALL=C
 fi
 
 # APT already retries individual requests. Switch mirrors before retrying an
-# update that still reports a transport failure.
-archive_transport_failure() {
-    awk -v url_pattern="$1" -v include_ignored="${2:-false}" '
+# update that still reports a mirror failure.
+archive_mirror_failure() {
+    awk -v url_pattern="$1" -v include_ignored="${2:-false}" -v include_http="$try_regional" '
         /^Ign:[0-9]+ / && include_ignored == "true" && $0 ~ url_pattern {
             tried[substr($1, 5)] = 1
         }
@@ -28,6 +30,7 @@ archive_transport_failure() {
             next
         }
         archive && /^[[:space:]]+.*(Could not wait for server fd|Could not connect to|Unable to connect to|Connection failed|[Cc]onnection timed out)/ { failed = 1 }
+        archive && include_http == "true" && /^[[:space:]]+(404|408|429|500|502|503|504)([[:space:]]|$)/ { failed = 1 }
         !/^[[:space:]]/ { archive = 0 }
         END { exit !failed }
     ' "$log"
@@ -54,12 +57,12 @@ for attempt in 1 2 3; do
         changed_mirrors=false
         # APT can report the final error under a different mirror for the same request.
         if "$try_regional" &&
-           archive_transport_failure 'https?://[^ /]+[.]ec2[.]archive[.]ubuntu[.]com/ubuntu([ /]|$)' true &&
+           archive_mirror_failure 'https?://[^ /]+[.]ec2[.]archive[.]ubuntu[.]com/ubuntu([ /]|$)' true &&
            bash "$script_dir/disable_azure_mirror.sh" --defer-regional; then
             changed_mirrors=true
         fi
         if ! "$fallback_used" &&
-           archive_transport_failure 'https?://(archive|security)[.]ubuntu[.]com/ubuntu([ /]|$)'; then
+           archive_mirror_failure 'https?://(archive|security)[.]ubuntu[.]com/ubuntu([ /]|$)'; then
             bash "$script_dir/disable_azure_mirror.sh" --fallback
             fallback_used=true
             changed_mirrors=true

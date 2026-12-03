@@ -428,10 +428,11 @@ MemorySanitizer refreshes its APT package lists with the shared mirror fallback 
 package descriptions and the hosted runner's dedicated Microsoft product feed. Its dependencies
 come from Ubuntu. The shards start the refresh after checkout, alongside compiler setup. Package
 resolution waits for the refresh to finish. The archive and security DNS checks run in parallel.
-If a regional mirror fails to download an index due to a transport error, the retry puts that
-mirror last when an alternate is available. The first regional refresh uses a 15-second idle
-timeout for HTTP and HTTPS and leaves retries to the refresh helper. Canonical archive transport
-failures use the signed fallback mirror.
+If a regional mirror reports an index connection failure or an HTTP error for a missing index,
+timeout, rate limit, or unavailable server, the refresh retries with that mirror last when an
+alternate is available. The first regional refresh uses a 15-second idle timeout for HTTP and
+HTTPS and leaves retries to the refresh helper. The same errors from the canonical Ubuntu
+archives trigger the signed fallback mirror.
 The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
 range request. A regional mirror that already comes last needs no speed check.
 The APT, instrumented library, source archive and native object caches allow one minute per
