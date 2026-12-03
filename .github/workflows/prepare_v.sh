@@ -63,6 +63,11 @@ case "$compiler_only" in
   0|1) ;;
   *) echo 'V_CI_PREBUILT_COMPILER_ONLY must be 0 or 1' >&2; exit 1 ;;
 esac
+bootstrap_sources=${V_CI_PREBUILT_BOOTSTRAP_SOURCES:-1}
+case "$bootstrap_sources" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_BOOTSTRAP_SOURCES must be 0 or 1' >&2; exit 1 ;;
+esac
 cache_warmup=${V_CI_PREBUILT_CACHE_WARMUP:-1}
 case "$cache_warmup" in
   0|1) ;;
@@ -124,7 +129,7 @@ if [ -n "$prebuilt" ]; then
     exit 1
   fi
   if [ "$compiler_only" = 0 ]; then
-    if [ "$tcc_only" = 1 ]; then
+    if [ "$tcc_only" = 1 ] || [ "$bootstrap_sources" = 0 ]; then
       make "$@" latest_tcc
     else
       # Tests also need the bootstrap sources and (on older macOS) legacy support.

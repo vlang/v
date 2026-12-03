@@ -109,6 +109,8 @@ jobs:
           profile: sanitizers
       - uses: ./.github/actions/setup-v
         env:
+          # The shared compiler and bundled TCC suffice for the MSan library tests.
+          V_CI_PREBUILT_BOOTSTRAP_SOURCES: ${{ matrix.sanitizer == 'memory' && '0' || '1' }}
           # The library tests compile their programs with -fsanitize=memory.
           V_CI_PREBUILT_CACHE_WARMUP: ${{ matrix.sanitizer == 'memory' && '0' || '1' }}
           # MemorySanitizer uses Clang and reports its version below.

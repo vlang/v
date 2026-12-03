@@ -272,14 +272,15 @@ class PrepareVTests(unittest.TestCase):
         ])
         self.assertNotIn("::add-matcher::", result.stdout)
 
-    def test_clang_ci_setup_can_skip_tcc_diagnostic(self):
+    def test_msan_prebuilt_setup_retains_tcc_and_problem_matchers(self):
         result = self.run_prepare(
             V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_CACHE_WARMUP="0",
             V_CI_REPORT_TCC="0", VFLAGS="-cc clang -gc none", GITHUB_JOB="sanitize-memory-clang",
+            V_CI_PREBUILT_BOOTSTRAP_SOURCES="0",
         )
         self.assert_success(result)
         self.assertEqual([event["args"] for event in self.events("make")], [
-            ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
+            ["-j4", "latest_tcc"],
         ])
         self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
         self.assertIn(f"::add-matcher::{self.repo.resolve()}/.github/problem-matchers/v.json", result.stdout)
@@ -496,7 +497,8 @@ class PrepareVTests(unittest.TestCase):
     def test_empty_checkout_bootstraps_before_optimized_build(self):
         (self.repo / "v").unlink()
         result = self.run_prepare(
-            "-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1", V_CI_PREBUILT_CACHE_WARMUP="0"
+            "-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1", V_CI_PREBUILT_CACHE_WARMUP="0",
+            V_CI_PREBUILT_BOOTSTRAP_SOURCES="0",
         )
         self.assert_success(result)
         self.assert_optimized_source_build()

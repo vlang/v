@@ -427,6 +427,9 @@ def check_sanitizer_shards(workflow):
     test_step = command_step(lane, msan_tests)
     require(field(test_step, "if", 8) == msan_condition, "MSan library test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
+    require(field(lane, "V_CI_PREBUILT_BOOTSTRAP_SOURCES", 10)
+            == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
+            "MSan library shards can use the prebuilt compiler with bundled TCC alone")
     require(field(lane, "V_CI_PREBUILT_CACHE_WARMUP", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
             "skip the plain module warmup before compiling the MSan library tests")
     require(field(lane, "V_CI_REPORT_TCC", 10) == "${{ matrix.sanitizer == 'memory' && '0' || '1' }}",
