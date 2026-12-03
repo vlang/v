@@ -7,11 +7,16 @@ check_archive() {
 }
 
 download_archive() {
-  local checksum=$1 output=$2 url=$3 attempt offset status
+  local checksum=$1 output=$2 url=$3 alternate= retry_url attempt offset status
   shift 3
+  if [[ "${1:-}" = --fallback-url ]]; then
+    alternate=${2:?Missing fallback URL}
+    shift 2
+  fi
   # Start from scratch if the output contains a rejected cache entry.
   : > "$output"
   for attempt in 1 2 3 4; do
+    retry_url=$alternate
     offset=0
     if [[ -s "$output" ]]; then
       offset=-
@@ -24,11 +29,14 @@ download_archive() {
         return 0
       fi
       status=1
-      if [[ "$offset" = 0 ]]; then
+      if [[ "$offset" = 0 && -z "$alternate" ]]; then
         return "$status"
       fi
-      # A resumed file with the wrong checksum needs a full download.
       : > "$output"
+      if [[ "$offset" != 0 ]]; then
+        # Retry the same mirror without bytes from the failed resume.
+        retry_url=
+      fi
     else
       status=$?
       # An interrupted response may have already written the complete archive.
@@ -37,11 +45,17 @@ download_archive() {
         return 0
       fi
       if [[ "$status" -eq 33 ]]; then
-        # The server did not honor the resume offset.
+        # Retry from scratch on the mirror that rejected the resume offset.
         : > "$output"
+        retry_url=
       fi
     fi
     if [[ "$attempt" -lt 4 ]]; then
+      if [[ -n "$retry_url" ]]; then
+        alternate=$url
+        url=$retry_url
+        echo "Retrying source archive from $url"
+      fi
       sleep 1
     fi
   done

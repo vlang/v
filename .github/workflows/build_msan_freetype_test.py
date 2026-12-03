@@ -14,7 +14,7 @@ import unittest
 
 class MemorySanitizerSourceDownloadTests(unittest.TestCase):
     def download(self, failures=0, corrupt=False, cached=None, library="freetype", stalled=False,
-                 resume_behavior=None):
+                 resume_behavior=None, expected_mirrors=None):
         urls = {
             "libpq": "https://ftp.postgresql.org/pub/source/",
             "sqlite": "https://www.sqlite.org/2026/",
@@ -23,12 +23,14 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
         payload = b"MemorySanitizer source archive fixture"
         prefix_size = 1 if resume_behavior == "idle" else 12
         requests = []
+        mirrors = []
         release = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 offset = self.headers.get("Range")
                 requests.append(offset)
+                mirrors.append("alternate" if self.path.startswith("/alternate/") else "primary")
                 if stalled:
                     release.wait(6)
                     return
@@ -83,7 +85,10 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
             source = source.split("\ntar -x", 1)[0]
             source = re.sub(r"^checksum=[0-9a-f]{64}$", f"checksum={hashlib.sha256(payload).hexdigest()}",
                             source, flags=re.M)
-            source = source.replace(urls[library], f"http://127.0.0.1:{server.server_port}/")
+            origin = f"http://127.0.0.1:{server.server_port}"
+            source = source.replace(urls[library], f"{origin}/primary/")
+            source = source.replace("https://downloads.sourceforge.net/project/freetype/freetype2/",
+                                    f"{origin}/alternate/")
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 recipe = root / f"build_msan_{library}.sh"
@@ -127,6 +132,8 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=30,
                 )
                 self.assertEqual(delays.read_text().splitlines(), ["1"] * max(0, len(requests) - 1))
+                if expected_mirrors is not None:
+                    self.assertEqual(mirrors, expected_mirrors)
                 return result, requests, archive.read_bytes() if archive.is_file() else None
         finally:
             release.set()
@@ -139,6 +146,20 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(requests), 3)
         self.assertIn(": OK", result.stdout)
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_freetype_resumes_on_the_alternate_download(self):
+        result, requests, archived = self.download(
+            resume_behavior="resume", expected_mirrors=["primary", "alternate"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [None, "bytes=12-"])
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_freetype_retries_the_alternate_without_a_rejected_range(self):
+        result, requests, archived = self.download(
+            resume_behavior="reject-range", expected_mirrors=["primary", "alternate", "alternate"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [None, "bytes=12-", None])
         self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
     def test_sqlite_and_libpq_retry_empty_replies(self):
@@ -183,14 +204,23 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                 self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
     def test_persistent_failure_is_reported(self):
-        result, requests, archived = self.download(failures=10)
+        result, requests, archived = self.download(
+            failures=10, expected_mirrors=["primary", "alternate", "primary", "alternate"])
         self.assertEqual(result.returncode, 52, result.stderr)
         self.assertEqual(len(requests), 4)
         self.assertNotIn(": OK", result.stdout)
         self.assertIsNone(archived)
 
     def test_corrupt_archive_is_rejected(self):
-        result, requests, archived = self.download(corrupt=True)
+        result, requests, archived = self.download(
+            corrupt=True, expected_mirrors=["primary", "alternate", "primary", "alternate"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(requests), 4)
+        self.assertIn("FAILED", result.stdout)
+        self.assertIsNone(archived)
+
+    def test_corrupt_archive_without_a_mirror_fails_immediately(self):
+        result, requests, archived = self.download(corrupt=True, library="libpq")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(requests), 1)
         self.assertIn("FAILED", result.stdout)
