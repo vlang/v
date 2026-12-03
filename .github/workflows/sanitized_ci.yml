@@ -855,6 +855,7 @@ jobs:
         uses: ./.github/actions/cache-msan-apt
         with:
           refresh-directory: ${{ steps.msan_apt_refresh.outputs.directory }}
+          skip-service-scan: 'true'
           warm-test-tool: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}

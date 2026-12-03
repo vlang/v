@@ -455,6 +455,8 @@ reports a connection failure. A failed serial prefetch or an expired regional bu
 this fallback.
 Serial prefetch and final installation give idle HTTP and HTTPS connections 15 seconds before APT
 retries or tries another mirror. Active connections can keep downloading.
+The compiler and example shards skip the post-install `needrestart` service scan. Their tests
+launch fresh processes after APT installs the packages.
 After APT installs the packages, the shards upload the package cache alongside test setup or
 execution. The instrumented library cache also uploads during testing. Each upload has a
 two-minute timeout.

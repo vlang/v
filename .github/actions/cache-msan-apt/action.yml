@@ -16,6 +16,10 @@ inputs:
     description: Directory reported by the early APT refresh step
     required: false
     default: ''
+  skip-service-scan:
+    description: Skip needrestart when the job launches fresh processes after installing packages
+    required: false
+    default: 'false'
 outputs:
   save-key:
     description: Cache key to save after a successful install when the exact cache was missing
@@ -111,6 +115,7 @@ runs:
         CACHE_KEY: ${{ steps.plan.outputs.key }}
         PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}
         WARM_DIRECTORY: ${{ steps.plan.outputs.warm-directory }}
+        NEEDRESTART_SUSPEND: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}
       run: |
         set -euo pipefail
         # Bound idle connections while allowing active downloads to finish.
@@ -140,4 +145,5 @@ runs:
             echo 'The test step will prepare its tool again'
           fi
         fi
-        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
+        timeout 15m bash .github/workflows/retry.sh \
+          sudo "NEEDRESTART_SUSPEND=$NEEDRESTART_SUSPEND" apt-get --quiet -y "${options[@]}" install $PACKAGES

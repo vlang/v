@@ -864,6 +864,10 @@ def check_msan_apt_cache(workflow):
             and "PLAN_VALGRIND: ${{ inputs.plan-valgrind }}" in action
             and "PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}" in action,
             "only opted-in jobs plan for Valgrind and install it when selected")
+    require("skip-service-scan: 'true'" in compiler and "skip-service-scan:" not in library
+            and field(action.split("  skip-service-scan:\n", 1)[1], "default", 4) == "'false'"
+            and "NEEDRESTART_SUSPEND: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}" in action,
+            "skip the post-install service scan only in compiler and example jobs")
 
     def apt_step(name):
         match = re.search(rf"^    - name: {name}\n.*?^      run: \|\n(.*?)(?=^    - |\Z)", action, re.M | re.S)
@@ -906,7 +910,7 @@ printf '%s\\n' "$@" > prefetch
         sleep.write_text("#!/bin/sh\nexit 0\n")
         sleep.chmod(0o755)
         env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_ACTION_PATH=str(action_dir),
-                   PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}", WARM_DIRECTORY="")
+                   PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}", WARM_DIRECTORY="", NEEDRESTART_SUSPEND="")
         run = subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
                              env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                              capture_output=True, text=True)
@@ -916,8 +920,9 @@ printf '%s\\n' "$@" > prefetch
         idle_timeouts = {"Acquire::http::Timeout=15", "Acquire::https::Timeout=15"}
         require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
                 and {arg for arg in invocation if arg.startswith("Acquire::")} == idle_timeouts
+                and "NEEDRESTART_SUSPEND=" in invocation
                 and "--no-install-recommends" in invocation and "sqlite3" in invocation,
-                "retry APT with verified archives and short idle timeouts")
+                "retry APT with verified archives, short idle timeouts and normal service checks")
         prefetch = root / "prefetch"
         prefetch_args = prefetch.read_text().splitlines()
         require(prefetch_args[:2] == ["--try-regional-download", "--elapsed"] and prefetch_args[2].isdigit()
@@ -935,9 +940,11 @@ printf '%s\\n' "$@" > prefetch
                        capture_output=True, check=True)
         require(not prefetch.exists(), "a complete archive cache needs no prefetch")
         uncached = subprocess.check_output(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
-                                           env=dict(env, CACHE_KEY="", PACKAGES="sqlite3"), text=True)
-        require({"--no-install-recommends", *idle_timeouts}.issubset(uncached.splitlines()) and not prefetch.exists(),
-                "uncached installs also use short idle timeouts and skip optional packages")
+                                           env=dict(env, CACHE_KEY="", PACKAGES="sqlite3", NEEDRESTART_SUSPEND="1"),
+                                           text=True)
+        require({"--no-install-recommends", "NEEDRESTART_SUSPEND=1", *idle_timeouts}.issubset(uncached.splitlines())
+                and not prefetch.exists(),
+                "pass the service-scan opt-in through sudo even without an archive cache")
 
         # Try the signed URIs with the parallel APT downloader before the mirror fallback.
         downloader = commands_dir / "apt-helper"
