@@ -93,6 +93,26 @@ fn test_rgbe_rle_decode() {
 	assert img.pixels[3] == 1
 }
 
+fn test_rgbe_rle_applies_exponent() {
+	// Eight-pixel RLE scanline with RGBE (128,64,32,129): scale 2^-7, so the
+	// flat pixels must decode to (1,0.5,0.25) through rgbe_to_color.
+	mut data := []u8{}
+	data << '#?RADIANCE\n'.bytes()
+	data << 'FORMAT=32-bit_rle_rgbe\n\n'.bytes()
+	data << '-Y 1 +X 8\n'.bytes()
+	data << [u8(2), 2, 0, 8]
+	data << [u8(136), 128]
+	data << [u8(136), 64]
+	data << [u8(136), 32]
+	data << [u8(136), 129]
+	img := decode_rgbe(data)!
+	assert img.width == 8 && img.height == 1
+	assert math.abs(img.pixels[0] - 1) < 0.01
+	assert math.abs(img.pixels[1] - 0.5) < 0.01
+	assert math.abs(img.pixels[2] - 0.25) < 0.01
+	assert img.pixels[3] == 1
+}
+
 fn test_rgbe_oversized_header_is_rejected() {
 	mut data := []u8{}
 	data << '#?RADIANCE\n'.bytes()

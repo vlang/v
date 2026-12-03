@@ -30,12 +30,16 @@ pub mut:
 	scale       gg.Vec3 = gg.Vec3{1, 1, 1}
 }
 
-// AnimTrack animates one joint by index.
+// AnimTrack animates one joint by index. property selects which transform
+// component this track drives ('translation', 'rotation' or 'scale'); sample
+// only overwrites that component so separate channels for the same node do
+// not erase each other. Empty means a full-transform track (legacy).
 pub struct AnimTrack {
 pub mut:
-	joint  int
-	keys   []AnimKey
-	interp AnimInterp = .linear
+	joint    int
+	keys     []AnimKey
+	interp   AnimInterp = .linear
+	property string
 }
 
 // AnimClip is a named collection of tracks with an explicit duration.
@@ -154,14 +158,30 @@ fn sample_track(track AnimTrack, time f32) JointPose {
 }
 
 // sample returns one pose per joint for the current time. Joints without a
-// track receive an identity pose.
+// track receive an identity pose. Tracks only overwrite the transform
+// component named by their property so translation and rotation channels for
+// the same node compose instead of replacing each other.
 pub fn (p &AnimPlayer) sample(joint_count int) []JointPose {
 	mut out := []JointPose{len: joint_count}
 	for track in p.clip.tracks {
 		if track.joint < 0 || track.joint >= joint_count {
 			continue
 		}
-		out[track.joint] = sample_track(track, p.time)
+		pose := sample_track(track, p.time)
+		match track.property {
+			'translation' {
+				out[track.joint].translation = pose.translation
+			}
+			'rotation' {
+				out[track.joint].rotation = pose.rotation
+			}
+			'scale' {
+				out[track.joint].scale = pose.scale
+			}
+			else {
+				out[track.joint] = pose
+			}
+		}
 	}
 	return out
 }

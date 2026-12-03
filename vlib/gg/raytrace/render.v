@@ -90,6 +90,19 @@ fn schlick(cosine f32, ior f32) f32 {
 	return r0 + (1 - r0) * f32(math.pow(f64(1 - cosine), 5))
 }
 
+// attenuate multiplies incoming radiance by the surface throughput
+// componentwise. Non-emissive surfaces emit no light of their own, so an
+// unlit bounce returns black instead of the albedo.
+fn attenuate(albedo hdr.ColorHDR, incoming hdr.ColorHDR) hdr.ColorHDR {
+	throughput := albedo.scale(0.95)
+	return hdr.ColorHDR{
+		r: throughput.r * incoming.r
+		g: throughput.g * incoming.g
+		b: throughput.b * incoming.b
+		a: 1
+	}
+}
+
 // trace returns the radiance travelling along ray, including all bounces up
 // to the configured depth limit.
 pub fn (mut r Renderer) trace(ray Ray, depth int) hdr.ColorHDR {
@@ -106,12 +119,12 @@ pub fn (mut r Renderer) trace(ray Ray, depth int) hdr.ColorHDR {
 	match mat.kind {
 		.diffuse {
 			next := Ray{origin, r.cosine_dir(facing)}
-			return mat.albedo.scale(0.95).add(r.trace(next, depth + 1))
+			return attenuate(mat.albedo, r.trace(next, depth + 1))
 		}
 		.metal {
 			dir := (reflect(ray.direction, facing) + r.random_unit().scale(mat.roughness)).normalized()
 			next := Ray{origin, dir}
-			return mat.albedo.scale(0.95).add(r.trace(next, depth + 1))
+			return attenuate(mat.albedo, r.trace(next, depth + 1))
 		}
 		.dielectric {
 			eta := if hit.front { 1 / mat.ior } else { mat.ior }

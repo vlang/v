@@ -50,6 +50,22 @@ fn test_frustum() {
 	assert f.intersects_aabb(AABB{ min: gg.Vec3{-1, -1, -1}, max: gg.Vec3{1, 1, 1} })
 }
 
+fn test_frustum_uses_axial_clip_distances() {
+	// Square 90-degree camera looking down -Z with far=100: the far plane must
+	// sit at z=-100, not at radial distance 100 (~-57.7 at the corners), so
+	// (0,0,-90) is inside.
+	mut cam := gg.Camera3D{}
+	cam.position = gg.Vec3{0, 0, 0}
+	cam.target = gg.Vec3{0, 0, -1}
+	cam.up = gg.Vec3{0, 1, 0}
+	cam.fovy = 90
+	cam.near = 0.1
+	cam.far = 100
+	f := frustum_from_camera(cam, 100, 100)
+	assert f.contains_point(gg.Vec3{0, 0, -90})
+	assert !f.contains_point(gg.Vec3{0, 0, -110})
+}
+
 fn test_octree() {
 	root := AABB{ min: gg.Vec3{-10, -10, -10}, max: gg.Vec3{10, 10, 10} }
 	mut tree := new_octree(root, 2)

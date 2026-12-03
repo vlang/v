@@ -81,8 +81,9 @@ pub fn new_render_texture2d(width int, height int) !&RenderTexture2D {
 
 // begin starts a render pass that draws into this target. The color
 // attachment is cleared to `clear` and the depth attachment to the far plane.
-// Issue gg drawing calls between begin() and end().
-pub fn (mut rt RenderTexture2D) begin(clear Color) {
+// Issue gg drawing calls between begin(ctx) and end(ctx); the context's
+// recorded commands are flushed into the target by end().
+pub fn (mut rt RenderTexture2D) begin(ctx &Context, clear Color) {
 	rt.pass.action.colors[0].clear_value = gfx.Color{
 		r: f32(clear.r) / 255.0
 		g: f32(clear.g) / 255.0
@@ -90,12 +91,22 @@ pub fn (mut rt RenderTexture2D) begin(clear Color) {
 		a: f32(clear.a) / 255.0
 	}
 	gfx.begin_pass(&rt.pass)
+	gfx.apply_viewport(0, 0, rt.width, rt.height, true)
+	// Record subsequent gg draws with the target's projection so shapes land
+	// in the offscreen pixels instead of the window framebuffer.
+	ctx.r.defaults()
+	ctx.r.matrix_mode_projection()
+	ctx.r.ortho(0, f32(rt.width), f32(rt.height), 0, -1, 1)
+	ctx.r.matrix_mode_modelview()
+	ctx.r.viewport(0, 0, rt.width, rt.height, true)
 }
 
-// end finishes the render pass started by begin(), committing the pixels
-// into the color attachment.
-pub fn (mut rt RenderTexture2D) end() {
+// end flushes the context's recorded gg draws into the target pass and
+// finishes the pass, committing the pixels into the color attachment.
+pub fn (mut rt RenderTexture2D) end(ctx &Context) {
+	ctx.r.draw()
 	gfx.end_pass()
+	ctx.r.rewind()
 }
 
 // texture returns the color image of the target, which can be sampled in a

@@ -1,7 +1,6 @@
 module texture
 
 import gg
-import math
 
 // BitReader reads LSB-first bits from a byte block, as required by BC7.
 struct BitReader {
@@ -31,116 +30,59 @@ fn (mut r BitReader) read(count int) !u64 {
 	return (raw >> u32(offset)) & ((u64(1) << u32(count)) - 1)
 }
 
-fn bc7_expand(v int, bits int) u8 {
-	if bits >= 8 {
-		return u8(v & 0xff)
-	}
-	if bits == 1 {
-		return u8(v * 255)
-	}
-	denom := (1 << u32(bits)) - 1
-	return u8((v * 255 + denom / 2) / denom)
-}
-
-fn bc7_lerp(a u8, b u8, weight f32) u8 {
-	return u8(math.clip(f32(a) + (f32(b) - f32(a)) * weight, 0, 255))
-}
-
-struct Bc7Mode {
-	subsets        int
-	partition_bits int
-	index_bits     int
-	cem_bits       int
-	endpoint_bits  int
-}
-
-fn bc7_mode_info(mode int) Bc7Mode {
-	return match mode {
-		0 { Bc7Mode{3, 4, 2, 0, 4} }
-		1 { Bc7Mode{3, 4, 3, 0, 6} }
-		2 { Bc7Mode{2, 6, 2, 0, 5} }
-		3 { Bc7Mode{1, 0, 4, 0, 4} }
-		4 { Bc7Mode{2, 6, 2, 4, 5} }
-		5 { Bc7Mode{1, 0, 2, 4, 5} }
-		// Modes 6 and 7 use reduced endpoint/index precision in this preview
-		// decoder so the fields fit in the 128-bit block.
-		6 { Bc7Mode{2, 6, 3, 0, 4} }
-		else { Bc7Mode{2, 6, 2, 4, 4} }
-	}
-}
-
-fn bc7_partition(partition int, x int, y int, subsets int) int {
-	p := partition
-	if subsets == 1 {
-		return 0
-	}
-	if subsets == 2 {
-		return if (x + y + p % 3) % 2 == 0 { 0 } else { 1 }
-	}
-	return (x / 2 + y / 2 + p) % 3
-}
-
 // decode_bc7 expands one 16-byte BC7 block into 16 RGBA pixels.
-// All eight modes are decoded with RGBA endpoint interpretation. Modes with
-// channel-swizzled endpoint modes use the canonical CEM 0 layout.
+// Only mode 6 (combined color+alpha, single subset) is decoded; other modes
+// use partition/endpoint layouts this preview does not implement, so they are
+// explicitly rejected instead of mis-decoded.
 pub fn decode_bc7(block []u8) ![]gg.Color {
 	mut out := []gg.Color{len: 16}
 	if block.len < 16 {
 		return error('texture: BC7 block must be 16 bytes')
 	}
+	// The mode is zero bits followed by a one, LSB-first.
 	mut mode := 0
-	for mode < 8 && (block[0] & u8(1 << u8(mode))) != 0 {
+	for mode < 8 && (block[0] & u8(1 << u8(mode))) == 0 {
 		mode++
 	}
 	if mode > 7 {
 		return error('texture: invalid BC7 mode')
 	}
-	info := bc7_mode_info(mode)
-	mut br := BitReader{ data: block, pos: mode + 1 }
-	mut cem := 0
-	if info.cem_bits > 0 {
-		cem = int(br.read(info.cem_bits)!)
+	if mode != 6 {
+		return error('texture: unsupported BC7 mode ${mode}')
 	}
-	mut partition := 0
-	if info.partition_bits > 0 {
-		partition = int(br.read(info.partition_bits)!)
-	}
-	mut endpoints := []u8{len: info.subsets * 2 * 4, init: 0}
-	// CEM selects how many endpoint components are stored. Missing channels
-	// take their defaults: A=255, others=0.
-	components := match cem {
-		0 { 4 }
-		1 { 3 }
-		2 { 2 }
-		3 { 1 }
-		else { 4 }
-	}
-	mut index := 0
-	for _ in 0 .. info.subsets {
-		for _ in 0 .. 2 {
-			mut values := [u8(0), 0, 0, 255]
-			for c in 0 .. components {
-				mut v := bc7_expand(int(br.read(info.endpoint_bits)!), info.endpoint_bits)
-				values[c] = v
-			}
-			for c in 0 .. 4 {
-				endpoints[index] = values[c]
-				index++
-			}
-		}
-	}
-	max_idx := (1 << u8(info.index_bits)) - 1
+	return decode_bc7_mode6(block)
+}
+
+// decode_bc7_mode6 decodes a mode-6 block: 7 mode bits, RGBAP 7.7.7.7.1
+// endpoints with a unique P-bit per endpoint, and 16 4-bit indices where the
+// fix-up index 0 stores only 3 bits (its MSB is implicitly zero).
+fn decode_bc7_mode6(block []u8) ![]gg.Color {
+	mut br := BitReader{ data: block, pos: 7 }
+	r0 := int(br.read(7)!)
+	r1 := int(br.read(7)!)
+	g0 := int(br.read(7)!)
+	g1 := int(br.read(7)!)
+	b0 := int(br.read(7)!)
+	b1 := int(br.read(7)!)
+	a0 := int(br.read(7)!)
+	a1 := int(br.read(7)!)
+	p0 := int(br.read(1)!)
+	p1 := int(br.read(1)!)
+	e0 := [u8((r0 << 1) | p0), u8((g0 << 1) | p0), u8((b0 << 1) | p0), u8((a0 << 1) | p0)]
+	e1 := [u8((r1 << 1) | p1), u8((g1 << 1) | p1), u8((b1 << 1) | p1), u8((a1 << 1) | p1)]
+	weights := [u16(0), 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+	mut out := []gg.Color{len: 16}
 	for px in 0 .. 16 {
-		x := px % 4
-		y := px / 4
-		mut subset := bc7_partition(partition, x, y, info.subsets)
-		if subset >= info.subsets {
-			subset = 0
+		bits := if px == 0 { 3 } else { 4 }
+		idx := int(br.read(bits)!)
+		w := weights[idx]
+		inv := u16(64) - w
+		out[px] = gg.Color{
+			r: u8((inv * u16(e0[0]) + w * u16(e1[0]) + 32) >> 6)
+			g: u8((inv * u16(e0[1]) + w * u16(e1[1]) + 32) >> 6)
+			b: u8((inv * u16(e0[2]) + w * u16(e1[2]) + 32) >> 6)
+			a: u8((inv * u16(e0[3]) + w * u16(e1[3]) + 32) >> 6)
 		}
-		idx := int(br.read(info.index_bits)!)
-		w := f32(idx) / f32(max_idx)
-		base := subset * 8
-		out[px] = gg.Color{bc7_lerp(endpoints[base], endpoints[base + 4], w), bc7_lerp(endpoints[base + 1], endpoints[base + 5], w), bc7_lerp(endpoints[base + 2], endpoints[base + 6], w), bc7_lerp(endpoints[base + 3], endpoints[base + 7], w)}
 	}
 	return out
 }

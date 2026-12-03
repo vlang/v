@@ -88,15 +88,19 @@ fn test_listening_peer_replies_to_last_sender() {
 	mut request := new_packet()
 	request.write_u8(0xAB)
 	client.send(request)!
-	got := server.recv()!
+	mut got := server.recv()!
 	assert got.bytes() == [u8(0xAB)]
+	assert got.remaining() == 1
+	assert got.read_u8()! == 0xAB
+	assert got.remaining() == 0
 	assert server.has_sender
 
 	mut reply := new_packet()
 	reply.write_u8(0xCD)
 	server.send(reply)!
-	back := client.recv()!
+	mut back := client.recv()!
 	assert back.bytes() == [u8(0xCD)]
+	assert back.read_u8()! == 0xCD
 }
 
 fn test_send_without_known_remote_fails() {

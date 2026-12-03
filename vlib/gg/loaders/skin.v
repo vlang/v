@@ -35,7 +35,7 @@ struct AnimNode {
 
 struct AnimSkin {
 	joints                []int
-	inverse_bind_matrices int @[json: 'inverseBindMatrices']
+	inverse_bind_matrices int = -1 @[json: 'inverseBindMatrices']
 }
 
 struct AnimSampler {
@@ -154,18 +154,30 @@ pub fn load_gltf_skin(path string) !Skin {
 		return error('gg: glTF has no skins')
 	}
 	skin := doc.skins[0]
-	mut joints := []anim.Joint{}
-	for node_index in skin.joints {
+	// Map document node indices to joint indices so parents refer to the
+	// returned joint array, not to doc.nodes. Ancestors outside the skin
+	// stay -1 (a root in joint space).
+	mut node_to_joint := map[int]int{}
+	for j, node_index in skin.joints {
 		if node_index < 0 || node_index >= doc.nodes.len {
 			return error('gg: glTF skin joint out of range')
 		}
+		node_to_joint[node_index] = j
+	}
+	mut joints := []anim.Joint{}
+	for node_index in skin.joints {
 		node := doc.nodes[node_index]
-		mut parent := -1
+		mut parent_node := -1
 		for i, candidate in doc.nodes {
 			if node_index in candidate.children {
-				parent = i
+				parent_node = i
 				break
 			}
+		}
+		parent := if parent_node in node_to_joint {
+			node_to_joint[parent_node]
+		} else {
+			-1
 		}
 		joints << anim.Joint{ name: node.name, parent: parent }
 	}
@@ -211,6 +223,10 @@ pub fn load_gltf_clips(path string) ![]&anim.AnimClip {
 			}
 			sampler := source.samplers[channel.sampler]
 			times := read_float_accessor(&doc, dir, sampler.input, 1) or { continue }
+			if channel.target.path != 'translation' && channel.target.path != 'rotation'
+				&& channel.target.path != 'scale' {
+				continue
+			}
 			components := if channel.target.path == 'rotation' { 4 } else { 3 }
 			values := read_float_accessor(&doc, dir, sampler.output, components) or { continue }
 			if times.len == 0 || values.len < times.len * components {
@@ -236,7 +252,12 @@ pub fn load_gltf_clips(path string) ![]&anim.AnimClip {
 			} else {
 				anim.AnimInterp.linear
 			}
-			tracks << anim.AnimTrack{ joint: channel.target.node, keys: keys, interp: interp }
+			tracks << anim.AnimTrack{
+				joint:    channel.target.node
+				keys:     keys
+				interp:   interp
+				property: channel.target.path
+			}
 		}
 		clips << &anim.AnimClip{ name: source.name, duration: duration, tracks: tracks }
 	}

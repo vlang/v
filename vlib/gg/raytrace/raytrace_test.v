@@ -95,3 +95,21 @@ fn test_render_to_ldr() {
 	assert pixels[3] == 255
 	assert pixels[0] > 0
 }
+
+fn test_unlit_diffuse_returns_black() {
+	// A white non-emissive sphere in a black environment emits no light: with
+	// max_depth=1 the next bounce returns zero, so throughput * 0 must be 0,
+	// not 0.95 * albedo.
+	mut s := new_scene()
+	s.environment = hdr.ColorHDR{}
+	mat := s.add_material(diffuse_material(hdr.white()))
+	s.add_sphere(gg.Vec3{0, 0, 5}, 3, mat)
+	s.build()
+	mut cam := gg.Camera3D{}
+	cam.position = gg.Vec3{0, 0, 0}
+	cam.target = gg.Vec3{0, 0, 1}
+	mut r := new_renderer(s, cam, RenderConfig{ width: 2, height: 2, samples: 1, max_depth: 1 })
+	img := r.render() or { panic('render failed') }
+	assert img.pixels[0] == 0 && img.pixels[1] == 0 && img.pixels[2] == 0
+	assert img.pixels[3] == 1
+}

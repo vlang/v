@@ -131,11 +131,16 @@ struct SceneDocExtensions {
 	khr_lights_punctual DocLightExt @[json: 'KHR_lights_punctual']
 }
 
+struct DocTexture {
+	source int = -1
+}
+
 struct SceneDoc {
 	materials  []DocMaterial
 	nodes      []DocNode
 	cameras    []DocCamera
 	images     []GltfBuffer
+	textures   []DocTexture
 	extensions SceneDocExtensions
 }
 
@@ -163,20 +168,40 @@ fn math_clip(v f32) f32 {
 pub fn load_scene_gltf(path string) !SceneAsset {
 	text := os.read_file(path) or { return error('gg: cannot read "${path}": ${err}') }
 	doc := json2.decode[SceneDoc](text) or { return error('gg: invalid glTF scene JSON: ${err}') }
-	meshes := load_mesh_gltf(path) or { return err }
+	flat := load_mesh_gltf(path) or { return err }
+	// load_mesh_gltf flattens one Mesh3D per primitive, but SceneNode.mesh
+	// indexes the source glTF meshes array. Regroup flattened primitives by
+	// source mesh so a node keeps all of its primitives and mesh 1 does not
+	// alias mesh 0's second primitive.
+	meshes := regroup_scene_meshes(text, flat) or { flat }
 	mut materials := []SceneMaterial{}
 	for m in doc.materials {
 		idx := m.pbr_metallic_roughness.base_color_texture.index
 		candidate := if m.base_color_texture.index >= 0 { m.base_color_texture.index } else { idx }
+		// baseColorTexture.index identifies a texture, not an image. Resolve
+		// textures[candidate].source to an image; shared images can make a
+		// valid texture index look out of range for images, so check the
+		// textures array first.
+		mut texture := -1
+		if candidate >= 0 && candidate < doc.textures.len {
+			img := doc.textures[candidate].source
+			if img >= 0 && img < doc.images.len {
+				texture = img
+			}
+		} else if doc.textures.len == 0 {
+			// No texture records: fall back to a direct image index so older
+			// assets without a textures array keep working.
+			if candidate >= 0 && candidate < doc.images.len {
+				texture = candidate
+			}
+		}
 		materials << SceneMaterial{
 			name:       m.name
 			base_color: color_from_factors(m.pbr_metallic_roughness.base_color_factor, 1)
 			emissive:   color_from_factors(m.emissive_factor, 0)
 			metallic:   m.pbr_metallic_roughness.metallic_factor
 			roughness:  m.pbr_metallic_roughness.roughness_factor
-			// An out-of-range image index is reported as "no texture" (-1) so
-			// consumers cannot index past doc.images.
-			texture:    if candidate >= 0 && candidate < doc.images.len { candidate } else { -1 }
+			texture:    texture
 		}
 	}
 	mut nodes := []SceneNode{}
@@ -234,4 +259,89 @@ pub fn load_scene_gltf(path string) !SceneAsset {
 		textures << image.uri
 	}
 	return SceneAsset{meshes, materials, nodes, cameras, lights, textures}
+}
+
+// regroup_scene_meshes merges flattened per-primitive meshes back into one
+// Mesh3D per source glTF mesh, preserving source grouping. Flat order matches
+// meshes_from_gltf (source mesh order, primitive order), so slice by primitive
+// counts. Merging lets SceneNode.mesh index the source meshes array directly.
+fn regroup_scene_meshes(text string, flat []gg.Mesh3D) ![]gg.Mesh3D {
+	doc := json2.decode[GltfDoc](text) or { return error('gg: invalid glTF mesh JSON') }
+	if doc.meshes.len == 0 {
+		return flat
+	}
+	mut grouped := []gg.Mesh3D{}
+	mut at := 0
+	for src in doc.meshes {
+		// meshes_from_gltf skips primitives without POSITION, so only those
+		// consume entries of the flattened array.
+		mut nprim := 0
+		for prim in src.primitives {
+			if prim.attributes.position >= 0 {
+				nprim++
+			}
+		}
+		if nprim == 0 {
+			// No loadable primitives: keep a placeholder so source-mesh
+			// indexing stays aligned for nodes referencing this mesh.
+			grouped << gg.Mesh3D{}
+			continue
+		}
+		if at + nprim > flat.len {
+			return error('gg: mesh primitive count mismatch')
+		}
+		if nprim == 1 {
+			grouped << flat[at]
+		} else {
+			grouped << merge_scene_prims(flat[at..at + nprim])
+		}
+		at += nprim
+	}
+	if at != flat.len || grouped.len != doc.meshes.len {
+		return error('gg: mesh primitive count mismatch')
+	}
+	return grouped
+}
+
+fn merge_scene_prims(prims []gg.Mesh3D) gg.Mesh3D {
+	mut vertices := []gg.Vec3{}
+	mut normals := []gg.Vec3{}
+	mut uvs := []f32{}
+	mut indices := []u32{}
+	mut want_normals := false
+	mut want_uvs := false
+	for pr in prims {
+		if pr.normals.len == pr.vertices.len && pr.vertices.len > 0 {
+			want_normals = true
+		}
+		if pr.uvs.len == pr.vertices.len * 2 && pr.vertices.len > 0 {
+			want_uvs = true
+		}
+	}
+	for pr in prims {
+		base := u32(vertices.len)
+		vertices << pr.vertices
+		if want_normals {
+			if pr.normals.len == pr.vertices.len {
+				normals << pr.normals
+			} else {
+				for _ in 0 .. pr.vertices.len {
+					normals << gg.Vec3{0, 1, 0}
+				}
+			}
+		}
+		if want_uvs {
+			if pr.uvs.len == pr.vertices.len * 2 {
+				uvs << pr.uvs
+			} else {
+				for _ in 0 .. pr.vertices.len * 2 {
+					uvs << 0
+				}
+			}
+		}
+		for idx in pr.indices {
+			indices << base + idx
+		}
+	}
+	return gg.Mesh3D{ vertices: vertices, normals: normals, uvs: uvs, indices: indices }
 }

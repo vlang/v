@@ -58,15 +58,20 @@ pub fn parse_ktx2(bytes []u8) !Ktx2Header {
 }
 
 // format_from_vk maps a Vulkan format id to a friendly texture format.
+// Values follow VkFormat: BC1 131-134, BC2 135-136, BC3 137-138,
+// BC6H 143-144, BC7 145-146, ETC2 147-152, ASTC 157-184.
 pub fn format_from_vk(vk u32) TextureFormat {
 	return match vk {
 		37 { .rgba8 } // VK_FORMAT_R8G8B8A8_UNORM
-		0x59, 0x5A, 0x5B { .dxt1 } // BC1_RGB / BC1_RGBA / BC1_RGBA_SRGB
-		0x5C, 0x5D { .dxt3 }
-		0x5E, 0x5F { .dxt5 }
-		0x6B, 0x6C { .etc2 }
-		0x71, 0x72 { .astc }
-		0x80, 0x81 { .bptc }
+		131, 132, 133, 134 { .dxt1 } // BC1_RGB/BGR variants
+		135, 136 { .dxt3 } // BC2 (DXT3)
+		137, 138 { .dxt5 } // BC3 (DXT5)
+		147, 148, 149, 150, 151, 152 { .etc2 } // ETC2_R8G8B8(A1/A8)
+		157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+		174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184 {
+			.astc
+		}
+		143, 144, 145, 146 { .bptc } // BC6H + BC7
 		else { .unknown }
 	}
 }

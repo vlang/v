@@ -6,14 +6,20 @@ fn test_ktx2_header() {
 	for i, b in sig {
 		bytes[i] = b
 	}
-	bytes[12] = 0x59
+	bytes[12] = 131
 	bytes[20] = 64
 	bytes[24] = 32
 	h := parse_ktx2(bytes) or { panic('parse failed') }
 	assert h.pixel_width == 64 && h.pixel_height == 32
-	assert h.vk_format == 0x59
+	assert h.vk_format == 131
 	assert format_from_vk(h.vk_format) == .dxt1
 	assert format_from_vk(9999) == .unknown
+	assert format_from_vk(89) == .unknown
+	assert format_from_vk(135) == .dxt3
+	assert format_from_vk(137) == .dxt5
+	assert format_from_vk(145) == .bptc
+	assert format_from_vk(147) == .etc2
+	assert format_from_vk(157) == .astc
 }
 
 fn test_bad_ktx2() {
