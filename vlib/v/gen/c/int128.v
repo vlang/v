@@ -403,7 +403,10 @@ fn (mut g FlatGen) gen_int128_cast(target_type types.Type, source_id flat.NodeId
 	}
 	// A 128-bit source narrowing into a narrower primitive or a float.
 	if target_type is types.Primitive && target_type.props.has(.float) {
-		g.write(if source? { '__v_i128_to_f64' } else { '__v_u128_to_f64' })
+		// f32 has helpers of its own: converting through f64 rounds twice, and the
+		// first rounding can move a value onto an f32 midpoint.
+		width := if target_type.size == 32 { 'f32' } else { 'f64' }
+		g.write(int128_helper(source?, 'to_${width}'))
 		g.write('(')
 		g.gen_expr(source_id)
 		g.write(')')
