@@ -66,8 +66,12 @@ runs:
         if [ -n "$CACHE_KEY" ]; then
           cache="$RUNNER_TEMP/msan-apt"
           # A partial restore can include packages from a different install plan.
-          python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache"
+          missing=$(python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
           options=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
+          if [ "$missing" -gt 0 ]; then
+            bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
+              sudo apt-get --quiet -y --download-only "${options[@]}" install $PACKAGES
+          fi
         fi
         timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
     - name: Save downloaded packages

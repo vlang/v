@@ -26,11 +26,15 @@ def main():
         for line in manifest:
             digest, filename = line.split()
             expected[filename].add(digest)
+    missing = set(expected)
     for archive in (cache / "archives").iterdir():
         if archive.name.startswith(".") or not archive.name.endswith(".deb"):
             continue
-        if not matches_archive(archive, expected.get(archive.name)):
+        if matches_archive(archive, expected.get(archive.name)):
+            missing.discard(archive.name)
+        else:
             archive.unlink(missing_ok=True)
+    print(len(missing))
 
 
 if __name__ == "__main__":

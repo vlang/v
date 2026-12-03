@@ -15,6 +15,40 @@ as_root() {
     fi
 }
 
+mirrors="$apt_root/apt-mirrors.txt"
+regional=
+if [ -f "$mirrors" ]; then
+    regional=$(awk '$1 ~ /^https?:\/\/[^\/]+\.ec2\.archive\.ubuntu\.com\// { print $1; exit }' "$mirrors")
+fi
+
+move_regional_mirror_last() {
+    awk -v url="$regional" '
+        $1 == url && !sub(/priority:[0-9]+/, "priority:99") { $0 = $0 "\tpriority:99" }
+        { print }
+    ' "$mirrors" | as_root tee "$mirrors.new" >/dev/null &&
+    as_root mv "$mirrors.new" "$mirrors" && {
+        echo "APT SLOW MIRROR: $regional comes last"
+        cat "$mirrors"
+    }
+}
+
+if [ "${1:-}" = --try-regional-download ]; then
+    shift
+    # Retry with the same package lists, changing only the mirror order.
+    if [ -n "$regional" ] && awk -v url="$regional" '
+        $1 == url && $0 !~ /[[:space:]]priority:99([[:space:]]|$)/ { preferred = 1 }
+        $1 != url && $1 ~ /^https?:\/\// { alternate = 1 }
+        END { exit !(preferred && alternate) }
+    ' "$mirrors"; then
+        status=0
+        timeout --kill-after=5s 60s "$@" || status=$?
+        if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            move_regional_mirror_last || echo 'APT mirror order could not be updated' >&2
+        fi
+    fi
+    exit 0
+fi
+
 sources=()
 for source in "$apt_root/apt-mirrors.txt" "$apt_root/sources.list" \
     "$apt_root"/sources.list.d/*.list "$apt_root"/sources.list.d/*.sources; do
@@ -107,13 +141,8 @@ download_speed() {
     fi
 }
 
-mirrors="$apt_root/apt-mirrors.txt"
-regional=
-if [ -f "$mirrors" ] && command -v curl >/dev/null 2>&1; then
-    regional=$(awk '$1 ~ /^https?:\/\/[^\/]+\.ec2\.archive\.ubuntu\.com\// { print $1; exit }' "$mirrors")
-fi
 codename=
-if [ -n "$regional" ]; then
+if [ -n "$regional" ] && command -v curl >/dev/null 2>&1; then
     codename=$(. "${V_CI_OS_RELEASE:-/etc/os-release}" 2>/dev/null && echo "${VERSION_CODENAME:-}") || true
 fi
 if [ -n "$codename" ]; then
@@ -126,11 +155,7 @@ if [ -n "$codename" ]; then
         archive_speed=$(download_speed "$archive$index")
         echo "APT MIRROR SPEED: $archive $archive_speed B/s"
         if [ "$archive_speed" -gt $((regional_speed * 4)) ]; then
-            echo "APT SLOW MIRROR: $regional comes last"
-            awk -v url="$regional" '$1 == url { sub(/priority:[0-9]+/, "priority:99") } { print }' \
-                "$mirrors" | as_root tee "$mirrors.new" >/dev/null
-            as_root mv "$mirrors.new" "$mirrors"
-            cat "$mirrors"
+            move_regional_mirror_last
         fi
     fi
 fi

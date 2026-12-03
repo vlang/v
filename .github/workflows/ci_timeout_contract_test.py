@@ -666,6 +666,8 @@ def check_msan_apt_cache():
         workflows = root / ".github/workflows"
         workflows.mkdir(parents=True)
         (workflows / "retry.sh").write_bytes((ROOT / ".github/workflows/retry.sh").read_bytes())
+        mirror_helper = workflows / "disable_azure_mirror.sh"
+        mirror_helper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > prefetch\n')
         commands_dir = root / "bin"
         commands_dir.mkdir()
         sudo = commands_dir / "sudo"
@@ -684,6 +686,18 @@ def check_msan_apt_cache():
         invocation = run.stdout.splitlines()
         require("iteration: 2/" in run.stdout and f"Dir::Cache::archives={archives}" in invocation
                 and "sqlite3" in invocation, "retry APT with the verified archives and the original arguments")
+        prefetch = root / "prefetch"
+        require(prefetch.read_text().splitlines()
+                == ["--try-regional-download", "sudo", "apt-get", "--quiet", "-y", "--download-only",
+                    "-o", f"Dir::Cache::archives={archives}", "-o", "APT::Keep-Downloaded-Packages=true",
+                    "install", "sqlite3"],
+                "use the same APT arguments to prefetch missing archives without installing")
+        prefetch.unlink()
+        (cache / "manifest").write_text(f"{digest}  {good}\n")
+        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                       env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
+                       capture_output=True, check=True)
+        require(not prefetch.exists(), "a complete archive cache needs no prefetch")
         for name in ("disable_azure_mirror.sh", "refresh_apt_package_lists.sh"):
             (workflows / name).write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
