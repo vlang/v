@@ -675,6 +675,13 @@ jobs:
       VTEST_SHOW_LONGEST_BY_COMPTIME: 3
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
     steps:
+      - name: Download the MemorySanitizer compiler and bundled TCC
+        id: msan_compiler_download
+        background: true
+        uses: actions/download-artifact@v8
+        with:
+          name: *msan_compiler_artifact
+          path: ${{ runner.temp }}/v-msan
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -682,10 +689,8 @@ jobs:
         id: msan_apt_refresh
         continue-on-error: true
         run: bash .github/actions/cache-msan-apt/refresh_lists.sh --start
-      - uses: actions/download-artifact@v8
-        with:
-          name: *msan_compiler_artifact
-          path: ${{ runner.temp }}/v-msan
+      - name: Wait for the MemorySanitizer compiler download
+        wait: msan_compiler_download
       - name: Install V with MemorySanitizer and bundled TCC
         shell: bash
         run: |

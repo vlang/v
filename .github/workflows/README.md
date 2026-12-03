@@ -477,8 +477,9 @@ LLD 18 links the instrumented compiler. The producer publishes it with bundled T
 for four compiler test shards and two example build shards.
 After the instrumented compiler builds, the optional bootstrap cache upload runs alongside
 artifact staging and publication, with a one-minute limit.
-The producer streams the compiler and TCC into one Zstandard archive. The shards verify its checksum
-and stream the archive directly into the checkout while APT refreshes its indexes.
+The producer streams the compiler and TCC into one Zstandard archive. The shards download it into
+the runner's temporary directory while checking out the source. After the download completes, they
+verify its checksum and stream the archive into the checkout while APT refreshes its indexes.
 They prepare `vtest-self` or `vbuild-examples` while APT resolves and downloads dependencies.
 APT waits for tool preparation before installing packages. The test commands then select their
 files with the installed dependencies available.

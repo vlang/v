@@ -730,7 +730,7 @@ def check_msan_apt_refresh(workflow):
     helper = ".github/actions/cache-msan-apt/refresh_lists.sh"
     start = f"bash {helper} --start"
     for name, setup in (("sanitize-linux", "uses: ./.github/actions/setup-v"),
-                        ("test-memory-compiler", "uses: actions/download-artifact@v8")):
+                        ("test-memory-compiler", "wait: msan_compiler_download")):
         lane = job(workflow, name)
         step = command_step(lane, start)
         require(field(step, "id", 8) == "msan_apt_refresh"
@@ -1720,7 +1720,13 @@ def check_msan_compiler(workflow):
             "save updated native example objects after successful builds")
     require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64",
             "publish the MSan compiler under the path selector's discovery name")
-    require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the same-run compiler")
+    download = next(step for step in steps if "uses: actions/download-artifact@v8" in step)
+    require(field(download, "name", 10) == "*msan_compiler_artifact"
+            and field(download, "path", 10) == "${{ runner.temp }}/v-msan"
+            and field(download, "id", 8) == "msan_compiler_download"
+            and field(download, "background", 8) == "true"
+            and "continue-on-error:" not in download,
+            "download the required same-run compiler outside the checkout in the background")
     package = 'tar --exclude=.git -cf - v thirdparty/tcc | zstd -q -4 -T2 -c > "$artifact/v-msan.tar.zst"'
     checksum = "sha256sum v-msan.tar.zst > v-msan.tar.zst.sha256"
     require(producer.index(build) < producer.index(package) < producer.index(checksum)
@@ -1730,7 +1736,10 @@ def check_msan_compiler(workflow):
     verify = "sha256sum --check v-msan.tar.zst.sha256"
     unpack = 'zstd -q -dc "$artifact/v-msan.tar.zst" | tar -xf - -C "$GITHUB_WORKSPACE"'
     register_path = 'echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"'
-    require(consumers.index("download-artifact") < consumers.index(verify)
+    wait = "wait: msan_compiler_download"
+    require(consumers.index(download) < consumers.index("uses: actions/checkout@v7")
+            < consumers.index("name: Start refreshing MemorySanitizer APT lists")
+            < consumers.index(wait) < consumers.index(verify)
             < consumers.index(unpack) < consumers.index(register_path)
             < consumers.index(dependency) < min(consumers.index(tests), consumers.index(examples)),
             "install the verified compiler and TCC before using V")
