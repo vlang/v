@@ -258,7 +258,7 @@ test "$name" != "$FAILED_COMMAND"
             source,
         )
         self.assertNotIn("\nconcurrency:", source)
-        self.assertIn("    runs-on: ubuntu-24.04\n", source)
+        self.assertIn("    runs-on: ubuntu-slim\n", source)
 
     def test_linux_lane_never_selects_a_suite_with_other_platform_runners(self):
         jobs = self.caller_jobs()
@@ -303,6 +303,10 @@ test "$name" != "$FAILED_COMMAND"
             {"gen_vc_ci", "vprod-linux", "bootstrap-macos", "bootstrap-windows",
              "bootstrap-termux", "windows-bootstrap-contracts"},
         )
+        cleanup = jobs["cleanup-vprod"]
+        self.assertIn("    runs-on: ubuntu-slim\n", cleanup)
+        self.assertIn("sparse-checkout: /.github/workflows/cleanup_vprod.py\n", cleanup)
+        self.assertIn("sparse-checkout-cone-mode: false\n", cleanup)
 
     def test_portability_linux_compiler_runs_in_both_lane_graphs(self):
         jobs = self.caller_jobs()
@@ -327,7 +331,7 @@ test "$name" != "$FAILED_COMMAND"
         # It builds on the platform, and under the name, of bootstrap-linux's compiler.
         bootstrap = (gate.ROOT / "bootstrapping_ci.yml").read_text(encoding="utf-8")
         self.assertIn('{"os":"ubuntu-22.04","platform":"linux-x64"', bootstrap)
-        self.assertIn("    runs-on: ubuntu-22.04\n", job)
+        self.assertIn("    runs-on: ${{ inputs.portability && 'ubuntu-22.04' || 'ubuntu-slim' }}\n", job)
         self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
         self.assertIn("use-prebuilt: 'false'\n", job)
         self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
@@ -338,6 +342,7 @@ test "$name" != "$FAILED_COMMAND"
 
     def test_bootstrap_failures_cannot_advance_the_lane_baseline(self):
         job = self.caller_jobs()["record-tested-commit"]
+        self.assertIn("    runs-on: ubuntu-slim\n", job)
         gates = {"bootstrap-macos", "bootstrap-windows", "bootstrap-termux",
                  "windows-bootstrap-contracts"}
         self.assertEqual(self.dependencies(job), {"preflight", "gen_vc_ci"} | gates)

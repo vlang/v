@@ -35,9 +35,10 @@ the portability run, a failed bootstrap group fails the run and the suites that
 depend on that group. Other groups can finish their tests.
 
 `ci_master_status.yml` creates a commit check on each master push while the
-suite lanes wait in their queues. Its reporting job publishes the
+suite lanes wait in their queues. Its reporting job runs on `ubuntu-slim`, publishes the
 `Master CI suites` commit status and refreshes it when either lane completes.
 The status stays pending until both lanes finish and succeeds when both pass.
+The tested-commit marker and the Linux lane's no-op compiler prerequisite also use `ubuntu-slim`.
 
 Existing suites are called as reusable workflows via `workflow_call`, with
 eight small, formerly standalone checks inlined in the caller to respect
@@ -99,8 +100,8 @@ project directories. A standalone compiler outside a checkout retains its build-
 root as a fallback.
 
 After its bootstrap gates and VC generation succeed, each lane removes older
-compiler artifacts from completed runs of that lane. Cleanup checks that the current
-run has a complete replacement set and that each deletion matches the owning run's
+compiler artifacts from completed runs of that lane. Cleanup runs on `ubuntu-slim` and checks
+that the current run has a complete replacement set and that each deletion matches the owning run's
 exact commit and a platform produced by the lane. Other artifacts, newer runs and
 runs still in progress are preserved.
 An older commit's rerun cannot remove newer binaries. Cleanup uses the automatic
