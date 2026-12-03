@@ -33,6 +33,10 @@ fn min_index(counts []u64) int {
 }
 
 pub fn (mut s SpaceSaving) add(key string, count u64) {
+	// A zero-weight observation must not insert or evict a real one.
+	if count == 0 {
+		return
+	}
 	for i in 0 .. s.keys.len {
 		if s.keys[i] == key {
 			s.counts[i] += count

@@ -87,6 +87,9 @@ pub fn (mut h HyperLogLog) merge(other &HyperLogLog) ! {
 	if h.precision != other.precision {
 		return error('precision must match')
 	}
+	if h.seed != other.seed {
+		return error('hash seed must match')
+	}
 	for i in 0 .. h.registers.len {
 		if other.registers[i] > h.registers[i] {
 			h.registers[i] = other.registers[i]

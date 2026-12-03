@@ -23,16 +23,21 @@ fn floor_i64(x f64) i64 {
 // stable_hash buckets a vector with a p-stable projection. L2 uses Gaussian
 // coefficients, L1 uses Cauchy coefficients. Nearby vectors collide often.
 pub fn stable_hash(vec []f64, norm StableNorm, seed u64, bucket_width f64) i64 {
+	if bucket_width <= 0.0 {
+		return 0
+	}
+	// A fixed boundary at zero separates arbitrarily close vectors on
+	// opposite sides. A seeded offset inside one bucket removes that seam
+	// while keeping nearby projections in the same bucket.
+	mut offset_rng := new_prng(seed ^ 0xd1b54a32d192ed03)
+	offset := offset_rng.unit() * bucket_width
 	mut rng := new_prng(seed)
 	mut dot := 0.0
 	for v in vec {
 		a := if norm == .l2 { rng.normal() } else { rng.cauchy() }
 		dot += a * v
 	}
-	if bucket_width <= 0.0 {
-		return 0
-	}
-	return floor_i64(dot / bucket_width)
+	return floor_i64((dot + offset) / bucket_width)
 }
 
 // EuclideanIndex is a multi-table p-stable LSH index for approximate nearest

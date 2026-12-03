@@ -128,8 +128,10 @@ pub fn cosine_similarity(a []f64, b []f64) f64 {
 	return dot / (math.sqrt(norm_a) * math.sqrt(norm_b))
 }
 
-@[direct_array_access]
+@[direct_array_access; ignore_overflow]
 fn popcount64(x u64) int {
+	// The final multiply deliberately keeps only the low byte lanes; the
+	// overflow is part of the SWAR popcount, not an error.
 	mut v := x
 	v = v - ((v >> 1) & 0x5555555555555555)
 	v = (v & 0x3333333333333333) + ((v >> 2) & 0x3333333333333333)

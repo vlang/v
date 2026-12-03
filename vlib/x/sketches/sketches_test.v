@@ -29,6 +29,26 @@ fn test_countmin_saturates() {
 	assert cm.estimate('hot') == max_counter
 }
 
+fn test_hyperloglog_merge_rejects_different_seeds() {
+	mut a := new_hyperloglog(12, 1)!
+	mut b := new_hyperloglog(12, 2)!
+	a.add('x')
+	b.add('x')
+	a.merge(b) or {
+		assert err.msg().contains('hash seed'), err.msg()
+		return
+	}
+	assert false, 'merging sketches with different hash seeds must fail'
+}
+
+fn test_space_saving_zero_weight_is_noop() {
+	mut ss := new_space_saving(1)!
+	ss.add('a', 10)
+	ss.add('b', 0)
+	assert ss.count('a') == 10
+	assert ss.count('b') == 0
+}
+
 fn test_space_saving_topk() {
 	mut ss := new_space_saving(3)!
 	for _ in 0 .. 100 {

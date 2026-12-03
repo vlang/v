@@ -1,5 +1,19 @@
 module lsh
 
+// A seeded bucket offset removes the boundary at zero, so values on
+// opposite sides of zero that are arbitrarily close still collide.
+fn test_stable_hash_near_origin_neighbours_share_bucket() {
+	for seed in u64(1) .. u64(8) {
+		left := stable_hash([1e-12], .l1, seed, 1.0)
+		right := stable_hash([-1e-12], .l1, seed, 1.0)
+		assert left == right, 'seed ${seed}: ${left} != ${right}'
+	}
+}
+
+fn test_hamming64_counts_every_bit() {
+	assert hamming64(0xffffffffffffffff, 0) == 64
+}
+
 fn test_shingles_word() {
 	s := word_shingles('Hello, hello world!')
 	assert s == ['hello', 'world']
