@@ -555,16 +555,31 @@ jobs:
     outputs:
       sanitized_ci: ${{ steps.paths.outputs.sanitized_ci }}
     steps:
+      - name: Find candidate MemorySanitizer artifacts
+        id: msan_artifacts
+        background: true
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifacts=$(mktemp "$RUNNER_TEMP/msan-artifacts.XXXXXX")
+          timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=v-msan-linux-x64&per_page=50" \
+            --jq '.artifacts' > "$artifacts"
+          echo "path=$artifacts" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           # Include the tested base for a diff of up to 1,000 commits.
           fetch-depth: 1001
           sparse-checkout: .github
+      - name: Wait for the MemorySanitizer artifact lookup
+        wait: msan_artifacts
       - name: Select the MemorySanitizer compiler suite
         id: paths
         env:
           CI_AFTER: ${{ github.sha }}
+          CI_MSAN_ARTIFACTS: ${{ steps.msan_artifacts.outputs.path }}
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/workflows/ci_gate_paths.py msan-compiler
 

@@ -462,9 +462,10 @@ shards also install the native library build tools.
 
 The MemorySanitizer compiler suite in CI master portability selects paths using its last successful
 ancestor, even while the rest of that portability run is pending. The path check runs on
-`ubuntu-slim` and uses the compiler artifact to find candidate runs. It checks the run metadata
-and all six shard results in parallel. The selector uses a Git checkout depth of 1,001. It runs
-the suite when the tested range crosses a shallow boundary or exceeds 1,000 commits.
+`ubuntu-slim` and lists candidate compiler artifacts during checkout. If that lookup is unavailable,
+the selector queries GitHub again. It checks the run metadata and all six shard results in
+parallel. The selector uses a Git checkout depth of 1,001. It runs the suite when the tested
+range crosses a shallow boundary or exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
 The producer looks up the VC and TCC revisions while checking out V. It restores the bootstrap

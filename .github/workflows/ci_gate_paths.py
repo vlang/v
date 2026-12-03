@@ -311,9 +311,10 @@ def msan_shards_passed(api, run_id, sha):
     return False
 
 
-def msan_tested_base(api, after, run_id, ancestor=is_ancestor):
+def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None):
     """Find a successful MSan compiler suite even while its workflow continues."""
-    artifacts = api.get(f"actions/artifacts?name={MSAN_COMPILER_ARTIFACT}&per_page={MAX_RUNS}").get("artifacts")
+    if not isinstance(artifacts, list):
+        artifacts = api.get(f"actions/artifacts?name={MSAN_COMPILER_ARTIFACT}&per_page={MAX_RUNS}").get("artifacts")
     if not isinstance(artifacts, list):
         raise ValueError("invalid MemorySanitizer artifact listing")
     repository = api.repository.casefold()
@@ -345,7 +346,14 @@ def main_base(after, lane, msan_compiler=False):
         api = GitHubAPI(os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY"))
         run_id = int(os.environ.get("GITHUB_RUN_ID") or 0)
         if msan_compiler:
-            return msan_tested_base(api, after, run_id)
+            artifacts = None
+            if artifact_file := os.environ.get("CI_MSAN_ARTIFACTS"):
+                try:
+                    artifacts = json.loads(Path(artifact_file).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    print("Cannot read the prefetched MemorySanitizer artifact list. Looking it up again.",
+                          file=sys.stderr)
+            return msan_tested_base(api, after, run_id, artifacts=artifacts)
         return tested_base(api, after, run_id, lane)
     except (RuntimeError, ValueError, KeyError, AttributeError, TypeError) as exc:
         print(f"Cannot find the last tested commit ({exc})", file=sys.stderr)

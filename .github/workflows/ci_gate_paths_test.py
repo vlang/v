@@ -226,6 +226,12 @@ test "$name" != "$FAILED_COMMAND"
         self.assertIn(f"fetch-depth: {gate.MAX_DIFF_COMMITS + 1}\n", selection)
         self.assertIn("actions: read", selection)
         self.assertIn("runs-on: ubuntu-slim\n", selection)
+        prefetch, remaining = selection.split("      - uses: actions/checkout@v7\n", 1)
+        self.assertIn("id: msan_artifacts\n        background: true\n        continue-on-error: true\n", prefetch)
+        self.assertIn(f'actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"',
+                      prefetch)
+        self.assertLess(remaining.index("wait: msan_artifacts"), remaining.index("CI_MSAN_ARTIFACTS:"))
+        self.assertIn("CI_MSAN_ARTIFACTS: ${{ steps.msan_artifacts.outputs.path }}", remaining)
         build = jobs["build-memory-compiler"]
         self.assertEqual(self.dependencies(build), {"select-memory-compiler"})
         self.assertIn("!cancelled()", build)
@@ -583,16 +589,41 @@ test "$name" != "$FAILED_COMMAND"
                                 "repository": repository, "head_repository": repository},
             "actions/runs/20/jobs?filter=latest&per_page=100&page=1": {"jobs": self.successful_msan_jobs(sha)},
         }
-        requests = Barrier(2, timeout=5)
+        listing = f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"
+        for artifacts in (None, responses[listing]["artifacts"]):
+            with self.subTest(prefetched=artifacts is not None):
+                requests = Barrier(2, timeout=5)
 
-        def get(path):
-            if path.startswith("actions/runs/"):
-                requests.wait()
-            return responses[path]
+                def get(path):
+                    if path.startswith("actions/runs/"):
+                        requests.wait()
+                    return responses[path]
 
-        api = gate.GitHubAPI("fixture-token", "vlang/v")
-        with patch.object(api, "get", side_effect=get):
-            self.assertEqual(gate.msan_tested_base(api, "after", 21, lambda commit, after: True), sha)
+                api = gate.GitHubAPI("fixture-token", "vlang/v")
+                with patch.object(api, "get", side_effect=get) as request:
+                    self.assertEqual(
+                        gate.msan_tested_base(api, "after", 21, lambda commit, after: True, artifacts),
+                        sha,
+                    )
+                    self.assertEqual(request.call_count, 3 if artifacts is None else 2)
+
+    def test_memory_sanitizer_retries_an_unavailable_artifact_prefetch(self):
+        listing = f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "artifacts.json"
+            for contents in (None, "{", "null", "[]"):
+                with self.subTest(contents=contents):
+                    if contents is not None:
+                        output.write_text(contents, encoding="utf-8")
+                    api = gate.GitHubAPI("fixture-token", "vlang/v")
+                    with (patch.dict(os.environ, {"CI_MSAN_ARTIFACTS": str(output)}),
+                          patch.object(gate, "GitHubAPI", return_value=api),
+                          patch.object(api, "get", return_value={"artifacts": []}) as request):
+                        self.assertIsNone(gate.main_base("after", "portability", msan_compiler=True))
+                    if contents == "[]":
+                        request.assert_not_called()
+                    else:
+                        request.assert_called_once_with(listing)
 
     @staticmethod
     def successful_msan_jobs(sha):
