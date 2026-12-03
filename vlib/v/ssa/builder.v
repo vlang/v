@@ -3694,7 +3694,6 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 
 	b.block_instr2(.store, entry, b.void_type, zero64, result_slot)
 	b.block_instr2(.store, entry, b.void_type, zero64, i_slot)
-	b.block_instr2(.store, entry, b.void_type, zero64, digits_slot)
 	b.block_instr2(.store, entry, b.void_type, ten64, base_slot)
 	b.block_instr2(.store, entry, b.void_type, one64, sign_slot)
 
@@ -3728,6 +3727,7 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	start_one := b.block_instr3(.select, check_sign, b.i64_type, signed, one64,
 		zero64)
 	b.block_instr2(.store, check_sign, b.void_type, start_one, i_slot)
+	b.block_instr2(.store, check_sign, b.void_type, start_one, digits_slot)
 	b.block_instr2(.store, check_sign, b.void_type, negative, sign_slot)
 	b.block_instr1(.jmp, check_sign, b.void_type, ValueID(prefix))
 
@@ -3761,7 +3761,6 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 		ValueID(prefix_octal))
 
 	b.block_instr2(.store, prefix_octal, b.void_type, eight64, base_slot)
-	b.block_instr2(.store, prefix_octal, b.void_type, start, digits_slot)
 	b.block_instr1(.jmp, prefix_octal, b.void_type, ValueID(loop))
 
 	// Two nested selects cover the three prefixes: the inner one splits 0b from 0o,
@@ -3791,9 +3790,8 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	is_us := b.block_instr2(.eq, body, b.i1_type, ch, ascii_underscore)
 	b.block_instr3(.br, body, b.void_type, is_us, ValueID(underscore), ValueID(digit))
 
-	// A `_` separates digits but may not lead or trail the number, sit directly
-	// after the prefix, or double up; each of those is a syntax error, so the whole
-	// value collapses to 0 rather than to a partial parse.
+	// After the sign and any prefix (including its optional underscore), reject
+	// leading, trailing, or doubled underscores in the remaining digits.
 	digits_start := b.block_instr1(.load, underscore, b.i64_type, digits_slot)
 	at_start := b.block_instr2(.eq, underscore, b.i1_type, body_i, digits_start)
 	last := b.block_instr2(.sub, underscore, b.i64_type, len, one64)
