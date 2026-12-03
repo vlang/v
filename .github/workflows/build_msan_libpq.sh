@@ -36,7 +36,17 @@ msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
 make -C src/backend generated-headers
 MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install \
   CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-make -C src/include install
+# Install the headers used by the client interfaces. The upstream install
+# target also copies the entire server development tree into the cache.
+make -C src/include -f Makefile -f - install-client-headers <<'MAKE'
+.PHONY: install-client-headers
+install-client-headers: all
+	$(MKDIR_P) '$(includedir)/libpq' '$(includedir_internal)/libpq'
+	$(INSTALL_DATA) postgres_ext.h pg_config.h pg_config_os.h pg_config_manual.h '$(includedir)'
+	$(INSTALL_DATA) libpq/libpq-fs.h '$(includedir)/libpq'
+	$(INSTALL_DATA) c.h port.h postgres_fe.h '$(includedir_internal)'
+	$(INSTALL_DATA) libpq/pqcomm.h libpq/protocol.h '$(includedir_internal)/libpq'
+MAKE
 
 # Verify the installed library is instrumented.
 nm -D "$prefix/lib/libpq.so" > "$build_dir/libpq-symbols.txt"

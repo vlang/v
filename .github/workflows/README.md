@@ -461,7 +461,8 @@ full library cache miss or when a partial cache hit lacks the current libpq reci
 the pinned checksums before unpacking.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds
 limit inlining to reduce compile time. The libpq build instruments its bundled support objects
-so writes by `PQconnectdb` update MemorySanitizer shadow memory.
+so writes by `PQconnectdb` update MemorySanitizer shadow memory. Its cache includes the client
+headers used by libpq consumers.
 Each shard selects the private libraries through `PKG_CONFIG_PATH` and the libpq
 `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system
