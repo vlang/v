@@ -35,7 +35,14 @@ SHARED_COMPILER_FILES = {
 }
 # Uploaded by record-tested-commit once all bootstrap and VC gates for the lane pass.
 TESTED_MARK = "ci-tested-commit"
-MSAN_TESTED_MARK = "ci-msan-tested-commit"
+# The artifact identifies runs that built the compiler. Only the job results
+# establish that all of its tests passed.
+MSAN_COMPILER_ARTIFACT = "v-msan-linux-x64"
+MSAN_TEST_JOBS = {
+    f"memory-sanitizer / sanitize-memory-clang-{shard}"
+    for shard in ("compiler (shard 0)", "compiler (shard 1)", "compiler (shard 2)",
+                  "compiler (shard 3)", "examples-0", "examples-1")
+}
 # Conclusions of runs whose started suites all ran to the end.
 FINISHED = {"success", "failure"}
 MAX_RUNS = 50
@@ -269,14 +276,35 @@ def tested_base(api, after, run_id, lane, ancestor=is_ancestor):
     return base
 
 
+def msan_shards_passed(api, run_id, sha):
+    remaining = MSAN_TEST_JOBS.copy()
+    # The other portability jobs can put the test shards beyond the first page.
+    for page in range(1, 11):
+        jobs = api.get(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}").get("jobs")
+        if not isinstance(jobs, list):
+            raise ValueError("invalid MemorySanitizer job listing")
+        for job in jobs:
+            name = job.get("name")
+            if name in MSAN_TEST_JOBS:
+                if (job.get("head_sha") != sha or job.get("status") != "completed"
+                        or job.get("conclusion") != "success"):
+                    return False
+                remaining.discard(name)
+        if not remaining:
+            return True
+        if len(jobs) < 100:
+            break
+    return False
+
+
 def msan_tested_base(api, after, run_id, ancestor=is_ancestor):
     """Find a successful MSan compiler suite even while its workflow continues."""
-    artifacts = api.get(f"actions/artifacts?name={MSAN_TESTED_MARK}&per_page={MAX_RUNS}").get("artifacts")
+    artifacts = api.get(f"actions/artifacts?name={MSAN_COMPILER_ARTIFACT}&per_page={MAX_RUNS}").get("artifacts")
     if not isinstance(artifacts, list):
         raise ValueError("invalid MemorySanitizer artifact listing")
     repository = api.repository.casefold()
     for artifact in artifacts:
-        if artifact.get("name") != MSAN_TESTED_MARK or artifact.get("expired") is not False:
+        if artifact.get("name") != MSAN_COMPILER_ARTIFACT or artifact.get("expired") is not False:
             continue
         source = artifact.get("workflow_run") or {}
         candidate_id = source.get("id")
@@ -289,7 +317,8 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor):
         if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
                 and run.get("head_branch") == "master" and run.get("head_sha") == sha
                 and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
-                        for key in ("repository", "head_repository"))):
+                        for key in ("repository", "head_repository"))
+                and msan_shards_passed(api, candidate_id, sha)):
             print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
             return sha
     return None

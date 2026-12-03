@@ -517,7 +517,7 @@ jobs:
       - name: Share the instrumented compiler
         uses: actions/upload-artifact@v7
         with:
-          name: &msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}
+          name: &msan_compiler_artifact v-msan-linux-x64
           path: ${{ runner.temp }}/v-msan/
           compression-level: 0
           if-no-files-found: error
@@ -625,22 +625,6 @@ jobs:
         with:
           path: *msan_native_object_path
           key: *msan_example_object_key
-
-  record-msan-tested:
-    needs: test-memory-compiler
-    if: inputs.suite == 'msan-compiler'
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    steps:
-      - name: Write the tested commit
-        run: echo "$GITHUB_SHA" > ci-msan-tested-commit.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ci-msan-tested-commit
-          path: ci-msan-tested-commit.txt
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
 
   sanitize-address-msvc:
     if: github.ref == 'refs/heads/master' && inputs.platform != 'linux' && inputs.suite != 'msan-compiler'

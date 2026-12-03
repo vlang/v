@@ -1481,9 +1481,9 @@ def check_msan_compiler(workflow):
             and field(example_save, "key", 10) == "*msan_example_object_key"
             and consumers.index(example_restore) < consumers.index(example_step) < consumers.index(example_save),
             "save updated native example objects after successful builds")
-    require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64-${{ github.sha }}",
-            "publish the MSan compiler for this commit")
-    require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the matching compiler")
+    require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64",
+            "publish the MSan compiler under the path selector's discovery name")
+    require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the same-run compiler")
     package = 'tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc'
     compress = "zstd -q -3 --rm v tcc.tar"
     require(producer.index(build) < producer.index(package) < producer.index("sha256sum v > v.sha256")
