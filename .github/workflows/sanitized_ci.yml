@@ -610,6 +610,10 @@ jobs:
         if: steps.msan_bootstrap.outputs.ready != 'true'
         id: msan_bootstrap_vc
         shell: bash
+        env:
+          # An idle transfer should fail over to the next checkout method.
+          GIT_HTTP_LOW_SPEED_LIMIT: '1'
+          GIT_HTTP_LOW_SPEED_TIME: '15'
         run: |
           repository=https://github.com/vlang/vc
           snapshot=$(mktemp -d .vc-snapshot.XXXXXX)

@@ -1586,12 +1586,14 @@ def check_msan_bootstrap_cache(producer):
     require(field(verify, "if", 8) == "steps.msan_bootstrap_cache.outputs.cache-hit == 'true'"
             and field(checkout, "if", 8) == "steps.msan_bootstrap.outputs.ready != 'true'"
             and field(checkout, "id", 8) == "msan_bootstrap_vc"
+            and field(checkout, "GIT_HTTP_LOW_SPEED_LIMIT", 10) == "'1'"
+            and field(checkout, "GIT_HTTP_LOW_SPEED_TIME", 10) == "'15'"
             and checkout.index(partial_clone) < checkout.index('git -C "$snapshot" checkout --quiet HEAD -- v.c')
             < checkout.index('mv -- "$snapshot" vc')
             < checkout.index('git clone --quiet --depth=1 --single-branch "$repository" vc ||')
             < checkout.index("VFLAGS= make -j4 CC=clang latest_vc")
             < checkout.index("git -C vc rev-parse HEAD") < checkout.index('echo "revision=$revision"'),
-            "fetch only the Linux snapshot when bootstrapping and retain the full checkout fallback")
+            "fetch the Linux snapshot and let the full checkout fallback recover from stalled transfers")
     require("steps.msan_bootstrap_cache.outputs.cache-hit != 'true' &&" in stage
             and "steps.msan_bootstrap_inputs.outputs.vc-revision != '' &&" in stage
             and "steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_inputs.outputs.vc-revision" in stage,
