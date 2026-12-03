@@ -412,8 +412,9 @@ a successful `lstat64` call when opening a database on disk. Clang 18 supplies
 these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer refreshes its APT package lists with the shared mirror fallback and
-skips translated package descriptions. The mirror check measures a 512 KiB range of a package
-index and falls back to the full index if the mirror ignores the range and exceeds the limit.
+skips translated package descriptions. A reported Ubuntu archive transport failure triggers an
+immediate retry against the signed fallback mirror. The mirror check measures a 512 KiB range of a
+package index and uses the full index if the mirror ignores the range and exceeds the limit.
 MemorySanitizer caches downloads by architecture and the SHA-256 hashes in those lists.
 When the package plan changes, a job can reuse matching downloads from a prior plan for the same
 Ubuntu release and architecture. It verifies the checksums of the archives in the current plan,

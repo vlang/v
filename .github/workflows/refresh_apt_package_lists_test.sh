@@ -16,7 +16,7 @@ exit 0
 MOCK
 cat >"$work/bin/sleep" <<'MOCK'
 #!/bin/bash
-exit 0
+printf '%s\n' "$*" >> "$V_CI_APT_ROOT/sleeps"
 MOCK
 cat >"$work/bin/apt-get" <<'MOCK'
 #!/bin/bash
@@ -33,7 +33,8 @@ if [ "$V_CI_TEST_MODE" = signature ]; then
     echo '  The following signatures were invalid'
     exit 100
 fi
-if [ "$V_CI_TEST_MODE" = unrelated ]; then
+if [ "$V_CI_TEST_MODE" = unrelated ] ||
+    { [ "$V_CI_TEST_MODE" = delayed ] && [ "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 1 ]; }; then
     echo 'Err:2 https://custom.example/ubuntu noble InRelease'
     echo '  Could not wait for server fd - select (11: Resource temporarily unavailable)'
     exit 100
@@ -48,7 +49,7 @@ if [ "$V_CI_TEST_MODE" = connect ]; then
     exit 100
 fi
 if grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/sources.list"; then
-    if [ "$V_CI_TEST_MODE" = recover ]; then exit 0; fi
+    if [ "$V_CI_TEST_MODE" != failure ]; then exit 0; fi
     echo 'Err:2 https://mirror.umd.edu/ubuntu noble InRelease'
 else
     echo 'Err:2 https://archive.ubuntu.com/ubuntu noble InRelease'
@@ -58,37 +59,42 @@ exit 100
 MOCK
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
-for mode in success recover connect failure signature unrelated; do
+for mode in success recover connect delayed failure signature unrelated; do
     export V_CI_TEST_MODE="$mode" V_CI_APT_ROOT="$work/$mode"
     mkdir -p "$V_CI_APT_ROOT"
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main' > "$V_CI_APT_ROOT/sources.list"
     cp "$V_CI_APT_ROOT/sources.list" "$work/original"
+    touch "$V_CI_APT_ROOT/sleeps"
     options=()
     if [ "$mode" = recover ]; then
         options=(-o Acquire::Languages=none)
     fi
     status=0
     bash "$script_dir/refresh_apt_package_lists.sh" "${options[@]}" >"$work/$mode.log" 2>&1 || status=$?
-    if [ "$mode" = success ]; then
-        test "$status" -eq 0
-        test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 1
-    elif [ "$mode" = recover ] || [ "$mode" = connect ]; then
-        test "$status" -eq 0
-    else
-        test "$status" -eq 1
-    fi
-    if [ "$mode" != success ]; then
-        test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 3
-    fi
+    expected_status=0
+    expected_attempts=3
+    case "$mode" in
+        success) expected_attempts=1 ;;
+        recover|connect) expected_attempts=2 ;;
+        failure|signature|unrelated) expected_status=1 ;;
+    esac
+    test "$status" -eq "$expected_status"
+    test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq "$expected_attempts"
+    case "$mode" in
+        delayed) printf '10\n' ;;
+        failure) printf '20\n' ;;
+        signature|unrelated) printf '10\n20\n' ;;
+    esac > "$work/expected-sleeps"
+    cmp "$work/expected-sleeps" "$V_CI_APT_ROOT/sleeps"
     if [ "$mode" = recover ]; then
-        test "$(grep -Fxc 'sudo apt-get update -q -o Acquire::Languages=none' "$V_CI_APT_ROOT/sudo")" -eq 3
+        test "$(grep -Fxc 'sudo apt-get update -q -o Acquire::Languages=none' "$V_CI_APT_ROOT/sudo")" -eq "$expected_attempts"
     else
         grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
     fi
-    if [ "$mode" = recover ] || [ "$mode" = connect ] || [ "$mode" = failure ]; then
+    if [ "$mode" = recover ] || [ "$mode" = connect ] || [ "$mode" = delayed ] || [ "$mode" = failure ]; then
         sed 's@archive.ubuntu.com@mirror.umd.edu@' "$work/original" > "$work/expected"
         cmp "$work/expected" "$V_CI_APT_ROOT/sources.list"
-        grep -Fq 'APT TRANSPORT FALLBACK:' "$work/$mode.log"
+        test "$(grep -Fc 'APT TRANSPORT FALLBACK:' "$work/$mode.log")" -eq 1
         grep -Fq 'APT::Update::Error-Mode "any";' "$V_CI_APT_ROOT/apt.conf.d/80-v-ci-network"
     else
         cmp "$work/original" "$V_CI_APT_ROOT/sources.list"

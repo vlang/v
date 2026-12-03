@@ -261,7 +261,7 @@ for mode in success recover failure; do
         grep -Fq 'APT TRANSPORT FALLBACK:' "$root.log"
         if [ "$mode" = recover ]; then
             test "$status" -eq 0
-            printf 'update\nupdate\nupdate\nupdated\ninstall\n' >"$root.expected"
+            printf 'update\nupdate\nupdated\ninstall\n' >"$root.expected"
         else
             test "$status" -ne 0
             printf 'update\nupdate\nupdate\n' >"$root.expected"
