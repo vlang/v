@@ -562,6 +562,15 @@ jobs:
         env:
           VJOBS: '4'
         run: VFLAGS="$VFLAGS -ldflags -fuse-ld=lld-18" bash .github/workflows/prepare_msan_compiler.sh
+      - name: Save the verified MemorySanitizer bootstrap compiler
+        if: steps.msan_bootstrap_stage.outcome == 'success'
+        background: true
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *msan_bootstrap_path
+          key: *msan_bootstrap_key
       - name: Stage the instrumented compiler and bundled TCC
         shell: bash
         run: |
@@ -581,13 +590,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
-      - name: Save the verified MemorySanitizer bootstrap compiler
-        if: steps.msan_bootstrap_stage.outcome == 'success'
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: *msan_bootstrap_path
-          key: *msan_bootstrap_key
 
   test-memory-compiler:
     if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'other-sanitizers'

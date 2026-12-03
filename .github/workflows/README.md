@@ -472,6 +472,8 @@ their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
 LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and a checksum
 for four compiler test shards and two example build shards.
+After the instrumented compiler builds, the optional bootstrap cache upload runs alongside
+artifact staging and publication, with a one-minute limit.
 The producer streams the compiler and TCC into one Zstandard archive. The shards verify its checksum
 and stream the archive directly into the checkout while APT refreshes its indexes.
 They prepare `vtest-self` or `vbuild-examples` while APT resolves and downloads dependencies.

@@ -1478,6 +1478,11 @@ def check_msan_bootstrap_cache(producer):
             < producer.index("uses: ./.github/actions/setup-v") < producer.index("sha256sum v > v.sha256")
             < producer.index("name: Build V with MemorySanitizer") < producer.index(save),
             "stage the bootstrap compiler and save it only after it builds the instrumented compiler")
+    require(field(save, "background", 8) == "true"
+            and field(save, "timeout-minutes", 8) == "1"
+            and field(save, "continue-on-error", 8) == "true"
+            and producer.index(save) < producer.index("name: Stage the instrumented compiler and bundled TCC"),
+            "save the optional bootstrap cache while publishing the required artifact, with a one-minute limit")
 
     command = textwrap.dedent(verify.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory(prefix="msan bootstrap ") as directory:
