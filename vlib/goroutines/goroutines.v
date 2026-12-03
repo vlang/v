@@ -71,6 +71,11 @@ pub mut:
 	parent_id   u64    // goroutine id of creator
 	wait_reason string // if status==waiting, why
 	preempt     bool   // preemption signal
+mut:
+	external         bool // created without a P and recycled through the global free list
+	local            bool // executed by the cooperative scheduler
+	wake_at          u64
+	closure_lifetime voidptr
 }
 
 // Machine represents a machine (OS thread) that executes goroutines.
@@ -92,6 +97,7 @@ pub mut:
 	// switching back to g0.
 	dead_context voidptr
 mut:
+	local       bool
 	handoff_g   &Goroutine = unsafe { nil }
 	handoff     SchedulerHandoff
 	park_unlock &SpinLock = unsafe { nil }

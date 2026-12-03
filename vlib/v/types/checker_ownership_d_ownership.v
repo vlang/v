@@ -1940,6 +1940,91 @@ fn (tc &TypeChecker) ownership_type_has_explicit_drop(type_name_id u32) bool {
 		|| ownership_generic_base_type_name(clean_id) in tc.ownership.drop_structs
 }
 
+// ownership_drop_can_release reports whether dropping a value of type `owner` can release what
+// a reference to a `target` points to: the `drop()` of `owner` itself may release anything, the
+// one of a value that it contains only what that value holds or reaches through pointers.
+fn (tc &TypeChecker) ownership_drop_can_release(owner Type, target Type) bool {
+	mut names := []u32{}
+	mut seen := map[u32]bool{}
+	tc.ownership_collect_drop_type_names(owner, mut names, mut seen, false)
+	if names.len == 0 {
+		return false
+	}
+	clean := unalias_type(owner)
+	if clean is Struct && tc.ownership_type_has_explicit_drop(clean.source_type_id()) {
+		return true
+	}
+	target_id := unalias_type(target).source_type_id()
+	for name_id in names {
+		mut visited := map[u32]bool{}
+		if tc.ownership_type_reaches(tc.parse_type(name_id), target_id, mut visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_type_reaches reports whether a value of type `typ` is, holds or points to a value of
+// the type `target_id`. An untyped pointer or an interface can point to any.
+fn (tc &TypeChecker) ownership_type_reaches(typ Type, target_id u32, mut visited map[u32]bool) bool {
+	clean := unalias_type(typ)
+	id := clean.source_type_id()
+	if id == target_id {
+		return true
+	}
+	if visited[id] {
+		return false
+	}
+	visited[id] = true
+	match clean {
+		Pointer {
+			return unalias_type(clean.base_type) is Void
+				|| tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
+		}
+		OptionType {
+			return tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
+		}
+		ResultType {
+			return tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
+		}
+		Array {
+			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
+		}
+		ArrayFixed {
+			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
+		}
+		Channel {
+			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
+		}
+		Map {
+			return tc.ownership_type_reaches(clean.key_type, target_id, mut visited)
+				|| tc.ownership_type_reaches(clean.value_type, target_id, mut visited)
+		}
+		Interface {
+			return true
+		}
+		Struct {
+			for field in tc.struct_fields_for_type(id) {
+				if tc.ownership_type_reaches(field.typ, target_id, mut visited) {
+					return true
+				}
+			}
+			return false
+		}
+		SumType {
+			for variant_id in tc.sum_types.type_ids(ownership_generic_base_type_name(id)) or { []u32{} } {
+				if tc.ownership_type_reaches(tc.parse_type(variant_id), target_id, mut visited) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return false
+		}
+	}
+}
+
 fn (tc &TypeChecker) ownership_collect_drop_type_names(typ Type, mut names []u32, mut seen map[u32]bool, first_only bool) {
 	if first_only && names.len > 0 {
 		return
@@ -14095,12 +14180,17 @@ fn (tc &TypeChecker) ownership_string_builtin_keeps_receiver(recv_id flat.NodeId
 }
 
 fn (tc &TypeChecker) ownership_fn_declared_in_builtin(fn_name string) bool {
+	return tc.ownership_fn_declared_in_stdlib_module(fn_name, 'builtin')
+}
+
+fn (tc &TypeChecker) ownership_fn_declared_in_stdlib_module(fn_name string, module_path string) bool {
 	file := tc.fn_type_files[fn_name] or { return false }
-	normalized := file.replace('\\', '/')
-	return normalized.starts_with('vlib/builtin/')
-		|| normalized.contains('/vlib/builtin/')
-		|| (normalized.contains('/v3_module_cache_') && normalized.ends_with('.vh')
-			&& normalized.all_after_last('/').starts_with('builtin_'))
+	// The header name can omit the parent modules. Use the source recorded
+	// when the driver loaded the declaration.
+	source := tc.a.cached_header_sources[file] or { file }
+	normalized := source.replace('\\', '/')
+	return normalized.starts_with('vlib/${module_path}/')
+		|| normalized.contains('/vlib/${module_path}/')
 }
 
 fn (tc &TypeChecker) ownership_builtin_string_arg_escapes(fn_name string, param_idx int, typ Type) bool {
@@ -14139,12 +14229,7 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 	if standard_module == '' {
 		return false
 	}
-	file := tc.fn_type_files[fn_name] or { return false }
-	normalized := file.replace('\\', '/')
-	return normalized.starts_with('vlib/${standard_module}/')
-		|| normalized.contains('/vlib/${standard_module}/')
-		|| (normalized.contains('/v3_module_cache_') && normalized.ends_with('.vh')
-			&& normalized.all_after_last('/').starts_with('${standard_module.replace('/', '_')}_'))
+	return tc.ownership_fn_declared_in_stdlib_module(fn_name, standard_module)
 }
 
 // type_name_text resolves the indexed source type spelling.

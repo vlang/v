@@ -6,6 +6,13 @@ import strings
 // keeps the macOS branch of executable(), while a top-level `$if macos` is resolved
 // for the host that generates it.
 fn C._dyld_get_image_name(image u32) &char
+fn C._dyld_image_count() u32
+fn C._dyld_get_image_header(image u32) voidptr
+
+// The `filetype` of a Mach-O header (`struct mach_header`, after magic, cputype and
+// cpusubtype) and its value for the main executable.
+const macho_header_filetype_offset = 12
+const macho_filetype_execute = u32(2)
 
 // BSD sysctl identifiers stay in V so executable lookup does not require C headers.
 const sysctl_ctl_kern = i32(1)
@@ -1074,7 +1081,20 @@ pub fn executable() string {
 			return res
 		}
 		$if macos {
-			self_path := &char(C._dyld_get_image_name(u32(0)))
+			// The executable is usually image 0, but libraries inserted with
+			// DYLD_INSERT_LIBRARIES (a profiler, a sanitizer runtime) can come first.
+			mut image := u32(0)
+			for i in u32(0) .. C._dyld_image_count() {
+				header := C._dyld_get_image_header(i)
+				// Reads the `filetype` field of the image's Mach-O header.
+				if header != unsafe { nil } && unsafe {
+					*(&u32(&u8(header) + macho_header_filetype_offset))
+				} == macho_filetype_execute {
+					image = i
+					break
+				}
+			}
+			self_path := &char(C._dyld_get_image_name(image))
 			if self_path == unsafe { nil } {
 				return executable_fallback()
 			}

@@ -224,7 +224,7 @@ _24_sk_csxform_prealpha = float4(_25_a.xyz * _28_d, _27_c);
 float _29_e = sample(_globals.ditherLUT_6, float4(_fragCoord.x, _fragCoord.y, 0.0, _fragCoord.w).xy * 0.125).x - 0.5f;
 float4 outColor_1 = float4(clamp(_24_sk_csxform_prealpha.xyz + _29_e * _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].range_6, 0.0f, _24_sk_csxform_prealpha.w), _24_sk_csxform_prealpha.w);
 // @@ main_radial
-float _25_b = length(_in.LocalMatrix_2_Var);
+float _25_b = length(_in.LocalMatrix_2_Var) + _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].radialBias;
 float2 _26_g = float2(_25_b, 1.0);
 _26_g = v_Qf2if2(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].tilemode_4, _26_g);
 float4 _27_h = w_Qh4f4f4f2(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].colors_4, _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].offsets_4, _26_g);
@@ -258,7 +258,7 @@ float4 _37_a = _32_sk_csxform_prealpha * _globals._anonInterface0->combinedUnifo
 float _38_e = sample(_globals.ditherLUT_9, float4(_fragCoord.x, _fragCoord.y, 0.0, _fragCoord.w).xy * 0.125).x - 0.5f;
 float4 outColor_1 = float4(clamp(_37_a.xyz + _38_e * _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].range_9, 0.0f, _37_a.w), _37_a.w);
 // @@ main_radial_alpha
-float _34_b = length(_in.LocalMatrix_3_Var);
+float _34_b = length(_in.LocalMatrix_3_Var) + _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].radialBias;
 float2 _35_g = float2(_34_b, 1.0);
 _35_g = v_Qf2if2(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].tilemode_5, _35_g);
 float4 _36_h = w_Qh4f4f4f2(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].colors_5, _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].offsets_5, _35_g);
@@ -279,20 +279,69 @@ float4 outColor_1 = float4(clamp(_42_a.xyz + _43_e * _globals._anonInterface0->c
 float4 upper2x2_1;
 float2 translation_1;
 float2 invDimensions_3;
-float mode_6;
+float4 maskColor_6;
+float4 gammaParameters_7;
+float4 gamutColumn0_8;
+float4 gamutColumn1_8;
+float4 gamutColumn2_8;
 // @@ vertex_image
 float2 LocalMatrix_1_Var = float2x2(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].upper2x2_1.xy, _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].upper2x2_1.zw) * stepLocalCoords + _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].translation_1;
-_out.CoordNormalize_3_Var = _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].invDimensions_3 * LocalMatrix_1_Var;
+_out.CoordNormalize_3_Var = _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gammaParameters_7.y > 0.0f
+    ? LocalMatrix_1_Var
+    : _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].invDimensions_3 * LocalMatrix_1_Var;
 _out.ssboIndexVar = _globals.uniformSsboIndex;
 // @@ main_image
-float4 _10_sk_csxform_prealpha;
-float4 _11_a = sample(_globals.image_4, _in.CoordNormalize_3_Var);
-float _12_b = _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].mode_6;
-if (_12_b < 0.0f) {
-_10_sk_csxform_prealpha = float4(_11_a.xyz / max(_11_a.w, 0.0001f), _11_a.w);
-} else {
-float _13_c = max(_11_a.w, _12_b - 1.0f);
-float _14_d = max(_13_c, 1.0f - _12_b);
-_10_sk_csxform_prealpha = float4(_11_a.xyz * _14_d, _13_c);
+float2 documentImageCoords = _in.CoordNormalize_3_Var;
+if (_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gammaParameters_7.y > 0.0f) {
+    documentImageCoords *= _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].invDimensions_3;
 }
-float4 outColor_1 = _10_sk_csxform_prealpha;
+float4 _10_mask = sample(_globals.image_4, documentImageCoords);
+if (_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gammaParameters_7.w > 0.0f) {
+    float3 yuv = _10_mask.xyz;
+    _10_mask = float4(clamp(float3(yuv.x + 1.402000f * yuv.z - 0.703749f,
+                                  yuv.x - 0.344136f * yuv.y - 0.714136f * yuv.z + 0.531211f,
+                                  yuv.x + 1.772000f * yuv.y - 0.889475f), 0.0f, 1.0f), 1.0f);
+} else if (_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gammaParameters_7.y > 0.0f) {
+    float3 yuv = _10_mask.xyz;
+    if (_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gammaParameters_7.z > 0.0f) {
+        float4 lumaBounds = float4(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn1_8.yz,
+                                  _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn2_8.xy);
+        if (lumaBounds.z > lumaBounds.x && lumaBounds.w > lumaBounds.y) {
+            float2 lumaImageCoords = clamp(_in.CoordNormalize_3_Var, lumaBounds.xy, lumaBounds.zw)
+                * _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].invDimensions_3;
+            yuv.x = sample(_globals.image_4, lumaImageCoords).x;
+        }
+        float4 chromaBounds = float4(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn0_8.xyz,
+                                    _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn1_8.x);
+        if (chromaBounds.z > chromaBounds.x && chromaBounds.w > chromaBounds.y) {
+            float2 chromaImageCoords = clamp(_in.CoordNormalize_3_Var, chromaBounds.xy, chromaBounds.zw)
+                * _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].invDimensions_3 * 0.5f;
+            yuv.yz = sample(_globals.image_4, chromaImageCoords).yz;
+        } else {
+        yuv.yz = sample(_globals.image_4, documentImageCoords * 0.5f).yz;
+        }
+    }
+    _10_mask = float4(clamp(float3(1.164384f * yuv.x + 1.596027f * yuv.z - 0.874202f,
+                                  1.164384f * yuv.x - 0.391762f * yuv.y - 0.812968f * yuv.z + 0.531668f,
+                                  1.164384f * yuv.x + 2.017232f * yuv.y - 1.085631f), 0.0f, 1.0f), 1.0f);
+}
+float _11_gamma = _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gammaParameters_7.x;
+if (_11_gamma != 0.0f) {
+    float3 _12_rgb = _10_mask.xyz / max(_10_mask.w, 0.0001f);
+    float3 _13_linear;
+    if (_11_gamma < 0.0f) {
+        float3 encoded = max(_12_rgb, 0.0f);
+        _13_linear = select(powr(encoded * (1.0f / 1.055f) + (0.055f / 1.055f), float3(2.4f)),
+                            encoded * (1.0f / 12.92f), encoded < float3(0.04045f));
+    } else {
+        _13_linear = powr(max(_12_rgb, 0.0f), float3(_11_gamma));
+    }
+    _13_linear = float3x3(_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn0_8.xyz,
+                         _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn1_8.xyz,
+                         _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn2_8.xyz) * _13_linear;
+    float3 _14_abs = abs(_13_linear);
+    float3 _15_encoded = select(powr(as_type<float>(0x3f919280u) * _14_abs, float3(as_type<float>(0x3ed55555u))) + as_type<float>(0xbd612800u),
+                               as_type<float>(0x414eb852u) * _14_abs, _14_abs < float3(as_type<float>(0x3b4d2e31u)));
+    _10_mask = float4(clamp(sign(_13_linear) * _15_encoded * _10_mask.w, 0.0f, _10_mask.w), _10_mask.w);
+}
+float4 outColor_1 = _10_mask * _globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].maskColor_6;

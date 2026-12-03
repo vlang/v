@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container:
-      image: thevlang/vlang:ubuntu-build
+      image: thevlang/vlang:ubuntu-build@sha256:6bdb6206d0523c91b4ffeccd7eacecad41c2c9621a3f02da87ace639fd6e5255
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,6 +33,7 @@ jobs:
           test "$(git rev-parse HEAD)" = fd7a9522667adac06f9b02d201fcb1f6b65faf1e
           gcc --version
           as --version
+          as --version | grep -F '2.34'
           make -j4
           ./v -prod -cg -o v cmd/v
           fixture=vlib/v/slow_tests/assembly/asm_intel_gcc_suffix_test.amd64.v
@@ -62,6 +63,24 @@ jobs:
           test "$rc" -eq 0
           ./v -cc gcc -gc none -silent -no-retry-compilation vlib/v/gen/c/stmt_test.v
           ./v -cc gcc -gc none -silent -no-retry-compilation test vlib/v/slow_tests/assembly/
+      - name: Replay the exact historical unqualified fixture on the candidate
+        working-directory: candidate
+        run: |
+          set -eu
+          git rev-parse HEAD
+          git log -1 --format=%P
+          fixture=vlib/v/slow_tests/assembly/asm_intel_gcc_suffix_test.amd64.v
+          historical=../historical_asm_intel_gcc_suffix_test.amd64.v
+          git -C ../baseline show HEAD:"$fixture" > "$historical"
+          test "$(git hash-object "$historical")" = 0e6c79cf6c604a92f83df07fcba9bccfb67ac5ec
+          env -u VFLAGS -u VOSARGS ./v -cc musl-gcc -gc none -d use_bundled_libgc -silent -cc gcc -no-retry-compilation -o ../historical-candidate.c "$historical"
+          grep -F 'movzx %V[zero_extended], byte ptr [%V[byte_base]]' ../historical-candidate.c
+          grep -F 'movsx %V[word_extended], word ptr [%V[word_base]]' ../historical-candidate.c
+          grep -F 'movsxd %V[dword_extended], dword ptr [%V[dword_base]]' ../historical-candidate.c
+          rc=0
+          env -u VFLAGS -u VOSARGS ./v -cc musl-gcc -gc none -d use_bundled_libgc -silent -cc gcc -no-retry-compilation -keepc -showcc "$historical" > ../historical-candidate.log 2>&1 || rc=$?
+          cat ../historical-candidate.log
+          test "$rc" -eq 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -70,6 +89,8 @@ jobs:
             baseline.log
             candidate.log
             candidate.c
+            historical-candidate.c
+            historical-candidate.log
   modern:
     runs-on: ubuntu-24.04
     timeout-minutes: 180

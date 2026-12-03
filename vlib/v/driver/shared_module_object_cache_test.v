@@ -83,6 +83,8 @@ fn test_module_objects_are_reused_across_compiler_configurations() ! {
 	// Identical C with different macro flags must be compiled separately.
 	assert compile_v3_cached_object(compiler, updated, source, '', '', '', '', ['-DVALUE=17'], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, 17)!
+	// The objects were hard links of one file; the other configuration keeps its object.
+	assert_shared_object_value(cc, root, old.object, 42)!
 	// Updated generated code also gets a new object.
 	assert compile_v3_cached_object(compiler, updated, 'int shared_value(void) { return 23; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, 23)!
@@ -159,4 +161,48 @@ fn assert_shared_object_value(cc string, root string, object string, expected in
 	assert build.exit_code == 0, build.output
 	run := os.exec([program])
 	assert run.exit_code == 0, run.output
+}
+
+// The bundled TinyCC answers `--version` the same while its file is unchanged, so
+// the answer is recorded; the compiler identity is the one that asking gives.
+fn test_bundled_tinycc_version_is_recorded_with_its_identity() {
+	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	if !os.is_executable(tcc) {
+		return
+	}
+	path := os.real_path(tcc)
+	asked := cmdexec.run(path, ['--version'])
+	if asked.exit_code != 0 {
+		return
+	}
+	first := v3_c_compiler_version(path)
+	second := v3_c_compiler_version(path)
+	assert first.exit_code == 0 && second.exit_code == 0
+	assert first.output == asked.output
+	assert second.output == asked.output
+	marker := v3_tcc_probe_marker('version', path, ['--version'])
+	if marker.len > 0 {
+		assert os.read_file(marker) or { '' } == '0\n${asked.output}'
+	}
+}
+
+fn test_cache_file_placement_replaces_files_and_reports_failures() ! {
+	root := os.join_path(os.vtmp_dir(), 'cache_file_placement_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	destination := os.join_path(root, 'sample.o')
+	os.write_file(destination, 'old object')!
+	link := os.join_path(root, 'shared.o')
+	os.link(destination, link)!
+	temporary := os.join_path(root, 'sample.o.tmp')
+	os.write_file(temporary, 'new object')!
+	v3_place_cache_file(temporary, destination)!
+	assert os.read_file(destination)! == 'new object'
+	assert !os.exists(temporary)
+	// The destination gets another file: a hard link of the old one keeps its contents.
+	assert os.read_file(link)! == 'old object'
+	// A move that fails does not leave another file in place as if it were the new one.
+	mut failed := false
+	v3_place_cache_file(os.join_path(root, 'missing.o'), destination) or { failed = true }
+	assert failed
 }

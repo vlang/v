@@ -382,8 +382,8 @@ shell/editor after that, so that it can pick up the new PATH variable.
 - [Zed](https://github.com/lv37/zed-v)
 
 
-To bring IDE functions for the V programming languages to your editor, check out
-[v-analyzer](https://github.com/vlang/v-analyzer). It provides language server capabilities.
+Use `v ls --install` to install [VLS](https://github.com/vlang/vls), the V language server.
+See `v help ls` for update and source build options.
 
 `v ls --check` reports whether the VLS launcher has an installed, executable language server.
 It exits successfully when none is installed. Use `--path` to check a specific executable.
@@ -422,10 +422,9 @@ Explicit `-no-prod-options` or profile-related `-cflags` also skip automatic PGO
 Use `v -native file.v` or `v -b native file.v` to select the native backend for the target
 architecture: `-b amd64` (`-b x64` remains an alias) for AMD64, or `-b arm64` for ARM64.
 Without `-arch`, the target defaults to the compiler's host architecture. Pass `-arch arm64`
-or `-arch amd64` to select a different target. The same backend platform requirements apply:
-macOS ARM64 and Linux AMD64 support executables; Linux ARM64 supports object output only,
-such as `v -b native -arch arm64 -o hello_world.o hello_world.v` on Linux.
-On Linux AMD64, `v -b amd64 -o hello_world.o hello_world.v` also emits an ELF object.
+or `-arch amd64` to select a different target. macOS ARM64 and Linux AMD64 support executables.
+Linux ARM64 links executables with a Linux AArch64 C toolchain and builds C objects named by
+`#flag` from adjacent sources. On Linux, select an ELF object with `-o hello_world.o`.
 Use `v -b arm64 self` or `v -b amd64 self` to rebuild
 the full compiler with the selected native backend. A backend-specific `self x2` replaces
 the compiler twice, so the second build runs the compiler produced by the first native

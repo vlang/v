@@ -5278,6 +5278,11 @@ println(sum)
 The built-in method `type_name` returns the name of the currently held
 type.
 
+You can construct a sum directly from a function when exactly one of its function alias
+variants has the same signature. If multiple aliases share the signature, cast the
+function to the intended alias first. After narrowing the sum to a function variant,
+include `mut` when passing an argument to a mutable parameter.
+
 Copying a sum type copies its held value. Reference variants still refer to the same object.
 
 For example, after `b := a`, changing a scalar field of a value variant in `a` leaves `b`
@@ -6870,7 +6875,8 @@ which is handy when developing new functionality, to keep your invariants in che
 Failure reports keep type names and string literals as written in the assertion.
 
 > [!NOTE]
-> All `assert` statements are *removed*, when you compile your program with the `-prod` flag.
+> All `assert` statements are *removed*, when you compile your program with the `-prod` flag,
+> except for those in `_test.v` files: `v -prod test` checks them too.
 
 ### Asserts with an extra message
 
@@ -10865,6 +10871,8 @@ Cross linking uses `aarch64-linux-gnu-gcc` or `aarch64-linux-musl-gcc` when avai
 use `-cc` to select another Linux ARM64 toolchain, including its startup files and libc.
 Linux ARM64 linking honors libraries and objects declared through source `#flag` directives.
 Environment `CFLAGS` are applied before explicit `-cflags` options.
+The launcher builds an optional compiler for the host before compiling the target.
+It applies the target's `CFLAGS` and `LDFLAGS` when compiling and linking the target.
 Exported V functions and their dependencies remain available to linked C code.
 Object output (`-o hello_world.o`) works without a target linker, including from an AMD64 host.
 For a Linux AMD64 ELF object, use `v -b amd64 -o hello_world.o hello_world.v`.

@@ -465,6 +465,26 @@ int v3_run_signals_begin(void) {
     return result;
 }
 
+/* How often the owner tries again to put the child in a group of its own. */
+#ifndef V3_RUN_GROUP_RETRIES
+#ifdef __APPLE__
+#define V3_RUN_GROUP_RETRIES 1000
+#else
+#define V3_RUN_GROUP_RETRIES 1
+#endif
+#endif
+#ifdef __APPLE__
+int v3_run_usleep(unsigned int) __asm__("_usleep");
+#endif
+
+static void v3_run_pause_group_retry(int attempt) {
+#ifdef __APPLE__
+    if (attempt > 0) v3_run_usleep(1000);
+#else
+    (void)attempt;
+#endif
+}
+
 int v3_run_signals_set_pid(int child_pid) {
     sigset_t previous_mask;
     if (v3_run_block_signals(&previous_mask)) return -1;
@@ -474,14 +494,18 @@ int v3_run_signals_set_pid(int child_pid) {
     if (child_pid <= 0) {
         result = -1;
     } else {
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0;; attempt++) {
             if (!v3_run_setpgid(child_pid, child_pid)) break;
             int set_error = errno;
             int group = v3_run_getpgid(child_pid);
             if (group == child_pid || set_error == ESRCH || (group < 0 && errno == ESRCH)) break;
-            /* Darwin can report EPERM while the child creates this same group.
-             * Retry once, still verifying the group before publishing it. */
-            if (set_error == EPERM && attempt == 0) continue;
+            /* Darwin can report EPERM while the child creates this same group, until
+             * a child that was preempted in the middle of that runs again.
+             * Retry, still verifying the group before publishing it. */
+            if (set_error == EPERM && attempt < V3_RUN_GROUP_RETRIES) {
+                v3_run_pause_group_retry(attempt);
+                continue;
+            }
             result = -1;
             break;
         }

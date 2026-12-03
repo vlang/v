@@ -1,6 +1,7 @@
 // vtest build: !musl? && !sanitized_job?
 import os
 import runtime
+import gg.testdata.sample_modules
 
 // gg_examples_child_flags returns extra flags needed for compiling the example
 // programs on the current platform.
@@ -96,7 +97,15 @@ fn test_all_gg_examples_can_be_compiled() {
 		os.rmdir_all(cache_dir) or {}
 	}
 	child_flags := gg_examples_child_flags()
-	samples := gg_examples_to_compile()
+	mut samples := gg_examples_to_compile()
+	// Most of the examples are modules of one program here: each program of its own is a build of
+	// the native code of gg and sokol too.
+	single_files := samples.filter(!os.is_dir(it))
+	combined, separate := sample_modules.combine(cache_dir, single_files) or { panic(err) }
+	assert separate.len < single_files.len / 2, separate.str()
+	samples = samples.filter(os.is_dir(it))
+	samples << separate
+	samples << combined
 	mut fails := []string{}
 	for res in gg_examples_compile_all_samples(vexe, child_flags, cache_dir, samples) {
 		if !res.exists {
