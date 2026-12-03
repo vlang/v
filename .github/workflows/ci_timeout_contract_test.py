@@ -702,8 +702,8 @@ def check_msan_apt_cache():
                        env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                        capture_output=True, check=True)
         require(not prefetch.exists(), "a complete archive cache needs no prefetch")
-        for name in ("disable_azure_mirror.sh", "refresh_apt_package_lists.sh"):
-            (workflows / name).write_text("exit 0\n")
+        mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
+        (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
         apt_get.write_text(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > requested\n"

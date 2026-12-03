@@ -160,8 +160,23 @@ if [ -n "$codename" ]; then
     fi
 fi
 
-for source in "$apt_root/sources.list.d/azure-cli.list" \
-    "$apt_root/sources.list.d/azure-cli.sources"; do
+optional_sources=("$apt_root/sources.list.d/azure-cli.list" "$apt_root/sources.list.d/azure-cli.sources")
+# The MSan opt-in applies to a list dedicated to the Noble Microsoft product feed.
+microsoft_prod="$apt_root/sources.list.d/microsoft-prod.list"
+if [ "${1:-}" = --skip-microsoft-prod ] && [ -f "$microsoft_prod" ] &&
+    awk -v prod_url='https?://packages[.]microsoft[.]com/ubuntu/24[.]04/prod/?' '
+        BEGIN {
+            prefix = "^[[:space:]]*deb[[:space:]]+(\\[[^]]*\\][[:space:]]+)?"
+            entry = prefix prod_url "[[:space:]]+noble([[:space:]]|$)"
+        }
+        /^[[:space:]]*(#|$)/ { next }
+        $0 !~ entry { exit 1 }
+        { found = 1 }
+        END { if (!found) exit 1 }
+    ' "$microsoft_prod"; then
+    optional_sources+=("$microsoft_prod")
+fi
+for source in "${optional_sources[@]}"; do
     if [ -f "$source" ]; then
         echo "DISABLE OPTIONAL APT SOURCE: $source"
         as_root mv "$source" "$source.disabled"

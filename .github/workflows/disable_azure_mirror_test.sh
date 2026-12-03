@@ -78,6 +78,11 @@ printf '%s\n' 'deb https://packages.microsoft.com/repos/azure-cli noble main' \
     >"$work/apt/sources.list.d/azure-cli.list"
 printf '%s\n' 'URIs: https://packages.microsoft.com/repos/azure-cli' \
     >"$work/apt/sources.list.d/azure-cli.sources"
+cat >"$work/microsoft.expected" <<'EOF'
+# Microsoft product packages
+deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main
+EOF
+cp "$work/microsoft.expected" "$work/apt/sources.list.d/microsoft-prod.list"
 
 V_CI_APT_ROOT="$work/apt" bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/setup.log"
 
@@ -102,6 +107,28 @@ test ! -e "$work/apt/sources.list.d/azure-cli.list"
 test ! -e "$work/apt/sources.list.d/azure-cli.sources"
 test -f "$work/apt/sources.list.d/azure-cli.list.disabled"
 test -f "$work/apt/sources.list.d/azure-cli.sources.disabled"
+cmp "$work/microsoft.expected" "$work/apt/sources.list.d/microsoft-prod.list"
+
+# MSan skips the dedicated feed. Keep Ubuntu and sources that combine other feeds.
+for scenario in dedicated mixed; do
+    root="$work/microsoft-$scenario"
+    cp -R "$work/apt" "$root"
+    microsoft="$root/sources.list.d/microsoft-prod.list"
+    if [ "$scenario" = mixed ]; then
+        printf '%s\n' 'deb https://archive.ubuntu.com/ubuntu noble main' >>"$microsoft"
+    fi
+    cp "$microsoft" "$root.expected"
+    V_CI_APT_ROOT="$root" bash "$repo_root/.github/workflows/disable_azure_mirror.sh" \
+        --skip-microsoft-prod >"$root.log"
+    cmp "$work/apt/sources.list.d/ubuntu.sources" "$root/sources.list.d/ubuntu.sources"
+    if [ "$scenario" = dedicated ]; then
+        test ! -e "$microsoft"
+        cmp "$root.expected" "$microsoft.disabled"
+    else
+        cmp "$root.expected" "$microsoft"
+        test ! -e "$microsoft.disabled"
+    fi
+done
 
 apt-config -c "$work/apt/apt.conf.d/80-v-ci-network" dump >"$work/config.dump"
 grep -Fxq 'Acquire::Retries "3";' "$work/config.dump"

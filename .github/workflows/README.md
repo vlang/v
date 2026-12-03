@@ -412,8 +412,9 @@ checks. Even an instrumented SQLite library then sees stale shadow memory after
 a successful `lstat64` call when opening a database on disk. Clang 18 supplies
 these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
-MemorySanitizer refreshes its APT package lists with the shared mirror fallback and
-skips translated package descriptions. A reported Ubuntu archive transport failure triggers an
+MemorySanitizer refreshes its APT package lists with the shared mirror fallback and skips translated
+package descriptions and the hosted runner's dedicated Microsoft product feed. Its dependencies
+come from Ubuntu. A reported Ubuntu archive transport failure triggers an
 immediate retry against the signed fallback mirror. The mirror check samples up to 512 KiB of a
 package index, including when a mirror ignores the range request.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
