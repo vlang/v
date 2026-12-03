@@ -1089,10 +1089,11 @@ pub type WalkDirFn = fn (path string, entry WalkDirEntry) WalkDirAction
 // A directory is opened under its name with a separator after it, as `os.walk` opens it, so a
 // space at the end of its name stays a part of it. A dot at the end does not: Windows reads
 // `x.` there as `x`, so such a directory is listed as the entry `x` beside it, as in `os.walk`.
-// Why a directory below `root` can not be listed is why its open or its listing failed: its
-// error has error_code_noent when it or a directory above it is gone, error_code_notdir when it
-// is no directory any more, and otherwise the code Windows gave for that open or listing, also
-// when it has become a link by then. Its message is not the one `ls` gives.
+// A directory below `root` that can not be listed is reported as a directory, then again with
+// the error of its open or its listing: error_code_notdir when what Windows finds under its name
+// is no directory, error_code_noent when Windows gave ERROR_FILE_NOT_FOUND or
+// ERROR_PATH_NOT_FOUND, and otherwise the code Windows gave. Its message is not the one `ls`
+// gives.
 //
 // Like walk, walk_dir iterates rather than recurses, so tree depth costs no stack.
 //

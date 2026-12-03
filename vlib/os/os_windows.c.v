@@ -803,11 +803,9 @@ fn walk_ext_windows(path string, ext string, mut out []string, opts WalkParams) 
 // followed.
 // What can not be listed gives the reason walk_list_with found when the open or the listing
 // failed, and the path is not looked at again, so the reason is about what was opened:
-// - gone, or a directory above it gone: error_code_noent (ERROR_FILE_NOT_FOUND), as `ls` gives;
-// - no directory any more, a link to a file too: error_code_notdir (ERROR_DIRECTORY), as `ls`
-//   gives;
-// - a directory, or a link, that can not be opened, or a directory that can not be listed: the
-//   code of the open or the listing that failed (ERROR_SHARING_VIOLATION for one held open).
+// - what Windows finds under its name is no directory: error_code_notdir (ERROR_DIRECTORY);
+// - ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND: error_code_noent (ERROR_FILE_NOT_FOUND);
+// - any other code: that code, of the open or the listing that failed.
 // The root of a walk was not listed. It is found by its name, as before.
 fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 	mut found := []WalkPending{}
@@ -818,8 +816,8 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 		if failed != 0 {
 			mut code := failed
 			if code == walk_error_path_not_found {
-				// A directory above `cpath` is gone as well. `ls` gives error_code_noent for every
-				// path that is gone, and so does walk_dir.
+				// ERROR_PATH_NOT_FOUND: Windows could not find the path. `ls` gives error_code_noent
+				// for every path it can not find, and so does walk_dir.
 				code = error_code_noent
 			}
 			return error_with_code('walk_dir could not list "${cpath}": ' + get_error_msg(code),

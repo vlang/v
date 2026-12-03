@@ -140,6 +140,10 @@ fn test_walks_do_not_take_a_link_to_a_file_for_a_root() {
 	for _ in 0 .. 200 {
 		assert walk_list(shared_link, mut added) == .other
 	}
+	// Through the share the link opens under `name\`, and what it opened is no directory: the
+	// code is ERROR_DIRECTORY, from that look, as the open itself worked.
+	_, opened := walk_list_with(shared_link, mut added, 0, walk_info_first)
+	assert opened == error_code_notdir
 	// When nothing says what the opened link is, it is no directory either: neither way of
 	// listing it works.
 	assert walk_test_list_with(shared_link, mut added, 3, walk_info_first) == .other
@@ -155,6 +159,13 @@ fn test_walks_do_not_take_a_link_to_a_file_for_a_root() {
 		files, all = both_walks(join_path_single(share, 'link_to_file'))
 		assert files == []
 		assert all == []
+		// Its open fails, and the look by name says it is no directory: the code is
+		// ERROR_DIRECTORY, and not the one the open failed with.
+		kind, failed := walk_list_with(shared_link, mut added, 0, walk_info_first)
+		assert kind == .other
+		assert failed == error_code_notdir, 'the open failed with another code, and got ${failed}'
+	} else {
+		eprintln('> skipping the denied link of ${@FN}: icacls failed')
 	}
 }
 

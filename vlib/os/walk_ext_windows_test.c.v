@@ -186,9 +186,11 @@ fn test_walk_ext_returns_for_every_spelling_of_the_root_what_the_walk_by_name_re
 	assert compared > 200
 }
 
-// A plain path loses a space at the end of its last part. The walk by name therefore read the
-// folder `gsp ` as the folder `gsp` beside it, and reported the files of `gsp` under both.
-// walk_ext opens a folder below the root the way its entries are read, as walk does.
+// A plain path loses a space at the end of its last part, and the walk by name asked by such a
+// path whether an entry is a folder: it returned a folder `solo `, with no `solo` beside it, as a
+// file, and took a file `fsp ` beside a folder `fsp` for that folder and left it out. It listed a
+// folder `gsp ` beside a folder `gsp` right, as that listing asks for `gsp \*`, where the space
+// is not at the end. walk_ext reads what an entry is from the listing, as walk does.
 fn test_walk_ext_lists_a_folder_whose_name_ends_in_a_space_as_itself() {
 	root := join_path(vtmp_dir(), 'walk_ext_space_${getpid()}')
 	extended := r'\\?\' + root
@@ -219,9 +221,9 @@ fn test_walk_ext_lists_a_folder_whose_name_ends_in_a_space_as_itself() {
 	mut by_name := []string{}
 	impl_walk_ext(root, '', mut by_name, WalkParams{})
 	assert root + '\\fsp ' !in by_name
-	// A root is read by its name as before, so one whose name ends in a space is the folder
-	// without the space. `solo` does not exist, and nothing is listed, also not what is in
-	// `solo `; `gsp` does, and the walk by name listed `gsp ` under it.
+	// A root is read by its name as before: whether it is a folder is asked without the space at
+	// the end of its name, and it is listed with it. `solo` does not exist, so nothing is listed,
+	// also not what is in `solo `; `gsp` does, so what is in `gsp ` is listed.
 	for spaced in ['solo ', 'gsp '] {
 		mut by_name_root := []string{}
 		impl_walk_ext(root + '\\' + spaced, '', mut by_name_root, WalkParams{})
