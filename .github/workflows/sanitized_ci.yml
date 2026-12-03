@@ -153,7 +153,7 @@ jobs:
             $SANITIZER_BASE_PACKAGES libpq-dev sqlite3 $SANITIZER_GRAPHICS_PACKAGES \
             $SANITIZER_FREETYPE_ALSA_PACKAGES \
             $SANITIZER_CLANG_PACKAGES $SANITIZER_RUNTIME_PACKAGES
-      - name: Install MemorySanitizer dependencies
+      - name: Plan MemorySanitizer dependencies
         if: ${{ matrix.sanitizer == 'memory' }}
         id: msan_apt
         uses: ./.github/actions/cache-msan-apt
@@ -164,16 +164,41 @@ jobs:
             ${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3 ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}
             ${{ env.MSAN_CLANG_PACKAGES }} postgresql bison flex
+      - &restore_msan_apt
+        name: Restore downloaded MemorySanitizer packages
+        id: msan_apt_restore
+        if: steps.msan_apt.outputs.key != ''
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        with:
+          path: ${{ runner.temp }}/msan-apt/archives/*.deb
+          key: ${{ steps.msan_apt.outputs.key }}
+          restore-keys: |
+            ${{ steps.msan_apt.outputs.legacy-key }}
+            ${{ steps.msan_apt.outputs.profile-prefix }}
+            ${{ steps.msan_apt.outputs.prefix }}
+      - &install_msan_apt
+        name: Install MemorySanitizer dependencies
+        if: steps.msan_apt.outcome == 'success'
+        env:
+          CACHE_KEY: ${{ steps.msan_apt.outputs.key }}
+          PACKAGES: ${{ steps.msan_apt.outputs.packages }}
+          WARM_DIRECTORY: ${{ steps.msan_apt.outputs.warm-directory }}
+          NEEDRESTART_SUSPEND: ${{ steps.msan_apt.outputs.needrestart-suspend }}
+        run: bash .github/actions/cache-msan-apt/install.sh
       - &save_msan_apt
         name: Save downloaded MemorySanitizer packages
-        if: steps.msan_apt.outputs.save-key != '' && env.SAVE_MSAN_APT_CACHE == 'true'
+        if: steps.msan_apt.outputs.key != '' && steps.msan_apt_restore.outputs.cache-hit != 'true' && env.SAVE_MSAN_APT_CACHE == 'true'
         background: true
         timeout-minutes: 2
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/msan-apt/archives/*.deb
-          key: ${{ steps.msan_apt.outputs.save-key }}
+          key: ${{ steps.msan_apt.outputs.key }}
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain
@@ -869,7 +894,7 @@ jobs:
           for matcher in .github/problem-matchers/*.json; do
             echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"
           done
-      - name: Install dependencies
+      - name: Plan MemorySanitizer dependencies
         # Compiler tests need OpenGL, X11 and the SQLite CLI. Examples also use FreeType and ALSA.
         id: msan_apt
         uses: ./.github/actions/cache-msan-apt
@@ -881,6 +906,8 @@ jobs:
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.MSAN_CLANG_PACKAGES }}
             ${{ startsWith(matrix.shard, 'examples-') && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
+      - *restore_msan_apt
+      - *install_msan_apt
       - *save_msan_apt
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: ${{ !startsWith(matrix.shard, 'examples-') }}

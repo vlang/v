@@ -437,9 +437,8 @@ The mirror check samples up to 512 KiB of a package index, including when a mirr
 range request. Each probe allows three seconds to connect and stops after three seconds below one
 byte per second. An active probe gets up to eight seconds. A regional mirror that already comes
 last needs no speed check.
-MemorySanitizer cache restores allow one minute per download segment. Bootstrap compiler,
-instrumented library, source archive, and native object restores also limit the entire step to
-one minute, including lookup and extraction. The job can download or rebuild any missing inputs.
+MemorySanitizer cache restores have a one-minute step timeout covering lookup, download, and
+extraction. The job can download or rebuild any missing inputs.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job

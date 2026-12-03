@@ -1,5 +1,5 @@
-name: Cache MemorySanitizer APT packages
-description: Reuse downloaded Ubuntu packages selected by APT
+name: Plan MemorySanitizer APT packages
+description: Resolve Ubuntu packages and identify compatible download caches
 inputs:
   packages:
     description: Space-separated list of packages to install
@@ -21,9 +21,27 @@ inputs:
     required: false
     default: 'false'
 outputs:
-  save-key:
-    description: Cache key to save after a successful install when the exact cache was missing
-    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.plan.outputs.key || '' }}
+  key:
+    description: Exact cache key for the packages selected by APT
+    value: ${{ steps.plan.outputs.key }}
+  legacy-key:
+    description: Exact cache key used before the package profile was added
+    value: ${{ steps.plan.outputs.legacy-key }}
+  profile-prefix:
+    description: Cache prefix for the requested packages
+    value: ${{ steps.plan.outputs.profile-prefix }}
+  prefix:
+    description: Cache prefix for the Ubuntu release and runner architecture
+    value: ${{ steps.plan.outputs.prefix }}
+  packages:
+    description: Packages to install, including Valgrind when selected
+    value: ${{ format('{0} {1}', inputs.packages, steps.plan.outputs.valgrind-package) }}
+  warm-directory:
+    description: Directory for the optional test tool preparation
+    value: ${{ steps.plan.outputs.warm-directory }}
+  needrestart-suspend:
+    description: Set when the install should skip the service scan
+    value: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}
 
 runs:
   using: composite
@@ -95,55 +113,3 @@ runs:
             echo "prefix=$prefix"
           } >> "$GITHUB_OUTPUT"
         fi
-    - name: Restore downloaded packages
-      id: restore
-      if: steps.plan.outputs.key != ''
-      continue-on-error: true
-      uses: actions/cache/restore@v6
-      env:
-        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
-      with:
-        path: ${{ runner.temp }}/msan-apt/archives/*.deb
-        key: ${{ steps.plan.outputs.key }}
-        restore-keys: |
-          ${{ steps.plan.outputs.legacy-key }}
-          ${{ steps.plan.outputs.profile-prefix }}
-          ${{ steps.plan.outputs.prefix }}
-    - name: Install packages with APT
-      shell: bash
-      env:
-        CACHE_KEY: ${{ steps.plan.outputs.key }}
-        PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}
-        WARM_DIRECTORY: ${{ steps.plan.outputs.warm-directory }}
-        NEEDRESTART_SUSPEND: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}
-      run: |
-        set -euo pipefail
-        # Bound idle connections while allowing active downloads to finish.
-        options=(--no-install-recommends -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-        if [ -n "$CACHE_KEY" ]; then
-          cache="$RUNNER_TEMP/msan-apt"
-          # A partial restore can include packages from a different install plan.
-          # Prefetch missing archives with short idle timeouts.
-          download_start=$SECONDS
-          prefetch=$(PATH="$PATH:/usr/lib/apt" python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
-          read -r missing switch_mirrors <<< "$prefetch"
-          options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
-          if [ "$missing" -gt 0 ]; then
-            if [ "$switch_mirrors" = true ] && bash .github/workflows/disable_azure_mirror.sh --defer-regional; then
-              echo 'APT archive prefetch did not complete. Trying another mirror for the remaining archives.'
-            else
-              bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
-                --elapsed "$((SECONDS - download_start))" \
-                sudo apt-get --quiet -y --download-only -o Acquire::Retries=0 "${options[@]}" install $PACKAGES
-            fi
-          fi
-        fi
-        if [ -n "$WARM_DIRECTORY" ]; then
-          # Wait before dpkg can replace headers or libraries used by the compiler.
-          bash "$GITHUB_ACTION_PATH/background_task.sh" --wait "$WARM_DIRECTORY"
-          if [ ! -s "$WARM_DIRECTORY/status" ] || [ "$(cat "$WARM_DIRECTORY/status")" != 0 ]; then
-            echo 'The test step will prepare its tool again'
-          fi
-        fi
-        timeout 15m bash .github/workflows/retry.sh \
-          sudo "NEEDRESTART_SUSPEND=$NEEDRESTART_SUSPEND" apt-get --quiet -y "${options[@]}" install $PACKAGES

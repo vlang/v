@@ -426,7 +426,7 @@ def check_sanitizer_shards(workflow):
     require(refresh in apt and field(apt, "if", 8) == "${{ matrix.sanitizer != 'memory' }}",
             "keep the existing mirror fallback for ASan and UBSan")
     steps = re.split(r"^      - ", lane, flags=re.M)[1:]
-    msan_apt = next(step for step in steps if step.startswith("name: Install MemorySanitizer dependencies\n"))
+    msan_apt = next(step for step in steps if step.startswith("name: Plan MemorySanitizer dependencies\n"))
     require(field(msan_apt, "if", 8) == "${{ matrix.sanitizer == 'memory' }}"
             and field(msan_apt, "uses", 8) == "./.github/actions/cache-msan-apt",
             "only MemorySanitizer uses the Ubuntu 24.04 package cache")
@@ -436,7 +436,8 @@ def check_sanitizer_shards(workflow):
     require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
     require("${{ env.MSAN_CLANG_PACKAGES }} postgresql bison flex" in msan_apt,
             "keep the MSan runtime, PostgreSQL and native library build tools")
-    require(lane.index(msan_apt) < lane.index("name: Identify the MemorySanitizer library toolchain"),
+    require(lane.index("name: Install MemorySanitizer dependencies")
+            < lane.index("name: Identify the MemorySanitizer library toolchain"),
             "fingerprint the installed packages after the package install")
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
     save = next(step for step in steps if step.startswith("name: Save instrumented MemorySanitizer libraries\n"))
@@ -836,56 +837,67 @@ exit "$status"
 def check_msan_apt_cache(workflow):
     action_dir = ROOT / ".github/actions/cache-msan-apt"
     action = (action_dir / "action.yml").read_text()
-    save_key = "${{ steps.restore.outputs.cache-hit != 'true' && steps.plan.outputs.key || '' }}"
-    require("  save-key:\n" in action
-            and field(action, "value", 4) == save_key
-            and "uses: actions/cache/save@" not in action,
-            "publish the original save key only when the exact APT cache needs saving")
+    require("uses: actions/cache/" not in action, "keep APT cache operations at workflow level")
     library = job(workflow, "sanitize-linux")
     compiler = job(workflow, "test-memory-compiler")
-    install = "uses: ./.github/actions/cache-msan-apt"
-    save = next(step for step in re.split(r"^      - ", library, flags=re.M)[1:]
-                if step.startswith("&save_msan_apt\n"))
+    planner = "uses: ./.github/actions/cache-msan-apt"
+    steps = re.split(r"^      - ", library, flags=re.M)[1:]
+    restore, install, save = (next(step for step in steps if step.startswith(f"&{phase}_msan_apt\n"))
+                              for phase in ("restore", "install", "save"))
+    cache_path = "${{ runner.temp }}/msan-apt/archives/*.deb"
+    cache_key = "${{ steps.msan_apt.outputs.key }}"
+    require(field(restore, "id", 8) == "msan_apt_restore"
+            and field(restore, "if", 8) == "steps.msan_apt.outputs.key != ''"
+            and field(restore, "timeout-minutes", 8) == "1"
+            and field(restore, "continue-on-error", 8) == "true"
+            and field(restore, "uses", 8) == "actions/cache/restore@v6"
+            and field(restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 10) == "'1'"
+            and field(restore, "path", 10) == cache_path
+            and field(restore, "key", 10) == cache_key,
+            "limit the optional APT cache restore to one minute")
+    require(field(install, "if", 8) == "steps.msan_apt.outcome == 'success'"
+            and field(install, "run", 8) == "bash .github/actions/cache-msan-apt/install.sh"
+            and field(install, "PACKAGES", 10) == "${{ steps.msan_apt.outputs.packages }}"
+            and field(install, "CACHE_KEY", 10) == cache_key
+            and field(install, "WARM_DIRECTORY", 10) == "${{ steps.msan_apt.outputs.warm-directory }}"
+            and field(install, "NEEDRESTART_SUSPEND", 10) == "${{ steps.msan_apt.outputs.needrestart-suspend }}",
+            "verify and install the planned packages even if the cache restore fails")
     require(field(library, "SAVE_MSAN_APT_CACHE", 6) == "'true'"
             and field(compiler, "SAVE_MSAN_APT_CACHE", 6)
             == "${{ (matrix.shard == 0 || matrix.shard == 'examples-0') && 'true' || 'false' }}"
-            and field(save, "if", 8) == "steps.msan_apt.outputs.save-key != '' && env.SAVE_MSAN_APT_CACHE == 'true'"
+            and field(save, "if", 8) == ("steps.msan_apt.outputs.key != '' && "
+                                        "steps.msan_apt_restore.outputs.cache-hit != 'true' && "
+                                        "env.SAVE_MSAN_APT_CACHE == 'true'")
             and field(save, "background", 8) == "true" and field(save, "timeout-minutes", 8) == "2"
             and field(save, "continue-on-error", 8) == "true"
             and field(save, "uses", 8) == "actions/cache/save@v6"
-            and field(save, "path", 10) == "${{ runner.temp }}/msan-apt/archives/*.deb"
-            and field(save, "key", 10) == "${{ steps.msan_apt.outputs.save-key }}",
+            and field(save, "path", 10) == cache_path and field(save, "key", 10) == cache_key,
             "allow each library shard and one shard per shared compiler or example profile to save its cache")
-    require(all(f"        id: msan_apt\n        {install}\n" in lane for lane in (library, compiler))
-            and library.index(install) < library.index(save)
+    require(all(f"        id: msan_apt\n        {planner}\n" in lane for lane in (library, compiler))
+            and library.index(planner) < library.index(restore) < library.index(install) < library.index(save)
             < library.index("name: Identify the MemorySanitizer library toolchain")
-            and compiler.index(install) < compiler.index("      - *save_msan_apt\n")
+            and compiler.index(planner) < compiler.index("      - *restore_msan_apt\n")
+            < compiler.index("      - *install_msan_apt\n") < compiler.index("      - *save_msan_apt\n")
             < compiler.index("name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)"),
-            "start the same optional upload after installation and before preparing or running tests")
+            "plan, restore, install and save the same APT caches before preparing or running tests")
     restore_order = ("restore-keys: |\n"
-                     "          ${{ steps.plan.outputs.legacy-key }}\n"
-                     "          ${{ steps.plan.outputs.profile-prefix }}\n"
-                     "          ${{ steps.plan.outputs.prefix }}\n")
+                     "            ${{ steps.msan_apt.outputs.legacy-key }}\n"
+                     "            ${{ steps.msan_apt.outputs.profile-prefix }}\n"
+                     "            ${{ steps.msan_apt.outputs.prefix }}\n")
     require('prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"' in action
-            and restore_order in action,
+            and restore_order in restore,
             "restore an exact legacy cache or prefer the requested packages before other profiles")
-    apt_restore = action.split("    - name: Restore downloaded packages\n", 1)[1].split("\n    - ", 1)[0]
-    require(field(apt_restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 8) == "'1'"
-            and field(apt_restore, "continue-on-error", 6) == "true",
-            "install packages normally if an APT cache segment takes more than one minute")
     require("    default: 'false'" in action
             and "PLAN_VALGRIND: ${{ inputs.plan-valgrind }}" in action
-            and "PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}" in action,
+            and "value: ${{ format('{0} {1}', inputs.packages, steps.plan.outputs.valgrind-package) }}" in action,
             "only opted-in jobs plan for Valgrind and install it when selected")
     require("skip-service-scan: 'true'" in compiler and "skip-service-scan:" not in library
             and field(action.split("  skip-service-scan:\n", 1)[1], "default", 4) == "'false'"
-            and "NEEDRESTART_SUSPEND: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}" in action,
+            and "value: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}" in action,
             "skip the post-install service scan only in compiler and example jobs")
 
-    def apt_step(name):
-        match = re.search(rf"^    - name: {name}\n.*?^      run: \|\n(.*?)(?=^    - |\Z)", action, re.M | re.S)
-        require(match is not None, f"missing MemorySanitizer APT step: {name}")
-        return textwrap.dedent(match[1])
+    plan_command = ["bash", "-c", textwrap.dedent(action.split("      run: |\n", 1)[1])]
+    install_command = ["bash", str(action_dir / "install.sh")]
 
     with tempfile.TemporaryDirectory(prefix="msan apt ") as temp:
         root = Path(temp)
@@ -924,7 +936,7 @@ printf '%s\\n' "$@" > prefetch
         sleep.chmod(0o755)
         env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_ACTION_PATH=str(action_dir),
                    PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}", WARM_DIRECTORY="", NEEDRESTART_SUSPEND="")
-        run = subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+        run = subprocess.run(install_command, cwd=root,
                              env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                              capture_output=True, text=True)
         require(run.returncode == 0, f"APT cache install failed: {run.stderr}")
@@ -948,11 +960,11 @@ printf '%s\\n' "$@" > prefetch
                 "bound idle serial downloads and leave package retries to the normal APT install")
         prefetch.unlink()
         (cache / "manifest").write_text(f"{digest}  {good}\n")
-        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+        subprocess.run(install_command, cwd=root,
                        env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                        capture_output=True, check=True)
         require(not prefetch.exists(), "a complete archive cache needs no prefetch")
-        uncached = subprocess.check_output(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+        uncached = subprocess.check_output(install_command, cwd=root,
                                            env=dict(env, CACHE_KEY="", PACKAGES="sqlite3", NEEDRESTART_SUSPEND="1"),
                                            text=True)
         require({"--no-install-recommends", "NEEDRESTART_SUSPEND=1", *idle_timeouts}.issubset(uncached.splitlines())
@@ -1032,7 +1044,7 @@ printf 'expected package' > "$5"
             for source, name in zip(("after-failure", "bad", "after-failure", "good"), downloads)
         ))
         parallel_env = dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3", PACKAGE_SHA=digest)
-        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+        subprocess.run(install_command, cwd=root, env=parallel_env,
                        capture_output=True, check=True)
         require(prefetch.exists() and not (archives / bad).exists()
                 and all((archives / name).read_bytes() == b"expected package" for name in downloads if name != bad),
@@ -1045,14 +1057,14 @@ printf 'expected package' > "$5"
         (cache / "plan").write_text("".join(
             f"'https://archive.example/unavailable.deb' {name} 16 SHA256:{digest}\n" for name in downloads
         ))
-        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+        subprocess.run(install_command, cwd=root, env=parallel_env,
                        capture_output=True, check=True)
         require(prefetch.exists() and (root / "prefetch-attempts").read_text().splitlines() == ["attempt"] * 3
                 and not any((archives / name).exists() for name in downloads),
                 "leave the rest for APT if all three workers encounter errors")
         prefetch.unlink()
         (cache / "plan").write_text((cache / "plan").read_text().replace("/unavailable.deb", "/good.deb"))
-        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+        subprocess.run(install_command, cwd=root, env=parallel_env,
                        capture_output=True, check=True)
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
                 "a successful parallel prefetch needs no fallback")
@@ -1063,7 +1075,7 @@ printf 'expected package' > "$5"
             f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
             for source, name in zip(("wait", "good", "link", "release"), downloads)
         ))
-        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+        subprocess.run(install_command, cwd=root, env=parallel_env,
                        capture_output=True, check=True)
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
                 "a free worker starts the next archive even while the first download is waiting")
@@ -1078,7 +1090,7 @@ printf 'expected package' > "$5"
         (cache / "plan").write_text("".join(
             f"'https://archive.example/wait.deb' {name} 16 SHA256:{digest}\n" for name in downloads[:-1]
         ) + f"'https://archive.example/large.deb' {downloads[-1]} {len(large_payload)} SHA256:{large_digest}\n")
-        subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+        subprocess.run(install_command, cwd=root,
                        env=dict(parallel_env, LARGE_PACKAGE_SHA=large_digest), capture_output=True, check=True)
         require(not prefetch.exists() and all((archives / name).is_file() for name in downloads),
                 "start the largest archive even when it comes last in the APT plan")
@@ -1103,7 +1115,7 @@ printf 'expected package' > "$5"
                 f"'https://archive.example/{source}.deb' {good} 16 SHA256:{digest}\n"
                 f"'https://archive.example/good.deb' {bad} 16 SHA256:{digest}\n"
             )
-            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+            subprocess.run(install_command, cwd=root,
                            env=dict(parallel_env, PREFETCH_EXIT_STATUS=status),
                            capture_output=True, check=True)
             contents = partial.read_bytes() if partial.exists() else None
@@ -1124,7 +1136,7 @@ printf 'expected package' > "$5"
                 (archives / "partial" / name).unlink(missing_ok=True)
             prefetch.unlink(missing_ok=True)
             (root / "deferred").unlink(missing_ok=True)
-            result = subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+            result = subprocess.run(install_command, cwd=root,
                                     env=dict(parallel_env, PREFETCH_EXIT_STATUS=status, DEFER_STATUS=defer_status),
                                     capture_output=True, text=True, check=True)
             require((root / "deferred").is_file() == (source != "rejected")
@@ -1148,7 +1160,7 @@ printf 'expected package' > "$5"
                 f"'https://archive.example/{source}.deb' {name} 16 SHA256:{digest}\n"
                 for source, name in zip(("idle", second, "good"), mixed)
             ))
-            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+            subprocess.run(install_command, cwd=root, env=parallel_env,
                            capture_output=True, check=True)
             require((root / "deferred").is_file() == defer and prefetch.exists() != defer,
                     "switch mirrors after two observed stalls even if another archive completed")
@@ -1164,7 +1176,7 @@ printf 'expected package' > "$5"
             )
             for stale in (archives / good, partial, prefetch, root / "deferred"):
                 stale.unlink(missing_ok=True)
-            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+            subprocess.run(install_command, cwd=root, env=parallel_env,
                            capture_output=True, check=True)
             require(not prefetch.exists() and (archives / bad).read_bytes() == b"expected package",
                     "prefetch the single missing archive and keep verified packages")
@@ -1193,7 +1205,7 @@ printf 'expected package' > "$5"
                             APT_REFRESH_DIRECTORY="")
             plan_env.update(overrides)
             run = subprocess.run(
-                ["bash", "-c", apt_step("Resolve packages from the current APT lists")], cwd=root,
+                plan_command, cwd=root,
                 env=plan_env, capture_output=True, text=True, timeout=10,
             )
             require(run.returncode == expected_status, f"unexpected APT plan status {run.returncode}: {run.stderr}")
@@ -1312,7 +1324,7 @@ touch warm-prefetch-overlapped
             require(result == plan and not (root / "warm-finished").exists(),
                     f"resolve the normal packages before {tool} is ready")
             install = subprocess.run(
-                ["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                install_command, cwd=root,
                 env=dict(parallel_env, WARM_DIRECTORY=warm_directory), capture_output=True, text=True, timeout=10,
             )
             require(install.returncode == 0 and (root / "warm-prefetch-overlapped").is_file()
