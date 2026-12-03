@@ -104,6 +104,8 @@ compiler artifacts from completed runs of that lane. Cleanup runs on `ubuntu-sli
 that the current run has a complete replacement set and that each deletion matches the owning run's
 exact commit and a platform produced by the lane. Other artifacts, newer runs and
 runs still in progress are preserved.
+Cleanup reads artifact pages and owning runs in groups of up to four requests. It completes those
+reads and rechecks the replacements before pruning.
 An older commit's rerun cannot remove newer binaries. Cleanup uses the automatic
 `GITHUB_TOKEN` with `actions: write` only in that job; test jobs keep their existing
 permissions. Cleanup failure does not block tests, and seven-day expiry bounds retention
