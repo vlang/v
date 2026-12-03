@@ -1566,6 +1566,7 @@ def check_msan_bootstrap_cache(producer):
                     "steps.msan_bootstrap_inputs.outputs.tcc-revision")
     partial_clone = 'git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"'
     checkout = script_step(producer, "repository=https://github.com/vlang/vc")
+    retry_checkout = command_step(producer, "*fetch_msan_bootstrap_vc")
     stage = script_step(producer, 'directory="$RUNNER_TEMP/v-msan-bootstrap"')
     verify = script_step(
         producer,
@@ -1596,8 +1597,13 @@ def check_msan_bootstrap_cache(producer):
             "restore only an exact bootstrap cache")
     require("steps.msan_bootstrap_cache.outputs.cache-hit == 'true' &&" in verify
             and matching_tcc in verify
-            and field(checkout, "if", 8) == "steps.msan_bootstrap.outputs.ready != 'true'"
+            and field(checkout, "if", 8) == "steps.msan_bootstrap_cache.outputs.cache-hit != 'true'"
             and field(checkout, "id", 8) == "msan_bootstrap_vc"
+            and field(checkout, "env", 8) == "&msan_vc_transport"
+            and field(checkout, "run", 8) == "&fetch_msan_bootstrap_vc |"
+            and field(retry_checkout, "env", 8) == "*msan_vc_transport"
+            and field(retry_checkout, "if", 8) == ("steps.msan_bootstrap_cache.outputs.cache-hit == 'true' && "
+                                                   "steps.msan_bootstrap.outputs.ready != 'true'")
             and field(checkout, "GIT_HTTP_LOW_SPEED_LIMIT", 10) == "'1'"
             and field(checkout, "GIT_HTTP_LOW_SPEED_TIME", 10) == "'15'"
             and checkout.index(partial_clone) < checkout.index('git -C "$snapshot" checkout --quiet HEAD -- v.c')
@@ -1613,7 +1619,8 @@ def check_msan_bootstrap_cache(producer):
             "save the bootstrap only when the VC and host-compatible TCC match the cache key")
     require(field(save, "if", 8) == "steps.msan_bootstrap_stage.outcome == 'success'"
             and producer.index(fetch_tcc) < producer.index(prepare) < producer.index(restore)
-            < producer.index(wait_tcc) < producer.index(verify) < producer.index(checkout)
+            < producer.index(checkout) < producer.index(wait_tcc) < producer.index(verify)
+            < producer.index(retry_checkout)
             < producer.index("uses: ./.github/actions/setup-v") < producer.index(stage)
             < producer.index("name: Build V with MemorySanitizer") < producer.index(save),
             "stage the bootstrap compiler and save it only after it builds the instrumented compiler")

@@ -467,8 +467,9 @@ the suite when the tested range crosses a shallow boundary or exceeds 1,000 comm
 The producer looks up the VC and TCC revisions and restores the bootstrap cache while fetching
 and probing TCC. It uses the cached compiler only if the selected TCC matches the looked-up
 revision. The cache key also includes the V source, VC revision, build options, and installed
-toolchain. If the cache is unavailable or unusable, the producer fetches `vc/v.c` from a shallow
-partial clone. It falls back to a full shallow checkout and then the normal checkout if needed.
+toolchain. On a cache miss, the producer starts fetching `vc/v.c` before waiting for TCC. It also
+fetches the snapshot after a restored compiler fails validation. The checkout starts with a shallow
+partial clone and falls back to a full shallow checkout and then the normal checkout if needed.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
 The producer verifies the cached binary before use and saves a new entry only when the fetched VC

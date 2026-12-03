@@ -605,6 +605,27 @@ jobs:
         with:
           path: &msan_bootstrap_path ${{ runner.temp }}/v-msan-bootstrap
           key: &msan_bootstrap_key msan-bootstrap-v1-${{ runner.arch }}-${{ steps.msan_bootstrap_inputs.outputs.fingerprint }}
+      - name: Fetch the MemorySanitizer bootstrap snapshot on a cache miss
+        if: steps.msan_bootstrap_cache.outputs.cache-hit != 'true'
+        id: msan_bootstrap_vc
+        shell: bash
+        # An idle transfer should fail over to the next checkout method.
+        env: &msan_vc_transport
+          GIT_HTTP_LOW_SPEED_LIMIT: '1'
+          GIT_HTTP_LOW_SPEED_TIME: '15'
+        run: &fetch_msan_bootstrap_vc |
+          repository=https://github.com/vlang/vc
+          snapshot=$(mktemp -d .vc-snapshot.XXXXXX)
+          trap 'rm -rf -- "$snapshot"' EXIT
+          if git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
+            git -C "$snapshot" checkout --quiet HEAD -- v.c; then
+            mv -- "$snapshot" vc
+          else
+            git clone --quiet --depth=1 --single-branch "$repository" vc ||
+              VFLAGS= make -j4 CC=clang latest_vc
+          fi
+          revision=$(git -C vc rev-parse HEAD)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Wait for bundled TCC before using the bootstrap compiler
         wait: msan_bootstrap_tcc
       - name: Verify the cached MemorySanitizer bootstrap compiler
@@ -623,27 +644,11 @@ jobs:
             rm -f v
             echo 'Rebuilding the unusable cached bootstrap compiler'
           fi
-      - name: Fetch the MemorySanitizer bootstrap snapshot
-        if: steps.msan_bootstrap.outputs.ready != 'true'
-        id: msan_bootstrap_vc
+      - name: Fetch the MemorySanitizer bootstrap snapshot after rejecting the cache
+        if: steps.msan_bootstrap_cache.outputs.cache-hit == 'true' && steps.msan_bootstrap.outputs.ready != 'true'
         shell: bash
-        env:
-          # An idle transfer should fail over to the next checkout method.
-          GIT_HTTP_LOW_SPEED_LIMIT: '1'
-          GIT_HTTP_LOW_SPEED_TIME: '15'
-        run: |
-          repository=https://github.com/vlang/vc
-          snapshot=$(mktemp -d .vc-snapshot.XXXXXX)
-          trap 'rm -rf -- "$snapshot"' EXIT
-          if git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
-            git -C "$snapshot" checkout --quiet HEAD -- v.c; then
-            mv -- "$snapshot" vc
-          else
-            git clone --quiet --depth=1 --single-branch "$repository" vc ||
-              VFLAGS= make -j4 CC=clang latest_vc
-          fi
-          revision=$(git -C vc rev-parse HEAD)
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+        env: *msan_vc_transport
+        run: *fetch_msan_bootstrap_vc
       - uses: ./.github/actions/setup-v
         if: steps.msan_bootstrap.outputs.ready != 'true'
         with:
