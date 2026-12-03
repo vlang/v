@@ -144,8 +144,11 @@ compiled with call site support).
 
 `SampledHandler` forwards one record in every N (deterministic) or with
 probability 1/N (random). `AsyncHandler` moves formatting and I/O to a worker
-thread. Because it buffers records, it is lossy on abrupt exit: call `close()`
-to drain the queue before shutting down.
+thread. Each queued record carries the context it was logged with, and
+handlers derived with `with`/`with_group` share the worker and queue of the
+handler they were derived from: closing any of them flushes every queued
+record and stops the shared worker. Because it buffers records, it is lossy
+on abrupt exit: call `close()` to drain the queue before shutting down.
 
 ```v
 import log

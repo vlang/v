@@ -40,8 +40,6 @@ pub fn (h &SampledHandler) enabled(level Level) bool {
 pub fn (h &SampledHandler) handle(ctx context.Context, r Record) ! {
 	mut self := unsafe { h }
 	self.mu.lock()
-	defer { self.mu.unlock() }
-
 	mut keep := false
 	if self.random {
 		keep = (rand.intn(self.every) or { 0 }) == 0
@@ -49,8 +47,13 @@ pub fn (h &SampledHandler) handle(ctx context.Context, r Record) ! {
 		self.counter++
 		keep = self.counter % self.every == 0
 	}
+	// Decide while holding the mutex, then release it before invoking the
+	// inner handler: user callbacks such as ReplaceAttr may log re-entrantly
+	// through this same handler, which would deadlock on a held mutex.
+	inner := h.inner
+	self.mu.unlock()
 	if keep {
-		h.inner.handle(ctx, r) or {}
+		inner.handle(ctx, r) or {}
 	}
 }
 
