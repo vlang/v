@@ -32,9 +32,19 @@ CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
 msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
 msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
-# PostgreSQL's libpq target generates headers automatically at Make depth zero.
-make -C src/backend generated-headers
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install \
+# Generate the catalog definitions and error codes used by client support code.
+# Skip the implicit top-level rules that generate all PostgreSQL headers.
+export NO_GENERATED_HEADERS=1
+make -C src/include/catalog generated-headers
+make -C src/backend/utils errcodes.h
+ln -s ../../backend/utils/errcodes.h src/include/utils/errcodes.h
+# The upstream libpq prerequisite builds both client and server archives.
+# Build the client archives explicitly and mark that prerequisite up to date.
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/port libpgport.a libpgport_shlib.a \
+  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/common libpgcommon.a libpgcommon_shlib.a \
+  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install -o submake-libpgport \
   CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
 # Install the headers used by the client interfaces. The upstream install
 # target also copies the entire server development tree into the cache.
