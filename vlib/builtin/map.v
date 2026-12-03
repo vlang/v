@@ -176,7 +176,6 @@ fn (mut d DenseArray) reserve(n int) {
 				// floating them to the next collection.
 				vgc_free(old_keys)
 			}
-
 		}
 		// Zero-sized values keep the initial one-byte allocation across growth.
 		if d.value_bytes != 0 {
@@ -188,13 +187,11 @@ fn (mut d DenseArray) reserve(n int) {
 				$if vgc ? {
 					vgc_free(old_values)
 				}
-
 			}
 		}
 		if d.deletes != 0 {
 			d.all_deleted = realloc_data_noscan(d.all_deleted, old_cap, n)
 			vmemset(voidptr(d.all_deleted + d.len), 0, n - d.len)
-
 		}
 	}
 	// A failed later resize can leave an earlier buffer larger. The committed
@@ -210,7 +207,6 @@ fn (mut d DenseArray) expand() int {
 		// The growth work lives in reserve(), which also owns the noscan
 		// realloc paths and keeps the committed cap within every buffer.
 		d.reserve(d.cap + (d.cap >> 3))
-
 	}
 	push_index := d.len
 	unsafe {
@@ -677,7 +673,6 @@ fn (mut m map) reserve_metas(meta_bytes u32) {
 			_memory_panic(@FN, int(meta_bytes))
 		}
 		m.metas = &u32(fresh)
-
 	}
 	for i := 0; i < m.key_values.len; i++ {
 		if !m.key_values.has_index(i) {
