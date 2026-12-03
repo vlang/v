@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -186,14 +187,27 @@ def cleanup(api, run_id, sha):
         for artifact in group.values():
             if compiler_artifact(artifact, run) not in platforms:
                 continue
-            try:
-                api.request("DELETE", f"{API_ROOT}/artifacts/{artifact['id']}")
-                deleted += 1
-                print(f"Removed {artifact['name']} from completed run {owner_id}")
-            except APIError as error:
-                if error.status != 404:
-                    raise
-                print(f"Artifact {artifact['id']} was already removed")
+            for attempt in range(3):
+                try:
+                    api.request("DELETE", f"{API_ROOT}/artifacts/{artifact['id']}")
+                    deleted += 1
+                    print(f"Removed {artifact['name']} from completed run {owner_id}")
+                    break
+                except APIError as error:
+                    if error.status == 404:
+                        print(f"Artifact {artifact['id']} was already removed")
+                        break
+                    if error.status not in (500, 502, 503, 504) or attempt == 2:
+                        raise
+                    print(f"{error}; retrying artifact deletion")
+                    time.sleep(attempt + 1)
+                    # A retry must not delete artifacts after the original safety
+                    # conditions have changed while the API was unavailable.
+                    require_replacement(api, current)
+                    run = api.request("GET", f"{API_ROOT}/runs/{owner_id}")
+                    if (not older_completed_run(run, current)
+                            or compiler_artifact(artifact, run) not in platforms):
+                        raise
     return deleted
 
 
