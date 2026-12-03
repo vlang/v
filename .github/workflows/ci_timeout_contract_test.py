@@ -987,7 +987,9 @@ exit "$TCC_STATUS"
             compiler.write_text(r'''#!/usr/bin/env bash
 set -eu
 test "$GITHUB_JOB" = sanitize-memory-clang
-test "$1 $2 $3 $4 $5 $7" = "-prod -parallel-cc -cflags -fsanitize=memory -o cmd/v"
+test "$1 $2 $3 $4 $5" = "-prod -parallel-cc -no-prod-options -cflags -O2"
+shift 5
+test "$1 $2 $3 $5" = "-cflags -fsanitize=memory -o cmd/v"
 test "$VFLAGS" = "-cc clang -gc none -cflags -fno-omit-frame-pointer -ldflags -fuse-ld=lld-18"
 if [ ! -d thirdparty/tcc ]; then
     for _ in {1..300}; do
@@ -997,7 +999,7 @@ if [ ! -d thirdparty/tcc ]; then
     test -f "$RUNNER_TEMP/tcc-started"
 fi
 touch "$RUNNER_TEMP/compiler-started"
-printf 'instrumented V\n' > "$6"
+printf 'instrumented V\n' > "$4"
 exit "$COMPILER_STATUS"
 ''')
             compiler.chmod(0o755)

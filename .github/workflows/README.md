@@ -428,8 +428,9 @@ The library-test shards also install the native library build tools.
 In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
 Linux compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
 The instrumented compiler producer installs the shared Linux compiler, then fetches bundled TCC
-while four Clang workers compile V. LLD 18 links the instrumented compiler. The producer publishes
-it with bundled TCC and checksums for four compiler test shards and two example build shards.
+while four Clang workers compile V at `-O2` with V's production mode enabled. LLD 18 links the
+instrumented compiler. The producer publishes it with bundled TCC and checksums for four compiler
+test shards and two example build shards.
 A standalone Sanitized CI dispatch builds the instrumented compiler with the second bootstrap
 compiler and skips the temporary optimized build and its module cache warmup.
 The producer compresses both payloads with Zstandard and stores them in the artifact.

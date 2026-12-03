@@ -16,7 +16,9 @@ if [ ! -d thirdparty/tcc ]; then
 fi
 
 compiler_status=0
-GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -cflags -fsanitize=memory \
+# Keep V's production mode and use Clang's faster -O2 optimization for this CI compiler.
+GITHUB_JOB=sanitize-memory-clang ./v -prod -parallel-cc -no-prod-options \
+  -cflags -O2 -cflags -fsanitize=memory \
   -o "$build_root/v" cmd/v || compiler_status=$?
 
 if [ -n "$tcc_pid" ]; then
