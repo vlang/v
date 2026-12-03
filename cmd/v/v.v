@@ -571,16 +571,29 @@ fn find_external_tool_source(base string) ?string {
 // bundled_tool_binary returns the tool executable shipped next to the tool's
 // source in a release. Release archives build the tools alongside the
 // compiler, so such a binary is already compiled for this exact compiler and
-// needs neither the tool cache nor a self-hosted build at first use. A binary
-// older than the compiler is ignored: a source checkout may keep one from a
-// previous build, which need not match the current sources.
-fn bundled_tool_binary(vroot string, tool_name string, compiler string) ?string {
-	binary := os.join_path(vroot, 'cmd', 'tools', tool_name + tool_exe_suffix())
-	if !os.is_executable(binary) {
+// needs neither the tool cache nor a self-hosted build at first use.
+//
+// A bundle is only reused when it still matches what it was built from: the
+// cache must be enabled, the candidate has to be a real file (access(X_OK)
+// also accepts a searchable directory), and none of the tool's sources may be
+// newer than the binary. A binary older than the compiler is ignored too: a
+// source checkout may keep one from a previous build.
+fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compiler string) ?string {
+	if tool_cache_is_disabled() {
 		return none
 	}
-	if os.file_last_mod_unix(binary) < os.file_last_mod_unix(compiler) {
+	binary := os.join_path(vroot, 'cmd', 'tools', tool_name + tool_exe_suffix())
+	if !os.is_file(binary) || !os.is_executable(binary) {
 		return none
+	}
+	binary_time := os.file_last_mod_unix(binary)
+	if binary_time < os.file_last_mod_unix(compiler) {
+		return none
+	}
+	for source in tool_key_sources(tool_source) {
+		if os.file_last_mod_unix(source) > binary_time {
+			return none
+		}
 	}
 	return binary
 }
@@ -591,7 +604,7 @@ fn bundled_tool_binary(vroot string, tool_name string, compiler string) ?string 
 // file (`v fmt -verify`, `v vet`) are unusable without this. A tool bundled with a release
 // is used directly, since it was built for the very compiler that is launching it.
 fn launch_external_tool(vroot string, tool_name string, tool_source string, prefix_args []string, tool_args []string) {
-	if bundled := bundled_tool_binary(vroot, tool_name, os.real_path(os.executable())) {
+	if bundled := bundled_tool_binary(vroot, tool_name, tool_source, os.real_path(os.executable())) {
 		if tool_cache_is_verbose() {
 			eprintln('> using the bundled `${tool_name}` at `${bundled}`')
 		}
@@ -601,6 +614,17 @@ fn launch_external_tool(vroot string, tool_name string, tool_source string, pref
 	build_args := external_tool_build_args(tool_name, prefix_args)
 	if !tool_cache_is_disabled() {
 		vexe := os.real_path(os.executable())
+		// A working plain build is reused before the production build is tried.
+		// A C-stage failure is deliberately not recorded as a source failure, so
+		// without this check a toolchain that consistently fails `-prod` would
+		// repeat that whole failing build on every invocation before reaching
+		// the plain binary it already has.
+		if plain := fresh_cached_tool_binary(vexe, vroot, tool_name, tool_source, build_args) {
+			if tool_cache_is_verbose() {
+				eprintln('> reusing the cached `${tool_name}` at `${plain}`')
+			}
+			exec_cached_tool(plain, tool_args)
+		}
 		// A production binary runs every invocation faster for the cost of one
 		// slower build, so the cached build tries `-prod` first. Each variant
 		// has its own cache key, and a failed production build falls back to
@@ -633,6 +657,20 @@ fn prod_tool_build_args(build_args []string) ?[]string {
 		return none
 	}
 	return prod_args
+}
+
+// fresh_cached_tool_binary returns a plain cache binary whose recorded inputs
+// still match, or none when that entry has to be built or rebuilt. Keeping the
+// lookup separate from run_cached_tool_entry lets the launcher reuse a working
+// fallback before attempting a production build that may fail again.
+fn fresh_cached_tool_binary(vexe string, vroot string, tool_name string, tool_source string, build_args []string) ?string {
+	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) or {
+		return none
+	}
+	if tool_cache_stale_reason(entry) != '' {
+		return none
+	}
+	return entry.binary
 }
 
 // run_cached_tool_entry serves one cache entry: it reuses the binary when

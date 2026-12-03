@@ -39,22 +39,51 @@ fn test_bundled_tool_binary_release_and_stale() {
 	}
 	compiler := os.join_path(base, 'v' + tool_exe_suffix())
 	tool := os.join_path(base, 'cmd', 'tools', 'vfmt' + tool_exe_suffix())
+	source := os.join_path(base, 'cmd', 'tools', 'vfmt.v')
 	os.write_file(compiler, 'compiler') or { panic(err) }
 	os.write_file(tool, 'tool') or { panic(err) }
+	os.write_file(source, 'fn main() {}\n') or { panic(err) }
 	$if !windows {
 		os.system('chmod +x "${tool}"')
 	}
 	now := time.now().unix()
 	os.utime(compiler, now - 10, now - 10) or { panic(err) }
 	os.utime(tool, now, now) or { panic(err) }
-	found := bundled_tool_binary(base, 'vfmt', compiler) or {
+	os.utime(source, now - 20, now - 20) or { panic(err) }
+	found := bundled_tool_binary(base, 'vfmt', source, compiler) or {
 		assert false, 'a release tool must be found'
 		return
 	}
 	assert found == tool, 'the bundled tool is used directly'
+	// Editing a tool source after packaging must invalidate the bundle even
+	// though the compiler timestamp did not change.
+	os.utime(source, now + 1, now + 1) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'a bundle with newer sources is ignored'
+	os.utime(source, now - 20, now - 20) or { panic(err) }
 	os.utime(tool, now - 20, now - 20) or { panic(err) }
-	assert bundled_tool_binary(base, 'vfmt', compiler) == none, 'a stale bundled tool is ignored'
-	assert bundled_tool_binary(base, 'missing', compiler) == none, 'a missing tool is not found'
+	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'a stale bundled tool is ignored'
+	assert bundled_tool_binary(base, 'missing', source, compiler) == none, 'a missing tool is not found'
+	// access(X_OK) also accepts a directory on Unix; that must not be launched.
+	tool_dir := os.join_path(base, 'cmd', 'tools', 'vdoc')
+	os.mkdir_all(tool_dir)!
+	dir_source := os.join_path(tool_dir, 'main.v')
+	os.write_file(dir_source, 'fn main() {}\n')!
+	os.utime(compiler, now - 40, now - 40) or { panic(err) }
+	os.utime(tool_dir, now, now) or { panic(err) }
+	os.utime(dir_source, now - 20, now - 20) or { panic(err) }
+	assert bundled_tool_binary(base, 'vdoc', dir_source, compiler) == none, 'a directory is not a bundled tool'
+	// An explicit cache opt-out must bypass the bundle as well.
+	previous := os.getenv_opt(tool_cache_disable_env) or { '' }
+	os.setenv(tool_cache_disable_env, '1', true)
+	defer {
+		if previous == '' {
+			os.unsetenv(tool_cache_disable_env)
+		} else {
+			os.setenv(tool_cache_disable_env, previous, true)
+		}
+	}
+	os.utime(tool, now + 10, now + 10) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'VTOOLS_NO_CACHE bypasses a bundle'
 }
 
 // Reuse the test executable for a bounded pruning probe. Reading a planted FIFO used to
