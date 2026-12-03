@@ -30,6 +30,7 @@ import v.types
 import v.util
 import v.util.cache_refresh
 import v.util.machosign
+import v.util.testsession
 import v.util.vtest
 import v.workers
 import v.build_constraint
@@ -2940,14 +2941,33 @@ fn cleanup_c_build_dir(dir string) {
 	}
 }
 
-fn run_test_binary(bin_file string) int {
-	return run_binary(bin_file, []string{}, true)
+// run_test_binary runs a test in its own temporary session, so that the programs which the
+// test compiles do not outlive it.
+fn run_test_binary(bin_file string, args []string) int {
+	mut environment := run_environment()
+	mut session := testsession.begin_run(mut environment)
+	defer {
+		session.end()
+	}
+	return run_binary_with_environment(bin_file, args, true, environment)
+}
+
+fn run_environment() map[string]string {
+	mut environment := pref.macos_v3_caller_environment()
+	environment.delete(macos_v3_vhash_env)
+	environment.delete(macos_v3_vcurrent_hash_env)
+	environment.delete(v3_cache_recovery_env)
+	return environment
 }
 
 fn ignore_run_signal(_ os.Signal) {
 }
 
 fn run_binary(bin_file string, args []string, remove_after_run bool) int {
+	return run_binary_with_environment(bin_file, args, remove_after_run, run_environment())
+}
+
+fn run_binary_with_environment(bin_file string, args []string, remove_after_run bool, environment map[string]string) int {
 	defer {
 		if remove_after_run {
 			os.rm(bin_file) or {}
@@ -2963,10 +2983,6 @@ fn run_binary(bin_file string, args []string, remove_after_run bool) int {
 	run_path := executable_path_for_run(bin_file)
 	mut process := os.new_process(run_path)
 	process.set_args(args)
-	mut environment := pref.macos_v3_caller_environment()
-	environment.delete(macos_v3_vhash_env)
-	environment.delete(macos_v3_vcurrent_hash_env)
-	environment.delete(v3_cache_recovery_env)
 	process.set_environment(environment)
 	// `v3 run` is interactive: leave all three standard streams inherited so
 	// prompts are visible immediately and the program can read the caller's stdin.
@@ -13442,7 +13458,11 @@ pub fn run(args []string) {
 				}
 			}
 			if should_run {
-				run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+				run_result := if fastc_test_file {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
 				if run_result != 0 {
 					exit(run_result)
 				}
@@ -14600,7 +14620,11 @@ pub fn run(args []string) {
 			}
 		}
 		if os.is_file(bin_file) && v3_crun_cache_matches(bin_file, crun_build_identity, input_file) {
-			run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+			run_result := if is_v3_test_file(input_file, backend, target) {
+				run_test_binary(bin_file, run_args)
+			} else {
+				run_binary(bin_file, run_args, remove_binary_after_run)
+			}
 			if run_result != 0 {
 				exit(run_result)
 			}
@@ -14723,7 +14747,11 @@ pub fn run(args []string) {
 					}
 					b.step(if cache_with_tcc { 'tcc (cached)' } else { 'cc (cached)' })
 					if should_run {
-						run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+						run_result := if test_files.len > 0 {
+							run_test_binary(bin_file, run_args)
+						} else {
+							run_binary(bin_file, run_args, remove_binary_after_run)
+						}
 						if run_result != 0 {
 							exit(run_result)
 						}
@@ -16679,13 +16707,17 @@ pub fn run(args []string) {
 			}
 			b.step('link')
 			if should_run {
-				run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+				run_result := if test_files.len > 0 {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
 				if run_result != 0 {
 					exit(run_result)
 				}
 				b.step('run')
 			} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
-				test_result := run_test_binary(bin_file)
+				test_result := run_test_binary(bin_file, [])
 				if test_result != 0 {
 					exit(test_result)
 				}
@@ -16974,13 +17006,17 @@ pub fn run(args []string) {
 				b.step('unchanged build receipt')
 			}
 			if should_run {
-				run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+				run_result := if test_files.len > 0 {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
 				if run_result != 0 {
 					exit(run_result)
 				}
 				b.step('run')
 			} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
-				test_result := run_test_binary(bin_file)
+				test_result := run_test_binary(bin_file, [])
 				if test_result != 0 {
 					exit(test_result)
 				}
@@ -18860,13 +18896,17 @@ Please install the corresponding development package/libraries and make sure the
 			if (is_crun || is_direct_vsh) && !explicit_output && !remove_binary_after_run {
 				write_v3_crun_cache_marker(bin_file, crun_build_identity) or {}
 			}
-			run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+			run_result := if test_files.len > 0 {
+				run_test_binary(bin_file, run_args)
+			} else {
+				run_binary(bin_file, run_args, remove_binary_after_run)
+			}
 			if run_result != 0 {
 				exit(run_result)
 			}
 			b.step('run')
 		} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
-			test_result := run_test_binary(bin_file)
+			test_result := run_test_binary(bin_file, [])
 			if test_result != 0 {
 				exit(test_result)
 			}
