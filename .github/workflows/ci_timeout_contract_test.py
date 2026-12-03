@@ -1386,7 +1386,7 @@ def check_test_compilers():
 
 
 def check_msan_bootstrap_cache(producer):
-    prepare = script_step(producer, "VFLAGS= make -j4 CC=clang latest_vc latest_tcc")
+    prepare = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc &")
     verify = script_step(
         producer,
         'if bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/v-msan-bootstrap" v && ./v version; then',
@@ -1398,6 +1398,11 @@ def check_msan_bootstrap_cache(producer):
             and "git -C vc rev-parse HEAD" in prepare and "git -C thirdparty/tcc rev-parse HEAD" in prepare
             and "clang --version" in prepare and "dpkg-query -W" in prepare,
             "fingerprint the exact sources and runner toolchain")
+    require(prepare.index("VFLAGS= make -j4 CC=clang latest_tcc &")
+            < prepare.index("git clone --quiet --depth=1 --single-branch https://github.com/vlang/vc vc ||")
+            < prepare.index("VFLAGS= make -j4 CC=clang latest_vc || status=$?")
+            < prepare.index('wait "$tcc_pid" || status=$?') < prepare.index("git -C vc rev-parse HEAD"),
+            "fetch the current VC snapshot alongside TCC and retain the normal VC fallback")
     require("steps.msan_bootstrap_inputs.outputs.fingerprint" in field(restore, "key", 10)
             and "restore-keys:" not in restore
             and field(save, "key", 10) == "*msan_bootstrap_key",

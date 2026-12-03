@@ -496,7 +496,15 @@ jobs:
         id: msan_bootstrap_inputs
         shell: bash
         run: |
-          VFLAGS= make -j4 CC=clang latest_vc latest_tcc
+          VFLAGS= make -j4 CC=clang latest_tcc &
+          tcc_pid=$!
+          status=0
+          git clone --quiet --depth=1 --single-branch https://github.com/vlang/vc vc ||
+            VFLAGS= make -j4 CC=clang latest_vc || status=$?
+          wait "$tcc_pid" || status=$?
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
           sources=$(git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib \
             .github/actions/setup-v .github/problem-matchers .github/workflows/prepare_v.sh)
           vc=$(git -C vc rev-parse HEAD)
