@@ -19,11 +19,9 @@ ISOLATED = ("VFLAGS", "VEXE", "VPROD", "MAKEFLAGS", "MFLAGS")
 MOCK = r'''
 import json
 import os
-from pathlib import Path
-import shutil
 import sys
 
-tool = Path(sys.argv[0]).name
+tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 with open(os.environ["MOCK_LOG"], "a") as log:
     log.write(json.dumps({"tool": tool, "args": args, "cwd": os.getcwd(),
@@ -45,6 +43,8 @@ elif tool == "sw_vers":
 elif tool == "curl":
     sys.exit("Compiler setup must not download a binary")
 elif tool == "tcc.exe":
+    from pathlib import Path
+
     output = Path(args[args.index("-o") + 1])
     assert "GC_MALLOC" in output.with_suffix(".c").read_text()
     assert "thirdparty/tcc/lib/libgc.a" in args
@@ -54,6 +54,9 @@ elif tool == "tcc.exe":
     output.write_text("#!/bin/sh\nexit " + os.environ.get("MOCK_TCC_STATUS", "0") + "\n")
     output.chmod(0o755)
 elif tool == "make":
+    from pathlib import Path
+    import shutil
+
     if "-C" in args:
         project = Path(args[args.index("-C") + 1])
         assert (project / "generated").is_file(), project
@@ -70,7 +73,6 @@ elif tool == "make":
 COMPILER = r'''
 import json
 import os
-from pathlib import Path
 import sys
 
 args = sys.argv[1:]
@@ -79,9 +81,13 @@ with open(os.environ["MOCK_LOG"], "a") as log:
         "args": args, "env": {key: os.environ.get(key) for key in
         ("VFLAGS", "VEXE", "VPROD", "MAKEFLAGS", "MFLAGS")}}) + "\n")
 if "-generate-c-project" in args:
+    from pathlib import Path
+
     assert args[0] == "self" and "-prod" in args, args
     Path(args[args.index("-generate-c-project") + 1], "generated").touch()
 elif args and args[0] == "self":
+    from pathlib import Path
+
     assert "-prod" in args and "-parallel-cc" in args, args
     output = Path(args[args.index("-o") + 1])
     if os.environ.get("MOCK_FAIL_PARALLEL"):
@@ -154,7 +160,8 @@ class PrepareVTests(unittest.TestCase):
         })
 
     def executable(self, path, source):
-        path.write_text("#!" + sys.executable + "\n" + source)
+        # The stand-ins only use the standard library and run many times per case.
+        path.write_text("#!" + sys.executable + " -S\n" + source)
         path.chmod(0o755)
 
     def run_prepare(self, *args, **env):
