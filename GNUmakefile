@@ -291,7 +291,17 @@ endif
 	@$(VEXE)$(EXE_EXT) $(POST_BOOTSTRAP_CCOMPILER_VFLAG) -gc none run cmd/tools/detect_tcc.v
 	@echo "V has been successfully built"
 	@$(VEXE)$(EXE_EXT) -version
+ifdef LINUX
+	@if [ -n "$${GITHUB_JOB:-}" ]; then \
+		matchers="$$(cd "$$(dirname "$(VEXE)$(EXE_EXT)")" && pwd -P)/.github/problem-matchers"; \
+		if [ -d "$$matchers" ]; then \
+			find "$$matchers" -type f -name '*.json' -print | LC_ALL=C sort | \
+				while IFS= read -r matcher; do printf '::add-matcher::%s\n' "$$matcher"; done; \
+		fi; \
+	fi
+else
 	@$(VEXE)$(EXE_EXT) $(POST_BOOTSTRAP_CCOMPILER_VFLAG) -gc none run .github/problem-matchers/register_all.vsh
+endif
 ifneq ($(strip $(VPROD)),)
 	# A failed self-build may bootstrap through make; that fallback must not
 	# inherit this optional production build and recursively start another one.
