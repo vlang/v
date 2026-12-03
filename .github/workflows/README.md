@@ -26,10 +26,12 @@ require the contracts. Mixed suites wait for the bootstraps of their platforms; 
 jobs never build V. Every bootstrap producer runs `test-cleancode`
 and `test-fmt` before uploading its optimized compiler.
 
-Each lane runs one workflow at a time and retains up to 100 pending runs. GitHub
-Actions cancels new arrivals if the lane's queue fills. A queued macOS worker can
-delay the portability lane while Linux continues on later commits. Within the
-portability run, a failed bootstrap group fails the run and the suites that
+Linux, portability, and the MemorySanitizer compiler suite each run one commit
+at a time and retain up to 100 pending runs. GitHub Actions cancels new arrivals
+if a queue fills. The MemorySanitizer compiler suite runs within the portability
+workflow and has its own queue, so a queued macOS or Windows worker can delay
+portability while Linux and MemorySanitizer continue on later commits. Within
+the portability run, a failed bootstrap group fails the run and the suites that
 depend on that group. Other groups can finish their tests.
 
 `ci_master_status.yml` creates a commit check on each master push while the
@@ -448,10 +450,11 @@ The package plan skips APT recommendations such as GDB and documentation. Clang'
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.
 
-In CI master portability, the MemorySanitizer compiler producer starts after preflight. Clang builds
-the C snapshot, and the second bootstrap compiler builds instrumented V. Standalone Sanitized CI
-uses the same bootstrap. The other Linux sanitizers and VC validation start when the shared Linux
-compiler is ready. The Windows sanitizer checks wait for VC validation and their compiler.
+The MemorySanitizer compiler suite in CI master portability selects paths using its last successful
+ancestor, even while the rest of that portability run is pending. When selected, Clang builds the C
+snapshot and the second bootstrap compiler builds instrumented V. Standalone Sanitized CI uses the
+same bootstrap. The other Linux sanitizers and VC validation start when the shared Linux compiler
+is ready. The Windows sanitizer checks wait for VC validation and their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
 LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and checksums
 for four compiler test shards and two example build shards.

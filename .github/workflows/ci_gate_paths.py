@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Preserve master-push path filters when CI suites are called after preflight.
+"""Preserve master-push path filters for the reusable CI suites.
 
 GitHub's workflow_call trigger cannot have a paths filter. The manifests store
 the original, ordered on.push paths/paths-ignore patterns. The caller runs this
 script in each master-push lane. It selects suites from the changes since that
 lane's newest finished run whose suites started. Later runs cover changes from
-intervening pushes whose gates did not succeed.
+intervening pushes whose gates did not succeed. The independently queued MSan
+compiler suite uses its own successful ancestor even if portability is pending.
 No external Python packages are required.
 """
 import argparse
@@ -34,6 +35,7 @@ SHARED_COMPILER_FILES = {
 }
 # Uploaded by record-tested-commit once all bootstrap and VC gates for the lane pass.
 TESTED_MARK = "ci-tested-commit"
+MSAN_TESTED_MARK = "ci-msan-tested-commit"
 # Conclusions of runs whose started suites all ran to the end.
 FINISHED = {"success", "failure"}
 MAX_RUNS = 50
@@ -267,10 +269,39 @@ def tested_base(api, after, run_id, lane, ancestor=is_ancestor):
     return base
 
 
-def main_base(after, lane):
+def msan_tested_base(api, after, run_id, ancestor=is_ancestor):
+    """Find a successful MSan compiler suite even while its workflow continues."""
+    artifacts = api.get(f"actions/artifacts?name={MSAN_TESTED_MARK}&per_page={MAX_RUNS}").get("artifacts")
+    if not isinstance(artifacts, list):
+        raise ValueError("invalid MemorySanitizer artifact listing")
+    repository = api.repository.casefold()
+    for artifact in artifacts:
+        if artifact.get("name") != MSAN_TESTED_MARK or artifact.get("expired") is not False:
+            continue
+        source = artifact.get("workflow_run") or {}
+        candidate_id = source.get("id")
+        sha = source.get("head_sha")
+        if (type(candidate_id) is not int or candidate_id <= 0 or candidate_id == run_id
+                or source.get("head_branch") != "master" or not isinstance(sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == after or not ancestor(sha, after)):
+            continue
+        run = api.get(f"actions/runs/{candidate_id}")
+        if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
+                and run.get("head_branch") == "master" and run.get("head_sha") == sha
+                and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
+                        for key in ("repository", "head_repository"))):
+            print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
+            return sha
+    return None
+
+
+def main_base(after, lane, msan_compiler=False):
     try:
         api = GitHubAPI(os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY"))
-        return tested_base(api, after, int(os.environ.get("GITHUB_RUN_ID") or 0), lane)
+        run_id = int(os.environ.get("GITHUB_RUN_ID") or 0)
+        if msan_compiler:
+            return msan_tested_base(api, after, run_id)
+        return tested_base(api, after, run_id, lane)
     except (RuntimeError, ValueError, KeyError, AttributeError, TypeError) as exc:
         print(f"Cannot find the last tested commit ({exc})", file=sys.stderr)
         return None
@@ -278,18 +309,23 @@ def main_base(after, lane):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", choices=("master", "validate"))
+    parser.add_argument("shard", choices=("master", "msan-compiler", "validate"))
     args = parser.parse_args()
     entries = load_entries()
     validate(entries)
     if args.shard == "validate":
         print(f"Validated {len(entries)} gated push suites")
         return
+    msan_compiler = args.shard == "msan-compiler"
+    if msan_compiler:
+        entries = [entry for entry in entries if entry["workflow"] == "sanitized_ci.yml"]
+        if len(entries) != 1 or entries[0]["shard"] != "portability":
+            raise ValueError("MemorySanitizer needs its portability path filter")
     after = os.environ.get("CI_AFTER")
-    lane = os.environ.get("CI_LANE", "master")
+    lane = "portability" if msan_compiler else os.environ.get("CI_LANE", "master")
     if lane not in LANE_WORKFLOWS:
         parser.error(f"unknown CI_LANE: {lane}")
-    changed = changed_paths(main_base(after, lane) if after else None, after)
+    changed = changed_paths(main_base(after, lane, msan_compiler) if after else None, after)
     output_path = os.environ.get("GITHUB_OUTPUT")
     lines = []
     for entry in entries:

@@ -1532,7 +1532,12 @@ def check_sanitizer_platforms(workflow):
         ("other-sanitizers", ("build-memory-compiler", "test-memory-compiler")),
     ):
         for name in jobs:
-            condition = field(job(workflow, name), "if", 4)
+            body = job(workflow, name)
+            condition = field(body, "if", 4)
+            if condition == ">-":
+                folded = re.search(r"^    if: >-\n((?:^      .+\n)+)", body, re.MULTILINE)
+                require(folded is not None, f"missing condition for {name}")
+                condition = " ".join(folded[1].split())
             require("github.ref == 'refs/heads/master' && inputs.platform != 'windows'" in condition
                     and f"inputs.suite != '{excluded}'" in condition,
                     f"{name} needs the Linux platform, master, and its selected suite")

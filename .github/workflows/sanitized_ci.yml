@@ -453,8 +453,35 @@ jobs:
     env: *sanitizer_env
     steps: *sanitizer_steps
 
+  select-memory-compiler:
+    if: inputs.suite == 'msan-compiler'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sanitized_ci: ${{ steps.paths.outputs.sanitized_ci }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: .github
+      - name: Select the MemorySanitizer compiler suite
+        id: paths
+        env:
+          CI_AFTER: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/workflows/ci_gate_paths.py msan-compiler
+
   build-memory-compiler:
-    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'other-sanitizers'
+    needs: select-memory-compiler
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/master' && inputs.platform != 'windows' &&
+      inputs.suite != 'other-sanitizers' && (inputs.suite != 'msan-compiler' ||
+      (needs.select-memory-compiler.result == 'success' &&
+      needs.select-memory-compiler.outputs.sanitized_ci == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -598,6 +625,22 @@ jobs:
         with:
           path: *msan_native_object_path
           key: *msan_example_object_key
+
+  record-msan-tested:
+    needs: test-memory-compiler
+    if: inputs.suite == 'msan-compiler'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Write the tested commit
+        run: echo "$GITHUB_SHA" > ci-msan-tested-commit.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-msan-tested-commit
+          path: ci-msan-tested-commit.txt
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
 
   sanitize-address-msvc:
     if: github.ref == 'refs/heads/master' && inputs.platform != 'linux' && inputs.suite != 'msan-compiler'

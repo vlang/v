@@ -700,19 +700,7 @@ jobs:
       platform: linux
       suite: other-sanitizers
     permissions:
-      contents: read
-    secrets: inherit
-
-  sanitized_ci_memory_compiler:
-    needs: preflight
-    if: >-
-      !cancelled() && inputs.portability && needs.preflight.result == 'success' &&
-      needs.preflight.outputs.sanitized_ci == 'true'
-    uses: ./.github/workflows/sanitized_ci.yml
-    with:
-      platform: linux
-      suite: msan-compiler
-    permissions:
+      actions: read
       contents: read
     secrets: inherit
 
@@ -726,6 +714,7 @@ jobs:
     with:
       platform: windows
     permissions:
+      actions: read
       contents: read
     secrets: inherit
 
