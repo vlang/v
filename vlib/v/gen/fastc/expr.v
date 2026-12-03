@@ -1834,12 +1834,21 @@ fn (mut g Parser) rewrite_contextual_enum_shorthand(expression_tokens []FastcExp
 	// `.member` right after a value would be a field access, but after a binary flag
 	// operator (`~Show.zero() ^ .name`, `a | .b`) it is an enum-shorthand operand, which
 	// fastc_token_is_prefix_operator misses (it inspects the token BEFORE the operator).
-	mut contextual_type := if expected_struct_field_type_source_id != 0 {
+	// Inside a call's parentheses the shorthand is that argument and names a member of the
+	// parameter's type, never of the type the enclosing value is assigned or returned as
+	// (`b = if c { conv(.x) } else { .y }`); an argument whose type is unknown gets no context.
+	// A `(` after a `)` or `]` is a call too: `(conv)(.x)`, `mk()(.x)`, `fs[0](.x)`.
+	open := fastc_innermost_open_index(expression_tokens)
+	is_call_argument := open > 0 && expression_tokens[open].tok == .lpar
+		&& expression_tokens[open - 1].tok in [.name, .rpar, .rsbr]
+	mut contextual_type := if is_call_argument {
+		g.expected_call_argument_type(expression_tokens)
+	} else if expected_struct_field_type_source_id != 0 {
 		expected_struct_field_type_source_id
 	} else {
 		g.expected_expression_type
 	}
-	if contextual_type == 0 {
+	if contextual_type == 0 && !is_call_argument {
 		mut assignment_depth := 0
 		for i, assignment_token in expression_tokens[..expression_tokens.len - 1] {
 			if assignment_token.tok in [.lpar, .lsbr, .lcbr] {
@@ -3175,7 +3184,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 				expected_struct_field_type = u32(0)
 			}
 			piece = '.${piece}'
-		} else if g.selfhost && g.tok == .dot && (fastc_token_is_prefix_operator(expression_tokens, expression_tokens.len - 1) || (expression_tokens.len > 0 && expression_tokens.last().tok in [
+		} else if g.tok == .dot && (fastc_token_is_prefix_operator(expression_tokens, expression_tokens.len - 1) || (expression_tokens.len > 0 && expression_tokens.last().tok in [
 			.xor,
 			.pipe,
 			.amp,
@@ -3183,7 +3192,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			enum_rewrite := g.rewrite_contextual_enum_shorthand(expression_tokens, expected_struct_field_type, piece, enum_shorthand_type)
 			piece = enum_rewrite.piece
 			enum_shorthand_type = enum_rewrite.enum_shorthand_type
-		} else if g.selfhost && enum_shorthand_type != 0 && (g.tok == .name || g.tok.is_keyword()) {
+		} else if enum_shorthand_type != 0 && (g.tok == .name || g.tok.is_keyword()) {
 			piece = '${flat.source_type_name(fastc_trim_pointer_type(enum_shorthand_type))}__${g.lit}'
 			expression_tokens[expression_tokens.len - 1].typ = enum_shorthand_type
 			enum_shorthand_type = u32(0)

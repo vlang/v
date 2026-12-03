@@ -1246,6 +1246,30 @@ fn (mut g Parser) read_match_type_key() ?string {
 	return none
 }
 
+// value_lead_token returns the first token of the value at the current token after any opening
+// parentheses: `.dot` for `((.member))`, `.key_if` for `(if c { .a } else { .b })`. It reads ahead
+// on a copy of the scanner and leaves the parser where it was.
+fn (g &Parser) value_lead_token() token.Token {
+	if g.tok != .lpar {
+		return g.tok
+	}
+	mut lookahead := g.s
+	for {
+		next := lookahead.scan()
+		if next != .lpar {
+			return next
+		}
+	}
+	return g.tok
+}
+
+// fastc_value_lead_needs_expected_type reports whether a value led by lead (see value_lead_token)
+// reads enum shorthands that only an expected type names: the shorthand itself, or an if or match
+// whose branches may be shorthands.
+fn fastc_value_lead_needs_expected_type(lead token.Token) bool {
+	return lead in [.dot, .key_if, .key_match]
+}
+
 fn (mut g Parser) parse_return() !bool {
 	previous_allows_nil := g.allows_nil_local_assignment
 	g.allows_nil_local_assignment = !g.return_type_is_function && g.nil_type_is_allowed(g.return_type)
@@ -1348,7 +1372,10 @@ fn (mut g Parser) parse_return() !bool {
 	}
 	previous_expected_type_source_id_2 := g.expected_expression_type
 
-	if g.selfhost {
+	// Outside the compiler's own sources the return type is set only for a value that may hold
+	// enum shorthands (`return .member`, `return if c { .a } else { .b }`, a match, each also in
+	// parentheses); other returned values keep reading without one.
+	if g.selfhost || fastc_value_lead_needs_expected_type(g.value_lead_token()) {
 		g.expected_expression_type = (if g.return_type in [fastc_type_option, fastc_type_result] && g.option_return_type !in [
 			u32(0),
 			fastc_type_multi_return,
@@ -1878,8 +1905,13 @@ fn (mut g Parser) parse_simple_statement() ! {
 			}
 			previous_expected_type_source_id_2 := g.expected_expression_type
 
-			if g.selfhost && expected_type != 0 {
-				g.expected_expression_type = if expected_type == fastc_type_option && g.tok == .dot && statement_local.option_value_type != 0 {
+			// Outside the compiler's own sources the target's type is set only for a value that may
+			// hold enum shorthands (`x = .member`, `x = if c { .a } else { .b }`, a match, each also
+			// in parentheses); other assigned values keep reading without one.
+			// For an option local such a value names members of the option's value type.
+			value_may_hold_enum_shorthand := fastc_value_lead_needs_expected_type(g.value_lead_token())
+			if (g.selfhost || value_may_hold_enum_shorthand) && expected_type != 0 {
+				g.expected_expression_type = if expected_type == fastc_type_option && value_may_hold_enum_shorthand && statement_local.option_value_type != 0 {
 					statement_local.option_value_type
 				} else {
 					expected_type
