@@ -498,7 +498,10 @@ def check_sanitizer_shards(workflow):
             == "${{ (" + sources_available + ") && format('{0}/msan-source-archives', runner.temp) || '' }}",
             "enable the source cache when any applicable source cache step succeeds")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
-            and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
+            and field(save, "path", 10) == "*msan_library_paths"
+            and field(save, "background", 8) == "true" and field(save, "timeout-minutes", 8) == "2"
+            and field(save, "continue-on-error", 8) == "true",
+            "save the newly built MSan libraries without holding up tests")
     need_build = " || ".join(
         f"steps.msan_library_plan.outputs.{name} == 'true'" for name in ("libpq", "sqlite", "freetype")
     )
@@ -746,9 +749,32 @@ exit "$status"
                 "rerun an interrupted early refresh before resolving packages")
 
 
-def check_msan_apt_cache():
+def check_msan_apt_cache(workflow):
     action_dir = ROOT / ".github/actions/cache-msan-apt"
     action = (action_dir / "action.yml").read_text()
+    save_key = "${{ steps.restore.outputs.cache-hit != 'true' && steps.plan.outputs.key || '' }}"
+    require("  save-key:\n" in action
+            and field(action, "value", 4) == save_key
+            and "uses: actions/cache/save@" not in action,
+            "publish the original save key only when the exact APT cache needs saving")
+    library = job(workflow, "sanitize-linux")
+    compiler = job(workflow, "test-memory-compiler")
+    install = "uses: ./.github/actions/cache-msan-apt"
+    save = next(step for step in re.split(r"^      - ", library, flags=re.M)[1:]
+                if step.startswith("&save_msan_apt\n"))
+    require(field(save, "if", 8) == "steps.msan_apt.outputs.save-key != ''"
+            and field(save, "background", 8) == "true" and field(save, "timeout-minutes", 8) == "2"
+            and field(save, "continue-on-error", 8) == "true"
+            and field(save, "uses", 8) == "actions/cache/save@v6"
+            and field(save, "path", 10) == "${{ runner.temp }}/msan-apt/archives/*.deb"
+            and field(save, "key", 10) == "${{ steps.msan_apt.outputs.save-key }}",
+            "save downloaded packages in the background when the install reports a key")
+    require(all(f"        id: msan_apt\n        {install}\n" in lane for lane in (library, compiler))
+            and library.index(install) < library.index(save)
+            < library.index("name: Identify the MemorySanitizer library toolchain")
+            and compiler.index(install) < compiler.index("      - *save_msan_apt\n")
+            < compiler.index("name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)"),
+            "start the same optional upload after installation and before preparing or running tests")
     restore_order = ("restore-keys: |\n"
                      "          ${{ steps.plan.outputs.legacy-key }}\n"
                      "          ${{ steps.plan.outputs.profile-prefix }}\n"
@@ -766,7 +792,7 @@ def check_msan_apt_cache():
             "only opted-in jobs plan for Valgrind and install it when selected")
 
     def apt_step(name):
-        match = re.search(rf"^    - name: {name}\n.*?^      run: \|\n(.*?)(?=^    - )", action, re.M | re.S)
+        match = re.search(rf"^    - name: {name}\n.*?^      run: \|\n(.*?)(?=^    - |\Z)", action, re.M | re.S)
         require(match is not None, f"missing MemorySanitizer APT step: {name}")
         return textwrap.dedent(match[1])
 
@@ -1685,7 +1711,7 @@ if __name__ == "__main__":
     check_instrumented_compiler_install()
     check_test_compilers()
     check_msan_apt_refresh(sanitized)
-    check_msan_apt_cache()
+    check_msan_apt_cache(sanitized)
     check_msan_library_reuse()
     check_msan_native_objects()
     check_msan_example_filters()

@@ -154,6 +154,7 @@ jobs:
             $SANITIZER_CLANG_PACKAGES $SANITIZER_RUNTIME_PACKAGES
       - name: Install MemorySanitizer dependencies
         if: ${{ matrix.sanitizer == 'memory' }}
+        id: msan_apt
         uses: ./.github/actions/cache-msan-apt
         with:
           refresh-directory: ${{ steps.msan_apt_refresh.outputs.directory }}
@@ -162,6 +163,16 @@ jobs:
             ${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3 ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}
             ${{ env.MSAN_CLANG_PACKAGES }} postgresql bison flex
+      - &save_msan_apt
+        name: Save downloaded MemorySanitizer packages
+        if: steps.msan_apt.outputs.save-key != ''
+        background: true
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/msan-apt/archives/*.deb
+          key: ${{ steps.msan_apt.outputs.save-key }}
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain
@@ -260,6 +271,8 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Save instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}
+        background: true
+        timeout-minutes: 2
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -638,6 +651,7 @@ jobs:
           done
       - name: Install dependencies
         # Compiler tests need OpenGL, X11 and the SQLite CLI. Examples also use FreeType and ALSA.
+        id: msan_apt
         uses: ./.github/actions/cache-msan-apt
         with:
           refresh-directory: ${{ steps.msan_apt_refresh.outputs.directory }}
@@ -646,6 +660,7 @@ jobs:
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.MSAN_CLANG_PACKAGES }}
             ${{ startsWith(matrix.shard, 'examples-') && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
+      - *save_msan_apt
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: ${{ !startsWith(matrix.shard, 'examples-') }}
         env:

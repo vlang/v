@@ -452,6 +452,9 @@ an alternate is configured and either no archive has finished or two workers hav
 failed serial prefetch or an expired regional budget also moves the regional mirror last.
 The final install gives idle HTTP and HTTPS connections 15 seconds before APT retries or tries
 another mirror. Active connections can keep downloading.
+After APT installs the packages, the shards upload the package cache alongside test setup or
+execution. The instrumented library cache also uploads during testing. Each upload has a
+two-minute timeout.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.
