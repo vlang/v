@@ -37,6 +37,33 @@ fn test_parse_css_and_cascade() {
 	assert cascade_style(&el, r2.css).get('fill') == 'green'
 }
 
+fn test_cascade_specificity_per_property() {
+	doc := parse_svg('<svg><style>#r { fill: red } rect { stroke: blue; stroke-width: 2 }</style><rect id="r" width="10" height="10"/></svg>') or {
+		assert false
+		return
+	}
+	el := doc.root.find('r') or {
+		assert false
+		return
+	}
+	style := cascade_style(el, doc.css)
+	assert style.get('fill') == 'red'
+	assert style.get('stroke') == 'blue'
+	assert style.get('stroke-width') == '2'
+	rev := parse_svg('<svg><style>rect { stroke: blue; stroke-width: 2 } #r { fill: red }</style><rect id="r" width="10" height="10"/></svg>') or {
+		assert false
+		return
+	}
+	el2 := rev.root.find('r') or {
+		assert false
+		return
+	}
+	style2 := cascade_style(el2, rev.css)
+	assert style2.get('fill') == 'red'
+	assert style2.get('stroke') == 'blue'
+	assert style2.get('stroke-width') == '2'
+}
+
 fn test_gradient_midpoint_is_interpolated() {
 	mut g := Gradient{}
 	g.stops << Stop{ offset: 0, color: rgb(255, 0, 0) }

@@ -127,22 +127,21 @@ pub fn cascade_style(e &Element, rules []CssRule) Style {
 
 // cascade_style_into merges matching rules into an existing style, avoiding
 // an extra allocation when the caller already has a style buffer.
+// Specificity is tracked independently per property so a more specific
+// fill cannot suppress an unrelated stroke from a less specific rule.
 pub fn cascade_style_into(e &Element, rules []CssRule, mut out Style) {
-	mut best_ids := -1
-	mut best_classes := -1
-	mut best_types := -1
+	mut best := map[string]int{}
 	for r in rules {
 		if !selector_matches(e, r.selector) {
 			continue
 		}
 		ids, classes, types := specificity(r.selector)
-		better := ids > best_ids || (ids == best_ids && (classes > best_classes || (classes == best_classes && types >= best_types)))
-		if better {
-			best_ids = ids
-			best_classes = classes
-			best_types = types
-			for p in r.style.props {
+		score := ids * 1000000 + classes * 1000 + types
+		for p in r.style.props {
+			prev := best[p.name] or { -1 }
+			if score >= prev {
 				out.set(p.name, p.value)
+				best[p.name] = score
 			}
 		}
 	}

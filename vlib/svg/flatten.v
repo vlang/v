@@ -99,6 +99,25 @@ struct WalkContext {
 	clip_ids  []string
 	mask_id   string
 	filter_id string
+	// parent_style carries inherited presentation properties from ancestors.
+	parent_style Style
+}
+
+fn is_inherited_prop(name string) bool {
+	return name in ['fill', 'fill-rule', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-linecap',
+		'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
+		'stroke-opacity', 'color', 'font-family', 'font-size', 'font-weight', 'font-style',
+		'text-anchor', 'visibility', 'clip-rule', 'direction', 'letter-spacing', 'word-spacing']
+}
+
+fn inherited_style(parent Style) Style {
+	mut s := Style{}
+	for p in parent.props {
+		if is_inherited_prop(p.name) {
+			s.set(p.name, p.value)
+		}
+	}
+	return s
 }
 
 fn document_viewport(doc &Document, opts FlattenOptions) Rect {
@@ -160,12 +179,18 @@ fn clip_paths(e &Element, rules []CssRule) []Path {
 
 // computed_style merges presentation attributes with CSS rules and inline style.
 pub fn computed_style(e &Element, rules []CssRule) Style {
-	mut s := Style{}
+	return computed_style_with_parent(e, rules, Style{})
+}
+
+// computed_style_with_parent merges inherited parent properties before the
+// element's own presentation attributes, CSS rules and inline style.
+pub fn computed_style_with_parent(e &Element, rules []CssRule, parent Style) Style {
+	mut s := inherited_style(parent)
 	for a in e.attrs {
 		if a.name in ['fill', 'stroke', 'stroke-width', 'opacity', 'fill-opacity', 'stroke-opacity',
-			'fill-rule', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'font-family',
-			'font-size', 'font-weight', 'text-anchor', 'filter', 'clip-path', 'mask', 'display',
-			'visibility', 'stop-color', 'stop-opacity'] {
+			'fill-rule', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray',
+			'stroke-dashoffset', 'font-family', 'font-size', 'font-weight', 'text-anchor', 'filter',
+			'clip-path', 'mask', 'display', 'visibility', 'stop-color', 'stop-opacity'] {
 			s.set(a.name, a.value)
 		}
 	}
@@ -188,7 +213,7 @@ fn walk(e &Element, ctx &WalkContext, mut scene Scene, depth int) {
 	if depth > 32 {
 		return
 	}
-	st := computed_style(e, ctx.doc.css)
+	st := computed_style_with_parent(e, ctx.doc.css, ctx.parent_style)
 	if st.get('display') == 'none' || st.get('visibility') == 'hidden' {
 		return
 	}
@@ -230,14 +255,15 @@ fn walk(e &Element, ctx &WalkContext, mut scene Scene, depth int) {
 		for child in e.children {
 			if child.tag == 'tspan' {
 				walk(&child, &WalkContext{
-					doc:       ctx.doc
-					opts:      ctx.opts
-					viewport:  ctx.viewport
-					transform: t
-					opacity:   op
-					clip_ids:  child_clips
-					mask_id:   child_mask
-					filter_id: child_filter
+					doc:          ctx.doc
+					opts:         ctx.opts
+					viewport:     ctx.viewport
+					transform:    t
+					opacity:      op
+					clip_ids:     child_clips
+					mask_id:      child_mask
+					filter_id:    child_filter
+					parent_style: st
 				}, mut scene, depth + 1)
 			}
 		}
@@ -254,14 +280,15 @@ fn walk(e &Element, ctx &WalkContext, mut scene Scene, depth int) {
 				dy := f32(length_px(e.get_attr('y'), ctx.opts.dpi, 0))
 				use_t := t.then(Transform.translate(dx, dy))
 				walk(target, &WalkContext{
-					doc:       ctx.doc
-					opts:      ctx.opts
-					viewport:  ctx.viewport
-					transform: use_t
-					opacity:   op
-					clip_ids:  child_clips
-					mask_id:   child_mask
-					filter_id: child_filter
+					doc:          ctx.doc
+					opts:         ctx.opts
+					viewport:     ctx.viewport
+					transform:    use_t
+					opacity:      op
+					clip_ids:     child_clips
+					mask_id:      child_mask
+					filter_id:    child_filter
+					parent_style: st
 				}, mut scene, depth + 1)
 			}
 		}
@@ -276,14 +303,15 @@ fn walk(e &Element, ctx &WalkContext, mut scene Scene, depth int) {
 			continue
 		}
 		walk(&e.children[i], &WalkContext{
-			doc:       ctx.doc
-			opts:      ctx.opts
-			viewport:  ctx.viewport
-			transform: t
-			opacity:   op
-			clip_ids:  child_clips
-			mask_id:   child_mask
-			filter_id: child_filter
+			doc:          ctx.doc
+			opts:         ctx.opts
+			viewport:     ctx.viewport
+			transform:    t
+			opacity:      op
+			clip_ids:     child_clips
+			mask_id:      child_mask
+			filter_id:    child_filter
+			parent_style: st
 		}, mut scene, depth + 1)
 	}
 }
@@ -298,9 +326,17 @@ fn draw_item(p Path, st Style, t Transform, op f64, clip_ids []string, mask_id s
 			dashes << v
 		}
 	}
+	// SVG initial fill is black; an absent fill must paint, while an
+	// explicit fill="none" stays unpainted.
+	fill_str := st.get('fill')
+	fill_paint := if fill_str == '' {
+		Paint{ kind: .color, color: rgb(0, 0, 0) }
+	} else {
+		paint_from(fill_str)
+	}
 	return DrawItem{
 		path:            p
-		fill:            paint_from(st.get('fill'))
+		fill:            fill_paint
 		stroke:          paint_from(st.get('stroke'))
 		stroke_width:    st.number('stroke-width', 1)
 		stroke_linecap:  st.get('stroke-linecap')

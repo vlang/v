@@ -128,7 +128,13 @@ pub fn parse_path(input string) !Path {
 		p.cmds << make_cmd(cmd, vals.values)
 		// Implicit repetition: keep reading the same command while the next
 		// token is a number rather than a new command letter.
+		// After the initial moveto pair, implicit repeats are lineto.
 		mut rep_cmd := cmd
+		if cmd == `M` {
+			rep_cmd = `L`
+		} else if cmd == `m` {
+			rep_cmd = `l`
+		}
 		for {
 			saved := i
 			i = skip_ws(s, i)
@@ -142,10 +148,6 @@ pub fn parse_path(input string) !Path {
 			}
 			i = more.next
 			p.cmds << make_cmd(rep_cmd, more.values)
-			// After the first moveto, implicit repeats are lineto.
-			if cmd == `M` || cmd == `m` {
-				rep_cmd = if cmd == `M` { `L` } else { `l` }
-			}
 		}
 	}
 	return p

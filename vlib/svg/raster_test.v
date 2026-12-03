@@ -91,3 +91,130 @@ fn test_gradient_sampling() {
 	assert c0.r == 0
 	assert c1.r == 255
 }
+
+fn test_initial_fill_is_black() {
+	doc := parse_svg('<svg width="10" height="10"><rect width="10" height="10"/></svg>') or {
+		assert false
+		return
+	}
+	img := doc.rasterize(RasterOptions{ width: 10, height: 10 }) or {
+		assert false
+		return
+	}
+	i := 5 * img.stride + 5 * 4
+	assert img.pix[i] == 0
+	assert img.pix[i + 1] == 0
+	assert img.pix[i + 2] == 0
+	assert img.pix[i + 3] > 250
+}
+
+fn test_explicit_fill_none_stays_transparent() {
+	doc := parse_svg('<svg width="10" height="10"><rect width="10" height="10" fill="none"/></svg>') or {
+		assert false
+		return
+	}
+	img := doc.rasterize(RasterOptions{ width: 10, height: 10 }) or {
+		assert false
+		return
+	}
+	i := 5 * img.stride + 5 * 4 + 3
+	assert img.pix[i] == 0
+}
+
+fn test_inherited_group_fill() {
+	doc := parse_svg('<svg width="10" height="10"><g fill="red"><rect width="10" height="10"/></g></svg>') or {
+		assert false
+		return
+	}
+	scene := flatten_document(&doc, FlattenOptions{}) or {
+		assert false
+		return
+	}
+	assert scene.items.len == 1
+	assert scene.items[0].fill.kind == .color
+	assert scene.items[0].fill.color.r == 255
+	img := doc.rasterize(RasterOptions{ width: 10, height: 10 }) or {
+		assert false
+		return
+	}
+	i := 5 * img.stride + 5 * 4
+	assert img.pix[i] == 255
+	assert img.pix[i + 3] > 250
+}
+
+fn test_filter_isolated_to_element() {
+	doc := parse_svg('<svg width="20" height="10"><rect x="0" y="0" width="10" height="10" fill="red"/><defs><filter id="f"><feFlood flood-color="blue"/></filter></defs><rect x="10" y="0" width="10" height="10" fill="green" filter="url(#f)"/></svg>') or {
+		assert false
+		return
+	}
+	img := doc.rasterize(RasterOptions{ width: 20, height: 10 }) or {
+		assert false
+		return
+	}
+	left := 5 * img.stride + 5 * 4
+	assert img.pix[left] == 255
+	assert img.pix[left + 1] == 0
+	assert img.pix[left + 2] == 0
+	right := 5 * img.stride + 15 * 4
+	assert img.pix[right + 2] == 255
+	assert img.pix[right] == 0
+}
+
+fn test_pattern_reference_renders() {
+	doc := parse_svg('<svg width="10" height="10"><defs><pattern id="p" width="10" height="10"><rect width="10" height="10" fill="red"/></pattern></defs><rect width="10" height="10" fill="url(#p)"/></svg>') or {
+		assert false
+		return
+	}
+	scene := flatten_document(&doc, FlattenOptions{}) or {
+		assert false
+		return
+	}
+	assert scene.items.len == 1
+	assert scene.items[0].fill.kind == .reference
+	assert scene.items[0].fill.ref_id == 'p'
+	img := doc.rasterize(RasterOptions{ width: 10, height: 10 }) or {
+		assert false
+		return
+	}
+	i := 5 * img.stride + 5 * 4
+	assert img.pix[i] == 255
+	assert img.pix[i + 3] > 0
+}
+
+fn test_mask_hides_and_shows() {
+	hidden := parse_svg('<svg width="10" height="10"><defs><mask id="m"><rect width="10" height="10" fill="black"/></mask></defs><rect width="10" height="10" fill="red" mask="url(#m)"/></svg>') or {
+		assert false
+		return
+	}
+	img := hidden.rasterize(RasterOptions{ width: 10, height: 10 }) or {
+		assert false
+		return
+	}
+	assert img.pix[5 * img.stride + 5 * 4 + 3] == 0
+	shown := parse_svg('<svg width="10" height="10"><defs><mask id="m"><rect width="10" height="10" fill="white"/></mask></defs><rect width="10" height="10" fill="red" mask="url(#m)"/></svg>') or {
+		assert false
+		return
+	}
+	img2 := shown.rasterize(RasterOptions{ width: 10, height: 10 }) or {
+		assert false
+		return
+	}
+	i := 5 * img2.stride + 5 * 4
+	assert img2.pix[i] == 255
+	assert img2.pix[i + 3] > 250
+}
+
+fn test_viewbox_none_fills_viewport() {
+	doc := parse_svg('<svg width="100" height="50" viewBox="0 0 10 10" preserveAspectRatio="none"><rect width="10" height="10" fill="red"/></svg>') or {
+		assert false
+		return
+	}
+	img := doc.rasterize(RasterOptions{ width: 100, height: 50 }) or {
+		assert false
+		return
+	}
+	// Far corner must be painted: independent x/y scales stretch 10x10 to 100x50.
+	i := 49 * img.stride + 99 * 4
+	assert img.pix[i] == 255
+	assert img.pix[i + 3] > 250
+}

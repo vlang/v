@@ -2,12 +2,13 @@ module svg
 
 import math
 
-// PaintKind distinguishes the three SVG paint servers.
+// PaintKind distinguishes the SVG paint servers plus an unresolved reference.
 pub enum PaintKind {
 	none
 	color
 	gradient
 	pattern
+	reference
 }
 
 // Paint is a resolved fill or stroke value.
@@ -19,6 +20,8 @@ pub:
 }
 
 // paint_from parses a paint value: none, a color, or url(#id).
+// A fragment reference is kept unresolved until the scene resources
+// (gradients vs patterns) are available to the rasterizer.
 pub fn paint_from(value string) Paint {
 	s := value.trim_space()
 	if s == '' || s == 'none' {
@@ -27,9 +30,9 @@ pub fn paint_from(value string) Paint {
 	if s.starts_with('url(') && s.ends_with(')') {
 		inner := s[4..s.len - 1].trim_space()
 		if inner.starts_with('#') {
-			return Paint{ kind: .gradient, ref_id: inner[1..] }
+			return Paint{ kind: .reference, ref_id: inner[1..] }
 		}
-		return Paint{ kind: .pattern, ref_id: inner }
+		return Paint{ kind: .reference, ref_id: inner }
 	}
 	c := parse_color(s) or { return Paint{ kind: .color, color: rgb(0, 0, 0) } }
 	return Paint{ kind: .color, color: c }

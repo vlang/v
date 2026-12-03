@@ -252,8 +252,18 @@ pub fn parse_viewbox(input string) !ViewBox {
 // matrix_for computes the transform mapping this viewBox into viewport,
 // honoring preserveAspectRatio alignment and meet/slice.
 pub fn (vb ViewBox) matrix_for(viewport Rect, ar AspectRatio) Transform {
-	if vb.w <= 0 || vb.h <= 0 || ar.align == .none {
+	if vb.w <= 0 || vb.h <= 0 {
 		return Transform.translate(-vb.min_x, -vb.min_y)
+	}
+	if ar.align == .none {
+		sx := f64(viewport.w) / vb.w
+		sy := f64(viewport.h) / vb.h
+		return Transform{
+			a: sx
+			d: sy
+			e: f64(viewport.x) - vb.min_x * sx
+			f: f64(viewport.y) - vb.min_y * sy
+		}
 	}
 	sx := f64(viewport.w) / vb.w
 	sy := f64(viewport.h) / vb.h

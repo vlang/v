@@ -91,7 +91,7 @@ pub fn supported_filters() []FilterKind {
 		FilterKind.flood
 		FilterKind.blend
 		FilterKind.composite
-		FilterKind.drop_shadow,
+		FilterKind.drop_shadow
 	]
 }
 
@@ -159,13 +159,27 @@ pub fn apply_filter(mut img image.RGBA, f Filter, bounds Rect) {
 	}
 }
 
+fn filter_region_bounds(r Rect, w int, h int) (int, int, int, int) {
+	if r.w <= 0 || r.h <= 0 {
+		return 0, 0, -1, -1
+	}
+	x0 := int(math.max(0, math.floor(f64(r.x))))
+	y0 := int(math.max(0, math.floor(f64(r.y))))
+	x1 := int(math.min(f64(w - 1), math.ceil(f64(r.x + r.w))))
+	y1 := int(math.min(f64(h - 1), math.ceil(f64(r.y + r.h))))
+	return x0, y0, x1, y1
+}
+
 fn blur_image(mut img image.RGBA, r Rect, radius int) {
-	_ = r
 	if radius <= 0 {
 		return
 	}
 	w := img.rect.max.x
 	h := img.rect.max.y
+	x0, y0, x1, y1 := filter_region_bounds(r, w, h)
+	if x1 < x0 || y1 < y0 {
+		return
+	}
 	mut horiz := img.pix.clone()
 	for y in 0 .. h {
 		for x in 0 .. w {
@@ -190,8 +204,8 @@ fn blur_image(mut img image.RGBA, r Rect, radius int) {
 			horiz[idx + 3] = u8(sa / n)
 		}
 	}
-	for y in 0 .. h {
-		for x in 0 .. w {
+	for y in y0 .. y1 + 1 {
+		for x in x0 .. x1 + 1 {
 			lo := math.max(0, y - radius)
 			hi := math.min(h - 1, y + radius)
 			mut sr := 0
@@ -216,9 +230,14 @@ fn blur_image(mut img image.RGBA, r Rect, radius int) {
 }
 
 fn saturate_image(mut img image.RGBA, r Rect, amount f64) {
-	_ = r
-	for y in 0 .. img.rect.max.y {
-		for x in 0 .. img.rect.max.x {
+	w := img.rect.max.x
+	h := img.rect.max.y
+	x0, y0, x1, y1 := filter_region_bounds(r, w, h)
+	if x1 < x0 || y1 < y0 {
+		return
+	}
+	for y in y0 .. y1 + 1 {
+		for x in x0 .. x1 + 1 {
 			i := y * img.stride + x * 4
 			rr := f64(img.pix[i])
 			gg := f64(img.pix[i + 1])
@@ -232,19 +251,26 @@ fn saturate_image(mut img image.RGBA, r Rect, amount f64) {
 }
 
 fn offset_image(mut img image.RGBA, r Rect, dx int, dy int) {
-	_ = r
 	w := img.rect.max.x
 	h := img.rect.max.y
+	x0, y0, x1, y1 := filter_region_bounds(r, w, h)
+	if x1 < x0 || y1 < y0 {
+		return
+	}
 	mut snapshot := img.pix.clone()
-	for y in 0 .. h {
-		for x in 0 .. w {
+	for y in y0 .. y1 + 1 {
+		for x in x0 .. x1 + 1 {
 			sx := x - dx
 			sy := y - dy
+			dst := y * img.stride + x * 4
 			if sx < 0 || sy < 0 || sx >= w || sy >= h {
+				img.pix[dst] = 0
+				img.pix[dst + 1] = 0
+				img.pix[dst + 2] = 0
+				img.pix[dst + 3] = 0
 				continue
 			}
 			src := sy * img.stride + sx * 4
-			dst := y * img.stride + x * 4
 			for c in 0 .. 4 {
 				img.pix[dst + c] = snapshot[src + c]
 			}
@@ -253,9 +279,14 @@ fn offset_image(mut img image.RGBA, r Rect, dx int, dy int) {
 }
 
 fn fill_region(mut img image.RGBA, r Rect, c Color) {
-	_ = r
-	for y in 0 .. img.rect.max.y {
-		for x in 0 .. img.rect.max.x {
+	w := img.rect.max.x
+	h := img.rect.max.y
+	x0, y0, x1, y1 := filter_region_bounds(r, w, h)
+	if x1 < x0 || y1 < y0 {
+		return
+	}
+	for y in y0 .. y1 + 1 {
+		for x in x0 .. x1 + 1 {
 			i := y * img.stride + x * 4
 			img.pix[i] = c.r
 			img.pix[i + 1] = c.g
@@ -268,8 +299,16 @@ fn fill_region(mut img image.RGBA, r Rect, c Color) {
 }
 
 fn multiply_region(mut img image.RGBA, r Rect) {
-	_ = r
-	for i in 0 .. img.pix.len / 4 {
-		img.pix[i * 4] = u8(int(img.pix[i * 4]) * int(img.pix[i * 4 + 1]) / 255)
+	w := img.rect.max.x
+	h := img.rect.max.y
+	x0, y0, x1, y1 := filter_region_bounds(r, w, h)
+	if x1 < x0 || y1 < y0 {
+		return
+	}
+	for y in y0 .. y1 + 1 {
+		for x in x0 .. x1 + 1 {
+			i := y * img.stride + x * 4
+			img.pix[i] = u8(int(img.pix[i]) * int(img.pix[i + 1]) / 255)
+		}
 	}
 }

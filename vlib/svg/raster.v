@@ -66,10 +66,43 @@ pub fn (scene Scene) rasterize(opts RasterOptions) !image.RGBA {
 			}
 		}
 		fill_prev = coverage_bounds(polys, w, h)
+		// A filtered element must be rendered in isolation: paint it into a
+		// separate source image, run the filter there, then composite the
+		// result so earlier siblings outside the filter region are untouched.
+		mut has_filter := false
+		mut filt := Filter{}
+		if item.filter_id != '' {
+			if fe := scene.resources.filters[item.filter_id] {
+				filt = parse_filter(&fe) or { Filter{} }
+				has_filter = filter_is_supported(filt)
+			}
+		}
+		if has_filter {
+			mut src := image.new_rgba(image.rect(0, 0, w, h))
+			if item.fill.kind != .none {
+				clear_region(mut coverage, w, fill_prev)
+				add_path_polys(polys, item.fill_rule, w, h, samples, mut coverage, mut scan)
+				apply_clips(mut coverage, item.clip_ids, clip_masks)
+				apply_mask(mut coverage, item.mask_id, scene.resources.masks, w, h, item.transform, samples, mut scan)
+				composite_paint(mut src, scene, item, polys, coverage, w, h, fill_prev, item.opacity * item.fill_opacity, false)
+			}
+			if item.stroke.kind != .none && item.stroke_width > 0 {
+				clear_region(mut stroke_cov, w, stroke_prev)
+				stroke_prev = expand_bounds(fill_prev, int(item.stroke_width / 2) + 2, w, h)
+				add_stroke_polys(polys, f32(item.stroke_width / 2), item.dash_array, w, h, samples, mut stroke_cov, mut scan)
+				apply_clips(mut stroke_cov, item.clip_ids, clip_masks)
+				apply_mask(mut stroke_cov, item.mask_id, scene.resources.masks, w, h, item.transform, samples, mut scan)
+				composite_paint(mut src, scene, item, polys, stroke_cov, w, h, stroke_prev, item.opacity * item.stroke_opacity, true)
+			}
+			apply_filter(mut src, filt, bounds_of_polys(polys))
+			composite_image_onto(mut img, src)
+			continue
+		}
 		if item.fill.kind != .none {
 			clear_region(mut coverage, w, fill_prev)
 			add_path_polys(polys, item.fill_rule, w, h, samples, mut coverage, mut scan)
 			apply_clips(mut coverage, item.clip_ids, clip_masks)
+			apply_mask(mut coverage, item.mask_id, scene.resources.masks, w, h, item.transform, samples, mut scan)
 			composite_paint(mut img, scene, item, polys, coverage, w, h, fill_prev, item.opacity * item.fill_opacity, false)
 		}
 		if item.stroke.kind != .none && item.stroke_width > 0 {
@@ -77,15 +110,8 @@ pub fn (scene Scene) rasterize(opts RasterOptions) !image.RGBA {
 			stroke_prev = expand_bounds(fill_prev, int(item.stroke_width / 2) + 2, w, h)
 			add_stroke_polys(polys, f32(item.stroke_width / 2), item.dash_array, w, h, samples, mut stroke_cov, mut scan)
 			apply_clips(mut stroke_cov, item.clip_ids, clip_masks)
+			apply_mask(mut stroke_cov, item.mask_id, scene.resources.masks, w, h, item.transform, samples, mut scan)
 			composite_paint(mut img, scene, item, polys, stroke_cov, w, h, stroke_prev, item.opacity * item.stroke_opacity, true)
-		}
-		if item.filter_id != '' {
-			if fe := scene.resources.filters[item.filter_id] {
-				f := parse_filter(&fe) or { Filter{} }
-				if filter_is_supported(f) {
-					apply_filter(mut img, f, bounds_of_polys(polys))
-				}
-			}
 		}
 	}
 
@@ -108,6 +134,100 @@ fn apply_clips(mut coverage []f32, ids []string, masks map[string][]f32) {
 			for i in 0 .. coverage.len {
 				coverage[i] *= mask[i]
 			}
+		}
+	}
+}
+
+fn mask_luminance(c Color) f32 {
+	lum := (0.2126 * f64(c.r) + 0.7152 * f64(c.g) + 0.0722 * f64(c.b)) / 255.0
+	return f32(lum * f64(c.a) / 255.0)
+}
+
+fn collect_mask_shapes(e &Element, mut out []Element) {
+	if e.is_shape() {
+		out << *e
+	}
+	for i in 0 .. e.children.len {
+		collect_mask_shapes(&e.children[i], mut out)
+	}
+}
+
+fn apply_mask(mut coverage []f32, mask_id string, masks map[string]Element, w int, h int, item_transform Transform, samples int, mut scan ScanBuffers) {
+	if mask_id == '' {
+		return
+	}
+	mask_elem := masks[mask_id] or { return }
+	mut shapes := []Element{}
+	collect_mask_shapes(&mask_elem, mut shapes)
+	if shapes.len == 0 {
+		for i in 0 .. coverage.len {
+			coverage[i] = 0
+		}
+		return
+	}
+	mut acc := []f32{len: w * h}
+	mut tmp := []f32{len: w * h}
+	for shape in shapes {
+		p := shape_path(&shape, rect(0, 0, f32(w), f32(h)), []) or { continue }
+		if p.cmds.len == 0 {
+			continue
+		}
+		polys := p.flatten(0.25)
+		mut tpolys := [][]Vec2{cap: polys.len}
+		for sub in polys {
+			mut moved := []Vec2{cap: sub.len}
+			for pt in sub {
+				moved << item_transform.apply(pt)
+			}
+			tpolys << moved
+		}
+		for i in 0 .. tmp.len {
+			tmp[i] = 0
+		}
+		add_path_polys(tpolys, .nonzero, w, h, samples, mut tmp, mut scan)
+		st := computed_style(&shape, [])
+		col := st.color('fill', rgb(0, 0, 0))
+		lum := mask_luminance(col)
+		if lum <= 0 {
+			continue
+		}
+		for i in 0 .. acc.len {
+			mut c := tmp[i]
+			if c <= 0 {
+				continue
+			}
+			if c > 1 {
+				c = 1
+			}
+			m := lum * c
+			acc[i] = m + acc[i] * (1 - c)
+		}
+	}
+	for i in 0 .. coverage.len {
+		coverage[i] *= acc[i]
+	}
+}
+
+fn composite_image_onto(mut dst image.RGBA, src image.RGBA) {
+	w := dst.rect.max.x
+	h := dst.rect.max.y
+	if src.rect.max.x != w || src.rect.max.y != h {
+		return
+	}
+	for y in 0 .. h {
+		for x in 0 .. w {
+			si := y * src.stride + x * 4
+			sa := f64(src.pix[si + 3]) / 255.0
+			if sa <= 0 {
+				continue
+			}
+			c := Color{
+				r: src.pix[si]
+				g: src.pix[si + 1]
+				b: src.pix[si + 2]
+				a: src.pix[si + 3]
+			}
+			blend_pixel(mut dst, x, y, c, 1.0)
 		}
 	}
 }
@@ -475,12 +595,26 @@ fn add_stroke_segment(a Vec2, b Vec2, half f32, w int, h int, samples int, mut c
 	fill_polygon_edges(scan.edges, .nonzero, w, h, samples, mut cov, mut scan)
 }
 
+fn resolve_paint(scene Scene, paint Paint) Paint {
+	if paint.kind != .reference {
+		return paint
+	}
+	if paint.ref_id in scene.resources.gradients {
+		return Paint{ kind: .gradient, ref_id: paint.ref_id }
+	}
+	if paint.ref_id in scene.resources.patterns {
+		return Paint{ kind: .pattern, ref_id: paint.ref_id }
+	}
+	return Paint{ kind: .none }
+}
+
 fn composite_paint(mut img image.RGBA, scene Scene, item DrawItem, polys [][]Vec2, coverage []f32, w int, h int, region CoverBounds, alpha f64, is_stroke bool) {
 	if region.x0 < 0 || region.x1 < region.x0 || region.y1 < region.y0 {
 		return
 	}
 	_ = h
-	paint := if is_stroke { item.stroke } else { item.fill }
+	raw := if is_stroke { item.stroke } else { item.fill }
+	paint := resolve_paint(scene, raw)
 	// Hoist all per-paint setup out of the pixel loop.
 	mut solid := Color{ a: 0 }
 	mut grad := Gradient{}
@@ -551,24 +685,25 @@ fn composite_paint(mut img image.RGBA, scene Scene, item DrawItem, polys [][]Vec
 }
 
 fn paint_color(scene Scene, paint Paint, x f64, y f64, bounds Rect) Color {
-	match paint.kind {
+	resolved := resolve_paint(scene, paint)
+	match resolved.kind {
 		.color {
-			return paint.color
+			return resolved.color
 		}
 		.gradient {
-			if g := scene.resources.gradients[paint.ref_id] {
+			if g := scene.resources.gradients[resolved.ref_id] {
 				inv := g.transform.inverse() or { Transform.identity() }
 				return sample_gradient(g, inv, x, y, bounds)
 			}
 			return rgb(0, 0, 0)
 		}
 		.pattern {
-			if p := scene.resources.patterns[paint.ref_id] {
+			if p := scene.resources.patterns[resolved.ref_id] {
 				return sample_pattern(p, x, y)
 			}
 			return Color{ a: 0 }
 		}
-		.none {
+		else {
 			return Color{ a: 0 }
 		}
 	}

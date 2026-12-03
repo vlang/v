@@ -52,6 +52,15 @@ fn test_length_angle_viewbox() {
 	assert m.apply(vec2(100, 50)).x == 200
 }
 
+fn test_viewbox_none_uses_independent_scales() {
+	vb := parse_viewbox('0 0 10 10')!
+	m := vb.matrix_for(rect(0, 0, 100, 50), AspectRatio{ align: .none })
+	end := m.apply(vec2(10, 10))
+	assert end.x == 100
+	assert end.y == 50
+	assert m.apply(vec2(0, 0)).x == 0
+}
+
 fn test_path_parse_compact() {
 	p := parse_path('M10-20A5.5.3-4 110-.1')!
 	assert p.cmds.len == 2
@@ -66,6 +75,22 @@ fn test_path_implicit() {
 	p := parse_path('M0 0 L10 0 10 10 0 10 Z')!
 	assert p.cmds.len == 5
 	assert p.cmds[4].kind == .close
+}
+
+fn test_path_moveto_repeats_become_lineto() {
+	p := parse_path('M0 0 10 0 10 10z')!
+	assert p.cmds.len == 4
+	assert p.cmds[0].kind == .move_to
+	assert p.cmds[1].kind == .line_to
+	assert p.cmds[1].vals[0] == 10
+	assert p.cmds[2].kind == .line_to
+	assert p.cmds[3].kind == .close
+	q := parse_path('m0 0 10 0 10 10z')!
+	assert q.cmds.len == 4
+	assert q.cmds[0].kind == .move_to
+	assert q.cmds[1].kind == .line_to
+	assert q.cmds[1].relative
+	assert q.cmds[2].kind == .line_to
 }
 
 fn test_skew_axes_match_svg() {
