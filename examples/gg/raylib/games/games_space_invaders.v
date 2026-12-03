@@ -131,10 +131,14 @@ fn update_wave(mut app &App) {
 	if !app.smooth {
 		app.alpha += alpha_step
 		if app.alpha >= 1 {
+			app.alpha = 1
 			app.smooth = true
 		}
 	} else {
 		app.alpha -= alpha_step
+		if app.alpha < 0 {
+			app.alpha = 0
+		}
 	}
 
 	if app.enemies_kill != app.active_enemies {

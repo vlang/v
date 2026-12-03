@@ -83,7 +83,7 @@ fn frame(mut state App) {
 	state.ctx.draw_rect_filled(10, 30, f32(tiles_x * tiles_y), 4, state.theme.accent)
 	state.ctx.draw_rect_filled(left.x, left.y, left.width, 2, state.theme.accent)
 	state.ctx.draw_rect_filled(right.x, right.y, right.width, 2, state.theme.accent)
-	state.ctx.draw_circle_filled(ball_max.x * 40 + 320, 120 - (ball_min.y - ball_max.y) * 30, 14,
+	state.ctx.draw_circle_filled(ball_max.x * 40 + 320, 120 - (ball_min.y + ball_max.y) / 2 * 30, 14,
 		gg.rgb(255, 180, 90))
 	state.ctx.end()
 }

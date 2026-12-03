@@ -134,6 +134,7 @@ fn init_game(mut app &App) {
 	app.launcher_shooting = 0
 	app.score = 0
 	app.paused = false
+	app.game_over = false
 }
 
 fn add_explosion(mut app &App, at gg.Vec2) {
