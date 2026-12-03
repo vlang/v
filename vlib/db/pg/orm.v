@@ -31,6 +31,7 @@ pub fn (mut c Conn) select(config orm.SelectConfig, data orm.QueryData, where or
 // select_plan executes a full SQL plan with subqueries and set operations.
 pub fn (mut c Conn) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][]orm.Primitive {
 	c.ensure_active()!
+	orm.apply_tenant_filter_to_plan(config.table, plan)
 	query, bound := orm.orm_select_gen_plan(.pg, '"', true, '$', 1, plan)
 	rows := pg_stmt_worker(mut c, query, bound, orm.QueryData{})!
 	mut ret := [][]orm.Primitive{}

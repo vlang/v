@@ -14,6 +14,7 @@ accepts as a column default, such as a literal or `CURRENT_TIMESTAMP`.
 A ready-made `orm.Connection` driver for vsql ships with the
 [`elliotchance.vsql`](https://vpm.vlang.io/packages/elliotchance.vsql) VPM package as
 `vorm` (`import elliotchance.vsql.vorm`).
+
 ## Full SQL queries
 
 `sql db { ... }` supports nested SQL constructs in addition to the flat CRUD forms.

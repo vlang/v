@@ -233,3 +233,190 @@ fn test_union_plan() {
 	rows := db.select_plan(cfg, plan)!
 	assert rows.len == 3, 'expected 3 distinct rows, got ${rows.len}'
 }
+
+struct FullSqlTenantRow {
+	id        int @[primary; sql: serial]
+	title     string
+	tenant_id int
+}
+
+fn setup_full_sql_tenant_rows(mut db sqlite.DB) {
+	sql db {
+		create table FullSqlTenantRow
+	}!
+	for i, tenant in [1, 2, 3] {
+		row := FullSqlTenantRow{
+			title:     't${i}'
+			tenant_id: tenant
+		}
+		sql db {
+			insert row into FullSqlTenantRow
+		}!
+	}
+}
+
+fn test_group_by_respects_tenant_filter() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+		orm.clear_current_tenant_id()
+		orm.set_tenant_filter_enabled(false)
+	}
+	setup_full_sql_tenant_rows(mut db)
+	orm.configure_tenant_filter(field_name: 'tenant_id')
+	orm.set_tenant_filter_enabled(true)
+	orm.set_current_tenant_id(1)
+	defer {
+		orm.clear_current_tenant_id()
+		orm.set_tenant_filter_enabled(false)
+	}
+	legacy := sql db {
+		select title from FullSqlTenantRow where id > 0
+	}!
+	assert legacy.len == 1, 'legacy tenant filter should return 1 row, got ${legacy.len}'
+	grouped := sql db {
+		select title from FullSqlTenantRow where id > 0 group by title
+	}!
+	assert grouped.len == 1, 'plan tenant filter should return 1 row, got ${grouped.len}'
+}
+
+fn test_plan_through_scoped_wrapper_uses_plan_path() {
+	mut raw := sqlite.connect(':memory:')!
+	defer {
+		raw.close() or {}
+	}
+	setup_full_sql_items(mut raw)
+	direct := sql raw {
+		select title from FullSqlItem where id == 2 group by title
+	}!
+	assert direct.len == 1, 'direct plan should return 1 row, got ${direct.len}'
+	mut wrapped := orm.new_db(raw, orm.DataScope{ enabled: false })
+	scoped := sql wrapped {
+		select title from FullSqlItem where id == 2 group by title
+	}!
+	assert scoped.len == 1, 'scoped wrapper should use plan path and return 1 row, got ${scoped.len}'
+}
+
+fn test_group_by_binds_runtime_rhs_value() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	setup_full_sql_items(mut db)
+	wanted := 2
+	rows := sql db {
+		select title from FullSqlItem where id == wanted group by title
+	}!
+	assert rows.len == 1, 'runtime RHS should return 1 row, got ${rows.len}'
+	assert rows[0].title == 'beta'
+}
+
+fn test_group_by_with_dot_value() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	sql db {
+		create table FullSqlItem
+	}!
+	for title in ['alpha', 'v.lang', 'gamma'] {
+		mut it := FullSqlItem{ title: title }
+		sql db {
+			insert it into FullSqlItem
+		}!
+	}
+	legacy := sql db {
+		select title from FullSqlItem where title == 'v.lang'
+	}!
+	assert legacy.len == 1, 'legacy dot value should return 1 row, got ${legacy.len}'
+	rows := sql db {
+		select title from FullSqlItem where title == 'v.lang' group by title
+	}!
+	assert rows.len == 1, 'plan dot value should return 1 row, got ${rows.len}'
+	assert rows[0].title == 'v.lang'
+}
+
+@[table: 'review_mapped_items']
+struct ReviewMappedItem {
+	id    int    @[primary; sql: serial]
+	title string @[sql: 'display_title']
+}
+
+struct NoPlanDB {
+mut:
+	raw sqlite.DB
+}
+
+pub fn (mut db NoPlanDB) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
+	return db.raw.select(config, data, where)
+}
+
+pub fn (mut db NoPlanDB) insert(table orm.Table, data orm.QueryData) ! {
+	return db.raw.insert(table, data)
+}
+
+pub fn (mut db NoPlanDB) update(table orm.Table, data orm.QueryData, where orm.QueryData) ! {
+	return db.raw.update(table, data, where)
+}
+
+pub fn (mut db NoPlanDB) delete(table orm.Table, where orm.QueryData) ! {
+	return db.raw.delete(table, where)
+}
+
+pub fn (mut db NoPlanDB) create(table orm.Table, fields []orm.TableField) ! {
+	return db.raw.create(table, fields)
+}
+
+pub fn (mut db NoPlanDB) drop(table orm.Table) ! {
+	return db.raw.drop(table)
+}
+
+pub fn (mut db NoPlanDB) last_id() int {
+	return db.raw.last_id()
+}
+
+pub fn (mut db NoPlanDB) execute(query string) ![]orm.Row {
+	return db.raw.execute(query)
+}
+
+fn test_unsupported_plan_returns_error() {
+	mut raw := sqlite.connect(':memory:')!
+	defer {
+		raw.close() or {}
+	}
+	setup_full_sql_items(mut raw)
+	mut db := NoPlanDB{
+		raw: raw
+	}
+	rows := sql db {
+		select title from FullSqlItem where id == 2 group by title
+	} or {
+		assert err.msg().contains('PlanConnection'), 'expected PlanConnection error, got: ${err.msg()}'
+		return
+	}
+	assert false, 'expected unsupported-plan error, got ${rows.len} rows'
+}
+
+fn test_group_by_resolves_mapped_identifiers() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	sql db {
+		create table ReviewMappedItem
+	}!
+	for title in ['alpha', 'beta', 'gamma'] {
+		mut it := ReviewMappedItem{ title: title }
+		sql db {
+			insert it into ReviewMappedItem
+		}!
+	}
+	legacy := sql db {
+		select title from ReviewMappedItem where id > 0
+	}!
+	assert legacy.len == 3, 'legacy mapped query should return 3 rows, got ${legacy.len}'
+	rows := sql db {
+		select title from ReviewMappedItem group by title
+	}!
+	assert rows.len == 3, 'plan mapped query should return 3 rows, got ${rows.len}'
+}
