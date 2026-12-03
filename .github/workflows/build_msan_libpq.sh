@@ -30,8 +30,8 @@ cd "$build_dir/postgresql-$version"
 cc=${CC:-clang}
 CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
-msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
-msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
+# Use PostgreSQL's additive flags so the instrumented objects retain per-target options.
+msan_copt='-fsanitize=memory'
 # Generate the catalog definitions and error codes used by client support code.
 # Skip the implicit top-level rules that generate all PostgreSQL headers.
 export NO_GENERATED_HEADERS=1
@@ -49,7 +49,7 @@ sed -i 's/^%_shlib\.o: %\.c %\.o$/%_shlib.o: %.c/' \
 # The shared link waits for the two PIC support archives.
 MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq -f Makefile -f - \
   -o all-static-lib -o install-lib-static install \
-  SHLIB_PREREQS='client-port client-common' CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags" <<'MAKE'
+  SHLIB_PREREQS='client-port client-common' COPT="$msan_copt" <<'MAKE'
 .PHONY: client-port client-common
 client-port:
 	$(MAKE) -C $(top_builddir)/src/port libpgport_shlib.a

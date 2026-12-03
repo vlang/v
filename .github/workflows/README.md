@@ -480,8 +480,9 @@ cache. SQLite and FreeType rebuilds can restore their individual source archives
 already available. Builders verify the pinned checksums before unpacking.
 On a source cache miss, the download retries transient failures with a three-minute deadline.
 Clang emits source line tables for sanitizer stack traces. The SQLite build disables optimization
-passes and the FreeType build limits inlining to reduce compile time. The libpq build generates the
-catalog, error-code, and configuration path headers before compiling. It skips the duplicate object
+passes, and the FreeType build limits inlining. The libpq build keeps PostgreSQL's
+per-target flags, including ARM CRC support, and generates the catalog, error-code, and
+configuration path headers before compiling. It skips the duplicate object
 compilation that PostgreSQL uses to track dependencies in incremental builds. The support archives
 build alongside libpq's own objects under the shared worker limit. Their instrumentation tracks
 writes by `PQconnectdb`. The cache stores the shared library, its headers, and its pkg-config file.

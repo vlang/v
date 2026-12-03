@@ -557,6 +557,8 @@ def check_sanitizer_shards(workflow):
             and "client-common:\n\t$(MAKE) -C $(top_builddir)/src/common libpgcommon_shlib.a\n" in libpq
             and "-o all-static-lib -o install-lib-static install" in libpq,
             "build only the archives needed by the shared client library under the shared worker limit")
+    require('COPT="$msan_copt"' in libpq and "msan_copt='-fsanitize=memory'" in libpq,
+            "append the libpq instrumentation flags so PostgreSQL keeps per-target compiler flags")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'
