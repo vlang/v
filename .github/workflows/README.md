@@ -460,9 +460,10 @@ or changed libraries with one shared four-worker limit. The job restores source 
 full library cache miss or when a partial cache hit lacks the current libpq recipe. Builders verify
 the pinned checksums before unpacking.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds
-limit inlining to reduce compile time. The libpq build generates the catalog and error-code
-headers used by the client support archives. MemorySanitizer instrumentation in those archives
-tracks writes by `PQconnectdb`. The cache includes the headers used by libpq consumers.
+limit inlining to reduce compile time. The libpq build generates catalog and error-code headers,
+then builds the client support archives alongside libpq's own objects under the shared worker
+limit. MemorySanitizer instrumentation in those archives tracks writes by `PQconnectdb`. The
+cache includes the headers used by libpq consumers.
 Each shard selects the private libraries through `PKG_CONFIG_PATH` and the libpq
 `LD_LIBRARY_PATH`.
 The other sanitizer jobs continue using the distribution library. OpenSSL remains a system

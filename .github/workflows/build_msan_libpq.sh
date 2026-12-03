@@ -38,14 +38,17 @@ export NO_GENERATED_HEADERS=1
 make -C src/include/catalog generated-headers
 make -C src/backend/utils errcodes.h
 ln -s ../../backend/utils/errcodes.h src/include/utils/errcodes.h
-# The upstream libpq prerequisite builds both client and server archives.
-# Build the client archives explicitly and mark that prerequisite up to date.
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/port libpgport.a libpgport_shlib.a \
-  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/common libpgcommon.a libpgcommon_shlib.a \
-  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install -o submake-libpgport \
-  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+# The client archive targets can run alongside libpq's own object compilation.
+# Use the upstream link prerequisites to wait for both archives.
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq -f Makefile -f - install \
+  SHLIB_PREREQS='client-port client-common' CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags" <<'MAKE'
+.PHONY: client-port client-common
+client-port:
+	$(MAKE) -C $(top_builddir)/src/port libpgport.a libpgport_shlib.a
+
+client-common:
+	$(MAKE) -C $(top_builddir)/src/common libpgcommon.a libpgcommon_shlib.a
+MAKE
 # Install the headers used by the client interfaces. The upstream install
 # target also copies the entire server development tree into the cache.
 make -C src/include -f Makefile -f - install-client-headers <<'MAKE'

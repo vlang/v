@@ -539,10 +539,12 @@ def check_sanitizer_shards(workflow):
     require(0 <= libpq.find("export NO_GENERATED_HEADERS=1")
             < libpq.index("make -C src/include/catalog generated-headers")
             < libpq.index("make -C src/backend/utils errcodes.h")
-            < libpq.index("make -C src/port libpgport.a libpgport_shlib.a")
-            < libpq.index("make -C src/common libpgcommon.a libpgcommon_shlib.a")
-            < libpq.index("make -C src/interfaces/libpq install -o submake-libpgport"),
-            "build the catalog headers, error codes and client libraries before installing libpq")
+            < libpq.index("make -C src/interfaces/libpq -f Makefile -f - install"),
+            "build the catalog headers and error codes before compiling libpq")
+    require("SHLIB_PREREQS='client-port client-common'" in libpq
+            and "client-port:\n\t$(MAKE) -C $(top_builddir)/src/port libpgport.a libpgport_shlib.a" in libpq
+            and "client-common:\n\t$(MAKE) -C $(top_builddir)/src/common libpgcommon.a libpgcommon_shlib.a" in libpq,
+            "build the client archives under the shared worker limit before linking libpq")
     tests = "./v2 -cflags -fsanitize=undefined -silent test-self vlib"
     step = script_step(lane, tests)
     install = 'bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v2\n'
