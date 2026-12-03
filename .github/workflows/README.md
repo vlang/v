@@ -504,9 +504,10 @@ MemorySanitizer and link the test executables with the runner's LLD 18. The prod
 cache check. The library shards refresh the APT lists while the test runner checks which shard
 contains the Valgrind test. They install Valgrind on that shard and when the test listing fails.
 The other sanitizer suites install it with the runtime packages.
-Each shard reuses native C objects from earlier successful runs with the same toolchain. V
-recomputes object keys from the current inputs before reuse. Dependency manifests stay local,
-and the shard saves a new cache entry when a successful test run changes the object list.
+Each shard restores native C objects from earlier successful runs with the same toolchain while
+preparing its instrumented libraries. It waits for the restore before testing. V recomputes
+object keys from the current inputs before reuse. Dependency manifests stay local, and the shard
+saves a new cache entry when a successful test run changes the object list.
 The shards reuse cached libpq, SQLite and FreeType builds when the architecture, runner image,
 Clang version, library package fingerprint and absolute install paths match. The native test
 object cache also includes Valgrind and its detached glibc debug symbols. Both caches include

@@ -443,8 +443,7 @@ def check_sanitizer_shards(workflow):
     build_libraries = next(step for step in steps if step.startswith("name: Prepare instrumented MemorySanitizer libraries\n"))
     select = script_step(lane, 'libpq="$RUNNER_TEMP/v-msan-libpq/lib"')
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
-    require(field(restore, "env", 8) == "&msan_cache_download_env"
-            and field(restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 10) == "'1'"
+    require(field(restore, "env", 8) == "*msan_cache_download_env"
             and field(restore, "continue-on-error", 8) == "true",
             "fall back to building instrumented libraries when a cache segment times out")
     prefix = "msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-"
@@ -513,6 +512,7 @@ def check_sanitizer_shards(workflow):
     require(lane.index(restore) < lane.index(plan) < lane.index(sources) < lane.index(build_libraries) < lane.index(select)
             < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
     native_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer tests\n"))
+    native_wait = next(step for step in steps if step.startswith("name: Wait for the MemorySanitizer native object restore\n"))
     native_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer tests\n"))
     native_key = "msan-native-objects-v1-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.fingerprint }}-shard-${{ matrix.shard }}-"
     native_cache = "${{ runner.temp }}/msan-test-cache"
@@ -522,16 +522,22 @@ def check_sanitizer_shards(workflow):
             and field(native_save, "path", 10) == "*msan_native_object_path",
             "cache content-addressed C objects only")
     require(field(native_restore, "id", 8) == "msan_native_objects"
-            and field(native_restore, "env", 8) == "*msan_cache_download_env"
+            and field(native_restore, "env", 8) == "&msan_cache_download_env"
+            and field(native_restore, "SEGMENT_DOWNLOAD_TIMEOUT_MINS", 10) == "'1'"
             and field(native_restore, "continue-on-error", 8) == "true"
             and field(native_restore, "key", 10) == f"&msan_native_object_key {native_key}" + "${{ github.sha }}"
             and field(native_restore, "restore-keys", 10) == native_key
             and field(native_save, "key", 10) == "*msan_native_object_key",
             "reuse objects for the same MSan shard and toolchain")
     require(field(native_restore, "if", 8) == msan_condition
-            and field(native_save, "if", 8)
+            and field(native_restore, "background", 8) == "true"
+            and field(native_wait, "wait", 8) == field(native_restore, "id", 8)
+            and lane.index(identify) < lane.index(native_restore) < lane.index(restore)
+            and lane.index(save) < lane.index(native_wait) < lane.index(test_step),
+            "restore native objects alongside library preparation and wait before testing")
+    require(field(native_save, "if", 8)
             == "${{ matrix.name == 'memory-clang' && steps.msan_native_objects.outputs.cache-hit != 'true' && steps.msan_library_tests.outputs.native-objects-changed == 'true' }}"
-            and lane.index(save) < lane.index(native_restore) < lane.index(test_step) < lane.index(native_save),
+            and lane.index(test_step) < lane.index(native_save),
             "save updated native objects after the MSan library tests")
     schedule = (ROOT / makefile).read_text()
     require("all: sqlite libpq freetype\n" in schedule, "start the independent libraries together")
