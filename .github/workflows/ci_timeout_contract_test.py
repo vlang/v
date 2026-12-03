@@ -538,14 +538,15 @@ def check_sanitizer_shards(workflow):
                            if step.startswith(f"name: Save MemorySanitizer {label}\n"))
         primary_key = f"steps.{restore_id}.outputs.cache-primary-key"
         if restore_id == "msan_sources":
-            require(f"          {primary_key} != '' &&\n"
+            require("          matrix.shard == 0 &&\n"
+                    f"          {primary_key} != '' &&\n"
                     f"          steps.{restore_id}.outputs.cache-hit != 'true' &&\n"
                     "          steps.msan_libpq_sources.outputs.cache-primary-key == ''\n" in source_save,
-                    "save only the individual archive after a libpq-only cache miss")
+                    "only shard zero can save the grouped archives, except after a libpq-only cache miss")
         else:
             require(field(source_save, "if", 8)
-                    == f"{primary_key} != '' && steps.{restore_id}.outputs.cache-hit != 'true'",
-                    f"save {label} when its exact cache is missing")
+                    == f"matrix.shard == 0 && {primary_key} != '' && steps.{restore_id}.outputs.cache-hit != 'true'",
+                    f"only shard zero can save {label} when its exact cache is missing")
         require(field(source_save, "path", 10) == path
                 and field(source_save, "key", 10) == "${{ " + primary_key + " }}"
                 and field(source_save, "uses", 8) == "actions/cache/save@v6"

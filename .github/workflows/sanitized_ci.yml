@@ -305,8 +305,10 @@ jobs:
           CC: clang
           MSAN_SOURCE_CACHE: ${{ (steps.msan_sources.conclusion == 'success' || steps.msan_libpq_sources.conclusion == 'success' || steps.msan_sqlite_sources.conclusion == 'success' || steps.msan_freetype_sources.conclusion == 'success') && format('{0}/msan-source-archives', runner.temp) || '' }}
         run: bash .github/workflows/prepare_msan_libraries.sh
+      # The shards share the pinned source keys. Only the first shard saves them.
       - name: Save MemorySanitizer library source archives
         if: >-
+          matrix.shard == 0 &&
           steps.msan_sources.outputs.cache-primary-key != '' &&
           steps.msan_sources.outputs.cache-hit != 'true' &&
           steps.msan_libpq_sources.outputs.cache-primary-key == ''
@@ -318,7 +320,7 @@ jobs:
           path: *msan_source_archive_path
           key: ${{ steps.msan_sources.outputs.cache-primary-key }}
       - name: Save MemorySanitizer libpq source archive
-        if: steps.msan_libpq_sources.outputs.cache-primary-key != '' && steps.msan_libpq_sources.outputs.cache-hit != 'true'
+        if: matrix.shard == 0 && steps.msan_libpq_sources.outputs.cache-primary-key != '' && steps.msan_libpq_sources.outputs.cache-hit != 'true'
         background: true
         timeout-minutes: 2
         continue-on-error: true
@@ -327,7 +329,7 @@ jobs:
           path: *msan_libpq_source_archive_path
           key: ${{ steps.msan_libpq_sources.outputs.cache-primary-key }}
       - name: Save MemorySanitizer SQLite source archive
-        if: steps.msan_sqlite_sources.outputs.cache-primary-key != '' && steps.msan_sqlite_sources.outputs.cache-hit != 'true'
+        if: matrix.shard == 0 && steps.msan_sqlite_sources.outputs.cache-primary-key != '' && steps.msan_sqlite_sources.outputs.cache-hit != 'true'
         background: true
         timeout-minutes: 2
         continue-on-error: true
@@ -336,7 +338,7 @@ jobs:
           path: *msan_sqlite_source_archive_path
           key: ${{ steps.msan_sqlite_sources.outputs.cache-primary-key }}
       - name: Save MemorySanitizer FreeType source archive
-        if: steps.msan_freetype_sources.outputs.cache-primary-key != '' && steps.msan_freetype_sources.outputs.cache-hit != 'true'
+        if: matrix.shard == 0 && steps.msan_freetype_sources.outputs.cache-primary-key != '' && steps.msan_freetype_sources.outputs.cache-hit != 'true'
         background: true
         timeout-minutes: 2
         continue-on-error: true

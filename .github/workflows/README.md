@@ -545,8 +545,9 @@ The job checks each cached library's build recipe and instrumentation. GNU Make 
 or changed libraries with one shared four-worker limit. A libpq-only rebuild tries a cache for its
 pinned archive before the grouped source cache. SQLite and FreeType restore their individual source
 caches in parallel when their archives are missing from the grouped restore or fail checksum
-verification. Builders verify the pinned checksums before unpacking. After the libraries build,
-optional source cache uploads run alongside the tests with a two-minute timeout.
+verification. Builders verify the pinned checksums before unpacking. Library shard 0 saves the
+source caches it uses for a rebuild, with a two-minute upload timeout alongside its tests. Every
+shard can restore these caches or download the pinned sources directly.
 On a source cache miss, a transfer ends its attempt if it stays below one byte per second for
 15 seconds. Interrupted downloads resume when the server supports it. The full archive must match
 the pinned checksum, and all attempts share a three-minute deadline.
