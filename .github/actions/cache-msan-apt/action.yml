@@ -9,7 +9,7 @@ inputs:
     required: false
     default: 'false'
   warm-test-tool:
-    description: Prepare test-self or build-examples while refreshing the APT lists
+    description: Prepare test-self or build-examples while planning and downloading dependencies
     required: false
     default: ''
   refresh-directory:
@@ -31,40 +31,32 @@ runs:
       run: |
         set -euo pipefail
         tool_pid=
-        if [ "$PLAN_VALGRIND" = true ] || [ -n "$WARM_TEST_TOOL" ]; then
+        if [ "$PLAN_VALGRIND" = true ]; then
           directory=$(mktemp -d)
           trap 'rm -rf -- "$directory"' EXIT
           plan="$directory/units"
           (
             export GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_LIST_UNITS="$plan"
-            if [ "$PLAN_VALGRIND" = true ]; then
-              # A successful empty plan is the only case that can skip Valgrind.
-              VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
-                ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
-                && [ -f "$plan" ] && [ ! -s "$plan" ]
-            else
-              # Compile the launcher tool with an empty selection. Resolve the real tests
-              # and examples when the runner has all of its packages.
-              export VTEST_ONLY="$directory/no-tests"
-              case "$WARM_TEST_TOOL" in
-                test-self) ./v -cc tcc -silent test-self -msan-compiler .github ;;
-                build-examples) VJOBS=4 ./v -silent build-examples ;;
-                *) exit 1 ;;
-              esac
-            fi
+            # A successful empty plan is the only case that can skip Valgrind.
+            VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
+              ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
+              && [ -f "$plan" ] && [ ! -s "$plan" ]
           ) &
           tool_pid=$!
+        elif [ -n "$WARM_TEST_TOOL" ]; then
+          if warm_directory=$(bash "$GITHUB_ACTION_PATH/background_task.sh" --start \
+            bash "$GITHUB_ACTION_PATH/warm_test_tool.sh" "$WARM_TEST_TOOL"); then
+            printf 'warm-directory=%s\n' "$warm_directory" >> "$GITHUB_OUTPUT"
+          else
+            echo 'The test step will prepare its tool'
+          fi
         fi
         apt_status=0
         # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
         bash "$GITHUB_ACTION_PATH/refresh_lists.sh" "$APT_REFRESH_DIRECTORY" || apt_status=$?
         valgrind_package=
         if [ -n "$tool_pid" ] && ! wait "$tool_pid"; then
-          if [ "$PLAN_VALGRIND" = true ]; then
-            valgrind_package=valgrind
-          else
-            echo 'The test step will prepare its tool again'
-          fi
+          valgrind_package=valgrind
         fi
         [ "$apt_status" -eq 0 ] || exit "$apt_status"
         echo "valgrind-package=$valgrind_package" >> "$GITHUB_OUTPUT"
@@ -114,6 +106,7 @@ runs:
       env:
         CACHE_KEY: ${{ steps.plan.outputs.key }}
         PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}
+        WARM_DIRECTORY: ${{ steps.plan.outputs.warm-directory }}
       run: |
         set -euo pipefail
         options=(--no-install-recommends)
@@ -128,6 +121,13 @@ runs:
             bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
               --elapsed "$((SECONDS - download_start))" \
               sudo apt-get --quiet -y --download-only -o Acquire::Retries=0 "${options[@]}" install $PACKAGES
+          fi
+        fi
+        if [ -n "$WARM_DIRECTORY" ]; then
+          # Wait before dpkg can replace headers or libraries used by the compiler.
+          bash "$GITHUB_ACTION_PATH/background_task.sh" --wait "$WARM_DIRECTORY"
+          if [ ! -s "$WARM_DIRECTORY/status" ] || [ "$(cat "$WARM_DIRECTORY/status")" != 0 ]; then
+            echo 'The test step will prepare its tool again'
           fi
         fi
         timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES

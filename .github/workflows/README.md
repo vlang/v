@@ -457,8 +457,9 @@ LLD 18 links the instrumented compiler. The producer publishes it with bundled T
 for four compiler test shards and two example build shards.
 The producer compresses both payloads with Zstandard and stores them in the artifact.
 The shards decompress, verify and install the compiler and TCC while APT refreshes its indexes.
-They also prepare `vtest-self` or `vbuild-examples` during the refresh. The test commands
-select their files after APT installs the dependencies.
+They prepare `vtest-self` or `vbuild-examples` while APT resolves and downloads dependencies.
+APT waits for tool preparation before installing packages. The test commands then select their
+files with the installed dependencies available.
 The compiler test shards use three workers each and the example shards use four.
 The example shards alternate ordinary targets from the normal build list. The first shard builds
 the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra

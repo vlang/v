@@ -7,24 +7,14 @@ refresh_lists() {
 }
 
 if [ "${1:-}" = --start ]; then
-  directory=$(mktemp -d "$RUNNER_TEMP/msan-apt-refresh.XXXXXX")
-  # Take the lock before this step exits. The background refresh inherits it.
-  exec 9>"$directory/lock"
-  flock 9
-  : > "$directory/log"
+  directory=$(bash "$(dirname "$0")/background_task.sh" --start bash "$0")
   printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
-  (
-    status=0
-    refresh_lists || status=$?
-    printf '%s\n' "$status" > "$directory/status"
-  ) </dev/null >"$directory/log" 2>&1 &
   exit 0
 fi
 
 if [ -n "${1:-}" ]; then
   directory=$1
-  flock "$directory/lock" true
-  cat "$directory/log"
+  bash "$(dirname "$0")/background_task.sh" --wait "$directory"
   if [ -s "$directory/status" ]; then
     exit "$(cat "$directory/status")"
   fi

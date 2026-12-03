@@ -800,7 +800,7 @@ def check_msan_apt_cache():
         sleep.write_text("#!/bin/sh\nexit 0\n")
         sleep.chmod(0o755)
         env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_ACTION_PATH=str(action_dir),
-                   PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}")
+                   PATH=f"{commands_dir}{os.pathsep}{os.environ['PATH']}", WARM_DIRECTORY="")
         run = subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root,
                              env=dict(env, CACHE_KEY="fixture", PACKAGES="sqlite3"),
                              capture_output=True, text=True)
@@ -1020,6 +1020,14 @@ for _ in {1..300}; do
 done
 test -f refresh-started
 touch planner-overlapped
+if [ "$PLAN_VALGRIND" != true ]; then
+  for _ in {1..300}; do
+    [ -f warm-prefetch-overlapped ] && break
+    /bin/sleep 0.01
+  done
+  test -f warm-prefetch-overlapped
+  touch warm-finished
+fi
 case "$PLAN" in
   selected) echo "$VTEST_ONLY" > "$VTEST_LIST_UNITS" ;;
   empty) touch "$VTEST_LIST_UNITS" ;;
@@ -1060,14 +1068,40 @@ exit 1
                          **planner_env)
         require((root / "planner-overlapped").exists() and not result and not (root / "requested").exists(),
                 "wait for the planner and propagate an index refresh failure before resolving packages")
+
+        if shutil.which("flock") is None:
+            return
+        mirror_helper.write_text('''#!/bin/bash
+set -eu
+[ "$1" != --skip-microsoft-prod ] || exit 0
+test "$1" = --try-regional-download
+[[ " $* " == *" --download-only "* ]]
+test -f planner-overlapped
+test ! -f warm-finished
+printf 'expected package' > "$RUNNER_TEMP/msan-apt/archives/good_1_amd64.deb"
+touch warm-prefetch-overlapped
+''')
+        sudo.write_text('#!/bin/sh\ntest -f warm-finished\n')
         for tool, selection in (("test-self", "empty"), ("build-examples", "empty"),
                                 ("test-self", "failed")):
-            for marker in overlap_markers:
+            for marker in (*overlap_markers, "warm-finished", "warm-prefetch-overlapped"):
                 (root / marker).unlink(missing_ok=True)
+            (archives / good).unlink(missing_ok=True)
             result = resolve("bison postgresql", digest, WARM_TEST_TOOL=tool, PLAN=selection,
                              SANITIZER_GITHUB_JOB="sanitize-memory-clang")
-            require((root / "planner-overlapped").exists() and result == plan,
-                    f"prepare {tool} during APT refresh and resolve the normal packages even if it fails")
+            warm_directory = result.pop("warm-directory")
+            require(result == plan and not (root / "warm-finished").exists(),
+                    f"resolve the normal packages before {tool} is ready")
+            install = subprocess.run(
+                ["bash", "-c", apt_step("Install packages with APT")], cwd=root,
+                env=dict(parallel_env, WARM_DIRECTORY=warm_directory), capture_output=True, text=True, timeout=10,
+            )
+            require(install.returncode == 0 and (root / "warm-prefetch-overlapped").is_file()
+                    and (root / "warm-finished").is_file()
+                    and (archives / good).read_bytes() == b"expected package",
+                    f"download packages during {tool} preparation and install them afterwards: {install.stderr}")
+            require(("The test step will prepare its tool again" in install.stdout) == (selection == "failed"),
+                    f"{tool} preparation is optional even when it fails")
 
 
 def check_msan_library_fingerprints(step):
