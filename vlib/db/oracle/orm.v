@@ -117,7 +117,7 @@ pub fn (mut db Connection) create(table orm.Table, fields []orm.TableField) ! {
 	}
 	for stmt in query.split(';') {
 		if stmt.trim_space() != '' {
-			_ = db.exec(stmt + ';', []) or {
+			_ = db.exec(stmt.trim_space(), []) or {
 				if !err.msg().contains('ORA-00955') {
 					return err
 				}
@@ -184,25 +184,27 @@ pub fn (mut db Connection) orm_release_savepoint(name string) ! {
 
 // oracle_select_query rewrites the `.default` dialect LIMIT/OFFSET tail into
 // the standard syntax Oracle uses (`OFFSET ... ROWS FETCH FIRST ... ROWS ONLY`).
+// Oracle SQL submitted through OCI (OCIStmtPrepare) must not end with a `;`
+// client terminator, so all returned statements omit it.
 fn oracle_select_query(config orm.SelectConfig, where orm.QueryData) string {
 	q := orm.orm_select_gen(config, '"', true, ':', 1, where)
-	if !config.has_limit {
-		return q
-	}
 	mut s := q.trim_space()
 	if s.ends_with(';') {
 		s = s[..s.len - 1]
 	}
-	idx := s.index(' LIMIT ') or { return q }
+	if !config.has_limit {
+		return s
+	}
+	idx := s.index(' LIMIT ') or { return s }
 	base := s[..idx]
 	rest := s[idx + ' LIMIT '.len..]
 	if config.has_offset {
 		parts := rest.split(' OFFSET ')
 		if parts.len == 2 {
-			return '${base} OFFSET ${parts[1]} ROWS FETCH FIRST ${parts[0]} ROWS ONLY;'
+			return '${base} OFFSET ${parts[1]} ROWS FETCH FIRST ${parts[0]} ROWS ONLY'
 		}
 	}
-	return '${base} FETCH FIRST ${rest} ROWS ONLY;'
+	return '${base} FETCH FIRST ${rest} ROWS ONLY'
 }
 
 fn field_is_serial(f orm.TableField) bool {
@@ -240,11 +242,17 @@ fn append_params(mut params []Param, v orm.Primitive) {
 		orm.Null {
 			params << Param{ value: '', is_null: true }
 		}
-		bool, int, i8, i16, u8, u16, u32 {
+		bool, int, i8, i16 {
 			params << Param{ value: int(v).str() }
 		}
-		i64, u64 {
+		u8, u16, u32 {
+			params << Param{ value: u32(v).str() }
+		}
+		i64 {
 			params << Param{ value: i64(v).str() }
+		}
+		u64 {
+			params << Param{ value: u64(v).str() }
 		}
 		f32, f64 {
 			params << Param{ value: f64(v).str() }

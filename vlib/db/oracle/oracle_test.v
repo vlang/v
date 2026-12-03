@@ -120,3 +120,49 @@ fn test_sequence_ownership_per_table() {
 	assert 'alpha' !in conn.sequences
 	assert conn.sequences['beta'] == 'beta_id_SEQ'
 }
+
+fn test_generated_sql_omits_client_terminator() {
+	mut conn := Connection{}
+	conn.record_calls = true
+	conn.create(orm.new_table('test_table', []), [
+		orm.TableField{ name: 'n', typ: typeof[int]().idx },
+	])!
+	assert conn.calls.len == 1
+	assert !conn.calls[0].query.ends_with(';'), conn.calls[0].query
+	assert !conn.calls[0].query.contains(';'), conn.calls[0].query
+
+	cfg := orm.SelectConfig{
+		table:  orm.Table{ name: 'test_table' }
+		fields: ['n']
+		types:  [typeof[int]().idx]
+	}
+	q := oracle_select_query(cfg, orm.QueryData{})
+	assert !q.ends_with(';'), q
+	assert q == 'SELECT "n" FROM "test_table"', q
+
+	limit_cfg := orm.SelectConfig{
+		table:      orm.Table{ name: 'users' }
+		fields:     ['id']
+		types:      [typeof[int]().idx]
+		has_limit:  true
+		has_offset: true
+	}
+	lq := oracle_select_query(limit_cfg, orm.QueryData{})
+	assert !lq.ends_with(';'), lq
+	assert !lq.contains(';'), lq
+}
+
+fn test_append_params_preserves_u64_max() {
+	mut params := []Param{}
+	append_params(mut params, orm.Primitive(u64(18446744073709551615)))
+	assert params.len == 1
+	assert params[0].value == '18446744073709551615', params[0].value
+
+	params.clear()
+	append_params(mut params, orm.Primitive(u64(42)))
+	assert params[0].value == '42', params[0].value
+
+	params.clear()
+	append_params(mut params, orm.Primitive(u32(4294967295)))
+	assert params[0].value == '4294967295', params[0].value
+}
