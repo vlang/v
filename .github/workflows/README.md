@@ -461,9 +461,10 @@ Serial prefetch and final installation give idle HTTP and HTTPS connections 15 s
 retries or tries another mirror. Active connections can keep downloading.
 The compiler and example shards skip the post-install `needrestart` service scan. Their tests
 launch fresh processes after APT installs the packages.
-After APT installs the packages, the shards upload the package cache alongside test setup or
-execution. The instrumented library cache also uploads during testing. Each upload has a
-two-minute timeout.
+After APT installs the packages, compiler shard 0 and example shard 0 upload their respective
+shared package caches. Library shards save their own package plans because Valgrind selection
+can vary by shard. All shards can restore APT caches. Package and instrumented library uploads
+run alongside test setup or execution and have a two-minute timeout.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.

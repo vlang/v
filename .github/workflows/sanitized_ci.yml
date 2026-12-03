@@ -82,6 +82,7 @@ jobs:
             lsan_options: detect_leaks=0
     name: &sanitizer_job_name sanitize-${{ matrix.name }}${{ matrix.shard_count && format(' (shard {0})', matrix.shard) || '' }}
     env: &sanitizer_env
+      SAVE_MSAN_APT_CACHE: 'true'
       # Stop a failing test session at its first failure instead of
       # running the whole suite to completion; the remaining files
       # add no signal.
@@ -165,7 +166,7 @@ jobs:
             ${{ env.MSAN_CLANG_PACKAGES }} postgresql bison flex
       - &save_msan_apt
         name: Save downloaded MemorySanitizer packages
-        if: steps.msan_apt.outputs.save-key != ''
+        if: steps.msan_apt.outputs.save-key != '' && env.SAVE_MSAN_APT_CACHE == 'true'
         background: true
         timeout-minutes: 2
         continue-on-error: true
@@ -810,6 +811,8 @@ jobs:
         shard: [0, 1, 2, 3, examples-0, examples-1]
     name: sanitize-memory-clang-${{ startsWith(matrix.shard, 'examples-') && matrix.shard || format('compiler (shard {0})', matrix.shard) }}
     env:
+      # One compiler shard and one example shard save their shared package profiles.
+      SAVE_MSAN_APT_CACHE: ${{ (matrix.shard == 0 || matrix.shard == 'examples-0') && 'true' || 'false' }}
       SANITIZER_GITHUB_JOB: sanitize-memory-clang
       VFLAGS: *msan_compiler_vflags
       VJOBS: '3'

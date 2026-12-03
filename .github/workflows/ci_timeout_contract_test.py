@@ -836,13 +836,16 @@ def check_msan_apt_cache(workflow):
     install = "uses: ./.github/actions/cache-msan-apt"
     save = next(step for step in re.split(r"^      - ", library, flags=re.M)[1:]
                 if step.startswith("&save_msan_apt\n"))
-    require(field(save, "if", 8) == "steps.msan_apt.outputs.save-key != ''"
+    require(field(library, "SAVE_MSAN_APT_CACHE", 6) == "'true'"
+            and field(compiler, "SAVE_MSAN_APT_CACHE", 6)
+            == "${{ (matrix.shard == 0 || matrix.shard == 'examples-0') && 'true' || 'false' }}"
+            and field(save, "if", 8) == "steps.msan_apt.outputs.save-key != '' && env.SAVE_MSAN_APT_CACHE == 'true'"
             and field(save, "background", 8) == "true" and field(save, "timeout-minutes", 8) == "2"
             and field(save, "continue-on-error", 8) == "true"
             and field(save, "uses", 8) == "actions/cache/save@v6"
             and field(save, "path", 10) == "${{ runner.temp }}/msan-apt/archives/*.deb"
             and field(save, "key", 10) == "${{ steps.msan_apt.outputs.save-key }}",
-            "save downloaded packages in the background when the install reports a key")
+            "allow each library shard and one shard per shared compiler or example profile to save its cache")
     require(all(f"        id: msan_apt\n        {install}\n" in lane for lane in (library, compiler))
             and library.index(install) < library.index(save)
             < library.index("name: Identify the MemorySanitizer library toolchain")
