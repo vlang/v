@@ -1,5 +1,7 @@
 module di
 
+import sync
+
 // test fixtures live in this file so `v test vlib/di/` stays hermetic
 
 struct TestLogger {
@@ -351,4 +353,82 @@ fn test_module_global_visible() {
 	assert c.global_modules.contains('shared')
 	got := c.resolve[TestLogger]()!
 	assert got.prefix == 'test'
+}
+
+fn test_scope_dispose_runs_inherited_stop_hooks() {
+	mut c := new_container()
+	c.register[LifecycleSvc](.request)!
+	mut scope := c.create_scope()
+	svc := scope.resolve[LifecycleSvc]()!
+	assert svc.stop_count == 0
+	scope.dispose()!
+	// The provider lives on the root, but the instance is owned by the
+	// scope, so disposing the scope must run its stop hook.
+	assert svc.stop_count == 1
+}
+
+fn test_cached_private_provider_stays_hidden() {
+	mut users := new_module('users')
+	users.provide[TestRepo](.singleton)!
+	// NOTE: TestRepo is not exported.
+	mut app := new_module('app')
+	app.import_module('users')
+	app.provide_factory('needs_repo', .singleton, fn (mut cc Container) !voidptr {
+		_ := cc.resolve[TestRepo]()!
+		return voidptr(&TestLogger{})
+	})!
+	mut c := build_container([users, app])!
+	// Cold nested resolve is rejected (control).
+	c.resolve_by_token[TestLogger]('needs_repo') or { assert err.msg().contains('not exported') }
+	// Warming the private singleton at top level stays allowed.
+	repo := c.resolve[TestRepo]()!
+	assert repo.dsn == 'default-dsn'
+	// The cached private provider must still be hidden from other modules.
+	c.resolve_by_token[TestLogger]('needs_repo') or {
+		assert err.msg().contains('not exported')
+		return
+	}
+	assert false, 'expected cached private provider to stay hidden'
+}
+
+fn test_scope_nested_private_request_stays_hidden() {
+	mut users := new_module('users')
+	users.provide[TestLogger](.request)!
+	// NOTE: TestLogger is not exported.
+	mut app := new_module('app')
+	app.import_module('users')
+	app.provide_factory('needs_request', .request, fn (mut cc Container) !voidptr {
+		_ := cc.resolve[TestLogger]()!
+		return voidptr(&TestRepo{})
+	})!
+	mut c := build_container([users, app])!
+	mut scope := c.create_scope()
+	// The scope inherits the root module metadata, so the private request
+	// dependency of another module stays hidden in nested resolves.
+	scope.resolve_by_token[TestRepo]('needs_request') or {
+		assert err.msg().contains('not exported')
+		return
+	}
+	assert false, 'expected private request dependency to stay hidden from scope'
+}
+
+fn test_warmed_singleton_concurrent_scope_resolve() {
+	mut c := new_container()
+	c.register[TestLogger](.singleton)!
+	_ := c.resolve[TestLogger]()!
+	// Warm up before serving: concurrent scopes must only read the root.
+	c.start()!
+	mut wg := sync.new_waitgroup()
+	for _ in 0 .. 8 {
+		wg.add(1)
+		spawn fn (c &Container, wg &sync.WaitGroup) {
+			mut scope := c.create_scope()
+			for _ in 0 .. 200 {
+				s := scope.resolve[TestLogger]() or { panic('concurrent scope resolve failed: ${err}') }
+				assert s.prefix == 'test'
+			}
+			wg.done()
+		}(c, wg)
+	}
+	wg.wait()
 }

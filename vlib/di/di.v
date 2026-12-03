@@ -282,7 +282,23 @@ pub fn (mut c Container) use_instance(token string, instance voidptr) ! {
 
 // resolve_ptr resolves a token to a raw pointer, applying lifetimes,
 // request scoping, circular detection and module visibility.
+//
+// Cached lookups return without touching the resolution stack, so resolving
+// warmed singletons from concurrent scopes only reads the shared container
+// and never mutates it.
 pub fn (mut c Container) resolve_ptr(token string) !voidptr {
+	if token in c.instances {
+		// A nested resolve runs while its requester is still on the stack,
+		// so cached providers stay hidden from modules that may not see
+		// them. Top-level resolves stay permissive by design.
+		if c.resolution_stack.len > 0 {
+			requester := c.resolution_stack.last()
+			if !c.is_visible(requester, token) {
+				return error('di: provider `${token}` is not exported to `${requester}` (missing export or import)')
+			}
+		}
+		return c.instances[token] or { return error('di: corrupt instance for `${token}`') }
+	}
 	if token in c.resolution_stack {
 		mut chain := c.resolution_stack.clone()
 		chain << token
@@ -292,17 +308,16 @@ pub fn (mut c Container) resolve_ptr(token string) !voidptr {
 	defer {
 		c.resolution_stack.delete_last()
 	}
-	if token in c.instances {
-		return c.instances[token] or { return error('di: corrupt instance for `${token}`') }
+	// Module visibility for nested resolutions covers own and inherited
+	// providers alike: delegating to the parent re-enters resolve_ptr with
+	// an empty chain there, so the edge is checked here beforehand.
+	if c.resolution_stack.len >= 2 {
+		requester := c.resolution_stack[c.resolution_stack.len - 2]
+		if !c.is_visible(requester, token) {
+			return error('di: provider `${token}` is not exported to `${requester}` (missing export or import)')
+		}
 	}
 	if token in c.providers {
-		// module visibility for nested resolutions
-		if c.resolution_stack.len >= 2 {
-			parent_token := c.resolution_stack[c.resolution_stack.len - 2]
-			if !c.is_visible(parent_token, token) {
-				return error('di: provider `${token}` is not exported to `${parent_token}` (missing export or import)')
-			}
-		}
 		p := c.providers[token] or { return error('di: corrupt provider for `${token}`') }
 		match p.lifetime {
 			.singleton {
@@ -434,10 +449,15 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 // Singletons are shared with the parent, `request` instances are
 // cached per scope, transients are never cached. It takes an immutable
 // receiver so scopes can be created from shared references, e.g. inside
-// web handlers that only have `&App`.
+// web handlers that only have `&App`. The scope shares the root module
+// metadata so nested resolves enforce the same visibility rules.
 pub fn (c &Container) create_scope() &Container {
 	return &Container{
-		parent: c
+		parent:          c
+		provider_module: c.provider_module
+		module_exports:  c.module_exports
+		module_imports:  c.module_imports
+		global_modules:  c.global_modules
 	}
 }
 
@@ -469,7 +489,10 @@ pub fn (mut c Container) dispose() ! {
 	for i := c.creation_order.len - 1; i >= 0; i-- {
 		token := c.creation_order[i]
 		if token in c.instances {
-			p := c.providers[token] or { continue }
+			// Request instances are owned by the scope but their providers
+			// are usually registered on an ancestor, so look the provider
+			// up through the scope chain to find its stop hook.
+			p := c.find_provider(token) or { continue }
 			if f := p.stop_fn {
 				ptr := c.instances[token] or { continue }
 				f(ptr)!

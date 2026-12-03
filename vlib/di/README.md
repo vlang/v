@@ -135,8 +135,9 @@ mut svc := scope.resolve[UserService]()!
 ```
 
 Singletons stay shared while `request` services stay isolated per scope.
-Warm up singletons with `container.start()` before serving, since
-`Container` performs no internal locking.
+Warm up singletons with `container.start()` before serving: warmed lookups
+only read the shared container, while creating new singletons while serving
+is not synchronized (`Container` performs no internal locking).
 
 ## Trade-offs
 
