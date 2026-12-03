@@ -86,11 +86,22 @@ done
 # runners sent packages at about 100 kB/s for hours, and jobs ran out of time installing them.
 # A regional mirror that is much slower than the archive comes after the other mirrors.
 download_speed() {
-    local result
-    result=$(curl -sS -o /dev/null --max-time 8 -w '%{http_code} %{speed_download}' "$1" 2>/dev/null) || true
-    if [ "${result%% *}" = 200 ]; then
-        result=${result#* }
-        echo "${result%%.*}"
+    local sample_bytes=524288 result status=0 code bytes start end
+    result=$(
+        # Write curl's timing fields separately from the bounded response body.
+        exec 3>&1
+        bytes=$(curl -q -s --max-time 8 --range "0-$((sample_bytes - 1))" \
+            -w '%{stderr}%{http_code} %{time_starttransfer} %{time_total} ' "$1" 2>&3 |
+            head -c "$sample_bytes" | wc -c) || status=$?
+        printf '%s %s\n' "$status" "$bytes"
+    )
+    read -r code start end status bytes <<< "$result"
+    # Curl reports a write error (23) when head closes the pipe on a full response.
+    if [[ "$code" = 200 && ( "$status" = 0 || ( "$status" = 23 && "$bytes" = "$sample_bytes" ) ) ]] ||
+        [[ "$code" = 206 && "$status" = 0 && "$bytes" = "$sample_bytes" ]]; then
+        # Measure the body transfer so connection setup does not skew the shorter sample.
+        LC_ALL=C awk -v bytes="$bytes" -v start="$start" -v end="$end" \
+            'BEGIN { printf "%.0f\n", (end > start ? bytes / (end - start) : 0) }'
     else
         echo 0
     fi
@@ -108,14 +119,19 @@ fi
 if [ -n "$codename" ]; then
     index="dists/$codename/main/binary-amd64/Packages.gz"
     regional_speed=$(download_speed "$regional$index")
-    archive_speed=$(download_speed "https://$archive_host/ubuntu/$index")
-    echo "APT MIRROR SPEED: $regional $regional_speed B/s, https://$archive_host/ubuntu/ $archive_speed B/s"
-    if [ "$regional_speed" -lt 1000000 ] && [ "$archive_speed" -gt $((regional_speed * 4)) ]; then
-        echo "APT SLOW MIRROR: $regional comes last"
-        awk -v url="$regional" '$1 == url { sub(/priority:[0-9]+/, "priority:99") } { print }' \
-            "$mirrors" | as_root tee "$mirrors.new" >/dev/null
-        as_root mv "$mirrors.new" "$mirrors"
-        cat "$mirrors"
+    echo "APT MIRROR SPEED: $regional $regional_speed B/s"
+    # Only a slow regional mirror needs a comparison with the archive.
+    if [ "$regional_speed" -lt 1000000 ]; then
+        archive="https://$archive_host/ubuntu/"
+        archive_speed=$(download_speed "$archive$index")
+        echo "APT MIRROR SPEED: $archive $archive_speed B/s"
+        if [ "$archive_speed" -gt $((regional_speed * 4)) ]; then
+            echo "APT SLOW MIRROR: $regional comes last"
+            awk -v url="$regional" '$1 == url { sub(/priority:[0-9]+/, "priority:99") } { print }' \
+                "$mirrors" | as_root tee "$mirrors.new" >/dev/null
+            as_root mv "$mirrors.new" "$mirrors"
+            cat "$mirrors"
+        fi
     fi
 fi
 

@@ -76,8 +76,13 @@ jobs:
       - name: Build the optimized compiler
         if: inputs.portability
         uses: ./.github/actions/setup-v
+        env:
+          V_CI_VPROD_PARALLEL_CC: '1'
+          VJOBS: '3'
         with:
           use-prebuilt: 'false'
+          # Build the module cache with the production compiler after it replaces the bootstrap.
+          make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'
           symlink: 'false'
       - name: Check the optimized compiler
         if: inputs.portability
@@ -152,7 +157,8 @@ jobs:
   preflight:
     needs: bootstrap-linux
     if: ${{ !cancelled() && (inputs.portability || needs.bootstrap-linux.result == 'success') }}
-    runs-on: ubuntu-24.04
+    # Portability preflight runs script checks and can use the ARM64 runner pool.
+    runs-on: ${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -218,14 +224,33 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # Suite selection compares commits across pushes. The checks below read these directories.
+          sparse-checkout: |
+            .github
+            cmd/tools
       - name: Test master-push path filter logic
         run: python3 .github/workflows/ci_gate_paths_test.py
-      - name: Test optimized compiler setup
-        run: python3 .github/workflows/prepare_v_test.py
+      - name: Test optimized compiler setup and FreeType downloads
+        shell: bash
+        run: |
+          logs=$(mktemp -d)
+          trap 'rm -rf -- "$logs"' EXIT
+          python3 .github/workflows/prepare_v_test.py >"$logs/compiler" 2>&1 &
+          compiler_pid=$!
+          python3 .github/workflows/build_msan_freetype_test.py >"$logs/freetype" 2>&1 &
+          freetype_pid=$!
+          status=0
+          wait "$compiler_pid" || status=1
+          wait "$freetype_pid" || status=1
+          echo '::group::Optimized compiler setup'
+          cat "$logs/compiler"
+          echo '::endgroup::'
+          echo '::group::FreeType download retries and checksums'
+          cat "$logs/freetype"
+          echo '::endgroup::'
+          exit "$status"
       - name: Test compiler artifact cleanup
         run: python3 .github/workflows/cleanup_vprod_test.py
-      - name: Test FreeType download retries and checksums
-        run: python3 .github/workflows/build_msan_freetype_test.py
       - name: Select suites using the original push path filters
         id: paths
         env:
@@ -264,9 +289,8 @@ jobs:
   # Portability skips bootstrap-linux. Use explicit results here and in its
   # suite conditions so Actions does not propagate that skip through preflight.
   gen_vc_ci:
-    # Every suite waits for this job. A failed vprod-linux does not stop it; the Linux jobs then
-    # fail in their setup, since they do not build V. The suites with macOS or Windows jobs also
-    # wait for bootstrap-macos and bootstrap-windows, whose compilers those jobs use.
+    # The Linux sanitizers share the vprod-linux prerequisite with VC validation.
+    # Other suites wait for VC. A failed vprod-linux still lets VC report its own result.
     needs: [preflight, vprod-linux]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
@@ -640,9 +664,11 @@ jobs:
     secrets: inherit
 
   sanitized_ci:
-    needs: [preflight, gen_vc_ci]
+    # Linux sanitizers use the same-run compiler and do not use the generated VC snapshots.
+    needs: [preflight, vprod-linux]
     if: >-
-      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      !cancelled() && inputs.portability && needs.preflight.result == 'success' &&
+      needs.vprod-linux.result == 'success' &&
       needs.preflight.outputs.sanitized_ci == 'true'
     uses: ./.github/workflows/sanitized_ci.yml
     with:

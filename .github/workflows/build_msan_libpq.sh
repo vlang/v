@@ -14,27 +14,49 @@ esac
 # Match the libpq major version installed in the sanitizer runner, and verify
 # the upstream source archive before unpacking it.
 version=18.6
-checksum=555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f
+checksum=983ee554ec53dbeb9b70797bef9fcf4e67e117e7e48ca1463cc80b3ff8e8ff3f
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/v-msan-libpq.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
-archive="postgresql-$version.tar.bz2"
-curl --fail --location --output "$build_dir/$archive" \
-  "https://ftp.postgresql.org/pub/source/v$version/$archive"
-printf '%s  %s\n' "$checksum" "$build_dir/$archive" | sha256sum --check
-tar -xjf "$build_dir/$archive" -C "$build_dir"
+# The gzip release archive takes less time to unpack.
+archive="postgresql-$version.tar.gz"
+bash "$(dirname "$0")/fetch_msan_source.sh" libpq "$checksum" \
+  "https://ftp.postgresql.org/pub/source/v$version/$archive" "$build_dir/$archive"
+tar -xzf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/postgresql-$version"
 
 # Configure probes describe the host ABI; only the library and its bundled
 # support objects need instrumentation. Running configure probes with MSan
 # would make intentional uninitialized configure tests unreliable.
 cc=${CC:-clang}
-CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
+CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --with-ssl=openssl --without-icu --without-readline --without-zlib
-msan_cflags='-O1 -g -fno-omit-frame-pointer -fsanitize=memory'
+msan_cflags='-O1 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
 msan_ldflags='$(LDFLAGS_INTERNAL) -fsanitize=memory'
-make -j2 -C src/interfaces/libpq CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-make -C src/interfaces/libpq install CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
-make -C src/include install
+# Generate the catalog definitions and error codes used by client support code.
+# Skip the implicit top-level rules that generate all PostgreSQL headers.
+export NO_GENERATED_HEADERS=1
+make -C src/include/catalog generated-headers
+make -C src/backend/utils errcodes.h
+ln -s ../../backend/utils/errcodes.h src/include/utils/errcodes.h
+# The upstream libpq prerequisite builds both client and server archives.
+# Build the client archives explicitly and mark that prerequisite up to date.
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/port libpgport.a libpgport_shlib.a \
+  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/common libpgcommon.a libpgcommon_shlib.a \
+  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+MAKEFLAGS="${MAKEFLAGS:--j2}" make -C src/interfaces/libpq install -o submake-libpgport \
+  CFLAGS="$msan_cflags" LDFLAGS="$msan_ldflags"
+# Install the headers used by the client interfaces. The upstream install
+# target also copies the entire server development tree into the cache.
+make -C src/include -f Makefile -f - install-client-headers <<'MAKE'
+.PHONY: install-client-headers
+install-client-headers: all
+	$(MKDIR_P) '$(includedir)/libpq' '$(includedir_internal)/libpq'
+	$(INSTALL_DATA) postgres_ext.h pg_config.h pg_config_os.h pg_config_manual.h '$(includedir)'
+	$(INSTALL_DATA) libpq/libpq-fs.h '$(includedir)/libpq'
+	$(INSTALL_DATA) c.h port.h postgres_fe.h '$(includedir_internal)'
+	$(INSTALL_DATA) libpq/pqcomm.h libpq/protocol.h '$(includedir_internal)/libpq'
+MAKE
 
 # Verify the installed library is instrumented.
 nm -D "$prefix/lib/libpq.so" > "$build_dir/libpq-symbols.txt"

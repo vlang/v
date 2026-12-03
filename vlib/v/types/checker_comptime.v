@@ -9050,7 +9050,9 @@ fn comptime_condition_top_level_index(s string, needle string) int {
 			else {}
 		}
 
-		if paren_depth == 0 && bracket_depth == 0 && s[i..].starts_with(needle) {
+		// The loop bounds leave room for every byte of the needle.
+		if paren_depth == 0 && bracket_depth == 0
+			&& unsafe { vmemcmp(s.str + i, needle.str, needle.len) } == 0 {
 			if needle in ['&&', '||']
 				&& (s[..i].trim_space().len == 0 || s[i + needle.len..].trim_space().len == 0) {
 				continue
@@ -22432,12 +22434,16 @@ mut:
 fn (mut index ComptimeMethodNameIndex) functions_named(tc &TypeChecker, method string) []string {
 	if !index.built {
 		index.built = true
-		mut seen := map[string]bool{}
-		for _, name in tc.receiver_method_suffix_index {
-			if name == receiver_method_suffix_ambiguous || seen[name] {
+		mut seen := map[u32]bool{}
+		for _, name_id in tc.receiver_method_suffix_index {
+			if name_id == 0 || seen[name_id] {
 				continue
 			}
-			seen[name] = true
+			name := flat.source_type_name(name_id)
+			if name == receiver_method_suffix_ambiguous {
+				continue
+			}
+			seen[name_id] = true
 			dot := name.last_index_u8(`.`)
 			if dot >= 0 {
 				index.names[name[dot + 1..]] << name

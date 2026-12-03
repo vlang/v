@@ -31,6 +31,9 @@ jobs:
           persist-credentials: false
       - name: Build V
         uses: ./.github/actions/setup-v
+        env:
+          # Snapshot validation generates both C files from the checkout.
+          V_CI_PREBUILT_TCC_ONLY: '1'
         with:
           symlink: false
       - name: Generate and check v.c and v_win.c

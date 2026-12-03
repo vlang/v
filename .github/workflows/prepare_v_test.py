@@ -71,6 +71,14 @@ with open(os.environ["MOCK_LOG"], "a") as log:
 if "-generate-c-project" in args:
     assert args[0] == "self" and "-prod" in args, args
     Path(args[args.index("-generate-c-project") + 1], "generated").touch()
+elif args and args[0] == "self":
+    assert "-prod" in args and "-parallel-cc" in args, args
+    output = Path(args[args.index("-o") + 1])
+    if os.environ.get("MOCK_FAIL_PARALLEL"):
+        output.write_text("incomplete production compiler")
+        sys.exit(23)
+    output.write_bytes(Path(os.environ["MOCK_PRODUCTION"]).read_bytes())
+    output.chmod(0o755)
 elif args == ["-version"]:
     if os.environ.get("MOCK_FAIL_VERSION"):
         sys.exit(24)
@@ -87,6 +95,11 @@ class PrepareVTests(unittest.TestCase):
         workflows = self.repo / ".github/workflows"
         workflows.mkdir(parents=True)
         shutil.copyfile(ROOT / ".github/workflows/prepare_v.sh", workflows / "prepare_v.sh")
+        matchers = self.repo / ".github/problem-matchers"
+        (matchers / "nested folder").mkdir(parents=True)
+        (matchers / "v.json").write_text("{}\n")
+        (matchers / "nested folder" / "test.json").write_text("{}\n")
+        (matchers / "register_all.vsh").touch()
         build_tools = self.repo / "cmd/tools"
         build_tools.mkdir(parents=True)
         shutil.copyfile(ROOT / "cmd/tools/build_vprod.sh", build_tools / "build_vprod.sh")
@@ -107,7 +120,9 @@ class PrepareVTests(unittest.TestCase):
         temporary_files.mkdir()
         self.env = dict(os.environ)
         for key in list(self.env):
-            if key.startswith(("V_CI_", "MOCK_")) or key in (*ISOLATED, "TERMUX_VERSION", "PREFIX"):
+            if key.startswith(("V_CI_", "MOCK_")) or key in (
+                *ISOLATED, "TERMUX_VERSION", "PREFIX", "GITHUB_JOB"
+            ):
                 self.env.pop(key)
         self.env.update({
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
@@ -179,6 +194,29 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual(caches[0]["args"], ["-j2", "cache-basic-modules"])
         self.assertEqual(caches[0]["env"]["VFLAGS"], self.env["VFLAGS"])
 
+    def test_parallel_source_build_installs_its_optimized_compiler(self):
+        result = self.run_prepare(V_CI_SOURCE_BUILD="1", V_CI_VPROD_PARALLEL_CC="1")
+        self.assert_success(result)
+        builds = [event for event in self.events("compiler") if "self" in event["args"]]
+        self.assertEqual([build["args"] for build in builds], [
+            ["self", "-prod", "-cc", "clang", "-parallel-cc", "-o", "./vprod"],
+        ])
+        for name in ISOLATED:
+            self.assertIsNone(builds[0]["env"][name], name)
+        self.assertFalse(any("-C" in event["args"] for event in self.events("make")))
+
+    def test_parallel_build_failure_retries_with_an_exported_c_project(self):
+        result = self.run_prepare(
+            V_CI_SOURCE_BUILD="1", V_CI_VPROD_PARALLEL_CC="1", MOCK_FAIL_PARALLEL="1"
+        )
+        self.assert_success(result)
+        self.assertIn("retrying with the exported C project", result.stderr)
+        builds = [event for event in self.events("compiler") if "self" in event["args"]]
+        self.assertEqual(len(builds), 2)
+        self.assertNotIn("-generate-c-project", builds[0]["args"])
+        self.assertIn("-generate-c-project", builds[1]["args"])
+        self.assertEqual(len([event for event in self.events("make") if "-C" in event["args"]]), 1)
+
     def test_source_only_ignores_prebuilt_and_never_downloads(self):
         result = self.run_prepare(V_CI_SOURCE_BUILD="1", V_CI_PREBUILT=str(self.asset()))
         self.assert_success(result)
@@ -186,17 +224,66 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual(self.events("curl"), [])
 
     def test_verified_artifact_reuses_compiler_and_provisions_dependencies(self):
-        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()))
+        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()), GITHUB_JOB="sanitize-memory-clang")
         self.assert_success(result)
         self.assertEqual(self.events("curl"), [])
         self.assertEqual([event["args"] for event in self.events("make")], [
             ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
             ["-j4", "cache-basic-modules"],
         ])
-        compiler_args = [event["args"] for event in self.events("compiler")]
-        self.assertFalse(any("self" in args for args in compiler_args))
-        self.assertIn(["-gc", "none", "run", "cmd/tools/detect_tcc.v"], compiler_args)
-        self.assertIn(["-gc", "none", "run", ".github/problem-matchers/register_all.vsh"], compiler_args)
+        self.assertEqual([event["args"] for event in self.events("compiler")], [
+            ["-version"],
+            ["-gc", "none", "run", "cmd/tools/detect_tcc.v"],
+        ])
+        matchers = self.repo.resolve() / ".github/problem-matchers"
+        self.assertEqual(
+            [line for line in result.stdout.splitlines() if line.startswith("::add-matcher::")],
+            [
+                f"::add-matcher::{matchers / 'nested folder/test.json'}",
+                f"::add-matcher::{matchers / 'v.json'}",
+            ],
+        )
+
+    def test_prebuilt_tcc_only_installs_compiler_and_tcc(self):
+        (self.repo / "v").unlink()
+        result = self.run_prepare("-j2", V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_TCC_ONLY="1")
+        self.assert_success(result)
+        self.assertEqual([event["args"] for event in self.events("make")], [["-j2", "latest_tcc"]])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+
+    def test_prebuilt_compiler_only_skips_dependency_setup(self):
+        (self.repo / "v").unlink()
+        result = self.run_prepare(
+            V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_COMPILER_ONLY="1"
+        )
+        self.assert_success(result)
+        self.assertEqual(self.events("make"), [])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+
+    def test_prebuilt_can_skip_cache_warmup_and_keep_test_setup(self):
+        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_CACHE_WARMUP="0")
+        self.assert_success(result)
+        self.assertEqual([event["args"] for event in self.events("make")], [
+            ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
+        ])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [
+            ["-version"],
+            ["-gc", "none", "run", "cmd/tools/detect_tcc.v"],
+        ])
+        self.assertNotIn("::add-matcher::", result.stdout)
+
+    def test_msan_prebuilt_setup_retains_tcc_and_problem_matchers(self):
+        result = self.run_prepare(
+            V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_CACHE_WARMUP="0",
+            V_CI_REPORT_TCC="0", VFLAGS="-cc clang -gc none", GITHUB_JOB="sanitize-memory-clang",
+            V_CI_PREBUILT_BOOTSTRAP_SOURCES="0",
+        )
+        self.assert_success(result)
+        self.assertEqual([event["args"] for event in self.events("make")], [
+            ["-j4", "latest_tcc"],
+        ])
+        self.assertEqual([event["args"] for event in self.events("compiler")], [["-version"]])
+        self.assertIn(f"::add-matcher::{self.repo.resolve()}/.github/problem-matchers/v.json", result.stdout)
 
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
@@ -219,11 +306,16 @@ class PrepareVTests(unittest.TestCase):
 
     def test_bootstrap_fallback_uses_two_stages_without_test_flags(self):
         (self.repo / "v").unlink()
-        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", V_CI_BOOTSTRAP_FALLBACK="1")
+        result = self.run_prepare(
+            "-j4", "BOOTSTRAP_CACHE_WARMUP=0",
+            V_CI_SOURCE_BUILD="1", V_CI_BOOTSTRAP_FALLBACK="1", V_CI_PREBUILT_COMPILER_ONLY="1",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.repo / "v").read_bytes(), self.original)
         builds = self.events("make")
-        self.assertEqual([event["args"] for event in builds], [["-j2", "BOOTSTRAP_STAGES=2"]])
+        self.assertEqual([event["args"] for event in builds], [
+            ["-j4", "BOOTSTRAP_CACHE_WARMUP=0", "BOOTSTRAP_STAGES=2"],
+        ])
         self.assertEqual(builds[0]["env"]["VFLAGS"], "")
         self.assertEqual(self.events("compiler"), [])
 
@@ -328,6 +420,15 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual(list(self.repo.glob("vprod.build.*")), [])
         self.assertFalse(any("cache-basic-modules" in event["args"] for event in self.events("make")))
 
+    def test_failed_parallel_and_exported_builds_preserve_bootstrap_compiler(self):
+        result = self.run_prepare(
+            V_CI_SOURCE_BUILD="1", V_CI_VPROD_PARALLEL_CC="1",
+            MOCK_FAIL_PARALLEL="1", MOCK_FAIL_BUILD="1",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.repo / "v").read_bytes(), self.original)
+        self.assertFalse((self.repo / "vprod").exists())
+
     def test_unusable_artifact_preserves_bootstrap_compiler(self):
         result = self.run_prepare(V_CI_PREBUILT=str(self.asset()), MOCK_FAIL_VERSION="1")
         self.assertNotEqual(result.returncode, 0)
@@ -395,10 +496,14 @@ class PrepareVTests(unittest.TestCase):
 
     def test_empty_checkout_bootstraps_before_optimized_build(self):
         (self.repo / "v").unlink()
-        result = self.run_prepare("-j2", V_CI_SOURCE_BUILD="1")
+        result = self.run_prepare(
+            "-j2", V_CI_SOURCE_BUILD="1", V_CI_PREBUILT_TCC_ONLY="1", V_CI_PREBUILT_CACHE_WARMUP="0",
+            V_CI_PREBUILT_BOOTSTRAP_SOURCES="0",
+        )
         self.assert_success(result)
         self.assert_optimized_source_build()
         self.assertEqual(self.events("make")[0]["args"], ["-j2"])
+        self.assertEqual(self.events("make")[-1]["args"], ["-j2", "cache-basic-modules"])
 
     def test_incompatible_libc_builds_native_optimized_compiler(self):
         result = self.run_prepare(MOCK_LIBC="glibc 2.31")

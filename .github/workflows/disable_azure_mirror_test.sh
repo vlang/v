@@ -261,7 +261,7 @@ for mode in success recover failure; do
         grep -Fq 'APT TRANSPORT FALLBACK:' "$root.log"
         if [ "$mode" = recover ]; then
             test "$status" -eq 0
-            printf 'update\nupdate\nupdate\nupdated\ninstall\n' >"$root.expected"
+            printf 'update\nupdate\nupdated\ninstall\n' >"$root.expected"
         else
             test "$status" -ne 0
             printf 'update\nupdate\nupdate\n' >"$root.expected"
@@ -302,25 +302,48 @@ cat >"$work/bin/curl" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 url=${!#}
+case " $* " in
+    *' --range 0-524287 -w %{stderr}%{http_code} %{time_starttransfer} %{time_total} '*) ;;
+    *) exit 99 ;;
+esac
 printf '%s\n' "$url" >>"$V_CI_TEST_CURL_LOG"
 case "$url" in
     *ec2.archive.ubuntu.com*) speed=$V_CI_TEST_REGIONAL_SPEED ;;
     *) speed=$V_CI_TEST_ARCHIVE_SPEED ;;
 esac
-if [ "$speed" = timeout ]; then
-    printf '000 0'
-    exit 28
-fi
-printf '200 %s' "$speed"
+code=206
+size=524288
+status=0
+case "$speed" in
+    timeout) printf '000 0 8 ' >&2; exit 28 ;;
+    stalled) size=4096; speed=4096000; status=28 ;;
+    short) size=4096; speed=4096000 ;;
+    full-*)
+        code=200
+        status=23
+        speed=${speed#full-}
+        ;;
+esac
+head -c "$size" /dev/zero
+LC_ALL=C awk -v code="$code" -v size="$size" -v speed="$speed" \
+    'BEGIN { printf "%s 0.2 %.9f ", code, 0.2 + size / speed }' >&2
+exit "$status"
 EOF
 chmod +x "$work/bin/curl"
 printf 'NAME="Ubuntu"\nVERSION_CODENAME=noble\n' >"$work/os-release"
-for scenario in slow dead fast both-slow; do
+for scenario in slow dead stalled-regional stalled-archive short-archive fast threshold both-slow full-regional full-archive; do
+    probe_archive=true
     case "$scenario" in
         slow) regional=100000 archive=5000000 demoted=true ;;
         dead) regional=timeout archive=5000000 demoted=true ;;
-        fast) regional=40000000 archive=5000000 demoted=false ;;
+        stalled-regional) regional=stalled archive=5000000 demoted=true ;;
+        stalled-archive) regional=100000 archive=stalled demoted=false ;;
+        short-archive) regional=100000 archive=short demoted=false ;;
+        fast) regional=40000000 archive=timeout demoted=false probe_archive=false ;;
+        threshold) regional=1000000 archive=5000000 demoted=false probe_archive=false ;;
         both-slow) regional=100000 archive=300000 demoted=false ;;
+        full-regional) regional=full-5000000 archive=timeout demoted=false probe_archive=false ;;
+        full-archive) regional=100000 archive=full-5000000 demoted=true ;;
     esac
     root="$work/regional-$scenario"
     mkdir "$root"
@@ -335,8 +358,14 @@ for scenario in slow dead fast both-slow; do
         V_CI_TEST_REGIONAL_SPEED="$regional" V_CI_TEST_ARCHIVE_SPEED="$archive" \
         bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$root.log"
     cmp "$root.expected" "$root/apt-mirrors.txt"
-    printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' \
-        'https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz' >"$work/curl.expected"
+    {
+        regional_url=http://us-west-2.ec2.archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
+        archive_url=https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
+        printf '%s\n' "$regional_url"
+        if "$probe_archive"; then
+            printf '%s\n' "$archive_url"
+        fi
+    } >"$work/curl.expected"
     cmp "$work/curl.expected" "$work/curl.log"
     if "$demoted"; then
         grep -Fxq 'APT SLOW MIRROR: http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ comes last' "$root.log"
