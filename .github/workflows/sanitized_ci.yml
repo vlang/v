@@ -557,14 +557,12 @@ jobs:
         shell: bash
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
-          mkdir -p "$RUNNER_TEMP/v-msan"
-          cp v "$RUNNER_TEMP/v-msan/v"
-          # Keep TCC's executable modes and libraries together.
-          tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc
-          cd "$RUNNER_TEMP/v-msan"
-          sha256sum v > v.sha256
-          sha256sum tcc.tar > tcc.tar.sha256
-          zstd -q -3 --rm v tcc.tar
+          artifact="$RUNNER_TEMP/v-msan"
+          mkdir -p "$artifact"
+          # Preserve executable modes and stream straight into the compressed artifact.
+          tar --exclude=.git -cf - v thirdparty/tcc | zstd -q -4 -T2 -c > "$artifact/v-msan.tar.zst"
+          cd "$artifact"
+          sha256sum v-msan.tar.zst > v-msan.tar.zst.sha256
       - name: Share the instrumented compiler
         uses: actions/upload-artifact@v7
         with:
@@ -620,11 +618,9 @@ jobs:
           artifact="$RUNNER_TEMP/v-msan"
           (
             cd "$artifact"
-            zstd -q -d --rm v.zst tcc.tar.zst
-            sha256sum --check tcc.tar.sha256
+            sha256sum --check v-msan.tar.zst.sha256
           )
-          bash .github/workflows/install_shared_v.sh "$artifact" v
-          tar -xf "$artifact/tcc.tar" -C thirdparty
+          zstd -q -dc "$artifact/v-msan.tar.zst" | tar -xf - -C "$GITHUB_WORKSPACE"
           echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
           for matcher in .github/problem-matchers/*.json; do
             echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"

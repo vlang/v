@@ -461,10 +461,10 @@ Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and 
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
-LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and checksums
+LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and a checksum
 for four compiler test shards and two example build shards.
-The producer compresses both payloads with Zstandard and stores them in the artifact.
-The shards decompress, verify and install the compiler and TCC while APT refreshes its indexes.
+The producer streams the compiler and TCC into one Zstandard archive. The shards verify its checksum
+and stream the archive directly into the checkout while APT refreshes its indexes.
 They prepare `vtest-self` or `vbuild-examples` while APT resolves and downloads dependencies.
 APT waits for tool preparation before installing packages. The test commands then select their
 files with the installed dependencies available.

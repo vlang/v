@@ -1537,20 +1537,16 @@ def check_msan_compiler(workflow):
     require(field(producer, "name", 10) == "&msan_compiler_artifact v-msan-linux-x64",
             "publish the MSan compiler under the path selector's discovery name")
     require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the same-run compiler")
-    package = 'tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc'
-    compress = "zstd -q -3 --rm v tcc.tar"
-    require(producer.index(build) < producer.index(package)
-            < producer.index("sha256sum v > v.sha256", producer.index(package))
-            < producer.index("sha256sum tcc.tar > tcc.tar.sha256") < producer.index(compress)
+    package = 'tar --exclude=.git -cf - v thirdparty/tcc | zstd -q -4 -T2 -c > "$artifact/v-msan.tar.zst"'
+    checksum = "sha256sum v-msan.tar.zst > v-msan.tar.zst.sha256"
+    require(producer.index(build) < producer.index(package) < producer.index(checksum)
             < producer.index("upload-artifact"),
-            "compress and publish the MSan compiler and bundled TCC with their original checksums")
+            "stream the MSan compiler and bundled TCC into one checksummed archive")
     require(field(producer, "compression-level", 10) == "0", "avoid compressing the MSan artifact twice")
-    decompress = "zstd -q -d --rm v.zst tcc.tar.zst"
-    install = 'bash .github/workflows/install_shared_v.sh "$artifact" v'
-    unpack = 'tar -xf "$artifact/tcc.tar" -C thirdparty'
+    verify = "sha256sum --check v-msan.tar.zst.sha256"
+    unpack = 'zstd -q -dc "$artifact/v-msan.tar.zst" | tar -xf - -C "$GITHUB_WORKSPACE"'
     register_path = 'echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"'
-    require(consumers.index("download-artifact") < consumers.index(decompress)
-            < consumers.index("sha256sum --check tcc.tar.sha256") < consumers.index(install)
+    require(consumers.index("download-artifact") < consumers.index(verify)
             < consumers.index(unpack) < consumers.index(register_path)
             < consumers.index(dependency) < min(consumers.index(tests), consumers.index(examples)),
             "install the verified compiler and TCC before using V")
