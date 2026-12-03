@@ -53,7 +53,7 @@ runs:
         apt_status=0
         # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
         bash .github/workflows/disable_azure_mirror.sh --skip-microsoft-prod &&
-          bash .github/workflows/refresh_apt_package_lists.sh -o Acquire::Languages=none || apt_status=$?
+          bash .github/workflows/refresh_apt_package_lists.sh --try-regional -o Acquire::Languages=none || apt_status=$?
         valgrind_package=
         if [ -n "$tool_pid" ] && ! wait "$tool_pid"; then
           if [ "$PLAN_VALGRIND" = true ]; then

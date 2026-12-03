@@ -32,23 +32,6 @@ move_regional_mirror_last() {
     }
 }
 
-if [ "${1:-}" = --try-regional-download ]; then
-    shift
-    # Retry with the same package lists, changing only the mirror order.
-    if [ -n "$regional" ] && awk -v url="$regional" '
-        $1 == url && $0 !~ /[[:space:]]priority:99([[:space:]]|$)/ { preferred = 1 }
-        $1 != url && $1 ~ /^https?:\/\// { alternate = 1 }
-        END { exit !(preferred && alternate) }
-    ' "$mirrors"; then
-        status=0
-        timeout --kill-after=5s 60s "$@" || status=$?
-        if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-            move_regional_mirror_last || echo 'APT mirror order could not be updated' >&2
-        fi
-    fi
-    exit 0
-fi
-
 sources=()
 for source in "$apt_root/apt-mirrors.txt" "$apt_root/sources.list" \
     "$apt_root"/sources.list.d/*.list "$apt_root"/sources.list.d/*.sources; do
@@ -62,6 +45,33 @@ has_source_host() {
         END { exit !found }
     ' "${sources[@]}"
 }
+
+mode="${1:-}"
+if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ]; then
+    shift
+    if [ "$mode" = --try-regional-update ] &&
+       ! has_source_host 'mirror[+]file:/+etc/apt/apt-mirrors[.]txt([[:space:]]|$)'; then
+        exec "$@"
+    fi
+    status=0
+    # Give the regional mirror a limited attempt when another mirror is available.
+    if [ -n "$regional" ] && awk -v url="$regional" '
+        $1 == url && $0 !~ /[[:space:]]priority:99([[:space:]]|$)/ { preferred = 1 }
+        $1 != url && $1 ~ /^https?:\/\// { alternate = 1 }
+        END { exit !(preferred && alternate) }
+    ' "$mirrors"; then
+        timeout --kill-after=5s 60s "$@" || status=$?
+        if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            move_regional_mirror_last || echo 'APT mirror order could not be updated' >&2
+        fi
+    elif [ "$mode" = --try-regional-update ]; then
+        exec "$@"
+    fi
+    if [ "$mode" = --try-regional-update ]; then
+        exit "$status"
+    fi
+    exit 0
+fi
 
 resolves() {
     local status

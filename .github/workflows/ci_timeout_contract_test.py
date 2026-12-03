@@ -770,7 +770,7 @@ esac
         compiler.chmod(0o755)
         refresh = workflows / "refresh_apt_package_lists.sh"
         refresh.write_text('''set -eu
-test "$*" = "-o Acquire::Languages=none"
+test "$*" = "--try-regional -o Acquire::Languages=none"
 touch refresh-started
 for _ in {1..300}; do
   [ -f planner-overlapped ] && exit "${REFRESH_STATUS:-0}"

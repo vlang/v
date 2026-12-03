@@ -18,16 +18,33 @@ cat >"$work/bin/sleep" <<'MOCK'
 #!/bin/bash
 printf '%s\n' "$*" >> "$V_CI_APT_ROOT/sleeps"
 MOCK
+cat >"$work/bin/timeout" <<'MOCK'
+#!/bin/bash
+set -eu
+case "$1 $2" in
+    '--kill-after=5s 60s') printf 'regional timeout\n' >> "$V_CI_APT_ROOT/timeouts" ;;
+    '--kill-after=1s 5s') ;;
+    *) exit 99 ;;
+esac
+shift 2
+exec "$@"
+MOCK
 cat >"$work/bin/apt-get" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
 expected='update -q'
-if [ "$V_CI_TEST_MODE" = recover ]; then
+if [ "$V_CI_TEST_MODE" = recover ] || [ "$V_CI_TEST_MODE" = regional ]; then
     expected+=' -o Acquire::Languages=none'
 fi
 [ "$*" = "$expected" ]
 printf 'attempt\n' >> "$V_CI_APT_ROOT/attempts"
-if [ "$V_CI_TEST_MODE" = success ]; then exit 0; fi
+case "$V_CI_TEST_MODE" in
+    success|regional-no-alternate|regional-direct) exit 0 ;;
+esac
+if [ "$V_CI_TEST_MODE" = regional ]; then
+    if grep -q 'priority:99' "$V_CI_APT_ROOT/apt-mirrors.txt"; then exit 0; fi
+    exit 124
+fi
 if [ "$V_CI_TEST_MODE" = signature ]; then
     echo 'Err:2 https://archive.ubuntu.com/ubuntu noble InRelease'
     echo '  The following signatures were invalid'
@@ -59,23 +76,36 @@ exit 100
 MOCK
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
-for mode in success recover connect delayed failure signature unrelated; do
+for mode in success recover connect delayed failure signature unrelated regional regional-no-alternate regional-direct; do
     export V_CI_TEST_MODE="$mode" V_CI_APT_ROOT="$work/$mode"
     mkdir -p "$V_CI_APT_ROOT"
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main' > "$V_CI_APT_ROOT/sources.list"
-    cp "$V_CI_APT_ROOT/sources.list" "$work/original"
     touch "$V_CI_APT_ROOT/sleeps"
+    touch "$V_CI_APT_ROOT/timeouts"
     options=()
-    if [ "$mode" = recover ]; then
-        options=(-o Acquire::Languages=none)
+    case "$mode" in
+        recover) options=(-o Acquire::Languages=none) ;;
+        regional) options=(--try-regional -o Acquire::Languages=none) ;;
+        regional-no-alternate|regional-direct|signature) options=(--try-regional) ;;
+    esac
+    if [ "${options[0]:-}" = --try-regional ]; then
+        printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:1' \
+            > "$V_CI_APT_ROOT/apt-mirrors.txt"
+        if [ "$mode" != regional-no-alternate ]; then
+            printf '%s\n' 'https://archive.ubuntu.com/ubuntu/ priority:2' >> "$V_CI_APT_ROOT/apt-mirrors.txt"
+        fi
+        if [ "$mode" != regional-direct ]; then
+            printf '%s\n' 'deb mirror+file:/etc/apt/apt-mirrors.txt noble main' > "$V_CI_APT_ROOT/sources.list"
+        fi
     fi
+    cp "$V_CI_APT_ROOT/sources.list" "$work/original"
     status=0
     bash "$script_dir/refresh_apt_package_lists.sh" "${options[@]}" >"$work/$mode.log" 2>&1 || status=$?
     expected_status=0
     expected_attempts=3
     case "$mode" in
-        success) expected_attempts=1 ;;
-        recover|connect) expected_attempts=2 ;;
+        success|regional-no-alternate|regional-direct) expected_attempts=1 ;;
+        recover|connect|regional) expected_attempts=2 ;;
         failure|signature|unrelated) expected_status=1 ;;
     esac
     test "$status" -eq "$expected_status"
@@ -86,7 +116,7 @@ for mode in success recover connect delayed failure signature unrelated; do
         signature|unrelated) printf '10\n20\n' ;;
     esac > "$work/expected-sleeps"
     cmp "$work/expected-sleeps" "$V_CI_APT_ROOT/sleeps"
-    if [ "$mode" = recover ]; then
+    if [ "$mode" = recover ] || [ "$mode" = regional ]; then
         test "$(grep -Fxc 'sudo apt-get update -q -o Acquire::Languages=none' "$V_CI_APT_ROOT/sudo")" -eq "$expected_attempts"
     else
         grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
@@ -99,5 +129,21 @@ for mode in success recover connect delayed failure signature unrelated; do
     else
         cmp "$work/original" "$V_CI_APT_ROOT/sources.list"
     fi
+    case "$mode" in
+        regional)
+            grep -Fxq 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:99' \
+                "$V_CI_APT_ROOT/apt-mirrors.txt"
+            test "$(wc -l < "$V_CI_APT_ROOT/timeouts")" -eq 1
+            ;;
+        regional-no-alternate|regional-direct|signature)
+            grep -Fxq 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:1' \
+                "$V_CI_APT_ROOT/apt-mirrors.txt"
+            if [ "$mode" = signature ]; then
+                test "$(wc -l < "$V_CI_APT_ROOT/timeouts")" -eq 1
+            else
+                test ! -s "$V_CI_APT_ROOT/timeouts"
+            fi
+            ;;
+    esac
     echo "$mode passed"
 done

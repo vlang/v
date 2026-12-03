@@ -422,9 +422,9 @@ MemorySanitizer caches downloads by architecture, the requested packages, and th
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job
 verifies the checksums of the archives in the current plan, discards other restored packages, and
-lets APT download any missing packages. When a regional mirror is preferred, APT gets one minute
-to download the missing archives. On timeout, the job moves that mirror to the end of the list
-before retrying the install.
+lets APT download any missing packages. When a regional mirror is preferred and an alternate is
+available, APT gets one minute for the first index refresh and for package prefetch. On timeout,
+the job moves the regional mirror to the end of the list before retrying.
 The library-test shards also install the native library build tools.
 
 In CI master portability, Linux sanitizer jobs start alongside VC validation once the shared
