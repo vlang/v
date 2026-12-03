@@ -30,13 +30,13 @@ cd "$build_dir/freetype-$version"
 # Run configure probes without MSan, and keep optional uninstrumented libraries
 # out of this private build. The canvas fixtures use uncompressed TrueType data.
 cc=${CC:-clang}
-CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
+CC="$cc" CFLAGS='-O0 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --disable-static --with-zlib=no --with-bzip2=no \
   --with-png=no --with-harfbuzz=no --with-brotli=no
 # FreeType's generated CFLAGS contain required configuration defines and -c;
 # select instrumentation through CC to preserve those flags.
 MAKEFLAGS="${MAKEFLAGS:--j2}" make install \
-  CC="$cc -fsanitize=memory -fno-inline-functions" LDFLAGS='-fsanitize=memory'
+  CC="$cc -fsanitize=memory" LDFLAGS='-fsanitize=memory'
 
 sed -i '/^Libs:/s|$| -Wl,-rpath,${libdir}|' "$prefix/lib/pkgconfig/freetype2.pc"
 nm -D "$prefix/lib/libfreetype.so" > "$build_dir/freetype-symbols.txt"
