@@ -482,32 +482,52 @@ def check_sanitizer_shards(workflow):
     require("sha256sum .github/workflows/build_msan_libraries.mk .github/workflows/prepare_msan_libraries.sh" in identify
             and lane.index(identify) < lane.index(restore), "fingerprint the common build and cache helpers")
     check_msan_library_fingerprints(identify)
-    libpq_source = script_step(lane, 'recipe=$(sha256sum .github/workflows/build_msan_libpq.sh)')
-    require(field(libpq_source, "if", 8)
-            == "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key != '' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
-            and field(libpq_source, "id", 8) == "msan_libpq_source",
-            "inspect the libpq recipe on a partial library cache hit")
+    plan = command_step(lane, "bash .github/workflows/prepare_msan_libraries.sh --plan")
+    require(field(plan, "if", 8) == msan_condition and field(plan, "id", 8) == "msan_library_plan",
+            "validate the library artifacts on every cache result before picking source archives")
     sources = next(step for step in steps if step.startswith("name: Cache MemorySanitizer library source archives\n"))
     require(field(sources, "if", 8)
-            == "${{ matrix.name == 'memory-clang' && (steps.msan_libraries.outputs.cache-matched-key == '' || steps.msan_libpq_source.outputs.needed == 'true') }}"
+            == "${{ steps.msan_library_plan.outputs.libpq == 'true' }}"
             and field(sources, "uses", 8) == "actions/cache@v6" and field(sources, "id", 8) == "msan_sources",
-            "restore source archives on a full miss or when libpq needs its source on a partial hit")
+            "restore grouped source archives when libpq needs a rebuild")
     require("s/^checksum=//p" in identify
             and field(sources, "key", 10) == "msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}"
             and field(sources, "restore-keys", 10) == "msan-source-archives-v1-",
             "source archives can be shared across instrumented library toolchains")
-    require(field(sources, "path", 10) == "${{ runner.temp }}/msan-source-archives"
-            and field(build_libraries, "MSAN_SOURCE_CACHE", 10)
-            == "${{ steps.msan_sources.conclusion == 'success' && format('{0}/msan-source-archives', runner.temp) || '' }}",
-            "use the source cache directory only when restoring it")
+    require(field(sources, "path", 10) == "${{ runner.temp }}/msan-source-archives",
+            "preserve the grouped source cache path")
+    for name, label in (("sqlite", "SQLite"), ("freetype", "FreeType")):
+        step = next(step for step in steps
+                    if step.startswith(f"name: Cache MemorySanitizer {label} source archive\n"))
+        needs_cache = ("${{ steps.msan_library_plan.outputs.libpq != 'true' && "
+                       f"steps.msan_library_plan.outputs.{name} == 'true'" " }}")
+        pin = "${{ steps.msan_toolchain.outputs." + f"{name}-source-pin" + " }}"
+        require(field(step, "if", 8) == needs_cache
+                and field(step, "id", 8) == f"msan_{name}_sources"
+                and field(step, "uses", 8) == "actions/cache@v6"
+                and field(step, "path", 10) == "${{ runner.temp }}/msan-source-archives/" + name
+                and field(step, "key", 10) == f"msan-{name}-source-archive-v1-{pin}"
+                and "restore-keys:" not in step
+                and lane.index(plan) < lane.index(step) < lane.index(build_libraries),
+                f"restore the pinned {label} archive when it is needed independently of libpq")
+    sources_available = " || ".join(
+        f"steps.{step_id}.conclusion == 'success'"
+        for step_id in ("msan_sources", "msan_sqlite_sources", "msan_freetype_sources")
+    )
+    require(field(build_libraries, "MSAN_SOURCE_CACHE", 10)
+            == "${{ (" + sources_available + ") && format('{0}/msan-source-archives', runner.temp) || '' }}",
+            "enable the source cache when any applicable source cache step succeeds")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths", "save the newly built MSan libraries")
-    require(field(build_libraries, "if", 8) == msan_condition and field(build_libraries, "CC", 10) == "clang",
-            "validate instrumented libraries on both exact cache hits and misses")
+    need_build = " || ".join(
+        f"steps.msan_library_plan.outputs.{name} == 'true'" for name in ("libpq", "sqlite", "freetype")
+    )
+    require(field(build_libraries, "if", 8) == "${{ " + need_build + " }}"
+            and field(build_libraries, "CC", 10) == "clang", "build only when the library plan needs a rebuild")
     makefile = ".github/workflows/build_msan_libraries.mk"
     require(field(build_libraries, "run", 8) == "bash .github/workflows/prepare_msan_libraries.sh",
             "prepare only the instrumented libraries that need rebuilding")
-    require(lane.index(restore) < lane.index(libpq_source) < lane.index(sources) < lane.index(build_libraries) < lane.index(select)
+    require(lane.index(restore) < lane.index(plan) < lane.index(sources) < lane.index(build_libraries) < lane.index(select)
             < lane.index(save) < lane.index(msan_tests), "restore or build the verified libraries before testing")
     native_restore = next(step for step in steps if step.startswith("name: Restore native C objects for MemorySanitizer tests\n"))
     native_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer tests\n"))
@@ -754,6 +774,11 @@ def check_msan_library_fingerprints(step):
 
         packages = ["libc6:amd64=1", "libc6-dev:amd64=1", "libssl-dev:amd64=3"]
         baseline = fingerprints(packages)
+        for library in ("sqlite", "freetype"):
+            recipe = (ROOT / f".github/workflows/build_msan_{library}.sh").read_text()
+            pin = re.search(r"^checksum=([a-f0-9]{64})$", recipe, re.M)
+            require(pin is not None and baseline.get(f"{library}-source-pin") == pin[1],
+                    f"key the {library} source archive by its pinned checksum")
         recipes = subprocess.check_output(["sha256sum", ".github/workflows/build_msan_libraries.mk",
                                            ".github/workflows/prepare_msan_libraries.sh"], cwd=ROOT, text=True)
         original_input = "\n".join([directory, "ubuntu24", "current", "clang version 18",
@@ -773,10 +798,8 @@ def check_msan_library_fingerprints(step):
                     "both caches cover the runner, install path and glibc build inputs")
 
 
-def check_msan_library_reuse(workflow):
+def check_msan_library_reuse():
     script = ROOT / ".github/workflows/prepare_msan_libraries.sh"
-    source_step = script_step(job(workflow, "sanitize-linux"), 'recipe=$(sha256sum .github/workflows/build_msan_libpq.sh)')
-    source_check = textwrap.dedent(source_step.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory(prefix="msan libraries ") as temp:
         root = Path(temp)
         workflows = root / ".github/workflows"
@@ -812,30 +835,37 @@ done
             require((root / "built").read_text().splitlines() == expected,
                     f"expected instrumented library builds: {expected}")
 
-        def check_libpq_source(needed):
+        def check_plan(*libraries):
             output = root / "output"
             output.write_text("")
-            run = subprocess.run(["bash", "-e", "-c", source_check], cwd=root,
+            (root / "built").write_text("")
+            run = subprocess.run(["bash", str(script), "--plan"], cwd=root,
                                  env=dict(env, GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
-            require(run.returncode == 0, f"MSan libpq recipe check failed: {run.stderr}")
-            require(output.read_text() == ("needed=true\n" if needed else ""),
-                    "only a missing or outdated libpq recipe needs its source archive")
+            require(run.returncode == 0, f"MSan library planning failed: {run.stderr}")
+            require(output.read_text().splitlines() == [f"{library}=true" for library in libraries]
+                    and not (root / "built").read_text(), "plan only the libraries that need a rebuild")
 
-        check_libpq_source(True)
+        check_plan("sqlite", "libpq", "freetype")
         prepare(["sqlite libpq freetype"])
-        check_libpq_source(False)
+        check_plan()
         prepare([])
         (workflows / "build_msan_sqlite.sh").write_text("changed recipe\n")
-        check_libpq_source(False)
-        (root / "v-msan-sqlite/old-file").touch()
+        marker = root / "v-msan-sqlite/old-file"
+        marker.touch()
+        check_plan("sqlite")
+        require(marker.exists(), "planning leaves cached libraries in place")
         prepare(["sqlite"])
-        require(not (root / "v-msan-sqlite/old-file").exists(), "discard stale files before rebuilding")
+        require(not marker.exists(), "discard stale files before rebuilding")
         (root / "v-msan-freetype/lib/libfreetype.so").write_text("uninstrumented fixture\n")
+        check_plan("freetype")
         prepare(["freetype"])
         (workflows / "build_msan_libpq.sh").write_text("changed recipe\n")
-        check_libpq_source(True)
+        check_plan("libpq")
         prepare(["libpq"])
-        check_libpq_source(False)
+        (root / "v-msan-libpq/lib/libpq.so").unlink()
+        check_plan("libpq")
+        prepare(["libpq"])
+        check_plan()
         prepare([])
 
 
@@ -1119,7 +1149,7 @@ if __name__ == "__main__":
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
     check_msan_apt_cache()
-    check_msan_library_reuse(sanitized)
+    check_msan_library_reuse()
     check_msan_native_objects()
     check_msan_example_filters()
     check_msan_compiler(sanitized)

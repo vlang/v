@@ -460,9 +460,9 @@ Clang version, library package fingerprint and absolute install paths match. The
 object cache also includes Valgrind and its detached glibc debug symbols. Both caches include
 the glibc runtime and development package versions.
 The job checks each cached library's build recipe and instrumentation. GNU Make rebuilds missing
-or changed libraries with one shared four-worker limit. The job restores source archives on a
-full library cache miss or when a partial cache hit lacks the current libpq recipe. Builders verify
-the pinned checksums before unpacking.
+or changed libraries with one shared four-worker limit. A libpq rebuild uses the grouped source
+cache. SQLite and FreeType rebuilds can restore their individual source archives when libpq is
+already available. Builders verify the pinned checksums before unpacking.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds
 limit inlining to reduce compile time. The libpq build generates catalog and error-code headers,
 then builds the client support archives alongside libpq's own objects under the shared worker

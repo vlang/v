@@ -189,6 +189,8 @@ jobs:
             echo "fingerprint=$fingerprint"
             echo "library-fingerprint=$library_fingerprint"
             echo "source-pins=${source_pins%% *}"
+            echo "sqlite-source-pin=$(sed -n 's/^checksum=//p' .github/workflows/build_msan_sqlite.sh)"
+            echo "freetype-source-pin=$(sed -n 's/^checksum=//p' .github/workflows/build_msan_freetype.sh)"
           } >> "$GITHUB_OUTPUT"
       - name: Restore instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
@@ -202,19 +204,14 @@ jobs:
             ${{ runner.temp }}/v-msan-freetype
           key: &msan_library_key msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-${{ hashFiles('.github/workflows/build_msan_*.sh') }}
           restore-keys: msan-libs-v2-${{ runner.arch }}-${{ steps.msan_toolchain.outputs.library-fingerprint }}-
-      - name: Check libpq recipe on a partial library cache hit
-        if: ${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-matched-key != '' && steps.msan_libraries.outputs.cache-hit != 'true' }}
-        id: msan_libpq_source
+      - name: Check cached instrumented MemorySanitizer libraries
+        if: ${{ matrix.name == 'memory-clang' }}
+        id: msan_library_plan
         shell: bash
-        run: |
-          recipe=$(sha256sum .github/workflows/build_msan_libpq.sh)
-          cached_recipe=$(cat "$RUNNER_TEMP/v-msan-libpq/.recipe.sha256" 2>/dev/null || true)
-          if [ "$cached_recipe" != "${recipe%% *}" ]; then
-            echo 'needed=true' >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/workflows/prepare_msan_libraries.sh --plan
       - name: Cache MemorySanitizer library source archives
-        # The grouped cache is worth restoring for libpq's large archive.
-        if: ${{ matrix.name == 'memory-clang' && (steps.msan_libraries.outputs.cache-matched-key == '' || steps.msan_libpq_source.outputs.needed == 'true') }}
+        # Keep reusing the grouped cache when libpq's large archive is needed.
+        if: ${{ steps.msan_library_plan.outputs.libpq == 'true' }}
         id: msan_sources
         continue-on-error: true
         uses: actions/cache@v6
@@ -222,12 +219,28 @@ jobs:
           path: ${{ runner.temp }}/msan-source-archives
           key: msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}
           restore-keys: msan-source-archives-v1-
+      - name: Cache MemorySanitizer SQLite source archive
+        if: ${{ steps.msan_library_plan.outputs.libpq != 'true' && steps.msan_library_plan.outputs.sqlite == 'true' }}
+        id: msan_sqlite_sources
+        continue-on-error: true
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/msan-source-archives/sqlite
+          key: msan-sqlite-source-archive-v1-${{ steps.msan_toolchain.outputs.sqlite-source-pin }}
+      - name: Cache MemorySanitizer FreeType source archive
+        if: ${{ steps.msan_library_plan.outputs.libpq != 'true' && steps.msan_library_plan.outputs.freetype == 'true' }}
+        id: msan_freetype_sources
+        continue-on-error: true
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/msan-source-archives/freetype
+          key: msan-freetype-source-archive-v1-${{ steps.msan_toolchain.outputs.freetype-source-pin }}
       - name: Prepare instrumented MemorySanitizer libraries
-        if: ${{ matrix.name == 'memory-clang' }}
+        if: ${{ steps.msan_library_plan.outputs.libpq == 'true' || steps.msan_library_plan.outputs.sqlite == 'true' || steps.msan_library_plan.outputs.freetype == 'true' }}
         shell: bash
         env:
           CC: clang
-          MSAN_SOURCE_CACHE: ${{ steps.msan_sources.conclusion == 'success' && format('{0}/msan-source-archives', runner.temp) || '' }}
+          MSAN_SOURCE_CACHE: ${{ (steps.msan_sources.conclusion == 'success' || steps.msan_sqlite_sources.conclusion == 'success' || steps.msan_freetype_sources.conclusion == 'success') && format('{0}/msan-source-archives', runner.temp) || '' }}
         run: bash .github/workflows/prepare_msan_libraries.sh
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
