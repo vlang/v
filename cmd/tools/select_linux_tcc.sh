@@ -167,13 +167,17 @@ origin_branch_sha() {
 	printf '%s\n' "$refs"
 }
 
-clone_branch() {
+clone_branch() (
 	local branch="$1"
-	rm -rf "$tcc_dir"
+	local staged
+	staged=$(mktemp -d "${tcc_dir}.XXXXXX") || return
+	trap 'rm -rf -- "$staged"' EXIT
 	# Limit the initial transfer to this platform's history. Retain the usual refspec for later fetches.
-	run_git clone --filter=blob:none --quiet --single-branch --branch "$branch" "$tcc_repo" "$tcc_dir" &&
-		run_git -C "$tcc_dir" config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-}
+	run_git clone --filter=blob:none --quiet --single-branch --branch "$branch" "$tcc_repo" "$staged" &&
+		run_git -C "$staged" config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' &&
+		rm -rf -- "$tcc_dir" &&
+		mv -- "$staged" "$tcc_dir"
+)
 
 use_system_compiler_or_fail() {
 	local failed_branch="$1"
@@ -334,12 +338,19 @@ keep_unchanged_bundle() {
 }
 
 fresh_bundle() {
-	if ! remote_has_branch "$expected_branch"; then
+	local clone_log="$probe_dir/clone.log"
+	if clone_branch "$expected_branch" 2> "$clone_log"; then
+		cat "$clone_log" >&2
+	else
+		local clone_status=$?
+		if remote_has_branch "$expected_branch"; then
+			cat "$clone_log" >&2
+			return "$clone_status"
+		fi
 		echo "Pre-built TCC not available for ${expected_branch} at ${tcc_repo}." >&2
 		use_system_compiler_or_fail "$expected_branch" 'unavailable'
 		return
 	fi
-	clone_branch "$expected_branch"
 	local head_sha
 	head_sha="$(run_git -C "$tcc_dir" rev-parse HEAD)"
 	if probe_bundle; then
