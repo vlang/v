@@ -487,17 +487,68 @@ jobs:
     env:
       VFLAGS: &msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer
       VJOBS: '2'
+      MSAN_BOOTSTRAP_ARGS: '-j4 local=1 CC=clang BOOTSTRAP_CACHE_WARMUP=0'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Fetch and identify the MemorySanitizer bootstrap inputs
+        id: msan_bootstrap_inputs
+        shell: bash
+        run: |
+          VFLAGS= make -j4 CC=clang latest_vc latest_tcc
+          sources=$(git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib \
+            .github/actions/setup-v .github/problem-matchers .github/workflows/prepare_v.sh)
+          vc=$(git -C vc rev-parse HEAD)
+          tcc=$(git -C thirdparty/tcc rev-parse HEAD)
+          clang_version=$(clang --version)
+          packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
+          fingerprint=$(
+            printf '%s\n' "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "${ImageOS:-}" "${ImageVersion:-}" \
+              "$MSAN_BOOTSTRAP_ARGS" "$sources" "$vc" "$tcc" "$clang_version" "$packages" | sha256sum
+          )
+          echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
+      - name: Restore the MemorySanitizer bootstrap compiler
+        id: msan_bootstrap_cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        env: *msan_cache_download_env
+        with:
+          path: &msan_bootstrap_path ${{ runner.temp }}/v-msan-bootstrap
+          key: &msan_bootstrap_key msan-bootstrap-v1-${{ runner.arch }}-${{ steps.msan_bootstrap_inputs.outputs.fingerprint }}
+      - name: Verify the cached MemorySanitizer bootstrap compiler
+        if: steps.msan_bootstrap_cache.outputs.cache-hit == 'true'
+        id: msan_bootstrap
+        shell: bash
+        run: |
+          if bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/v-msan-bootstrap" v && ./v version; then
+            for matcher in .github/problem-matchers/*.json; do
+              echo "::add-matcher::$GITHUB_WORKSPACE/$matcher"
+            done
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -f v
+            echo 'Rebuilding the unusable cached bootstrap compiler'
+          fi
       - uses: ./.github/actions/setup-v
+        if: steps.msan_bootstrap.outputs.ready != 'true'
         with:
           # The second bootstrap compiler builds the instrumented one directly.
           use-prebuilt: 'false'
           bootstrap-fallback: 'true'
-          make-args: '-j4 CC=clang BOOTSTRAP_CACHE_WARMUP=0'
+          make-args: ${{ env.MSAN_BOOTSTRAP_ARGS }}
           symlink: false
+      - name: Stage the MemorySanitizer bootstrap compiler for caching
+        if: steps.msan_bootstrap_cache.outputs.cache-hit != 'true'
+        id: msan_bootstrap_stage
+        continue-on-error: true
+        shell: bash
+        run: |
+          directory="$RUNNER_TEMP/v-msan-bootstrap"
+          mkdir -p "$directory"
+          cp v "$directory/v"
+          cd "$directory"
+          sha256sum v > v.sha256
       - name: Build V with MemorySanitizer
         env:
           VJOBS: '4'
@@ -523,6 +574,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+      - name: Save the verified MemorySanitizer bootstrap compiler
+        if: steps.msan_bootstrap_stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: *msan_bootstrap_path
+          key: *msan_bootstrap_key
 
   test-memory-compiler:
     if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'other-sanitizers'

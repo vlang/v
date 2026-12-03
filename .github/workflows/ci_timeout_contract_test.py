@@ -1385,6 +1385,57 @@ def check_test_compilers():
         require(os.access(runner / "v-test-compilers/shared-v3", os.X_OK), "the test compilers must be executable")
 
 
+def check_msan_bootstrap_cache(producer):
+    prepare = script_step(producer, "VFLAGS= make -j4 CC=clang latest_vc latest_tcc")
+    verify = script_step(
+        producer,
+        'if bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/v-msan-bootstrap" v && ./v version; then',
+    )
+    restore, save = (next(step for step in re.split(r"^      - ", producer, flags=re.M)[1:]
+                          if f"uses: actions/cache/{action}@v6" in step)
+                     for action in ("restore", "save"))
+    require("git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib" in prepare
+            and "git -C vc rev-parse HEAD" in prepare and "git -C thirdparty/tcc rev-parse HEAD" in prepare
+            and "clang --version" in prepare and "dpkg-query -W" in prepare,
+            "fingerprint the exact sources and runner toolchain")
+    require("steps.msan_bootstrap_inputs.outputs.fingerprint" in field(restore, "key", 10)
+            and "restore-keys:" not in restore
+            and field(save, "key", 10) == "*msan_bootstrap_key",
+            "restore only an exact bootstrap cache")
+    require(field(verify, "if", 8) == "steps.msan_bootstrap_cache.outputs.cache-hit == 'true'"
+            and "if: steps.msan_bootstrap.outputs.ready != 'true'" in producer,
+            "fall back to the local bootstrap after a cache miss or validation failure")
+    require(field(save, "if", 8) == "steps.msan_bootstrap_stage.outcome == 'success'"
+            and producer.index(prepare) < producer.index(restore) < producer.index(verify)
+            < producer.index("uses: ./.github/actions/setup-v") < producer.index("sha256sum v > v.sha256")
+            < producer.index("name: Build V with MemorySanitizer") < producer.index(save),
+            "stage the bootstrap compiler and save it only after it builds the instrumented compiler")
+
+    command = textwrap.dedent(verify.split("        run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan bootstrap ") as directory:
+        root = Path(directory)
+        files = root / ".github/workflows"
+        files.mkdir(parents=True)
+        installer = "install_shared_v.sh"
+        (files / installer).write_bytes((ROOT / ".github/workflows" / installer).read_bytes())
+        cache = root / "v-msan-bootstrap"
+        cache.mkdir()
+        output = root / "output"
+        env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_WORKSPACE=directory, GITHUB_OUTPUT=str(output))
+        for binary, status, ready in ((b"#!/bin/sh\nexit 0\n", True, True),
+                                      (b"#!/bin/sh\nexit 1\n", True, False),
+                                      (b"corrupted binary", False, False)):
+            output.write_text("")
+            (cache / "v").write_bytes(binary)
+            digest = hashlib.sha256(binary if status else b"before corruption").hexdigest()
+            (cache / "v.sha256").write_text(f"{digest}  v\n")
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=root, env=env,
+                           capture_output=True, check=True)
+            require((root / "v").is_file() == ready
+                    and output.read_text() == ("ready=true\n" if ready else ""),
+                    "accept only a bootable compiler with a matching checksum")
+
+
 def check_msan_compiler(workflow):
     require(field(workflow, "MSAN_CLANG_PACKAGES", 2) == "clang libclang-rt-18-dev",
             "install the Clang runtime explicitly when skipping APT recommendations")
@@ -1427,8 +1478,10 @@ def check_msan_compiler(workflow):
         require(field(lane, "runs-on", 4) == "ubuntu-24.04", "MSan compiler and tests need the same runner")
     require(field(producer, "use-prebuilt", 10) == "'false'"
             and field(producer, "bootstrap-fallback", 10) == "'true'"
-            and field(producer, "make-args", 10) == "'-j4 CC=clang BOOTSTRAP_CACHE_WARMUP=0'",
+            and field(producer, "make-args", 10) == "${{ env.MSAN_BOOTSTRAP_ARGS }}"
+            and field(producer, "MSAN_BOOTSTRAP_ARGS", 6) == "'-j4 local=1 CC=clang BOOTSTRAP_CACHE_WARMUP=0'",
             "use Clang to bootstrap the compiler that builds the instrumented one")
+    check_msan_bootstrap_cache(producer)
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],
             "MSan needs all compiler and example shards")
@@ -1486,7 +1539,8 @@ def check_msan_compiler(workflow):
     require(field(consumers, "name", 10) == "*msan_compiler_artifact", "download the same-run compiler")
     package = 'tar --exclude=.git -C thirdparty -cf "$RUNNER_TEMP/v-msan/tcc.tar" tcc'
     compress = "zstd -q -3 --rm v tcc.tar"
-    require(producer.index(build) < producer.index(package) < producer.index("sha256sum v > v.sha256")
+    require(producer.index(build) < producer.index(package)
+            < producer.index("sha256sum v > v.sha256", producer.index(package))
             < producer.index("sha256sum tcc.tar > tcc.tar.sha256") < producer.index(compress)
             < producer.index("upload-artifact"),
             "compress and publish the MSan compiler and bundled TCC with their original checksums")

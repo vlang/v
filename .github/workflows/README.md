@@ -454,9 +454,12 @@ The MemorySanitizer compiler suite in CI master portability selects paths using 
 ancestor, even while the rest of that portability run is pending. The path check runs on
 `ubuntu-slim` and uses the compiler artifact to find candidate runs, then checks that all six
 shards passed at that commit. When selected, Clang builds the C snapshot and the second
-bootstrap compiler builds instrumented V. Standalone Sanitized CI uses the
-same bootstrap. The other Linux sanitizers and VC validation start when the shared Linux compiler
-is ready. The Windows sanitizer checks wait for VC validation and their compiler.
+bootstrap compiler builds instrumented V. The producer can restore that bootstrap compiler when
+its V source, VC and TCC revisions, build options, and installed toolchain match. It verifies the
+cached binary before use and always builds the instrumented compiler from the current checkout.
+Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and VC validation start
+when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
+their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
 LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and checksums
 for four compiler test shards and two example build shards.
