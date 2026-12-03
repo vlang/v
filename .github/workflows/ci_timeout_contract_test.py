@@ -468,6 +468,7 @@ def check_sanitizer_shards(workflow):
             and field(libpq_sources, "id", 8) == "msan_libpq_sources"
             and field(libpq_sources, "uses", 8) == "actions/cache/restore@v6"
             and field(libpq_sources, "env", 8) == "*msan_cache_download_env"
+            and field(libpq_sources, "timeout-minutes", 8) == "1"
             and field(libpq_sources, "continue-on-error", 8) == "true"
             and field(libpq_sources, "path", 10)
             == "&msan_libpq_source_archive_path ${{ runner.temp }}/msan-source-archives/libpq"
@@ -487,6 +488,7 @@ def check_sanitizer_shards(workflow):
     require(field(sources, "path", 10) == "&msan_source_archive_path ${{ runner.temp }}/msan-source-archives",
             "preserve the grouped source cache path")
     require(field(sources, "env", 8) == "*msan_cache_download_env"
+            and field(sources, "timeout-minutes", 8) == "1"
             and field(sources, "continue-on-error", 8) == "true",
             "fall back to downloading source archives if the grouped cache restore times out")
     grouped_sources = next(step for step in steps
@@ -514,6 +516,7 @@ def check_sanitizer_shards(workflow):
                 and field(step, "background", 8) == "true"
                 and field(step, "uses", 8) == "actions/cache/restore@v6"
                 and field(step, "env", 8) == "*msan_cache_download_env"
+                and field(step, "timeout-minutes", 8) == "1"
                 and field(step, "continue-on-error", 8) == "true"
                 and field(step, "path", 10)
                 == f"&msan_{name}_source_archive_path " + "${{ runner.temp }}/msan-source-archives/" + name
@@ -1795,9 +1798,11 @@ def check_msan_bootstrap_cache(producer):
             "prepare VC metadata during checkout and fall back to looking up the exact revision")
     require(field(restore, "if", 8) == "steps.msan_bootstrap_inputs.outputs.fingerprint != ''"
             and "steps.msan_bootstrap_inputs.outputs.fingerprint" in field(restore, "key", 10)
+            and field(restore, "timeout-minutes", 8) == "1"
+            and field(restore, "continue-on-error", 8) == "true"
             and "restore-keys:" not in restore
             and field(save, "key", 10) == "*msan_bootstrap_key",
-            "restore only an exact bootstrap cache")
+            "give the exact bootstrap cache restore one minute before falling back to a build")
     require(field(verify, "if", 8) == "steps.msan_bootstrap_cache.outputs.cache-hit == 'true'"
             and field(checkout, "if", 8) == "steps.msan_bootstrap.outputs.ready != 'true'"
             and field(checkout, "id", 8) == "msan_bootstrap_vc"
@@ -1840,13 +1845,21 @@ def check_msan_bootstrap_cache(producer):
         cache.mkdir()
         output = root / "output"
         env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_WORKSPACE=directory, GITHUB_OUTPUT=str(output))
-        for binary, status, ready in ((b"#!/bin/sh\nexit 0\n", True, True),
-                                      (b"#!/bin/sh\nexit 1\n", True, False),
-                                      (b"corrupted binary", False, False)):
+        valid_binary = b"#!/bin/sh\nexit 0\n"
+        unbootable_binary = b"#!/bin/sh\nexit 1\n"
+        for binary, checksum_input, ready in (
+                (valid_binary, valid_binary, True),
+                (unbootable_binary, unbootable_binary, False),
+                (b"truncated binary", valid_binary, False),
+                (valid_binary, None, False)):
             output.write_text("")
             (cache / "v").write_bytes(binary)
-            digest = hashlib.sha256(binary if status else b"before corruption").hexdigest()
-            (cache / "v.sha256").write_text(f"{digest}  v\n")
+            checksum = cache / "v.sha256"
+            if checksum_input is None:
+                checksum.unlink(missing_ok=True)
+            else:
+                digest = hashlib.sha256(checksum_input).hexdigest()
+                checksum.write_text(f"{digest}  v\n")
             subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=root, env=env,
                            capture_output=True, check=True)
             require((root / "v").is_file() == ready

@@ -242,6 +242,7 @@ jobs:
           steps.msan_library_plan.outputs.sqlite != 'true' &&
           steps.msan_library_plan.outputs.freetype != 'true'
         id: msan_libpq_sources
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@v6
         env: *msan_cache_download_env
@@ -252,6 +253,7 @@ jobs:
         # Reuse the grouped cache for multiple libraries or a miss on the libpq-only cache.
         if: ${{ steps.msan_library_plan.outputs.libpq == 'true' && steps.msan_libpq_sources.outputs.cache-hit != 'true' }}
         id: msan_sources
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@v6
         env: *msan_cache_download_env
@@ -280,6 +282,7 @@ jobs:
         if: ${{ steps.msan_library_plan.outputs.sqlite == 'true' && steps.msan_grouped_sources.outputs.sqlite != 'true' }}
         id: msan_sqlite_sources
         background: true
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@v6
         env: *msan_cache_download_env
@@ -290,6 +293,7 @@ jobs:
         if: ${{ steps.msan_library_plan.outputs.freetype == 'true' && steps.msan_grouped_sources.outputs.freetype != 'true' }}
         id: msan_freetype_sources
         background: true
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@v6
         env: *msan_cache_download_env
@@ -667,6 +671,7 @@ jobs:
       - name: Restore the MemorySanitizer bootstrap compiler
         if: steps.msan_bootstrap_inputs.outputs.fingerprint != ''
         id: msan_bootstrap_cache
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@v6
         env: *msan_cache_download_env
