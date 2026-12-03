@@ -13,24 +13,48 @@ import unittest
 
 
 class MemorySanitizerSourceDownloadTests(unittest.TestCase):
-    def download(self, failures=0, corrupt=False, cached=None, library="freetype", stalled=False):
+    def download(self, failures=0, corrupt=False, cached=None, library="freetype", stalled=False,
+                 resume_behavior=None):
         urls = {
             "libpq": "https://ftp.postgresql.org/pub/source/",
             "sqlite": "https://www.sqlite.org/2026/",
             "freetype": "https://download.savannah.gnu.org/releases/freetype/",
         }
         payload = b"MemorySanitizer source archive fixture"
+        prefix_size = 12
         requests = []
         release = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                requests.append(self.path)
+                offset = self.headers.get("Range")
+                requests.append(offset)
                 if stalled:
                     release.wait(6)
                     return
                 if len(requests) <= failures:
                     self.close_connection = True
+                    return
+                if resume_behavior and len(requests) == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    prefix = payload[:prefix_size]
+                    self.wfile.write(b"!" + prefix[1:] if resume_behavior == "corrupt-prefix" else prefix)
+                    self.close_connection = True
+                    return
+                if offset and resume_behavior == "reject-range":
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(payload)}")
+                    self.end_headers()
+                    return
+                if offset and resume_behavior != "ignore-range":
+                    start = int(offset.removeprefix("bytes=").split("-")[0])
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                    self.send_header("Content-Length", str(len(payload) - start))
+                    self.end_headers()
+                    self.wfile.write(payload[start:])
                     return
                 self.send_response(200)
                 self.end_headers()
@@ -105,6 +129,20 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertEqual(len(requests), 1)
         self.assertIsNone(archived)
+
+    def test_interrupted_download_resumes(self):
+        result, requests, archived = self.download(library="libpq", resume_behavior="resume")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [None, "bytes=12-"])
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_unsuccessful_resume_restarts_the_download(self):
+        for behavior in ("ignore-range", "reject-range", "corrupt-prefix"):
+            with self.subTest(behavior=behavior):
+                result, requests, archived = self.download(resume_behavior=behavior)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(requests, [None, "bytes=12-", None])
+                self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
     def test_persistent_failure_is_reported(self):
         result, requests, archived = self.download(failures=10)

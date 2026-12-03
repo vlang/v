@@ -484,7 +484,8 @@ The job checks each cached library's build recipe and instrumentation. GNU Make 
 or changed libraries with one shared four-worker limit. A libpq rebuild uses the grouped source
 cache. SQLite and FreeType rebuilds can restore their individual source archives when libpq is
 already available. Builders verify the pinned checksums before unpacking.
-On a source cache miss, the download retries transient failures with a three-minute deadline.
+On a source cache miss, interrupted downloads resume when the server supports it. The full
+archive must match the pinned checksum, and all attempts share a three-minute deadline.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds disable
 optimization passes. The libpq build keeps PostgreSQL's
 per-target flags, including ARM CRC support, and generates the catalog, error-code, and
