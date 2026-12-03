@@ -421,15 +421,17 @@ test "$name" != "$FAILED_COMMAND"
         self.assertFalse(gate.should_run([], self.entries["linux_ci.yml"]))
 
     class FakeAPI:
-        def __init__(self, runs, marked):
+        def __init__(self, runs, marked, filtered=None):
             self.runs = runs
             self.marked = marked
+            self.filtered = filtered or {}
             self.paths = []
 
         def get(self, path):
             self.paths.append(path)
             if path.startswith("actions/workflows/"):
-                return {"workflow_runs": self.runs}
+                status = re.search(r"[?&]status=([^&]+)", path)[1]
+                return {"workflow_runs": self.runs if status == "completed" else self.filtered[status]}
             run_id = int(path.split("/")[2])
             names = [gate.TESTED_MARK] if run_id in self.marked else []
             return {"artifacts": [{"name": name, "expired": False} for name in names]}
@@ -462,6 +464,23 @@ test "$name" != "$FAILED_COMMAND"
         api = self.FakeAPI(runs, marked={10, 4, 3})
         ancestor = lambda commit, after: commit != "rewritten"
         self.assertIsNone(gate.tested_base(api, "after", 10, "master", ancestor))
+        self.assertEqual(len(api.paths), 1)
+
+    def test_base_looks_past_a_full_page_of_cancellations(self):
+        unmarked = {"id": 100, "head_sha": "c100", "conclusion": "success", "run_number": 100}
+        completed = [unmarked] + [
+            {"id": n, "head_sha": f"c{n}", "conclusion": "cancelled", "run_number": n}
+            for n in range(99, 100 - gate.MAX_RUNS, -1)
+        ]
+        filtered = {
+            "success": [unmarked, {"id": 8, "head_sha": "c8", "conclusion": "success", "run_number": 8}],
+            "failure": [{"id": 9, "head_sha": "c9", "conclusion": "failure", "run_number": 9}],
+        }
+        api = self.FakeAPI(completed, marked={8, 9}, filtered=filtered)
+        self.assertEqual(gate.tested_base(api, "after", 101, "portability", lambda c, a: True), "c9")
+        self.assertEqual(api.paths.count("actions/runs/100/artifacts?name=ci-tested-commit"), 1)
+        self.assertEqual(api.paths[-1], "actions/runs/9/artifacts?name=ci-tested-commit")
+        self.assertEqual(len(api.paths), 5)
 
     def test_failure_to_compute_diff_runs_all(self):
         self.assertTrue(all(gate.should_run(None, e) for e in self.entries.values()))

@@ -43,6 +43,8 @@ GitHub Actions' 50-unique-reusable-workflow limit. Original ordered path
 filters and lane assignments live in `ci_gate_filters/*.json`. Each lane selects
 changes since its last finished ancestor run that passed its bootstrap and VC
 gates, including changes from intervening pushes whose gates did not succeed.
+If the newest completed runs lack a usable baseline, the gate can look past a
+full page of cancellations by fetching successful and failed runs directly.
 An unavailable diff runs every suite in the lane.
 The gate validator rejects newly added direct-push suites that would bypass
 this dependency. The independent status reporter only reads workflow results
