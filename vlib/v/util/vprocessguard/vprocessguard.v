@@ -56,13 +56,24 @@ pub type AskFn = fn (list []Running) bool
 pub type KillFn = fn (pid int) bool
 
 // parse_options removes the guard flags from args. Both flags at once is an
-// error, so an automation that asks for both has to make up its mind.
+// error, so an automation that asks for both has to make up its mind. Scanning
+// stops at the first `--`: the delimiter and everything after it stays in
+// rest for the caller's own option parser, which treats them as positional
+// arguments rather than options.
 pub fn parse_options(args []string) !Parsed {
 	mut rest := []string{}
 	mut skip := false
 	mut kill := false
+	mut closed := false
 	for arg in args {
-		if arg == no_mcp_flag {
+		if closed {
+			rest << arg
+			continue
+		}
+		if arg == '--' {
+			closed = true
+			rest << arg
+		} else if arg == no_mcp_flag {
 			skip = true
 		} else if arg == kill_mcp_flag {
 			kill = true
@@ -108,6 +119,38 @@ pub fn managed_roots(extra []string) []string {
 	return roots
 }
 
+// normalize_managed_path lowercases a path for comparison. Both WMI executable
+// paths and V roots may use either separator, and a stored root may carry a
+// trailing one.
+fn normalize_managed_path(path string) string {
+	mut p := path.trim_space().replace('/', '\\').to_lower()
+	for p.len > 1 && p.ends_with('\\') {
+		p = p[..p.len - 1]
+	}
+	return p
+}
+
+// path_in_roots reports whether exe is one of roots or lies directly under one
+// of them. A bare prefix match is not enough: a managed root `...\tools` must
+// not select `...\tools-backup\editor.exe`, and an extra binary `...\app.exe`
+// must not select `...\app.exe-helper.exe`.
+pub fn path_in_roots(exe string, roots []string) bool {
+	norm_exe := normalize_managed_path(exe)
+	if norm_exe == '' {
+		return false
+	}
+	for root in roots {
+		norm_root := normalize_managed_path(root)
+		if norm_root == '' {
+			continue
+		}
+		if norm_exe == norm_root || norm_exe.starts_with(norm_root + '\\') {
+			return true
+		}
+	}
+	return false
+}
+
 // discover returns the running processes whose executable is under one of the
 // managed roots. A failed enumeration is reported on stderr and yields an
 // empty list: a failed look must never take the destructive branch.
@@ -117,7 +160,7 @@ pub fn discover(extra []string) []Running {
 	} $else {
 		roots := managed_roots(extra)
 		os.setenv('VPROCESSGUARD_ROOTS', roots.join(';'), true)
-		script := '$ErrorActionPreference = "Stop"; $sep = [char]124; $roots = @($env:VPROCESSGUARD_ROOTS -split ";"); Get-CimInstance Win32_Process | Where-Object { $exe = $_.ExecutablePath; if (-not $exe) { return $false }; $lower = $exe.ToLowerInvariant(); @($roots | Where-Object { $lower.StartsWith($_.ToLowerInvariant(), [System.StringComparison]::Ordinal) }).Count -gt 0 } | ForEach-Object { $_.ProcessId.ToString() + $sep + $_.Name + $sep + $_.ExecutablePath }'
+		script := '$ErrorActionPreference = "Stop"; $sep = [char]124; $roots = @($env:VPROCESSGUARD_ROOTS -split ";"); Get-CimInstance Win32_Process | Where-Object { $exe = $_.ExecutablePath; if (-not $exe) { return $false }; $lower = $exe.ToLowerInvariant(); @($roots | Where-Object { $r = $_.ToLowerInvariant().TrimEnd("\\", "/"); $lower -eq $r -or $lower.StartsWith($r + "\\", [System.StringComparison]::Ordinal) -or $lower.StartsWith($r + "/", [System.StringComparison]::Ordinal) }).Count -gt 0 } | ForEach-Object { $_.ProcessId.ToString() + $sep + $_.Name + $sep + $_.ExecutablePath }'
 		result := os.exec(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script])
 		if result.exit_code != 0 {
 			eprintln('v process guard: could not list running processes: ${result.output.trim_space()}')
@@ -139,7 +182,9 @@ pub fn discover(extra []string) []Running {
 				path: fields[2..].join('|')
 			}
 		}
-		return found
+		// Enforce the same boundary in V: only executables equal to or directly
+		// under a managed root are in scope, whatever the enumeration matched.
+		return found.filter(path_in_roots(it.path, roots))
 	}
 }
 

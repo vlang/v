@@ -106,3 +106,45 @@ fn test_managed_roots_include_env_root_and_vls_folder() {
 	assert roots.any(it.ends_with(os.join_path(os.home_dir(), '.vls', 'bin')))
 	assert roots.any(it.ends_with('app.exe'))
 }
+
+fn test_parse_options_stops_at_end_of_options_delimiter() {
+	parsed := parse_options(['clean', '--', '--kill-mcp'])!
+	assert !parsed.opts.auto_kill
+	assert !parsed.opts.skip_check
+	assert parsed.rest == ['clean', '--', '--kill-mcp']
+}
+
+fn test_parse_options_consumes_only_flags_before_delimiter() {
+	parsed := parse_options(['--kill-mcp', 'clean', '--', '--no-mcp'])!
+	assert parsed.opts.auto_kill
+	assert !parsed.opts.skip_check
+	assert parsed.rest == ['clean', '--', '--no-mcp']
+}
+
+fn test_path_in_roots_matches_executable_under_managed_directory() {
+	roots := ['C:\\cache\\v\\tools']
+	assert path_in_roots('C:\\cache\\v\\tools\\vmcp.exe', roots)
+	assert path_in_roots('C:\\cache\\v\\tools', roots)
+}
+
+fn test_path_in_roots_rejects_sibling_directory() {
+	roots := ['C:\\cache\\v\\tools']
+	assert !path_in_roots('C:\\cache\\v\\tools-backup\\editor.exe', roots)
+}
+
+fn test_path_in_roots_matches_exact_binary_but_not_extended_name() {
+	roots := ['C:\\project\\app.exe']
+	assert path_in_roots('C:\\project\\app.exe', roots)
+	assert !path_in_roots('C:\\project\\app.exe-helper.exe', roots)
+}
+
+fn test_path_in_roots_ignores_case_and_separator_style() {
+	roots := ['c:/cache/v/tools/']
+	assert path_in_roots('C:\\CACHE\\V\\TOOLS\\vmcp.exe', roots)
+	assert !path_in_roots('C:\\CACHE\\V\\TOOLS-BACKUP\\vmcp.exe', roots)
+}
+
+fn test_path_in_roots_rejects_empty_exe() {
+	assert !path_in_roots('', ['C:\\cache'])
+	assert !path_in_roots('   ', ['C:\\cache'])
+}

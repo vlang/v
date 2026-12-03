@@ -176,7 +176,11 @@ fn main() {
 	}
 	inputs := classify_all(paths)
 	if os.user_os() == 'windows' && !dry_run {
-		extra := inputs.filter(it.kind != .unsupported).map(it.bin_file)
+		// The compiler itself is never a termination candidate: running `v clean`
+		// from a checkout named `v` makes `<checkout>\v.exe` one of the outputs
+		// below, and stopping the waiting launcher must not precede the refusal
+		// to delete its binary.
+		extra := inputs.filter(it.kind != .unsupported && !is_compiler_binary(it.bin_file)).map(it.bin_file)
 		vprocessguard.stop_managed(vprocessguard.discover(extra), parsed_guard.opts,
 			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
 	}
