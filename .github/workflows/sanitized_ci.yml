@@ -140,30 +140,15 @@ jobs:
             $SANITIZER_BASE_PACKAGES libpq-dev sqlite3 $SANITIZER_GRAPHICS_PACKAGES \
             $SANITIZER_FREETYPE_ALSA_PACKAGES \
             $SANITIZER_CLANG_PACKAGES $SANITIZER_RUNTIME_PACKAGES
-      - name: Check whether this MemorySanitizer shard needs Valgrind
-        if: ${{ matrix.sanitizer == 'memory' }}
-        id: msan_valgrind
-        shell: bash
-        run: |
-          directory=$(mktemp -d)
-          trap 'rm -rf -- "$directory"' EXIT
-          plan="$directory/units"
-          # Shard assignments can change when tests are added. Install Valgrind
-          # if the test runner lists its test or cannot produce a plan.
-          if ! GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_LIST_UNITS="$plan" \
-            VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
-            ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
-            || [ ! -f "$plan" ] || [ -s "$plan" ]; then
-            echo 'packages=valgrind' >> "$GITHUB_OUTPUT"
-          fi
       - name: Install MemorySanitizer dependencies
         if: ${{ matrix.sanitizer == 'memory' }}
         uses: ./.github/actions/cache-msan-apt
         with:
+          plan-valgrind: 'true'
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3 ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}
-            ${{ env.SANITIZER_CLANG_PACKAGES }} postgresql bison flex ${{ steps.msan_valgrind.outputs.packages }}
+            ${{ env.SANITIZER_CLANG_PACKAGES }} postgresql bison flex
       - name: Identify the MemorySanitizer library toolchain
         if: ${{ matrix.name == 'memory-clang' }}
         id: msan_toolchain

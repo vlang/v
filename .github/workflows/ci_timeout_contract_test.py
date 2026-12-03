@@ -15,6 +15,7 @@ from msan_build_examples import example_filters
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE_OBJECT_WRAPPER = ".github/workflows/run_with_native_object_cache.sh"
+MSAN_LIBRARY_TEST_ARGS = "-cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib"
 
 
 def require(condition, message):
@@ -370,35 +371,6 @@ def check_sanitizer_matrix(lane, sharded, standalone):
             require(field(row, "vflags", 12) == f"-cc {cc} -cflags -fno-omit-frame-pointer", f"{name} flags changed")
 
 
-def check_msan_valgrind_plan(step, test_args):
-    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-    with tempfile.TemporaryDirectory(prefix="msan valgrind ") as directory:
-        root = Path(directory)
-        compiler = root / "v"
-        compiler.write_text('''#!/usr/bin/env bash
-set -eu
-test "$*" = "$EXPECTED_ARGS"
-test "$GITHUB_JOB" = sanitize-memory-clang
-test "$VTEST_ONLY" = vlib/v/slow_tests/valgrind/valgrind_test.v
-case "$PLAN" in
-  selected) echo "$VTEST_ONLY" > "$VTEST_LIST_UNITS" ;;
-  empty) touch "$VTEST_LIST_UNITS" ;;
-  missing) ;;
-  failed) exit 1 ;;
-esac
-''')
-        compiler.chmod(0o755)
-        output = root / "output"
-        env = dict(os.environ, GITHUB_OUTPUT=str(output), SANITIZER_GITHUB_JOB="sanitize-memory-clang",
-                   EXPECTED_ARGS=test_args)
-        for plan in ("selected", "empty", "missing", "failed"):
-            output.write_text("")
-            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
-                           env=dict(env, PLAN=plan), check=True)
-            expected = "" if plan == "empty" else "packages=valgrind\n"
-            require(output.read_text() == expected, f"incorrect Valgrind dependency for {plan} plan")
-
-
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
     check_sanitizer_matrix(lane, ["address-gcc"],
@@ -422,8 +394,8 @@ def check_sanitizer_shards(workflow):
     require(field(lane, "VTEST_SELF_SHARD_COUNT", 6) == "${{ matrix.shard_count || 1 }}", "sanitizer shard count")
     msan_condition = "${{ matrix.name == 'memory-clang' }}"
     cache_miss = "${{ matrix.name == 'memory-clang' && steps.msan_libraries.outputs.cache-hit != 'true' }}"
-    test_args = "-cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib"
-    msan_tests = f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER} ./v {test_args}'
+    msan_tests = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
+                  f' ./v {MSAN_LIBRARY_TEST_ARGS}')
     test_step = command_step(lane, msan_tests)
     require(field(test_step, "if", 8) == msan_condition, "MSan library test routing")
     routed_command(lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v doctor', "${{ matrix.sanitizer != 'memory' }}")
@@ -455,16 +427,11 @@ def check_sanitizer_shards(workflow):
     require(field(msan_apt, "if", 8) == "${{ matrix.sanitizer == 'memory' }}"
             and field(msan_apt, "uses", 8) == "./.github/actions/cache-msan-apt",
             "only MemorySanitizer uses the Ubuntu 24.04 package cache")
-    valgrind = next(step for step in steps
-                    if step.startswith("name: Check whether this MemorySanitizer shard needs Valgrind\n"))
-    require(field(valgrind, "if", 8) == field(msan_apt, "if", 8)
-            and field(valgrind, "id", 8) == "msan_valgrind"
-            and lane.index(versions) < lane.index(valgrind) < lane.index(msan_apt),
-            "resolve the Valgrind dependency with the shared compiler before installing packages")
-    require("VTEST_ONLY" not in lane.replace(valgrind, ""), "sanitizers must retain the full suite selection")
-    require("postgresql bison flex ${{ steps.msan_valgrind.outputs.packages }}" in msan_apt,
-            "keep PostgreSQL and the native library build tools and install Valgrind where needed")
-    check_msan_valgrind_plan(valgrind, test_args)
+    require(field(msan_apt, "plan-valgrind", 10) == "'true'"
+            and lane.index(versions) < lane.index(msan_apt),
+            "use the shared compiler to select Valgrind while refreshing the APT indexes")
+    require("VTEST_ONLY" not in lane, "sanitizers must retain the full suite selection")
+    require("postgresql bison flex" in msan_apt, "keep PostgreSQL and the native library build tools")
     require(lane.index(msan_apt) < lane.index("name: Identify the MemorySanitizer library toolchain"),
             "fingerprint the installed packages after the package install")
     restore = next(step for step in steps if step.startswith("name: Restore instrumented MemorySanitizer libraries\n"))
@@ -662,6 +629,10 @@ def check_msan_apt_cache():
     require('prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"' in action
             and restore_order in action,
             "restore an exact legacy cache or prefer the requested packages before other profiles")
+    require("    default: 'false'" in action
+            and "PLAN_VALGRIND: ${{ inputs.plan-valgrind }}" in action
+            and "PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}" in action,
+            "only opted-in jobs plan for Valgrind and install it when selected")
 
     def apt_step(name):
         match = re.search(rf"^    - name: {name}\n.*?^      run: \|\n(.*?)(?=^    - )", action, re.M | re.S)
@@ -723,23 +694,27 @@ def check_msan_apt_cache():
             (workflows / name).write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
         apt_get.write_text(
-            "#!/bin/sh\nprintf \"'%s' good_1_amd64.deb 100 SHA256:%s\\n\" "
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > requested\n"
+            "printf \"'%s' good_1_amd64.deb 100 SHA256:%s\\n\" "
             "https://archive.example/good.deb \"$PACKAGE_SHA\"\n"
         )
         apt_get.chmod(0o755)
         output = root / "outputs"
 
-        def resolve(packages, package_sha):
+        def resolve(packages, package_sha, expected_status=0, **overrides):
             output.write_text("")
+            plan_env = dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
+                            RUNNER_ARCH="X64", PLAN_VALGRIND="false")
+            plan_env.update(overrides)
             run = subprocess.run(
                 ["bash", "-c", apt_step("Resolve packages from the current APT lists")], cwd=root,
-                env=dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
-                         RUNNER_ARCH="X64"), capture_output=True, text=True,
+                env=plan_env, capture_output=True, text=True, timeout=10,
             )
-            require(run.returncode == 0, f"APT plan failed: {run.stderr}")
+            require(run.returncode == expected_status, f"unexpected APT plan status {run.returncode}: {run.stderr}")
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
         plan = resolve("bison postgresql", digest)
+        require(plan["valgrind-package"] == "", "leave Valgrind selection disabled by default")
         require(resolve("postgresql bison bison", digest) == plan, "package order must not change the key")
         updated = resolve("bison postgresql", other_digest)
         require(updated["profile-prefix"] == plan["profile-prefix"] and updated["key"] != plan["key"],
@@ -751,6 +726,59 @@ def check_msan_apt_cache():
         require(plan["key"] == plan["profile-prefix"] + manifest_key
                 and other["legacy-key"] == plan["legacy-key"] == plan["prefix"] + manifest_key,
                 "both exact keys cover each archive filename and its signed hash")
+
+        compiler = root / "v"
+        compiler.write_text('''#!/usr/bin/env bash
+set -eu
+test "$*" = "$EXPECTED_ARGS"
+test "$GITHUB_JOB" = sanitize-memory-clang
+test "$VTEST_ONLY" = vlib/v/slow_tests/valgrind/valgrind_test.v
+for _ in {1..300}; do
+  [ -f refresh-started ] && break
+  /bin/sleep 0.01
+done
+test -f refresh-started
+touch planner-overlapped
+case "$PLAN" in
+  selected) echo "$VTEST_ONLY" > "$VTEST_LIST_UNITS" ;;
+  empty) touch "$VTEST_LIST_UNITS" ;;
+  missing) ;;
+  failed) touch "$VTEST_LIST_UNITS"; exit 1 ;;
+esac
+''')
+        compiler.chmod(0o755)
+        refresh = workflows / "refresh_apt_package_lists.sh"
+        refresh.write_text('''set -eu
+test "$*" = "-o Acquire::Languages=none"
+touch refresh-started
+for _ in {1..300}; do
+  [ -f planner-overlapped ] && exit "${REFRESH_STATUS:-0}"
+  /bin/sleep 0.01
+done
+exit 1
+''')
+        planner_env = dict(PLAN_VALGRIND="true", SANITIZER_GITHUB_JOB="sanitize-memory-clang",
+                           EXPECTED_ARGS=MSAN_LIBRARY_TEST_ARGS)
+        overlap_markers = ("planner-overlapped", "refresh-started")
+        for selection in ("selected", "empty", "missing", "failed"):
+            for marker in overlap_markers:
+                (root / marker).unlink(missing_ok=True)
+            result = resolve("bison postgresql", digest, PLAN=selection, **planner_env)
+            require((root / "planner-overlapped").exists(), "refresh APT indexes during Valgrind test selection")
+            expected = "" if selection == "empty" else "valgrind"
+            require(result["valgrind-package"] == expected and result["legacy-key"] == plan["legacy-key"],
+                    f"incorrect Valgrind dependency for {selection} plan")
+            requested = (root / "requested").read_text().splitlines()
+            require(requested[requested.index("install") + 1:] == ["bison", "postgresql", *expected.split()],
+                    f"resolve packages with the Valgrind dependency for {selection}")
+            require((result["profile-prefix"] == plan["profile-prefix"]) == (selection == "empty"),
+                    "keep the existing cache profiles for the final package sets")
+        for marker in (*overlap_markers, "requested"):
+            (root / marker).unlink(missing_ok=True)
+        result = resolve("bison postgresql", digest, expected_status=9, PLAN="selected", REFRESH_STATUS="9",
+                         **planner_env)
+        require((root / "planner-overlapped").exists() and not result and not (root / "requested").exists(),
+                "wait for the planner and propagate an index refresh failure before resolving packages")
 
 
 def check_msan_library_fingerprints(step):

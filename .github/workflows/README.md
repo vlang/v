@@ -449,9 +449,9 @@ per runner. The shards add the checkout to the runner's PATH, report Clang direc
 start while the instrumented compilers are building. With a shared compiler, they prepare bundled
 TCC and skip the bootstrap sources and plain module warmup. They compile the library tests with
 MemorySanitizer and link the test executables with the runner's LLD 18. The producer runs the module
-cache check. The library shards ask the test runner which shard contains the Valgrind test and
-install Valgrind on that shard. A failed test listing also installs Valgrind. The other sanitizer
-suites install it with the runtime packages.
+cache check. The library shards refresh the APT lists while the test runner checks which shard
+contains the Valgrind test. They install Valgrind on that shard and when the test listing fails.
+The other sanitizer suites install it with the runtime packages.
 Each shard reuses native C objects from earlier successful runs with the same toolchain. V
 recomputes object keys from the current inputs before reuse. Dependency manifests stay local,
 and the shard saves a new cache entry when a successful test run changes the object list.

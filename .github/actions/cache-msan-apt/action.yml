@@ -4,6 +4,10 @@ inputs:
   packages:
     description: Space-separated list of packages to install
     required: true
+  plan-valgrind:
+    description: Add Valgrind if this test shard selects its tests
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -13,11 +17,34 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ inputs.packages }}
+        PLAN_VALGRIND: ${{ inputs.plan-valgrind }}
       run: |
         set -euo pipefail
-        bash .github/workflows/disable_azure_mirror.sh
+        planner_pid=
+        if [ "$PLAN_VALGRIND" = true ]; then
+          directory=$(mktemp -d)
+          trap 'rm -rf -- "$directory"' EXIT
+          plan="$directory/units"
+          # A successful empty plan is the only case that can skip Valgrind.
+          (
+            GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_LIST_UNITS="$plan" \
+              VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
+              ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
+              && [ -f "$plan" ] && [ ! -s "$plan" ]
+          ) &
+          planner_pid=$!
+        fi
+        apt_status=0
         # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
-        bash .github/workflows/refresh_apt_package_lists.sh -o Acquire::Languages=none
+        bash .github/workflows/disable_azure_mirror.sh &&
+          bash .github/workflows/refresh_apt_package_lists.sh -o Acquire::Languages=none || apt_status=$?
+        valgrind_package=
+        if [ -n "$planner_pid" ] && ! wait "$planner_pid"; then
+          valgrind_package=valgrind
+        fi
+        [ "$apt_status" -eq 0 ] || exit "$apt_status"
+        echo "valgrind-package=$valgrind_package" >> "$GITHUB_OUTPUT"
+        PACKAGES="$PACKAGES $valgrind_package"
         cache="$RUNNER_TEMP/msan-apt"
         mkdir -p "$cache/archives"
         # Key the cache on the filenames and SHA-256 hashes from the signed lists.
@@ -59,7 +86,7 @@ runs:
       shell: bash
       env:
         CACHE_KEY: ${{ steps.plan.outputs.key }}
-        PACKAGES: ${{ inputs.packages }}
+        PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}
       run: |
         set -euo pipefail
         options=()
