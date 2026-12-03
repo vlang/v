@@ -64,7 +64,7 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         try:
             source = Path(__file__).with_name(f"build_msan_{library}.sh").read_text()
@@ -84,7 +84,14 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                 if cached is not None:
                     cache.mkdir()
                     archive.write_bytes(cached)
-                env = dict(os.environ, MSAN_SOURCE_CACHE=str(cache))
+                # Keep checking the retry delays without waiting for each one.
+                delays = root / "retry_delays"
+                delays.touch()
+                sleep = root / "sleep"
+                sleep.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$RETRY_DELAYS"\n')
+                sleep.chmod(0o755)
+                env = dict(os.environ, MSAN_SOURCE_CACHE=str(cache), RETRY_DELAYS=str(delays),
+                           PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
                 if stalled:
                     # Shorten the deadline while exercising the real timeout and a stalled transfer.
                     timeout = root / "timeout"
@@ -96,12 +103,13 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                     timeout.chmod(0o755)
                     system_timeout = shutil.which("timeout")
                     self.assertIsNotNone(system_timeout)
-                    env.update(PATH=f"{root}{os.pathsep}{env['PATH']}", REAL_TIMEOUT=system_timeout)
+                    env["REAL_TIMEOUT"] = system_timeout
                 result = subprocess.run(
                     ["bash", str(recipe), directory],
                     env=env,
                     capture_output=True, text=True, timeout=30,
                 )
+                self.assertEqual(delays.read_text().splitlines(), ["1"] * max(0, len(requests) - 1))
                 return result, requests, archive.read_bytes() if archive.is_file() else None
         finally:
             release.set()
