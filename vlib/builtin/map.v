@@ -679,7 +679,6 @@ fn (mut m map) reserve_metas(meta_bytes u32) {
 			_memory_panic(@FN, int(meta_bytes))
 		}
 		m.metas = &u32(fresh)
-
 	}
 	for i := 0; i < m.key_values.len; i++ {
 		if !m.key_values.has_index(i) {

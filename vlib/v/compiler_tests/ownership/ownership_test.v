@@ -578,7 +578,7 @@ fn main() {
 }
 
 fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	// NLL-lite (see #32455): `s` is never read after `s.run()`, so its loan on
 	// `conn` is dead and the reassignment below must be accepted.
 	ok := run_autofree_check(v3_bin, 'dead_borrow_reassign', "
@@ -652,7 +652,7 @@ fn main() {
 // test_ownership_dead_borrower_in_branch extends NLL-lite to writes inside a
 // branch: a borrower read only before the branch is dead at the write.
 fn test_ownership_dead_borrower_in_branch() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	ok := run_ownership_check(v3_bin, 'dead_borrow_branch', "
 struct Conn {
 mut:
@@ -728,7 +728,7 @@ fn main() {
 // test_ownership_dead_borrower_releases_borrow_on_move extends NLL-lite to
 // move sites: a borrower that is never read after the move must not block it.
 fn test_ownership_dead_borrower_releases_borrow_on_move() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	ok := run_ownership_check(v3_bin, 'dead_borrow_move', "
 struct Conn {
 mut:
@@ -802,7 +802,7 @@ fn main() {
 // hole: releasing one dead loan must not accept the move/reassign while a
 // second loan on the same place is still live.
 fn test_ownership_dead_plus_live_borrow_still_rejects() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	fail_move := run_ownership_check(v3_bin, 'dead_plus_live_borrow_move', "
 struct Conn {
 mut:
@@ -4311,6 +4311,8 @@ fn main() {
 	binary := os.join_path(ownership_work_dir, name, 'out')
 	run := os.exec([binary])
 	assert run.exit_code == 0, run.output
+}
+
 // test_autofree_match_branch_scope_no_leak locks the #32454 repro.
 // A local declared in one match branch must not be dropped in another.
 fn test_autofree_match_branch_scope_no_leak() {
@@ -4386,7 +4388,7 @@ fn main() {
 // strings. The string length is runtime-dependent so it cannot be folded
 // into a literal, which otherwise hides the double free.
 fn test_autofree_copied_struct_field_no_uaf() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	build, run := run_autofree_program(v3_bin, 'copied_field_uaf', "
 import os
 
@@ -4427,7 +4429,7 @@ fn main() {
 // lifetime regressions from review: an explicit borrow passed to a call, and
 // a borrower whose Drop reads a borrowed field at scope exit.
 fn test_ownership_nll_lite_preserves_call_and_drop_loans() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 
 	call := run_ownership_check(v3_bin, 'explicit_borrow_call_arg', "
 fn foo(a &string, b string) {
@@ -4531,7 +4533,7 @@ fn main() {
 // test_autofree_nested_multi_type_match drops locals declared in inner arms
 // without emitting them into a branch where they are out of scope.
 fn test_autofree_nested_multi_type_match() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	res := run_autofree_check(v3_bin, 'nested_multi_match', "
 struct A { text string }
 struct B { text string }
