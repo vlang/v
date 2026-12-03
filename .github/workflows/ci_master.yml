@@ -252,36 +252,36 @@ jobs:
           sparse-checkout: |
             .github
             cmd/tools
-      - name: Test master-push path filter logic
-        run: python3 .github/workflows/ci_gate_paths_test.py
-      - name: Test optimized compiler setup and MemorySanitizer source downloads
-        shell: bash
-        run: |
-          logs=$(mktemp -d)
-          trap 'rm -rf -- "$logs"' EXIT
-          python3 .github/workflows/prepare_v_test.py >"$logs/compiler" 2>&1 &
-          compiler_pid=$!
-          python3 .github/workflows/build_msan_freetype_test.py >"$logs/sources" 2>&1 &
-          sources_pid=$!
-          status=0
-          wait "$compiler_pid" || status=1
-          wait "$sources_pid" || status=1
-          echo '::group::Optimized compiler setup'
-          cat "$logs/compiler"
-          echo '::endgroup::'
-          echo '::group::MemorySanitizer source downloads'
-          cat "$logs/sources"
-          echo '::endgroup::'
-          exit "$status"
-      - name: Test compiler artifact cleanup
-        run: python3 .github/workflows/cleanup_vprod_test.py
-      - name: Select suites using the original push path filters
+      - name: Check preflight and select suites
         id: paths
+        shell: bash
         env:
           CI_AFTER: ${{ github.sha }}
           CI_LANE: ${{ inputs.portability && 'portability' || 'master' }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/workflows/ci_gate_paths.py master
+        run: |
+          logs=$(mktemp -d)
+          trap 'rm -rf -- "$logs"' EXIT
+          checks=(ci_gate_paths_test prepare_v_test build_msan_freetype_test cleanup_vprod_test)
+          pids=()
+          for check in "${checks[@]}"; do
+            env -u GH_TOKEN -u GITHUB_OUTPUT python3 ".github/workflows/$check.py" >"$logs/$check" 2>&1 &
+            pids+=("$!")
+          done
+          GITHUB_OUTPUT="$logs/outputs" python3 .github/workflows/ci_gate_paths.py master >"$logs/selection" 2>&1 &
+          pids+=("$!")
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          for group in "${checks[@]}" selection; do
+            echo "::group::$group"
+            cat "$logs/$group"
+            echo '::endgroup::'
+          done
+          # Publish the selected suites only after every preflight command succeeds.
+          test "$status" -eq 0 || exit "$status"
+          cat "$logs/outputs" >> "$GITHUB_OUTPUT"
 
   # A failed bootstrap can skip selected suites. Leave their changes for the next run.
   record-tested-commit:

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Focused regression checks for CI push path selectors and gated callers."""
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 import ci_gate_paths as gate
 
@@ -104,6 +108,57 @@ class GatePathsTests(unittest.TestCase):
         self.assertIsNotNone(checkout)
         self.assertIn("fetch-depth: 0\n", checkout[1])
         self.assertIn("sparse-checkout: |\n            .github\n            cmd/tools\n", checkout[1])
+
+    def test_preflight_publishes_selection_only_after_all_checks(self):
+        preflight = self.caller_jobs()["preflight"]
+        step = preflight.split("      - name: Check preflight and select suites\n", 1)[1]
+        run = re.search(r"^        run: \|\n((?:^          [^\n]*\n)+)", step, re.M)
+        self.assertIsNotNone(run)
+        script = textwrap.dedent(run[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            python = root / "python3"
+            python.write_text(r'''#!/bin/bash
+set -eu
+name=${1##*/}
+name=${name%.py}
+if [ "$name" = ci_gate_paths ]; then
+    test "$GH_TOKEN" = fixture-token
+    test "$2" = master
+    test "$GITHUB_OUTPUT" != "$PUBLISHED_OUTPUT"
+    printf 'sanitized_ci=true\n' >> "$GITHUB_OUTPUT"
+    touch selector-started
+else
+    test -z "${GH_TOKEN+x}${GITHUB_OUTPUT+x}"
+    for _ in {1..100}; do
+        [ -f selector-started ] && break
+        sleep 0.05
+    done
+    test -f selector-started
+    test ! -s "$PUBLISHED_OUTPUT"
+fi
+touch "$name.done"
+test "$name" != "$FAILED_COMMAND"
+''')
+            python.chmod(0o755)
+            output = root / "outputs"
+            marker = root / "selector-started"
+            names = ("ci_gate_paths_test", "prepare_v_test", "build_msan_freetype_test",
+                     "cleanup_vprod_test", "ci_gate_paths")
+            for failure in ("", "prepare_v_test", "ci_gate_paths"):
+                with self.subTest(failed_command=failure):
+                    marker.unlink(missing_ok=True)
+                    for name in names:
+                        (root / f"{name}.done").unlink(missing_ok=True)
+                    output.write_text("")
+                    env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                               GITHUB_OUTPUT=str(output), PUBLISHED_OUTPUT=str(output),
+                               GH_TOKEN="fixture-token", FAILED_COMMAND=failure)
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
+                                            env=env, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, int(bool(failure)), result.stderr + result.stdout)
+                    self.assertTrue(all((root / f"{name}.done").is_file() for name in names))
+                    self.assertEqual(output.read_text(), "" if failure else "sanitized_ci=true\n")
 
     def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
         jobs = self.caller_jobs()

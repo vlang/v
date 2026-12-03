@@ -10,11 +10,11 @@ early compatibility feedback.
 
 ## Master push gate
 
-`ci_master.yml` runs Linux-only suites. After Linux bootstrap, preflight checks
-the CI helpers and selects suites. Preflight keeps full Git history and checks out
-only the directories its helpers read. `gen_vc_ci.yml` then generates and checks
-`v.c` and `v_win.c`, even for documentation-only changes and empty diffs. It also
-owns VC publishing while the Actions publisher is enabled.
+`ci_master.yml` runs Linux-only suites. After Linux bootstrap, preflight checks the CI
+helpers while selecting suites, and publishes the selection after the checks pass.
+Preflight keeps full Git history and checks out only the directories its helpers read.
+`gen_vc_ci.yml` then generates and checks `v.c` and `v_win.c`, even for documentation-only
+changes and empty diffs. It also owns VC publishing while the Actions publisher is enabled.
 
 `ci_master_portability.yml` calls the same gate for the macOS, Windows, Termux and
 mixed-platform suites. Its preflight runs on Ubuntu ARM64. The validation job
