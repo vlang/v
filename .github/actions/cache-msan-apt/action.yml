@@ -12,6 +12,10 @@ inputs:
     description: Prepare test-self or build-examples while refreshing the APT lists
     required: false
     default: ''
+  refresh-directory:
+    description: Directory reported by the early APT refresh step
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -23,6 +27,7 @@ runs:
         PACKAGES: ${{ inputs.packages }}
         PLAN_VALGRIND: ${{ inputs.plan-valgrind }}
         WARM_TEST_TOOL: ${{ inputs.warm-test-tool }}
+        APT_REFRESH_DIRECTORY: ${{ inputs.refresh-directory }}
       run: |
         set -euo pipefail
         tool_pid=
@@ -52,8 +57,7 @@ runs:
         fi
         apt_status=0
         # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
-        bash .github/workflows/disable_azure_mirror.sh --skip-microsoft-prod &&
-          bash .github/workflows/refresh_apt_package_lists.sh --try-regional -o Acquire::Languages=none || apt_status=$?
+        bash "$GITHUB_ACTION_PATH/refresh_lists.sh" "$APT_REFRESH_DIRECTORY" || apt_status=$?
         valgrind_package=
         if [ -n "$tool_pid" ] && ! wait "$tool_pid"; then
           if [ "$PLAN_VALGRIND" = true ]; then

@@ -6,6 +6,7 @@ import itertools
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -682,6 +683,69 @@ def check_msan_bundle_download():
             require(selection == expected, "the shared compiler needs both files and the TCC bundle is optional")
 
 
+def check_msan_apt_refresh(workflow):
+    helper = ".github/actions/cache-msan-apt/refresh_lists.sh"
+    start = f"bash {helper} --start"
+    for name, setup in (("sanitize-linux", "uses: ./.github/actions/setup-v"),
+                        ("test-memory-compiler", "uses: actions/download-artifact@v8")):
+        lane = job(workflow, name)
+        step = command_step(lane, start)
+        require(field(step, "id", 8) == "msan_apt_refresh"
+                and field(step, "continue-on-error", 8) == "true"
+                and lane.index("uses: actions/checkout@v7") < lane.index(start) < lane.index(setup)
+                and "refresh-directory: ${{ steps.msan_apt_refresh.outputs.directory }}" in lane,
+                f"{name} must refresh APT alongside compiler setup")
+    routed_command(job(workflow, "sanitize-linux"), start, "${{ matrix.sanitizer == 'memory' }}")
+    if shutil.which("flock") is None:
+        return
+
+    with tempfile.TemporaryDirectory(prefix="msan apt refresh ") as directory:
+        root = Path(directory)
+        workflows = root / ".github/workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "disable_azure_mirror.sh").write_text('test "$*" = --skip-microsoft-prod\n')
+        (workflows / "refresh_apt_package_lists.sh").write_text('''set -eu
+test "$*" = "--try-regional -o Acquire::Languages=none"
+echo requested >> "$RUNNER_TEMP/count"
+status=0
+if [ "${WAIT_FOR_RELEASE:-0}" = 1 ]; then
+  read -r status < "$RUNNER_TEMP/release"
+fi
+echo "APT refresh fixture"
+exit "$status"
+''')
+        output = root / "outputs"
+        release = root / "release"
+        os.mkfifo(release)
+        env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_OUTPUT=str(output))
+        command = ["bash", str(ROOT / helper)]
+        for status in (0, 27):
+            output.write_text("")
+            subprocess.run([*command, "--start"], cwd=root, env=dict(env, WAIT_FOR_RELEASE="1"),
+                           check=True, capture_output=True, timeout=5)
+            state = Path(output.read_text().strip().split("=", 1)[1])
+            with subprocess.Popen([*command, str(state)], cwd=root, env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as collector:
+                blocked = False
+                try:
+                    collector.communicate(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    blocked = True
+                finally:
+                    subprocess.run(["bash", "-c", 'printf "%s\\n" "$1" > "$2"', "_", str(status),
+                                    str(release)], check=True, timeout=5)
+                stdout, stderr = collector.communicate(timeout=5)
+                require(blocked and collector.returncode == status and "APT refresh fixture" in stdout,
+                        f"the package step must wait and report the early refresh result: {stderr}")
+        require((root / "count").read_text().splitlines() == ["requested"] * 2,
+                "each completed early refresh must run only once")
+        (state / "status").unlink()
+        fallback = subprocess.check_output([*command, str(state)], cwd=root, env=env, text=True, timeout=5)
+        require("Refreshing during package setup" in fallback
+                and (root / "count").read_text().splitlines() == ["requested"] * 3,
+                "rerun an interrupted early refresh before resolving packages")
+
+
 def check_msan_apt_cache():
     action_dir = ROOT / ".github/actions/cache-msan-apt"
     action = (action_dir / "action.yml").read_text()
@@ -907,7 +971,8 @@ printf 'expected package' > "$5"
         def resolve(packages, package_sha, expected_status=0, **overrides):
             output.write_text("")
             plan_env = dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
-                            RUNNER_ARCH="X64", PLAN_VALGRIND="false", WARM_TEST_TOOL="")
+                            RUNNER_ARCH="X64", PLAN_VALGRIND="false", WARM_TEST_TOOL="",
+                            APT_REFRESH_DIRECTORY="")
             plan_env.update(overrides)
             run = subprocess.run(
                 ["bash", "-c", apt_step("Resolve packages from the current APT lists")], cwd=root,
@@ -1457,6 +1522,7 @@ if __name__ == "__main__":
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
     check_test_compilers()
+    check_msan_apt_refresh(sanitized)
     check_msan_apt_cache()
     check_msan_library_reuse()
     check_msan_native_objects()

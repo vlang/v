@@ -421,9 +421,10 @@ these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer refreshes its APT package lists with the shared mirror fallback and skips translated
 package descriptions and the hosted runner's dedicated Microsoft product feed. Its dependencies
-come from Ubuntu. The archive and security DNS checks run in parallel. If APT tries a regional
-mirror for an index that fails to download due to a transport error, the retry puts that mirror
-last when an alternate is available. Canonical archive transport failures use the signed
+come from Ubuntu. The shards start the refresh after checkout, alongside compiler setup. Package
+resolution waits for the refresh to finish. The archive and security DNS checks run in parallel.
+If a regional mirror fails to download an index due to a transport error, the retry puts that
+mirror last when an alternate is available. Canonical archive transport failures use the signed
 fallback mirror.
 The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
 range request. A regional mirror that already comes last needs no speed check.
@@ -455,8 +456,8 @@ The producer uses four Clang workers to compile V at `-O2` with V's production m
 LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and checksums
 for four compiler test shards and two example build shards.
 The producer compresses both payloads with Zstandard and stores them in the artifact.
-The shards decompress, verify and install the compiler and TCC before installing APT packages.
-They prepare `vtest-self` or `vbuild-examples` while refreshing APT's indexes. The test commands
+The shards decompress, verify and install the compiler and TCC while APT refreshes its indexes.
+They also prepare `vtest-self` or `vbuild-examples` during the refresh. The test commands
 select their files after APT installs the dependencies.
 The compiler test shards use three workers each and the example shards use four.
 The example shards alternate ordinary targets from the normal build list. The first shard builds
