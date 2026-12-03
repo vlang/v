@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Focused regression checks for CI push path selectors and gated callers."""
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
+from unittest.mock import patch
 import ci_gate_paths as gate
 
 
@@ -23,8 +28,8 @@ class GatePathsTests(unittest.TestCase):
                 self.assertTrue(gate.should_run(paths, self.entries["gen_vc_ci.yml"]))
 
     @staticmethod
-    def caller_jobs():
-        caller = gate.CALLER.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+    def caller_jobs(path=gate.CALLER):
+        caller = path.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
         return dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  \S|\Z)", caller, re.M | re.S))
 
     @staticmethod
@@ -44,7 +49,7 @@ class GatePathsTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(self.dependencies(f"    needs:{value}\n"), expected)
 
-    def test_vc_generation_gates_every_downstream_job(self):
+    def test_vc_generation_gates_downstream_jobs_except_linux_sanitizers(self):
         jobs = self.caller_jobs()
         explicit_gates = {"gen_vc_ci", "sanitized_ci_windows"}
         for name, entry in self.entries.items():
@@ -57,7 +62,7 @@ class GatePathsTests(unittest.TestCase):
         }
         self.assertIn("gen_vc_ci", jobs)
         for name, body in jobs.items():
-            if name in preflight:
+            if name in preflight or name == "sanitized_ci":
                 continue
             with self.subTest(job=name):
                 needs = self.dependencies(body)
@@ -89,6 +94,8 @@ class GatePathsTests(unittest.TestCase):
                 self.assertIn(f"platform: {platform}", body)
                 self.assertIsNone(self.dependencies(body))
         self.assertEqual(self.dependencies(jobs["preflight"]), {"bootstrap-linux"})
+        runner = "${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"
+        self.assertIn(f"    runs-on: {runner}\n", jobs["preflight"])
         self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight", "vprod-linux"})
         for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci"):
             with self.subTest(job=job):
@@ -96,31 +103,150 @@ class GatePathsTests(unittest.TestCase):
                     self.dependencies(jobs[job]), {"preflight", "gen_vc_ci"}
                 )
 
+    def test_preflight_checks_out_ci_files_with_full_history(self):
+        preflight = self.caller_jobs()["preflight"]
+        checkout = re.search(r"(?m)^      - uses: actions/checkout@\S+\n((?:^        .+\n)+)", preflight)
+        self.assertIsNotNone(checkout)
+        self.assertIn("fetch-depth: 0\n", checkout[1])
+        self.assertIn("sparse-checkout: |\n            .github\n            cmd/tools\n", checkout[1])
+
+    def test_preflight_publishes_selection_only_after_all_checks(self):
+        preflight = self.caller_jobs()["preflight"]
+        step = preflight.split("      - name: Check preflight and select suites\n", 1)[1]
+        run = re.search(r"^        run: \|\n((?:^          [^\n]*\n)+)", step, re.M)
+        self.assertIsNotNone(run)
+        script = textwrap.dedent(run[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            python = root / "python3"
+            python.write_text(r'''#!/bin/bash
+set -eu
+name=${1##*/}
+name=${name%.py}
+if [ "$name" = ci_gate_paths ]; then
+    test "$GH_TOKEN" = fixture-token
+    test "$2" = master
+    test "$GITHUB_OUTPUT" != "$PUBLISHED_OUTPUT"
+    printf 'sanitized_ci=true\n' >> "$GITHUB_OUTPUT"
+    touch selector-started
+else
+    test -z "${GH_TOKEN+x}${GITHUB_OUTPUT+x}"
+    for _ in {1..100}; do
+        [ -f selector-started ] && break
+        sleep 0.05
+    done
+    test -f selector-started
+    test ! -s "$PUBLISHED_OUTPUT"
+fi
+touch "$name.done"
+test "$name" != "$FAILED_COMMAND"
+''')
+            python.chmod(0o755)
+            output = root / "outputs"
+            marker = root / "selector-started"
+            names = ("ci_gate_paths_test", "prepare_v_test", "build_msan_freetype_test",
+                     "cleanup_vprod_test", "ci_gate_paths")
+            for failure in ("", "prepare_v_test", "ci_gate_paths"):
+                with self.subTest(failed_command=failure):
+                    marker.unlink(missing_ok=True)
+                    for name in names:
+                        (root / f"{name}.done").unlink(missing_ok=True)
+                    output.write_text("")
+                    env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                               GITHUB_OUTPUT=str(output), PUBLISHED_OUTPUT=str(output),
+                               GH_TOKEN="fixture-token", FAILED_COMMAND=failure)
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
+                                            env=env, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, int(bool(failure)), result.stderr + result.stdout)
+                    self.assertTrue(all((root / f"{name}.done").is_file() for name in names))
+                    self.assertEqual(output.read_text(), "" if failure else "sanitized_ci=true\n")
+
     def test_sanitizers_wait_for_their_own_platform_bootstrap(self):
         jobs = self.caller_jobs()
         linux, windows = jobs["sanitized_ci"], jobs["sanitized_ci_windows"]
-        common = {"preflight", "gen_vc_ci"}
-        self.assertEqual(self.dependencies(linux), common)
-        self.assertEqual(self.dependencies(windows), common | {"bootstrap-windows"})
+        self.assertEqual(self.dependencies(linux), {"preflight", "vprod-linux"})
+        self.assertEqual(self.dependencies(windows), {"preflight", "gen_vc_ci", "bootstrap-windows"})
+        self.assertIn("needs.vprod-linux.result == 'success'", linux)
+        self.assertIn("&& inputs.portability &&", linux)
+        self.assertIn("needs.preflight.result == 'success'", linux)
+        self.assertIn("!cancelled()", linux)
+        self.assertIn("suite: other-sanitizers\n", linux)
+        self.assertNotIn("suite: msan-compiler", "".join(jobs.values()))
         for platform, job in (("linux", linux), ("windows", windows)):
             with self.subTest(platform=platform):
                 self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", job)
                 self.assertIn(f"platform: {platform}", job)
+                self.assertIn("actions: read", job)
                 self.assertIn("needs.preflight.outputs.sanitized_ci == 'true'", job)
+
+    def test_memory_sanitizer_helpers_select_sanitizers(self):
+        for path in (
+            ".github/actions/cache-msan-apt/action.yml",
+            ".github/workflows/ci_gate_filters/part3.json",
+            ".github/workflows/ci_gate_paths.py",
+            ".github/workflows/ci_master_portability.yml",
+            ".github/workflows/disable_azure_mirror.sh",
+            ".github/workflows/msan_build_examples.py",
+            ".github/workflows/prepare_msan_compiler.sh",
+            ".github/workflows/refresh_apt_package_lists.sh",
+            ".github/workflows/run_with_native_object_cache.sh",
+        ):
+            with self.subTest(helper=path):
+                self.assertTrue(gate.should_run([path], self.entries["sanitized_ci.yml"]))
 
     def test_master_lanes_have_independent_bounded_queues(self):
         linux = gate.CALLER.read_text(encoding="utf-8")
-        portability = gate.LANE_WORKFLOWS["portability"].read_text(encoding="utf-8")
-        self.assertIn("|| 'ci-master-linux' }}", linux)
-        self.assertIn("group: ci-master-portability\n", portability)
-        for lane, source in (("Linux", linux), ("portability", portability)):
-            with self.subTest(lane=lane):
-                self.assertIn("  push:\n    branches: [master]\n", source)
-                concurrency = source.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0].splitlines()
-                self.assertIn("  cancel-in-progress: false", concurrency)
-                self.assertIn("  queue: max", concurrency)
-        self.assertIn("uses: ./.github/workflows/ci_master.yml", portability)
-        self.assertIn("portability: true", portability)
+        wrapper = gate.LANE_WORKFLOWS["portability"]
+        portability = wrapper.read_text(encoding="utf-8")
+        for source in (linux, portability):
+            self.assertIn("  push:\n    branches: [master]\n", source)
+        linux_queue = linux.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("|| 'ci-master-linux' }}", linux_queue)
+        self.assertIn("  cancel-in-progress: false\n  queue: max", linux_queue)
+        self.assertNotIn("\nconcurrency:\n", portability)
+        jobs = self.caller_jobs(wrapper)
+        self.assertEqual(set(jobs), {"portability", "memory-sanitizer"})
+        for name, group in (("portability", "ci-master-portability"),
+                            ("memory-sanitizer", "ci-master-memory-sanitizer")):
+            with self.subTest(job=name):
+                self.assertIsNone(self.dependencies(jobs[name]))
+                self.assertIn(f"      group: {group}\n"
+                              "      cancel-in-progress: false\n      queue: max\n", jobs[name])
+        self.assertIn("uses: ./.github/workflows/ci_master.yml", jobs["portability"])
+        self.assertIn("portability: true", jobs["portability"])
+        self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", jobs["memory-sanitizer"])
+        self.assertIn("platform: linux\n      suite: msan-compiler\n", jobs["memory-sanitizer"])
+        self.assertIn("actions: read", jobs["memory-sanitizer"])
+
+    def test_memory_sanitizer_path_gate_matches_the_artifact_and_test_matrix(self):
+        jobs = self.caller_jobs(gate.ROOT / "sanitized_ci.yml")
+        selection = jobs["select-memory-compiler"]
+        self.assertIn("ci_gate_paths.py msan-compiler", selection)
+        self.assertIn("fetch-depth: 0", selection)
+        self.assertIn("actions: read", selection)
+        self.assertIn("runs-on: ubuntu-slim\n", selection)
+        build = jobs["build-memory-compiler"]
+        self.assertEqual(self.dependencies(build), {"select-memory-compiler"})
+        self.assertIn("!cancelled()", build)
+        self.assertIn("inputs.suite != 'msan-compiler' ||", build)
+        self.assertIn("needs.select-memory-compiler.result == 'success'", build)
+        self.assertIn("needs.select-memory-compiler.outputs.sanitized_ci == 'true'", build)
+        self.assertIn(f"name: &msan_compiler_artifact {gate.MSAN_COMPILER_ARTIFACT}\n", build)
+        self.assertEqual(build.count("test \"$(git rev-parse 'HEAD^{commit}')\" = \"$GITHUB_SHA\""), 1)
+        tests = jobs["test-memory-compiler"]
+        self.assertEqual(self.dependencies(tests), {"build-memory-compiler"})
+        self.assertIn("name: *msan_compiler_artifact\n", tests)
+        self.assertIn("test \"$(git rev-parse 'HEAD^{commit}')\" = \"$GITHUB_SHA\"", tests)
+        self.assertIn(
+            "name: sanitize-memory-clang-${{ startsWith(matrix.shard, 'examples-') && matrix.shard "
+            "|| format('compiler (shard {0})', matrix.shard) }}\n",
+            tests,
+        )
+        shards = re.search(r"^        shard: \[([^\]]+)\]$", tests, re.M)[1].split(", ")
+        suffixes = [shard if shard.startswith("examples-") else f"compiler (shard {shard})" for shard in shards]
+        self.assertEqual(gate.MSAN_TEST_JOBS,
+                         {f"memory-sanitizer / sanitize-memory-clang-{suffix}" for suffix in suffixes})
+        self.assertNotIn("record-msan-tested", jobs)
 
     def test_status_reporting_runs_outside_the_master_lane_queues(self):
         source = gate.STATUS_WORKFLOW.read_text(encoding="utf-8")
@@ -157,6 +283,10 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("inputs.validate_only && format('gen-vc-validation-{0}', github.run_id)", source)
         self.assertIn("&& (inputs.validate_only ||", source)
         self.assertIn("&& !inputs.validate_only &&", source)
+        validation, deployment = source.split("\n  deploy:\n", 1)
+        self.assertIn("V_CI_PREBUILT_TCC_ONLY: '1'", validation)
+        self.assertIn("./gen_vc snapshot . vc_snapshot", validation)
+        self.assertNotIn("V_CI_PREBUILT_TCC_ONLY", deployment)
 
     def test_other_platforms_retain_bootstrap_gates(self):
         jobs = self.caller_jobs()
@@ -174,18 +304,23 @@ class GatePathsTests(unittest.TestCase):
              "bootstrap-termux", "windows-bootstrap-contracts"},
         )
 
-    def test_portability_linux_compiler_never_blocks_or_skips_the_suites(self):
+    def test_portability_linux_compiler_runs_in_both_lane_graphs(self):
         jobs = self.caller_jobs()
         job = jobs["vprod-linux"]
-        # A skipped job would skip every suite of CI master through gen_vc_ci: it has no
-        # condition of its own, and each of its steps belongs to one lane.
+        # The Linux lane uses the bootstrap compiler. Keep the producer as a no-op there
+        # so VC has the same prerequisites in both lanes.
         self.assertIsNone(re.search(r"(?m)^    if:", job))
         self.assertIsNone(self.dependencies(job))
         steps = re.split(r"(?m)^      - ", job)[1:]
         self.assertEqual(steps[0].count("if: ${{ !inputs.portability }}"), 1)
+        upload_tcc = next(step for step in steps if step.startswith("name: Share the bundled Linux TCC\n"))
+        self.assertIn("if: inputs.portability && steps.bundled_tcc.outputs.ready == 'true'", upload_tcc)
+        self.assertIn("name: vprod-tcc-linux-x64-${{ github.sha }}", upload_tcc)
+        self.assertIn("continue-on-error: true", upload_tcc)
         for step in steps[1:]:
-            self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
-        # Every suite waits for it through gen_vc_ci, which does not ask for its result.
+            if step != upload_tcc:
+                self.assertEqual(len(re.findall(r"(?m)^        if: inputs\.portability$", step)), 1)
+        # VC waits for it and reports its own result if it fails.
         condition = re.search(r"(?m)^    if: (.+\n(?:      .+\n)*)", jobs["gen_vc_ci"])[1]
         self.assertIn("!cancelled() && needs.preflight.result == 'success'", condition)
         self.assertNotIn("vprod-linux", condition)
@@ -195,7 +330,7 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("    runs-on: ubuntu-22.04\n", job)
         self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
         self.assertIn("use-prebuilt: 'false'\n", job)
-        self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2'\n", job)
+        self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
         self.assertIn("V_CI_VPROD_PARALLEL_CC: '1'\n", job)
         self.assertIn("VJOBS: '3'\n", job)
         self.assertIn("./v -o vprod-selfcheck cmd/v\n", job)
@@ -333,15 +468,17 @@ class GatePathsTests(unittest.TestCase):
         self.assertFalse(gate.should_run([], self.entries["linux_ci.yml"]))
 
     class FakeAPI:
-        def __init__(self, runs, marked):
+        def __init__(self, runs, marked, filtered=None):
             self.runs = runs
             self.marked = marked
+            self.filtered = filtered or {}
             self.paths = []
 
         def get(self, path):
             self.paths.append(path)
             if path.startswith("actions/workflows/"):
-                return {"workflow_runs": self.runs}
+                status = re.search(r"[?&]status=([^&]+)", path)[1]
+                return {"workflow_runs": self.runs if status == "completed" else self.filtered[status]}
             run_id = int(path.split("/")[2])
             names = [gate.TESTED_MARK] if run_id in self.marked else []
             return {"artifacts": [{"name": name, "expired": False} for name in names]}
@@ -374,6 +511,97 @@ class GatePathsTests(unittest.TestCase):
         api = self.FakeAPI(runs, marked={10, 4, 3})
         ancestor = lambda commit, after: commit != "rewritten"
         self.assertIsNone(gate.tested_base(api, "after", 10, "master", ancestor))
+        self.assertEqual(len(api.paths), 1)
+
+    def test_base_looks_past_a_full_page_of_cancellations(self):
+        unmarked = {"id": 100, "head_sha": "c100", "conclusion": "success", "run_number": 100}
+        completed = [unmarked] + [
+            {"id": n, "head_sha": f"c{n}", "conclusion": "cancelled", "run_number": n}
+            for n in range(99, 100 - gate.MAX_RUNS, -1)
+        ]
+        filtered = {
+            "success": [unmarked, {"id": 8, "head_sha": "c8", "conclusion": "success", "run_number": 8}],
+            "failure": [{"id": 9, "head_sha": "c9", "conclusion": "failure", "run_number": 9}],
+        }
+        api = self.FakeAPI(completed, marked={8, 9}, filtered=filtered)
+        self.assertEqual(gate.tested_base(api, "after", 101, "portability", lambda c, a: True), "c9")
+        self.assertEqual(api.paths.count("actions/runs/100/artifacts?name=ci-tested-commit"), 1)
+        self.assertEqual(api.paths[-1], "actions/runs/9/artifacts?name=ci-tested-commit")
+        self.assertEqual(len(api.paths), 5)
+
+    def test_memory_sanitizer_base_accepts_an_ancestor_with_portability_still_queued(self):
+        def artifact(number):
+            return {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+                    "workflow_run": {"id": number, "head_branch": "master",
+                                     "head_sha": f"{number:040x}"}}
+
+        def run(number, **fields):
+            repository = {"full_name": "vlang/v"}
+            return {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+                    "head_branch": "master", "head_sha": f"{number:040x}",
+                    "status": "queued", "conclusion": None, "repository": repository,
+                    "head_repository": repository} | fields
+
+        expired = artifact(11)
+        expired["expired"] = True
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        responses = {
+            f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}":
+                {"artifacts": [expired, *(artifact(number) for number in range(10, 3, -1))]},
+            "actions/runs/8": run(8, event="workflow_dispatch"),
+            "actions/runs/7": run(7, head_repository={"full_name": "fork/v"}),
+            "actions/runs/6": run(6, path=str(gate.CALLER)),
+            "actions/runs/5": run(5),
+            "actions/runs/4": run(4),
+            "actions/runs/5/jobs?filter=latest&per_page=100&page=1":
+                {"jobs": self.successful_msan_jobs(f"{5:040x}")[:-1]},
+            "actions/runs/4/jobs?filter=latest&per_page=100&page=1":
+                {"jobs": self.successful_msan_jobs(f"{4:040x}")},
+        }
+        ancestor = lambda commit, _after: commit != f"{9:040x}"
+        with patch.object(api, "get", side_effect=responses.__getitem__):
+            self.assertEqual(gate.msan_tested_base(api, "after", 10, ancestor), f"{4:040x}")
+            responses["actions/runs/4"]["head_sha"] = f"{3:040x}"
+            self.assertIsNone(gate.msan_tested_base(api, "after", 10, ancestor))
+
+    @staticmethod
+    def successful_msan_jobs(sha):
+        return [{"name": name, "head_sha": sha, "status": "completed", "conclusion": "success"}
+                for name in sorted(gate.MSAN_TEST_JOBS)]
+
+    def test_memory_sanitizer_shards_can_span_workflow_job_pages(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        sha = "a" * 40
+        jobs = self.successful_msan_jobs(sha)
+        first_page = [{"name": "portability / unrelated matrix job"}] * 99 + jobs[:1]
+        with patch.object(api, "get", side_effect=[{"jobs": first_page}, {"jobs": jobs[1:]}]) as get:
+            self.assertTrue(gate.msan_shards_passed(api, 100, sha))
+            get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2")
+
+    def test_memory_sanitizer_requires_every_shard_to_pass_at_the_candidate_sha(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        sha = "a" * 40
+        for changes in ({"status": "in_progress", "conclusion": None},
+                        {"conclusion": "failure"}, {"conclusion": "skipped"},
+                        {"head_sha": "b" * 40}):
+            with self.subTest(changes=changes):
+                jobs = self.successful_msan_jobs(sha)
+                jobs[-1].update(changes)
+                with patch.object(api, "get", return_value={"jobs": jobs}):
+                    self.assertFalse(gate.msan_shards_passed(api, 100, sha))
+
+    def test_memory_sanitizer_selects_only_its_suite_and_runs_without_a_diff(self):
+        for paths, selected in ((None, "true"), (["README.md"], "false"),
+                                (["vlib/v/ast/ast.v"], "true")):
+            with self.subTest(paths=paths), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                with (patch.dict(os.environ, {"CI_AFTER": "after", "GITHUB_OUTPUT": str(output)}),
+                      patch("sys.argv", ["ci_gate_paths.py", "msan-compiler"]),
+                      patch.object(gate, "main_base", return_value=None) as base,
+                      patch.object(gate, "changed_paths", return_value=paths)):
+                    gate.main()
+                base.assert_called_once_with("after", "portability", True)
+                self.assertEqual(output.read_text(), f"sanitized_ci={selected}\n")
 
     def test_failure_to_compute_diff_runs_all(self):
         self.assertTrue(all(gate.should_run(None, e) for e in self.entries.values()))

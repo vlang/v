@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Preserve master-push path filters when CI suites are called after preflight.
+"""Preserve master-push path filters for the reusable CI suites.
 
 GitHub's workflow_call trigger cannot have a paths filter. The manifests store
 the original, ordered on.push paths/paths-ignore patterns. The caller runs this
 script in each master-push lane. It selects suites from the changes since that
 lane's newest finished run whose suites started. Later runs cover changes from
-intervening pushes whose gates did not succeed.
+intervening pushes whose gates did not succeed. The independently queued MSan
+compiler suite uses its own successful ancestor even if portability is pending.
 No external Python packages are required.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -25,12 +27,22 @@ LANE_WORKFLOWS = {"master": CALLER, "portability": ROOT / "ci_master_portability
 STATUS_WORKFLOW = ROOT / "ci_master_status.yml"
 SHARED_COMPILER_FILES = {
     ".github/workflows/bootstrapping_ci.yml",
+    ".github/workflows/build_test_compilers.sh",
+    ".github/workflows/install_test_compilers.sh",
     ".github/workflows/prepare_v.sh",
     ".github/workflows/prepare_v.ps1",
     "cmd/tools/build_vprod.sh",
 }
 # Uploaded by record-tested-commit once all bootstrap and VC gates for the lane pass.
 TESTED_MARK = "ci-tested-commit"
+# The artifact identifies runs that built the compiler. Only the job results
+# establish that all of its tests passed.
+MSAN_COMPILER_ARTIFACT = "v-msan-linux-x64"
+MSAN_TEST_JOBS = {
+    f"memory-sanitizer / sanitize-memory-clang-{shard}"
+    for shard in ("compiler (shard 0)", "compiler (shard 1)", "compiler (shard 2)",
+                  "compiler (shard 3)", "examples-0", "examples-1")
+}
 # Conclusions of runs whose started suites all ran to the end.
 FINISHED = {"success", "failure"}
 MAX_RUNS = 50
@@ -221,34 +233,104 @@ def is_ancestor(commit, after):
 
 def tested_base(api, after, run_id, lane, ancestor=is_ancestor):
     """Return the head of the newest finished run in the lane that started its suites."""
-    runs = api.get(
-        f"actions/workflows/{LANE_WORKFLOWS[lane].name}/runs"
-        f"?branch=master&event=push&status=completed&per_page={MAX_RUNS}"
-    ).get("workflow_runs")
-    if not isinstance(runs, list):
-        raise ValueError("invalid workflow run listing")
-    for run in runs:
-        sha = run.get("head_sha")
-        if (run.get("id") == run_id or run.get("conclusion") not in FINISHED
-                or not isinstance(sha, str) or sha == after or not ancestor(sha, after)):
+    def list_runs(status):
+        runs = api.get(
+            f"actions/workflows/{LANE_WORKFLOWS[lane].name}/runs"
+            f"?branch=master&event=push&status={status}&per_page={MAX_RUNS}"
+        ).get("workflow_runs")
+        if not isinstance(runs, list):
+            raise ValueError("invalid workflow run listing")
+        return runs
+
+    checked = set()
+
+    def find_marked(runs):
+        for run in runs:
+            sha = run.get("head_sha")
+            candidate_id = run["id"]
+            if (candidate_id == run_id or candidate_id in checked or run.get("conclusion") not in FINISHED
+                    or not isinstance(sha, str) or sha == after or not ancestor(sha, after)):
+                continue
+            checked.add(candidate_id)
+            artifacts = api.get(
+                f"actions/runs/{candidate_id}/artifacts?name={TESTED_MARK}"
+            ).get("artifacts")
+            if any(a.get("name") == TESTED_MARK and not a.get("expired")
+                   for a in artifacts or []):
+                print(f"Selecting suites from changes since run {candidate_id} at {sha}", file=sys.stderr)
+                return sha
+        return None
+
+    completed = list_runs("completed")
+    base = find_marked(completed)
+    if base is None and len(completed) == MAX_RUNS:
+        # A full page of cancelled runs can hide a recent baseline.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            successful = pool.submit(list_runs, "success")
+            failed = pool.submit(list_runs, "failure")
+            finished = successful.result() + failed.result()
+        finished.sort(key=lambda run: run["run_number"], reverse=True)
+        base = find_marked(finished[:MAX_RUNS])
+    if base is None:
+        print("No recent finished run marked its suites as started", file=sys.stderr)
+    return base
+
+
+def msan_shards_passed(api, run_id, sha):
+    remaining = MSAN_TEST_JOBS.copy()
+    # The other portability jobs can put the test shards beyond the first page.
+    for page in range(1, 11):
+        jobs = api.get(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}").get("jobs")
+        if not isinstance(jobs, list):
+            raise ValueError("invalid MemorySanitizer job listing")
+        for job in jobs:
+            name = job.get("name")
+            if name in MSAN_TEST_JOBS:
+                if (job.get("head_sha") != sha or job.get("status") != "completed"
+                        or job.get("conclusion") != "success"):
+                    return False
+                remaining.discard(name)
+        if not remaining:
+            return True
+        if len(jobs) < 100:
+            break
+    return False
+
+
+def msan_tested_base(api, after, run_id, ancestor=is_ancestor):
+    """Find a successful MSan compiler suite even while its workflow continues."""
+    artifacts = api.get(f"actions/artifacts?name={MSAN_COMPILER_ARTIFACT}&per_page={MAX_RUNS}").get("artifacts")
+    if not isinstance(artifacts, list):
+        raise ValueError("invalid MemorySanitizer artifact listing")
+    repository = api.repository.casefold()
+    for artifact in artifacts:
+        if artifact.get("name") != MSAN_COMPILER_ARTIFACT or artifact.get("expired") is not False:
             continue
-        artifacts = api.get(
-            f"actions/runs/{run['id']}/artifacts?name={TESTED_MARK}"
-        ).get("artifacts")
-        if any(a.get("name") == TESTED_MARK and not a.get("expired")
-               for a in artifacts or []):
-            print(f"Selecting suites from changes since run {run['id']} at {sha}",
-                  file=sys.stderr)
+        source = artifact.get("workflow_run") or {}
+        candidate_id = source.get("id")
+        sha = source.get("head_sha")
+        if (type(candidate_id) is not int or candidate_id <= 0 or candidate_id == run_id
+                or source.get("head_branch") != "master" or not isinstance(sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == after or not ancestor(sha, after)):
+            continue
+        run = api.get(f"actions/runs/{candidate_id}")
+        if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
+                and run.get("head_branch") == "master" and run.get("head_sha") == sha
+                and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
+                        for key in ("repository", "head_repository"))
+                and msan_shards_passed(api, candidate_id, sha)):
+            print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
             return sha
-    print(f"No finished run among the newest {MAX_RUNS} marked its suites as started",
-          file=sys.stderr)
     return None
 
 
-def main_base(after, lane):
+def main_base(after, lane, msan_compiler=False):
     try:
         api = GitHubAPI(os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY"))
-        return tested_base(api, after, int(os.environ.get("GITHUB_RUN_ID") or 0), lane)
+        run_id = int(os.environ.get("GITHUB_RUN_ID") or 0)
+        if msan_compiler:
+            return msan_tested_base(api, after, run_id)
+        return tested_base(api, after, run_id, lane)
     except (RuntimeError, ValueError, KeyError, AttributeError, TypeError) as exc:
         print(f"Cannot find the last tested commit ({exc})", file=sys.stderr)
         return None
@@ -256,18 +338,23 @@ def main_base(after, lane):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", choices=("master", "validate"))
+    parser.add_argument("shard", choices=("master", "msan-compiler", "validate"))
     args = parser.parse_args()
     entries = load_entries()
     validate(entries)
     if args.shard == "validate":
         print(f"Validated {len(entries)} gated push suites")
         return
+    msan_compiler = args.shard == "msan-compiler"
+    if msan_compiler:
+        entries = [entry for entry in entries if entry["workflow"] == "sanitized_ci.yml"]
+        if len(entries) != 1 or entries[0]["shard"] != "portability":
+            raise ValueError("MemorySanitizer needs its portability path filter")
     after = os.environ.get("CI_AFTER")
-    lane = os.environ.get("CI_LANE", "master")
+    lane = "portability" if msan_compiler else os.environ.get("CI_LANE", "master")
     if lane not in LANE_WORKFLOWS:
         parser.error(f"unknown CI_LANE: {lane}")
-    changed = changed_paths(main_base(after, lane) if after else None, after)
+    changed = changed_paths(main_base(after, lane, msan_compiler) if after else None, after)
     output_path = os.environ.get("GITHUB_OUTPUT")
     lines = []
     for entry in entries:

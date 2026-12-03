@@ -16,20 +16,70 @@ exit 0
 MOCK
 cat >"$work/bin/sleep" <<'MOCK'
 #!/bin/bash
-exit 0
+printf '%s\n' "$*" >> "$V_CI_APT_ROOT/sleeps"
+MOCK
+cat >"$work/bin/timeout" <<'MOCK'
+#!/bin/bash
+set -eu
+case "$1 $2" in
+    '--kill-after=5s 60s') printf 'regional timeout\n' >> "$V_CI_APT_ROOT/timeouts" ;;
+    '--kill-after=1s 5s') ;;
+    *) exit 99 ;;
+esac
+shift 2
+exec "$@"
 MOCK
 cat >"$work/bin/apt-get" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
-[ "$*" = 'update -q' ]
+expected='update -q'
+if [ "$V_CI_TEST_MODE" = recover ] || [ "$V_CI_TEST_MODE" = regional ]; then
+    expected+=' -o Acquire::Languages=none'
+fi
+[ "$*" = "$expected" ]
 printf 'attempt\n' >> "$V_CI_APT_ROOT/attempts"
-if [ "$V_CI_TEST_MODE" = success ]; then exit 0; fi
+case "$V_CI_TEST_MODE" in
+    success|regional-no-alternate|regional-direct) exit 0 ;;
+esac
+if [ "$V_CI_TEST_MODE" = regional ]; then
+    if grep -q 'priority:99' "$V_CI_APT_ROOT/apt-mirrors.txt"; then exit 0; fi
+    exit 124
+fi
+case "$V_CI_TEST_MODE" in
+    regional-connect|regional-connect-no-alternate)
+        if grep -q 'priority:99' "$V_CI_APT_ROOT/apt-mirrors.txt"; then exit 0; fi
+        echo 'Err:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo '  Could not connect to us-west-2.ec2.archive.ubuntu.com:80'
+        exit 100
+        ;;
+    regional-connect-fallback)
+        if grep -q 'priority:99' "$V_CI_APT_ROOT/apt-mirrors.txt" &&
+           grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/apt-mirrors.txt"; then exit 0; fi
+        echo 'Ign:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo 'Err:2 http://archive.ubuntu.com/ubuntu noble InRelease'
+        echo '  Connection failed [IP: 91.189.92.22 80]'
+        exit 100
+        ;;
+    regional-signature)
+        echo 'Ign:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo 'Err:2 http://archive.ubuntu.com/ubuntu noble InRelease'
+        echo '  The following signatures were invalid'
+        exit 100
+        ;;
+    regional-unrelated)
+        echo 'Ign:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease'
+        echo 'Err:3 https://custom.example/ubuntu noble InRelease'
+        echo '  Connection failed [IP: 91.189.92.22 80]'
+        exit 100
+        ;;
+esac
 if [ "$V_CI_TEST_MODE" = signature ]; then
     echo 'Err:2 https://archive.ubuntu.com/ubuntu noble InRelease'
     echo '  The following signatures were invalid'
     exit 100
 fi
-if [ "$V_CI_TEST_MODE" = unrelated ]; then
+if [ "$V_CI_TEST_MODE" = unrelated ] ||
+    { [ "$V_CI_TEST_MODE" = delayed ] && [ "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 1 ]; }; then
     echo 'Err:2 https://custom.example/ubuntu noble InRelease'
     echo '  Could not wait for server fd - select (11: Resource temporarily unavailable)'
     exit 100
@@ -44,7 +94,7 @@ if [ "$V_CI_TEST_MODE" = connect ]; then
     exit 100
 fi
 if grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/sources.list"; then
-    if [ "$V_CI_TEST_MODE" = recover ]; then exit 0; fi
+    if [ "$V_CI_TEST_MODE" != failure ]; then exit 0; fi
     echo 'Err:2 https://mirror.umd.edu/ubuntu noble InRelease'
 else
     echo 'Err:2 https://archive.ubuntu.com/ubuntu noble InRelease'
@@ -53,33 +103,84 @@ echo '  Could not wait for server fd - select (11: Resource temporarily unavaila
 exit 100
 MOCK
 chmod +x "$work/bin/"*
-export PATH="$work/bin:$PATH"
-for mode in success recover connect failure signature unrelated; do
+export PATH="$work/bin:$PATH" V_CI_OS_RELEASE=/dev/null
+for mode in success recover connect delayed failure signature unrelated regional regional-no-alternate regional-direct \
+    regional-connect regional-connect-fallback regional-connect-no-alternate regional-signature regional-unrelated; do
     export V_CI_TEST_MODE="$mode" V_CI_APT_ROOT="$work/$mode"
     mkdir -p "$V_CI_APT_ROOT"
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main' > "$V_CI_APT_ROOT/sources.list"
+    touch "$V_CI_APT_ROOT/sleeps"
+    touch "$V_CI_APT_ROOT/timeouts"
+    options=()
+    case "$mode" in
+        recover) options=(-o Acquire::Languages=none) ;;
+        regional) options=(--try-regional -o Acquire::Languages=none) ;;
+        regional-*|signature) options=(--try-regional) ;;
+    esac
+    if [ "${options[0]:-}" = --try-regional ]; then
+        printf '%s\n' 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:1' \
+            > "$V_CI_APT_ROOT/apt-mirrors.txt"
+        if [[ "$mode" != *-no-alternate ]]; then
+            printf '%s\n' 'https://archive.ubuntu.com/ubuntu/ priority:2' >> "$V_CI_APT_ROOT/apt-mirrors.txt"
+        fi
+        if [ "$mode" != regional-direct ]; then
+            printf '%s\n' 'deb mirror+file:/etc/apt/apt-mirrors.txt noble main' > "$V_CI_APT_ROOT/sources.list"
+        fi
+    fi
     cp "$V_CI_APT_ROOT/sources.list" "$work/original"
     status=0
-    bash "$script_dir/refresh_apt_package_lists.sh" >"$work/$mode.log" 2>&1 || status=$?
-    if [ "$mode" = success ]; then
-        test "$status" -eq 0
-        test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 1
-    elif [ "$mode" = recover ] || [ "$mode" = connect ]; then
-        test "$status" -eq 0
+    bash "$script_dir/refresh_apt_package_lists.sh" "${options[@]}" >"$work/$mode.log" 2>&1 || status=$?
+    expected_status=0
+    expected_attempts=3
+    case "$mode" in
+        success|regional-no-alternate|regional-direct) expected_attempts=1 ;;
+        recover|connect|regional|regional-connect|regional-connect-fallback) expected_attempts=2 ;;
+        failure|*signature|*unrelated|regional-connect-no-alternate) expected_status=1 ;;
+    esac
+    test "$status" -eq "$expected_status"
+    test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq "$expected_attempts"
+    case "$mode" in
+        delayed) printf '10\n' ;;
+        failure) printf '20\n' ;;
+        *signature|*unrelated|regional-connect-no-alternate) printf '10\n20\n' ;;
+    esac > "$work/expected-sleeps"
+    cmp "$work/expected-sleeps" "$V_CI_APT_ROOT/sleeps"
+    if [ "$mode" = recover ] || [ "$mode" = regional ]; then
+        test "$(grep -Fxc 'sudo apt-get update -q -o Acquire::Languages=none' "$V_CI_APT_ROOT/sudo")" -eq "$expected_attempts"
     else
-        test "$status" -eq 1
+        grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
     fi
-    if [ "$mode" != success ]; then
-        test "$(wc -l < "$V_CI_APT_ROOT/attempts")" -eq 3
-    fi
-    grep -Fxq 'sudo apt-get update -q' "$V_CI_APT_ROOT/sudo"
-    if [ "$mode" = recover ] || [ "$mode" = connect ] || [ "$mode" = failure ]; then
+    if [ "$mode" = recover ] || [ "$mode" = connect ] || [ "$mode" = delayed ] || [ "$mode" = failure ]; then
         sed 's@archive.ubuntu.com@mirror.umd.edu@' "$work/original" > "$work/expected"
         cmp "$work/expected" "$V_CI_APT_ROOT/sources.list"
-        grep -Fq 'APT TRANSPORT FALLBACK:' "$work/$mode.log"
+        test "$(grep -Fc 'APT TRANSPORT FALLBACK:' "$work/$mode.log")" -eq 1
         grep -Fq 'APT::Update::Error-Mode "any";' "$V_CI_APT_ROOT/apt.conf.d/80-v-ci-network"
     else
         cmp "$work/original" "$V_CI_APT_ROOT/sources.list"
     fi
+    case "$mode" in
+        regional|regional-connect|regional-connect-fallback)
+            grep -Fxq 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:99' \
+                "$V_CI_APT_ROOT/apt-mirrors.txt"
+            test "$(wc -l < "$V_CI_APT_ROOT/timeouts")" -eq 1
+            if [ "$mode" = regional-connect-fallback ]; then
+                grep -Fxq 'https://mirror.umd.edu/ubuntu/ priority:2' "$V_CI_APT_ROOT/apt-mirrors.txt"
+                awk '
+                    /^APT SLOW MIRROR:/ { deferred = 1 }
+                    /^APT TRANSPORT FALLBACK:/ { deferred_before_fallback = deferred }
+                    END { exit !deferred_before_fallback }
+                ' "$work/$mode.log"
+            fi
+            ;;
+        regional-no-alternate|regional-direct|*signature|regional-connect-no-alternate|regional-unrelated)
+            grep -Fxq 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ priority:1' \
+                "$V_CI_APT_ROOT/apt-mirrors.txt"
+            if [[ "$mode" = *signature || "$mode" = regional-unrelated ]]; then
+                test "$(wc -l < "$V_CI_APT_ROOT/timeouts")" -eq 1
+            else
+                test ! -s "$V_CI_APT_ROOT/timeouts"
+            fi
+            ;;
+    esac
     echo "$mode passed"
 done

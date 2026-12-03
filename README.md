@@ -382,8 +382,8 @@ shell/editor after that, so that it can pick up the new PATH variable.
 - [Zed](https://github.com/lv37/zed-v)
 
 
-To bring IDE functions for the V programming languages to your editor, check out
-[v-analyzer](https://github.com/vlang/v-analyzer). It provides language server capabilities.
+Use `v ls --install` to install [VLS](https://github.com/vlang/vls), the V language server.
+See `v help ls` for update and source build options.
 
 `v ls --check` reports whether the VLS launcher has an installed, executable language server.
 It exits successfully when none is installed. Use `--path` to check a specific executable.

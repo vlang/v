@@ -81,8 +81,8 @@ jobs:
           VJOBS: '3'
         with:
           use-prebuilt: 'false'
-          # The production build immediately replaces the bootstrap compiler.
-          make-args: '-j4 BOOTSTRAP_STAGES=2'
+          # Build the module cache with the production compiler after it replaces the bootstrap.
+          make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'
           symlink: 'false'
       - name: Check the optimized compiler
         if: inputs.portability
@@ -102,6 +102,7 @@ jobs:
           asset="$sha-$VPROD_PLATFORM"
           mkdir -p vprod-artifacts
           cp v "vprod-artifacts/$asset"
+          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"
           cd vprod-artifacts
           shasum -a 256 "$asset" > "$asset.sha256"
       - name: Share the optimized compiler with downstream jobs
@@ -110,6 +111,30 @@ jobs:
         with:
           name: vprod-linux-x64-${{ github.sha }}
           path: vprod-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Stage the bundled Linux TCC
+        if: inputs.portability
+        id: bundled_tcc
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ -x thirdparty/tcc/tcc.exe ] && [ -s thirdparty/tcc/lib/libgc.a ]; then
+            bundle="$RUNNER_TEMP/vprod-tcc"
+            mkdir -p "$bundle"
+            tar --exclude=.git -C thirdparty -cf "$bundle/tcc.tar" tcc
+            cd "$bundle"
+            sha256sum tcc.tar > tcc.tar.sha256
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Share the bundled Linux TCC
+        if: inputs.portability && steps.bundled_tcc.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: vprod-tcc-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/vprod-tcc/
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -157,7 +182,8 @@ jobs:
   preflight:
     needs: bootstrap-linux
     if: ${{ !cancelled() && (inputs.portability || needs.bootstrap-linux.result == 'success') }}
-    runs-on: ubuntu-24.04
+    # Portability preflight runs script checks and can use the ARM64 runner pool.
+    runs-on: ${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -223,21 +249,40 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Test master-push path filter logic
-        run: python3 .github/workflows/ci_gate_paths_test.py
-      - name: Test optimized compiler setup
-        run: python3 .github/workflows/prepare_v_test.py
-      - name: Test compiler artifact cleanup
-        run: python3 .github/workflows/cleanup_vprod_test.py
-      - name: Test FreeType download retries and checksums
-        run: python3 .github/workflows/build_msan_freetype_test.py
-      - name: Select suites using the original push path filters
+          # Suite selection compares commits across pushes. The checks below read these directories.
+          sparse-checkout: |
+            .github
+            cmd/tools
+      - name: Check preflight and select suites
         id: paths
+        shell: bash
         env:
           CI_AFTER: ${{ github.sha }}
           CI_LANE: ${{ inputs.portability && 'portability' || 'master' }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/workflows/ci_gate_paths.py master
+        run: |
+          logs=$(mktemp -d)
+          trap 'rm -rf -- "$logs"' EXIT
+          checks=(ci_gate_paths_test prepare_v_test build_msan_freetype_test cleanup_vprod_test)
+          pids=()
+          for check in "${checks[@]}"; do
+            env -u GH_TOKEN -u GITHUB_OUTPUT python3 ".github/workflows/$check.py" >"$logs/$check" 2>&1 &
+            pids+=("$!")
+          done
+          GITHUB_OUTPUT="$logs/outputs" python3 .github/workflows/ci_gate_paths.py master >"$logs/selection" 2>&1 &
+          pids+=("$!")
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          for group in "${checks[@]}" selection; do
+            echo "::group::$group"
+            cat "$logs/$group"
+            echo '::endgroup::'
+          done
+          # Publish the selected suites only after every preflight command succeeds.
+          test "$status" -eq 0 || exit "$status"
+          cat "$logs/outputs" >> "$GITHUB_OUTPUT"
 
   # A failed bootstrap can skip selected suites. Leave their changes for the next run.
   record-tested-commit:
@@ -269,9 +314,8 @@ jobs:
   # Portability skips bootstrap-linux. Use explicit results here and in its
   # suite conditions so Actions does not propagate that skip through preflight.
   gen_vc_ci:
-    # Every suite waits for this job. A failed vprod-linux does not stop it; the Linux jobs then
-    # fail in their setup, since they do not build V. The suites with macOS or Windows jobs also
-    # wait for bootstrap-macos and bootstrap-windows, whose compilers those jobs use.
+    # The Linux sanitizers share the vprod-linux prerequisite with VC validation.
+    # Other suites wait for VC. A failed vprod-linux still lets VC report its own result.
     needs: [preflight, vprod-linux]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
@@ -645,14 +689,18 @@ jobs:
     secrets: inherit
 
   sanitized_ci:
-    needs: [preflight, gen_vc_ci]
+    # Linux sanitizers use the same-run compiler and do not use the generated VC snapshots.
+    needs: [preflight, vprod-linux]
     if: >-
-      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      !cancelled() && inputs.portability && needs.preflight.result == 'success' &&
+      needs.vprod-linux.result == 'success' &&
       needs.preflight.outputs.sanitized_ci == 'true'
     uses: ./.github/workflows/sanitized_ci.yml
     with:
       platform: linux
+      suite: other-sanitizers
     permissions:
+      actions: read
       contents: read
     secrets: inherit
 
@@ -666,6 +714,7 @@ jobs:
     with:
       platform: windows
     permissions:
+      actions: read
       contents: read
     secrets: inherit
 
