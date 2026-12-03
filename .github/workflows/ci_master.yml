@@ -94,6 +94,8 @@ jobs:
         if: inputs.portability
         env:
           VPROD_PLATFORM: linux-x64
+          # The plain and ownership test compilers build together on four CPUs.
+          VJOBS: '2'
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
