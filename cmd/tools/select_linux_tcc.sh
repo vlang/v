@@ -170,7 +170,9 @@ origin_branch_sha() {
 clone_branch() {
 	local branch="$1"
 	rm -rf "$tcc_dir"
-	run_git clone --filter=blob:none --quiet --branch "$branch" "$tcc_repo" "$tcc_dir"
+	# Limit the initial transfer to this platform's history. Retain the usual refspec for later fetches.
+	run_git clone --filter=blob:none --quiet --single-branch --branch "$branch" "$tcc_repo" "$tcc_dir" &&
+		run_git -C "$tcc_dir" config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
 }
 
 use_system_compiler_or_fail() {
