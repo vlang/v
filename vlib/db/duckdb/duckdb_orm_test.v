@@ -18,6 +18,11 @@ struct DuckdbBig {
 	val u64
 }
 
+struct DuckdbU32 {
+	id  int @[primary; sql: serial]
+	val u32
+}
+
 fn new_duckdb_orm_db() duckdb.DB {
 	return duckdb.connect(':memory:') or { panic(err) }
 }
@@ -126,6 +131,29 @@ fn test_duckdb_orm_u64_max_roundtrip() {
 	}!
 	assert rows.len == 1
 	assert rows[0].val == max
+}
+
+fn test_duckdb_orm_u32_roundtrip_across_the_signed_boundary() {
+	mut db := new_duckdb_orm_db()
+	defer {
+		db.close() or { panic(err) }
+	}
+	sql db {
+		create table DuckdbU32
+	}!
+	for value in [u32(2147483647), u32(2147483648), u32(4294967295)] {
+		row := DuckdbU32{ val: value }
+		sql db {
+			insert row into DuckdbU32
+		}!
+	}
+	rows := sql db {
+		select from DuckdbU32
+	}!
+	assert rows.len == 3
+	assert rows[0].val == u32(2147483647)
+	assert rows[1].val == u32(2147483648)
+	assert rows[2].val == u32(4294967295)
 }
 
 fn test_duckdb_orm_transactions() {

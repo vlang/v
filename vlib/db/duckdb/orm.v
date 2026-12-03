@@ -304,6 +304,10 @@ fn select_column(row Row, idx int, typ int) orm.Primitive {
 		return orm.Null{}
 	}
 	val := row.vals[idx]
+	if typ == typeof[u32]().idx {
+		// u32 values above i32 max must not be narrowed by `string.int()`.
+		return u32(strconv.parse_uint(val, 10, 32) or { return orm.Null{} })
+	}
 	if typ in orm.nums || typ == -1 {
 		return val.int()
 	}
