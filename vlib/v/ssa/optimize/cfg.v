@@ -18,10 +18,8 @@ fn build_cfg(mut m ssa.Module) {
 	n_values := m.values.len
 
 	for bi in 0 .. n_blocks {
-		mut blk := m.blocks[bi]
-		blk.succs = []
-		blk.preds = []
-		m.blocks[bi] = blk
+		m.blocks[bi].succs.clear()
+		m.blocks[bi].preds.clear()
 	}
 
 	for fi in 0 .. m.funcs.len {
