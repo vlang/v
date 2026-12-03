@@ -1,6 +1,8 @@
 // vtest build: started_mssql?
 module mssql
 
+import orm
+
 // These tests need only the ODBC headers to compile; they run without a live
 // SQL Server. Network tests live in mssql_test.v and mssql_orm_test.v.
 
@@ -90,4 +92,61 @@ fn test_check_savepoint_name_rejects_bad_names() {
 		check_savepoint_name(bad) or { failed = true }
 		assert failed, 'expected savepoint name to be rejected: `${bad}`'
 	}
+}
+
+fn test_is_insert_stmt_detects_output_with_any_whitespace() {
+	// Single-space control: the only form a literal substring check catches.
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT INSERTED."id" VALUES (?)')
+	// Any whitespace (newlines, tabs, repeated spaces) may separate the keywords.
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT\nINSERTED."id" VALUES (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT  INSERTED."id" VALUES (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") output\tdeleted."id" values (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT\r\nINSERTED."id" VALUES (?)')
+	assert !is_insert_stmt('insert into "t" ("a") output deleted."id" values (?)')
+}
+
+fn test_is_insert_stmt_ignores_output_in_string_literal() {
+	// Keywords inside a string literal are data, not a clause: the identity
+	// lookup must still be appended.
+	assert is_insert_stmt('INSERT INTO "t" ("n") VALUES (\'output inserted\')')
+	// ... and neither are quoted identifiers.
+	assert is_insert_stmt('INSERT INTO "t" ("output", "inserted") VALUES (?, ?)')
+}
+
+fn test_mssql_type_from_v_covers_unsigned_ranges() {
+	// u32 max (4294967295) overflows SQL Server INT (max 2147483647).
+	assert mssql_type_from_v(orm.type_idx['u32'])! == 'BIGINT'
+	// u64 max (18446744073709551615) overflows BIGINT (max 9223372036854775807),
+	// so an exact numeric type is required.
+	assert mssql_type_from_v(orm.type_idx['u64'])! == 'NUMERIC(20,0)'
+	// Signed and smaller types keep their mappings.
+	assert mssql_type_from_v(orm.type_idx['bool'])! == 'BIT'
+	assert mssql_type_from_v(orm.type_idx['u8'])! == 'SMALLINT'
+	assert mssql_type_from_v(orm.type_idx['int'])! == 'INT'
+	assert mssql_type_from_v(orm.type_idx['u16'])! == 'INT'
+	assert mssql_type_from_v(orm.type_idx['i64'])! == 'BIGINT'
+	assert mssql_type_from_v(orm.type_string)! == 'NVARCHAR(450)'
+}
+
+fn test_mssql_unsigned_max_values_fit_generated_schema() {
+	max_u32 := ~u32(0)
+	u32_bound := mssql_primitive_params(orm.Primitive(max_u32))
+	assert u32_bound.len == 1
+	if s := u32_bound[0] {
+		assert s == '4294967295'
+	} else {
+		assert false, 'u32 max must bind as a value, not NULL'
+	}
+	assert mssql_type_from_v(orm.type_idx['u32'])! == 'BIGINT'
+	max_u64 := ~u64(0)
+	u64_bound := mssql_primitive_params(orm.Primitive(max_u64))
+	assert u64_bound.len == 1
+	if s := u64_bound[0] {
+		assert s == '18446744073709551615'
+		// NUMERIC(20,0) holds 20 digits; the u64 max is exactly 20 digits.
+		assert s.len <= 20
+	} else {
+		assert false, 'u64 max must bind as a value, not NULL'
+	}
+	assert mssql_type_from_v(orm.type_idx['u64'])! == 'NUMERIC(20,0)'
 }
