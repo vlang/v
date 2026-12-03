@@ -188,7 +188,12 @@ if [ -n "$prebuilt" ] && { [ "$tcc_only" = 1 ] || [ "$compiler_only" = 1 ]; }; t
   exit 0
 fi
 ./v -gc none run cmd/tools/detect_tcc.v
-./v -gc none run .github/problem-matchers/register_all.vsh
+if [ -n "${GITHUB_JOB:-}" ]; then
+  find "$(pwd -P)/.github/problem-matchers" -type f -name '*.json' -print |
+    LC_ALL=C sort | while IFS= read -r matcher; do
+      printf '::add-matcher::%s\n' "$matcher"
+    done
+fi
 if [ -z "$prebuilt" ] || [ "$cache_warmup" = 1 ]; then
   make "$@" cache-basic-modules
 fi

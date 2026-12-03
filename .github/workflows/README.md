@@ -111,6 +111,7 @@ master's tip, when master is ahead of the run's commit. Shell-only jobs can call
 `prepare_v.sh`; set `V_CI_SOURCE_BUILD=1` to ignore a supplied prebuilt compiler and optionally
 `V_CI_CC` to choose the optimizing C compiler.
 `prepare_v.ps1` provides the corresponding Windows build/install step.
+During Unix setup, GitHub Actions registers the repository's JSON problem matchers from the shell.
 `V_CI_VPROD_STAGE=generate` (with `V_CI_SOURCE_BUILD=1`) stops after writing the optimized
 compiler's C project to `vprod.project`; after `make -C vprod.project` has built `vprod.project/v`,
 `V_CI_VPROD_STAGE=install` installs it like a source build.

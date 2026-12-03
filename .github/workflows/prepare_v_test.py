@@ -95,6 +95,11 @@ class PrepareVTests(unittest.TestCase):
         workflows = self.repo / ".github/workflows"
         workflows.mkdir(parents=True)
         shutil.copyfile(ROOT / ".github/workflows/prepare_v.sh", workflows / "prepare_v.sh")
+        matchers = self.repo / ".github/problem-matchers"
+        (matchers / "nested folder").mkdir(parents=True)
+        (matchers / "v.json").write_text("{}\n")
+        (matchers / "nested folder" / "test.json").write_text("{}\n")
+        (matchers / "register_all.vsh").touch()
         build_tools = self.repo / "cmd/tools"
         build_tools.mkdir(parents=True)
         shutil.copyfile(ROOT / "cmd/tools/build_vprod.sh", build_tools / "build_vprod.sh")
@@ -115,7 +120,9 @@ class PrepareVTests(unittest.TestCase):
         temporary_files.mkdir()
         self.env = dict(os.environ)
         for key in list(self.env):
-            if key.startswith(("V_CI_", "MOCK_")) or key in (*ISOLATED, "TERMUX_VERSION", "PREFIX"):
+            if key.startswith(("V_CI_", "MOCK_")) or key in (
+                *ISOLATED, "TERMUX_VERSION", "PREFIX", "GITHUB_JOB"
+            ):
                 self.env.pop(key)
         self.env.update({
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
@@ -217,17 +224,25 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual(self.events("curl"), [])
 
     def test_verified_artifact_reuses_compiler_and_provisions_dependencies(self):
-        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()))
+        result = self.run_prepare(V_CI_PREBUILT=str(self.asset()), GITHUB_JOB="sanitize-memory-clang")
         self.assert_success(result)
         self.assertEqual(self.events("curl"), [])
         self.assertEqual([event["args"] for event in self.events("make")], [
             ["-j4", "latest_vc", "latest_tcc", "latest_legacy"],
             ["-j4", "cache-basic-modules"],
         ])
-        compiler_args = [event["args"] for event in self.events("compiler")]
-        self.assertFalse(any("self" in args for args in compiler_args))
-        self.assertIn(["-gc", "none", "run", "cmd/tools/detect_tcc.v"], compiler_args)
-        self.assertIn(["-gc", "none", "run", ".github/problem-matchers/register_all.vsh"], compiler_args)
+        self.assertEqual([event["args"] for event in self.events("compiler")], [
+            ["-version"],
+            ["-gc", "none", "run", "cmd/tools/detect_tcc.v"],
+        ])
+        matchers = self.repo.resolve() / ".github/problem-matchers"
+        self.assertEqual(
+            [line for line in result.stdout.splitlines() if line.startswith("::add-matcher::")],
+            [
+                f"::add-matcher::{matchers / 'nested folder/test.json'}",
+                f"::add-matcher::{matchers / 'v.json'}",
+            ],
+        )
 
     def test_prebuilt_tcc_only_installs_compiler_and_tcc(self):
         (self.repo / "v").unlink()
@@ -254,8 +269,8 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual([event["args"] for event in self.events("compiler")], [
             ["-version"],
             ["-gc", "none", "run", "cmd/tools/detect_tcc.v"],
-            ["-gc", "none", "run", ".github/problem-matchers/register_all.vsh"],
         ])
+        self.assertNotIn("::add-matcher::", result.stdout)
 
     def test_artifact_reuse_does_not_bootstrap_a_missing_compiler(self):
         (self.repo / "v").unlink()
