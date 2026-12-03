@@ -117,14 +117,14 @@ runs:
         if [ -n "$CACHE_KEY" ]; then
           cache="$RUNNER_TEMP/msan-apt"
           # A partial restore can include packages from a different install plan.
-          # Prefetch in parallel when the verified cache is missing several archives.
+          # Prefetch missing archives with short idle timeouts.
           download_start=$SECONDS
           prefetch=$(PATH="$PATH:/usr/lib/apt" python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
           read -r missing stalled <<< "$prefetch"
           options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
           if [ "$missing" -gt 0 ]; then
             if [ "$stalled" = true ] && bash .github/workflows/disable_azure_mirror.sh --defer-regional; then
-              echo 'Parallel APT downloads stalled. Switching mirrors for the remaining archives.'
+              echo 'APT archive prefetch stalled. Switching mirrors for the remaining archives.'
             else
               bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
                 --elapsed "$((SECONDS - download_start))" \

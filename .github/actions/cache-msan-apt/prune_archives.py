@@ -30,18 +30,19 @@ def prefetch_missing(cache, expected, missing):
     """Prefetch missing archives and report repeated stalls or a stall with no progress."""
     helper = shutil.which("apt-helper")
     plan = cache / "plan"
-    if len(missing) < 2 or not helper or not plan.is_file():
+    if not missing or not helper or not plan.is_file():
         return False
     downloads = {}
     for line in plan.read_text(encoding="ascii").splitlines():
         uri, name, size, checksum = shlex.split(line)
         if name in missing and checksum.startswith("SHA256:") and checksum[7:] in expected[name]:
             downloads.setdefault(name, (int(size), uri, checksum))
-    if len(downloads) < 2:
+    if not downloads:
         return False
 
-    # Leave time for the normal APT mirror fallback when a download stalls.
-    deadline = time.monotonic() + 25
+    # Keep the usual regional download budget for a single active transfer.
+    # Multiple transfers leave time for an APT retry if only some of them stall.
+    deadline = time.monotonic() + (60 if len(downloads) == 1 else 25)
     original_count = len(missing)
     archives = cache / "archives"
     partial = archives / "partial"
@@ -82,7 +83,7 @@ def prefetch_missing(cache, expected, missing):
                         or "connection failed [ip:" in error):
                     return None
             except OSError as error:
-                print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
+                print(f"APT archive prefetch unavailable: {error}", file=sys.stderr)
             return False
 
         # Start large archives while the other workers have more downloads to overlap.
@@ -108,7 +109,7 @@ def prefetch_missing(cache, expected, missing):
             missing.difference_update(completed)
             stalled_workers += int(worker_stalled)
     if len(missing) < original_count:
-        print(f"APT parallel prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
+        print(f"APT archive prefetch left {len(missing)} archive(s) for APT", file=sys.stderr)
     return stalled_workers >= 2 or (stalled_workers == 1 and len(missing) == original_count)
 
 
@@ -131,7 +132,7 @@ def main():
     try:
         stalled = prefetch_missing(cache, expected, missing)
     except (OSError, ValueError) as error:
-        print(f"APT parallel prefetch unavailable: {error}", file=sys.stderr)
+        print(f"APT archive prefetch unavailable: {error}", file=sys.stderr)
     print(len(missing), "true" if stalled else "false")
 
 

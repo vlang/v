@@ -1093,6 +1093,25 @@ printf 'expected package' > "$5"
                     and (archives / "partial" / good).read_bytes() == b"expected",
                     "keep the verified archive and the resumable partial when switching mirrors")
 
+        (cache / "manifest").write_text(f"{digest}  {good}\n{digest}  {bad}\n")
+        (archives / bad).write_bytes(b"expected package")
+        for source in ("good", "idle"):
+            (cache / "plan").write_text(
+                f"'https://archive.example/{source}.deb' {good} 16 SHA256:{digest}\n"
+            )
+            for stale in (archives / good, partial, prefetch, root / "deferred"):
+                stale.unlink(missing_ok=True)
+            subprocess.run(["bash", "-c", apt_step("Install packages with APT")], cwd=root, env=parallel_env,
+                           capture_output=True, check=True)
+            require(not prefetch.exists() and (archives / bad).read_bytes() == b"expected package",
+                    "prefetch the single missing archive and keep verified packages")
+            if source == "idle":
+                require((root / "deferred").is_file() and partial.read_bytes() == b"expected"
+                        and not (archives / good).exists(), "switch mirrors after the only missing archive stalls")
+            else:
+                require((archives / good).read_bytes() == b"expected package" and not (root / "deferred").exists(),
+                        "install the verified single-archive download without switching mirrors")
+
         mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
         (workflows / "refresh_apt_package_lists.sh").write_text("exit 0\n")
         apt_get = commands_dir / "apt-get"
@@ -1207,14 +1226,15 @@ exit 1
 
         if shutil.which("flock") is None:
             return
-        mirror_helper.write_text('''#!/bin/bash
+        mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
+        downloader.write_text('''#!/bin/bash
 set -eu
-[ "$1" != --skip-microsoft-prod ] || exit 0
-test "$1" = --try-regional-download
-[[ " $* " == *" --download-only "* ]]
+test "$7" = download-file
+test "$8" = https://archive.example/good.deb
+test "${10}" = "SHA256:$PACKAGE_SHA"
 test -f planner-overlapped
 test ! -f warm-finished
-printf 'expected package' > "$RUNNER_TEMP/msan-apt/archives/good_1_amd64.deb"
+printf 'expected package' > "$9"
 touch warm-prefetch-overlapped
 ''')
         sudo.write_text('#!/bin/sh\ntest -f warm-finished\n')

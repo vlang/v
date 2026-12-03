@@ -441,9 +441,10 @@ requested packages before trying other plans for the Ubuntu release and architec
 verifies the checksums of the archives in the current plan, discards other restored packages, and
 uses up to three APT workers to prefetch missing archives by URI and SHA-256 hash. The largest
 archives start first. A worker that hits an error stops taking new archives while the other
-workers continue. APT gives idle HTTP and HTTPS connections 12 seconds. Active downloads share
-a 25-second deadline, after which the normal APT download handles any remaining packages.
-It can resume partial files from interrupted prefetches and verifies the complete archive.
+workers continue. APT gives idle HTTP and HTTPS connections 12 seconds, including when only one
+archive is missing. A single active transfer gets up to one minute. Several transfers share a
+25-second deadline, after which the normal APT download handles any remaining packages. APT can
+resume partial files from interrupted prefetches and verifies the complete archive.
 When the regional mirror is preferred and an alternate is available, APT gets one minute for the
 first index refresh and one minute total for parallel and serial package prefetch. The serial
 prefetch leaves retries to the normal install.
