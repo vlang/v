@@ -8,6 +8,10 @@ inputs:
     description: Add Valgrind if this test shard selects its tests
     required: false
     default: 'false'
+  warm-test-tool:
+    description: Prepare test-self or build-examples while refreshing the APT lists
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -18,29 +22,45 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
         PLAN_VALGRIND: ${{ inputs.plan-valgrind }}
+        WARM_TEST_TOOL: ${{ inputs.warm-test-tool }}
       run: |
         set -euo pipefail
-        planner_pid=
-        if [ "$PLAN_VALGRIND" = true ]; then
+        tool_pid=
+        if [ "$PLAN_VALGRIND" = true ] || [ -n "$WARM_TEST_TOOL" ]; then
           directory=$(mktemp -d)
           trap 'rm -rf -- "$directory"' EXIT
           plan="$directory/units"
-          # A successful empty plan is the only case that can skip Valgrind.
           (
-            GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_LIST_UNITS="$plan" \
+            export GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_LIST_UNITS="$plan"
+            if [ "$PLAN_VALGRIND" = true ]; then
+              # A successful empty plan is the only case that can skip Valgrind.
               VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
-              ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
-              && [ -f "$plan" ] && [ ! -s "$plan" ]
+                ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
+                && [ -f "$plan" ] && [ ! -s "$plan" ]
+            else
+              # Compile the launcher tool with an empty selection. Resolve the real tests
+              # and examples when the runner has all of its packages.
+              export VTEST_ONLY="$directory/no-tests"
+              case "$WARM_TEST_TOOL" in
+                test-self) ./v -cc tcc -silent test-self -msan-compiler .github ;;
+                build-examples) VJOBS=4 ./v -silent build-examples ;;
+                *) exit 1 ;;
+              esac
+            fi
           ) &
-          planner_pid=$!
+          tool_pid=$!
         fi
         apt_status=0
         # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
         bash .github/workflows/disable_azure_mirror.sh &&
           bash .github/workflows/refresh_apt_package_lists.sh -o Acquire::Languages=none || apt_status=$?
         valgrind_package=
-        if [ -n "$planner_pid" ] && ! wait "$planner_pid"; then
-          valgrind_package=valgrind
+        if [ -n "$tool_pid" ] && ! wait "$tool_pid"; then
+          if [ "$PLAN_VALGRIND" = true ]; then
+            valgrind_package=valgrind
+          else
+            echo 'The test step will prepare its tool again'
+          fi
         fi
         [ "$apt_status" -eq 0 ] || exit "$apt_status"
         echo "valgrind-package=$valgrind_package" >> "$GITHUB_OUTPUT"

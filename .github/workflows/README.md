@@ -435,6 +435,8 @@ A standalone Sanitized CI dispatch builds the instrumented compiler with the sec
 compiler and skips the temporary optimized build and its module cache warmup.
 The producer compresses both payloads with Zstandard and stores them in the artifact.
 The shards decompress, verify and install the compiler and TCC before installing APT packages.
+They prepare `vtest-self` or `vbuild-examples` while refreshing APT's indexes. The test commands
+select their files after APT installs the dependencies.
 The compiler test shards use three workers each and the example shards use four.
 The example shards alternate ordinary targets from the normal build list. The first shard builds
 the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra

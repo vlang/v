@@ -716,7 +716,7 @@ def check_msan_apt_cache():
         def resolve(packages, package_sha, expected_status=0, **overrides):
             output.write_text("")
             plan_env = dict(env, GITHUB_OUTPUT=str(output), PACKAGES=packages, PACKAGE_SHA=package_sha,
-                            RUNNER_ARCH="X64", PLAN_VALGRIND="false")
+                            RUNNER_ARCH="X64", PLAN_VALGRIND="false", WARM_TEST_TOOL="")
             plan_env.update(overrides)
             run = subprocess.run(
                 ["bash", "-c", apt_step("Resolve packages from the current APT lists")], cwd=root,
@@ -742,9 +742,18 @@ def check_msan_apt_cache():
         compiler = root / "v"
         compiler.write_text('''#!/usr/bin/env bash
 set -eu
-test "$*" = "$EXPECTED_ARGS"
 test "$GITHUB_JOB" = sanitize-memory-clang
-test "$VTEST_ONLY" = vlib/v/slow_tests/valgrind/valgrind_test.v
+if [ "$PLAN_VALGRIND" = true ]; then
+  test "$*" = "$EXPECTED_ARGS"
+  test "$VTEST_ONLY" = vlib/v/slow_tests/valgrind/valgrind_test.v
+else
+  test "$VTEST_ONLY" = "$(dirname "$VTEST_LIST_UNITS")/no-tests"
+  case "$WARM_TEST_TOOL" in
+    test-self) test "$*" = "-cc tcc -silent test-self -msan-compiler .github" ;;
+    build-examples) test "$*" = "-silent build-examples" && test "$VJOBS" = 4 ;;
+    *) exit 1 ;;
+  esac
+fi
 for _ in {1..300}; do
   [ -f refresh-started ] && break
   /bin/sleep 0.01
@@ -791,6 +800,14 @@ exit 1
                          **planner_env)
         require((root / "planner-overlapped").exists() and not result and not (root / "requested").exists(),
                 "wait for the planner and propagate an index refresh failure before resolving packages")
+        for tool, selection in (("test-self", "empty"), ("build-examples", "empty"),
+                                ("test-self", "failed")):
+            for marker in overlap_markers:
+                (root / marker).unlink(missing_ok=True)
+            result = resolve("bison postgresql", digest, WARM_TEST_TOOL=tool, PLAN=selection,
+                             SANITIZER_GITHUB_JOB="sanitize-memory-clang")
+            require((root / "planner-overlapped").exists() and result == plan,
+                    f"prepare {tool} during APT refresh and resolve the normal packages even if it fails")
 
 
 def check_msan_library_fingerprints(step):
@@ -1056,6 +1073,9 @@ def check_msan_compiler(workflow):
                       "format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}")
     require(shard_packages in consumers and "${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}" not in consumers,
             "install libpq, FreeType and ALSA for examples and the SQLite CLI for compiler ORM tests")
+    require(field(consumers, "warm-test-tool", 10)
+            == "${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}",
+            "prepare each shard's test tool during APT index refresh")
     library_tests = job(workflow, "sanitize-linux")
     require("$SANITIZER_BASE_PACKAGES libpq-dev sqlite3" in library_tests
             and "${{ env.SANITIZER_BASE_PACKAGES }} libpq-dev sqlite3" in library_tests

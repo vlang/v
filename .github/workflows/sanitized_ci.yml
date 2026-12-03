@@ -535,6 +535,7 @@ jobs:
         # Compiler tests need OpenGL, X11 and the SQLite CLI. Examples also use FreeType and ALSA.
         uses: ./.github/actions/cache-msan-apt
         with:
+          warm-test-tool: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.SANITIZER_CLANG_PACKAGES }}
