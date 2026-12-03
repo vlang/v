@@ -108,19 +108,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git hash-object vlib/builtin/map.v)" = 9db7e320b203962db742ea8e2a5a107a12eb56f2
+          test "$(git hash-object vlib/builtin/map_d_v3_backend.v)" = 603cd868c84a15bb068bc3f38c48113f5ccc4f09
           python3 - <<'PY'
           from pathlib import Path
-          path = Path('vlib/builtin/map.v')
+          path = Path('vlib/builtin/map_d_v3_backend.v')
           src = path.read_text()
           old = "\tprobe_count := (meta >> hashbits) - 1\n\tm.ensure_extra_metas(probe_count)"
-          new = "\tprobe_count := (meta >> hashbits) - 1\n\tif probe_count >= 128 {\n\t\teprintln('PROBE_STATE map_ptr=${uint(m)} len=${m.len} dense_len=${m.key_values.len} dense_cap=${m.key_values.cap} even_index=${m.even_index} extra=${m.extra_metas} shift=${m.shift} cached=${m.cached_hashbits} key_bytes=${m.key_bytes} value_bytes=${m.value_bytes} start_index=${_index} start_meta=${_metas} start_kvi=${kvi} end_index=${index} end_meta=${meta} end_kvi=${kv_index} count=${probe_count}')\n\t}\n\tm.ensure_extra_metas(probe_count)"
+          new = "\tprobe_count := (meta >> hashbits) - 1\n\tif probe_count >= 128 {\n\t\teprintln('PROBE_V3_STATE data_ptr=${uint(m)} count=${m.count} dense_len=${m.key_values.len} dense_cap=${m.key_values.cap} deletes=${m.key_values.deletes} even_index=${m.even_index} extra=${m.extra_metas} shift=${m.shift} cached=${m.cached_hashbits} hash_kind=${m.hash_kind} eq_kind=${m.eq_kind} key_bytes=${m.key_bytes} value_bytes=${m.value_bytes} start_index=${_index} start_meta=${_metas} start_kvi=${kvi} end_index=${index} end_meta=${meta} end_kvi=${kv_index} probes=${probe_count}')\n\t}\n\tm.ensure_extra_metas(probe_count)"
           assert src.count(old) == 1
           path.write_text(src.replace(old, new, 1))
           PY
           git diff --check
-          ./v fmt -w vlib/builtin/map.v
-          git diff -- vlib/builtin/map.v
+          ./v fmt -w vlib/builtin/map_d_v3_backend.v
+          git diff -- vlib/builtin/map_d_v3_backend.v
       - name: Build instrumented compiler and replay original strict command
         shell: bash
         env:
@@ -136,9 +136,9 @@ jobs:
           ./v "${flags[@]}" -o vprobe cmd/v > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
           cat "$out/build.log"
           ./vprobe version
-          git diff -- vlib/builtin/map.v > "$out/instrumentation.diff"
-          git restore -- vlib/builtin/map.v
-          test "$(git hash-object vlib/builtin/map.v)" = 9db7e320b203962db742ea8e2a5a107a12eb56f2
+          git diff -- vlib/builtin/map_d_v3_backend.v > "$out/instrumentation.diff"
+          git restore -- vlib/builtin/map_d_v3_backend.v
+          test "$(git hash-object vlib/builtin/map_d_v3_backend.v)" = 603cd868c84a15bb068bc3f38c48113f5ccc4f09
           shasum -a 256 v vprobe | tee "$out/binaries.sha256"
           mv v v.original
           mv vprobe v
