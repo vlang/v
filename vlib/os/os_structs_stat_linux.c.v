@@ -12,15 +12,19 @@ $if arm64 {
 		st_uid        u32 // 4
 		st_gid        u32 // 4
 		st_rdev       u64 // 8
+		__pad1        u64 // 8
 		st_size       i64 // 8
-		st_blksize    i64 // 8
+		st_blksize    i32 // 4
+		__pad2        i32 // 4
 		st_blocks     i64 // 8
 		st_atime      i64 // 8
-		st_atime_nsec i64 // 8
+		st_atime_nsec u64 // 8
 		st_mtime      i64 // 8
-		st_mtime_nsec i64 // 8
+		st_mtime_nsec u64 // 8
 		st_ctime      i64 // 8
-		st_ctime_nsec i64 // 8
+		st_ctime_nsec u64 // 8
+		__unused4     u32 // 4
+		__unused5     u32 // 4
 	}
 } $else {
 	// The directory entry of Linux, with its fields in the order in which glibc, musl and bionic
