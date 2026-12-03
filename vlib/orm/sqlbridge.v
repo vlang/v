@@ -4,6 +4,7 @@ module orm
 // execute a full SqlQuery plan (subqueries, CTEs, set operations, grouping).
 // Connection itself is unchanged, so third-party drivers keep compiling.
 pub interface PlanConnection {
+mut:
 	select_plan(config SelectConfig, plan &SqlQuery) ![][]Primitive
 }
 
@@ -12,6 +13,86 @@ pub interface PlanConnection {
 pub fn orm_select_gen_plan(dialect SQLDialect, q string, num bool, qm string, start_pos int, plan &SqlQuery) (string, QueryData) {
 	sql, params := render_sql_query(dialect, q, num, qm, start_pos, plan)
 	return sql, QueryData{ data: params }
+}
+
+// apply_tenant_filter_to_plan incorporates the global tenant constraint into
+// a full-SQL plan before rendering, mirroring apply_tenant_filter for the
+// legacy SelectConfig/QueryData path. It preserves table overrides and
+// bypass behavior, and skips plans that already constrain the tenant field.
+pub fn apply_tenant_filter_to_plan(table Table, plan &SqlQuery) {
+	if !tenant_filter_state.enabled || !tenant_filter_state.has_current_tenant {
+		return
+	}
+	if table_ignores_tenant_filter(table) {
+		return
+	}
+	tenant_field := table_tenant_filter_field_name(table)
+	if tenant_field == '' {
+		return
+	}
+	if plan_where_has_field(plan.where, tenant_field) {
+		return
+	}
+	tenant_pred := sql_predicate(tenant_field, .eq, tenant_filter_state.current_tenant)
+	mut mplan := unsafe { plan }
+	if where := mplan.where {
+		mplan.where = sql_and(where, tenant_pred)
+	} else {
+		mplan.where = tenant_pred
+	}
+}
+
+fn plan_where_has_field(where ?SqlExpr, field string) bool {
+	if w := where {
+		return plan_expr_has_field(w, field)
+	}
+	return false
+}
+
+fn plan_expr_has_field(e SqlExpr, field string) bool {
+	match e.kind {
+		.predicate, .in_query, .not_in_query, .eq_query, .in_values {
+			return e.field == field
+		}
+		.field_eq {
+			return e.field == field || e.text == field
+		}
+		.and, .or, .not {
+			for child in e.children {
+				if plan_expr_has_field(child, field) {
+					return true
+				}
+			}
+			return false
+		}
+		.exists, .scalar {
+			if sub := e.query {
+				if sub.where != none {
+					if w := sub.where {
+						if plan_expr_has_field(w, field) {
+							return true
+						}
+					}
+				}
+				for join in sub.joins {
+					if on := join.on {
+						if plan_expr_has_field(on, field) {
+							return true
+						}
+					}
+				}
+				if h := sub.having {
+					if plan_expr_has_field(h, field) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // new_sql_query_heap allocates a plan on the heap so the compiler can chain

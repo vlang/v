@@ -1,7 +1,6 @@
 module transform
 
 import v.flat
-import strconv
 
 // Full-SQL lowering. The legacy `sql_select_tail` parser only understands a
 // single flat SELECT; this file lowers the richer forms (subqueries, CTEs,
@@ -101,14 +100,131 @@ fn sql_full_is_select_keyword(tok string) bool {
 		'order', 'limit', 'offset']
 }
 
-fn sql_full_literal(mut t Transformer, tok string) flat.NodeId {
-	if tok.len >= 2 && tok.starts_with("'") && tok.ends_with("'") {
-		return t.make_string_literal(tok[1..tok.len - 1])
+// sql_full_is_qualified_field reports whether tok is a qualified field
+// reference such as `table.field` or `alias.field`. Quoted string literals
+// (e.g. `'v.lang'`) and floating-point values (e.g. `3.14`) also contain dots
+// but must stay on the bind-parameter path, not the field-reference path.
+fn sql_full_is_qualified_field(tok string) bool {
+	if !tok.contains('.') {
+		return false
 	}
-	if n := strconv.atoi(tok) {
-		return t.make_int_literal(n)
+	if sql_token_is_quoted_string(tok) {
+		return false
 	}
-	return t.make_string_literal(tok)
+	if sql_token_is_float_literal(tok) {
+		return false
+	}
+	if !sql_token_is_plain_ident(tok) {
+		return false
+	}
+	parts := tok.split('.')
+	if parts.len != 2 {
+		return false
+	}
+	for part in parts {
+		if part == '' || !sql_token_is_plain_ident(part) || part.contains('.') {
+			return false
+		}
+		// A part that is itself a float (e.g. `3` in `3.14` was already
+		// excluded above, but guard against numeric qualifiers).
+		if sql_token_is_int_literal(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// sql_full_resolved_table_name resolves a FROM name through ORM metadata,
+// returning the runtime table name (handling @[table: ...] overrides and the
+// default lowercased name). CTE names and unknown identifiers are kept as is.
+fn sql_full_resolved_table_name(mut t Transformer, raw string, ctes []FullCTE) string {
+	for c in ctes {
+		if c.name == raw {
+			return raw
+		}
+	}
+	if info := t.sql_table_info(flat.source_type_id(raw)) {
+		return t.sql_runtime_table_name(info.name)
+	}
+	return raw
+}
+
+// sql_full_table_info_for returns the transform table info for a FROM name,
+// or none for CTEs/aliases without model metadata.
+fn sql_full_table_info_for(mut t Transformer, raw string, ctes []FullCTE) ?SqlTransformTableInfo {
+	for c in ctes {
+		if c.name == raw {
+			return none
+		}
+	}
+	return t.sql_table_info(flat.source_type_id(raw))
+}
+
+// sql_full_resolved_column resolves a V field name to its SQL column name
+// using the FROM table's ORM metadata. Unknown tables/fields are kept as is
+// so CTEs and aliases continue to work.
+fn sql_full_resolved_column(mut t Transformer, table_raw string, field_raw string, ctes []FullCTE) string {
+	if field_raw == '' || field_raw == '*' {
+		return field_raw
+	}
+	// Qualified `qual.field`: resolve the field part via the qualifier's table
+	// when it names a real model, otherwise via the current table; keep
+	// aliases (e.g. derived-table `d`) as is.
+	if field_raw.contains('.') && !sql_token_is_quoted_string(field_raw)
+		&& !sql_token_is_float_literal(field_raw) && sql_token_is_plain_ident(field_raw) {
+		parts := field_raw.split('.')
+		if parts.len == 2 && parts[0] != '' && parts[1] != '' {
+			qual := parts[0]
+			fname := parts[1]
+			if qinfo := t.sql_table_info(flat.source_type_id(qual)) {
+				if vfield := t.sql_resolve_table_field_name(qinfo, fname) {
+					col := t.sql_transform_field_column_name(qinfo, vfield)
+					qtab := t.sql_runtime_table_name(qinfo.name)
+					return '${qtab}.${col}'
+				}
+			}
+			// Alias or CTE qualifier: keep the qualifier, resolve the field
+			// through the current table when possible.
+			if tinfo := sql_full_table_info_for(mut t, table_raw, ctes) {
+				if vfield := t.sql_resolve_table_field_name(tinfo, fname) {
+					col := t.sql_transform_field_column_name(tinfo, vfield)
+					return '${qual}.${col}'
+				}
+			}
+			return field_raw
+		}
+		return field_raw
+	}
+	if tinfo := sql_full_table_info_for(mut t, table_raw, ctes) {
+		if vfield := t.sql_resolve_table_field_name(tinfo, field_raw) {
+			return t.sql_transform_field_column_name(tinfo, vfield)
+		}
+	}
+	return field_raw
+}
+
+// sql_full_resolved_qualified resolves a possibly-qualified field reference
+// for predicates and ordering, preserving aliases while mapping real tables
+// and columns through ORM metadata.
+fn sql_full_resolved_qualified(mut t Transformer, table_raw string, raw string, ctes []FullCTE) string {
+	return sql_full_resolved_column(mut t, table_raw, raw, ctes)
+}
+
+// sql_full_field_value_expr lowers a WHERE/HAVING RHS token through the
+// existing SQL value-expression machinery so identifiers, selectors,
+// booleans and other supported expressions retain their values and types.
+// When the current table is known, field-aware lowering preserves enum and
+// relation conversions; otherwise it falls back to generic lowering.
+fn sql_full_field_value_expr(mut t Transformer, table_raw string, field_raw string, tok string, ctes []FullCTE) flat.NodeId {
+	if tinfo := sql_full_table_info_for(mut t, table_raw, ctes) {
+		// Resolve the V field name for type-aware lowering; fall back to
+		// generic lowering when the field is unknown (CTE/alias).
+		base := if field_raw.contains('.') { field_raw.all_after_last('.') } else { field_raw }
+		if vfield := t.sql_resolve_table_field_name(tinfo, base) {
+			return t.sql_primitive_from_token_for_field(tinfo, vfield, tok)
+		}
+	}
+	return t.sql_primitive_from_token(tok)
 }
 
 // sql_full_parse_select parses one SELECT from `tokens` (starting at the token
@@ -149,7 +265,8 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, c
 	table_name := tokens[i + 1]
 	i += 2
 
-	mut plan := sql_full_static_call(mut t, 'new_sql_query_heap', [t.make_string_literal(table_name)])
+	resolved_table := sql_full_resolved_table_name(mut t, table_name, ctes)
+	mut plan := sql_full_static_call(mut t, 'new_sql_query_heap', [t.make_string_literal(resolved_table)])
 	if is_distinct {
 		plan = sql_full_method(mut t, plan, 'distinct_rows', [])
 	}
@@ -160,7 +277,8 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, c
 		])
 	}
 	for field in fields {
-		plan = sql_full_method(mut t, plan, 'item', [t.make_string_literal(field)])
+		resolved := sql_full_resolved_column(mut t, table_name, field, ctes)
+		plan = sql_full_method(mut t, plan, 'item', [t.make_string_literal(resolved)])
 	}
 
 	mut where_tokens := []string{}
@@ -196,7 +314,7 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, c
 					if on_end <= j + 1 {
 						return none
 					}
-					on_expr = sql_full_parse_expr(mut t, tokens[j + 1..on_end], depth + 1) or { return none }
+					on_expr = sql_full_parse_expr(mut t, tokens[j + 1..on_end], table_name, ctes, depth + 1) or { return none }
 					j = on_end
 				}
 				if on_expr == 0 {
@@ -269,7 +387,7 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, c
 	}
 
 	if where_tokens.len > 0 {
-		expr := sql_full_parse_expr(mut t, where_tokens, depth + 1) or { return none }
+		expr := sql_full_parse_expr(mut t, where_tokens, table_name, ctes, depth + 1) or { return none }
 		plan = sql_full_method(mut t, plan, 'where_expr', [expr])
 	}
 	for g in group_tokens {
@@ -281,17 +399,25 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, c
 			if field == '' {
 				continue
 			}
-			raw := sql_full_static_call(mut t, 'sql_raw', [t.make_string_literal(field)])
+			resolved := sql_full_resolved_column(mut t, table_name, field, ctes)
+			raw := sql_full_static_call(mut t, 'sql_raw', [t.make_string_literal(resolved)])
 			plan = sql_full_method(mut t, plan, 'group', [raw])
 		}
 	}
 	if having_tokens.len > 0 {
-		expr := sql_full_parse_expr(mut t, having_tokens, depth + 1) or { return none }
+		expr := sql_full_parse_expr(mut t, having_tokens, table_name, ctes, depth + 1) or { return none }
 		plan = sql_full_method(mut t, plan, 'having_expr', [expr])
 	}
 	for key in order_keys {
+		// Resolve plain identifiers through ORM metadata; keep function calls
+		// such as `random()` as is.
+		resolved_expr := if key.expr.ends_with('()') {
+			key.expr
+		} else {
+			sql_full_resolved_column(mut t, table_name, key.expr, ctes)
+		}
 		plan = sql_full_method(mut t, plan, 'order', [
-			t.make_string_literal(key.expr),
+			t.make_string_literal(resolved_expr),
 			t.make_bool_literal(key.desc),
 		])
 	}
@@ -348,8 +474,8 @@ fn sql_full_clause_end(tokens []string, start int) int {
 // sql_full_parse_expr parses a boolean expression of predicates, mirroring the
 // legacy sql_where_condition. It recurses on AND/OR at paren depth zero so a
 // compound WHERE/HAVING/ON is not silently truncated to its first predicate.
-fn sql_full_parse_expr(mut t Transformer, tokens []string, depth int) ?flat.NodeId {
-	return sql_full_parse_or(mut t, tokens, depth)
+fn sql_full_parse_expr(mut t Transformer, tokens []string, table_raw string, ctes []FullCTE, depth int) ?flat.NodeId {
+	return sql_full_parse_or(mut t, tokens, table_raw, ctes, depth)
 }
 
 struct SqlBoolSplit {
@@ -382,42 +508,42 @@ fn sql_full_split_bool(tokens []string, ops []string) ?SqlBoolSplit {
 	return none
 }
 
-fn sql_full_parse_or(mut t Transformer, tokens []string, depth int) ?flat.NodeId {
+fn sql_full_parse_or(mut t Transformer, tokens []string, table_raw string, ctes []FullCTE, depth int) ?flat.NodeId {
 	if depth > sql_full_max_depth {
 		return none
 	}
 	if s := sql_full_split_bool(tokens, ['||', 'or']) {
-		left := sql_full_parse_and(mut t, s.left, depth + 1) or { return none }
-		right := sql_full_parse_or(mut t, s.right, depth + 1) or { return none }
+		left := sql_full_parse_and(mut t, s.left, table_raw, ctes, depth + 1) or { return none }
+		right := sql_full_parse_or(mut t, s.right, table_raw, ctes, depth + 1) or { return none }
 		return sql_full_static_call(mut t, 'sql_or', [left, right])
 	}
-	return sql_full_parse_and(mut t, tokens, depth + 1)
+	return sql_full_parse_and(mut t, tokens, table_raw, ctes, depth + 1)
 }
 
-fn sql_full_parse_and(mut t Transformer, tokens []string, depth int) ?flat.NodeId {
+fn sql_full_parse_and(mut t Transformer, tokens []string, table_raw string, ctes []FullCTE, depth int) ?flat.NodeId {
 	if depth > sql_full_max_depth {
 		return none
 	}
 	if s := sql_full_split_bool(tokens, ['&&', 'and']) {
-		left := sql_full_parse_not(mut t, s.left, depth + 1) or { return none }
-		right := sql_full_parse_and(mut t, s.right, depth + 1) or { return none }
+		left := sql_full_parse_not(mut t, s.left, table_raw, ctes, depth + 1) or { return none }
+		right := sql_full_parse_and(mut t, s.right, table_raw, ctes, depth + 1) or { return none }
 		return sql_full_static_call(mut t, 'sql_and', [left, right])
 	}
-	return sql_full_parse_not(mut t, tokens, depth + 1)
+	return sql_full_parse_not(mut t, tokens, table_raw, ctes, depth + 1)
 }
 
-fn sql_full_parse_not(mut t Transformer, tokens []string, depth int) ?flat.NodeId {
+fn sql_full_parse_not(mut t Transformer, tokens []string, table_raw string, ctes []FullCTE, depth int) ?flat.NodeId {
 	if depth > sql_full_max_depth {
 		return none
 	}
 	if tokens.len > 0 && (tokens[0] == 'not' || tokens[0] == '!') {
-		inner := sql_full_parse_not(mut t, tokens[1..], depth + 1) or { return none }
+		inner := sql_full_parse_not(mut t, tokens[1..], table_raw, ctes, depth + 1) or { return none }
 		return sql_full_static_call(mut t, 'sql_not', [inner])
 	}
-	return sql_full_parse_primary(mut t, tokens, depth + 1)
+	return sql_full_parse_primary(mut t, tokens, table_raw, ctes, depth + 1)
 }
 
-fn sql_full_parse_primary(mut t Transformer, tokens []string, depth int) ?flat.NodeId {
+fn sql_full_parse_primary(mut t Transformer, tokens []string, table_raw string, ctes []FullCTE, depth int) ?flat.NodeId {
 	if depth > sql_full_max_depth {
 		return none
 	}
@@ -428,7 +554,7 @@ fn sql_full_parse_primary(mut t Transformer, tokens []string, depth int) ?flat.N
 	if tokens[0] == '(' && tokens[tokens.len - 1] == ')' {
 		close := sql_matching_pair(tokens, 0, '(', ')') or { return none }
 		if close == tokens.len - 1 && close > 1 {
-			return sql_full_parse_or(mut t, tokens[1..close], depth + 1)
+			return sql_full_parse_or(mut t, tokens[1..close], table_raw, ctes, depth + 1)
 		}
 	}
 	if tokens.len < 3 {
@@ -441,25 +567,29 @@ fn sql_full_parse_primary(mut t Transformer, tokens []string, depth int) ?flat.N
 	}
 	field := tokens[0]
 	op := tokens[1]
+	resolved_field := sql_full_resolved_qualified(mut t, table_raw, field, ctes)
 	if op == 'in' || op == 'not_in' || op == '!in' {
 		if tokens.len >= 5 && tokens[2] == '(' && tokens[3] == 'select' {
 			inner_tokens := tokens[4..tokens.len - 1]
 			inner := sql_full_parse_select(mut t, inner_tokens, true, depth + 1) or { return none }
 			name := if op == 'in' { 'sql_in_query' } else { 'sql_not_in_query' }
-			return sql_full_static_call(mut t, name, [t.make_string_literal(field), inner])
+			return sql_full_static_call(mut t, name, [
+				t.make_string_literal(resolved_field),
+				inner,
+			])
 		}
 	}
 	if op == '=' && tokens.len >= 5 && tokens[2] == '(' && tokens[3] == 'select' {
 		inner := sql_full_parse_select(mut t, tokens[4..tokens.len - 1], true, depth + 1) or { return none }
 		return sql_full_static_call(mut t, 'sql_eq_query', [
-			t.make_string_literal(field),
+			t.make_string_literal(resolved_field),
 			inner,
 		])
 	}
-	if tokens[2].contains('.') && op in ['==', '='] {
+	if sql_full_is_qualified_field(tokens[2]) && op in ['==', '='] {
 		return sql_full_static_call(mut t, 'sql_field_eq', [
-			t.make_string_literal(field),
-			t.make_string_literal(tokens[2]),
+			t.make_string_literal(resolved_field),
+			t.make_string_literal(sql_full_resolved_qualified(mut t, table_raw, tokens[2], ctes)),
 		])
 	}
 	kind := match op {
@@ -472,9 +602,9 @@ fn sql_full_parse_primary(mut t Transformer, tokens []string, depth int) ?flat.N
 		else { return none }
 	}
 	return sql_full_static_call(mut t, 'sql_predicate', [
-		t.make_string_literal(field),
+		t.make_string_literal(resolved_field),
 		t.make_ident('orm.OperationKind.${kind}'),
-		sql_full_literal(mut t, tokens[2]),
+		sql_full_field_value_expr(mut t, table_raw, field, tokens[2], ctes),
 	])
 }
 

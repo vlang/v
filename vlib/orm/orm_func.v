@@ -50,9 +50,10 @@ fn (qb_ &QueryBuilder[T]) select_rows() ![][]Primitive {
 	qb := unsafe { qb_ }
 	if plan := qb.plan {
 		if qb.conn is PlanConnection {
-			pc := qb.conn as PlanConnection
+			mut pc := qb.conn as PlanConnection
 			return pc.select_plan(qb.config, plan)
 		}
+		return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
 	}
 	return qb.conn.select(qb.config, qb.data, qb.where)
 }
