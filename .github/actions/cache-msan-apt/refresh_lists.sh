@@ -16,9 +16,14 @@ if [ -n "${1:-}" ]; then
   directory=$1
   bash "$(dirname "$0")/background_task.sh" --wait "$directory"
   if [ -s "$directory/status" ]; then
-    exit "$(cat "$directory/status")"
+    status=$(cat "$directory/status")
+    if [ "$status" = 0 ]; then
+      exit 0
+    fi
+    echo "The early APT refresh failed with status $status. Refreshing during package setup."
+  else
+    echo 'The early APT refresh was interrupted. Refreshing during package setup.'
   fi
-  echo 'The early APT refresh was interrupted. Refreshing during package setup.'
 fi
 
 refresh_lists

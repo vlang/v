@@ -722,7 +722,7 @@ def check_msan_apt_refresh(workflow):
         (workflows / "refresh_apt_package_lists.sh").write_text('''set -eu
 test "$*" = "--try-regional -o Acquire::Languages=none"
 echo requested >> "$RUNNER_TEMP/count"
-status=0
+status=${SETUP_REFRESH_STATUS:-0}
 if [ "${WAIT_FOR_RELEASE:-0}" = 1 ]; then
   read -r status < "$RUNNER_TEMP/release"
 fi
@@ -734,12 +734,13 @@ exit "$status"
         os.mkfifo(release)
         env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_OUTPUT=str(output))
         command = ["bash", str(ROOT / helper)]
-        for status in (0, 27):
+        for early_status, setup_status in ((0, 31), (27, 0), (27, 31)):
             output.write_text("")
             subprocess.run([*command, "--start"], cwd=root, env=dict(env, WAIT_FOR_RELEASE="1"),
                            check=True, capture_output=True, timeout=5)
             state = Path(output.read_text().strip().split("=", 1)[1])
-            with subprocess.Popen([*command, str(state)], cwd=root, env=env, text=True,
+            setup_env = dict(env, SETUP_REFRESH_STATUS=str(setup_status))
+            with subprocess.Popen([*command, str(state)], cwd=root, env=setup_env, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as collector:
                 blocked = False
                 try:
@@ -747,17 +748,20 @@ exit "$status"
                 except subprocess.TimeoutExpired:
                     blocked = True
                 finally:
-                    subprocess.run(["bash", "-c", 'printf "%s\\n" "$1" > "$2"', "_", str(status),
+                    subprocess.run(["bash", "-c", 'printf "%s\\n" "$1" > "$2"', "_", str(early_status),
                                     str(release)], check=True, timeout=5)
                 stdout, stderr = collector.communicate(timeout=5)
-                require(blocked and collector.returncode == status and "APT refresh fixture" in stdout,
-                        f"the package step must wait and report the early refresh result: {stderr}")
-        require((root / "count").read_text().splitlines() == ["requested"] * 2,
-                "each completed early refresh must run only once")
+                expected = setup_status if early_status else 0
+                require(blocked and collector.returncode == expected,
+                        f"expected package setup status {expected}, got {collector.returncode}: {stdout}{stderr}")
+                require(stdout.count("APT refresh fixture") == (2 if early_status else 1),
+                        "wait for the early refresh and retry only a failed result")
+        require((root / "count").read_text().splitlines() == ["requested"] * 5,
+                "retry each failed early refresh once and reuse the successful one")
         (state / "status").unlink()
         fallback = subprocess.check_output([*command, str(state)], cwd=root, env=env, text=True, timeout=5)
         require("Refreshing during package setup" in fallback
-                and (root / "count").read_text().splitlines() == ["requested"] * 3,
+                and (root / "count").read_text().splitlines() == ["requested"] * 6,
                 "rerun an interrupted early refresh before resolving packages")
 
 
