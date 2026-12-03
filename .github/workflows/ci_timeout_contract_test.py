@@ -788,8 +788,8 @@ exit "$TEST_EXIT"
                     "only a successful test run with changed C objects needs a cache update")
 
 
-def check_msan_compiler_preparation():
-    script = ROOT / ".github/workflows/prepare_msan_compiler.sh"
+def check_msan_compiler_preparation(command, vflags):
+    script = Path(".github/workflows/prepare_msan_compiler.sh")
     with tempfile.TemporaryDirectory(prefix="msan-compiler-") as directory:
         root = Path(directory)
         tools = root / "tools"
@@ -816,6 +816,8 @@ exit "$TCC_STATUS"
             workspace = root / f"repo-{compiler_status}-{tcc_status}-{installed}"
             runner = workspace / "runner temp"
             runner.mkdir(parents=True)
+            (workspace / script).parent.mkdir(parents=True)
+            (workspace / script).write_bytes((ROOT / script).read_bytes())
             bundled_tcc = workspace / "thirdparty/tcc"
             (workspace / "thirdparty/libgc").mkdir(parents=True)
             if installed:
@@ -826,6 +828,7 @@ exit "$TCC_STATUS"
 set -eu
 test "$GITHUB_JOB" = sanitize-memory-clang
 test "$1 $2 $3 $4 $5 $7" = "-prod -parallel-cc -cflags -fsanitize=memory -o cmd/v"
+test "$VFLAGS" = "-cc clang -gc none -cflags -fno-omit-frame-pointer -ldflags -fuse-ld=lld-18"
 if [ ! -d thirdparty/tcc ]; then
     for _ in {1..300}; do
         if [ -f "$RUNNER_TEMP/tcc-started" ]; then break; fi
@@ -840,9 +843,9 @@ exit "$COMPILER_STATUS"
             compiler.chmod(0o755)
             original = compiler.read_text()
             env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
-                       RUNNER_TEMP=str(runner), COMPILER_STATUS=str(compiler_status),
+                       RUNNER_TEMP=str(runner), VFLAGS=vflags, COMPILER_STATUS=str(compiler_status),
                        TCC_STATUS=str(tcc_status))
-            run = subprocess.run(["bash", str(script)], cwd=workspace, env=env, timeout=10,
+            run = subprocess.run(["bash", "-c", command], cwd=workspace, env=env, timeout=10,
                                  capture_output=True, text=True)
             status = compiler_status or tcc_status
             require(run.returncode == status, f"MSan compiler or TCC setup exit changed: {run.stderr}")
@@ -857,7 +860,8 @@ exit "$COMPILER_STATUS"
 def check_msan_compiler(workflow):
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
-    require(field(producer, "VFLAGS", 6) == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
+    compiler_vflags = field(producer, "VFLAGS", 6)
+    require(compiler_vflags == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
             "MSan compiler flags changed")
     require(field(consumers, "VFLAGS", 6) == "*msan_compiler_vflags", "MSan compiler flags must match")
     dependency = "uses: ./.github/actions/cache-msan-apt"
@@ -897,11 +901,13 @@ def check_msan_compiler(workflow):
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
-    build = "bash .github/workflows/prepare_msan_compiler.sh"
+    build = 'VFLAGS="$VFLAGS -ldflags -fuse-ld=lld-18" bash .github/workflows/prepare_msan_compiler.sh'
     require(field(producer, "V_CI_PREBUILT_COMPILER_ONLY", 10) == "'1'",
             "install the shared compiler before starting TCC checkout and the MSan build")
-    require(field(command_step(producer, build), "VJOBS", 10) == "'4'", "MSan compiler build workers")
+    build_step = command_step(producer, build)
+    require(field(build_step, "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
+    check_msan_compiler_preparation(field(build_step, "run", 8), compiler_vflags.split(maxsplit=1)[1])
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
     examples = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
                 ' python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"')
@@ -1015,7 +1021,6 @@ if __name__ == "__main__":
     check_msan_library_reuse(sanitized)
     check_msan_native_objects()
     check_msan_example_filters()
-    check_msan_compiler_preparation()
     check_msan_compiler(sanitized)
     check_riscv((ROOT / ".github/workflows/riscv64_linux_ci.yml").read_text())
     check_s390x((ROOT / ".github/workflows/s390x_linux_ci.yml").read_text())

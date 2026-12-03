@@ -431,7 +431,7 @@ jobs:
       - name: Build V with MemorySanitizer
         env:
           VJOBS: '4'
-        run: bash .github/workflows/prepare_msan_compiler.sh
+        run: VFLAGS="$VFLAGS -ldflags -fuse-ld=lld-18" bash .github/workflows/prepare_msan_compiler.sh
       - name: Stage the instrumented compiler and bundled TCC
         shell: bash
         run: |
