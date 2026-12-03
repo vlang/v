@@ -80,8 +80,9 @@ pub fn (m &ShaderMaterial) slot_index(name string) int {
 	return -1
 }
 
-// default_source returns a minimal GLSL330 pair using a 128-byte vertex
-// uniform block, matching the layout used by gg/render's standard shader.
+// default_source returns a minimal GLSL330 pair using a 64-byte vertex
+// uniform block holding one mat4, matching the layout used by gg/render's
+// standard shader.
 pub fn default_source() ShaderSource {
 	return ShaderSource{
 		vs:    '

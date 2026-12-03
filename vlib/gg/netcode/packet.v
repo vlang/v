@@ -128,7 +128,7 @@ pub fn (mut p Packet) read_vec3() !gg.Vec3 {
 }
 
 pub fn (p &Packet) bytes() []u8 {
-	return p.data[..p.pos].clone()
+	return p.data.clone()
 }
 
 pub fn (p &Packet) remaining() int {

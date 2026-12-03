@@ -161,12 +161,21 @@ pub fn frustum_from_camera(cam gg.Camera3D, width f32, height f32) Frustum {
 	mut far_pts := []gg.Vec3{len: 4}
 	xs := [f32(0), width, 0, width]
 	ys := [height, height, f32(0), f32(0)]
+	forward := (cam.target - cam.position).normalized()
 	for i in 0 .. 4 {
 		ray := gg.screen_to_world_ray(xs[i], ys[i], cam, width, height)
-		near_pts[i] = ray.origin + ray.direction.scale(cam.near)
-		far_pts[i] = ray.origin + ray.direction.scale(cam.far)
+		// screen_to_world_ray returns a normalized direction. Scaling by the
+		// clip distance places corners at radial distances; divide by the
+		// forward component so corners land on the axial clip planes.
+		denom := ray.direction.dot(forward)
+		if denom <= 1e-6 {
+			near_pts[i] = ray.origin + ray.direction.scale(cam.near)
+			far_pts[i] = ray.origin + ray.direction.scale(cam.far)
+			continue
+		}
+		near_pts[i] = ray.origin + ray.direction.scale(cam.near / denom)
+		far_pts[i] = ray.origin + ray.direction.scale(cam.far / denom)
 	}
-	forward := (cam.target - cam.position).normalized()
 	inside := cam.position + forward.scale((cam.near + cam.far) / 2)
 	f.planes[0] = oriented_plane(near_pts[0], near_pts[1], near_pts[2], inside)
 	f.planes[1] = oriented_plane(far_pts[1], far_pts[0], far_pts[2], inside)

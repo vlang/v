@@ -80,6 +80,30 @@ fn path_heap_push(mut heap []int, item int, scores []f32) {
 	}
 }
 
+fn path_heap_decrease(mut heap []int, item int, scores []f32) {
+	mut idx := -1
+	for i, v in heap {
+		if v == item {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	mut i := idx
+	for i > 0 {
+		parent := (i - 1) / 2
+		if scores[heap[parent]] <= scores[heap[i]] {
+			break
+		}
+		swap := heap[parent]
+		heap[parent] = heap[i]
+		heap[i] = swap
+		i = parent
+	}
+}
+
 fn path_heap_pop(mut heap []int, scores []f32) int {
 	top := heap[0]
 	last := heap[heap.len - 1]
@@ -172,6 +196,10 @@ pub fn (p &GridPathfinder) find_path(start Cell, goal Cell) []Cell {
 				if !queued[next] {
 					path_heap_push(mut open, next, f)
 					queued[next] = true
+				} else {
+					// The score improved while queued: restore heap order so
+					// the cheaper entry is popped before costlier nodes.
+					path_heap_decrease(mut open, next, f)
 				}
 			}
 		}

@@ -21,9 +21,11 @@ pub mut:
 	vertices    []ParticleVertex
 	buffer      gfx.Buffer
 	buffer_size int
+	corners     gfx.Buffer
 	shader      &ShaderHandle
 	pipeline    gfx.Pipeline
 	has_buffer  bool
+	has_corners bool
 }
 
 pub fn new_particle_gpu() !&ParticleGPU {
@@ -31,7 +33,7 @@ pub fn new_particle_gpu() !&ParticleGPU {
 		vs:    '
 layout(location=0) in vec2 position;
 layout(location=1) in vec4 color0;
-layout(location=2) in vec4 particle;
+layout(location=2) in vec3 particle;
 out vec4 color;
 void main() {
     vec2 p = position * particle.z + particle.xy;
@@ -51,12 +53,31 @@ void main() { frag_color = color; }'
 		cull_mode:      .none
 		sample_count:   1
 	}
-	desc.layout.buffers[0].stride = int(sizeof(ParticleVertex))
+	// Buffer 0 holds four per-vertex quad corners; buffer 1 holds one
+	// per-instance particle record (center.xy, size, then RGBA).
+	desc.layout.buffers[0].stride = 8
+	desc.layout.buffers[0].step_func = .per_vertex
+	desc.layout.buffers[1].stride = int(sizeof(ParticleVertex))
+	desc.layout.buffers[1].step_func = .per_instance
 	desc.layout.attrs[0] = gfx.VertexAttrDesc{ buffer_index: 0, format: .float2, offset: 0 }
-	desc.layout.attrs[2] = gfx.VertexAttrDesc{ buffer_index: 0, format: .float4, offset: 8 }
-	desc.layout.attrs[1] = gfx.VertexAttrDesc{ buffer_index: 0, format: .float4, offset: 24 }
+	desc.layout.attrs[1] = gfx.VertexAttrDesc{ buffer_index: 1, format: .float4, offset: 12 }
+	desc.layout.attrs[2] = gfx.VertexAttrDesc{ buffer_index: 1, format: .float3, offset: 0 }
 	pipeline := gfx.make_pipeline(&desc)
-	return &ParticleGPU{ shader: shader, pipeline: pipeline }
+	mut gpu := &ParticleGPU{ shader: shader, pipeline: pipeline }
+	if gfx.is_valid() {
+		corners := [f32(-0.5), -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]
+		gpu.corners = gfx.make_buffer(&gfx.BufferDesc{
+			size:  u32(sizeof(f32) * corners.len)
+			type:  .vertexbuffer
+			usage: .immutable
+			data:  gfx.Range{
+				ptr:  unsafe { &corners[0] }
+				size: u32(sizeof(f32) * corners.len)
+			}
+		})
+		gpu.has_corners = true
+	}
+	return gpu
 }
 
 // set replaces the particle data.
@@ -93,12 +114,13 @@ pub fn (mut p ParticleGPU) upload() {
 
 // draw renders the uploaded particles as quads.
 pub fn (mut p ParticleGPU) draw() {
-	if !p.has_buffer || p.vertices.len == 0 {
+	if !p.has_buffer || !p.has_corners || p.vertices.len == 0 {
 		return
 	}
 	gfx.apply_pipeline(p.pipeline)
 	mut bindings := gfx.Bindings{}
-	bindings.vertex_buffers[0] = p.buffer
+	bindings.vertex_buffers[0] = p.corners
+	bindings.vertex_buffers[1] = p.buffer
 	gfx.apply_bindings(&bindings)
 	gfx.draw(0, 4, p.vertices.len)
 }
@@ -109,6 +131,10 @@ pub fn (mut p ParticleGPU) destroy() {
 			gfx.destroy_buffer(p.buffer)
 			p.has_buffer = false
 			p.buffer_size = 0
+		}
+		if p.has_corners {
+			gfx.destroy_buffer(p.corners)
+			p.has_corners = false
 		}
 		gfx.destroy_pipeline(p.pipeline)
 	}

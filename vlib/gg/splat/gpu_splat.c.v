@@ -101,9 +101,18 @@ pub fn (mut r GpuSplatRenderer) set(cloud &SplatCloud, cam gg.Camera3D, width in
 		return
 	}
 	basis := make_splat_basis(cam, f32(width), f32(height)) or { return }
+	inv_w := f32(2) / f32(width)
+	inv_h := f32(2) / f32(height)
 	for g in cloud.points {
 		if p := project_with_basis(g, basis) {
-			r.vertices << SplatVertex{p.x, p.y, p.rx, p.ry, p.color.r, p.color.g, p.color.b, p.opacity}
+			// project_with_basis returns pixel positions and pixel radii.
+			// The shader writes center + corner*extent to gl_Position, so
+			// normalize to clip space here (y up in NDC, down in pixels).
+			nx := p.x * inv_w - 1
+			ny := f32(1) - p.y * inv_h
+			nrx := p.rx * inv_w
+			nry := p.ry * inv_h
+			r.vertices << SplatVertex{nx, ny, nrx, nry, p.color.r, p.color.g, p.color.b, p.opacity}
 		}
 	}
 }
