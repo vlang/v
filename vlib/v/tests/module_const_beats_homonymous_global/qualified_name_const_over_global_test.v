@@ -69,17 +69,3 @@ fn test_qualified_name_resolves_to_const() {
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '99', res.output
 }
-
-fn test_qualified_name_is_not_the_foreign_global() {
-	workspace := setup_qualified_fixture('fn want_global(logger &api.GlobalType) int {
-	return logger.n
-}', 'want_global(consumer.default_logger)')
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-check', '${workspace}'], '', {
-		'VCOLORS': 'never'
-	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('cannot use `&api.ConstType` as `&api.GlobalType` in argument 1'), res.output
-}

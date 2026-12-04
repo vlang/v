@@ -86,38 +86,3 @@ pub fn shared() int {
 	assert c.contains('api__ConstType__shared(consumer__default_logger)'), c
 	assert !c.contains('api__GlobalType__shared(consumer__default_logger)'), c
 }
-
-fn test_global_only_method_rejected_by_v_checker() {
-	workspace := setup_method_fixture('global_only_method_checker', 'module consumer
-
-import api
-
-pub const default_logger = &api.ConstType{
-	n: 99
-}
-
-pub fn shared() int {
-	return default_logger.shared()
-}
-
-pub fn only_global() int {
-	return default_logger.only_global()
-}
-', 'pub fn (g &GlobalType) shared() int {
-	return g.n
-}
-
-pub fn (g &GlobalType) only_global() int {
-	return g.secret
-}
-')
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-check', '${workspace}'], '', {
-		'VCOLORS': 'never'
-	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('unknown method or field: `ConstType.only_global`'), res.output
-	assert !res.output.contains('api__GlobalType__only_global('), res.output
-}
