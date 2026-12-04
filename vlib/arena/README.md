@@ -65,10 +65,31 @@ fn main() {
 * `-gc none`: the main use case.
 * The default Boehm GC: arena chunks are allocated as uncollectable, but scanned memory, so
   GC objects that are only referenced from arena memory stay alive.
-* `-prealloc` and `-gc vgc` are not supported, and using `arena` with them is a compile
-  time error. `-prealloc` has its own scopes (`prealloc_scope_begin()`).
+* `-prealloc`: supported. A pushed arena is backed by a `prealloc_scope_*` arena; `reset()`
+  rewinds it and `free()` ends it. The lower-level scope API (`prealloc_scope_begin()` with
+  `leave`/`reenter`/`end`/`free_after`) remains available for cross-thread handoff and
+  explicit retention, which `arena` does not expose. These mirror `push`/`pop`/`reset`
+  for `-prealloc` builds.
+* `-gc vgc` is not supported; using `arena` with it is a compile time error.
+* Other freestanding targets/backends and Vinix do not yet supply the required
+  per-thread runtime. Creating a scoped arena there reports that restriction.
 
 Programs that do not import `arena` are not affected: V compiles the allocator hooks into
 builtin (with `-d builtin_arena`) only for programs that import the module. Until such a
 program creates its first arena, the hooks cost one atomic check per allocation and `free()`.
 The first arena publishes all allocator hooks together, including when another thread is allocating.
+
+## Runtime bookkeeping
+
+The unsafe builtin hooks `v_arena_suspend()` and `v_arena_resume(token)` are for
+runtime bookkeeping that must use the configured ordinary allocator. They leave
+all pushed arenas active, temporarily select no arena on this thread, and restore
+the previous selection. Pair them on the same thread in strict nested order.
+Restore the selection before invoking user callbacks; a suspended arena must
+remain alive. Prefer the ordinary `arena` API for application allocation.
+
+Closure runtime registries, trampoline-page descriptors and lifetime bookkeeping
+use this scope. It does not copy closure captures or extend their lifetimes.
+Reclaim or dispose callbacks while every referenced arena is still alive.
+The separate scoped `-prealloc` mechanism is unchanged by these hooks; module
+`arena` uses it as the backing allocator on `-prealloc` builds.
