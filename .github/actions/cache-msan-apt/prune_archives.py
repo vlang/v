@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 import time
 
 
@@ -90,6 +91,7 @@ def prefetch_missing(cache, expected, missing):
     archives = cache / "archives"
     partial = archives / "partial"
     workers = min(3, len(downloads))
+    missing_lock = Lock()
     options = dict(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
                    env=dict(os.environ, LC_ALL="C"))
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
@@ -102,6 +104,9 @@ def prefetch_missing(cache, expected, missing):
             target = Path(temporary) / name
 
             def should_switch_mirror():
+                with missing_lock:
+                    if missing != {name}:
+                        return False
                 rate = slow_archive_rate(downloaded_bytes(target), size, time.monotonic() - started)
                 if rate is None:
                     return False
@@ -112,10 +117,8 @@ def prefetch_missing(cache, expected, missing):
                 command = ["timeout", "--kill-after=1s", f"{seconds:.3f}s", helper,
                            "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=12",
                            "-o", "Acquire::https::Timeout=12", "download-file", uri, str(target), checksum]
-                # Only judge throughput early for a single transfer using the Ubuntu mirror list.
-                check = should_switch_mirror if original_count == 1 and uri.startswith(
-                    "mirror+file:/etc/apt/apt-mirrors.txt/"
-                ) else None
+                # A concurrently fetched package can become the last one still missing.
+                check = should_switch_mirror if uri.startswith("mirror+file:/etc/apt/apt-mirrors.txt/") else None
                 result = run_archive_download(command, options, check)
                 sys.stderr.write(result.stderr)
                 if result.returncode == 0:
@@ -147,25 +150,24 @@ def prefetch_missing(cache, expected, missing):
         pending = deque(sorted(downloads, key=lambda name: downloads[name][0], reverse=True))
 
         def prefetch():
-            completed = []
             while True:
                 try:
                     name = pending.popleft()
                 except IndexError:
-                    return completed, FetchResult.COMPLETE
+                    return FetchResult.COMPLETE
                 # Stop this worker on failure without interrupting the others.
                 fetched = fetch(name)
                 if fetched is not FetchResult.COMPLETE:
-                    return completed, fetched
-                completed.append(name)
+                    return fetched
+                with missing_lock:
+                    missing.remove(name)
 
         results = [pool.submit(prefetch) for _ in range(workers)]
         failed_workers = 0
         mirror_problems = (FetchResult.MIRROR_FAILURE, FetchResult.SLOW_TRANSFER)
         last_archive_should_switch = False
         for result in results:
-            completed, outcome = result.result()
-            missing.difference_update(completed)
+            outcome = result.result()
             failed_workers += int(outcome is FetchResult.DEADLINE or outcome in mirror_problems)
             last_archive_should_switch = last_archive_should_switch or outcome in mirror_problems
     if len(missing) < original_count:
