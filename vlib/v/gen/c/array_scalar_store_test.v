@@ -1,14 +1,7 @@
 module main
 
 import os
-
-fn testsuite_begin() {
-	// The MSVC that a Windows job selects through VFLAGS cannot target Linux, and
-	// this file generates Linux C; let those builds use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
-	}
-}
+import v.cmdexec
 
 fn scalar_array_program(flags []string) !string {
 	return scalar_array_generate('
@@ -66,7 +59,15 @@ fn scalar_array_generate(source string, flags []string) !string {
 	args << ['-gc', 'none', '-os', 'linux', '-arch', 'amd64', '-no-skip-unused']
 	args << flags
 	args << ['-o', c_path, path]
-	compiled := os.exec(args)
+	// MSVC cannot generate the Linux C requested by this probe.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
+	compiled := cmdexec.run_in_merged_with_env(args[0], args[1..], '', environment)
 	assert compiled.exit_code == 0, compiled.output
 	return os.read_file(c_path)!
 }

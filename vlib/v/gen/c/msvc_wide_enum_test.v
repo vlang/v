@@ -3,11 +3,6 @@ module main
 import os
 import v.cmdexec
 
-fn testsuite_begin() {
-	// The MSVC CI jobs put `-cc msvc` in VFLAGS; each generation here picks its compiler.
-	os.unsetenv('VFLAGS')
-}
-
 const wide_enum_source = '#include "@VMODROOT/probe.h"
 
 enum Wide {
@@ -50,8 +45,10 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, wide_enum_source) or { panic(err) }
 	msvc_file := os.join_path(root, 'msvc.c')
-	msvc := cmdexec.run(@VEXE, ['-gc', 'none', '-os', 'windows', '-cc', 'msvc', '-o', msvc_file,
-		source])
+	msvc := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-os', 'windows', '-cc', 'msvc',
+		'-o', msvc_file, source], '', {
+		'VFLAGS': ''
+	})
 	assert msvc.exit_code == 0, msvc.output
 	msvc_c := os.read_file(msvc_file) or { panic(err) }
 	wide_decl := 'typedef i64 main__Wide;
@@ -73,7 +70,9 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 	assert msvc_c.contains(symbolic_decl)
 	assert msvc_c.contains(narrow_decl)
 	native_file := os.join_path(root, 'native.c')
-	native := cmdexec.run(@VEXE, ['-gc', 'none', '-o', native_file, source])
+	native := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-o', native_file, source], '', {
+		'VFLAGS': ''
+	})
 	assert native.exit_code == 0, native.output
 	native_c := os.read_file(native_file) or { panic(err) }
 	assert native_c.contains('\tWide__big = 1099511627776,\n')

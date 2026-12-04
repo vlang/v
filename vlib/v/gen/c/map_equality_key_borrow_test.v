@@ -1,14 +1,7 @@
 module main
 
 import os
-
-fn testsuite_begin() {
-	// The MSVC that a Windows job selects through VFLAGS cannot target Linux, and
-	// this file generates Linux C; let those builds use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
-	}
-}
+import v.cmdexec
 
 fn test_map_equality_borrows_keys_but_authored_iteration_keeps_clones() {
 	root := os.join_path(os.vtmp_dir(), 'map_equality_key_borrow_${os.getpid()}')
@@ -42,7 +35,15 @@ fn main() {
 	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	mut args := if shared_v3 != '' { [shared_v3] } else { [@VEXE] }
 	args << ['-gc', 'none', '-os', 'linux', '-arch', 'amd64', '-o', c_path, path]
-	compiled := os.exec(args)
+	// MSVC cannot generate the Linux C requested by this probe.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
+	compiled := cmdexec.run_in_merged_with_env(args[0], args[1..], '', environment)
 	assert compiled.exit_code == 0, compiled.output
 	generated := os.read_file(c_path)!
 	equality := generated.all_after_last('bool compare_maps(').all_after('{').all_before('\n}')

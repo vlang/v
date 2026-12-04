@@ -3,11 +3,6 @@ module main
 import os
 import v.cmdexec
 
-fn testsuite_begin() {
-	// The MSVC CI jobs put `-cc msvc` in VFLAGS; each generation here picks its compiler.
-	os.unsetenv('VFLAGS')
-}
-
 // A cast whose operand already has the target's C struct type emits the operand: C casts
 // only to scalar types, and MSVC rejects `(Point)(value)` (C2440) that GCC and Clang accept.
 // The MSVC lowering drops such casts only for the struct typedefs that V itself writes,
@@ -62,7 +57,10 @@ fn main() {
 	}
 	for flavor in [['-os', 'windows', '-cc', 'msvc'], []string{}] {
 		c_file := os.join_path(root, 'main${flavor.len}.c')
-		generated := cmdexec.run(@VEXE, ['-gc', 'none', ...flavor, '-o', c_file, source])
+		generated := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', ...flavor, '-o', c_file,
+			source], '', {
+			'VFLAGS': ''
+		})
 		assert generated.exit_code == 0, generated.output
 		c := os.read_file(c_file) or { panic(err) }
 		assert c.contains('Point p = ((Point){.x = 7});'), flavor.str()

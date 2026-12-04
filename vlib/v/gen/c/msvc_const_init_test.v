@@ -3,11 +3,6 @@ module main
 import os
 import v.cmdexec
 
-fn testsuite_begin() {
-	// The MSVC CI jobs put `-cc msvc` in VFLAGS; each generation here picks its compiler.
-	os.unsetenv('VFLAGS')
-}
-
 // MSVC reads the GNU escape `'\e'` as `'e'`, and rejects a string's compound literal as a
 // file-scope initializer, so a `$d` string constant is assigned when the program starts.
 fn test_msvc_consts_avoid_gnu_escapes_and_static_string_literals() {
@@ -28,7 +23,10 @@ fn main() {
 		panic(err)
 	}
 	c_file := os.join_path(root, 'msvc.c')
-	res := cmdexec.run(@VEXE, ['-gc', 'none', '-os', 'windows', '-cc', 'msvc', '-o', c_file, source])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-os', 'windows', '-cc', 'msvc',
+		'-o', c_file, source], '', {
+		'VFLAGS': ''
+	})
 	assert res.exit_code == 0, res.output
 	code := os.read_file(c_file) or { panic(err) }
 	assert !code.contains("'\\e'")
