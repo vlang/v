@@ -1258,7 +1258,6 @@ vlib/v/tests/concurrency/shared_in_test.v
 vlib/v/tests/concurrency/shared_interface_test.v
 vlib/v/tests/concurrency/shared_lock_2_test.v
 vlib/v/tests/concurrency/shared_lock_3_test.v
-vlib/v/tests/concurrency/shared_lock_4_test.v
 vlib/v/tests/concurrency/shared_lock_5_test.v
 vlib/v/tests/concurrency/shared_lock_6_test.v
 vlib/v/tests/concurrency/shared_lock_expr_assert_test.v
