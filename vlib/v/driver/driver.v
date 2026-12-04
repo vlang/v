@@ -17007,7 +17007,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_riscv64 ? {
+		$if !skip_riscv64 ?&& !skip_ssa ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -17044,7 +17044,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_s390x ? {
+		$if !skip_s390x ?&& !skip_ssa ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
