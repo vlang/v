@@ -446,31 +446,6 @@ fn main() {
 	assert run_built(root, 'warm') == '42'
 }
 
-fn test_changed_program_reuses_the_modules_cached_by_the_system_cc() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_cc')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, program_with_imports) or { panic(err) }
-	cold := build(root, ['-cc', 'cc'], main_file, 'first')
-	assert parsed_source_files(cold) > 1, cold
-	assert run_built(root, 'first') == '42'
-
-	os.write_file(main_file, program_with_another_function) or { panic(err) }
-	warm := build(root, ['-cc', 'cc'], main_file, 'second')
-	assert_reused_modules(warm)
-	assert run_built(root, 'second') == '84'
-}
-
 fn test_cached_builtin_declares_string_comparison_before_fixed_array_map_helpers() {
 	$if windows {
 		return
@@ -774,12 +749,12 @@ fn main() {
 // The object of a module is the C generated for it, compiled. A program with other
 // implementers of an interface that the modules see generates that C once more, to
 // find that it is the C of the object that is there.
-fn test_program_with_another_error_type_compiles_no_module() {
+fn test_program_declaration_changes_reuse_cached_modules() {
 	$if windows {
 		return
 	}
 	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_error_type')
+	root := new_project('module_cache_reuse_program_changes')
 	saved := pin_module_cache(os.join_path(root, 'cache'))
 	defer {
 		for env in saved {
@@ -787,17 +762,19 @@ fn test_program_with_another_error_type_compiles_no_module() {
 		}
 		os.rmdir_all(root) or {}
 	}
+	flags := ['-cc', 'cc']
 	plain := os.join_path(root, 'plain.v')
 	os.write_file(plain, program_with_imports) or { panic(err) }
-	cold := build(root, ['-cc', 'cc'], plain, 'plain')
+	cold := build(root, flags, plain, 'plain')
 	assert compiled_a_module(cold), cold
+	assert parsed_source_files(cold) > 1, cold
 	assert run_built(root, 'plain') == '42'
 	objects := module_objects(root)
 	assert objects.len > 0
 
 	with_error := os.join_path(root, 'with_error.v')
 	os.write_file(with_error, program_with_an_error_type) or { panic(err) }
-	first := build(root, ['-cc', 'cc'], with_error, 'with_error')
+	first := build(root, flags, with_error, 'with_error')
 	assert !compiled_a_module(first), first
 	assert module_objects(root) == objects
 	assert run_built(root, 'with_error') == 'more than 40\n40'
@@ -806,37 +783,17 @@ fn test_program_with_another_error_type_compiles_no_module() {
 	os.write_file(with_error, program_with_an_error_type.replace('n - 1', 'n - 2')) or {
 		panic(err)
 	}
-	second := build(root, ['-cc', 'cc'], with_error, 'with_error')
+	second := build(root, flags, with_error, 'with_error')
 	assert_reused_modules(second)
 	assert run_built(root, 'with_error') == 'more than 40\n39'
 
 	// And the first program still finds the objects under its own implementers.
 	os.write_file(plain, program_with_another_function) or { panic(err) }
-	again := build(root, ['-cc', 'cc'], plain, 'plain')
+	again := build(root, flags, plain, 'plain')
 	assert_reused_modules(again)
 	assert run_built(root, 'plain') == '84'
-}
 
-// No code of a module can name an interface that the program declares, so its
-// implementers are nothing that the object of a module is found by.
-fn test_interface_of_the_program_keeps_the_modules_cached() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_program_interface')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, program_with_imports) or { panic(err) }
-	cold := build(root, ['-cc', 'cc'], main_file, 'first')
-	assert compiled_a_module(cold), cold
-
+	// Interfaces declared in the program leave the imported module objects reusable.
 	shapes := 'interface Shape {
 	area() int
 }
@@ -866,11 +823,11 @@ fn total(shapes []Shape) int {
 	return sum
 }
 '
-	os.write_file(main_file, program_with_imports.replace('println(n + 1)', 'println(n + 1 + total([Shape(Square{2}), Rect{3, 4}]))') +
+	os.write_file(plain, program_with_imports.replace('println(n + 1)', 'println(n + 1 + total([Shape(Square{2}), Rect{3, 4}]))') +
 		shapes) or { panic(err) }
-	warm := build(root, ['-cc', 'cc'], main_file, 'second')
+	warm := build(root, flags, plain, 'with_shapes')
 	assert_reused_modules(warm)
-	assert run_built(root, 'second') == '58'
+	assert run_built(root, 'with_shapes') == '58'
 }
 
 // A module whose code does tell the implementers of its interface apart gets
