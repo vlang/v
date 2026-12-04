@@ -1700,7 +1700,6 @@ vlib/v/tests/generics/generics_map_with_reference_arg_test.v
 vlib/v/tests/generics/generics_method_call_with_short_syntax_args_test.v
 vlib/v/tests/generics/generics_method_on_embed_struct_test.v
 vlib/v/tests/generics/generics_method_on_generic_structs_test.v
-vlib/v/tests/generics/generics_method_on_nested_struct2_test.v
 vlib/v/tests/generics/generics_method_on_receiver_aliases_types_test.v
 vlib/v/tests/generics/generics_method_on_receiver_types_test.v
 vlib/v/tests/generics/generics_method_ordering_test.v
@@ -1709,7 +1708,6 @@ vlib/v/tests/generics/generics_method_str_overload_test.v
 vlib/v/tests/generics/generics_method_test.v
 vlib/v/tests/generics/generics_method_variable_test.v
 vlib/v/tests/generics/generics_method_with_diff_generic_names_test.v
-vlib/v/tests/generics/generics_method_with_embedded_structs_test.v
 vlib/v/tests/generics/generics_method_with_generic_anon_fn_argument_test.v
 vlib/v/tests/generics/generics_method_with_multi_types_test.v
 vlib/v/tests/generics/generics_method_with_sumtype_args_test.v
@@ -1757,7 +1755,6 @@ vlib/v/tests/generics/generics_unused_specialized_fn_array_param_test.v
 vlib/v/tests/generics/generics_with_anon_generics_fn_test.v
 vlib/v/tests/generics/generics_with_assign_nested_generics_call_test.v
 vlib/v/tests/generics/generics_with_complex_nested_generics_type_test.v
-vlib/v/tests/generics/generics_with_embed_generics_method_call_test.v
 vlib/v/tests/generics/generics_with_embed_generics_test.v
 vlib/v/tests/generics/generics_with_fixed_array_type_test.v
 vlib/v/tests/generics/generics_with_generics_fn_return_generics_fn_type_test.v
@@ -2786,7 +2783,6 @@ vlib/v/tests/generics/concrete_type_as_generic_fn_type_1_test.v
 vlib/v/tests/generics/generics_method_on_nested_struct_test.v
 vlib/v/tests/generics/generics_struct_field_with_default_fn_type_test.v
 vlib/v/tests/generics/generics_test.v
-vlib/v/tests/generics/generics_with_embed_generics_structs_test.v
 vlib/v/tests/generics/structured_generic_receiver_declaration_test.v
 vlib/net/jsonrpc/jsonrpc_test.v
 vlib/veb/cors_before_request_test.v
