@@ -2026,8 +2026,11 @@ if [ "$1" = clone ]; then
   fi
   exec "$GIT_BIN" clone --quiet "$VC_SOURCE" "${!#}"
 fi
-if [ "$1" = -C ] && [ "$3" = checkout ] && [ "$VC_MODE" != git ] && [ "$VC_MODE" != corrupt ]; then
-  exit 1
+if [ "$1" = -C ] && [ "$3" = checkout ]; then
+  case "$VC_MODE" in
+    git|slow|corrupt) ;;
+    *) exit 1 ;;
+  esac
 fi
 exec "$GIT_BIN" "$@"
 ''')
@@ -2068,10 +2071,11 @@ set -eu
 test "${!#}" = "https://raw.githubusercontent.com/vlang/vc/$VC_REVISION/v.c"
 test "${@: -3:1}" = --output
 [[ " $* " == *" --max-time 30 "* ]]
+[[ " $* " == *" --speed-limit 16384 --speed-time 15 "* ]]
 echo raw >> transfers
 case "$VC_MODE" in
   git|unavailable|standard|exhausted) exit 22 ;;
-  deadline) printf 'partial snapshot\n' > "${@: -2:1}"; exit 28 ;;
+  slow|deadline) printf 'partial snapshot\n' > "${@: -2:1}"; exit 28 ;;
   corrupt) printf 'corrupt snapshot\n' > "${@: -2:1}" ;;
   raw) cp "$VC_SOURCE/v.c" "${@: -2:1}" ;;
   *) exit 1 ;;
@@ -2080,7 +2084,7 @@ esac
         for tool in commands.iterdir():
             tool.chmod(0o755)
         expected_transfers = {
-            "raw": ["raw"], "git": ["raw", "git"], "corrupt": ["raw", "git"],
+            "raw": ["raw"], "git": ["raw", "git"], "slow": ["raw", "git"], "corrupt": ["raw", "git"],
             "deadline": ["raw", "git", "full"], "unavailable": ["raw", "git", "full"],
             "partial": ["full"], "standard": ["raw", "git", "full", "standard"],
             "exhausted": ["raw", "git", "full", "standard"],

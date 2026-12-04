@@ -850,7 +850,7 @@ jobs:
             blob=$(git -C "$snapshot" rev-parse --verify 'HEAD:v.c') || return
             echo "Fetching v.c for VC commit $commit from the raw endpoint"
             curl -q --fail --silent --show-error --location --compressed --proto '=https' --proto-redir '=https' \
-              --connect-timeout 10 --max-time 30 --speed-limit 1 --speed-time 15 \
+              --connect-timeout 10 --max-time 30 --speed-limit 16384 --speed-time 15 \
               --output "$incoming" "https://raw.githubusercontent.com/vlang/vc/$commit/v.c" || return
             downloaded=$(git -C "$snapshot" hash-object --no-filters v.c.download) || return
             if [[ "$downloaded" != "$blob" ]]; then
