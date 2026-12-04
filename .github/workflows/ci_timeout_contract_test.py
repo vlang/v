@@ -2107,6 +2107,36 @@ def check_msan_bootstrap_cache(producer):
                     "accept only a bootable compiler with a matching checksum")
 
 
+def check_msan_compiler_pairs(step, pairs):
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    with tempfile.TemporaryDirectory(prefix="msan compiler pairs ") as directory:
+        root = Path(directory)
+        compiler = root / "v"
+        compiler.write_text(r'''#!/bin/bash
+set -eu
+[ "$GITHUB_JOB" = sanitize-memory-clang ]
+[ "$VTEST_SELF_SHARD_COUNT" = 4 ]
+[ "$*" = "-cc tcc -silent test-self -msan-compiler vlib/v/tests/" ]
+printf '%s\n' "$VTEST_SELF_SHARD_INDEX" >> "$CALLS"
+if [ "$VTEST_SELF_SHARD_INDEX" = "$FAIL_SHARD" ]; then
+    exit 19
+fi
+''')
+        compiler.chmod(0o755)
+        calls = root / "calls"
+        env = dict(os.environ, SANITIZER_GITHUB_JOB="sanitize-memory-clang",
+                   VTEST_SELF_SHARD_COUNT="4", CALLS=str(calls))
+        command = ["bash", "-e", "-o", "pipefail", "-c", script]
+        for first, second in pairs:
+            for failure in ("", first, second):
+                calls.write_text("")
+                run = subprocess.run(command, cwd=root, capture_output=True, text=True,
+                                     env=dict(env, FIRST_SHARD=first, SECOND_SHARD=second, FAIL_SHARD=failure))
+                require(run.returncode == (19 if failure else 0)
+                        and calls.read_text().splitlines() == [first, second],
+                        "run both compiler shards and retain a failing shard's exit status")
+
+
 def check_msan_compiler(workflow):
     require(field(workflow, "MSAN_CLANG_PACKAGES", 2) == "clang libclang-rt-18-dev",
             "install the Clang runtime explicitly when skipping APT recommendations")
@@ -2155,8 +2185,10 @@ def check_msan_compiler(workflow):
             "select Clang for both bootstrap stages and probe TCC separately")
     check_msan_bootstrap_cache(producer)
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
-    require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples"],
-            "MSan needs four compiler shards and one runner for both example batches")
+    require(axis(consumers, "shard") == ["0", "1", "examples"],
+            "MSan needs two runners for the compiler shards and one for both example batches")
+    pairs = re.findall(r"^          - shard: (\d+)\n            paired_shard: (\d+)$", consumers, re.M)
+    require(pairs == [("0", "3"), ("1", "2")], "MSan must run every compiler shard exactly once")
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
@@ -2165,15 +2197,19 @@ def check_msan_compiler(workflow):
     require(field(build_step, "VJOBS", 10) == "'4'", "MSan compiler build workers")
     require(workflow.count(build) == 1, "build the instrumented compiler once")
     check_msan_compiler_preparation(field(build_step, "run", 8), compiler_vflags.split(maxsplit=1)[1])
-    tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
+    tests = "./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
+    compiler_tests = script_step(consumers, 'for shard in "$FIRST_SHARD" "$SECOND_SHARD"; do')
     examples = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
                 ' python3 .github/workflows/msan_build_examples.py')
     examples_only = "matrix.shard == 'examples'"
-    routed_command(consumers, tests, "${{ matrix.shard != 'examples' }}")
+    require(field(compiler_tests, "if", 8) == "${{ matrix.shard != 'examples' }}"
+            and field(compiler_tests, "shell", 8) == "bash"
+            and field(compiler_tests, "FIRST_SHARD", 10) == "${{ matrix.shard }}"
+            and field(compiler_tests, "SECOND_SHARD", 10) == "${{ matrix.paired_shard }}"
+            and field(compiler_tests, "VTEST_SELF_SHARD_COUNT", 10) == "'4'",
+            "each compiler job runs its two shards with the original shard count")
+    check_msan_compiler_pairs(compiler_tests, pairs)
     routed_command(consumers, examples, examples_only)
-    require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_INDEX", 10) == "${{ matrix.shard }}",
-            "MSan test shard index")
-    require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_COUNT", 10) == "'4'", "MSan test shard count")
     example_step = command_step(consumers, examples)
     require(field(example_step, "VJOBS", 10) == "'4'", "MSan example build workers")
     require(field(example_step, "id", 8) == "msan_example_builds"

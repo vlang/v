@@ -44,10 +44,15 @@ MSAN_BASELINE_BATCH_SIZE = 3
 MSAN_API_TIMEOUT = 5
 MSAN_EXAMPLES_JOB = "memory-sanitizer / sanitize-memory-clang-examples"
 MSAN_LEGACY_EXAMPLE_JOBS = {f"{MSAN_EXAMPLES_JOB}-{shard}" for shard in range(2)}
-MSAN_TEST_JOBS = {
+MSAN_COMPILER_JOBS = {
+    f"memory-sanitizer / sanitize-memory-clang-compiler (shards {first} and {second})"
+    for first, second in ((0, 3), (1, 2))
+}
+MSAN_LEGACY_COMPILER_JOBS = {
     f"memory-sanitizer / sanitize-memory-clang-compiler (shard {shard})"
     for shard in range(4)
-} | {MSAN_EXAMPLES_JOB}
+}
+MSAN_TEST_JOBS = MSAN_COMPILER_JOBS | {MSAN_EXAMPLES_JOB}
 # Conclusions of runs whose started suites all ran to the end.
 FINISHED = {"success", "failure"}
 MAX_RUNS = 50
@@ -323,8 +328,7 @@ def tested_base(api, after, run_id, lane, ancestor=is_ancestor):
 
 
 def msan_shards_passed(api, run_id, sha):
-    compiler_jobs = MSAN_TEST_JOBS - {MSAN_EXAMPLES_JOB}
-    recognized = MSAN_TEST_JOBS | MSAN_LEGACY_EXAMPLE_JOBS
+    recognized = MSAN_TEST_JOBS | MSAN_LEGACY_COMPILER_JOBS | MSAN_LEGACY_EXAMPLE_JOBS
     passed = set()
     # The other portability jobs can put the test shards beyond the first page.
     for page in range(1, 11):
@@ -338,7 +342,9 @@ def msan_shards_passed(api, run_id, sha):
                         or job.get("conclusion") != "success"):
                     return False
                 passed.add(name)
-        if compiler_jobs <= passed and (MSAN_EXAMPLES_JOB in passed or MSAN_LEGACY_EXAMPLE_JOBS <= passed):
+        compiler_passed = MSAN_COMPILER_JOBS <= passed or MSAN_LEGACY_COMPILER_JOBS <= passed
+        examples_passed = MSAN_EXAMPLES_JOB in passed or MSAN_LEGACY_EXAMPLE_JOBS <= passed
+        if compiler_passed and examples_passed:
             return True
         if len(jobs) < 100:
             break

@@ -246,11 +246,14 @@ test "$name" != "$FAILED_COMMAND"
         self.assertIn("test \"$(git rev-parse 'HEAD^{commit}')\" = \"$GITHUB_SHA\"", tests)
         self.assertIn(
             "name: sanitize-memory-clang-${{ matrix.shard == 'examples' && matrix.shard "
-            "|| format('compiler (shard {0})', matrix.shard) }}\n",
+            "|| format('compiler (shards {0} and {1})', matrix.shard, matrix.paired_shard) }}\n",
             tests,
         )
         shards = re.search(r"^        shard: \[([^\]]+)\]$", tests, re.M)[1].split(", ")
-        suffixes = [shard if shard == "examples" else f"compiler (shard {shard})" for shard in shards]
+        pairs = dict(re.findall(r"^          - shard: (\d+)\n            paired_shard: (\d+)$", tests, re.M))
+        self.assertEqual(sorted(shards), sorted([*pairs, "examples"]))
+        self.assertEqual(sorted([*pairs, *pairs.values()]), ["0", "1", "2", "3"])
+        suffixes = ["examples", *(f"compiler (shards {first} and {second})" for first, second in pairs.items())]
         self.assertEqual(gate.MSAN_TEST_JOBS,
                          {f"memory-sanitizer / sanitize-memory-clang-{suffix}" for suffix in suffixes})
         self.assertNotIn("record-msan-tested", jobs)
@@ -705,18 +708,31 @@ exit "$SELECTOR_STATUS"
             self.assertTrue(gate.msan_shards_passed(api, 100, sha))
             get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2")
 
-    def test_memory_sanitizer_accepts_old_runs_with_both_example_jobs(self):
+    def test_memory_sanitizer_accepts_complete_historical_job_matrices(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        sha = "a" * 40
+        examples = self.successful_msan_jobs(sha)[-1]
+        self.assertEqual(examples["name"], gate.MSAN_EXAMPLES_JOB)
+        old_compilers = [dict(examples, name=name) for name in sorted(gate.MSAN_LEGACY_COMPILER_JOBS)]
+        old_examples = [dict(examples, name=name) for name in sorted(gate.MSAN_LEGACY_EXAMPLE_JOBS)]
+        cases = (
+            (old_compilers + [examples], True),
+            (old_compilers + old_examples, True),
+            (old_compilers[:-1] + [examples], False),
+            (old_compilers + old_examples[:1], False),
+            (old_compilers + [old_examples[0], dict(old_examples[1], conclusion="failure")], False),
+        )
+        for jobs, passed in cases:
+            with self.subTest(jobs=jobs), patch.object(api, "get", return_value={"jobs": jobs}):
+                self.assertEqual(gate.msan_shards_passed(api, 100, sha), passed)
+
+    def test_memory_sanitizer_requires_both_compiler_pairs(self):
         api = gate.GitHubAPI("fixture-token", "vlang/v")
         sha = "a" * 40
         jobs = self.successful_msan_jobs(sha)
-        examples = jobs.pop()
-        self.assertEqual(examples["name"], gate.MSAN_EXAMPLES_JOB)
-        legacy = [dict(examples, name=name) for name in sorted(gate.MSAN_LEGACY_EXAMPLE_JOBS)]
-        for example_jobs, passed in ((legacy[:1], False), (legacy, True),
-                                     ([legacy[0], dict(legacy[1], conclusion="failure")], False)):
-            with self.subTest(example_jobs=example_jobs):
-                with patch.object(api, "get", return_value={"jobs": jobs + example_jobs}):
-                    self.assertEqual(gate.msan_shards_passed(api, 100, sha), passed)
+        self.assertIn(jobs[0]["name"], gate.MSAN_COMPILER_JOBS)
+        with patch.object(api, "get", return_value={"jobs": jobs[1:]}):
+            self.assertFalse(gate.msan_shards_passed(api, 100, sha))
 
     def test_memory_sanitizer_expands_history_for_a_passing_candidate(self):
         sha = "a" * 40

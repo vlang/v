@@ -917,8 +917,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, examples]
-    name: sanitize-memory-clang-${{ matrix.shard == 'examples' && matrix.shard || format('compiler (shard {0})', matrix.shard) }}
+        shard: [0, 1, examples]
+        include:
+          - shard: 0
+            paired_shard: 3
+          - shard: 1
+            paired_shard: 2
+    name: sanitize-memory-clang-${{ matrix.shard == 'examples' && matrix.shard || format('compiler (shards {0} and {1})', matrix.shard, matrix.paired_shard) }}
     env:
       # One compiler shard and the examples job save their package profiles.
       SAVE_MSAN_APT_CACHE: ${{ (matrix.shard == 0 || matrix.shard == 'examples') && 'true' || 'false' }}
@@ -995,10 +1000,19 @@ jobs:
       - *save_msan_apt
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
         if: ${{ matrix.shard != 'examples' }}
+        shell: bash
         env:
-          VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
           VTEST_SELF_SHARD_COUNT: '4'
-        run: GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
+          FIRST_SHARD: ${{ matrix.shard }}
+          SECOND_SHARD: ${{ matrix.paired_shard }}
+        run: |
+          status=0
+          for shard in "$FIRST_SHARD" "$SECOND_SHARD"; do
+            echo "Running MemorySanitizer compiler shard $shard"
+            GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_SELF_SHARD_INDEX="$shard" \
+              ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/ || status=$?
+          done
+          exit "$status"
       - name: Identify the MemorySanitizer example toolchain
         if: matrix.shard == 'examples'
         id: msan_example_toolchain
