@@ -27,6 +27,7 @@ mut:
 	decals     []Decal
 	show       bool = true
 	max_decals int  = 256
+	was_down   bool
 }
 
 fn init(data voidptr) {
@@ -57,11 +58,20 @@ fn frame(data voidptr) {
 	if hit.hit && app.ctx.mouse_buttons.has(.left) && app.decals.len < app.max_decals {
 		app.decals << Decal{ pos: hit.point, size: 0.35 }
 	}
-	if app.ctx.mouse_buttons.has(.left) && f32(app.ctx.mouse_pos_y) > 370 && f32(app.ctx.mouse_pos_x) < 230 {
-		app.decals.clear()
-	}
-	if f32(app.ctx.mouse_pos_x) < 110 && f32(app.ctx.mouse_pos_y) > 370 {
-		app.show = !app.show
+	// Toggle visibility and clear decals on a discrete button press, using
+	// non-overlapping Hide/Clear rectangles (holding the pointer over a
+	// button must not toggle every frame, and Hide must not clear).
+	mx := f32(app.ctx.mouse_pos_x)
+	my := f32(app.ctx.mouse_pos_y)
+	left := app.ctx.mouse_buttons.has(.left)
+	clicked := left && !app.was_down
+	app.was_down = left
+	if clicked && my > 370 {
+		if mx >= 120 && mx < 230 {
+			app.decals.clear()
+		} else if mx >= 10 && mx < 110 {
+			app.show = !app.show
+		}
 	}
 
 	app.ctx.begin()

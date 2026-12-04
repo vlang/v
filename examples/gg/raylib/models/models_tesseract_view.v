@@ -37,10 +37,10 @@ fn init(data voidptr) {
 		fovy:     50
 	}
 	mut idx := 0
-	for x in -1 .. 2 {
-		for y in -1 .. 2 {
-			for z in -1 .. 2 {
-				for w in -1 .. 2 {
+	for x in [-1, 1] {
+		for y in [-1, 1] {
+			for z in [-1, 1] {
+				for w in [-1, 1] {
 					app.vertices[idx] = V4{f32(x), f32(y), f32(z), f32(w)}
 					idx++
 				}

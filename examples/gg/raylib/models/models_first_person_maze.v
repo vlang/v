@@ -60,9 +60,15 @@ fn frame(data voidptr) {
 	mut app := unsafe { &App(data) }
 	old := app.cam.position
 	app.cam.update(.first_person, app.ctx, 1.0 / 60.0)
+	// gen_mesh_cubicmap() centers cell (x, y) at
+	// map_pos + (x - (cols-1)/2, y - (rows-1)/2), so collision and the
+	// minimap must use that same centered transform instead of
+	// map_pos + (x - 0.5, y - 0.5).
+	ox := f32(app.map_img.width - 1) / 2
+	oz := f32(app.map_img.height - 1) / 2
 	if app.map_img.data != unsafe { nil } && app.map_img.width > 0 {
-		mut cx := int(app.cam.position.x - app.map_pos.x + 0.5)
-		mut cy := int(app.cam.position.z - app.map_pos.z + 0.5)
+		mut cx := int(math.floor(f64(app.cam.position.x - app.map_pos.x + ox + 0.5)))
+		mut cy := int(math.floor(f64(app.cam.position.z - app.map_pos.z + oz + 0.5)))
 		if cx < 0 { cx = 0 }
 		if cy < 0 { cy = 0 }
 		if cx >= app.map_img.width { cx = app.map_img.width - 1 }
@@ -74,8 +80,8 @@ fn frame(data voidptr) {
 			for xx <= cx + 1 {
 				if xx >= 0 && xx < app.map_img.width && yy >= 0 && yy < app.map_img.height {
 					if img_pixel(&app.map_img, xx, yy).r == 255
-						&& math.abs(app.cam.position.x - (app.map_pos.x - 0.5 + f32(xx))) < 0.6
-						&& math.abs(app.cam.position.z - (app.map_pos.z - 0.5 + f32(yy))) < 0.6 {
+						&& math.abs(app.cam.position.x - (app.map_pos.x + f32(xx) - ox)) < 0.6
+						&& math.abs(app.cam.position.z - (app.map_pos.z + f32(yy) - oz)) < 0.6 {
 						collide = true
 					}
 				}
@@ -101,8 +107,8 @@ fn frame(data voidptr) {
 	x := 800 - w - 20
 	app.ctx.draw_image(x, 20, w, h, &app.map_img)
 	app.ctx.draw_rect_empty(x, 20, w, h, fpm_green)
-	px := x + (app.cam.position.x - app.map_pos.x) * 4
-	py := 20 + (app.cam.position.z - app.map_pos.z) * 4
+	px := x + (app.cam.position.x - app.map_pos.x + ox) * 4
+	py := 20 + (app.cam.position.z - app.map_pos.z + oz) * 4
 	app.ctx.draw_rect_filled(px, py, 4, 4, gg.red)
 	app.ctx.end()
 }

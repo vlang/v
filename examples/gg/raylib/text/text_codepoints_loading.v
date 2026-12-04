@@ -59,7 +59,7 @@ fn on_event(e &gg.Event, data voidptr) {
 fn main() {
 	mut seen := map[rune]bool{}
 	mut total := 0
-	for ch in text {
+	for ch in text.runes() {
 		seen[ch] = true
 		total++
 	}

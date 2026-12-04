@@ -82,7 +82,9 @@ fn frame(data voidptr) {
 	}
 	ctx.draw_material_mesh(&app.mesh, gg.Vec3{0, 1.2, 0}, gg.Vec3{}, 1, &mat, app.cam)
 	if app.outline {
-		ctx.draw_sphere(gg.Vec3{0, 1.2, 0}, 1.24, 12, 16, gg.dark_gray)
+		// Wireframe silhouette: a solid sphere here would cover the shaded
+		// mesh with its nearer front faces instead of outlining it.
+		ctx.draw_sphere_wires(gg.Vec3{0, 1.2, 0}, 1.24, 12, 16, gg.dark_gray)
 	}
 	ctx.draw_sphere(light_pos, 0.2, 8, 8, gg.yellow)
 	ctx.draw_grid(10, 10, gg.gray)

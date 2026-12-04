@@ -50,6 +50,10 @@ fn on_frame(data voidptr) {
 	ctx.draw_rect_filled(rx, ry, rw, rh, blue_c)
 	elapsed := f32(time.now().unix() - app.start)
 	word := words[int(elapsed) % words.len]
+	// Measure with the same size-40 configuration used for drawing below:
+	// text_width() uses the currently installed text size, which the HUD
+	// draws above leave at 20.
+	ctx.set_text_cfg(size: 40)
 	tw := f32(ctx.text_width(word))
 	th := f32(40)
 	x := rx + (rw - tw) * f32(app.h_align) / 2

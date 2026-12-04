@@ -32,7 +32,7 @@ fn on_frame(data voidptr) {
 
 	mut x := f32(200)
 	for i, ch in msg {
-		chstr := '${ch}'
+		chstr := ch.ascii_str()
 		cw := f32(ctx.text_width(chstr)) + 4
 		t := f32((app.frames + int(f32(i) * app.offset)) % int(app.duration))
 		mut gx := x

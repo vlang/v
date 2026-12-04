@@ -44,19 +44,27 @@ fn main() {
 		app.positions << gg.Vec3{f32(rand.int_in_range(-15, 15) or { 0 }), h / 2, f32(rand.int_in_range(-15, 15) or { 0 })}
 		app.colors << gg.Color{u8(rand.int_in_range(20, 255) or { 100 }), u8(rand.int_in_range(10, 55) or { 30 }), 30, 255}
 	}
-	sapp.lock_mouse(true)
 	app.gg = gg.new_context(
 		width:        screen_width
 		height:       screen_height
 		window_title: 'raylib [core] example - 3d camera first person'
 		bg_color:     ray_white
 		depth:        true
+		init_fn:      init
 		frame_fn:     frame
 		update_fn:    update
 		event_fn:     on_event
 		user_data:    app
 	)
 	app.gg.run()
+}
+
+fn init(data voidptr) {
+	_ = data
+	// Lock the mouse only after the native window exists: init_fn runs once
+	// Sokol has finished setup, while locking before new_context() reaches
+	// native code with no display yet.
+	sapp.lock_mouse(true)
 }
 
 fn on_event(e &gg.Event, data voidptr) {

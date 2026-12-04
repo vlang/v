@@ -17,20 +17,22 @@ mut:
 
 struct App {
 mut:
-	ctx     &gg.Context = unsafe { nil }
-	cam     gg.Camera3D
-	mesh    gg.Mesh3D
-	model   gg.Model3D
-	checker gg.Image
-	decals  []Decal
-	show    bool = true
+	ctx      &gg.Context = unsafe { nil }
+	cam      gg.Camera3D
+	mesh     gg.Mesh3D
+	model    gg.Model3D
+	checker  gg.Image
+	decals   []Decal
+	show     bool = true
+	was_down bool
 }
 
-fn cache_img(ctx &gg.Context, img gg.Image) int {
-	mut copy := img
-	copy.nr_channels = 4
-	copy.init_sokol_image()
-	return ctx.cache_image(copy)
+fn cache_img(mut ctx gg.Context, img gg.Image) gg.Image {
+	mut initialized := img
+	initialized.nr_channels = 4
+	initialized.init_sokol_image()
+	ctx.cache_image(initialized)
+	return initialized
 }
 
 fn init(data voidptr) {
@@ -59,7 +61,7 @@ fn init(data voidptr) {
 		}
 	}
 	app.checker = gg.Image{ width: 512, height: 512, nr_channels: 4, ok: true, data: pixels.data }
-	_ = cache_img(app.ctx, app.checker)
+	app.checker = cache_img(mut app.ctx, app.checker)
 	app.model.material.texture = &app.checker
 }
 
@@ -73,11 +75,20 @@ fn frame(data voidptr) {
 	if hit.hit && app.ctx.mouse_buttons.has(.left) && app.decals.len < 256 {
 		app.decals << Decal{ pos: hit.point }
 	}
-	if app.ctx.mouse_buttons.has(.left) && f32(app.ctx.mouse_pos_y) > 370 && f32(app.ctx.mouse_pos_x) < 230 {
-		app.decals.clear()
-	}
-	if f32(app.ctx.mouse_pos_x) < 110 && f32(app.ctx.mouse_pos_y) > 370 {
-		app.show = !app.show
+	// Toggle visibility and clear decals on a discrete button press, using
+	// non-overlapping Hide/Clear rectangles (holding the pointer over a
+	// button must not toggle every frame, and Hide must not clear).
+	mx := f32(app.ctx.mouse_pos_x)
+	my := f32(app.ctx.mouse_pos_y)
+	left := app.ctx.mouse_buttons.has(.left)
+	clicked := left && !app.was_down
+	app.was_down = left
+	if clicked && my > 370 {
+		if mx >= 120 && mx < 230 {
+			app.decals.clear()
+		} else if mx >= 10 && mx < 110 {
+			app.show = !app.show
+		}
 	}
 
 	app.ctx.begin()

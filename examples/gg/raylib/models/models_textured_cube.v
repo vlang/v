@@ -17,11 +17,12 @@ mut:
 	has_crop bool
 }
 
-fn cache_img(ctx &gg.Context, img gg.Image) int {
-	mut copy := img
-	copy.nr_channels = 4
-	copy.init_sokol_image()
-	return ctx.cache_image(copy)
+fn cache_img(mut ctx gg.Context, img gg.Image) gg.Image {
+	mut initialized := img
+	initialized.nr_channels = 4
+	initialized.init_sokol_image()
+	ctx.cache_image(initialized)
+	return initialized
 }
 
 fn init(data voidptr) {
@@ -35,7 +36,7 @@ fn init(data voidptr) {
 	if app.tex.data != unsafe { nil } {
 		app.crop = gg.image_crop(&app.tex, 0, app.tex.height / 2, app.tex.width / 2,
 			app.tex.height / 2) or { gg.Image{} }
-		_ = cache_img(app.ctx, app.crop)
+		app.crop = cache_img(mut app.ctx, app.crop)
 		app.has_crop = true
 	}
 }

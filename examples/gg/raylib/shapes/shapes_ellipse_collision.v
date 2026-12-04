@@ -37,16 +37,23 @@ fn point_ellipse(px f32, py f32, cx f32, cy f32, rx f32, ry f32) bool {
 }
 
 fn ellipses_collide(ax f32, ay f32, arx f32, ary f32, bx f32, by f32, brx f32, bry f32) bool {
-	dx, dy := bx - ax, by - ay
-	dist := math.sqrtf(dx * dx + dy * dy)
-	if dist == 0 {
-		return true
+	if arx <= 0 || ary <= 0 || brx <= 0 || bry <= 0 {
+		return false
 	}
-	theta := f32(math.atan2(dy, dx))
-	ct, st := math.cosf(theta), math.sinf(theta)
-	r1 := (arx * ary) / math.sqrtf((ary * ct) * (ary * ct) + (arx * st) * (arx * st))
-	r2 := (brx * bry) / math.sqrtf((bry * ct) * (bry * ct) + (brx * st) * (brx * st))
-	return dist <= r1 + r2
+	// Summing the two radii along the center-to-center ray is not a general
+	// ellipse test: visibly overlapping off-axis ellipses can report NO
+	// COLLISION. Sample both boundaries and test containment instead, which
+	// also catches either center lying inside the other ellipse.
+	for i in 0 .. 72 {
+		a := f32(i) * 2 * f32(math.pi) / 72
+		if point_ellipse(ax + arx * math.cosf(a), ay + ary * math.sinf(a), bx, by, brx, bry) {
+			return true
+		}
+		if point_ellipse(bx + brx * math.cosf(a), by + bry * math.sinf(a), ax, ay, arx, ary) {
+			return true
+		}
+	}
+	return point_ellipse(ax, ay, bx, by, brx, bry) || point_ellipse(bx, by, ax, ay, arx, ary)
 }
 
 fn on_frame(data voidptr) {

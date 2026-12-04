@@ -6,6 +6,7 @@ module main
 
 import gg
 import math
+import sync
 
 const win_width = 800
 const win_height = 450
@@ -19,6 +20,9 @@ __global (
 	pan                = 0.0
 	last_samples       = []f32{len: sample_rate, init: 0}
 	app_ref            &App = unsafe { nil }
+	// Guards the shared UI/audio controls: sokol runs the stream callback on
+	// another thread while update/event/frame handlers touch the same state.
+	audio_mtx          sync.Mutex
 )
 
 struct App {
@@ -33,6 +37,10 @@ fn sine_callback(buffer &f32, num_frames i32, num_channels i32) {
 	channels := int(num_channels)
 	if frames <= 0 || channels <= 0 {
 		return
+	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
 	}
 	unsafe {
 		for i in 0 .. frames {
@@ -70,6 +78,10 @@ fn sine_callback(buffer &f32, num_frames i32, num_channels i32) {
 fn update(dt f32, data voidptr) {
 	_ = dt
 	_ = data
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	if app_left() {
 		new_sine_frequency -= 10
 		if new_sine_frequency < 20 {
@@ -99,6 +111,10 @@ fn event(e &gg.Event, data voidptr) {
 	if e.typ != .key_down {
 		return
 	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	match e.key_code {
 		.left {
 			pan -= 0.01
@@ -118,15 +134,19 @@ fn event(e &gg.Event, data voidptr) {
 
 fn frame(data voidptr) {
 	_ = data
+	audio_mtx.lock()
+	freq := sine_frequency
+	p := pan
+	audio_mtx.unlock()
 	ctx := app_ref.gg
 	ctx.begin()
-	ctx.draw_text(win_width - 220, 10, 'sine frequency: ${sine_frequency}', size: 20, color: gg.red)
-	ctx.draw_text(win_width - 220, 30, 'pan: ${pan:.2f} (visual only)', size: 20, color: gg.red)
+	ctx.draw_text(win_width - 220, 10, 'sine frequency: ${freq}', size: 20, color: gg.red)
+	ctx.draw_text(win_width - 220, 30, 'pan: ${p:.2f} (visual only)', size: 20, color: gg.red)
 	ctx.draw_text(10, 10, 'Up/down to change frequency', size: 20, color: gg.dark_gray)
 	ctx.draw_text(10, 30, 'Left/right to pan (visual only)', size: 20, color: gg.dark_gray)
 
 	window_size := sample_rate / 10
-	wavelength := if sine_frequency > 0 { sample_rate / sine_frequency } else { sample_rate }
+	wavelength := if freq > 0 { sample_rate / freq } else { sample_rate }
 	for i in 0 .. win_width - 1 {
 		t0 := i * window_size / win_width
 		t1 := (i + 1) * window_size / win_width
@@ -140,6 +160,7 @@ fn frame(data voidptr) {
 fn main() {
 	mut app := &App{}
 	app_ref = app
+	audio_mtx.init()
 	gg.set_audio_callback(sine_callback, sample_rate: sample_rate, channels: 1)
 	app.gg = gg.new_context(
 		width:         win_width

@@ -89,6 +89,9 @@ fn frame(data voidptr) {
 	ctx := app.gg
 	ctx.begin()
 	ctx.set_camera(app.cam)
+	// Composite the CPU swirl output into the scene: it is the advertised
+	// result of the custom "center" uniform, uploaded above.
+	ctx.draw_image_by_id(0, 0, win_width, win_height, app.image_id)
 	ctx.begin_3d() or { panic(err.msg()) }
 	mat := gg.Material3D{ color: gg.rgb(180, 170, 150), ambient: 0.5 }
 	ctx.draw_material_mesh(&app.mesh, gg.Vec3{}, gg.Vec3{}, 0.5, &mat, app.cam)

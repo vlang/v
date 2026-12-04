@@ -21,10 +21,11 @@ const preset_w = 42
 const preset_h = 22
 const lines_per_frame = 4
 
-fn cache_rgba(ctx &gg.Context, w int, h int, buf []u8) int {
-	mut img := gg.Image{ width: w, height: h, nr_channels: 4, ok: true, data: buf.data }
-	img.init_sokol_image()
-	return ctx.cache_image(img)
+// cache_rgba creates a streaming image for the CPU-side pixel buffer. The
+// frame loop re-uploads the buffer with update_pixel_data(), which Sokol
+// rejects for immutable images, so the image needs .stream usage here.
+fn cache_rgba(mut ctx gg.Context, w int, h int) int {
+	return ctx.new_streaming_image(w, h, 4, gg.StreamingImageConfig{})
 }
 
 fn set_pixel(buf []u8, x int, y int, c gg.Color) {
@@ -73,7 +74,8 @@ fn init(data voidptr) {
 	}
 	set_pixel(app.buf, img_width / 2, 0, cell_black)
 	app.presets = [18, 30, 60, 86, 102, 124, 126, 150, 182, 225]!
-	app.idx = cache_rgba(app.ctx, img_width, img_height, app.buf)
+	app.idx = cache_rgba(mut app.ctx, img_width, img_height)
+	app.ctx.update_pixel_data(app.idx, app.buf.data)
 }
 
 fn compute_line(buf []u8, line int, rule int) {

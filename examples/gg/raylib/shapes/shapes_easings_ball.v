@@ -14,7 +14,7 @@ mut:
 	ctx    &gg.Context = unsafe { nil }
 	ball_x f32         = -100
 	radius f32         = 20
-	alpha  f32         = 1
+	alpha  f32
 	state  int
 	frames int
 }

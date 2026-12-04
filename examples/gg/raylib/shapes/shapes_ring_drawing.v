@@ -20,8 +20,8 @@ mut:
 	inner    f32         = 80
 	outer    f32         = 190
 	start    f32
-	end      f32 = 360
-	segments f32
+	end      f32  = 360
+	segments f32  = 32
 	fill     bool = true
 	lines    bool
 	circle   bool

@@ -48,10 +48,8 @@ fn hsv(h_in f32, s f32, v f32) gg.Color {
 	return gg.Color{u8((r + m) * 255), u8((g + m) * 255), u8((b + m) * 255), 255}
 }
 
-fn cache_rgba(ctx &gg.Context, w int, h int, buf []u8) int {
-	mut img := gg.Image{ width: w, height: h, nr_channels: 4, ok: true, data: buf.data }
-	img.init_sokol_image()
-	return ctx.cache_image(img)
+fn cache_rgba(mut ctx gg.Context, w int, h int) int {
+	return ctx.new_streaming_image(w, h, 4, gg.StreamingImageConfig{})
 }
 
 struct App {
@@ -75,7 +73,7 @@ fn init(data voidptr) {
 		t := f32(i) / 255.0
 		app.palette[i] = hsv(250 + 150 * t * t, t, t)
 	}
-	app.idx = cache_rgba(app.ctx, app.img_w, app.img_h, app.buf)
+	app.idx = cache_rgba(mut app.ctx, app.img_w, app.img_h)
 }
 
 fn frame(data voidptr) {

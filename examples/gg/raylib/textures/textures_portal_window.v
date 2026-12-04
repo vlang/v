@@ -5,6 +5,9 @@ module main
 // second dimension is rendered with a regular camera shifted by the portal
 // offset, and projected onto a thin textured cube in the archway. The
 // perspective illusion is approximate rather than mathematically matched.
+// The offscreen pass is recorded and flushed explicitly before it ends;
+// vertex data uploads once per frame, so passes after the first in the same
+// frame need the prerequisite's multipass contract.
 import gg
 import math
 import sokol.gfx
@@ -28,6 +31,10 @@ fn rt_image(rt &gg.RenderTexture2D, smp gfx.Sampler) gg.Image {
 	}
 }
 
+// flush submits the recorded commands into the currently open pass. It must
+// run once per target pass, before that pass ends; rerecording the same
+// renderer afterwards reuses the first pass's GPU vertex data until a commit
+// advances the frame (see the module PORT NOTE).
 fn flush(ctx &gg.Context) {
 	ctx.r.draw()
 	ctx.r.rewind()
@@ -109,6 +116,9 @@ fn frame(data voidptr) {
 		app.ctx.end_3d()
 		flush(app.ctx)
 		app.rt.end()
+		// Restore the window projection for the scene below: the target pass
+		// above leaves its own projection installed on the shared recorder.
+		app.ctx.begin()
 	}
 
 	// Dimension A on screen.

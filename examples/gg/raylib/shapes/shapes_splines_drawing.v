@@ -41,28 +41,54 @@ fn (mut app App) init_points() {
 
 fn spline_points(app &App) []gg.Vec2 {
 	mut out := []gg.Vec2{}
-	if app.kind == 3 {
-		for i in 0 .. app.count - 1 {
+	if app.count <= 0 {
+		return out
+	}
+	if app.kind == 0 {
+		// LINEAR: connect the control points directly.
+		for i in 0 .. app.count {
 			out << app.pts[i]
-			out << app.ctrl_start[i]
-			out << app.ctrl_end[i]
+		}
+		return out
+	}
+	if app.kind == 3 {
+		// BEZIER: sample each cubic P0/C1/C2/P3 segment instead of joining
+		// the control polygon with straight lines.
+		for i in 0 .. app.count - 1 {
+			p0 := app.pts[i]
+			p1 := app.ctrl_start[i]
+			p2 := app.ctrl_end[i]
+			p3 := app.pts[i + 1]
+			for s in 0 .. 16 {
+				t := f32(s) / 16
+				mt := 1 - t
+				out << gg.Vec2{
+					x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x
+					y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y
+				}
+			}
 		}
 		out << app.pts[app.count - 1]
 		return out
 	}
-	if app.count < 4 {
-		return app.pts[..app.count]
-	}
-	for i in 0 .. app.count - 3 {
+	// BSPLINE (kind == 1) and CATMULLROM (kind == 2): sample every span with
+	// clamped ends so the whole control polygon is covered.
+	for i in 0 .. app.count - 1 {
 		p0 := app.pts[if i > 0 { i - 1 } else { 0 }]
-		p1, p2, p3 := app.pts[i], app.pts[i + 1], app.pts[i + 2]
+		p1 := app.pts[i]
+		p2 := app.pts[i + 1]
+		p3 := app.pts[if i + 2 < app.count { i + 2 } else { app.count - 1 }]
 		for s in 0 .. 16 {
 			t := f32(s) / 16
 			if app.kind == 1 {
-				// uniform cubic B-spline
-				out << gg.Vec2{f32(0.5) * ((p0.x + 2 * p1.x + p2.x) * (1 - t) * (1 - t) +
-					(2 * p2.x - p0.x) * t * (1 - t) + (p0.x - 2 * p1.x + p2.x) * t * t), f32(0.5) * ((p0.y + 2 * p1.y + p2.y) * (1 - t) * (1 - t) +
-					(2 * p2.y - p0.y) * t * (1 - t) + (p0.y - 2 * p1.y + p2.y) * t * t)}
+				// Uniform cubic B-spline. The four weights sum to 1 for
+				// every t, so translating the control points translates
+				// the curve by the same amount.
+				t2, t3 := t * t, t * t * t
+				out << gg.Vec2{
+					x: ((1 - t) * (1 - t) * (1 - t) * p0.x + (3 * t3 - 6 * t2 + 4) * p1.x + (-3 * t3 + 3 * t2 + 3 * t + 1) * p2.x + t3 * p3.x) / 6
+					y: ((1 - t) * (1 - t) * (1 - t) * p0.y + (3 * t3 - 6 * t2 + 4) * p1.y + (-3 * t3 + 3 * t2 + 3 * t + 1) * p2.y + t3 * p3.y) / 6
+				}
 			} else {
 				t2, t3 := t * t, t * t * t
 				out << gg.Vec2{f32(0.5) * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3), f32(0.5) * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3)}

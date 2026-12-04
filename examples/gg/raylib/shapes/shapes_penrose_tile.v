@@ -37,7 +37,7 @@ fn build(mut app App) {
 			`Y` { out += rule_y }
 			`Z` { out += rule_z }
 			`F` {}
-			else { out += '${ch}' }
+			else { out += ch.ascii_str() }
 		}
 	}
 	app.production = out

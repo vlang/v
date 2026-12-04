@@ -6,6 +6,7 @@ module main
 
 import gg
 import math
+import sync
 
 const win_width = 800
 const win_height = 450
@@ -34,6 +35,9 @@ __global (
 	audio_time f32
 	space_down bool
 	app_ref    &App = unsafe { nil }
+	// Guards the shared envelope state: sokol runs the stream callback on
+	// another thread while event/frame handlers touch the same state.
+	audio_mtx  sync.Mutex
 )
 
 fn update_envelope() {
@@ -73,6 +77,10 @@ fn envelope_callback(buffer &f32, num_frames i32, num_channels i32) {
 	if frames <= 0 || channels <= 0 {
 		return
 	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	unsafe {
 		for i in 0 .. frames {
 			if env.state != .idle || env.current_value > 0 {
@@ -97,6 +105,10 @@ mut:
 
 fn event(e &gg.Event, data voidptr) {
 	_ = data
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	match e.typ {
 		.key_down {
 			if e.key_code == .space {
@@ -141,22 +153,22 @@ fn draw_slider(ctx &gg.Context, y int, label string, value f32, min f32, max f32
 	ctx.draw_text(105, y + 7, '${label}: ${text}', size: 14, color: gg.black)
 }
 
-fn draw_adsr(ctx &gg.Context) {
+fn draw_adsr(ctx &gg.Context, attack f32, decay f32, sustain f32, release f32) {
 	bounds_x, bounds_y, bounds_w, bounds_h := 100, 250, 400, 100
 	ctx.draw_rect_filled(bounds_x, bounds_y, bounds_w, bounds_h, gg.Color{211, 211, 211, 90})
 	ctx.draw_rect_empty(bounds_x, bounds_y, bounds_w, bounds_h, gg.gray)
 	sustain_width := f32(1.0)
-	mut total := env.attack_time + env.decay_time + sustain_width + env.release_time
+	mut total := attack + decay + sustain_width + release
 	if total <= 0 {
 		total = 1
 	}
 	sx := f32(bounds_w) / total
 	sy := f32(bounds_h)
 	start_x, start_y := f32(bounds_x), f32(bounds_y + bounds_h)
-	peak_x, peak_y := start_x + env.attack_time * sx, f32(bounds_y)
-	sus_x, sus_y := peak_x + env.decay_time * sx, f32(bounds_y) + (1 - env.sustain_level) * sy
+	peak_x, peak_y := start_x + attack * sx, f32(bounds_y)
+	sus_x, sus_y := peak_x + decay * sx, f32(bounds_y) + (1 - sustain) * sy
 	rel_x := sus_x + sustain_width * sx
-	end_x := rel_x + env.release_time * sx
+	end_x := rel_x + release * sx
 	ctx.draw_line(start_x, start_y, peak_x, peak_y, gg.light_blue)
 	ctx.draw_line(peak_x, peak_y, sus_x, sus_y, gg.blue)
 	ctx.draw_line(sus_x, sus_y, rel_x, sus_y, gg.dark_blue)
@@ -166,16 +178,26 @@ fn draw_adsr(ctx &gg.Context) {
 
 fn frame(data voidptr) {
 	_ = data
+	// Snapshot the shared envelope state once: the audio thread advances it
+	// concurrently, so reading it field-by-field here could mix values from
+	// different envelope updates.
+	audio_mtx.lock()
+	attack := env.attack_time
+	decay := env.decay_time
+	sustain := env.sustain_level
+	release := env.release_time
+	current := env.current_value
+	audio_mtx.unlock()
 	ctx := app_ref.gg
 	ctx.begin()
-	draw_slider(ctx, 60, 'Attack (s)', env.attack_time, 0.1, 3.0, '${env.attack_time:.2f}s')
-	draw_slider(ctx, 100, 'Decay (s)', env.decay_time, 0.1, 3.0, '${env.decay_time:.2f}s')
-	draw_slider(ctx, 140, 'Sustain', env.sustain_level, 0.0, 1.0, '${env.sustain_level:.2f}')
-	draw_slider(ctx, 180, 'Release (s)', env.release_time, 0.1, 3.0, '${env.release_time:.2f}s')
-	draw_adsr(ctx)
-	gy := int(350 - env.current_value * 100)
+	draw_slider(ctx, 60, 'Attack (s)', attack, 0.1, 3.0, '${attack:.2f}s')
+	draw_slider(ctx, 100, 'Decay (s)', decay, 0.1, 3.0, '${decay:.2f}s')
+	draw_slider(ctx, 140, 'Sustain', sustain, 0.0, 1.0, '${sustain:.2f}')
+	draw_slider(ctx, 180, 'Release (s)', release, 0.1, 3.0, '${release:.2f}s')
+	draw_adsr(ctx, attack, decay, sustain, release)
+	gy := int(350 - current * 100)
 	ctx.draw_circle_filled(520, gy, 5, gg.dark_red)
-	ctx.draw_text(535, gy - 5, 'Current Gain: ${env.current_value:.2f}',
+	ctx.draw_text(535, gy - 5, 'Current Gain: ${current:.2f}',
 		size:  10
 		color: gg.dark_red
 	)
@@ -186,6 +208,7 @@ fn frame(data voidptr) {
 fn main() {
 	mut app := &App{}
 	app_ref = app
+	audio_mtx.init()
 	gg.set_audio_callback(envelope_callback, sample_rate: sample_rate, channels: 1)
 	app.gg = gg.new_context(
 		width:         win_width

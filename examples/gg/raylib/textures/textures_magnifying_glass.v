@@ -67,12 +67,12 @@ fn frame(data voidptr) {
 	my := f32(app.ctx.mouse_pos_y)
 
 	app.ctx.begin()
-	app.ctx.draw_image(144, 33, f32(app.parrots.width), f32(app.parrots.height), &app.parrots)
-	app.ctx.draw_text(154, 6, 'Use the magnifying glass to find hidden bunnies!',
-		size:  20
-		color: glass_black
-	)
 
+	// Render the offscreen magnified view first, then queue the normal window
+	// background and labels: anything queued before rt.begin() would be
+	// flushed into the magnifier target by the flush below and lost from the
+	// window pass. Vertex uploads happen once per frame, so further passes in
+	// the same frame need the prerequisite's multipass contract.
 	if !isnil(app.rt) {
 		app.rt.begin(glass_raywhite)
 		// zoom 2x: a 256x256 view shows 128x128 source pixels around the cursor.
@@ -93,7 +93,15 @@ fn frame(data voidptr) {
 		}
 		flush(app.ctx)
 		app.rt.end()
+		// Reinstall the window projection for the content queued below.
+		app.ctx.begin()
 	}
+
+	app.ctx.draw_image(144, 33, f32(app.parrots.width), f32(app.parrots.height), &app.parrots)
+	app.ctx.draw_text(154, 6, 'Use the magnifying glass to find hidden bunnies!',
+		size:  20
+		color: glass_black
+	)
 
 	if app.rt_idx >= 0 {
 		app.ctx.draw_image_with_config(

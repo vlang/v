@@ -55,10 +55,13 @@ fn on_event(e &gg.Event, data voidptr) {
 fn frame(data voidptr) {
 	app := unsafe { &App(data) }
 	ctx := app.gg
-	scale := if f32(screen_width) / game_width < f32(screen_height) / game_height {
-		f32(screen_width) / game_width
+	// Derive the scale from the live window dimensions so that resizing the
+	// window scales the game viewport instead of only recentering a
+	// fixed-size one.
+	scale := if f32(ctx.width) / game_width < f32(ctx.height) / game_height {
+		f32(ctx.width) / game_width
 	} else {
-		f32(screen_height) / game_height
+		f32(ctx.height) / game_height
 	}
 	vw := int(f32(game_width) * scale)
 	vh := int(f32(game_height) * scale)

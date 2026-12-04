@@ -6,6 +6,7 @@ module main
 
 import gg
 import math
+import sync
 
 const win_width = 800
 const win_height = 450
@@ -22,6 +23,9 @@ __global (
 	effect_time  f64
 	time_played  f32
 	app_ref      &App = unsafe { nil }
+	// Guards the shared UI/audio controls: sokol runs the stream callback on
+	// another thread while event/update/frame handlers touch the same state.
+	audio_mtx    sync.Mutex
 )
 
 fn effects_callback(buffer &f32, num_frames i32, num_channels i32) {
@@ -29,6 +33,10 @@ fn effects_callback(buffer &f32, num_frames i32, num_channels i32) {
 	channels := int(num_channels)
 	if frames <= 0 || channels <= 0 {
 		return
+	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
 	}
 	cutoff := 70.0 / f64(sample_rate)
 	k := f32(cutoff / (cutoff + 0.1591549431))
@@ -67,6 +75,10 @@ fn event(e &gg.Event, data voidptr) {
 	if e.typ != .key_down {
 		return
 	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	match e.key_code {
 		.space { time_played = 0 }
 		.p { /* pause is visual only in this approximation */
@@ -79,6 +91,10 @@ fn event(e &gg.Event, data voidptr) {
 
 fn update(dt f32, data voidptr) {
 	_ = data
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	time_played += dt * 0.02
 	if time_played > 1 {
 		time_played = 1
@@ -87,16 +103,19 @@ fn update(dt f32, data voidptr) {
 
 fn frame(data voidptr) {
 	_ = data
+	audio_mtx.lock()
+	played := time_played
+	lpf := if enable_lpf { 'ON' } else { 'OFF' }
+	dly := if enable_delay { 'ON' } else { 'OFF' }
+	audio_mtx.unlock()
 	ctx := app_ref.gg
 	ctx.begin()
 	ctx.draw_text(245, 150, 'MUSIC SHOULD BE PLAYING!', size: 20, color: gg.light_gray)
 	ctx.draw_rect_filled(200, 180, 400, 12, gg.light_gray)
-	ctx.draw_rect_filled(200, 180, int(time_played * 400), 12, gg.dark_red)
+	ctx.draw_rect_filled(200, 180, int(played * 400), 12, gg.dark_red)
 	ctx.draw_rect_empty(200, 180, 400, 12, gg.gray)
 	ctx.draw_text(215, 230, 'PRESS SPACE TO RESTART MUSIC', size: 20, color: gg.light_gray)
 	ctx.draw_text(208, 260, 'PRESS P TO PAUSE/RESUME MUSIC', size: 20, color: gg.light_gray)
-	lpf := if enable_lpf { 'ON' } else { 'OFF' }
-	dly := if enable_delay { 'ON' } else { 'OFF' }
 	ctx.draw_text(200, 320, 'PRESS F TO TOGGLE LPF EFFECT: ${lpf}', size: 20, color: gg.gray)
 	ctx.draw_text(180, 350, 'PRESS D TO TOGGLE DELAY EFFECT: ${dly}', size: 20, color: gg.gray)
 	ctx.end()
@@ -105,6 +124,7 @@ fn frame(data voidptr) {
 fn main() {
 	mut app := &App{}
 	app_ref = app
+	audio_mtx.init()
 	gg.set_audio_callback(effects_callback, sample_rate: sample_rate, channels: 1)
 	app.gg = gg.new_context(
 		width:         win_width

@@ -46,6 +46,10 @@ fn frame(data voidptr) {
 		offset := gg.Vec3{if eye == 0 { -0.032 } else { 0.032 }, 0, 0}
 		cam.position = cam.position + offset
 		cam.target = cam.target + offset
+		// Each eye sees half the window width: compensate the vertical field
+		// of view so the half-width viewport keeps the intended horizontal
+		// coverage instead of the full-window aspect ratio.
+		cam.fovy = 2 * f32(math.atan(2 * math.tan(f64(cam.fovy) * math.pi / 360)))
 		ctx.set_camera(cam)
 		ctx.begin_3d() or { panic(err.msg()) }
 		ctx.draw_cube(gg.Vec3{}, gg.Vec3{2, 2, 2}, gg.red)

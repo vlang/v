@@ -6,6 +6,7 @@ module main
 
 import gg
 import math
+import sync
 
 const win_width = 800
 const win_height = 450
@@ -24,6 +25,9 @@ __global (
 	wave_index         = 0
 	wave_type          = WaveType.sine
 	wave_history       = []f32{len: sample_rate, init: 0}
+	// Guards the shared UI/audio controls: sokol runs the stream callback on
+	// another thread while update/event/frame handlers touch the same state.
+	audio_mtx          sync.Mutex
 )
 
 fn wave_value() f32 {
@@ -60,6 +64,10 @@ fn wave_callback(buffer &f32, num_frames i32, num_channels i32) {
 	if frames <= 0 || channels <= 0 {
 		return
 	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	unsafe {
 		for i in 0 .. frames {
 			v := wave_value()
@@ -93,6 +101,10 @@ mut:
 fn update(dt f32, data voidptr) {
 	_ = dt
 	_ = data
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	if !isnil(app_ref) && !isnil(app_ref.gg) {
 		if app_ref.gg.pressed_keys[gg.KeyCode.up] {
 			new_wave_frequency += 10
@@ -113,6 +125,10 @@ fn event(e &gg.Event, data voidptr) {
 	_ = data
 	if e.typ != .key_down {
 		return
+	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
 	}
 	match e.key_code {
 		.left {
@@ -137,19 +153,24 @@ fn event(e &gg.Event, data voidptr) {
 
 fn frame(data voidptr) {
 	_ = data
+	audio_mtx.lock()
+	freq := new_wave_frequency
+	wtype := wave_type
+	start := sample_rate - sample_rate / 100
+	window := sample_rate / 100
+	tail := wave_history[start..start + window].clone()
+	audio_mtx.unlock()
 	ctx := app_ref.gg
 	ctx.begin()
-	ctx.draw_text(win_width - 220, 10, 'frequency: ${new_wave_frequency}', size: 20, color: gg.red)
-	ctx.draw_text(win_width - 220, 30, 'wave type: ${wave_type}', size: 20, color: gg.red)
+	ctx.draw_text(win_width - 220, 10, 'frequency: ${freq}', size: 20, color: gg.red)
+	ctx.draw_text(win_width - 220, 30, 'wave type: ${wtype}', size: 20, color: gg.red)
 	ctx.draw_text(10, 10, 'Up/down to change frequency', size: 20, color: gg.dark_gray)
 	ctx.draw_text(10, 30, 'Left/right to change wave type', size: 20, color: gg.dark_gray)
 
-	start := sample_rate - sample_rate / 100
-	window := sample_rate / 100
 	for i in 0 .. win_width - 1 {
-		i0 := start + i * window / win_width
-		i1 := start + (i + 1) * window / win_width
-		ctx.draw_line(f32(i), f32(250 - 50 * wave_history[i0]), f32(i + 1), f32(250 - 50 * wave_history[i1]),
+		i0 := i * window / win_width
+		i1 := (i + 1) * window / win_width
+		ctx.draw_line(f32(i), f32(250 - 50 * tail[i0]), f32(i + 1), f32(250 - 50 * tail[i1]),
 			gg.red)
 	}
 	ctx.end()
@@ -158,6 +179,7 @@ fn frame(data voidptr) {
 fn main() {
 	mut app := &App{}
 	app_ref = app
+	audio_mtx.init()
 	gg.set_audio_callback(wave_callback, sample_rate: sample_rate, channels: 1)
 	app.gg = gg.new_context(
 		width:         win_width

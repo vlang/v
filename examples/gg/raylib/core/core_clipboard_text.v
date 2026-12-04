@@ -5,6 +5,8 @@ module main
 // and buttons are replaced with a small keyboard-driven text field and
 // clickable rectangles drawn with gg.
 // PORT NOTE: gg has no bundled GUI toolkit, so editing is minimal.
+// Clipboard access must be enabled with enable_clipboard: true, otherwise
+// sokol ignores writes and returns an empty string for reads.
 
 import gg
 
@@ -47,13 +49,14 @@ fn main() {
 		Button{710, 120, 40, 40, 'RND'},
 	]
 	app.gg = gg.new_context(
-		width:        screen_width
-		height:       screen_height
-		window_title: 'raylib [core] example - clipboard text'
-		bg_color:     ray_white
-		frame_fn:     frame
-		event_fn:     on_event
-		user_data:    app
+		width:            screen_width
+		height:           screen_height
+		window_title:     'raylib [core] example - clipboard text'
+		bg_color:         ray_white
+		frame_fn:         frame
+		event_fn:         on_event
+		user_data:        app
+		enable_clipboard: true
 	)
 	app.gg.run()
 }

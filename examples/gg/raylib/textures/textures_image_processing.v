@@ -16,10 +16,11 @@ const proc_blue = gg.Color{0, 121, 241, 255}
 const process_text = ['NO PROCESSING', 'COLOR GRAYSCALE', 'COLOR TINT', 'COLOR INVERT', 'COLOR CONTRAST',
 	'COLOR BRIGHTNESS', 'GAUSSIAN BLUR', 'FLIP VERTICAL', 'FLIP HORIZONTAL']
 
-fn cache_rgba(ctx &gg.Context, w int, h int, buf []u8) int {
-	mut img := gg.Image{ width: w, height: h, nr_channels: 4, ok: true, data: buf.data }
-	img.init_sokol_image()
-	return ctx.cache_image(img)
+// cache_rgba creates a streaming image for the CPU-side pixel buffer. The
+// frame loop re-uploads the buffer with update_pixel_data(), which Sokol
+// rejects for immutable images, so the image needs .stream usage here.
+fn cache_rgba(mut ctx gg.Context, w int, h int) int {
+	return ctx.new_streaming_image(w, h, 4, gg.StreamingImageConfig{})
 }
 
 fn apply_process(work []u8, orig []u8, w int, h int, mode int) {
@@ -159,7 +160,7 @@ fn init(data voidptr) {
 	if img.data != unsafe { nil } && app.w > 0 {
 		app.orig = unsafe { (&u8(img.data)).vbytes(app.w * app.h * 4).clone() }
 		app.work = []u8{len: app.orig.len}
-		app.idx = cache_rgba(app.ctx, app.w, app.h, app.work)
+		app.idx = cache_rgba(mut app.ctx, app.w, app.h)
 		rebuild(mut app)
 	}
 }

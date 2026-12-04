@@ -3,8 +3,10 @@ module main
 // raylib [core] example - render texture
 // A ball bounces inside an offscreen gg.RenderTexture2D; the resulting image
 // is drawn rotated in the main framebuffer.
-// PORT NOTE: gg records 2D draw commands and commits them in ctx.end(), so
-// the render pass must be active for the whole frame. The render texture is
+// PORT NOTE: gg records 2D draw commands; the offscreen recording is
+// submitted into the open render-texture pass with ctx.r.draw()/rewind().
+// ctx.end() must not be used inside the target pass: it always opens, flushes
+// into, and commits the default window pass instead. The render texture is
 // wrapped in a gg.Image so ctx.draw_image_with_config() can sample it.
 
 import gg
@@ -97,13 +99,18 @@ fn frame(data voidptr) {
 	}
 	app.rotation += 0.5
 
-	// Draw into the offscreen target.
+	// Draw into the offscreen target. Its pass is already open: queue the
+	// ball scene and submit the recording into it. ctx.begin()/ctx.end()
+	// must not be used here, they always open, flush into, and commit the
+	// default window pass instead of the active render texture. A simple
+	// draw()/rewind() submit uploads vertex data once per frame, so further
+	// passes in the same frame need the prerequisite's multipass contract.
 	app.target.begin(sky_blue)
 	ctx.set_viewport(0, 0, rt_width, rt_height)
-	ctx.begin()
 	ctx.draw_rect(x: 0, y: 0, w: 20, h: 20, color: gg.red)
 	ctx.draw_circle_filled(app.ball_pos.x, app.ball_pos.y, app.radius, maroon)
-	ctx.end()
+	ctx.r.draw()
+	ctx.r.rewind()
 	app.target.end()
 	ctx.set_viewport(0, 0, ctx.width, ctx.height)
 

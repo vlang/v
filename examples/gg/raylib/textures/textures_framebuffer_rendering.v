@@ -4,7 +4,9 @@ module main
 // PORT NOTE: gg has no matrix-stack / oblique-frustum API. The observer camera
 // prism is drawn as a simple wire box at the subject camera position, and each
 // view is rendered to its own RenderTexture2D with an ordinary perspective
-// camera. Render-texture passes are flushed explicitly before they end.
+// camera. Each pass is recorded and flushed explicitly before it ends; vertex
+// data uploads once per frame, so passes after the first in the same frame
+// need the prerequisite's multipass contract (separate render contexts/buffers).
 import gg
 import sokol.gfx
 
@@ -26,6 +28,10 @@ fn rt_image(rt &gg.RenderTexture2D, smp gfx.Sampler) gg.Image {
 	}
 }
 
+// flush submits the recorded commands into the currently open pass. It must
+// run once per target pass, before that pass ends; rerecording the same
+// renderer afterwards reuses the first pass's GPU vertex data until a commit
+// advances the frame (see the module PORT NOTE).
 fn flush(ctx &gg.Context) {
 	ctx.r.draw()
 	ctx.r.rewind()
@@ -130,6 +136,10 @@ fn frame(data voidptr) {
 		flush(app.ctx)
 		app.rt_sub.end()
 	}
+
+	// Restore the window projection before compositing: the target passes
+	// above leave their own projection installed on the shared recorder.
+	app.ctx.begin()
 
 	// Composite both views on screen.
 	if app.obs_idx >= 0 {

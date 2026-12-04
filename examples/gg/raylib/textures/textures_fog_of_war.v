@@ -1,11 +1,11 @@
 module main
 
 // Port of raylib textures_fog_of_war.c
-// PORT NOTE: gg buffers draw commands until ctx.end(), so each render-texture
-// pass is flushed explicitly with ctx.r.draw()/ctx.r.rewind() before EndTexture.
-// The bilinear fog smoothing comes from the texture filter on the RT image.
+// PORT NOTE: the 25x15 fog map is kept as a CPU buffer and uploaded through
+// a streaming image each frame, so no render texture (and no multipass
+// submit) is needed; drawing it needs no target-sized projection either.
+// The bilinear fog smoothing comes from the texture filter on the image.
 import gg
-import sokol.gfx
 
 const fog_raywhite = gg.Color{245, 245, 245, 255}
 const fog_blue = gg.Color{0, 121, 241, 255}
@@ -15,29 +15,11 @@ const map_tile_size = 32
 const player_size = 16
 const visibility = 2
 
-fn rt_image(rt &gg.RenderTexture2D, smp gfx.Sampler) gg.Image {
-	return gg.Image{
-		width:       rt.width
-		height:      rt.height
-		nr_channels: 4
-		ok:          true
-		simg_ok:     true
-		simg:        rt.texture()
-		ssmp:        smp
-	}
-}
-
-fn flush(ctx &gg.Context) {
-	ctx.r.draw()
-	ctx.r.rewind()
-}
-
 struct App {
 mut:
-	ctx       &gg.Context         = unsafe { nil }
-	rt        &gg.RenderTexture2D = unsafe { nil }
-	rt_idx    int                 = -1
-	sampler   gfx.Sampler
+	ctx       &gg.Context = unsafe { nil }
+	buf       []u8
+	fog_idx   int = -1
 	tile_ids  []u8
 	tile_fog  []u8
 	tiles_x   int = 25
@@ -55,24 +37,33 @@ fn init(data voidptr) {
 	for i in 0 .. app.tile_ids.len {
 		app.tile_ids[i] = u8(i % 2)
 	}
-	app.sampler = gfx.make_sampler(&gfx.SamplerDesc{
-		min_filter: .linear
-		mag_filter: .linear
-		wrap_u:     .clamp_to_edge
-		wrap_v:     .clamp_to_edge
-	})
-	app.rt = gg.new_render_texture2d(app.tiles_x, app.tiles_y) or { &gg.RenderTexture2D(unsafe { nil }) }
-	if !isnil(app.rt) {
-		app.rt_idx = app.ctx.cache_image(rt_image(app.rt, app.sampler))
-	}
+	app.buf = []u8{len: app.tiles_x * app.tiles_y * 4}
+	app.fog_idx = app.ctx.new_streaming_image(app.tiles_x, app.tiles_y, 4, gg.StreamingImageConfig{})
+	app.upload_fog()
 }
 
-fn cleanup(data voidptr) {
-	app := unsafe { &App(data) }
-	if !isnil(app.rt) {
-		mut rt := app.rt
-		rt.free()
+// upload_fog writes the fog states into the retained CPU buffer (opaque where
+// unseen, translucent where seen, transparent where visible) and uploads it.
+fn (mut app App) upload_fog() {
+	for ty in 0 .. app.tiles_y {
+		for tx in 0 .. app.tiles_x {
+			state := app.tile_fog[ty * app.tiles_x + tx]
+			i := (ty * app.tiles_x + tx) * 4
+			unsafe {
+				app.buf[i] = 0
+				app.buf[i + 1] = 0
+				app.buf[i + 2] = 0
+				app.buf[i + 3] = if state == 0 {
+					255
+				} else if state == 2 {
+					204
+				} else {
+					0
+				}
+			}
+		}
 	}
+	app.ctx.update_pixel_data(app.fog_idx, app.buf.data)
 }
 
 fn frame(data voidptr) {
@@ -115,26 +106,9 @@ fn frame(data voidptr) {
 		y++
 	}
 
-	// Draw the small fog map into a render texture.
-	if !isnil(app.rt) {
-		app.rt.begin(gg.Color{0, 0, 0, 0})
-		mut ty := 0
-		for ty < app.tiles_y {
-			mut tx := 0
-			for tx < app.tiles_x {
-				state := app.tile_fog[ty * app.tiles_x + tx]
-				if state == 0 {
-					app.ctx.draw_rect_filled(f32(tx), f32(ty), 1, 1, gg.Color{0, 0, 0, 255})
-				} else if state == 2 {
-					app.ctx.draw_rect_filled(f32(tx), f32(ty), 1, 1, gg.Color{0, 0, 0, 204})
-				}
-				tx++
-			}
-			ty++
-		}
-		flush(app.ctx)
-		app.rt.end()
-	}
+	// Refresh the small fog map on the CPU and upload it; no render-texture
+	// pass (and no target-sized projection) is needed for a 25x15 buffer.
+	app.upload_fog()
 
 	app.ctx.begin()
 	for ty in 0 .. app.tiles_y {
@@ -151,12 +125,8 @@ fn frame(data voidptr) {
 		}
 	}
 	app.ctx.draw_rect_filled(app.player_x, app.player_y, player_size, player_size, gg.red)
-	if app.rt_idx >= 0 {
-		app.ctx.draw_image_with_config(
-			img_id:   app.rt_idx
-			img_rect: gg.Rect{0, 0, map_w, map_h}
-			flip_y:   true
-		)
+	if app.fog_idx >= 0 {
+		app.ctx.draw_image_by_id(0, 0, map_w, map_h, app.fog_idx)
 	}
 	app.ctx.draw_text(10, 10, 'Current tile: [${app.player_tx},${app.player_ty}]',
 		size:  20
@@ -175,7 +145,6 @@ fn main() {
 		user_data:    app
 		init_fn:      init
 		frame_fn:     frame
-		cleanup_fn:   cleanup
 		bg_color:     fog_raywhite
 		depth:        true
 	)

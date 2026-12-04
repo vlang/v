@@ -49,19 +49,27 @@ fn main() {
 	mut app := &App{}
 	app.cam.fovy = 60
 	app.cam.position = gg.Vec3{0, bottom_height + app.head_lerp, 0}
-	sapp.lock_mouse(true)
 	app.gg = gg.new_context(
 		width:        screen_width
 		height:       screen_height
 		window_title: 'raylib [core] example - 3d camera fps'
 		bg_color:     ray_white
 		depth:        true
+		init_fn:      init
 		frame_fn:     frame
 		update_fn:    update
 		event_fn:     on_event
 		user_data:    app
 	)
 	app.gg.run()
+}
+
+fn init(data voidptr) {
+	_ = data
+	// Lock the mouse only after the native window exists: init_fn runs once
+	// Sokol has finished setup, while locking before new_context() reaches
+	// native code with no display yet.
+	sapp.lock_mouse(true)
 }
 
 fn on_event(e &gg.Event, data voidptr) {
@@ -156,7 +164,10 @@ fn update(dt f32, data voidptr) {
 	app.cam.position = gg.Vec3{app.position.x, app.position.y + bottom_height + app.head_lerp, app.position.z}
 	app.cam.up = gg.Vec3{0, 1, 0}
 	app.cam.position.y += math.abs(math.cosf(app.head_timer * f32(math.pi))) * 0.15 * app.walk_lerp
-	app.cam.target = app.cam.position + app.cam.forward()
+	// Preserve the look direction saved in fwd: recomputing forward() from
+	// the moved position against the stale target would rotate the view
+	// while strafing, jumping, crouching, or head-bobbing.
+	app.cam.target = app.cam.position + fwd
 }
 
 fn frame(data voidptr) {

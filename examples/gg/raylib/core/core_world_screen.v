@@ -26,18 +26,26 @@ mut:
 fn main() {
 	mut app := &App{}
 	app.cam.fovy = 45
-	sapp.lock_mouse(true)
 	app.gg = gg.new_context(
 		width:        screen_width
 		height:       screen_height
 		window_title: 'raylib [core] example - world screen'
 		bg_color:     ray_white
 		depth:        true
+		init_fn:      init
 		frame_fn:     frame
 		update_fn:    update
 		user_data:    app
 	)
 	app.gg.run()
+}
+
+fn init(data voidptr) {
+	_ = data
+	// Lock the mouse only after the native window exists: init_fn runs once
+	// Sokol has finished setup, while locking before new_context() reaches
+	// native code with no display yet.
+	sapp.lock_mouse(true)
 }
 
 fn update(dt f32, data voidptr) {

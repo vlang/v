@@ -2,38 +2,42 @@ module main
 
 // Port of raylib textures_mouse_painting.c
 // PORT NOTE: gg has no ExportImage()/image saving API, so the SAVE button only
-// shows the confirmation message; no PNG is written to disk.
+// shows the confirmation message; no PNG is written to disk. The canvas is a
+// retained CPU buffer uploaded through a streaming image: strokes and erasures
+// preserve the existing pixels, and only initialization and the C key clear it.
+// (Clearing the render target on every stroke would erase the whole painting.)
 import gg
-import sokol.gfx
 
 const paint_raywhite = gg.Color{245, 245, 245, 255}
 const paint_lightgray = gg.Color{211, 211, 211, 255}
 const paint_black = gg.Color{0, 0, 0, 255}
 const paint_red = gg.Color{255, 0, 0, 255}
 
-fn rt_image(rt &gg.RenderTexture2D, smp gfx.Sampler) gg.Image {
-	return gg.Image{
-		width:       rt.width
-		height:      rt.height
-		nr_channels: 4
-		ok:          true
-		simg_ok:     true
-		simg:        rt.texture()
-		ssmp:        smp
+fn paint_disc(buf []u8, w int, h int, cx int, cy int, r int, c gg.Color) {
+	for y := cy - r; y <= cy + r; y++ {
+		for x := cx - r; x <= cx + r; x++ {
+			if x < 0 || y < 0 || x >= w || y >= h {
+				continue
+			}
+			if (x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r {
+				continue
+			}
+			i := (y * w + x) * 4
+			unsafe {
+				buf[i] = c.r
+				buf[i + 1] = c.g
+				buf[i + 2] = c.b
+				buf[i + 3] = 255
+			}
+		}
 	}
-}
-
-fn flush(ctx &gg.Context) {
-	ctx.r.draw()
-	ctx.r.rewind()
 }
 
 struct App {
 mut:
-	ctx        &gg.Context         = unsafe { nil }
-	rt         &gg.RenderTexture2D = unsafe { nil }
-	rt_idx     int                 = -1
-	sampler    gfx.Sampler
+	ctx        &gg.Context = unsafe { nil }
+	buf        []u8
+	canvas_idx int = -1
 	colors     []gg.Color
 	color_sel  int
 	prev_sel   int
@@ -55,26 +59,24 @@ fn init(data voidptr) {
 		gg.Color{245, 245, 220, 255}, gg.Color{165, 42, 42, 255}, gg.Color{100, 50, 20, 255},
 		gg.Color{211, 211, 211, 255}, gg.Color{128, 128, 128, 255}, gg.Color{80, 80, 80, 255},
 		gg.Color{0, 0, 0, 255}]!
-	app.sampler = gfx.make_sampler(&gfx.SamplerDesc{
-		min_filter: .linear
-		mag_filter: .linear
-		wrap_u:     .clamp_to_edge
-		wrap_v:     .clamp_to_edge
-	})
-	app.rt = gg.new_render_texture2d(800, 450) or { &gg.RenderTexture2D(unsafe { nil }) }
-	if !isnil(app.rt) {
-		app.rt_idx = app.ctx.cache_image(rt_image(app.rt, app.sampler))
-		app.rt.begin(app.colors[0])
-		flush(app.ctx)
-		app.rt.end()
-	}
+	app.buf = []u8{len: 800 * 450 * 4}
+	app.clear_canvas()
+	app.canvas_idx = app.ctx.new_streaming_image(800, 450, 4, gg.StreamingImageConfig{})
+	app.ctx.update_pixel_data(app.canvas_idx, app.buf.data)
 }
 
-fn cleanup(data voidptr) {
-	app := unsafe { &App(data) }
-	if !isnil(app.rt) {
-		mut rt := app.rt
-		rt.free()
+// clear_canvas repaints the retained canvas with the background color. Full
+// clears happen only here (initialization) and on the C key: adding or
+// erasing a stroke preserves the existing pixels.
+fn (mut app App) clear_canvas() {
+	bg := app.colors[0]
+	for i in 0 .. 800 * 450 {
+		unsafe {
+			app.buf[i * 4] = bg.r
+			app.buf[i * 4 + 1] = bg.g
+			app.buf[i * 4 + 2] = bg.b
+			app.buf[i * 4 + 3] = 255
+		}
 	}
 }
 
@@ -106,33 +108,28 @@ fn frame(data voidptr) {
 	app.brush += f32(app.ctx.scroll_y) * 5
 	if app.brush < 2 { app.brush = 2 }
 	if app.brush > 50 { app.brush = 50 }
-	if app.ctx.pressed_keys[gg.KeyCode.c] && !isnil(app.rt) {
-		app.rt.begin(app.colors[0])
-		flush(app.ctx)
-		app.rt.end()
+	if app.ctx.pressed_keys[gg.KeyCode.c] {
+		app.clear_canvas()
+		app.ctx.update_pixel_data(app.canvas_idx, app.buf.data)
 	}
 
-	if !isnil(app.rt) && my > 50 {
+	if my > 50 {
 		if app.ctx.mouse_buttons.has(.right) {
 			if !app.erase {
 				app.prev_sel = app.color_sel
 				app.color_sel = 0
 			}
 			app.erase = true
-			app.rt.begin(app.colors[0])
-			app.ctx.draw_circle_filled(mx, my, app.brush, app.colors[app.color_sel])
-			flush(app.ctx)
-			app.rt.end()
+			paint_disc(app.buf, 800, 450, int(mx), int(my), int(app.brush), app.colors[app.color_sel])
+			app.ctx.update_pixel_data(app.canvas_idx, app.buf.data)
 		} else {
 			if app.erase {
 				app.color_sel = app.prev_sel
 				app.erase = false
 			}
 			if app.ctx.mouse_buttons.has(.left) {
-				app.rt.begin(app.colors[0])
-				app.ctx.draw_circle_filled(mx, my, app.brush, app.colors[app.color_sel])
-				flush(app.ctx)
-				app.rt.end()
+				paint_disc(app.buf, 800, 450, int(mx), int(my), int(app.brush), app.colors[app.color_sel])
+				app.ctx.update_pixel_data(app.canvas_idx, app.buf.data)
 			}
 		}
 	}
@@ -151,12 +148,8 @@ fn frame(data voidptr) {
 	}
 
 	app.ctx.begin()
-	if app.rt_idx >= 0 {
-		app.ctx.draw_image_with_config(
-			img_id:   app.rt_idx
-			img_rect: gg.Rect{0, 0, 800, 450}
-			flip_y:   true
-		)
+	if app.canvas_idx >= 0 {
+		app.ctx.draw_image_by_id(0, 0, 800, 450, app.canvas_idx)
 	}
 	if my > 50 {
 		if app.erase {
@@ -199,7 +192,6 @@ fn main() {
 		user_data:    app
 		init_fn:      init
 		frame_fn:     frame
-		cleanup_fn:   cleanup
 		bg_color:     paint_raywhite
 		depth:        true
 	)

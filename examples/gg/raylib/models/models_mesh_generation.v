@@ -23,11 +23,12 @@ mut:
 	current int
 }
 
-fn cache_img(ctx &gg.Context, img gg.Image) int {
-	mut copy := img
-	copy.nr_channels = 4
-	copy.init_sokol_image()
-	return ctx.cache_image(copy)
+fn cache_img(mut ctx gg.Context, img gg.Image) gg.Image {
+	mut initialized := img
+	initialized.nr_channels = 4
+	initialized.init_sokol_image()
+	ctx.cache_image(initialized)
+	return initialized
 }
 
 fn custom_triangle() gg.Mesh3D {
@@ -60,7 +61,7 @@ fn init(data voidptr) {
 		}
 	}
 	app.check = gg.Image{ width: 2, height: 2, nr_channels: 4, ok: true, data: pixels.data }
-	_ = cache_img(app.ctx, app.check)
+	app.check = cache_img(mut app.ctx, app.check)
 
 	app.meshes[0] = gg.gen_mesh_plane(2, 2, 4)
 	app.meshes[1] = gg.gen_mesh_cube(gg.Vec3{2, 1, 2})

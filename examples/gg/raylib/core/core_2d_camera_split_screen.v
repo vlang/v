@@ -4,9 +4,12 @@ module main
 // Two players, each with its own Camera2D, rendered side by side.
 // PORT NOTE: raylib uses two RenderTexture2Ds and composites them. gg's
 // set_viewport provides the same side-by-side result directly, so no
-// offscreen passes are needed here.
+// offscreen passes are needed here. Each view installs a viewport-sized
+// projection (mirroring begin_2d with the view size); using the full-window
+// projection with a half-width viewport would compress geometry by half.
 
 import gg
+import math
 
 const screen_width = 800
 const screen_height = 440
@@ -83,11 +86,33 @@ fn frame(data voidptr) {
 	ctx.end()
 }
 
+// begin_2d_viewport mirrors ctx.begin_2d(cam) but builds the orthographic
+// projection from the active viewport/target size (w x h) instead of the
+// full window. A half-width viewport with the full-window projection would
+// compress horizontal geometry by half; end the scope with ctx.end_2d(),
+// which restores the default window projection.
+fn begin_2d_viewport(ctx &gg.Context, cam gg.Camera2D, w int, h int) {
+	z := if cam.zoom == 0 { f32(1) } else { cam.zoom }
+	rad := cam.rotation * f32(math.pi) / 180.0
+	mut r := ctx.r
+	r.matrix_mode_projection()
+	r.load_identity()
+	r.ortho(0, f32(w), f32(h), 0, -1, 1)
+	r.translate(cam.offset.x, cam.offset.y, 0)
+	r.rotate(rad, 0, 0, 1)
+	r.scale(z, z, 1)
+	r.translate(-cam.target.x, -cam.target.y, 0)
+	r.matrix_mode_modelview()
+	r.load_identity()
+	r.matrix_mode_texture()
+	r.load_identity()
+}
+
 fn draw_world(ctx &gg.Context, app &App, view int) {
 	if view == 1 {
-		ctx.begin_2d(app.cam1)
+		begin_2d_viewport(ctx, app.cam1, half_width, screen_height)
 	} else {
-		ctx.begin_2d(app.cam2)
+		begin_2d_viewport(ctx, app.cam2, half_width, screen_height)
 	}
 	for i in 0 .. int(screen_width / player_size) + 1 {
 		x := f32(i) * player_size

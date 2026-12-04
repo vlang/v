@@ -7,6 +7,7 @@ module main
 
 import gg
 import math
+import sync
 
 const win_width = 800
 const win_height = 450
@@ -31,6 +32,9 @@ __global (
 	amplitudes      = []f32{len: bin_count, init: 0}
 	visual_time     f64
 	app_ref         &App = unsafe { nil }
+	// Guards the capture ring buffer: sokol runs the stream callback on
+	// another thread while the frame loop reads from it.
+	audio_mtx       sync.Mutex
 )
 
 fn capture_callback(buffer &f32, num_frames i32, num_channels i32) {
@@ -38,6 +42,10 @@ fn capture_callback(buffer &f32, num_frames i32, num_channels i32) {
 	channels := int(num_channels)
 	if frames <= 0 || channels <= 0 {
 		return
+	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
 	}
 	unsafe {
 		for i in 0 .. frames {
@@ -97,21 +105,28 @@ fn fft(mut a []Complex) {
 }
 
 fn capture_frame() {
+	// Take a synchronized snapshot of the ring buffer: copying only the
+	// position would still race the callback's sample writes and could mix
+	// samples from inconsistent ring positions in one FFT window.
+	audio_mtx.lock()
+	pos := capture_pos
+	snapshot := capture_buffer.clone()
+	audio_mtx.unlock()
 	mut work := []Complex{len: fft_window_size, init: Complex{0, 0}}
 	for i in 0 .. fft_window_size {
 		x := 2.0 * math.pi * f64(i) / f64(fft_window_size - 1)
 		blackman := 0.42 - 0.5 * math.cos(x) + 0.08 * math.cos(2.0 * x)
-		sample := f64(capture_buffer[(capture_pos + i) % fft_window_size])
+		sample := f64(snapshot[(pos + i) % fft_window_size])
 		work[i] = Complex{sample * blackman, 0}
 	}
 	fft(mut work)
 	for i in 0 .. fft_window_size {
-		spectrum[i] = work[i].real
+		spectrum[i] = math.sqrt(work[i].real * work[i].real + work[i].imag * work[i].imag)
 	}
 	inverse_range := 1.0 / (max_decibels - min_decibels)
 	db_scale := 20.0 / 2.302585092994046
 	for bin in 0 .. bin_count {
-		magnitude := math.sqrt(spectrum[bin] * spectrum[bin]) / f64(fft_window_size)
+		magnitude := spectrum[bin] / f64(fft_window_size)
 		smoothed := smoothing * prev_magnitudes[bin] + (1 - smoothing) * f32(magnitude)
 		prev_magnitudes[bin] = smoothed
 		value := math.log(math.max(f64(smoothed), 1e-40)) * db_scale
@@ -152,6 +167,7 @@ fn frame(data voidptr) {
 fn main() {
 	mut app := &App{}
 	app_ref = app
+	audio_mtx.init()
 	gg.set_audio_callback(capture_callback, sample_rate: sample_rate, channels: 1)
 	app.gg = gg.new_context(
 		width:         win_width

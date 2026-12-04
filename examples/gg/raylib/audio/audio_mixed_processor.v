@@ -7,6 +7,7 @@ module main
 
 import gg
 import math
+import sync
 
 const win_width = 800
 const win_height = 450
@@ -18,6 +19,9 @@ __global (
 	average_volume = []f32{len: history_len, init: 0}
 	processor_time f64
 	app_ref        &App = unsafe { nil }
+	// Guards the shared UI/audio controls: sokol runs the stream callback
+	// on another thread while event/frame handlers touch the same state.
+	audio_mtx      sync.Mutex
 )
 
 fn processor_callback(buffer &f32, num_frames i32, num_channels i32) {
@@ -25,6 +29,10 @@ fn processor_callback(buffer &f32, num_frames i32, num_channels i32) {
 	channels := int(num_channels)
 	if frames <= 0 || channels <= 0 {
 		return
+	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
 	}
 	mut average := f32(0)
 	unsafe {
@@ -59,6 +67,10 @@ fn event(e &gg.Event, data voidptr) {
 	if e.typ != .key_down {
 		return
 	}
+	audio_mtx.lock()
+	defer {
+		audio_mtx.unlock()
+	}
 	match e.key_code {
 		.left { exponent -= 0.05 }
 		.right { exponent += 0.05 }
@@ -79,13 +91,17 @@ fn event(e &gg.Event, data voidptr) {
 
 fn frame(data voidptr) {
 	_ = data
+	audio_mtx.lock()
+	exp := exponent
+	history := average_volume.clone()
+	audio_mtx.unlock()
 	ctx := app_ref.gg
 	ctx.begin()
 	ctx.draw_text(255, 150, 'MUSIC SHOULD BE PLAYING!', size: 20, color: gg.light_gray)
-	ctx.draw_text(215, 180, 'EXPONENT = ${exponent:.2f}', size: 20, color: gg.light_gray)
+	ctx.draw_text(215, 180, 'EXPONENT = ${exp:.2f}', size: 20, color: gg.light_gray)
 	ctx.draw_rect_filled(199, 199, 402, 34, gg.light_gray)
 	for i in 0 .. history_len {
-		h := int(average_volume[i] * 32)
+		h := int(history[i] * 32)
 		ctx.draw_line(f32(201 + i), f32(232 - h), f32(201 + i), 232, gg.dark_red)
 	}
 	ctx.draw_rect_empty(199, 199, 402, 34, gg.gray)
@@ -100,6 +116,7 @@ fn frame(data voidptr) {
 fn main() {
 	mut app := &App{}
 	app_ref = app
+	audio_mtx.init()
 	gg.set_audio_callback(processor_callback, sample_rate: sample_rate, channels: 1)
 	app.gg = gg.new_context(
 		width:         win_width

@@ -3,8 +3,8 @@ module main
 // Port of raylib models_mesh_uv_painting.c
 // PORT NOTE: raygui widgets are replaced with plain rectangles/click handling.
 // The UV hit test uses gg's ray_triangle() plus inline barycentric interpolation;
-// the CPU canvas is uploaded through Image.update_pixel_data() rather than
-// UpdateTexture().
+// the CPU canvas is uploaded through a streaming image (update_pixel_data())
+// rather than UpdateTexture().
 import gg
 import math
 
@@ -59,6 +59,7 @@ mut:
 	mesh       gg.Mesh3D
 	model      gg.Model3D
 	canvas     []u8
+	canvas_idx int = -1
 	canvas_img gg.Image
 	shape      int
 	tool       int
@@ -102,14 +103,13 @@ fn init(data voidptr) {
 			app.canvas[i * 4 + 3] = 255
 		}
 	}
-	app.canvas_img = gg.Image{
-		width:       canvas_size
-		height:      canvas_size
-		nr_channels: 4
-		ok:          true
-		data:        app.canvas.data
-	}
-	app.canvas_img.init_sokol_image()
+	// The canvas is re-uploaded every frame, so it must be a streaming image:
+	// Sokol rejects update_pixel_data() on immutable images.
+	app.canvas_idx = app.ctx.new_streaming_image(canvas_size, canvas_size, 4, gg.StreamingImageConfig{})
+	app.ctx.update_pixel_data(app.canvas_idx, app.canvas.data)
+	// Keep a material-facing copy of the cached streaming image. Its GPU
+	// handles stay valid across update_pixel_data() calls.
+	app.canvas_img = *app.ctx.get_cached_image_by_idx(app.canvas_idx)
 	app.palette = [gg.Color{230, 41, 55, 255}, gg.Color{255, 160, 0, 255}, gg.Color{255, 203, 40, 255},
 		gg.Color{0, 255, 0, 255}, gg.Color{135, 206, 235, 255}, gg.Color{138, 43, 226, 255},
 		gg.Color{80, 80, 80, 255}, gg.Color{255, 255, 255, 255}]!
@@ -189,7 +189,7 @@ fn frame(data voidptr) {
 	} else {
 		app.has_last = false
 	}
-	app.canvas_img.update_pixel_data(app.canvas.data)
+	app.ctx.update_pixel_data(app.canvas_idx, app.canvas.data)
 
 	app.ctx.begin()
 	app.ctx.set_camera(app.cam)

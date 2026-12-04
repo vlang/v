@@ -84,7 +84,9 @@ fn on_update(dt f32, data voidptr) {
 	mx, my := f32(app.ctx.mouse_pos_x), f32(app.ctx.mouse_pos_y)
 	ox, oy := f32(app.ctx.width) / 2, f32(app.ctx.height) / 2
 	mut sx, mut sy := mx - ox, my - oy
-	mut ex, mut ey := app.prev_x, app.prev_y
+	// The previous endpoint is stored in absolute screen coordinates, so
+	// translate it into the same window-centered frame as the current one.
+	mut ex, mut ey := app.prev_x - ox, app.prev_y - oy
 	angle := f32(math.radians(360.0 / f32(app.symmetry)))
 	ca, sa := math.cosf(angle), math.sinf(angle)
 	for _ in 0 .. app.symmetry {

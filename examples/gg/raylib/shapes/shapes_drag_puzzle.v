@@ -140,6 +140,8 @@ fn main() {
 	mut app := &App{
 		rx:  150
 		ry:  275
+		rw:  100
+		rh:  50
 		arx: 340
 		ary: 115
 		cx:  400

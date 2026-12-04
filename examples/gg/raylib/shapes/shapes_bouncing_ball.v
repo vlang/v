@@ -13,13 +13,13 @@ const red_c = gg.Color{230, 41, 55, 255}
 struct App {
 mut:
 	ctx         &gg.Context = unsafe { nil }
-	ball_x      f32
-	ball_y      f32
-	speed_x     f32  = 5
-	speed_y     f32  = 4
-	radius      f32  = 20
-	gravity     f32  = 0.2
-	use_gravity bool = true
+	ball_x      f32         = 100
+	ball_y      f32         = 100
+	speed_x     f32         = 5
+	speed_y     f32         = 4
+	radius      f32         = 20
+	gravity     f32         = 0.2
+	use_gravity bool        = true
 	paused      bool
 	frames      int
 }

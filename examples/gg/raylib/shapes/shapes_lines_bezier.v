@@ -26,16 +26,18 @@ fn on_frame(data voidptr) {
 	ctx.begin()
 	ctx.draw_text(15, 20, 'MOVE START-END POINTS WITH MOUSE', size: 20, color: gray_c)
 
-	// PORT NOTE: raylib's DrawLineBezier is an in-out interpolation curve;
-	// gg's cubic Bézier with control points at 1/3 and 2/3 gives the same S-curve.
-	dx, dy := app.ex - app.sx, app.ey - app.sy
+	// PORT NOTE: raylib's DrawLineBezier eases the interpolation in and out.
+	// gg draws a true cubic Bézier, so horizontal endpoint tangents reproduce
+	// the intended S-curve for any dragged endpoint positions. (Collinear
+	// controls at 1/3 and 2/3 would degenerate to the straight segment.)
+	dx := app.ex - app.sx
 	ctx.draw_cubic_bezier([
 		app.sx,
 		app.sy,
 		app.sx + dx / 3,
-		app.sy + dy / 3,
+		app.sy,
 		app.sx + dx * 2 / 3,
-		app.sy + dy * 2 / 3,
+		app.ey,
 		app.ex,
 		app.ey,
 	], blue_c)

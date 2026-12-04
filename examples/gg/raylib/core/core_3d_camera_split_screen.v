@@ -6,6 +6,7 @@ module main
 // two RenderTexture2Ds; the visible result is the same split screen.
 
 import gg
+import math
 
 const screen_width = 800
 const screen_height = 450
@@ -86,7 +87,12 @@ fn frame(data voidptr) {
 }
 
 fn draw_view(ctx &gg.Context, cam gg.Camera3D, app &App, label string, label_color gg.Color) {
-	ctx.set_camera(cam)
+	// Each view is half the window width: halve the vertical field of view so
+	// the half-width viewport keeps the intended horizontal coverage instead
+	// of stretching the full-window aspect ratio into half the space.
+	mut view_cam := cam
+	view_cam.fovy = 2 * f32(math.atan(2 * math.tan(f64(cam.fovy) * math.pi / 360)))
+	ctx.set_camera(view_cam)
 	ctx.begin_3d() or { panic(err.msg()) }
 	ctx.draw_plane(gg.Vec3{}, 50, 50, beige)
 	limit := f32(tree_count) * tree_spacing
