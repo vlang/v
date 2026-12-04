@@ -1,14 +1,8 @@
 // vtest vflags: -w
 import os
-import term
-import v.util.diff
 import json2
 
-// The compiler under test, not the first `v` on PATH, which may be another checkout.
-const vexe = os.quoted_path(@VEXE)
-
 const vroot = os.real_path(@VMODROOT)
-const tmp_dir = os.real_path(os.temp_dir())
 const text_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'sample_text.vv')
 const mod1_text_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'sample_mod1', 'sample.v')
 
@@ -55,25 +49,16 @@ const fn_signature_info_for_all_before_last = '{
 '
 
 enum Method {
-	unknown         @['unknown']
-	initialize      @['initialize']
-	initialized     @['initialized']
-	did_open        @['textDocument/didOpen']
-	did_change      @['textDocument/didChange']
-	definition      @['textDocument/definition']
-	completion      @['textDocument/completion']
-	signature_help  @['textDocument/signatureHelp']
-	hover           @['textDocument/hover']
-	set_trace       @['$/setTrace']
-	cancel_request  @['$/cancelRequest']
-	shutdown        @['shutdown']
-	exit            @['exit']
+	definition
+	completion
+	signature_help
+	hover
 }
 
 struct TestData {
-	method Method
-	cmd    string
-	output string
+	method   Method
+	question string
+	output   string
 }
 
 // A completion and a signature help are compared as JSON, whatever their layout;
@@ -81,90 +66,84 @@ struct TestData {
 // as JSON, one object per line (see check_incomplete_file_diagnostics).
 const test_data = [
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:19:3" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_sample_mod1
+		method:   .completion
+		question: '19:3'
+		output:   autocomplete_info_for_mod_sample_mod1
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:20:13" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_sample_mod2
+		method:   .completion
+		question: '20:13'
+		output:   autocomplete_info_for_mod_sample_mod2
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:22:3" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_struct
+		method:   .completion
+		question: '22:3'
+		output:   autocomplete_info_for_mod_struct
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:23:3" ${os.quoted_path(text_file)}'
-		output: ''
+		method:   .completion
+		question: '23:3'
+		output:   ''
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:26:28" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_sample_mod1
+		method:   .completion
+		question: '26:28'
+		output:   autocomplete_info_for_mod_sample_mod1
 	},
 	TestData{
-		method: .signature_help
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:25:fn^26" ${os.quoted_path(text_file)}'
-		output: fn_signature_info_for_all_before_last
+		method:   .signature_help
+		question: '25:fn^26'
+		output:   fn_signature_info_for_all_before_last
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:27:9" ${os.quoted_path(text_file)}'
-		output: ''
+		method:   .completion
+		question: '27:9'
+		output:   ''
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:28:9" ${os.quoted_path(text_file)}'
-		output: ''
+		method:   .completion
+		question: '28:9'
+		output:   ''
 	},
 	TestData{
-		method: .hover
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:30:hv^10" ${os.quoted_path(text_file)}'
-		output: hover_info_for_public_fn1
+		method:   .hover
+		question: '30:hv^10'
+		output:   hover_info_for_public_fn1
 	},
 	TestData{
-		method: .hover
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:31:hv^12" ${os.quoted_path(text_file)}'
-		output: hover_info_for_public_struct1
+		method:   .hover
+		question: '31:hv^12'
+		output:   hover_info_for_public_struct1
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:30:gd^10" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:50:7'
+		method:   .definition
+		question: '30:gd^10'
+		output:   '${mod1_text_file}:50:7'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:31:gd^12" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:8:11'
+		method:   .definition
+		question: '31:gd^12'
+		output:   '${mod1_text_file}:8:11'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:32:gd^11" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:41:9'
+		method:   .definition
+		question: '32:gd^11'
+		output:   '${mod1_text_file}:41:9'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:33:gd^15" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:44:9'
+		method:   .definition
+		question: '33:gd^15'
+		output:   '${mod1_text_file}:44:9'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:34:gd^13" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:19:10'
+		method:   .definition
+		question: '34:gd^13'
+		output:   '${mod1_text_file}:19:10'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:39:gd^13" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:50:7'
-	},
-	TestData{
-		// `sample_text.vv` is being written: its diagnostics, not an answer.
-		method: .did_change
-		cmd:    '${vexe} -w -vls-mode -check -json-errors ${os.quoted_path(text_file)}'
-		output: ''
+		method:   .definition
+		question: '39:gd^13'
+		output:   '${mod1_text_file}:50:7'
 	},
 ]
 
@@ -209,67 +188,34 @@ struct ParameterInformation {
 	label string
 }
 
-fn test_main() {
-	mut total_errors := 0
-
-	for t in test_data {
-		res := os.exec(os.split_args(t.cmd) or { panic(err) })
-		if res.exit_code < 0 {
-			println('fail execute ${t.cmd}')
-			panic(res.output)
-		}
-		res_output := $if windows { res.output.replace('\r\n', '\n') } $else { res.output }
-		if t.method == .did_change {
-			check_incomplete_file_diagnostics(res_output) or {
-				println('${term.red('FAIL')} ${t.cmd}')
-				println(err)
-				println(term.header('found:', '-'))
-				println(res_output)
-				println(term.h_divider('-'))
-				total_errors++
-				continue
-			}
-			println('${term.green('OK  ')} ${t.cmd}')
+fn test_main() ! {
+	queries := test_data.map('${text_file}:${it.question}').join('\t')
+	result := os.exec([@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+		queries, text_file])
+	assert result.exit_code == 0, result.output
+	answers := result.output.split_into_lines()
+	assert answers.len == test_data.len, result.output
+	for i, t in test_data {
+		prefix := '${i}\t'
+		assert answers[i].starts_with(prefix), result.output
+		answer := answers[i][prefix.len..]
+		assert same_answer(t, answer), '${t.method} at ${t.question}\nExpected: ${t.output}\nReceived: ${answer}'
+		if t.output == '' {
 			continue
 		}
-		if !same_answer(t, res_output) {
-			println('${term.red('FAIL')} ${t.cmd}')
-			if diff_ := diff.compare_text(t.output, res_output) {
-				println(term.header('difference:', '-'))
-				println(diff_)
-			} else {
-				println(term.header('expected:', '-'))
-				println(t.output)
-				println(term.header('found:', '-'))
-				println(res_output)
-			}
-			println(term.h_divider('-'))
-			total_errors++
-		} else {
-			println('${term.green('OK  ')} ${t.cmd}')
-		}
-
-		// Try to decode the response message and verify
-		if t.output.trim_space().len > 0 {
-			dump(t.output)
-			match t.method {
-				.definition {
-					check_valid_goto_definition(t.output)!
-				}
-				.completion {
-					check_valid_auto_completion(t.output)!
-				}
-				.signature_help {
-					check_valid_fn_signature(t.output)!
-				}
-				.hover {
-					check_valid_hover(t.output)!
-				}
-				else {}
-			}
+		match t.method {
+			.definition { check_valid_goto_definition(answer)! }
+			.completion { check_valid_auto_completion(answer)! }
+			.signature_help { check_valid_fn_signature(answer)! }
+			.hover { check_valid_hover(answer)! }
 		}
 	}
-	assert total_errors == 0
+}
+
+fn test_incomplete_file_diagnostics() ! {
+	result := os.exec([@VEXE, '-w', '-vls-mode', '-check', '-json-errors', text_file])
+	assert result.exit_code > 0, result.output
+	check_incomplete_file_diagnostics(result.output)!
 }
 
 fn check_valid_goto_definition(message string) ! {
