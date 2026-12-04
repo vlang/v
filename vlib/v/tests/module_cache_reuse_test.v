@@ -976,22 +976,45 @@ fn init() { println("module init") }
 fn cleanup() { println("module cleanup") }
 pub fn marker() {}
 ')!
+		os.mkdir_all(os.join_path(root, 'modules', 'cacheinit'))!
+		os.write_file(os.join_path(root, 'modules', 'cacheinit', 'cacheinit.v'), 'module cacheinit
+pub const answer = make_answer()
+fn make_answer() int {
+	println("const initialized")
+	return 42
+}
+pub fn v3_init_consts() int { return answer - 1 }
+pub fn v3_init_consts_defaults() int { return answer }
+')!
+		os.mkdir_all(os.join_path(root, 'modules', 'cachevoid'))!
+		os.write_file(os.join_path(root, 'modules', 'cachevoid', 'cachevoid.v'), 'module cachevoid
+pub fn v3_init_consts() { println("user const function") }
+pub fn v3_init_consts_defaults() { println("user defaults function") }
+')!
 		main_file := os.join_path(root, 'main.v')
 		program := 'import cachelate
+import cacheinit
+import cachevoid
 fn main() {
 	cachelate.marker()
 	println(cachelate.Mode.ready)
 	println(cachelate.Wide.ready)
 	println(cachelate.Permission.read | cachelate.Permission.write)
+	assert cacheinit.answer == 42
+	assert cacheinit.v3_init_consts() == 41
+	assert cacheinit.v3_init_consts_defaults() == 42
+	cachevoid.v3_init_consts()
+	cachevoid.v3_init_consts_defaults()
 	println("body")
 }
 '
-		expected := 'module init\nready\nready\nPermission{.read | .write}\nbody\nmodule cleanup'
 		os.write_file(main_file, program)!
-		build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == expected
+		cold := build(root, flags, main_file, 'cold')
+		assert_cached_lifecycle_output(run_built(root, 'cold'))
 		published := module_objects(root)
-		assert published.filter(os.file_name(it).starts_with('cachelate_')).len == 1
+		for name in ['cachelate', 'cacheinit', 'cachevoid'] {
+			assert published.filter(os.file_name(it).starts_with(name + '_')).len == 1, cold
+		}
 		for i in 0 .. 2 {
 			os.write_file(main_file, program + '\nfn added_${i}() {}\n')!
 			mut warm_flags := flags.clone()
@@ -999,9 +1022,18 @@ fn main() {
 			warm := build(root, warm_flags, main_file, 'warm')
 			assert_reused_modules(warm)
 			assert module_objects(root) == published
-			assert run_built(root, 'warm') == expected
+			assert_cached_lifecycle_output(run_built(root, 'warm'))
 		}
 	}
+}
+
+fn assert_cached_lifecycle_output(output string) {
+	lines := output.split_into_lines()
+	assert lines.len == 9, output
+	// Both modules initialize before main, regardless of their order.
+	assert lines[..2].sorted() == ['const initialized', 'module init'], output
+	assert lines[2..] == ['ready', 'ready', 'Permission{.read | .write}', 'user const function',
+		'user defaults function', 'body', 'module cleanup'], output
 }
 
 // capture_cached_program_c intercepts the system compiler's input before cleanup.
@@ -1122,60 +1154,6 @@ fn assert_kept_constants() {
 				}
 			}
 		}
-	}
-}
-
-fn test_cached_constant_initializers_do_not_collide_with_user_functions() {
-	$if windows {
-		return
-	}
-	for flags in [['-cc', 'cc'], ['-cc', 'tcc']] {
-		root := new_project('module_cache_const_init_names_${flags[1]}')
-		mut saved := pin_module_cache(os.join_path(root, 'cache'))
-		saved << save_env('VMODULES')
-		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
-		defer {
-			for env in saved { env.restore() }
-			os.rmdir_all(root) or {}
-		}
-		os.mkdir_all(os.join_path(root, 'modules', 'cacheinit'))!
-		os.write_file(os.join_path(root, 'modules', 'cacheinit', 'cacheinit.v'), 'module cacheinit
-pub const answer = make_answer()
-fn make_answer() int {
-	println("const initialized")
-	return 42
-}
-pub fn v3_init_consts() int { return answer - 1 }
-pub fn v3_init_consts_defaults() int { return answer }
-')!
-		os.mkdir_all(os.join_path(root, 'modules', 'cachevoid'))!
-		os.write_file(os.join_path(root, 'modules', 'cachevoid', 'cachevoid.v'), 'module cachevoid
-pub fn v3_init_consts() { println("user const function") }
-pub fn v3_init_consts_defaults() { println("user defaults function") }
-')!
-		main_file := os.join_path(root, 'main.v')
-		program := 'import cacheinit
-import cachevoid
-fn main() {
-	assert cacheinit.answer == 42
-	assert cacheinit.v3_init_consts() == 41
-	assert cacheinit.v3_init_consts_defaults() == 42
-	cachevoid.v3_init_consts()
-	cachevoid.v3_init_consts_defaults()
-}
-'
-		expected := 'const initialized\nuser const function\nuser defaults function'
-		os.write_file(main_file, program)!
-		cold := build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == expected
-		published := module_objects(root)
-		assert published.filter(os.file_name(it).starts_with('cacheinit_')).len == 1, cold
-		assert published.filter(os.file_name(it).starts_with('cachevoid_')).len == 1, cold
-		os.write_file(main_file, program + '\nfn added() {}\n')!
-		warm := build(root, flags, main_file, 'warm')
-		assert_reused_modules(warm)
-		assert module_objects(root) == published
-		assert run_built(root, 'warm') == expected
 	}
 }
 
