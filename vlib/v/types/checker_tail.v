@@ -10768,43 +10768,15 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				return tc.call_info(mname, true)
 			}
 		}
+		// An alias of a flag enum has the built-in methods of the enum, like `has`. They are on
+		// the enum or one pointer to it, which the C generation reads and writes through.
+		if (clean is Enum || clean is Alias)
+			&& !(base_type is Pointer && base_type.base_type is Pointer) {
+			if info := flag_enum_method_call_info(clean, base_type, fn_node.value) {
+				return info
+			}
+		}
 		if clean is Enum {
-			if clean.is_flag && fn_node.value in ['has', 'all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set', 'clear', 'toggle'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set_all', 'clear_all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value == 'is_empty' {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
 			if fn_node.value == 'str' {
 				return CallInfo{
 					name:         '${clean.name()}.str'
@@ -24345,6 +24317,58 @@ fn (tc &TypeChecker) type_expr_name(id flat.NodeId) u32 {
 		}
 		else {
 			return u32(0)
+		}
+	}
+}
+
+// flag_enum_method_call_info returns the call of the built-in method `method` of a flag enum,
+// like `has` or `set`, on a receiver of type `base_type`, whose type without pointers is
+// `receiver`: the flag enum or an alias of it. The flags are values of `receiver`, also for a
+// pointer receiver.
+fn flag_enum_method_call_info(receiver Type, base_type Type, method string) ?CallInfo {
+	flag_enum := unalias_type(receiver)
+	if flag_enum !is Enum || !(flag_enum as Enum).is_flag {
+		return none
+	}
+	return match method {
+		'has', 'all' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set', 'clear', 'toggle' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set_all', 'clear_all' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'is_empty' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		else {
+			none
 		}
 	}
 }

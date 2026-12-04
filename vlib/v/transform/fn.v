@@ -11836,7 +11836,10 @@ fn (mut t Transformer) try_lower_flag_enum_stmt(call_id flat.NodeId) ?flat.NodeI
 		return none
 	}
 	base_type_source_id := t.node_type(base_id)
-
+	// A pointer receiver, like `ptr := &p`, is left to the C generation, which assigns through it.
+	if flat.source_type_shape(base_type_source_id).has(.pointer) {
+		return none
+	}
 	if !t.is_flag_enum_type(base_type_source_id) {
 		return none
 	}
@@ -11919,7 +11922,8 @@ fn (mut t Transformer) try_lower_flag_enum_call(call_id flat.NodeId, node flat.N
 	if base_type == 0 {
 		base_type = t.lvalue_type(base_id)
 	}
-	if !t.is_flag_enum_type(base_type) {
+	// A pointer receiver is left to the C generation, which reads through it.
+	if flat.source_type_shape(base_type).has(.pointer) || !t.is_flag_enum_type(base_type) {
 		return none
 	}
 	base := t.stable_expr_for_reuse(base_id)
