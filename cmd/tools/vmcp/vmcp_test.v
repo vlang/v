@@ -125,19 +125,20 @@ fn test_every_tool_is_named_and_described() {
 	// Every documented tool is present. A name here that no tool implements is a
 	// gap in the catalogue; a tool here that this list omits is a silent addition.
 	for expected in ['v_project_info', 'v_modules', 'v_files', 'v_ast', 'v_symbols', 'v_symbol_at',
-		'v_references', 'v_stdlib_doc', 'v_check', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills',
-		'v_run', 'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
+		'v_references', 'v_stdlib_doc', 'v_check', 'v_build', 'v_fmt_check', 'v_vet', 'v_affected',
+		'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills', 'v_run', 'v_eval',
+		'v_edit_replace', 'v_rename_symbol', 'v_format'] {
 		assert expected in names, '${expected} is missing from the catalogue'
 	}
 }
 
 // Limit the unencoded catalogue strings separately from the complete response.
 // These are UTF-8 byte budgets, not model-specific token counts.
-const max_catalogue_content_bytes = 12000
+const max_catalogue_content_bytes = 14000
 
-// The current writable/read-only responses are 12,580/9,763 bytes including LF.
-// A 13,000-byte ceiling leaves 420 bytes of headroom for serialized metadata.
-const max_tools_list_response_bytes = 13000
+// The current writable response is 15,619 bytes including LF. A 17,000-byte
+// ceiling leaves about 1,400 bytes of headroom for serialized metadata.
+const max_tools_list_response_bytes = 17000
 
 fn test_tool_catalogue_stays_within_content_byte_budget() {
 	mut total := 0
@@ -1211,7 +1212,7 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 				properties := raw_tool.as_map()
 				assert 'title' !in properties, 'tools/list must omit the redundant title for ${properties['name']!.str()}'
 			}
-			expected := if read_only { 15 } else { 18 }
+			expected := if read_only { 20 } else { 23 }
 			assert response.result.tools.len == expected, line
 			for tool in response.result.tools {
 				schema_type := tool.input_schema['type'] or { panic('missing schema type for ${tool.name}') }
@@ -2354,4 +2355,127 @@ fn test_server_exe_resolves_the_selected_symlink() {
 		os.rm(executable) or {}
 	}
 	assert server_exe_for(link, @VEXE, false) == os.real_path(executable)
+}
+
+fn test_repo_brief_lists_the_probe_project() {
+	answer := call_tool('v_repo_brief', '{}')
+	assert answer.contains('main.v'), answer
+	assert answer.contains('probe'), answer
+	assert answer.contains('"totals_partial"'), answer
+	assert answer.contains('"truncated":\tfalse') || answer.contains('"truncated": false'), answer
+}
+
+fn test_repo_brief_reports_a_missing_directory() {
+	answer := call_tool('v_repo_brief', '{"path":"no_such_dir"}')
+	assert answer.contains('error'), answer
+}
+
+fn test_affected_with_an_explicit_test_path_returns_it() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.project_root, 'main_test.v'), 'module main\nfn test_probe() {\n\tassert true\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"main_test.v"}')
+	assert answer.contains('main_test.v'), answer
+	assert answer.contains('"count"'), answer
+}
+
+fn test_affected_expands_a_directory_seed() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.project_root, 'main_test.v'), 'module main\nfn test_probe() {\n\tassert true\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"."}')
+	assert answer.contains('main_test.v'), answer
+}
+
+fn test_affected_follows_block_imports_to_other_directories() {
+	ws := probe_workspace()
+	os.mkdir_all(os.join_path(ws.project_root, 'mymod'))!
+	os.write_file(os.join_path(ws.project_root, 'mymod', 'mymod.v'), "module mymod\npub fn hello() string {\n\treturn 'hi'\n}\n")!
+	os.write_file(os.join_path(ws.project_root, 'mymod', 'mymod_test.v'), "module mymod\nfn test_hello() {\n\tassert hello() == 'hi'\n}\n")!
+	os.mkdir_all(os.join_path(ws.project_root, 'other'))!
+	os.write_file(os.join_path(ws.project_root, 'other', 'other_test.v'), "module other\n\nimport (\n\tmymod\n)\n\nfn test_uses_mymod() {\n\tassert mymod.hello() == 'hi'\n}\n")!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"mymod/mymod.v"}')
+	// Same-module test, found through its directory.
+	assert answer.contains('mymod_test.v'), answer
+	// Cross-directory test, found through the parenthesised import block.
+	assert answer.contains('other_test.v'), answer
+}
+
+fn test_affected_without_git_explains_itself() {
+	// The probe fixture is not a git checkout, so the worktree default cannot work.
+	answer := call_tool('v_affected', '{}')
+	assert answer.contains('error'), answer
+	assert answer.contains('git'), answer
+}
+
+fn test_affected_includes_same_module_tests_of_transitively_reached_modules() {
+	ws := probe_workspace()
+	os.mkdir_all(os.join_path(ws.project_root, 'dep'))!
+	os.write_file(os.join_path(ws.project_root, 'dep', 'dep.v'), 'module dep\npub fn value() int {\n\treturn 1\n}\n')!
+	os.mkdir_all(os.join_path(ws.project_root, 'consumer'))!
+	os.write_file(os.join_path(ws.project_root, 'consumer', 'consumer.v'), 'module consumer\nimport dep\npub fn value() int {\n\treturn dep.value()\n}\n')!
+	os.write_file(os.join_path(ws.project_root, 'consumer', 'consumer_test.v'), 'module consumer\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"dep/dep.v"}')
+	// consumer_test.v imports nothing, but its module is reached through
+	// consumer.v, so the change can break it.
+	assert answer.contains('consumer/consumer_test.v'), answer
+	assert answer.contains('"count": 1') || answer.contains('"count":\t1'), answer
+}
+
+// git_affected_root creates an isolated git checkout for worktree-default
+// `v_affected` tests. Each caller uses its own directory so parallel cases
+// cannot share state.
+fn git_affected_root(name string) string {
+	root := os.join_path(os.vtmp_dir(), 'v_vmcp_affected_${name}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'v.mod'), sample_manifest)!
+	assert os.exec(['git', '-C', root, 'init']).exit_code == 0
+	os.exec(['git', '-C', root, 'config', 'user.email', 'test@example.com'])
+	os.exec(['git', '-C', root, 'config', 'user.name', 'Test'])
+	return os.real_path(root)
+}
+
+fn git_commit_all(root string) {
+	assert os.exec(['git', '-C', root, 'add', '-A']).exit_code == 0
+	commit := os.exec(['git', '-C', root, 'commit', '-m', 'fixture'])
+	assert commit.exit_code == 0, commit.output
+}
+
+fn test_affected_keeps_deleted_sources_in_the_seeds() {
+	root := git_affected_root('deleted')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'library.v'), 'module main\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'library_test.v'), 'module main\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	git_commit_all(root)
+	os.rm(os.join_path(root, 'library.v'))!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// The remaining test depends on the removed function and must run, even
+	// though its worktree file is gone.
+	assert answer.contains('library_test.v'), answer
+	assert answer.contains('library.v'), answer
+}
+
+fn test_affected_expands_new_untracked_directories() {
+	root := git_affected_root('untracked')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() {}\n')!
+	git_commit_all(root)
+	os.mkdir_all(os.join_path(root, 'fresh'))!
+	os.write_file(os.join_path(root, 'fresh', 'fresh.v'), 'module fresh\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'fresh', 'fresh_test.v'), 'module fresh\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// `git status --porcelain` collapses `fresh/` to one directory entry;
+	// the tool must still report the files inside it.
+	assert answer.contains('fresh/fresh_test.v') || answer.contains('fresh_test.v'), answer
+}
+
+fn test_changed_path_from_status_unquotes_quoted_paths() {
+	assert changed_path_from_status('?? "fresh file.v"') == 'fresh file.v'
+	assert changed_path_from_status(' M "a\\"b.v"') == 'a"b.v'
+	assert changed_path_from_status('R  old.v -> "new file.v"') == 'new file.v'
 }
