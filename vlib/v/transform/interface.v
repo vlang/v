@@ -259,6 +259,31 @@ fn (t &Transformer) interface_type_with_pointer_depth(source_type_id u32, interf
 	return result
 }
 
+// transform_ierror_struct_literal_for_type wraps a struct literal (`MyError{}` or
+// `&MyError{}`) that is stored as an `IError` in an explicit `IError` cast. cgen declares
+// the temporary for a struct literal with the literal's own type, so without the cast
+// `[]IError << MyError{}`, `insert`, `prepend`, and array literal, map literal and map
+// index values would copy the bare struct into the `IError` slot.
+fn (mut t Transformer) transform_ierror_struct_literal_for_type(id flat.NodeId, node flat.Node, target_type_id u32) ?flat.NodeId {
+	target := t.normalize_type_alias(target_type_id)
+	if flat.source_type_shape(target).has(.pointer) || !t.is_builtin_ierror_interface_name(target) {
+		return none
+	}
+	literal_id := if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
+		t.a.child(&node, 0)
+	} else {
+		id
+	}
+	if t.a.nodes[int(literal_id)].kind != .struct_init {
+		return none
+	}
+	literal_type := t.node_type(literal_id)
+	if literal_type == 0 || t.is_interface_type(literal_type) {
+		return none
+	}
+	return t.make_cast(target, t.transform_expr(id), target)
+}
+
 // transform_interface_value_for_type supports transform_interface_value_for_type handling.
 // `share_source` makes the boxed `_object` point at the source lvalue instead of a
 // heap copy; it is only safe when the source is guaranteed to outlive the box
