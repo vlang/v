@@ -20,6 +20,7 @@ module wasm
 
 import encoding.hex
 import os
+import time
 import v.parser
 import v.pref
 import v.ssa
@@ -27,8 +28,9 @@ import v.ssa.optimize
 import v.transform
 import v.types
 
-// Keep the default stable after shape_enter_workspace changes TMPDIR.
-const shape_default_scratch = os.join_path(os.vtmp_dir(), 'wasm_shapes_${os.getpid()}')
+// Give each test run its own scratch directory before shape_enter_workspace changes TMPDIR.
+const shape_default_scratch = os.join_path(os.vtmp_dir(),
+	'wasm_shapes_${os.getpid()}_${time.now().unix_nano()}')
 
 fn shape_scratch() string {
 	custom := os.getenv('SHAPE_SCRATCH')
@@ -115,9 +117,22 @@ fn shape_native(tag string, source string, main_tail string) string {
 	dir := os.join_path(shape_scratch(), tag, 'native')
 	os.mkdir_all(dir) or { panic(err) }
 	path := os.join_path(dir, '${tag}.v')
-	os.write_file(path, source + main_tail) or { panic(err) }
+	native_source := source + main_tail
+	stdout_path := os.join_path(dir, 'stdout')
+	// Optimized and unoptimized Wasm cases can share a native result within one run.
+	reuse := os.getenv('SHAPE_SCRATCH') == ''
+	if reuse && os.is_file(stdout_path) {
+		if (os.read_file(path) or { '' }) == native_source {
+			return os.read_file(stdout_path) or { panic(err) }
+		}
+		os.rm(stdout_path) or { panic(err) }
+	}
+	os.write_file(path, native_source) or { panic(err) }
 	res := os.exec([shape_vexe(), '-silent', 'run', path])
 	assert res.exit_code == 0, '${tag}: native reference build failed: ${res.output}'
+	if reuse {
+		os.write_file(stdout_path, res.output) or { panic(err) }
+	}
 	return res.output
 }
 
