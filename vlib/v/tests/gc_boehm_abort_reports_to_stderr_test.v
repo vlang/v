@@ -11,6 +11,7 @@ import time
 const vexe = @VEXE
 
 const child_deadline = 60 * time.second
+const child_poll_interval = 5 * time.millisecond
 
 const abort_message = 'Invalid pointer passed to free()'
 
@@ -35,7 +36,7 @@ fn check_boehm_abort_exits(exe string) {
 			child.wait()
 			assert false, 'the Boehm abort blocked for more than ${child_deadline} (a modal dialog?)'
 		}
-		time.sleep(50 * time.millisecond)
+		time.sleep(child_poll_interval)
 	}
 	child.wait()
 	stdout := child.stdout_slurp()
@@ -59,9 +60,12 @@ fn check_boehm_abort_reports_before_loop(exe string) {
 	child.run()
 	started := time.now()
 	mut stderr := ''
-	for child.is_alive() && !has_abort_line(stderr) && time.since(started) < child_deadline {
+	for child.is_alive() && time.since(started) < child_deadline {
 		stderr += child.stderr_read()
-		time.sleep(50 * time.millisecond)
+		if has_abort_line(stderr) {
+			break
+		}
+		time.sleep(child_poll_interval)
 	}
 	if child.is_alive() {
 		child.signal_kill()
