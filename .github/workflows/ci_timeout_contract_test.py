@@ -455,6 +455,19 @@ def check_sanitizer_shards(workflow):
     save = next(step for step in steps if step.startswith("name: Save instrumented MemorySanitizer libraries\n"))
     build_libraries = next(step for step in steps if step.startswith("name: Prepare instrumented MemorySanitizer libraries\n"))
     select = script_step(lane, 'libpq="$RUNNER_TEMP/v-msan-libpq/lib"')
+    warm = script_step(lane, 'VFLAGS= ./v -b fastc -nocache -o "$probe/main.c" "$probe/main.v"')
+    library_paths = ":".join("${{ runner.temp }}/v-msan-" + name + "/lib/pkgconfig"
+                             for name in ("freetype", "sqlite", "libpq"))
+    pkg_config_path = '$MSAN_LIBRARY_PKG_CONFIG_PATH${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}'
+    require(field(warm, "if", 8) == msan_condition and field(warm, "background", 8) == "true"
+            and field(warm, "continue-on-error", 8) == "true" and field(warm, "timeout-minutes", 8) == "2"
+            and lane.index(versions) < lane.index(warm) < lane.index(msan_apt),
+            "warm the optional compiler while MemorySanitizer prepares dependencies")
+    require(field(warm, "MSAN_LIBRARY_PKG_CONFIG_PATH", 10) == "&msan_library_pkgconfig " + library_paths
+            and field(select, "MSAN_LIBRARY_PKG_CONFIG_PATH", 10) == "*msan_library_pkgconfig"
+            and f'export PKG_CONFIG_PATH="{pkg_config_path}"' in warm
+            and f'echo "PKG_CONFIG_PATH={pkg_config_path}"' in select,
+            "the warmup and tests use the same pkg-config path in the compiler cache key")
     require(field(restore, "if", 8) == field(select, "if", 8) == msan_condition, "MSan library selection")
     require(field(restore, "env", 8) == "*msan_cache_download_env"
             and field(restore, "timeout-minutes", 8) == "1"

@@ -130,6 +130,25 @@ jobs:
           echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
           ./v version
           clang --version
+      - name: Warm the optional compiler during MemorySanitizer setup
+        if: ${{ matrix.name == 'memory-clang' }}
+        id: msan_full_compiler
+        background: true
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          VJOBS: '2'
+          MSAN_LIBRARY_PKG_CONFIG_PATH: &msan_library_pkgconfig ${{ runner.temp }}/v-msan-freetype/lib/pkgconfig:${{ runner.temp }}/v-msan-sqlite/lib/pkgconfig:${{ runner.temp }}/v-msan-libpq/lib/pkgconfig
+        run: |
+          set -euo pipefail
+          # The optional compiler cache keys on the pkg-config search path.
+          export PKG_CONFIG_PATH="$MSAN_LIBRARY_PKG_CONFIG_PATH${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          export GITHUB_JOB="$SANITIZER_GITHUB_JOB"
+          probe=$(mktemp -d "$RUNNER_TEMP/msan-full-compiler.XXXXXX")
+          trap 'rm -r -- "$probe"' EXIT
+          printf 'fn main() {}\n' > "$probe/main.v"
+          VFLAGS= ./v -b fastc -nocache -o "$probe/main.c" "$probe/main.v"
       - name: Install dependencies
         if: ${{ matrix.sanitizer != 'memory' }}
         env:
@@ -377,14 +396,14 @@ jobs:
       - name: Select instrumented MemorySanitizer libraries
         if: ${{ matrix.name == 'memory-clang' }}
         shell: bash
+        env:
+          MSAN_LIBRARY_PKG_CONFIG_PATH: *msan_library_pkgconfig
         run: |
           libpq="$RUNNER_TEMP/v-msan-libpq/lib"
-          sqlite="$RUNNER_TEMP/v-msan-sqlite/lib"
-          freetype="$RUNNER_TEMP/v-msan-freetype/lib"
           # SQLite and FreeType use pkg-config rpaths. In particular, the system
           # sqlite3 CLI must keep loading the distribution library.
           {
-            echo "PKG_CONFIG_PATH=$freetype/pkgconfig:$sqlite/pkgconfig:$libpq/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            echo "PKG_CONFIG_PATH=$MSAN_LIBRARY_PKG_CONFIG_PATH${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
             echo "LD_LIBRARY_PATH=$libpq${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           } >> "$GITHUB_ENV"
       - name: Save instrumented MemorySanitizer libraries
