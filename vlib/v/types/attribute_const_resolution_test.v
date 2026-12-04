@@ -61,6 +61,46 @@ fn test_attribute_const_import_alias_resolves() {
 	assert run.output.contains('/public'), run.output
 }
 
+fn test_attribute_const_unknown_qualifier_is_rejected() {
+	root := attribute_const_resolution_root('unknownqual')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(os.join_path(root, 'provider')) or { panic(err) }
+	os.write_file(os.join_path(root, 'provider', 'provider.v'), "module provider\n\npub const route_path_unique = '/provider'\n") or {
+		panic(err)
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nimport provider\n\n@[attribute]\nstruct Route {\n\tpath string\n}\n\n@[Route(typo.route_path_unique)]\nfn foo() {}\n\nfn main() {}\n') or {
+		panic(err)
+	}
+	result := attribute_const_check(root)
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('typo.route_path_unique'), result.output
+}
+
+fn test_attribute_const_alias_collision_prefers_import_alias() {
+	root := attribute_const_resolution_root('aliascollision')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(os.join_path(root, 'provider')) or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'shadow')) or { panic(err) }
+	os.write_file(os.join_path(root, 'provider', 'provider.v'), "module provider\n\npub const route_path_unique = '/provider'\n") or {
+		panic(err)
+	}
+	os.write_file(os.join_path(root, 'shadow', 'shadow.v'), "module shadow\n\npub const route_path_unique = '/shadow'\n") or {
+		panic(err)
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nimport provider as shadow\nimport shadow as real_shadow\n\n@[attribute]\nstruct Route {\n\tpath string\n}\n\n@[Route(shadow.route_path_unique)]\nfn foo() {}\n\nfn main() {\n\t\$for attr in foo.attributes {\n\t\t\$if attr is Route {\n\t\t\tprintln(attr.path)\n\t\t}\n\t}\n}\n') or {
+		panic(err)
+	}
+	result := attribute_const_check(root)
+	assert result.exit_code == 0, result.output
+	run := os.exec([@VEXE, 'run', root])
+	assert run.exit_code == 0, run.output
+	assert run.output.contains('/provider'), run.output
+}
+
 fn test_attribute_const_enum_nominal_identity() {
 	root := attribute_const_resolution_root('enum')
 	defer {

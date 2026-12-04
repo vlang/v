@@ -998,10 +998,11 @@ fn (mut t Transformer) comptime_attribute_const_literal(value string, decl_modul
 
 // comptime_attribute_resolve_const_key resolves a const name to its canonical
 // checker key, sharing the checker's identity (`attribute_resolve_const_key`).
-// Direct and bare candidates come first; dotted names then try the declaring
-// file's import alias (`file_import_module`, the transform twin of
-// `resolve_import_alias`), then a module-wide alias search for field/enum
-// uses without a declaring file, then the const suffix table.
+// Dotted names try the declaring file's import alias (`file_import_module`,
+// the transform twin of `resolve_import_alias`) first, then a module-wide
+// alias search for field/enum uses without a declaring file, then the raw
+// dotted key and the const suffix table. Bare names try their module and
+// default candidates before the suffix table.
 fn (t &Transformer) comptime_attribute_resolve_const_key(name string, decl_module string, decl_file string) ?string {
 	trimmed := name.trim_space()
 	if trimmed.len == 0 || trimmed.starts_with('.') {
@@ -1014,23 +1015,9 @@ fn (t &Transformer) comptime_attribute_resolve_const_key(name string, decl_modul
 		return none
 	}
 	if trimmed.contains('.') {
-		if trimmed in t.tc.const_exprs || trimmed in t.tc.const_types {
-			return trimmed
-		}
-	} else {
-		if decl_module.len > 0 && decl_module !in ['', 'main'] {
-			candidate := '${decl_module}.${trimmed}'
-			if candidate in t.tc.const_exprs || candidate in t.tc.const_types {
-				return candidate
-			}
-		}
-		for candidate in [trimmed, 'main.${trimmed}', 'builtin.${trimmed}'] {
-			if candidate in t.tc.const_exprs || candidate in t.tc.const_types {
-				return candidate
-			}
-		}
-	}
-	if trimmed.contains('.') {
+		// Resolve the declaring file's import alias before accepting the raw
+		// dotted key, so validation and materialization choose the same
+		// declaration when an alias shadows a real module name.
 		dot := trimmed.index('.') or { -1 }
 		if dot > 0 {
 			alias := trimmed[..dot]
@@ -1069,6 +1056,22 @@ fn (t &Transformer) comptime_attribute_resolve_const_key(name string, decl_modul
 			}
 			if !ambiguous && found.len > 0 {
 				return found
+			}
+		}
+		if trimmed in t.tc.const_exprs || trimmed in t.tc.const_types {
+			return trimmed
+		}
+		return none
+	} else {
+		if decl_module.len > 0 && decl_module !in ['', 'main'] {
+			candidate := '${decl_module}.${trimmed}'
+			if candidate in t.tc.const_exprs || candidate in t.tc.const_types {
+				return candidate
+			}
+		}
+		for candidate in [trimmed, 'main.${trimmed}', 'builtin.${trimmed}'] {
+			if candidate in t.tc.const_exprs || candidate in t.tc.const_types {
+				return candidate
 			}
 		}
 	}

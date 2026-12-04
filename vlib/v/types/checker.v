@@ -19494,6 +19494,12 @@ fn (tc &TypeChecker) attribute_resolve_const_key(value string) ?string {
 			}
 		}
 	}
+	// A failed qualified lookup must remain unresolved: falling back to a
+	// global suffix search would silently bind an unrelated module's
+	// same-named constant when the qualifier names no module or alias.
+	if trimmed.contains('.') {
+		return none
+	}
 	if key := tc.const_key_for_suffix(trimmed.all_after_last('.')) {
 		if key.len > 0 {
 			return key
