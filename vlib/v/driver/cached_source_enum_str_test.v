@@ -1,5 +1,3 @@
-module driver
-
 import os
 
 fn test_cached_body_keeps_builtin_enum_stringifier_after_source_refresh() ! {

@@ -3,11 +3,9 @@ module main
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const fastc_nil_context_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 struct FastcNilCase {
@@ -131,26 +129,57 @@ fn count(values ...voidptr) int { return values.len }
 fn main() { assert count(nil, nil) == 2; println("ok") }
 ', false},
 	]
+	// Plain V cases are modules of one program; C interop files and the case with its own
+	// v.mod keep projects of their own.
+	shared_root := os.join_path(os.vtmp_dir(), 'fastc_nil_modules_${os.getpid()}')
+	os.mkdir_all(shared_root)!
+	defer { os.rmdir_all(shared_root) or {} }
+	mut imports := []string{}
+	mut calls := []string{}
 	for case in cases {
-		root := os.join_path(os.vtmp_dir(), 'fastc_nil_${case.name}_${os.getpid()}')
-		os.mkdir_all(root)!
-		defer { os.rmdir_all(root) or {} }
-		os.write_file(os.join_path(root, if case.c_file { 'main.c.v' } else { 'main.v' }), case.source)!
-		if case.name == 'generic_collision' {
-			os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'nil_collision' }")!
-			os.mkdir_all(os.join_path(root, 'other'))!
-			os.write_file(os.join_path(root, 'other', 'other.v'), 'module other\npub const marker = 1\npub fn consume[T](value T) T { return value }\n')!
+		if case.c_file || case.name == 'generic_collision' {
+			root := os.join_path(os.vtmp_dir(), 'fastc_nil_${case.name}_${os.getpid()}')
+			os.mkdir_all(root)!
+			defer { os.rmdir_all(root) or {} }
+			os.write_file(os.join_path(root, if case.c_file { 'main.c.v' } else { 'main.v' }), case.source)!
+			if case.name == 'generic_collision' {
+				os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'nil_collision' }")!
+				os.mkdir_all(os.join_path(root, 'other'))!
+				os.write_file(os.join_path(root, 'other', 'other.v'), 'module other\npub const marker = 1\npub fn consume[T](value T) T { return value }\n')!
+			}
+			check_fastc_nil_project(case.name, root, 1)
+			continue
 		}
-		for backend in ['c', 'fastc'] {
-			executable := os.join_path(root, 'program_${backend}')
-			build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-gc', 'none', '-o', executable,
-				root])
-			assert build.exit_code == 0, '${case.name} ${backend}: ${build.output}'
-			run := cmdexec.run(executable, [])
-			assert run.exit_code == 0, '${case.name} ${backend}: ${run.output}'
-			assert run.output.trim_space() == 'ok', '${case.name} ${backend}: ${run.output}'
-		}
+		module_name := 'case_${case.name}'
+		assert case.source.starts_with('module main\n') && case.source.contains('\nfn main() {')
+		os.mkdir_all(os.join_path(shared_root, module_name))!
+		os.write_file(os.join_path(shared_root, module_name, '${case.name}.v'), 'module ${module_name}\n' +
+			case.source.replace_once('\nfn main() {', '\npub fn exercise() {').all_after('module main\n'))!
+		imports << 'import ${module_name}'
+		calls << '\t${module_name}.exercise()'
 	}
+	os.write_file(os.join_path(shared_root, 'main.v'), 'module main\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+	check_fastc_nil_project('modules', shared_root, calls.len)
+}
+
+// check_fastc_nil_project builds `root` with both backends and expects `ok` from each of its
+// `cases` programs.
+fn check_fastc_nil_project(name string, root string, cases int) {
+	for backend in ['c', 'fastc'] {
+		executable := os.join_path(root, 'program_${backend}')
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-gc', 'none',
+			'-o', executable, root], '', fastc_nil_context_compiler_env)
+		assert build.exit_code == 0, '${name} ${backend}: ${build.output}'
+		run := cmdexec.run(executable, [])
+		assert run.exit_code == 0, '${name} ${backend}: ${run.output}'
+		assert run.output.split_into_lines() == []string{len: cases, init: 'ok'}, '${name} ${backend}: ${run.output}'
+	}
+}
+
+struct FastcNilRejection {
+	name       string
+	source     string
+	diagnostic string
 }
 
 fn test_fastc_nil_still_rejects_erased_function_and_typed_pointer_storage() {
@@ -158,25 +187,76 @@ fn test_fastc_nil_still_rejects_erased_function_and_typed_pointer_storage() {
 		return
 	}
 
-	sources := [
-		'module main\nfn pair() (voidptr, bool) { return voidptr(0), nil }\nfn main() { _, _ = pair() }\n',
-		'module main\nfn main() { assert nil == 1 }\n',
-		'module main\nfn main() { p := voidptr(1); assert 1 + nil == p }\n',
-		'module main\nfn main() { mut callback := fn () {}; callback = nil }\n',
-		'module main\nstruct Holder { mut: callback fn () = unsafe { nil } }\nfn main() { mut h := Holder{}; h.callback = nil }\n',
-		'module main\ntype Callback = fn ()\nfn main() { mut callback := Callback(fn () {}); callback = nil }\n',
-		'module main\nfn take(p &int) {}\nfn main() { take((nil)) }\n',
-		'module main\nstruct Holder { p voidptr }\nfn take(p &int) voidptr { return voidptr(p) }\nfn main() { _ = Holder{p: take(nil)} }\n',
+	cases := [
+		FastcNilRejection{
+			name:       'tuple_return'
+			source:     'module main\nfn pair() (voidptr, bool) { return voidptr(0), nil }\nfn main() { _, _ = pair() }\n'
+			diagnostic: 'cannot return `voidptr` as `bool`'
+		},
+		FastcNilRejection{
+			name:       'integer_compare'
+			source:     'module main\nfn main() { assert nil == 1 }\n'
+			diagnostic: 'cannot compare with `nil`'
+		},
+		FastcNilRejection{
+			name:       'pointer_arithmetic'
+			source:     'module main\nfn main() { p := voidptr(1); assert 1 + nil == p }\n'
+			diagnostic: 'cannot use `+` with `nil`'
+		},
+		FastcNilRejection{
+			name:       'function_value'
+			source:     'module main\nfn main() { mut callback := fn () {}; callback = nil }\n'
+			diagnostic: 'cannot assign to `callback`'
+		},
+		FastcNilRejection{
+			name:       'callback_field'
+			source:     'module main\nstruct CallbackHolder { mut: callback fn () = unsafe { nil } }\nfn main() { mut h := CallbackHolder{}; h.callback = nil }\n'
+			diagnostic: 'cannot assign to `h.callback`'
+		},
+		FastcNilRejection{
+			name:       'function_alias'
+			source:     'module main\ntype Callback = fn ()\nfn main() { mut callback := Callback(fn () {}); callback = nil }\n'
+			diagnostic: 'cannot assign to `callback`'
+		},
+		FastcNilRejection{
+			name:       'grouped_argument'
+			source:     'module main\nfn take(p &int) {}\nfn main() { take((nil)) }\n'
+			diagnostic: '`nil` is only allowed in `unsafe` code'
+		},
+		FastcNilRejection{
+			name:       'struct_argument'
+			source:     'module main\nstruct PointerHolder { p voidptr }\nfn pointer_value(p &int) voidptr { return voidptr(p) }\nfn main() { _ = PointerHolder{p: pointer_value(nil)} }\n'
+			diagnostic: '`nil` is only allowed in `unsafe` code'
+		},
 	]
-	for i, source in sources {
-		root := os.join_path(os.vtmp_dir(), 'fastc_nil_negative_${i}_${os.getpid()}')
-		os.mkdir_all(root)!
-		defer { os.rmdir_all(root) or {} }
-		os.write_file(os.join_path(root, 'main.v'), source)!
-		for backend in ['c', 'fastc'] {
-			result := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-gc', 'none', '-o',
-				os.join_path(root, 'program_${backend}'), root])
-			assert result.exit_code != 0, '${i} ${backend} unexpectedly accepted nil'
-		}
+	root := os.join_path(os.vtmp_dir(), 'fastc_nil_negative_${os.getpid()}')
+	c_root := os.join_path(root, 'c')
+	os.mkdir_all(c_root)!
+	defer { os.rmdir_all(root) or {} }
+
+	mut calls := []string{cap: cases.len}
+	for case in cases {
+		// FastC stops at the first parser error. Compile each case on its own.
+		fastc_root := os.join_path(root, case.name)
+		os.mkdir_all(fastc_root)!
+		os.write_file(os.join_path(fastc_root, 'main.v'), case.source)!
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none',
+			'-o', os.join_path(fastc_root, 'program'), fastc_root], '', fastc_nil_context_compiler_env)
+		assert result.exit_code != 0, '${case.name} fastc unexpectedly accepted nil'
+
+		os.write_file(os.join_path(c_root, '${case.name}.v'),
+			case.source.replace_once('\nfn main() {', '\nfn reject_${case.name}() {'))!
+		calls << '\treject_${case.name}()'
+	}
+
+	// The C checker reports all cases together. Match an error to each source.
+	os.write_file(os.join_path(c_root, 'main.v'),
+		'module main\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-o',
+		os.join_path(c_root, 'program'), c_root], '', fastc_nil_context_compiler_env)
+	assert result.exit_code != 0, 'c unexpectedly accepted nil'
+	lines := result.output.split_into_lines()
+	for case in cases {
+		assert lines.any(it.contains('${case.name}.v:') && it.contains('error:') && it.contains(case.diagnostic)), result.output
 	}
 }

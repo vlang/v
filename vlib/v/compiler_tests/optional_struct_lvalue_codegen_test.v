@@ -1,19 +1,12 @@
 import os
-
-const vexe = @VEXE
-const tests_dir = os.dir(@FILE)
-const v3_dir = os.dir(tests_dir)
-const vlib_dir = os.dir(v3_dir)
-const v3_src = os.join_path(v3_dir, 'v.v')
+import v.tempname
 
 fn test_optional_struct_selector_assignment_mutates_payload_storage() {
-	v3_bin := os.join_path(os.temp_dir(), 'v3_optional_struct_lvalue_test')
-	build :=
-		os.exec([vexe, '-gc', 'none', '-path', '${vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin,
-			'${v3_src}'])
-	assert build.exit_code == 0, build.output
-
-	src := os.join_path(os.temp_dir(), 'v3_optional_struct_lvalue_input.v')
+	dir := os.join_path(os.vtmp_dir(), 'v3_optional_struct_lvalue_${tempname.unique_token()}')
+	os.mkdir(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	bin := os.join_path(dir, 'v3_optional_struct_lvalue_input')
+	src := bin + '.v'
 	os.write_file(src, "struct AFoo {
 mut:
 	name string
@@ -35,28 +28,28 @@ fn holder_from_inner(inner Inner) Holder {
 	}
 }
 
-struct Borrowed[^a] {
-	path &^a string
+struct Borrowed['a] {
+	path &'a string
 }
 
-fn Borrowed.new[^a](path &^a string) Borrowed[^a] {
-	return Borrowed[^a]{
+fn Borrowed.new['a](path &'a string) Borrowed['a] {
+	return Borrowed['a]{
 		path: path
 	}
 }
 
-fn (b Borrowed[^a]) path_len[^a]() int {
+fn (b Borrowed['a]) path_len['a]() int {
 	return (*b.path).len
 }
 
-struct GenericHolder[^a, W] {
-	opt ?Borrowed[^a]
+struct GenericHolder['a, W] {
+	opt ?Borrowed['a]
 	w   W
 }
 
-fn generic_holder_from_path[^a, W](path &^a string, w W) GenericHolder[^a, W] {
+fn generic_holder_from_path['a, W](path &'a string, w W) GenericHolder['a, W] {
 	borrowed := Borrowed.new(path)
-	return GenericHolder[^a, W]{
+	return GenericHolder['a, W]{
 		opt: borrowed
 		w:   w
 	}
@@ -66,19 +59,19 @@ struct Link {
 	n int
 }
 
-struct LinkCache[^a] {
-	tag &^a string
+struct LinkCache['a] {
+	tag &'a string
 mut:
 	link ?Link
 }
 
-fn LinkCache.new[^a](tag &^a string) LinkCache[^a] {
-	return LinkCache[^a]{
+fn LinkCache.new['a](tag &'a string) LinkCache['a] {
+	return LinkCache['a]{
 		tag: tag
 	}
 }
 
-fn (mut cache LinkCache[^a]) get[^a]() ?&Link {
+fn (mut cache LinkCache['a]) get['a]() ?&Link {
 	if cache.link == none {
 		cache.link = Link{
 			n: 41
@@ -95,7 +88,7 @@ struct SearchResult {
 	stats ?Stats
 }
 
-fn (result &^a SearchResult) stats_ref[^a]() ?&^a Stats {
+fn (result &'a SearchResult) stats_ref['a]() ?&'a Stats {
 	if result.stats != none {
 		return unsafe { &result.stats? }
 	}
@@ -180,8 +173,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(os.temp_dir(), 'v3_optional_struct_lvalue_input')
-	compile := os.exec([v3_bin, '${src}', '-b', 'c', '-o', bin])
+	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 

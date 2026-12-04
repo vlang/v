@@ -1,5 +1,6 @@
 import os
 import term
+import v.cmdexec
 
 // The compiler under test, not the first `v` on PATH, which may be another checkout.
 const vexe = os.quoted_path(@VEXE)
@@ -8,7 +9,8 @@ const vroot = @VMODROOT
 const test_dir = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'multifile_gotodef')
 const main_file = os.join_path(test_dir, 'main.v')
 const types_file = os.join_path(test_dir, 'types.v')
-const types_expected = os.join_path('multifile_gotodef', 'types.v')
+// VLS response paths use slash separators on every platform.
+const types_expected = 'multifile_gotodef/types.v'
 
 struct TestCase {
 	name        string
@@ -18,7 +20,7 @@ struct TestCase {
 	description string
 }
 
-const test_cases = [
+const multifile_cases = [
 	TestCase{
 		name:        'struct_name_cross_file'
 		line:        4
@@ -60,18 +62,13 @@ fn test_multifile_goto_definition() {
 	mut total_errors := 0
 	mut passed := 0
 
-	// Change to vls directory so relative paths match expected output
-	original_dir := os.getwd()
+	// Resolve the VLS response paths relative to the fixture directory.
 	vls_dir := os.join_path(vroot, 'vlib', 'v', 'tests', 'vls')
-	os.chdir(vls_dir) or { panic(err) }
-	defer {
-		os.chdir(original_dir) or {}
-	}
 
-	for tc in test_cases {
+	for tc in multifile_cases {
 		cmd := '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${main_file}:${tc.line}:gd^${tc.col}" ${os.quoted_path('multifile_gotodef')}'
-		res := os.exec([@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
-			'${main_file}' + ':' + '${tc.line}' + ':gd^' + '${tc.col}', 'multifile_gotodef'])
+		res := cmdexec.run_in_merged(@VEXE, ['-w', '-check', '-json-errors', '-nocolor', '-vls-mode',
+			'-line-info', '${main_file}:${tc.line}:gd^${tc.col}', 'multifile_gotodef'], vls_dir)
 
 		if res.exit_code < 0 {
 			println('${term.red('FAIL')} ${tc.name}: Command failed to execute')
@@ -101,7 +98,7 @@ fn test_multifile_goto_definition() {
 
 	println('')
 	println('${term.header('Summary:', '=')}')
-	println('Passed: ${passed}/${test_cases.len}')
+	println('Passed: ${passed}/${multifile_cases.len}')
 	if total_errors > 0 {
 		println('${term.red('Failed:')} ${total_errors}')
 	}

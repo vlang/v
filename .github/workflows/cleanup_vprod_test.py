@@ -4,21 +4,25 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 import io
 import re
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import cleanup_vprod as cleanup
 
+LINUX_WORKFLOW = ".github/workflows/ci_master.yml"
+PORTABILITY_WORKFLOW = ".github/workflows/ci_master_portability.yml"
 
-def run(run_id, **changes):
+
+def run(run_id, path=PORTABILITY_WORKFLOW, **changes):
     value = {
         "id": run_id,
         "run_number": run_id,
         "run_attempt": 1,
-        "workflow_id": 50,
-        "path": cleanup.WORKFLOW,
-        "name": "CI master",
+        "workflow_id": 50 if path == PORTABILITY_WORKFLOW else 49,
+        "path": path,
+        "name": cleanup.WORKFLOWS[path][0],
         "event": "push",
         "head_branch": "master",
         "head_sha": f"{run_id:040x}",
@@ -30,7 +34,9 @@ def run(run_id, **changes):
     return value
 
 
-def artifacts(owner):
+def artifacts(owner, platforms=None):
+    if platforms is None:
+        platforms = cleanup.WORKFLOWS[owner["path"]][1]
     return [{
         "id": owner["id"] * 10 + index,
         "name": f"vprod-{platform}-{owner['head_sha']}",
@@ -43,7 +49,7 @@ def artifacts(owner):
             "repository_id": owner["repository"]["id"],
             "head_repository_id": owner["head_repository"]["id"],
         },
-    } for index, platform in enumerate(sorted(cleanup.PLATFORMS))]
+    } for index, platform in enumerate(sorted(platforms))]
 
 
 class FakeAPI:
@@ -78,7 +84,7 @@ class FakeAPI:
                             and a["workflow_run"].get("id") == run_id]
             query = parse_qs(address.query)
             size, page = int(query["per_page"][0]), int(query["page"][0])
-            return {"artifacts": deepcopy(selected[(page - 1) * size:page * size])}
+            return {"total_count": len(selected), "artifacts": deepcopy(selected[(page - 1) * size:page * size])}
         if method == "DELETE":
             artifact_id = int(address.path.rsplit("/", 1)[1])
             self.deleted.append(artifact_id)
@@ -109,6 +115,42 @@ class CleanupTests(unittest.TestCase):
         self.assertLess(max(pages), first_delete)
         self.assertEqual({a["id"] for a in self.api.artifacts},
                          {a["id"] for a in artifacts(self.current)} | {9999})
+
+    def test_artifact_pages_and_owner_reads_can_overlap(self):
+        extra = run(50)
+        self.api.runs[50] = extra
+        self.api.artifacts.extend(artifacts(extra))
+        page_barrier = Barrier(2)
+        run_barrier = Barrier(2)
+        request = self.api.request
+
+        def concurrent_request(method, path):
+            if method == "GET" and path in {
+                f"{cleanup.API_ROOT}/artifacts?per_page=2&page=2",
+                f"{cleanup.API_ROOT}/artifacts?per_page=2&page=3",
+            }:
+                page_barrier.wait(timeout=3)
+            if method == "GET":
+                for owner in (50, 100):
+                    if path == f"{cleanup.API_ROOT}/runs/{owner}" and not self.api.run_reads.get(owner):
+                        run_barrier.wait(timeout=3)
+            return request(method, path)
+
+        with patch.object(self.api, "request", side_effect=concurrent_request), patch.object(cleanup, "PAGE_SIZE", 2):
+            self.assertEqual(self.clean(), 12)
+        self.assertEqual(self.api.run_reads, {200: 1, 100: 2, 50: 2})
+
+    def test_artifact_count_hint_cannot_truncate_the_inventory(self):
+        request = self.api.request
+
+        def outdated_count(method, path):
+            response = request(method, path)
+            if method == "GET" and path.startswith(f"{cleanup.API_ROOT}/artifacts?"):
+                response["total_count"] = 3
+            return response
+
+        with patch.object(self.api, "request", side_effect=outdated_count), patch.object(cleanup, "PAGE_SIZE", 2):
+            self.assertEqual(self.clean(), 6)
 
     def test_preserves_newer_current_active_and_queued_runs(self):
         for other in [run(300), run(80, status="in_progress"), run(70, status="queued"),
@@ -152,11 +194,36 @@ class CleanupTests(unittest.TestCase):
                     self.clean()
                 self.assertEqual(self.api.deleted, [])
 
-    def test_legacy_four_platform_set_is_cleaned_after_six_replacements(self):
-        old_artifacts = [a for a in artifacts(self.old) if not a["name"].startswith("vprod-termux-")]
-        self.api.artifacts = artifacts(self.current) + old_artifacts
-        self.assertEqual(self.clean(), 4)
-        self.assertEqual(set(self.api.deleted), {a["id"] for a in old_artifacts})
+    def test_linux_cleanup_preserves_legacy_and_portability_compilers_for_other_platforms(self):
+        self.current = run(200, path=LINUX_WORKFLOW, status="in_progress")
+        legacy = run(100, path=LINUX_WORKFLOW)
+        portable = run(90)
+        legacy_artifacts = artifacts(legacy, cleanup.PLATFORMS)
+        self.api = FakeAPI([self.current, legacy, portable],
+                           artifacts(self.current) + legacy_artifacts + artifacts(portable))
+        self.assertEqual(self.clean(), 1)
+        self.assertEqual(self.api.deleted, [legacy_artifacts[0]["id"]])
+
+    def test_portability_cleanup_preserves_linux_workflow_artifacts(self):
+        linux = run(90, path=LINUX_WORKFLOW)
+        self.api.runs[90] = linux
+        legacy = artifacts(linux, cleanup.PLATFORMS)
+        self.api.artifacts += legacy
+        self.assertEqual(self.clean(), 6)
+        self.assertTrue({a["id"] for a in legacy}.isdisjoint(self.api.deleted))
+
+    def test_portability_cleanup_removes_old_runs_without_a_linux_compiler(self):
+        old = artifacts(self.old, cleanup.PLATFORMS - {"linux-x64"})
+        self.api = FakeAPI([self.current, self.old], artifacts(self.current) + old)
+        self.assertEqual(self.clean(), 5)
+        self.assertEqual(set(self.api.deleted), {a["id"] for a in old})
+
+    def test_missing_portability_linux_replacement_keeps_old_compilers(self):
+        name = f"vprod-linux-x64-{self.current['head_sha']}"
+        self.api.artifacts = [a for a in self.api.artifacts if a["name"] != name]
+        with self.assertRaises(ValueError):
+            self.clean()
+        self.assertEqual(self.api.deleted, [])
 
     def test_preserves_other_repositories_workflows_events_and_branches(self):
         changes = [
@@ -230,6 +297,61 @@ class CleanupTests(unittest.TestCase):
         with self.assertRaises(cleanup.APIError):
             self.clean()
         self.assertEqual(self.api.deleted, [])
+
+    def test_delete_transient_server_errors_retry_same_artifact(self):
+        for status in (500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.setUp()
+                endpoint = f"{cleanup.API_ROOT}/artifacts/{artifacts(self.old)[0]['id']}"
+                self.api.errors["DELETE", endpoint] = status
+                def recover(_delay):
+                    del self.api.errors["DELETE", endpoint]
+                with patch("time.sleep", side_effect=recover) as sleep:
+                    self.assertEqual(self.clean(), 6)
+                sleep.assert_called_once_with(1)
+                self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 2)
+                self.assertEqual(set(self.api.deleted), {a["id"] for a in artifacts(self.old)})
+
+    def test_delete_retry_is_bounded_and_persistent_error_propagates(self):
+        endpoint = f"{cleanup.API_ROOT}/artifacts/{artifacts(self.old)[0]['id']}"
+        self.api.errors["DELETE", endpoint] = 500
+        with patch("time.sleep") as sleep, self.assertRaises(cleanup.APIError) as error:
+            self.clean()
+        self.assertEqual(error.exception.status, 500)
+        self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 3)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,)])
+        self.assertEqual(self.api.deleted, [])
+
+    def test_delete_retry_already_removed(self):
+        first = artifacts(self.old)[0]["id"]
+        endpoint = f"{cleanup.API_ROOT}/artifacts/{first}"
+        self.api.errors["DELETE", endpoint] = 500
+        def removed(_delay):
+            self.api.artifacts = [a for a in self.api.artifacts if a["id"] != first]
+            self.api.errors["DELETE", endpoint] = 404
+        with patch("time.sleep", side_effect=removed):
+            self.assertEqual(self.clean(), 5)
+        self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 2)
+        self.assertNotIn(first, self.api.deleted)
+
+    def test_delete_retry_rechecks_replacement_and_owner(self):
+        for change in ("replacement", "owner"):
+            with self.subTest(change=change):
+                self.setUp()
+                endpoint = f"{cleanup.API_ROOT}/artifacts/{artifacts(self.old)[0]['id']}"
+                self.api.errors["DELETE", endpoint] = 500
+                def invalidate(_delay):
+                    del self.api.errors["DELETE", endpoint]
+                    if change == "replacement":
+                        self.api.artifacts.pop(0)
+                    else:
+                        self.api.runs[100].update(status="queued", run_attempt=2)
+                with patch("time.sleep", side_effect=invalidate) as sleep:
+                    with self.assertRaises((ValueError, cleanup.APIError)):
+                        self.clean()
+                sleep.assert_called_once_with(1)
+                self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 1)
+                self.assertEqual(self.api.deleted, [])
 
     def test_current_run_must_match_the_trusted_context(self):
         for change in [{"head_sha": "f" * 40}, {"event": "workflow_dispatch"},

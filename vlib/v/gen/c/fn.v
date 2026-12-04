@@ -39,6 +39,30 @@ mut:
 	// file reports `OK` while the process exits nonzero.
 	testsuite_begin_file string
 	testsuite_end_file   string
+	// the suite hooks of the files of a test batch, in the order of the files (see
+	// batch_suite_hook_kind).
+	file_suite_hooks []TestFileSuiteHooks
+}
+
+// TestFileSuiteHooks are the suite hooks of one file of a test batch, which run before the
+// first and after the last test of that file.
+struct TestFileSuiteHooks {
+	file string
+mut:
+	begin string
+	end   string
+}
+
+// batch_suite_hook_kind returns `testsuite_begin` or `testsuite_end` for the name that the
+// driver gives that hook of a file of a test batch (`testsuite_begin__batch_file_2`), and ''
+// for any other name.
+fn batch_suite_hook_kind(name string) string {
+	for kind in ['testsuite_begin', 'testsuite_end'] {
+		if name.starts_with(kind) && name[kind.len..].starts_with('__batch_file_') {
+			return kind
+		}
+	}
+	return ''
 }
 
 struct TopLevelStmt {
@@ -1406,8 +1430,13 @@ fn (g &FlatGen) used_fn_contains_in_module_known(name string, module_name string
 		return true
 	}
 	if module_name.len == 0 || module_name == 'main' || module_name == 'builtin' {
+		// A spelling equal to `dfn` or `qfn` was looked up above. Here `dfn` is
+		// usually `name` itself and the C name usually `qfn`.
+		if name != dfn && name != qfn && g.used_fn_contains(name) {
+			return true
+		}
 		cfn := g.cname(name)
-		return g.used_fn_contains(name) || g.used_fn_contains(cfn)
+		return cfn != dfn && cfn != qfn && g.used_fn_contains(cfn)
 	}
 	return false
 }
@@ -1768,7 +1797,7 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 		return '__v3_internal_symbol_libc_${name[5..]}'
 	}
 	// Windows headers define these names as macros. Keep main__near etc. available to V.
-	if name in ['main.near', 'main.far', 'main.pascal', 'main.cdecl'] {
+	if name in ['main.near', 'main.far', 'main.pascal', 'main.cdecl', 'main.small', 'main.hyper'] {
 		return '__v3_internal_symbol_macro_${name[5..]}'
 	}
 	if module_name !in ['', 'main'] || name.starts_with('C.') {
@@ -1777,7 +1806,7 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 	if name in ['sync', 'syncfs'] {
 		return '__v3_internal_symbol_libc_${name}'
 	}
-	if name in ['near', 'far', 'pascal', 'cdecl'] {
+	if name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper'] {
 		return '__v3_internal_symbol_macro_${name}'
 	}
 	mut c_type_name := false
@@ -4587,6 +4616,9 @@ fn (g &FlatGen) spawn_start_fn() string {
 	if g.spawn_comparable {
 		return '__v_thread_spawn_comparable'
 	}
+	if g.spawn_coroutine {
+		return '__v_coroutine_spawn'
+	}
 	return if g.spawn_detached { '__v_thread_spawn_detached' } else { '__v_thread_spawn' }
 }
 
@@ -4603,11 +4635,15 @@ fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
 	// after emitting it.
 	outer_detached := g.spawn_detached
 	outer_comparable := g.spawn_comparable
+	outer_coroutine := g.spawn_coroutine
 	g.spawn_detached = node.is_detached_spawn()
 	g.spawn_comparable = outer_comparable && g.spawn_detached
+	g.spawn_coroutine = g.spawn_detached && !g.spawn_comparable && node.value_text() == 'go'
+		&& g.allows_coroutine_spawns()
 	defer {
 		g.spawn_detached = outer_detached
 		g.spawn_comparable = outer_comparable
+		g.spawn_coroutine = outer_coroutine
 	}
 	if node.children_count == 0 {
 		g.write(g.empty_spawn_value())
@@ -5036,6 +5072,10 @@ fn (mut g FlatGen) ensure_args_spawn_wrapper(cfn string, args []SpawnPackedArg, 
 fn (mut g FlatGen) emit_args_spawn_expr(cfn string, args []SpawnPackedArg, ret_ct string) {
 	wrapper, struct_name := g.ensure_args_spawn_wrapper(cfn, args, ret_ct)
 	captures := g.spawn_fn_literal_captures(cfn)
+	// These captures live in OS-thread-local slots across the user call.
+	if captures.len > 0 {
+		g.spawn_coroutine = false
+	}
 	tmp := g.tmp_count
 	g.tmp_count++
 	g.write('({ ${struct_name}* _sa${tmp} = (${struct_name}*)__v_thread_alloc(sizeof(${struct_name})); ')
@@ -5101,6 +5141,10 @@ fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPacke
 fn (mut g FlatGen) emit_fn_value_spawn_expr(call_id flat.NodeId, fn_node flat.Node, fn_type types.FnType, args []SpawnPackedArg, ret_ct string) {
 	fn_ct := g.value_c_type(types.Type(fn_type))
 	captures := g.spawn_fn_value_captures(fn_node)
+	// These captures live in OS-thread-local slots across the user call.
+	if captures.len > 0 {
+		g.spawn_coroutine = false
+	}
 	mut callable := fn_node
 	for callable.kind == .paren && callable.children_count > 0 {
 		callable = g.a.nodes[int(g.a.child(&callable, 0))]
@@ -6096,7 +6140,11 @@ fn (g &FlatGen) exported_symbol_attribute() string {
 	if !g.is_shared {
 		return ''
 	}
-	if g.ccompiler == 'msvc' {
+	// MSVC, and TinyCC for Windows targets, export only `dllexport` symbols from a DLL.
+	// MinGW's linker exports every symbol of a DLL that marks none, so GCC and Clang keep
+	// the visibility attribute there and their DLLs keep exporting all functions.
+	if g.ccompiler == 'msvc' || (g.target.os == 'windows' && (g.ccompiler == 'tinyc'
+		|| g.ccompiler.to_lower().contains('tcc'))) {
 		return '__declspec(dllexport) '
 	}
 	return '__attribute__((visibility("default"))) '
@@ -6535,12 +6583,33 @@ fn (mut g FlatGen) gen_test_main() {
 			}
 		}
 	}
+	// The suite hooks of the files of a batch run around the tests of their file, inside
+	// its range of results; those of a file without a test to run, at its place.
+	mut next_file_hooks := 0
 	for idx, test_fn in tests {
+		if idx == 0 || tests[idx - 1].file != test_fn.file {
+			for next_file_hooks < hooks.file_suite_hooks.len
+				&& hooks.file_suite_hooks[next_file_hooks].file != test_fn.file
+				&& !tests[idx..].any(it.file == hooks.file_suite_hooks[next_file_hooks].file) {
+				g.gen_test_file_suite_hook(hooks.file_suite_hooks[next_file_hooks].begin)
+				g.gen_test_file_suite_hook(hooks.file_suite_hooks[next_file_hooks].end)
+				next_file_hooks++
+			}
+		}
 		for group_idx, group in file_groups {
 			if group.first == idx {
 				g.writeln('int __v_test_file_failures_${group_idx} = __test_failures;')
 				break
 			}
+		}
+		file_hooks_index := if next_file_hooks < hooks.file_suite_hooks.len
+			&& hooks.file_suite_hooks[next_file_hooks].file == test_fn.file {
+			next_file_hooks
+		} else {
+			-1
+		}
+		if file_hooks_index >= 0 && (idx == 0 || tests[idx - 1].file != test_fn.file) {
+			g.gen_test_file_suite_hook(hooks.file_suite_hooks[file_hooks_index].begin)
 		}
 		if g.show_test_stats {
 			g.writeln('double __v_test_start_ms_${idx} = __v_test_now_ms();')
@@ -6592,12 +6661,20 @@ fn (mut g FlatGen) gen_test_main() {
 			g.indent--
 			g.writeln('}')
 		}
+		if file_hooks_index >= 0 && (idx == tests.len - 1 || tests[idx + 1].file != test_fn.file) {
+			g.gen_test_file_suite_hook(hooks.file_suite_hooks[file_hooks_index].end)
+			next_file_hooks++
+		}
 		for group_idx, group in file_groups {
 			if group.last == idx {
 				g.writeln('int __v_test_file_result_${group_idx} = __test_failures - __v_test_file_failures_${group_idx};')
 				break
 			}
 		}
+	}
+	for file_hooks in hooks.file_suite_hooks[next_file_hooks..] {
+		g.gen_test_file_suite_hook(file_hooks.begin)
+		g.gen_test_file_suite_hook(file_hooks.end)
 	}
 	if hooks.testsuite_end.len > 0 {
 		// The same holds at the other end: every per-file result was finalized before this
@@ -6688,6 +6765,14 @@ fn (mut g FlatGen) gen_test_main() {
 	}
 }
 
+// gen_test_file_suite_hook calls the suite hook `c_name` of a file of a test batch, if it
+// has one.
+fn (mut g FlatGen) gen_test_file_suite_hook(c_name string) {
+	if c_name.len > 0 {
+		g.writeln('${c_name}();')
+	}
+}
+
 fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 	if test_fn.ret is types.OptionType || test_fn.ret is types.ResultType {
 		ct := g.optional_type_name(test_fn.ret)
@@ -6748,6 +6833,24 @@ fn (g &FlatGen) test_harness_fns() ([]TestHarnessFn, TestHarnessHooks) {
 					}
 				}
 				else {
+					kind := batch_suite_hook_kind(child.value)
+					if kind != '' {
+						if g.is_supported_test_hook_decl(child) {
+							if hooks.file_suite_hooks.len == 0
+								|| hooks.file_suite_hooks[hooks.file_suite_hooks.len - 1].file != file_node.value {
+								hooks.file_suite_hooks << TestFileSuiteHooks{
+									file: file_node.value
+								}
+							}
+							last := hooks.file_suite_hooks.len - 1
+							if kind == 'testsuite_begin' {
+								hooks.file_suite_hooks[last].begin = cname
+							} else {
+								hooks.file_suite_hooks[last].end = cname
+							}
+						}
+						continue
+					}
 					if child.value.starts_with('test_') && g.is_supported_test_fn_decl(child) {
 						if !g.test_fn_matches_run_only(module_name, child.value) {
 							continue
@@ -7003,7 +7106,7 @@ fn (mut g FlatGen) gen_function_defer_prelude() {
 	for defer_id, count_name in g.fn_defer_counts {
 		g.writeln('int ${count_name} = 0;')
 		if g.cur_fn_panic_owner {
-			g.writeln('v_unwind_frame ${panic_frame_name(defer_id)};')
+			g.writeln('v_unwind_frame ${g.panic_frame_name(defer_id)};')
 		}
 	}
 	for name in g.defer_capture_names {
@@ -7183,7 +7286,7 @@ fn (mut g FlatGen) gen_defer_at(index int) {
 	body_id := g.defers[index]
 	mut frame := ''
 	if g.cur_fn_panic_owner {
-		frame = panic_frame_name(int(body_id))
+		frame = g.panic_frame_name(int(body_id))
 		g.writeln('panic_frame_pop(&${frame});')
 	}
 	g.gen_defer_block(body_id, frame)
@@ -7229,7 +7332,7 @@ fn (mut g FlatGen) gen_fn_defer_at(index int) {
 	if g.cur_fn_panic_owner && count_name != '0' {
 		// One frame stands for all pending runs of the block. It stays linked
 		// until the last run, so a panic in one run still runs the others.
-		frame := panic_frame_name(int(defer_id))
+		frame := g.panic_frame_name(int(defer_id))
 		g.writeln('while (${count_name} > 0) {')
 		g.indent++
 		g.writeln('${count_name}--;')
@@ -7258,8 +7361,16 @@ fn (mut g FlatGen) gen_test_panic_frames_reset() {
 	}
 }
 
-fn panic_frame_name(id int) string {
-	return '_v_pf_${id}'
+// panic_frame_name returns the name of the panic frame of the deferred block `id` of the current
+// function. The numbers count the frames of the function: node ids depend on the rest of the
+// program, and gave a module with a `defer` another C text, and object, in every program.
+fn (mut g FlatGen) panic_frame_name(id int) string {
+	number := g.panic_frame_numbers[id] or {
+		next := g.panic_frame_numbers.len
+		g.panic_frame_numbers[id] = next
+		next
+	}
+	return '_v_pf_${number}'
 }
 
 // gen_panic_owner_decl declares the local whose address tells the panic frames of
@@ -7267,6 +7378,7 @@ fn panic_frame_name(id int) string {
 // function that defers something, in a program that calls `recover()`, has one.
 fn (mut g FlatGen) gen_panic_owner_decl(defers bool) {
 	g.cur_panic_frame = ''
+	g.panic_frame_numbers.clear()
 	g.cur_fn_panic_owner = g.uses_recover && defers
 	if g.cur_fn_panic_owner {
 		g.writeln('char _v_unwind_owner;')
@@ -7300,7 +7412,7 @@ fn (g &FlatGen) node_defers(id flat.NodeId) bool {
 // gen_block_defer_panic_frame links the frame of a `defer` block that was just
 // reached. Its landing pad runs the block when a panic unwinds through it.
 fn (mut g FlatGen) gen_block_defer_panic_frame(body_id flat.NodeId) {
-	frame := panic_frame_name(int(body_id))
+	frame := g.panic_frame_name(int(body_id))
 	g.writeln('v_unwind_frame ${frame};')
 	g.gen_panic_frame_link(frame, body_id, '')
 	g.writeln('if (v_unwind_setjmp(${frame}.buf)) {')
@@ -7318,7 +7430,7 @@ fn (mut g FlatGen) gen_block_defer_panic_frame(body_id flat.NodeId) {
 // while others are left, so that the unwinding comes back for each of them.
 fn (mut g FlatGen) gen_fn_defer_panic_frame(defer_id flat.NodeId) {
 	count_name := g.fn_defer_counts[int(defer_id)] or { return }
-	frame := panic_frame_name(int(defer_id))
+	frame := g.panic_frame_name(int(defer_id))
 	defer_node := g.a.nodes[int(defer_id)]
 	body_id := g.a.child(&defer_node, 0)
 	g.writeln('if (${count_name} == 0) {')
@@ -17614,9 +17726,6 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if node.kind != .fn_decl || !cur_file.ends_with('.vh') {
 			continue
 		}
-		if g.cache_decl_demand && !g.cache_decl_refs[g.fn_c_name_in_module(cur_module, node.value)] {
-			continue
-		}
 		if cur_module == 'builtin' && node.value == 'u8.vbytes' {
 			continue
 		}
@@ -17629,11 +17738,15 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if !node.is_mut && (node.generic_params().len > 0 || node.value.contains('[')) {
 			continue
 		}
+		c_name := g.fn_c_name_in_module(cur_module, node.value)
+		if g.cache_decl_demand && !g.cache_decl_refs[c_name] {
+			continue
+		}
 		items << FlatFnGenItem{
 			node_id: flat.NodeId(node_idx)
 			file:    cur_file
 			module:  cur_module
-			c_name:  g.fn_c_name_in_module(cur_module, node.value)
+			c_name:  c_name
 		}
 	}
 	items.sort(a.c_name < b.c_name)
@@ -17725,6 +17838,12 @@ fn (mut g FlatGen) emit_c_runtime_declarations(required []string) {
 
 fn (mut g FlatGen) c_extern_forward_decls() {
 	if g.native_function_aliases.len > 0 { g.writeln('#define V3CACHE_NATIVE_BINDINGS 1') }
+	// Writing the declarations adds no C directive. Answer the directive scan
+	// once instead of several times for every declaration.
+	g.extern_decls_system_libc = if g.c_directives_use_system_libc() { i8(2) } else { i8(1) }
+	defer {
+		g.extern_decls_system_libc = 0
+	}
 	mut cur_module := 'main'
 	mut cur_file := ''
 	mut decls := map[string]CExternForwardDecl{}
@@ -18026,6 +18145,15 @@ fn (mut g FlatGen) preseed_all_c_extern_fn_ptr_types() {
 }
 
 fn (mut g FlatGen) preseed_c_extern_fn_ptr_types_with_filter(referenced map[string]bool, filter_used bool) {
+	// Preseeding adds no C directive: answer the directive scan of
+	// should_emit_c_extern_decl once, not once for every declaration.
+	previous_system_libc := g.extern_decls_system_libc
+	if previous_system_libc == 0 {
+		g.extern_decls_system_libc = if g.c_directives_use_system_libc() { i8(2) } else { i8(1) }
+	}
+	defer {
+		g.extern_decls_system_libc = previous_system_libc
+	}
 	for i in g.top_level_nodes() {
 		node := g.a.nodes[i]
 		if node_kind_id(node) != 76 {

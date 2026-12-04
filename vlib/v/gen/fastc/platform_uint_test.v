@@ -1,14 +1,5 @@
-module fastc
-
 import os
 import v.cmdexec
-
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
 
 fn test_uint_preserves_platform_width_in_casts_interpolation_maps_and_boxes() {
 	$if !macos && !linux {
@@ -52,7 +43,10 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert built.exit_code == 0, built.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -87,7 +81,10 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -112,7 +109,10 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output

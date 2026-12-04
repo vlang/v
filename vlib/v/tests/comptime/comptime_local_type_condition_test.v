@@ -1,10 +1,13 @@
 import os
 
-fn test_comptime_type_conditions_use_local_field_value_types() {
+fn test_comptime_type_conditions_preserve_local_and_parameter_types() {
 	directory := os.join_path(os.vtmp_dir(), 'comptime_local_type_${os.getpid()}')
 	os.mkdir_all(directory) or { panic(err) }
 	defer { os.rmdir_all(directory) or {} }
 	main_path := os.join_path(directory, 'main.v')
+	// Every case is a function of one program, so a `$compile_error` in any of them fails it.
+	mut declarations := []string{}
+	mut calls := []string{}
 	for value_type, value in {
 		'string': "'name'"
 		'bool':   'true'
@@ -25,23 +28,12 @@ fn test_comptime_type_conditions_use_local_field_value_types() {
 			} else {
 				body + 'assert local == app.value\n'
 			}
-			source := 'module main\nstruct App { value ${value_type} }\nfn main() {\napp := &App{value: ${value}}\n${statements}}\n'
-			os.write_file(main_path, source) or { panic(err) }
-			checked := os.exec([@VEXE, '-b', 'c', '-check', main_path])
-			assert checked.exit_code == 0, checked.output
-			result := os.exec([@VEXE, '-b', 'c', 'run', main_path])
-			assert result.exit_code == 0, result.output
+			app := 'App${calls.len}'
+			declarations << 'struct ${app} { value ${value_type} }\nfn case_${calls.len}() {\napp := &${app}{value: ${value}}\n${statements}}'
+			calls << 'case_${calls.len}()'
 		}
 	}
-}
-
-fn test_comptime_mut_parameters_keep_semantic_types() {
-	directory := os.join_path(os.vtmp_dir(), 'comptime_mut_type_${os.getpid()}')
-	os.mkdir_all(directory)!
-	defer { os.rmdir_all(directory) or {} }
-	path := os.join_path(directory, 'main.v')
-	os.write_file(path, 'module main
-interface Named { name() string }
+	declarations << 'interface Named { name() string }
 struct Value {}
 fn (value Value) name() string { return "value" }
 fn inspect(mut value Named) string {
@@ -58,7 +50,7 @@ fn inspect_array(mut values []int) int {
     $if values is $pointer { $compile_error("mutable array became pointer") }
     return values[0]
 }
-fn main() {
+fn check_mut_parameters() {
     mut value := Named(Value{})
     assert inspect(mut value) == "value"
     mut pointer := &Value{}
@@ -66,9 +58,13 @@ fn main() {
     mut values := [17]
     assert inspect_array(mut values) == 17
 }
-')!
-	checked := os.exec([@VEXE, '-b', 'c', '-check', path])
+'
+	calls << 'check_mut_parameters()'
+	os.write_file(main_path, 'module main\n${declarations.join('\n')}\nfn main() {\n${calls.join('\n')}\n}\n') or {
+		panic(err)
+	}
+	checked := os.exec([@VEXE, '-b', 'c', '-check', main_path])
 	assert checked.exit_code == 0, checked.output
-	result := os.exec([@VEXE, '-b', 'c', 'run', path])
+	result := os.exec([@VEXE, '-b', 'c', 'run', main_path])
 	assert result.exit_code == 0, result.output
 }

@@ -1523,15 +1523,26 @@ fn test_formatter_preserves_inclusive_match_ranges() {
 }
 
 fn test_formatter_preserves_lifetime_annotations() {
-	source := 'interface Reader {\n\tread[^a](value &^a string) &^a string\n}\n\nstruct Borrowed[^a, T] {\n\tvalue &^a T\n}\n\nfn Borrowed.new[^a, T](value &^a T) Borrowed[^a, T] {\n\treturn Borrowed[^a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &^a Borrowed[^a, T]) get[^a]() &^a T {\n\treturn borrowed.value\n}\n'
+	source := "interface Reader {\n\tread['a](value &'a string) &'a string\n}\n\nstruct Borrowed['a, T] {\n\tvalue &'a T\n}\n\nfn Borrowed.new['a, T](value &'a T) Borrowed['a, T] {\n\treturn Borrowed['a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &'a Borrowed['a, T]) get['a]() &'a T {\n\treturn borrowed.value\n}\n"
 	out := vfmt('lifetime_annotations', source)
-	assert out.contains('read[^a](value &^a string) &^a string'), out
-	assert out.contains('struct Borrowed[^a, T]'), out
-	assert out.contains('value &^a T'), out
-	assert out.contains('fn Borrowed.new[^a, T](value &^a T) Borrowed[^a, T]'), out
-	assert out.contains('return Borrowed[^a, T]{'), out
-	assert out.contains('fn (borrowed &^a Borrowed[^a, T]) get[^a]() &^a T'), out
+	assert out.contains("read['a](value &'a string) &'a string"), out
+	assert out.contains("struct Borrowed['a, T]"), out
+	assert out.contains("value &'a T"), out
+	assert out.contains("fn Borrowed.new['a, T](value &'a T) Borrowed['a, T]"), out
+	assert out.contains("return Borrowed['a, T]{"), out
+	assert out.contains("fn (borrowed &'a Borrowed['a, T]) get['a]() &'a T"), out
 	assert vfmt('lifetime_annotations_twice', out) == out
+}
+
+fn test_formatter_preserves_lifetimes_inside_interpolation() {
+	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
+	assert reparse_diagnostics('lifetime_interpolation_source', source) == 0
+	out := vfmt('lifetime_interpolation', source)
+	assert out.contains("Slot['a]{ value: 7 }.value"), out
+	assert out.contains('prefix ') && out.contains(' suffix'), out
+	// Normalizing the outer quotes must not turn the inner lifetime into a string opener.
+	assert reparse_diagnostics('lifetime_interpolation_formatted', out) == 0, out
+	assert vfmt('lifetime_interpolation_twice', out) == out
 }
 
 fn test_formatter_ignores_vfmt_directives_inside_strings() {

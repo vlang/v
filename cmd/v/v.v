@@ -358,14 +358,32 @@ fn launch_ownership_compiler(args []string) {
 	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args, args)
 }
 
+// optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+fn optional_compiler_build_args(base_args []string, github_job string) []string {
+	$if prod {
+		mut args := base_args.clone()
+		args << '-prod'
+		if github_job == 'sanitize-memory-clang' {
+			// Match the main MemorySanitizer compiler's C optimization recipe.
+			args << ['-cc', 'clang', '-parallel-cc', '-no-prod-options', '-cflags', '-O2']
+		}
+		return args
+	} $else {
+		return base_args
+	}
+}
+
 // launch_optional_compiler shares source validation, locking, and cache publication with tools.
 @[noreturn]
-fn launch_optional_compiler(vexe string, vroot string, name string, description string, build_args []string, args []string) {
+fn launch_optional_compiler(vexe string, vroot string, name string, description string, base_build_args []string, args []string) {
 	compiler_source := os.join_path(vroot, 'cmd', 'v')
+	build_args := optional_compiler_build_args(base_build_args, os.getenv('GITHUB_JOB'))
 	if tool_cache_is_disabled() {
 		run_uncached_optional_compiler(vexe, compiler_source, name, description, build_args, args)
 	}
-	entry := tool_cache_entry(vexe, vroot, name, compiler_source, build_args) or {
+	entry := tool_cache_entry(vexe, vroot, name, compiler_source, build_args,
+		optional_compiler: true
+	) or {
 		eprintln('cannot find a writable cache for the ${description} compiler')
 		eprintln(err.msg())
 		exit(1)
@@ -399,12 +417,9 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 	}
 	mut build_args := compiler_build_args.clone()
 	build_args << ['-o', binary, compiler_source]
-	mut environment := os.environ()
-	// VFLAGS applies to the requested compilation, not the helper build.
-	environment['VFLAGS'] = ''
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(environment)
+	build.set_environment(tool_build_environment(true))
 	build.wait()
 	build_code := build.code
 	build.close()

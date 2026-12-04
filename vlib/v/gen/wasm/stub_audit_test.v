@@ -9,7 +9,8 @@
 // Each case compiles one small V program through the pipeline the backend's own
 // path uses - parser, checker, transform, the shared SSA builder, SSAGen -
 // runs the module under node with WASI fd_write/proc_exit stubs, and compares
-// the module's stdout against the same source compiled and run natively. The
+// the module's stdout against the same source run natively. The native build
+// compiles the cases as separate modules and runs each in its own process. The
 // assertion is always the VALUE: a wasm value that disagrees with native is a
 // finding, not a compile problem. Every audited program also exports primitive
 // wrappers and prints them itself, so a wrong value shows up in the module
@@ -114,13 +115,41 @@ fn stub_module(tag string, source string) ![]u8 {
 	return g.mod.compile()
 }
 
-fn stub_native(tag string, source string) string {
-	dir := os.join_path(stub_scratch(), tag, 'ref')
-	os.mkdir_all(dir) or { panic(err) }
-	path := os.join_path(dir, '${tag}.v')
-	os.write_file(path, source) or { panic(err) }
-	res := os.exec([stub_ref_vexe(), '-silent', 'run', path])
-	assert res.exit_code == 0, '${tag}: native reference build failed with ${stub_ref_vexe()}'
+fn stub_build_native_reference(cases []StubCase) string {
+	root := os.join_path(stub_scratch(), 'native_reference')
+	mut imports := ['import os']
+	mut branches := []string{cap: cases.len}
+	for c in cases {
+		mod := 'stub_${c.tag}'
+		dir := os.join_path(root, mod)
+		os.mkdir_all(dir) or { panic(err) }
+		source := c.source.replace_once('\nfn main() {', '\npub fn run() {')
+		assert source != c.source, '${c.tag}: missing native fixture entry point'
+		os.write_file(os.join_path(dir, 'fixture.v'), 'module ${mod}\n' + source) or { panic(err) }
+		imports << 'import ${mod}'
+		branches << '\t\t"${c.tag}" { ${mod}.run() }'
+	}
+	path := os.join_path(root, 'main.v')
+	launcher := '${imports.join('\n')}\n
+fn main() {
+	match os.args[1] {
+${branches.join('\n')}
+		else { panic("unknown native stub fixture") }
+	}
+}
+'
+	os.write_file(path, launcher) or { panic(err) }
+	name := $if windows { 'reference.exe' } $else { 'reference' }
+	exe := os.join_path(root, name)
+	compiler := stub_ref_vexe()
+	res := os.exec([compiler, '-silent', '-path', '${root}|@vlib|@vmodules', '-o', exe, path])
+	assert res.exit_code == 0, 'native reference build failed with ${compiler}: ${res.output}'
+	return exe
+}
+
+fn stub_native(exe string, tag string) string {
+	res := os.exec([exe, tag])
+	assert res.exit_code == 0, '${tag}: native reference failed: ${res.output}'
 	return res.output
 }
 
@@ -925,9 +954,8 @@ fn stub_child_refusal(child string) string {
 	return child.trim_space()
 }
 
-fn stub_audit_case(c StubCase, mut wrong []string) {
-	stub_enter_workspace()
-	native := stub_native(c.tag, c.source)
+fn stub_audit_case(c StubCase, reference string, mut wrong []string) {
+	native := stub_native(reference, c.tag)
 	if native != c.native {
 		wrong << '${c.tag}: native printed `${stub_show(native)}`, expected `${stub_show(c.native)}`'
 		return
@@ -966,11 +994,13 @@ fn stub_audit_case(c StubCase, mut wrong []string) {
 
 fn test_stub_audit() {
 	stub_enter_workspace()
+	cases := stub_all_cases()
+	reference := stub_build_native_reference(cases)
 	mut wrong := []string{}
-	for c in stub_all_cases() {
-		stub_audit_case(c, mut wrong)
+	for c in cases {
+		stub_audit_case(c, reference, mut wrong)
 	}
-	total := stub_all_cases().len
+	total := cases.len
 	println('STUB_AUDIT_DONE cases=${total} wrong=${wrong.len}')
 	assert wrong.len == 0, '${wrong.len} of ${total} cases disagree: ' + wrong.join(' ||| ')
 }

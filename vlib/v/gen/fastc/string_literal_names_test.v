@@ -4,13 +4,6 @@ import os
 import v.cmdexec
 import v.flat
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
 // A constant is renamed to its C spelling wherever its name appears in the rendered C, but
 // never inside a string literal: `'x = "app"' + app` keeps the literal's `app`. A field
 // default that names it only inside `${...}` still renders it as the string it is.
@@ -49,7 +42,10 @@ fn main() {
 		panic(err)
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

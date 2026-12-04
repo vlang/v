@@ -10,7 +10,7 @@ fn tcp_socket_receive_timeout(handle int) !time.Duration {
 }
 
 fn test_tcp_blocking_read_uses_socket_timeout() ! {
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
@@ -55,7 +55,7 @@ fn test_tcp_blocking_read_uses_socket_timeout() ! {
 }
 
 fn test_tcp_read_deadline_wins_over_the_socket_timeout() ! {
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
@@ -115,7 +115,7 @@ fn test_tcp_read_deadline_expires_during_successful_reads() ! {
 }
 
 fn test_tcp_accept_deadline_wins_over_the_infinite_accept_timeout() ! {
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
@@ -136,7 +136,7 @@ fn test_a_deadline_before_1970_is_set_and_due() ! {
 	assert !deadline_set(time.unix(0)) // select_deadline reads it as infinite
 	assert deadline_set(time.unix(-1))
 	assert deadline_set(time.unix_nanosecond(0, 1)) // the same second as the sentinel
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!

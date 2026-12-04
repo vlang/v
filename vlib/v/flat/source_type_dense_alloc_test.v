@@ -1,4 +1,4 @@
-module flat
+module main
 
 import os
 

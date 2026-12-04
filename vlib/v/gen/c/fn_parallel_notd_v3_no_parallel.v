@@ -3926,6 +3926,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 			g.test_files.clone()
 		}
 		show_test_stats:                    g.show_test_stats
+		strip_batch_file_suffixes:          g.strip_batch_file_suffixes
 		print_fn_names:                     g.print_fn_names
 		is_prod:                            g.is_prod
 		is_debug:                           g.is_debug

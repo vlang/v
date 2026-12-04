@@ -210,6 +210,18 @@ fn test_partial_failure() {
 	assert res.output.contains('To reproduce just failure'), res.output
 }
 
+fn test_failed_list_names_only_the_failing_files() {
+	list := os.join_path(tpath, 'failed_list.txt')
+	os.rm(list) or {}
+	os.setenv('VTEST_FAILED_LIST', list, true)
+	res := os.exec([vtest_fixture_executable(), 'test', tpath_partial])
+	os.unsetenv('VTEST_FAILED_LIST')
+	assert res.exit_code == 1, res.output
+	assert os.read_file(list)!.split_into_lines() == [
+		os.real_path(os.join_path(tpath_partial, 'failing_test.v')),
+	]
+}
+
 fn test_run_only_reports_filtered_failures() {
 	failing_test_path := os.join_path(tpath_partial, 'failing_test.v')
 	res :=
@@ -367,4 +379,60 @@ fn test_compilation_completed() {
 		assert position >= 0 && position + 1 < forwarded.len, hints[0]
 		assert forwarded[position + 1] == cflags, hints[0]
 	}
+}
+
+// The first run of the batch does not finish. Its files then run one by one, and pass.
+fn test_batch_over_the_run_timeout_is_killed_and_its_files_run_one_by_one() {
+	$if windows {
+		return
+	}
+	root := os.join_path(tpath, 'run_timeout')
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'a_test.v'), "
+import os
+import time
+
+fn test_a() {
+	marker := os.getenv('VTEST_STUCK_ONCE')
+	if os.exists(marker) {
+		return
+	}
+	os.write_file(marker, '')!
+	println('waiting for something')
+	time.sleep(10 * time.minute)
+}
+")!
+	os.write_file(os.join_path(root, 'b_test.v'), 'fn test_b() {
+	assert true
+}
+')!
+	environment := {
+		'VTEST_RUN_TIMEOUT': '8'
+		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
+		'VTEST_NO_BATCH':    '0'
+		'VTEST_BATCH_SIZE':  '16'
+	}
+	mut old := map[string]?string{}
+	for name, value in environment {
+		old[name] = os.getenv_opt(name)
+		os.setenv(name, value, true)
+	}
+	defer {
+		for name, _ in environment {
+			if value := old[name] {
+				os.setenv(name, value, true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+	}
+	result := os.exec([vexe, 'test', root])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('2 passed, 2 total'), result.output
+	lines := result.output.split_into_lines()
+	named := lines.filter(it.contains('the batch of 2 test files failed'))
+	assert named.len == 1, result.output
+	assert named[0].contains('a_test.v') && named[0].contains('b_test.v'), result.output
+	assert result.output.contains('did not finish within 8'), result.output
+	assert result.output.contains('waiting for something'), result.output
 }

@@ -1,12 +1,9 @@
 module main
 
 import os
+import v.cmdexec
 
 // Pins the declaring-module const out-ranking the homonymous foreign `__global` in argument position.
-
-fn testsuite_begin() {
-	os.setenv('VCOLORS', 'never', true)
-}
 
 fn write_file(path string, content string) {
 	os.mkdir_all(os.dir(path)) or { panic(err) }
@@ -70,7 +67,9 @@ fn test_incompatible_argument_rejected_by_v_checker() {
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
-	res := os.exec([@VEXE, '-enable-globals', '-check', '${workspace}'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-check', '${workspace}'], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('cannot use `&api.ConstType` as `&api.GlobalType` in argument 1'), res.output
 }

@@ -26,7 +26,7 @@ const case_table = [
 	Case{'aB', 'AB', 'a_b'}
 	Case{'AB', 'AB', 'ab'}
 	Case{'get2Value', 'Get2Value', 'get2value'}
-	Case{'XMLHttpRequest', 'XMLHttpRequest', 'xmlhttp_request'},
+	Case{'XMLHttpRequest', 'XMLHttpRequest', 'xmlhttp_request'}
 ]
 
 fn test_pascal_case() {

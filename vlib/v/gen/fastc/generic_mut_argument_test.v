@@ -1,13 +1,9 @@
-module fastc
-
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const generic_mut_argument_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 fn fastc_generic_fixture(name string, source string) string {
@@ -58,7 +54,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -80,7 +76,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -96,7 +92,7 @@ fn test_fastc_generic_called_without_an_instance_reports_the_call() {
 	root := fastc_generic_fixture('uninferred', fastc_generic_sink + '\nfn invoke(callback fn (mut Sink, int), mut sink Sink) { callback(mut sink, 3) }\nfn main() { mut sink := Sink{}; invoke(pass, mut sink); println(sink.n) }\n')
 	defer { os.rmdir_all(root) or {} }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code != 0, run.output
@@ -129,7 +125,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -169,7 +165,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -207,7 +203,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -252,7 +248,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -295,7 +291,8 @@ fn main() {
 	source := os.join_path(root, 'main.v')
 	program := os.join_path(root, 'program')
 	for defines in [[]string{}, ['-d', 'fastc_real_builtin']] {
-		build := cmdexec.run(@VEXE, ['-b', 'fastc', ...defines, '-o', program, source])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', ...defines, '-o', program,
+			source], '', generic_mut_argument_compiler_env)
 		assert build.exit_code == 0, '${defines}: ${build.output}'
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
@@ -345,7 +342,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -395,7 +392,7 @@ fn main() {
 	source := os.join_path(root, 'main.v')
 	program := os.join_path(root, 'program')
 	for arguments in [[root], [source], ['-d', 'fastc_real_builtin', source]] {
-		build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, ...arguments])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, ...arguments], '', generic_mut_argument_compiler_env)
 		assert build.exit_code == 0, '${arguments}: ${build.output}'
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
@@ -419,7 +416,7 @@ fn main() {
 	println(big)
 }
 ') or { panic(err) }
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -441,7 +438,8 @@ fn main() { println(answer) }
 	}
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache',
+			'-o', program, root], '', generic_mut_argument_compiler_env)
 		assert build.exit_code == 0, build.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
@@ -521,7 +519,7 @@ fn main() {
 		os.rmdir_all(root) or {}
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -559,7 +557,8 @@ fn main() {
 	}
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, 'program_' + backend)
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache',
+			'-o', program, root], '', generic_mut_argument_compiler_env)
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output

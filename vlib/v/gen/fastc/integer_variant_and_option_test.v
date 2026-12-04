@@ -1,14 +1,5 @@
-module fastc
-
 import os
 import v.cmdexec
-
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
 
 fn test_reflected_integer_variants_reparse_canonical_source_types() {
 	root := os.join_path(os.vtmp_dir(), 'fastc_integer_variant_source_${os.getpid()}')
@@ -62,7 +53,11 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
+		program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -96,7 +91,11 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
+		program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output

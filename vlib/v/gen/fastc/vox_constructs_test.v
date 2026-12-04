@@ -1,13 +1,11 @@
-module fastc
+module main
 
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const vox_constructs_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 // These constructs come from Vox and the vlib modules it imports. The C backend
@@ -32,6 +30,12 @@ pub enum Color {
 	none
 	red   @[json: "Red"]
 	green
+}
+
+@[flag]
+pub enum Filter {
+	first
+	second
 }
 ') or { panic(err) }
 	os.write_file(os.join_path(root, 'm', 'm.c.v'), r'module m
@@ -148,6 +152,26 @@ fn main() {
 	assert color == .green
 	missing := m.Color.from_string("blue") or { m.Color.none }
 	assert missing == .none
+	checked := m.Color.from(2) or { panic(err) }
+	assert checked == .green
+	rejected := m.Color.from(1 << 32) or {
+		assert err.msg() == "invalid value"
+		m.Color.red
+	}
+	assert rejected == .red
+	from_text := m.Color.from("green") or { panic(err) }
+	assert from_text == .green
+	bad_text := m.Color.from("blue") or {
+		assert err.msg() == "invalid value"
+		m.Color.red
+	}
+	assert bad_text == .red
+	filter := m.Filter.from(3) or { panic(err) }
+	assert filter == m.Filter.first | m.Filter.second
+	outside_mask := m.Filter.from(4) or { m.Filter.second }
+	assert outside_mask == .second
+	empty_filter := m.Filter.from("") or { panic(err) }
+	assert u64(empty_filter) == 0
 	counts := map[string]int{
 		"a": 1
 		"b": 2
@@ -183,7 +207,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-enable-globals', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-enable-globals',
+		'-o', program, root], '', vox_constructs_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -201,7 +226,8 @@ fn fastc_vox_construct_program(name string, source string) {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-enable-globals', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-enable-globals',
+		'-o', program, root], '', vox_constructs_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -296,8 +322,8 @@ fn main() {
 }
 ')!
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-cflags', '-w', '-o', program,
-		root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-cflags', '-w',
+		'-o', program, root], '', vox_constructs_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

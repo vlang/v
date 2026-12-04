@@ -1,9 +1,20 @@
 #ifndef GOROUTINES_CONTEXT_NIX_H
 #define GOROUTINES_CONTEXT_NIX_H
 
-#include <ucontext.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+// Keep the system implementation for unsupported or instrumented builds.
+#if defined(__APPLE__) && defined(__aarch64__) && !defined(__arm64e__) && defined(__clang__)
+#if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer) && !__has_feature(memory_sanitizer)
+#define GOROUTINES_FAST_CONTEXT 1
+#endif
+#endif
+
+#ifdef GOROUTINES_FAST_CONTEXT
+#include "context_arm64.h"
+#else
+#include <ucontext.h>
 
 // Extended context: ucontext_t + entry function info for first-time starts.
 typedef struct {
@@ -19,10 +30,6 @@ static __declspec(thread) goroutine_ctx_t *_goroutine_start_ctx = NULL;
 #else
 static _Thread_local goroutine_ctx_t *_goroutine_start_ctx = NULL;
 #endif
-
-static void *goroutines_context_alloc(void) {
-    return calloc(1, sizeof(goroutine_ctx_t));
-}
 
 // Zero-argument trampoline. Reads fn/arg from the TLS-stored context.
 // This avoids passing arguments through makecontext, which is broken on macOS ARM64.
@@ -64,6 +71,25 @@ static void goroutines_context_set(void *to_buf) {
         _goroutine_start_ctx = to;
     }
     setcontext(&to->uctx);
+}
+
+static int goroutines_context_can_reuse(void) {
+    return 0;
+}
+#endif
+
+static void *goroutines_context_alloc(void) {
+    return calloc(1, sizeof(goroutine_ctx_t));
+}
+
+static void goroutines_context_free(void *p) {
+    free(p);
+}
+
+// The scheduler context lives for the entire native worker loop.
+static void goroutines_run_with_scheduler_context(void *run, void *arg) {
+    goroutine_ctx_t ctx = {0};
+    ((void (*)(void *, void *))run)(arg, &ctx);
 }
 
 #endif

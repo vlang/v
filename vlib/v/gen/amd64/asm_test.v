@@ -67,6 +67,30 @@ fn test_amd64_extended_register_encodings() {
 	]
 }
 
+fn test_amd64_production_call_stack_alignment() {
+	for register_count in 0 .. 5 {
+		mut m := ssa.Module.new()
+		i64_type := m.type_store.get_int(64)
+		callee_id := m.new_function('callee', 0)
+		caller_id := m.new_function('caller', 0)
+		block := m.add_block(caller_id, 'entry')
+		callee := m.add_value(.func_ref, 0, 'callee', callee_id)
+		mut operands := [callee]
+		for i in 0 .. register_count {
+			param := m.add_value(.argument, i64_type, 'arg${i}', 0)
+			m.func_add_param(caller_id, param)
+			operands << param
+		}
+		m.add_instr(.call, block, 0, operands)
+		m.add_instr(.ret, block, 0, [])
+
+		mut g := Gen.new_with_options(m, GenOptions{ optimize_runtime: true })
+		g.gen()
+		assert g.used_regs.len == register_count
+		assert (g.stack_size + register_count * 8) % 16 == 0, 'saved registers: ${register_count}'
+	}
+}
+
 fn test_amd64_condition_and_select_encodings() {
 	mut g := Gen.new(ssa.Module.new())
 	asm_cmp_rax_rcx(mut g)

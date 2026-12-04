@@ -223,10 +223,10 @@ fn test_ownership_recursive_drop_helpers_deduplicate_emitted_c_symbol() {
 	// Distinct logical ownership keys can refer to the same runtime struct after
 	// lifetime erasure. Only one C helper definition may be emitted for it.
 	g.recursive_drop_helpers[ownership_drop_expansion_key(types.Type(types.Struct{
-		name_id: flat.source_type_id('pkg.Sink[^p,^s,Writer]')
+		name_id: flat.source_type_id("pkg.Sink['p,'s,Writer]")
 	}))] = flat.source_type_id('pkg.Sink[Writer]')
 	g.recursive_drop_helpers[ownership_drop_expansion_key(types.Type(types.Struct{
-		name_id: flat.source_type_id('pkg.Sink[^s,^s,Writer]')
+		name_id: flat.source_type_id("pkg.Sink['s,'s,Writer]")
 	}))] = flat.source_type_id('pkg.Sink[Writer]')
 	g.gen_ownership_recursive_drop_helpers()
 	assert g.sb.str().count('static void __v3_ownership_drop_pkg__Sink_Writer(') == 1

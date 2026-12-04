@@ -1,50 +1,35 @@
 import os
+import v.cmdexec
 
 const vexe = @VEXE
 
-fn test_skip_unused_prunes_unused_generic_fn_instantiations() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_26019')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'issue_26019.v')
-	source := [
-		'module main',
-		'',
-		'fn new[T]() map[u8]T {',
-		'\tx := map[u8]T{}',
-		'\treturn x',
-		'}',
-		'',
-		'fn not_used_fn() map[u8]int {',
-		'\tx := new[int]()',
-		'\treturn x',
-		'}',
-		'',
-		'fn main() {',
-		'\tx := new[u32]()',
-		'\tdump(x)',
-		'}',
-	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	res := os.exec([vexe, '-o', '-', source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-	// Assert on the instantiation itself, not on a backend's exact C spelling of it.
-	assert res.output.contains('new_T_u32('), res.output
-	assert !res.output.contains('new_T_int('), res.output
-}
-
-fn test_skip_unused_prunes_json_decode_in_unused_imported_function() {
-	root := os.join_path(os.vtmp_dir(), 'v_issue_31285_${os.getpid()}')
+fn test_skip_unused_prunes_generic_instantiations() {
+	root := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_instantiations_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'route'))!
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main\nimport route\nfn main() { route.used() }\n')!
+	os.write_file(source, 'module main
+
+import route
+
+fn new[T]() map[u8]T {
+	x := map[u8]T{}
+	return x
+}
+
+fn not_used_fn() map[u8]int {
+	x := new[int]()
+	return x
+}
+
+fn main() {
+	route.used()
+	x := new[u32]()
+	dump(x)
+}
+')!
 	os.write_file(os.join_path(root, 'route', 'route.v'), 'module route
 import json2
 struct Unused { value int }
@@ -59,6 +44,9 @@ pub fn decode_unused(raw string) {
 		args << ['-o', '-', source]
 		result := os.exec([vexe, ...args])
 		assert result.exit_code == 0, result.output
+		// Match the specialization suffix so backend-specific prefixes can vary.
+		assert result.output.contains('new_T_u32('), result.output
+		assert !result.output.contains('new_T_int('), result.output
 		assert result.output.contains('route__used('), result.output
 		assert !result.output.contains('route__decode_unused('), result.output
 		assert !result.output.contains('json2__decode_T_route__Unused('), result.output
@@ -84,19 +72,29 @@ pub fn unused() string {
 	return callback("unused")
 }
 ')!
-	for flags in [[]string{}, ['-no-skip-unused']] {
-		mut args := ['-w']
-		args << flags
-		args << ['-o', '-', source]
-		result := os.exec([vexe, ...args])
-		assert result.exit_code == 0, result.output
-		assert result.output.contains('route__identity_T_u32('), result.output
-		assert result.output.contains('route__unused(') == (flags.len > 0), result.output
-		assert result.output.contains('route__identity_T_string(') == (flags.len > 0), result.output
-	}
-	run := os.exec([vexe, '-w', 'run', source])
+	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	run := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary, 'run', source],
+		os.getwd(), {
+			'VTMP': root
+		})
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output
+	generated := read_retained_c(root)!
+	assert generated.contains('route__identity_T_u32(')
+	assert !generated.contains('route__unused(')
+	assert !generated.contains('route__identity_T_string(')
+
+	unpruned := os.exec([vexe, '-w', '-no-skip-unused', '-o', '-', source])
+	assert unpruned.exit_code == 0, unpruned.output
+	assert unpruned.output.contains('route__identity_T_u32(')
+	assert unpruned.output.contains('route__unused(')
+	assert unpruned.output.contains('route__identity_T_string(')
+}
+
+fn read_retained_c(root string) !string {
+	kept := os.ls(root)!.filter(it.ends_with('.tmp.c'))
+	assert kept.len == 1, 'expected one retained C file in ${root}, got ${kept}'
+	return os.read_file(os.join_path(root, kept[0]))
 }
 
 fn test_skip_unused_keeps_generic_offsetof_struct_instantiations() {
@@ -177,26 +175,24 @@ fn test_skip_unused_does_not_emit_impl_methods_for_interface_extensions() {
 		'}',
 	].join('\n')
 	os.write_file(source_path, source) or { panic(err) }
-	res := os.exec([vexe, '-o', '-', source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-	// The interface extension and the struct method share the name `equal`. The
-	// generated C must keep them apart; assert that by building and running the
-	// program instead of by pinning one backend's mangling of either symbol.
-	assert res.output.contains('equal('), res.output
-	binary_path := os.join_path(tmp_dir, 'interface_extension_collision')
-	build :=
-		os.exec([vexe, '-o', binary_path, source_path])
+	binary_path := os.join_path(tmp_dir, 'interface_extension_collision' + $if windows { '.exe' } $else { '' })
+	build := cmdexec.run_in_merged_with_env(vexe, ['-keepc', '-o', binary_path, source_path],
+		os.getwd(), {
+			'VTMP': tmp_dir
+		})
 	assert build.exit_code == 0, build.output
+	// The interface extension and the struct method share the name `equal`. The
+	// generated C must keep them apart for the program to build and run.
+	generated := read_retained_c(tmp_dir)!
+	assert generated.contains('equal(')
 	run := os.exec([binary_path])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'true', run.output
 }
 
 fn test_skip_unused_keeps_json2_embedded_struct_decode_helpers() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_26928')
-	os.mkdir_all(tmp_dir) or { panic(err) }
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_26928_${os.getpid()}')
+	os.mkdir_all(tmp_dir)!
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
@@ -217,27 +213,25 @@ fn test_skip_unused_keeps_json2_embedded_struct_decode_helpers() {
 		'}',
 		'',
 		'fn main() {',
-		'\t_ := json2.decode[Req](\'{"name":"x"}\') or { panic(err) }',
+		'\tmissing := json2.decode[Req](\'{"name":"x"}\') or { panic(err) }',
+		'\tassert missing.name == "x"',
+		'\tassert missing.created_at == none',
+		'\tr := json2.decode[Req](\'{"name":"x","created_at":"2024-01-02T03:04:05.000Z"}\') or { panic(err) }',
+		"\tcreated := r.created_at or { panic('created_at was not decoded') }",
+		"\tprintln('\${r.name} \${created.year}')",
 		'}',
 	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	res := os.exec([vexe, '-w', '-o', '-', source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-	assert res.output.contains('json2__decode_struct_key_T_'), res.output
-	assert res.output.contains('json2__check_required_struct_fields_T_'), res.output
-	// The `?time.Time` payload of the embedded `Meta` is only reachable through
-	// comptime `$for field` codegen, so skip-unused used to prune it. Which helper
-	// carries that payload is a backend detail; decoding the value is not.
-	binary_path := os.join_path(tmp_dir, 'issue_26928')
-	os.write_file(source_path, source.replace('_ := json2.decode[Req](\'{"name":"x"}\') or { panic(err) }',
-		'r := json2.decode[Req](\'{"name":"x","created_at":"2024-01-02T03:04:05.000Z"}\') or { panic(err) }\n\tcreated := r.created_at or { panic(\'created_at was not decoded\') }\n\tprintln(\'\${r.name} \${created.year}\')')) or {
-		panic(err)
-	}
-	build :=
-		os.exec([vexe, '-w', '-o', binary_path, source_path])
+	os.write_file(source_path, source)!
+	binary_path := os.join_path(tmp_dir, 'issue_26928' + $if windows { '.exe' } $else { '' })
+	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary_path, source_path],
+		os.getwd(), {
+			'VTMP': tmp_dir
+		})
 	assert build.exit_code == 0, build.output
+	generated := read_retained_c(tmp_dir)!
+	assert generated.contains('json2__decode_struct_key_T_')
+	assert generated.contains('json2__check_required_struct_fields_T_')
+	// The embedded optional payload's decoder is reached through comptime `$for field`.
 	run := os.exec([binary_path])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'x 2024', run.output

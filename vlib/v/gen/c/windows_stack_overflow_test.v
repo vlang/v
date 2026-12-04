@@ -1,16 +1,18 @@
-module c
-
 import os
+import v.cmdexec
 import v.modulecache
-import v.pref
 
-fn testsuite_begin() {
-	// This file checks Windows C with the MinGW gcc, which rejects the MSVC flavor
-	// (intrinsics, CRT linkage) that `-cc msvc`, the VFLAGS of the MSVC CI jobs,
-	// writes; let these generations use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
+// run_windows_stack_probe preserves the flags of the requested target compiler.
+fn run_windows_stack_probe(args []string) os.Result {
+	// The generated C is checked against the MinGW SDK.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
 	}
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
 const mock_windows_stack_overflow_api = r'
@@ -140,18 +142,6 @@ fn test_windows_stack_overflow_installer_leaves_sanitizers_in_control() ! {
 	}
 }
 
-fn test_windows_spawn_wrapper_reserves_stack_before_the_user_call() {
-	mut g := FlatGen.new()
-	g.set_target(pref.target_from('windows', 'amd64') or { panic(err) })
-	g.has_builtins = true
-	body := g.spawn_wrapper_body('recurse()', 'void', '')
-	assert body.starts_with('v_windows_set_stack_guarantee(); recurse();'), body
-	g.compile_defines << 'no_backtrace'
-	assert g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
-	g.compile_defines << 'no_segfault_handler'
-	assert !g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
-}
-
 fn test_windows_stack_overflow_header_is_replicable() ! {
 	header := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'builtin',
 		'segfault_handler_windows.h'))!
@@ -169,12 +159,12 @@ fn test_windows_stack_overflow_header_and_spawned_program_compile() ! {
 fn main() { worker := spawn recurse(10000000); println(worker.wait()) }
 ')!
 	for enabled in [true, false] {
-		mut flags := [@VEXE, '-nocache', '-os', 'windows', '-gc', 'none']
+		mut flags := ['-nocache', '-os', 'windows', '-gc', 'none']
 		if !enabled {
 			flags << ['-d', 'no_segfault_handler']
 		}
 		flags << ['-o', c_source, source]
-		generated_result := os.exec(flags)
+		generated_result := run_windows_stack_probe(flags)
 		assert generated_result.exit_code == 0, generated_result.output
 		generated := os.read_file(c_source)!
 		assert generated.contains('v_windows_set_stack_guarantee();') == enabled

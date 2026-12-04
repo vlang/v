@@ -1,0 +1,100 @@
+name: Plan MemorySanitizer APT packages
+description: Resolve Ubuntu packages and identify compatible download caches
+inputs:
+  packages:
+    description: Space-separated list of packages to install
+    required: true
+  plan-valgrind:
+    description: Add Valgrind if this test shard selects its tests
+    required: false
+    default: 'false'
+  refresh-directory:
+    description: Directory reported by the early APT refresh step
+    required: false
+    default: ''
+  skip-service-scan:
+    description: Skip needrestart when the job launches fresh processes after installing packages
+    required: false
+    default: 'false'
+outputs:
+  key:
+    description: Exact cache key for the packages selected by APT
+    value: ${{ steps.plan.outputs.key }}
+  legacy-key:
+    description: Exact cache key used before the package profile was added
+    value: ${{ steps.plan.outputs.legacy-key }}
+  profile-prefix:
+    description: Cache prefix for the requested packages
+    value: ${{ steps.plan.outputs.profile-prefix }}
+  prefix:
+    description: Cache prefix for the Ubuntu release and runner architecture
+    value: ${{ steps.plan.outputs.prefix }}
+  packages:
+    description: Packages to install, including Valgrind when selected
+    value: ${{ format('{0} {1}', inputs.packages, steps.plan.outputs.valgrind-package) }}
+  needrestart-suspend:
+    description: Set when the install should skip the service scan
+    value: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve packages from the current APT lists
+      id: plan
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        PLAN_VALGRIND: ${{ inputs.plan-valgrind }}
+        APT_REFRESH_DIRECTORY: ${{ inputs.refresh-directory }}
+      run: |
+        set -euo pipefail
+        tool_pid=
+        if [ "$PLAN_VALGRIND" = true ]; then
+          directory=$(mktemp -d)
+          trap 'rm -rf -- "$directory"' EXIT
+          plan="$directory/units"
+          (
+            export GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_LIST_UNITS="$plan"
+            # A successful empty plan is the only case that can skip Valgrind.
+            VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
+              ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
+              && [ -f "$plan" ] && [ ! -s "$plan" ]
+          ) &
+          tool_pid=$!
+        fi
+        apt_status=0
+        # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
+        bash "$GITHUB_ACTION_PATH/refresh_lists.sh" "$APT_REFRESH_DIRECTORY" || apt_status=$?
+        valgrind_package=
+        if [ -n "$tool_pid" ] && ! wait "$tool_pid"; then
+          valgrind_package=valgrind
+        fi
+        [ "$apt_status" -eq 0 ] || exit "$apt_status"
+        echo "valgrind-package=$valgrind_package" >> "$GITHUB_OUTPUT"
+        PACKAGES="$PACKAGES $valgrind_package"
+        cache="$RUNNER_TEMP/msan-apt"
+        mkdir -p "$cache/archives"
+        # Key the cache on the filenames and SHA-256 hashes from the signed lists.
+        if LC_ALL=C apt-get -qq --no-install-recommends --print-uris -o Acquire::ForceHash=SHA256 \
+          -o "Dir::Cache::archives=$cache/archives" install $PACKAGES |
+          tee "$cache/plan" |
+          awk '
+            {
+              hash = $4
+              if (NF != 4 || $2 !~ /^[a-zA-Z0-9][a-zA-Z0-9_.+%~:-]*\.deb$/ ||
+                  sub(/^SHA256:/, "", hash) != 1 || length(hash) != 64 || hash !~ /^[0-9a-f]+$/) exit 1
+              print hash "  " $2
+            }
+          ' | LC_ALL=C sort -u > "$cache/manifest" && [ -s "$cache/manifest" ]; then
+          prefix="msan-apt-v1-ubuntu-24.04-$RUNNER_ARCH-"
+          manifest_key=$(sha256sum < "$cache/manifest")
+          # Prefer an earlier plan for the same requested packages when versions change.
+          package_key=$(printf '%s\n' $PACKAGES | LC_ALL=C sort -u | sha256sum)
+          profile_prefix="$prefix${package_key%% *}-"
+          {
+            echo "key=$profile_prefix${manifest_key%% *}"
+            echo "legacy-key=$prefix${manifest_key%% *}"
+            echo "profile-prefix=$profile_prefix"
+            echo "prefix=$prefix"
+          } >> "$GITHUB_OUTPUT"
+        fi

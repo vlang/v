@@ -927,6 +927,7 @@ mut:
 	show_test_stats                bool
 	show_test_summary              bool
 	show_test_file_results         bool
+	strip_batch_file_suffixes      bool
 	test_run_only                  []string
 	assert_expr_overrides          map[int]string
 	callback_target_overrides      map[int]string
@@ -989,8 +990,9 @@ mut:
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
 	program_recover_known          bool // the driver said whether the program calls `recover()`, see set_program_uses_recover
 	program_recover                bool
-	cur_fn_panic_owner             bool   // the current function declared the `_v_unwind_owner` of its frames
-	cur_panic_frame                string // frame of the deferred block being emitted, which `recover()` asks for
+	cur_fn_panic_owner             bool        // the current function declared the `_v_unwind_owner` of its frames
+	cur_panic_frame                string      // frame of the deferred block being emitted, which `recover()` asks for
+	panic_frame_numbers            map[int]int // deferred block -> number of its panic frame in the current function
 	interfaces                     map[u32][]string
 	const_vals                     map[string]flat.NodeId
 	const_modules                  map[string]string
@@ -1002,6 +1004,7 @@ mut:
 	cache_const_declarations       map[string]string
 	cache_decl_refs                map[string]bool
 	cache_decl_demand              bool
+	extern_decls_system_libc       i8 // c_directives_use_system_libc() in c_extern_forward_decls: 1 no, 2 yes
 	cache_pruned_fn_names          []string
 	cache_pruned_fn_modules        []string
 	cache_pruned_fn_refs           []string
@@ -1129,6 +1132,7 @@ mut:
 	global_linker_sections        map[string]string
 	global_cinit_names            map[string]bool
 	static_c_initializer          bool
+	spawn_coroutine               bool                            // the detached go being emitted can use the native scheduler
 	const_init_depth              int                             // >0 while a const initializer is inlined; see ident_is_local_binding
 	shared_type_names             map[string]SharedTypeInfo       // __shared__ wrapper name -> wrapped type metadata
 	shared_alias_pointer_cache    map[u32]map[string][]types.Type // source spelling -> file/module resolution results
@@ -2165,6 +2169,7 @@ pub fn FlatGen.new() FlatGen {
 		scope_defer_starts:                 []int{}
 		fn_defers:                          []flat.NodeId{}
 		fn_defer_counts:                    map[int]string{}
+		panic_frame_numbers:                map[int]int{}
 		assert_expr_overrides:              map[int]string{}
 		callback_target_overrides:          map[int]string{}
 		defer_capture_names:                []string{}
@@ -2465,6 +2470,13 @@ pub fn (mut g FlatGen) set_show_test_summary(enabled bool) {
 // set_show_test_file_results enables the per-test-file OK/FAIL lines of `v test`.
 pub fn (mut g FlatGen) set_show_test_file_results(enabled bool) {
 	g.show_test_file_results = enabled
+}
+
+// set_strip_batch_file_suffixes makes the strings of the program show the names that
+// the driver gives declarations of the files of a test batch (`Foo__batch_file_2`) as
+// they are spelled in the source (`Foo`).
+pub fn (mut g FlatGen) set_strip_batch_file_suffixes(enabled bool) {
+	g.strip_batch_file_suffixes = enabled
 }
 
 // set_test_run_only limits the generated test harness to matching test functions.
@@ -5155,6 +5167,7 @@ fn (mut g FlatGen) gen_vinit() {
 	// prefix: a parallel C build repeats that prefix per unit, and only the unit
 	// holding `_vinit` may define them.
 	g.gen_embed_blob_joined()
+	reflection_functions := if has_reflection { g.gen_reflection_functions_of_data() } else { 0 }
 	if g.is_shared {
 		g.writeln('void _vinit(int ___argc, voidptr ___argv) {')
 	} else {
@@ -5186,8 +5199,8 @@ fn (mut g FlatGen) gen_vinit() {
 		}
 	}
 	g.emit_remaining_runtime_inits(mut emitted_const, mut emitted_runtime)
-	if has_reflection {
-		g.gen_reflection_data()
+	for i in 0 .. reflection_functions {
+		g.writeln('\t{ extern void _v_reflection_data_${i}(void); _v_reflection_data_${i}(); }')
 	}
 	if needs_closure_init {
 		g.writeln('\t${g.cname('closure.closure_init')}();')
@@ -6096,7 +6109,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				}
 				g.global_types[qname] = ft
 				g.declare_global_raw_type(qname, f.typ)
-				g.global_modules[f.value] = cur_module
+				if g.tc.keeps_bare_global_of(cur_module, f.value) {
+					g.global_modules[f.value] = cur_module
+				}
 				g.global_modules[qname] = cur_module
 				g.global_files[qname] = cur_file
 				g.global_init_order << qname
@@ -6106,7 +6121,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 						g.global_inits[qname] = val_id
 					}
 				}
-				g.tc.file_scope.insert(f.value, ft)
+				if g.tc.keeps_bare_global_of(cur_module, f.value) {
+					g.tc.file_scope.insert(f.value, ft)
+				}
 				if qname != f.value {
 					g.tc.file_scope.insert(qname, ft)
 				}
@@ -6761,9 +6778,19 @@ pub fn cache_directive_flags(a &flat.FlatAst, vroot string, target pref.Target, 
 pub fn cache_project_flag_groups(a &flat.FlatAst, vroot string, target pref.Target, compile_values map[string]string, program_files map[string]bool) []cache_refresh.FlagGroup {
 	vlib := os.real_path(os.join_path(vroot, 'vlib')) + os.path_separator
 	mut result := []cache_refresh.FlagGroup{}
+	// Many groups come from the same few files; resolve each file once.
+	mut in_vlib := map[string]bool{}
 	for group in cache_directive_flag_groups(a, vroot, target, compile_values, map[int]bool{}) {
 		source := a.real_source_path(group.source)
-		if source !in program_files && os.real_path(source).starts_with(vlib) { continue }
+		if source in program_files {
+			// A program file is a project input even inside vlib.
+		} else if source_in_vlib := in_vlib[source] {
+			if source_in_vlib { continue }
+		} else {
+			source_in_vlib := os.real_path(source).starts_with(vlib)
+			in_vlib[source] = source_in_vlib
+			if source_in_vlib { continue }
+		}
 		result << cache_refresh.FlagGroup{ flags: group.flags, at_start: group.at_start, in_main: group.in_main }
 	}
 	return result
@@ -14887,6 +14914,12 @@ fn (g &FlatGen) sum_variant_for_actual_uncached(sum_name_id u32, actual &types.T
 	actual_clean := if actual is types.Alias { actual.base_type } else { actual }
 	variant = g.resolve_variant(sum_name_id, actual_clean.source_type_id())
 	if variant in variants { return variant }
+	// Prefer the V signature before comparing C types, which can erase mutability.
+	if actual is types.FnType {
+		if fn_variant := g.tc.sum_fn_alias_variant(types.SumType{ name_id: sum_name_id }, actual) {
+			return fn_variant
+		}
+	}
 	for candidate in variants {
 		candidate_type := g.tc.parse_type(candidate)
 		if g.sum_variant_accepts_actual(actual, candidate_type) { return candidate }
@@ -15712,16 +15745,20 @@ fn (g &FlatGen) sizeof_global_selector_base(name string) ?string {
 
 // optional_none_type supports optional none type handling for FlatGen.
 fn (mut g FlatGen) optional_none_type(id flat.NodeId) types.Type {
-	expected := optional_result_unalias_type(g.expected_expr_type)
-	if expected is types.OptionType || expected is types.ResultType {
-		return expected
-	}
+	// The node's own type is authoritative: a `none` inserted as a skipped
+	// optional call argument keeps the parameter's type even when the enclosing
+	// expression (for example `call(...) or { ... }`) expects a different
+	// optional/result wrapper. Fall back to the context only for untyped `none`s.
 	if int(id) >= 0 && int(id) < g.a.nodes.len {
 		node_ref := g.a.node(id)
 		node := g.a.nodes[int(id)]
 		if flat.source_type_shape(node.typ).has(.option_type) || flat.source_type_shape(node.typ).has(.result_type) {
 			return g.parse_node_type(node_ref)
 		}
+	}
+	expected := optional_result_unalias_type(g.expected_expr_type)
+	if expected is types.OptionType || expected is types.ResultType {
+		return expected
 	}
 	if typ := g.tc.expr_type(id) {
 		if typ is types.OptionType || typ is types.ResultType {
@@ -18014,7 +18051,8 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.write(g.local_cname(ident_value))
 			} else if is_local && g.local_name_shadows_c_function(ident_value) {
 				g.write(g.local_cname(ident_value))
-			} else if ident_value in g.global_modules {
+			} else if !is_local && ident_value in g.global_modules {
+				// A local of a module that does not own the global's name keeps its value.
 				mod := g.global_modules[ident_value]
 				if mod.len > 0 && mod != 'main' && mod != 'builtin' {
 					g.write(g.global_c_name('${mod}.${ident_value}'))
@@ -19536,6 +19574,13 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.write(')')
 			} else if g.gen_checked_integer_cast(id, target_type, cast_arg_id, cast_arg_type, ct) {
 				return
+			} else if semantic_target is types.Struct && g.tc.c_type(cast_arg_type) == ct {
+				// The value already has the target's C type (`Alias(value)` of a C struct).
+				// C only casts to scalar types: GCC and Clang accept a struct cast to its
+				// own type as an extension, MSVC rejects it (C2440).
+				g.write('(')
+				g.gen_cast_value_operand(cast_arg_id, target_type)
+				g.write(')')
 			} else {
 				g.write('(${ct})(')
 				g.gen_cast_value_operand(cast_arg_id, target_type)
@@ -20681,6 +20726,10 @@ fn (g &FlatGen) fixed_array_literal_index_type(base_id flat.NodeId, node flat.No
 }
 
 fn char_escape_codepoint(s string) ?int {
+	// The `\e` (ESC) escape is a GNU C extension; MSVC reads `'\e'` as `'e'`.
+	if s == '\\e' {
+		return 27
+	}
 	if s.starts_with('\\x') && s.len > 2 {
 		return parse_hex_codepoint(s[2..])
 	}
@@ -20831,6 +20880,14 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 	}
 	name_id := flat.source_type_existing_id(base.value) or { return false }
 	return name_id in g.tc.enum_names
+}
+
+// allows_coroutine_spawns keeps panic frames and scoped allocators on their owning
+// stack. Both are tracked per OS thread, while coroutines switch stacks on that thread.
+@[inline]
+fn (g &FlatGen) allows_coroutine_spawns() bool {
+	return !g.uses_recover && 'is_coroutine' in g.compile_defines
+		&& 'builtin_arena' !in g.compile_defines && 'prealloc' !in g.compile_defines
 }
 
 fn (mut g FlatGen) preamble() {
@@ -20999,6 +21056,14 @@ fn (mut g FlatGen) preamble() {
 		}
 	}
 	g.thread_signal_stack_runtime()
+	if g.allows_coroutine_spawns() {
+		g.writeln('bool __v_coroutine_active(void);')
+		g.writeln('bool __v_coroutine_try_spawn(__v_thread_start_fn start, void* arg);')
+		g.writeln('static inline __v_thread __v_coroutine_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
+		g.writeln('	if (!__v_coroutine_try_spawn(start, arg)) return __v_thread_spawn_detached(start, arg, cleanup);')
+		g.writeln('	return (__v_thread){0};')
+		g.writeln('}')
+	}
 	g.write_arch_macros()
 	g.panic_recovery_preamble()
 	g.writeln('')
@@ -21133,6 +21198,9 @@ fn (g &FlatGen) headerless_compiler_bootstrap() bool {
 }
 
 fn (g &FlatGen) c_directives_use_system_libc() bool {
+	if g.extern_decls_system_libc != 0 {
+		return g.extern_decls_system_libc == 2
+	}
 	// A freestanding target has no hosted libc to include, whatever the program's
 	// own `#include`s name. Those includes are the project's own headers -- a
 	// kernel compiling with `-nostdinc` against its own tree -- so treating any
@@ -21257,7 +21325,7 @@ fn (mut g FlatGen) system_libc_headers() {
 	}
 	// Solaris ships no sys/ptrace.h. Only user code declaring fn C.ptrace needs
 	// it, so the include is skipped there rather than failing the build.
-	g.writeln('#if !defined(__sun)')
+	g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
 	g.writeln('#include <sys/ptrace.h>')
 	g.writeln('#endif')
 	g.writeln('#if defined(__linux__) && defined(__GLIBC__)')
@@ -21534,7 +21602,12 @@ fn (mut g FlatGen) thread_signal_stack_runtime() {
 		return
 	}
 	g.emit_c_runtime_declarations(['v_thread_signal_stack_enter', 'v_thread_signal_stack_leave'])
-	g.writeln('#define __v_thread_signal_stack_enter(stack_top) v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE)')
+	if g.allows_coroutine_spawns() {
+		// A coroutine shares its native thread's signal stack.
+		g.writeln('#define __v_thread_signal_stack_enter(stack_top) (__v_coroutine_active() ? NULL : v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE))')
+	} else {
+		g.writeln('#define __v_thread_signal_stack_enter(stack_top) v_thread_signal_stack_enter(stack_top, V_THREAD_STACK_SIZE)')
+	}
 	g.writeln('#define __v_thread_signal_stack_leave(alt_stack) v_thread_signal_stack_leave(alt_stack)')
 }
 
@@ -26120,7 +26193,11 @@ fn (mut g FlatGen) emit_thread_local_decl_after_tinyc(decl string) {
 	g.writeln('#elif defined(__cplusplus)')
 	g.writeln('thread_local ${decl}')
 	g.writeln('#else')
-	g.writeln('_Thread_local ${decl}')
+	// OpenBSD's compilers emulate TLS: a cached module object refers to this variable
+	// as `__emutls_v.<name>`, which `-flto` does not connect to the definition, so it
+	// internalizes the variable and the link fails. `used` keeps it external.
+	keep := if g.target.os == 'openbsd' { '__attribute__((used)) ' } else { '' }
+	g.writeln('${keep}_Thread_local ${decl}')
 	g.writeln('#endif')
 }
 
@@ -27667,6 +27744,11 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 		return
 	}
 	mut is_static_const := g.is_const_expr(val_id) && !g.const_expr_needs_runtime_storage(expr_str)
+	// MSVC rejects a string's compound literal as a file-scope initializer, also when the
+	// value is not a plain literal (`$d('name', 'default')`).
+	if g.ccompiler == 'msvc' && unalias_type(v_type) is types.String {
+		is_static_const = false
+	}
 	// Aggregate constants that reference another aggregate constant cannot use the
 	// referenced C object as a file-scope initializer. Initialize them in _vinit,
 	// after their dependency has been constructed.

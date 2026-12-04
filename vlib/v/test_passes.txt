@@ -1003,7 +1003,7 @@ vlib/v/tests/builtin_strings_and_interpolation/strings_builder_shift_array_rever
 vlib/v/tests/builtin_strings_and_interpolation/strings_unicode_test.v
 vlib/v/tests/builtin_strings_and_interpolation/tag_autostr_allowrecurse_test.v
 vlib/v/tests/builtin_strings_and_interpolation/vargs_auto_str_method_and_println_test.v
-vlib/v/tests/c_const_u8_test.v
+vlib/v/tests/c_const_u8_test.c.v
 vlib/v/tests/c_shadowed_c_fn_call_test.v
 vlib/v/tests/c_struct_with_reserved_field_name_test.v
 vlib/v/tests/c_structs/cstruct_alias_test.v
@@ -1485,7 +1485,6 @@ vlib/v/tests/enums/enum_with_const_test.v
 vlib/v/tests/enums/fullname_enumval_as_arg_test.v
 vlib/v/tests/enums/map_with_enum_keys_test.v
 vlib/v/tests/enums/maps_with_enum_flag_keys_test.v
-vlib/v/tests/enums/short_enum_syntax_across_module_test.v
 vlib/v/tests/enums/vargs_with_enum_value_test.v
 vlib/v/tests/error_sentinel_test.v
 vlib/v/tests/error_void_test.v
@@ -2171,7 +2170,7 @@ vlib/v/tests/nested_map_of_fn_call_test.v
 vlib/v/tests/nested_map_test.v
 vlib/v/tests/nested_multiline_comments_test.v
 vlib/v/tests/nested_or_in_assign_decl_test.v
-vlib/v/tests/net_http_request_proxy_interpolation_test.v
+vlib/v/tests/net_http_external_types_test.v
 vlib/v/tests/old_generic_scanner_test.v
 vlib/v/tests/option_result_alias_fn_ret_test.v
 vlib/v/tests/option_struct_eq_test.v

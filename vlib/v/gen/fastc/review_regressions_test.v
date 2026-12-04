@@ -1,31 +1,52 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const fastc_review_root = os.join_path(os.vtmp_dir(),
+	'fastc_review_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_review_root) or {}
 }
 
-fn fastc_review_regression_matches_c(name string, source string, output string) {
+fn fastc_review_program(backend string) !string {
+	program := os.join_path(fastc_review_root, 'program_${backend}')
+	if os.is_executable(program) {
+		return program
+	}
+	os.mkdir_all(fastc_review_root)!
+	source := os.join_path(fastc_review_root, 'main.c.v')
+	if !os.is_file(source) {
+		os.write_file(source, fastc_review_source)!
+	}
+	pending := program + '_pending'
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o',
+		pending, fastc_review_root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	if build.exit_code != 0 {
+		return error('${backend}: ${build.output}')
+	}
+	os.mv(pending, program)!
+	return program
+}
+
+// Give each probe a fresh process, while sharing one build for each backend.
+fn check_fastc_review_case(name string, output string) {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_review_${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
 	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
-		assert build.exit_code == 0, '${backend}: ${build.output}'
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, '${backend}: ${run.output}'
-		assert run.output.trim_space() == output, '${backend}: ${run.output}'
+		program := fastc_review_program(backend) or { panic(err) }
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_REVIEW_CASE': name
+		})
+		assert run.exit_code == 0, '${backend}, ${name}: ${run.output}'
+		assert run.output.trim_space() == output, '${backend}, ${name}: ${run.output}'
 	}
 }
 
@@ -45,11 +66,13 @@ fn test_fastc_function_field_nil_assignment_requires_unsafe() {
 	}
 }
 
-fn test_fastc_negated_mutable_sum_pointer_variant_preserves_nil() {
-	fastc_review_regression_matches_c('pointer_sum', 'module main
+const fastc_review_source = 'module main
+
+fn C.getenv(&char) &char
+
 type Value = int | voidptr
 fn read(value Value) int { if value is int { return value }; return -1 }
-fn main() {
+fn check_pointer_sum() {
 	pointer := voidptr(unsafe { nil })
 	mut value := Value(pointer)
 	if value !is voidptr { return }
@@ -79,38 +102,26 @@ fn main() {
 	println(scalar & 3)
 	println(scalar << 1)
 }
-', 'true\n0\n0\n13\n12\nidentity\n10\n10\n20\n1\n18')
-}
 
-fn test_fastc_voidptr_alias_local_can_be_reset_to_nil() {
-	fastc_review_regression_matches_c('voidptr_alias', 'module main
 type Raw = voidptr
-fn main() {
+fn check_voidptr_alias() {
 	value := 7
 	mut pointer := Raw(voidptr(&value))
 	pointer = nil
 	println(isnil(pointer))
 	println(isnil(if true { pointer } else { pointer }))
 }
-', 'true\ntrue')
-}
 
-fn test_fastc_negated_mutable_sum_numeric_alias_reads_value() {
-	fastc_review_regression_matches_c('numeric_alias_sum', 'module main
 type Count = int
-type Value = Count | voidptr
-fn main() {
-	mut scalar := Value(Count(9))
+type NumericValue = Count | voidptr
+fn check_numeric_alias_sum() {
+	mut scalar := NumericValue(Count(9))
 	if scalar !is Count { return }
 	println(scalar + 1)
 	println(1 + scalar)
 	println((scalar + 1) * 2)
 }
-', '10\n10\n20')
-}
 
-fn test_fastc_fixed_array_struct_copies_match_c() {
-	fastc_review_regression_matches_c('fixed_array_struct_copy', 'module main
 const names = ["alpha", "beta"]!
 struct Record {
 	names [2]string
@@ -119,7 +130,7 @@ struct Record {
 struct Counter { mut: calls int }
 fn make_names(mut counter Counter) [2]string { counter.calls++; return ["gamma", "delta"]! }
 fn copy_record(record &Record) Record { return Record{names: record.names} }
-fn main() {
+fn check_fixed_array_struct_copy() {
 	original := Record{names: ["field", "array"]!}
 	copied := copy_record(&original)
 	parenthesized := Record{names: (original.names)}
@@ -134,18 +145,50 @@ fn main() {
 	println(returned.names[0])
 	println(counter.calls)
 }
-', 'field\narray\nalpha\ngamma\n1')
-}
 
-fn test_fastc_constant_dependencies_ignore_inactive_comptime_branches() {
-	fastc_review_regression_matches_c('conditional_constant', 'module main
 fn initial() int { return 3 }
 const a = $if windows { b } $else { initial() }
 const b = a + 1
-fn main() { println(b) }
-', '4')
+fn check_conditional_constant() { println(b) }
+
+fn check_tab_channel() {\n\tc := chan\tint{cap: 1}\n\tc <- 7\n\tvalue := <-c\n\tprintln(value)\n}
+
+fn main() {
+	// getenv returns a C string owned by the process environment.
+	selected := unsafe { C.getenv(c"FASTC_REVIEW_CASE") }
+	if selected == unsafe { nil } { panic("missing FastC review case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"pointer_sum" { check_pointer_sum() }
+		"voidptr_alias" { check_voidptr_alias() }
+		"numeric_alias_sum" { check_numeric_alias_sum() }
+		"fixed_array_struct_copy" { check_fixed_array_struct_copy() }
+		"conditional_constant" { check_conditional_constant() }
+		"tab_channel" { check_tab_channel() }
+		else { panic("unknown FastC review case") }
+	}
+}
+'
+
+fn test_fastc_negated_mutable_sum_pointer_variant_preserves_nil() {
+	check_fastc_review_case('pointer_sum', 'true\n0\n0\n13\n12\nidentity\n10\n10\n20\n1\n18')
+}
+
+fn test_fastc_voidptr_alias_local_can_be_reset_to_nil() {
+	check_fastc_review_case('voidptr_alias', 'true\ntrue')
+}
+
+fn test_fastc_negated_mutable_sum_numeric_alias_reads_value() {
+	check_fastc_review_case('numeric_alias_sum', '10\n10\n20')
+}
+
+fn test_fastc_fixed_array_struct_copies_match_c() {
+	check_fastc_review_case('fixed_array_struct_copy', 'field\narray\nalpha\ngamma\n1')
+}
+
+fn test_fastc_constant_dependencies_ignore_inactive_comptime_branches() {
+	check_fastc_review_case('conditional_constant', '4')
 }
 
 fn test_fastc_channel_runtime_import_accepts_tabs_after_chan() {
-	fastc_review_regression_matches_c('tab_channel', 'module main\nfn main() {\n\tc := chan\tint{cap: 1}\n\tc <- 7\n\tvalue := <-c\n\tprintln(value)\n}\n', '7')
+	check_fastc_review_case('tab_channel', '7')
 }

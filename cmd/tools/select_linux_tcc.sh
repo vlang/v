@@ -167,11 +167,23 @@ origin_branch_sha() {
 	printf '%s\n' "$refs"
 }
 
-clone_branch() {
+clone_branch() (
 	local branch="$1"
-	rm -rf "$tcc_dir"
-	run_git clone --filter=blob:none --quiet --branch "$branch" "$tcc_repo" "$tcc_dir"
-}
+	local clone_options=(--filter=blob:none)
+	if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$branch" = "$expected_branch" ]; then
+		# CI normally needs only the current bundle. Keep the partial clone filter
+		# so a later fetch of the history can omit the older bundles' blobs.
+		clone_options+=(--depth=1)
+	fi
+	local staged
+	staged=$(mktemp -d "${tcc_dir}.XXXXXX") || return
+	trap 'rm -rf -- "$staged"' EXIT
+	# Limit the initial transfer to this platform's history. Retain the usual refspec for later fetches.
+	run_git clone "${clone_options[@]}" --quiet --single-branch --branch "$branch" "$tcc_repo" "$staged" &&
+		run_git -C "$staged" config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' &&
+		rm -rf -- "$tcc_dir" &&
+		mv -- "$staged" "$tcc_dir"
+)
 
 use_system_compiler_or_fail() {
 	local failed_branch="$1"
@@ -244,6 +256,11 @@ select_compatible_history() {
 	local compatible_sha
 	echo "TCC ${expected_branch}@${remote_head_sha} is not host-compatible:" >&2
 	sed 's/^/  /' "$probe_log" >&2
+	if [ "$(run_git -C "$tcc_dir" rev-parse --is-shallow-repository)" = true ]; then
+		# A partial clone inherits its filter. Older Git rejects an explicit
+		# filter here if the existing shallow clone was created without one.
+		run_git -C "$tcc_dir" fetch --quiet --unshallow origin "$remote_head_sha" || return
+	fi
 	if compatible_sha="$(find_compatible_ancestor "$remote_head_sha" "$remote_head_sha")"; then
 		run_git -C "$tcc_dir" checkout --detach --quiet "$compatible_sha"
 		write_marker "$remote_head_sha" "$compatible_sha"
@@ -332,12 +349,19 @@ keep_unchanged_bundle() {
 }
 
 fresh_bundle() {
-	if ! remote_has_branch "$expected_branch"; then
+	local clone_log="$probe_dir/clone.log"
+	if clone_branch "$expected_branch" 2> "$clone_log"; then
+		cat "$clone_log" >&2
+	else
+		local clone_status=$?
+		if remote_has_branch "$expected_branch"; then
+			cat "$clone_log" >&2
+			return "$clone_status"
+		fi
 		echo "Pre-built TCC not available for ${expected_branch} at ${tcc_repo}." >&2
 		use_system_compiler_or_fail "$expected_branch" 'unavailable'
 		return
 	fi
-	clone_branch "$expected_branch"
 	local head_sha
 	head_sha="$(run_git -C "$tcc_dir" rev-parse HEAD)"
 	if probe_bundle; then

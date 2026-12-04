@@ -2,6 +2,12 @@ module scrypt
 
 import crypto.pbkdf2
 import crypto.sha256
+import encoding.binary
+
+// words_of returns the little endian words that `bytes` consists of.
+fn words_of(bytes []u8) []u32 {
+	return []u32{len: bytes.len / 4, init: binary.little_endian_u32_at(bytes, index * 4)}
+}
 
 fn test_salsa20_8() {
 	// The input_block and output_block values are taken from
@@ -30,11 +36,22 @@ fn test_salsa20_8() {
            0x24,  0xad, 0x67, 0x3d,   0xc7, 0x61, 0x8f, 0x81]
 	// vfmt on
 
-	salsa20_8(mut input_block)
+	// The state is XORed with the input, so a zero state leaves the input as it is.
+	mut state := [16]u32{}
+	mut output := []u32{len: 16}
+	salsa20_8_xor(mut state, words_of(input_block), 0, mut output, 0)
 
-	for i in 0 .. 64 {
-		assert input_block[i] == output_block[i], 'assertion failed for i: ${i}'
+	expected := words_of(output_block)
+	for i in 0 .. 16 {
+		assert output[i] == expected[i], 'assertion failed for i: ${i}'
+		assert state[i] == expected[i], 'assertion failed for i: ${i}'
 	}
+
+	// The words before and after the block are left alone.
+	mut padded := []u32{len: 20, init: 7}
+	state = [16]u32{}
+	salsa20_8_xor(mut state, [u32(1), 2, ...words_of(input_block)], 2, mut padded, 2)
+	assert padded == [u32(7), 7, ...expected, 7, 7]
 }
 
 fn test_block_mix() {
@@ -84,15 +101,14 @@ fn test_block_mix() {
            0x84,  0x2c, 0xb9, 0xf1,   0x4e, 0xef, 0xe4, 0x25]
 	// vfmt on
 
-	// an array capable of holding r * 128 bytes used during
-	// the block_mix operation.
-	mut temp_block := []u8{len: 128, cap: 128}
+	mut output := []u32{len: 32}
 
 	// for this test, r = 1
-	block_mix(mut input_block, mut temp_block, 1)
+	block_mix(words_of(input_block), mut output, 1)
 
-	for i in 0 .. 128 {
-		assert input_block[i] == output_block[i], 'assertion failed for i: ${i}'
+	expected := words_of(output_block)
+	for i in 0 .. 32 {
+		assert output[i] == expected[i], 'assertion failed for i: ${i}'
 	}
 }
 
@@ -139,16 +155,15 @@ fn test_smix() {
            0x73,  0xe8, 0xf9, 0xd2,   0x53, 0x9a, 0x4b, 0x8e]
 	// vfmt on
 
-	r := u32(1)
+	r := 1
 	n := u64(16)
 
-	// len and cap are 128 * r * n = 2048
-	mut v_block := []u8{len: 2048, cap: 2048}
+	// 32 * r * n words, and 32 * r words for each of the two blocks
+	mut v_block := []u32{len: 512}
+	mut x_block := []u32{len: 32}
+	mut y_block := []u32{len: 32}
 
-	// len and cap are 256 * r = 246
-	mut temp_block := []u8{len: 256, cap: 256}
-
-	smix(mut input_block, r, n, mut v_block, mut temp_block)
+	smix(mut input_block, r, n, mut v_block, mut x_block, mut y_block)
 
 	for i in 0 .. 128 {
 		assert input_block[i] == output_block[i], 'assertion failed for i: ${i}'

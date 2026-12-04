@@ -7872,6 +7872,16 @@ fn (mut g FlatGen) emit_struct(name string) {
 			g.tc.cur_module = old_module
 			return
 		}
+		// Emit the same callback typedef that write_struct_field will use in this module.
+		for field in fields {
+			field_type := cgen_unalias_type(field.typ)
+			if field_type is types.FnType {
+				encoded := g.struct_field_c_abi_fn_ptr_type(name_id, field.name) or {
+					g.sum_slot_aware_field_type(field_type) or { g.tc.c_type(field_type) }
+				}
+				g.ensure_fn_ptr_typedef_by_name(g.resolve_fn_ptr_type(encoded))
+			}
+		}
 		mut align := StructDeclAlignment{}
 		mut has_align := false
 		if decl_align := g.struct_decl_alignment_for_name(name_id) {
