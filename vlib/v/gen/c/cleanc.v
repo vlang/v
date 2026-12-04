@@ -7005,6 +7005,9 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'v/driver/native_object_cache.c.v' {
 			return normalized_c_include_arg_path(include_arg) == root + '/vlib/v/driver/native_object_cache.h'
 		}
+		'os/os_structs_utsname_default.c.v' {
+			return include_arg in ['<sys/utsname.h>', '<utime.h>']
+		}
 		'v/cmdexec/cmdexec_pipe.c.v' {
 			return include_arg == '<windows.h>'
 				|| (g.target.os in ['macos', 'linux', 'android', 'termux', 'freebsd', 'openbsd',
