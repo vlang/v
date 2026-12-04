@@ -6900,7 +6900,89 @@ pub fn veb_template_source_paths(source_file string, vroot string) []string {
 		}
 		pos++
 	}
+	// Expand `@include` partials so changing only a partial invalidates the
+	// cache even when the caller scans V sources that the parser never saw.
+	// The parser records the same set in `veb_template_paths`; this keeps the
+	// raw-source fallback consistent with it.
+	mut seen := map[string]bool{}
+	for p in paths {
+		seen[os.real_path(p)] = true
+	}
+	mut i := 0
+	for i < paths.len {
+		for dep in veb_template_partial_paths(paths[i], seen) {
+			if dep !in paths {
+				paths << dep
+			}
+		}
+		i++
+	}
 	return paths
+}
+
+fn veb_template_partial_paths(template_file string, mut seen map[string]bool) []string {
+	content := os.read_file(template_file) or { return [] }
+	mut out := []string{}
+	dir := os.dir(os.real_path(template_file))
+	for line in content.split_into_lines() {
+		pos := line.index('@include ') or { continue }
+		mut q := pos + '@include '.len
+		for q < line.len && line[q].is_space() {
+			q++
+		}
+		if q >= line.len || (line[q] != `'` && line[q] != `"`) {
+			continue
+		}
+		quote := line[q]
+		mut e := q + 1
+		for e < line.len && line[e] != quote {
+			e++
+		}
+		if e >= line.len {
+			continue
+		}
+		mut name := line[q + 1..e]
+		mut ext := os.file_ext(name)
+		if ext == '' {
+			ext = '.html'
+		}
+		name = name.replace(ext, '')
+		mut cand := os.join_path_single(dir, '${name}${ext}')
+		if !os.is_file(cand) {
+			if root := veb_templates_root(dir) {
+				root_cand := os.join_path_single(root, '${name}${ext}')
+				if os.is_file(root_cand) {
+					cand = root_cand
+				} else {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		real := os.real_path(cand)
+		if real in seen {
+			continue
+		}
+		seen[real] = true
+		out << real
+	}
+	return out
+}
+
+fn veb_templates_root(start_dir string) ?string {
+	mut d := start_dir
+	for d.len > 0 {
+		if os.base(d) == 'templates' {
+			return d
+		}
+		parent := os.dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
+	return none
 }
 
 fn cached_resolve_veb_template_source_path(path string, vroot string, source_file string) ?string {
