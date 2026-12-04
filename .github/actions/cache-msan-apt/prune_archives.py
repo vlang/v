@@ -27,6 +27,7 @@ class FetchResult(Enum):
 
 MIRROR_HTTP_FAILURE = re.compile(r"^e: failed to fetch \S+[ \t]+(?:404|408|429|500|502|503|504)(?:[ \t]|$)", re.M)
 MIN_SLOW_SAMPLE_SECONDS = 12
+SLOW_SAMPLE_INTERVAL_SECONDS = 3
 SLOW_ARCHIVE_RATE = 128 * 1024
 MIN_SLOW_REMAINING_SECONDS = 10
 
@@ -60,13 +61,19 @@ def run_archive_download(command, options, should_switch):
     if should_switch is None:
         return subprocess.run(command, **options)
     with subprocess.Popen(command, **options) as process:
-        try:
-            _, stderr = process.communicate(timeout=MIN_SLOW_SAMPLE_SECONDS)
-        except subprocess.TimeoutExpired:
-            if should_switch():
-                # Ask GNU timeout to expire now, using its normal process-group cleanup.
-                process.send_signal(signal.SIGALRM)
-            _, stderr = process.communicate()
+        delay = MIN_SLOW_SAMPLE_SECONDS
+        while True:
+            try:
+                _, stderr = process.communicate(timeout=delay)
+                break
+            except subprocess.TimeoutExpired:
+                if should_switch():
+                    # Ask GNU timeout to expire now, using its normal process-group cleanup.
+                    process.send_signal(signal.SIGALRM)
+                    _, stderr = process.communicate()
+                    break
+                # Another archive may finish after the first check.
+                delay = SLOW_SAMPLE_INTERVAL_SECONDS
     return subprocess.CompletedProcess(command, process.returncode, stderr=stderr)
 
 

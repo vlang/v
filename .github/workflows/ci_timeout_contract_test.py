@@ -1559,6 +1559,7 @@ def check_msan_apt_early_mirror_switch():
         downloader.write_text("""#!/bin/bash
 set -eu
 if [[ "${@: -3:1}" == */complete.deb ]]; then
+    sleep "$OTHER_DELAY"
     printf complete > "${@: -2:1}"
     exit 0
 fi
@@ -1571,12 +1572,13 @@ head -c "$PACKAGE_BYTES" /dev/zero > "${@: -2:1}"
         apt.mkdir()
         (apt / "sources.list").write_text("deb mirror+file:/etc/apt/apt-mirrors.txt noble main\n")
         regional = "http://us-east-1.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\n"
-        for case, size, received, alternate, other_archive, should_switch in (
-            ("slow", 1024 * 1024, 4096, True, "", True),
-            ("last-parallel-archive", 1024 * 1024, 4096, True, "complete.deb", True),
-            ("both-parallel-archives", 1024 * 1024, 4096, True, "other.deb", False),
-            ("no-alternate", 1024 * 1024, 4096, False, "", False),
-            ("nearly-complete", 4096, 4095, True, "", False),
+        for case, size, received, alternate, other_archive, other_delay, should_switch in (
+            ("slow", 1024 * 1024, 4096, True, "", "0", True),
+            ("last-parallel-archive", 1024 * 1024, 4096, True, "complete.deb", "0", True),
+            ("late-last-parallel-archive", 1024 * 1024, 4096, True, "complete.deb", "1", True),
+            ("both-parallel-archives", 1024 * 1024, 4096, True, "other.deb", "0", False),
+            ("no-alternate", 1024 * 1024, 4096, False, "", "0", False),
+            ("nearly-complete", 4096, 4095, True, "", "0", False),
         ):
             cache = root / case
             archives = cache / "archives"
@@ -1594,8 +1596,9 @@ head -c "$PACKAGE_BYTES" /dev/zero > "${@: -2:1}"
             (apt / "apt-mirrors.txt").write_text(mirrors)
             missing = set(packages)
             with patch.dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
-                            V_CI_APT_ROOT=str(apt), PREFIX_BYTES=str(received), PACKAGE_BYTES=str(size)), \
-                    patch.dict(prefetch.__globals__, MIN_SLOW_SAMPLE_SECONDS=0.5):
+                            V_CI_APT_ROOT=str(apt), PREFIX_BYTES=str(received), PACKAGE_BYTES=str(size),
+                            OTHER_DELAY=other_delay), \
+                    patch.dict(prefetch.__globals__, MIN_SLOW_SAMPLE_SECONDS=0.5, SLOW_SAMPLE_INTERVAL_SECONDS=0.25):
                 require(prefetch(cache, expected, missing) == should_switch,
                         f"choose early APT mirror failover only for a slow transfer with an alternate ({case})")
             require((apt / "apt-mirrors.txt").read_text() == mirrors, "probing cannot change the mirror order")
