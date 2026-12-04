@@ -129,11 +129,14 @@ project boundaries such as `.git`, `.hg`, `.svn`, and `.v.mod.stop`.
 
 ### Pinning a project
 
-Create the pin from the running compiler:
+Write the wanted version token into `.vvmrc`:
 
 ```sh
-v --version > .vvmrc
+printf '0.4.12\n' > .vvmrc
 ```
+
+Do not redirect `v --version`: it prints a banner such as `V 0.5.2 cb5b23e`,
+which the launcher would treat as an unknown version.
 
 The file holds a single version line (`0.4.12`; `v0.4.12` is also accepted).
 Keep it to that one line, with no comments, so that `vlang/setup-v` can read
@@ -141,16 +144,21 @@ the same file. The pin applies to the folder that holds `.vvmrc` and all of
 its subfolders, for every `v` command. Outside that scope the default V is
 used. The search stops at `.git`, `.hg`, `.svn`, and `.v.mod.stop`.
 
-When the pinned version is missing, `v` asks on a terminal and fails in CI.
+When the pinned version is missing, `v` prints a warning naming the `.vvmrc`
+path and the requested version, then continues with the current compiler.
 Set `V_SKIP_VVMRC=1` to bypass the pin.
 
 ### Installing and switching versions
 
-Versions are resolved with `v --version` and `v --version <version>`.
-Installed compilers are looked up on `PATH` and under `VVM_HOME`
-(default `~/.vvm`); accepted values are releases, `weekly.*` tags and commits.
-`VVM_HOME` and `VVM_DIR` are both honoured. Remove an installed version by
-deleting its directory under `VVM_HOME`.
+`v --version` prints the current compiler banner and returns; it does not
+install or select another compiler, and extra arguments are ignored. To use
+a pinned version, place a matching compiler where the lookup finds it: an
+executable named `<version>` or `v<version>` on `PATH`, `v<version>` under
+`/usr/local/bin`, `<version>/bin/v` under `/usr/lib/v`, or
+`<version>/bin/v` (`versions/<version>/bin/v`) under the directory named by
+`VVM_HOME` or `VVM_DIR`. Those variables are only consulted when explicitly
+set; no `~/.vvm` default is applied. Remove an installed version by deleting
+its directory.
 
 ### GitHub Actions
 
@@ -162,9 +170,8 @@ deleting its directory under `VVM_HOME`.
     version-file: .vvmrc
 ```
 
-setup-v uses the prebuilt release for the runner's OS and architecture when
-one exists, and verifies pinned SHA-256s (0.5.1 and 0.5.2 today). Otherwise
-it builds from source.
+setup-v reads the same pin file, fetches the requested revision, and builds
+it from source when no matching executable is present.
 
 ### Docker
 
