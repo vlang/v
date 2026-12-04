@@ -343,7 +343,7 @@ fn main() {
     _ = signed_wide("abc", 1)
     _ = unsigned_wide("abc", 1)
 }
-')
+')!
 	assert generated.contains('return string__at_i128(s, i);'), generated
 	assert generated.contains('return string__at_u128(s, i);'), generated
 }
@@ -394,3 +394,20 @@ fn mentions_128bit_type(text string) bool {
 	return false
 }
 
+fn string_bounds_c(source string) !string {
+	root := os.join_path(os.vtmp_dir(), 'string_bounds_codegen_wide_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	path := os.join_path(root, 'input.v')
+	c_path := os.join_path(root, 'output.c')
+	os.write_file(path, source)!
+	// V1-hosted unit tests get a shared V3 compiler from their runner.
+	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
+	mut args := if shared_v3 != '' { [shared_v3] } else { [@VEXE] }
+	args << ['-gc', 'none', '-o', c_path, path]
+	compiled := os.exec(args)
+	assert compiled.exit_code == 0, compiled.output
+	return os.read_file(c_path)!
+}
