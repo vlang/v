@@ -186,39 +186,75 @@ fn main() {
 }
 '
 
-fn test_nocache_disables_default_module_and_executable_caching() {
-	$if !linux && !macos {
+fn test_default_cache_reuses_modules_and_honors_opt_outs() {
+	$if windows {
 		return
 	}
 	root := new_project('module_cache_default_opt_out')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
+	mut saved := pin_module_cache(os.join_path(root, 'cache'))
+	saved << save_env('CFLAGS')
+	os.unsetenv('CFLAGS')
 	defer {
-		for env in saved {
-			env.restore()
-		}
+		for env in saved { env.restore() }
 		os.rmdir_all(root) or {}
 	}
 	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, program_with_imports)!
-	for i, flags in [([]string{}), ['-cc', 'cc'], ['-cc', 'tcc']] {
-		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
+	mut flag_sets := [([]string{})]
+	$if linux || macos {
+		flag_sets << [['-cc', 'cc'], ['-cc', 'tcc']]
+	}
+	for i, flags in flag_sets {
+		cache_name := if i == 0 { 'cache' } else { 'cache${i}' }
+		os.setenv('V3CACHE', os.join_path(root, cache_name), true)
+		os.write_file(main_file, program_with_imports)!
 		cold := build(root, flags, main_file, 'cold')
-		assert cold.contains('C module plan'), cold
 		assert run_built(root, 'cold') == '42'
-		warm := build(root, flags, main_file, 'warm')
-		assert warm.contains('cc (cached)') || warm.contains('V3 program executable not cached: native headers require C compiler processing'), warm
-		assert run_built(root, 'warm') == '42'
-		for option in ['-nocache', '--no-cache'] {
-			mut disabled_flags := flags.clone()
-			disabled_flags << option
-			disabled := build(root, disabled_flags, main_file, 'disabled')
-			assert parsed_source_files(disabled) > 1, disabled
-			assert !disabled.contains('C module plan'), disabled
-			assert !disabled.contains('cc (cached)'), disabled
-			assert !disabled.contains('Caching module '), disabled
-			assert run_built(root, 'disabled') == '42'
+		uses_bundled_tcc := i == 0 && cold.contains('  tcc ') && cold.contains('C module plan')
+		if uses_bundled_tcc {
+			assert parsed_source_files(cold) > 1, cold
+			assert_ambient_c_flags_bypass_module_cache(root, main_file)
+		}
+		$if linux || macos {
+			assert cold.contains('C module plan'), cold
+			assert_cli_cache_opt_outs(root, flags, main_file)
+		}
+		if uses_bundled_tcc {
+			os.write_file(main_file, program_with_another_function)!
+			warm := build(root, flags, main_file, 'changed')
+			assert_reused_modules(warm)
+			assert warm.contains('  tcc '), warm
+			assert run_built(root, 'changed') == '84'
 		}
 	}
+}
+
+fn assert_cli_cache_opt_outs(root string, flags []string, main_file string) {
+	warm := build(root, flags, main_file, 'warm')
+	assert warm.contains('cc (cached)') || warm.contains('V3 program executable not cached: native headers require C compiler processing'), warm
+	assert run_built(root, 'warm') == '42'
+	for option in ['-nocache', '--no-cache'] {
+		mut disabled_flags := flags.clone()
+		disabled_flags << option
+		disabled := build(root, disabled_flags, main_file, 'disabled')
+		assert parsed_source_files(disabled) > 1, disabled
+		assert !disabled.contains('C module plan'), disabled
+		assert !disabled.contains('cc (cached)'), disabled
+		assert !disabled.contains('Caching module '), disabled
+		assert run_built(root, 'disabled') == '42'
+	}
+}
+
+// Ambient C toolchain flags are outside the cached module object key.
+fn assert_ambient_c_flags_bypass_module_cache(root string, main_file string) {
+	published := module_objects(root)
+	assert published.len > 0
+	os.setenv('CFLAGS', '-DV_MODULE_CACHE_REUSE_TEST=1', true)
+	defer { os.unsetenv('CFLAGS') }
+	flagged := build(root, []string{}, main_file, 'flagged')
+	assert !flagged.contains('C module plan'), flagged
+	assert parsed_source_files(flagged) > 1, flagged
+	assert run_built(root, 'flagged') == '42'
+	assert module_objects(root) == published
 }
 
 fn test_default_cache_keeps_the_closure_runtime_when_module_bodies_are_not_parsed() {
@@ -634,36 +670,6 @@ fn main() {
 	}
 }
 
-fn test_default_cache_reuses_the_modules_built_by_the_bundled_tcc() {
-	$if windows {
-		return
-	}
-	root := new_project('module_cache_reuse_tcc')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, program_with_imports) or { panic(err) }
-	cold := build(root, []string{}, main_file, 'first')
-	if !cold.contains('  tcc ') || !cold.contains('C module plan') {
-		// The bundled TinyCC is not the default compiler of this host, or is not
-		// available, so this build does not exercise the TinyCC cache.
-		return
-	}
-	assert parsed_source_files(cold) > 1, cold
-	assert run_built(root, 'first') == '42'
-
-	os.write_file(main_file, program_with_another_function) or { panic(err) }
-	warm := build(root, []string{}, main_file, 'second')
-	assert_reused_modules(warm)
-	assert warm.contains('  tcc '), warm
-	assert run_built(root, 'second') == '84'
-}
-
 // A program that only prints literals needs a fraction of `builtin`, and a build
 // that publishes `builtin` from it must still check and compile all of it: the
 // interface and the object serve the next program, which uses much more.
@@ -963,41 +969,6 @@ fn main() {
 	warm := build(root, ['-cc', 'cc'], main_file, 'second')
 	assert_reused_modules(warm)
 	assert run_built(root, 'second') == '2\nrecovered: too big\n0\nafter'
-}
-
-// `CFLAGS` and `LDFLAGS` reach every C compilation of a build, and the key of a
-// cached module object does not cover them. A build that has them therefore stays
-// out of the module cache, with default caching too: it neither links an object that
-// was compiled without those flags nor publishes one that was compiled with them.
-fn test_ambient_c_flags_keep_a_default_cache_build_out_of_the_module_cache() {
-	$if windows {
-		return
-	}
-	root := new_project('module_cache_reuse_cflags')
-	mut saved := pin_module_cache(os.join_path(root, 'cache'))
-	saved << save_env('CFLAGS')
-	os.unsetenv('CFLAGS')
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, program_with_imports) or { panic(err) }
-	cached := build(root, []string{}, main_file, 'cached')
-	if !cached.contains('  tcc ') || !cached.contains('C module plan') {
-		return
-	}
-	published := module_objects(root)
-	assert published.len > 0
-
-	os.setenv('CFLAGS', '-DV_MODULE_CACHE_REUSE_TEST=1', true)
-	flagged := build(root, []string{}, main_file, 'flagged')
-	assert !flagged.contains('C module plan'), flagged
-	assert parsed_source_files(flagged) > 1, flagged
-	assert run_built(root, 'flagged') == '42'
-	assert module_objects(root) == published
 }
 
 fn test_cached_enum_strings_and_lifecycle_functions_survive_warm_rebuilds() {
