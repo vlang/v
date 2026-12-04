@@ -381,31 +381,36 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, e
     candidates = msan_baseline_candidates(artifacts, after, run_id, ancestor, expand_history)
     # The newest candidate usually passes. Only look up several runs after a miss.
     batch_size = 1
-    cancel = Event()
+    cancellations = []
     with ThreadPoolExecutor(max_workers=2 * MSAN_BASELINE_BATCH_SIZE) as pool:
         try:
             while batch := list(islice(candidates, batch_size)):
                 batch_size = MSAN_BASELINE_BATCH_SIZE
-                lookups = [
-                    (candidate_id, sha, known_ancestor,
-                     pool.submit(api.get, f"actions/runs/{candidate_id}", cancel=cancel),
-                     pool.submit(msan_shards_passed, api, candidate_id, sha, cancel=cancel))
-                    for candidate_id, sha, known_ancestor in batch
-                ]
-                for candidate_id, sha, known_ancestor, details, shards in lookups:
+                lookups = []
+                for candidate_id, sha, known_ancestor in batch:
+                    cancel = Event()
+                    cancellations.append(cancel)
+                    details = pool.submit(api.get, f"actions/runs/{candidate_id}", cancel=cancel)
+                    shards = pool.submit(msan_shards_passed, api, candidate_id, sha, cancel=cancel)
+                    lookups.append((candidate_id, sha, known_ancestor, details, shards, cancel))
+                for candidate_id, sha, known_ancestor, details, shards, cancel in lookups:
                     run = details.result()
-                    if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
+                    if not (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
                             and run.get("head_branch") == "master" and run.get("head_sha") == sha
                             and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
-                                    for key in ("repository", "head_repository"))
-                            and shards.result()):
-                        if not known_ancestor and not (expand_history() and ancestor(sha, after)):
-                            continue
-                        print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
-                        return sha
+                                    for key in ("repository", "head_repository"))):
+                        cancel.set()
+                        continue
+                    if not shards.result():
+                        continue
+                    if not known_ancestor and not (expand_history() and ancestor(sha, after)):
+                        continue
+                    print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
+                    return sha
         finally:
             # Let pending lookups stop retrying or fetching pages before the pool joins its workers.
-            cancel.set()
+            for cancel in cancellations:
+                cancel.set()
     return None
 
 

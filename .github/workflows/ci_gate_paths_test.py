@@ -700,6 +700,41 @@ exit "$SELECTOR_STATUS"
                 api.get("actions/runs/7", cancel=Event())
             self.assertEqual(request.call_count, 3)
 
+    def test_memory_sanitizer_stops_checking_jobs_for_rejected_runs(self):
+        artifacts = [
+            {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+             "workflow_run": {"id": number, "head_branch": "master", "head_sha": f"{number:040x}"}}
+            for number in (10, 9)
+        ]
+        rejected_jobs_started = Event()
+        rejected_jobs_cancelled = Event()
+        repository = {"full_name": "vlang/v"}
+
+        def get(path, *, cancel=None):
+            _, _, number, *suffix = path.split("/")
+            number = int(number)
+            sha = f"{number:040x}"
+            if suffix:
+                if number == 10:
+                    rejected_jobs_started.set()
+                    if cancel.wait(2):
+                        rejected_jobs_cancelled.set()
+                        raise CancelledError()
+                    return {"jobs": []}
+                self.assertTrue(rejected_jobs_cancelled.wait(2))
+                return {"jobs": self.successful_msan_jobs(sha)}
+            if number == 10:
+                self.assertTrue(rejected_jobs_started.wait(2))
+            return {"path": str(gate.LANE_WORKFLOWS["portability"]),
+                    "event": "workflow_dispatch" if number == 10 else "push",
+                    "head_branch": "master", "head_sha": sha,
+                    "repository": repository, "head_repository": repository}
+
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        with patch.object(api, "get", side_effect=get):
+            self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda *_: True, artifacts),
+                             f"{9:040x}")
+
     def test_memory_sanitizer_retries_an_unavailable_artifact_prefetch(self):
         listing = f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"
         with tempfile.TemporaryDirectory() as directory:
