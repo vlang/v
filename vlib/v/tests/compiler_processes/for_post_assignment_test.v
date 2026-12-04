@@ -13,28 +13,76 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 		calls << '\t${name}.exercise()'
 		calls << '\tprintln("${name} ok")'
 	}
+	value_jumps, value_output := value_jump_cases()
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
 	assignment_output := assignments.map('${it} ok').join('\n') + '\n'
 	for autofree in [false, true] {
+		declarations := if autofree { value_jump_declarations } else { '' }
+		loops := if autofree { value_jumps } else { '' }
+		os.write_file(source, 'module main\n${imports.join('\n')}\n${declarations}\nfn main() {\n${calls.join('\n')}\n${loops}}\n')!
+		exit_output := if autofree {
+			'body_0\ndrop 10\nbody_1\ndrop 11\nafter break\ndrop 90\n' +
+				'body_0\ndrop 20\nbody_1\ndrop 21\ndrop 91\n' +
+				'body_0\ndrop 30\nbody_1\ndrop 31\ndrop 92\npropagated\n'
+		} else {
+			'body_0\nbody_1\nafter break\nbody_0\nbody_1\nbody_0\nbody_1\npropagated\n'
+		}
+		jump_output := if autofree { value_output } else { '' }
+		expected := exit_output.repeat(exits.len) + assignment_output + jump_output
 		for serial in [false, true] {
 			mut args := ['-gc', 'none', '-cc', @CCOMPILER]
-			if autofree { args << '-autofree' }
+			if autofree { args << ['-autofree', '-nocache'] }
 			if serial { args << '-no-parallel' }
 			args << ['run', source]
 			result := cmdexec.run(@VEXE, args)
 			mode := 'autofree=${autofree}, serial=${serial}'
 			assert result.exit_code == 0, '${mode}: ${result.output}'
-			exit_output := if autofree {
-				'body_0\ndrop 10\nbody_1\ndrop 11\nafter break\ndrop 90\n' +
-					'body_0\ndrop 20\nbody_1\ndrop 21\ndrop 91\n' +
-					'body_0\ndrop 30\nbody_1\ndrop 31\ndrop 92\npropagated\n'
-			} else {
-				'body_0\nbody_1\nafter break\nbody_0\nbody_1\nbody_0\nbody_1\npropagated\n'
-			}
-			assert result.output == exit_output.repeat(exits.len) + assignment_output, '${mode}: ${result.output}'
+			assert result.output == expected, '${mode}: ${result.output}'
 		}
 	}
+}
+
+const value_jump_declarations = '
+struct Tracked { id int }
+fn (item &Tracked) free() { println("drop \${item.id}") }
+fn get_value(fails bool) !int {
+ if fails { return error("skip") }
+ return 42
+}
+'
+
+fn value_jump_cases() (string, string) {
+	cases := {
+		'or_continue':    'get_value(i == 0) or { continue }'
+		'or_break':       'get_value(i == 0) or { break }'
+		'if_continue':    'if i == 0 { continue } else { 42 }'
+		'if_break':       'if i == 0 { break } else { 42 }'
+		'match_continue': 'match i { 0 { continue } else { 42 } }'
+		'match_break':    'match i { 0 { break } else { 42 } }'
+	}
+	mut loops := []string{cap: cases.len}
+	mut expected := []string{cap: cases.len}
+	// These loops run in main so both autofree modes check its local cleanup.
+	for name, expression in cases {
+		loops << '
+ println("${name}")
+ for i in 0 .. 3 {
+  before := Tracked{10 + i}
+  _ := ${expression}
+  middle := Tracked{20 + i}
+  if i == 1 { continue }
+  after := Tracked{30 + i}
+  assert before.id + middle.id + after.id > 0
+ }
+'
+		drops := if name.ends_with('break') {
+			'drop 10'
+		} else {
+			'drop 10\ndrop 21\ndrop 11\ndrop 32\ndrop 22\ndrop 12'
+		}
+		expected << '${name}\n${drops}'
+	}
+	return loops.join(''), expected.join('\n') + '\n'
 }
 
 // Keep translation scoped to each generated module.
