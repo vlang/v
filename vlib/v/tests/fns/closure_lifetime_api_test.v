@@ -1028,83 +1028,71 @@ fn test_closure_lifetime_inline_callback_codegen_cleanup() {
 	assert destroy_pos > frame_pos, parenthesized_fn
 }
 
-fn test_closure_lifetime_borrowed_callback_result_is_not_destroyed() {
+fn test_borrowed_and_staged_closure_cleanup() {
 	$if gcboehm_leak ? {
 		return
 	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_borrowed_callback_${os.getpid()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_cleanup_${os.getpid()}')
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	source := [
-		'module main',
-		'import builtin.closure',
-		'',
-		'fn identity(cb fn ()) fn () {',
-		'\treturn cb',
-		'}',
-		'',
-		'fn run() ! {',
-		'\tpayload := []int{len: 32, init: index}',
-		'\tstored := fn [payload] () {',
-		'\t\tassert payload[0] == 0',
-		'\t\tassert payload[payload.len - 1] == 31',
-		'\t}',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tlifetime.frame(identity(stored))!',
-		'\tlifetime.dispose()!',
-		'\tstored()',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n')
-	c_res := c_output_for_program(tmp_dir, 'closure_lifetime_borrowed_callback_cgen', source)
-	assert c_res.exit_code == 0, c_res.output
-	run_fn := c_function_body(c_res.output, 'run(void) {') or { panic(c_res.output) }
-	assert !run_fn.contains('closure_try_destroy('), run_fn
-	res := run_program_with_gc(tmp_dir, 'closure_lifetime_borrowed_callback', source, 'none')
-	assert res.exit_code == 0, res.output
+	source := "module main
+import builtin.closure
+
+fn identity(cb fn ()) fn () {
+	return cb
 }
 
-fn test_nested_map_append_cleans_up_staged_capturing_closures() {
-	$if gcboehm_leak ? {
-		return
+fn borrowed_callback() ! {
+	payload := []int{len: 32, init: index}
+	stored := fn [payload] () {
+		assert payload[0] == 0
+		assert payload[payload.len - 1] == 31
 	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_nested_map_append_closure_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
+	mut lifetime := closure.new_lifetime()
+	lifetime.frame(identity(stored))!
+	lifetime.dispose()!
+	stored()
+}
+
+struct ClosureMapHolder {
+mut:
+	values map[string]map[string][]fn () int
+}
+
+fn nested_map_append() {
+	value := 7
+	mut holder := ClosureMapHolder{}
+	holder.values['a']['b'] << fn [value] () int { return value }
+	holder.values['a']['b'] << [fn [value] () int { return value + 1 }]
+	assert holder.values['a']['b'][0]() == 7
+	assert holder.values['a']['b'][1]() == 8
+}
+
+fn main() {
+	match arguments()[1] {
+		'borrowed_callback' { borrowed_callback() or { panic(err) } }
+		'nested_map_append' { nested_map_append() }
+		else { panic('unknown closure cleanup case') }
 	}
-	source := [
-		'module main',
-		'',
-		'struct ClosureMapHolder {',
-		'mut:',
-		'\tvalues map[string]map[string][]fn () int',
-		'}',
-		'',
-		'fn run() {',
-		'\tvalue := 7',
-		'\tmut holder := ClosureMapHolder{}',
-		"\tholder.values['a']['b'] << fn [value] () int { return value }",
-		"\tholder.values['a']['b'] << [fn [value] () int { return value + 1 }]",
-		"\tassert holder.values['a']['b'][0]() == 7",
-		"\tassert holder.values['a']['b'][1]() == 8",
-		'}',
-		'',
-		'fn main() {',
-		'\trun()',
-		'}',
-	].join('\n')
-	c_res := c_output_for_program(tmp_dir, 'nested_map_append_closure', source)
+}
+"
+	source_path := write_program(tmp_dir, 'closure_cleanup', source)
+	c_res := os.exec([vexe, '-o', '-', source_path])
 	assert c_res.exit_code == 0, c_res.output
-	run_fn := c_function_body(c_res.output, 'run(void) {') or { panic(c_res.output) }
-	assert total_closure_destroys(run_fn) == 2, run_fn
-	res := run_program_with_gc(tmp_dir, 'nested_map_append_closure', source, 'none')
-	assert res.exit_code == 0, res.output
+	borrowed := c_function_body(c_res.output, 'borrowed_callback(void) {') or { panic(c_res.output) }
+	assert !borrowed.contains('closure_try_destroy('), borrowed
+	nested := c_function_body(c_res.output, 'nested_map_append(void) {') or { panic(c_res.output) }
+	assert total_closure_destroys(nested) == 2, nested
+
+	binary := os.join_path(tmp_dir, 'closure_cleanup' + $if windows { '.exe' } $else { '' })
+	build := os.exec([vexe, '-gc', 'none', '-o', binary, source_path])
+	assert build.exit_code == 0, build.output
+	for name in ['borrowed_callback', 'nested_map_append'] {
+		result := os.exec([binary, name])
+		assert result.exit_code == 0, '${name}: ${result.output}'
+	}
 }
 
 fn test_lifetime_rejects_misuse_with_errors() {
