@@ -82,6 +82,26 @@ fn test_v3_gc_is_disabled_for_cross_compilation() {
 	}
 }
 
+fn test_v3_gc_keeps_an_explicit_boehm_mode_for_c_source_output() {
+	host := pref.host_target()
+	cross_os := if host.os == 'linux' { 'windows' } else { 'linux' }
+	cross_arch := if host.arch == 'amd64' { 'arm64' } else { 'amd64' }
+	for mode in ['boehm', 'boehm_incr', 'boehm_full_opt'] {
+		assert !v3_gc_is_disabled_for_output(false, true, true, host.os, host.arch, 'c', mode)
+		assert !v3_gc_is_disabled_for_output(false, false, true, 'cross', host.arch, 'c', mode)
+		assert !v3_gc_is_disabled_for_output(false, false, true, cross_os, cross_arch, 'c', mode)
+		// The compiler itself never has a collector.
+		assert v3_gc_is_disabled_for_output(true, true, true, host.os, host.arch, 'c', mode)
+		// An executable for another target still leaves the host libgc out.
+		assert v3_gc_is_disabled_for_output(false, false, false, 'windows', cross_arch, 'c', mode)
+	}
+	// Without an explicit Boehm mode, portable C stays free of libgc.
+	for mode in ['', 'none'] {
+		assert v3_gc_is_disabled_for_output(false, true, true, host.os, host.arch, 'c', mode)
+		assert v3_gc_is_disabled_for_output(false, false, true, 'cross', host.arch, 'c', mode)
+	}
+}
+
 fn test_v3_gc_keeps_bundled_boehm_for_macos_linux_amd64_cross_builds() {
 	host := pref.host_target()
 	for mode in ['', 'boehm', 'boehm_full_opt'] {

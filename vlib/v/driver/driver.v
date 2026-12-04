@@ -11290,8 +11290,10 @@ pub fn run(args []string) {
 		gc_mode = 'none'
 	}
 	// Freestanding programs have no libc collector. Native builds also omit it.
+	c_source_output := cross_output || output_file.ends_with('.c')
+		|| pref.normalized_os(target_os.trim_space().to_lower()) == 'cross'
 	disable_gc := 'freestanding' in user_defines
-		|| v3_gc_is_disabled(building_v, cross_output, target_os, target_arch, backend, gc_mode)
+		|| v3_gc_is_disabled_for_output(building_v, cross_output, c_source_output, target_os, target_arch, backend, gc_mode)
 	apply_v3_gc_mode(gc_mode, disable_gc, mut user_defines, mut compile_values) or {
 		eprintln(err.msg())
 		exit(1)
