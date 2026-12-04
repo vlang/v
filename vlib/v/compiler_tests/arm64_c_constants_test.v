@@ -3,6 +3,38 @@ module main
 import os
 import v.cmdexec
 
+fn test_arm64_linux_stat_reports_file_types() ! {
+	$if linux && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_linux_stat_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		file := os.join_path(root, 'file')
+		os.write_file(file, 'data')!
+		os.symlink(file, os.join_path(root, 'link'))!
+		source := os.join_path(root, 'stat.v')
+		output := os.join_path(root, 'stat')
+		os.write_file(source, 'import os
+
+fn main() {
+	root := os.args[1]
+	link := os.join_path(root, "link")
+	assert os.stat(root)!.get_filetype() == .directory
+	stat := os.stat(link)!
+	assert stat.get_filetype() == .regular
+	assert stat.size == 4
+	assert stat.nlink == 1
+	assert os.lstat(link)!.get_filetype() == .symbolic_link
+}
+')!
+		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-nocache', '-o', output, source])
+		assert compiled.exit_code == 0, compiled.output
+		run := cmdexec.run_with_timeout(output, [root], 5000)
+		assert run.exit_code == 0, run.output
+	}
+}
+
 fn test_arm64_reports_unresolved_c_constants() {
 	$if macos && arm64 {
 		root := os.join_path(os.vtmp_dir(), 'arm64_c_constants_${os.getpid()}')
