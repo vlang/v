@@ -116,10 +116,12 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	expected := '4c6fa0ffb3e69a54ad16e0efd3d2f40991a38bcc13ade00ca0de3e3055baaf6e' +
 		'fa47cb1735476db83d180cf145e097b6dcf68dcdd131a9aa94b2a3b876921e69'
 	os.write_file(main_file, program)!
-	cold := build(root, ['-cc', 'tcc'], main_file, 'cold')
-	assert cold.contains('  tcc '), cold
-	assert cold.contains('Caching module crypto.sha3...'), cold
-	assert run_built(root, 'cold') == expected
+	// The timed run also populates the module cache for the warm builds.
+	cold := os.exec([@VEXE, '-show-timings', '-cc', 'tcc', 'run', main_file])
+	assert cold.exit_code == 0, cold.output
+	assert cold.output.contains('  tcc '), cold.output
+	assert cold.output.contains('Caching module crypto.sha3...'), cold.output
+	assert expected in cold.output.split_into_lines(), cold.output
 	sha_objects := module_objects(root).filter(os.file_name(it).starts_with('sha3_'))
 	assert sha_objects.len == 1, sha_objects.str()
 	object_bytes := os.read_bytes(sha_objects[0])!
@@ -139,12 +141,7 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 		assert os.read_bytes(sha_objects[0])! == object_bytes
 		assert run_built(root, 'warm') == expected
 	}
-	// Requested timings show cold cache progress; ordinary run output stays unchanged.
-	os.setenv('V3CACHE', os.join_path(root, 'run_cache'), true)
-	run := os.exec([@VEXE, '-show-timings', '-cc', 'tcc', 'run', main_file])
-	assert run.exit_code == 0, run.output
-	assert run.output.contains('Caching module crypto.sha3...'), run.output
-	assert expected in run.output.split_into_lines(), run.output
+	// Check silent and ordinary output with a fresh cache for each run.
 	os.setenv('V3CACHE', os.join_path(root, 'silent_cache'), true)
 	quiet := os.exec([@VEXE, '-silent', '-cc', 'tcc', 'run', main_file])
 	assert quiet.exit_code == 0, quiet.output
