@@ -6,7 +6,7 @@ fn test_pick_nearest_returns_closest_id() {
 	ray := gg.Ray{ origin: gg.Vec3{0, 0, 10}, direction: gg.Vec3{0, 0, -1} }
 	colliders := [
 		gg.Collider{ id: 7, kind: .box, center: gg.Vec3{0, 0, 2}, size: gg.Vec3{1, 1, 1} }
-		gg.Collider{ id: 3, kind: .sphere, center: gg.Vec3{0, 0, 5}, radius: 1 },
+		gg.Collider{ id: 3, kind: .sphere, center: gg.Vec3{0, 0, 5}, radius: 1 }
 	]
 	id := gg.pick_nearest(ray, colliders) or {
 		assert false
