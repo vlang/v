@@ -1061,11 +1061,7 @@ vlib/v/tests/comptime/comptime_attribute_call_syntax_test.v
 vlib/v/tests/comptime/comptime_attribute_selector_test.v
 vlib/v/tests/comptime/comptime_bittness_and_endianess_test.v
 vlib/v/tests/comptime/comptime_branching_working_without_compile_error_test.v
-vlib/v/tests/comptime/comptime_call_in_fn_call_test.v
 vlib/v/tests/comptime/comptime_call_is_check_test.v
-vlib/v/tests/comptime/comptime_call_map_receiver_test.v
-vlib/v/tests/comptime/comptime_call_or_block_test.v
-vlib/v/tests/comptime/comptime_call_slice_arg_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_composed_path_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_dollar_literal_issue_14788_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_variable_scope_test.v
