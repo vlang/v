@@ -218,31 +218,6 @@ fn main() {
 }', false)
 }
 
-fn test_concrete_variant_guard_applies_nested_interface_smartcasts() {
-	// Exercise preflight independently of native interface-in-sum lowering.
-	run_variant_review_case('interface', r'
-interface Named { name string }
-struct Record {
-	name string
-	x int
-}
-type Choice = Named | int
-fn extract(value Choice) int {
-	$for variant in Choice.variants {
-		if value is variant {
-			$if variant.typ is Named {
-				if value is Record { return value.x }
-			}
-		}
-	}
-	return -1
-}
-fn main() {
-	assert extract(Choice(Named(Record{"record", 42}))) == 42
-	assert extract(Choice(1)) == -1
-}', true)
-}
-
 fn test_concrete_variant_preflight_resolves_threads_condition() {
 	source := r'
 type Choice = int | string
@@ -317,7 +292,7 @@ fn main() {
 }', false)
 }
 
-fn test_metadata_dependent_variant_matches_keep_arm_refinements() {
+fn test_variant_preflight_accepts_interface_and_local_refinements() {
 	// Exercise checker preflight independently of native interface-in-sum lowering.
 	source := r'
 interface Named { name string }
@@ -345,7 +320,39 @@ fn extract(value Choice) int {
 fn main() {
 	_ = extract(Choice(Named(Record{"record", 42})))
 }'
-	run_variant_review_case('match_metadata', source, true)
+	guard := r'
+fn extract_guard(value Choice) int {
+	$for variant in Choice.variants {
+		if value is variant {
+			$if variant.typ is Named {
+				if value is Record { return value.x }
+			}
+		}
+	}
+	return -1
+}
+'
+	local_return := r'
+fn visit_after_return(value LocalChoice) {
+	$for variant in LocalChoice.variants {
+		_ = variant.typ
+		if value !is int { return }
+		mut local := value
+		local = LocalChoice("text")
+		assert local is string
+	}
+}
+'
+	local_assert := local_return.replace_once('fn visit_after_return(', 'fn visit_after_assert(').replace_once('if value !is int { return }',
+		'assert value is int')
+	controls := guard + 'type LocalChoice = int | string\n' + local_return + local_assert + r'
+fn main() {
+	assert extract_guard(Choice(Named(Record{"record", 42}))) == 42
+	assert extract_guard(Choice(1)) == -1
+	visit_after_return(LocalChoice(42))
+	visit_after_assert(LocalChoice(42))'
+	run_variant_review_case('interface_and_local_refinements', source.replace_once('fn main() {',
+		controls), true)
 	check_variant_review_case('invalid_match_metadata', source.replace('return value.x', 'return value.missing'), true, 'type `Record` has no field named `missing`')
 }
 
@@ -508,22 +515,7 @@ fn main() {
 	check_variant_review_case('invalid_reflected_fallthrough_payload', source.replace('return value }', 'return value.len }'), true, '`int` has no property `len`')
 }
 
-fn test_variant_preflight_preserves_local_storage_after_guards() {
-	source := r'
-type Choice = int | string
-fn visit(value Choice) {
-	$for variant in Choice.variants {
-		_ = variant.typ
-		if value !is int { return }
-		mut local := value
-		local = Choice("text")
-		assert local is string
-	}
-}
-fn main() { visit(Choice(42)) }'
-	// These controls check acceptance of declared local storage during preflight.
-	run_variant_review_case('declared_fallthrough_local', source, true)
-	run_variant_review_case('declared_assert_local', source.replace('if value !is int { return }', 'assert value is int'), true)
+fn test_variant_preflight_accepts_metadata_assignment_after_none_guard() {
 	run_variant_review_case('metadata_assignment_after_none_guard', r'
 type Choice = int | string
 fn extract() int {
