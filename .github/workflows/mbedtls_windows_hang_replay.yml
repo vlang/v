@@ -139,6 +139,50 @@ jobs:
               Get-Content $stdout, $stderr
             }
           }
+          # The isolated runs do not reproduce the original four-worker suite
+          # contention. Keep the original fixture unchanged and exercise it via
+          # the real test harness beside the other networking tests.
+          if ($failed -eq 0) {
+            $env:VFLAGS = '-cc tcc -no-retry-compilation'
+            $env:VJOBS = '4'
+            foreach ($round in 1..2) {
+              $tag = "tcc-net-harness-$round"
+              $stdout = Join-Path $out "$tag.stdout.txt"
+              $stderr = Join-Path $out "$tag.stderr.txt"
+              $argsForV = @('-stats', 'test', 'vlib/net/')
+              Write-Host "START $tag $([DateTime]::UtcNow.ToString('o')) $argsForV"
+              $p = Start-Process -FilePath $exe -ArgumentList $argsForV -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+              if (-not $p.WaitForExit(900000)) {
+                $failed++
+                Write-Host "DIAGNOSTIC DEADLINE $tag (900 seconds, not a GitHub job timeout)"
+                $snapshot = Join-Path $out "$tag.process.txt"
+                $descendants = @()
+                try {
+                  $descendants += @(Save-Tree $p.Id $snapshot)
+                  Start-Sleep -Seconds 10
+                  $descendants += @(Save-Tree $p.Id $snapshot)
+                } catch {
+                  "Process snapshot failed: $_" | Out-File $snapshot -Append
+                } finally {
+                  taskkill.exe /PID $p.Id /T /F 2>&1 | Out-File $snapshot -Append
+                  foreach ($childId in ($descendants | Sort-Object -Unique)) {
+                    Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue
+                  }
+                }
+              } else {
+                $p.Refresh()
+                Write-Host "END $tag exit=$($p.ExitCode) $([DateTime]::UtcNow.ToString('o'))"
+                if ($p.ExitCode -ne 0) { $failed++ }
+                $combined = (Get-Content $stdout -Raw) + (Get-Content $stderr -Raw)
+                if ($combined -notmatch [regex]::Escape('mbedtls_concurrent_large_response_test.v')) {
+                  Write-Host 'Missing original fixture evidence in concurrent harness output'
+                  $failed++
+                }
+              }
+              Get-Content $stdout, $stderr
+              if ($failed -ne 0) { break }
+            }
+          }
           if ($failed -ne 0) { throw "$failed failed or incomplete diagnostic cases" }
       - name: Preserve diagnostics even after test failures
         if: always()
