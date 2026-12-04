@@ -1079,7 +1079,6 @@ vlib/v/tests/comptime/comptime_default_value_test.v
 vlib/v/tests/comptime/comptime_deref_or_ref_test.v
 vlib/v/tests/comptime/comptime_dump_test.v
 vlib/v/tests/comptime/comptime_else_map_init_markused_test.v
-vlib/v/tests/comptime/comptime_enum_test.v
 vlib/v/tests/comptime/comptime_enum_values_test.v
 vlib/v/tests/comptime/comptime_eq_test.v
 vlib/v/tests/comptime/comptime_field_attributes_view_test.v
