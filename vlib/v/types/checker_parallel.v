@@ -304,6 +304,7 @@ fn (mut tc TypeChecker) collect_resolution_tail_beside_interface_memo(a &flat.Fl
 // valid_collected_interface_memo returns the method receiver index that a
 // lane built beside the end of collection, or nil when there is none or a
 // table it indexed has changed since.
+@[unsafe]
 fn (tc &TypeChecker) valid_collected_interface_memo() &InterfaceImplMemo {
 	if isnil(tc.collected_interface_memo)
 		|| tc.collected_interface_memo_keys[0] != tc.fn_param_types.len
@@ -7297,6 +7298,7 @@ fn walk_fn_names_thread(arg voidptr) voidptr {
 // those are returned, or nil when the walk is to list them itself. The tasks
 // only read the checker, which does nothing else until they join. Their arenas
 // are appended to `scopes` for the caller to free after the walk.
+@[unsafe]
 fn (mut tc TypeChecker) arm_walk_fn_short_names_listing_decls(mut scopes []voidptr) &SelectedFnDecls {
 	pool := checker_worker_pool(tc.a)
 	count := tc.fn_ret_types.len + tc.fn_param_types.len
