@@ -388,10 +388,14 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 		'VFLAGS':  ''
 		'V3CACHE': cache_dir
 	}
+	// The first build only needs to publish the cache for the warm builds.
+	mut refresh_environment := environment.clone()
+	refresh_environment['V3_CACHE_REFRESH'] = '1'
 	first_output := os.join_path(tmp_root, 'first')
 	first := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
-		first_output, app_dir], '', environment)
+		first_output, app_dir], '', refresh_environment)
 	assert first.exit_code == 0, first.output
+	assert !os.exists(first_output), first.output
 	cache_headers := os.walk_ext(cache_dir, '.vh')
 	assert cache_headers.any(os.file_name(it).starts_with('helpers_')), '${first.output}\ncache headers: ${cache_headers}'
 	write_file(os.join_path(app_dir, 'main.v'), 'module main\n\nimport helpers\n\nfn main() {\n\tprintln(helpers.helper() + 1)\n}\n')
