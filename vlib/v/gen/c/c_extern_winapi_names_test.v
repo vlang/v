@@ -1,5 +1,3 @@
-module c
-
 import os
 
 fn testsuite_begin() {

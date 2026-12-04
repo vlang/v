@@ -1,5 +1,3 @@
-module driver
-
 import os
 
 fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel() {

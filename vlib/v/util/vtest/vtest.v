@@ -7,6 +7,46 @@ import os
 // ownership compiler or by passing `-ownership` to a compiler that it runs.
 const ownership_test_directive = '// vtest ownership'
 
+// The modules of the compiler that import most of it: a test program with one of them is five
+// to ten times larger than one without.
+const compiler_test_imports = ['v.driver', 'v.fastcdriver', 'v.transform', 'v.gen', 'v.ssa', 'v.insel',
+	'v.mir', 'v.markused', 'v.modulecache', 'v.types', 'v.parser', 'v.flat', 'v.eval', 'v.astquery',
+	'v.astjson']
+
+// Modules that import net.http, or link mbedtls: such a program is twice as large.
+const network_test_imports = ['net', 'veb', 'mcp', 'x.sessions']
+
+// test_import_group returns the group of large modules that the test program `source` imports:
+// 'compiler', 'network', or '' for none. A batch of tests compiles the modules of all its files
+// (see cmd/tools/testing/batch.v), so one such file makes the whole batch as slow to build:
+// the tests of a group are batched with each other.
+pub fn test_import_group(source string) string {
+	mut group := ''
+	mut start := 0
+	for start < source.len {
+		newline := source.index_after_('\n', start)
+		line_end := if newline < 0 { source.len } else { newline }
+		line := source[start..line_end].trim_space()
+		start = line_end + 1
+		if line == '' || line.starts_with('//') || line.starts_with('module ')
+			|| line.starts_with('@[') || line.starts_with('#') {
+			continue
+		}
+		// Imports come before any code; a program in a string of the test comes after it.
+		if !line.starts_with('import ') {
+			break
+		}
+		name := line['import '.len..].trim_space().all_before(' ')
+		if compiler_test_imports.any(name == it || name.starts_with('${it}.')) {
+			return 'compiler'
+		}
+		if network_test_imports.any(name == it || name.starts_with('${it}.')) {
+			group = 'network'
+		}
+	}
+	return group
+}
+
 // skip_ownership_autofree_tests reports whether ownership/autofree test coverage is disabled.
 // GitHub Actions disables it globally; local and other CI runs can opt in explicitly.
 pub fn skip_ownership_autofree_tests() bool {

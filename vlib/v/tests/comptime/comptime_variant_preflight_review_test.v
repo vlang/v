@@ -574,17 +574,21 @@ fn main() {
 	assert extract(?Choice(Choice("text"))) == 4
 }'
 	// The base compiler also has native codegen failures for this nested option shape.
-	run_variant_review_case('outer_option_layer', source, true)
 	compound := source.replace('fn extract', 'fn enabled() bool { return true }\nfn extract').replace('if value is variant {', 'if value is variant && enabled() {')
-	run_variant_review_case('outer_option_compound_layer', compound, true)
 	matched := source.replace('if value is variant {\n\t\t\t$if variant.typ is ?int { return value or { 0 } } $else { return value.len }\n\t\t}', '_ = variant.typ\n\t\tmatch value {\n\t\t\t?int { return value or { 0 } }\n\t\t\tstring { return value.len }\n\t\t}')
-	run_variant_review_case('outer_option_match_layer', matched, true)
+	mut cases := [
+		VariantReviewCase{'outer_option_layer', source, true},
+		VariantReviewCase{'outer_option_compound_layer', compound, true},
+		VariantReviewCase{'outer_option_match_layer', matched, true},
+	]
 	for name, guarded in {
 		'if':    source
 		'match': matched
 	} {
-		run_variant_review_case('inner_option_guard_${name}', guarded.replace('return value or { 0 }', 'if value == none { return 0 }; return value'), true)
+		inner := guarded.replace('return value or { 0 }', 'if value == none { return 0 }; return value')
+		cases << VariantReviewCase{'inner_option_guard_${name}', inner, true}
 	}
+	run_variant_review_cases('option_layers', cases)
 	check_variant_review_case('inner_option_requires_unwrap', source.replace('return value or { 0 }', 'return value'), true, '`?int` as type `int`')
 }
 
@@ -607,14 +611,17 @@ fn main() {
 	assert extract(?Choice(Choice(?int(42)))) == 42
 }'
 	// The nested option shape has the same baseline native codegen limitation as above.
-	run_variant_review_case('outer_option_loop_layer', source, true)
 	compound := source.replace('fn extract', 'fn enabled() bool { return true }\nfn extract').replace('for value is ?int {', 'for (value is ?int) && enabled() {')
-	run_variant_review_case('outer_option_compound_loop_layer', compound, true)
 	alias := source.replace('for value is ?int {', 'only_int := value is ?int\n\t\tfor only_int {')
-	run_variant_review_case('outer_option_alias_loop_layer', alias, true)
 	header := source.replace('fn extract', 'fn consume_outer(value Choice) int { _ = value; return 1 }\nfn extract').replace('for value is ?int {', 'for i := consume_outer(value); value is ?int && i < 2; i += consume_outer(value) {')
-	run_variant_review_case('outer_option_loop_header_scope', header, true)
-	run_variant_review_case('inner_option_loop_guard', source.replace('return value or { 0 }', 'if value == none { return 0 }; return value'), true)
+	inner := source.replace('return value or { 0 }', 'if value == none { return 0 }; return value')
+	run_variant_review_cases('loop_option_layers', [
+		VariantReviewCase{'outer_option_loop_layer', source, true},
+		VariantReviewCase{'outer_option_compound_loop_layer', compound, true},
+		VariantReviewCase{'outer_option_alias_loop_layer', alias, true},
+		VariantReviewCase{'outer_option_loop_header_scope', header, true},
+		VariantReviewCase{'inner_option_loop_guard', inner, true},
+	])
 	check_variant_review_case('inner_loop_option_requires_unwrap', source.replace('return value or { 0 }', 'return value'), true, '`?int` as type `int`')
 }
 

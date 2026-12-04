@@ -1,14 +1,5 @@
-module fastc
-
 import os
 import v.cmdexec
-
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
 
 // Constructs blobly_emb's unit tests use, printed against the C backend's output: a fn-typed
 // field called with a method-call argument, a call through an array element, a raw fixed
@@ -159,7 +150,10 @@ fn main() {
 			args << ['-d', define]
 		}
 		args << ['-o', program, root]
-		build := cmdexec.run(@VEXE, args)
+		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
 		assert build.exit_code == 0, build.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output

@@ -5148,12 +5148,12 @@ fn test_merge_worker_signatures_updates_checker_method_suffix_index() {
 
 	assert 'widgets.Box.open' !in master.tc.fn_ret_types
 	assert 'widgets.Box.open' !in master.tc.fn_param_types
-	assert 'Box.open' !in master.tc.receiver_method_suffix_index
-	assert worker.tc.receiver_method_suffix_index['Box.open'] == 'widgets.Box.open'
+	assert !master.tc.has_receiver_method_suffix('Box.open')
+	assert (worker.tc.receiver_method_suffix('Box.open') or { '' }) == 'widgets.Box.open'
 	master.merge_worker_signatures(worker)
 
 	assert master.tc.fn_param_types_for_name('widgets.Box.open') == params
-	assert master.tc.receiver_method_suffix_index['Box.open'] == 'widgets.Box.open'
+	assert (master.tc.receiver_method_suffix('Box.open') or { '' }) == 'widgets.Box.open'
 	assert master.tc.fn_param_types_for_name('Box.open') == params
 	assert master.tc.fn_param_types_for_name('open') == params
 }

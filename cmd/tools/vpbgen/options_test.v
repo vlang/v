@@ -43,7 +43,7 @@ const option_cases = [
 		inputs:    ['a.proto']
 		codec_out: '-weird.v'
 		grpc_out:  '-svc.v'
-	}},
+	}}
 ]
 
 fn test_parse_options_accepted() {

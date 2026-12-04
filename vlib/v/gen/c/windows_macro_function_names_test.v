@@ -1,5 +1,3 @@
-module c
-
 import os
 
 fn test_main_functions_compile_with_windows_header_macros() {
