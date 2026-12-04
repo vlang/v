@@ -64,23 +64,18 @@ pub fn pick[T](items []T) T {
 
 	// A script beside the cache must treat its headers as dependencies.
 	// Use a variable so the script goes through the module cache.
-	os.write_file(os.join_path(app, 'script.v'), "message := 'after warm cache'\nprintln(message)\n")!
-	build(app, 'script', false, environment)
-	assert run_built(app, 'script', environment) == 'after warm cache'
-
-	if os.walk_ext(app, '.vh').filter(os.file_name(it).starts_with('mydep_')).len == 0 {
+	script := "message := 'after warm cache'\nprintln(message)\n"
+	script_path := os.join_path(app, 'script.v')
+	has_cached_dep := os.walk_ext(app, '.vh').any(os.file_name(it).starts_with('mydep_'))
+	if has_cached_dep {
+		// A local in the cached generic body must not shadow a project global.
+		os.write_file(script_path, 'import mydep\n\n__global x = 7\n\n' + script +
+			'println(mydep.pick([3, 4]) + x)\n')!
+	} else {
+		os.write_file(script_path, script)!
 		eprintln('> skipping: this platform did not cache the `mydep` header')
-		return
 	}
-	// A local in the cached generic body must not shadow a project global.
-	os.write_file(os.join_path(app, 'main.v'), 'import mydep
-
-__global x = 7
-
-fn main() {
-	println(mydep.pick([3, 4]) + x)
-}
-')!
-	build(app, 'main', false, environment)
-	assert run_built(app, 'main', environment) == '10'
+	build(app, 'script', false, environment)
+	expected := 'after warm cache' + if has_cached_dep { '\n10' } else { '' }
+	assert run_built(app, 'script', environment) == expected
 }
