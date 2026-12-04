@@ -245,12 +245,12 @@ test "$name" != "$FAILED_COMMAND"
         self.assertIn("name: *msan_compiler_artifact\n", tests)
         self.assertIn("test \"$(git rev-parse 'HEAD^{commit}')\" = \"$GITHUB_SHA\"", tests)
         self.assertIn(
-            "name: sanitize-memory-clang-${{ startsWith(matrix.shard, 'examples-') && matrix.shard "
+            "name: sanitize-memory-clang-${{ matrix.shard == 'examples' && matrix.shard "
             "|| format('compiler (shard {0})', matrix.shard) }}\n",
             tests,
         )
         shards = re.search(r"^        shard: \[([^\]]+)\]$", tests, re.M)[1].split(", ")
-        suffixes = [shard if shard.startswith("examples-") else f"compiler (shard {shard})" for shard in shards]
+        suffixes = [shard if shard == "examples" else f"compiler (shard {shard})" for shard in shards]
         self.assertEqual(gate.MSAN_TEST_JOBS,
                          {f"memory-sanitizer / sanitize-memory-clang-{suffix}" for suffix in suffixes})
         self.assertNotIn("record-msan-tested", jobs)
@@ -704,6 +704,19 @@ exit "$SELECTOR_STATUS"
         with patch.object(api, "get", side_effect=[{"jobs": first_page}, {"jobs": jobs[1:]}]) as get:
             self.assertTrue(gate.msan_shards_passed(api, 100, sha))
             get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2")
+
+    def test_memory_sanitizer_accepts_old_runs_with_both_example_jobs(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        sha = "a" * 40
+        jobs = self.successful_msan_jobs(sha)
+        examples = jobs.pop()
+        self.assertEqual(examples["name"], gate.MSAN_EXAMPLES_JOB)
+        legacy = [dict(examples, name=name) for name in sorted(gate.MSAN_LEGACY_EXAMPLE_JOBS)]
+        for example_jobs, passed in ((legacy[:1], False), (legacy, True),
+                                     ([legacy[0], dict(legacy[1], conclusion="failure")], False)):
+            with self.subTest(example_jobs=example_jobs):
+                with patch.object(api, "get", return_value={"jobs": jobs + example_jobs}):
+                    self.assertEqual(gate.msan_shards_passed(api, 100, sha), passed)
 
     def test_memory_sanitizer_expands_history_for_a_passing_candidate(self):
         sha = "a" * 40

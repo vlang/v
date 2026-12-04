@@ -34,6 +34,9 @@ portability while Linux and MemorySanitizer continue on later commits. Within
 the portability run, a failed bootstrap group fails the run and the suites that
 depend on that group. Other groups can finish their tests.
 
+The MemorySanitizer compiler suite runs four compiler test shards and one examples job.
+Both example batches share the job's runner, compiler download, and package setup.
+
 `ci_master_status.yml` creates a commit check on each master push while the
 suite lanes wait in their queues. Its reporting job runs on `ubuntu-slim`, publishes the
 `Master CI suites` commit status and refreshes it when either lane completes.

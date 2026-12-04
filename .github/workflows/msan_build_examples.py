@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split the normal example builds and keep the live builds together."""
+"""Run both example batches and keep the live builds together."""
 
 import argparse
 import os
@@ -48,8 +48,9 @@ def example_filters(targets, hot_reload_prefix):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", choices=("examples-0", "examples-1"))
-    index = int(parser.parse_args().shard[-1])
+    parser.add_argument("shard", nargs="?", choices=("examples-0", "examples-1"))
+    shard = parser.parse_args().shard
+    indices = [0, 1] if shard is None else [int(shard[-1])]
     command = ["./v", "-silent", "build-examples"]
     env = os.environ.copy()
     with tempfile.TemporaryDirectory(prefix="msan-examples-") as tmp:
@@ -60,12 +61,18 @@ def main():
     hot_reload_prefix = str(Path("examples/hot_reload").resolve()) + os.sep
     filters = example_filters(targets, hot_reload_prefix)
     if filters is None:
-        print("The targets cannot be split with VTEST_ONLY. The first shard builds all examples.", flush=True)
-        return subprocess.run(command, env=env).returncode if index == 0 else 0
-    if not filters[index]:
-        return 0
-    env["VTEST_ONLY"] = filters[index]
-    return subprocess.run(command, env=env).returncode
+        if 0 not in indices:
+            return 0
+        print("The targets cannot be split with VTEST_ONLY. Building all examples.", flush=True)
+        return subprocess.run(command, env=env).returncode
+
+    # Finish the two batches independently even when a build fails in the first.
+    status = 0
+    for index in indices:
+        if filters[index]:
+            result = subprocess.run(command, env=dict(env, VTEST_ONLY=filters[index]))
+            status = result.returncode or status
+    return status
 
 
 if __name__ == "__main__":

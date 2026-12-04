@@ -917,11 +917,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, examples-0, examples-1]
-    name: sanitize-memory-clang-${{ startsWith(matrix.shard, 'examples-') && matrix.shard || format('compiler (shard {0})', matrix.shard) }}
+        shard: [0, 1, 2, 3, examples]
+    name: sanitize-memory-clang-${{ matrix.shard == 'examples' && matrix.shard || format('compiler (shard {0})', matrix.shard) }}
     env:
-      # One compiler shard and one example shard save their shared package profiles.
-      SAVE_MSAN_APT_CACHE: ${{ (matrix.shard == 0 || matrix.shard == 'examples-0') && 'true' || 'false' }}
+      # One compiler shard and the examples job save their package profiles.
+      SAVE_MSAN_APT_CACHE: ${{ (matrix.shard == 0 || matrix.shard == 'examples') && 'true' || 'false' }}
       SANITIZER_GITHUB_JOB: sanitize-memory-clang
       VFLAGS: *msan_compiler_vflags
       VJOBS: '3'
@@ -956,7 +956,7 @@ jobs:
           packages: >-
             ${{ env.SANITIZER_BASE_PACKAGES }} ${{ env.SANITIZER_GRAPHICS_PACKAGES }}
             ${{ env.MSAN_CLANG_PACKAGES }}
-            ${{ startsWith(matrix.shard, 'examples-') && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
+            ${{ matrix.shard == 'examples' && format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}
       - name: Wait for the MemorySanitizer compiler download
         wait: msan_compiler_download
       - name: Install V with MemorySanitizer and bundled TCC
@@ -964,7 +964,7 @@ jobs:
         background: true
         shell: bash
         env:
-          WARM_TEST_TOOL: ${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}
+          WARM_TEST_TOOL: ${{ matrix.shard == 'examples' && 'build-examples' || 'test-self' }}
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
           artifact="$RUNNER_TEMP/v-msan"
@@ -994,13 +994,13 @@ jobs:
       - *install_msan_apt
       - *save_msan_apt
       - name: Test vlib/v/tests/ (V compiled with -fsanitize=memory)
-        if: ${{ !startsWith(matrix.shard, 'examples-') }}
+        if: ${{ matrix.shard != 'examples' }}
         env:
           VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
           VTEST_SELF_SHARD_COUNT: '4'
         run: GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/
       - name: Identify the MemorySanitizer example toolchain
-        if: startsWith(matrix.shard, 'examples-')
+        if: matrix.shard == 'examples'
         id: msan_example_toolchain
         shell: bash
         run: |
@@ -1013,7 +1013,7 @@ jobs:
           )
           echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
       - name: Restore native C objects for MemorySanitizer examples
-        if: startsWith(matrix.shard, 'examples-')
+        if: matrix.shard == 'examples'
         id: msan_example_objects
         timeout-minutes: 1
         continue-on-error: true
@@ -1021,21 +1021,21 @@ jobs:
         env: *msan_cache_download_env
         with:
           path: *msan_native_object_path
-          key: &msan_example_object_key msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-${{ matrix.shard }}-${{ github.sha }}
+          key: &msan_example_object_key msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-examples-all-${{ github.sha }}
           restore-keys: |
-            msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-${{ matrix.shard }}-
+            msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-examples-all-
             msan-example-objects-v1-${{ runner.arch }}-${{ steps.msan_example_toolchain.outputs.fingerprint }}-examples-
       - name: Build examples (V compiled with -fsanitize=memory)
-        if: startsWith(matrix.shard, 'examples-')
+        if: matrix.shard == 'examples'
         id: msan_example_builds
         env:
           # These compile-only tasks can use all four runner CPUs.
           VJOBS: '4'
           V3CACHE: ${{ runner.temp }}/msan-test-cache
           NATIVE_OBJECT_CACHE_MATCHED_KEY: ${{ steps.msan_example_objects.outputs.cache-matched-key }}
-        run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash .github/workflows/run_with_native_object_cache.sh python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"
+        run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash .github/workflows/run_with_native_object_cache.sh python3 .github/workflows/msan_build_examples.py
       - name: Save new native C objects from MemorySanitizer examples
-        if: ${{ startsWith(matrix.shard, 'examples-') && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}
+        if: ${{ matrix.shard == 'examples' && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}
         timeout-minutes: 2
         continue-on-error: true
         uses: actions/cache/save@v6

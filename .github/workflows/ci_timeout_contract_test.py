@@ -10,6 +10,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 from threading import Barrier, local
@@ -919,7 +920,7 @@ def check_msan_apt_cache(workflow):
             "verify and install the planned packages even if the cache restore fails")
     require(field(library, "SAVE_MSAN_APT_CACHE", 6) == "'true'"
             and field(compiler, "SAVE_MSAN_APT_CACHE", 6)
-            == "${{ (matrix.shard == 0 || matrix.shard == 'examples-0') && 'true' || 'false' }}"
+            == "${{ (matrix.shard == 0 || matrix.shard == 'examples') && 'true' || 'false' }}"
             and field(save, "if", 8) == ("steps.msan_apt.outputs.key != '' && "
                                         "steps.msan_apt_restore.outputs.cache-hit != 'true' && "
                                         "env.SAVE_MSAN_APT_CACHE == 'true'")
@@ -927,7 +928,7 @@ def check_msan_apt_cache(workflow):
             and field(save, "continue-on-error", 8) == "true"
             and field(save, "uses", 8) == "actions/cache/save@v6"
             and field(save, "path", 10) == cache_path and field(save, "key", 10) == cache_key,
-            "allow each library shard and one shard per shared compiler or example profile to save its cache")
+            "allow each library shard and one job per compiler or example profile to save its cache")
     compiler_steps = re.split(r"^      - ", compiler, flags=re.M)[1:]
     compiler_plan = next(step for step in compiler_steps
                          if step.startswith("name: Plan MemorySanitizer dependencies\n"))
@@ -948,7 +949,7 @@ def check_msan_apt_cache(workflow):
     require(field(setup, "id", 8) == "msan_compiler_setup" and field(setup, "background", 8) == "true"
             and field(setup, "shell", 8) == "bash" and "continue-on-error:" not in setup
             and field(setup, "WARM_TEST_TOOL", 10)
-            == "${{ startsWith(matrix.shard, 'examples-') && 'build-examples' || 'test-self' }}",
+            == "${{ matrix.shard == 'examples' && 'build-examples' || 'test-self' }}",
             "require compiler installation and start each shard's tool as soon as V is available")
     restore_order = ("restore-keys: |\n"
                      "            ${{ steps.msan_apt.outputs.legacy-key }}\n"
@@ -1664,6 +1665,42 @@ def check_msan_example_filters():
     require(example_filters([ordinary[0] + ",demo.v"], hot_reload) is None,
             "a path with a comma must use the complete build")
 
+    with tempfile.TemporaryDirectory(prefix="msan example runner ") as temp:
+        root = Path(temp).resolve()
+        compiler = root / "v"
+        compiler.write_text(r'''#!/bin/bash
+set -eu
+[ "$*" = "-silent build-examples" ]
+if [ -n "${VTEST_LIST_UNITS:-}" ]; then
+    cp "$TARGETS" "$VTEST_LIST_UNITS"
+else
+    printf '%s\n' "${VTEST_ONLY:-}" >> "$CALLS"
+    if [ "${VTEST_ONLY:-}" = "$FAIL_FILTER" ] && [ -n "$FAIL_FILTER" ]; then
+        exit 19
+    fi
+fi
+''')
+        compiler.chmod(0o755)
+        target_file, calls = root / "targets", root / "calls"
+        translated = [str(root) + path.removeprefix("/repo") for path in targets]
+        target_file.write_text("\n".join(translated) + "\n")
+        shared_filters = example_filters(translated, str(root / "examples/hot_reload") + "/")
+        require(shared_filters is not None, "build a fixture with two independent example batches")
+        command = [sys.executable, str(ROOT / ".github/workflows/msan_build_examples.py")]
+        env = dict(os.environ, TARGETS=str(target_file), CALLS=str(calls))
+        env.pop("VTEST_ONLY", None)
+        env.pop("VTEST_LIST_UNITS", None)
+        for fail_filter, status in (("", 0), (shared_filters[0], 19)):
+            calls.write_text("")
+            run = subprocess.run(command, cwd=root, env=dict(env, FAIL_FILTER=fail_filter), check=False)
+            require(run.returncode == status and calls.read_text().splitlines() == shared_filters,
+                    "run both example batches and retain a failing batch's exit status")
+        target_file.write_text(f"{translated[0]},extra.v\n")
+        calls.write_text("")
+        run = subprocess.run(command, cwd=root, env=dict(env, FAIL_FILTER=""), check=False)
+        require(run.returncode == 0 and calls.read_text() == "\n",
+                "fall back to one unfiltered build when targets cannot be split")
+
 
 def check_msan_native_objects():
     with tempfile.TemporaryDirectory(prefix="msan native objects ") as temp:
@@ -2095,7 +2132,7 @@ def check_msan_compiler(workflow):
             and "${{ env.SANITIZER_GRAPHICS_PACKAGES }}" in consumers,
             "keep OpenGL and X11 for compiler tests and examples")
     require("${{ env.MSAN_CLANG_PACKAGES }}" in consumers, "keep the Clang runtime in every MSan test job")
-    shard_packages = ("${{ startsWith(matrix.shard, 'examples-') && "
+    shard_packages = ("${{ matrix.shard == 'examples' && "
                       "format('libpq-dev {0}', env.SANITIZER_FREETYPE_ALSA_PACKAGES) || 'sqlite3' }}")
     require(shard_packages in consumers and "${{ env.SANITIZER_FREETYPE_ALSA_PACKAGES }}" not in consumers,
             "install libpq, FreeType and ALSA for examples and the SQLite CLI for compiler ORM tests")
@@ -2118,8 +2155,8 @@ def check_msan_compiler(workflow):
             "select Clang for both bootstrap stages and probe TCC separately")
     check_msan_bootstrap_cache(producer)
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
-    require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples-0", "examples-1"],
-            "MSan needs all compiler and example shards")
+    require(axis(consumers, "shard") == ["0", "1", "2", "3", "examples"],
+            "MSan needs four compiler shards and one runner for both example batches")
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
@@ -2130,9 +2167,9 @@ def check_msan_compiler(workflow):
     check_msan_compiler_preparation(field(build_step, "run", 8), compiler_vflags.split(maxsplit=1)[1])
     tests = "GITHUB_JOB=sanitize-memory-clang ./v -cc tcc -silent test-self -msan-compiler vlib/v/tests/"
     examples = (f'GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash {NATIVE_OBJECT_WRAPPER}'
-                ' python3 .github/workflows/msan_build_examples.py "${{ matrix.shard }}"')
-    examples_only = "startsWith(matrix.shard, 'examples-')"
-    routed_command(consumers, tests, "${{ !startsWith(matrix.shard, 'examples-') }}")
+                ' python3 .github/workflows/msan_build_examples.py')
+    examples_only = "matrix.shard == 'examples'"
+    routed_command(consumers, tests, "${{ matrix.shard != 'examples' }}")
     routed_command(consumers, examples, examples_only)
     require(field(command_step(consumers, tests), "VTEST_SELF_SHARD_INDEX", 10) == "${{ matrix.shard }}",
             "MSan test shard index")
@@ -2150,7 +2187,7 @@ def check_msan_compiler(workflow):
     example_save = next(step for step in steps if step.startswith("name: Save new native C objects from MemorySanitizer examples\n"))
     example_prefix = ("msan-example-objects-v1-${{ runner.arch }}-"
                       "${{ steps.msan_example_toolchain.outputs.fingerprint }}-")
-    example_key = example_prefix + "${{ matrix.shard }}-"
+    example_key = example_prefix + "examples-all-"
     require(field(example_toolchain, "if", 8) == examples_only
             and field(example_toolchain, "id", 8) == "msan_example_toolchain"
             and "clang --version" in example_toolchain and "dpkg-query -W" in example_toolchain
@@ -2167,9 +2204,9 @@ def check_msan_compiler(workflow):
             and field(example_restore, "restore-keys", 10) == "|"
             and re.findall(r"^ {12}(msan-example-objects-v1-.+)$", example_restore, re.M)
             == [example_key, example_prefix + "examples-"],
-            "prefer the same example shard and fall back to another shard with the same toolchain")
+            "prefer the combined example cache and fall back to an older cache with the same toolchain")
     require(field(example_save, "if", 8)
-            == "${{ startsWith(matrix.shard, 'examples-') && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}"
+            == "${{ matrix.shard == 'examples' && steps.msan_example_objects.outputs.cache-hit != 'true' && steps.msan_example_builds.outputs.native-objects-changed == 'true' }}"
             and field(example_save, "timeout-minutes", 8) == "2"
             and field(example_save, "continue-on-error", 8) == "true"
             and field(example_save, "uses", 8) == "actions/cache/save@v6"
