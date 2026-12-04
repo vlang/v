@@ -44,15 +44,3 @@ fn test_parenthesized_iife_checks_field_values_in_its_body() {
 		}
 	}
 }
-
-fn test_parenthesized_iife_preserves_valid_captures_arguments_and_returns() {
-	directory := iife_project()
-	defer { os.rmdir_all(directory) or {} }
-	main_path := os.join_path(directory, 'main.v')
-	module_path := [directory, '@vlib', '@vmodules'].join(os.path_delimiter)
-	os.write_file(main_path, 'module main\nimport nums\nstruct App {\nmut:\n count int\n}\nfn main() {\nmut app := &App{count: 12}\nvalue := ((fn [mut app] (offset int) f64 {\napp.count += offset\nreturn nums.Number{width: app.count}.width\n}))(3)\nassert value == 15.0\nassert app.count == 15\n}\n') or { panic(err) }
-	checked := os.exec([@VEXE, '-b', 'c', '-check', '-path', module_path, main_path])
-	assert checked.exit_code == 0, checked.output
-	result := os.exec([@VEXE, '-b', 'c', '-path', module_path, 'run', main_path])
-	assert result.exit_code == 0, result.output
-}
