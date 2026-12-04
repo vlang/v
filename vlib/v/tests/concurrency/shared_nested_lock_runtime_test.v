@@ -1,8 +1,8 @@
 import os
 import time
 
-const source_run_poll_interval = 50 * time.millisecond
-const source_run_timeout_ticks = 600
+const source_run_poll_interval = 5 * time.millisecond
+const source_run_timeout = 30 * time.second
 
 struct SourceRunResult {
 	code   int
@@ -17,10 +17,9 @@ fn run_lock_probe(executable_path string, mode string) !SourceRunResult {
 	// descendant cannot keep stdout_slurp() waiting for EOF.
 	p.use_pgroup = true
 	p.run()
-	mut timeout_ticks := 0
-	for p.is_alive() && timeout_ticks < source_run_timeout_ticks {
+	watch := time.new_stopwatch()
+	for p.is_alive() && watch.elapsed() < source_run_timeout {
 		time.sleep(source_run_poll_interval)
-		timeout_ticks++
 	}
 	if p.is_alive() {
 		p.signal_pgkill()
