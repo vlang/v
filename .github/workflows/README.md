@@ -64,10 +64,6 @@ vet for every input in `test-cleancode`, exhausting the bootstrap timeout. The c
 helper also sets a short `VTMP` path for nested compiler objects. Bootstrap retains
 the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
 
-`CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
-that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
-of the tools, sanitizer and other suites. If it fails, each of them builds its own.
-
 Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
 uses these artifacts within the same workflow run and verifies their checksum,
@@ -108,15 +104,13 @@ before considering Linux artifacts and only reuses them for a verified 64-bit us
 The dedicated Termux test workflow still builds from source.
 
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
-riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
-the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
-itself, which `make` ends with otherwise, takes ten minutes there), then compile that C on the x86
-host with Ubuntu's cross gcc (the same gcc and glibc releases as the container): a native
-`gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update, prebuilt-release and
-compiler-under-test checks retain their specific build recipes; ordinary tests use the optimized
-driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`. Compiler
-self-build checks use separate executables or restore the optimized driver afterward. Setup still
-provisions TCC, libgc and bootstrap sources.
+riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container, then
+compile that C on the x86 host with Ubuntu's cross gcc (the same gcc and glibc releases as the
+container): a native `gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update,
+prebuilt-release and compiler-under-test checks retain their specific build recipes;
+ordinary tests use the optimized driver. Instrumented compiler builds retain their sanitizer
+flags and add `-prod`. Compiler self-build checks use separate executables or restore the
+optimized driver afterward. Setup still provisions TCC, libgc and bootstrap sources.
 
 Compiler CI also sets `V3_TEST_PROD_COMPILER=1` so `test_all.vsh` optimizes the separate
 V3 drivers it creates for unit tests and examples. Plain nested compiler builds share that
@@ -124,10 +118,8 @@ optimized driver; requests with custom build options still build their own compi
 job builds it once before starting its shards, which each receive a private copy. It also builds
 the modules that nearly every unit test compiles, builtin first, once with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
-and every batch starts from a copy of it. With `--claims dir` the shards take the batches from one
-list, those with the most tests that start programs first, instead of a fixed part each; a shard
-fails if another one listed other tests, or if nobody took a batch. Local runs can select another
-optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
+and every batch starts from a copy of it. Local runs can select another optimizing C compiler with
+`V3_TEST_PROD_COMPILER_CC`.
 
 Changes to shared compiler setup or the bootstrap workflow select all suites in both lanes, even
 when a suite's normal path filter would skip them. Local setup regression checks are
@@ -276,9 +268,9 @@ Workflows for FreeBSD, OpenBSD, Termux, `riscv64`, `s390x`, and similar lanes of
 depend on hosted runner behavior plus containers, VMs, or emulation layers. Treat their
 runner image as part of the tested environment.
 
-FreeBSD CI example builds run two at a time, as on OpenBSD. They had one worker while two builds
-could exhaust the memory of the 8 GiB VM; two of the largest examples, with their C compilers and
-the CI script's compiler processes, now need under 4 GiB.
+FreeBSD CI example builds use one worker (`VJOBS=1`) to leave memory for the CI script's
+compiler processes in the 8 GiB VM. The complete example selection is retained;
+the other FreeBSD test tasks keep their normal worker counts.
 
 Portable compiler snapshots keep signal masks in aligned opaque storage, so the
 OpenBSD bootstrap does not need the native SDK's `sigset_t` typedef.
@@ -385,10 +377,6 @@ these interceptors, preserving the normal disk-path and symbolic-link checks.
 The AddressSanitizer and UndefinedBehaviorSanitizer jobs stay on `ubuntu-22.04`.
 MemorySanitizer uses the explicit dependency install rather than the shared
 sanitizer apt cache, whose key does not distinguish Ubuntu versions.
-
-MemorySanitizer jobs use `make BOOTSTRAP_STAGES=2` before building their optimized
-compiler. The compiler tests use four shards with two workers each. The separate
-example build uses four workers on its runner.
 
 The `memory-clang` self-test job builds a pinned libpq with MemorySanitizer, including its
 bundled support objects. The distribution library is not instrumented and can leave sanitizer

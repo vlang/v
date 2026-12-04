@@ -55,65 +55,11 @@ jobs:
       contents: read
       actions: read
 
-  # The Linux jobs of the portability lane reuse this compiler, as those of CI master reuse the
-  # one of bootstrap-linux, which only that workflow runs. Without it each of them builds its own,
-  # 5 to 9 minutes in about 65 jobs; they still do if this job fails.
-  # It runs in both lanes, and has nothing to do in CI master: a skipped job would make Actions
-  # skip, through gen_vc_ci, the suites whose conditions are only their selection.
-  vprod-linux:
-    # The oldest Ubuntu of the jobs that use the compiler, like bootstrap-linux.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    steps:
-      - name: Leave it to bootstrap-linux in CI master
-        if: ${{ !inputs.portability }}
-        run: echo 'bootstrap-linux builds the compiler of this workflow'
-      - uses: actions/checkout@v7
-        if: inputs.portability
-        with:
-          persist-credentials: false
-      - name: Build the optimized compiler
-        if: inputs.portability
-        uses: ./.github/actions/setup-v
-        with:
-          use-prebuilt: 'false'
-          symlink: 'false'
-      - name: Check the optimized compiler
-        if: inputs.portability
-        run: |
-          ./v run examples/hello_world.v
-          ./v -o vprod-selfcheck cmd/v
-          ./vprod-selfcheck run examples/hello_world.v
-      - name: Stage the compiler for this commit and platform
-        if: inputs.portability
-        env:
-          VPROD_PLATFORM: linux-x64
-        run: |
-          set -euo pipefail
-          sha=$(git rev-parse HEAD)
-          test "$sha" = "$GITHUB_SHA"
-          test "$(sh .github/workflows/prepare_v.sh --platform)" = "$VPROD_PLATFORM"
-          asset="$sha-$VPROD_PLATFORM"
-          mkdir -p vprod-artifacts
-          cp v "vprod-artifacts/$asset"
-          cd vprod-artifacts
-          shasum -a 256 "$asset" > "$asset.sha256"
-      - name: Share the optimized compiler with downstream jobs
-        if: inputs.portability
-        uses: actions/upload-artifact@v7
-        with:
-          name: vprod-linux-x64-${{ github.sha }}
-          path: vprod-artifacts/
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
-
   cleanup-vprod:
     # Wait for all replacement compilers in this lane before pruning.
     needs:
       [
         gen_vc_ci,
-        vprod-linux,
         bootstrap-macos,
         bootstrap-windows,
         bootstrap-termux,
@@ -122,8 +68,7 @@ jobs:
     if: >-
       !cancelled() && github.repository == 'vlang/v' && github.ref == 'refs/heads/master' &&
       github.event_name == 'push' && needs.gen_vc_ci.result == 'success' &&
-      (!inputs.portability || (needs.vprod-linux.result == 'success' &&
-      needs.bootstrap-macos.result == 'success' &&
+      (!inputs.portability || (needs.bootstrap-macos.result == 'success' &&
       needs.bootstrap-windows.result == 'success' && needs.bootstrap-termux.result == 'success' &&
       needs.windows-bootstrap-contracts.result == 'success'))
     runs-on: ubuntu-24.04
@@ -263,9 +208,7 @@ jobs:
   # Portability skips bootstrap-linux. Use explicit results here and in its
   # suite conditions so Actions does not propagate that skip through preflight.
   gen_vc_ci:
-    # Every suite waits for this job. A failed vprod-linux does not stop it, and only makes the
-    # Linux jobs build their compiler.
-    needs: [preflight, vprod-linux]
+    needs: preflight
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
       needs.preflight.outputs.gen_vc_ci == 'true'
@@ -487,10 +430,8 @@ jobs:
 
   macos_gitly_ci:
     needs: [preflight, gen_vc_ci, bootstrap-macos]
-    # Disabled for now (self-hosted gitly_ci macOS runner).
-    # Remove `false &&` to re-enable.
     if: >-
-      false && !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
+      !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
       needs.bootstrap-macos.result == 'success' &&
       needs.preflight.outputs.macos_gitly_ci == 'true'
     uses: ./.github/workflows/macos_gitly_ci.yml
