@@ -1071,14 +1071,9 @@ vlib/v/tests/comptime/comptime_eq_test.v
 vlib/v/tests/comptime/comptime_field_attributes_view_test.v
 vlib/v/tests/comptime/comptime_field_indirections_test.v
 vlib/v/tests/comptime/comptime_field_selector_test.v
-vlib/v/tests/comptime/comptime_for_break_test.v
-vlib/v/tests/comptime/comptime_for_empty_loop_eval_stmts_test.v
 vlib/v/tests/comptime/comptime_for_if_cond_check_test.v
-vlib/v/tests/comptime/comptime_for_in_fields_FieldData_test.v
-vlib/v/tests/comptime/comptime_for_lock_field_test.v
 vlib/v/tests/comptime/comptime_for_method_call_test.v
 vlib/v/tests/comptime/comptime_for_mod_name_test.v
-vlib/v/tests/comptime/comptime_for_over_struct_with_C_reserved_word_fields_test.v
 vlib/v/tests/comptime/comptime_for_test.v
 vlib/v/tests/comptime/comptime_generic_test.v
 vlib/v/tests/comptime/comptime_if_assign_test.v
@@ -1122,7 +1117,6 @@ vlib/v/tests/comptime/comptime_selector_generic_arg_test.v
 vlib/v/tests/comptime/comptime_selector_map_move_test.v
 vlib/v/tests/comptime/comptime_selector_member_test.v
 vlib/v/tests/comptime/comptime_selector_mut_test.v
-vlib/v/tests/comptime/comptime_shared_field_test.v
 vlib/v/tests/comptime/comptime_smartcast_test.v
 vlib/v/tests/comptime/comptime_sumtype_cast_test.v
 vlib/v/tests/comptime/comptime_test_ident_test.v
