@@ -147,10 +147,13 @@ pub fn panic(s string) {
 			$if panics_break_into_debugger ? {
 				break_if_debugger_attached()
 			} $else {
+				g_printing_backtrace = true
 				C.tcc_backtrace(c'Backtrace')
+				g_printing_backtrace = false
 			}
 			C.exit(1)
 		} $else {
+			g_printing_backtrace = true
 			$if use_libbacktrace ?&& !tinyc {
 				$if openbsd {
 					print_backtrace_skipping_top_frames(1)
@@ -160,6 +163,7 @@ pub fn panic(s string) {
 			} $else {
 				print_backtrace_skipping_top_frames(1)
 			}
+			g_printing_backtrace = false
 			$if panics_break_into_debugger ? {
 				break_if_debugger_attached()
 			}
