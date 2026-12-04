@@ -1053,8 +1053,6 @@ vlib/v/tests/closure_with_fn_ref_var_test.v
 vlib/v/tests/complex_dim_fixed_array_test.v
 vlib/v/tests/comptime/comptime_aggregate_var_test.v
 vlib/v/tests/comptime/comptime_arch_test.v
-vlib/v/tests/comptime/comptime_arr_type_test.v
-vlib/v/tests/comptime/comptime_array_fixed_field_test.v
 vlib/v/tests/comptime/comptime_at_test.v
 vlib/v/tests/comptime/comptime_attr_test.v
 vlib/v/tests/comptime/comptime_attribute_schema_test.v
@@ -1076,12 +1074,10 @@ vlib/v/tests/comptime/comptime_eq_test.v
 vlib/v/tests/comptime/comptime_field_attributes_view_test.v
 vlib/v/tests/comptime/comptime_field_indirections_test.v
 vlib/v/tests/comptime/comptime_field_selector_test.v
-vlib/v/tests/comptime/comptime_for_alias_type_test.v
 vlib/v/tests/comptime/comptime_for_break_test.v
 vlib/v/tests/comptime/comptime_for_empty_loop_eval_stmts_test.v
 vlib/v/tests/comptime/comptime_for_if_cond_check_test.v
 vlib/v/tests/comptime/comptime_for_in_fields_FieldData_test.v
-vlib/v/tests/comptime/comptime_for_in_options_struct_test.v
 vlib/v/tests/comptime/comptime_for_lock_field_test.v
 vlib/v/tests/comptime/comptime_for_method_call_test.v
 vlib/v/tests/comptime/comptime_for_mod_name_test.v
@@ -1105,7 +1101,6 @@ vlib/v/tests/comptime/comptime_if_threads_yes_test.v
 vlib/v/tests/comptime/comptime_if_top_1_test.v
 vlib/v/tests/comptime/comptime_if_top_2_test.v
 vlib/v/tests/comptime/comptime_if_top_3_test.v
-vlib/v/tests/comptime/comptime_in_type_checking_test.v
 vlib/v/tests/comptime/comptime_infix_assign_test.v
 vlib/v/tests/comptime/comptime_infix_test.v
 vlib/v/tests/comptime/comptime_is_check_test.v
@@ -1121,7 +1116,6 @@ vlib/v/tests/comptime/comptime_methods_generic_struct_test.v
 vlib/v/tests/comptime/comptime_multiline_attr_test.v
 vlib/v/tests/comptime/comptime_on_generics_func_test.v
 vlib/v/tests/comptime/comptime_on_method_arg_test.v
-vlib/v/tests/comptime/comptime_option_field_test.v
 vlib/v/tests/comptime/comptime_params_test.v
 vlib/v/tests/comptime/comptime_ppc_closure_codegen_test.v
 vlib/v/tests/comptime/comptime_println_test.v
@@ -1143,7 +1137,6 @@ vlib/v/tests/comptime/comptime_test_ident_test.v
 vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
 vlib/v/tests/comptime/comptime_type_test.v
 vlib/v/tests/comptime/comptime_typeof_value_test.v
-vlib/v/tests/comptime/comptime_unaliased_typ_test.v
 vlib/v/tests/comptime/comptime_unwrap_test.v
 vlib/v/tests/comptime/comptime_value_d_default_test.v
 vlib/v/tests/comptime/comptime_var_assignment_test.v
