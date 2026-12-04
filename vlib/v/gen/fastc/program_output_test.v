@@ -62,6 +62,7 @@ fn fastc_output_batch_program() string {
 		return program
 	}
 	cases := {
+		'typeof_name':              fastc_output_typeof_name_source
 		'eprint':                   fastc_output_eprint_source
 		'inline_map':               fastc_output_inline_map_source
 		'wide_collection_strings':  fastc_output_wide_collection_strings_source
@@ -102,13 +103,33 @@ fn test_fastc_typeof_name_spells_types_like_v() {
 	$if !macos && !linux {
 		return
 	}
-	output := fastc_program_output('typeof_name', 'module main
+	output := fastc_shared_program_output('typeof_name')
+	expected := [
+		'int literal',
+		'int literal',
+		'int literal',
+		'int literal',
+		'f64',
+		'f64',
+		'int literal',
+		'rune',
+		'[]int',
+		'map[string]int',
+		'Point',
+		'&Point',
+		'strings.Builder',
+		'[3]int',
+		'[]&Point',
+		'map[string][]Point',
+		'[2][3]u8',
+		'',
+	].join('\n')
+	assert output == expected, output
+}
+
+const fastc_output_typeof_name_source = 'module main
 
 import strings
-
-struct Point {
-	x int
-}
 
 fn main() {
 	println(typeof(5).name)
@@ -140,29 +161,7 @@ fn main() {
 	ff := [2][3]u8{}
 	println(typeof(ff).name)
 }
-')
-	expected := [
-		'int literal',
-		'int literal',
-		'int literal',
-		'int literal',
-		'f64',
-		'f64',
-		'int literal',
-		'rune',
-		'[]int',
-		'map[string]int',
-		'Point',
-		'&Point',
-		'strings.Builder',
-		'[3]int',
-		'[]&Point',
-		'map[string][]Point',
-		'[2][3]u8',
-		'',
-	].join('\n')
-	assert output == expected, output
-}
+'
 
 const fastc_output_eprint_source = 'module main
 

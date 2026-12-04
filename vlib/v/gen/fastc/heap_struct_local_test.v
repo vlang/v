@@ -1,4 +1,5 @@
 import os
+import time
 import v.cmdexec
 
 const heap_struct_local_compiler_env = {
@@ -6,18 +7,7 @@ const heap_struct_local_compiler_env = {
 	'VOSARGS': ''
 }
 
-// A local of a `@[heap]` struct lives on the heap, as in the C backend, so a callee
-// may keep `&local` or a `mut local` argument after the declaring frame returns.
-fn test_fastc_heap_struct_locals_outlive_their_frame() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_heap_struct_local_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+const heap_struct_local_batch_source = 'module main
 @[heap]
 struct Ctrl {
 mut:
@@ -67,7 +57,7 @@ fn clobber() int {
 	for i in 0 .. arr.len { arr[i] = 0x400 + i }
 	return arr[3]
 }
-fn main() {
+fn check_lifetime() {
 	mut o := Owner{}
 	setup(mut o)
 	clobber()
@@ -91,27 +81,21 @@ fn main() {
 	println(f())
 	println([c, snapshot].map(it.n))
 }
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root], '', heap_struct_local_compiler_env)
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '43\nsetup:43\ntrue\n[0, 1, 2]\n7\nre:3\n9\n3 4\n4\n[4, 3]', run.output
-}
 
-// Heap storage must preserve value copies, equality and closure snapshots. Explicit
-// pointers still compare by identity and their closure captures share the pointee.
-fn test_fastc_heap_struct_locals_keep_value_semantics() {
-	$if !macos && !linux {
-		return
+fn C.getenv(&char) &char
+
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_HEAP_STRUCT_CASE") }
+	if selected == unsafe { nil } { panic("missing test case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"lifetime" { check_lifetime() }
+		"values" { check_values() }
+		else { panic("unknown test case") }
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_heap_struct_values_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+}
+'
+
+const heap_struct_local_values_source = 'module main
 @[heap]
 struct Box {
 mut:
@@ -196,14 +180,65 @@ fn main() {
 	assert pointer != &equal
 	println("heap values preserved")
 }
-') or { panic(err) }
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-o', program,
+'
+
+const fastc_heap_struct_batch_root = os.join_path(os.vtmp_dir(),
+	'fastc_heap_struct_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_heap_struct_batch_root) or {}
+}
+
+fn run_heap_struct_local_case(name string) os.Result {
+	root := fastc_heap_struct_batch_root
+	program := os.join_path(root, 'program')
+	if !os.is_executable(program) {
+		os.mkdir_all(root) or { panic(err) }
+		os.write_file(os.join_path(root, 'main.v'), heap_struct_local_batch_source) or { panic(err) }
+		values := heap_struct_local_values_source.replace_once('fn main() {', 'fn check_values() {')
+		os.write_file(os.join_path(root, 'values.v'), values) or { panic(err) }
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program,
 			root], '', heap_struct_local_compiler_env)
 		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'heap values preserved', run.output
 	}
+	return cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_HEAP_STRUCT_CASE': name
+	})
+}
+
+fn run_heap_struct_local_c_oracle() os.Result {
+	root := os.join_path(os.vtmp_dir(), 'fastc_heap_struct_values_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), heap_struct_local_values_source) or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-o', program, root],
+		'', heap_struct_local_compiler_env)
+	assert build.exit_code == 0, build.output
+	return cmdexec.run(program, [])
+}
+
+// A local of a `@[heap]` struct lives on the heap, as in the C backend, so a callee
+// may keep `&local` or a `mut local` argument after the declaring frame returns.
+fn test_fastc_heap_struct_locals_outlive_their_frame() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_heap_struct_local_case('lifetime')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '43\nsetup:43\ntrue\n[0, 1, 2]\n7\nre:3\n9\n3 4\n4\n[4, 3]', run.output
+}
+
+// Heap storage must preserve value copies, equality and closure snapshots. Explicit
+// pointers still compare by identity and their closure captures share the pointee.
+fn test_fastc_heap_struct_locals_keep_value_semantics() {
+	$if !macos && !linux {
+		return
+	}
+	oracle := run_heap_struct_local_c_oracle()
+	assert oracle.exit_code == 0, oracle.output
+	assert oracle.output.trim_space() == 'heap values preserved', oracle.output
+	run := run_heap_struct_local_case('values')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'heap values preserved', run.output
 }
