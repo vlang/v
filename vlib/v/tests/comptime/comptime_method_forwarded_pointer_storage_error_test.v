@@ -1,6 +1,6 @@
 import os
 
-const forwarded_pointer_error_prelude = "module main
+const forwarded_pointer_error_prelude = 'module main
 
 struct Context {
 mut:
@@ -13,15 +13,7 @@ fn (_ App) index(mut ctx &Context) {
 	ctx.value++
 }
 
-fn inner[A](app A, mut user_context Context) {
-	\$for method in A.methods {
-		\$if method.name == 'index' {
-			app.\$method(mut user_context)
-		}
-	}
-}
-
-"
+'
 
 struct ForwardedPointerErrorCase {
 	name   string
@@ -34,56 +26,62 @@ fn test_reflected_mut_pointer_storage_through_generic_forwarders() {
 	defer { os.rmdir_all(root) or {} }
 	cases := [
 		ForwardedPointerErrorCase{
-			name:   'comptime_call_method_forwarded_mut_pointer_err'
-			source: 'fn outer[A](app A, mut ctx Context) {
-	inner[A](app, mut ctx)
+			name:   'direct'
+			source: 'fn OUTER[A](app A, mut ctx Context) {
+	INNER[A](app, mut ctx)
 }
 
-fn main() {
+fn ENTRY() {
 	mut ctx := Context{}
-	outer(App{}, mut ctx)
+	OUTER(App{}, mut ctx)
 }
 '
 		},
 		ForwardedPointerErrorCase{
-			name:   'comptime_call_method_deep_forwarded_mut_pointer_err'
+			name:   'deep'
 			source: 'fn middle[A](apps A, mut ctx Context) {
-	inner(apps[0], mut ctx)
+	INNER(apps[0], mut ctx)
 }
 
-fn outer[A](app A, mut ctx Context) {
+fn OUTER[A](app A, mut ctx Context) {
 	middle[[]A]([app], mut ctx)
 }
 
-fn main() {
+fn ENTRY() {
 	mut ctx := Context{}
-	outer(App{}, mut ctx)
+	OUTER(App{}, mut ctx)
 }
 '
 		},
 		ForwardedPointerErrorCase{
-			name:   'comptime_call_method_cycle_forwarded_mut_pointer_err'
-			source: 'fn outer[A](app A, mut ctx Context, depth int) {
+			name:   'recursive'
+			source: 'fn OUTER[A](app A, mut ctx Context, depth int) {
 	if depth > 0 {
-		outer[A](app, mut ctx, depth - 1)
+		OUTER[A](app, mut ctx, depth - 1)
 	} else {
-		inner[A](app, mut ctx)
+		INNER[A](app, mut ctx)
 	}
 }
 
-fn main() {
+fn ENTRY() {
 	mut ctx := Context{}
-	outer(App{}, mut ctx, 3)
+	OUTER(App{}, mut ctx, 3)
 }
 '
 		},
 		ForwardedPointerErrorCase{
-			name:   'comptime_call_method_generic_method_forwarded_mut_pointer_err'
-			source: 'fn (app App) forward[X](mut ctx Context) {
-	inner[App](app, mut ctx)
+			name:   'generic_method'
+			source: 'struct ForwardingApp {}
+
+fn (_ ForwardingApp) index(mut ctx &Context) {
+	ctx.value++
 }
 
-fn outer[A](app A, mut ctx Context) {
+fn (app ForwardingApp) forward[X](mut ctx Context) {
+	INNER[ForwardingApp](app, mut ctx)
+}
+
+fn OUTER[A](app A, mut ctx Context) {
 	app.forward[int](mut ctx)
 }
 
@@ -93,22 +91,45 @@ fn (_ HealthyApp) forward[X](mut ctx Context) {
 	ctx.value++
 }
 
-fn main() {
+fn ENTRY() {
 	mut ctx := Context{}
-	outer(HealthyApp{}, mut ctx)
-	outer(App{}, mut ctx)
+	OUTER(HealthyApp{}, mut ctx)
+	OUTER(ForwardingApp{}, mut ctx)
 }
 '
 		},
 	]
+	mut lines := forwarded_pointer_error_prelude.split_into_lines()
+	mut calls := []string{}
+	mut expected_lines := []int{}
 	for case in cases {
-		path := os.join_path(root, '${case.name}.v')
-		os.write_file(path, forwarded_pointer_error_prelude + case.source)!
-		result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-cc', 'clang', '-check',
-			path])
-		assert result.exit_code == 1, result.output
-		assert result.output.count('error:') == 1, result.output
-		assert result.output.contains('method `index` parameter `ctx` is `mut ctx &Context`'), result.output
-		assert result.output.contains('pass `mut` of a `&Context` variable'), result.output
+		// Give each case a separate generic instantiation and diagnostic location.
+		inner := 'inner_${case.name}'
+		entry := 'check_${case.name}'
+		lines << [
+			'fn ${inner}[A](app A, mut user_context Context) {',
+			'\t\$for method in A.methods {',
+			"\t\t\$if method.name == 'index' {",
+		]
+		expected_lines << lines.len + 1
+		lines << ['\t\t\tapp.\$method(mut user_context)', '\t\t}', '\t}', '}']
+		lines << case.source.replace_each(['INNER', inner, 'OUTER', 'outer_${case.name}', 'ENTRY',
+			entry]).split_into_lines()
+		calls << '\t${entry}()'
+	}
+	lines << 'fn main() {'
+	lines << calls
+	lines << '}'
+	path := os.join_path(root, 'forwarded_pointer_errors.v')
+	os.write_file(path, lines.join('\n') + '\n')!
+	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-cc', 'clang', '-check', path])
+	assert result.exit_code == 1, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	assert diagnostics.len == cases.len, result.output
+	for line in expected_lines {
+		location := '${os.file_name(path)}:${line}:'
+		assert diagnostics.any(it.contains(location)
+			&& it.contains('method `index` parameter `ctx` is `mut ctx &Context`')
+			&& it.contains('pass `mut` of a `&Context` variable')), result.output
 	}
 }
