@@ -379,7 +379,6 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 			comptime_skipped_names:        map[string]bool{}
 			comptime_skipped_read_names:   map[string]bool{}
 			comptime_skipped_decl_names:   map[string]bool{}
-			comptime_skipped_qualifiers:   map[string]bool{}
 			comptime_skipped_goto_labels:  map[string]bool{}
 			export_fn_names:               map[string]string{}
 			contextual_anon_struct_types:  map[u32]bool{}
@@ -4024,8 +4023,8 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 		mut method_generic_params := []string{}
 		method_generic_start := p.tok_pos
-		if p.tok == .lsbr && p.peek() in [.name, .lifetime] {
-			if p.peek() == .lifetime {
+		if p.tok == .lsbr && p.peek() in [.name, .xor] {
+			if p.peek() == .xor {
 				// Compiler parsing erases interface method lifetimes; formatter parsing keeps
 				// their source-facing generic parameter spelling.
 				lifetime_params := p.parse_generic_param_names()
@@ -7732,8 +7731,6 @@ fn eval_pkgconfig_cond(cond string) bool {
 	if !is_safe_pkgconfig_name(name) {
 		return false
 	}
-	// The module cache keys a source only by the answers its conditions asked for.
-	pref.note_pkgconfig_condition(name)
 	result := cmdexec.run_with_timeout('pkg-config', ['--exists', name], pkgconfig_probe_timeout_ms)
 	return result.exit_code == 0
 }
@@ -7829,8 +7826,6 @@ mut:
 	prev_tok  token.Token
 	prev_name string
 	qualifier string
-	// The previous name followed a dot, so it is a member rather than a module.
-	prev_name_is_member bool
 }
 
 fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
@@ -7849,10 +7844,6 @@ fn (p &Parser) new_skipped_decl_name_scan() SkippedDeclNameScan {
 // unused checks report none of those; only the module's own qualifier, as in
 // `main.helper()`, still names one of its declarations.
 fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
-	// A name before a dot can be an import alias; the unused-import check reads it.
-	if p.tok == .dot && scan.prev_tok == .name && scan.prev_name.len > 0 && !scan.prev_name_is_member {
-		p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(p.cur_file, scan.prev_name)] = true
-	}
 	if scan.prev_tok != .dot || scan.qualifier == scan.own_module {
 		if p.tok == .name {
 			p.a.comptime_skipped_decl_names[flat.comptime_skipped_decl_key(p.cur_file, p.lit)] = true
@@ -7862,7 +7853,6 @@ fn (mut p Parser) record_skipped_decl_name(mut scan SkippedDeclNameScan) {
 	}
 	scan.qualifier = if p.tok == .dot { scan.prev_name } else { '' }
 	scan.prev_name = if p.tok == .name { p.lit } else { '' }
-	scan.prev_name_is_member = p.tok == .name && scan.prev_tok == .dot
 	scan.prev_tok = p.tok
 }
 
@@ -8188,15 +8178,12 @@ fn (mut p Parser) parse_generic_params() ([]string, []u32) {
 		} else if depth == 1 {
 			if p.tok == .comma {
 				expect_name = true
-			} else if expect_name && p.tok == .lifetime {
+			} else if expect_name && p.tok == .xor && p.peek() == .name {
+				p.next()
 				if p.prefs.is_fmt {
-					names << p.lit
+					names << '^${p.lit}'
 					constraints << u32(0)
 				}
-				expect_name = false
-			} else if expect_name && p.tok == .xor {
-				p.record_diagnostic_span("lifetime parameters use apostrophes (for example 'a), not ^", p.tok_pos,
-					p.tok_end)
 				expect_name = false
 			} else if expect_name && p.tok == .name {
 				name := p.lit
@@ -8785,7 +8772,7 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 		p.embed_file_field('apath', p.add_val_id(5, apath)),
 		p.embed_file_field('len', p.add_val_id(1, len.str())),
 	]
-	if payload := p.embed_file_uncompressed_data(apath) {
+	if payload := p.embed_file_uncompressed_data(apath, embed_start) {
 		field_ids << p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload, flat.source_type_id('&u8')))
 	}
 	if compression_type !in ['none', 'zlib'] {
@@ -8811,11 +8798,14 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 // Portable `-os cross` output cannot do that: `apath` names a directory on the machine
 // that generated the snapshot, and the snapshot is compiled and run somewhere else. That
 // is how `vc/v.c` bootstraps V, so a portable snapshot always embeds the bytes.
+// Freestanding programs have no runtime file reload either, so they always
+// carry their payloads, including in development builds.
 // A build of the compiler embeds them too. The files it embeds are the C headers that it
 // copies into every program, and its source tree changes under it: after a `git pull`,
 // the executable that has to rebuild V would otherwise generate C from the new headers.
-fn (mut p Parser) embed_file_uncompressed_data(apath string) ?flat.NodeId {
+fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?flat.NodeId {
 	mut embed := p.prefs.is_prod || p.prefs.output_cross_c || p.prefs.building_v
+		|| 'freestanding' in p.prefs.user_defines
 	if p.prefs.target.os == 'android' {
 		// An Android app cannot read the compile-time file system: `path` and
 		// `apath` name locations on the machine that compiled the program, and
@@ -8827,9 +8817,13 @@ fn (mut p Parser) embed_file_uncompressed_data(apath string) ?flat.NodeId {
 		return none
 	}
 	if apath.len == 0 || !os.is_file(apath) {
+		p.record_diagnostic_span('cannot embed file "${apath}": not a regular file', source_start, p.prev_tok_end)
 		return none
 	}
-	bytes := os.read_bytes(apath) or { return none }
+	bytes := os.read_bytes(apath) or {
+		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
+		return none
+	}
 	// Flagged, so that the literal table skips it: only the embed codegen reads
 	// this node, and an interned copy would repeat the payload verbatim.
 	return p.add_node(flat.Node{
@@ -14734,16 +14728,6 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
 }
 
 fn (mut p Parser) index_part_expr() flat.NodeId {
-	if p.tok == .lifetime {
-		start := p.span_start()
-		name := p.lit
-		p.next()
-		return p.add_node(flat.Node{
-			kind:         .ident
-			source_value: flat.source_type_id(name)
-			pos:          p.span_to(start)
-		})
-	}
 	// A generic call is initially parsed through the same bracket path as an index.
 	// Preserve type-only heads as a single type expression so `f[fn (int) int]()`
 	// does not turn the function signature into a body-less anonymous function.
@@ -14955,7 +14939,7 @@ fn (p &Parser) type_expr_is_lifetime_arg(id flat.NodeId) bool {
 		return false
 	}
 	node := p.a.nodes[int(id)]
-	return node.kind == .ident && is_named_lifetime_spelling(node.value_text())
+	return node.kind == .prefix && node.op == .xor && node.children_count == 1
 }
 
 fn (p &Parser) type_expr_name(id flat.NodeId) u32 {
@@ -17581,11 +17565,8 @@ fn generic_struct_init_suffix_arg_can_be_type(arg string) bool {
 		return false
 	}
 	first := clean[0]
-	if is_named_lifetime_spelling(clean) {
-		return true
-	}
 	if (first >= `A` && first <= `Z`) || first == `&` || first == `?` || first == `!`
-		|| first == `[` || first == `(` {
+		|| first == `[` || first == `(` || first == `^` {
 		return true
 	}
 	if clean == 'fn' || clean.starts_with('fn ') || clean.starts_with('fn(') {
@@ -17604,11 +17585,6 @@ fn generic_struct_init_suffix_arg_can_be_type(arg string) bool {
 		return after_dot.len > 0 && after_dot[0] >= `A` && after_dot[0] <= `Z`
 	}
 	return false
-}
-
-fn is_named_lifetime_spelling(name string) bool {
-	return name.len > 1 && name[0] == `\'` && (name[1].is_letter() || name[1] == `_`)
-		&& generic_suffix_first_ident(name[1..]).len == name.len - 1
 }
 
 fn generic_suffix_first_ident(s string) string {
@@ -17794,7 +17770,6 @@ fn (p &Parser) shared_token_gap_has_line_boundary() bool {
 
 fn token_can_start_type_name(tok token.Token) bool {
 	return tok == .name || tok == .amp || tok == .and || tok == .question || tok == .not || tok == .lsbr
-		|| tok == .lifetime
 		|| tok == .lpar || tok == .key_fn || tok == .key_struct || tok == .ellipsis
 		|| tok == .key_mut || tok == .key_shared || tok == .key_atomic || tok == .key_typeof
 }
@@ -17871,11 +17846,15 @@ fn (mut p Parser) record_variadic_modifier_diagnostic(typ string, end int) {
 }
 
 fn (mut p Parser) consume_lifetime_type_param() string {
-	if p.tok != .lifetime {
+	if p.tok != .xor {
 		return ''
 	}
-	lifetime := p.lit
+	mut lifetime := '^'
 	p.next()
+	if p.tok == .name {
+		lifetime += p.lit
+		p.next()
+	}
 	return lifetime
 }
 
@@ -17903,7 +17882,7 @@ fn (mut p Parser) parse_type_generic_suffix() string {
 		}
 	}
 	pk := p.peek()
-	if !token_can_start_type_name(pk) && pk !in [.and, .lifetime] {
+	if !token_can_start_type_name(pk) && pk !in [.and, .xor] {
 		return ''
 	}
 	p.next() // skip [
@@ -18024,7 +18003,7 @@ fn (mut p Parser) parse_type_name() u32 {
 }
 
 fn (mut p Parser) parse_type_name_bytes() string {
-	// Lifetime annotation `'a` has no runtime representation. Compiler parsing erases it;
+	// Lifetime annotation `^a` has no runtime representation. Compiler parsing erases it;
 	// formatter parsing retains it while consuming the same tokens.
 	lifetime := p.consume_lifetime_type_param()
 	if lifetime.len > 0 {
@@ -19709,7 +19688,8 @@ fn (p &Parser) type_expr_name_bytes(id flat.NodeId) string {
 				child_id := p.a.child(&node, i)
 				if p.type_expr_is_lifetime_arg(child_id) {
 					if p.prefs.is_fmt {
-						args << p.a.node(child_id).value_text()
+						lifetime_node := p.a.child_node(p.a.node(child_id), 0)
+						args << '^${lifetime_node.value_text()}'
 					}
 					continue
 				}
