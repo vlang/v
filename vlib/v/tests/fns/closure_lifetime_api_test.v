@@ -88,11 +88,13 @@ fn run_program_with_gc(tmp_dir string, name string, source string, mode string) 
 	return os.exec([vexe, '-gc', ...(os.split_args(mode) or { panic(err) }), 'run', source_path])
 }
 
-fn compile_program_with_gc(tmp_dir string, name string, source string, mode string) os.Result {
+fn compile_program_with_gc(tmp_dir string, name string, source string, mode string) (os.Result, string) {
 	source_path := write_program(tmp_dir, '${name}_${mode}', source)
-	binary_path := os.join_path(tmp_dir, '${name}_${mode}')
-	return os.exec([vexe, '-gc', ...(os.split_args(mode) or { panic(err) }), '-o', binary_path,
+	binary_name := '${name}_${mode}' + $if windows { '.exe' } $else { '' }
+	binary_path := os.join_path(tmp_dir, binary_name)
+	result := os.exec([vexe, '-gc', ...(os.split_args(mode) or { panic(err) }), '-o', binary_path,
 		source_path])
+	return result, binary_path
 }
 
 fn compile_freestanding_object(tmp_dir string, name string, source string) os.Result {
@@ -114,7 +116,7 @@ fn c_output_for_program(tmp_dir string, name string, source string) os.Result {
 }
 
 fn assert_boehm_leak_compile_or_missing_lib(tmp_dir string, name string, source string) {
-	res := compile_program_with_gc(tmp_dir, name, source, 'boehm_leak')
+	res, _ := compile_program_with_gc(tmp_dir, name, source, 'boehm_leak')
 	if res.exit_code != 0 && missing_boehm_lib(res.output) {
 		eprintln('skipping boehm_leak compile for ${name}: missing libgc')
 		return
@@ -123,7 +125,11 @@ fn assert_boehm_leak_compile_or_missing_lib(tmp_dir string, name string, source 
 }
 
 fn assert_boehm_leak_runtime_or_compile_only(tmp_dir string, name string, source string) {
-	res := run_program_with_gc(tmp_dir, name, source, 'boehm_leak')
+	build, binary := compile_program_with_gc(tmp_dir, name, source, 'boehm_leak')
+	if !assert_success_or_skip_missing_boehm(build, name, 'boehm_leak') {
+		return
+	}
+	res := os.exec([binary])
 	if res.exit_code == 0 {
 		return
 	}
@@ -133,7 +139,6 @@ fn assert_boehm_leak_runtime_or_compile_only(tmp_dir string, name string, source
 	}
 	if res.output.contains('leaked objects') || res.output.contains('Found ') {
 		eprintln('boehm_leak runtime reported runtime allocations for ${name}; keeping compile-only coverage')
-		assert_boehm_leak_compile_or_missing_lib(tmp_dir, '${name}_compile_only', source)
 		return
 	}
 	assert false, res.output
@@ -663,10 +668,6 @@ fn test_lifetime_public_api_without_captured_closure() {
 		os.rmdir_all(tmp_dir) or {}
 	}
 	source := no_captured_closure_lifetime_source()
-	c_res := c_output_for_program(tmp_dir, 'no_captured_lifetime_codegen', source)
-	assert c_res.exit_code == 0, c_res.output
-	assert !c_res.output.contains('builtin__closure__closure_create')
-	assert !c_res.output.contains('_V_closure_main__')
 	for mode in ['boehm', 'none'] {
 		res := run_program_with_gc(tmp_dir, 'no_captured_lifetime', source, mode)
 		assert_success_or_skip_missing_boehm(res, 'no_captured_lifetime', mode)
@@ -676,8 +677,13 @@ fn test_lifetime_public_api_without_captured_closure() {
 	// unit, and its state (`g_closure` and its maps) must be initialized there too,
 	// although the program never calls `closure_init`.
 	source_path := write_program(tmp_dir, 'no_captured_lifetime_nocache', source)
-	res := os.exec([vexe, '-gc', 'none', '-nocache', 'run', source_path])
+	binary := os.join_path(tmp_dir, 'no_captured_lifetime_nocache')
+	// The explicit C backend retains the source used for this executable.
+	res := os.exec([vexe, '-gc', 'none', '-nocache', '-b', 'c', '-o', binary, 'run', source_path])
 	assert res.exit_code == 0, res.output
+	generated := os.read_file('${binary}.c')!
+	assert !generated.contains('builtin__closure__closure_create')
+	assert !generated.contains('_V_closure_main__')
 }
 
 fn test_closure_lifetime_runtime_api_and_concurrent_init() {
