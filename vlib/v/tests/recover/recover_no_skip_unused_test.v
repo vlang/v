@@ -337,9 +337,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	// Check each case as a single-file test and again with coverage. The value
-	// case also covers the single-file coverage command; the other coverage
-	// cases share the directory run.
+	// Plain files use the compiler's single-file test path. The value case
+	// also exercises `v test` with coverage, alongside the directory run.
 	sources := {
 		'plain':   'fn test_panics() {' + panic_tail
 		'guarded': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn test_panics() {\n\tif arguments().len > 99 {\n\t\tstop()\n\t}' +
@@ -355,11 +354,7 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 				runs.wait()
 				panic(err)
 			}
-			mut flags := ['-no-skip-unused']
-			if kind == 'coverage' {
-				flags << ['-coverage', test_file + '.coverage']
-			}
-			runs << spawn check_test_file(test_file, flags, name != 'plain')
+			runs << spawn check_test_file(test_file, kind == 'coverage', name != 'plain')
 		}
 	}
 	coverage := build_and_run(dir, cases[0], ['-no-skip-unused', '-coverage',
@@ -386,14 +381,16 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 }
 
 // check_test_file runs a test file that panics, and returns what did not match.
-fn check_test_file(test_file string, flags []string, cleanup bool) string {
-	mut args := [vexe]
-	args << flags
-	args << ['test', test_file]
+fn check_test_file(test_file string, coverage bool, cleanup bool) string {
+	mut args := [vexe, '-no-skip-unused']
+	if coverage {
+		args << ['-coverage', test_file + '.coverage', 'test']
+	}
+	args << test_file
 	run := os.exec(args)
 	if run.exit_code != 1 || !run.output.contains('V panic: boom')
 		|| run.output.contains('cleanup') != cleanup {
-		return '${test_file} ${flags}: exit ${run.exit_code}: ${run.output}'
+		return '${args}: exit ${run.exit_code}: ${run.output}'
 	}
 	return ''
 }
