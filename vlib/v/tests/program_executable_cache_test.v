@@ -406,13 +406,31 @@ fn test_restored_build_prints_the_notices_of_the_program_again() {
 		}
 		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, 'fn main() {\n\tunused := 5\n\tprintln("done")\n}\n')!
-		cold := build(root, flags, main_file, 'cold')
-		assert_rebuilt(cold)
-		assert cold.contains('warning: unused variable: `unused`'), cold
+		warning := 'unused variable: `unused`'
+		shown_warnings := if flags == ['-cc', 'cc'] {
+			// Showing the C compiler leaves its C in the cache without keeping the executable.
+			mut showing := flags.clone()
+			showing << '-showcc'
+			shown := build(root, showing, main_file, 'shown')
+			assert !restored(shown), shown
+			count := shown.count(warning)
+			assert count > 0, shown
+			count
+		} else {
+			0
+		}
+
+		// A link from cached C must retain the warnings for the executable cache.
+		first_link := build(root, flags, main_file, 'cold')
+		assert_rebuilt(first_link)
+		assert first_link.contains('warning: ${warning}'), first_link
+		if shown_warnings > 0 {
+			assert first_link.count(warning) == shown_warnings, first_link
+		}
 		same := build(root, flags, main_file, 'same')
 		assert_reused_or_native_header_rebuild(same)
-		assert same.contains('main.v:2:2: warning: unused variable: `unused`'), same
-		assert same.count('unused variable') == cold.count('unused variable'), same
+		assert same.contains('main.v:2:2: warning: ${warning}'), same
+		assert same.count('unused variable') == first_link.count('unused variable'), same
 		assert run_built(root, 'same') == 'done'
 	}
 }
@@ -689,41 +707,6 @@ exit $status
 	assert run_built(root, 'second') == '2'
 	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'third'))
 	assert run_built(root, 'third') == '2'
-}
-
-fn test_notices_of_a_program_built_from_cached_c_are_kept_with_its_executable() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	flags := ['-cc', 'cc']
-	root := new_project('cached_c_notices')
-	saved := pin_module_cache(cache_dir(flags))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, 'fn main() {\n\tunused := 5\n\tprintln("done")\n}\n')!
-	// A build that shows its C compiler keeps no executable, and leaves its C.
-	mut showing := flags.clone()
-	showing << '-showcc'
-	first := build(root, showing, main_file, 'first')
-	assert !restored(first), first
-	warnings := first.count('unused variable: `unused`')
-	assert warnings > 0, first
-	// The next build takes that C, checks nothing, and keeps its executable.
-	second := build(root, flags, main_file, 'second')
-	assert !restored(second), second
-	assert second.count('unused variable: `unused`') == warnings, second
-	if !second.contains('cgen (cached)') {
-		return
-	}
-	third := build(root, flags, main_file, 'third')
-	assert_reused_or_native_header_rebuild(third)
-	assert third.count('unused variable: `unused`') == warnings, third
-	assert run_built(root, 'third') == 'done'
 }
 
 // header_change_took_effect checks for the changed value. A toolchain that
