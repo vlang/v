@@ -60,27 +60,43 @@ fn test_return_alias_assertion_smartcast_stays_in_its_block() {
 }
 
 fn test_flow_smartcast_callables_preserve_returned_aliases() {
-	for index, body in [
-		'assert helper is MapperA; return helper(values)',
-		'for helper is MapperA { return helper(values) }; return values.clone()',
-		'match helper { MapperA, MapperB { return helper(values) } else {} }; return values.clone()',
-		'is_mapper := helper is MapperA; if is_mapper { return helper(values) }; return values.clone()',
-		'is_mapper := helper is MapperA; assert is_mapper; return helper(values)',
-		'is_mapper, unused := helper is MapperA, 1; _ = unused; for is_mapper { return helper(values) }; return values.clone()',
-	] {
-		path := os.join_path(os.vtmp_dir(), 'v3_return_alias_flow_${os.getpid()}_${index}.v')
-		os.write_file(path, 'type MapperA = fn ([]int) []int
+	groups := {
+		'direct':      [
+			'assert helper is MapperA; return helper(values)',
+			'for helper is MapperA { return helper(values) }; return values.clone()',
+			'match helper { MapperA, MapperB { return helper(values) } else {} }; return values.clone()',
+		]
+		'named_guard': [
+			'is_mapper := helper is MapperA; if is_mapper { return helper(values) }; return values.clone()',
+			'is_mapper := helper is MapperA; assert is_mapper; return helper(values)',
+			'is_mapper, unused := helper is MapperA, 1; _ = unused; for is_mapper { return helper(values) }; return values.clone()',
+		]
+	}
+	for group, bodies in groups {
+		root := os.join_path(os.vtmp_dir(), 'v3_return_alias_flow_${os.getpid()}_${group}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		mut calls := []string{cap: bodies.len}
+		for i, body in bodies {
+			os.write_file(os.join_path(root, 'case_${i}.v'), 'fn nested_${i}(values []int, helper MapperOrInt) []int { ${body} }
+fn check_${i}() { original := [1, 2]; mut alias := nested_${i}(original, MapperOrInt(MapperA(passthrough))); alias[0] = 9 }
+')!
+			calls << 'check_${i}()'
+		}
+		os.write_file(os.join_path(root, 'main.v'), 'type MapperA = fn ([]int) []int
 type MapperB = fn ([]int) []int
 type MapperOrInt = MapperA | MapperB | int
 fn helper(values []int) []int { return values.clone() }
 fn passthrough(values []int) []int { return values }
-fn nested(values []int, helper MapperOrInt) []int { ${body} }
-fn main() { original := [1, 2]; mut alias := nested(original, MapperOrInt(MapperA(passthrough))); alias[0] = 9 }
+fn main() { ${calls.join('; ')} }
 ')!
-		defer { os.rm(path) or {} }
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, 'case ${index}: ${result.output}'
-		assert result.output.contains('immutable'), 'case ${index}: ${result.output}'
+		result := os.exec([@VEXE, '-check', root])
+		assert result.exit_code != 0, '${group}: ${result.output}'
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+			&& it.all_after(': error: ').contains('immutable'))
+		for i, body in bodies {
+			assert diagnostics.any(it.contains('case_${i}.v:')), '${body}: ${result.output}'
+		}
 	}
 }
 
