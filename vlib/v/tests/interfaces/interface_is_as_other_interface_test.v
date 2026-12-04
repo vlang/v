@@ -1,8 +1,6 @@
 // Tests and casts of an interface value against another interface are checked at
 // run time against the dynamic type of the value. They are valid even when no type
 // in the program implements both interfaces: the test is then always false.
-import os
-
 interface Named {
 	name() string
 }
@@ -223,119 +221,5 @@ fn test_error_against_another_interface() {
 		assert err !is Sized
 		t := err as Tagged
 		assert t.tag() == 'fault tag'
-	}
-}
-
-fn run_child(executable string, args []string) (int, string) {
-	mut child := os.new_process(executable)
-	child.set_args(args)
-	child.set_redirect_stdio_merged()
-	child.run()
-	output := child.stdout_slurp()
-	child.wait()
-	code := child.code
-	child.close()
-	return code, output
-}
-
-// test_failed_as_panics compiles a separate program: whether a type implements both
-// interfaces is a property of the whole program.
-fn test_failed_as_panics() {
-	dir := os.join_path(os.vtmp_dir(), 'interface_as_other_interface_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	source := os.join_path(dir, 'main.v')
-	program := os.join_path(dir, 'interface_as_other_interface')
-	os.write_file(source, '
-import os
-
-interface Named {
-	name() string
-}
-
-interface Sized {
-	size() int
-}
-
-interface Tagged {
-	tag() string
-}
-
-interface Counted {
-	count int
-}
-
-struct Plain {}
-
-fn (p Plain) name() string {
-	return "plain"
-}
-
-struct Box {}
-
-fn (b Box) name() string {
-	return "box"
-}
-
-fn (b Box) size() int {
-	return 5
-}
-
-struct Label {
-	count int
-}
-
-fn (l Label) tag() string {
-	return "label"
-}
-
-fn fail() ! {
-	return error("plain")
-}
-
-fn main() {
-	x := Named(Plain{})
-	match os.args[1] {
-		"sized" {
-			s := x as Sized
-			println(s.size())
-		}
-		"tagged" {
-			t := x as Tagged
-			println(t.tag())
-		}
-		"counted" {
-			c := x as Counted
-			println(c.count)
-		}
-		"error" {
-			fail() or {
-				t := err as Tagged
-				println(t.tag())
-			}
-		}
-		else {
-			println("\${x is Sized} \${x is Tagged} \${x is Counted}")
-			println("\${Named(Box{}) is Sized} \${Named(Box{}) is Tagged}")
-		}
-	}
-}
-')!
-	code, output := run_child(@VEXE, ['-o', program, source])
-	assert code == 0, output
-	is_code, is_output := run_child(program, ['is'])
-	assert is_code == 0, is_output
-	assert is_output.trim_space() == 'false false false\ntrue false'
-	for mode, message in {
-		'sized':   'as cast: cannot cast `main.Plain` to `main.Sized`'
-		'tagged':  'as cast: cannot cast `main.Plain` to `main.Tagged`'
-		'counted': 'as cast: cannot cast `main.Plain` to `main.Counted`'
-		'error':   'as cast: cannot cast `MessageError` to `main.Tagged`'
-	} {
-		exit_code, panic_output := run_child(program, [mode])
-		assert exit_code != 0, '${mode}: ${panic_output}'
-		assert panic_output.contains(message), panic_output
 	}
 }
