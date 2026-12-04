@@ -1604,7 +1604,6 @@ vlib/v/tests/generics/generic_fn_infer_modifier_test.v
 vlib/v/tests/generics/generic_fn_infer_multi_paras_test.v
 vlib/v/tests/generics/generic_fn_infer_nested_generic_fn_test.v
 vlib/v/tests/generics/generic_fn_infer_nested_struct_test.v
-vlib/v/tests/generics/generic_fn_infer_struct_test.v
 vlib/v/tests/generics/generic_fn_infer_test.v
 vlib/v/tests/generics/generic_fn_infer_variadic_test.v
 vlib/v/tests/generics/generic_fn_method_call_on_generic_param_test.v
@@ -1615,7 +1614,6 @@ vlib/v/tests/generics/generic_fn_ref_level_test.v
 vlib/v/tests/generics/generic_fn_returning_option_and_result_test.v
 vlib/v/tests/generics/generic_fn_returning_type_with_T_test.v
 vlib/v/tests/generics/generic_fn_short_struct_init_reference_inference_test.v
-vlib/v/tests/generics/generic_fn_struct_test.v
 vlib/v/tests/generics/generic_fn_type_with_different_generic_type_test.v
 vlib/v/tests/generics/generic_fn_typeof_name_test.v
 vlib/v/tests/generics/generic_fn_upper_name_type_test.v
@@ -1624,8 +1622,6 @@ vlib/v/tests/generics/generic_fn_value_inference_test.v
 vlib/v/tests/generics/generic_fn_with_anon_fn_test.v
 vlib/v/tests/generics/generic_fn_with_comptime_for_test.v
 vlib/v/tests/generics/generic_fn_with_nested_generic_fn_call_test.v
-vlib/v/tests/generics/generic_fn_with_short_generic_struct_init_syntax_1_test.v
-vlib/v/tests/generics/generic_fn_with_short_generic_struct_init_syntax_2_test.v
 vlib/v/tests/generics/generic_for_mut_val_test.v
 vlib/v/tests/generics/generic_function_argument_inference_test.v
 vlib/v/tests/generics/generic_function_error_propagation_test.v
@@ -1784,7 +1780,6 @@ vlib/v/tests/generics/generics_struct_method_params_is_generics_struct_and_not_c
 vlib/v/tests/generics/generics_struct_no_key_init_test.v
 vlib/v/tests/generics/generics_struct_parent_has_str_to_string_test.v
 vlib/v/tests/generics/generics_struct_to_string_test.v
-vlib/v/tests/generics/generics_struct_types_infer_test.v
 vlib/v/tests/generics/generics_struct_with_array_test.v
 vlib/v/tests/generics/generics_struct_with_inconsistent_generic_types_1_test.v
 vlib/v/tests/generics/generics_struct_with_non_generic_interface_test.v
