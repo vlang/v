@@ -98,16 +98,17 @@ fn test_posix_hello_world_c_has_no_includes() {
 	c_file := os.join_path(root, 'hello_world.c')
 	os.write_file(source, "println('Hello, World!')\n")!
 	for gc in ['none', 'boehm', 'boehm_leak'] {
-		generated := run_headerless_v(['-nocache', '-gc', gc, '-o', c_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(c_file)!
+		program := os.join_path(root, 'hello_world_${gc}')
+		// An explicit C backend keeps the source file used by this build.
+		run := run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc', gc, '-o',
+			program, 'run', source])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'Hello, World!\n', run.output
+		code := os.read_file('${program}.c')!
 		assert !code.contains('#include'), gc
 		assert code.len < 256, '${gc}: ${code.len} bytes'
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
-		run := run_headerless_v(['-nocache', '-no-retry-compilation', '-gc', gc, 'run', source])
-		assert run.exit_code == 0, run.output
-		assert run.output == 'Hello, World!\n', run.output
 	}
 	for target in ['linux', 'macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
 		'qnx', 'serenity', 'termux', 'wasm32_emscripten', 'windows'] {
