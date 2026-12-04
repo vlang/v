@@ -38,8 +38,7 @@ fn main() {
 	arm64_self_build := self_backend == 'arm64'
 	c_self_build := self_backend == 'c'
 	if c_self_build && '-prod' in effective_args && self_build_trains_fastc(effective_args) {
-		// A lazy backend is built without optimization. Production compilers must
-		// carry FastC themselves so both Clang optimization and PGO cover it.
+		// Include FastC in the primary compiler so production self-builds can train it for PGO.
 		args << ['-compile-backend', 'fastc']
 		effective_args = effective_self_build_args(args)
 	}
