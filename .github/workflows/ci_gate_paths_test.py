@@ -373,7 +373,7 @@ exit "$SELECTOR_STATUS"
         self.assertIn("    runs-on: ${{ inputs.portability && 'ubuntu-22.04' || 'ubuntu-slim' }}\n", job)
         self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
         self.assertIn("use-prebuilt: 'false'\n", job)
-        self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
+        self.assertIn("make-args: '-j4 CC=clang BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
         self.assertIn("V_CI_VPROD_PARALLEL_CC: '1'\n", job)
         self.assertIn("VJOBS: '3'\n", job)
         self.assertIn("./v -o vprod-selfcheck cmd/v\n", job)

@@ -81,9 +81,9 @@ the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
 
 `CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
 that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
-of the tools, sanitizer and other suites. It uses the second bootstrap compiler to build the
-optimized compiler with up to three parallel C workers. The job warms the module cache with the
-optimized compiler and verifies that it can rebuild V.
+of the tools, sanitizer and other suites. Clang compiles the external VC snapshot. The second
+bootstrap compiler builds the optimized compiler with up to three parallel C workers. The job
+warms the module cache with the optimized compiler and verifies that it can rebuild V.
 If the parallel build fails, the producer exports a C project and compiles it after V exits to
 reduce peak memory. If the producer fails, those jobs fail.
 
