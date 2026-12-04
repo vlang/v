@@ -10,7 +10,6 @@ import net.ssl
 import net.urllib
 import time
 import log
-import rand
 
 const empty_bytearr = []u8{}
 
@@ -117,7 +116,7 @@ pub fn new_client(address string, opt ClientOpt) !&Client {
 		client_state:      ClientState{
 			state: .closed
 		}
-		id:                rand.uuid_v4()
+		id:                new_uuid_v4()!
 		header:            http.new_header()
 		read_timeout:      opt.read_timeout
 		write_timeout:     opt.write_timeout
@@ -309,7 +308,7 @@ pub fn (mut ws Client) write_ptr(bytes &u8, payload_len int, code OPCode) !int {
 	}
 	mut header := [14]u8{}
 	header[0] = u8(int(code)) | 0x80
-	masking_key := if ws.is_server { []u8{} } else { create_masking_key() }
+	masking_key := if ws.is_server { []u8{} } else { create_masking_key()! }
 	if ws.is_server {
 		if payload_len <= 125 {
 			header[1] = u8(payload_len)
@@ -433,7 +432,7 @@ fn (mut ws Client) send_control_frame(code OPCode, frame_typ string, payload []u
 	header_len := if ws.is_server { 2 } else { 6 }
 	frame_len := header_len + payload.len
 	mut control_frame := []u8{len: frame_len}
-	mut masking_key := if !ws.is_server { create_masking_key() } else { empty_bytearr }
+	mut masking_key := if !ws.is_server { create_masking_key()! } else { empty_bytearr }
 	defer {
 		unsafe {
 			control_frame.free()
