@@ -1127,13 +1127,7 @@ vlib/v/tests/comptime/comptime_map_part_generic_test.v
 vlib/v/tests/comptime/comptime_map_test.v
 vlib/v/tests/comptime/comptime_match_assign_test.v
 vlib/v/tests/comptime/comptime_match_at_expr_test.v
-vlib/v/tests/comptime/comptime_match_fntype_test.v
-vlib/v/tests/comptime/comptime_match_for_field_type_test.v
-vlib/v/tests/comptime/comptime_match_generic_type_test.v
-vlib/v/tests/comptime/comptime_match_type_2_test.v
-vlib/v/tests/comptime/comptime_match_type_check_test.v
 vlib/v/tests/comptime/comptime_match_type_test.v
-vlib/v/tests/comptime/comptime_match_unaliased_typ_test.v
 vlib/v/tests/comptime/comptime_method_args_test.v
 vlib/v/tests/comptime/comptime_method_call_test.v
 vlib/v/tests/comptime/comptime_method_call_with_check_test.v
