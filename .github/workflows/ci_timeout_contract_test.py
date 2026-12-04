@@ -1808,7 +1808,9 @@ def check_msan_bootstrap_snapshot(prepare, checkout):
         subprocess.run([git, "-C", str(source), "add", "v.c", "v_win.c"], check=True)
         subprocess.run([git, "-C", str(source), "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
                         "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture"], check=True)
+        subprocess.run([git, "-C", str(source), "config", "uploadpack.allowFilter", "true"], check=True)
         revision = subprocess.check_output([git, "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+        blob = subprocess.check_output([git, "-C", str(source), "rev-parse", "HEAD:v.c"], text=True).strip()
         (commands / "git").write_text(r'''#!/bin/bash
 set -eu
 if [ "$1" = ls-remote ]; then
@@ -1826,7 +1828,7 @@ if [ "$1" = clone ]; then
       mkdir -p "${!#}/.git"
       exit 124
     fi
-    exec "$GIT_BIN" clone --quiet --no-checkout "$VC_SOURCE" "${!#}"
+    exec "$GIT_BIN" clone --quiet --depth=1 --filter=blob:none --no-checkout "file://$VC_SOURCE" "${!#}"
   fi
   echo full >> transfers
   if [[ "$VC_MODE" = standard || "$VC_MODE" = exhausted ]]; then
@@ -1936,9 +1938,14 @@ esac
                     and (workspace / "vc/v_win.c").exists() == ("full" in expected_transfers[mode])
                     and ("does not match the VC commit" in result.stderr) == (mode == "corrupt"),
                     f"prefer the verified raw snapshot and fall back to Git when necessary ({mode})")
-            require(not subprocess.check_output(
-                [git, "-C", str(workspace / "vc"), "status", "--porcelain", "--", "v.c"], text=True
-            ), f"leave the verified snapshot in the Git index ({mode})")
+            checkout_git = [git, "-C", str(workspace / "vc")]
+            require(not subprocess.check_output(checkout_git + ["status", "--porcelain", "--", "v.c"], text=True),
+                    f"leave the verified snapshot in the Git index ({mode})")
+            if mode == "raw":
+                objects = subprocess.check_output(
+                    checkout_git + ["rev-list", "--objects", "--missing=print", "HEAD"], text=True
+                ).splitlines()
+                require(f"?{blob}" in objects, "use the verified raw file directly from the worktree")
 
 
 def check_msan_bootstrap_cache(producer):

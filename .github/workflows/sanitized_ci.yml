@@ -801,7 +801,7 @@ jobs:
             curl -q --fail --silent --show-error --location --compressed --proto '=https' --proto-redir '=https' \
               --connect-timeout 10 --max-time 30 --speed-limit 1 --speed-time 15 \
               --output "$incoming" "https://raw.githubusercontent.com/vlang/vc/$commit/v.c" || return
-            downloaded=$(git -C "$snapshot" hash-object -w --no-filters v.c.download) || return
+            downloaded=$(git -C "$snapshot" hash-object --no-filters v.c.download) || return
             if [[ "$downloaded" != "$blob" ]]; then
               echo 'Downloaded v.c does not match the VC commit' >&2
               return 1

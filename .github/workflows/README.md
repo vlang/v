@@ -491,9 +491,10 @@ toolchain. The producer verifies the cached binary before use and saves a new en
 fetched VC matches the cache key. On a cache miss or failed validation it fetches `vc/v.c` and
 bootstraps V with Clang.
 The snapshot checkout reuses the prepared Git metadata when available. It tries the raw endpoint
-for the Linux snapshot first and verifies the downloaded file against the Git blob. The raw
-download and the single-file Git fallback each have a 30-second deadline. The full shallow
-checkout and normal checkout are available if neither single-file transfer succeeds.
+for the Linux snapshot first and verifies the downloaded file against the Git blob ID. The verified
+file stays in the worktree for the bootstrap build. The raw download and the single-file Git
+fallback each have a 30-second deadline. The full shallow checkout and normal checkout are
+available if neither single-file transfer succeeds.
 Retrying the metadata checkout has a 10-second deadline. The full shallow checkout and the
 normal checkout each have a 60-second deadline and install their results only after success.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
