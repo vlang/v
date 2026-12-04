@@ -3873,7 +3873,7 @@ fn main() {
 // test_autofree_match_branch_scope_no_leak locks the #32454 repro.
 // A local declared in one match branch must not be dropped in another.
 fn test_autofree_match_branch_scope_no_leak() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	res := run_autofree_check(v3_bin, 'match_branch_scope', "
 struct Fetch {
 	text string
