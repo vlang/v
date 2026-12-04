@@ -50,25 +50,58 @@ fn increment_nesting_depth(depth int) !int {
 
 struct Parser {
 mut:
-	lines           []string
-	idx             int
-	depth           int
-	source_len      u64
-	has_aliases     bool
-	anchors         map[string]Any
-	directives_done bool
+	lines                []string
+	idx                  int
+	depth                int
+	source_len           u64
+	has_aliases          bool
+	anchors              map[string]Any
+	inline_document_line int = -1
 }
 
 fn (mut p Parser) parse() !Any {
-	p.skip_ignorable()
-	if p.idx >= p.lines.len {
-		return null
+	p.skip_trivia(true)
+	if p.idx < p.lines.len && has_document_marker(p.lines[p.idx], '---') {
+		inline := p.lines[p.idx][3..].trim_left(' \t')
+		if strip_comments(inline).trim_space() == '' {
+			p.idx++
+			p.skip_trivia(false)
+		} else {
+			p.inline_document_line = p.idx
+			p.lines[p.idx] = inline
+		}
 	}
-	indent := p.line_indent(p.idx)!
-	if indent < 0 {
-		return null
+	mut root := Any(null)
+	if p.idx < p.lines.len && !p.at_document_boundary(p.idx) {
+		root = p.parse_node(p.line_indent(p.idx)!)!
 	}
-	root := p.parse_node(indent)!
+	p.skip_trivia(false)
+	if p.idx < p.lines.len {
+		line := p.lines[p.idx]
+		if has_document_marker(line, '---') {
+			return error('yaml: multiple documents are not supported on line ${p.idx + 1}')
+		}
+		if !has_document_marker(line, '...') {
+			return error('yaml: unexpected trailing content on line ${p.idx + 1}')
+		}
+		p.finish_document()!
+	}
+	p.validate_aliases(root)!
+	return root
+}
+
+fn (mut p Parser) finish_document() ! {
+	for p.idx < p.lines.len {
+		line := p.lines[p.idx]
+		if !has_document_marker(line, '...') || strip_comments(line)[3..].trim_space() != '' {
+			return error('yaml: unexpected content after document end on line ${p.idx + 1}')
+		}
+		p.idx++
+		p.skip_trivia(false)
+	}
+}
+
+fn (p &Parser) validate_aliases(root Any) ! {
 	if p.has_aliases {
 		mut budget := AliasExpansionBudget{
 			max_nodes:       max_alias_expanded_nodes
@@ -76,7 +109,6 @@ fn (mut p Parser) parse() !Any {
 		}
 		validate_alias_expansion(root, 0, 0, mut budget)!
 	}
-	return root
 }
 
 // validate_alias_expansion bounds the semantic tree produced by aliases before
@@ -178,7 +210,7 @@ fn escaped_string_size(value string, limit u64) u64 {
 }
 
 fn (mut p Parser) parse_node(indent int) !Any {
-	p.skip_ignorable()
+	p.skip_trivia(false)
 	if p.idx >= p.lines.len {
 		return null
 	}
@@ -213,7 +245,7 @@ fn (mut p Parser) parse_node(indent int) !Any {
 	if d.rest.starts_with('[') || d.rest.starts_with('{') {
 		p.idx++
 		full := p.collect_flow_continuation(d.rest)!
-		return p.register_anchor(d.anchor, parse_flow_value(full, p.depth)!)
+		return p.register_anchor(d.anchor, parse_flow_value(full, mut p)!)
 	}
 	p.idx++
 	if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
@@ -246,7 +278,7 @@ fn (mut p Parser) gather_plain_continuation(initial string, base_indent int) str
 			p.idx++
 			continue
 		}
-		if trimmed == '---' || trimmed == '...' {
+		if p.at_document_boundary(p.idx) {
 			break
 		}
 		line_indent := p.line_indent(p.idx) or { break }
@@ -276,8 +308,8 @@ fn (mut p Parser) gather_plain_continuation(initial string, base_indent int) str
 fn (mut p Parser) parse_mapping(indent int) !Any {
 	mut result := map[string]Any{}
 	for p.idx < p.lines.len {
-		p.skip_ignorable()
-		if p.idx >= p.lines.len {
+		p.skip_trivia(false)
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
 			break
 		}
 		current_indent := p.line_indent(p.idx)!
@@ -291,6 +323,9 @@ fn (mut p Parser) parse_mapping(indent int) !Any {
 		entry := split_mapping_entry(content)
 		if !entry.ok {
 			return error('yaml: expected a mapping entry on line ${p.idx + 1}')
+		}
+		if entry.key in result {
+			return error("yaml: duplicate mapping key '${entry.key}' on line ${p.idx + 1}")
 		}
 		p.idx++
 		result[entry.key] = p.parse_mapping_value(entry.rest, indent)!
@@ -314,7 +349,7 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 		Any(p.parse_block_scalar(indent, d.rest)!)
 	} else if d.rest.starts_with('[') || d.rest.starts_with('{') {
 		full := p.collect_flow_continuation(d.rest)!
-		parse_flow_value(full, p.depth)!
+		parse_flow_value(full, mut p)!
 	} else if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
 		quoted := p.gather_quoted_continuation(d.rest)!
 		parse_scalar(quoted)!
@@ -327,8 +362,8 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 fn (mut p Parser) parse_sequence(indent int) !Any {
 	mut items := []Any{}
 	for p.idx < p.lines.len {
-		p.skip_ignorable()
-		if p.idx >= p.lines.len {
+		p.skip_trivia(false)
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
 			break
 		}
 		current_indent := p.line_indent(p.idx)!
@@ -365,7 +400,7 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 		Any(p.parse_block_scalar(indent, d.rest)!)
 	} else if d.rest.starts_with('[') || d.rest.starts_with('{') {
 		full := p.collect_flow_continuation(d.rest)!
-		parse_flow_value(full, p.depth)!
+		parse_flow_value(full, mut p)!
 	} else {
 		entry := split_mapping_entry(d.rest)
 		if entry.ok {
@@ -377,8 +412,8 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 			child_indent := indent + 2
 			result[entry.key] = p.parse_mapping_value(entry.rest, child_indent)!
 			for p.idx < p.lines.len {
-				p.skip_ignorable()
-				if p.idx >= p.lines.len {
+				p.skip_trivia(false)
+				if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
 					break
 				}
 				current_indent := p.line_indent(p.idx)!
@@ -392,6 +427,9 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 				next_entry := split_mapping_entry(content)
 				if !next_entry.ok {
 					break
+				}
+				if next_entry.key in result {
+					return error("yaml: duplicate mapping key '${next_entry.key}' on line ${p.idx + 1}")
 				}
 				p.idx++
 				result[next_entry.key] = p.parse_mapping_value(next_entry.rest, child_indent)!
@@ -407,8 +445,8 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 	return p.register_anchor(d.anchor, value)
 }
 
-fn (mut p Parser) resolve_alias(name string) Any {
-	value := p.anchors[name] or { return null }
+fn (mut p Parser) resolve_alias(name string) !Any {
+	value := p.anchors[name] or { return error("yaml: undefined alias '*${name}'") }
 	p.has_aliases = true
 	return value
 }
@@ -514,6 +552,9 @@ fn (mut p Parser) collect_flow_continuation(initial string) !string {
 	mut sb := strings.new_builder(initial.len * 2)
 	sb.write_string(initial)
 	for p.idx < p.lines.len && bal.unbalanced() {
+		if p.at_document_boundary(p.idx) {
+			break
+		}
 		line := p.lines[p.idx]
 		segment := if bal.in_single || bal.in_double { line } else { strip_comments(line) }
 		trimmed := segment.trim_space()
@@ -610,30 +651,25 @@ fn apply_chomp(body string, chomp u8, stripped_trailing int) string {
 	}
 }
 
-// is_ignorable_line returns true when `trimmed` is content the parser must
-// skip over: blank lines, document markers, and directive lines that occur
-// before the first body line. Directives (`%YAML`, `%TAG`, …) become plain
-// text once `directives_done` flips, so the skip is conditional on that flag.
-fn (p &Parser) is_ignorable_line(trimmed string) bool {
-	return trimmed == '' || trimmed == '---' || trimmed == '...'
-		|| (trimmed.starts_with('%') && !p.directives_done)
+fn has_document_marker(line string, marker string) bool {
+	return line.starts_with(marker) && (line.len == 3 || line[3] in [` `, `\t`])
 }
 
-fn (mut p Parser) skip_ignorable() {
+fn (p &Parser) at_document_boundary(index int) bool {
+	if index == p.inline_document_line {
+		return false
+	}
+	line := p.lines[index]
+	return has_document_marker(line, '---') || has_document_marker(line, '...')
+}
+
+fn (mut p Parser) skip_trivia(allow_directives bool) {
 	for p.idx < p.lines.len {
-		line := p.lines[p.idx]
-		trimmed := strip_comments(line).trim_space()
-		if p.is_ignorable_line(trimmed) {
-			p.idx++
-			continue
+		trimmed := strip_comments(p.lines[p.idx]).trim_space()
+		if trimmed != '' && !(allow_directives && trimmed.starts_with('%')) {
+			break
 		}
-		// `--- <inline>` (or `---\t…`) folds the document marker away and
-		// keeps the inline content as the document body at column 0.
-		if (line.starts_with('--- ') || line.starts_with('---\t')) && line.len > 4 {
-			p.lines[p.idx] = line[4..]
-		}
-		p.directives_done = true
-		break
+		p.idx++
 	}
 }
 
@@ -641,8 +677,10 @@ fn (p &Parser) peek_next_indent() int {
 	mut i := p.idx
 	for i < p.lines.len {
 		line := p.lines[i]
-		trimmed := strip_comments(line).trim_space()
-		if p.is_ignorable_line(trimmed) {
+		if p.at_document_boundary(i) {
+			break
+		}
+		if strip_comments(line).trim_space() == '' {
 			i++
 			continue
 		}
@@ -1093,6 +1131,9 @@ fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	}
 	mut buf := initial.bytes()
 	for p.idx < p.lines.len {
+		if p.at_document_boundary(p.idx) {
+			break
+		}
 		buf << `\n`
 		buf << p.lines[p.idx].bytes()
 		p.idx++
