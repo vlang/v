@@ -388,3 +388,38 @@ mDr6Z82/9cus2xDq5x11S2zcarKC6kFCjPykIX4ayhQgZMMXuVWlAgMBAAE=
 		assert true
 	}
 }
+
+fn test_rs256_rejects_non_rsa_key() {
+	priv_pem := r"-----BEGIN RSA PRIVATE KEY-----
+MIICXwIBAAKBgQCBrmdFbTz+kFP6FGDvThQG7a2pMnnjV1aU9Jyal5kC0t10x7ZI
+dmDutBgcDDsyL2hqwJN+Ndg8zX6aZgfFhQ3ddYt/ENiLmOg4zea/FaRS8vwFLijs
+KvZejpg6+mfNv/XLrNsQ6ucddUts3GqygupBQoz8pCF+GsoUIGTDF7lVpQIDAQAB
+AoGADAPUnaIZXJySq0DoGkPppxquVFbQ5DdbVkGzoL8a9iADVKaMRPpy0Kru8OpR
+Mb0it4FQKQlkF34SlMuPLGnVTXp+uEjIoeIOi15Fot/aTujS8bSfZZ1OSsZVoLU7
+0Mr41GNgmCr995b+PDb5tNnH4n2Gkvp749701zWsVHk8MKECRQCwkMls0G9iaiDL
+ZJlD5WuV8RBlfAXtlBCfGNtlgdj4z7CcU1Crv9YvUoM34TqbB3LDfSRCzx9aTjvA
+xiLpjMoDZucmSwI9ALwF6L0FO2k8eVr6fJ30NIZ/zXi8JK1sNPsSG6DEWBDfwfR7
+zHvw+tUILAY8SIxOToZbZdMXPsvm6yS9zwJEVAhkxTQifu1RtFupkiXjYVZ83j/7
+tknM61tyN8pn0GtQe+YvM762mokjyHmaYeRWm3G4y082dc1cJPBn9025a4sTIicC
+PCD3nEZAO5mJG/Iix2Teo7MNh5ZqzreFqIh5NVTr+FEFGrnmVwVITIK7yxRQz5ui
+Q0x1jBYGFmGkHIi1qwJEFvXww4oHg5nos+R4SQp/rIteRCFfeNgrmGlCXZhUjYkY
+g/k6dgEEvvfrb/FExmg1Bq67LqDqPDiymI9PGSi6hHIF6wU=
+-----END RSA PRIVATE KEY-----"
+	// Valid P-256 public key (the SEC2 base point, SEC 2 §2.7.1) as
+	// SubjectPublicKeyInfo PEM: parseable by mbedtls_pk_parse_public_key but
+	// not an RSA key, so RS256 verification must refuse it explicitly.
+	ec_pub_pem := '-----BEGIN PUBLIC KEY-----\n' + 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiY\n' + 'wpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9Q==\n' + '-----END PUBLIC KEY-----'
+	claims := StandardClaims{
+		sub: 'alice'
+		iss: 'auth-server'
+		exp: time.now().unix() + 600
+	}
+	tok_str := sign_with_secret(claims, priv_pem, SignOptions{ algorithm: .rs256 })!
+	if _ := verify_with_secret[StandardClaims](tok_str, ec_pub_pem, VerifyOptions{
+		algorithm: .rs256
+	}) {
+		assert false, 'RS256 verification accepted a non-RSA public key'
+	} else {
+		assert err.msg().contains('RSA'), 'expected RSA key-type rejection, got: ${err.msg()}'
+	}
+}

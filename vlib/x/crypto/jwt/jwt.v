@@ -243,7 +243,10 @@ pub fn verify_raw(token string, key []u8, options VerifyOptions) !string {
 			}
 		}
 		.rs256 {
-			valid := rsa_verify_pkcs1v15_sha256(key, signing_input.bytes(), expected_sig) or { false }
+			// Key problems (unparseable key, non-RSA key) propagate as
+			// distinct errors; only a genuine RSA signature mismatch
+			// becomes 'invalid token signature'.
+			valid := rsa_verify_pkcs1v15_sha256(key, signing_input.bytes(), expected_sig)!
 			if !valid {
 				return error('invalid token signature')
 			}
@@ -391,6 +394,17 @@ fn decode_segment(encoded string) ![]u8 {
 // C binding not exposed by net.mbedtls for public keys.
 fn C.mbedtls_pk_parse_public_key(ctx &C.mbedtls_pk_context, key &u8, keylen uint) i32
 
+// mbedtls_pk_get_type is not exposed by net.mbedtls either; RS256 needs it
+// to bind verification to an RSA key (RFC 7518 §3.3).
+fn C.mbedtls_pk_get_type(ctx &C.mbedtls_pk_context) i32
+
+// Named mbedTLS selectors for RS256 (PKCS#1 v1.5 with SHA-256 over an RSA
+// key, RFC 7518 §3.3). Values confirmed against the vendored headers, not
+// assumed: MBEDTLS_MD_SHA256 in thirdparty/mbedtls/include/mbedtls/md.h and
+// MBEDTLS_PK_RSA (first real entry after MBEDTLS_PK_NONE) in pk.h.
+const mbedtls_md_sha256 = i32(0x09)
+const mbedtls_pk_rsa = i32(0x01)
+
 // decode_object also rejects duplicate top-level members, including escaped spellings of a key.
 fn decode_object(source string, label string) !map[string]json2.Any {
 	value := json2.decode[map[string]json2.Any](source, strict: true) or {
@@ -467,8 +481,8 @@ fn rsa_sign_pkcs1v15_sha256(key []u8, data []u8) ![]u8 {
 	hash := sha256.sum(data)
 	mut sig := []u8{len: 1024}
 	mut sig_len := uint(0)
-	ret := C.mbedtls_pk_sign_ext(1, &pk, 9, unsafe { &hash[0] }, hash.len, unsafe { &sig[0] }, sig.len,
-		&sig_len, C.mbedtls_ctr_drbg_random, &ctr)
+	ret := C.mbedtls_pk_sign_ext(mbedtls_pk_rsa, &pk, mbedtls_md_sha256, unsafe { &hash[0] },
+		hash.len, unsafe { &sig[0] }, sig.len, &sig_len, C.mbedtls_ctr_drbg_random, &ctr)
 	if ret != 0 {
 		return error('mbedtls_pk_sign_ext failed: ${ret}')
 	}
@@ -476,7 +490,8 @@ fn rsa_sign_pkcs1v15_sha256(key []u8, data []u8) ![]u8 {
 }
 
 // rsa_verify_pkcs1v15_sha256 verifies an RS256 signature with an RSA public
-// key (PEM or DER).
+// key (PEM or DER). Returns false only for a genuine RSA signature mismatch;
+// key problems (parse failure, non-RSA key) are errors.
 fn rsa_verify_pkcs1v15_sha256(key []u8, data []u8, sig []u8) !bool {
 	mut pk := C.mbedtls_pk_context{}
 	C.mbedtls_pk_init(&pk)
@@ -493,7 +508,17 @@ fn rsa_verify_pkcs1v15_sha256(key []u8, data []u8, sig []u8) !bool {
 		return error('mbedtls_pk_parse_public_key failed: ${parse_ret}')
 	}
 
+	// RS256 is RSA PKCS#1 v1.5 (RFC 7518 §3.3): mbedtls_pk_parse_public_key
+	// accepts any public-key type and mbedtls_pk_verify dispatches through
+	// the parsed key's own implementation, so without this check an EC (or
+	// other non-RSA) key would be accepted whenever its own verification
+	// happened to succeed. Reject anything that is not an RSA key.
+	if C.mbedtls_pk_get_type(&pk) != mbedtls_pk_rsa {
+		return error('RS256 requires an RSA public key')
+	}
+
 	hash := sha256.sum(data)
-	ret := C.mbedtls_pk_verify(&pk, 9, unsafe { &hash[0] }, hash.len, unsafe { &sig[0] }, sig.len)
+	ret := C.mbedtls_pk_verify(&pk, mbedtls_md_sha256, unsafe { &hash[0] }, hash.len,
+		unsafe { &sig[0] }, sig.len)
 	return ret == 0
 }
