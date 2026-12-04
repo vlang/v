@@ -60,6 +60,46 @@ fn check_array_args() {
 	_ = pointer == values
 }
 '
+	'reference_scope': 'module main
+fn check_reference_scope() { _ = Cell{}; _ = translated_cell() }
+'
+	'required_fields': '@[translated]
+module main
+struct Required { value int @[required] }
+fn check_required_fields() {
+	_ = Required{}
+	_ = Cell{link: "invalid"}
+}
+'
+	'enum_scope':      'module main
+fn check_enum_scope() { _ = Code{}; translated() }
+'
+	'enum_position':   '@[translated]
+module main
+fn check_enum_position() { _ = Code{1} }
+'
+	'borrow_scope':    'module main
+struct BorrowState { value int }
+fn escaped(state &BorrowState) { alias := state; _ = alias }
+fn check_borrow_scope() {
+	values := [3, 5]!
+	pointer := &values[0]
+	_ = pointer
+}
+'
+	'borrow_store':    '@[translated]
+module main
+fn check_borrow_store() {
+	values := [3, 5]!
+	pointer := &values[0] + 1
+	_ = pointer
+}
+'
+	'shift_alias':     '@[translated]
+module main
+type ShiftAlias = int
+fn check_shift_alias() { value := ShiftAlias(1); _ = value << 40 }
+'
 }
 
 const translated_scope_root = os.join_path(os.vtmp_dir(),
@@ -80,6 +120,9 @@ fn translated_scope_diagnostics(name string) ![]string {
 		os.write_file(os.join_path(root, 'translated_support.v'), '@[translated]
 module main
 struct State { count int }
+struct Cell { link &int }
+enum Code { zero one }
+fn translated_cell() Cell { return Cell{} }
 fn translated() {}
 fn pointer_arg(values &int) {}
 ')!
@@ -92,6 +135,7 @@ fn pointer_arg(values &int) {}
 		if !os.is_file(path) {
 			result := os.exec([@VEXE, ...flags, '-message-limit', '10000', '-check', root])
 			assert result.exit_code != 0, result.output
+			assert !result.output.contains('translated_support.v:'), result.output
 			os.write_file(path, result.output)!
 		}
 		lines := os.read_lines(path)!
@@ -142,5 +186,45 @@ fn test_translated_array_decay_does_not_leak_into_regular_calls() {
 	for diagnostics in translated_scope_diagnostics('array_args')! {
 		assert diagnostics.contains('cannot use `[2]int` as `&int`'), diagnostics
 		assert diagnostics.contains('infix expr:'), diagnostics
+	}
+}
+
+fn test_translated_reference_defaults_do_not_leak_into_ordinary_initializers() {
+	for diagnostics in translated_scope_diagnostics('reference_scope')! {
+		assert diagnostics.contains('reference field `Cell.link` must be initialized'), diagnostics
+	}
+}
+
+fn test_translated_reference_defaults_preserve_required_and_typed_fields() {
+	for diagnostics in translated_scope_diagnostics('required_fields')! {
+		assert diagnostics.contains('field `Required.value` must be initialized'), diagnostics
+		assert diagnostics.contains('reference field must be initialized with reference'), diagnostics
+	}
+}
+
+fn test_empty_enum_initializers_remain_limited_to_translated_files() {
+	for name in ['enum_scope', 'enum_position'] {
+		for diagnostics in translated_scope_diagnostics(name)! {
+			assert diagnostics.contains('cannot initialize enums'), diagnostics
+		}
+	}
+}
+
+fn test_pointer_borrows_keep_local_storage_checks() {
+	for diagnostics in translated_scope_diagnostics('borrow_scope')! {
+		assert diagnostics.contains('cannot reference fixed array'), diagnostics
+		assert diagnostics.contains('cannot be assigned outside'), diagnostics
+	}
+}
+
+fn test_translated_fixed_array_borrow_cannot_be_stored() {
+	for diagnostics in translated_scope_diagnostics('borrow_store')! {
+		assert diagnostics.contains('cannot reference fixed array'), diagnostics
+	}
+}
+
+fn test_translated_int_alias_shift_count_uses_c_width() {
+	for diagnostics in translated_scope_diagnostics('shift_alias')! {
+		assert diagnostics.contains('shift count for type `ShiftAlias` too large'), diagnostics
 	}
 }
