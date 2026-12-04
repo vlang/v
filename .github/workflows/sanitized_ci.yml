@@ -796,8 +796,12 @@ jobs:
           VC_REVISION: ${{ steps.msan_bootstrap_revision.outputs.vc-revision }}
           MSAN_BOOTSTRAP_TOOLCHAIN: ${{ steps.msan_bootstrap_toolchain.outputs.path }}
         run: |
-          sources=$(git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib \
-            .github/problem-matchers .github/workflows/prepare_v.sh)
+          # Hash the tracked bootstrap inputs populated by sparse checkout.
+          sources=$(
+            git -c core.quotePath=true ls-files -t --stage -- GNUmakefile cmd thirdparty v.mod vlib \
+              .github/problem-matchers .github/workflows/prepare_v.sh |
+              grep '^H ' | sha256sum
+          )
           toolchain=${MSAN_BOOTSTRAP_TOOLCHAIN:-}
           if [[ ! -s "$toolchain" ]]; then
             toolchain=$(mktemp "$RUNNER_TEMP/msan-bootstrap-toolchain.XXXXXX")
@@ -808,7 +812,7 @@ jobs:
           fingerprint=$(
             {
               printf '%s\n' "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "${ImageOS:-}" "${ImageVersion:-}" \
-                "$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "$sources" "$VC_REVISION"
+                "$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "${sources%% *}" "$VC_REVISION"
               cat -- "$toolchain"
             } | sha256sum
           )
@@ -822,7 +826,7 @@ jobs:
         env: *msan_cache_download_env
         with:
           path: &msan_bootstrap_path ${{ runner.temp }}/v-msan-bootstrap
-          key: &msan_bootstrap_key msan-bootstrap-v1-${{ runner.arch }}-${{ steps.msan_bootstrap_inputs.outputs.fingerprint }}
+          key: &msan_bootstrap_key msan-bootstrap-v2-${{ runner.arch }}-${{ steps.msan_bootstrap_inputs.outputs.fingerprint }}
       - name: Verify the cached MemorySanitizer bootstrap compiler
         if: steps.msan_bootstrap_cache.outputs.cache-hit == 'true'
         id: msan_bootstrap

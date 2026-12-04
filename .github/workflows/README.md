@@ -494,10 +494,11 @@ reports both the old and new paths.
 The producer prepares a shallow partial VC checkout and looks up the VC revision in parallel
 while checking out V. It keeps the Git metadata for a later cache miss when the partial checkout
 succeeds and uses the direct lookup as a fallback.
-The Clang bootstrap cache key covers the V source, VC revision, build options, and installed
-toolchain. The producer verifies the cached binary before use and saves a new entry only when the
-fetched VC matches the cache key. On a cache miss or failed validation it fetches `vc/v.c` and
-bootstraps V with Clang.
+The Clang bootstrap cache key covers the source available in the sparse checkout, the VC revision,
+the build options, and the installed toolchain. Edits to excluded tests can reuse the build.
+The producer verifies the cached binary before use and saves a new entry only when the fetched VC
+matches the cache key. On a cache miss or failed validation it fetches `vc/v.c` and bootstraps V
+with Clang.
 The snapshot checkout reuses the prepared Git metadata when available. It tries the raw endpoint
 for the Linux snapshot first and verifies the downloaded file against the Git blob ID. The verified
 file stays in the worktree for the bootstrap build. The raw download and the single-file Git

@@ -2157,7 +2157,8 @@ def check_msan_bootstrap_toolchain(capture, prepare):
         commands = {
             "clang": 'printf "clang version 18\\nTarget: x86_64-linux-gnu\\n"\n',
             "dpkg-query": 'printf "zlib1g=1.3\\nclang=18\\n"\n',
-            "git": 'printf "100644 blob fixture GNUmakefile\\n"\n',
+            "git": r'printf "H 100644 %s 0\tGNUmakefile\nS 100644 %s 0\tvlib/v/tests/fixture_test.v\n" '
+                   '"$BUILD_BLOB" "$TEST_BLOB"\n',
         }
         for name, command in commands.items():
             path = tools / name
@@ -2168,26 +2169,35 @@ def check_msan_bootstrap_toolchain(capture, prepare):
                    RUNNER_TEMP=directory, GITHUB_WORKSPACE=str(root / "checkout"),
                    ImageOS="ubuntu24", ImageVersion="image", CALLS=str(calls),
                    GITHUB_OUTPUT=str(output), MSAN_BOOTSTRAP_ARGS="-j4 local=1",
-                   MSAN_BOOTSTRAP_VFLAGS="-cc clang", VC_REVISION="1" * 40)
+                   MSAN_BOOTSTRAP_VFLAGS="-cc clang", VC_REVISION="1" * 40,
+                   BUILD_BLOB="2" * 40, TEST_BLOB="3" * 40)
         bash = ["bash", "-e", "-o", "pipefail", "-c"]
         subprocess.run([*bash, script(capture)], cwd=root, env=env, check=True)
         toolchain = Path(output.read_text().strip().removeprefix("path="))
         require(calls.read_text().splitlines() == ["clang", "dpkg-query"],
                 "capture the Clang version and installed packages before checkout")
-        original_inputs = "\n".join([
-            directory, env["GITHUB_WORKSPACE"], env["ImageOS"], env["ImageVersion"],
-            env["MSAN_BOOTSTRAP_ARGS"], env["MSAN_BOOTSTRAP_VFLAGS"],
-            "100644 blob fixture GNUmakefile", env["VC_REVISION"],
-            "clang version 18\nTarget: x86_64-linux-gnu", "clang=18\nzlib1g=1.3", "",
-        ])
-        fingerprint = hashlib.sha256(original_inputs.encode()).hexdigest()
-        for path, expected in ((str(toolchain), ["git"]), ("", ["git", "clang", "dpkg-query"])):
+        def expected_fingerprint(build_blob):
+            sources = hashlib.sha256(f"H 100644 {build_blob} 0\tGNUmakefile\n".encode()).hexdigest()
+            inputs = "\n".join([
+                directory, env["GITHUB_WORKSPACE"], env["ImageOS"], env["ImageVersion"],
+                env["MSAN_BOOTSTRAP_ARGS"], env["MSAN_BOOTSTRAP_VFLAGS"], sources, env["VC_REVISION"],
+                "clang version 18\nTarget: x86_64-linux-gnu", "clang=18\nzlib1g=1.3", "",
+            ])
+            return hashlib.sha256(inputs.encode()).hexdigest()
+
+        cases = (
+            (str(toolchain), env["BUILD_BLOB"], env["TEST_BLOB"], ["git"]),
+            ("", env["BUILD_BLOB"], "4" * 40, ["git", "clang", "dpkg-query"]),
+            (str(toolchain), "5" * 40, env["TEST_BLOB"], ["git"]),
+        )
+        for path, build_blob, test_blob, expected in cases:
             output.write_text("")
             calls.write_text("")
             subprocess.run([*bash, script(prepare)], cwd=root, check=True,
-                           env=dict(env, MSAN_BOOTSTRAP_TOOLCHAIN=path))
-            require(output.read_text() == f"fingerprint={fingerprint}\n",
-                    "preserve the existing cache fingerprint with prefetched or live toolchain data")
+                           env=dict(env, MSAN_BOOTSTRAP_TOOLCHAIN=path, BUILD_BLOB=build_blob,
+                                    TEST_BLOB=test_blob))
+            require(output.read_text() == f"fingerprint={expected_fingerprint(build_blob)}\n",
+                    "fingerprint checked-out sources with prefetched or live toolchain data")
             require(calls.read_text().splitlines() == expected,
                     "reuse the available toolchain data and query again when it is missing")
 
@@ -2211,11 +2221,12 @@ def check_msan_bootstrap_cache(producer):
     restore, save = (next(step for step in re.split(r"^      - ", producer, flags=re.M)[1:]
                           if f"uses: actions/cache/{action}@v6" in step)
                      for action in ("restore", "save"))
-    require("git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib" in prepare
+    require("ls-files -t --stage -- GNUmakefile cmd thirdparty v.mod vlib" in prepare
+            and "grep '^H ' | sha256sum" in prepare
             and field(prepare, "if", 8) == "steps.msan_bootstrap_revision.outputs.vc-revision != ''"
             and field(prepare, "VC_REVISION", 10) == "${{ steps.msan_bootstrap_revision.outputs.vc-revision }}"
-            and '"$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "$sources"' in prepare
-            and '"$sources" "$VC_REVISION"' in prepare and 'cat -- "$toolchain"' in prepare
+            and '"$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "${sources%% *}" "$VC_REVISION"' in prepare
+            and 'cat -- "$toolchain"' in prepare
             and field(prepare, "MSAN_BOOTSTRAP_TOOLCHAIN", 10)
             == "${{ steps.msan_bootstrap_toolchain.outputs.path }}"
             and "clang --version" in prepare and "dpkg-query -W" in prepare,
