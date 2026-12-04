@@ -20,7 +20,11 @@ fn test_boehm_abort_is_reported_on_stderr_without_blocking() {
 		os.rmdir_all(dir) or {}
 	}
 	exe := build_gc_abort_child(dir) or { return }
+	check_boehm_abort_exits(exe)
+	check_boehm_abort_reports_before_loop(exe)
+}
 
+fn check_boehm_abort_exits(exe string) {
 	mut child := os.new_process(exe)
 	child.set_redirect_stdio()
 	child.run()
@@ -46,13 +50,7 @@ fn test_boehm_abort_is_reported_on_stderr_without_blocking() {
 // so that a debugger can be attached. Like Boehm's own handler, V's must print
 // the message before that, not after. The spinning child is killed once the
 // message shows up, or at the deadline.
-fn test_boehm_abort_is_reported_before_gc_loop_on_abort() {
-	dir := os.join_path(os.vtmp_dir(), 'v_gc_abort_loop_${os.getpid()}')
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	exe := build_gc_abort_child(dir) or { return }
-
+fn check_boehm_abort_reports_before_loop(exe string) {
 	mut env := os.environ()
 	env['GC_LOOP_ON_ABORT'] = '1'
 	mut child := os.new_process(exe)
