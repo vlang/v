@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Focused regression checks for CI push path selectors and gated callers."""
+from concurrent.futures import CancelledError
 import json
 import os
 from pathlib import Path
@@ -607,7 +608,7 @@ exit "$SELECTOR_STATUS"
                 {"jobs": self.successful_msan_jobs(f"{4:040x}")},
         }
         ancestor = lambda commit, _after: commit != f"{9:040x}"
-        with patch.object(api, "get", side_effect=responses.__getitem__):
+        with patch.object(api, "get", side_effect=lambda path, **_: responses[path]):
             self.assertEqual(gate.msan_tested_base(api, "after", 10, ancestor), f"{4:040x}")
             responses["actions/runs/4"]["head_sha"] = f"{3:040x}"
             self.assertIsNone(gate.msan_tested_base(api, "after", 10, ancestor))
@@ -632,7 +633,7 @@ exit "$SELECTOR_STATUS"
             with self.subTest(prefetched=artifacts is not None):
                 requests = Barrier(2, timeout=5)
 
-                def get(path):
+                def get(path, *, cancel=None):
                     if path.startswith("actions/runs/"):
                         requests.wait()
                     return responses[path]
@@ -654,8 +655,9 @@ exit "$SELECTOR_STATUS"
         repository = {"full_name": "vlang/v"}
         requests = Barrier(3, timeout=5)
         older_returned = Event()
+        obsolete_cancelled = Event()
 
-        def get(path):
+        def get(path, *, cancel=None):
             _, _, number, *suffix = path.split("/")
             number = int(number)
             sha = f"{number:040x}"
@@ -663,6 +665,9 @@ exit "$SELECTOR_STATUS"
                 return {"jobs": self.successful_msan_jobs(sha) if number in (9, 8) else []}
             if number in (9, 8, 7):
                 requests.wait()
+            if number == 7 and cancel.wait(2):
+                obsolete_cancelled.set()
+                raise CancelledError()
             if number == 9:
                 self.assertTrue(older_returned.wait(5))
             if number == 8:
@@ -676,6 +681,24 @@ exit "$SELECTOR_STATUS"
             self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda c, a: True, artifacts),
                              f"{9:040x}")
         self.assertEqual(request.call_count, 8)
+        self.assertTrue(obsolete_cancelled.is_set())
+
+    def test_memory_sanitizer_does_not_retry_cancelled_requests(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        cancel = Event()
+
+        def obsolete_request(*_args, **_kwargs):
+            cancel.set()
+            raise TimeoutError("fixture timeout")
+
+        with patch.object(gate, "urlopen", side_effect=obsolete_request) as request:
+            with self.assertRaises(CancelledError):
+                api.get("actions/runs/7", cancel=cancel)
+            request.assert_called_once()
+        with patch.object(gate, "urlopen", side_effect=TimeoutError("fixture timeout")) as request:
+            with self.assertRaises(RuntimeError):
+                api.get("actions/runs/7", cancel=Event())
+            self.assertEqual(request.call_count, 3)
 
     def test_memory_sanitizer_retries_an_unavailable_artifact_prefetch(self):
         listing = f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"
@@ -707,7 +730,7 @@ exit "$SELECTOR_STATUS"
         first_page = [{"name": "portability / unrelated matrix job"}] * 99 + jobs[:1]
         with patch.object(api, "get", side_effect=[{"jobs": first_page}, {"jobs": jobs[1:]}]) as get:
             self.assertTrue(gate.msan_shards_passed(api, 100, sha))
-            get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2")
+            get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2", cancel=None)
 
     def test_memory_sanitizer_accepts_complete_historical_job_matrices(self):
         api = gate.GitHubAPI("fixture-token", "vlang/v")
@@ -756,7 +779,7 @@ exit "$SELECTOR_STATUS"
                     "actions/runs/20/jobs?filter=latest&per_page=100&page=1": {"jobs": jobs},
                 }
                 api = gate.GitHubAPI("fixture-token", "vlang/v")
-                with patch.object(api, "get", side_effect=responses.__getitem__):
+                with patch.object(api, "get", side_effect=lambda path, **_: responses[path]):
                     base = gate.msan_tested_base(api, "after", 21, ancestor, artifacts,
                                                  expand_history=expand)
                 self.assertEqual(base, sha if passing and (recent or fetched) else None)

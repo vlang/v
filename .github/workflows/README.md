@@ -481,9 +481,10 @@ shards also install the native library build tools.
 The MemorySanitizer compiler suite in CI master portability selects paths using its last successful
 ancestor, even while the rest of that portability run is pending. The path check runs on
 `ubuntu-slim` and lists candidate compiler artifacts during checkout. If that lookup is unavailable,
-the selector queries GitHub again. It checks the run metadata and all six shard results in
+the selector queries GitHub again. It checks the run metadata and the required job results in
 parallel. If the newest candidate fails validation, it checks up to three older runs at a time
-and considers the results in their original order. Individual API requests have a five-second
+and considers the results in their original order. Once it verifies a baseline, older lookups
+stop retrying requests and fetching job pages. Individual API requests have a five-second
 connection and read timeout. The selector checks out 128 commits and fetches up to 1,001 if a
 passing candidate or its comparison needs older history. It runs the suite when no tested range
 can be verified within 45 seconds of selection or the range exceeds 1,000 commits.
