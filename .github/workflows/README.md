@@ -563,10 +563,11 @@ their archives are missing from the grouped restore or fail checksum verificatio
 the pinned checksums before unpacking. Library shard 0 saves the source caches it uses for a
 rebuild, with a two-minute upload timeout alongside its tests. Every shard can restore these
 caches or download the pinned sources directly.
-On a source cache miss, a transfer ends its attempt if it stays below one byte per second for
-15 seconds. Interrupted downloads resume when the server supports it. FreeType retries through
-the project's alternate SourceForge download after a failed Savannah transfer. The full archive
-must match the pinned checksum, and all attempts share a three-minute deadline.
+On a source cache miss, FreeType's first Savannah attempt stops if the rate stays below
+16 KiB/s for 15 seconds. It then tries the project's SourceForge mirror. Other attempts stop
+after 15 seconds below one byte per second. Interrupted downloads resume when the server
+supports it. The full archive must match the pinned checksum, and all attempts share a
+three-minute deadline.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds disable
 optimization passes. The libpq build limits inlining and keeps PostgreSQL's per-target flags,
 including ARM CRC support. It prefers the runner's LLD 18 for configure probes and the shared
