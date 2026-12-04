@@ -98,43 +98,107 @@ fn test_vmod_root_owns_sibling_module_of_nested_entry() {
 	assert !res.output.contains('shadowdep.v'), res.output
 }
 
+const generic_shadow_header = '@[has_globals]
+module main
+
+__global (
+	counter int
+)
+'
+
+const generic_shadow_specialization = r'
+fn specialized[T](x T) T {
+	$if T is int {
+		counter := 1
+		println(counter)
+	}
+	return x
+}
+'
+
+const generic_shadow_error = 'variable `counter` shadows a global variable'
+
+fn assert_generic_shadow_diagnostics(source string, result os.Result, expected_count int) {
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	mut shadow_count := 0
+	for i, line in source.split_into_lines() {
+		if line.contains('counter := ') {
+			location := 'main.v:${i + 1}:'
+			assert diagnostics.any(it.contains(location) && it.contains(generic_shadow_error)), result.output
+			shadow_count++
+		}
+	}
+	assert shadow_count == expected_count, source
+}
+
 // Open generic bodies are deferred until a concrete specialization is needed.
 // Their source bindings still obey the global-shadow invariant in normal builds.
-fn test_reachable_generic_local_shadow_is_reported() {
+fn test_reachable_generic_shadows_are_reported() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\tcounter := x\n\treturn counter\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('main.v'), res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	source := generic_shadow_header + '
+fn local_value[T](x T) T {
+	counter := x
+	return counter
 }
 
-fn test_reachable_generic_if_guard_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn maybe[T](x T) ?T {\n\treturn x\n}\n\nfn get[T](x T) T {\n\tif counter := maybe(x) {\n\t\treturn counter\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+fn maybe[T](x T) ?T {
+	return x
 }
 
-fn test_inactive_custom_flag_branch_in_generic_does_not_report_shadow() {
+fn guarded[T](x T) T {
+	if counter := maybe(x) {
+		return counter
+	}
+	return x
+}
+
+fn main() {
+	println(local_value[int](1))
+	println(guarded[int](1))
+}
+'
+	write_file(os.join_path(app_dir, 'main.v'), source)
+	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
+	assert_generic_shadow_diagnostics(source, res, 2)
+}
+
+fn test_unselected_generic_branches_do_not_report_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t$if shadow_branch ? {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
+	source := generic_shadow_header + generic_shadow_specialization + "
+fn custom_flag[T](x T) T {
+	\$if shadow_branch ? {
+		counter := 1
+		println(counter)
+	}
+	return x
+}
+
+fn main() {
+	println(custom_flag[int](1))
+	println(specialized[string]('ok'))
+}
+"
+	write_file(os.join_path(app_dir, 'main.v'), source)
 	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
 	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
+	assert !res.output.contains(generic_shadow_error), res.output
 }
 
 fn test_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n\tprintln(get[string]('ok'))\n}\n")
+	source := generic_shadow_header + generic_shadow_specialization + "
+fn main() {
+	println(specialized[int](1))
+	println(specialized[string]('ok'))
+}
+"
+	write_file(os.join_path(app_dir, 'main.v'), source)
 	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	assert_generic_shadow_diagnostics(source, res, 1)
 }
 
 fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
@@ -146,53 +210,43 @@ fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
 	assert res.output.contains('variable `counter` shadows a global variable'), res.output
 }
 
-fn test_unselected_specialized_comptime_branch_does_not_report_shadow() {
+fn test_cross_target_mixed_conditions_respect_specializations() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[string]('ok'))\n}\n")
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
+	declarations := '
+fn type_condition[T](x T) T {
+	\$if ${host_target_condition} && T is int {
+		counter := 1
+		println(counter)
+	}
+	return x
 }
 
-fn test_cross_target_mixed_unselected_specialization_does_not_report_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[string]('ok'))\n}\n")
-	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
+fn metadata_condition[T](x T) T {
+	\$if ${host_target_condition} && T.indirections != 0 {
+		counter := 1
+		println(counter)
+	}
+	return x
 }
-
-fn test_cross_target_mixed_selected_specialization_reports_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
+'
 	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_cross_target_mixed_unselected_metadata_condition_does_not_report_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T.indirections != 0 {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_cross_target_mixed_selected_metadata_condition_reports_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T.indirections != 0 {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tvalue := 1\n\tprintln(get[&int](&value))\n}\n')
-	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	for selected in [false, true] {
+		calls := if selected {
+			'println(type_condition[int](1))\n\tvalue := 1\n\tprintln(metadata_condition[&int](&value))'
+		} else {
+			"println(type_condition[string]('ok'))\n\tprintln(metadata_condition[int](1))"
+		}
+		source := generic_shadow_header + declarations + '\nfn main() {\n\t${calls}\n}\n'
+		write_file(os.join_path(app_dir, 'main.v'), source)
+		res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', out, app_dir])
+		if selected {
+			assert_generic_shadow_diagnostics(source, res, 2)
+		} else {
+			assert res.exit_code == 0, res.output
+			assert !res.output.contains(generic_shadow_error), res.output
+		}
+	}
 }
 
 const static_comptime_shadow_cases = {
