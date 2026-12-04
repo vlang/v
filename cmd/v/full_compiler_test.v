@@ -42,4 +42,7 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 			assert full_compiler_is_required(['-b', name, 'main.v']), name
 		}
 	}
+	$if skip_ppc64le ? {
+		assert full_compiler_is_required(['-b', 'ppc64le', 'main.v'])
+	}
 }
