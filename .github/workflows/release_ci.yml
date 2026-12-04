@@ -114,6 +114,7 @@ jobs:
           ./v -cc ${{ matrix.cc }} -prod -o v cmd/v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vup.v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vdoctor.v
+          ./v -cc ${{ matrix.cc }} -prod cmd/tools/vfmt.v
       - name: Compile release binaries (Windows)
         if: runner.os == 'Windows' && matrix.target == 'windows'
         run: |
@@ -121,6 +122,7 @@ jobs:
           ./v -prod -cc msvc -o cmd/vprod.exe cmd/v
           ./v -prod -cc msvc cmd/tools/vup.v
           ./v -prod -cc msvc cmd/tools/vdoctor.v
+          ./v -prod -cc msvc cmd/tools/vfmt.v
           del ./*.exe
           del ./*.tmp.obj
           move cmd/vprod.exe v.exe
