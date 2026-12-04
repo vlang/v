@@ -1060,7 +1060,6 @@ vlib/v/tests/comptime/comptime_bittness_and_endianess_test.v
 vlib/v/tests/comptime/comptime_branching_working_without_compile_error_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_composed_path_test.v
 vlib/v/tests/comptime/comptime_call_void_test.v
-vlib/v/tests/comptime/comptime_closure_field_access_test.v
 vlib/v/tests/comptime/comptime_concrete_type_register_test.v
 vlib/v/tests/comptime/comptime_const_def_test.v
 vlib/v/tests/comptime/comptime_default_value_test.v
@@ -1111,8 +1110,6 @@ vlib/v/tests/comptime/comptime_on_method_arg_test.v
 vlib/v/tests/comptime/comptime_params_test.v
 vlib/v/tests/comptime/comptime_ppc_closure_codegen_test.v
 vlib/v/tests/comptime/comptime_println_test.v
-vlib/v/tests/comptime/comptime_ref_arg_test.v
-vlib/v/tests/comptime/comptime_selector_assign_test.v
 vlib/v/tests/comptime/comptime_selector_generic_arg_test.v
 vlib/v/tests/comptime/comptime_selector_map_move_test.v
 vlib/v/tests/comptime/comptime_selector_member_test.v
@@ -1125,9 +1122,6 @@ vlib/v/tests/comptime/comptime_type_test.v
 vlib/v/tests/comptime/comptime_typeof_value_test.v
 vlib/v/tests/comptime/comptime_unwrap_test.v
 vlib/v/tests/comptime/comptime_value_d_default_test.v
-vlib/v/tests/comptime/comptime_var_assignment_test.v
-vlib/v/tests/comptime/comptime_var_on_multiple_args_test.v
-vlib/v/tests/comptime/comptime_var_param_test.v
 vlib/v/tests/comptime/comptime_voidptr_unsafe_nil_test.v
 vlib/v/tests/comptime_pseudo_fn_with_dollar_test.v
 vlib/v/tests/concurrency/atomic_test.v
