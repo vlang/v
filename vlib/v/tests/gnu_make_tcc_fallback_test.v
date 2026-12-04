@@ -9,6 +9,7 @@ const linux_tcc_build_script_path = os.join_path(@VEXEROOT, 'thirdparty', 'build
 	'thirdparty-linux-amd64_tcc.sh')
 const linux_amd64_sysinclude_paths = '{B}/include:/usr/local/include/x86_64-linux-gnu:' +
 	'/usr/local/include:/usr/include/x86_64-linux-gnu:/usr/include'
+const tcc_history_templates = os.join_path(os.vtmp_dir(), 'v_make_tcc_templates_${rand.ulid()}')
 
 struct TccHistoryFixture {
 	root             string
@@ -520,14 +521,11 @@ fn new_tcc_history_fixture(with_compatible_ancestor bool) TccHistoryFixture {
 	return new_tcc_history_fixture_for_arch(with_compatible_ancestor, 'amd64')
 }
 
-fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) TccHistoryFixture {
-	branch := 'thirdparty-linux-${arch}'
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_${rand.ulid()}')
+fn write_tcc_history_template(root string, branch string, with_compatible_ancestor bool) {
 	remote := os.join_path(root, 'tccbin.git')
 	source := os.join_path(root, 'linux-source')
 	vroot := os.join_path(root, 'vroot')
 	tmp_dir := os.join_path(root, 'tmp')
-	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 	os.mkdir_all(os.join_path(vroot, 'thirdparty')) or { panic(err) }
 	os.mkdir_all(os.join_path(vroot, 'thirdparty', 'libgc', 'include')) or { panic(err) }
 	os.mkdir_all(os.join_path(vroot, 'cmd', 'tools')) or { panic(err) }
@@ -558,6 +556,30 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) 
 	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/${branch}')
 	create_unknown_branch(root, remote)
 	create_musl_branch(root, remote)
+	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
+		panic(err)
+	}
+}
+
+fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) TccHistoryFixture {
+	branch := 'thirdparty-linux-${arch}'
+	template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
+	if !os.is_file(os.join_path(template, 'revisions')) {
+		os.rmdir_all(template) or {}
+		write_tcc_history_template(template, branch, with_compatible_ancestor)
+	}
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_${rand.ulid()}')
+	// Copy the repositories so a fixture can change its history and Git configuration.
+	run_checked('cp -a -- ${os.quoted_path(template)} ${os.quoted_path(root)}')
+	revisions := os.read_file(os.join_path(root, 'revisions')) or { panic(err) }
+	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
+		panic('missing TCC fixture revisions in ${root}')
+	}
+	remote := os.join_path(root, 'tccbin.git')
+	source := os.join_path(root, 'linux-source')
+	vroot := os.join_path(root, 'vroot')
+	tmp_dir := os.join_path(root, 'tmp')
+	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 
 	// Keep fixture intent independent from the compiler flags of the outer test lane.
 	// Individual scenarios can still override VFLAGS after these default arguments.
@@ -576,6 +598,10 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) 
 		compatible_sha:   compatible_sha
 		incompatible_sha: incompatible_sha
 	}
+}
+
+fn testsuite_end() {
+	os.rmdir_all(tcc_history_templates) or {}
 }
 
 fn compatible_marker_dir(fixture TccHistoryFixture) string {
