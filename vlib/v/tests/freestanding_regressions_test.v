@@ -14,8 +14,7 @@ fn main() {
 }
 "
 
-const posix_memalign_program = "module main
-
+const posix_memalign_source = "
 fn C.posix_memalign(memptr &voidptr, alignment usize, size usize) int
 fn C.realloc(ptr voidptr, size usize) voidptr
 fn C.free(ptr voidptr)
@@ -36,7 +35,7 @@ fn check_fill(p voidptr, size int, seed int) bool {
 	return true
 }
 
-fn main() {
+fn check_posix_memalign() {
 	mut bad := 0
 	mut p := voidptr(0)
 	for align in [16, 32, 64, 256, 4096, 16384] {
@@ -174,21 +173,24 @@ fn main() {
 }
 "
 
-const freestanding_fork_execve_program = 'import os
-${fork_execve_source}
-fn main() {
-	check_fork_execve()
-}
-'
-
 const fork_execve_output = 'reaped=true exit=7\nchild: 2\nexit2=3\n'
 
-const native_file_close_program = "import os
-
-fn main() {
-	path := os.args[1]
+const file_close_source = "
+fn check_file_close(path string) ! {
 	os.write_file(path, 'abc')!
 	println(os.read_file(path)!)
+}
+"
+
+const freestanding_runtime_program = "import os
+${posix_memalign_source}${fork_execve_source}${file_close_source}
+fn main() {
+	match os.args[1] {
+		'posix_memalign' { check_posix_memalign() }
+		'fork_execve' { check_fork_execve() }
+		'file_close' { check_file_close(os.args[2])! }
+		else { panic('unexpected freestanding runtime case') }
+	}
 }
 "
 
@@ -214,25 +216,25 @@ fn test_native_asm_secondary_outputs_and_div_lower() {
 	assert run.output == '121fa00ad77d7423 236d88fe5618ceff 14 2\n', run.output
 }
 
-// test_freestanding_posix_memalign_is_aligned_and_freeable checks the native runtime's
-// posix_memalign: alignment, data integrity, realloc of an aligned block, and EINVAL.
-fn test_freestanding_posix_memalign_is_aligned_and_freeable() {
+// Run each freestanding runtime probe in its own process from the same build.
+// A wrong close syscall can fork the file probe, causing it to print again.
+fn test_linux_amd64_freestanding_runtime() {
 	$if !amd64 || !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'posix_memalign_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'freestanding_runtime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, posix_memalign_program)!
+	os.write_file(source, freestanding_runtime_program)!
 	exe := os.join_path(root, 'main')
 	build := os.exec([vexe, '-nocache', '-freestanding', '-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
-	run := os.exec([exe])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'bad=0\n', run.output
+	assert_probe_output([exe, 'posix_memalign'], 'bad=0\n')
+	assert_probe_output([exe, 'fork_execve'], fork_execve_output)
+	assert_probe_output([exe, 'file_close', os.join_path(root, 'data.txt')], 'abc\n')
 }
 
 // test_native_asm_wide_immediates checks that arithmetic immediates outside -128..127
@@ -287,8 +289,7 @@ fn test_linux_syscalls() {
 	}
 }
 
-// test_linux_process_syscalls checks the hosted versions of wait4 and fork/execve
-// and exercises fork/execve through the freestanding amd64 runtime as well.
+// test_linux_process_syscalls checks the hosted versions of wait4 and fork/execve.
 fn test_linux_process_syscalls() {
 	$if !linux || !amd64 {
 		return
@@ -305,41 +306,12 @@ fn test_linux_process_syscalls() {
 	assert hosted_build.exit_code == 0, hosted_build.output
 	assert_probe_output([hosted, 'wait4'], 'true 3 true\n')
 	assert_probe_output([hosted, 'fork_execve'], fork_execve_output)
-
-	freestanding := os.join_path(root, 'freestanding')
-	os.write_file(source, freestanding_fork_execve_program)!
-	native_build := os.exec([vexe, '-nocache', '-freestanding', '-b', 'amd64', '-o', freestanding,
-		source])
-	assert native_build.exit_code == 0, native_build.output
-	assert_probe_output([freestanding], fork_execve_output)
 }
 
 fn assert_probe_output(args []string, expected string) {
 	run := os.exec(args)
 	assert run.exit_code == 0, '${args}: ${run.output}'
 	assert run.output == expected, '${args}: ${run.output}'
-}
-
-// test_native_freestanding_file_close_closes checks that the native amd64 runtime's
-// close syscall number is close: with fork's number in its place, every file the
-// program closes spawns a copy that prints again.
-fn test_native_freestanding_file_close_closes() {
-	$if !linux || !amd64 {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'native_close_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, native_file_close_program)!
-	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-freestanding', '-b', 'amd64', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	run := os.exec([exe, os.join_path(root, 'data.txt')])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'abc\n', run.output
 }
 
 const macos_arm64_freestanding_program = "import os
