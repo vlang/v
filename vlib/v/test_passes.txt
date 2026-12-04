@@ -1563,7 +1563,6 @@ vlib/v/tests/generic_selector_ptr_test.v
 vlib/v/tests/generics/checks_for_operator_overrides_should_happen_on_the_concrete_types_when_using_generics_test.v
 vlib/v/tests/generics/default_type_with_ref_test.v
 vlib/v/tests/generics/dump_heap_generic_linked_list_test.v
-vlib/v/tests/generics/function_parameter_callback_generic_closure_test.v
 vlib/v/tests/generics/function_parameter_generic_fn_return_control_test.v
 vlib/v/tests/generics/generic_alias_map_type_test.v
 vlib/v/tests/generics/generic_anon_fn_inside_generic_fn_test.v
@@ -1610,7 +1609,6 @@ vlib/v/tests/generics/generic_fn_typeof_name_test.v
 vlib/v/tests/generics/generic_fn_upper_name_type_test.v
 vlib/v/tests/generics/generic_fn_using_generic_type_in_if_test.v
 vlib/v/tests/generics/generic_fn_value_inference_test.v
-vlib/v/tests/generics/generic_fn_with_anon_fn_test.v
 vlib/v/tests/generics/generic_fn_with_comptime_for_test.v
 vlib/v/tests/generics/generic_fn_with_nested_generic_fn_call_test.v
 vlib/v/tests/generics/generic_for_mut_val_test.v
@@ -1691,8 +1689,6 @@ vlib/v/tests/generics/generics_call_with_interface_arg_test.v
 vlib/v/tests/generics/generics_call_with_reference_arg_test.v
 vlib/v/tests/generics/generics_chans_select_test.v
 vlib/v/tests/generics/generics_closure_fn_direct_call_test.v
-vlib/v/tests/generics/generics_closure_fn_test.v
-vlib/v/tests/generics/generics_closures_with_different_generic_types_test.v
 vlib/v/tests/generics/generics_fixed_array_assign_test.v
 vlib/v/tests/generics/generics_fn_field_multi_instance_test.v
 vlib/v/tests/generics/generics_fn_return_result_test.v
@@ -1803,9 +1799,6 @@ vlib/v/tests/generics/lamda_param_and_ret_test.v
 vlib/v/tests/generics/mixed_generic_and_concrete_fn_type_factories_regression_test.v
 vlib/v/tests/generics/simplemodule/importing_test.v
 vlib/v/tests/generics/multiple_generic_resolve_test.v
-vlib/v/tests/generics/return_closure_f64_test.v
-vlib/v/tests/generics/return_closure_generic_struct_result_test.v
-vlib/v/tests/generics/return_closure_int_test.v
 vlib/v/tests/generics/struct_generic_map_index_test.v
 vlib/v/tests/gg_import_check_test.v
 vlib/v/tests/global_fixed_arr_init_test.v
