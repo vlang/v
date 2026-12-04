@@ -355,13 +355,56 @@ fn (tc &TypeChecker) expr_is_refined_constructor(refined_name u32) bool {
 	return false
 }
 
+// refined_stripped_arithmetic_type returns the base type when `t` carries a
+// refinement bound. Arithmetic results must not inherit the bound because the
+// operation can produce an out-of-range value.
+fn (tc &TypeChecker) refined_stripped_arithmetic_type(t Type) Type {
+	if tc.refined_alias_info(&t) != none {
+		return *unalias_type(&t)
+	}
+	return t
+}
+
+// refined_value_is_computed reports whether `value_id` is a computed value
+// (arithmetic, calls, etc.) rather than a plain value reference. Computed
+// values must not inherit a refinement via the same-alias fast path, even
+// when integer promotion preserved the alias in the expression type.
+fn (tc &TypeChecker) refined_value_is_computed(value_id flat.NodeId) bool {
+	mut current := value_id
+	for _ in 0 .. 8 {
+		if !tc.valid_node_id(current) {
+			return false
+		}
+		node := tc.a.node(current)
+		if node.kind == .paren && node.children_count > 0 {
+			current = tc.a.child(node, 0)
+			continue
+		}
+		return node.kind in [.infix, .prefix, .postfix]
+	}
+	return false
+}
+
 // refined_value_matches reports whether a value may flow into the refined
 // `expected`: the same refinement, an in-range static, or an explicit `unsafe`
 // or constructor context. Anything else needs the caller's diagnostic.
 fn (tc &TypeChecker) refined_value_matches(value_id flat.NodeId, actual &Type, expected &Type) bool {
 	info := tc.refined_alias_info(expected) or { return false }
 	if actual_info := tc.refined_alias_info(actual) {
-		return tc.refined_names_match(actual_info.name_id, info.name_id)
+		if !tc.refined_names_match(actual_info.name_id, info.name_id) {
+			return false
+		}
+		// A computed value of the refined type (e.g. `a + b`) no longer
+		// guarantees the predicate, even when promotion preserved the alias.
+		// Only a statically provable in-range value may flow through here;
+		// anything else must go through `from`.
+		if tc.refined_value_is_computed(value_id) {
+			if negative, magnitude := tc.refined_static_int_value(value_id) {
+				return info.range_.contains_value(negative, magnitude)
+			}
+			return false
+		}
+		return true
 	}
 	if tc.unsafe_depth > 0 || tc.expr_is_inside_unsafe_block(value_id) {
 		return true
