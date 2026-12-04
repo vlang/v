@@ -214,7 +214,28 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 					'all'))!
 			}
 		}
+		assert_cached_declaration_diagnostics(root, flags, main_file)!
 	}
+}
+
+fn assert_cached_declaration_diagnostics(root string, flags []string, main_file string) ! {
+	// `atoi_` is no function of `strconv`. What the compiler says about it
+	// depends on the functions that it knows, and the program names none
+	// of those that are close to it.
+	os.write_file(main_file, 'import strconv\n\nfn main() {\n\tprintln(strconv.atoi_("41") or { 0 })\n}\n')!
+	mut args := [@VEXE]
+	args << flags
+	args << ['-o', os.join_path(root, 'failed'), main_file]
+	pruned := os.exec(args)
+	assert pruned.exit_code != 0, pruned.output
+	assert left_out(pruned.output) == -1 || started_again(pruned.output), pruned.output
+	os.setenv('V3_CACHE_ALL_DECLARATIONS', '1', true)
+	all := os.exec(args)
+	os.unsetenv('V3_CACHE_ALL_DECLARATIONS')
+	assert all.exit_code != 0, all.output
+	assert !started_again(all.output), all.output
+	// The build that left functions out printed nothing of its own.
+	assert pruned.output.split_into_lines().filter(!it.contains('V3 ')) == all.output.split_into_lines().filter(!it.contains('V3 '))
 }
 
 fn test_a_function_that_only_generated_c_names_is_found_and_kept_from_then_on() {
@@ -283,41 +304,6 @@ fn main() {
 		assert !started_again(second), second
 		assert second.count('unused variable: `unused`') == 1, second
 		assert run_built(root, 'second') == '42'
-	}
-}
-
-fn test_errors_of_a_program_are_those_of_a_build_with_every_declaration() {
-	$if windows {
-		return
-	}
-	root := new_project('errors')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
-		build(root, flags, main_file, 'cold')
-		// `atoi_` is no function of `strconv`. What the compiler says about it
-		// depends on the functions that it knows, and the program names none
-		// of those that are close to it.
-		os.write_file(main_file, 'import strconv\n\nfn main() {\n\tprintln(strconv.atoi_("41") or { 0 })\n}\n')!
-		mut args := [@VEXE]
-		args << flags
-		args << ['-o', os.join_path(root, 'failed'), main_file]
-		pruned := os.exec(args)
-		assert pruned.exit_code != 0, pruned.output
-		assert left_out(pruned.output) == -1 || started_again(pruned.output), pruned.output
-		os.setenv('V3_CACHE_ALL_DECLARATIONS', '1', true)
-		all := os.exec(args)
-		os.unsetenv('V3_CACHE_ALL_DECLARATIONS')
-		assert all.exit_code != 0, all.output
-		assert !started_again(all.output), all.output
-		// The build that left functions out printed nothing of its own.
-		assert pruned.output.split_into_lines().filter(!it.contains('V3 ')) == all.output.split_into_lines().filter(!it.contains('V3 '))
 	}
 }
 
