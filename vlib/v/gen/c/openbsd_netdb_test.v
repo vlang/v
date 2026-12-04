@@ -16,16 +16,18 @@ fn test_headerless_addrinfo_follows_each_platform_netdb_h() {
 	code := g.sb.str()
 	addr_first := 'unsigned int ai_addrlen; void* ai_addr; char* ai_canonname;'
 	canonname_first := 'unsigned int ai_addrlen; char* ai_canonname; void* ai_addr;'
-	for macro, order in {
+	cases := {
 		'__OpenBSD__':   addr_first
 		'__linux__':     addr_first
 		'__APPLE__':     canonname_first
 		'__FreeBSD__':   canonname_first
 		'__NetBSD__':    canonname_first
 		'__DragonFly__': canonname_first
-	} {
-		preprocessed := preprocess_netdb_test_code(code, macro)
-		assert preprocessed.contains(order), '${macro}: ${preprocessed}'
+	}
+	preprocessed := preprocess_netdb_test_cases(code, cases.keys())
+	for macro, order in cases {
+		output := preprocessed[macro]
+		assert output.contains(order), '${macro}: ${output}'
 	}
 }
 
@@ -36,26 +38,45 @@ fn test_headerless_eai_system_follows_each_platform_netdb_h() {
 	mut g := FlatGen.new()
 	g.headerless_platform_constants()
 	code := g.sb.str() + '\nint eai_system = EAI_SYSTEM;\n'
-	for macro, value in {
+	cases := {
 		'__OpenBSD__':   '-11'
 		'__linux__':     '-11'
 		'__APPLE__':     '11'
 		'__FreeBSD__':   '11'
 		'__NetBSD__':    '11'
 		'__DragonFly__': '11'
-	} {
-		preprocessed := preprocess_netdb_test_code(code, macro)
-		assert preprocessed.contains('int eai_system = ${value};'), '${macro}: ${preprocessed}'
+	}
+	preprocessed := preprocess_netdb_test_cases(code, cases.keys())
+	for macro, value in cases {
+		output := preprocessed[macro]
+		assert output.contains('int eai_system = ${value};'), '${macro}: ${output}'
 	}
 }
 
-fn preprocess_netdb_test_code(code string, macro string) string {
+fn preprocess_netdb_test_cases(code string, macros []string) map[string]string {
 	root := os.join_path(os.vtmp_dir(), 'openbsd_netdb_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'netdb.c')
-	os.write_file(source, code) or { panic(err) }
-	preprocessed := cmdexec.run('cc', ['-E', '-P', '-undef', '-D${macro}', source])
-	assert preprocessed.exit_code == 0, preprocessed.output
-	return preprocessed.output
+	mut sources := []string{cap: macros.len}
+	for macro in macros {
+		source := os.join_path(root, '${macro}.c')
+		// Each input starts with its own preprocessor state. The markers
+		// associate the combined output with the input that produced it.
+		os.write_file(source, '#define ${macro} 1\nnetdb_begin_${macro}\n${code}\nnetdb_end_${macro}\n') or {
+			panic(err)
+		}
+		sources << source
+	}
+	result := cmdexec.run('cc', ['-E', '-P', '-undef', ...sources])
+	assert result.exit_code == 0, result.output
+	mut outputs := map[string]string{}
+	for macro in macros {
+		begin := 'netdb_begin_${macro}\n'
+		end := '\nnetdb_end_${macro}'
+		assert result.output.contains(begin), '${macro}: ${result.output}'
+		output := result.output.all_after(begin)
+		assert output.contains(end), '${macro}: ${result.output}'
+		outputs[macro] = output.all_before(end)
+	}
+	return outputs
 }
