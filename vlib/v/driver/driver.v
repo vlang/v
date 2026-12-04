@@ -5470,9 +5470,15 @@ fn write_v3_crun_cache_marker(bin_file string, build_identity string) ! {
 	}
 }
 
-fn v3_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, user_files []string, user_c_flags []string, link_ld_flags []string, is_strict bool, enable_globals bool, direct_vsh string) string {
+fn v3_crun_build_identity(a &flat.FlatAst, state &V3ModuleCacheState, prefs &pref.Preferences, user_files []string, user_c_flags []string, link_ld_flags []string, is_strict bool, enable_globals bool, direct_vsh string) string {
 	direct_vsh_path := os.real_path(direct_vsh)
 	mut source_paths := map[string]bool{}
+	// Parser-resolved template paths cover `$tmpl(const)`, `$veb.html()` and
+	// other forms the literal-only source scan below cannot see. They also
+	// include recursively `@include`d partials recorded during parsing.
+	for path in a.veb_template_paths {
+		source_paths[os.real_path(path)] = true
+	}
 	for file in user_files {
 		real_file := os.real_path(file)
 		// Direct `.vsh` execution follows V's executable-cache contract: the
@@ -14875,7 +14881,7 @@ pub fn run(args []string) {
 			crun_c_flags << cgen.cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 			_ = prepare_v3_cache_external_inputs(mut cache_state, &native_inputs,
 				&native_closure)
-			crun_build_identity = v3_crun_build_identity(&cache_state, prefs, user_files, crun_c_flags, link_ld_flags, is_strict, enable_globals_compat, input_file)
+			crun_build_identity = v3_crun_build_identity(a, &cache_state, prefs, user_files, crun_c_flags, link_ld_flags, is_strict, enable_globals_compat, input_file)
 			if crun_build_identity.len > 0 {
 				os.setenv(v3_crun_build_identity_env, crun_build_identity, true)
 			}
