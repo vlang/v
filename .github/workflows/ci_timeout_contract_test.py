@@ -1390,27 +1390,70 @@ exit 1
 
         if shutil.which("flock") is None:
             return
-        mirror_helper.write_text('test "$*" = "--skip-microsoft-prod"\n')
+        mirror_helper.write_text('''set -eu
+case "$*" in
+    --skip-microsoft-prod) ;;
+    --defer-regional) touch deferred ;;
+    *) exit 1 ;;
+esac
+''')
         downloader.write_text('''#!/bin/bash
 set -eu
 test "$7" = download-file
 test "$8" = https://archive.example/good.deb
 test "${10}" = "SHA256:$PACKAGE_SHA"
 test -f planner-overlapped
-test ! -f warm-finished
+if [ "$WARM_PREFETCH_MODE" = alternate-done ]; then
+    test -f warm-finished
+else
+    test ! -f warm-finished
+fi
+if [ "$WARM_PREFETCH_MODE" != direct ]; then
+    printf 'expected' > "$9"
+    echo "E: Failed to fetch $8  Connection timed out [IP: 127.0.0.1 80]" >&2
+    exit 100
+fi
 printf 'expected package' > "$9"
 touch warm-prefetch-overlapped
 ''')
-        sudo.write_text('#!/bin/sh\ntest -f warm-finished\n')
+        sudo.write_text('''#!/bin/bash
+set -eu
+case " $* " in
+    *' --download-only '*)
+        test -f deferred && test ! -f warm-finished
+        test "$(cat "$APT_TEST_PARTIAL")" = expected
+        case " $* " in
+            *' Acquire::Retries=0 '*) ;;
+            *) exit 1 ;;
+        esac
+        touch warm-prefetch-overlapped
+        if [ "$WARM_PREFETCH_MODE" = alternate-retry ]; then
+            exit 100
+        fi
+        printf 'expected package' > "$APT_TEST_ARCHIVE"
+        ;;
+    *)
+        test -f warm-finished
+        if [[ "$WARM_PREFETCH_MODE" == alternate-retry || "$WARM_PREFETCH_MODE" == alternate-done ]]; then
+            test ! -e "$APT_TEST_ARCHIVE"
+            printf 'expected package' > "$APT_TEST_ARCHIVE"
+        fi
+        ;;
+esac
+''')
         actions = root / ".github/actions"
         actions.mkdir()
         (actions / "cache-msan-apt").symlink_to(action_dir, target_is_directory=True)
         warm_output = root / "environment"
-        for tool, selection in (("test-self", "empty"), ("build-examples", "empty"),
-                                ("test-self", "failed")):
-            for marker in (*overlap_markers, "warm-finished", "warm-prefetch-overlapped"):
+        for tool, selection, transport in (("test-self", "empty", "direct"),
+                                          ("build-examples", "empty", "direct"),
+                                          ("test-self", "failed", "direct"),
+                                          ("test-self", "empty", "alternate"),
+                                          ("build-examples", "empty", "alternate-retry")):
+            for marker in (*overlap_markers, "warm-finished", "warm-prefetch-overlapped", "deferred"):
                 (root / marker).unlink(missing_ok=True)
             (archives / good).unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
             warm_output.write_text("")
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(resolve, "bison postgresql", digest)
@@ -1424,9 +1467,11 @@ touch warm-prefetch-overlapped
             warm_env = dict(line.split("=", 1) for line in warm_output.read_text().splitlines())
             require(result == plan and not (root / "warm-finished").exists(),
                     f"resolve the normal packages before {tool} is ready")
+            install_env = dict(parallel_env, WARM_DIRECTORY=warm_env["WARM_DIRECTORY"],
+                               WARM_PREFETCH_MODE=transport, APT_TEST_ARCHIVE=str(archives / good),
+                               APT_TEST_PARTIAL=str(partial))
             install = subprocess.run(
-                install_command, cwd=root,
-                env=dict(parallel_env, WARM_DIRECTORY=warm_env["WARM_DIRECTORY"]),
+                install_command, cwd=root, env=install_env,
                 capture_output=True, text=True, timeout=10,
             )
             require(install.returncode == 0 and (root / "warm-prefetch-overlapped").is_file()
@@ -1435,6 +1480,18 @@ touch warm-prefetch-overlapped
                     f"download packages during {tool} preparation and install them afterwards: {install.stderr}")
             require(("The test step will prepare its tool again" in install.stdout) == (selection == "failed"),
                     f"{tool} preparation is optional even when it fails")
+            require(("APT install will retry the alternate mirror." in install.stdout)
+                    == (transport == "alternate-retry"),
+                    "retry through the normal APT install after an incomplete alternate prefetch")
+
+        for stale in (archives / good, partial, root / "warm-prefetch-overlapped", root / "deferred"):
+            stale.unlink(missing_ok=True)
+        completed = subprocess.run(install_command, cwd=root, capture_output=True, text=True, timeout=10,
+                                   env=dict(install_env, WARM_PREFETCH_MODE="alternate-done"))
+        require(completed.returncode == 0 and (root / "deferred").is_file()
+                and not (root / "warm-prefetch-overlapped").exists()
+                and (archives / good).read_bytes() == b"expected package",
+                "download directly in the install when the test tool is already ready")
 
 
 def check_msan_apt_slow_archive():
