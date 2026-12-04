@@ -1,10 +1,8 @@
 import os
+import v.cmdexec
 
 const vexe = @VEXE
 const vtmp_folder = os.join_path(os.vtmp_dir(), 'division_by_zero_runtime_tests')
-
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
 
 fn test_indirect_integer_division_by_zero_panics_in_v() {
 	output :=
@@ -42,9 +40,12 @@ fn compile_and_run_program(source string, flags []string) string {
 	source_path := os.join_path(vtmp_folder, 'division_by_zero_program.v')
 	exe_path := os.join_path(vtmp_folder, 'division_by_zero_test${exe_suffix()}')
 	os.write_file(source_path, source) or { panic(err) }
-	compilation := os.exec([vexe, ...flags, '-o', exe_path, source_path])
+	environment := {
+		'VCOLORS': 'never'
+	}
+	compilation := cmdexec.run_in_merged_with_env(vexe, [...flags, '-o', exe_path, source_path], '', environment)
 	assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
-	result := os.exec([exe_path])
+	result := cmdexec.run_in_merged_with_env(exe_path, [], '', environment)
 	assert result.exit_code != 0, 'program unexpectedly succeeded'
 	return result.output
 }
