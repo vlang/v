@@ -1,3 +1,5 @@
+import os
+
 const version = 123
 const disable_opt_features = true
 
@@ -125,4 +127,125 @@ struct User {
 fn test_generic_t_is_with_else_if() {
 	x := generic_t_is_with_else_if[User]()
 	assert x == ['name', 'age']
+}
+
+struct EmptyStruct {
+	b []string
+pub:
+	a int
+}
+
+fn encode_struct[T](val T) {
+	mut result := map[string][]string{}
+	$for field in T.fields {
+		result[field.name] = []string{}
+		$if field.is_array == false {
+			result[field.name] << '> is not array'
+		} $else {
+			result[field.name] << '> is array'
+		}
+		$if !field.is_array {
+			result[field.name] << '>> is not array'
+		} $else $if field.is_pub {
+			result[field.name] << '>> is public'
+		} $else {
+			result[field.name] << '>> is array'
+		}
+		$if field.is_array {
+			result[field.name] << '>>> is array'
+		} $else {
+			result[field.name] << '>>> is not array'
+		}
+		$if field.is_shared {
+			result[field.name] << '>>>> is shared'
+		} $else $if field.is_pub {
+			result[field.name] << '>>>> is pub'
+		}
+	}
+	result['bool'] = []string{}
+	$if !false {
+		result['bool'] << '1'
+	}
+	$if !true {
+		result['bool'] << '2'
+	}
+	$if true {
+		result['bool'] << '3'
+	}
+	$if false {
+		result['bool'] << '4'
+	}
+
+	assert result['a'].len == 4
+	assert result['b'].len == 3
+	assert result['bool'].len == 2
+
+	assert result['a'][0] == '> is not array'
+	assert result['a'][1] == '>> is not array'
+	assert result['a'][2] == '>>> is not array'
+	assert result['a'][3] == '>>>> is pub'
+
+	assert result['b'][0] == '> is array'
+	assert result['b'][1] == '>> is array'
+	assert result['b'][2] == '>>> is array'
+
+	assert result['bool'][0] == '1'
+	assert result['bool'][1] == '3'
+}
+
+fn test_main() {
+	encode_struct(EmptyStruct{})
+}
+
+fn write[T](out T) string {
+	$if T.typ is bool {
+		println('FOO')
+		return 'FOO'
+	} $else $if T.typ !is bool {
+		println('BAR')
+		return 'BAR'
+	}
+	return 'EMPTY'
+}
+
+fn test_comptime_if_expr_generic_typ_is_type() {
+	mut val := false
+	ret := write[bool](val)
+	assert ret == 'FOO'
+}
+
+const msg = $if windows {
+	'windows, eh?'
+} $else {
+	'ok, then'
+}
+
+fn test_comptime_if_in_const_decl() {
+	println(msg)
+	assert msg.len > 0
+}
+
+struct Foo {
+	text string = $if linux {
+		'linux'
+	} $else {
+		println('else')
+		'else'
+	}
+}
+
+fn test_comptime_if_expr_in_struct_field_default() {
+	f := Foo{}
+	println(f)
+	assert f.text.len > 0
+}
+
+fn test_comptime_if_expr_with_result_call() {
+	config_dir := $if windows {
+		os.home_dir()
+	} $else {
+		os.config_dir() or { os.home_dir() }
+	}
+	println(config_dir)
+	assert true
 }

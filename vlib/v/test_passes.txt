@@ -1104,12 +1104,7 @@ vlib/v/tests/comptime/comptime_if_assign_test.v
 vlib/v/tests/comptime/comptime_if_at_expr_test.v
 vlib/v/tests/comptime/comptime_if_bsd_family_test.v
 vlib/v/tests/comptime/comptime_if_check_const_test.v
-vlib/v/tests/comptime/comptime_if_expr_evaluate_test.v
-vlib/v/tests/comptime/comptime_if_expr_generic_typ_is_type_test.v
-vlib/v/tests/comptime/comptime_if_expr_in_const_decl_test.v
-vlib/v/tests/comptime/comptime_if_expr_in_struct_field_default_test.v
 vlib/v/tests/comptime/comptime_if_expr_test.v
-vlib/v/tests/comptime/comptime_if_expr_with_result_call_test.v
 vlib/v/tests/comptime/comptime_if_generic_shift_test.v
 vlib/v/tests/comptime/comptime_if_generic_struct_init_selector_test.v
 vlib/v/tests/comptime/comptime_if_glibc_test.v
