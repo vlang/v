@@ -1018,7 +1018,15 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 		})
 	}
 	b.sum_types_registering[typ_id] = true
-	b.register_sum_type_name(name_id, b.cur_module, typ_id)
+	if types.generic_base_name(name) != name {
+		// A generic application gets its substituted variants registered.
+		b.register_sum_type_name(name_id, b.cur_module, typ_id)
+	} else {
+		// Other spellings, such as a checker struct named `types.Type`, must not
+		// replace the variants and canonical name of the declared `Type`.
+		b.struct_types[name_id] = typ_id
+		b.ssa_type_names[typ_id] = name
+	}
 	mut variants := b.sum_type_variants.type_ids(flat.source_type_id(name)) or { []u32{} }
 	if variants.len == 0 {
 		variants = b.sum_type_variants.type_ids(flat.source_type_id(name.all_after('.'))) or { []u32{} }
@@ -1061,6 +1069,11 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 }
 
 fn (b &Builder) source_is_sum_type(name string) bool {
+	// `[]Sum` and `[N]Sum` are arrays of a sum, not sums; their dotted
+	// suffix below would otherwise match the element's short name.
+	if name.starts_with('[') {
+		return false
+	}
 	base := types.generic_base_name(name)
 	if base != name {
 		return b.source_is_sum_type(base)
@@ -17799,7 +17812,7 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 			return b.m.get_or_add_const(typ, constant.value)
 		}
 		if value := native_platform_constant(field_name, b.m.target) {
-			typ := if field_name == 'MAP_FAILED' {
+			typ := if field_name in ['MAP_FAILED', 'SIG_ERR'] {
 				b.m.type_store.get_ptr(b.i8_type)
 			} else {
 				b.i64_type

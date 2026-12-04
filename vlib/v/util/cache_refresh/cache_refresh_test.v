@@ -705,7 +705,10 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				if compiler == 'tcc' && prod { continue }
 				mut flags := ['-cc', compiler, '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-file-list', '../shared support.v,../implementers']
-				if prod { flags << '-prod' }
+				if prod {
+					// Exercise production mode without repeatedly optimizing the small fixture at -O3.
+					flags << ['-prod', '-cflags', '-O1']
+				}
 				flags << mode
 				if compiler == 'cc' && !prod { flags << ['-ldflags', '-L../libs -lanswer'] }
 				if compiler == 'cc' {
@@ -756,7 +759,9 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 			for prod in [false, true] {
 				mut flags := ['-cc', 'cc', '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-cflags', '-I../include']
-				if prod { flags << '-prod' }
+				if prod {
+					flags << ['-prod', '-cflags', '-O1']
+				}
 				command := if through_vtest {
 					[@VEXE, ...flags, 'test', '-run-only', selector, test_file]
 				} else {

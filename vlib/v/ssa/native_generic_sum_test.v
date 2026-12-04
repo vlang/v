@@ -63,3 +63,49 @@ type Value[T] = T | bool
 	assert m.type_size(payload) == 24
 	assert m.type_size(value) == 32
 }
+
+fn test_array_and_qualified_spellings_keep_the_declared_sum() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_sum_spellings_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, 'module main
+struct Small {
+    value int
+}
+struct Big {
+    a i64
+    b i64
+}
+type Shape = Small | Big
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	assert tc.errors.len == 0, tc.errors.str()
+	mut m := Module.new()
+	mut b := Builder{
+		a:        a
+		tc:       &tc
+		m:        m
+		i32_type: m.type_store.get_int(32)
+		u32_type: m.type_store.get_uint(32)
+		i8_type:  m.type_store.get_int(8)
+		i64_type: m.type_store.get_int(64)
+		f64_type: m.type_store.get_float(64)
+	}
+	b.register_types()
+	shape_name := flat.source_type_id('Shape')
+	shape := b.resolve_type(shape_name)
+	assert b.is_sum_type_id(shape)
+	// An array of the sum is not a sum, even though its element's short name is.
+	assert !b.source_is_sum_type('[]main.Shape')
+	array := b.resolve_type(flat.source_type_id('[]main.Shape'))
+	assert array != shape
+	// A spelling that only shares the short name must not replace the declared
+	// sum's variants or its canonical name.
+	_ := b.register_checker_sum_type(flat.source_type_id('main.Shape'))
+	assert b.is_sum_type_id(shape)
+	variants := b.sum_type_variants.type_ids(shape_name) or { []u32{} }
+	assert variants.len == 2
+}

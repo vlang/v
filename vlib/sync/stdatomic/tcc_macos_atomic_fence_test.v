@@ -1,3 +1,5 @@
+// vtest build: macos
+
 import os
 import v.cmdexec
 

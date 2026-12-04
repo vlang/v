@@ -197,7 +197,7 @@ fn test_interface_method_type_head_keyword_param_name_is_disambiguated() {
 
 fn test_lifetime_generic_suffixes_are_erased() {
 	a := parse_parser_regression_source('lifetime_generic_suffixes',
-		'struct IgnoreMatch {}\nstruct Match[T] {}\n\ninterface Matcher {\n\tmatched[^a](item Match[IgnoreMatch[^a]]) IgnoreMatch[^a]\n}\n\nfn use(item Match[IgnoreMatch[^a]]) {}\nfn after() int {\n\treturn 1\n}\n')
+		"struct IgnoreMatch {}\nstruct Match[T] {}\n\ninterface Matcher {\n\tmatched['a](item Match[IgnoreMatch['a]]) IgnoreMatch['a]\n}\n\nfn use(item Match[IgnoreMatch['a]]) {}\nfn after() int {\n\treturn 1\n}\n")
 	assert interface_method_param_types(a, 'Matcher', 'matched') == [
 		'Match[IgnoreMatch]',
 	]
@@ -207,7 +207,7 @@ fn test_lifetime_generic_suffixes_are_erased() {
 
 fn test_lifetime_generic_struct_init_suffixes_are_erased() {
 	a := parse_parser_regression_source('lifetime_generic_struct_init_suffixes',
-		'struct Candidate {}\nstruct Slot[T] {}\n\nfn make[^a]() {\n\t_ := Candidate[^a]{}\n\t_ := Slot[int, ^a]{}\n}\n')
+		"struct Candidate {}\nstruct Slot[T] {}\n\nfn make['a]() {\n\t_ := Candidate['a]{}\n\t_ := Slot[int, 'a]{}\n}\n")
 	assert struct_init_values(a) == ['Candidate', 'Slot[int]']
 }
 
@@ -920,4 +920,28 @@ fn test_normalized_option_result_fixed_array_type_names_parse_as_wrapped_arrays(
 			assert res.base_type.len == 3
 		}
 	}
+}
+
+fn test_apostrophe_lifetime_and_string_keys() {
+	diagnostics := parse_parser_regression_diagnostics('lifetime_with_string_keys',
+		"fn borrow['a](value &'a string) &'a string { return value }\nfn use() int {\n m := {'a': 1, 'a, b': 2, 'a]': 3}\n return m['a'] + m['a, b'] + m['a]'] + (2 ^ 1)\n}\n")
+	assert diagnostics.len == 0, diagnostics.str()
+}
+
+fn test_apostrophe_lifetimes_allow_comments() {
+	diagnostics := parse_parser_regression_diagnostics('lifetime_with_comments',
+		"fn borrow[/* declaration */ 'a /* parameter */](value &/* borrow */ 'a /* type */ string) &/* result */ 'a /* type */ string { return value }\n")
+	assert diagnostics.len == 0, diagnostics.str()
+}
+
+fn test_apostrophe_lifetimes_before_same_line_strings() {
+	diagnostics := parse_parser_regression_diagnostics('lifetime_before_punctuation_string',
+		"fn borrow['a](value &'a string) &'a string { println('!'); return value }\n")
+	assert diagnostics.len == 0, diagnostics.str()
+}
+
+fn test_multiline_string_keys_with_brackets_are_not_lifetimes() {
+	diagnostics := parse_parser_regression_diagnostics('multiline_string_keys_with_brackets',
+		"fn use() int {\n m := {'a]\n b': 7, 'c,\n d': 11}\n return m['a]\n b'] + m['c,\n d']\n}\n")
+	assert diagnostics.len == 0, diagnostics.str()
 }

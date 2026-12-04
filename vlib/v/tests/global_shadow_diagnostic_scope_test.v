@@ -195,99 +195,132 @@ fn test_cross_target_mixed_selected_metadata_condition_reports_shadow() {
 	assert res.output.contains('variable `counter` shadows a global variable'), res.output
 }
 
-fn test_static_comptime_for_decl_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tcounter := field.name\n\t\tprintln(counter)\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+const static_comptime_shadow_cases = {
+	'declaration':      r'
+		$for field in Item.fields {
+			counter := field.name
+			println(counter)
+		}'
+	'loop_binding':     r'
+		$for field in TaggedItem.fields {
+			for counter in field.attrs {
+				println(counter)
+			}
+		}'
+	'loop_body':        r'
+		$for field in TaggedItem.fields {
+			for attr in field.attrs {
+				counter := attr
+				println(counter)
+			}
+		}'
+	'initializer':      r'
+		$for field in Item.fields {
+			cb := fn (counter string) string {
+				return field.name + counter
+			}
+			println(cb(" value"))
+		}'
+	'call_argument':    r'
+		$for field in Item.fields {
+			print_value(fn (counter string) string {
+				return field.name + counter
+			})
+		}'
+	'immediate_callee': r'
+		$for field in Item.fields {
+			fn (counter string) {
+				println(field.name + counter)
+			}(" value")
+		}'
+	'assignment':       r'
+		mut cb := fn (value string) string {
+			return value
+		}
+		$for field in Item.fields {
+			cb = fn (counter string) string {
+				return field.name + counter
+			}
+		}
+		println(cb(" value"))'
+	'deferred_body':    r'
+		$for field in Item.fields {
+			defer {
+				counter := field.name
+				println(counter)
+			}
+		}'
+	'match_branch':     r'
+		$for item in Choice.values {
+			match item.value {
+				.foo {
+					counter := item.name
+					println(counter)
+				}
+				.bar {
+					println(item.name)
+				}
+			}
+		}'
+	'select_receive':   r"
+		ch := chan string{cap: 1}
+		ch <- 'value'
+		$for field in Item.fields {
+			select {
+				counter := <-ch {
+					nested := field.name
+					println(field.name + counter + nested)
+				}
+			}
+		}"
 }
 
-fn test_static_comptime_for_runtime_loop_binding_shadow_is_reported() {
+fn test_static_comptime_for_shadows_are_reported() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string @[json: "name"]\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfor counter in field.attrs {\n\t\t\tprintln(counter)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	mut calls := []string{cap: static_comptime_shadow_cases.len}
+	for name, body in static_comptime_shadow_cases {
+		write_file(os.join_path(app_dir, '${name}.v'), 'module main\n\nfn check_${name}() {${body}\n}\n')
+		calls << '\tcheck_${name}()'
+	}
+	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]
+module main
+
+struct Item {
+	name string
 }
 
-fn test_static_comptime_for_runtime_loop_body_decl_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string @[json: "name"]\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfor attr in field.attrs {\n\t\t\tcounter := attr\n\t\t\tprintln(counter)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+struct TaggedItem {
+	name string @[json: "name"]
 }
 
-fn test_static_comptime_for_decl_initializer_binding_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tcb := fn (counter string) string {\n\t\t\treturn field.name + counter\n\t\t}\n\t\tprintln(cb(" value"))\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+enum Choice {
+	foo
+	bar
 }
 
-fn test_static_comptime_for_call_argument_fn_literal_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn print_value(callback fn (string) string) {\n\tprintln(callback(" value"))\n}\n\nfn main() {\n\t$for field in Item.fields {\n\t\tprint_value(fn (counter string) string {\n\t\t\treturn field.name + counter\n\t\t})\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
+__global (
+	counter string
+	nested string
+)
+
+fn print_value(callback fn (string) string) {
+	println(callback(" value"))
 }
 
-fn test_static_comptime_for_immediate_fn_literal_callee_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfn (counter string) {\n\t\t\tprintln(field.name + counter)\n\t\t}(" value")\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
+fn main() {
+${calls.join('\n')}
 }
-
-fn test_static_comptime_for_assignment_fn_literal_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\tmut cb := fn (value string) string {\n\t\treturn value\n\t}\n\t$for field in Item.fields {\n\t\tcb = fn (counter string) string {\n\t\t\treturn field.name + counter\n\t\t}\n\t}\n\tprintln(cb(" value"))\n}\n')
+')
 	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
 	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_defer_body_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tdefer {\n\t\t\tcounter := field.name\n\t\t\tprintln(counter)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_match_branch_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nenum Choice {\n\tfoo\n\tbar\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for item in Choice.values {\n\t\tmatch item.value {\n\t\t\t.foo {\n\t\t\t\tcounter := item.name\n\t\t\t\tprintln(counter)\n\t\t\t}\n\t\t\t.bar {\n\t\t\t\tprintln(item.name)\n\t\t\t}\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_static_comptime_for_select_receive_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n\tnested string\n)\n\nfn main() {\n\tch := chan string{cap: 1}\n\tch <- 'value'\n\t$for field in Item.fields {\n\t\tselect {\n\t\t\tcounter := <-ch {\n\t\t\t\tnested := field.name\n\t\t\t\tprintln(field.name + counter + nested)\n\t\t\t}\n\t\t}\n\t}\n}\n")
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert res.output.contains('variable `nested` shadows a global variable'), res.output
+	diagnostics := res.output.split_into_lines().filter(it.contains(': error: '))
+	for name, _ in static_comptime_shadow_cases {
+		assert diagnostics.any(it.contains('${name}.v:')
+			&& it.contains('variable `counter` shadows a global variable')), res.output
+	}
+	assert diagnostics.any(it.contains('select_receive.v:')
+		&& it.contains('variable `nested` shadows a global variable')), res.output
 	assert !res.output.contains('unknown identifier'), res.output
 }
 

@@ -370,6 +370,8 @@ jobs:
   # The first full self-test suite alone exceeded the old jobs' remaining 95
   # minutes. Run each full suite in four disjoint shards, independently of the
   # compiler/example checks. The existing essential strict suite needs one shard.
+  # Every suite runs the optimized compiler that the first job of the run built:
+  # a suite of its own `-prod` build would only repeat the default one.
   gcc-linux-self-tests:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
@@ -377,7 +379,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [default, prod, strict]
+        suite: [default, strict]
         shard: [0, 1, 2, 3]
         exclude:
           - suite: strict
@@ -393,7 +395,9 @@ jobs:
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
       VTEST_SELF_SHARD_COUNT: ${{ matrix.suite == 'strict' && '1' || '4' }}
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
-      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      # The default shards list every file by compilation time, the largest cost of the
+      # suites, to tell which tests it goes to.
+      VTEST_SHOW_LONGEST_BY_COMPTIME: ${{ matrix.suite == 'default' && '2000' || '3' }}
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
     steps:
       - uses: actions/checkout@v7
@@ -407,9 +411,6 @@ jobs:
       - name: Self tests
         if: matrix.suite == 'default'
         run: v run ci/linux_ci.vsh self_tests_gcc
-      - name: Self tests (-prod)
-        if: matrix.suite == 'prod'
-        run: v run ci/linux_ci.vsh self_tests_prod_gcc
       - name: Self tests (-cstrict)
         if: matrix.suite == 'strict'
         run: v run ci/linux_ci.vsh self_tests_cstrict_gcc
@@ -421,7 +422,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [default, prod, strict]
+        suite: [default, strict]
         shard: [0, 1, 2, 3]
         exclude:
           - suite: strict
@@ -448,16 +449,9 @@ jobs:
         uses: ./.github/actions/setup-v
       - name: Install dependencies for self tests
         run: v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_clang
-      # The strict task uses vprod, which the preceding prod task used to build.
-      - name: Build the optimized compiler for strict self tests
-        if: matrix.suite == 'strict'
-        run: v -cc clang -o vprod -prod cmd/v
       - name: Self tests
         if: matrix.suite == 'default'
         run: v run ci/linux_ci.vsh self_tests_clang
-      - name: Self tests (vprod)
-        if: matrix.suite == 'prod'
-        run: v run ci/linux_ci.vsh self_tests_vprod_clang
       - name: Self tests (-cstrict)
         if: matrix.suite == 'strict'
         run: v run ci/linux_ci.vsh self_tests_cstrict_clang
