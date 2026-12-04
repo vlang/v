@@ -310,7 +310,8 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 	// Start local variables after callee-saved register save area.
 	// Callee-saved regs are pushed after `mov rbp, rsp`, occupying
 	// [rbp-8], [rbp-16], ... [rbp-N*8], so locals start at rbp-(N+1)*8.
-	mut slot_offset := 8 + g.used_regs.len * 8
+	saved_register_bytes := g.used_regs.len * 8
+	mut slot_offset := 8 + saved_register_bytes
 
 	// Hidden sret pointer slot (SysV: incoming in RDI)
 	if g.cur_func_abi_ret_indirect {
@@ -503,7 +504,8 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 		}
 	}
 
-	g.stack_size = (slot_offset + 16) & ~0xF
+	// Align the full depth from RBP, including the pushed registers, for SysV calls.
+	g.stack_size = ((slot_offset + 15) & ~0xF) - saved_register_bytes
 
 	g.elf.add_symbol(func.name, u64(g.curr_offset), true, 1)
 
@@ -625,8 +627,7 @@ fn (g &Gen) dump_function(func ssa.Function) {
 }
 
 // allocate_scalar_registers keeps the hottest scalar SSA values in
-// callee-saved registers during production builds. Four registers preserve the
-// required 16-byte stack alignment before calls without extra frame padding.
+// callee-saved registers during production builds.
 fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 	if !g.optimize_runtime {
 		return

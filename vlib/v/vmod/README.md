@@ -20,5 +20,10 @@ fn main() {
 `Manifest.backend` stores the `backend` field, such as `backend: 'fastc'`. The `v`
 command uses it as the default `-b` value for builds of the project.
 
+`Manifest.require_vprod` stores the optional boolean `require_vprod`, which
+defaults to `false`. Set `require_vprod: true` in `v.mod` to require a V compiler
+built with `-prod`. Rebuild the compiler with `v -prod self` before building the
+project. The project's own build flags can omit `-prod`.
+
 Catalog and workspace fields represent metadata; dependency strings retain their
 literal meaning in the package manager.

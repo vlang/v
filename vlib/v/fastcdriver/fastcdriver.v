@@ -388,6 +388,7 @@ pub fn run(args []string) {
 	}
 	mut prefs := pref.new_preferences()
 	input, output, keep_c, no_cache := parse_arguments(args, mut prefs)
+	pref.check_vprod_requirement(input) or { fail(err.msg()) }
 	real_input := os.real_path(input)
 	if pref.is_test_file_for_backend(real_input, 'fastc') || pref.is_test_file_for_backend(real_input, 'c') {
 		fail('fastc self-host compiler does not support test files')

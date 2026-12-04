@@ -185,6 +185,7 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 		// A build that compiles its modules has all of them in front of it.
 		assert left_out(cold) == -1, cold
 		assert run_built(root, 'cold') == program_output
+		mut built_reference := false
 		for i in 0 .. 2 {
 			os.write_file(main_file, program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
 			warm := build(root, flags, main_file, 'warm')
@@ -197,11 +198,16 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 				continue
 			}
 			assert left_out(warm) > 100, warm
-			os.setenv('V3_CACHE_ALL_DECLARATIONS', '1', true)
-			all := build(root, flags, main_file, 'all')
-			os.unsetenv('V3_CACHE_ALL_DECLARATIONS')
-			assert left_out(all) == -1, all
-			assert run_built(root, 'all') == program_output
+			// Both edits add unused functions, so one full build provides the
+			// reference for both warm binaries.
+			if !built_reference {
+				os.setenv('V3_CACHE_ALL_DECLARATIONS', '1', true)
+				all := build(root, flags, main_file, 'all')
+				os.unsetenv('V3_CACHE_ALL_DECLARATIONS')
+				assert left_out(all) == -1, all
+				assert run_built(root, 'all') == program_output
+				built_reference = true
+			}
 			if flags == []string{} {
 				// TinyCC makes one executable of one program unit.
 				assert os.read_bytes(os.join_path(root, 'warm'))! == os.read_bytes(os.join_path(root,
@@ -350,8 +356,11 @@ fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
 		assert run_built(root, 'warm') == program_output
-		plain := build(root, flags, main_file, 'plain')
-		assert !plain.contains('V3 TinyCC prelude'), plain
+		// Only the unused function changes across these builds.
+		if i == 0 {
+			plain := build(root, flags, main_file, 'plain')
+			assert !plain.contains('V3 TinyCC prelude'), plain
+		}
 		assert os.read_bytes(os.join_path(root, 'warm'))! == os.read_bytes(os.join_path(root,
 			'plain'))!
 	}
@@ -476,13 +485,18 @@ fn test_tcc_compiles_variadic_and_conditional_header_macros_directly() {
 	os.write_file(main_file, source)!
 	build(root, flags, main_file, 'cold')
 	assert run_built(root, 'cold').starts_with('66\n')
+	mut reference := ''
 	for i in 0 .. 2 {
 		os.write_file(main_file, source + '\nfn added_${i}() {}\n')!
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
-		build(root, flags, main_file, 'plain')
-		assert run_built(root, 'warm') == run_built(root, 'plain')
-		assert run_built(root, 'warm').starts_with('66\n')
+		if i == 0 {
+			build(root, flags, main_file, 'plain')
+			reference = run_built(root, 'plain')
+		}
+		output := run_built(root, 'warm')
+		assert output == reference
+		assert output.starts_with('66\n')
 	}
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
 

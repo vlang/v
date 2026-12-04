@@ -4,6 +4,7 @@ on:
     paths:
       - 'vlib/v/transform/fn.v'
       - 'vlib/v/transform/for.v'
+      - 'vlib/v/transform/string_helper_compat_test.v'
       - '.github/workflows/historical_string_helpers_ci.yml'
   workflow_dispatch:
 permissions:
@@ -22,7 +23,8 @@ jobs:
         run: |
           set -eu
           ./v self
-          ./v fmt -verify vlib/v/transform/fn.v vlib/v/transform/for.v
+          ./v fmt -verify vlib/v/transform/fn.v vlib/v/transform/for.v vlib/v/transform/string_helper_compat_test.v
+          ./v -cc gcc -no-retry-compilation -stats vlib/v/transform/string_helper_compat_test.v
           ./v -cc gcc -no-retry-compilation -silent vlib/v/tests/builtin_strings_and_interpolation/string_normalize_compare_test.v
           ./v -cc gcc -no-retry-compilation -silent vlib/v/tests/builtin_strings_and_interpolation/string_split_for_in_test.v
           cat > "$RUNNER_TEMP/helper_control.v" <<'V'
@@ -66,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 6f2397155cbf8f69a262747f32dc01a1a601f7bf
+          ref: e98d63236d9a83164c5782ed589d69eca6d72f5e
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -94,6 +96,19 @@ jobs:
             clang --version
             xcodebuild -version
           } > "$out/environment.txt"
+          git -C baseline ls-tree -r HEAD > "$out/baseline.git-tree.txt"
+          git -C candidate ls-tree -r HEAD > "$out/candidate.git-tree.txt"
+          python3 - "$out" <<'PY'
+          import pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def entries(role):
+              return dict(line.split("\t", 1)[::-1] for line in (root / f"{role}.git-tree.txt").read_text().splitlines())
+          a, b = entries("baseline"), entries("candidate")
+          changed = {p for p in a.keys() | b.keys() if a.get(p) != b.get(p)}
+          assert changed == {"vlib/v/transform/fn.v", "vlib/v/transform/for.v",
+                             "vlib/v/transform/string_helper_compat_test.v",
+                             ".github/workflows/historical_string_helpers_ci.yml"}, changed
+          PY
           for role in baseline candidate; do
             (
               cd "$role"

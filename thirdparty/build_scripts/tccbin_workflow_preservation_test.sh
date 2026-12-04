@@ -57,6 +57,12 @@ mkdir "$test_root/numstat"
     git apply --numstat "$script_dir/patches/tccmacho-page-count-filesize.diff" 2>/dev/null
 ) | awk -F '\t' '$3 == "tccmacho.c" { found = 1 } END { exit !found }' \
   || fail 'the macOS arm64 recipe patch is missing or does not patch tccmacho.c'
+(
+  cd "$test_root/numstat"
+  GIT_CEILING_DIRECTORIES="$test_root" \
+    git apply --numstat "$script_dir/patches/arm64-native-struct-copy.diff" 2>/dev/null
+) | awk -F '\t' '$3 == "arm64-gen.c" { found = 1 } END { exit !found }' \
+  || fail 'the macOS arm64 struct copy patch is missing or does not patch arm64-gen.c'
 
 shim_dir="$test_root/shims"
 mkdir -p "$shim_dir"
@@ -113,6 +119,7 @@ fi
 if test "$install" != true; then
   ## record the source the build saw, so that a patch applied too late or undone can be detected:
   cp tccmacho.c .fixture-tccmacho-at-build
+  cp arm64-gen.c .fixture-arm64-gen-at-build
   exit 0
 fi
 prefix="$(cat .fixture-prefix)"
@@ -134,6 +141,7 @@ chmod 755 "$install_root/tcc"
 printf 'fixture-header\n' > "$install_root/include/stddef.h"
 printf 'fixture-library\n' > "$install_root/lib/libtcc.a"
 cp .fixture-tccmacho-at-build "$install_root/fixture-tccmacho.c"
+cp .fixture-arm64-gen-at-build "$install_root/fixture-arm64-gen.c"
 if test "${FIXTURE_RAW_CONTROLS:-0}" = 1; then
   mkdir -p "$install_root/.github" "$install_root/automation" \
     "$install_root/nested/.github" "$install_root/nested/automation"
@@ -186,6 +194,7 @@ EOF
 chmod 755 "$tinycc_repo/configure"
 printf 'fixture source header\n' > "$tinycc_repo/include/fixture.h"
 printf 'unpatched\n' > "$tinycc_repo/tccmacho.c"
+printf 'unpatched\n' > "$tinycc_repo/arm64-gen.c"
 git -C "$tinycc_repo" init -q
 git -C "$tinycc_repo" config user.name fixture
 git -C "$tinycc_repo" config user.email fixture@example.invalid
@@ -205,6 +214,14 @@ create_v_root() {
 diff --git a/tccmacho.c b/tccmacho.c
 --- a/tccmacho.c
 +++ b/tccmacho.c
+@@ -1 +1 @@
+-unpatched
++patched
+EOF
+  cat > "$root/thirdparty/build_scripts/patches/arm64-native-struct-copy.diff" <<'EOF'
+diff --git a/arm64-gen.c b/arm64-gen.c
+--- a/arm64-gen.c
++++ b/arm64-gen.c
 @@ -1 +1 @@
 -unpatched
 +patched
@@ -239,9 +256,13 @@ assert_patch_state() {
   if test "$recipe_name" = thirdparty-macos-arm64_tcc.sh; then
     test "$(cat "$output_root/fixture-tccmacho.c")" = patched \
       || fail "$recipe_name built TinyCC without its patch"
+    test "$(cat "$output_root/fixture-arm64-gen.c")" = patched \
+      || fail "$recipe_name built TinyCC without its struct copy patch"
   else
     test "$(cat "$output_root/fixture-tccmacho.c")" = unpatched \
       || fail "$recipe_name unexpectedly changed tccmacho.c; only macOS arm64 is expected to patch it"
+    test "$(cat "$output_root/fixture-arm64-gen.c")" = unpatched \
+      || fail "$recipe_name unexpectedly changed arm64-gen.c; only macOS arm64 is expected to patch it"
   fi
 }
 
@@ -520,6 +541,17 @@ for recipe_name in "${recipe_names[@]}"; do
       thirdparty/tcc
     cp "$test_root/fixture-patch.orig" "$fixture_patch"
     assert_atomic_failure_cleanup "$recipe_name" "$patch_failure_stage"
+
+    copy_patch_failure_stage="$stage_parent/$case_name.copy-patch-failure"
+    fixture_patch="$managed_root/thirdparty/build_scripts/patches/arm64-native-struct-copy.diff"
+    cp "$fixture_patch" "$test_root/fixture-patch.orig"
+    printf 'not a patch\n' > "$fixture_patch"
+    expect_recipe_failure "$test_root/$case_name.copy-patch-failure.log" \
+      'arm64 struct copy patch failed to apply' \
+      run_recipe "$recipe_path" "$managed_root" 1 "$copy_patch_failure_stage" "$tinycc_repo" \
+      thirdparty/tcc
+    cp "$test_root/fixture-patch.orig" "$fixture_patch"
+    assert_atomic_failure_cleanup "$recipe_name" "$copy_patch_failure_stage"
   fi
 
   configure_failure_stage="$stage_parent/$case_name.configure-failure"

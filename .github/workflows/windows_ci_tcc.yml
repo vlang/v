@@ -276,7 +276,13 @@ jobs:
       - name: Test v binaries
         id: test_v_binaries
         if: ${{ success() && !cancelled() && steps.test_v_js.outcome == 'success' }}
-        run: v build-vbinaries
+        # Only the debug builds use TinyCC. `v build-vbinaries` would make the three -prod
+        # builds with MinGW GCC, ~25 minutes that gcc-windows already spends on the same.
+        run: |
+          v -o v_g -g cmd/v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          v -o v_cg -cg cmd/v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build examples
         id: build_examples
         if: ${{ success() && !cancelled() && steps.test_v_binaries.outcome == 'success' }}

@@ -223,7 +223,49 @@ jobs:
         if: matrix.suite == 'strict'
         run: ./v -silent -W -cstrict test-self cmd
 
+  # The glibc of the container is older than that of the first job's compiler, and the jobs
+  # build their programs with musl: one job builds the compiler of the container for all of them.
+  tools-docker-ubuntu-musl-compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container:
+      image: thevlang/vlang:ubuntu-build
+      env:
+        V_CI_MUSL: 1
+        V_CI_UBUNTU_MUSL: 1
+        VFLAGS: -cc musl-gcc -gc none
+      volumes:
+        - ${{github.workspace}}:/opt/vlang
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        run: |
+          set -eu
+          # docker_ci checks the stage of make that is left out here.
+          make BOOTSTRAP_STAGES=2
+          VFLAGS= ./v self -prod -cc musl-gcc -gc none -cg -parallel-cc
+      - name: Stage the compiler
+        run: |
+          git config --global --add safe.directory "$PWD"
+          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
+          mkdir tools-compiler
+          cp v tools-compiler/v
+          cd tools-compiler
+          sha256sum v > v.sha256
+      - name: Share the compiler
+        uses: actions/upload-artifact@v7
+        with:
+          name: v-tools-ubuntu-musl-${{ github.sha }}
+          path: tools-compiler/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   tools-docker-ubuntu-musl:
+    needs: tools-docker-ubuntu-musl-compiler
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -253,11 +295,18 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build V
+      - name: Download the compiler
+        uses: actions/download-artifact@v8
+        with:
+          name: v-tools-ubuntu-musl-${{ github.sha }}
+          path: tools-compiler
+      - name: Install the compiler
         run: |
           set -eu
-          make
-          VFLAGS= ./v self -prod -cc musl-gcc -gc none -cg -parallel-cc
+          # tools-docker-ubuntu-musl-compiler built it from this commit. The jobs do not build V.
+          make latest_vc latest_tcc
+          bash .github/workflows/install_shared_v.sh tools-compiler v
+          rm -rf tools-compiler
           ./v symlink
       - name: Ensure git commands can be used with no prompts on modern Git versions
         run: git config --global --add safe.directory /__w/v/v
@@ -285,7 +334,52 @@ jobs:
         if: matrix.suite == 'strict'
         run: ./v -silent -W -cstrict test-self cmd
 
+  # Building the optimized compiler takes most of the time of a job in a FreeBSD VM:
+  # one job builds it for all of them.
+  tools-freebsd-compiler:
+    runs-on: ubuntu-latest
+    # The build takes about 5 minutes. A host that was 6 times slower needed over 25.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start FreeBSD VM
+        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        with:
+          operating_system: freebsd
+          version: '15.1'
+          memory: 8G
+          cpu_count: 3
+          shell: sh
+          sync_files: runner-to-vm
+      - name: Build the optimized compiler on FreeBSD
+        shell: cpa.sh {0} --sync-files both
+        run: |
+          set -eu
+          sudo pkg install -y git pkgconf sqlite3 gmake boehm-gc-threaded libiconv
+          git config --global --add safe.directory .
+          # The BSD workflows of CI master check the stage of make that is left out here.
+          gmake BOOTSTRAP_STAGES=2
+          ./v self -prod -cc clang -parallel-cc -showcc
+      - name: Stage the optimized compiler
+        run: |
+          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/tools-compiler"
+          cp v "$RUNNER_TEMP/tools-compiler/v"
+          cd "$RUNNER_TEMP/tools-compiler"
+          sha256sum v > v.sha256
+      - name: Share the optimized compiler
+        uses: actions/upload-artifact@v7
+        with:
+          name: v-tools-freebsd-${{ github.sha }}
+          path: ${{ runner.temp }}/tools-compiler/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   tools-freebsd:
+    needs: tools-freebsd-compiler
     runs-on: ubuntu-latest
     # After VM bootstrap, GCC's strict suite spends minutes per compiler fixture.
     timeout-minutes: ${{ matrix.cc == 'gcc' && matrix.suite == 'strict' && 45 || 25 }}
@@ -309,6 +403,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # The VM gets it with the other files of the workspace.
+      - name: Download the optimized compiler
+        uses: actions/download-artifact@v8
+        with:
+          name: v-tools-freebsd-${{ github.sha }}
+          path: tools-compiler
+      - name: Verify the optimized compiler
+        run: |
+          cd tools-compiler
+          sha256sum --check v.sha256
 
       - name: Start FreeBSD VM with ${{ matrix.cc }}
         uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
@@ -343,10 +448,13 @@ jobs:
           echo "::group::Build V"
           git config --global --add safe.directory .
           printf "VFLAGS = %s\n" "$VFLAGS"
-          # Non-final commands in an && list are exempt from set -e.
-          gmake
-          # Optimize the driver with Clang; retain the matrix compiler for its tests.
-          VFLAGS= ./v self -prod -cc clang -parallel-cc -showcc
+          # The tests run with an optimized driver; they use the matrix compiler.
+          # tools-freebsd-compiler built it from this commit. The jobs do not build V.
+          gmake latest_vc latest_tcc
+          install -m 755 tools-compiler/v v
+          ./v -gc none run cmd/tools/detect_tcc.v
+          ./v -gc none run .github/problem-matchers/register_all.vsh
+          rm -rf tools-compiler
           sudo ./v symlink
           echo "::endgroup::"
           echo "::group::v doctor"
@@ -374,7 +482,54 @@ jobs:
             exit 1
           fi
 
+  # Building the optimized compiler takes most of the time of a job in an OpenBSD VM:
+  # one job builds it for all of them.
+  tools-openbsd-compiler:
+    runs-on: ubuntu-latest
+    # The build takes about 5 minutes. A host that was 6 times slower needed over 25.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start OpenBSD VM
+        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        with:
+          operating_system: openbsd
+          version: '7.8'
+          memory: 8G
+          cpu_count: 2
+          shell: sh
+          sync_files: runner-to-vm
+      - name: Build the optimized compiler on OpenBSD
+        shell: cpa.sh {0} --sync-files both
+        run: |
+          set -eu
+          sudo pkg_add git sqlite3 gmake boehm-gc libiconv openssl
+          git config --global --add safe.directory .
+          # Cold V3 builds reserve more than 4 GiB of data, see tools-openbsd.
+          ulimit -d 6291456
+          # The BSD workflows of CI master check the stage of make that is left out here.
+          gmake BOOTSTRAP_STAGES=2
+          ./v self -prod -cc clang -parallel-cc -showcc
+      - name: Stage the optimized compiler
+        run: |
+          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/tools-compiler"
+          cp v "$RUNNER_TEMP/tools-compiler/v"
+          cd "$RUNNER_TEMP/tools-compiler"
+          sha256sum v > v.sha256
+      - name: Share the optimized compiler
+        uses: actions/upload-artifact@v7
+        with:
+          name: v-tools-openbsd-${{ github.sha }}
+          path: ${{ runner.temp }}/tools-compiler/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   tools-openbsd:
+    needs: tools-openbsd-compiler
     runs-on: ubuntu-latest
     # VM/bootstrap and initial checks take about 8.5 minutes. The 57-file Clang
     # shard was still progressing at 25 minutes; leave time for its final tests.
@@ -399,6 +554,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # The VM gets it with the other files of the workspace.
+      - name: Download the optimized compiler
+        uses: actions/download-artifact@v8
+        with:
+          name: v-tools-openbsd-${{ github.sha }}
+          path: tools-compiler
+      - name: Verify the optimized compiler
+        run: |
+          cd tools-compiler
+          sha256sum --check v.sha256
 
       - name: Start OpenBSD VM with ${{ matrix.cc }}
         uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
@@ -428,10 +594,13 @@ jobs:
           # Cold V3 builds reserve more than 4 GiB of data; give compiler arenas
           # 6 GiB within this 8 GiB VM, matching the main OpenBSD workflow.
           ulimit -d 6291456
-          # Non-final commands in an && list are exempt from set -e.
-          gmake
-          # Optimize the driver with Clang; retain the matrix compiler for its tests.
-          VFLAGS= ./v self -prod -cc clang -parallel-cc -showcc
+          # The tests run with an optimized driver; they use the matrix compiler.
+          # tools-openbsd-compiler built it from this commit. The jobs do not build V.
+          gmake latest_vc latest_tcc
+          install -m 755 tools-compiler/v v
+          ./v -gc none run cmd/tools/detect_tcc.v
+          ./v -gc none run .github/problem-matchers/register_all.vsh
+          rm -rf tools-compiler
           sudo ./v symlink
           echo "::endgroup::"
           echo "::group::v doctor"

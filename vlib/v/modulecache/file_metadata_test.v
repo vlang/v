@@ -35,6 +35,51 @@ fn test_file_metadata_signature_sees_an_edit_behind_a_restored_mtime() {
 	assert file_metadata_signature(path) != before
 }
 
+// The metadata of a file that changed moments ago can stay the same through another change, within
+// one step of the clock that the file system uses.
+fn test_settled_file_metadata_is_only_there_for_files_that_changed_a_while_ago() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_settled_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'input.h')
+	assert settled_file_metadata(path) == ''
+	os.write_file(path, 'First')!
+	assert settled_file_metadata(path) == ''
+	// An old modification time does not help: setting it was a change.
+	old := time.utc().unix() - 600
+	os.utime(path, old, old)!
+	assert settled_file_metadata(path) == ''
+	settled := settled_file_metadata(@FILE)
+	assert settled in ['', file_metadata_signature(@FILE)]
+	$if macos || linux || windows {
+		assert settled != ''
+	}
+}
+
+fn test_file_unchanged_since_compares_the_last_change() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_unchanged_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'input.h')
+	now := time.utc().unix()
+	assert !file_unchanged_since(path, now)
+	os.write_file(path, 'First')!
+	assert !file_unchanged_since(path, now)
+	assert !file_unchanged_since(path, now - 600)
+	// An old modification time does not help: setting it was a change.
+	os.utime(path, now - 600, now - 600)!
+	assert !file_unchanged_since(path, now)
+	assert !file_unchanged_since(@FILE, 0)
+	$if macos || linux || windows {
+		assert file_unchanged_since(path, now + 60)
+		assert file_unchanged_since(@FILE, now + 60)
+	}
+}
+
 // A whole-second modification time comes from a file system with coarse
 // timestamps (FAT and exFAT keep 2 second steps, HFS+ 1 second steps). While it
 // is that recent, a same-size edit can keep identical metadata, so the metadata
