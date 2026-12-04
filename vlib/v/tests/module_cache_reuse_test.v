@@ -187,22 +187,24 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 	$if windows {
 		return
 	}
-	root := new_project('module_cache_default_opt_out')
-	mut saved := pin_module_cache(os.join_path(root, 'cache'))
-	saved << save_env('CFLAGS')
-	os.unsetenv('CFLAGS')
-	defer {
-		for env in saved { env.restore() }
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
 	mut flag_sets := [([]string{})]
 	$if linux || macos {
 		flag_sets << [['-cc', 'cc'], ['-cc', 'tcc']]
+	} $else {
+		if _ := os.find_abs_path_of_executable('cc') {
+			flag_sets << ['-cc', 'cc']
+		}
 	}
 	for i, flags in flag_sets {
-		cache_name := if i == 0 { 'cache' } else { 'cache${i}' }
-		os.setenv('V3CACHE', os.join_path(root, cache_name), true)
+		root := new_project('module_cache_default_opt_out_${i}')
+		mut saved := pin_module_cache(os.join_path(root, 'cache'))
+		saved << save_env('CFLAGS')
+		os.unsetenv('CFLAGS')
+		defer {
+			for env in saved { env.restore() }
+			os.rmdir_all(root) or {}
+		}
+		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, program_with_imports)!
 		cold := build(root, flags, main_file, 'cold')
 		assert run_built(root, 'cold') == '42'
@@ -221,6 +223,9 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 			assert_reused_modules(warm)
 			assert warm.contains('  tcc '), warm
 			assert run_built(root, 'changed') == '84'
+		}
+		if flags == ['-cc', 'cc'] {
+			assert_cached_modules_survive_program_edits(root, flags, main_file, cold)
 		}
 	}
 }
@@ -727,26 +732,9 @@ fn main() {
 // The object of a module is the C generated for it, compiled. A program with other
 // implementers of an interface that the modules see generates that C once more, to
 // find that it is the C of the object that is there.
-fn test_program_declaration_changes_reuse_cached_modules() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_program_changes')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	flags := ['-cc', 'cc']
-	plain := os.join_path(root, 'plain.v')
-	os.write_file(plain, program_with_imports) or { panic(err) }
-	cold := build(root, flags, plain, 'plain')
+fn assert_cached_modules_survive_program_edits(root string, flags []string, plain string, cold string) {
 	assert compiled_a_module(cold), cold
 	assert parsed_source_files(cold) > 1, cold
-	assert run_built(root, 'plain') == '42'
 	objects := module_objects(root)
 	assert objects.len > 0
 
