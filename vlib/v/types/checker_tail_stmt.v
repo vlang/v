@@ -11517,6 +11517,16 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 	if tc.sum_variant_type_for_pattern(expected_name_comparison_type_id, actual_name_comparison_type_id) != none {
 		return true
 	}
+	// A refined alias is distinct from its base: a raw value never flows into
+	// it implicitly, while equal refinements stay mutually compatible.
+	if expected_refined := tc.refined_alias_info(expected) {
+		if actual_refined := tc.refined_alias_info(actual) {
+			if tc.refined_names_match(actual_refined.name_id, expected_refined.name_id) {
+				return true
+			}
+		}
+		return false
+	}
 	if actual is Alias && expected is Alias {
 		return tc.type_compatible(actual.base_type, expected.base_type)
 	}
@@ -21843,7 +21853,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					&& (tc.integer_shift_bit_size(lt) < 32 || *unalias_type(lt) == Type(bool_)) {
 					return Type(i32_)
 				}
-				return lt_raw
+				return tc.refined_stripped_arithmetic_type(lt_raw)
 			}
 			if tc.node_is_in_translated_file(id) && translated_numeric_type(lt)
 				&& translated_numeric_type(rt)
@@ -21866,11 +21876,11 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			}
 			if int_promoted := tc.int_literal_promoted_infix_type(lhs_id, rhs_id, lt,
 				rt) {
-				return int_promoted
+				return tc.refined_stripped_arithmetic_type(int_promoted)
 			}
 			if int_promoted := tc.int_literal_promoted_infix_type(rhs_id, lhs_id, rt,
 				lt) {
-				return int_promoted
+				return tc.refined_stripped_arithmetic_type(int_promoted)
 			}
 			if lt.is_float() || rt.is_float() {
 				if type_is_f32(lt) && (type_is_f32(rt) || unalias_type(rt).is_integer()
@@ -21884,9 +21894,9 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				return builtin_f64_type
 			}
 			if promoted := infix_integer_promotion_type(lt, rt) {
-				return promoted
+				return tc.refined_stripped_arithmetic_type(promoted)
 			}
-			return lt
+			return tc.refined_stripped_arithmetic_type(lt)
 		}
 		.prefix {
 			if node.op == .amp && node.children_count > 0 {
@@ -21972,6 +21982,10 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				if inner is Channel {
 					return *inner.elem_type
 				}
+			}
+			if node.op in [.plus, .minus, .bit_not] && node.children_count > 0 {
+				return tc.refined_stripped_arithmetic_type(tc.resolve_type(tc.a.child(node,
+					0)))
 			}
 			return tc.resolve_type(tc.a.child(node, 0))
 		}
