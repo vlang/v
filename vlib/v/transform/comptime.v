@@ -1852,43 +1852,84 @@ fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchema
 			}
 			if inner.len > 0 {
 				// Split by top-level commas (bracket- and quote-aware) so string
-				// elements containing commas or brackets are not broken. A
-				// backslash escapes the next byte, so an escaped quote does not
-				// end the string.
+				// elements containing commas or brackets are not broken.
+				// Raw strings (`r'..'`, `r".."`) do not process backslash
+				// escapes, so a trailing backslash must not swallow the
+				// closing quote. Comments outside strings are stripped so
+				// `true /* enabled */` still materializes as true.
 				mut parts := []string{}
+				mut cur := []u8{}
 				mut depth := 0
 				mut in_str := false
+				mut is_raw := false
 				mut str_quote := u8(0)
-				mut start := 0
 				mut i := 0
 				for i < inner.len {
 					c := inner[i]
 					if in_str {
-						if c == `\\` && i + 1 < inner.len {
+						cur << c
+						if !is_raw && c == `\\` && i + 1 < inner.len {
+							cur << inner[i + 1]
 							i += 2
 							continue
 						}
 						if c == str_quote {
 							in_str = false
+							is_raw = false
 						}
 						i++
 						continue
 					}
+					if c == `/` && i + 1 < inner.len
+						&& (inner[i + 1] == `/` || inner[i + 1] == `*`) {
+						if inner[i + 1] == `/` {
+							i += 2
+							for i < inner.len && inner[i] != `\n` {
+								i++
+							}
+						} else {
+							i += 2
+							for i + 1 < inner.len
+								&& !(inner[i] == `*` && inner[i + 1] == `/`) {
+								i++
+							}
+							if i + 1 < inner.len {
+								i += 2
+							} else {
+								i = inner.len
+							}
+						}
+						if cur.len > 0 && cur.last() != ` ` {
+							cur << ` `
+						}
+						continue
+					}
 					if c == `'` || c == `"` {
+						is_raw = cur.len > 0 && cur.last() == `r`
+							&& (cur.len == 1 || (!cur[cur.len - 2].is_alnum()
+								&& cur[cur.len - 2] != `_`))
 						in_str = true
 						str_quote = c
+						cur << c
+						i++
+						continue
 					} else if c == `[` || c == `{` || c == `(` {
 						depth++
 					} else if c == `]` || c == `}` || c == `)` {
-						if depth > 0 { depth-- }
+						if depth > 0 {
+							depth--
+						}
 					} else if c == `,` && depth == 0 {
-						parts << inner[start..i]
-						start = i + 1
+						parts << cur.bytestr()
+						cur = []u8{}
+						i++
+						continue
 					}
+					cur << c
 					i++
 				}
-				if start < inner.len {
-					parts << inner[start..]
+				if cur.len > 0 {
+					parts << cur.bytestr()
 				}
 				for part in parts {
 					p := part.trim_space()
