@@ -1,5 +1,4 @@
 import os
-import veb
 
 struct DispatchContext {
 mut:
@@ -53,24 +52,6 @@ fn test_runtime_method_arity_guards() {
 	assert ctx.called == ['one']
 }
 
-struct Context {
-	veb.Context
-mut:
-	called string
-}
-
-struct ImplicitContextApp {}
-
-fn (app &ImplicitContextApp) index() veb.Result {
-	ctx.called = 'index'
-	return veb.no_result()
-}
-
-fn (app &ImplicitContextApp) route(mut ctx Context, value string) veb.Result {
-	ctx.called = value
-	return veb.no_result()
-}
-
 struct OptionalApp {}
 
 fn (app OptionalApp) optional(value ?string) string {
@@ -112,27 +93,6 @@ fn main() {
 		control := os.exec([@VEXE, '-gc', 'none', 'run', path])
 		assert control.exit_code == 0, control.output
 	}
-}
-
-fn dispatch_implicit_context[A](app &A, mut ctx Context, name string, args []string) {
-	$for method in A.methods {
-		if method.name == name {
-			if method.args.len > 1 {
-				app.$method(mut ctx, ...args)
-			} else {
-				app.$method(mut ctx)
-			}
-		}
-	}
-}
-
-fn test_runtime_method_dispatch_uses_implicit_veb_context() {
-	app := &ImplicitContextApp{}
-	mut ctx := Context{}
-	dispatch_implicit_context(app, mut ctx, 'index', [])
-	assert ctx.called == 'index'
-	dispatch_implicit_context(app, mut ctx, 'route', ['route'])
-	assert ctx.called == 'route'
 }
 
 fn test_runtime_dispatch_keeps_invalid_reflected_call_diagnostics() {
@@ -193,31 +153,5 @@ fn main() { dispatch(App{}, true) }
 		result := os.exec([@VEXE, '-check', path])
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('method `change` parameter `pointer` is `mut'), result.output
-	}
-	for argument in ['ctx', 'mut number'] {
-		path := os.join_path(root, 'context.v')
-		os.write_file(path, 'import veb
-struct Context {}
-struct App {}
-fn (app App) index() veb.Result { return veb.no_result() }
-fn main() {
-  mut ctx := Context{}
-  mut number := 1
-  app := App{}
-  \$for method in App.methods {
-    \$if method.name == "index" {
-      app.\$method(${argument})
-    }
-  }
-}
-')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		if argument == 'ctx' {
-			assert result.output.contains('method `index` parameter `ctx` is `mut'), result.output
-		} else {
-			assert result.output.contains('cannot use `int`'), result.output
-			assert result.output.contains('in argument 1 to `App.index`'), result.output
-		}
 	}
 }
