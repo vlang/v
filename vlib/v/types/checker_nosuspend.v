@@ -753,14 +753,14 @@ fn (mut s NoSuspendScan) walk_infix_operator(id flat.NodeId, node flat.Node, dec
 	}
 	lhs := s.tc.a.child(node, 0)
 	lhs_sid := s.type_name(lhs, bindings)
-	mut typ := s.tc.parse_type(lhs_sid)
+	mut typ := *s.tc.parse_type(lhs_sid)
 	if lhs_sid == 0 || lhs_sid == flat.source_type_unknown {
 		typ = s.tc.resolve_type(lhs)
 	}
 	if typ.source_type_id() == 0 || typ.source_type_id() == flat.source_type_unknown {
 		return
 	}
-	if !s.tc.comparison_calls_operator_method(typ, node.op) {
+	if !s.tc.comparison_calls_operator_method(&typ, node.op) {
 		return
 	}
 	mut seen := map[u32]bool{}
