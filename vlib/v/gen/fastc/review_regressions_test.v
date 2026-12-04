@@ -8,13 +8,6 @@ import v.pref
 const fastc_review_root = os.join_path(os.vtmp_dir(),
 	'fastc_review_${os.getpid()}_${time.now().unix_nano()}')
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
 fn testsuite_end() {
 	os.rmdir_all(fastc_review_root) or {}
 }
@@ -30,8 +23,11 @@ fn fastc_review_program(backend string) !string {
 		os.write_file(source, fastc_review_source)!
 	}
 	pending := program + '_pending'
-	build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', pending,
-		fastc_review_root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o',
+		pending, fastc_review_root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	if build.exit_code != 0 {
 		return error('${backend}: ${build.output}')
 	}

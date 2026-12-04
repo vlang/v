@@ -1,5 +1,6 @@
 import strings
 import os
+import v.cmdexec
 
 const max_params = get_max_params()
 const max_string_params = get_max_string_params()
@@ -190,19 +191,17 @@ fn test_closure_return_${styp}_${i}() ! {
 
 	code := v_code.str()
 	println('Compiling V code (${code.count('\n')} lines) ...')
-	wrkdir := os.join_path(os.vtmp_dir(), 'closure_generator_tests')
-	os.mkdir_all(wrkdir)!
-	os.chdir(wrkdir)!
-	full_path_to_target := os.join_path(wrkdir, 'closure_return_test.v')
+	work_dir := os.join_path(os.vtmp_dir(), 'closure_generator_tests_${os.getpid()}')
+	os.mkdir_all(work_dir)!
+	defer { os.rmdir_all(work_dir) or {} }
+	full_path_to_target := os.join_path(work_dir, 'closure_return_test.v')
 	os.write_file(full_path_to_target, code)!
 	vexe := os.getenv('VEXE')
 	cmd := '${os.quoted_path(vexe)} -keepc -cg -showcc ${full_path_to_target}'
-	res := os.exec([vexe, '-keepc', '-cg', '-showcc', full_path_to_target])
+	res := cmdexec.run_in_merged(vexe, ['-keepc', '-cg', '-showcc', full_path_to_target], work_dir)
 	if res.exit_code != 0 {
 		eprintln(res.output)
 		eprintln('> failed exit code: ${res.exit_code} | cmd:\n${cmd}')
 		assert false
 	}
-	os.chdir(os.dir(vexe)) or {}
-	os.rmdir_all(wrkdir) or {}
 }
