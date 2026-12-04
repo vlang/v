@@ -143,13 +143,11 @@ fn test_interface_struct_smartcast_retains_object_reference() {
 	}
 }
 
-fn test_explicit_pointer_branches_still_require_dereferencing_for_value_returns() {
-	path := os.join_path(os.vtmp_dir(), 'interface_wrapped_reference_return_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
+fn wrapped_pointer_return_cases() ([]string, map[int]string) {
 	mut lines := 'struct Item {}
-interface Named { name() string }
-struct Record {}
-fn (_ &Record) name() string { return "record" }'.split_into_lines()
+interface WrappedNamed { name() string }
+struct WrappedRecord {}
+fn (_ &WrappedRecord) name() string { return "record" }'.split_into_lines()
 	cases := [
 		[
 			'(flag bool) Item { return if flag { &Item{} } else { &Item{} } }',
@@ -161,8 +159,8 @@ fn (_ &Record) name() string { return "record" }'.split_into_lines()
 			"(flag bool) !Item { return match flag { true { &Item{} } else { error('missing') } } }",
 		],
 		[
-			'(item Named) Record { if item is &Record { return item } return Record{} }',
-			'(item Named) Record { return if item is &Record { item } else { Record{} } }',
+			'(item WrappedNamed) WrappedRecord { if item is &WrappedRecord { return item } return WrappedRecord{} }',
+			'(item WrappedNamed) WrappedRecord { return if item is &WrappedRecord { item } else { WrappedRecord{} } }',
 		],
 	]
 	mut expected := map[int]string{}
@@ -173,21 +171,16 @@ fn (_ &Record) name() string { return "record" }'.split_into_lines()
 			expected[lines.len] = message
 		}
 	}
-	lines << 'fn main() { _ = invalid_0_0(true); _ = invalid_0_1(true) }'
-	os.write_file(path, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
-	for line, message in expected {
-		location := '${os.file_name(path)}:${line}:'
-		assert diagnostics.any(it.contains(location) && it.contains(message)), result.output
-	}
+	return lines, expected
 }
 
 fn test_explicit_pointer_patterns_require_dereferencing_for_value_returns() {
 	path := os.join_path(os.vtmp_dir(), 'interface_pointer_pattern_return_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	preamble := 'interface Named { name() string }\nstruct Record { label string }\nfn (r &Record) name() string { return r.label }\nstruct Holder { item Named }\n'
+	preamble := 'interface Named { name() string }
+struct Record { label string }
+fn (r &Record) name() string { return r.label }
+struct Holder { item Named }'.split_into_lines()
 	mut functions := [][]string{len: 3}
 	for body in [
 		'Record { if item is PATTERN { return VALUE }; return Record{} }',
@@ -235,40 +228,48 @@ fn test_explicit_pointer_patterns_require_dereferencing_for_value_returns() {
 			}
 		}
 	}
-	// Mode 0 returns the `&Record` that every function must reject; the others are valid.
-	for mode, mode_functions in functions {
-		check_value_functions(path, preamble, mode_functions, mode == 0)
-	}
-}
+	// Explicit dereferences and implicit value patterns must both compile.
+	mut valid := functions[1].clone()
+	valid << functions[2]
+	mut accepted_lines := preamble.clone()
+	append_pointer_return_functions(mut accepted_lines, valid)
+	accepted_lines << 'fn main() {}'
+	os.write_file(path, accepted_lines.join('\n') + '\n')!
+	accepted := os.exec([@VEXE, '-message-limit', '1000', '-check', path])
+	assert accepted.exit_code == 0, accepted.output
 
-// check_value_functions checks every `fn value` as a function of its own in one file.
-// Rejected functions must each report the reference returned as a value in their lines.
-fn check_value_functions(path string, preamble string, functions []string, rejected bool) {
-	mut source := preamble
-	mut first_lines := []int{cap: functions.len}
-	mut last_lines := []int{cap: functions.len}
-	for i, function in functions {
-		first_lines << source.count('\n') + 1
-		source += function.replace_once('fn value(', 'fn value_${i}(') + '\n'
-		last_lines << source.count('\n')
-	}
-	os.write_file(path, source + 'fn main() {}\n') or { panic(err) }
+	mut rejected_lines, wrapped_errors := wrapped_pointer_return_cases()
+	rejected_lines << preamble
+	mut first_lines := append_pointer_return_functions(mut rejected_lines, functions[0])
+	first_lines << rejected_lines.len + 1
+	rejected_lines << 'fn main() { _ = invalid_0_0(true); _ = invalid_0_1(true) }'
+	os.write_file(path, rejected_lines.join('\n') + '\n')!
 	result := os.exec([@VEXE, '-message-limit', '1000', '-check', path])
-	if !rejected {
-		assert result.exit_code == 0, result.output
-		return
-	}
 	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for line, message in wrapped_errors {
+		location := '${os.file_name(path)}:${line}:'
+		assert diagnostics.any(it.contains(location) && it.contains(message)), result.output
+	}
 	mut error_lines := []int{}
-	for diagnostic in result.output.split_into_lines() {
-		if diagnostic.contains(': error: ') && diagnostic.contains('&Record')
+	for diagnostic in diagnostics {
+		if diagnostic.contains('&Record')
 			&& (diagnostic.contains('non reference type')
 				|| diagnostic.contains('return type mismatch') || diagnostic.contains('cannot use')) {
 			location := diagnostic.all_before(': error: ').split(':')
 			error_lines << location[location.len - 2].int()
 		}
 	}
-	for i, function in functions {
-		assert error_lines.any(it >= first_lines[i] && it <= last_lines[i]), '${function}\n${result.output}'
+	for i, function in functions[0] {
+		assert error_lines.any(it >= first_lines[i] && it < first_lines[i + 1]), '${function}\n${result.output}'
 	}
+}
+
+fn append_pointer_return_functions(mut lines []string, functions []string) []int {
+	mut first_lines := []int{cap: functions.len}
+	for i, function in functions {
+		first_lines << lines.len + 1
+		lines << function.replace_once('fn value(', 'fn value_${i}(').split_into_lines()
+	}
+	return first_lines
 }
