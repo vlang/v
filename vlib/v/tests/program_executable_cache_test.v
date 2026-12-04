@@ -295,75 +295,60 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 			1
 		}
 		assert cached_executables(flags).len == expected_kept, cached_executables(flags).str()
+		assert_executable_cache_input_changes(root, flags, main_file)!
 	}
 }
 
-fn test_flags_and_link_inputs_decide_whether_an_executable_is_restored() {
-	$if windows {
-		return
+// assert_executable_cache_input_changes starts after a verified warm build of main_file.
+fn assert_executable_cache_input_changes(root string, flags []string, main_file string) ! {
+	// A build that is asked to show its C compiler runs it.
+	mut with_showcc := flags.clone()
+	with_showcc << '-showcc'
+	assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
+	// Debug builds leave their symbols next to the executable.
+	mut with_debug := flags.clone()
+	with_debug << '-g'
+	assert !restored(build(root, with_debug, main_file, 'debug'))
+	assert !restored(build(root, with_debug, main_file, 'debug_again'))
+	assert run_built(root, 'debug_again') == '42'
+
+	// Flags of the C compiler and of the linker are inputs of the executable.
+	mut with_cflags := flags.clone()
+	with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
+	assert_rebuilt(build(root, with_cflags, main_file, 'cflags'))
+	assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
+	mut with_ldflags := flags.clone()
+	with_ldflags << ['-ldflags', '-L${root}']
+	assert_rebuilt(build(root, with_ldflags, main_file, 'ldflags'))
+	assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
+	assert_rebuilt(build(root, flags, main_file, 'plain'))
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
+
+	// Remove a link input immediately after verifying that the plain build
+	// can use the cache.
+	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
+	assert objects.len > 0
+	for object in objects {
+		os.rm(object)!
 	}
-	root := new_project('inputs')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
-		assert_rebuilt(build(root, flags, main_file, 'cold'))
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
+	without_object := build(root, flags, main_file, 'without_object')
+	assert !restored(without_object), without_object
+	assert native_headers_prevent_reuse(without_object) || without_object.contains('V3 program executable miss: an input of the compiler or the linker changed'), without_object
+	assert run_built(root, 'without_object') == '42'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
 
-		// A build that is asked to show its C compiler runs it.
-		mut with_showcc := flags.clone()
-		with_showcc << '-showcc'
-		assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
-		// Debug builds leave their symbols next to the executable.
-		mut with_debug := flags.clone()
-		with_debug << '-g'
-		assert !restored(build(root, with_debug, main_file, 'debug'))
-		assert !restored(build(root, with_debug, main_file, 'debug_again'))
-		assert run_built(root, 'debug_again') == '42'
-
-		// Flags of the C compiler and of the linker are inputs of the executable.
-		mut with_cflags := flags.clone()
-		with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
-		assert_rebuilt(build(root, with_cflags, main_file, 'cflags'))
-		assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
-		mut with_ldflags := flags.clone()
-		with_ldflags << ['-ldflags', '-L${root}']
-		assert_rebuilt(build(root, with_ldflags, main_file, 'ldflags'))
-		assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
-		assert_rebuilt(build(root, flags, main_file, 'plain'))
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
-
-		// Remove a link input immediately after verifying that the plain build
-		// can use the cache.
-		objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
-		assert objects.len > 0
-		for object in objects {
-			os.rm(object)!
-		}
-		without_object := build(root, flags, main_file, 'without_object')
-		assert !restored(without_object), without_object
-		assert native_headers_prevent_reuse(without_object) || without_object.contains('V3 program executable miss: an input of the compiler or the linker changed'), without_object
-		assert run_built(root, 'without_object') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
-
-		// The copy in the cache is checked before it is used.
-		for cached in cached_executables(flags) {
-			os.write_file(cached, 'damaged')!
-		}
-		damaged := build(root, flags, main_file, 'damaged')
-		assert_rebuilt(damaged)
-		assert run_built(root, 'damaged') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
-
-		os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
-		assert_rebuilt(build(root, flags, main_file, 'disabled'))
-		os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
+	// The copy in the cache is checked before it is used.
+	for cached in cached_executables(flags) {
+		os.write_file(cached, 'damaged')!
 	}
+	damaged := build(root, flags, main_file, 'damaged')
+	assert_rebuilt(damaged)
+	assert run_built(root, 'damaged') == '42'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
+
+	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
+	assert_rebuilt(build(root, flags, main_file, 'disabled'))
+	os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
 }
 
 fn test_changed_module_rebuilds_the_program_that_imports_it() {
