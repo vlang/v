@@ -137,7 +137,7 @@ fn v3_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuil
 		storage := m.bytes().hex()
 		out += '\t{\n'
 		out += '\t\tbin := os.join_path(os.vtmp_dir(), "_hot_' + '$' + '{C.getpid()}_${m}.bin")\n'
-		out += '\t\tcmd := "' + '$' + '{live_command_prefix} -hot-fn ${m} -o ' + '$' + '{bin} ' + '$' + '{live_quoted_source}"\n'
+		out += '\t\tcmd := "' + '$' + '{live_command_prefix} -hot-fn ${m} -o ' + '$' + '{os.quoted_path(bin)} ' + '$' + '{live_quoted_source}"\n'
 		out += '\t\tC.remove(bin.str)\n'
 		out += '\t\tbuild_rc := C.system(cmd.str)\n'
 		out += '\t\tif build_rc != 0 {\n'
