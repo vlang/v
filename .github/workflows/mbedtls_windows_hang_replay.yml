@@ -19,6 +19,8 @@ jobs:
             collector: no-gc
           - revision: 9a7809fca296b71b2230f065c305623f79183f70
             collector: bundled
+          - revision: 9a7809fca296b71b2230f065c305623f79183f70
+            collector: bundled-no-wrap
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -44,6 +46,42 @@ jobs:
           use-prebuilt: 'false'
           symlink: 'false'
           version: 'true'
+      - name: Apply and verify the existing PR 31546 source-build proposal in isolation
+        if: matrix.collector == 'bundled-no-wrap'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = 'vlib/builtin/builtin_d_gcboehm.c.v'
+          if ((git hash-object $file) -ne 'ab37ea3e548ba15ea2534564622856bbb8670b36') { throw 'Unexpected collector source' }
+          $source = [IO.File]::ReadAllText((Resolve-Path $file))
+          $prefix = "module builtin`n`n"
+          if (-not $source.StartsWith($prefix)) { throw 'Collector source anchor changed' }
+          $addition = @'
+          $if windows && !msvc {
+          	// On Windows GCC/TCC, Boehm's WRAP_MARK_SOME path calls signal() while the
+          	// world is stopped, which can deadlock with the C heap (#31518).
+          	#flag -DNO_WRAP_MARK_SOME=1
+          }
+          '@
+          $addition = $addition.Replace("`r`n", "`n") + "`n`n"
+          [IO.File]::WriteAllText((Resolve-Path $file), $prefix + $addition + $source.Substring($prefix.Length), [Text.UTF8Encoding]::new($false))
+          if ((git hash-object $file) -ne 'beb2aae0d07ce67974da5423ffab2df89b71ed1d') { throw 'Collector proposal hash mismatch' }
+          git diff -- $file
+          # Keep compiler and tests unchanged. Build a real bundled collector
+          # from the new flags in a separate cache and preserve the C command.
+          $out = Join-Path $env:RUNNER_TEMP 'mbedtls-replay'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $probe = Join-Path $out 'collector_probe.v'
+          "fn main() { println('collector probe') }" | Set-Content -Encoding utf8 $probe
+          $exe = Join-Path $out 'collector_probe.exe'
+          $log = Join-Path $out 'collector-build.log'
+          $env:VFLAGS = ''
+          .\v.exe -cc tcc -d use_bundled_libgc -nocache -showcc -o $exe $probe 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled collector build failed' }
+          $commands = Get-Content $log
+          if (-not ($commands | Where-Object { $_ -match 'NO_WRAP_MARK_SOME' -and $_ -match 'gc_tinyc_windows\.c' })) { throw 'No explicit source collector compile command with proposal macro' }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Collector smoke failed' }
       - name: Isolate original test, record timed-out process tree
         shell: pwsh
         run: |
@@ -198,7 +236,7 @@ jobs:
             # Independent diagnostic controls only; default rows retain the
             # original isolated cases, both rounds and every assertion.
             if ($collector -eq 'no-gc') { $env:VFLAGS += ' -gc none' }
-            if ($collector -eq 'bundled') { $env:VFLAGS += ' -d use_bundled_libgc' }
+            if ($collector -in @('bundled','bundled-no-wrap')) { $env:VFLAGS += ' -d use_bundled_libgc' }
             Write-Host "COLLECTOR $collector VFLAGS=$env:VFLAGS"
             git hash-object vlib/net/mbedtls/mbedtls_concurrent_large_response_test.v
             if (Test-Path 'thirdparty/tcc/lib/libgc.a') {
