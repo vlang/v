@@ -1,0 +1,13 @@
+vlib/v/checker/tests/refined_arithmetic_err.vv:19:14: error: cannot use `u16` as `Port` in argument 1 to `accept_port`
+   17 |     b := Port(1)
+   18 |     c := a + b
+   19 |     accept_port(c)
+      |                 ^
+   20 |     accept_port(a + b)
+   21 | }
+vlib/v/checker/tests/refined_arithmetic_err.vv:20:14: error: cannot use `u16` as `Port` in argument 1 to `accept_port`
+   18 |     c := a + b
+   19 |     accept_port(c)
+   20 |     accept_port(a + b)
+      |                 ~~~~~
+   21 | }
