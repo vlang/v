@@ -119,12 +119,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 8dc102f8856d7f8c320e96364b02184b5ac188a9
+          ref: d1d599bec1c95750e23f27bb70e08e5a4f926835
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 21ab80d430380cbfefba98a58832d4f3bb409d14
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: candidate
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -146,6 +146,18 @@ jobs:
             clang --version
             xcodebuild -version
           } > "$out/environment.txt"
+          # The compiler roles must differ only by the PDB driver patch and this replay workflow.
+          git -C baseline ls-tree -r HEAD > "$out/baseline.git-tree.txt"
+          git -C candidate ls-tree -r HEAD > "$out/candidate.git-tree.txt"
+          python3 - "$out" <<'PY'
+          import pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def entries(role):
+              return dict(line.split("\t", 1)[::-1] for line in (root / f"{role}.git-tree.txt").read_text().splitlines())
+          a, b = entries("baseline"), entries("candidate")
+          changed = {p for p in a.keys() | b.keys() if a.get(p) != b.get(p)}
+          assert changed == {"vlib/v/driver/driver.v", ".github/workflows/msvc_debug_pdb_ci.yml"}, changed
+          PY
           for role in baseline candidate; do
             (
               cd "$role"

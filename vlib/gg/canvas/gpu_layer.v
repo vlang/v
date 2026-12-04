@@ -14,31 +14,47 @@ enum TextureKind {
 // binding share an index in the draw list's texture binding cache, like
 // Graphite's TextureDataCache.
 struct TextureBinding {
-	kind  TextureKind
-	image gfx.Image
+	kind                   TextureKind
+	image                  gfx.Image
+	document_linear_filter bool
+	document_repeat_filter bool
 }
 
 fn same_texture_binding(a TextureBinding, b TextureBinding) bool {
-	return a.kind == b.kind && a.image.id == b.image.id
+	return a.kind == b.kind && a.image.id == b.image.id && a.document_linear_filter == b.document_linear_filter && a.document_repeat_filter == b.document_repeat_filter
 }
 
 // ImageUniforms are the uniforms of an image drawn with hardware tiling:
 // Graphite's LocalMatrix block (upper2x2, translation), the CoordNormalize
 // block's invDimensions and the ColorSpaceTransform block's mode.
 struct ImageUniforms {
-	upper2x2       [4]f32
-	translation    [2]f32
-	inv_dimensions [2]f32
-	mode           f32
+	upper2x2              [4]f32
+	translation           [2]f32
+	inv_dimensions        [2]f32
+	mask_color            Color4f = Color4f{1, 1, 1, 1}
+	color_transform       DocumentImageColorTransform
+	document_local_coords bool
 }
 
 // image_uniform_size is the size of ImageUniforms in CombinedUniformData,
 // padded to 16 bytes.
-const image_uniform_size = 48
+const image_uniform_size = 112
+
+fn document_image_jpeg_upload_supported() bool {
+	return gradient_snippet_file.to_string().contains('gammaParameters_7.w > 0.0f')
+}
+
+fn document_image_yuv_atlas_upload_supported() bool {
+	return gradient_snippet_file.to_string().contains('gammaParameters_7.z > 0.0f')
+}
+
+fn document_image_yuv_upload_supported() bool {
+	return gradient_snippet_file.to_string().contains('gammaParameters_7.y > 0.0f')
+}
 
 fn same_image_uniforms(a ImageUniforms, b ImageUniforms) bool {
-	return a.upper2x2 == b.upper2x2 && a.translation == b.translation
-		&& a.inv_dimensions == b.inv_dimensions && a.mode == b.mode
+	return a.document_local_coords == b.document_local_coords && a.upper2x2 == b.upper2x2 && a.translation == b.translation
+		&& a.inv_dimensions == b.inv_dimensions && a.mask_color == b.mask_color && a.color_transform == b.color_transform
 }
 
 fn (u ImageUniforms) serialize(mut out []f32) {
@@ -49,18 +65,42 @@ fn (u ImageUniforms) serialize(mut out []f32) {
 	out << u.translation[1]
 	out << u.inv_dimensions[0]
 	out << u.inv_dimensions[1]
-	out << u.mode
-	out << 0
-	out << 0
-	out << 0
+	out << u.mask_color.r
+	out << u.mask_color.g
+	out << u.mask_color.b
+	out << u.mask_color.a
+	out << u.color_transform.gamma
+	out << if u.color_transform.yuv_rec601_limited { f32(1) } else { f32(0) }
+	out << if u.color_transform.yuv420_atlas { f32(1) } else { f32(0) }
+	out << if u.color_transform.yuv_jpeg_full { f32(1) } else { f32(0) }
+	for column in 0 .. 3 {
+		for row in 0 .. 3 {
+			index := column * 3 + row
+			// The planar variant has no RGB gamut transform. Reuse that
+			// payload for its strict chroma bounds without changing the ABI.
+			out << if u.color_transform.yuv420_atlas && index < 4 {
+				u.color_transform.yuv_chroma_bounds[index]
+			} else {
+				u.color_transform.gamut[index]
+			}
+		}
+		out << if column == 2 && u.document_local_coords { f32(1) } else { f32(0) }
+	}
 }
 
 // LayerImage is the texture of a restored layer, which the parent device
 // draws like Graphite's Device::drawSpecial().
 struct LayerImage {
-	image          gfx.Image
-	texture_width  int
-	texture_height int
+	image                  gfx.Image
+	texture_width          int
+	texture_height         int
+	document_scale         [2]f32 = [f32(1), 1]!
+	document_translation   [2]f32
+	document_opaque        bool
+	document_linear_filter bool
+	document_repeat_filter bool
+	mask_color             Color4f = Color4f{1, 1, 1, 1}
+	color_transform        DocumentImageColorTransform
 }
 
 // approx_size mirrors skgpu::GetApproxSize() for one dimension: the size of
@@ -217,6 +257,9 @@ fn image_shader_sources(vert string, frag string, clipped bool) (string, string)
 		lines << line
 	}
 	v = rename_clip_block(lines.join('\n'))
+	if v.contains('analytic_rrect_vertex_fn') {
+		v = v.replace('_out.sk_Position = ', 'if (_globals._anonInterface0->combinedUniformData[_globals.uniformSsboIndex].gamutColumn2_8.w > 0.0f) { stepLocalCoords = (mat3_inverse(float3x3(_in.mat0, _in.mat1, _in.mat2)) * float3(devPosition.xy / devPosition.w, 1.0)).xy; }\n_out.sk_Position = ')
+	}
 	mut f := frag.replace('struct CombinedUniformData {', snippets['preamble'] +
 		'struct CombinedUniformData {')
 	f = paint_varyings(f.replace('float4 color_1;\n', snippets['fields_image']), clipped,

@@ -299,8 +299,16 @@ fn test_the_cache_key_covers_vflags() {
 
 	os.setenv('VFLAGS', '-cc clang', true)
 	baseline := tool_cache_key(vexe, 'vdemo', [source], [])
+	optional := ToolCacheBuildOptions{
+		optional_compiler: true
+	}
+	compiler_baseline := tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional)
+	assert tool_build_environment(true)['VFLAGS'] == ''
 	os.setenv('VFLAGS', '-cc clang -prod', true)
 	assert tool_cache_key(vexe, 'vdemo', [source], []) != baseline, 'VFLAGS must be part of the key'
+	// The optional compilers are built without VFLAGS: one build serves all of its values.
+	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional) == compiler_baseline
+	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends', '-d', 'ownership'], optional) != compiler_baseline
 }
 
 // toolcache_fixture_build_start places a synthetic build after its newly written inputs.
@@ -1072,11 +1080,25 @@ fn test_the_cache_key_covers_ambient_native_flags() {
 	}
 
 	baseline := tool_cache_key(vexe, 'vdemo', [source], [])
+	full_baseline := tool_cache_key(vexe, 'v3_full', [source], [], optional_compiler: true)
 	for name in ambient_build_variables {
 		os.setenv(name, '-DSOMETHING=1', true)
 		assert tool_cache_key(vexe, 'vdemo', [source], []) != baseline, '${name} must be part of the key'
+		full_key := tool_cache_key(vexe, 'v3_full', [source], [], optional_compiler: true)
+		assert (full_key == full_baseline) == (name in ['CFLAGS', 'LDFLAGS']), name
 		os.setenv(name, '', true)
 		assert tool_cache_key(vexe, 'vdemo', [source], []) == baseline, 'clearing ${name} must restore the key'
+	}
+
+	$if windows {
+		os.setenv('cflags', '-DOPTIONAL_TARGET=1', true)
+		os.setenv('ldflags', 'target-only.o', true)
+		assert os.getenv('CFLAGS') == '-DOPTIONAL_TARGET=1'
+		assert os.getenv('LDFLAGS') == 'target-only.o'
+		assert tool_build_environment(true).keys().all(it.to_upper_ascii() !in [
+			'CFLAGS',
+			'LDFLAGS',
+		])
 	}
 }
 

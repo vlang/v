@@ -2,16 +2,10 @@ import os
 import v.cmdexec
 import v.tempname
 
-// test_at_mod_codegen validates that v3 lowers @MOD to the current module name.
-fn test_at_mod_codegen() {
+fn test_at_mod_codegen_in_named_module() {
 	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_at_mod_${tempname.unique_token()}')
 	os.mkdir(tmp_dir)!
 	defer { os.rmdir_all(tmp_dir) or {} }
-	main_src := os.join_path(tmp_dir, 'v3_at_mod_main.v')
-	main_bin := os.join_path(tmp_dir, 'v3_at_mod_main')
-	os.write_file(main_src, "fn main() {\n\tassert @MOD == 'main'\n}\n")!
-	main_result := os.exec([@VEXE, '${main_src}', '-o', main_bin])
-	assert main_result.exit_code == 0, main_result.output
 
 	module_test_src := os.join_path(tmp_dir, 'v3_at_mod_module_test.v')
 	module_test_bin := os.join_path(tmp_dir, 'v3_at_mod_module_test')
@@ -21,67 +15,73 @@ fn test_at_mod_codegen() {
 	assert module_test_result.exit_code == 0, module_test_result.output
 }
 
-fn test_at_file_line_codegen_uses_source_line() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_file_line_${tempname.unique_token()}')
-	os.mkdir(tmp_dir)!
+fn test_main_pseudo_vars_and_imported_embed() {
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_main_pseudo_embed_${tempname.unique_token()}')
+	assets := os.join_path(tmp_dir, 'assets')
+	os.mkdir_all(assets)!
 	defer { os.rmdir_all(tmp_dir) or {} }
-	main_src := os.join_path(tmp_dir, 'v3_file_line_main.v')
-	main_bin := os.join_path(tmp_dir, 'v3_file_line_main')
-	os.write_file(main_src,
-		"fn main() {\n\tgot := @FILE_LINE\n\texpected := 'v3_file_line_main.v:' + @LINE.str()\n\tprintln(got)\n\tprintln(expected)\n}\n")!
-	main_result := os.exec([@VEXE, '-nocache', '-o', main_bin, '${main_src}'])
-	assert main_result.exit_code == 0, main_result.output
-	run := os.exec([main_bin])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'v3_file_line_main.v:2\nv3_file_line_main.v:3\n', run.output
-}
-
-fn test_quoted_comptime_pseudo_vars_are_not_expanded() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_quoted_pseudo_vars_${tempname.unique_token()}')
-	os.mkdir(tmp_dir)!
-	defer { os.rmdir_all(tmp_dir) or {} }
-	main_src := os.join_path(tmp_dir, 'v3_quoted_pseudo_vars_main.v')
-	main_bin := os.join_path(tmp_dir, 'v3_quoted_pseudo_vars_main')
-	os.write_file(main_src,
-		"fn main() {\n\t\$if '@OS' == @OS {\n\t\tprintln('wrong')\n\t} \$else {\n\t\tprintln('ok')\n\t}\n}\n")!
-	compile := os.exec([@VEXE, '${main_src}', '-o', main_bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([main_bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok'
-}
-
-// test_embed_file_codegen validates that v3 lowers $embed_file to EmbedFileData.
-fn test_embed_file_codegen() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_embed_file_codegen_${tempname.unique_token()}')
-	os.mkdir(tmp_dir)!
-	defer {
-		os.rmdir_all(tmp_dir) or {}
+	os.write_file(os.join_path(tmp_dir, 'v.mod'), 'Module { name: "imported_embed" }\n')!
+	os.write_file(os.join_path(assets, 'payload.txt'), 'hello')!
+	os.write_file(os.join_path(tmp_dir, 'v3_file_line_main.v'),
+		"fn file_line() {\n\tgot := @FILE_LINE\n\texpected := 'v3_file_line_main.v:' + @LINE.str()\n\tprintln(got)\n\tprintln(expected)\n}\n")!
+	os.write_file(os.join_path(tmp_dir, 'variables.v'), "fn variables() {
+	assert @MOD == 'main'
+	\$if '@OS' == @OS {
+		println('wrong')
+	} \$else {
+		println('ok')
 	}
-	payload := os.join_path(tmp_dir, 'payload.txt')
-	os.write_file(payload, 'hello')!
-	src := os.join_path(tmp_dir, 'main.v')
-	bin := os.join_path(tmp_dir, 'main')
-	os.write_file(src,
-		"fn main() {\n\tdata := \$embed_file('payload.txt')\n\tassert data.len == 5\n\tassert data.to_string() == 'hello'\n}\n")!
-	result := os.exec([@VEXE, '${src}', '-o', bin])
-	assert result.exit_code == 0, result.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
+}
+")!
+	os.write_file(os.join_path(assets, 'assets.v'), "module assets\n\npub fn message() string {\n\tdata := \$embed_file('payload.txt')\n\treturn data.to_string()\n}\n")!
+	os.write_file(os.join_path(tmp_dir, 'imported_embed.v'), "import assets\n\nfn imported_embed() {\n\tassert assets.message() == 'hello'\n}\n")!
+	os.write_file(os.join_path(tmp_dir, 'main.v'), "module main
+
+fn main() {
+	match arguments()[1] {
+		'variables' { variables() }
+		'file_line' { file_line() }
+		'imported_embed' { imported_embed() }
+		else { panic('unknown fixture') }
+	}
+}
+")!
+	bin := os.join_path(tmp_dir, 'program')
+	compile := os.exec([@VEXE, '-nocache', '-o', bin, tmp_dir])
+	assert compile.exit_code == 0, compile.output
+	for fixture, expected in {
+		'variables':      'ok\n'
+		'file_line':      'v3_file_line_main.v:2\nv3_file_line_main.v:3\n'
+		'imported_embed': ''
+	} {
+		run := os.exec([bin, fixture])
+		assert run.exit_code == 0, '${fixture}: ${run.output}'
+		assert run.output == expected, '${fixture}: ${run.output}'
+	}
 }
 
-// test_embed_file_at_file_from_relative_subdir_path validates @FILE source path
-// resolution for $embed_file().
-fn test_embed_file_at_file_from_relative_subdir_path() {
+// Both the literal asset path and @FILE resolve beside the source file.
+fn test_embed_file_resolves_paths_from_relative_subdir() {
 	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_embed_file_at_file_codegen_${tempname.unique_token()}')
 	os.mkdir_all(os.join_path(tmp_dir, 'sub'))!
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
+	os.write_file(os.join_path(tmp_dir, 'sub', 'payload.txt'), 'hello')!
 	src := os.join_path(tmp_dir, 'sub', 'main.v')
 	bin := os.join_path(tmp_dir, 'main')
-	os.write_file(src,
-		"fn main() {\n\tdata := \$embed_file(@FILE)\n\tassert data.len > 0\n\tassert data.to_string().contains('relative @FILE embed marker')\n}\n\n// relative @FILE embed marker\n")!
+	os.write_file(src, "fn main() {
+	payload := \$embed_file('payload.txt')
+	assert payload.len == 5
+	assert payload.to_string() == 'hello'
+
+	data := \$embed_file(@FILE)
+	assert data.len > 0
+	assert data.to_string().contains('relative @FILE embed marker')
+}
+
+// relative @FILE embed marker
+")!
 	result := cmdexec.run_in(@VEXE, ['sub/main.v', '-o', bin], tmp_dir)
 	assert result.exit_code == 0, result.output
 	run := os.exec([bin])
@@ -105,27 +105,6 @@ fn test_prod_embed_file_keeps_bytes_after_source_removed() {
 	result := os.exec([@VEXE, '-prod', '${src}', '-o', bin])
 	assert result.exit_code == 0, result.output
 	os.rm(payload)!
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-}
-
-// test_imported_module_embed_file_codegen validates implicit v.embed_file imports
-// after imported module parsing.
-fn test_imported_module_embed_file_codegen() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_imported_embed_file_codegen_${tempname.unique_token()}')
-	os.mkdir_all(os.join_path(tmp_dir, 'assets'))!
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	os.write_file(os.join_path(tmp_dir, 'v.mod'), 'Module { name: "imported_embed" }\n')!
-	os.write_file(os.join_path(tmp_dir, 'assets', 'payload.txt'), 'hello')!
-	os.write_file(os.join_path(tmp_dir, 'assets', 'assets.v'),
-		"module assets\n\npub fn message() string {\n\tdata := \$embed_file('payload.txt')\n\treturn data.to_string()\n}\n")!
-	src := os.join_path(tmp_dir, 'main.v')
-	bin := os.join_path(tmp_dir, 'main')
-	os.write_file(src, "import assets\n\nfn main() {\n\tassert assets.message() == 'hello'\n}\n")!
-	result := os.exec([@VEXE, '${src}', '-o', bin])
-	assert result.exit_code == 0, result.output
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 }
