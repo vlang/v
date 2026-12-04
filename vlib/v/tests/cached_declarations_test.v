@@ -439,18 +439,36 @@ static inline int review_value(void) { return review_next(1); }
 #define REVIEW_NAMED(first, rest...) review_sum3(first, rest)
 #define REVIEW_LINE() __LINE__
 ')!
-	combined_source := '#include <v_prelude_macro_test.h>\n#include <v_prelude_lossy_test.h>\n\nfn C.review_value() int\n\nfn C.REVIEW_SUM(a int, b int, c int) int\n\nfn C.REVIEW_NAMED(a int, b int, c int) int\n\nfn C.REVIEW_LINE() int\n\nfn main() {\n\tprintln(C.review_value())\n\tprintln(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))\n\tprintln(C.REVIEW_LINE())\n}\n'
+	// Calling review_next directly also checks that the macro remains defined
+	// for the rest of the translation unit.
+	combined_source := '#include <v_prelude_macro_test.h>
+#include <v_prelude_lossy_test.h>
+
+fn C.review_value() int
+fn C.review_next(n int) int
+fn C.REVIEW_SUM(a int, b int, c int) int
+fn C.REVIEW_NAMED(a int, b int, c int) int
+fn C.REVIEW_LINE() int
+
+fn main() {
+	println(C.review_value())
+	println(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))
+	println(C.review_value() + C.review_next(10))
+	println(C.REVIEW_LINE())
+}
+'
+	expected_prefix := '2\n66\n13\n'
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, combined_source)!
 	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold').starts_with('2\n66\n')
+	assert run_built(root, 'cold').starts_with(expected_prefix)
 	mut reference := ''
 	for i in 0 .. 2 {
 		os.write_file(main_file, combined_source + '\nfn added_${i}() {}\n')!
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
 		output := run_built(root, 'warm')
-		assert output.starts_with('2\n66\n')
+		assert output.starts_with(expected_prefix)
 		if i == 0 {
 			reference = output
 		} else {
@@ -458,12 +476,6 @@ static inline int review_value(void) { return review_next(1); }
 		}
 	}
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
-
-	// The macro is there for the rest of the unit, as the header left it.
-	os.write_file(main_file, '#include <v_prelude_macro_test.h>\n\nfn C.review_value() int\n\nfn C.review_next(n int) int\n\nfn main() {\n\tprintln(C.review_value() + C.review_next(10))\n}\n')!
-	used := build(root, flags, main_file, 'used')
-	assert !used.contains('V3 TinyCC prelude: not'), used
-	assert run_built(root, 'used') == '13'
 
 	// A header can replace a compiler macro with a function. Its source is
 	// compiled directly, preserving the undefinition.
@@ -501,28 +513,23 @@ static inline int review_value(void) { return 2; }
 	direct_value := run_built(root, 'asked')
 	assert direct_value in ['1', '2']
 
-	// Expanding a macro inside the condition must give the same answer.
+	// Check both an indirect condition and a variadic macro redefined with fixed arity.
 	os.write_file(header, '#define REVIEW_HAS_OFFSETOF defined(__builtin_offsetof)
 #if REVIEW_HAS_OFFSETOF
 static inline int review_value(void) { return 1; }
 #else
 static inline int review_value(void) { return 2; }
 #endif
-')!
-	os.write_file(main_file, value_source + '\nfn added_indirect() {}\n')!
-	indirect := build(root, flags, main_file, 'indirect')
-	assert !indirect.contains('V3 TinyCC prelude'), indirect
-	assert run_built(root, 'indirect') == direct_value
-
-	// Redefining a variadic macro as a fixed-arity macro must keep its C meaning.
-	os.write_file(header, '#define REVIEW_NAMED(rest...) review_count(rest)
+#define REVIEW_NAMED(rest...) review_count(rest)
 #undef REVIEW_NAMED
 #define REVIEW_NAMED(rest) (rest)
 ')!
-	os.write_file(main_file, '#include <v_prelude_lossy_test.h>\n\nfn C.REVIEW_NAMED(a int) int\n\nfn main() {\n\tprintln(C.REVIEW_NAMED(5))\n}\n')!
-	both := build(root, flags, main_file, 'both')
-	assert !both.contains('V3 TinyCC prelude'), both
-	assert run_built(root, 'both') == '5'
+	indirect_source := value_source.replace('fn main() {',
+		'fn C.REVIEW_NAMED(a int) int\n\nfn main() {\n\tprintln(C.REVIEW_NAMED(5))')
+	os.write_file(main_file, indirect_source + '\nfn added_indirect() {}\n')!
+	indirect := build(root, flags, main_file, 'indirect')
+	assert !indirect.contains('V3 TinyCC prelude'), indirect
+	assert run_built(root, 'indirect') == '5\n${direct_value}'
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
