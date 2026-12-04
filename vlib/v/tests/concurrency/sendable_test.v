@@ -117,3 +117,27 @@ fn test_sendable_bound_method_value() {
 	k := spawn alias()
 	assert k.wait() == 4
 }
+
+fn consume_int(x int) int {
+	return x
+}
+
+fn test_sendable_invoked_closure_arg() {
+	// A closure that is invoked while computing a spawn argument runs
+	// locally: only its integer result crosses into the new thread, so its
+	// captures are not transferred and must not be rejected.
+	mut v := 42
+	p := Parcel[&int]{
+		value: &v
+	}
+	h := spawn consume_int((fn [p] () int {
+		return *p.value
+	})())
+	assert h.wait() == 42
+	// The same holds when the invoked closure is bound to a local first.
+	f := fn [p] () int {
+		return *p.value
+	}
+	k := spawn consume_int(f())
+	assert k.wait() == 42
+}
