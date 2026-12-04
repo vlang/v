@@ -11112,18 +11112,7 @@ fn (tc &TypeChecker) is_unsafe_null_pointer_expr(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) current_function_is_unsafe() bool {
-	fn_id := flat.NodeId(tc.fn_context.node_id)
-	if !tc.valid_node_id(fn_id) {
-		return false
-	}
-	fn_node := tc.a.node(fn_id)
-	if fn_node.kind != .fn_decl {
-		return false
-	}
-	if tc.unsafe_fns[fn_node.value] {
-		return true
-	}
-	return false
+	return tc.current_fn_declared_unsafe()
 }
 
 // record_unsafe_null_return_error rejects an `unsafe { nil }` (or equivalent) pointer that is
