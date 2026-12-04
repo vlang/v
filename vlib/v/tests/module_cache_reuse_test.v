@@ -91,12 +91,16 @@ fn parsed_source_files(output string) int {
 
 // assert_reused_modules checks that a build read every module from the cache.
 fn assert_reused_modules(output string) {
+	assert_no_module_cache_misses(output)
+	assert parsed_source_files(output) == 1, output
+}
+
+fn assert_no_module_cache_misses(output string) {
 	assert !output.contains('Caching module '), output
 	assert !output.contains('V3 module cache miss'), output
 	assert !output.contains('V3 module cache object miss'), output
 	assert !output.contains('V3 module cache dependency miss'), output
 	assert !output.contains('V3 module cache fallback'), output
-	assert parsed_source_files(output) == 1, output
 }
 
 fn test_tcc_caches_sha3_and_only_announces_new_module_objects() {
@@ -796,15 +800,17 @@ fn total(shapes []Shape) int {
 	assert run_built(root, 'with_shapes') == '58'
 }
 
-// A module whose code does tell the implementers of its interface apart gets
-// another object when the program has another implementer.
-fn test_module_that_tells_implementers_apart_follows_the_program() {
+// Interface implementer changes can require a new object. An installed module
+// with a previously unreachable recover handler must still work from its cold object.
+fn test_cached_modules_follow_implementers_and_keep_recover() {
 	$if windows {
 		return
 	}
 	os.find_abs_path_of_executable('cc') or { return }
 	root := new_project('module_cache_reuse_implementers')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
+	mut saved := pin_module_cache(os.join_path(root, 'cache'))
+	saved << save_env('VMODULES')
+	os.setenv('VMODULES', os.join_path(root, 'modules'), true)
 	defer {
 		for env in saved {
 			env.restore()
@@ -824,68 +830,7 @@ pub fn describe(s Shape) string {
 ') or {
 		panic(err)
 	}
-	one := 'import shapes
-
-struct Square {
-	side int
-}
-
-fn (s Square) area() int {
-	return s.side * s.side
-}
-
-fn main() {
-	println(shapes.describe(Square{3}))
-}
-'
-	two := one.replace('fn main() {', 'struct Rect {
-	w int
-	h int
-}
-
-fn (r Rect) area() int {
-	return r.w * r.h
-}
-
-fn main() {
-	println(shapes.describe(Rect{2, 5}))')
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, one) or { panic(err) }
-	build(root, ['-cc', 'cc'], main_file, 'one')
-	assert run_built(root, 'one') == 'Square 9'
-
-	os.write_file(main_file, two) or { panic(err) }
-	build(root, ['-cc', 'cc'], main_file, 'two')
-	assert run_built(root, 'two') == 'Rect 10\nSquare 9'
-
-	// Back to one implementer: the object for it is still there.
-	os.write_file(main_file, one.replace('Square{3}', 'Square{4}')) or { panic(err) }
-	back := build(root, ['-cc', 'cc'], main_file, 'one')
-	assert !compiled_a_module(back), back
-	assert run_built(root, 'one') == 'Square 16'
-}
-
-// An installed module is read from its interface by every build after the first,
-// and the interface declares its functions without their code. The first program
-// here does not reach the function of the module that calls `recover()`; the
-// edited one does. Its `defer` has to stop the panic all the same, in an object
-// that was compiled for the first program.
-fn test_recover_in_a_cached_module_stops_a_panic_that_the_program_reaches_later() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_recover')
-	mut saved := pin_module_cache(os.join_path(root, 'cache'))
-	saved << save_env('VMODULES')
-	os.setenv('VMODULES', os.join_path(root, 'modules'), true)
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	os.mkdir_all(os.join_path(root, 'modules', 'guarded')) or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'modules', 'guarded'))!
 	os.write_file(os.join_path(root, 'modules', 'guarded', 'guarded.v'), 'module guarded
 
 pub fn checked(n int) int {
@@ -903,39 +848,66 @@ pub fn checked(n int) int {
 pub fn plain(n int) int {
 	return n + 1
 }
-') or {
-		panic(err)
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, 'import guarded
+')!
+	one := 'import shapes
+import guarded
+
+struct Square {
+	side int
+}
+
+fn (s Square) area() int {
+	return s.side * s.side
+}
 
 fn main() {
+	println(shapes.describe(Square{3}))
 	println(guarded.plain(1))
 }
-') or {
-		panic(err)
-	}
-	cold := build(root, ['-cc', 'cc'], main_file, 'first')
+'
+	two := one.replace('fn main() {', 'struct Rect {
+	w int
+	h int
+}
+
+fn (r Rect) area() int {
+	return r.w * r.h
+}
+
+fn main() {
+	println(shapes.describe(Rect{2, 5}))')
+	main_file := os.join_path(root, 'main.v')
+	flags := ['-cc', 'cc']
+	os.write_file(main_file, one)!
+	cold := build(root, flags, main_file, 'one')
 	assert compiled_a_module(cold), cold
-	assert run_built(root, 'first') == '2'
+	assert run_built(root, 'one') == 'Square 9\n2'
+	guarded_objects := module_objects(root).filter(os.file_name(it).starts_with('guarded_'))
+	assert guarded_objects.len > 0
 
-	os.write_file(main_file, 'import guarded
+	os.write_file(main_file, two)!
+	middle := build(root, flags, main_file, 'two')
+	assert !middle.contains('Caching module guarded'), middle
+	assert module_objects(root).filter(os.file_name(it).starts_with('guarded_')) == guarded_objects
+	assert run_built(root, 'two') == 'Rect 10\nSquare 9\n2'
 
-fn limited(n int) int {
+	// Restore the shape set and reach guarded.checked for the first time.
+	back := one.replace('Square{3}', 'Square{4}').replace('fn main() {', 'fn limited(n int) int {
 	return guarded.checked(n)
 }
 
-fn main() {
-	println(guarded.plain(1))
+fn main() {').replace('println(guarded.plain(1))', 'println(guarded.plain(1))
 	println(limited(5))
-	println("after")
-}
-') or {
-		panic(err)
-	}
-	warm := build(root, ['-cc', 'cc'], main_file, 'second')
-	assert_reused_modules(warm)
-	assert run_built(root, 'second') == '2\nrecovered: too big\n0\nafter'
+	println("after")')
+	os.write_file(main_file, back)!
+	warm := build(root, flags, main_file, 'restored')
+	assert !compiled_a_module(warm), warm
+	assert_no_module_cache_misses(warm)
+	// The local shapes module can be parsed again, but guarded uses its cached header.
+	assert parsed_source_files(warm) in [1, 2], warm
+	assert warm.split_into_lines().any(it.contains('.vh files:') && it.contains('guarded_')), warm
+	assert !warm.contains('/guarded/guarded.v'), warm
+	assert run_built(root, 'restored') == 'Square 16\n2\nrecovered: too big\n0\nafter'
 }
 
 fn test_cached_enum_strings_and_lifecycle_functions_survive_warm_rebuilds() {
