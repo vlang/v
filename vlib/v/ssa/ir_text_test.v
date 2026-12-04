@@ -131,36 +131,90 @@ fn test_ir_text_phi_result_value_round_trip() {
 	assert m2.values[pr].kind == .phi_result
 }
 
+fn assert_ir_text_rejected(src string, want string) {
+	_ = module_from_text(src) or {
+		assert err.msg().contains(want), 'got `${err.msg()}`, want `${want}`'
+		return
+	}
+	assert false, 'expected error containing `${want}`'
+}
+
 fn test_ir_text_rejects_bad_input() {
-	_ = module_from_text('') or {
-		assert err.msg().contains('empty')
-		return
-	}
-	assert false, 'expected error for empty input'
-	_ = module_from_text('vir 2\n') or {
-		assert err.msg().contains('version')
-		return
-	}
-	assert false, 'expected error for bad version'
-	_ = module_from_text('vir 1\nbogus line here\n') or {
-		assert err.msg().contains('cannot parse')
-		return
-	}
-	assert false, 'expected error for bogus line'
+	assert_ir_text_rejected('', 'empty')
+	assert_ir_text_rejected('vir 2\n', 'version')
+	assert_ir_text_rejected('vir 1\nbogus line here\n', 'cannot parse')
 	m := build_ir_text_sample()
 	good := module_to_text(m)!
-	bad_op := good.replace('= add ', '= plus ')
-	_ = module_from_text(bad_op) or {
-		assert err.msg().contains('unknown opcode')
-		return
-	}
-	assert false, 'expected error for unknown opcode'
-	bad_type := good.replace('%t1 = i32', '%t1 = i33x')
-	_ = module_from_text(bad_type) or {
-		assert err.msg().contains('bad type') || err.msg().contains('bad integer')
-		return
-	}
-	assert false, 'expected error for bad type'
+	assert_ir_text_rejected(good.replace('= add ', '= plus '), 'unknown opcode')
+	assert_ir_text_rejected(good.replace('%t1 = i32', '%t1 = i33x'), 'bad integer')
+	// A terminal escape leaves no closing quote: an error, not a panic.
+	assert_ir_text_rejected('vir 1\n"ab\\\n', 'unterminated')
+	assert_ir_text_rejected('"\\\n', 'unterminated')
+}
+
+fn test_ir_text_interleaved_block_ids_round_trip() {
+	// Block IDs are global: f0 may own @b0 and @b2 while f1 owns @b1. The
+	// printer groups blocks by function, so materialization must restore the
+	// global IDs independently of that order, then keep each layout.
+	mut m := Module.new()
+	i32_type := m.type_store.get_int(32)
+	zero := m.get_or_add_const(i32_type, '0')
+	f0 := m.new_function('f0', i32_type)
+	f1 := m.new_function('f1', i32_type)
+	e0 := m.add_block(f0, 'entry')
+	e1 := m.add_block(f1, 'entry')
+	t0 := m.add_block(f0, 'tail')
+	_ = m.add_instr(.ret, e0, i32_type, [zero])
+	_ = m.add_instr(.ret, e1, i32_type, [zero])
+	_ = m.add_instr(.ret, t0, i32_type, [zero])
+	text1 := module_to_text(m)!
+	mut m2 := module_from_text(text1)!
+	text2 := module_to_text(m2)!
+	assert text1 == text2
+	assert m2.funcs[f0].blocks == [e0, t0]
+	assert m2.funcs[f1].blocks == [e1]
+	assert m2.blocks[e0].parent == f0
+	assert m2.blocks[e1].parent == f1
+	assert m2.blocks[t0].parent == f0
+}
+
+fn test_ir_text_tuple_attributes_round_trip() {
+	// Unnamed aggregates print in tuple form but keep their attributes; the
+	// parser must accept them instead of failing on trailing tokens.
+	mut m := Module.new()
+	i32_type := m.type_store.get_int(32)
+	packed := m.type_store.register(Type{
+		kind:      .struct_t
+		fields:    [i32_type]
+		is_packed: true
+	})
+	text1 := module_to_text(m)!
+	assert text1.contains('packed')
+	mut m2 := module_from_text(text1)!
+	text2 := module_to_text(m2)!
+	assert text1 == text2
+	assert m2.type_store.types[int(packed)].is_packed
+}
+
+fn test_ir_text_c_struct_unknown_offset_round_trip() {
+	// A C layout probe records -1 for a field it did not find; the printer
+	// emits that sentinel verbatim and the parser must accept it.
+	mut m := Module.new()
+	i32_type := m.type_store.get_int(32)
+	cs := m.type_store.register(Type{
+		kind:          .struct_t
+		fields:        [i32_type, i32_type]
+		field_names:   ['x', 'missing']
+		is_c_struct:   true
+		size:          8
+		field_offsets: [0, -1]
+	})
+	text1 := module_to_text(m)!
+	assert text1.contains('offsets [0,-1]')
+	mut m2 := module_from_text(text1)!
+	text2 := module_to_text(m2)!
+	assert text1 == text2
+	assert m2.type_store.types[int(cs)].field_offsets == [0, -1]
 }
 
 fn test_ir_text_global_load_store_round_trip() {

@@ -852,7 +852,7 @@ pub fn module_from_text(src string) !&Module {
 	if lines.len == 0 {
 		return error('ssa: empty text module')
 	}
-	head := tokenize_text_line(lines[0].trim_space())
+	head := tokenize_text_line(lines[0].trim_space())!
 	if head.len != 2 || head[0] != 'vir' {
 		return error('ssa: expected `vir <version>` header')
 	}
@@ -868,7 +868,7 @@ pub fn module_from_text(src string) !&Module {
 		if line == '' || line.starts_with(';') {
 			continue
 		}
-		toks := tokenize_text_line(line)
+		toks := tokenize_text_line(line)!
 		if toks.len == 0 {
 			continue
 		}
@@ -936,7 +936,9 @@ pub fn module_from_text(src string) !&Module {
 
 // tokenize_text_line splits a line into tokens. Quoted strings stay intact,
 // `,` is a separator, and `: = ( ) { } [ ]` plus `->` are own tokens.
-fn tokenize_text_line(s string) []string {
+// An unterminated quoted string, including one whose last byte is an
+// escape backslash, is an error rather than an out-of-bounds slice.
+fn tokenize_text_line(s string) ![]string {
 	mut toks := []string{}
 	mut i := 0
 	for i < s.len {
@@ -957,9 +959,11 @@ fn tokenize_text_line(s string) []string {
 				}
 				j++
 			}
-			end := if j < s.len { j + 1 } else { j }
-			toks << s[i..end]
-			i = end
+			if j >= s.len {
+				return error('ssa: unterminated string')
+			}
+			toks << s[i..j + 1]
+			i = j + 1
 			continue
 		}
 		if c == `:` || c == `=` || c == `{` || c == `}` || c == `(` || c == `)`
@@ -1209,7 +1213,17 @@ fn (mut p TypeTokens) parse_type() !Type {
 			p.expect('{')!
 			fields := p.parse_id_list()!
 			p.expect('}')!
-			return Type{ kind: .struct_t, fields: fields }
+			is_union, is_packed, is_c_struct, struct_align, struct_csize, struct_offsets := p.parse_aggregate_flags()!
+			return Type{
+				kind:          .struct_t
+				fields:        fields
+				is_union:      is_union
+				is_packed:     is_packed
+				is_c_struct:   is_c_struct
+				alignment:     struct_align
+				size:          struct_csize
+				field_offsets: struct_offsets
+			}
 		}
 		'struct' {
 			p.expect('{')!
@@ -1226,46 +1240,7 @@ fn (mut p TypeTokens) parse_type() !Type {
 				names << name
 			}
 			p.expect('}')!
-			mut is_union := false
-			mut is_packed := false
-			mut is_c_struct := false
-			mut struct_align := 0
-			mut struct_csize := 0
-			mut struct_offsets := []int{}
-			for p.pos < p.toks.len {
-				flag := p.next()!
-				match flag {
-					'union' {
-						is_union = true
-					}
-					'packed' {
-						is_packed = true
-					}
-					'c_struct' {
-						is_c_struct = true
-					}
-					'align' {
-						struct_align = parse_digits(p.next()!)!
-					}
-					'csize' {
-						struct_csize = parse_digits(p.next()!)!
-					}
-					'offsets' {
-						p.expect('[')!
-						for {
-							nxt := p.peek()!
-							if nxt == ']' {
-								break
-							}
-							struct_offsets << parse_digits(p.next()!)!
-						}
-						p.expect(']')!
-					}
-					else {
-						return error('ssa: bad struct flag `${flag}`')
-					}
-				}
-			}
+			is_union, is_packed, is_c_struct, struct_align, struct_csize, struct_offsets := p.parse_aggregate_flags()!
 			return Type{
 				kind:          .struct_t
 				fields:        fields
@@ -1301,6 +1276,54 @@ fn (mut p TypeTokens) parse_type() !Type {
 			return error('ssa: bad type `${first}`')
 		}
 	}
+}
+
+// parse_aggregate_flags parses the attribute list shared by the `struct`
+// and `tuple` type forms: `union`, `packed`, `c_struct`, `align`,
+// `csize`, and `offsets`. Offsets are signed: a C layout probe records -1
+// for a field it did not find, and the printer emits that sentinel verbatim.
+fn (mut p TypeTokens) parse_aggregate_flags() !(bool, bool, bool, int, int, []int) {
+	mut is_union := false
+	mut is_packed := false
+	mut is_c_struct := false
+	mut struct_align := 0
+	mut struct_csize := 0
+	mut struct_offsets := []int{}
+	for p.pos < p.toks.len {
+		flag := p.next()!
+		match flag {
+			'union' {
+				is_union = true
+			}
+			'packed' {
+				is_packed = true
+			}
+			'c_struct' {
+				is_c_struct = true
+			}
+			'align' {
+				struct_align = parse_digits(p.next()!)!
+			}
+			'csize' {
+				struct_csize = parse_digits(p.next()!)!
+			}
+			'offsets' {
+				p.expect('[')!
+				for {
+					nxt := p.peek()!
+					if nxt == ']' {
+						break
+					}
+					struct_offsets << int(parse_i64(p.next()!)!)
+				}
+				p.expect(']')!
+			}
+			else {
+				return error('ssa: bad struct flag `${flag}`')
+			}
+		}
+	}
+	return is_union, is_packed, is_c_struct, struct_align, struct_csize, struct_offsets
 }
 
 // peek returns the next token of a type specification without consuming it.
@@ -1802,17 +1825,44 @@ fn materialize_text_module(tm TextModule) !&Module {
 			m.func_add_param(fid, p.val_id)
 		}
 	}
+	// Blocks carry global IDs that need not follow function layout: an inlined
+	// or rearranged module can hold f0's blocks [0, 2] with f1's block [1]
+	// between them. Materialize in global ID order so add_block assigns the
+	// printed IDs, then restore each function's layout.
+	mut block_funcs := map[BlockID]int{}
+	mut block_names := map[BlockID]string{}
+	mut max_block_id := BlockID(-1)
 	for fi, f in tm.funcs {
 		for b in f.blocks {
-			bid := m.add_block(fi, b.name)
-			if int(bid) != int(b.id) {
-				return error('ssa: blocks out of order')
+			if b.id in block_funcs {
+				return error('ssa: duplicate block id @b${int(b.id)}')
+			}
+			block_funcs[b.id] = fi
+			block_names[b.id] = b.name
+			if int(b.id) > int(max_block_id) {
+				max_block_id = b.id
 			}
 		}
+	}
+	for id in 0 .. int(max_block_id) + 1 {
+		bid := BlockID(id)
+		fi := block_funcs[bid] or { return error('ssa: missing block id @b${id}') }
+		new_id := m.add_block(fi, block_names[bid])
+		if new_id != bid {
+			return error('ssa: blocks out of order')
+		}
+	}
+	for fi, f in tm.funcs {
+		mut func := m.funcs[fi]
+		func.blocks = []BlockID{cap: f.blocks.len}
+		for b in f.blocks {
+			func.blocks << b.id
+		}
+		m.funcs[fi] = func
 		if f.prototype {
-			mut func := m.funcs[fi]
-			func.is_prototype = true
-			m.funcs[fi] = func
+			mut proto := m.funcs[fi]
+			proto.is_prototype = true
+			m.funcs[fi] = proto
 		}
 	}
 	for f in tm.funcs {
