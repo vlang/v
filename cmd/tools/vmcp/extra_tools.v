@@ -342,8 +342,11 @@ fn affected_changed_files(ws &Workspace, base string) []string {
 	// `status --porcelain` covers staged, unstaged and untracked files at once,
 	// which is what `diff --name-only` misses. A non-default base still goes
 	// through `diff`, which only sees tracked files.
+	// `--untracked-files=all` lists every untracked file: without it Git
+	// collapses a new directory to a single `?? fresh/` entry, which the
+	// file filter below would discard.
 	res := if base == 'HEAD' {
-		os.exec(['git', '-C', ws.project_root, 'status', '--porcelain'])
+		os.exec(['git', '-C', ws.project_root, 'status', '--porcelain', '--untracked-files=all'])
 	} else {
 		os.exec(['git', '-C', ws.project_root, 'diff', '--name-only', base])
 	}
@@ -357,8 +360,32 @@ fn affected_changed_files(ws &Workspace, base string) []string {
 			continue
 		}
 		full := os.join_path_single(ws.project_root, p)
-		if os.is_file(full) && (full.ends_with('.v') || full.ends_with('.vsh')) {
-			out << os.real_path(full)
+		if os.is_file(full) {
+			if full.ends_with('.v') || full.ends_with('.vsh') {
+				out << os.real_path(full)
+			}
+			continue
+		}
+		if os.is_dir(full) {
+			// A collapsed untracked directory (or a renamed directory):
+			// expand it so new modules contribute their files.
+			for f in ws.v_files(full) {
+				out << os.real_path(f)
+			}
+			continue
+		}
+		// A deleted tracked source no longer exists on disk, but its module
+		// still matters: keep its would-be path so same-module tests (found
+		// through the directory) and importers are still reported. Only
+		// V sources are kept.
+		if p.ends_with('.v') || p.ends_with('.vsh') {
+			dir := os.dir(full)
+			canon := if os.is_dir(dir) {
+				os.join_path_single(os.real_path(dir), os.base(full))
+			} else {
+				full
+			}
+			out << canon
 		}
 	}
 	return out
@@ -374,7 +401,56 @@ fn changed_path_from_status(line string) string {
 	if p.contains(' -> ') {
 		p = p.all_after(' -> ').trim_space()
 	}
-	return p.trim('"')
+	return unquote_git_path(p)
+}
+
+// unquote_git_path removes the C-style quoting Git uses for paths with
+// spaces or non-ASCII bytes (e.g. `"fresh file.v"`, `"a\"b.v"`).
+// Plain paths are returned unchanged.
+fn unquote_git_path(p string) string {
+	q := p.trim_space()
+	if q.len < 2 || !q.starts_with('"') || !q.ends_with('"') {
+		return q
+	}
+	inner := q[1..q.len - 1]
+	mut out := []u8{}
+	mut i := 0
+	for i < inner.len {
+		c := inner[i]
+		if c == `\\` && i + 1 < inner.len {
+			n := inner[i + 1]
+			if n == `n` {
+				out << `\n`
+				i += 2
+				continue
+			}
+			if n == `t` {
+				out << `\t`
+				i += 2
+				continue
+			}
+			if n >= `0` && n <= `7` {
+				mut val := 0
+				mut j := i + 1
+				mut cnt := 0
+				for j < inner.len && cnt < 3 && inner[j] >= `0` && inner[j] <= `7` {
+					val = val * 8 + int(inner[j] - `0`)
+					j++
+					cnt++
+				}
+				out << u8(val)
+				i = j
+				continue
+			}
+			// `\"`, `\\` and any other escaped byte: keep the byte itself.
+			out << n
+			i += 2
+			continue
+		}
+		out << c
+		i++
+	}
+	return out.bytestr()
 }
 
 // import_graph maps a file to the project files it imports (by module dir match).
