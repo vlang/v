@@ -517,9 +517,9 @@ starts once the compiler is installed and the cache restore finishes. APT waits 
 preparation before installing packages. The test commands then select their files with the
 installed dependencies available.
 The compiler test shards use three workers each and the example shards use four.
-The example shards alternate ordinary targets from the normal build list. The first shard builds
-the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra
-ordinary build for each hot-reload example.
+The example shards share the ordinary build list by estimated compile cost. The planner
+assigns four expensive Veb examples first. It assigns each remaining target to the shard with
+less estimated work. Shard zero accounts for both the ordinary and live hot-reload builds.
 Each example shard prefers its own native C object cache and can fall back to the other shard's
 cache for the same toolchain. Library and example shards discard incomplete native object
 restores and compile the objects they need. V checks the current inputs before using a restored

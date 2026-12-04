@@ -8,16 +8,32 @@ import subprocess
 import tempfile
 
 
+# Relative build costs for the Veb examples that compile the HTTP/TLS stack.
+EXAMPLE_BUILD_WEIGHTS = {
+    "js_dom_cube/main.v": 16,
+    "js_dom_draw/main.v": 16,
+    "wasm/change_color_by_id/serve_folder.v": 14,
+    "wasm/mandelbrot/serve_folder.v": 13,
+}
+
+
 def example_filters(targets, hot_reload_prefix):
     """Return two VTEST_ONLY filters if they select disjoint sets of targets."""
     hot_reload = {path for path in targets if path.startswith(hot_reload_prefix)}
-    ordinary = sorted(set(targets) - hot_reload)
-    first, second = ordinary[::2], ordinary[1::2]
-    # Each hot-reload target builds twice on shard zero. Move one ordinary
-    # target per live target to balance the planned build counts.
-    keep = max(0, len(first) - len(hot_reload))
-    second.extend(first[keep:])
-    first = first[:keep]
+    example_root = str(Path(hot_reload_prefix).parent) + os.sep
+    weights = {
+        path: EXAMPLE_BUILD_WEIGHTS.get(path.removeprefix(example_root), 1)
+        for path in targets
+    }
+    ordinary = sorted(set(targets) - hot_reload, key=lambda path: (-weights[path], path))
+    shards = [[], []]
+    # Start shard zero with the cost of both passes through the hot-reload examples.
+    loads = [2 * sum(weights[path] for path in hot_reload), 0]
+    for path in ordinary:
+        shard = 0 if loads[0] <= loads[1] else 1
+        shards[shard].append(path)
+        loads[shard] += weights[path]
+    first, second = shards
     filters = [[hot_reload_prefix, *first], second]
     expected = [hot_reload | set(first), set(second)]
     # VTEST_ONLY uses comma-separated substrings. A project directory can

@@ -1627,14 +1627,25 @@ def check_msan_example_filters():
     ordinary = [f"/repo/examples/{name}" for name in ("app", "client.v", "viewer")]
     targets = [*ordinary, hot_reload + "reload.v"]
     filters = example_filters(targets, hot_reload)
-    require(filters == [",".join([hot_reload, ordinary[0]]), ",".join(ordinary[1:])],
-            "offset the extra hot-reload pass by moving an ordinary build to the second shard")
+    require(filters == [",".join([hot_reload, ordinary[2]]), ",".join(ordinary[:2])],
+            "charge both passes through the hot-reload examples before assigning ordinary builds")
     require(example_filters(list(reversed(targets)), hot_reload) == filters,
             "the example split must be independent of discovery order")
     require(example_filters(ordinary, hot_reload) == [",".join([hot_reload, *ordinary[::2]]), ordinary[1]],
             "keep the alternating assignment when there are no live builds")
     require(example_filters([ordinary[0], hot_reload + "reload.v", hot_reload + "extra.v"], hot_reload)
             == [hot_reload, ordinary[0]], "keep every live build when ordinary targets run out")
+    heavy = [f"/repo/examples/{path}" for path in (
+        "js_dom_cube/main.v", "js_dom_draw/main.v",
+        "wasm/change_color_by_id/serve_folder.v", "wasm/mandelbrot/serve_folder.v",
+    )]
+    weighted = example_filters(targets + heavy, hot_reload)
+    require(weighted is not None, "the weighted example split must retain every target")
+    selections = [set(shard.split(",")) for shard in weighted]
+    require([len(shard.intersection(heavy)) for shard in selections] == [2, 2]
+            and (selections[0] | selections[1]).issuperset(heavy)
+            and not selections[0].intersection(selections[1]),
+            "distribute the four expensive Veb builds across both shards")
     require(example_filters([ordinary[0], ordinary[0] + "_demo.v"], hot_reload) is None,
             "a project path must not also select an example from the other shard")
     require(example_filters([ordinary[0] + ",demo.v"], hot_reload) is None,
