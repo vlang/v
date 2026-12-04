@@ -97,7 +97,6 @@ fn test_closures_with_n_args() {
 			// a pointer to the entire closure context as their last argument anyways
 			v_code.writeln("
 fn test_big_closure_${typ}_${i}() {
-	println('test_big_closure_${typ}_${i}')
 	mut local := 123
 	mut local_2 := 234
 	mut z := ${init_val}
@@ -135,7 +134,6 @@ fn test_big_closure_${typ}_${i}() {
 		// a pointer to the entire closure context as their last argument anyways
 		v_code.writeln("
 fn test_big_closure_string_${i}() {
-	println('test_big_closure_string_${i}')
 	mut local := 123
 	mut local_2 := 234
 	mut z := ${init_val}
@@ -174,7 +172,6 @@ fn test_big_closure_string_${i}() {
 			// a pointer to the entire closure context as their last argument anyways
 			v_code.writeln("
 fn test_closure_return_${styp}_${i}() ! {
-	println('test_closure_return_${styp}_${i}')
 	mut local := 123
 	mut local_2 := 234
 	mut z := 1234
@@ -197,11 +194,7 @@ fn test_closure_return_${styp}_${i}() ! {
 	full_path_to_target := os.join_path(work_dir, 'closure_return_test.v')
 	os.write_file(full_path_to_target, code)!
 	vexe := os.getenv('VEXE')
-	cmd := '${os.quoted_path(vexe)} -keepc -cg -showcc ${full_path_to_target}'
-	res := cmdexec.run_in_merged(vexe, ['-keepc', '-cg', '-showcc', full_path_to_target], work_dir)
-	if res.exit_code != 0 {
-		eprintln(res.output)
-		eprintln('> failed exit code: ${res.exit_code} | cmd:\n${cmd}')
-		assert false
-	}
+	cmd := '${os.quoted_path(vexe)} -showcc ${os.quoted_path(full_path_to_target)}'
+	res := cmdexec.run_in_merged(vexe, ['-showcc', full_path_to_target], work_dir)
+	assert res.exit_code == 0, '${cmd}\n${res.output}'
 }
