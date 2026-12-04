@@ -46,6 +46,7 @@ fn (tc &TypeChecker) new_check_tail_prepared() &CheckTailPrepared {
 // current: the checker points to the header until the next check, long after
 // the caller has released that arena. It returns nil when the arena cannot be
 // left, and the scans after the check then work as they do without a pool.
+@[unsafe]
 fn (tc &TypeChecker) new_check_tail_prepared_outside(scope voidptr) &CheckTailPrepared {
 	$if prealloc {
 		if scope != unsafe { nil } {
@@ -180,6 +181,7 @@ fn (tc &TypeChecker) mark_calls_outside_check_items(items []CheckWorkItem, mut t
 
 // prepared_result_calls returns what the check prepared for the scan for
 // unhandled Results, when it did for the AST as it is now, or nil.
+@[unsafe]
 fn (tc &TypeChecker) prepared_result_calls() &CheckTailPrepared {
 	tail := tc.check_tail
 	if isnil(tail) || !tail.result_calls_ready || tail.nodes_len != tc.a.nodes.len
