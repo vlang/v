@@ -23,13 +23,6 @@ fn test_refresh_records_entry_only_for_project_interface_scopes() {
 	assert v3_cache_refresh_needs_entry(standard.replace('io.Writer=os.File', 'io.Writer=os.File,local.Sink'), &state, vroot)
 }
 
-fn v3_driver_test_executable() string {
-	if os.base(@VEXE) in ['v1_fallback', 'v1_fallback.exe'] {
-		return os.join_path(os.dir(@VEXE), 'v' + $if windows { '.exe' } $else { '' })
-	}
-	return @VEXE
-}
-
 fn test_input_is_cmd_v_accepts_relative_entry_file() {
 	assert input_is_cmd_v('cmd/v')
 	assert input_is_cmd_v('cmd/v/v.v')
@@ -85,11 +78,10 @@ fn test_clang_lifetime_workaround_reaches_native_builds_and_c_projects() {
 	for version in ['14.0.6', '19.1.7'] {
 		os.write_file(wrapper, '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "clang version ${version}"\n  exit 0\nfi\nexec ${os.quoted_path(clang)} "$@"\n')!
 		os.chmod(wrapper, 0o700)!
-		args := ['-new-compiler', '-nocache', '-gc', 'none', '-cc', wrapper, '-cflags', '-O2',
-			'-showcc']
+		args := ['-nocache', '-gc', 'none', '-cc', wrapper, '-cflags', '-O2', '-showcc']
 		mut build_args := args.clone()
 		build_args << ['-o', program, source]
-		built := cmdexec.run_in(v3_driver_test_executable(), build_args, root)
+		built := cmdexec.run_in(@VEXE, build_args, root)
 		assert built.exit_code == 0, built.output
 		assert built.output.contains('-disable-lifetime-markers') == (version == '14.0.6'), built.output
 		run := cmdexec.run(program, [])
@@ -103,7 +95,7 @@ fn test_clang_lifetime_workaround_reaches_native_builds_and_c_projects() {
 			os.join_path(root, 'program.c'),
 			source,
 		]
-		exported := cmdexec.run_in(v3_driver_test_executable(), export_args, root)
+		exported := cmdexec.run_in(@VEXE, export_args, root)
 		assert exported.exit_code == 0, exported.output
 		makefile := os.read_file(os.join_path(project, 'Makefile'))!
 		assert makefile.contains('-disable-lifetime-markers') == (version == '14.0.6'), makefile
@@ -190,7 +182,7 @@ fn test_module_cache_refresh_reads_only_project_flags_in_refresh_children() ! {
 }
 
 fn test_cached_tcc_main_command_refuses_production_mode() ! {
-	compiler := v3_driver_test_executable()
+	compiler := @VEXE
 	if !os.is_executable(os.join_path(os.dir(compiler), 'thirdparty', 'tcc', 'tcc.exe')) { return }
 	root := os.join_path(os.vtmp_dir(), 'vup_tcc_optimization_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -223,7 +215,10 @@ fn test_cached_tcc_main_command_refuses_production_mode() ! {
 			&& it.contains('src.c') && it.contains('tcc'))
 		assert commands.len == 1, result.output
 		command := cmdexec.split_args(commands[0].trim_space()[2..])!
-		assert command.any(it.contains('v3_module_cache_') && it.ends_with('.o')), commands[0]
+		// TinyCC builds use the module cache only on macOS and Linux hosts.
+		$if macos || linux {
+			assert command.any(it.contains('v3_module_cache_') && it.ends_with('.o')), commands[0]
+		}
 		assert ('-O3' in command) == ('-prod' in mode && '-no-prod-options' !in mode), commands[0]
 		assert '-flto' !in command, commands[0]
 	}
@@ -400,8 +395,8 @@ fn test_v3_no_std_command_keeps_the_user_standard_only() {
 			os.setenv('VFLAGS', value, true)
 		}
 	}
-	build := cmdexec.run(v3_driver_test_executable(), ['-new-compiler', '-nocache', '-cc', 'c++',
-		'-no-std', '-cflags', '-std=c++11', '-dump-c-flags', '-', '-o', output, source])
+	build := cmdexec.run(@VEXE, ['-nocache', '-cc', 'c++', '-no-std', '-cflags', '-std=c++11',
+		'-dump-c-flags', '-', '-o', output, source])
 	assert build.exit_code == 0, build.output
 	assert '-std=c++11' in build.output.split_into_lines(), build.output
 	assert !build.output.contains('-std=gnu11'), build.output
@@ -425,8 +420,8 @@ fn test_v3_tcc_linux_output_declares_backtrace() {
 			os.setenv('VFLAGS', value, true)
 		}
 	}
-	build := cmdexec.run(v3_driver_test_executable(), ['-new-compiler', '-nocache', '-cc', 'tcc',
-		'-os', 'linux', '-arch', 'amd64', '-o', output, source])
+	build := cmdexec.run(@VEXE, ['-nocache', '-cc', 'tcc', '-os', 'linux', '-arch', 'amd64', '-o',
+		output, source])
 	assert build.exit_code == 0, build.output
 	c_source := os.read_file(output)!
 	assert c_source.contains('tcc_backtrace(char* fmt);')
@@ -480,8 +475,8 @@ fn test_macos_linux_cross_compile_selects_postgres_sysroot_headers() {
 	}
 	// C output exercises conditional headers without requiring a cross toolchain or libpq.
 	for target_os in ['macos', 'linux'] {
-		build := cmdexec.run(v3_driver_test_executable(), ['-new-compiler', '-nocache', '-cc',
-			'clang', '-os', target_os, '-o', output, source])
+		build := cmdexec.run(@VEXE, ['-nocache', '-cc', 'clang', '-os', target_os, '-o', output,
+			source])
 		assert build.exit_code == 0, build.output
 		c_source := os.read_file(output)!
 		assert c_source.contains('#include <libpq/libpq-fe.h>') == (target_os == 'linux')
@@ -1378,9 +1373,21 @@ fn test_v3_bundled_tcc_native_object_build_is_cwd_independent() {
 	output := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
 	os.write_file(c_source, '#include <stddef.h>\nsize_t v3_tcc_native_object_probe(void) { return sizeof(size_t); }\n')!
 	os.write_file(v_source, '#flag ${c_object}\n\nfn C.v3_tcc_native_object_probe() uint\n\nfn main() {\n\tassert C.v3_tcc_native_object_probe() > 0\n}\n')!
-	build := cmdexec.run_in(v3_driver_test_executable(), ['-new-compiler', '-nocache',
-		'-no-retry-compilation', '-cc', 'tcc', '-o', output, v_source], root)
+	build := cmdexec.run_in(@VEXE, ['-nocache', '-no-retry-compilation', '-cc', 'tcc', '-o', output,
+		v_source], root)
 	assert build.exit_code == 0, build.output
+}
+
+// platform_cc_compiles_cpp reports whether the platform `cc` can compile C++, which the
+// driver uses for native C++ sources. gcc runs a separately installed C++ front end
+// (cc1plus), which an image may lack.
+fn platform_cc_compiles_cpp(root string) bool {
+	cc := os.find_abs_path_of_executable('cc') or { return false }
+	probe := os.join_path(root, 'cpp_probe.cpp')
+	os.write_file(probe, '#include <string>\nint probe_size() { return int(std::string("v").size()); }\n') or {
+		return false
+	}
+	return cmdexec.run(cc, ['-fsyntax-only', probe]).exit_code == 0
 }
 
 fn test_v3_implicit_tcc_cpp_native_object_uses_platform_headers() {
@@ -1398,6 +1405,9 @@ fn test_v3_implicit_tcc_cpp_native_object_uses_platform_headers() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	if !platform_cc_compiles_cpp(root) {
+		return
+	}
 	cpp_source := os.join_path(root, 'native.cpp')
 	cpp_object := os.join_path(root, 'native.o')
 	v_source := os.join_path(root, 'main.v')
@@ -1411,8 +1421,7 @@ fn test_v3_implicit_tcc_cpp_native_object_uses_platform_headers() {
 			os.setenv('VFLAGS', value, true)
 		}
 	}
-	no_retry := cmdexec.run_in(v3_driver_test_executable(), ['-new-compiler', '-nocache',
-		'-no-retry-compilation', '-o', output, v_source], root)
+	no_retry := cmdexec.run_in(@VEXE, ['-nocache', '-no-retry-compilation', '-o', output, v_source], root)
 	assert !no_retry.output.contains('failed to build C object'), no_retry.output
 	if no_retry.exit_code != 0 {
 		// TinyCC may not find the platform C++ runtime or its GCC support libraries
@@ -1425,8 +1434,7 @@ fn test_v3_implicit_tcc_cpp_native_object_uses_platform_headers() {
 		assert !no_retry.output.contains('regenerating it with'), no_retry.output
 	}
 	// The normal implicit-TinyCC policy must still compile and run the native helper.
-	build := cmdexec.run_in(v3_driver_test_executable(), ['-new-compiler', '-nocache', '-o', output,
-		v_source], root)
+	build := cmdexec.run_in(@VEXE, ['-nocache', '-o', output, v_source], root)
 	assert !build.output.contains('failed to build C object'), build.output
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run_in(output, [], root)
@@ -1539,6 +1547,58 @@ fn test_v3_freestanding_flag_plan_links_no_host_libraries() {
 		assert ('-ffunction-sections' in plan.before_inputs) == !is_tcc
 		assert ('-fdata-sections' in plan.before_inputs) == !is_tcc
 		assert ('-Wl,--gc-sections' in plan.after_inputs) == !is_tcc
+	}
+}
+
+fn test_v3_macos_freestanding_flag_plan_uses_raw_static_entry() {
+	for production in [false, true] {
+		plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+			is_prod:         production
+			is_c_debug:      true
+			is_freestanding: true
+			target_os:       'macos'
+			target_arch:     'amd64'
+			c_compiler:      'clang'
+		})
+		assert '-ffreestanding' in plan.before_inputs
+		assert '-fno-stack-protector' in plan.before_inputs
+		assert '-flto' !in plan.before_inputs
+		assert '-Wl,-export_dynamic' !in plan.before_inputs
+		assert '-Wl,-stack_size,0x4000000' !in plan.before_inputs
+		for required in ['-static', '-nostdlib', '-Wl,-e,_start', '-Wl,-no_pie', '-Wl,-dead_strip'] {
+			assert required in plan.after_inputs, required
+		}
+		for hosted in ['-lSystem', '-lm', '-lpthread'] {
+			assert hosted !in plan.after_inputs, hosted
+		}
+	}
+}
+
+fn test_v3_hosted_macos_retains_stack_size_override() {
+	for arch in ['amd64', 'arm64'] {
+		plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+			target_os:   'macos'
+			target_arch: arch
+			c_compiler:  'clang'
+		})
+		assert '-Wl,-stack_size,0x4000000' in plan.before_inputs, arch
+	}
+}
+
+fn test_v3_macos_arm64_freestanding_retains_libsystem() {
+	plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:         true
+		is_c_debug:      true
+		is_freestanding: true
+		target_os:       'macos'
+		target_arch:     'arm64'
+		c_compiler:      'clang'
+	})
+	assert '-lSystem' in plan.after_inputs
+	assert '-Wl,-export_dynamic' in plan.before_inputs
+	assert '-Wl,-stack_size,0x4000000' in plan.before_inputs
+	for raw in ['-static', '-nostdlib', '-Wl,-e,_start', '-Wl,-no_pie', '-Wl,-dead_strip'] {
+		assert raw !in plan.after_inputs, raw
 	}
 }
 
@@ -1681,10 +1741,8 @@ fn test_v3_windows_prod_build_uses_the_platform_compiler_in_one_build() {
 	// with the legacy compiler, report success, and file a bug report.
 	mut saved := map[string]string{}
 	for name, value in {
-		'VFLAGS':                        ''
-		'V_MACOS_V3_NO_FALLBACK':        '1'
-		'V_C_ERROR_BUG_REPORT_DISABLED': '1'
-		'V3_TEST_ISOLATE_CACHE':         '1'
+		'VFLAGS':                ''
+		'V3_TEST_ISOLATE_CACHE': '1'
 	} {
 		if old := os.getenv_opt(name) {
 			saved[name] = old
@@ -1696,8 +1754,7 @@ fn test_v3_windows_prod_build_uses_the_platform_compiler_in_one_build() {
 		}
 	}
 	defer {
-		for name in ['VFLAGS', 'V_MACOS_V3_NO_FALLBACK', 'V_C_ERROR_BUG_REPORT_DISABLED',
-			'V3_TEST_ISOLATE_CACHE'] {
+		for name in ['VFLAGS', 'V3_TEST_ISOLATE_CACHE'] {
 			if old := saved[name] {
 				os.setenv(name, old, true)
 			} else {
@@ -1709,10 +1766,9 @@ fn test_v3_windows_prod_build_uses_the_platform_compiler_in_one_build() {
 	// executable of the bare `cc`, so the first build is monolithic unless it is.
 	for cache_args in [[]string{}, ['-nocache']] {
 		os.rm(output) or {}
-		mut args := ['-new-compiler']
-		args << cache_args
+		mut args := cache_args.clone()
 		args << ['-prod', '-showcc', '-o', output, source]
-		build := cmdexec.run(v3_driver_test_executable(), args)
+		build := cmdexec.run(@VEXE, args)
 		assert build.exit_code == 0, build.output
 		normalized_output := build.output.replace('\\', '/')
 		// -prod needs optimizations TCC cannot do: MSVC, Clang or GCC builds it ...
@@ -1744,16 +1800,20 @@ fn test_v3_windows_auto_gui_build_uses_windows_subsystem() {
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'main.exe')
 	os.write_file(source, '#flag windows -lgdi32\n\nfn main() {}\n')!
-	build := cmdexec.run(v3_driver_test_executable(), ['-new-compiler', '-nocache', '-showcc',
-		'-o', output, source])
+	build := cmdexec.run(@VEXE, ['-nocache', '-showcc', '-o', output, source])
 	assert build.exit_code == 0, build.output
-	assert build.output.contains('-mwindows'), build.output
+	// `-cc msvc` (as VFLAGS in the MSVC CI jobs) passes `-mwindows` to the linker as
+	// `/SUBSYSTEM:WINDOWS`.
+	assert build.output.contains('-mwindows') || build.output.contains('/SUBSYSTEM:WINDOWS'), build.output
 }
 
 fn test_add_v3_tcc_compat_defines() {
 	mut macos_arm64 := []string{}
 	add_v3_tcc_compat_defines(mut macos_arm64, 'macos', 'arm64', false, true)
-	assert macos_arm64 == ['no_backtrace']
+	// macOS builtin walks the stack with libSystem's backtrace(), not TCC's runtime.
+	assert macos_arm64.len == 0
+	add_v3_tcc_compat_defines(mut macos_arm64, 'macos', 'arm64', true, true)
+	assert macos_arm64.len == 0
 
 	mut shared_defines := ['custom']
 	add_v3_tcc_compat_defines(mut shared_defines, 'linux', 'amd64', true, true)
@@ -1848,8 +1908,8 @@ fn test_v3_fastc_rejects_windows_gui_subsystem() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn main() {}\n')!
-	build := cmdexec.run(v3_driver_test_executable(), ['-new-compiler', '-nocache', '-b', 'fastc',
-		'-os', 'windows', '-subsystem', 'windows', source])
+	build := cmdexec.run(@VEXE, ['-nocache', '-b', 'fastc', '-os', 'windows', '-subsystem', 'windows',
+		source])
 	assert build.exit_code != 0, build.output
 	assert build.output.contains('the V3 fastc backend does not support `-subsystem windows`'), build.output
 }
@@ -1872,7 +1932,14 @@ fn test_add_c_language_runtime_link_flags() {
 }
 
 fn test_v3_cache_failure_artifacts_needs_a_cached_path_and_a_whole_file_failure() {
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	previous_vtmp := os.vtmp_dir()
+	root := os.join_path(previous_vtmp, 'v3_test_failed_cache_artifact_${os.getpid()}')
+	os.setenv('VTMP', root, true)
+	defer {
+		os.setenv('VTMP', previous_vtmp, true)
+		os.rmdir_all(root) or {}
+	}
+	cache_dir := os.join_path(root, 'v3_thirdparty_objs')
 	os.mkdir_all(cache_dir)!
 	object := os.join_path(cache_dir, 'atomic_deadbeef_cafe.o')
 	rejected := 'tcc: error: ${object}: unrecognized file type'
@@ -2152,7 +2219,14 @@ fn test_v3_cache_artifact_detection_includes_isolated_test_modules() {
 }
 
 fn test_v3_discard_cache_artifacts_drops_sidecars_and_link_plans() {
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	previous_vtmp := os.vtmp_dir()
+	root := os.join_path(previous_vtmp, 'v3_test_discarded_cache_artifact_${os.getpid()}')
+	os.setenv('VTMP', root, true)
+	defer {
+		os.setenv('VTMP', previous_vtmp, true)
+		os.rmdir_all(root) or {}
+	}
+	cache_dir := os.join_path(root, 'v3_thirdparty_objs')
 	os.mkdir_all(cache_dir)!
 	token := 'v3_discard_test_${os.getpid()}'
 	object := os.join_path(cache_dir, '${token}.o')
@@ -2208,6 +2282,19 @@ fn test_tcc_atomic_object_key_separates_compilers_targets_and_args() {
 		...target
 		arch: 'amd64'
 	})
+}
+
+fn test_tcc_atomic_s_arg_links_atomic_s_on_termux_arm64() {
+	// cleanc.v declares _V_atomic_thread_fence for every tcc aarch64 build, so
+	// the driver must link atomic.S there too, not only for the linux target.
+	prefs := &pref.Preferences{
+		vroot:  '/vroot'
+		target: pref.Target{
+			os:   'termux'
+			arch: 'arm64'
+		}
+	}
+	assert tcc_atomic_s_arg(prefs).ends_with(os.join_path('thirdparty', 'stdatomic', 'nix', 'atomic.S'))
 }
 
 fn test_tcc_compiler_identity_tracks_rebuilds() {
@@ -2355,14 +2442,13 @@ fn test_v3_tcc_flags_dump_matches_monolithic_command() {
 	for source_text in sources {
 		os.write_file(source, source_text)!
 		for strict in [false, true] {
-			mut args := ['-new-compiler', '-no-retry-compilation', '-nocache', '-cc', 'tcc', '-gc',
-				'none']
+			mut args := ['-no-retry-compilation', '-nocache', '-cc', 'tcc', '-gc', 'none']
 			if strict {
 				args << '-cstrict'
 			}
 			mut dump_args := args.clone()
 			dump_args << ['-dump-c-flags', '-', '-o', output, source]
-			flags_dump := cmdexec.run(v3_driver_test_executable(), dump_args)
+			flags_dump := cmdexec.run(@VEXE, dump_args)
 			assert flags_dump.exit_code == 0, flags_dump.output
 			dump_lines := flags_dump.output.split_into_lines().filter(it.len > 0)
 			// value-taking flags share a line with their quoted value (`-I "/path"`)
@@ -2382,7 +2468,7 @@ fn test_v3_tcc_flags_dump_matches_monolithic_command() {
 				if with_dump {
 					build_args << ['-dump-c-flags', dump_file]
 				}
-				build := cmdexec.run(v3_driver_test_executable(), build_args)
+				build := cmdexec.run(@VEXE, build_args)
 				assert build.exit_code == 0, build.output
 				commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> ')
 					&& it.contains('-o out'))
@@ -2426,6 +2512,21 @@ fn test_v3_production_object_flag_plan_retains_machine_code() {
 	assert '-flto' in program.before_inputs
 }
 
+// Link time optimization would run after clang's ThreadSanitizer pass, and clang 15 and
+// older lose the instrumentation of struct copies there.
+fn test_v3_production_race_build_is_not_link_time_optimized() {
+	for large in [false, true] {
+		plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+			is_prod:      true
+			race:         true
+			c_compiler:   'clang'
+			large_c_unit: large
+		})
+		assert '-flto' !in plan.before_inputs
+		assert (if large { '-O2' } else { '-O3' }) in plan.before_inputs
+	}
+}
+
 fn test_v3_production_object_links_with_independent_c_main() {
 	$if windows {
 		return
@@ -2441,8 +2542,7 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	main_c := os.join_path(root, 'main.c')
 	exe := os.join_path(root, 'main')
 	os.write_file(source, "module object_probe\n\n@[export: 'v3_object_probe']\n@[markused]\nfn add(a i32, b i32) i32 { return a + b }\n")!
-	compiled := cmdexec.run(v3_driver_test_executable(), ['-new-compiler', '-prod', '-cc', clang,
-		'-gc', 'none', '-o', object, source])
+	compiled := cmdexec.run(@VEXE, ['-prod', '-cc', clang, '-gc', 'none', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
 	data := os.read_bytes(object)!
 	assert data.len >= 4
@@ -2454,4 +2554,86 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	assert linked.exit_code == 0, linked.output
 	ran := cmdexec.run(exe, [])
 	assert ran.exit_code == 0, ran.output
+}
+
+fn test_v3_explicit_opt_level_reaches_plan_verbatim() {
+	// An explicit -O level is honored verbatim without -prod, and -flto stays
+	// a -prod feature: -O alone must never turn the link into an LTO link.
+	for level in ['0', '1', '2', '3', 's', 'z'] {
+		plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+			target_os:   'linux'
+			target_arch: 'amd64'
+			c_compiler:  'cc'
+			c_opt_level: level
+		})
+		assert ('-O' + level) in plan.before_inputs, plan.before_inputs.str()
+		assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+	}
+}
+
+fn test_v3_explicit_opt_level_overrides_prod_default() {
+	plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:     true
+		target_os:   'linux'
+		target_arch: 'amd64'
+		c_compiler:  'cc'
+		c_opt_level: '1'
+	})
+	assert '-O1' in plan.before_inputs, plan.before_inputs.str()
+	assert '-O3' !in plan.before_inputs, plan.before_inputs.str()
+	assert '-O2' !in plan.before_inputs, plan.before_inputs.str()
+	assert '-flto' in plan.before_inputs, plan.before_inputs.str()
+}
+
+fn test_v3_explicit_opt_level_survives_no_prod_options() {
+	// -no-prod-options drops the automatic -O3/-flto, but an explicit level
+	// is user intent, not an automatic option, so it stays (without -flto).
+	plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:         true
+		no_prod_options: true
+		target_os:       'linux'
+		target_arch:     'amd64'
+		c_compiler:      'cc'
+		c_opt_level:     's'
+	})
+	assert '-Os' in plan.before_inputs, plan.before_inputs.str()
+	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+}
+
+fn test_v3_explicit_opt_level_skips_flto_where_prod_does() {
+	// The -flto exclusions (shared objects, tcc) apply to explicit levels too:
+	// -O selects the level, it does not re-enable what -prod disables.
+	shared := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:     true
+		is_shared:   true
+		target_os:   'linux'
+		target_arch: 'amd64'
+		c_compiler:  'cc'
+		c_opt_level: '2'
+	})
+	assert '-O2' in shared.before_inputs, shared.before_inputs.str()
+	assert '-flto' !in shared.before_inputs, shared.before_inputs.str()
+}
+
+fn test_v3_no_opt_level_by_default_without_prod() {
+	plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		target_os:   'linux'
+		target_arch: 'amd64'
+		c_compiler:  'cc'
+	})
+	for unwanted in ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
+		assert unwanted !in plan.before_inputs, plan.before_inputs.str()
+	}
+	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+}
+
+fn test_v3_program_executable_link_covers_opt_level() {
+	base := ['strict=false', 'no_std=false']
+	same_a := v3_program_executable_link_signature([], false, base, '0')
+	same_b := v3_program_executable_link_signature([], false, base, '0')
+	assert same_a == same_b
+	other := v3_program_executable_link_signature([], false, base, '3')
+	assert other != same_a, 'changing -O0 to -O3 must change the executable identity'
+	empty := v3_program_executable_link_signature([], false, base, '')
+	assert empty != same_a, 'an explicit level must differ from no level'
 }

@@ -18,7 +18,7 @@ pub fn nested(values []int) []int { foo := Passthrough{}; return foo.borrow(valu
 	os.write_file(os.join_path(root, 'main.v'), 'import nested.foo
 fn main() { original := [1, 2]; mut alias := foo.nested(original); alias[0] = 9 }
 ')!
-	result := os.exec([@VEXE, '-new-compiler', '-check', root])
+	result := os.exec([@VEXE, '-check', root])
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('immutable'), result.output
 }
@@ -49,7 +49,7 @@ fn test_return_alias_assertion_smartcast_stays_in_its_block() {
 		children_count: 1
 	})
 	mut tc := TypeChecker.new(&a)
-	tc.cur_scope.insert('helper', Type(int_))
+	tc.cur_scope.insert_id(flat.source_type_id('helper'), 'helper', Type(int_))
 	tc.smartcasts['outer'] = Type(string_)
 	mut visiting := map[int]bool{}
 	mut sources := []flat.NodeId{}
@@ -78,7 +78,7 @@ fn nested(values []int, helper MapperOrInt) []int { ${body} }
 fn main() { original := [1, 2]; mut alias := nested(original, MapperOrInt(MapperA(passthrough))); alias[0] = 9 }
 ')!
 		defer { os.rm(path) or {} }
-		result := os.exec([@VEXE, '-new-compiler', '-check', path])
+		result := os.exec([@VEXE, '-check', path])
 		assert result.exit_code != 0, 'case ${index}: ${result.output}'
 		assert result.output.contains('immutable'), 'case ${index}: ${result.output}'
 	}
@@ -96,6 +96,6 @@ fn nested(values []int) []int {
 fn main() { original := [1, 2]; mut fresh := nested(original); fresh[0] = 9 }
 ')!
 	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-new-compiler', '-check', path])
+	result := os.exec([@VEXE, '-check', path])
 	assert result.exit_code == 0, result.output
 }

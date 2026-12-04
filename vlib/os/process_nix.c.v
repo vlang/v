@@ -2,6 +2,13 @@ module os
 
 fn C.setpgid(pid i32, pgid i32) i32
 
+// The posix_spawn calls are in a C object of their own: an `#include <spawn.h>` in this file
+// would put V's whole platform header block into every program that imports `os`.
+#flag linux @VEXEROOT/vlib/os/posix_spawn_nix.o
+
+@[c_extern]
+fn C.v_os_posix_spawn(exe &char, argv &&char, envp &&char, use_pgroup i32, stdin_path &char, redirect i32, stdin_fd i32, out_fd i32, err_fd i32, close_fds &i32, n_close i32) i32
+
 // glibc hides pipe2 without GNU feature macros, even when unistd.h is included.
 // Set this for the entire Linux C translation unit, including C2V projects.
 #flag linux -D_GNU_SOURCE
@@ -104,9 +111,19 @@ fn (p &Process) unix_prepare_spawn() UnixSpawnPlan {
 
 // unix_child_write writes an already built message to the child's stderr.
 // It is used between fork() and execve(), so it must not allocate.
+@[manualfree; no_profile; no_trace]
 fn unix_child_write(s string) {
 	if s.len > 0 {
-		unsafe { C.write(2, s.str, uint(s.len)) }
+		unix_child_write_bytes(s.str, s.len)
+	}
+}
+
+@[manualfree; no_profile; no_trace]
+fn unix_child_write_bytes(data &u8, count int) {
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		fsys_process_write_error(data, count)
+	} $else {
+		unsafe { C.write(2, data, uint(count)) }
 	}
 }
 
@@ -120,9 +137,14 @@ fn unix_child_write(s string) {
 // number instead; the C library's text for it is one `errno 13` lookup away,
 // and a terse message is much better than a child that hangs while producing a
 // nicer one.
-@[direct_array_access]
+@[manualfree; no_profile; no_trace]
 fn unix_child_report_errno(prefix string) {
-	code := C.errno
+	unix_child_report_code(prefix, C.errno)
+}
+
+// unix_child_report_code formats only into stack storage after fork.
+@[direct_array_access; manualfree; no_profile; no_trace]
+fn unix_child_report_code(prefix string, code int) {
 	unix_child_write(prefix)
 	mut buf := [32]u8{}
 	mut n := 0
@@ -149,12 +171,76 @@ fn unix_child_report_errno(prefix string) {
 	}
 	buf[n] = `\n`
 	n++
-	unsafe { C.write(2, &buf[0], uint(n)) }
+	unix_child_write_bytes(&buf[0], n)
+}
+
+// unix_try_posix_spawn starts the child with posix_spawn and returns its pid, or -1 when the
+// spawn has to be done by fork() instead. fork() copies the page tables of the parent, which
+// costs about 30 ms per spawn in a compiler process of 1 GB; posix_spawn shares the address
+// space until the child has called execve. A spawn that needs a work folder, or whose
+// executable cannot be resolved, or whose stdin is not a regular file, or that posix_spawn
+// refuses for any reason, is left to the fork path, which has the established way of
+// reporting those errors from the child.
+fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
+	if p.work_folder != '' || plan.resolve_error.len > 0 {
+		return -1
+	}
+	if p.has_stdin_path {
+		// posix_spawn opens stdin as a file action, and its caller waits until the actions are
+		// done. The open of a FIFO waits for a writer, which may be this process after run()
+		// has returned, and the open of a device can wait as well. After fork() it is the child
+		// alone that waits. Only the open of a regular file, which cannot wait, is done here; a
+		// path that is replaced by a FIFO between this check and the spawn would wait again.
+		stdin_stat := stat(p.stdin_path) or { return -1 }
+		if stdin_stat.get_filetype() != .regular {
+			return -1
+		}
+	}
+	mut close_fds := [6]i32{}
+	mut n_close := 0
+	if p.use_stdio_ctl {
+		// The child only keeps the redirected 0, 1 and 2.
+		for fd in [pipeset[0], pipeset[1], pipeset[2], pipeset[3], pipeset[4], pipeset[5]] {
+			if fd > 2 && !(fd == pipeset[0] && p.has_stdin_path)
+				&& !(fd == pipeset[1] && p.has_stdin_path)
+				&& !(p.merge_stdio && (fd == pipeset[4] || fd == pipeset[5])) {
+				close_fds[n_close] = fd
+				n_close++
+			}
+		}
+	}
+	stdin_path := if p.has_stdin_path { &char(p.stdin_path.str) } else { &char(unsafe { nil }) }
+	err_fd := if p.merge_stdio { pipeset[3] } else { pipeset[5] }
+	// The call exists only where the object with v_os_posix_spawn is linked: hosted Linux,
+	// not a cross-generated C snapshot (the gate of unix_process_pipe). Anywhere else this
+	// function compiles to "leave it to fork", so nothing refers to a function that no
+	// object of that target provides.
+	mut child := i32(-1)
+	$if linux {
+		$if !freestanding && !syscalls {
+			$if !vlibc ? {
+				$if !cross ? {
+					child = C.v_os_posix_spawn(&char(plan.exe.str), plan.argv.data, plan.envp.data,
+						if p.use_pgroup { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
+							1
+						} else {
+							0
+						},
+						pipeset[0], pipeset[3], err_fd, &close_fds[0], n_close)
+				}
+			}
+		}
+	}
+	// Where the call is compiled out, these have no other reader.
+	_ = stdin_path
+	_ = err_fd
+	_ = n_close
+	return int(child)
 }
 
 // unix_process_pipe keeps a later child from inheriting another Process's pipes.
-// Set CLOEXEC atomically on hosted Linux: pipe() followed by fcntl() leaves a
-// window in which another thread can fork/exec with the descriptors still open.
+// Set CLOEXEC atomically on hosted Linux. Elsewhere pipe() is followed at once by
+// fcntl(), under the lock unix_spawn_process holds until it forks.
 // dup2() clears CLOEXEC on the intended child's standard streams below.
 fn unix_process_pipe(fds &i32) i32 {
 	$if linux {
@@ -168,15 +254,38 @@ fn unix_process_pipe(fds &i32) i32 {
 			}
 		}
 	}
-	return C.pipe(fds)
+	result := C.pipe(fds)
+	if result == 0 {
+		// Without pipe2, mark both ends at once. Otherwise every program this
+		// process spawns later, from any thread, inherits the ends it keeps.
+		unsafe {
+			C.fcntl(fds[0], C.F_SETFD, C.FD_CLOEXEC)
+			C.fcntl(fds[1], C.F_SETFD, C.FD_CLOEXEC)
+		}
+	}
+	return result
 }
 
-fn (mut p Process) unix_spawn_process() int {
+fn (mut p Process) unix_spawn_process(start_stopped bool) int {
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return p.fsys_spawn_process(start_stopped)
+	} $else {
+		return p.unix_spawn_process_libc(start_stopped)
+	}
+}
+
+fn (mut p Process) unix_spawn_process_libc(start_stopped bool) int {
 	// Each `C.pipe` writes two C `int` file descriptors; back them with `i32` so the
 	// buffer matches the C ABI (a V `[6]int` is six 64-bit slots now that `int` is
 	// 64-bit, so `pipe` would write out of bounds). The fds convert back to `int`
 	// implicitly where they are stored/closed.
 	mut pipeset := [6]i32{}
+	// Without pipe2 a pipe gets CLOEXEC only after pipe() returns. Hold the lock
+	// os.execute takes around its own pipes and spawn, from creating these pipes
+	// until the fork, so that no other V spawn forks in between.
+	$if !linux {
+		v_os_execute_lock()
+	}
 	if p.use_stdio_ctl {
 		mut dont_care := 0
 		if !p.has_stdin_path {
@@ -191,8 +300,21 @@ fn (mut p Process) unix_spawn_process() int {
 	// Resolve the executable and build the C argv/envp vectors *before* forking;
 	// doing it in the child would allocate, and can deadlock there.
 	plan := p.unix_prepare_spawn()
-	pid := fork()
+	mut pid := -1
+	$if linux {
+		// Only hosted Linux has the posix_spawn object (see unix_try_posix_spawn, which
+		// is -1 everywhere else); other targets do not make the call at all.
+		if !start_stopped {
+			pid = p.unix_try_posix_spawn(plan, pipeset)
+		}
+	}
+	if pid < 0 {
+		pid = fork()
+	}
 	if pid != 0 {
+		$if !linux {
+			v_os_execute_unlock()
+		}
 		// This is the parent process after the fork.
 		// Note: pid contains the process ID of the child process
 		if p.use_stdio_ctl {
@@ -225,6 +347,9 @@ fn (mut p Process) unix_spawn_process() int {
 	//
 	if p.use_pgroup {
 		C.setpgid(0, 0)
+	}
+	if start_stopped {
+		C.kill(C.getpid(), C.SIGSTOP)
 	}
 	mut stdin_fd := -1
 	if p.has_stdin_path {
@@ -286,38 +411,100 @@ fn (mut p Process) unix_spawn_process() int {
 }
 
 fn (mut p Process) unix_stop_process() {
-	C.kill(p.pid, C.SIGSTOP)
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		p.fsys_process_signal($if macos { 17 } $else { 19 }, false)
+	} $else {
+		C.kill(p.pid, C.SIGSTOP)
+	}
 }
 
 fn (mut p Process) unix_resume_process() {
-	C.kill(p.pid, C.SIGCONT)
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		p.fsys_process_signal($if macos { 19 } $else { 18 }, false)
+	} $else {
+		C.kill(p.pid, C.SIGCONT)
+	}
 }
 
 fn (mut p Process) unix_term_process() {
-	C.kill(p.pid, C.SIGTERM)
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		p.fsys_process_signal(15, false)
+	} $else {
+		C.kill(p.pid, C.SIGTERM)
+	}
 }
 
 fn (mut p Process) unix_kill_process() {
-	C.kill(p.pid, C.SIGKILL)
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		p.fsys_process_signal(9, false)
+	} $else {
+		C.kill(p.pid, C.SIGKILL)
+	}
 }
 
 fn (mut p Process) unix_kill_pgroup() {
-	C.kill(-p.pid, C.SIGKILL)
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		p.fsys_process_signal(9, true)
+	} $else {
+		C.kill(-p.pid, C.SIGKILL)
+	}
 }
 
 fn (mut p Process) unix_wait() {
 	p.impl_check_pid_status(false, 0)
 }
 
+// run_stopped starts a Unix child and waits for it to stop before exec.
+// Use signal_continue to let it execute once parent-side setup is complete.
+pub fn (mut p Process) run_stopped() ! {
+	if p.status != .not_started {
+		return error('process already started')
+	}
+	p._spawn(true)
+	if p.pid <= 0 {
+		p.status = .aborted
+		return error('could not start stopped process')
+	}
+	// Native WUNTRACED values also used by the portable C run-signal helper.
+	wait_untraced := $if solaris || qnx { 4 } $else { 2 }
+	if p.impl_check_pid_status(false, wait_untraced) {
+		return
+	}
+	if !p.reaped {
+		p.signal_kill()
+		p.wait()
+	}
+	return error('process did not stop before exec')
+}
+
 fn (mut p Process) unix_is_alive() bool {
-	return p.impl_check_pid_status(true, C.WNOHANG)
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return p.impl_check_pid_status(true, 1) // WNOHANG on Linux and Darwin
+	} $else {
+		return p.impl_check_pid_status(true, C.WNOHANG)
+	}
 }
 
 fn (mut p Process) impl_check_pid_status(exit_early_on_ret0 bool, waitpid_options int) bool {
-	mut cstatus := 0
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return p.fsys_check_pid_status(exit_early_on_ret0, waitpid_options)
+	} $else {
+		return p.impl_check_pid_status_libc(exit_early_on_ret0, waitpid_options)
+	}
+}
+
+fn (mut p Process) impl_check_pid_status_libc(exit_early_on_ret0 bool, waitpid_options int) bool {
+	// waitpid(2) stores a C int. An i32 status matches both the builtin
+	// declaration and a program's own `fn C.waitpid(i32, &i32, i32) i32`.
+	mut cstatus := i32(0)
 	mut ret := -1
 	$if !emscripten ? {
-		ret = C.waitpid(p.pid, &cstatus, waitpid_options)
+		for {
+			ret = C.waitpid(p.pid, &cstatus, waitpid_options)
+			if ret >= 0 || C.errno != C.EINTR {
+				break
+			}
+		}
 	}
 	p.code = ret
 	if ret == -1 {
@@ -327,8 +514,13 @@ fn (mut p Process) impl_check_pid_status(exit_early_on_ret0 bool, waitpid_option
 	if exit_early_on_ret0 && ret == 0 {
 		return true
 	}
+	// The low status byte is 0x7f for a stopped Unix child.
+	if cstatus & 0xff == 0x7f {
+		p.status = .stopped
+		return true
+	}
 	p.reaped = true
-	mut pret, is_signaled := posix_wait4_to_exit_status(cstatus)
+	mut pret, is_signaled := posix_wait4_to_exit_status(int(cstatus))
 	if is_signaled {
 		p.status = .aborted
 		p.err = 'Terminated by signal ${pret:2d} (${sigint_to_signal_name(pret)})'

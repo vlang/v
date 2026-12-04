@@ -21,10 +21,9 @@ fn set_mtime(path string, offset i64) {
 	os.utime(path, int(stamp), int(stamp)) or { panic(err) }
 }
 
-// record is a flow body that reads the inputs, creates the outputs and appends
-// the flow id to `log`, so that a test can check the order flows ran in.
-// Directories are left to the test.
-fn record(f Flow) ! {
+// read_inputs_and_write_outputs exercises the flow's file dependencies,
+// leaving directories to the test.
+fn read_inputs_and_write_outputs(f Flow) ! {
 	for path in f.takes {
 		if !os.is_dir(path) {
 			os.read_file(path)!
@@ -35,7 +34,16 @@ fn record(f Flow) ! {
 			os.write_file(path, f.id)!
 		}
 	}
-	os.write_file('log', (os.read_file('log') or { '' }) + '${f.id} ')!
+}
+
+// record appends the flow id to `log` after its file operations succeed.
+fn record(f Flow) ! {
+	read_inputs_and_write_outputs(f)!
+	mut log := os.open_append('log')!
+	defer {
+		log.close()
+	}
+	log.write_string('${f.id} ')!
 }
 
 // contents returns the text of the file `path`, or a marker when it cannot be
@@ -176,6 +184,74 @@ fn test_hash_skip_needs_outputs_and_inputs() {
 	assert !is_unchanged(Flow{ ...f, gives: [] }, digest)
 	os.rm('src')!
 	assert !is_unchanged(f, digest)
+}
+
+// test_explicit_path_dep_links_and_invalidates checks that a path dependency
+// creates an implicit edge and takes part in the skip check.
+fn test_explicit_path_dep_links_and_invalidates() {
+	sandbox('explicit_path')
+	os.write_file('src', '')!
+	os.write_file('extra', 'a')!
+	mut c := new()
+	c.add_flow(id: 'gen', gives: ['extra'], check: .none, flow: record)
+	c.add_flow(
+		id:    'build'
+		deps:  [Dep{ path: 'extra' }]
+		gives: ['out']
+		flow:  record
+	)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	os.write_file('extra', 'b')!
+	c.execute(['build'])!
+	assert contents('log') == 'gen build gen build '
+}
+
+// test_order_only_dep_does_not_invalidate checks that an order-only producer
+// runs first, but changes in its output do not defeat the skip check.
+fn test_order_only_dep_does_not_invalidate() {
+	sandbox('order_only')
+	os.write_file('src', '')!
+	set_mtime('src', -100)
+	os.write_file('stamp.txt', 'a')!
+	mut c := new()
+	c.add_flow(id: 'gen', gives: ['stamp.txt'], check: .none, flow: record)
+	c.add_flow(
+		id:    'build'
+		takes: ['src']
+		deps:  [Dep{ after: 'gen' }]
+		gives: ['out']
+		flow:  record
+	)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	os.write_file('stamp.txt', 'b')!
+	c.execute(['build'])!
+	assert contents('log') == 'gen build gen '
+}
+
+// test_explicit_id_dep_links_without_path checks that an id dependency links
+// flows that share no paths at all.
+fn test_explicit_id_dep_links_without_path() {
+	sandbox('explicit_id')
+	mut c := new()
+	c.add_flow(id: 'first', check: .none, flow: record)
+	c.add_flow(id: 'second', deps: [Dep{ id: 'first' }], check: .none, flow: record)
+	c.execute(['second'])!
+	assert contents('log') == 'first second '
+}
+
+// test_unknown_explicit_dep_is_rejected checks that a bad dependency id is
+// reported before any flow runs.
+fn test_unknown_explicit_dep_is_rejected() {
+	sandbox('unknown_dep')
+	mut c := new()
+	c.add_flow(id: 'ok', check: .none, flow: record)
+	c.add_flow(id: 'bad', deps: [Dep{ id: 'nope' }], check: .none, flow: record)
+	mut msg := ''
+	c.execute(['ok']) or { msg = err.msg() }
+	assert msg == 'flow `bad` has unknown dependency `nope`'
+	assert !os.exists('log')
 }
 
 // test_walks_do_not_follow_links checks that a link loop in an input directory
@@ -536,6 +612,10 @@ ctx.flow()
 
 // test_end_to_end replays the session at the bottom of spec.vsh.
 fn test_end_to_end() {
+	$if windows {
+		// The session runs POSIX tools, and the app it builds and runs is a `#!/bin/sh` script.
+		return
+	}
 	sandbox('e2e')
 	os.mkdir_all('src')!
 	os.write_file('src/app.sh', '#!/bin/sh\necho running\n')!
@@ -2210,6 +2290,30 @@ fn (mut r Lcg) next(n int) int {
 	return int((r.state >> 33) % u64(n))
 }
 
+// clear_keeping_state_dirs removes everything under `dir` but the state
+// directories themselves, which are only emptied: recreating them for every
+// random graph costs more than the graph's own file operations.
+fn clear_keeping_state_dirs(dir string) ! {
+	for entry in os.ls(dir)! {
+		if entry != stamp_dir {
+			remove(os.join_path(dir, entry))!
+			continue
+		}
+		for kind in os.ls(os.join_path(dir, stamp_dir))! {
+			kind_dir := os.join_path(dir, stamp_dir, kind)
+			for name in os.ls(kind_dir)! {
+				os.rm(os.join_path(kind_dir, name))!
+			}
+		}
+	}
+}
+
+// RandomGraphTrace collects the flows a random graph pass runs, in order.
+struct RandomGraphTrace {
+mut:
+	ran []string
+}
+
 // test_random_graphs_run_each_reachable_flow_once runs many random graphs of
 // pre hooks, dependencies and post hooks, optional or required. Each graph is
 // requested twice. The first time nothing can be skipped; the second time every
@@ -2225,10 +2329,13 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 	mut r := Lcg{
 		state: 20261104
 	}
+	mut trace := &RandomGraphTrace{}
+	record_run := fn [mut trace] (f Flow) ! {
+		read_inputs_and_write_outputs(f)!
+		trace.ran << f.id
+	}
 	for round in 0 .. 1200 {
-		for entry in os.ls(dir)! {
-			remove(entry)!
-		}
+		clear_keeping_state_dirs(dir)!
 		forward := round % 2 == 0
 		n := 2 + r.next(7)
 		mut flows := []Flow{}
@@ -2274,7 +2381,7 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 				check: .hash
 				pre:   pre
 				post:  post
-				flow:  record
+				flow:  record_run
 			}
 		}
 		mut c := new()
@@ -2285,9 +2392,9 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 		graph := flows.map('${it.id} takes ${it.takes} pre ${it.pre} post ${it.post}').join('; ')
 		for skipping in [false, true] {
 			what := 'round ${round}, ${requested} requested, skipping ${skipping}; ${graph}'
-			os.rm('log') or {}
+			trace.ran.clear()
 			c.execute([requested]) or { assert false, '${err.msg()}; ${what}' }
-			ran := (os.read_file('log') or { '' }).fields()
+			ran := trace.ran
 			check_random_pass(flows, requested, skipping, ran, what)
 			if forward {
 				mut seen := map[string]bool{}

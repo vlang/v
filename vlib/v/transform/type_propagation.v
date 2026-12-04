@@ -1183,7 +1183,7 @@ fn (t &Transformer) checked_global_type_name(name string, mod string) ?u32 {
 		return none
 	}
 	qname := if mod.len > 0 && mod != 'main' && mod != 'builtin' { '${mod}.${name}' } else { name }
-	typ := t.tc.file_scope.lookup(qname) or { return none }
+	typ := t.tc.file_scope.lookup_id(flat.source_type_id(qname)) or { return none }
 	if typ is types.Unknown || typ is types.Void {
 		return none
 	}
@@ -2410,8 +2410,12 @@ fn (t &Transformer) array_map_callback_return_type_name(map_expr_id flat.NodeId)
 		} else if ret_type_source_id := t.fn_value_return_type_name(map_expr_id) {
 			return ret_type_source_id
 		}
-	} else if ret_type_source_id := t.fn_value_return_type_name(map_expr_id) {
-		return ret_type_source_id
+	} else if !t.array_map_is_dsl_bound_method(map_expr) {
+		// A bound method value such as `it.hex` is the mapped element itself, as the
+		// checker types it, not a callback that is called on each element.
+		if ret_type_source_id := t.fn_value_return_type_name(map_expr_id) {
+			return ret_type_source_id
+		}
 	}
 	return none
 }
