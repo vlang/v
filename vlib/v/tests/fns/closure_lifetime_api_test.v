@@ -22,16 +22,15 @@ fn missing_boehm_lib(output string) bool {
 		|| output.contains('No such file'))
 }
 
-// assert_run_succeeds_or_missing_boehm runs the program with the given gc mode and
-// asserts success, but skips gracefully when a `boehm`/`boehm_leak` build fails only
+// assert_success_or_skip_missing_boehm checks a build or run and returns false if it failed
 // because the Boehm GC library is unavailable (e.g. musl images without musl libgc).
-fn assert_run_succeeds_or_missing_boehm(tmp_dir string, name string, source string, mode string) {
-	res := run_program_with_gc(tmp_dir, name, source, mode)
+fn assert_success_or_skip_missing_boehm(res os.Result, name string, mode string) bool {
 	if mode != 'none' && res.exit_code != 0 && missing_boehm_lib(res.output) {
 		eprintln('skipping ${mode} run for ${name}: missing libgc')
-		return
+		return false
 	}
 	assert res.exit_code == 0, res.output
+	return true
 }
 
 fn count_occurrences(haystack string, needle string) int {
@@ -424,7 +423,7 @@ fn closure_lifetime_runtime_source() string {
 		'\treplacement.dispose()!',
 		'}',
 		'',
-		'fn run() ! {',
+		'fn check_lifetime_api() ! {',
 		'\toutside_lifetime_closure_survives_lifetime_reclaim()!',
 		'\treclaim_keeps_requested_recent_frame()!',
 		'\ttwo_lifetimes_reclaim_independently()!',
@@ -437,10 +436,6 @@ fn closure_lifetime_runtime_source() string {
 		'\tparenthesized_frame_return_with_captured_callback()!',
 		'\tframe_end_uses_original_token_state_after_lifetime_reassign()!',
 		'\tlifetime_copies_after_dispose_report_error()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
 		'}',
 	].join('\n')
 }
@@ -623,15 +618,6 @@ fn gc_none_lifetime_bookkeeping_track_heap_source(header_path string) string {
 
 fn lazy_concurrent_lifetime_init_source() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct IntBox {',
-		'mut:',
-		'\tvalue int',
-		'}',
-		'',
 		'fn worker(id int, ready chan bool, start chan bool) ! {',
 		'\tready <- true',
 		"\t_ := <-start or { return error('start channel closed') }",
@@ -648,7 +634,7 @@ fn lazy_concurrent_lifetime_init_source() string {
 		'\t}',
 		'}',
 		'',
-		'fn run() ! {',
+		'fn check_concurrent_init() ! {',
 		'\tthread_count := 16',
 		'\tready := chan bool{cap: thread_count}',
 		'\tstart := chan bool{cap: thread_count}',
@@ -663,10 +649,6 @@ fn lazy_concurrent_lifetime_init_source() string {
 		'\t\tstart <- true',
 		'\t}',
 		'\tthreads.wait()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
 		'}',
 	].join('\n')
 }
@@ -686,7 +668,8 @@ fn test_lifetime_public_api_without_captured_closure() {
 	assert !c_res.output.contains('builtin__closure__closure_create')
 	assert !c_res.output.contains('_V_closure_main__')
 	for mode in ['boehm', 'none'] {
-		assert_run_succeeds_or_missing_boehm(tmp_dir, 'no_captured_lifetime', source, mode)
+		res := run_program_with_gc(tmp_dir, 'no_captured_lifetime', source, mode)
+		assert_success_or_skip_missing_boehm(res, 'no_captured_lifetime', mode)
 	}
 	assert_boehm_leak_compile_or_missing_lib(tmp_dir, 'no_captured_lifetime', source)
 	// Without the module cache, the closure runtime is part of the program's own C
@@ -697,7 +680,7 @@ fn test_lifetime_public_api_without_captured_closure() {
 	assert res.exit_code == 0, res.output
 }
 
-fn test_closure_lifetime_runtime_api_contract() {
+fn test_closure_lifetime_runtime_api_and_concurrent_init() {
 	$if gcboehm_leak ? {
 		return
 	}
@@ -706,11 +689,33 @@ fn test_closure_lifetime_runtime_api_contract() {
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	source := closure_lifetime_runtime_source()
-	for mode in ['boehm', 'none'] {
-		assert_run_succeeds_or_missing_boehm(tmp_dir, 'closure_lifetime_runtime', source, mode)
+	api := closure_lifetime_runtime_source()
+	// Run each case in a fresh process so the concurrent workers still reach the runtime first.
+	source := api + '\n\n' + lazy_concurrent_lifetime_init_source() + '
+
+fn main() {
+	match arguments()[1] {
+		"api" { check_lifetime_api() or { panic(err) } }
+		"concurrent_init" { check_concurrent_init() or { panic(err) } }
+		else { panic("unknown closure lifetime case") }
 	}
-	assert_boehm_leak_compile_or_missing_lib(tmp_dir, 'closure_lifetime_runtime', source)
+}
+'
+	source_path := write_program(tmp_dir, 'closure_lifetime_runtime', source)
+	extension := $if windows { '.exe' } $else { '' }
+	for mode in ['boehm', 'none'] {
+		binary := os.join_path(tmp_dir, 'closure_lifetime_runtime_${mode}${extension}')
+		build := os.exec([vexe, '-gc', mode, '-o', binary, source_path])
+		if !assert_success_or_skip_missing_boehm(build, 'closure_lifetime_runtime', mode) {
+			continue
+		}
+		for name in ['api', 'concurrent_init'] {
+			run := os.exec([binary, name])
+			assert_success_or_skip_missing_boehm(run, name, mode)
+		}
+	}
+	assert_boehm_leak_compile_or_missing_lib(tmp_dir, 'closure_lifetime_runtime', api +
+		'\n\nfn main() { check_lifetime_api() or { panic(err) } }\n')
 }
 
 fn test_closure_lifetime_boehm_leak_runtime_without_persistent_callbacks() {
@@ -825,21 +830,6 @@ fn test_closure_lifetime_freestanding_no_std_object_compile() {
 	].join('\n')
 	res := compile_freestanding_object(tmp_dir, 'closure_lifetime_freestanding', source)
 	assert res.exit_code == 0, res.output
-}
-
-fn test_closure_lifetime_lazy_concurrent_runtime_init() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_lazy_init_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source := lazy_concurrent_lifetime_init_source()
-	for mode in ['none', 'boehm'] {
-		assert_run_succeeds_or_missing_boehm(tmp_dir, 'closure_lifetime_lazy_init', source, mode)
-	}
 }
 
 fn test_closure_lifetime_reclaim_helper_reuses_buffers_without_clone() {
