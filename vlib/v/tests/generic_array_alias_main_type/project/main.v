@@ -10,4 +10,6 @@ fn main() {
 	assert values[1].id == 9
 	check_module_generic_struct()
 	check_multiple_explicit_arguments()
+	check_conditional_returns()
+	check_generic_interface_dispatch()
 }

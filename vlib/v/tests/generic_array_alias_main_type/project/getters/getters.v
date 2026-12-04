@@ -1,6 +1,6 @@
 module getters
 
-pub struct Item {
+pub struct DispatchItem {
 	label string
 }
 
