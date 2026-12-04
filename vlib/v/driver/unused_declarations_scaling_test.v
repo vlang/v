@@ -1,5 +1,3 @@
-module driver
-
 import os
 import time
 import v.cmdexec
