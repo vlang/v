@@ -12894,6 +12894,14 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			if !cast_type.is_integer() {
 				return none
 			}
+			// The 64-bit evaluator cannot represent i128/u128 values: a wide
+			// literal such as 2**64 already wrapped when it was parsed, so
+			// folding here would turn a nonzero wide address into zero.
+			// Abstain instead of trusting the truncated value.
+			if _ := const_integer_bit_width(cast_type) {
+			} else {
+				return none
+			}
 			return tc.const_int_expr(tc.a.child(&node, 0), module_name, seen)
 		}
 		.enum_val {
@@ -13126,8 +13134,12 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 				if bits < 64 {
 					return value & const_uint_width_mask(bits)
 				}
+				return value
 			}
-			return value
+			// i128/u128 exceed the 64-bit evaluator: the child already
+			// wrapped (2**64 folds to 0), so returning it would turn a
+			// nonzero wide address into a trusted zero. Abstain.
+			return none
 		}
 		.enum_val {
 			if v := tc.const_int_enum_selector_value(node.value) {
@@ -13164,6 +13176,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 							if bits < 64 {
 								return const_uint_bit_not(value, operand_type, bits)
 							}
+						} else if operand_type.is_integer() {
+							// `~u128(..)` exceeds the 64-bit evaluator.
+							return none
 						}
 					}
 					~value

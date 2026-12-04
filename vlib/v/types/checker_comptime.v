@@ -6646,8 +6646,39 @@ fn (mut tc TypeChecker) warn_invalid_enum_cast(id flat.NodeId, node flat.Node, c
 	}
 }
 
+fn (tc &TypeChecker) cast_null_expr_has_runtime_ident(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value.len > 0 {
+		// `C` in `C.NULL` names a module, not a runtime value.
+		if node.value == 'C' {
+			return false
+		}
+		if owner := tc.cur_scope.lookup_owner(node.value) {
+			if !tc.binding_owner_is_file_scope(owner) {
+				return true
+			}
+		}
+		return false
+	}
+	for i in 0 .. node.children_count {
+		if tc.cast_null_expr_has_runtime_ident(tc.a.child(node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) {
+		return false
+	}
+	// A parameter or local shadowing a same-named global const must not fold
+	// as that const: `offset - 1` with `fn address(offset u64)` is a runtime
+	// address, not the const `offset`.
+	if tc.cast_null_expr_has_runtime_ident(id) {
 		return false
 	}
 	// Compile-time zero expressions such as `1 - 1` are null too, while a
@@ -6700,6 +6731,11 @@ fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
 fn (tc &TypeChecker) cast_operand_is_null_pointer(id flat.NodeId) bool {
 	value_id := tc.unwrap_paren_expr_id(id)
 	if !tc.valid_node_id(value_id) {
+		return false
+	}
+	// As above, a runtime identifier shadowing a same-named const must not
+	// fold as that const when deciding a null cast.
+	if tc.cast_null_expr_has_runtime_ident(value_id) {
 		return false
 	}
 	value := tc.a.node(value_id)
