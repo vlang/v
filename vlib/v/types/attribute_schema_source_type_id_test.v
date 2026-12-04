@@ -50,7 +50,8 @@ fn test_attribute_schema_field_ids_keep_alias_and_wrapper_classification() {
 	assert tc.attribute_field_kind(flat.source_type_id('Count')) == .integer
 	assert tc.attribute_field_kind(flat.source_type_bool) == .boolean
 	assert tc.attribute_field_kind(flat.source_type_id('Method')) == .enum_
-	for spelling in ['?int', '&int', '[]int', 'map[string]int'] {
+	assert tc.attribute_field_kind(flat.source_type_id('[]int')) == .array_
+	for spelling in ['?int', '&int', 'map[string]int'] {
 		assert tc.attribute_field_kind(flat.source_type_id(spelling)) == .unsupported
 	}
 }
