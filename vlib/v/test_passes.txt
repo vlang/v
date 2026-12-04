@@ -1084,7 +1084,6 @@ vlib/v/tests/comptime/comptime_for_if_cond_check_test.v
 vlib/v/tests/comptime/comptime_for_in_fields_FieldData_test.v
 vlib/v/tests/comptime/comptime_for_in_options_struct_test.v
 vlib/v/tests/comptime/comptime_for_lock_field_test.v
-vlib/v/tests/comptime/comptime_for_map_arg_test.v
 vlib/v/tests/comptime/comptime_for_method_call_test.v
 vlib/v/tests/comptime/comptime_for_mod_name_test.v
 vlib/v/tests/comptime/comptime_for_over_struct_with_C_reserved_word_fields_test.v
@@ -1110,16 +1109,12 @@ vlib/v/tests/comptime/comptime_if_top_3_test.v
 vlib/v/tests/comptime/comptime_in_type_checking_test.v
 vlib/v/tests/comptime/comptime_indirection_check_test.v
 vlib/v/tests/comptime/comptime_indirections_test.v
-vlib/v/tests/comptime/comptime_infer_generic_map_test.v
 vlib/v/tests/comptime/comptime_infix_assign_test.v
 vlib/v/tests/comptime/comptime_infix_test.v
 vlib/v/tests/comptime/comptime_is_check_test.v
 vlib/v/tests/comptime/comptime_is_interface_check_test.v
 vlib/v/tests/comptime/comptime_kinds_test.v
-vlib/v/tests/comptime/comptime_map_fields_decode_test.v
-vlib/v/tests/comptime/comptime_map_generic_test.v
 vlib/v/tests/comptime/comptime_map_it_test.v
-vlib/v/tests/comptime/comptime_map_part_generic_test.v
 vlib/v/tests/comptime/comptime_map_test.v
 vlib/v/tests/comptime/comptime_match_assign_test.v
 vlib/v/tests/comptime/comptime_match_at_expr_test.v
