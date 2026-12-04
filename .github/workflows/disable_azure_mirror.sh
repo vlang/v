@@ -59,6 +59,10 @@ prefers_regional_mirror() {
 }
 
 mode="${1:-}"
+if [ "$mode" = --can-defer-regional ]; then
+    uses_apt_mirror_list && prefers_regional_mirror
+    exit "$?"
+fi
 if [ "$mode" = --defer-regional ]; then
     uses_apt_mirror_list && prefers_regional_mirror && move_regional_mirror_last
     exit "$?"

@@ -1487,6 +1487,55 @@ def check_msan_apt_slow_archive():
                     "retain verified and resumable archives across the prefetch deadline")
 
 
+def check_msan_apt_single_slow_archive():
+    action = ROOT / ".github/actions/cache-msan-apt/prune_archives.py"
+    prefetch = runpy.run_path(str(action))["prefetch_missing"]
+    name = "package.deb"
+    uri = "mirror+file:/etc/apt/apt-mirrors.txt/pool/package.deb"
+    with tempfile.TemporaryDirectory(prefix="msan single archive ") as temp:
+        root = Path(temp)
+        tools = root / "tools"
+        tools.mkdir()
+        downloader = tools / "apt-helper"
+        downloader.write_text("""#!/bin/bash
+set -eu
+head -c "$PREFIX_BYTES" /dev/zero > "${@: -2:1}"
+sleep 2
+head -c "$PACKAGE_BYTES" /dev/zero > "${@: -2:1}"
+""")
+        downloader.chmod(0o755)
+        apt = root / "apt"
+        apt.mkdir()
+        (apt / "sources.list").write_text("deb mirror+file:/etc/apt/apt-mirrors.txt noble main\n")
+        regional = "http://us-east-1.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+        for case, size, received, alternate, should_switch in (
+            ("slow", 1024 * 1024, 4096, True, True),
+            ("no-alternate", 1024 * 1024, 4096, False, False),
+            ("nearly-complete", 4096, 4095, True, False),
+        ):
+            cache = root / case
+            archives = cache / "archives"
+            archives.mkdir(parents=True)
+            digest = hashlib.sha256(bytes(size)).hexdigest()
+            (cache / "plan").write_text(f"'{uri}' {name} {size} SHA256:{digest}\n")
+            mirrors = regional + ("http://archive.ubuntu.com/ubuntu/\tpriority:2\n" if alternate else "")
+            (apt / "apt-mirrors.txt").write_text(mirrors)
+            missing = {name}
+            with patch.dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                            V_CI_APT_ROOT=str(apt), PREFIX_BYTES=str(received), PACKAGE_BYTES=str(size)), \
+                    patch.dict(prefetch.__globals__, MIN_SLOW_SAMPLE_SECONDS=0.5):
+                require(prefetch(cache, {name: {digest}}, missing) == should_switch,
+                        f"choose early APT mirror failover only for a slow transfer with an alternate ({case})")
+            require((apt / "apt-mirrors.txt").read_text() == mirrors, "probing cannot change the mirror order")
+            if should_switch:
+                require(missing == {name} and not (archives / name).exists()
+                        and (archives / "partial" / name).read_bytes() == bytes(received),
+                        "cancel the slow download and retain its partial data")
+            else:
+                require(not missing and (archives / name).read_bytes() == bytes(size),
+                        f"let the existing download finish ({case})")
+
+
 def check_msan_library_fingerprints(step):
     script = textwrap.dedent(step.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory(prefix="msan toolchain ") as directory:
@@ -2414,6 +2463,7 @@ if __name__ == "__main__":
     check_msan_apt_refresh(sanitized)
     check_msan_apt_cache(sanitized)
     check_msan_apt_slow_archive()
+    check_msan_apt_single_slow_archive()
     check_msan_native_objects()
     check_msan_example_filters()
     check_msan_compiler(sanitized)
