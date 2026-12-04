@@ -70,6 +70,41 @@ fn run_variant_review_cases(name string, cases []VariantReviewCase) {
 	}
 }
 
+const rejected_return_marker = '/* rejected return */'
+
+struct VariantReturnRejection {
+	source  string
+	message string
+}
+
+fn check_variant_return_rejections(name string, rejections []VariantReturnRejection) {
+	// Keep the rejected returns in the main module, each with its own source line.
+	mut lines := []string{}
+	mut calls := []string{}
+	mut expected := map[int]string{}
+	for i, rejection in rejections {
+		entry := 'check_return_${i}'
+		snippet := rejection.source.trim_space().replace_each([
+			'extract(',
+			'extract_${i}(',
+			'fn main()',
+			'fn ${entry}()',
+		])
+		offset := snippet.index(rejected_return_marker) or { panic(snippet) }
+		expected[lines.len + snippet[..offset].count('\n') + 1] = rejection.message
+		lines << snippet.split_into_lines()
+		calls << '\t${entry}()'
+	}
+	lines << 'fn main() {'
+	lines << calls
+	lines << '}'
+	output := check_variant_review_case(name, lines.join('\n') + '\n', true, rejections[0].message)
+	diagnostics := output.split_into_lines().filter(it.contains('error: '))
+	for line, message in expected {
+		assert diagnostics.any(it.contains('main.v:${line}:') && it.contains(message)), output
+	}
+}
+
 fn test_variant_guards_and_fallthrough() {
 	// Outside `main`, `value is variant` names the module's spelling of the loop variable.
 	mut cases := [
@@ -92,8 +127,10 @@ fn main() {
 	assert extract(Choice("text")) == 4
 }', false},
 	]
-	check_variant_option_guard_fallthrough(mut cases)
-	check_variant_reflected_fallthrough(mut cases)
+	mut rejections := []VariantReturnRejection{}
+	add_variant_option_guard_fallthrough_cases(mut cases, mut rejections)
+	add_variant_reflected_fallthrough_cases(mut cases, mut rejections)
+	check_variant_return_rejections('fallthrough_rejections', rejections)
 	run_variant_review_cases('variant_guards_and_fallthrough', cases)
 }
 
@@ -420,7 +457,7 @@ fn main() {
 	check_variant_review_case('invalid_option_guard', source.replace('return payload\n', 'return payload.len\n'), true, '`int` has no property `len`')
 }
 
-fn check_variant_option_guard_fallthrough(mut cases []VariantReviewCase) {
+fn add_variant_option_guard_fallthrough_cases(mut cases []VariantReviewCase, mut rejections []VariantReturnRejection) {
 	source := r'
 type Choice = ?int | string
 fn extract(value Choice) int {
@@ -455,12 +492,19 @@ fn main() {
 	cases << VariantReviewCase{'none_guard_aliased_loop_restores_refinements', aliased_loop, true}
 	restored_if := with_other.replace('return value\n', 'other_value := Other("done")\nif other_value is int { assert value is ?int }\nreturn value\n')
 	cases << VariantReviewCase{'none_guard_if_restores_refinements', restored_if, true}
-	check_variant_review_case('invalid_fallthrough_payload', source.replace('return value\n', 'return value.len\n'), true, '`int` has no property `len`')
+	rejections << VariantReturnRejection{
+		source:  source.replace_once('return value\n', 'return value.len ${rejected_return_marker}\n')
+		message: '`int` has no property `len`'
+	}
 	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\tprintln(variant.typ)\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
-	check_variant_review_case('conditional_fallthrough_scope', scoped, true, '`?int` as type `int`')
+	rejections << VariantReturnRejection{
+		source:  scoped.replace_once('type Choice = ?int | string\n', '').replace_once('return value\n',
+			'return value ${rejected_return_marker}\n')
+		message: '`?int` as type `int`'
+	}
 }
 
-fn check_variant_reflected_fallthrough(mut cases []VariantReviewCase) {
+fn add_variant_reflected_fallthrough_cases(mut cases []VariantReviewCase, mut rejections []VariantReturnRejection) {
 	deferred := r'
 type Choice = int | string
 fn consume(value Choice) { assert value is int || value is string }
@@ -512,7 +556,11 @@ fn main() {
 }'
 	cases << VariantReviewCase{'concrete_reflected_fallthrough', source, false}
 	cases << VariantReviewCase{'concrete_reflected_assert', source.replace('if value !is variant { return 0 }', 'assert value is variant'), false}
-	check_variant_review_case('invalid_reflected_fallthrough_payload', source.replace('return value }', 'return value.len }'), true, '`int` has no property `len`')
+	rejections << VariantReturnRejection{
+		source:  source.replace('Choice', 'ReflectedChoice').replace_once('return value }',
+			'return value.len ${rejected_return_marker} }')
+		message: '`int` has no property `len`'
+	}
 }
 
 fn test_variant_preflight_accepts_metadata_assignment_after_none_guard() {
@@ -642,33 +690,15 @@ fn test_variant_preflight_keeps_option_layers_separate() {
 	]
 	run_variant_review_cases('option_layers', cases)
 
-	// Keep each rejected return in the main module with a distinct source line.
 	sum_type := 'type Choice = ?int | string'
 	valid_return := 'return value or { 0 }'
-	mut lines := [sum_type]
-	mut calls := []string{}
-	mut error_lines := []int{}
+	mut rejections := []VariantReturnRejection{}
 	for i, source in sources {
-		entry := 'check_option_layer_${i}'
-		snippet := source.trim_space().replace_once(sum_type + '\n', '').replace_each([
-			'extract(',
-			'extract_${i}(',
-			'fn main()',
-			'fn ${entry}()',
-		])
-		offset := snippet.index(valid_return) or { panic(snippet) }
-		error_lines << lines.len + snippet[..offset].count('\n') + 1
-		lines << snippet.replace_once(valid_return, 'return value').split_into_lines()
-		calls << '\t${entry}()'
+		snippet := if i == 0 { source } else { source.replace_once(sum_type + '\n', '') }
+		rejections << VariantReturnRejection{
+			source:  snippet.replace_once(valid_return, 'return value ${rejected_return_marker}')
+			message: '`?int` as type `int`'
+		}
 	}
-	lines << 'fn main() {'
-	lines << calls
-	lines << '}'
-	message := '`?int` as type `int`'
-	output := check_variant_review_case('invalid_option_layers', lines.join('\n') + '\n', true,
-		message)
-	diagnostics := output.split_into_lines().filter(it.contains('error: '))
-	for line in error_lines {
-		assert diagnostics.any(it.contains('main.v:${line}:') && it.contains(message)), output
-	}
+	check_variant_return_rejections('invalid_option_layers', rejections)
 }
