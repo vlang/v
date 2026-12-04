@@ -8,10 +8,29 @@ const vexe = @VEXE
 
 const native_asm_program = "import math.bits
 
-fn main() {
+fn check_secondary_outputs_and_div() {
 	hi, lo := bits.mul_add_64(u64(0x123456789abcdef0), u64(0xfedcba9876543210), u64(0xffffffffffffffff))
 	q, r := bits.div_64(0, 100, 7)
 	println(hi.hex() + ' ' + lo.hex() + ' ' + q.str() + ' ' + r.str())
+}
+
+fn check_wide_immediates() {
+	initial := u64(1)
+	mut result := u64(0)
+	asm amd64 {
+		addq rax, 256
+		subq rax, -129
+		xorq rax, 0x7fff0000
+		; =a (result)
+		; a (initial)
+		; cc
+	}
+	println(result)
+}
+
+fn main() {
+	check_secondary_outputs_and_div()
+	check_wide_immediates()
 }
 "
 
@@ -70,21 +89,6 @@ fn check_posix_memalign() {
 	println('bad=' + bad.str())
 }
 "
-
-const native_asm_imm_program = 'fn main() {
-	initial := u64(1)
-	mut result := u64(0)
-	asm amd64 {
-		addq rax, 256
-		subq rax, -129
-		xorq rax, 0x7fff0000
-		; =a (result)
-		; a (initial)
-		; cc
-	}
-	println(result)
-}
-'
 
 const native_asm_imm_too_wide_program = 'fn main() {
 	mut result := u64(0)
@@ -195,9 +199,9 @@ fn main() {
 }
 "
 
-// test_native_asm_secondary_outputs_and_div_lower checks that a two-output asm block
-// with three inputs stores both halves, and that `div` lowers like `divq`.
-fn test_native_asm_secondary_outputs_and_div_lower() {
+// test_native_asm_lowering checks secondary outputs, unsuffixed division, and
+// arithmetic immediates that require more than eight bits.
+fn test_native_asm_lowering() {
 	// The amd64 backend builds only on, and for, linux/amd64.
 	$if !(linux && amd64) {
 		return
@@ -214,7 +218,7 @@ fn test_native_asm_secondary_outputs_and_div_lower() {
 	assert build.exit_code == 0, build.output
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output
-	assert run.output == '121fa00ad77d7423 236d88fe5618ceff 14 2\n', run.output
+	assert run.output == '121fa00ad77d7423 236d88fe5618ceff 14 2\n2147418498\n', run.output
 }
 
 // Run each freestanding runtime probe in its own process from the same build.
@@ -238,10 +242,9 @@ fn test_linux_amd64_freestanding_runtime() {
 	assert_probe_output([exe, 'file_close', os.join_path(root, 'data.txt')], 'abc\n')
 }
 
-// test_native_asm_wide_immediates checks that arithmetic immediates outside -128..127
-// keep their value on the amd64 backend, and that ones without a 32-bit encoding are
-// rejected instead of being truncated.
-fn test_native_asm_wide_immediates() {
+// test_native_asm_rejects_out_of_range_immediates checks the diagnostic for
+// immediates that cannot be encoded as a sign-extended 32-bit operand.
+fn test_native_asm_rejects_out_of_range_immediates() {
 	$if !amd64 || !linux {
 		return
 	}
@@ -250,14 +253,6 @@ fn test_native_asm_wide_immediates() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, native_asm_imm_program)!
-	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	run := os.exec([exe])
-	assert run.exit_code == 0, run.output
-	assert run.output == '2147418498\n', run.output
 	wide_source := os.join_path(root, 'wide.v')
 	os.write_file(wide_source, native_asm_imm_too_wide_program)!
 	wide := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
