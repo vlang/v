@@ -65,21 +65,34 @@ fn test_flag_enum_mutators_keep_safe_immutability_and_reject_rvalues_and_constan
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
+	os.write_file(source, unsafe_flag_declarations + '
+fn main() { check_0(); check_1() }
+')!
 	for method in ['set(.b)', 'clear(.a)', 'toggle(.b)', 'set_all()', 'clear_all()'] {
-		for body in ['flags.${method}', 'holder.flags.${method}', 'unsafe { make_flags().${method} }',
-			'unsafe { constant_flags.${method} }'] {
-			os.write_file(source, unsafe_flag_declarations + '
-fn main() {
+		message := 'flag enum method `${method.all_before('(')}` requires a mutable receiver'
+		for bodies in [
+			['flags.${method}', 'holder.flags.${method}'],
+			['unsafe { make_flags().${method} }', 'unsafe { constant_flags.${method} }'],
+		] {
+			for i, body in bodies {
+				os.write_file(os.join_path(root, 'case_${i}.v'), 'fn check_${i}() {
 	flags := Mode.a
 	holder := Holder{flags: .a}
 	${body}
 }
 ')!
-			result := os.exec([@VEXE, '-no-retry-compilation', '-check', source])
+			}
+			result := os.exec([@VEXE, '-no-retry-compilation', '-check', root])
 			assert result.exit_code != 0, result.output
-			assert result.output.contains('flag enum method `${method.all_before('(')}` requires a mutable receiver'), result.output
+			diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+				&& it.contains(message))
+			for i, body in bodies {
+				assert diagnostics.any(it.contains('case_${i}.v:')), '${body}: ${result.output}'
+			}
 		}
 	}
+	os.rm(os.join_path(root, 'case_0.v'))!
+	os.rm(os.join_path(root, 'case_1.v'))!
 	os.write_file(source, unsafe_flag_declarations + '
 fn change() ? {
 	unsafe { optional_flags?.set(.b) }
