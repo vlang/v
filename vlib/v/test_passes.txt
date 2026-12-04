@@ -1057,8 +1057,7 @@ vlib/v/tests/comptime/comptime_arr_type_test.v
 vlib/v/tests/comptime/comptime_array_fixed_field_test.v
 vlib/v/tests/comptime/comptime_at_test.v
 vlib/v/tests/comptime/comptime_attr_test.v
-vlib/v/tests/comptime/comptime_attribute_call_syntax_test.v
-vlib/v/tests/comptime/comptime_attribute_selector_test.v
+vlib/v/tests/comptime/comptime_attribute_schema_test.v
 vlib/v/tests/comptime/comptime_bittness_and_endianess_test.v
 vlib/v/tests/comptime/comptime_branching_working_without_compile_error_test.v
 vlib/v/tests/comptime/comptime_call_is_check_test.v
@@ -1141,7 +1140,6 @@ vlib/v/tests/comptime/comptime_match_type_test.v
 vlib/v/tests/comptime/comptime_match_unaliased_typ_test.v
 vlib/v/tests/comptime/comptime_match_value_check_test.v
 vlib/v/tests/comptime/comptime_method_args_test.v
-vlib/v/tests/comptime/comptime_method_attributes_test.v
 vlib/v/tests/comptime/comptime_method_call_test.v
 vlib/v/tests/comptime/comptime_method_call_with_check_test.v
 vlib/v/tests/comptime/comptime_method_test.v
