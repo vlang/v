@@ -451,7 +451,7 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	$if windows {
 		return
 	}
-	os.find_abs_path_of_executable('cc') or { return }
+	real_cc := os.find_abs_path_of_executable('cc') or { return }
 	os.find_abs_path_of_executable('ar') or { return }
 	root := new_project('libraries')
 	saved := pin_module_cache(cache_dir(['-cc', 'cc']))
@@ -463,23 +463,10 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, answer_program)!
 
-	// Link an explicitly named archive with a comma in the output path.
-	comma_output := os.join_path(root, 'with,comma')
-	os.mkdir_all(comma_output)!
 	direct := os.join_path(root, 'direct_library', 'libanswer.a')
-	make_answer_library(direct, 41, false)
 	mut with_option := answer_flags.clone()
 	with_option << ['-ldflags', '-Wl,${direct}']
-	assert_rebuilt(build(comma_output, with_option, main_file, 'direct'))
-	assert run_built(comma_output, 'direct') == '41'
-	assert_reused_or_native_header_rebuild(build(comma_output, with_option, main_file, 'direct_same'))
-	make_answer_library(direct, 42, false)
-	replaced := build(comma_output, with_option, main_file, 'direct_replaced')
-	assert !restored(replaced), replaced
-	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
-	assert run_built(comma_output, 'direct_replaced') == '42'
-	assert_reused_or_native_header_rebuild(build(comma_output, with_option, main_file, 'direct_again'))
-	assert run_built(comma_output, 'direct_again') == '42'
+	assert_direct_archive_replacement(root, main_file, real_cc, direct, with_option)!
 
 	// A library that the linker looks up, and one that appears before it.
 	earlier := os.join_path(root, 'earlier_libraries')
@@ -629,19 +616,15 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	}
 }
 
-fn test_a_library_replaced_while_the_program_links_leaves_no_executable_behind() {
-	$if windows {
-		return
-	}
-	real_cc := os.find_abs_path_of_executable('cc') or { return }
-	os.find_abs_path_of_executable('ar') or { return }
-	root := new_project('link_race')
-	// A compiler that puts another library in place right after it has linked.
-	archive := os.join_path(root, 'lib', 'libanswer.a')
-	replacement := os.join_path(root, 'lib', 'libanswer.replacement')
-	make_answer_library(archive, 2, false)
+fn assert_direct_archive_replacement(root string, main_file string, real_cc string, archive string, flags []string) ! {
+	// Use the comma-containing output path for both kinds of replacement.
+	output_dir := os.join_path(root, 'with,comma')
+	os.mkdir_all(output_dir)!
+	replacement := os.join_path(os.dir(archive), 'libanswer.replacement')
+	make_answer_library(archive, 41, false)
 	os.mv(archive, replacement)!
-	make_answer_library(archive, 1, false)
+	make_answer_library(archive, 40, false)
+	// The wrapper swaps the archive immediately after the first successful link.
 	bin := os.join_path(root, 'bin')
 	os.mkdir_all(bin)!
 	wrapper := os.join_path(bin, 'cc')
@@ -657,8 +640,7 @@ esac
 exit $status
 ')!
 	os.chmod(wrapper, 0o755)!
-	mut saved := pin_module_cache(os.join_path(root, 'cache'))
-	saved << [save_env('PATH'), save_env('V_LINK_RACE_REPLACEMENT'), save_env('V_LINK_RACE_ARCHIVE')]
+	saved := [save_env('PATH'), save_env('V_LINK_RACE_REPLACEMENT'), save_env('V_LINK_RACE_ARCHIVE')]
 	os.setenv('PATH', bin + os.path_delimiter + os.getenv('PATH'), true)
 	os.setenv('V_LINK_RACE_REPLACEMENT', replacement, true)
 	os.setenv('V_LINK_RACE_ARCHIVE', archive, true)
@@ -667,21 +649,27 @@ exit $status
 			env.restore()
 		}
 	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, answer_program)!
-	mut flags := answer_flags.clone()
-	flags << ['-ldflags', '-Wl,${archive}']
-	first := build(root, flags, main_file, 'first')
-	// The executable holds the library that was there when the linker read it.
-	assert run_built(root, 'first') == '1'
+
+	cached_before := cached_executables(['-cc', 'cc']).sorted()
+	raced := build(output_dir, flags, main_file, 'direct_race')
+	assert run_built(output_dir, 'direct_race') == '40'
 	assert !os.exists(replacement)
-	assert_rebuilt_with_reason(first, 'changed while the program was linked')
-	// It is not the executable of the library that is there now.
-	second := build(root, flags, main_file, 'second')
-	assert !restored(second), second
-	assert run_built(root, 'second') == '2'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'third'))
-	assert run_built(root, 'third') == '2'
+	assert_rebuilt_with_reason(raced, 'changed while the program was linked')
+	assert cached_executables(['-cc', 'cc']).sorted() == cached_before
+
+	// Publish and restore the executable with the archive now in place.
+	assert_rebuilt(build(output_dir, flags, main_file, 'direct'))
+	assert run_built(output_dir, 'direct') == '41'
+	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_same'))
+	assert run_built(output_dir, 'direct_same') == '41'
+
+	// Replacing the archive between builds invalidates the cached executable.
+	make_answer_library(archive, 42, false)
+	replaced := build(output_dir, flags, main_file, 'direct_replaced')
+	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
+	assert run_built(output_dir, 'direct_replaced') == '42'
+	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_again'))
+	assert run_built(output_dir, 'direct_again') == '42'
 }
 
 // header_change_took_effect checks for the changed value. A toolchain that
