@@ -483,21 +483,23 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, answer_program)!
 
-	// An archive that an option for the linker names.
+	// Link an explicitly named archive with a comma in the output path.
+	comma_output := os.join_path(root, 'with,comma')
+	os.mkdir_all(comma_output)!
 	direct := os.join_path(root, 'direct_library', 'libanswer.a')
 	make_answer_library(direct, 41, false)
 	mut with_option := answer_flags.clone()
 	with_option << ['-ldflags', '-Wl,${direct}']
-	assert_rebuilt(build(root, with_option, main_file, 'direct'))
-	assert run_built(root, 'direct') == '41'
-	assert_reused_or_native_header_rebuild(build(root, with_option, main_file, 'direct_same'))
+	assert_rebuilt(build(comma_output, with_option, main_file, 'direct'))
+	assert run_built(comma_output, 'direct') == '41'
+	assert_reused_or_native_header_rebuild(build(comma_output, with_option, main_file, 'direct_same'))
 	make_answer_library(direct, 42, false)
-	replaced := build(root, with_option, main_file, 'direct_replaced')
+	replaced := build(comma_output, with_option, main_file, 'direct_replaced')
 	assert !restored(replaced), replaced
 	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
-	assert run_built(root, 'direct_replaced') == '42'
-	assert_reused_or_native_header_rebuild(build(root, with_option, main_file, 'direct_again'))
-	assert run_built(root, 'direct_again') == '42'
+	assert run_built(comma_output, 'direct_replaced') == '42'
+	assert_reused_or_native_header_rebuild(build(comma_output, with_option, main_file, 'direct_again'))
+	assert run_built(comma_output, 'direct_again') == '42'
 
 	// A library that the linker looks up, and one that appears before it.
 	earlier := os.join_path(root, 'earlier_libraries')
@@ -608,13 +610,6 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	relative_replaced := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(relative_replaced), relative_replaced
 	assert run_built(root, 'place_b/out') == '103'
-
-	// The path of an output can hold a comma, at which a compiler driver takes an
-	// argument for the linker apart.
-	os.mkdir_all(os.join_path(root, 'with,comma'))!
-	assert_rebuilt(build(root, with_option, main_file, 'with,comma/out'))
-	assert run_built(root, 'with,comma/out') == '42'
-	assert_reused_or_native_header_rebuild(build(root, with_option, main_file, 'with,comma/out'))
 
 	// A command that asks its linker for a file of its own gets it from every
 	// build: one that took a kept executable would link nothing and write none.
