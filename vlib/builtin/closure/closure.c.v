@@ -466,9 +466,40 @@ fn (mut lifetime Lifetime) ensure_state() !&ClosureLifetimeState {
 	return state
 }
 
+@[inline]
+fn active_closure_lifetime_no_lock(thread_id u64) &ClosureLifetimeState {
+	$if is_coroutine ? {
+		slot := coroutine_closure_lifetime_slot()
+		if slot != unsafe { nil } {
+			// A suspended frame stays attached to its own coroutine.
+			return unsafe { &ClosureLifetimeState(*slot) }
+		}
+	}
+	return g_closure.active_lifetimes[thread_id] or { unsafe { nil } }
+}
+
+@[inline]
+fn set_active_closure_lifetime_no_lock(thread_id u64, state &ClosureLifetimeState) {
+	$if is_coroutine ? {
+		slot := coroutine_closure_lifetime_slot()
+		if slot != unsafe { nil } {
+			// Only the running coroutine can update its slot.
+			unsafe { *slot = voidptr(state) }
+			return
+		}
+	}
+	g_closure.active_lifetimes[thread_id] = state
+	if isnil(state) {
+		g_closure.active_lifetimes.delete(thread_id)
+	}
+}
+
 fn closure_lifetime_track_no_lock(exec_ptr voidptr) {
 	thread_id := closure_current_thread_id_platform()
-	mut state := g_closure.active_lifetimes[thread_id] or { return }
+	mut state := active_closure_lifetime_no_lock(thread_id)
+	if isnil(state) {
+		return
+	}
 	if state.suspended > 0 {
 		return
 	}
@@ -613,7 +644,7 @@ fn (mut lifetime Lifetime) begin_frame() !FrameToken {
 		closure_mtx_unlock_platform()
 		return error('closure lifetime frame while suspended')
 	}
-	if _ := g_closure.active_lifetimes[thread_id] {
+	if !isnil(active_closure_lifetime_no_lock(thread_id)) {
 		closure_mtx_unlock_platform()
 		return error('another closure lifetime is already active on this thread')
 	}
@@ -621,7 +652,7 @@ fn (mut lifetime Lifetime) begin_frame() !FrameToken {
 	state.active = true
 	state.frame_start = state.records.len
 	state.frame_gen = state.frame_generation
-	g_closure.active_lifetimes[thread_id] = state
+	set_active_closure_lifetime_no_lock(thread_id, state)
 	closure_mtx_unlock_platform()
 	return FrameToken{
 		state:            state
@@ -654,8 +685,7 @@ fn (mut lifetime Lifetime) end_frame(token FrameToken) ! {
 	state.active = false
 	state.frame_start = 0
 	state.frame_gen = 0
-	g_closure.active_lifetimes[thread_id] = unsafe { nil }
-	g_closure.active_lifetimes.delete(thread_id)
+	set_active_closure_lifetime_no_lock(thread_id, unsafe { nil })
 	closure_mtx_unlock_platform()
 }
 
@@ -735,11 +765,10 @@ pub fn (mut lifetime Lifetime) suspend(work fn ()) ! {
 		closure_mtx_unlock_platform()
 		return error(err)
 	}
-	if active := g_closure.active_lifetimes[thread_id] {
-		if active != state {
-			closure_mtx_unlock_platform()
-			return error('another closure lifetime is already active on this thread')
-		}
+	active := active_closure_lifetime_no_lock(thread_id)
+	if !isnil(active) && active != state {
+		closure_mtx_unlock_platform()
+		return error('another closure lifetime is already active on this thread')
 	}
 	state.suspended++
 	closure_mtx_unlock_platform()

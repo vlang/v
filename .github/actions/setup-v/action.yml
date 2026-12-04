@@ -1,5 +1,5 @@
 name: 'Setup V'
-description: 'Reuse or build an optimized V compiler without changing test flags'
+description: 'Reuse an optimized V compiler or build V locally without changing test flags'
 
 inputs:
   working-directory:
@@ -11,9 +11,19 @@ inputs:
     required: false
     default: '-j4'
   use-prebuilt:
-    description: 'Reuse an optimized compiler for this exact commit and platform'
+    description: >-
+      Reuse an optimized compiler for this exact commit and platform. In CI master
+      runs it is the only way to get one: only the jobs that build it pass false.
     required: false
     default: 'true'
+  reuse-bundled-tcc:
+    description: 'Download the bundled TCC alongside the prebuilt compiler on portability Linux'
+    required: false
+    default: 'false'
+  bootstrap-fallback:
+    description: 'On Unix, stop after two bootstrap stages when a prebuilt compiler is unavailable'
+    required: false
+    default: 'false'
   symlink:
     description: 'Run ./v symlink after building V'
     required: false
@@ -47,6 +57,8 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         USE_PREBUILT: ${{ inputs.use-prebuilt }}
+        REUSE_BUNDLED_TCC: ${{ inputs.reuse-bundled-tcc }}
+        BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback }}
         RUN_DOCTOR: ${{ inputs.doctor }}
         RUN_SYMLINK: ${{ inputs.symlink }}
         RUN_VERSION: ${{ inputs.version }}
@@ -66,6 +78,8 @@ runs:
         validate_bool_input doctor "$RUN_DOCTOR"
         validate_bool_input version "$RUN_VERSION"
         validate_bool_input use-prebuilt "$USE_PREBUILT"
+        validate_bool_input reuse-bundled-tcc "$REUSE_BUNDLED_TCC"
+        validate_bool_input bootstrap-fallback "$BOOTSTRAP_FALLBACK"
 
         platform=$(sh "$GITHUB_ACTION_PATH/../../workflows/prepare_v.sh" --platform)
         sha=$(git rev-parse 'HEAD^{commit}')
@@ -77,14 +91,42 @@ runs:
         echo "sha=$sha" >> "$GITHUB_OUTPUT"
         echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
-    # Platform producers run independently in CI master. Reusable workflows
-    # share this run's available artifacts without a cross-repository token;
-    # missing artifacts fall back to a local optimized compiler build.
+    # The first jobs of a CI master run build the compiler of each platform, and the other jobs
+    # wait for them. Reusable workflows share this run's artifacts without a cross-repository
+    # token. Outside CI master, as in pull request workflows, a job builds its own compiler.
+    - name: Download the compiler and bundled TCC
+      id: bundle_download
+      if: >-
+        inputs.use-prebuilt == 'true' && inputs.reuse-bundled-tcc == 'true' &&
+        steps.compiler.outputs.platform == 'linux-x64' && github.workflow == 'CI master portability' &&
+        steps.compiler.outputs.sha == github.sha
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        pattern: vprod-{linux-x64,tcc-linux-x64}-${{ steps.compiler.outputs.sha }}
+        merge-multiple: true
+        path: ${{ steps.compiler.outputs.directory }}-bundle
+
+    - name: Select the combined download
+      id: bundle
+      if: steps.bundle_download.outcome == 'success'
+      shell: bash
+      env:
+        BUNDLE_DIRECTORY: ${{ steps.compiler.outputs.directory }}-bundle
+        COMPILER_SHA: ${{ steps.compiler.outputs.sha }}
+      run: |
+        compiler="$BUNDLE_DIRECTORY/$COMPILER_SHA-linux-x64"
+        if [ -f "$compiler" ] && [ -f "$compiler.sha256" ]; then
+          echo "directory=$BUNDLE_DIRECTORY" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Download the bootstrapped compiler
       id: artifact
-      if: inputs.use-prebuilt == 'true' && steps.compiler.outputs.platform != '' && github.workflow == 'CI master' && steps.compiler.outputs.sha == github.sha
+      if: >-
+        inputs.use-prebuilt == 'true' && steps.compiler.outputs.platform != '' &&
+        (github.workflow == 'CI master' || github.workflow == 'CI master portability') &&
+        steps.compiler.outputs.sha == github.sha && steps.bundle.outputs.directory == ''
       # A downstream-only rerun can outlive artifact cleanup or retention.
-      # Missing artifacts fall back to an optimized local build.
       continue-on-error: true
       uses: actions/download-artifact@v8
       with:
@@ -97,12 +139,32 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         USE_PREBUILT: ${{ inputs.use-prebuilt }}
-        DOWNLOAD_OUTCOME: ${{ steps.artifact.outcome }}
-        ARTIFACT_DIRECTORY: ${{ steps.compiler.outputs.directory }}
+        DOWNLOAD_OUTCOME: ${{ steps.bundle.outputs.directory != '' && 'success' || steps.artifact.outcome }}
+        ARTIFACT_DIRECTORY: ${{ steps.bundle.outputs.directory || steps.compiler.outputs.directory }}
         COMPILER_SHA: ${{ steps.compiler.outputs.sha }}
         COMPILER_PLATFORM: ${{ steps.compiler.outputs.platform }}
+        RUN_SHA: ${{ github.sha }}
+        # A job of CI master never builds V: it uses the compiler that the first job built.
+        PREBUILT_REQUIRED: ${{ inputs.use-prebuilt == 'true' && (github.workflow == 'CI master' || github.workflow == 'CI master portability') }}
       run: |
         set -euo pipefail
+        if [ "$PREBUILT_REQUIRED" = true ]; then
+          reason=
+          if [ -z "$COMPILER_PLATFORM" ]; then
+            reason="this runner ($(uname -sm)) has no platform with a prebuilt compiler"
+          elif [ "$COMPILER_SHA" != "$RUN_SHA" ]; then
+            # A job that checks out another commit, as the VC deploy job does with master's tip,
+            # gets no compiler of it from the run. That job, or an older run's version of it, which
+            # uses this action from the commit it checked out, builds one.
+            echo "The checkout is at $COMPILER_SHA, not at the commit of the run, $RUN_SHA: building its compiler"
+          elif [ "$DOWNLOAD_OUTCOME" != success ]; then
+            reason="there is no artifact vprod-$COMPILER_PLATFORM-$RUN_SHA: did the job that builds it fail, or does this job not wait for it?"
+          fi
+          if [ -n "$reason" ]; then
+            echo "::error::CI master jobs use the compiler that the first job of the run built, and do not build V: $reason"
+            exit 1
+          fi
+        fi
         prebuilt=
         candidate="$ARTIFACT_DIRECTORY/$COMPILER_SHA-$COMPILER_PLATFORM"
         if [ "$DOWNLOAD_OUTCOME" = failure ] && [ -n "$(find "$ARTIFACT_DIRECTORY" -mindepth 1 -print -quit)" ]; then
@@ -121,14 +183,16 @@ runs:
         fi
         echo "path=$prebuilt" >> "$GITHUB_OUTPUT"
 
-    - name: Prepare optimized V (Unix)
+    - name: Prepare V (Unix)
       if: runner.os != 'Windows'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         MAKE_ARGS: ${{ inputs.make-args }}
+        BUNDLED_TCC: ${{ steps.bundle.outputs.directory }}
         V_CI_PREBUILT: ${{ steps.binary.outputs.path }}
         V_CI_SOURCE_BUILD: ${{ steps.binary.outputs.path == '' && '1' || '0' }}
+        V_CI_BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback == 'true' && '1' || '0' }}
         RUN_DOCTOR: ${{ inputs.doctor }}
         RUN_SYMLINK: ${{ inputs.symlink }}
         RUN_VERSION: ${{ inputs.version }}
@@ -138,6 +202,9 @@ runs:
         make_args=()
         if [ -n "$MAKE_ARGS" ]; then
           read -r -a make_args <<< "$MAKE_ARGS"
+        fi
+        if [ -n "$BUNDLED_TCC" ]; then
+          export V_CI_PREBUILT_TCC="$BUNDLED_TCC"
         fi
         sh "$GITHUB_ACTION_PATH/../../workflows/prepare_v.sh" "${make_args[@]}"
 
@@ -150,6 +217,17 @@ runs:
         if [ "$RUN_VERSION" = true ]; then
           ./v version
         fi
+
+    # The first job of a CI master run also builds the compilers that tests build from vlib/v/v.v
+    # (build_test_compilers.sh). The test sessions copy them instead of building V.
+    - name: Install the compilers of the tests
+      if: steps.binary.outputs.path != '' && contains(fromJSON('["linux-x64", "macos-arm64", "macos-x64"]'), steps.compiler.outputs.platform)
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        COMPILER_PATH: ${{ steps.binary.outputs.path }}
+        COMPILER_ASSET: ${{ steps.compiler.outputs.sha }}-${{ steps.compiler.outputs.platform }}
+      run: bash "$GITHUB_ACTION_PATH/../../workflows/install_test_compilers.sh" "$(dirname "$COMPILER_PATH")" "$COMPILER_ASSET"
 
     - name: Prepare optimized V (Windows)
       if: runner.os == 'Windows'

@@ -267,11 +267,6 @@ fn self_tests_gcc() {
 	self_tests()
 }
 
-fn self_tests_prod_gcc() {
-	exec_args(['v', '-o', 'vprod', '-prod', 'cmd/v'])
-	exec_args(['./vprod', '-silent', 'test-self', 'vlib'])
-}
-
 fn self_tests_cstrict_gcc() {
 	exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'V_CI_CSTRICT=1', 'v', '-cc', 'gcc', '-cstrict',
 		'-silent', 'test-self', 'vlib'])
@@ -403,13 +398,8 @@ fn self_tests_clang() {
 	self_tests()
 }
 
-fn self_tests_vprod_clang() {
-	exec_args(['v', '-o', 'vprod', '-prod', 'cmd/v'])
-	exec_args(['./vprod', '-silent', 'test-self', 'vlib'])
-}
-
 fn self_tests_cstrict_clang() {
-	exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'V_CI_CSTRICT=1', './vprod', '-cstrict', '-silent',
+	exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'V_CI_CSTRICT=1', 'v', '-cstrict', '-silent',
 		'test-self', 'vlib'])
 }
 
@@ -474,7 +464,6 @@ const ci_tasks = [
 	'verify_v_test_works_gcc',
 	'test_pure_v_math_module_gcc',
 	'self_tests_gcc',
-	'self_tests_prod_gcc',
 	'self_tests_cstrict_gcc',
 	'build_examples_gcc',
 	'build_tetris_autofree_gcc',
@@ -494,7 +483,6 @@ const ci_tasks = [
 	'verify_v_test_works_clang',
 	'test_pure_v_math_module_clang',
 	'self_tests_clang',
-	'self_tests_vprod_clang',
 	'self_tests_cstrict_clang',
 	'build_examples_clang',
 	'build_examples_autofree_clang',
@@ -645,7 +633,6 @@ const all_tasks = {
 	'verify_v_test_works_gcc':                           Task{verify_v_test_works_gcc, 'Verify `v test` works (gcc)'}
 	'test_pure_v_math_module_gcc':                       Task{test_pure_v_math_module_gcc, 'Test pure V math module (gcc)'}
 	'self_tests_gcc':                                    Task{self_tests_gcc, 'Self tests (gcc)'}
-	'self_tests_prod_gcc':                               Task{self_tests_prod_gcc, 'Self tests (-prod) (gcc)'}
 	'self_tests_cstrict_gcc':                            Task{self_tests_cstrict_gcc, 'Self tests (-cstrict) (gcc)'}
 	'build_examples_gcc':                                Task{build_examples_gcc, 'Build examples (gcc)'}
 	'build_tetris_autofree_gcc':                         Task{build_tetris_autofree_gcc, 'Build tetris with -autofree (gcc)'}
@@ -666,7 +653,6 @@ const all_tasks = {
 	'verify_v_test_works_clang':                         Task{verify_v_test_works_clang, 'Verify `v test` works (clang)'}
 	'test_pure_v_math_module_clang':                     Task{test_pure_v_math_module_clang, 'Test pure V math module (clang)'}
 	'self_tests_clang':                                  Task{self_tests_clang, 'Self tests (clang)'}
-	'self_tests_vprod_clang':                            Task{self_tests_vprod_clang, 'Self tests (vprod) (clang)'}
 	'self_tests_cstrict_clang':                          Task{self_tests_cstrict_clang, 'Self tests (-cstrict) (clang)'}
 	'build_examples_clang':                              Task{build_examples_clang, 'Build examples (clang)'}
 	'build_examples_autofree_clang':                     Task{build_examples_autofree_clang, 'Build examples with -autofree (clang)'}

@@ -12,6 +12,15 @@ fn emit_range(mut b strings.Builder, s string, start int, end int) {
 	b.write_string(s[start..end])
 }
 
+fn copy_range(mut dst []u8, s string, start int, end int) int {
+	n := (copy(mut dst, s[start..end]))
+	return n
+}
+
+fn discarded_copy(mut dst []u8, s string) {
+	copy(mut dst, s[1..4])
+}
+
 fn emit_open(mut b strings.Builder, s string) { b.write_string((s[1..])) }
 fn saved_slice(s string) string { return s[1..4] }
 fn stored_slice(s string, mut out []string) { out << s[1..4] }
@@ -44,12 +53,53 @@ fn (mut t Trace) upper() int { t.log += 'h'; return 4 }
 fn (mut t Trace) receiver() &strings.Builder { t.log += 'r'; return &t.b }
 fn (mut t Trace) replace() int { t.log += 'x'; t.text = 'XXXXXX'; return 1 }
 
+// ran reports whether the operands in `expected` ran, each of them once and in that order.
+// Ownership/autofree keeps the ordinary slice, a call like any other: the order in which C
+// evaluates the parameters of a call is not specified (GCC goes from right to left on x86-64).
+fn (t &Trace) ran(expected string) bool {
+	if os.args.len == 1 { return t.log == expected }
+	mut actual := t.log.bytes()
+	mut any_order := expected.bytes()
+	actual.sort()
+	any_order.sort()
+	return actual == any_order
+}
+
 fn ordered_equal(mut t Trace) bool {
 	return t.source()[t.lower()..t.upper()] == 'bcd'
 }
 
 fn ordered_write(mut t Trace) {
 	t.receiver().write_string(t.source()[t.lower()..t.upper()])
+}
+
+fn ordered_copy(mut dst []u8, mut t Trace) int {
+	return copy(mut dst[1..], t.source()[t.lower()..t.upper()])
+}
+
+type CopySource = []u8
+
+fn (mut s CopySource) overwrite() int {
+	s[1] = `X`
+	return 0
+}
+
+fn add_counts(a int, b int) int { return a + b }
+
+fn nested_copy(mut dst []u8, mut source CopySource) int {
+	// The array stays live while the second argument mutates the shared bytes.
+	text := unsafe { tos(source.data, source.len) }
+	return add_counts(copy(mut dst, text[1..4]), source.overwrite())
+}
+
+fn read_before(dst []u8) int {
+	if dst.bytestr() != '---' { panic('copy ran before the left operand') }
+	return 7
+}
+
+fn copy_after_read(mut dst []u8, text string) int {
+	n := read_before(dst) + copy(mut dst, text[1..4])
+	return n
 }
 
 fn guarded_equal(mut t Trace, run bool) bool {
@@ -79,6 +129,9 @@ fn main() {
 			println(slice_equal('foo', start, end))
 		} else if os.args[1] == 'empty' {
 			println(slice_empty('foo', start))
+		} else if os.args[1] == 'copy' {
+			mut dst := []u8{}
+			println(copy_range(mut dst, 'foo', start, end))
 		} else {
 			mut b := strings.new_builder(8)
 			emit_range(mut b, 'foo', start, end)
@@ -98,10 +151,31 @@ fn main() {
 	emit_open(mut b, 'xbar')
 	if b.str() != 'foobar' { panic('builder') }
 	mut t := Trace{b: strings.new_builder(1)}
-	if !ordered_equal(mut t) || t.log != 'slh' { panic('comparison order: ' + t.log) }
+	if !ordered_equal(mut t) || !t.ran('slh') { panic('comparison order: ' + t.log) }
 	t.log = ''
 	ordered_write(mut t)
-	if t.log != 'rslh' || t.b.str() != 'bcd' { panic('write order: ' + t.log) }
+	if !t.ran('rslh') || t.b.str() != 'bcd' { panic('write order: ' + t.log) }
+	t.log = ''
+	mut dst := '----'.bytes()
+	if ordered_copy(mut dst, mut t) != 3 || !t.ran('slh') || dst.bytestr() != '-bcd' {
+		panic('copy order: ' + t.log)
+	}
+	mut source := CopySource('abcdef'.bytes())
+	if nested_copy(mut dst, mut source) != 3 || dst.bytestr() != 'bcdd' || source[1] != `X` {
+		panic('nested copy order')
+	}
+	mut earlier_dst := '---'.bytes()
+	if copy_after_read(mut earlier_dst, 'abcdef') != 10 || earlier_dst.bytestr() != 'bcd' {
+		panic('earlier copy operand')
+	}
+	discarded_copy(mut earlier_dst, 'aXYZ')
+	if earlier_dst.bytestr() != 'XYZ' { panic('discarded copy') }
+	if copy_range(mut dst, 'aé\x00z', 1, 4) != 3 || dst.bytestr() != 'é\x00d' {
+		panic('copy range bytes')
+	}
+	if copy_range(mut dst, 'foo', 3, 3) != 0 || dst.bytestr() != 'é\x00d' {
+		panic('copy empty range')
+	}
 	t.log = ''
 	if guarded_equal(mut t, false) || !guarded_or(mut t, true) || t.log != '' {
 		panic('short circuit')
@@ -152,5 +226,10 @@ fn main() {
 	emit_range(mut header_builder, header_view, 0, header_view.len)
 	header_result := header_builder.str()
 	if header_result[1..] != header_copy { panic('receiver header overlap') }
+	mut overlap := 'abcdef'.bytes()
+	overlap_source := unsafe { tos(overlap.data, overlap.len) }
+	if copy_range(mut overlap[2..], overlap_source, 0, 5) != 4 || overlap.bytestr() != 'ababcd' {
+		panic('copy overlap')
+	}
 	println('ok')
 }

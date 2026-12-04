@@ -2252,7 +2252,22 @@ fn (mut t Transformer) sql_runtime_table_name(table_name_id u32) string {
 		}
 	}
 	base := sql_table_base_name(table_name_id)
-	return flat.source_type_name(flat.source_type_syntax(base).unqualified()).to_lower()
+	name := flat.source_type_name(flat.source_type_syntax(base).unqualified())
+	if t.a.batch_renamed_types {
+		return sql_name_without_batch_suffix(name).to_lower()
+	}
+	return name.to_lower()
+}
+
+// sql_name_without_batch_suffix returns `Foo` for `FooVbatch2`, the name of a type `Foo` of the
+// second file of a test batch. The C backend removes such marks from the strings of a program,
+// but does not find them in a name in lower case.
+fn sql_name_without_batch_suffix(name string) string {
+	number := name.all_after_last('Vbatch')
+	if number.len == 0 || number.len == name.len || !number.bytes().all(it.is_digit()) {
+		return name
+	}
+	return name[..name.len - number.len - 'Vbatch'.len]
 }
 
 fn trim_attr_arg_text(arg string) string {

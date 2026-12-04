@@ -147,7 +147,7 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 		os.setenv('VMODULES', old_vmodules, true)
 		os.setenv('VTMP', old_vtmp, true)
 	}
-	// The first build caches `probe`; the later ones specialize its functions again
+	// The cold build caches `probe`. The warm build specializes its functions
 	// from the cached header.
 	cases := {
 		'probe.fail[int](3)':                      11
@@ -156,15 +156,32 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 		'probe.fail_commented[f64](1.5)':          27
 		"println(probe.length_of[string]('abc'))": 0
 	}
-	for i, call in cases.keys() {
-		source_path := os.join_path(root, 'main_${i}.v')
-		exe_path := os.join_path(root, 'main_${i}${exe_suffix()}')
-		os.write_file(source_path, 'import probe\n\nfn main() {\n\tprintln(probe.ok())\n\t${call}\n}\n') or {
-			panic(err)
-		}
-		compilation := os.exec([vexe, '-cc', 'cc', '-o', exe_path, source_path])
-		assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
-		result := os.exec([exe_path])
+	calls := cases.keys()
+	cold := compile_generic_panic_fixture(root, 'cold', 'import probe
+
+fn main() {
+	println(probe.ok())
+	${calls[0]}
+}
+')
+	// The warm cases share one binary. Run it separately for each panic.
+	mut branches := []string{cap: calls.len - 1}
+	for i in 1 .. calls.len {
+		branches << "\t\t'${i}' { ${calls[i]} }"
+	}
+	warm := compile_generic_panic_fixture(root, 'warm', "import probe
+
+fn main() {
+	println(probe.ok())
+	match arguments()[1] {
+${branches.join('\n')}
+		else { panic('unknown test case') }
+	}
+}
+")
+	for i, call in calls {
+		args := if i == 0 { [cold] } else { [warm, i.str()] }
+		result := os.exec(args)
 		line := cases[call]
 		if line == 0 {
 			assert result.exit_code == 0, result.output
@@ -182,6 +199,15 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 	assert compilation.exit_code != 0, compilation.output
 	assert compilation.output.contains('has no property `len`'), compilation.output
 	assert !compilation.output.contains('a.v:'), compilation.output
+}
+
+fn compile_generic_panic_fixture(root string, name string, source string) string {
+	source_path := os.join_path(root, '${name}.v')
+	exe_path := os.join_path(root, '${name}${exe_suffix()}')
+	os.write_file(source_path, source) or { panic(err) }
+	compilation := os.exec([vexe, '-cc', 'cc', '-o', exe_path, source_path])
+	assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
+	return exe_path
 }
 
 fn compile_and_run_panic_program(name string, flags []string) (string, string) {

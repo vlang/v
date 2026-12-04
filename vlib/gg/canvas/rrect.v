@@ -175,8 +175,8 @@ fn clamp_radii_to_zero(mut radii [4]Point) bool {
 	return all_square
 }
 
-fn compute_min_scale(rad1 f32, rad2 f32, limit f64, current f64) f64 {
-	sum := f64(rad1) + f64(rad2)
+fn compute_min_scale(first_radius f32, second_radius f32, limit f64, current f64) f64 {
+	sum := f64(first_radius) + f64(second_radius)
 	if sum > limit {
 		ratio := limit / sum
 		return if ratio < current { ratio } else { current }
