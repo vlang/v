@@ -1,0 +1,13 @@
+vlib/v/checker/tests/module_as_value_err.vv:8:6: error: module `os` cannot be used as a value
+    6 |     println((os).args.len)
+    7 |     println(os.args.len)
+    8 |     _ = os
+      |         ~~
+    9 | }
+   10 |
+vlib/v/checker/tests/module_as_value_err.vv:12:7: error: module `os` cannot be used as a value
+   10 | 
+   11 | fn g() {
+   12 |     _ = (os)
+      |          ~~
+   13 | }

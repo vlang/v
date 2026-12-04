@@ -9891,14 +9891,14 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		// An imported module is a namespace, not a value: `os.args` is a
 		// selector on the import, while a bare `os` (as an initializer, a
 		// call argument, or an interpolation) has no value and would only
-		// fail later in C with `'os' undeclared`.
+		// fail later in C with `'os' undeclared`. Grouping parentheses do
+		// not change the role: `(os).args` is still a selector on the import.
+		if tc.ident_is_module_selector_base(id) {
+			return
+		}
 		parent_id := tc.direct_parent_id(id)
 		if tc.valid_node_id(parent_id) {
 			parent := tc.a.node(parent_id)
-			if parent.kind == .selector && parent.children_count > 0
-				&& tc.a.child(parent, 0) == id {
-				return
-			}
 			if parent.kind == .import_decl {
 				return
 			}
@@ -9996,6 +9996,29 @@ fn (tc &TypeChecker) ident_is_call_callee_or_generic_base(id flat.NodeId) bool {
 		return false
 	}
 	return parent.kind in [.call, .index]
+}
+
+// ident_is_module_selector_base reports whether ident `id` is the module part
+// of a selector, like `os` in `os.args`. Grouping parentheses are skipped, so
+// `(os).args` counts as a selector on the import as well.
+fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
+	mut base_id := id
+	for tc.valid_node_id(base_id) {
+		parent_id := tc.direct_parent_id(base_id)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind != .paren {
+			return parent.kind == .selector && parent.children_count > 0
+				&& tc.a.child(parent, 0) == base_id
+		}
+		if parent.children_count == 0 || tc.a.child(parent, 0) != base_id {
+			return false
+		}
+		base_id = parent_id
+	}
+	return false
 }
 
 // selector_is_call_callee reports whether selector `id` names the function of a call,
