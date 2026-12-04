@@ -1,0 +1,28 @@
+module main
+
+struct Point {
+	x int
+	y int
+}
+
+type Expr = Point | int
+type Outer = Expr | bool
+
+fn same_sum_rejected(e Expr) &Expr {
+	return &Expr(e)
+}
+
+fn nested_variant_accepted(e Expr) &Outer {
+	return &Outer(e)
+}
+
+fn unsafe_same_sum_accepted(e Expr) &Expr {
+	return unsafe { &Expr(e) }
+}
+
+fn main() {
+	e := Expr(Point{1, 2})
+	_ := same_sum_rejected(e)
+	_ := nested_variant_accepted(e)
+	_ := unsafe_same_sum_accepted(e)
+}

@@ -1,0 +1,7 @@
+vlib/v/checker/tests/sum_value_to_sum_pointer_err.vv:12:9: error: cannot cast `Expr` to `&Expr`
+   10 | 
+   11 | fn same_sum_rejected(e Expr) &Expr {
+   12 |     return &Expr(e)
+      |            ~~~~~~~~
+   13 | }
+   14 |
