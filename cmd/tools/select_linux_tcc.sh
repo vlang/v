@@ -171,8 +171,9 @@ clone_branch() (
 	local branch="$1"
 	local clone_options=(--filter=blob:none)
 	if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$branch" = "$expected_branch" ]; then
-		# CI normally needs only the current bundle. Fetch its history if the host rejects it.
-		clone_options=(--depth=1)
+		# CI normally needs only the current bundle. Keep the partial clone filter
+		# so a later fetch of the history can omit the older bundles' blobs.
+		clone_options+=(--depth=1)
 	fi
 	local staged
 	staged=$(mktemp -d "${tcc_dir}.XXXXXX") || return
@@ -256,7 +257,9 @@ select_compatible_history() {
 	echo "TCC ${expected_branch}@${remote_head_sha} is not host-compatible:" >&2
 	sed 's/^/  /' "$probe_log" >&2
 	if [ "$(run_git -C "$tcc_dir" rev-parse --is-shallow-repository)" = true ]; then
-		run_git -C "$tcc_dir" fetch --quiet --unshallow --filter=blob:none origin "$remote_head_sha" || return
+		# A partial clone inherits its filter. Older Git rejects an explicit
+		# filter here if the existing shallow clone was created without one.
+		run_git -C "$tcc_dir" fetch --quiet --unshallow origin "$remote_head_sha" || return
 	fi
 	if compatible_sha="$(find_compatible_ancestor "$remote_head_sha" "$remote_head_sha")"; then
 		run_git -C "$tcc_dir" checkout --detach --quiet "$compatible_sha"
