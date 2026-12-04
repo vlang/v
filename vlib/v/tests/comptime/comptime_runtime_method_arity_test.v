@@ -68,31 +68,42 @@ fn test_reflected_method_requires_optional_alias_argument() {
 	root := os.join_path(os.vtmp_dir(), 'optional_alias_method_arity_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	for parameter in ['MaybeInt', 'NestedMaybeInt'] {
-		path := os.join_path(root, 'arity.v')
-		source := 'type MaybeInt = ?int
+	path := os.join_path(root, 'arity.v')
+	parameters := ['MaybeInt', 'NestedMaybeInt']
+	mut source := 'type MaybeInt = ?int
 type NestedMaybeInt = MaybeInt
-struct Counter {
+'
+	for i, parameter in parameters {
+		counter_type := '${parameter}Counter'
+		source += '
+struct ${counter_type} {
 mut:
   hits int
 }
-fn (mut counter Counter) touch(value ${parameter}) { _ = value; counter.hits++ }
-fn main() {
-  mut counter := Counter{}
-  \$for method in Counter.methods {
+fn (mut counter ${counter_type}) touch(value ${parameter}) { _ = value; counter.hits++ }
+fn call_alias_${i}() {
+  mut counter := ${counter_type}{}
+  \$for method in ${counter_type}.methods {
     counter.\$method()
   }
   assert counter.hits == 1
 }
 '
-		os.write_file(path, source)!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('expected 1 arguments to method Counter.touch, but got 0'), result.output
-		os.write_file(path, source.replace('counter.\$method()', 'counter.\$method(?int(7))'))!
-		control := os.exec([@VEXE, '-gc', 'none', 'run', path])
-		assert control.exit_code == 0, control.output
 	}
+	source += 'fn main() {
+  call_alias_0()
+  call_alias_1()
+}
+'
+	os.write_file(path, source)!
+	result := os.exec([@VEXE, '-check', path])
+	assert result.exit_code != 0, result.output
+	for parameter in parameters {
+		assert result.output.contains('expected 1 arguments to method ${parameter}Counter.touch, but got 0'), result.output
+	}
+	os.write_file(path, source.replace('counter.\$method()', 'counter.\$method(?int(7))'))!
+	control := os.exec([@VEXE, '-gc', 'none', 'run', path])
+	assert control.exit_code == 0, control.output
 }
 
 fn test_runtime_dispatch_keeps_invalid_reflected_call_diagnostics() {
