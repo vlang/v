@@ -1,8 +1,5 @@
-module fastc
-
 import os
 import v.cmdexec
-import v.pref
 
 fn test_fastc_global_assignment_resolves_modules_and_preserves_mutable_reference_identity() {
 	$if !macos && !linux {
@@ -67,17 +64,15 @@ fn main() {
 	assert registry.number() == 42 && enabled && registry.state()
 }
 ') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.enable_globals = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
 	c_path := os.join_path(root, 'main.c')
+	generated := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
+		'-no-prealloc', '-no-parallel', '-d', 'no_backtrace', '-cc', 'clang', '-enable-globals',
+		'-o', c_path, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert generated.exit_code == 0, generated.output
 	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
 	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-Werror=incompatible-pointer-types',
 		'-O2', '-o', program, c_path])
 	assert build.exit_code == 0, build.output
