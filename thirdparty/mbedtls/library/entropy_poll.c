@@ -52,7 +52,11 @@ int mbedtls_platform_entropy_poll( void *data, unsigned char *output, size_t len
     ((void) data);
     *olen = 0;
 
-    if( CryptAcquireContext( &provider, NULL, NULL,
+    /* The ANSI entry point by name. Both string arguments are NULL, so it
+     * behaves as the wide one does, and the call does not depend on UNICODE,
+     * which V defines on Windows. The advapi32.def of the bundled tcc lists
+     * CryptAcquireContextA only. */
+    if( CryptAcquireContextA( &provider, NULL, NULL,
                               PROV_RSA_FULL, CRYPT_VERIFYCONTEXT ) == FALSE )
     {
         return( MBEDTLS_ERR_ENTROPY_SOURCE_FAILED );
