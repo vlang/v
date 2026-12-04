@@ -23,6 +23,34 @@ fn read_c_debug_dir(dir string) string {
 	return os.read_file(os.join_path(dir, 'src.c')) or { '<none>' }
 }
 
+// v3_c_debug_dir_state_is reads the state of the word.
+fn v3_c_debug_dir_state_is(state u64) bool {
+	return v3_c_debug_dir_load() & c_debug_dir_state_mask == state
+}
+
+// puts_the_c_debug_dir_signals_at_rest is what the tests that leave a signal in the word, or
+// run the real handler, end with, whether they passed or not: a signal left in the word
+// would be raised by the next test's watch, and would end the tests there.
+fn puts_the_c_debug_dir_signals_at_rest() {
+	stdatomic.store_u64(&v3_c_debug_dir_word, c_debug_dir_idle)
+	if v3_c_debug_dir_signals_installed {
+		os.signal_opt(.int, v3_c_debug_dir_signal) or {}
+		os.signal_opt(.term, v3_c_debug_dir_signal) or {}
+	}
+}
+
+// handler_gives_back_c_debug_dir is what a handler that HAS the directory does with it (the
+// word is `giving back`): the Unix handler's own two renames. On Windows no handler has the
+// directory (see c_debug_dir_signal.c.v), and the tests of that state play it with the giving
+// back that the build does.
+fn handler_gives_back_c_debug_dir(dir string) {
+	$if windows {
+		v3_give_back_c_build_dir(dir)
+	} $else {
+		v3_give_back_c_debug_dir_in_a_handler()
+	}
+}
+
 fn test_a_failed_build_gives_the_set_aside_directory_back() {
 	root := c_debug_dir_fixture('failed')
 	defer { os.rmdir_all(root) or {} }
@@ -194,8 +222,8 @@ fn test_a_signal_is_not_lost_when_the_publication_ends_first() {
 	v3_begin_c_debug_dir_publication()
 	read_by_the_handler := v3_c_debug_dir_load()
 	assert v3_take_c_debug_dir_publication(c_debug_dir_idle) == 0
-	assert v3_c_debug_dir_signal_step(read_by_the_handler, int(os.Signal.int)) == .again
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .end
+	assert v3_c_debug_dir_signal_step(read_by_the_handler, int(os.Signal.int), v3_c_debug_dir_handler_gives_back()) == .again
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), v3_c_debug_dir_handler_gives_back()) == .end
 }
 
 // The same two, the other way round: the handler's signal is in the word before the build
@@ -208,7 +236,7 @@ fn test_a_signal_is_handed_over_when_it_is_noted_first() {
 	v3_set_aside_c_debug_dir(dir)
 	v3_begin_c_debug_dir_publication()
 	read_by_the_build := v3_c_debug_dir_load()
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term)) == .wait
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term), v3_c_debug_dir_handler_gives_back()) == .wait
 	// the build's reading is stale: leaving the publication from it must not succeed
 	assert !v3_c_debug_dir_swap(read_by_the_build, c_debug_dir_idle)
 	assert v3_take_c_debug_dir_publication(c_debug_dir_idle) == int(os.Signal.term)
@@ -228,8 +256,8 @@ fn test_a_handler_that_lost_the_directory_to_a_publication_waits() {
 	read_by_the_handler := v3_c_debug_dir_load()
 	assert read_by_the_handler == c_debug_dir_armed
 	v3_begin_c_debug_dir_publication()
-	assert v3_c_debug_dir_signal_step(read_by_the_handler, int(os.Signal.int)) == .again
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .wait
+	assert v3_c_debug_dir_signal_step(read_by_the_handler, int(os.Signal.int), v3_c_debug_dir_handler_gives_back()) == .again
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), v3_c_debug_dir_handler_gives_back()) == .wait
 	assert read_c_debug_dir(dir) == 'new'
 	assert read_c_debug_dir(v3_c_debug_dir_set_aside(dir)) == 'old'
 	assert v3_take_c_debug_dir_publication(c_debug_dir_idle) == int(os.Signal.int)
@@ -243,9 +271,9 @@ fn test_a_handler_that_has_the_directory_keeps_the_build_and_other_signals_out()
 	dir := os.join_path(root, '.program.v3cc.cg')
 	write_c_debug_dir(dir, 'old')
 	v3_set_aside_c_debug_dir(dir)
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .give_back
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), true) == .give_back
 	assert v3_c_debug_dir_state_is(c_debug_dir_giving_back)
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term)) == .stand_by
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term), true) == .stand_by
 	assert !v3_c_debug_dir_swap(c_debug_dir_armed, c_debug_dir_publishing)
 	assert v3_take_c_debug_dir_publication(c_debug_dir_idle) == -1
 	// (the process ends here; the test puts the word back instead)
@@ -273,6 +301,8 @@ fn test_a_publication_that_failed_is_armed_again() {
 // ── rollback: the build and a handler both want the directories ──────────────────────────
 
 fn cleans_up_c_debug_dir(dir string, done chan bool) {
+	// this thread plays the build's: only that one gives the watched directory back
+	v3_c_debug_dir_watched_tid = v_gettid()
 	cleanup_c_build_dir(dir)
 	done <- true
 }
@@ -290,13 +320,9 @@ fn test_a_cleanup_after_a_handler_took_the_directory_touches_nothing() {
 	write_c_debug_dir(dir, 'old')
 	v3_set_aside_c_debug_dir(dir)
 	write_c_debug_dir(dir, 'new, unfinished')
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .give_back
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), true) == .give_back
 	// what the handler does with the directory it has
-	$if windows {
-		v3_give_back_c_debug_dir_as_owner()
-	} $else {
-		v3_give_back_c_debug_dir_in_a_handler()
-	}
+	handler_gives_back_c_debug_dir(dir)
 	assert read_c_debug_dir(dir) == 'old'
 	done := chan bool{cap: 1}
 	spawn cleans_up_c_debug_dir(dir, done)
@@ -430,7 +456,7 @@ fn test_a_build_that_could_not_give_the_sources_back_is_not_started() {
 	assert read_c_debug_dir(dir) == 'sources 1', 'a cleanup of the refused build leaves them'
 	v3_give_back_c_debug_dir_at_exit()
 	assert read_c_debug_dir(dir) == 'sources 1', 'the exit hook leaves them'
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .end, 'a signal only ends the process'
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), v3_c_debug_dir_handler_gives_back()) == .end, 'a signal only ends the process'
 	$if !windows {
 		v3_give_back_c_debug_dir_in_a_handler()
 		assert read_c_debug_dir(dir) == 'sources 1', 'and the giving back of a handler, were it reached, leaves them'
@@ -526,7 +552,7 @@ fn test_a_signal_during_a_rollback_of_the_build_waits_until_the_directory_is_bac
 	assert v3_take_c_debug_dir_word(c_debug_dir_rolling_back, c_debug_dir_idle) == int(os.Signal.term)
 	assert v3_c_debug_dir_state_is(c_debug_dir_idle)
 	// raised now, it only ends the process: nothing is set aside
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term)) == .end
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term), v3_c_debug_dir_handler_gives_back()) == .end
 }
 
 // The handler read `armed`; the build then took the directories for a rollback. The
@@ -541,11 +567,11 @@ fn test_a_rollback_and_a_handler_that_both_read_armed_do_not_both_get_the_direct
 	read_by_both := v3_c_debug_dir_load()
 	assert read_by_both == c_debug_dir_armed
 	assert v3_c_debug_dir_rollback_step(read_by_both) == .mine
-	assert v3_c_debug_dir_signal_step(read_by_both, int(os.Signal.int)) == .again
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .wait
+	assert v3_c_debug_dir_signal_step(read_by_both, int(os.Signal.int), v3_c_debug_dir_handler_gives_back()) == .again
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), v3_c_debug_dir_handler_gives_back()) == .wait
 	assert v3_take_c_debug_dir_word(c_debug_dir_rolling_back, c_debug_dir_armed) == int(os.Signal.int)
 	// and the other order, from the same stale reading
-	assert v3_c_debug_dir_signal_step(read_by_both, int(os.Signal.int)) == .give_back
+	assert v3_c_debug_dir_signal_step(read_by_both, int(os.Signal.int), true) == .give_back
 	assert v3_c_debug_dir_rollback_step(read_by_both) == .again
 	assert v3_c_debug_dir_rollback_step(v3_c_debug_dir_load()) == .theirs
 	// (the process ends here; the test puts the word back instead)
@@ -668,7 +694,8 @@ fn test_a_directory_that_cannot_be_removed_does_not_swallow_the_one_set_aside() 
 // build removes them, and put the thing in the way in their place.)
 fn test_a_handler_gives_back_a_directory_and_not_whatever_has_its_name() {
 	$if windows {
-		// the Windows handler asks for a directory already (v3_c_debug_dir_is_set_aside)
+		// no handler gives anything back on Windows: the build does, and it asks for a
+		// directory already (v3_c_debug_dir_is_set_aside)
 		return
 	}
 	root := c_debug_dir_fixture('name_taken_signal')
@@ -680,7 +707,7 @@ fn test_a_handler_gives_back_a_directory_and_not_whatever_has_its_name() {
 	write_c_debug_dir(dir, 'sources 1')
 	os.write_file(set_aside, 'in the way')!
 	v3_watch_c_debug_dir(dir)
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .give_back
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), true) == .give_back
 	v3_give_back_c_debug_dir_in_a_handler()
 	assert read_c_debug_dir(dir) == 'sources 1', 'the sources in place are where they were'
 	assert os.read_file(set_aside)! == 'in the way'
@@ -715,7 +742,7 @@ fn test_a_signal_during_the_setup_waits_until_the_move_is_known() {
 	// the build finds its move failed, and lets the word go: the signal is in it
 	assert v3_take_c_debug_dir_word(c_debug_dir_setting_aside, c_debug_dir_idle) == int(os.Signal.term)
 	// raised now, it only ends the process
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term)) == .end
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term), v3_c_debug_dir_handler_gives_back()) == .end
 	v3_unwatch_c_debug_dir()
 }
 
@@ -804,14 +831,200 @@ fn test_what_an_interrupted_build_left_is_removed_before_the_watch_is_armed() {
 	assert !os.exists(dir)
 	assert read_c_debug_dir(set_aside) == 'old'
 	// and a signal now, with the build past its setup, gives the old sources back
-	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int)) == .give_back
-	$if windows {
-		v3_give_back_c_debug_dir_as_owner()
-	} $else {
-		v3_give_back_c_debug_dir_in_a_handler()
-	}
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), true) == .give_back
+	handler_gives_back_c_debug_dir(dir)
 	assert read_c_debug_dir(dir) == 'old'
 	// (the process ends here; the test puts the word back instead)
 	stdatomic.store_u64(&v3_c_debug_dir_word, c_debug_dir_idle)
 	v3_unwatch_c_debug_dir()
+}
+
+// ── a handler that runs beside the build ─────────────────────────────────────────────────
+
+fn runs_the_c_debug_dir_signal_handler(sig os.Signal, done chan bool) {
+	v3_c_debug_dir_signal(sig)
+	done <- true
+}
+
+// Where the handler runs on a thread beside the build (Windows), the build may be in the
+// middle of a write into the directory when the signal comes, and old sources given back at
+// that moment would be written over by it. So that handler gives nothing back: it leaves the
+// signal in the armed word, and the build gives the directory back when it has stopped
+// writing. The schedule is played by hand: the signal, then the write the build was in the
+// middle of, then the build's checkpoint. (Before, the handler gave the old sources back
+// first, and that write went into them.)
+fn test_a_write_of_the_build_after_a_signal_does_not_land_in_the_old_sources() {
+	root := c_debug_dir_fixture('write_overlap')
+	defer {
+		puts_the_c_debug_dir_signals_at_rest()
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, '.program.v3cc.cg')
+	set_aside := v3_c_debug_dir_set_aside(dir)
+	write_c_debug_dir(dir, 'old')
+	v3_set_aside_c_debug_dir(dir)
+	write_c_debug_dir(dir, 'new, half written')
+	$if windows {
+		// the handler itself, on a thread of its own, as the C runtime calls it
+		done := chan bool{cap: 1}
+		spawn runs_the_c_debug_dir_signal_handler(os.Signal.int, done)
+		_ := <-done
+	} $else {
+		// its step, with the answer of a system where it runs beside the build
+		assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), false) == .noted
+	}
+	noted := c_debug_dir_armed | (u64(os.Signal.int) << c_debug_dir_signal_shift)
+	assert v3_c_debug_dir_load() == noted, 'the signal waits in the armed word'
+	assert v3_c_debug_dir_pending_signal() == int(os.Signal.int)
+	assert read_c_debug_dir(set_aside) == 'old', 'the handler gave nothing back'
+	assert read_c_debug_dir(dir) == 'new, half written'
+	// the write the build was in the middle of: by path, into the directory in place
+	write_c_debug_dir(dir, 'new, written after the signal')
+	assert read_c_debug_dir(set_aside) == 'old', 'the old sources are not what the build wrote into'
+	// the build does not move its executable into place over a signal that waits
+	assert v3_c_debug_dir_publication_step(v3_c_debug_dir_load()) == .stop
+	assert v3_c_debug_dir_load() == noted
+	// its checkpoint: it takes the directories with the signal in the word, gives back, and
+	// finds the signal in the step that lets go of them (and raises it; the test does not)
+	assert v3_c_debug_dir_rollback_step(v3_c_debug_dir_load()) == .mine
+	assert v3_c_debug_dir_load() == c_debug_dir_rolling_back | (u64(os.Signal.int) << c_debug_dir_signal_shift)
+	assert v3_give_back_c_build_dir(dir)
+	assert read_c_debug_dir(dir) == 'old'
+	assert !os.exists(set_aside)
+	assert v3_take_c_debug_dir_word(c_debug_dir_rolling_back, c_debug_dir_idle) == int(os.Signal.int)
+	assert v3_c_debug_dir_state_is(c_debug_dir_idle)
+	v3_unwatch_c_debug_dir()
+}
+
+// One signal waits in the armed word: a second, of another kind, takes the place of the
+// first, and the build ends by one of them. The word is not the bare `armed` then, so a swap
+// from that fails on it, and what ends the armed state has to take the word as it is (the
+// test after this one sees those steps raise the signal).
+fn test_a_second_signal_that_waits_takes_the_place_of_the_first() {
+	root := c_debug_dir_fixture('noted_twice')
+	defer {
+		puts_the_c_debug_dir_signals_at_rest()
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, '.program.v3cc.cg')
+	v3_set_aside_c_debug_dir(dir)
+	assert v3_c_debug_dir_state_is(c_debug_dir_armed)
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.term), false) == .noted
+	// a second signal, of another kind, takes its place: the build ends by one of them
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), false) == .noted
+	assert v3_c_debug_dir_pending_signal() == int(os.Signal.int)
+	assert !v3_c_debug_dir_swap(c_debug_dir_armed, c_debug_dir_idle)
+	assert v3_take_c_debug_dir_word(c_debug_dir_armed, c_debug_dir_idle) == int(os.Signal.int)
+	assert v3_c_debug_dir_state_is(c_debug_dir_idle)
+	assert v3_c_debug_dir_pending_signal() == 0
+	v3_unwatch_c_debug_dir()
+}
+
+struct CDebugDirTestSignals {
+mut:
+	seen     int
+	dir      string
+	in_place string // what `dir` held when the first signal came
+}
+
+const c_debug_dir_test_signals = &CDebugDirTestSignals{}
+
+fn counts_a_c_debug_dir_signal(sig os.Signal) {
+	$if windows {
+		// the C runtime has put the default back before calling this
+		os.signal_opt(sig, counts_a_c_debug_dir_signal) or {}
+	}
+	mut signals := unsafe { c_debug_dir_test_signals }
+	signals.seen++
+	if signals.seen == 1 {
+		signals.in_place = read_c_debug_dir(signals.dir)
+	}
+}
+
+// The build's own steps with a signal that waits for it, as it takes them: its giving back
+// (a failure, a checkpoint and the exit hook all go through cleanup_c_build_dir) puts the old
+// sources back and THEN raises the signal, and the end of the watch raises one that still
+// waits. The real handler has put back what was installed for the signal before; here that
+// is a handler that counts, so that the test outlives the signal.
+fn test_the_build_gives_the_directory_back_and_then_raises_the_signal_that_waited() {
+	root := c_debug_dir_fixture('noted_then_cleanup')
+	defer {
+		puts_the_c_debug_dir_signals_at_rest()
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, '.program.v3cc.cg')
+	set_aside := v3_c_debug_dir_set_aside(dir)
+	write_c_debug_dir(dir, 'old')
+	v3_set_aside_c_debug_dir(dir)
+	write_c_debug_dir(dir, 'new, unfinished')
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), false) == .noted
+	os.signal_opt(.int, counts_a_c_debug_dir_signal) or { panic(err) }
+	mut signals := unsafe { c_debug_dir_test_signals }
+	signals.seen = 0
+	signals.dir = dir
+	cleanup_c_build_dir(dir)
+	assert read_c_debug_dir(dir) == 'old'
+	assert !os.exists(set_aside)
+	assert c_debug_dir_test_signals.in_place == 'old', 'the signal was raised when the sources were back, not before'
+	assert c_debug_dir_test_signals.seen == 1, 'the build raised the signal that waited, once'
+	assert v3_c_debug_dir_pending_signal() == 0
+	assert v3_c_debug_dir_state_is(c_debug_dir_idle)
+	// the end of the watch, with a signal that came when nothing was left to give back
+	v3_set_aside_c_debug_dir(dir)
+	assert v3_c_debug_dir_state_is(c_debug_dir_armed)
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), false) == .noted
+	os.signal_opt(.int, counts_a_c_debug_dir_signal) or { panic(err) }
+	v3_disarm_c_debug_dir_signals()
+	assert c_debug_dir_test_signals.seen == 2, 'the end of the watch raised the signal that waited'
+	assert v3_c_debug_dir_state_is(c_debug_dir_idle)
+	assert read_c_debug_dir(set_aside) == 'old', 'the end of the watch gives nothing back'
+	assert v3_give_back_c_build_dir(dir)
+	v3_unwatch_c_debug_dir()
+	// and a watch that begins over a signal that still waits raises it too
+	v3_set_aside_c_debug_dir(dir)
+	assert v3_c_debug_dir_signal_step(v3_c_debug_dir_load(), int(os.Signal.int), false) == .noted
+	os.signal_opt(.int, counts_a_c_debug_dir_signal) or { panic(err) }
+	v3_arm_c_debug_dir_signals(dir, c_debug_dir_armed)
+	assert c_debug_dir_test_signals.seen == 3, 'the next watch raised the signal that waited'
+	assert v3_c_debug_dir_load() == c_debug_dir_armed
+	assert v3_give_back_c_build_dir(dir)
+	assert v3_c_debug_dir_swap(c_debug_dir_armed, c_debug_dir_idle)
+	v3_unwatch_c_debug_dir()
+}
+
+fn runs_the_c_debug_dir_exit_hook(done chan bool) {
+	v3_give_back_c_debug_dir_at_exit()
+	done <- true
+}
+
+// A panic on another thread of the build ends the process on that thread, and the exit hook
+// runs there while the thread that set the directory aside may be in the middle of a write
+// into it. The hook gives nothing back then. (Before, it did, and the build's next write
+// went into the old sources.) What is set aside is what the next build of the output keeps.
+fn test_the_exit_hook_on_another_thread_of_the_build_gives_nothing_back() {
+	root := c_debug_dir_fixture('exit_other_thread')
+	defer {
+		puts_the_c_debug_dir_signals_at_rest()
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, '.program.v3cc.cg')
+	set_aside := v3_c_debug_dir_set_aside(dir)
+	write_c_debug_dir(dir, 'old')
+	v3_set_aside_c_debug_dir(dir)
+	write_c_debug_dir(dir, 'new, half written')
+	done := chan bool{cap: 1}
+	spawn runs_the_c_debug_dir_exit_hook(done)
+	_ := <-done
+	assert read_c_debug_dir(set_aside) == 'old', 'the hook on another thread gave nothing back'
+	assert read_c_debug_dir(dir) == 'new, half written'
+	// the write the build was in the middle of
+	write_c_debug_dir(dir, 'new, written after the hook')
+	assert read_c_debug_dir(set_aside) == 'old'
+	// the next build of this output keeps what was set aside, and its failure gives it back
+	assert v3_set_aside_c_debug_dir(dir) == ''
+	assert !os.exists(dir)
+	write_c_debug_dir(dir, 'newer, unfinished')
+	cleanup_c_build_dir(dir)
+	assert read_c_debug_dir(dir) == 'old'
+	assert !os.exists(set_aside)
 }

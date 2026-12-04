@@ -2961,10 +2961,20 @@ fn cleanup_c_build_dir(dir string) {
 	if dir == v3_untouched_c_debug_dir() {
 		return
 	}
-	// The watched directory is also what a signal handler gives back, on a thread of its
-	// own on Windows: the build takes the directories before it touches them, and a handler
-	// that has them keeps them (see v3_begin_c_debug_dir_rollback).
 	watched := dir == v3_watched_c_debug_dir()
+	if watched && !v3_c_debug_dir_on_the_build_thread() {
+		// Another thread of the build is ending the process: a panic there runs the exit
+		// hook on that thread. The thread that set the directory aside may be in the middle
+		// of a write into it, and sources given back now would be written over. They stay
+		// set aside, which is what the next `-cg` build of this output finds and keeps.
+		if v3_c_debug_dir_is_set_aside(dir) {
+			eprintln('note: -cg kept the C sources of the executable that is in place in ${v3_c_debug_dir_set_aside(dir)}; the next -cg build of this output gives them back or replaces them.')
+		}
+		return
+	}
+	// The watched directory is also what a signal handler gives back on Unix: the build
+	// takes the directories before it touches them, and a handler that has them keeps
+	// them (see v3_begin_c_debug_dir_rollback).
 	owned := watched && v3_begin_c_debug_dir_rollback()
 	gave_back := v3_give_back_c_build_dir(dir)
 	if watched && gave_back {
@@ -17448,6 +17458,8 @@ pub fn run(args []string) {
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
+			// a signal that came while the C was generated: the build stops here
+			v3_c_debug_dir_checkpoint()
 			cgen_was_parallel = g.was_parallel()
 			generated_literal_output_only = g.generated_literal_output_only()
 			pruned_function_refs, pruned_functions_checked := g.referenced_pruned_cache_functions()
@@ -17562,6 +17574,8 @@ pub fn run(args []string) {
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
+			// a signal that came while the C was generated: the build stops here
+			v3_c_debug_dir_checkpoint()
 			cgen_was_parallel = g.was_parallel()
 			generated_literal_output_only = g.generated_literal_output_only()
 			pruned_function_refs, pruned_functions_checked := g.referenced_pruned_cache_functions()
