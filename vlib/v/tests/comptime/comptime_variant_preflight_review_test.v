@@ -5,7 +5,7 @@ fn run_variant_review_case(name string, source string, check_only bool) {
 	check_variant_review_case(name, source, check_only, '')
 }
 
-fn check_variant_review_case(name string, source string, check_only bool, expected_error string) {
+fn check_variant_review_case(name string, source string, check_only bool, expected_error string) string {
 	root := os.join_path(os.vtmp_dir(), 'variant_review_${name}_${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
@@ -17,14 +17,15 @@ fn check_variant_review_case(name string, source string, check_only bool, expect
 	if expected_error != '' {
 		assert compiled.exit_code != 0, compiled.output
 		assert compiled.output.contains(expected_error), compiled.output
-		return
+		return compiled.output
 	}
 	assert compiled.exit_code == 0, compiled.output
 	if check_only {
-		return
+		return compiled.output
 	}
 	result := os.exec([binary])
 	assert result.exit_code == 0, result.output
+	return result.output
 }
 
 struct VariantReviewCase {
@@ -545,7 +546,7 @@ fn extract() int {
 fn main() { assert extract() == 8 }', false)
 }
 
-fn test_variant_preflight_keeps_option_layers_separate() {
+fn add_variant_guard_option_cases(mut cases []VariantReviewCase) string {
 	source := r'
 type Choice = ?int | string
 fn extract(value ?Choice) int {
@@ -566,7 +567,7 @@ fn main() {
 	// The base compiler also has native codegen failures for this nested option shape.
 	compound := source.replace('fn extract', 'fn enabled() bool { return true }\nfn extract').replace('if value is variant {', 'if value is variant && enabled() {')
 	matched := source.replace('if value is variant {\n\t\t\t$if variant.typ is ?int { return value or { 0 } } $else { return value.len }\n\t\t}', '_ = variant.typ\n\t\tmatch value {\n\t\t\t?int { return value or { 0 } }\n\t\t\tstring { return value.len }\n\t\t}')
-	mut cases := [
+	cases << [
 		VariantReviewCase{'outer_option_layer', source, true},
 		VariantReviewCase{'outer_option_compound_layer', compound, true},
 		VariantReviewCase{'outer_option_match_layer', matched, true},
@@ -578,11 +579,10 @@ fn main() {
 		inner := guarded.replace('return value or { 0 }', 'if value == none { return 0 }; return value')
 		cases << VariantReviewCase{'inner_option_guard_${name}', inner, true}
 	}
-	run_variant_review_cases('option_layers', cases)
-	check_variant_review_case('inner_option_requires_unwrap', source.replace('return value or { 0 }', 'return value'), true, '`?int` as type `int`')
+	return source
 }
 
-fn test_variant_preflight_keeps_loop_option_layers_separate() {
+fn add_variant_loop_option_cases(mut cases []VariantReviewCase) string {
 	source := r'
 type Choice = ?int | string
 fn extract(value ?Choice) int {
@@ -605,18 +605,17 @@ fn main() {
 	alias := source.replace('for value is ?int {', 'only_int := value is ?int\n\t\tfor only_int {')
 	header := source.replace('fn extract', 'fn consume_outer(value Choice) int { _ = value; return 1 }\nfn extract').replace('for value is ?int {', 'for i := consume_outer(value); value is ?int && i < 2; i += consume_outer(value) {')
 	inner := source.replace('return value or { 0 }', 'if value == none { return 0 }; return value')
-	run_variant_review_cases('loop_option_layers', [
+	cases << [
 		VariantReviewCase{'outer_option_loop_layer', source, true},
 		VariantReviewCase{'outer_option_compound_loop_layer', compound, true},
 		VariantReviewCase{'outer_option_alias_loop_layer', alias, true},
 		VariantReviewCase{'outer_option_loop_header_scope', header, true},
 		VariantReviewCase{'inner_option_loop_guard', inner, true},
-	])
-	check_variant_review_case('inner_loop_option_requires_unwrap', source.replace('return value or { 0 }', 'return value'), true, '`?int` as type `int`')
+	]
+	return source
 }
 
-fn test_variant_preflight_keeps_post_refinement_option_layers_separate() {
-	mut cases := []VariantReviewCase{}
+fn add_variant_post_refinement_option_cases(mut cases []VariantReviewCase) string {
 	source := r'
 type Choice = ?int | string
 fn extract(value ?Choice) int {
@@ -647,6 +646,45 @@ fn main() {
 	cases << VariantReviewCase{'outer_option_exit_if_layer', source.replace('assert value is ?int', 'if value !is ?int { return -1 }'), true}
 	cases << VariantReviewCase{'outer_option_exit_else_layer', source.replace('assert value is ?int', 'if value is ?int {} else { return -1 }'), true}
 	cases << VariantReviewCase{'inner_option_post_assert_guard', source.replace('return value or { 0 }', 'if value == none { return 0 }; return value'), true}
-	check_variant_review_case('inner_post_assert_option_requires_unwrap', source.replace('return value or { 0 }', 'return value'), true, '`?int` as type `int`')
-	run_variant_review_cases('variant_preflight_keeps_post_refinement_option_layers_separate', cases)
+	return source
+}
+
+fn test_variant_preflight_keeps_option_layers_separate() {
+	mut cases := []VariantReviewCase{}
+	sources := [
+		add_variant_guard_option_cases(mut cases),
+		add_variant_loop_option_cases(mut cases),
+		add_variant_post_refinement_option_cases(mut cases),
+	]
+	run_variant_review_cases('option_layers', cases)
+
+	// Keep each rejected return in the main module with a distinct source line.
+	sum_type := 'type Choice = ?int | string'
+	valid_return := 'return value or { 0 }'
+	mut lines := [sum_type]
+	mut calls := []string{}
+	mut error_lines := []int{}
+	for i, source in sources {
+		entry := 'check_option_layer_${i}'
+		snippet := source.trim_space().replace_once(sum_type + '\n', '').replace_each([
+			'extract(',
+			'extract_${i}(',
+			'fn main()',
+			'fn ${entry}()',
+		])
+		offset := snippet.index(valid_return) or { panic(snippet) }
+		error_lines << lines.len + snippet[..offset].count('\n') + 1
+		lines << snippet.replace_once(valid_return, 'return value').split_into_lines()
+		calls << '\t${entry}()'
+	}
+	lines << 'fn main() {'
+	lines << calls
+	lines << '}'
+	message := '`?int` as type `int`'
+	output := check_variant_review_case('invalid_option_layers', lines.join('\n') + '\n', true,
+		message)
+	diagnostics := output.split_into_lines().filter(it.contains('error: '))
+	for line in error_lines {
+		assert diagnostics.any(it.contains('main.v:${line}:') && it.contains(message)), output
+	}
 }
