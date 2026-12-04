@@ -5038,7 +5038,16 @@ fn (mut t Transformer) transform_call_arg_for_param_isolated(arg_id flat.NodeId,
 	if param_shape.has(.pointer) && t.is_sum_type_name(param_base_id) {
 		target_sum := param_base_id
 		resolved_target_sum := t.resolve_sum_name(target_sum)
-		arg_type_source_id_3 := t.node_type(arg_id)
+		mut arg_type_source_id_3 := t.node_type(arg_id)
+		if arg_node.kind == .call {
+			// A generic call's recorded type is still the declared return type
+			// (`&T`). Without the concrete type, a call that already returns
+			// `&Sum` would be wrapped again and passed as `Sum**`.
+			concrete_ret := t.concrete_generic_call_return_type(arg_id, *arg_node)
+			if concrete_ret != 0 {
+				arg_type_source_id_3 = concrete_ret
+			}
+		}
 
 		arg_key := t.expr_key(arg_id)
 		has_smartcast := t.has_smartcast(arg_key)
