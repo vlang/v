@@ -418,18 +418,33 @@ fn test_tcc_native_header_macros_keep_their_original_expansion() {
 #define review_next(n) review_next((n) + 1)
 static inline int review_value(void) { return review_next(1); }
 ')!
-	source := '#include <v_prelude_macro_test.h>\n\nfn C.review_value() int\n\nfn main() {\n\tprintln(C.review_value())\n}\n'
+	// Variadic macros and source line macros remain entirely under TinyCC.
+	variadic_header := os.join_path(headers, 'v_prelude_lossy_test.h')
+	os.write_file(variadic_header, 'static inline int review_sum3(int a, int b, int c) { return a + b + c; }
+#define REVIEW_SUM(first, ...) review_sum3(first, __VA_ARGS__)
+#define REVIEW_NAMED(first, rest...) review_sum3(first, rest)
+#define REVIEW_LINE() __LINE__
+')!
+	combined_source := '#include <v_prelude_macro_test.h>\n#include <v_prelude_lossy_test.h>\n\nfn C.review_value() int\n\nfn C.REVIEW_SUM(a int, b int, c int) int\n\nfn C.REVIEW_NAMED(a int, b int, c int) int\n\nfn C.REVIEW_LINE() int\n\nfn main() {\n\tprintln(C.review_value())\n\tprintln(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))\n\tprintln(C.REVIEW_LINE())\n}\n'
 	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, source)!
+	os.write_file(main_file, combined_source)!
 	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold') == '2'
+	assert run_built(root, 'cold').starts_with('2\n66\n')
+	mut reference := ''
 	for i in 0 .. 2 {
-		os.write_file(main_file, source + '\nfn added_${i}() {}\n')!
+		os.write_file(main_file, combined_source + '\nfn added_${i}() {}\n')!
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
-		assert run_built(root, 'warm') == '2'
+		output := run_built(root, 'warm')
+		assert output.starts_with('2\n66\n')
+		if i == 0 {
+			reference = output
+		} else {
+			assert output == reference
+		}
 	}
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
+
 	// The macro is there for the rest of the unit, as the header left it.
 	os.write_file(main_file, '#include <v_prelude_macro_test.h>\n\nfn C.review_value() int\n\nfn C.review_next(n int) int\n\nfn main() {\n\tprintln(C.review_value() + C.review_next(10))\n}\n')!
 	used := build(root, flags, main_file, 'used')
@@ -442,6 +457,7 @@ static inline int review_value(void) { return review_next(1); }
 static inline int __STDC_HOSTED__(void) { return 7; }
 static inline int review_value(void) { return __STDC_HOSTED__(); }
 ')!
+	source := '#include <v_prelude_macro_test.h>\n\nfn C.review_value() int\n\nfn main() {\n\tprintln(C.review_value())\n}\n'
 	os.write_file(main_file, source)!
 	unusable := build(root, flags, main_file, 'unusable')
 	assert !unusable.contains('V3 TinyCC prelude'), unusable
@@ -451,56 +467,11 @@ static inline int review_value(void) { return __STDC_HOSTED__(); }
 	assert !recorded.contains('V3 TinyCC prelude'), recorded
 	assert !recorded.contains('V3 TinyCC prelude: a header'), recorded
 	assert run_built(root, 'recorded') == '7'
+
+	check_tcc_conditional_header_macros(root, flags, main_file, variadic_header)!
 }
 
-fn test_tcc_compiles_variadic_and_conditional_header_macros_directly() {
-	$if windows {
-		return
-	}
-	if !default_cache_builds_with_tcc() {
-		return
-	}
-	flags := []string{}
-	root := new_project('prelude_lossy')
-	saved := pin_module_cache(cache_dir(flags))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-	headers := os.join_path(root, 'headers')
-	os.mkdir_all(headers)!
-	saved_cpath := cpath_headers([headers])
-	defer {
-		restore_cpath(saved_cpath)
-	}
-	// Variadic macros and source line macros remain entirely under TinyCC.
-	header := os.join_path(headers, 'v_prelude_lossy_test.h')
-	os.write_file(header, 'static inline int review_sum3(int a, int b, int c) { return a + b + c; }
-#define REVIEW_SUM(first, ...) review_sum3(first, __VA_ARGS__)
-#define REVIEW_NAMED(first, rest...) review_sum3(first, rest)
-#define REVIEW_LINE() __LINE__
-')!
-	source := '#include <v_prelude_lossy_test.h>\n\nfn C.REVIEW_SUM(a int, b int, c int) int\n\nfn C.REVIEW_NAMED(a int, b int, c int) int\n\nfn C.REVIEW_LINE() int\n\nfn main() {\n\tprintln(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))\n\tprintln(C.REVIEW_LINE())\n}\n'
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, source)!
-	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold').starts_with('66\n')
-	mut reference := ''
-	for i in 0 .. 2 {
-		os.write_file(main_file, source + '\nfn added_${i}() {}\n')!
-		warm := build(root, flags, main_file, 'warm')
-		assert !warm.contains('V3 TinyCC prelude'), warm
-		output := run_built(root, 'warm')
-		assert output.starts_with('66\n')
-		if i == 0 {
-			reference = output
-		} else {
-			assert output == reference
-		}
-	}
-	assert os.walk_ext(cache_dir(flags), '.i').len == 0
-
+fn check_tcc_conditional_header_macros(root string, flags []string, main_file string, header string) ! {
 	// TinyCC defines some macros when it compiles and not when it preprocesses: a
 	// header that asks about one is read as the compiler reads it.
 	os.write_file(header, '#ifdef __builtin_offsetof
