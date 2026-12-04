@@ -755,6 +755,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Only the consumers run tests and build examples.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/bench/
+            !/examples/
+            !/tutorials/
+            !/vlib/v/checker/tests/
+            !/vlib/v/compiler_tests/
+            !/vlib/v/slow_tests/
+            !/vlib/v/tests/
+            !/vlib/**/testdata/
+            !/vlib/**/*_test.*
       - name: Fetch and probe bundled TCC for MemorySanitizer
         id: msan_bootstrap_tcc
         background: true

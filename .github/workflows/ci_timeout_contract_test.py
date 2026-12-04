@@ -2278,6 +2278,14 @@ def check_msan_compiler(workflow):
             "install the Clang runtime explicitly when skipping APT recommendations")
     producer = job(workflow, "build-memory-compiler")
     consumers = job(workflow, "test-memory-compiler")
+    producer_checkout = next(step for step in re.split(r"^      - ", producer, flags=re.M)[1:]
+                             if step.startswith("uses: actions/checkout@v7\n"))
+    require(field(producer_checkout, "sparse-checkout-cone-mode", 10) == "false"
+            and "          sparse-checkout: |\n" in producer_checkout
+            and "            !/examples/\n" in producer_checkout
+            and "            !/vlib/v/tests/\n" in producer_checkout
+            and "sparse-checkout:" not in consumers,
+            "only the compiler producer skips examples and test sources at checkout")
     compiler_vflags = field(producer, "VFLAGS", 6)
     require(compiler_vflags == "&msan_compiler_vflags -cc clang -gc none -cflags -fno-omit-frame-pointer",
             "MSan compiler flags changed")
