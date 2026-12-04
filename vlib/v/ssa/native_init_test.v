@@ -45,6 +45,53 @@ fn main() { println(message) }
 	assert m.type_store.types[message.typ].elem_type == m.funcs.filter(it.name == 'tos3')[0].typ
 }
 
+fn test_native_initializer_dependencies_follow_recursive_calls() {
+	path := os.join_path(os.vtmp_dir(), 'native_initializer_dependencies_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, '__global first int = read_pair(2)
+__global second int = read_pair(1)
+__global adjustment int = 2
+__global shared int = 40
+
+fn read_pair(depth int) int {
+	value := read_shared(depth)
+	return value + adjustment
+}
+
+fn read_shared(depth int) int {
+	if depth == 0 {
+		return shared
+	}
+	return read_other(depth - 1)
+}
+
+fn read_other(depth int) int {
+	return read_shared(depth)
+}
+
+fn main() {
+	assert first == 42
+	assert second == 42
+}
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	m := build(a)
+	startup := m.funcs.filter(it.name == '__ssa_init')[0]
+	mut calls := []string{}
+	for id in m.blocks[startup.blocks[0]].instrs {
+		instruction := m.instrs[m.values[id].index]
+		if instruction.op == .call {
+			calls << m.values[instruction.operands[0]].name
+		}
+	}
+	assert calls == ['__ssa_init_shared', '__ssa_init_adjustment', '__ssa_init_first',
+		'__ssa_init_second']
+}
+
 fn test_native_module_initialization_orders_dependencies_once() {
 	imports := {
 		'main':   ['parent', 'child']

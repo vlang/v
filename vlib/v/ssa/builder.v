@@ -131,7 +131,6 @@ mut:
 	interface_types          map[string]TypeID
 	interface_type_names     map[TypeID]string
 	sum_types_registering    map[TypeID]bool
-	structs_registering      map[TypeID]bool
 	struct_field_types       flat.TypeTextBindings
 	struct_field_defaults    map[string]NativeFieldDefault
 	struct_embeds            map[TypeID][]int
@@ -1014,16 +1013,9 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 			kind: .struct_t
 		})
 	}
+	b.struct_types[name_id] = typ_id
+	b.ssa_type_names[typ_id] = name
 	b.sum_types_registering[typ_id] = true
-	if types.generic_base_name(name) != name {
-		// A generic application gets its substituted variants registered.
-		b.register_sum_type_name(name_id, b.cur_module, typ_id)
-	} else {
-		// Other spellings, such as a checker struct named `types.Type`, must not
-		// replace the variants and canonical name of the declared `Type`.
-		b.struct_types[name_id] = typ_id
-		b.ssa_type_names[typ_id] = name
-	}
 	mut variants := b.sum_type_variants.type_ids(flat.source_type_id(name)) or { []u32{} }
 	if variants.len == 0 {
 		variants = b.sum_type_variants.type_ids(flat.source_type_id(name.all_after('.'))) or { []u32{} }
@@ -1034,11 +1026,8 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 	}
 	mut field_types := []TypeID{cap: variants.len}
 	mut field_names := []string{cap: variants.len}
-	mut has_pointer_variant := false
 	for variant in variants {
-		field_type := b.resolve_struct_storage_type(variant, b.cur_module)
-		has_pointer_variant = has_pointer_variant || b.is_pointer_type(field_type)
-		field_types << field_type
+		field_types << b.resolve_type(variant)
 		field_names << sum_variant_field_name(flat.source_type_name(variant),
 			name.all_before_last('.'))
 	}
@@ -1048,33 +1037,16 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 		field_names: field_names
 		is_union:    true
 	})
-	mut sum_fields := [b.i32_type]
-	mut sum_names := ['typ']
-	if has_pointer_variant {
-		sum_fields << b.i32_type
-		sum_names << '_pointer_variant_is_owned'
-	}
-	sum_fields << payload
-	sum_names << '_payload'
 	b.m.type_store.types[typ_id] = Type{
 		kind:        .struct_t
-		fields:      sum_fields
-		field_names: sum_names
+		fields:      [b.i32_type, payload]
+		field_names: ['typ', '_payload']
 	}
 	b.sum_types_registering.delete(typ_id)
 	return typ_id
 }
 
 fn (b &Builder) source_is_sum_type(name string) bool {
-	// `[]Sum` and `[N]Sum` are arrays of a sum, not sums; their dotted
-	// suffix below would otherwise match the element's short name.
-	if name.starts_with('[') {
-		return false
-	}
-	base := types.generic_base_name(name)
-	if base != name {
-		return b.source_is_sum_type(base)
-	}
 	if (b.sum_type_variants.type_ids(flat.source_type_id(name)) or { []u32{} }).len > 0 {
 		return true
 	}
@@ -1365,18 +1337,6 @@ fn (mut b Builder) register_sum_type_name(name u32, module_name string, typ_id T
 	if b.tc != unsafe { nil } {
 		if tc_variants := b.tc.sum_types.type_ids(qualified_id) {
 			variants = tc_variants.clone()
-		}
-		if variants.len == 0 {
-			syntax := flat.source_type_syntax(qualified_id)
-			if syntax.application_valid() {
-				base := syntax.application_base()
-				params := b.tc.sum_generic_params[base] or { []u32{} }
-				if params.len > 0 && params.len == syntax.application_args().len {
-					for variant in b.tc.sum_types.type_ids(base) or { []u32{} } {
-						variants << types.subst_generic_text(variant, syntax.application_args(), params)
-					}
-				}
-			}
 		}
 	}
 	if variants.len == 0 {
@@ -2279,7 +2239,7 @@ fn (mut b Builder) register_functions() {
 
 	// A `fn C.x() Rect` in module `macos` names `macos.Rect`: resolve its types
 	// in the module that declares it.
-	saved_module := b.cur_module
+	saved_c_decl_module := b.cur_module
 	mut c_decl_module := ''
 	for node in b.a.nodes {
 		if node.kind == .file {
@@ -2332,6 +2292,7 @@ fn (mut b Builder) register_functions() {
 			}
 		}
 	}
+	b.cur_module = saved_c_decl_module
 
 	c_variant_names := b.c_variant_function_names()
 	mut cur_module := ''
@@ -2375,8 +2336,6 @@ fn (mut b Builder) register_functions() {
 				&& !b.source_fn_is_used(node.value_text(), cur_module) && !is_export_shadow {
 				continue
 			}
-			// Materialize concrete signature types before workers inherit their layouts.
-			b.cur_module = cur_module
 			ret_type := b.checker_return_type(node.value_text(), cur_module) or {
 				b.resolve_type_in_module(node.typ, cur_module)
 			}
@@ -2412,7 +2371,6 @@ fn (mut b Builder) register_functions() {
 			}
 		}
 	}
-	b.cur_module = saved_module
 	// Source functions exist now; complete any shadow binding the runtime
 	// stubs below need while resolving their libc names.
 	b.bind_export_fn_shadows()
@@ -3634,8 +3592,9 @@ fn (mut b Builder) generate_int_format_body(func_id int, is_signed bool, has_rad
 // generate_string_int_body supports generate string int body handling for Builder.
 //
 // It mirrors strconv.common_parse_int as driven by builtin.string_int_base, so a
-// wasm build parses what a native `s.int()` does: an optional sign, a base chosen
-// from a 0x/0b/0o prefix, digits validated against that base, and the 2^31-1 clamp.
+// wasm or native build parses what a C `s.int()` does: an optional sign, a base chosen
+// from a 0x/0b/0o prefix, digits validated against that base, and a clamp at the
+// limits of the target's `int`, 32 bits on wasm32 and 64 bits on the native targets.
 // A byte the base cannot use stops the parse and keeps the value accumulated so far,
 // which is the partial result common_parse_uint2 returns on a bad digit. An illicit
 // underscore instead yields 0, matching the same rule in the reference.
@@ -3674,6 +3633,10 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	max_i32 := b.m.get_or_add_const(b.i64_type, '2147483647')
 	min_i32 := b.m.get_or_add_const(b.i64_type, '-2147483648')
 	max_u32 := b.m.get_or_add_const(b.i64_type, '4294967295')
+	max_i64 := b.m.get_or_add_const(b.i64_type, '9223372036854775807')
+	min_i64 := b.m.get_or_add_const(b.i64_type, '-9223372036854775808')
+	// A 64-bit `int` keeps the accumulated value as u64 bits, as strconv does at bit size 64.
+	wide := b.resolve_type(flat.source_type_int) == b.i64_type
 	ascii_minus := b.m.get_or_add_const(b.i8_type, '45')
 	ascii_plus := b.m.get_or_add_const(b.i8_type, '43')
 	ascii_underscore := b.m.get_or_add_const(b.i8_type, '95')
@@ -3689,7 +3652,6 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 
 	b.block_instr2(.store, entry, b.void_type, zero64, result_slot)
 	b.block_instr2(.store, entry, b.void_type, zero64, i_slot)
-	b.block_instr2(.store, entry, b.void_type, zero64, digits_slot)
 	b.block_instr2(.store, entry, b.void_type, ten64, base_slot)
 	b.block_instr2(.store, entry, b.void_type, one64, sign_slot)
 
@@ -3723,6 +3685,7 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	start_one := b.block_instr3(.select, check_sign, b.i64_type, signed, one64,
 		zero64)
 	b.block_instr2(.store, check_sign, b.void_type, start_one, i_slot)
+	b.block_instr2(.store, check_sign, b.void_type, start_one, digits_slot)
 	b.block_instr2(.store, check_sign, b.void_type, negative, sign_slot)
 	b.block_instr1(.jmp, check_sign, b.void_type, ValueID(prefix))
 
@@ -3756,7 +3719,6 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 		ValueID(prefix_octal))
 
 	b.block_instr2(.store, prefix_octal, b.void_type, eight64, base_slot)
-	b.block_instr2(.store, prefix_octal, b.void_type, start, digits_slot)
 	b.block_instr1(.jmp, prefix_octal, b.void_type, ValueID(loop))
 
 	// Two nested selects cover the three prefixes: the inner one splits 0b from 0o,
@@ -3786,9 +3748,8 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	is_us := b.block_instr2(.eq, body, b.i1_type, ch, ascii_underscore)
 	b.block_instr3(.br, body, b.void_type, is_us, ValueID(underscore), ValueID(digit))
 
-	// A `_` separates digits but may not lead or trail the number, sit directly
-	// after the prefix, or double up; each of those is a syntax error, so the whole
-	// value collapses to 0 rather than to a partial parse.
+	// After the sign and any prefix (including its optional underscore), reject
+	// leading, trailing, or doubled underscores in the remaining digits.
 	digits_start := b.block_instr1(.load, underscore, b.i64_type, digits_slot)
 	at_start := b.block_instr2(.eq, underscore, b.i1_type, body_i, digits_start)
 	last := b.block_instr2(.sub, underscore, b.i64_type, len, one64)
@@ -3834,10 +3795,21 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	scale_base := b.block_instr1(.load, accumulate, b.i64_type, base_slot)
 	scaled := b.block_instr2(.mul, accumulate, b.i64_type, cur, scale_base)
 	accumulated := b.block_instr2(.add, accumulate, b.i64_type, scaled, folded)
-	// The reference stops immediately on u32 overflow, before inspecting any suffix.
-	// Keeping this bound also prevents the next multiply/add from overflowing i64.
-	overflow := b.block_instr2(.gt, accumulate, b.i1_type, accumulated, max_u32)
-	bounded := b.block_instr3(.select, accumulate, b.i64_type, overflow, max_u32, accumulated)
+	// The reference stops immediately on overflow of the unsigned range of `int`,
+	// before inspecting any suffix. For 32 bits, keeping this bound also prevents the
+	// next multiply/add from overflowing i64. For 64 bits the product overflows when
+	// cur exceeds max_u64 / base, and the sum when it wraps below the product.
+	overflow := if wide {
+		limit := b.block_instr2(.udiv, accumulate, b.i64_type, minus_one, scale_base)
+		mul_overflow := b.block_instr2(.ugt, accumulate, b.i1_type, cur, limit)
+		add_overflow := b.block_instr2(.ult, accumulate, b.i1_type, accumulated, scaled)
+		b.block_instr2(.or_, accumulate, b.i1_type, mul_overflow, add_overflow)
+	} else {
+		b.block_instr2(.gt, accumulate, b.i1_type, accumulated, max_u32)
+	}
+	unsigned_max := if wide { minus_one } else { max_u32 }
+	bounded := b.block_instr3(.select, accumulate, b.i64_type, overflow, unsigned_max,
+		accumulated)
 	b.block_instr2(.store, accumulate, b.void_type, bounded, result_slot)
 	b.block_instr3(.br, accumulate, b.void_type, overflow, ValueID(stop), ValueID(step))
 
@@ -3848,15 +3820,28 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	b.block_instr2(.store, stop_zero, b.void_type, zero64, result_slot)
 	b.block_instr1(.jmp, stop_zero, b.void_type, ValueID(stop))
 
-	// common_parse_int clamps at 2^31 rather than wrapping or erroring, so the range
-	// check happens on the signed value.
+	// common_parse_int clamps at the signed limits rather than wrapping or erroring.
+	// For 32 bits the range check happens on the signed value. For 64 bits the
+	// parsed value is u64 bits: a positive one from 2^63 on reads as negative, and a
+	// negative one may reach 2^63 itself.
 	parsed := b.block_instr1(.load, stop, b.i64_type, result_slot)
 	sign := b.block_instr1(.load, stop, b.i64_type, sign_slot)
 	signed_val := b.block_instr2(.mul, stop, b.i64_type, parsed, sign)
-	too_big := b.block_instr2(.gt, stop, b.i1_type, signed_val, max_i32)
-	too_small := b.block_instr2(.lt, stop, b.i1_type, signed_val, min_i32)
-	high := b.block_instr3(.select, stop, b.i64_type, too_big, max_i32, signed_val)
-	clamped := b.block_instr3(.select, stop, b.i64_type, too_small, min_i32, high)
+	clamped := if wide {
+		is_minus_sign := b.block_instr2(.lt, stop, b.i1_type, sign, zero64)
+		positive_too_big := b.block_instr2(.lt, stop, b.i1_type, parsed, zero64)
+		positive_value := b.block_instr3(.select, stop, b.i64_type, positive_too_big, max_i64,
+			parsed)
+		negative_too_big := b.block_instr2(.ugt, stop, b.i1_type, parsed, min_i64)
+		negative_value := b.block_instr3(.select, stop, b.i64_type, negative_too_big, min_i64,
+			signed_val)
+		b.block_instr3(.select, stop, b.i64_type, is_minus_sign, negative_value, positive_value)
+	} else {
+		too_big := b.block_instr2(.gt, stop, b.i1_type, signed_val, max_i32)
+		too_small := b.block_instr2(.lt, stop, b.i1_type, signed_val, min_i32)
+		high := b.block_instr3(.select, stop, b.i64_type, too_big, max_i32, signed_val)
+		b.block_instr3(.select, stop, b.i64_type, too_small, min_i32, high)
+	}
 	b.block_instr1(.ret, stop, b.void_type, clamped)
 }
 
@@ -5914,8 +5899,9 @@ fn (mut b Builder) register_file_check_stubs() {
 fn (mut b Builder) register_modulecache_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_u64 := b.m.type_store.get_ptr(b.u64_type)
-	mut params := []TypeID{cap: 8}
+	mut params := []TypeID{cap: 9}
 	params << ptr_i8
+	params << b.i64_type
 	for _ in 0 .. 7 {
 		params << ptr_u64
 	}
@@ -9517,10 +9503,9 @@ fn (b &Builder) source_fn_is_used(name string, module_name string) bool {
 	// Method declarations include their receiver; a bare libc name is unrelated.
 	qualified_method := name.replace('__', '.').contains('.')
 	if module_name.len > 0 && module_name != 'main' && module_name != 'builtin' {
-		// For a whole program, transform only lowers an imported body when its
-		// qualified name is used. A bare key cannot keep that body alive in SSA.
-		require_owner := b.used_fns['main'] || b.v_fn_decl_names[name]
-		return b.fn_is_used_for_decl(fn_name, qualified_method || require_owner)
+		// A bare key owned by main or builtin must not retain a same-named
+		// function from another module: its body may never have been lowered.
+		return b.fn_is_used_for_decl(fn_name, qualified_method || b.v_fn_decl_names[name])
 	}
 	return b.fn_is_used_for_decl(name, qualified_method) || b.fn_is_used_for_decl(fn_name, qualified_method)
 }
@@ -14117,6 +14102,16 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 			}
 			return b.emit1(.sext, target_type, value)
 		}
+		if to_width == 64 && from_width == to_width {
+			constant := b.m.values[value]
+			if constant.kind == .constant && constant.name != 'undef' {
+				// Keep the bits, but spell the value using the destination's signedness.
+				magnitude := u64(global_integer_literal(constant.name.trim_left('+-')))
+				bits := if constant.name.starts_with('-') { u64(0) - magnitude } else { magnitude }
+				name := if b.is_unsigned_type(target_type) { bits.str() } else { i64(bits).str() }
+				return b.m.get_or_add_const(target_type, name)
+			}
+		}
 		return b.emit1(.bitcast, target_type, value)
 	}
 	if b.is_float_type(from_type) && b.is_int_type(target_type) {
@@ -18585,12 +18580,6 @@ fn (mut b Builder) coerce_store_value(source ValueID, target_type TypeID) ValueI
 }
 
 fn (b &Builder) source_name_for_ssa_type_id(typ_id TypeID) ?string {
-	// A transformed Result's err expression may already be typed as IError.
-	// Recover the concrete pointer type from SSA before boxing it into the interface.
-	if b.is_pointer_type(typ_id) {
-		name := b.source_name_for_ssa_type_id(b.m.type_store.types[typ_id].elem_type) or { return none }
-		return '&' + name
-	}
 	if name := b.ssa_type_names[typ_id] {
 		if name.len > 0 {
 			return name
@@ -18833,9 +18822,6 @@ fn (mut b Builder) register_checker_generic_struct_inner(name string) ?TypeID {
 		return none
 	}
 	existing_id := b.struct_types[canonical_id] or { b.struct_types[name_id] or { TypeID(0) } }
-	if existing_id > 0 && b.structs_registering[existing_id] {
-		return existing_id
-	}
 	if existing_id > 0 && existing_id < b.m.type_store.types.len
 		&& b.m.type_store.types[existing_id].fields.len > 0 {
 		b.struct_types[name_id] = existing_id
@@ -18851,8 +18837,6 @@ fn (mut b Builder) register_checker_generic_struct_inner(name string) ?TypeID {
 	}
 	b.struct_types[name_id] = typ_id
 	b.struct_types[canonical_id] = typ_id
-	b.structs_registering[typ_id] = true
-	defer { b.structs_registering.delete(typ_id) }
 	mut field_types := []TypeID{cap: fields.len}
 	mut field_names := []string{cap: fields.len}
 	mut embeds := []int{}
@@ -19162,9 +19146,6 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 	}
 	name := flat.source_type_name(name_id)
 	if name.contains('[') {
-		if b.source_is_sum_type(name) {
-			return b.register_checker_sum_type(name_id)
-		}
 		if typ := b.register_checker_generic_struct(name) {
 			return typ
 		}

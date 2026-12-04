@@ -264,22 +264,8 @@ fn (upd VlsUpdater) compile_from_source() ! {
 	}
 
 	upd.log('Compiling VLS from source...')
-	possible_compilers := ['cc', 'gcc', 'clang', 'msvc']
-	mut selected_compiler_idx := -1
-
-	for i, cname in possible_compilers {
-		os.find_abs_path_of_executable(cname) or { continue }
-		selected_compiler_idx = i
-		break
-	}
-
-	if selected_compiler_idx == -1 {
-		return error('Cannot compile VLS from source: no appropriate C compiler found.')
-	}
-
 	os.mkdir_all(os.dir(exec_path))!
-	compile_result := os.exec([vexe, '-cc', '${possible_compilers[selected_compiler_idx]}', '-o',
-		exec_path, '${vls_src_folder}'])
+	compile_result := os.exec([vexe, ...vls_compiler_args(), '-o', exec_path, '${vls_src_folder}'])
 	if compile_result.exit_code != 0 {
 		return error('Cannot compile VLS from source: ${compile_result.output}')
 	}
@@ -288,6 +274,23 @@ fn (upd VlsUpdater) compile_from_source() ! {
 		upd.log('Unable to update config but the executable was updated successfully.')
 	}
 	upd.print_new_vls_version(exec_path)
+}
+
+// vls_compiler_args returns the `-cc` flag for building VLS. A system C compiler
+// is preferred when one is on PATH. Otherwise V picks its own default, which on
+// Windows is the tcc bundled with V, so a fresh install can still build VLS.
+fn vls_compiler_args() []string {
+	for cname in ['cc', 'gcc', 'clang'] {
+		os.find_abs_path_of_executable(cname) or { continue }
+		return ['-cc', cname]
+	}
+	// MSVC is detected through `cl`; there is no `msvc` executable.
+	$if windows {
+		if _ := os.find_abs_path_of_executable('cl') {
+			return ['-cc', 'msvc']
+		}
+	}
+	return []
 }
 
 fn (upd VlsUpdater) find_ls_path() !string {
