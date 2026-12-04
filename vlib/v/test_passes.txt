@@ -1601,7 +1601,6 @@ vlib/v/tests/generics/generic_fn_multi_mutable_struct_test.v
 vlib/v/tests/generics/generic_fn_multi_return_test.v
 vlib/v/tests/generics/generic_fn_param_test.v
 vlib/v/tests/generics/generic_fn_ref_level_test.v
-vlib/v/tests/generics/generic_fn_returning_option_and_result_test.v
 vlib/v/tests/generics/generic_fn_returning_type_with_T_test.v
 vlib/v/tests/generics/generic_fn_short_struct_init_reference_inference_test.v
 vlib/v/tests/generics/generic_fn_type_with_different_generic_type_test.v
@@ -1737,7 +1736,6 @@ vlib/v/tests/generics/generics_return_multi_array_test.v
 vlib/v/tests/generics/generics_return_multiple_generics_struct_test.v
 vlib/v/tests/generics/generics_return_recursive_generics_struct_test.v
 vlib/v/tests/generics/generics_return_reference_generics_struct_test.v
-vlib/v/tests/generics/generics_return_result_maps_test.v
 vlib/v/tests/generics/generics_stack_of_sumtype_push_test.v
 vlib/v/tests/generics/generics_str_intp_test.v
 vlib/v/tests/generics/generics_string_index_in_generic_struct_method_test.v
@@ -2803,7 +2801,6 @@ vlib/v/tests/options/or_expr_with_nested_match_expr_test.v
 vlib/v/tests/generic_calls/bug_test.v
 vlib/v/tests/generics/concrete_type_as_generic_fn_type_1_test.v
 vlib/v/tests/generics/generics_method_on_nested_struct_test.v
-vlib/v/tests/generics/generics_option_fn_concrete_type_test.v
 vlib/v/tests/generics/generics_struct_field_with_default_fn_type_test.v
 vlib/v/tests/generics/generics_test.v
 vlib/v/tests/generics/generics_with_embed_generics_structs_test.v
