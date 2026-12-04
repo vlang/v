@@ -4,11 +4,9 @@ import os
 import v.cmdexec
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const integer_types_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 fn test_removed_integer_types_are_rejected_by_the_single_source_api() {
@@ -131,7 +129,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', integer_types_compiler_env)
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -159,7 +157,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', integer_types_compiler_env)
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -196,7 +194,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', integer_types_compiler_env)
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -234,7 +232,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', integer_types_compiler_env)
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -271,7 +269,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', integer_types_compiler_env)
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -311,7 +309,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', integer_types_compiler_env)
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output

@@ -4,13 +4,6 @@ import os
 import v.cmdexec
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
 const nested_index_mutation_source = r'module main
 
 fn increment(mut count int) {
@@ -66,8 +59,11 @@ fn test_fastc_nested_index_mutations_preserve_storage_and_evaluate_indices_once(
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'main.v'), nested_index_mutation_source) or { panic(err) }
 	program := os.join_path(root, 'program')
-	compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc', '-nocache', '-o',
-		program, root])
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
+		'-nocache', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert compiled.exit_code == 0, compiled.output
 	executed := cmdexec.run(program, [])
 	assert executed.exit_code == 0, executed.output
