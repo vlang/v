@@ -82,26 +82,6 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 	assert res.output.trim_space() == 'built'
 }
 
-fn test_running_module_with_same_module_subdirs_setting_works() {
-	root := os.join_path(os.vtmp_dir(), 'v_same_module_subdirs_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.mkdir_all(os.join_path(root, 'app', 'foo', 'internal', 'nested'))!
-	os.write_file(os.join_path(root, 'app', 'main.v'),
-		'module main\n\nimport foo\n\nfn main() {\n\tprintln(foo.answer())\n}\n')!
-	os.write_file(os.join_path(root, 'app', 'foo', 'v.mod'),
-		"Module {\n\tname: 'foo'\n\tsubdirs: ['internal']\n}\n")!
-	os.write_file(os.join_path(root, 'app', 'foo', 'foo.v'),
-		'module foo\n\npub fn answer() int {\n\treturn secret()\n}\n')!
-	os.write_file(os.join_path(root, 'app', 'foo', 'internal', 'nested', 'secret.v'),
-		'module foo\n\nfn secret() int {\n\treturn 42\n}\n')!
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['run', 'app/main.v'], root, project_probe_env)
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == '42'
-}
-
 fn test_running_project_with_same_module_subdirs_can_find_templates_next_to_vmod() {
 	root := os.join_path(os.vtmp_dir(), 'v_same_module_subdirs_veb_templates_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -175,14 +155,22 @@ fn test_importing_submodule_through_nested_vmod_works_issue_27138() {
 		os.rmdir_all(root) or {}
 	}
 	os.mkdir_all(os.join_path(root, 'dep', 'mymod'))!
+	os.mkdir_all(os.join_path(root, 'foo', 'internal', 'nested'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module {\n\tname: 'bug_project'\n}\n")!
 	os.write_file(os.join_path(root, 'dep', 'v.mod'), "Module {\n\tname: 'dep'\n}\n")!
 	os.write_file(os.join_path(root, 'dep', 'mymod', 'types.v'),
 		"module mymod\n\npub enum Color {\n\tred\n\tgreen\n}\n\npub fn color_name(c Color) string {\n\treturn match c {\n\t\t.red { 'red' }\n\t\t.green { 'green' }\n\t}\n}\n")!
+	// The imported module's subdirs belong to that module even below another project root.
+	os.write_file(os.join_path(root, 'foo', 'v.mod'),
+		"Module {\n\tname: 'foo'\n\tsubdirs: ['internal']\n}\n")!
+	os.write_file(os.join_path(root, 'foo', 'foo.v'),
+		'module foo\n\npub fn answer() int {\n\treturn secret()\n}\n')!
+	os.write_file(os.join_path(root, 'foo', 'internal', 'nested', 'secret.v'),
+		'module foo\n\nfn secret() int {\n\treturn 42\n}\n')!
 	os.write_file(os.join_path(root, 'main.v'),
-		'module main\n\nimport dep.mymod\n\nfn main() {\n\tprintln(mymod.color_name(mymod.Color.red))\n}\n')!
+		'module main\n\nimport dep.mymod\nimport foo\n\nfn main() {\n\tprintln(mymod.color_name(mymod.Color.red))\n\tprintln(foo.answer())\n}\n')!
 	res := vrun_ok_in_dir(root, 'run', '.')
-	assert res.trim_space() == 'red'
+	assert res.split_into_lines() == ['red', '42'], res
 }
 
 fn test_running_project_from_its_own_vmod_with_parent_vmod_works_issue_26828() {
