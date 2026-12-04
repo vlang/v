@@ -572,15 +572,7 @@ fn main() { println(positive(os.getpid())) }
 	assert run_built(root, 'second') == 'true'
 }
 
-fn test_cached_reflection_preserves_original_function_source_locations() {
-	assert_cached_reflection_caller_environment(none)
-}
-
-fn test_cached_reflection_retry_preserves_caller_force_source_environment() {
-	assert_cached_reflection_caller_environment('caller-control')
-}
-
-fn assert_cached_reflection_caller_environment(caller_value ?string) {
+fn test_cached_reflection_retry_preserves_source_locations_and_caller_environment() {
 	$if windows {
 		return
 	}
@@ -595,19 +587,6 @@ fn assert_cached_reflection_caller_environment(caller_value ?string) {
 		os.rmdir_all(root) or {}
 	}
 	os.setenv('V_MODULE_CACHE_REUSE_CALLER_ENV', 'caller-env', true)
-	mut expected_caller := ''
-	mut caller_present := false
-	if value := caller_value {
-		expected_caller = value
-		caller_present = true
-		os.setenv('V3_CACHE_FORCE_SOURCE', value, true)
-	}
-	expected := ['CACHE_ENV reflection=true', 'CACHE_ENV private compile=[]',
-		'CACHE_ENV private runtime=[]', 'CACHE_ENV private present=false',
-		'CACHE_ENV caller compile=[${expected_caller}]',
-		'CACHE_ENV caller runtime=[${expected_caller}]', 'CACHE_ENV caller present=${caller_present}',
-		'CACHE_ENV ordinary compile=[caller-env]', 'CACHE_ENV ordinary runtime=[caller-env]',
-		'CACHE_ENV trace compile=[1]', 'CACHE_ENV trace runtime=[1]']
 	main_file := os.join_path(root, 'main.v')
 	program := 'import os
 import v.reflection
@@ -633,9 +612,7 @@ fn main() {
 '
 	os.write_file(main_file, program) or { panic(err) }
 	cold := run_cached_program(main_file)
-	assert parsed_source_files(cold) > 1, cold
-	assert cold.count('runtime reflection needs the original source-file metadata') == 1, cold
-	assert cold.split_into_lines().filter(it.starts_with('CACHE_ENV ')) == expected, cold
+	assert_reflection_retry_environment(cold, none)
 	objects := module_objects(root)
 	assert objects.len > 0
 	object_times := objects.map(os.file_last_mod_unix(it))
@@ -646,16 +623,33 @@ fn main() {
 	changed := program.replace('fn main() {', 'fn suffix() string { return "string.v" }\nfn main() {')
 		.replace('ends_with("string.v")', 'ends_with(suffix())')
 	os.write_file(main_file, changed) or { panic(err) }
-	warm := run_cached_program(main_file)
-	assert warm.count('runtime reflection needs the original source-file metadata') == 1, warm
-	assert parsed_source_files(warm) > 1, warm
-	assert warm.split_into_lines().filter(it.starts_with('CACHE_ENV ')) == expected, warm
-	assert module_objects(root) == objects
-	assert objects.map(os.file_last_mod_unix(it)) == object_times
-	for object in objects {
-		current := os.read_bytes(object) or { panic(err) }
-		assert current == object_contents[object]
+	for caller_value in [?string(none), ?string('caller-control')] {
+		if value := caller_value {
+			os.setenv('V3_CACHE_FORCE_SOURCE', value, true)
+		}
+		warm := run_cached_program(main_file)
+		assert_reflection_retry_environment(warm, caller_value)
+		assert module_objects(root) == objects
+		assert objects.map(os.file_last_mod_unix(it)) == object_times
+		for object in objects {
+			current := os.read_bytes(object) or { panic(err) }
+			assert current == object_contents[object]
+		}
 	}
+}
+
+fn assert_reflection_retry_environment(output string, caller_value ?string) {
+	expected_caller := caller_value or { '' }
+	caller_present := caller_value != none
+	expected := ['CACHE_ENV reflection=true', 'CACHE_ENV private compile=[]',
+		'CACHE_ENV private runtime=[]', 'CACHE_ENV private present=false',
+		'CACHE_ENV caller compile=[${expected_caller}]',
+		'CACHE_ENV caller runtime=[${expected_caller}]', 'CACHE_ENV caller present=${caller_present}',
+		'CACHE_ENV ordinary compile=[caller-env]', 'CACHE_ENV ordinary runtime=[caller-env]',
+		'CACHE_ENV trace compile=[1]', 'CACHE_ENV trace runtime=[1]']
+	assert output.count('runtime reflection needs the original source-file metadata') == 1, output
+	assert parsed_source_files(output) > 1, output
+	assert output.split_into_lines().filter(it.starts_with('CACHE_ENV ')) == expected, output
 }
 
 // A program that only prints literals needs a fraction of `builtin`, and a build
