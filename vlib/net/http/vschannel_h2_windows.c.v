@@ -10,6 +10,7 @@ module http
 
 @[unsafe]
 fn C.vschannel_h2_connect(tls_ctx &C.TlsContext, iport int, host &u16) int
+
 fn C.vschannel_write(tls_ctx &C.TlsContext, buf &char, len int) int
 fn C.vschannel_read(tls_ctx &C.TlsContext, buf &char, cap int) int
 fn C.vschannel_h2_close(tls_ctx &C.TlsContext)

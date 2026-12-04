@@ -30,6 +30,7 @@ struct WindowsFileBasicInformation {
 
 @[unsafe]
 fn C._get_osfhandle(fd int) voidptr
+
 fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
 fn C.GetFileInformationByHandleEx(handle voidptr, information_class int, information voidptr,
 	information_size u32) i32

@@ -1001,7 +1001,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptosi {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 32 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							32
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_w_s(rv_reg_t0, 0))
 						} else {
@@ -1012,7 +1016,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptoui {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 32 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							32
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_wu_s(rv_reg_t0, 0))
 						} else {
@@ -1024,7 +1032,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 32 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							32
+						}
 						signed := g.is_signed_int_type(src_typ)
 						if src_width <= 32 {
 							if signed {
@@ -1046,7 +1058,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 32 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							32
+						}
 						if src_width <= 32 {
 							g.emit32(rv_fcvt_s_wu(0, rv_reg_t0))
 						} else {
@@ -1113,7 +1129,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptosi {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 64 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							64
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_w_d(rv_reg_t0, 0))
 						} else {
@@ -1124,7 +1144,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptoui {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 64 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							64
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_wu_d(rv_reg_t0, 0))
 						} else {
@@ -1136,7 +1160,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 64 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							64
+						}
 						signed := g.is_signed_int_type(src_typ)
 						if src_width <= 32 {
 							if signed {
@@ -1158,7 +1186,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 64 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							64
+						}
 						if src_width <= 32 {
 							g.emit32(rv_fcvt_d_wu(0, rv_reg_t0))
 						} else {
@@ -1302,23 +1334,47 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.emit32(rv_fmv_d_x(1, rv_reg_t0))
 				match instr.op {
 					.eq {
-						if is_f32_cmp { g.emit32(rv_feq_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_feq_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_feq_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_feq_d(rv_reg_t0, 0, 1))
+						}
 					}
 					.ne {
-						if is_f32_cmp { g.emit32(rv_feq_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_feq_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_feq_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_feq_d(rv_reg_t0, 0, 1))
+						}
 						g.emit32(rv_xori(rv_reg_t0, rv_reg_t0, 1))
 					}
 					.lt {
-						if is_f32_cmp { g.emit32(rv_flt_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_flt_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_flt_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_flt_d(rv_reg_t0, 0, 1))
+						}
 					}
 					.gt {
-						if is_f32_cmp { g.emit32(rv_flt_s(rv_reg_t0, 1, 0)) } else { g.emit32(rv_flt_d(rv_reg_t0, 1, 0)) }
+						if is_f32_cmp {
+							g.emit32(rv_flt_s(rv_reg_t0, 1, 0))
+						} else {
+							g.emit32(rv_flt_d(rv_reg_t0, 1, 0))
+						}
 					}
 					.le {
-						if is_f32_cmp { g.emit32(rv_fle_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_fle_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_fle_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_fle_d(rv_reg_t0, 0, 1))
+						}
 					}
 					.ge {
-						if is_f32_cmp { g.emit32(rv_fle_s(rv_reg_t0, 1, 0)) } else { g.emit32(rv_fle_d(rv_reg_t0, 1, 0)) }
+						if is_f32_cmp {
+							g.emit32(rv_fle_s(rv_reg_t0, 1, 0))
+						} else {
+							g.emit32(rv_fle_d(rv_reg_t0, 1, 0))
+						}
 					}
 					else {
 						g.emit32(rv_addi(rv_reg_t0, rv_reg_zero, 0))
@@ -1767,7 +1823,7 @@ fn (mut g Gen) call_extern(name string) {
 // using PCALA relocations (works for both defined and undefined symbols).
 fn (mut g Gen) call_sym_addr(sym_idx int) {
 	bl_pos := g.text_offset()
-	g.emit32(rv_jal(rv_reg_ra, 0))  // bl placeholder, patched by linker
+	g.emit32(rv_jal(rv_reg_ra, 0)) // bl placeholder, patched by linker
 	g.elf.add_text_reloc(u64(bl_pos), sym_idx, rv_reloc_call_plt, 0)
 }
 
@@ -1991,10 +2047,10 @@ fn decode_c_string_literal(raw []u8) []u8 {
 // emit_pcrel_addr lowers `pcaddu12i reg, hi ; addi.d reg, reg, lo` relocations.
 fn (mut g Gen) emit_pcrel_addr(reg int, sym_idx int) {
 	pcalau_pos := g.text_offset()
-	g.emit32(0x1a000000 | (u32(reg)))  // pcalau12i rd, 0 (placeholder)
+	g.emit32(0x1a000000 | (u32(reg))) // pcalau12i rd, 0 (placeholder)
 	g.elf.add_text_reloc(u64(pcalau_pos), sym_idx, rv_reloc_hi20, 0)
 	addi_pos := g.text_offset()
-	g.emit32(rv_addi(reg, reg, 0))  // addi.d rd, rd, 0 (placeholder, patched by LO12)
+	g.emit32(rv_addi(reg, reg, 0)) // addi.d rd, rd, 0 (placeholder, patched by LO12)
 	g.elf.add_text_reloc(u64(addi_pos), sym_idx, rv_reloc_lo12_i, 0)
 }
 
@@ -2004,11 +2060,11 @@ fn (mut g Gen) emit_pcrel_addr(reg int, sym_idx int) {
 fn (mut g Gen) emit_global_addr(reg int, name string) {
 	sym_idx := g.elf.add_undefined(libc_name(name))
 	pcalau_pos := g.text_offset()
-	g.emit32(0x1a000000 | (u32(reg)))  // pcalau12i rd, 0
-	g.elf.add_text_reloc(u64(pcalau_pos), sym_idx, 75, 0)  // R_LARCH_GOT_PC_HI20
+	g.emit32(0x1a000000 | (u32(reg))) // pcalau12i rd, 0
+	g.elf.add_text_reloc(u64(pcalau_pos), sym_idx, 75, 0) // R_LARCH_GOT_PC_HI20
 	ld_pos := g.text_offset()
-	g.emit32(0x28c00000 | (u32(0) << 10) | (u32(reg) << 5) | u32(reg))  // ld.d rd, rd, 0
-	g.elf.add_text_reloc(u64(ld_pos), sym_idx, 76, 0)  // R_LARCH_GOT_PC_LO12
+	g.emit32(0x28c00000 | (u32(0) << 10) | (u32(reg) << 5) | u32(reg)) // ld.d rd, rd, 0
+	g.elf.add_text_reloc(u64(ld_pos), sym_idx, 76, 0) // R_LARCH_GOT_PC_LO12
 }
 
 // find_global_idx_by_name supports find global idx by name handling for Gen.
@@ -2704,11 +2760,11 @@ fn rv_sb(rd int, rs1 int, imm int) u32 {
 }
 
 fn rv_lui(rd int, imm u32) u32 {
-	return 0x14000000 | ((imm & 0xfffff) << 5) | u32(rd)  // lu12i.w: op<<25? need check
+	return 0x14000000 | ((imm & 0xfffff) << 5) | u32(rd) // lu12i.w: op<<25? need check
 }
 
 fn rv_auipc(rd int, imm int) u32 {
-	return 0x18000000 | (u32(imm) & 0x1ffff) << 5 | u32(rd)  // pcaddi
+	return 0x18000000 | (u32(imm) & 0x1ffff) << 5 | u32(rd) // pcaddi
 }
 
 fn rv_jal(rd int, offset int) u32 {
@@ -2754,158 +2810,157 @@ fn libc_name(name string) string {
 }
 
 fn rv_fmv_x_d(rd int, fs int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fmv_d_x(fd int, rs int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fadd_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fsub_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fmul_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fdiv_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fadd_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fsub_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fmul_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fdiv_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_w_d(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_wu_d(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_l_d(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_lu_d(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_d_w(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_d_wu(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_d_l(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_d_lu(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_w_s(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_wu_s(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_l_s(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_lu_s(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_s_w(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_s_wu(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_s_l(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_s_lu(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_s_d(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fcvt_d_s(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_feq_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_flt_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fle_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_feq_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_flt_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fle_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fsqrt_d(rd int, rs1 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fmin_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fmax_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fmv_x_w(rd int, fs int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
 
 fn rv_fmv_w_x(fd int, rs int) u32 {
-	return 0x03400000  // nop (andi zero, zero, 0)
+	return 0x03400000 // nop (andi zero, zero, 0)
 }
-

@@ -11,6 +11,7 @@ module builtin
 // C interop declarations for platform header
 @[unsafe]
 fn C.vgc_get_cache_idx() int
+
 fn C.vgc_set_cache_idx(idx int)
 fn C.vgc_atomic_load_u32(ptr &u32) u32
 fn C.vgc_atomic_store_u32(ptr &u32, val u32)

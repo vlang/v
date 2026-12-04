@@ -3,6 +3,7 @@
 
 @[unsafe]
 fn C.pointer_output_cast_probe(&voidptr)
+
 fn C.pointer_output_pair_cast_probe(&voidptr, &voidptr) bool
 fn C.pointer_output_pair_cast_valid(voidptr, voidptr) bool
 

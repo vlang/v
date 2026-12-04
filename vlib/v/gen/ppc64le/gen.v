@@ -1010,7 +1010,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptosi {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 32 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							32
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_w_s(rv_reg_t0, 0))
 						} else {
@@ -1021,7 +1025,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptoui {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 32 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							32
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_wu_s(rv_reg_t0, 0))
 						} else {
@@ -1033,7 +1041,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 32 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							32
+						}
 						signed := g.is_signed_int_type(src_typ)
 						if src_width <= 32 {
 							if signed {
@@ -1055,7 +1067,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 32 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							32
+						}
 						if src_width <= 32 {
 							g.emit32(rv_fcvt_s_wu(0, rv_reg_t0))
 						} else {
@@ -1122,7 +1138,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptosi {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 64 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							64
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_w_d(rv_reg_t0, 0))
 						} else {
@@ -1133,7 +1153,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 					.fptoui {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
-						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len { g.m.type_store.types[val.typ].width } else { 64 }
+						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
+							g.m.type_store.types[val.typ].width
+						} else {
+							64
+						}
 						if dst_width <= 32 {
 							g.emit32(rv_fcvt_wu_d(rv_reg_t0, 0))
 						} else {
@@ -1145,7 +1169,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 64 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							64
+						}
 						signed := g.is_signed_int_type(src_typ)
 						if src_width <= 32 {
 							if signed {
@@ -1167,7 +1195,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.load_val(instr.operands[0], rv_reg_t0)
 						src_id := instr.operands[0]
 						src_typ := g.m.values[src_id].typ
-						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len { g.m.type_store.types[src_typ].width } else { 64 }
+						src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
+							g.m.type_store.types[src_typ].width
+						} else {
+							64
+						}
 						if src_width <= 32 {
 							g.emit32(rv_fcvt_d_wu(0, rv_reg_t0))
 						} else {
@@ -1311,23 +1343,47 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.emit32(rv_fmv_d_x(1, rv_reg_t0))
 				match instr.op {
 					.eq {
-						if is_f32_cmp { g.emit32(rv_feq_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_feq_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_feq_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_feq_d(rv_reg_t0, 0, 1))
+						}
 					}
 					.ne {
-						if is_f32_cmp { g.emit32(rv_feq_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_feq_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_feq_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_feq_d(rv_reg_t0, 0, 1))
+						}
 						g.emit32(rv_xori(rv_reg_t0, rv_reg_t0, 1))
 					}
 					.lt {
-						if is_f32_cmp { g.emit32(rv_flt_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_flt_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_flt_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_flt_d(rv_reg_t0, 0, 1))
+						}
 					}
 					.gt {
-						if is_f32_cmp { g.emit32(rv_flt_s(rv_reg_t0, 1, 0)) } else { g.emit32(rv_flt_d(rv_reg_t0, 1, 0)) }
+						if is_f32_cmp {
+							g.emit32(rv_flt_s(rv_reg_t0, 1, 0))
+						} else {
+							g.emit32(rv_flt_d(rv_reg_t0, 1, 0))
+						}
 					}
 					.le {
-						if is_f32_cmp { g.emit32(rv_fle_s(rv_reg_t0, 0, 1)) } else { g.emit32(rv_fle_d(rv_reg_t0, 0, 1)) }
+						if is_f32_cmp {
+							g.emit32(rv_fle_s(rv_reg_t0, 0, 1))
+						} else {
+							g.emit32(rv_fle_d(rv_reg_t0, 0, 1))
+						}
 					}
 					.ge {
-						if is_f32_cmp { g.emit32(rv_fle_s(rv_reg_t0, 1, 0)) } else { g.emit32(rv_fle_d(rv_reg_t0, 1, 0)) }
+						if is_f32_cmp {
+							g.emit32(rv_fle_s(rv_reg_t0, 1, 0))
+						} else {
+							g.emit32(rv_fle_d(rv_reg_t0, 1, 0))
+						}
 					}
 					else {
 						g.emit32(rv_addi(rv_reg_t0, rv_reg_zero, 0))
@@ -2655,7 +2711,7 @@ fn rv_ori(rd int, rs1 int, imm int) u32 {
 
 fn rv_slli(rd int, rs1 int, shamt int) u32 {
 	f1 := shamt & 0x1F
-	f2 := 63 - 2*f1 - (shamt >> 5)
+	f2 := 63 - 2 * f1 - (shamt >> 5)
 	return (30 << 26) | (u32(rs1) << 21) | (u32(rd) << 16) | (u32(f1) << 11) | (u32(f2) << 5) | (3 << 1)
 }
 
@@ -2769,158 +2825,157 @@ fn libc_name(name string) string {
 }
 
 fn rv_fmv_x_d(rd int, fs int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fmv_d_x(fd int, rs int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fadd_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fsub_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fmul_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fdiv_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fadd_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fsub_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fmul_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fdiv_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_w_d(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_wu_d(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_l_d(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_lu_d(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_d_w(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_d_wu(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_d_l(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_d_lu(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_w_s(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_wu_s(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_l_s(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_lu_s(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_s_w(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_s_wu(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_s_l(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_s_lu(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_s_d(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fcvt_d_s(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_feq_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_flt_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fle_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_feq_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_flt_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fle_s(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fsqrt_d(rd int, rs1 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fmin_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fmax_d(rd int, rs1 int, rs2 int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fmv_x_w(rd int, fs int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
 
 fn rv_fmv_w_x(fd int, rs int) u32 {
-	return 0x60000000  // nop
+	return 0x60000000 // nop
 }
-
