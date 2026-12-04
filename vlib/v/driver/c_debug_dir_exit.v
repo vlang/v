@@ -14,6 +14,7 @@ const max_c_debug_dir_path = 4096
 __global v3_c_debug_dir_watched [4096]u8
 __global v3_c_debug_dir_watched_len int
 __global v3_c_debug_dir_watched_pid int
+__global v3_c_debug_dir_watched_tid u64
 __global v3_c_debug_dir_hook_registered bool
 __global v3_c_debug_dir_untouched [4096]u8
 __global v3_c_debug_dir_untouched_len int
@@ -72,10 +73,17 @@ fn v3_watch_c_debug_dir_as(cc_dir string, state u64) {
 	}
 	v3_c_debug_dir_watched_len = cc_dir.len
 	v3_c_debug_dir_watched_pid = os.getpid()
+	v3_c_debug_dir_watched_tid = v_gettid()
 	if !v3_c_debug_dir_hook_registered {
 		v3_c_debug_dir_hook_registered = true
 		at_exit(v3_give_back_c_debug_dir_at_exit) or {}
 	}
+}
+
+// v3_c_debug_dir_on_the_build_thread says whether the caller is the thread that set the
+// watched directory aside, which is the one that writes into it.
+fn v3_c_debug_dir_on_the_build_thread() bool {
+	return v_gettid() == v3_c_debug_dir_watched_tid
 }
 
 // v3_unwatch_c_debug_dir is called when nothing is set aside any more.
@@ -114,17 +122,4 @@ fn v3_give_back_c_debug_dir_at_exit() {
 		cleanup_c_build_dir(cc_dir)
 	}
 	v3_unwatch_c_debug_dir()
-}
-
-// v3_give_back_c_debug_dir_as_owner is what a signal handler calls on Windows, where it runs
-// on a thread of its own: it HAS the directories (the word is `giving back`), so it gives
-// back without asking for them, which cleanup_c_build_dir would wait for without end.
-fn v3_give_back_c_debug_dir_as_owner() {
-	if os.getpid() != v3_c_debug_dir_watched_pid {
-		return
-	}
-	cc_dir := v3_watched_c_debug_dir()
-	if cc_dir.len > 0 && v3_c_debug_dir_is_set_aside(cc_dir) {
-		v3_give_back_c_build_dir(cc_dir)
-	}
 }
