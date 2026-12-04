@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Focused regression checks for CI push path selectors and gated callers."""
 from concurrent.futures import CancelledError
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import textwrap
 from threading import Barrier, Event
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 import ci_gate_paths as gate
 
 
@@ -633,7 +635,7 @@ exit "$SELECTOR_STATUS"
             with self.subTest(prefetched=artifacts is not None):
                 requests = Barrier(2, timeout=5)
 
-                def get(path, *, cancel=None):
+                def get(path, *, cancel=None, missing_ok=False):
                     if path.startswith("actions/runs/"):
                         requests.wait()
                     return responses[path]
@@ -657,7 +659,7 @@ exit "$SELECTOR_STATUS"
         older_returned = Event()
         obsolete_cancelled = Event()
 
-        def get(path, *, cancel=None):
+        def get(path, *, cancel=None, missing_ok=False):
             _, _, number, *suffix = path.split("/")
             number = int(number)
             sha = f"{number:040x}"
@@ -710,7 +712,7 @@ exit "$SELECTOR_STATUS"
         rejected_jobs_cancelled = Event()
         repository = {"full_name": "vlang/v"}
 
-        def get(path, *, cancel=None):
+        def get(path, *, cancel=None, missing_ok=False):
             _, _, number, *suffix = path.split("/")
             number = int(number)
             sha = f"{number:040x}"
@@ -734,6 +736,50 @@ exit "$SELECTOR_STATUS"
         with patch.object(api, "get", side_effect=get):
             self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda *_: True, artifacts),
                              f"{9:040x}")
+
+    def test_memory_sanitizer_looks_past_missing_runs_or_jobs(self):
+        repository = {"full_name": "vlang/v"}
+        artifacts = [
+            {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+             "workflow_run": {"id": number, "head_branch": "master", "head_sha": f"{number:040x}"}}
+            for number in (10, 9)
+        ]
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        for endpoint in ("actions/runs/10", "actions/runs/10/jobs?filter=latest&per_page=100&page=1"):
+            for has_baseline in (False, True):
+                requests = []
+                error_body = BytesIO(b"{}")
+
+                def response(request, *, timeout):
+                    path = request.full_url.split("/repos/vlang/v/", 1)[1]
+                    requests.append(path)
+                    if path == endpoint:
+                        raise HTTPError(request.full_url, 404, "Not Found", None, error_body)
+                    _, _, number, *suffix = path.split("/")
+                    sha = f"{int(number):040x}"
+                    if suffix:
+                        payload = {"jobs": self.successful_msan_jobs(sha)}
+                    else:
+                        payload = {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+                                   "head_branch": "master", "head_sha": sha,
+                                   "repository": repository, "head_repository": repository}
+                    return StringIO(json.dumps(payload))
+
+                with self.subTest(endpoint=endpoint, has_baseline=has_baseline), \
+                        patch.object(gate, "urlopen", side_effect=response):
+                    candidates = artifacts if has_baseline else artifacts[:1]
+                    base = gate.msan_tested_base(api, "after", 11, lambda *_: True, candidates)
+                    self.assertEqual(base, f"{9:040x}" if has_baseline else None)
+                    self.assertEqual(requests.count(endpoint), 1)
+                    self.assertTrue(error_body.closed)
+
+    def test_missing_ok_keeps_retrying_server_errors(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        error = HTTPError("https://api.github.com", 503, "Service Unavailable", None, None)
+        with patch.object(gate, "urlopen", side_effect=error) as request:
+            with self.assertRaises(RuntimeError):
+                api.get("actions/runs/10", missing_ok=True)
+            self.assertEqual(request.call_count, 3)
 
     def test_memory_sanitizer_retries_an_unavailable_artifact_prefetch(self):
         listing = f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"
@@ -765,7 +811,8 @@ exit "$SELECTOR_STATUS"
         first_page = [{"name": "portability / unrelated matrix job"}] * 99 + jobs[:1]
         with patch.object(api, "get", side_effect=[{"jobs": first_page}, {"jobs": jobs[1:]}]) as get:
             self.assertTrue(gate.msan_shards_passed(api, 100, sha))
-            get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2", cancel=None)
+            get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2",
+                                   cancel=None, missing_ok=True)
 
     def test_memory_sanitizer_accepts_complete_historical_job_matrices(self):
         api = gate.GitHubAPI("fixture-token", "vlang/v")

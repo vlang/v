@@ -233,7 +233,7 @@ class GitHubAPI:
         self.repository = repository
         self.timeout = timeout
 
-    def get(self, path, *, cancel=None):
+    def get(self, path, *, cancel=None, missing_ok=False):
         request = Request(
             f"https://api.github.com/repos/{self.repository}/{path}",
             headers={
@@ -251,6 +251,9 @@ class GitHubAPI:
                 with urlopen(request, timeout=self.timeout) as response:
                     return json.load(response)
             except (HTTPError, URLError, OSError, ValueError) as error:
+                if missing_ok and isinstance(error, HTTPError) and error.code == 404:
+                    error.close()
+                    return None
                 last_error = error
         raise RuntimeError(f"GitHub API GET {path} failed: {last_error}")
 
@@ -335,8 +338,11 @@ def msan_shards_passed(api, run_id, sha, *, cancel=None):
     passed = set()
     # The other portability jobs can put the test shards beyond the first page.
     for page in range(1, 11):
-        jobs = api.get(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}",
-                       cancel=cancel).get("jobs")
+        listing = api.get(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}",
+                          cancel=cancel, missing_ok=True)
+        if listing is None:
+            return False
+        jobs = listing.get("jobs")
         if not isinstance(jobs, list):
             raise ValueError("invalid MemorySanitizer job listing")
         for job in jobs:
@@ -390,12 +396,14 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, e
                 for candidate_id, sha, known_ancestor in batch:
                     cancel = Event()
                     cancellations.append(cancel)
-                    details = pool.submit(api.get, f"actions/runs/{candidate_id}", cancel=cancel)
+                    details = pool.submit(api.get, f"actions/runs/{candidate_id}",
+                                          cancel=cancel, missing_ok=True)
                     shards = pool.submit(msan_shards_passed, api, candidate_id, sha, cancel=cancel)
                     lookups.append((candidate_id, sha, known_ancestor, details, shards, cancel))
                 for candidate_id, sha, known_ancestor, details, shards, cancel in lookups:
                     run = details.result()
-                    if not (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
+                    if run is None or not (
+                            run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
                             and run.get("head_branch") == "master" and run.get("head_sha") == sha
                             and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
                                     for key in ("repository", "head_repository"))):
