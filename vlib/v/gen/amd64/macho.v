@@ -254,37 +254,53 @@ pub fn write_macho_from_elf(e &elf.ElfObject, path string) {
 	mo.str_data = e.rodata.clone() // strings live in .rodata (shndx 3)
 	mo.data_data = e.data_data.clone()
 
+	// Mach-O section addresses in this object's layout: __text starts at 0,
+	// __cstring follows __text, and __data follows both.
+	text_len := u64(mo.text_data.len)
+	cstring_addr := text_len
+	data_addr := text_len + u64(mo.str_data.len)
+
 	// Symbols: prepend leading underscore for Mach-O; map sections.
-	for sym in e.symbols {
+	// ELF symbol indexes do not survive the conversion: the mandatory null
+	// entry is dropped, so keep an ELF-to-Mach-O index map for relocations.
+	mut elf_to_macho := []int{len: e.symbols.len, init: -1}
+	for i, sym in e.symbols {
 		if sym.name == '' {
 			continue
 		}
 		name := '_' + sym.name
 		mut sect := u8(0)
+		mut value := sym.value
 		if sym.shndx == 1 {
 			sect = 1
 		} else if sym.shndx == 3 {
 			sect = 2
+			value += cstring_addr
 		} else if sym.shndx == 2 {
 			sect = 3
+			value += data_addr
 		}
 		is_ext := sym.shndx == 0
-		if is_ext {
+		macho_idx := if is_ext {
 			mo.add_undefined(name)
 		} else {
-			mo.add_symbol(name, sym.value, true, sect)
+			mo.add_symbol(name, value, true, sect)
 		}
+		elf_to_macho[i] = macho_idx
 	}
 
 	// Relocations: map ELF types to Mach-O x86_64 types.
 	for r in e.text_relocs {
 		sym_idx := int(r.info >> 32)
+		if sym_idx < 0 || sym_idx >= elf_to_macho.len || elf_to_macho[sym_idx] < 0 {
+			continue
+		}
 		etype := int(r.info & 0xffffffff)
 		mut mtype := x86_64_reloc_signed
 		if etype == 4 { // R_X86_64_PLT32
 			mtype = x86_64_reloc_branch
 		}
-		mo.add_reloc(int(r.offset), sym_idx, mtype, true)
+		mo.add_reloc(int(r.offset), elf_to_macho[sym_idx], mtype, true)
 	}
 
 	mo.write(path)
