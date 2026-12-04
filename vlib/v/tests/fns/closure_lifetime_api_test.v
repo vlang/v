@@ -170,9 +170,6 @@ fn no_captured_closure_lifetime_source() string {
 
 fn closure_lifetime_runtime_source() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'',
 		'fn no_capture_work() {}',
 		'',
 		'@[heap]',
@@ -447,29 +444,22 @@ fn closure_lifetime_runtime_source() string {
 
 fn boehm_leak_clean_lifetime_source() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'',
-		'fn make_cb(value int) fn () int {',
+		'fn make_local_cb(value int) fn () int {',
 		'\treturn fn [value] () int {',
 		'\t\treturn value + 1',
 		'\t}',
 		'}',
 		'',
-		'fn run() ! {',
+		'fn check_lifetime_without_persistent_callbacks() ! {',
 		'\tmut lifetime := closure.new_lifetime()',
 		'\tfor n in 0 .. 128 {',
 		'\t\tlifetime.frame(fn [n] () {',
-		'\t\t\tcb := make_cb(n)',
+		'\t\t\tcb := make_local_cb(n)',
 		'\t\t\tassert cb() == n + 1',
 		'\t\t})!',
 		'\t\tlifetime.reclaim_all()!',
 		'\t}',
 		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
 		'}',
 	].join('\n')
 }
@@ -695,9 +685,9 @@ fn test_closure_lifetime_runtime_api_and_concurrent_init() {
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	api := closure_lifetime_runtime_source()
 	// Run each case in a fresh process so the concurrent workers still reach the runtime first.
-	source := api + '\n\n' + lazy_concurrent_lifetime_init_source() + '
+	source := 'module main\nimport builtin.closure\n\n' + closure_lifetime_runtime_source() +
+		'\n\n' + lazy_concurrent_lifetime_init_source() + '
 
 fn main() {
 	match arguments()[1] {
@@ -720,8 +710,6 @@ fn main() {
 			assert_success_or_skip_missing_boehm(run, name, mode)
 		}
 	}
-	assert_boehm_leak_compile_or_missing_lib(tmp_dir, 'closure_lifetime_runtime', api +
-		'\n\nfn main() { check_lifetime_api() or { panic(err) } }\n')
 }
 
 fn test_closure_lifetime_boehm_leak_runtime_without_persistent_callbacks() {
@@ -733,7 +721,19 @@ fn test_closure_lifetime_boehm_leak_runtime_without_persistent_callbacks() {
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	assert_boehm_leak_runtime_or_compile_only(tmp_dir, 'closure_lifetime_boehm_leak_clean', boehm_leak_clean_lifetime_source())
+	// The leak check launches the program without arguments, so it runs only the clean case.
+	source := 'module main\nimport builtin.closure\nimport os\n\n' +
+		closure_lifetime_runtime_source() + '\n\n' + boehm_leak_clean_lifetime_source() + '
+
+fn main() {
+	if os.args.len > 1 {
+		check_lifetime_api() or { panic(err) }
+		return
+	}
+	check_lifetime_without_persistent_callbacks() or { panic(err) }
+}
+'
+	assert_boehm_leak_runtime_or_compile_only(tmp_dir, 'closure_lifetime_boehm_leak_clean', source)
 }
 
 // Regression test for https://github.com/vlang/v/issues/28896 . `-gc boehm_leak` puts
