@@ -238,3 +238,103 @@ fn test_comptime_if_pointer_binding() {
 	assert pointee_name(px) == 'int'
 	assert pointee_name(ppx) == '&int'
 }
+
+fn test[T](val T) string {
+	$if T is u32 {
+		$compile_error('u32')
+		return ''
+	} $else $if T !is string {
+		$compile_error('not string')
+		return ''
+	} $else {
+		return val
+	}
+}
+
+fn test_comptime_is_skips_compile_error_branches() {
+	assert test('str') == 'str'
+}
+
+interface TestInterface {
+	test_func() f64
+}
+
+struct Struct1 {
+	num f64
+}
+
+fn (o &Struct1) test_func() f64 {
+	return o.num
+}
+
+struct Struct2 {
+mut:
+	s1 ?&Struct1
+}
+
+fn do_thing[T](s1 Struct1) T {
+	mut t := T{}
+	t.s1 = &s1
+	$for field in T.fields {
+		$if field.typ is TestInterface {
+			i := TestInterface(t.$(field.name))
+			assert false
+		} $else $if field.typ is ?TestInterface {
+			i := TestInterface(t.$(field.name)?)
+			assert true
+		}
+	}
+	return t
+}
+
+fn test_comptime_is_checks_optional_interface_field() {
+	assert do_thing[Struct2](Struct1{1.23}).s1?.num == 1.23
+}
+
+fn generic[T](val T) T {
+	$if T is u64 {
+		println(val << 1)
+		return val << 1
+	}
+	return val
+}
+
+fn test_comptime_if_generic_shift() {
+	ret := generic(u64(2))
+	println(ret)
+	assert ret == 4
+}
+
+type Value = bool | voidptr
+
+pub fn create[T](val T) Value {
+	$if T is bool {
+		println('bool ${val}')
+		return Value(val)
+	} $else {
+		$compile_error('11')
+		println('not bool ${val}')
+	}
+	return Value(voidptr(123))
+}
+
+fn test_calling_generic_function_that_has_inside_a_comptime_compile_error_directive() {
+	assert create(true) == Value(true)
+}
+
+fn encode[T](t T) {
+	$if T is voidptr {
+		assert true
+	} $else $if T is $pointer {
+		if voidptr(t) == unsafe { nil } {
+			assert false
+		}
+	}
+}
+
+// vfmt off
+fn test_comptime_voidptr_with_unsafe_nil() {
+	encode(unsafe { voidptr(0) })
+	encode(unsafe { nil })
+}
+// vfmt on

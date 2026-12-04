@@ -249,3 +249,143 @@ fn test_comptime_if_expr_with_result_call() {
 	println(config_dir)
 	assert true
 }
+
+fn ret[T](str string) !T {
+	val := $if T is i8 {
+		T(123)
+	} $else {
+		T(123)
+	}
+	return val
+}
+
+fn test_comptime_if_assigns_generic_result() {
+	x := ret[f32]('1.0')!
+	assert x == 123.0
+}
+
+struct CtType1 {
+	item f32
+}
+
+struct CtType2 {
+	item int
+}
+
+struct CtGenericThing[T] {
+	part1 T
+	part2 T
+}
+
+struct CtAnotherGenericThing[T] {
+	part3 T
+}
+
+fn (thing CtGenericThing[T]) inline_weird() CtAnotherGenericThing[int] {
+	$if T is CtType2 {
+		return CtAnotherGenericThing[int]{thing.part1.item + thing.part2.item}
+	} $else $if T is CtType1 {
+		return CtAnotherGenericThing[int]{int(thing.part1.item + thing.part2.item)}
+	} $else {
+		$compile_error('unrecognised type')
+	}
+}
+
+fn (thing CtGenericThing[T]) temp_var_weird() CtAnotherGenericThing[int] {
+	result := thing.part1.item + thing.part2.item
+	$if T is CtType2 {
+		return CtAnotherGenericThing[int]{result}
+	} $else $if T is CtType1 {
+		return CtAnotherGenericThing[int]{int(result)}
+	} $else {
+		$compile_error('unrecognised type')
+	}
+}
+
+fn test_comptime_if_generic_struct_init_selector() {
+	thing1 := CtGenericThing{CtType1{1}, CtType1{2}}
+	assert thing1.inline_weird().part3 == 3
+	assert thing1.temp_var_weird().part3 == 3
+
+	thing2 := CtGenericThing{CtType2{1}, CtType2{2}}
+	assert thing2.inline_weird().part3 == 3
+	assert thing2.temp_var_weird().part3 == 3
+}
+
+struct Symbol {
+	name string
+	file string
+}
+
+// the expected values come from the same `$if` forms with no local named after a
+// flag, so the assertions hold on every host OS
+fn expected_pick() string {
+	return $if windows { 'win.c.v' } $else { 'nix.c.v' }
+}
+
+fn expected_chain() string {
+	mut f := 'none'
+	$if windows {
+		f = 'win.c.v'
+	} $else $if macos {
+		f = 'macos.c.v'
+	} $else {
+		f = 'nix.c.v'
+	}
+	return f
+}
+
+fn test_flag_expr_with_struct_values_and_local_named_windows() {
+	win := Symbol{'win', 'win.c.v'}
+	nix := Symbol{'nix', 'nix.c.v'}
+	windows := Symbol{'local', 'local.c.v'}
+	own := $if windows { win } $else { nix }
+	assert windows.name == 'local'
+	assert own.file == expected_pick()
+}
+
+fn test_flag_expr_with_local_named_macos() {
+	win := Symbol{'win', 'win.c.v'}
+	nix := Symbol{'nix', 'nix.c.v'}
+	want := $if macos { win.file } $else { nix.file }
+	macos := 42
+	own := $if macos { win } $else { nix }
+	assert macos == 42
+	assert own.file == want
+}
+
+fn test_flag_chain_statement_with_local_named_windows() {
+	windows := true
+	mut own_name := 'none'
+	$if windows {
+		own_name = 'win.c.v'
+	} $else $if macos {
+		own_name = 'macos.c.v'
+	} $else {
+		own_name = 'nix.c.v'
+	}
+	assert windows
+	assert own_name == expected_chain()
+}
+
+fn test_flag_chain_statement_with_local_named_linux() {
+	linux := 'local'
+	mut own_name := 'none'
+	$if windows {
+		own_name = 'win.c.v'
+	} $else $if linux {
+		own_name = 'linux.c.v'
+	} $else {
+		own_name = 'nix.c.v'
+	}
+	assert linux == 'local'
+	mut want := 'none'
+	$if windows {
+		want = 'win.c.v'
+	} $else $if linux {
+		want = 'linux.c.v'
+	} $else {
+		want = 'nix.c.v'
+	}
+	assert own_name == want
+}

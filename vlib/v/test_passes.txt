@@ -1055,7 +1055,6 @@ vlib/v/tests/comptime/comptime_aggregate_var_test.v
 vlib/v/tests/comptime/comptime_at_test.v
 vlib/v/tests/comptime/comptime_attr_test.v
 vlib/v/tests/comptime/comptime_attribute_schema_test.v
-vlib/v/tests/comptime/comptime_branching_working_without_compile_error_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_composed_path_test.v
 vlib/v/tests/comptime/comptime_call_void_test.v
 vlib/v/tests/comptime/comptime_concrete_type_register_test.v
@@ -1073,11 +1072,8 @@ vlib/v/tests/comptime/comptime_for_method_call_test.v
 vlib/v/tests/comptime/comptime_for_mod_name_test.v
 vlib/v/tests/comptime/comptime_for_test.v
 vlib/v/tests/comptime/comptime_generic_test.v
-vlib/v/tests/comptime/comptime_if_assign_test.v
 vlib/v/tests/comptime/comptime_if_at_expr_test.v
 vlib/v/tests/comptime/comptime_if_expr_test.v
-vlib/v/tests/comptime/comptime_if_generic_shift_test.v
-vlib/v/tests/comptime/comptime_if_generic_struct_init_selector_test.v
 vlib/v/tests/comptime/comptime_if_is_test.v
 vlib/v/tests/comptime/comptime_if_pkgconfig_test.v
 vlib/v/tests/comptime/comptime_if_sizeof_test.v
@@ -1088,8 +1084,6 @@ vlib/v/tests/comptime/comptime_if_top_2_test.v
 vlib/v/tests/comptime/comptime_if_top_3_test.v
 vlib/v/tests/comptime/comptime_infix_assign_test.v
 vlib/v/tests/comptime/comptime_infix_test.v
-vlib/v/tests/comptime/comptime_is_check_test.v
-vlib/v/tests/comptime/comptime_is_interface_check_test.v
 vlib/v/tests/comptime/comptime_kinds_test.v
 vlib/v/tests/comptime/comptime_map_it_test.v
 vlib/v/tests/comptime/comptime_map_test.v
@@ -1116,7 +1110,6 @@ vlib/v/tests/comptime/comptime_type_test.v
 vlib/v/tests/comptime/comptime_typeof_value_test.v
 vlib/v/tests/comptime/comptime_unwrap_test.v
 vlib/v/tests/comptime/comptime_value_d_default_test.v
-vlib/v/tests/comptime/comptime_voidptr_unsafe_nil_test.v
 vlib/v/tests/comptime_pseudo_fn_with_dollar_test.v
 vlib/v/tests/concurrency/atomic_test.v
 vlib/v/tests/concurrency/autolock_array1_test.v
