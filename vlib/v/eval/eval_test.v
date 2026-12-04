@@ -4245,3 +4245,57 @@ fn main() {
 ') or { panic(err) }
 	assert e.stdout() == '0\ntrue\n'
 }
+
+fn test_eval_compare_values_i64_above_2_53() {
+	mut e := create()
+	e.run_text('
+enum Big as i64 {
+	lo = 9007199254740992
+	hi = 9007199254740993
+}
+
+fn main() {
+	a := i64(9007199254740992)
+	b := a + 1
+	na := i64(-9007199254740993)
+	nb := na + 1
+	hi := i64(9223372036854775806)
+	hi_max := hi + 1
+	lo_min := i64(-9223372036854775807) - 1
+	lo_next := i64(-9223372036854775807)
+	println("\${a < b}:\${a <= b}:\${b > a}:\${b >= a}:\${a > b}:\${a >= b}:\${b < a}:\${b <= a}:\${a <= a}:\${a >= a}")
+	println("\${na < nb}:\${nb > na}:\${na >= nb}")
+	println("\${hi < hi_max}:\${hi_max > hi}:\${lo_min < lo_next}:\${lo_next > lo_min}")
+	println("\${i64(Big.lo) < i64(Big.hi)}:\${i64(Big.hi) > i64(Big.lo)}:\${i64(Big.lo) >= i64(Big.hi)}")
+	println("\${1.5 < 2.5}:\${2.5 > 1.5}:\${"a" < "b"}")
+}
+') or { panic(err) }
+	assert e.stdout() == 'true:true:true:true:false:false:false:false:true:true\ntrue:true:false\ntrue:true:true:true\ntrue:true:false\ntrue:true:true\n'
+}
+
+fn test_eval_compare_values_operand_pairs() {
+	e := create()
+	lo := i64(9007199254740992)
+	hi_enum := Value(EnumValue{
+		value: lo + 1
+	})
+	lo_enum := Value(EnumValue{
+		value: lo
+	})
+	wrapped := StructValue{
+		fields: {
+			'value': Value(i64(9))
+		}
+	}
+	// Exact i64 ordering across EnumValue/EnumValue and mixed EnumValue/i64 pairs.
+	assert e.compare_values(lo_enum, hi_enum) == -1
+	assert e.compare_values(hi_enum, lo_enum) == 1
+	assert e.compare_values(Value(lo), hi_enum) == -1
+	assert e.compare_values(hi_enum, Value(lo)) == 1
+	// Mixed f64/i64 pairs stay on the f64 path without truncating 1.5 to 1.
+	assert e.compare_values(Value(i64(1)), Value(1.5)) == -1
+	assert e.compare_values(Value(1.5), Value(i64(1))) == 1
+	// Non-integer string/struct pairs stay off value_as_int.
+	assert e.compare_values(Value('1.5'), Value(i64(1))) == 1
+	assert e.compare_values(Value(wrapped), Value(i64(1))) == -1
+}
