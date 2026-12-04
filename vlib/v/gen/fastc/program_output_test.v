@@ -1,6 +1,7 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.pref
 
@@ -18,8 +19,15 @@ fn fastc_program_output(name string, source string) string {
 // `mymod/mymod.v` for an imported module) to their source.
 fn fastc_program_output_files(name string, files map[string]string) string {
 	root := os.join_path(os.vtmp_dir(), 'fastc_${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
+	program := build_fastc_output_program(root, files)
+	run := cmdexec.run_in_merged(program, [], root)
+	assert run.exit_code == 0, run.output
+	return run.output
+}
+
+fn build_fastc_output_program(root string, files map[string]string) string {
+	os.mkdir_all(root) or { panic(err) }
 	for rel_path, source in files {
 		path := os.join_path(root, rel_path)
 		os.mkdir_all(os.dir(path)) or { panic(err) }
@@ -38,7 +46,51 @@ fn fastc_program_output_files(name string, files map[string]string) string {
 	os.write_file(c_file, c_source) or { panic(err) }
 	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-w', '-o', program, c_file, '-lm'])
 	assert build.exit_code == 0, build.output
-	run := cmdexec.run_in_merged(program, [], root)
+	return program
+}
+
+const fastc_output_batch_root = os.join_path(os.vtmp_dir(),
+	'fastc_output_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_output_batch_root) or {}
+}
+
+fn fastc_output_batch_program() string {
+	program := os.join_path(fastc_output_batch_root, 'program')
+	if os.is_executable(program) {
+		return program
+	}
+	cases := {
+		'eprint':                   fastc_output_eprint_source
+		'inline_map':               fastc_output_inline_map_source
+		'wide_collection_strings':  fastc_output_wide_collection_strings_source
+		'enum_power':               fastc_output_enum_power_source
+		'generic_struct_operators': fastc_output_generic_struct_operators_source
+	}
+	mut files := map[string]string{}
+	mut dispatch := 'module main\nfn C.getenv(&char) &char\nfn main() {\n'
+	dispatch += 'selected := unsafe { C.getenv(c"FASTC_OUTPUT_CASE") }\n'
+	dispatch += 'if selected == unsafe { nil } { panic("missing FastC output case") }\n'
+	dispatch += 'match unsafe { cstring_to_vstring(selected) } {\n'
+	for name, source in cases {
+		if name == 'wide_collection_strings' && sizeof(voidptr) != 8 {
+			continue
+		}
+		files['${name}.v'] = source.replace_once('\nfn main() {', '\nfn probe_${name}() {')
+		dispatch += '"${name}" { probe_${name}() }\n'
+	}
+	dispatch += 'else { panic("unknown FastC output case") }\n}\n}\n'
+	files['main.v'] = dispatch
+	return build_fastc_output_program(fastc_output_batch_root, files)
+}
+
+// Share the executable but run each output probe in its own process.
+fn fastc_shared_program_output(name string) string {
+	program := fastc_output_batch_program()
+	run := cmdexec.run_in_merged_with_env(program, [], fastc_output_batch_root, {
+		'FASTC_OUTPUT_CASE': name
+	})
 	assert run.exit_code == 0, run.output
 	return run.output
 }
@@ -112,12 +164,7 @@ fn main() {
 	assert output == expected, output
 }
 
-// `eprint`/`eprintln` print any value, as `print`/`println` do, to stderr.
-fn test_fastc_eprint_prints_non_strings_to_stderr() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('eprint', 'module main
+const fastc_output_eprint_source = 'module main
 
 enum Color {
 	red
@@ -140,7 +187,14 @@ fn main() {
 	eprintln("")
 	println("stdout")
 }
-')
+'
+
+// `eprint`/`eprintln` print any value, as `print`/`println` do, to stderr.
+fn test_fastc_eprint_prints_non_strings_to_stderr() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('eprint')
 	expected := [
 		'5',
 		'1.5',
@@ -157,13 +211,7 @@ fn main() {
 	assert output == expected, output
 }
 
-// An inline map literal has the type of its first entry, so `println` prints it
-// and an array literal of maps is typed as V types it.
-fn test_fastc_println_prints_inline_map_literals() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('inline_map', 'module main
+const fastc_output_inline_map_source = 'module main
 
 fn count(m map[string]int) int {
 	return m.len
@@ -178,7 +226,15 @@ fn main() {
 	maps := [{"a": 1}, {"b": 2}]
 	println(maps)
 }
-')
+'
+
+// An inline map literal has the type of its first entry, so `println` prints it
+// and an array literal of maps is typed as V types it.
+fn test_fastc_println_prints_inline_map_literals() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('inline_map')
 	expected := [
 		"{'k': 1}",
 		"{'a': 'x', 'b': 'y'}",
@@ -190,14 +246,7 @@ fn main() {
 	assert output == expected, output
 }
 
-fn test_fastc_collection_strings_preserve_platform_integer_storage() {
-	$if !macos && !linux {
-		return
-	}
-	if sizeof(voidptr) != 8 {
-		return
-	}
-	output := fastc_program_output('wide_collection_strings', 'module main
+const fastc_output_wide_collection_strings_source = 'module main
 fn main() {
     positive := int(4294967297)
     negative := -positive
@@ -210,20 +259,23 @@ fn main() {
     fixed := [positive, negative]!
     println("\${fixed}")
 }
-')
+'
+
+fn test_fastc_collection_strings_preserve_platform_integer_storage() {
+	$if !macos && !linux {
+		return
+	}
+	if sizeof(voidptr) != 8 {
+		return
+	}
+	output := fastc_shared_program_output('wide_collection_strings')
 	expected := ['{4294967297: -4294967297}', "{'wide': 4294967297}", '[4294967297, -4294967297]',
 		'[4294967297, -4294967297]', '[4294967297]', '[4294967297]', '[4294967297, -4294967297]',
 		''].join('\n')
 	assert output == expected, output
 }
 
-// Enum discriminants that use `**` on integer literals are folded to constants,
-// grouping to the right as the C backend does.
-fn test_fastc_enum_discriminants_fold_integer_powers() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('enum_power', 'module main
+const fastc_output_enum_power_source = 'module main
 
 enum Flag {
 	a = 2 ** 3
@@ -241,7 +293,15 @@ fn main() {
 	println(int(Flag.f))
 	println(Flag.d)
 }
-')
+'
+
+// Enum discriminants that use `**` on integer literals are folded to constants,
+// grouping to the right as the C backend does.
+fn test_fastc_enum_discriminants_fold_integer_powers() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('enum_power')
 	expected := ['8', '9', '16', '17', '64', 'd', ''].join('\n')
 	assert output == expected, output
 }
@@ -496,14 +556,7 @@ fn main() {
 	assert output == expected, output
 }
 
-// Operator methods of generic structs (`fn (a Gen[T]) + (b Gen[T]) Gen[T]`)
-// and methods that build their own struct (`Gen[T]{...}`) are monomorphized
-// like other generic methods, so `Gen[int]{3} + Gen[int]{3}` compiles.
-fn test_fastc_monomorphizes_generic_struct_operators() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('generic_struct_operators', 'module main
+const fastc_output_generic_struct_operators_source = 'module main
 
 struct Gen[T] {
 	v T
@@ -585,7 +638,16 @@ fn main() {
 	println(pr.k)
 	println(pr.v)
 }
-')
+'
+
+// Operator methods of generic structs (`fn (a Gen[T]) + (b Gen[T]) Gen[T]`)
+// and methods that build their own struct (`Gen[T]{...}`) are monomorphized
+// like other generic methods, so `Gen[int]{3} + Gen[int]{3}` compiles.
+fn test_fastc_monomorphizes_generic_struct_operators() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('generic_struct_operators')
 	expected := ['6', '8', '20', '3.5', '5', 'true', 'true', 'true', 'false', '1024', '5.0625',
 		'5', '84', '3', 'ab', ''].join('\n')
 	assert output == expected, output
