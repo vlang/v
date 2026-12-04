@@ -241,18 +241,28 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, program)!
 		kept_for_others := cached_executables(flags).len
-		cold := build(root, flags, main_file, 'cold')
-		assert_rebuilt(cold)
+		// The linked and restored copies must both honor the caller's umask.
+		mut with_umask := ['/bin/sh', '-c', 'umask 077 && exec "$0" "$@"', @VEXE]
+		with_umask << flags
+		with_umask << ['-show-timings', '-o']
+		cold_path := os.join_path(root, 'cold')
+		cold := os.exec([...with_umask, cold_path, main_file])
+		assert cold.exit_code == 0, cold.output
+		assert_rebuilt(cold.output)
+		cold_mode := os.stat(cold_path)!.mode & 0o777
+		assert cold_mode == 0o700, cold.output
 		assert run_built(root, 'cold') == '42'
 
 		// Re-saving the same source and changing the output path preserve the cache hit.
 		os.write_file(main_file, program)!
-		same := build(root, flags, main_file, 'same')
-		assert_reused_or_native_header_rebuild(same)
-		if restored(same) {
-			same_path := os.join_path(root, 'same')
+		same_path := os.join_path(root, 'same')
+		same := os.exec([...with_umask, same_path, main_file])
+		assert same.exit_code == 0, same.output
+		assert_reused_or_native_header_rebuild(same.output)
+		assert os.stat(same_path)!.mode & 0o777 == cold_mode, same.output
+		if restored(same.output) {
 			assert os.is_executable(same_path)
-			assert os.read_bytes(same_path)! == os.read_bytes(os.join_path(root, 'cold'))!
+			assert os.read_bytes(same_path)! == os.read_bytes(cold_path)!
 			// Linux can keep a recently run executable busy. Overwrite this
 			// copy in place now and run the next restored copy.
 			os.write_file(same_path, 'not an executable')!
@@ -279,7 +289,11 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		assert_rebuilt(back)
 		assert run_built(root, 'back') == '42'
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
-		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold) { 0 } else { 1 }
+		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold.output) {
+			0
+		} else {
+			1
+		}
 		assert cached_executables(flags).len == expected_kept, cached_executables(flags).str()
 	}
 }
@@ -690,40 +704,6 @@ exit $status
 	assert run_built(root, 'second') == '2'
 	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'third'))
 	assert run_built(root, 'third') == '2'
-}
-
-fn test_a_restored_executable_has_the_permissions_of_a_linked_one() {
-	$if windows {
-		return
-	}
-	root := new_project('permissions')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
-		mut modes := []u32{}
-		for name in ['linked', 'restored'] {
-			output := os.join_path(root, name + flags.join(''))
-			mut command := ['/bin/sh', '-c', 'umask 077 && exec "$0" "$@"', @VEXE]
-			command << flags
-			command << ['-o', output, main_file]
-			res := os.exec(command)
-			assert res.exit_code == 0, res.output
-			if native_headers_prevent_reuse(res.output) {
-				assert !restored(res.output), res.output
-			} else {
-				assert restored(res.output) == (name == 'restored'), res.output
-			}
-			modes << os.stat(output)!.mode & 0o777
-		}
-		assert modes[0] == 0o700
-		assert modes[1] == modes[0]
-	}
 }
 
 fn test_notices_of_a_program_built_from_cached_c_are_kept_with_its_executable() {
