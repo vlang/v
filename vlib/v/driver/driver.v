@@ -11228,7 +11228,7 @@ pub fn run(args []string) {
 	}
 	$if !prod {
 		if !is_generated_source(input_file) {
-			pref.check_required_vprod(input_file) or {
+			pref.check_vprod_requirement(input_file) or {
 				eprintln(err.msg())
 				exit(1)
 			}

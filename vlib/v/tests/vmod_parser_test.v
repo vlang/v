@@ -50,22 +50,22 @@ fn test_decode_with_comptime_vmod_file() {
 	assert mod.license == 'MIT'
 }
 
-fn test_required_vprod_manifest_field() {
-	required := vmod.decode("Module { required_vprod: true, name: 'app' }")!
-	assert required.required_vprod
+fn test_require_vprod_manifest_field() {
+	required := vmod.decode("Module { require_vprod: true, name: 'app' }")!
+	assert required.require_vprod
 	assert required.name == 'app'
-	assert vmod.decode(vmod.encode(required))!.required_vprod
+	assert vmod.decode(vmod.encode(required))!.require_vprod
 
-	disabled := vmod.decode('Module { required_vprod: false }')!
-	assert !disabled.required_vprod
-	assert !vmod.decode('Module {}')!.required_vprod
-	assert !vmod.encode(disabled).contains('required_vprod')
+	disabled := vmod.decode('Module { require_vprod: false }')!
+	assert !disabled.require_vprod
+	assert !vmod.decode('Module {}')!.require_vprod
+	assert !vmod.encode(disabled).contains('require_vprod')
 
 	for invalid in ["'true'", '1', 'yes', '[]'] {
-		vmod.decode('Module { required_vprod: ${invalid} }') or {
-			assert err.msg().contains('value of field "required_vprod" must be a boolean')
+		vmod.decode('Module { require_vprod: ${invalid} }') or {
+			assert err.msg().contains('value of field "require_vprod" must be a boolean')
 			continue
 		}
-		assert false, 'accepted required_vprod: ${invalid}'
+		assert false, 'accepted require_vprod: ${invalid}'
 	}
 }

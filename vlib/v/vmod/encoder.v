@@ -70,8 +70,8 @@ pub fn encode(manifest Manifest) string {
 		b.write_string('\tbackend: ')
 		b.writeln(quote(manifest.backend))
 	}
-	if manifest.required_vprod {
-		b.writeln('\trequired_vprod: true')
+	if manifest.require_vprod {
+		b.writeln('\trequire_vprod: true')
 	}
 	b.write_string('\tdependencies: ')
 	encode_array(mut b, manifest.dependencies)

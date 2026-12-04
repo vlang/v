@@ -22,20 +22,20 @@ enum TokenKind {
 
 pub struct Manifest {
 pub mut:
-	name           string
-	base_url       string
-	description    string
-	version        string
-	license        string
-	repo_url       string
-	repo_branch    string = 'master'
-	author         string
-	backend        string
-	required_vprod bool
-	dependencies   []string
-	unknown        map[string][]string
-	catalog        map[string]string
-	workspaces     []string
+	name          string
+	base_url      string
+	description   string
+	version       string
+	license       string
+	repo_url      string
+	repo_branch   string = 'master'
+	author        string
+	backend       string
+	require_vprod bool
+	dependencies  []string
+	unknown       map[string][]string
+	catalog       map[string]string
+	workspaces    []string
 }
 
 struct Scanner {
@@ -254,12 +254,12 @@ fn (mut p Parser) parse() !Manifest {
 				if i + 1 >= tokens.len {
 					return error('${err_label} missing value for field "${field_name}"')
 				}
-				if field_name == 'required_vprod' {
+				if field_name == 'require_vprod' {
 					value := tokens[i + 1]
 					if value.typ != .ident || value.val !in ['true', 'false'] {
-						return error('${err_label} value of field "required_vprod" must be a boolean, at line ${tok.line}')
+						return error('${err_label} value of field "require_vprod" must be a boolean, at line ${tok.line}')
 					}
-					mn.required_vprod = value.val == 'true'
+					mn.require_vprod = value.val == 'true'
 					i += 2
 					continue
 				}
