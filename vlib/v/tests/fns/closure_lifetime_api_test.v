@@ -899,7 +899,7 @@ fn test_closure_runtime_setup_state_is_kept_in_v() {
 	}
 }
 
-fn test_closure_lifetime_codegen_emits_single_local_destroy() {
+fn test_closure_lifetime_codegen_cleanup() {
 	$if gcboehm_leak ? {
 		return
 	}
@@ -912,7 +912,7 @@ fn test_closure_lifetime_codegen_emits_single_local_destroy() {
 		'module main',
 		'import builtin.closure',
 		'',
-		'fn run() ! {',
+		'fn frame_with_local_closure() ! {',
 		'\tmut lifetime := closure.new_lifetime()',
 		'\tlifetime.frame(fn () {',
 		'\t\tvalue := 7',
@@ -922,28 +922,6 @@ fn test_closure_lifetime_codegen_emits_single_local_destroy() {
 		'\tlifetime.reclaim_all()!',
 		'\tlifetime.dispose()!',
 		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n')
-	res := c_output_for_program(tmp_dir, 'closure_lifetime_single_destroy', source)
-	assert res.exit_code == 0, res.output
-	assert count_closure_destroys(res.output, 'h') == 1, res.output
-}
-
-fn test_closure_lifetime_inline_callback_codegen_cleanup() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_inline_codegen_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source := [
-		'module main',
-		'import builtin.closure',
 		'',
 		'struct View {',
 		'\tvalue int',
@@ -989,19 +967,22 @@ fn test_closure_lifetime_inline_callback_codegen_cleanup() {
 		'}',
 		'',
 		'fn main() {',
+		'\tframe_with_local_closure() or { panic(err) }',
 		'\tframe_bound_method() or { panic(err) }',
 		'\toutside_suspend_untracked() or { panic(err) }',
 		'\tparenthesized_inline_frame() or { panic(err) }',
 		'\ttail_return_frame(9) or { panic(err) }',
 		'}',
 	].join('\n')
-	res := c_output_for_program(tmp_dir, 'closure_lifetime_inline_cleanup', source)
+	res := c_output_for_program(tmp_dir, 'closure_lifetime_codegen_cleanup', source)
 	assert res.exit_code == 0, res.output
+	local_destroy_count := count_closure_destroys(res.output, 'h')
+	assert local_destroy_count == 1, res.output
 	// `Lifetime.frame` borrows its callback: closures created only to be handed to
 	// it stay owned by the caller, so each of the five call sites must destroy its
 	// temporary after the call returns.
-	destroy_count := total_closure_destroys(res.output)
-	if destroy_count == 0 {
+	temporary_destroy_count := total_closure_destroys(res.output) - local_destroy_count
+	if temporary_destroy_count == 0 {
 		// TODO: the C backend does not release temporary closures passed as call
 		// arguments yet, so every call site above leaks one closure. The same gap
 		// makes `return lifetime.frame(...)` lower to a bare tail call, which leaves
@@ -1010,17 +991,11 @@ fn test_closure_lifetime_inline_callback_codegen_cleanup() {
 		eprintln('> skipping ${@FN}: this backend emits no cleanup for temporary closure arguments')
 		return
 	}
-	assert destroy_count == 5, res.output
+	assert temporary_destroy_count == 5, res.output
 	// The cleanup has to run after the borrowing call, never before it.
-	parenthesized_start := res.output.index('parenthesized_inline_frame(void) {') or {
+	parenthesized_fn := c_function_body(res.output, 'parenthesized_inline_frame(void) {') or {
 		panic(res.output)
 	}
-	parenthesized_end := if parenthesized_start + 1200 < res.output.len {
-		parenthesized_start + 1200
-	} else {
-		res.output.len
-	}
-	parenthesized_fn := res.output[parenthesized_start..parenthesized_end]
 	frame_pos := parenthesized_fn.index('Lifetime_frame') or {
 		parenthesized_fn.index('Lifetime__frame') or { panic(parenthesized_fn) }
 	}
