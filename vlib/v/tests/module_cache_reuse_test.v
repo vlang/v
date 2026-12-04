@@ -329,30 +329,6 @@ fn test_tcc_uses_cached_declarations_for_anonymous_and_fixed_arrays() {
 	}
 }
 
-fn test_cached_reflection_preserves_original_source_file_metadata() {
-	$if !linux && !macos {
-		return
-	}
-	root := new_project('module_cache_reflection_files')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, 'import v.reflection\nfn main() {\n\tf := reflection.get_funcs().filter(it.name == "all_after_last")[0]\n\tassert reflection.get_string_by_idx(f.file_idx).ends_with("string.v")\n\tprintln("ok")\n}\n')!
-	for i, flags in [([]string{}), ['-cc', 'cc']] {
-		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
-		for _ in 0 .. 2 {
-			output := build(root, flags, main_file, 'program')
-			assert output.contains('runtime reflection needs the original source-file metadata'), output
-			assert run_built(root, 'program') == 'ok'
-		}
-	}
-}
-
 fn test_cached_reflection_preserves_caller_environment() {
 	$if !linux && !macos {
 		return
@@ -367,10 +343,12 @@ fn test_cached_reflection_preserves_caller_environment() {
 	}
 	os.unsetenv('V3_CACHE_TRACE')
 	main_file := os.join_path(root, 'main.v')
+	trace_file := os.join_path(root, 'reflection.trace')
 	os.write_file(main_file, 'import os
 import v.reflection
 fn main() {
-	assert reflection.get_funcs().len > 0
+	f := reflection.get_funcs().filter(it.name == "all_after_last")[0]
+	assert reflection.get_string_by_idx(f.file_idx).ends_with("string.v")
 	assert os.args[1..] == ["program-argument"]
 	println("compile:" + $env("V3_CACHE_FORCE_SOURCE"))
 	if value := os.getenv_opt("V3_CACHE_FORCE_SOURCE") {
@@ -399,7 +377,12 @@ fn main() {
 				assert uncached.exit_code == 0, uncached.output
 				assert uncached.output.trim_space() == expected, uncached.output
 			}
-			mut cached_args := [@VEXE]
+			// Trace the cold and warm reflection retry while checking stdout separately.
+			mut cached_args := if ci == 0 {
+				['/bin/sh', '-c', 'V3_CACHE_TRACE=1 exec "$@" 2>"$0"', trace_file, @VEXE]
+			} else {
+				[@VEXE]
+			}
 			cached_args << flags
 			cached_args << ['run', main_file, 'program-argument']
 			// Both compilers keep one cache across the environments: the first one
@@ -407,8 +390,18 @@ fn main() {
 			// the environment changed.
 			for _ in 0 .. (if ci == 0 { 2 } else { 1 }) {
 				cached := os.exec(cached_args)
-				assert cached.exit_code == 0, cached.output
-				assert cached.output.trim_space() == expected, cached.output
+				trace := if ci == 0 { os.read_file(trace_file)! } else { '' }
+				assert cached.exit_code == 0, '${cached.output}\n${trace}'
+				// Native object cache tracing also writes diagnostics to stdout.
+				output := if ci == 0 {
+					cached.output.split_into_lines().filter(!it.starts_with('  C object cache ')).join('\n')
+				} else {
+					cached.output
+				}
+				assert output.trim_space() == expected, cached.output
+				if ci == 0 {
+					assert trace.contains('runtime reflection needs the original source-file metadata'), trace
+				}
 			}
 		}
 	}
