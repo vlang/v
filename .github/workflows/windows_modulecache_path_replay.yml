@@ -171,3 +171,194 @@ jobs:
           ./v -silent vlib/v/compiler_errors_test.v
           ./v -silent test vlib/v/
           ./v -silent test vlib/v/gen/c/
+
+  conditional_matched_instructions:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 712a994846823b9b0f5b9add47d467d48df071b7
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 1fdb977998fd449dffeae054062f9677ccbf9acd
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 2d1367e589ed30c03325e586a8ddfd3bc96c8c3d
+          path: fixture
+          persist-credentials: false
+      - name: Build matched production compilers
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          out="$RUNNER_TEMP/modulecache-conditional-benchmark"
+          mkdir -p "$out"
+          {
+            uname -a
+            sw_vers
+            sysctl -n hw.model hw.ncpu hw.memsize
+            clang --version
+            xcodebuild -version
+          } > "$out/environment.txt"
+          # Pin the already-tested R296 pair, not an advancing master or synthetic merge.
+          # This comparison is conditional on the same unmerged #32987 compatibility
+          # correction in both roles. It cannot establish the cost of #32987 itself.
+          git -C baseline ls-tree -r HEAD > "$out/baseline.git-tree.txt"
+          git -C candidate ls-tree -r HEAD > "$out/candidate.git-tree.txt"
+          python3 - "$out" <<'PY'
+          import pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def entries(role):
+              return dict(line.split("\t", 1)[::-1] for line in (root / f"{role}.git-tree.txt").read_text().splitlines())
+          a, b = entries("baseline"), entries("candidate")
+          changed = {p for p in a.keys() | b.keys() if a.get(p) != b.get(p)}
+          assert changed == {".github/workflows/windows_modulecache_path_replay.yml", "vlib/v/driver/driver.v", "vlib/v/modulecache/modulecache.v", "vlib/v/modulecache/modulecache_test.v", "vlib/v/tempname/tempname.v", "vlib/v/tempname/tempname_test.v"}, changed
+          PY
+          # The canonical fixture predates the string helpers. The exact old
+          # transformer blobs match both roles; verify and apply the same two
+          # already-tested #32987 source blobs to each disposable worktree.
+          for role in baseline candidate; do
+            (
+              cd "$role"
+              test "$(git hash-object vlib/v/transform/fn.v)" = 8c9b9ee224441610cf3b71445c8c8cf077bb7cc6
+              test "$(git hash-object vlib/v/transform/for.v)" = d24036145333ef6fb420289f0b4f49a6ff0f24e9
+              git fetch --depth=1 origin d312a2331d2fba77fef63f11f17b1e6faf594f5b
+              git restore --source=d312a2331d2fba77fef63f11f17b1e6faf594f5b --worktree -- vlib/v/transform/fn.v vlib/v/transform/for.v
+              test "$(git hash-object vlib/v/transform/fn.v)" = 49c2f380c15c1a8cc3cbfd7c958b64c19b1107b2
+              test "$(git hash-object vlib/v/transform/for.v)" = 5e8f1244c5c73419568c5ea4bfcc88bbdde2cfbf
+              git diff --binary > "$out/$role.compatibility.diff"
+              test "$(git diff --name-only | wc -l | tr -d ' ')" = 2
+            )
+          done
+          cmp "$out/baseline.compatibility.diff" "$out/candidate.compatibility.diff"
+          for role in baseline candidate; do
+            (
+              cd "$role"
+              git rev-parse HEAD > "$out/$role.commit"
+              env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS make -j4
+              env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS SOURCE_DATE_EPOCH=0 ./v -prod -cc clang self
+              cp ./v "$out/$role.v"
+              shasum -a 256 "$out/$role.v" > "$out/$role.binary.sha256"
+              ./v version
+            ) 2>&1 | tee "$out/$role.build.log"
+          done
+          cd fixture
+          git rev-parse HEAD > "$out/fixture.commit"
+          git ls-tree -r HEAD > "$out/fixture.git-tree.txt"
+          python3 - "$out" <<'PY'
+          import hashlib, pathlib, subprocess, sys
+          root = pathlib.Path(sys.argv[1])
+          paths = sorted(p for p in subprocess.check_output(["git", "ls-files", "-z", "cmd/v", "vlib"]).split(b"\0") if p.endswith((b".v", b".vsh", b".c", b".h")))
+          manifest = b"".join(p + b"\0" + hashlib.sha256(pathlib.Path(p.decode()).read_bytes()).hexdigest().encode() + b"\n" for p in paths)
+          (root / "fixture.source-manifest").write_bytes(manifest)
+          assert len(paths) == 8498, len(paths)
+          assert hashlib.sha256(manifest).hexdigest() == "f53a9b162657ba667fde1d8a00cd6f59c0f7e6c7f847985894d61189122a2966"
+          PY
+          # The fixed checkout is input, not a third compiler to bootstrap.
+          # Its historical source need not build with today's external VC.
+          # The fixture Makefile enables legacy support only on Darwin <= 16.
+          # macos-15 ARM64 uses the system SDK, so no legacy checkout is created.
+          darwin_major="$(uname -r | cut -d. -f1)"
+          test "$darwin_major" -gt 16
+          env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS make -j4 latest_tcc 2>&1 | tee "$out/fixture.setup.log"
+          git -C thirdparty/tcc rev-parse HEAD > "$out/fixture.tcc.commit"
+          printf "not applicable: Darwin %s uses the system SDK\n" "$darwin_major" > "$out/fixture.legacy.status"
+          git diff --exit-code
+      - name: Fixed fixture inventory, warmups and ten alternating pairs
+        shell: bash
+        working-directory: fixture
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/modulecache-conditional-benchmark"
+          # The fixed fixture's driver used to include wasm implicitly for cmd/v.
+          # Modern drivers default to C; opt wasm back in to restore that input closure.
+          # Keep the documented 559990-line/562-file gate until it actually matches.
+          args=(-nocache -gc none -prealloc -compile-backend fastc,wasm -building-v)
+          run_role() {
+            role="$1"
+            sample="$2"
+            cp "$out/$role.v" ./v
+            shasum -a 256 ./v > "$out/$sample.binary.sha256"
+            rm -f "$out/self.c"
+            if env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE VJOBS=1 SOURCE_DATE_EPOCH=0 \
+              /usr/bin/time -l -o "$out/$sample.time.txt" \
+              ./v "${args[@]}" -o "$out/self.c" cmd/v \
+              > "$out/$sample.stdout" 2> "$out/$sample.stderr"; then
+              echo 0 > "$out/$sample.exit-status.txt"
+            else
+              status=$?
+              echo "$status" > "$out/$sample.exit-status.txt"
+              cat "$out/$sample.stderr"
+              return "$status"
+            fi
+            cat "$out/$sample.time.txt"
+            awk '/instructions retired/ { n++; if ($1+0>0) positive++ } END { exit !(n==1 && positive==1) }' "$out/$sample.time.txt"
+            test -s "$out/self.c"
+            shasum -a 256 "$out/self.c" > "$out/$sample.c.sha256"
+            cmp "$out/$role.inventory.c" "$out/self.c"
+          }
+          for role in baseline candidate; do
+            cp "$out/$role.v" ./v
+            env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE VJOBS=1 SOURCE_DATE_EPOCH=0 \
+              ./v "${args[@]}" -v -o "$out/self.c" cmd/v \
+              > "$out/$role.inventory.stdout" 2> "$out/$role.inventory.stderr"
+            cat "$out/$role.inventory.stdout" "$out/$role.inventory.stderr"
+            awk '$1=="parsed" && ($2==".v" || $2==".vh") && $3=="lines" { n++; total+=$4 } END { exit !(n==2 && total==559990) }' \
+              "$out/$role.inventory.stdout" "$out/$role.inventory.stderr"
+            awk '$1=="parsed" && ($2==".v" || $2==".vh") && $3=="files" { n++; total+=$4 } END { exit !(n==2 && total==562) }' \
+              "$out/$role.inventory.stdout" "$out/$role.inventory.stderr"
+            awk '$1==".v" || $1==".vh" { if ($2=="files:") print }' \
+              "$out/$role.inventory.stdout" "$out/$role.inventory.stderr" > "$out/$role.inventory.files"
+            test "$(wc -l < "$out/$role.inventory.files" | tr -d ' ')" = 2
+            cp "$out/self.c" "$out/$role.inventory.c"
+            clang -std=gnu11 -fsyntax-only -I thirdparty -I thirdparty/stdatomic/nix \
+              "$out/self.c" > "$out/$role.syntax.log" 2>&1
+          done
+          cmp "$out/baseline.inventory.files" "$out/candidate.inventory.files"
+          cmp "$out/baseline.inventory.c" "$out/candidate.inventory.c"
+          for role in baseline candidate; do
+            run_role "$role" "$role-warmup"
+          done
+          for i in $(seq 1 10); do
+            if [ "$((i % 2))" = 1 ]; then
+              run_role baseline "baseline-$i"
+              run_role candidate "candidate-$i"
+            else
+              run_role candidate "candidate-$i"
+              run_role baseline "baseline-$i"
+            fi
+          done
+          git diff --exit-code
+          python3 - "$out" <<'PY'
+          import pathlib, re, statistics, sys
+          root = pathlib.Path(sys.argv[1])
+          def counters(role):
+              values = []
+              for i in range(1, 11):
+                  text = (root / f'{role}-{i}.time.txt').read_text()
+                  found = re.findall(r'^\s*(\d+)\s+instructions retired\s*$', text, re.M)
+                  assert len(found) == 1 and int(found[0]) > 0, (role, i)
+                  values.append(int(found[0]))
+              return values
+          a, b = counters('baseline'), counters('candidate')
+          diffs = [y-x for x,y in zip(a,b)]
+          ma, mb = statistics.median(a), statistics.median(b)
+          report = (f'Conditional on identical #32987 compatibility patch in both roles\n'
+                    f'559990 parsed lines; median instructions {ma} -> {mb}\n'
+                    f'instructions/line {ma/559990:.2f} -> {mb/559990:.2f}\n'
+                    f'change {(mb/ma-1)*100:.4f}%; median paired delta {statistics.median(diffs)}; '
+                    f'regressing pairs {sum(d>0 for d in diffs)}/10\n')
+          print(report)
+          (root / 'summary.txt').write_text(report)
+          PY
+      - name: Preserve benchmark evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: modulecache-conditional-matched-instruction-evidence
+          path: ${{ runner.temp }}/modulecache-conditional-benchmark/
+          if-no-files-found: error
