@@ -1,13 +1,18 @@
 import os
+import v.cmdexec
 import v.modulecache
 
-fn testsuite_begin() {
-	// This file checks Windows C with the MinGW gcc, which rejects the MSVC flavor
-	// (intrinsics, CRT linkage) that `-cc msvc`, the VFLAGS of the MSVC CI jobs,
-	// writes; let these generations use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
+// run_windows_stack_probe preserves the flags of the requested target compiler.
+fn run_windows_stack_probe(args []string) os.Result {
+	// The generated C is checked against the MinGW SDK.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
 	}
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
 const mock_windows_stack_overflow_api = r'
@@ -154,12 +159,12 @@ fn test_windows_stack_overflow_header_and_spawned_program_compile() ! {
 fn main() { worker := spawn recurse(10000000); println(worker.wait()) }
 ')!
 	for enabled in [true, false] {
-		mut flags := [@VEXE, '-nocache', '-os', 'windows', '-gc', 'none']
+		mut flags := ['-nocache', '-os', 'windows', '-gc', 'none']
 		if !enabled {
 			flags << ['-d', 'no_segfault_handler']
 		}
 		flags << ['-o', c_source, source]
-		generated_result := os.exec(flags)
+		generated_result := run_windows_stack_probe(flags)
 		assert generated_result.exit_code == 0, generated_result.output
 		generated := os.read_file(c_source)!
 		assert generated.contains('v_windows_set_stack_guarantee();') == enabled

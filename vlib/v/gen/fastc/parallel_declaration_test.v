@@ -1,11 +1,9 @@
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const parallel_declaration_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 fn test_leading_mut_applies_to_every_parallel_declaration_target() ! {
@@ -35,7 +33,8 @@ fn main() {
 ')!
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, 'program_' + backend)
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-o', program, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-o', program,
+			root], '', parallel_declaration_compiler_env)
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'
@@ -48,8 +47,8 @@ fn main() {
 }
 ')!
 	for backend in ['c', 'fastc'] {
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-o', os.join_path(root, 'invalid'),
-			root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-o',
+			os.join_path(root, 'invalid'), root], '', parallel_declaration_compiler_env)
 		assert build.exit_code != 0, '${backend}: accepted an immutable assignment'
 		assert build.output.contains('third') && build.output.contains('immutable'), '${backend}: ${build.output}'
 	}
