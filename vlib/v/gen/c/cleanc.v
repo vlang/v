@@ -6986,7 +6986,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'builtin/closure/closure_windows.c.v' { return include_arg == '<synchapi.h>' }
 		'os/fd.c.v' {
-			return include_arg in ['<winsock2.h>', '<poll.h>']
+			return include_arg in ['<winsock2.h>', '<poll.h>', '<sys/select.h>']
 				|| (g.target.os in ['macos', 'linux', 'android', 'termux', 'freebsd', 'openbsd',
 					'dragonfly', 'ios']
 					&& normalized_c_include_arg_path(include_arg) == root + '/vlib/os/fd_poll.h')
