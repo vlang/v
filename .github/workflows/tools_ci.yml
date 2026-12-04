@@ -256,8 +256,7 @@ jobs:
       - name: Build V
         run: |
           set -eu
-          # docker_ci checks the stage of make that is left out here.
-          make BOOTSTRAP_STAGES=2
+          make
           VFLAGS= ./v self -prod -cc musl-gcc -gc none -cg -parallel-cc
           ./v symlink
       - name: Ensure git commands can be used with no prompts on modern Git versions
@@ -345,9 +344,7 @@ jobs:
           git config --global --add safe.directory .
           printf "VFLAGS = %s\n" "$VFLAGS"
           # Non-final commands in an && list are exempt from set -e.
-          # Tests use the optimized driver below. The BSD workflows of CI master check the
-          # stage of make that is left out here, the build of the compiler with itself.
-          gmake BOOTSTRAP_STAGES=2
+          gmake
           # Optimize the driver with Clang; retain the matrix compiler for its tests.
           VFLAGS= ./v self -prod -cc clang -parallel-cc -showcc
           sudo ./v symlink
@@ -432,9 +429,7 @@ jobs:
           # 6 GiB within this 8 GiB VM, matching the main OpenBSD workflow.
           ulimit -d 6291456
           # Non-final commands in an && list are exempt from set -e.
-          # Tests use the optimized driver below. The BSD workflows of CI master check the
-          # stage of make that is left out here, the build of the compiler with itself.
-          gmake BOOTSTRAP_STAGES=2
+          gmake
           # Optimize the driver with Clang; retain the matrix compiler for its tests.
           VFLAGS= ./v self -prod -cc clang -parallel-cc -showcc
           sudo ./v symlink
