@@ -269,8 +269,8 @@ fn main() {
 	run_variant_review_case('no_threads', source.replace('&& threads', '&& !threads').replace('job := spawn worker()\n\tjob.wait()', 'worker()'), false)
 }
 
-fn test_variant_option_refinements_preserve_ordinary_option_inference() {
-	run_variant_review_case('optional', r'
+fn test_variant_optional_payload_inference_and_metadata_ids() {
+	run_variant_review_case('optional_payloads', r'
 type Choice = ?string | int
 fn text(value Choice) string {
 	$for variant in Choice.variants {
@@ -291,19 +291,6 @@ fn booleans(first ?bool, second ?bool) bool {
 	}
 	return false
 }
-fn main() {
-	assert text(Choice(?string("payload"))) == "payload"
-	assert text(Choice(?string(none))) == "none"
-	assert text(Choice(42)) == "other"
-	assert booleans(true, false)
-	assert !booleans(false, true)
-	assert booleans(true, none)
-}', false)
-}
-
-fn test_variant_preflight_normalizes_optional_metadata_ids() {
-	run_variant_review_case('optional_id', r'
-type Choice = ?string | int
 fn extract(value Choice) int {
 	$for variant in Choice.variants {
 		if value is variant {
@@ -318,6 +305,12 @@ fn extract(value Choice) int {
 	return -1
 }
 fn main() {
+	assert text(Choice(?string("payload"))) == "payload"
+	assert text(Choice(?string(none))) == "none"
+	assert text(Choice(42)) == "other"
+	assert booleans(true, false)
+	assert !booleans(false, true)
+	assert booleans(true, none)
 	assert extract(Choice(?string("hello"))) == 5
 	assert extract(Choice(?string(none))) == 0
 	assert extract(Choice(42)) == 42
