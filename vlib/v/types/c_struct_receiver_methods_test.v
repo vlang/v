@@ -172,15 +172,24 @@ fn main() { right.used(); println(left.make_holder().value.read()) }
 	ambiguous := os.exec([@VEXE, '-check', root])
 	assert ambiguous.exit_code != 0, ambiguous.output
 	assert ambiguous.output.contains('ambiguous method'), ambiguous.output
-	for public_module in ['left', 'right'] {
-		for method_module in ['left', 'right'] {
-			visibility := if method_module == public_module { 'pub ' } else { '' }
-			os.write_file(os.join_path(root, method_module, 'choice.c.v'), 'module ${method_module}\n${visibility}fn (c C.Counter) choice() int { return 42 }\n')!
-		}
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); println(left.make_holder().value.choice()) }\n')!
-		public_choice := os.exec([@VEXE, '-check', root])
-		assert public_choice.exit_code == 0, public_choice.output
+	for method_module in ['left', 'right'] {
+		other_module := if method_module == 'left' { 'right' } else { 'left' }
+		os.write_file(os.join_path(root, method_module, 'choice.c.v'), 'module ${method_module}
+pub fn (c C.Counter) ${method_module}_choice() int { return 42 }
+fn (c C.Counter) ${other_module}_choice() int { return 42 }
+')!
 	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+import left
+import right
+fn main() {
+	right.used()
+	println(left.make_holder().value.left_choice())
+	println(left.make_holder().value.right_choice())
+}
+')!
+	public_choice := os.exec([@VEXE, '-check', root])
+	assert public_choice.exit_code == 0, public_choice.output
 	os.write_file(os.join_path(root, 'facade', 'facade.v'), 'module facade\nimport right\npub fn used() { right.used() }\n')!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport facade\nfn main() { facade.used(); println(left.make_holder().value.read()) }\n')!
 	visible := os.exec([@VEXE, '-check', root])
@@ -235,11 +244,18 @@ pub fn (c C.Counter) clone() C.Counter { return c }
 pub fn (c C.Counter) free() {}
 ')!
 	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+import left
+import right
+fn check_str() { _ := right.make_holder(); left.make_holder().value.str() }
+fn check_clone() { _ := right.make_holder(); left.make_holder().value.clone() }
+fn check_free() { _ := right.make_holder(); left.make_holder().value.free() }
+fn main() { check_str(); check_clone(); check_free() }
+')!
+	result := os.exec([@VEXE, '-check', root])
+	assert result.exit_code != 0, result.output
 	for method in ['str', 'clone', 'free'] {
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { _ := right.make_holder(); left.make_holder().value.${method}() }\n')!
-		result := os.exec([@VEXE, '-check', root])
-		assert result.exit_code != 0, '${method}: ${result.output}'
-		assert result.output.contains('ambiguous method'), result.output
+		assert result.output.contains('ambiguous method `${method}`'), result.output
 	}
 }
 
@@ -257,15 +273,23 @@ pub fn (c &C.Counter) pointer_read() int { return c.value }
 pub fn (mut c C.Counter) increment() { c.value++ }
 pub fn (c C.Counter) generic_read[T](marker T) int { return c.value }
 ')!
-	for source, expected in {
-		'fn main() { cb := bridge.make_holder().value.private_read; println(cb()) }':                                          'is private'
-		'fn main() { value := bridge.make_holder().value; cb := value.pointer_read; println(cb()) }':                          'cannot be used as a variable outside `unsafe`'
-		'fn escaped() fn () { mut value := bridge.make_holder().value; return value.increment } fn main() { _ := escaped() }': 'mutable local receiver cannot escape'
-		'fn main() { value := bridge.make_holder().value; cb := value.generic_read; println(cb(1)) }':                         'as a generic function value'
-	} {
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport bridge\n${source}\n')!
-		result := os.exec([@VEXE, '-check', root])
-		assert result.exit_code != 0, result.output
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+import bridge
+fn check_private_read() { cb := bridge.make_holder().value.private_read; println(cb()) }
+fn check_pointer_read() { value := bridge.make_holder().value; cb := value.pointer_read; println(cb()) }
+fn escaped() fn () { mut value := bridge.make_holder().value; return value.increment }
+fn check_generic_read() { value := bridge.make_holder().value; cb := value.generic_read; println(cb(1)) }
+fn main() {
+	check_private_read()
+	check_pointer_read()
+	_ := escaped()
+	check_generic_read()
+}
+')!
+	result := os.exec([@VEXE, '-check', root])
+	assert result.exit_code != 0, result.output
+	for expected in ['is private', 'cannot be used as a variable outside `unsafe`',
+		'mutable local receiver cannot escape', 'as a generic function value'] {
 		assert result.output.contains(expected), result.output
 	}
 }
