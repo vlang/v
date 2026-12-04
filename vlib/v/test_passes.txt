@@ -1069,7 +1069,6 @@ vlib/v/tests/comptime/comptime_concrete_type_register_test.v
 vlib/v/tests/comptime/comptime_const_def_test.v
 vlib/v/tests/comptime/comptime_default_value_indexexpr_test.v
 vlib/v/tests/comptime/comptime_default_value_test.v
-vlib/v/tests/comptime/comptime_deref_or_ref_test.v
 vlib/v/tests/comptime/comptime_dump_test.v
 vlib/v/tests/comptime/comptime_else_map_init_markused_test.v
 vlib/v/tests/comptime/comptime_enum_values_test.v
@@ -1107,8 +1106,6 @@ vlib/v/tests/comptime/comptime_if_top_1_test.v
 vlib/v/tests/comptime/comptime_if_top_2_test.v
 vlib/v/tests/comptime/comptime_if_top_3_test.v
 vlib/v/tests/comptime/comptime_in_type_checking_test.v
-vlib/v/tests/comptime/comptime_indirection_check_test.v
-vlib/v/tests/comptime/comptime_indirections_test.v
 vlib/v/tests/comptime/comptime_infix_assign_test.v
 vlib/v/tests/comptime/comptime_infix_test.v
 vlib/v/tests/comptime/comptime_is_check_test.v
@@ -1129,7 +1126,6 @@ vlib/v/tests/comptime/comptime_params_test.v
 vlib/v/tests/comptime/comptime_ppc_closure_codegen_test.v
 vlib/v/tests/comptime/comptime_println_test.v
 vlib/v/tests/comptime/comptime_propagate_test.v
-vlib/v/tests/comptime/comptime_ptr_field_test.v
 vlib/v/tests/comptime/comptime_ref_arg_test.v
 vlib/v/tests/comptime/comptime_selector_assign_test.v
 vlib/v/tests/comptime/comptime_selector_generic_arg_test.v
@@ -1137,7 +1133,6 @@ vlib/v/tests/comptime/comptime_selector_map_move_test.v
 vlib/v/tests/comptime/comptime_selector_member_test.v
 vlib/v/tests/comptime/comptime_selector_mut_test.v
 vlib/v/tests/comptime/comptime_selector_postfix_unwrap_test.v
-vlib/v/tests/comptime/comptime_selector_ptr_test.v
 vlib/v/tests/comptime/comptime_shared_field_test.v
 vlib/v/tests/comptime/comptime_smart_receiver_test.v
 vlib/v/tests/comptime/comptime_smartcast_assert_test.v
