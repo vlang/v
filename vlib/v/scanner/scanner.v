@@ -801,6 +801,10 @@ fn (s &Scanner) lifetime_name_end() ?int {
 	left := s.lifetime_before(start)
 	right := s.lifetime_after(end)
 	if left < 0 || right >= src.len { return none }
+	// A lifetime never follows a spaced `&&`: the trailing `&` is the logical
+	// operator, so `'c d'` must stay a string literal. `&&'a T` without the
+	// space is a double reference type and its lifetime must still scan.
+	if src[left] == `&` && left > 0 && src[left - 1] == `&` && left + 1 < start { return none }
 	opening := if src[left] in [`[`, `,`] { s.lifetime_generic_opening(left) } else { -1 }
 	generic := opening >= 0 && src[right] in [`,`, `]`]
 	mut_parameter := s.lifetime_after_mut_parameter(left)
