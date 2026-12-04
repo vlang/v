@@ -167,7 +167,7 @@ fn test_valid_generic_struct_methods_stay_valid() {
 fn test_generic_noreturn_terminated_functions_stay_valid() {
 	source := "@[noreturn]\nfn die() { panic('expected') }\n\nfn fail[T]() T { die() }\n\nstruct NBox[T] {\n\tv T\n}\n\nfn (b NBox[T]) fail() T { die() }\n\nfn panic_fail[T]() T { panic('boom') }\n\nfn exit_fail[T]() T { exit(1) }\n\nfn loop_fail[T]() T { for {} }\n\nfn main() {\n\tif false { _ = fail[int]() }\n\tif false { _ = NBox[int]{}.fail() }\n\tif false { _ = panic_fail[int]() }\n\tif false { _ = exit_fail[int]() }\n\tif false { _ = loop_fail[int]() }\n\tprintln('ok')\n}\n"
 	for res in [check_program('noreturn_valid_check', source),
-		build_program('noreturn_valid_build', source)] {
+		build_program_with_env('noreturn_valid_build', source, [])] {
 		assert res.exit_code == 0, res.output
 		assert error_lines(res.output) == [], res.output
 	}
@@ -179,7 +179,7 @@ fn test_generic_noreturn_terminated_functions_stay_valid() {
 fn test_generic_closure_alias_calls_stay_valid() {
 	source := 'fn apply[T](value T) {\n\tread := fn [value] [T]() { println(value) }\n\talias := read\n\talias()\n\tread()\n}\n\nfn main() {\n\tapply(3)\n}\n'
 	for res in [check_program('closure_alias_check', source),
-		build_program('closure_alias_build', source)] {
+		build_program_with_env('closure_alias_build', source, [])] {
 		assert res.exit_code == 0, res.output
 		assert error_lines(res.output) == [], res.output
 	}
