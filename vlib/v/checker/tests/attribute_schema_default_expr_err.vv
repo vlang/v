@@ -1,0 +1,9 @@
+const names = ['a', 'b']
+
+@[attribute]
+struct Route {
+	first string = names[0]
+}
+
+fn main() {
+}

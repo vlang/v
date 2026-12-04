@@ -852,7 +852,10 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 		}
 		type_name := if mod_name in ['', 'main', 'builtin'] { name } else { '${mod_name}.${name}' }
 		struct_fields := t.tc.struct_fields_for_type(flat.source_type_id(type_name))
-		// Collect default value source text per field from the schema's AST.
+		// Collect the canonical default per field from the checker, which
+		// evaluated the default expression when the schemas were collected.
+		// Storing the root token here would lose operands, constant values,
+		// and qualified enum selections before the literal is rebuilt.
 		mut default_values := map[string]string{}
 		for i in 0 .. node.children_count {
 			field_node := t.a.child_node(&node, i)
@@ -862,12 +865,8 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 			if field_node.children_count == 0 {
 				continue
 			}
-			default_node := t.a.child_node(field_node, 0)
-			mut dv := default_node.value
-			if default_node.kind == .enum_val {
-				dv = '.' + dv
-			}
-			default_values[field_node.value] = dv
+			default_values[field_node.value] = t.tc.attribute_schema_field_default(mod_name,
+				name, field_node.value) or { '' }
 		}
 		// A lookup miss must not turn a schema with fields into an empty one.
 		mut supported := struct_fields.len > 0 || !t.a.children_of(&node).any(t.a.nodes[int(it)].kind == .field_decl)
@@ -890,6 +889,13 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 				type_id:       type_id
 				has_default:   field.has_default
 				default_value: default_values[field.name]
+			}
+			// A default without a canonical literal cannot be rebuilt below;
+			// the checker rejects it in a full pipeline, and falling back to
+			// legacy keeps it from generating wrong code anywhere else.
+			if field.has_default && default_values[field.name] == '' {
+				supported = false
+				break
 			}
 		}
 		schemas << AttributeSchemaInfo{
@@ -1155,7 +1161,8 @@ fn comptime_attribute_schema_instance(base string, schema AttributeSchemaInfo, d
 	}
 	for i in 0 .. schema.fields.len {
 		if !bound[i] && schema.fields[i].has_default {
-			// Defaults were validated by the checker; bind them directly.
+			// Defaults were evaluated to canonical literals by the checker; bind
+			// them directly.
 			bound_values[i] = schema.fields[i].default_value
 			bound[i] = true
 		}

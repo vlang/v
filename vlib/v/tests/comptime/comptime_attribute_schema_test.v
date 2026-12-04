@@ -129,6 +129,49 @@ fn test_attribute_schema_default_values() {
 	}
 }
 
+const schema_default_count = 21
+const schema_default_path = '/const-path'
+const schema_default_path_alias = schema_default_path
+const schema_default_active = true
+
+enum SchemaDefaultMode {
+	alpha
+	beta
+	gamma
+}
+
+@[attribute]
+struct TestComputedDefaults {
+	sum     int               = 2 + 3
+	doubled int               = schema_default_count * 2
+	neg     int               = -schema_default_count
+	active  bool              = !false
+	flag    bool              = schema_default_active
+	path    string            = schema_default_path
+	aliased string            = schema_default_path_alias
+	direct  SchemaDefaultMode = .gamma
+	qual    SchemaDefaultMode = SchemaDefaultMode.alpha
+}
+
+@[TestComputedDefaults]
+fn test_computed_defaults_fn() {}
+
+fn test_attribute_schema_computed_default_values() {
+	$for attr in test_computed_defaults_fn.attributes {
+		$if attr is TestComputedDefaults {
+			assert attr.sum == 5
+			assert attr.doubled == 42
+			assert attr.neg == -21
+			assert attr.active == true
+			assert attr.flag == true
+			assert attr.path == '/const-path'
+			assert attr.aliased == '/const-path'
+			assert attr.direct == SchemaDefaultMode.gamma
+			assert attr.qual == SchemaDefaultMode.alpha
+		}
+	}
+}
+
 @[attribute]
 struct TestMethodSchema {
 	path string
