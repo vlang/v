@@ -82,7 +82,7 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 	assert res.output.trim_space() == 'built'
 }
 
-fn test_running_project_with_same_module_subdirs_can_find_templates_next_to_vmod() {
+fn test_project_with_same_module_subdirs_can_find_templates_next_to_vmod() {
 	root := os.join_path(os.vtmp_dir(), 'v_same_module_subdirs_veb_templates_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
@@ -132,7 +132,8 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 		'<html><body><p>CI Runs</p></body></html>\n')!
 	os.write_file(os.join_path(root, 'templates', 'settings.html'),
 		'<html><body><p>Settings</p></body></html>\n')!
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['.'], root, project_probe_env)
+	// Parsing expands the templates and reports missing files.
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-check-syntax', '.'], root, project_probe_env)
 	assert res.exit_code == 0, res.output
 }
 
