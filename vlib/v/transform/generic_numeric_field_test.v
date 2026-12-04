@@ -37,6 +37,12 @@ fn testsuite_end() {
 	os.rmdir_all(generic_numeric_batch_root) or {}
 }
 
+fn generic_numeric_module_source(module_name string, fixture string) string {
+	assert fixture.contains('module main\n') && fixture.contains('\nfn main() {'), module_name
+	return fixture.replace_once('module main\n', 'module ${module_name}\n').replace_once('\nfn main() {',
+		'\npub fn exercise() ! {')
+}
+
 fn write_generic_numeric_runtime_project(root string) ! {
 	os.mkdir_all(os.join_path(root, 'numeric_fields'))!
 	os.mkdir_all(os.join_path(root, 'state'))!
@@ -50,11 +56,10 @@ fn write_generic_numeric_runtime_project(root string) ! {
 	for name, fixture in generic_numeric_runtime_sources {
 		// Keep each fixture's declarations and translated attributes in its own module.
 		module_name := 'numeric_case_${name}'
-		assert fixture.contains('module main\n') && fixture.contains('\nfn main() {'), name
 		dir := os.join_path(root, module_name)
 		os.mkdir_all(dir)!
-		os.write_file(os.join_path(dir, 'case.v'), fixture.replace_once('module main\n',
-			'module ${module_name}\n').replace_once('\nfn main() {', '\npub fn exercise() ! {'))!
+		os.write_file(os.join_path(dir, 'case.v'), generic_numeric_module_source(module_name,
+			fixture))!
 		import_line := 'import ${module_name}'
 		call := '${module_name}.exercise()!'
 		imports << import_line
@@ -99,8 +104,15 @@ fn run_generic_numeric_runtime_case(name string) ! {
 	assert run.exit_code == 0, '${name}: ${run.output}'
 }
 
-fn test_generic_numeric_field_assignments_reject_incompatible_concrete_values() {
-	mut programs := map[string]GenericNumericRejection{}
+struct GenericNumericRejection {
+	name       string
+	source     string
+	mismatch   string
+	build_only bool
+}
+
+fn generic_numeric_value_rejections() []GenericNumericRejection {
+	mut programs := []GenericNumericRejection{}
 	for index, entry in [
 		['f64', 'true', 'bool'],
 		['f64', "'12'", 'string'],
@@ -113,42 +125,67 @@ fn test_generic_numeric_field_assignments_reject_incompatible_concrete_values() 
 			} else {
 				'return Number{width: value}.width'
 			}
-			programs['invalid_${index}_${capture}'] = GenericNumericRejection{'module main\nstruct Number { width ${entry[0]} }\nfn number[T](value T) ${entry[0]} { ${body} }\nfn main() { _ = number(${entry[1]}) }\n', 'not `${entry[2]}`'}
+			programs << GenericNumericRejection{
+				name:     'invalid_${index}_${capture}'
+				source:   'module main\nstruct Number { width ${entry[0]} }\nfn number[T](value T) ${entry[0]} { ${body} }\nfn main() { _ = number(${entry[1]}) }\n'
+				mismatch: 'not `${entry[2]}`'
+			}
 		}
 	}
-	check_generic_numeric_rejections('generic_numeric_fields', programs)
+	return programs
 }
 
-struct GenericNumericRejection {
-	source   string
-	mismatch string
+fn test_generic_numeric_field_assignments_reject_incompatible_concrete_values() ! {
+	check_generic_numeric_rejections(generic_numeric_value_rejections())!
 }
 
-// check_generic_numeric_rejections builds every program as a module of one project, once
-// with -check and once without, and expects the `width` error of each in its own file.
-fn check_generic_numeric_rejections(name string, programs map[string]GenericNumericRejection) {
-	directory := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	mut imports := []string{cap: programs.len}
-	mut calls := []string{cap: programs.len}
-	for module_name, program in programs {
-		assert program.source.starts_with('module main\n') && program.source.contains('\nfn main() {')
-		os.mkdir_all(os.join_path(directory, module_name)) or { panic(err) }
-		os.write_file(os.join_path(directory, module_name, module_name + '.v'), 'module ${module_name}\n' +
-			program.source.all_after('module main\n').replace_once('\nfn main() {', '\npub fn exercise() {')) or {
-			panic(err)
+fn generic_numeric_rejection_output(check bool) !string {
+	root := os.join_path(generic_numeric_batch_root, 'rejections')
+	log := os.join_path(root, 'rejected_${check}.log')
+	if !os.is_file(log) {
+		programs := [
+			...generic_numeric_value_rejections(),
+			...generic_numeric_reference_rejections(),
+			...generic_numeric_imported_alias_rejections(),
+			...generic_numeric_method_rejections(),
+			generic_numeric_translated_rejection(),
+		]
+		os.mkdir_all(os.join_path(root, 'numeric_fields'))!
+		os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "generic_numeric_rejections" }')!
+		os.write_file(os.join_path(root, 'numeric_fields', 'types.v'), generic_numeric_imported_alias_types)!
+		mut imports := []string{cap: programs.len}
+		mut calls := []string{cap: programs.len}
+		for program in programs {
+			if check && program.build_only {
+				continue
+			}
+			dir := os.join_path(root, program.name)
+			os.mkdir_all(dir)!
+			os.write_file(os.join_path(dir, program.name + '.v'),
+				generic_numeric_module_source(program.name, program.source))!
+			imports << 'import ${program.name}'
+			calls << '${program.name}.exercise()!'
 		}
-		imports << 'import ${module_name}'
-		calls << '${module_name}.exercise()'
-	}
-	source := '${imports.join('\n')}\nfn main() {\n\t${calls.join('\n\t')}\n}\n'
-	for check in [false, true] {
-		result := generic_numeric_field_program(directory, 'main_${check}', source, check)
+		source := '${imports.join('\n')}\nfn main() {\n\t${calls.join('\n\t')}\n}\n'
+		result := generic_numeric_field_program(root, 'reject_${check}', source, check)
 		assert result.exit_code != 0, 'invalid numeric fields compiled: ${result.output}'
-		diagnostics := result.output.split_into_lines().filter(it.contains('cannot assign to field `width`'))
-		for module_name, program in programs {
-			assert diagnostics.any(it.contains(module_name + '.v:') && it.contains(program.mismatch)), '${module_name}: ${result.output}'
+		os.write_file(log, result.output)!
+	}
+	return os.read_file(log)
+}
+
+// Each named test checks its own fixture diagnostics in the shared output.
+fn check_generic_numeric_rejections(programs []GenericNumericRejection) ! {
+	for check in [false, true] {
+		if check && programs.all(it.build_only) {
+			continue
+		}
+		output := generic_numeric_rejection_output(check)!
+		diagnostics := output.split_into_lines().filter(it.contains('cannot assign to field `width`'))
+		for program in programs {
+			if !check || !program.build_only {
+				assert diagnostics.any(it.contains(program.name + '.v:') && it.contains(program.mismatch)), '${program.name}: ${output}'
+			}
 		}
 	}
 }
@@ -254,46 +291,57 @@ fn number[T](value T) numeric_fields.Number { return numeric_fields.Number{width
 fn main() { assert f64(number(numeric_fields.Measure(12.5)).width) == 12.5 }
 '
 
-fn test_imported_numeric_alias_fields_validate_generic_values() ! {
-	directory := os.join_path(os.vtmp_dir(), 'imported_numeric_fields_${os.getpid()}')
-	os.mkdir_all(os.join_path(directory, 'numeric_fields'))!
-	defer { os.rmdir_all(directory) or {} }
-	os.write_file(os.join_path(directory, 'numeric_fields', 'types.v'), generic_numeric_imported_alias_types)!
+fn generic_numeric_imported_alias_rejections() []GenericNumericRejection {
+	mut programs := []GenericNumericRejection{}
 	for index, value in ['true', '"12"'] {
-		source := generic_numeric_imported_alias_source.all_before('fn main()') +
-			'fn main() { _ = number(${value}) }\n'
-		for check in [false, true] {
-			result := generic_numeric_field_program(directory, 'imported_${index}_${check}', source, check)
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('cannot assign to field `width`'), result.output
+		programs << GenericNumericRejection{
+			name:   'imported_${index}'
+			source: generic_numeric_imported_alias_source.all_before('fn main()') +
+				'fn main() { _ = number(${value}) }\n'
 		}
 	}
+	return programs
+}
+
+fn test_imported_numeric_alias_fields_validate_generic_values() ! {
+	check_generic_numeric_rejections(generic_numeric_imported_alias_rejections())!
 	run_generic_numeric_runtime_case('imported_alias')!
 }
 
-fn test_generic_numeric_fields_validate_fallible_generic_method_results() {
+fn generic_numeric_method_source(value_type string, value string, verification string) string {
+	return 'module main\nstruct Number { width f64 }\nstruct Value { item ${value_type} }\nfn (value Value) get() !${value_type} { return value.item }\nfn number[M](model &M) f64 {\nread := fn [model] [M] () f64 { return Number{width: model.get() or { panic(err) }}.width }\nreturn read()\n}\nfn main() { value := Value{item: ${value}} ${verification} }\n'
+}
+
+fn generic_numeric_method_rejections() []GenericNumericRejection {
+	return [
+		GenericNumericRejection{
+			name:       'method_0'
+			source:     generic_numeric_method_source('bool', 'true', '_ = number(&value)')
+			mismatch:   'not `bool`'
+			build_only: true
+		},
+		GenericNumericRejection{
+			name:       'method_1'
+			source:     generic_numeric_method_source('string', "'12'", '_ = number(&value)')
+			mismatch:   'not `string`'
+			build_only: true
+		},
+	]
+}
+
+fn test_generic_numeric_fields_validate_fallible_generic_method_results() ! {
+	check_generic_numeric_rejections(generic_numeric_method_rejections())!
 	directory := os.join_path(os.vtmp_dir(), 'generic_numeric_methods_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
+	os.mkdir_all(directory)!
 	defer { os.rmdir_all(directory) or {} }
-	for index, entry in [['bool', 'true'], ['string', "'12'"], ['int', '12'], ['f64', '12.5']] {
-		verification := if entry[0] in ['bool', 'string'] {
-			'_ = number(&value)'
-		} else {
-			'read_value := number(&value) assert read_value == ${entry[1]}'
-		}
-		source := 'module main\nstruct Number { width f64 }\nstruct Value { item ${entry[0]} }\nfn (value Value) get() !${entry[0]} { return value.item }\nfn number[M](model &M) f64 {\nread := fn [model] [M] () f64 { return Number{width: model.get() or { panic(err) }}.width }\nreturn read()\n}\nfn main() { value := Value{item: ${entry[1]}} ${verification} }\n'
-		name := 'method_${index}'
+	for entry in [['int', '12'], ['f64', '12.5']] {
+		source := generic_numeric_method_source(entry[0], entry[1],
+			'read_value := number(&value) assert read_value == ${entry[1]}')
+		name := 'method_${entry[0]}'
 		result := generic_numeric_field_program(directory, name, source, false)
-		if entry[0] in ['bool', 'string'] {
-			assert result.exit_code != 0, 'invalid generic method result compiled: ${source}'
-			assert result.output.contains(name + '.v:'), result.output
-			assert result.output.contains('cannot assign to field `width`'), result.output
-			assert result.output.contains('not `${entry[0]}`'), result.output
-		} else {
-			assert result.exit_code == 0, result.output
-			run := os.exec([os.join_path(directory, name)])
-			assert run.exit_code == 0, run.output
-		}
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(directory, name)])
+		assert run.exit_code == 0, run.output
 	}
 }
 
@@ -378,18 +426,18 @@ fn main() {
     assert integer(false) == 0
 }'
 
-fn test_translated_generic_numeric_fields_keep_source_conversion_rules() {
-	directory := os.join_path(os.vtmp_dir(), 'translated_generic_numeric_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	run_generic_numeric_runtime_case('translated') or { panic(err) }
-
-	invalid := generic_numeric_translated_source.all_before('fn main()') + "fn main() { _ = direct('12') }\n"
-	for check in [false, true] {
-		result := generic_numeric_field_program(directory, 'translated_string', invalid, check)
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('not `string`'), result.output
+fn generic_numeric_translated_rejection() GenericNumericRejection {
+	return GenericNumericRejection{
+		name:     'translated_string'
+		source:   generic_numeric_translated_source.all_before('fn main()') +
+			"fn main() { _ = direct('12') }\n"
+		mismatch: 'not `string`'
 	}
+}
+
+fn test_translated_generic_numeric_fields_keep_source_conversion_rules() ! {
+	run_generic_numeric_runtime_case('translated')!
+	check_generic_numeric_rejections([generic_numeric_translated_rejection()])!
 }
 
 const generic_numeric_generic_callees_source = 'module main
@@ -457,15 +505,23 @@ fn test_generic_numeric_fields_auto_dereference_matching_reference_values() {
 	run_generic_numeric_runtime_case('references') or { panic(err) }
 }
 
-fn test_generic_numeric_fields_reject_references_to_incompatible_values() {
-	mut programs := map[string]GenericNumericRejection{}
+fn generic_numeric_reference_rejections() []GenericNumericRejection {
+	mut programs := []GenericNumericRejection{}
 	for index, entry in [
 		['int', "'wrong'", 'string'],
 		['int', 'true', 'bool'],
 		['int', '1.5', 'f64'],
 		['f64', '1', 'int'],
 	] {
-		programs['bad_ref_${index}'] = GenericNumericRejection{'module main\nstruct Number { width ${entry[0]} }\nfn number[T](value &T) Number { return Number{width: value} }\nfn main() { value := ${entry[1]} _ = number(value) }\n', 'expected `${entry[0]}`, not `&${entry[2]}`'}
+		programs << GenericNumericRejection{
+			name:     'bad_ref_${index}'
+			source:   'module main\nstruct Number { width ${entry[0]} }\nfn number[T](value &T) Number { return Number{width: value} }\nfn main() { value := ${entry[1]} _ = number(value) }\n'
+			mismatch: 'expected `${entry[0]}`, not `&${entry[2]}`'
+		}
 	}
-	check_generic_numeric_rejections('generic_numeric_bad_references', programs)
+	return programs
+}
+
+fn test_generic_numeric_fields_reject_references_to_incompatible_values() ! {
+	check_generic_numeric_rejections(generic_numeric_reference_rejections())!
 }
