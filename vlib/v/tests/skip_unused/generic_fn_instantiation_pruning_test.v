@@ -176,16 +176,21 @@ fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
 	assert run.output.replace('\r\n', '\n').trim_space() == 'true\nx 2024', run.output
 }
 
-fn test_skip_unused_marks_dependencies_inside_generic_anon_fns() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_generic_anon_fn_dependencies')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'generic_anon_fn_dependencies.v')
-	binary_path := os.join_path(tmp_dir, 'generic_anon_fn_dependencies')
+fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
+	// `__offsetof` must keep the struct instantiations it references (#27283).
+	// A `for in` over a generic iterator instantiation (e.g. `Range[big.Integer]`)
+	// must emit the matching `next` instantiation, even when other code calls
+	// methods on a different instantiation of the same generic struct directly
+	// (e.g. `iter.next()` on a `Range[int]`, #27147).
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_dependencies_${os.getpid()}')
+	os.mkdir_all(tmp_dir)!
+	defer { os.rmdir_all(tmp_dir) or {} }
+	source_path := os.join_path(tmp_dir, 'generic_dependencies.v')
+	binary_path := os.join_path(tmp_dir, 'generic_dependencies')
 	source := [
 		'module main',
+		'',
+		'import math.big',
 		'',
 		'struct Holder[T] {',
 		'\tdata []T',
@@ -212,36 +217,6 @@ fn test_skip_unused_marks_dependencies_inside_generic_anon_fns() {
 		"\tb := &Holder[string]{data: ['b']}",
 		'\tprintln(a.subtract(b))',
 		'}',
-		'',
-		'fn main() {',
-		'\ta := &Holder[int]{data: [1]}',
-		'\tb := &Holder[int]{data: [2]}',
-		'\tprintln(a.subtract(b))',
-		'}',
-	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	res :=
-		os.exec([vexe, '-d', 'no_backtrace', '-o', binary_path, source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-}
-
-fn test_skip_unused_keeps_offsetof_and_iterator_instantiations() ! {
-	// `__offsetof` must keep the struct instantiations it references (#27283).
-	// A `for in` over a generic iterator instantiation (e.g. `Range[big.Integer]`)
-	// must emit the matching `next` instantiation, even when other code calls
-	// methods on a different instantiation of the same generic struct directly
-	// (e.g. `iter.next()` on a `Range[int]`, #27147).
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_layout_iterator_${os.getpid()}')
-	os.mkdir_all(tmp_dir)!
-	defer { os.rmdir_all(tmp_dir) or {} }
-	source_path := os.join_path(tmp_dir, 'main.v')
-	binary_path := os.join_path(tmp_dir, 'probe')
-	source := [
-		'module main',
-		'',
-		'import math.big',
 		'',
 		'struct Box[T] {',
 		'\ta int',
@@ -277,6 +252,9 @@ fn test_skip_unused_keeps_offsetof_and_iterator_instantiations() ! {
 		'}',
 		'',
 		'fn main() {',
+		'\ta := &Holder[int]{data: [1]}',
+		'\tb := &Holder[int]{data: [2]}',
+		'\tprintln(a.subtract(b))',
 		'\tprintln(off[int]())',
 		'\tprintln(off[string]())',
 		'\tmut iter := range(0, 5, 1)',
@@ -289,6 +267,6 @@ fn test_skip_unused_keeps_offsetof_and_iterator_instantiations() ! {
 		'}',
 	].join('\n')
 	os.write_file(source_path, source)!
-	result := os.exec([vexe, '-o', binary_path, source_path])
+	result := os.exec([vexe, '-d', 'no_backtrace', '-o', binary_path, source_path])
 	assert result.exit_code == 0, result.output
 }
