@@ -491,8 +491,9 @@ and fetches up to 1,001 if a passing candidate or its comparison needs older his
 suite when no tested range can be verified within 45 seconds or the range exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
-The producer prepares a shallow partial VC checkout while checking out V. It keeps the Git
-metadata for a later cache miss and looks up the VC revision directly if that preparation fails.
+The producer prepares a shallow partial VC checkout and looks up the VC revision in parallel
+while checking out V. It keeps the Git metadata for a later cache miss when the partial checkout
+succeeds and uses the direct lookup as a fallback.
 The Clang bootstrap cache key covers the V source, VC revision, build options, and installed
 toolchain. The producer verifies the cached binary before use and saves a new entry only when the
 fetched VC matches the cache key. On a cache miss or failed validation it fetches `vc/v.c` and

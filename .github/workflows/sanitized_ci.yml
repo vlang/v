@@ -731,14 +731,22 @@ jobs:
         run: |
           repository=https://github.com/vlang/vc
           snapshot=$(mktemp -d "$RUNNER_TEMP/msan-vc.XXXXXX")
+          remote_head=$(mktemp "$RUNNER_TEMP/msan-vc-head.XXXXXX")
+          trap 'rm -f -- "$remote_head"' EXIT
+          timeout 5s git ls-remote --exit-code "$repository" HEAD > "$remote_head" 2>/dev/null &
+          remote_lookup=$!
           if timeout 5s git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot" &&
             vc=$(git -C "$snapshot" rev-parse --verify HEAD) && [[ "$vc" =~ ^[0-9a-f]{40}$ ]]; then
+            kill "$remote_lookup" 2>/dev/null || true
+            wait "$remote_lookup" 2>/dev/null || true
             printf 'vc-revision=%s\nsnapshot-directory=%s\n' "$vc" "$snapshot" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          vc=
+          if wait "$remote_lookup"; then
+            vc=$(awk '$2 == "HEAD" { print $1 }' "$remote_head")
+          fi
           rm -rf -- "$snapshot"
-          vc=$(timeout 5s git ls-remote --exit-code "$repository" HEAD |
-            awk '$2 == "HEAD" { print $1 }') || vc=
           if [[ ! "$vc" =~ ^[0-9a-f]{40}$ ]]; then
             echo 'VC revision unavailable. The job will fetch VC and build the bootstrap compiler.'
             exit 0

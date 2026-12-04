@@ -2005,8 +2005,11 @@ def check_msan_bootstrap_snapshot(prepare, checkout):
         (commands / "git").write_text(r'''#!/bin/bash
 set -eu
 if [ "$1" = ls-remote ]; then
-  test "$VC_PREPARATION" != unavailable || exit 1
-  printf '%s\tHEAD\n' "$VC_REVISION"
+  case "$VC_PREPARATION" in
+    prepared) printf '%040d\tHEAD\n' 0 ;;
+    revision-only) printf '%s\tHEAD\n' "$VC_REVISION" ;;
+    unavailable) printf '%s\tHEAD\n' "$VC_REVISION"; exit 1 ;;
+  esac
   exit 0
 fi
 if [ "$1" = clone ]; then
@@ -2191,7 +2194,7 @@ def check_msan_bootstrap_toolchain(capture, prepare):
 
 def check_msan_bootstrap_cache(producer):
     fetch_tcc = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc")
-    vc_lookup = 'vc=$(timeout 5s git ls-remote --exit-code "$repository" HEAD |'
+    vc_lookup = 'timeout 5s git ls-remote --exit-code "$repository" HEAD > "$remote_head" 2>/dev/null &'
     revision = script_step(producer, vc_lookup)
     capture = script_step(producer, 'echo "path=$toolchain" >> "$GITHUB_OUTPUT"')
     wait_inputs = "wait: [msan_bootstrap_revision, msan_bootstrap_toolchain]"
@@ -2230,11 +2233,11 @@ def check_msan_bootstrap_cache(producer):
             "select and report the host-compatible TCC in the background")
     require(field(revision, "id", 8) == "msan_bootstrap_revision"
             and field(revision, "background", 8) == "true"
-            and revision.index(f"timeout 5s {partial_clone}") < revision.index("rev-parse --verify HEAD")
-            < revision.index("snapshot-directory=%s") < revision.index(vc_lookup)
-            and revision.index(vc_lookup) < revision.index('! "$vc" =~ ^[0-9a-f]{40}$')
-            < revision.index('echo "vc-revision=$vc"'),
-            "prepare VC metadata during checkout and fall back to looking up the exact revision")
+            and revision.index(vc_lookup) < revision.index(f"timeout 5s {partial_clone}")
+            < revision.index("rev-parse --verify HEAD") < revision.index('kill "$remote_lookup"')
+            < revision.index("snapshot-directory=%s") < revision.index('if wait "$remote_lookup"; then')
+            < revision.index('! "$vc" =~ ^[0-9a-f]{40}$') < revision.index('echo "vc-revision=$vc"'),
+            "prepare VC metadata and look up its revision concurrently, preferring the prepared checkout")
     require(field(restore, "if", 8) == "steps.msan_bootstrap_inputs.outputs.fingerprint != ''"
             and "steps.msan_bootstrap_inputs.outputs.fingerprint" in field(restore, "key", 10)
             and field(restore, "timeout-minutes", 8) == "1"
