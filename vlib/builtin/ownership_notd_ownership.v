@@ -8,6 +8,7 @@ struct OwnershipIErrorPayload {
 // drop_owned_result_error destroys the error of an option or result. It is generic
 // (`E` is always IError) so that only a program that drops one instantiates it,
 // with drop_owned_result_error_interface.
+@[unsafe]
 fn drop_owned_result_error[E](err IError) {
 	raw_err := unsafe { &OwnershipIErrorPayload(&err) }
 	none_err := unsafe { &OwnershipIErrorPayload(&none__) }
