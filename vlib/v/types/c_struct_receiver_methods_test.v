@@ -73,16 +73,22 @@ pub fn (c C.Counter) read() int { return c.value }
 pub fn (c C.Counter) @select[T](marker T) int { return c.value }
 ')!
 	path := os.join_path(root, 'main.v')
-	for body in [
-		'println(provider.make_holder().value.read())',
-		'println(provider.make_holder().value.@select[int](1))',
-		'callback := provider.make_holder().value.read; println(callback())',
-	] {
-		os.write_file(path, 'module main\nimport provider\nimport extensions as ext\nfn main() { ${body} }\n')!
-		for flags in ['-W', '-W -no-parallel', '-prod'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-			assert result.exit_code == 0, result.output
-		}
+	cases := {
+		'direct_call':  'println(provider.make_holder().value.read())'
+		'generic_call': 'println(provider.make_holder().value.@select[int](1))'
+		'method_value': 'callback := provider.make_holder().value.read; println(callback())'
+	}
+	// Each file must account for its own extension import.
+	for name, body in cases {
+		os.write_file(os.join_path(root, '${name}.v'), 'module main\nimport provider\nimport extensions as ext\nfn ${name}() { ${body} }\n')!
+	}
+	os.write_file(path, 'module main\nfn main() { direct_call(); generic_call(); method_value() }\n')!
+	for flags in [['-W'], ['-W', '-no-parallel'], ['-prod']] {
+		result := os.exec([@VEXE, ...flags, '-check', root])
+		assert result.exit_code == 0, result.output
+	}
+	for name in cases.keys() {
+		os.rm(os.join_path(root, '${name}.v'))!
 	}
 	os.write_file(path, 'module main\nimport provider\nimport extensions as ext\nfn main() { _ = provider.make_holder() }\n')!
 	unused := os.exec([@VEXE, '-W', '-check', root])
@@ -286,6 +292,7 @@ fn test_imported_hex_filters_pointer_candidates_before_ambiguity() {
 	for name in ['left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_hex_candidates' }\n")!
+	method_value_path := os.join_path(root, 'method_value.v')
 	for generic in [false, true] {
 		signature := if generic { '[T](marker T)' } else { '()' }
 		os.write_file(os.join_path(root, 'left', 'counter.c.v'), 'module left
@@ -293,6 +300,24 @@ pub struct C.Counter { value int }
 pub fn make() C.Counter { return C.Counter{} }
 pub fn (c C.Counter) hex${signature} string { return "value" }
 ')!
+		if !generic {
+			os.write_file(method_value_path, 'module main
+import left
+import right
+fn check_method_value() {
+	right.used()
+	value := left.make()
+	ptr := &value
+	unsafe { callback := ptr.hex; println(callback()) }
+}
+')!
+		}
+		body := if generic {
+			'println(ptr.hex[int](1))'
+		} else {
+			'println(ptr.hex()); check_method_value()'
+		}
+		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); value := left.make(); ptr := &value; ${body} }\n')!
 		for pointer in [true, false] {
 			receiver := if pointer { '&C.Counter' } else { 'C.Counter' }
 			os.write_file(os.join_path(root, 'right', 'counter.c.v'), 'module right
@@ -300,23 +325,23 @@ pub struct C.Counter { value int }
 pub fn used() {}
 pub fn (c ${receiver}) hex${signature} string { return "pointer" }
 ')!
-			bodies := if generic {
-				['println(ptr.hex[int](1))']
-			} else {
-				['println(ptr.hex())', 'unsafe { callback := ptr.hex; println(callback()) }']
-			}
-			for body in bodies {
-				os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); value := left.make(); ptr := &value; ${body} }\n')!
-				for flags in ['', '-no-parallel'] {
-					result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check',
-						root])
-					if pointer {
-						assert result.exit_code == 0, result.output
-					} else {
-						assert result.exit_code != 0, result.output
+			for flags in [[]string{}, ['-no-parallel']] {
+				result := os.exec([@VEXE, ...flags, '-check', root])
+				if pointer {
+					assert result.exit_code == 0, result.output
+				} else {
+					assert result.exit_code != 0, result.output
+					diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+						&& it.all_after(': error: ').contains('hex'))
+					assert diagnostics.any(it.contains('main.v:')), result.output
+					if !generic {
+						assert diagnostics.any(it.contains('method_value.v:')), result.output
 					}
 				}
 			}
+		}
+		if !generic {
+			os.rm(method_value_path)!
 		}
 	}
 }
