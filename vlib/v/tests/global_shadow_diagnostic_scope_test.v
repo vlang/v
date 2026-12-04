@@ -82,6 +82,7 @@ fn test_project_module_shadow_is_reported() {
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('variable `counter` shadows a global variable'), res.output
 	assert res.output.contains(os.join_path('helpers', 'helpers.v')), res.output
+	assert !res.output.contains('shadowdep.v'), res.output
 }
 
 // Imports resolve from the nearest `v.mod`, even when the explicit entry is a
@@ -333,6 +334,14 @@ const static_comptime_shadow_cases = {
 				}
 			}
 		}"
+	'c_style_loop':     r'
+		$for field in Item.fields {
+			for loop_counter := 0; loop_counter < field.name.len; loop_counter++ {
+				nested := field.name
+				println(loop_counter)
+				println(nested)
+			}
+		}'
 }
 
 fn test_static_comptime_for_shadows_are_reported() {
@@ -361,6 +370,7 @@ enum Choice {
 
 __global (
 	counter string
+	loop_counter int
 	nested string
 )
 
@@ -376,22 +386,14 @@ ${calls.join('\n')}
 	assert res.exit_code != 0, res.output
 	diagnostics := res.output.split_into_lines().filter(it.contains(': error: '))
 	for name, _ in static_comptime_shadow_cases {
+		counter := if name == 'c_style_loop' { 'loop_counter' } else { 'counter' }
 		assert diagnostics.any(it.contains('${name}.v:')
-			&& it.contains('variable `counter` shadows a global variable')), res.output
+			&& it.contains('variable `${counter}` shadows a global variable')), res.output
 	}
-	assert diagnostics.any(it.contains('select_receive.v:')
-		&& it.contains('variable `nested` shadows a global variable')), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_c_style_loop_shadows_are_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter int\n\tnested string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfor counter := 0; counter < field.name.len; counter++ {\n\t\t\tnested := field.name\n\t\t\tprintln(counter)\n\t\t\tprintln(nested)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert res.output.contains('variable `nested` shadows a global variable'), res.output
+	for name in ['select_receive', 'c_style_loop'] {
+		assert diagnostics.any(it.contains('${name}.v:')
+			&& it.contains('variable `nested` shadows a global variable')), res.output
+	}
 	assert !res.output.contains('unknown identifier'), res.output
 }
 
@@ -433,12 +435,6 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 	assert second.exit_code != 0, second.output
 	assert second.output.contains(os.join_path('helpers', 'helpers.v')), second.output
 	assert second.output.contains('variable `counter` shadows a global variable'), second.output
-}
-
-fn test_dependency_shadow_is_not_reported() {
-	write_project(sibling_modules_dir, true)
-	res := compile_app(sibling_modules_dir)
-	assert !res.output.contains('shadowdep.v'), res.output
 }
 
 fn test_dependency_shadow_alone_still_builds() {
