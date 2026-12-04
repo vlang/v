@@ -464,7 +464,7 @@ fn main() {
 }
 
 fn test_ownership_reassigned_reference_releases_old_borrow() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	ok := run_ownership_check(v3_bin, 'reassign_ref_releases_borrow', "
 fn main() {
 	mut s := 's'.to_owned()
@@ -561,7 +561,7 @@ fn main() {
 }
 
 fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	// NLL-lite (see #32455): `s` is never read after `s.run()`, so its loan on
 	// `conn` is dead and the reassignment below must be accepted.
 	ok := run_autofree_check(v3_bin, 'dead_borrow_reassign', "
@@ -636,7 +636,7 @@ fn main() {
 // multi-borrow hole: releasing one dead loan must not accept the reassignment
 // while a second loan on the same place is still live.
 fn test_ownership_dead_plus_live_borrow_still_rejects_on_reassign() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	// Independent borrowers: `s` is dead after `s.run()`, but `t` is still
 	// live after the reassignment, so it must be rejected naming `t.c`.
 	fail := run_autofree_check(v3_bin, 'dead_plus_live_borrow_reassign', "
