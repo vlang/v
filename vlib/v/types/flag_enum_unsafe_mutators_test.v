@@ -65,34 +65,40 @@ fn test_flag_enum_mutators_keep_safe_immutability_and_reject_rvalues_and_constan
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
+	methods := ['set(.b)', 'clear(.a)', 'toggle(.b)', 'set_all()', 'clear_all()']
+	method_names := methods.map(it.all_before('('))
+	calls := method_names.map('check_${it}()')
 	os.write_file(source, unsafe_flag_declarations + '
-fn main() { check_0(); check_1() }
+fn main() { ${calls.join('; ')} }
 ')!
-	for method in ['set(.b)', 'clear(.a)', 'toggle(.b)', 'set_all()', 'clear_all()'] {
-		message := 'flag enum method `${method.all_before('(')}` requires a mutable receiver'
-		for bodies in [
-			['flags.${method}', 'holder.flags.${method}'],
-			['unsafe { make_flags().${method} }', 'unsafe { constant_flags.${method} }'],
-		] {
-			for i, body in bodies {
-				os.write_file(os.join_path(root, 'case_${i}.v'), 'fn check_${i}() {
+	for receiver, use_unsafe in {
+		'flags':          false
+		'holder.flags':   false
+		'make_flags()':   true
+		'constant_flags': true
+	} {
+		for i, method in methods {
+			call := '${receiver}.${method}'
+			body := if use_unsafe { 'unsafe { ${call} }' } else { call }
+			name := method_names[i]
+			os.write_file(os.join_path(root, 'case_${name}.v'), 'fn check_${name}() {
 	flags := Mode.a
 	holder := Holder{flags: .a}
 	${body}
 }
 ')!
-			}
-			result := os.exec([@VEXE, '-no-retry-compilation', '-check', root])
-			assert result.exit_code != 0, result.output
-			diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
-				&& it.contains(message))
-			for i, body in bodies {
-				assert diagnostics.any(it.contains('case_${i}.v:')), '${body}: ${result.output}'
-			}
+		}
+		result := os.exec([@VEXE, '-no-retry-compilation', '-check', root])
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+		for name in method_names {
+			message := 'flag enum method `${name}` requires a mutable receiver'
+			assert diagnostics.any(it.contains('case_${name}.v:') && it.contains(message)), '${receiver}.${name}: ${result.output}'
 		}
 	}
-	os.rm(os.join_path(root, 'case_0.v'))!
-	os.rm(os.join_path(root, 'case_1.v'))!
+	for name in method_names {
+		os.rm(os.join_path(root, 'case_${name}.v'))!
+	}
 	os.write_file(source, unsafe_flag_declarations + '
 fn change() ? {
 	unsafe { optional_flags?.set(.b) }

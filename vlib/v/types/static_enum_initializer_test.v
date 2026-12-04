@@ -61,29 +61,38 @@ fn test_static_enum_initializers_reject_runtime_selectors_and_missing_members() 
 	root := os.join_path(os.vtmp_dir(), 'static_enum_invalid_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	expressions := ['holder.phase', 'get_holder().phase', 'Phase.missing']
 	for translated in [false, true] {
 		file_attribute := if translated { '@[translated]\n' } else { '' }
 		fn_attribute := if translated { '' } else { '@[unsafe]\n' }
-		for expression in ['holder.phase', 'get_holder().phase', 'Phase.missing'] {
-			os.write_file(os.join_path(root, 'main.v'), '${file_attribute}module main
-enum Phase { waiting ready }
-struct Holder { phase Phase }
-fn get_holder() Holder { return Holder{phase: .ready} }
-${fn_attribute}fn check() {
+		mut calls := []string{cap: expressions.len}
+		for i, expression in expressions {
+			os.write_file(os.join_path(root, 'case_${i}.v'), '${file_attribute}module main
+${fn_attribute}fn check_${i}() {
 	holder := get_holder()
 	static current := ${expression}
 	_ = holder
 	_ = current
 }
-fn main() { unsafe { check() } }
 ')!
-			result := os.exec([@VEXE, '-check', root])
-			assert result.exit_code != 0, 'translated=${translated}, ${expression}: ${result.output}'
-			if expression == 'Phase.missing' {
-				assert result.output.contains('unknown enum field `missing`'), result.output
+			calls << 'check_${i}()'
+		}
+		os.write_file(os.join_path(root, 'main.v'), '${file_attribute}module main
+enum Phase { waiting ready }
+struct Holder { phase Phase }
+fn get_holder() Holder { return Holder{phase: .ready} }
+fn main() { unsafe { ${calls.join('; ')} } }
+')!
+		result := os.exec([@VEXE, '-check', root])
+		assert result.exit_code != 0, 'translated=${translated}: ${result.output}'
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+		for i, expression in expressions {
+			message := if expression == 'Phase.missing' {
+				'unknown enum field `missing`'
 			} else {
-				assert result.output.contains('static variable with non-constant value'), result.output
+				'static variable with non-constant value'
 			}
+			assert diagnostics.any(it.contains('case_${i}.v:') && it.contains(message)), 'translated=${translated}, ${expression}: ${result.output}'
 		}
 	}
 }
