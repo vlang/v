@@ -1999,11 +1999,58 @@ esac
                 require(f"?{blob}" in objects, "use the verified raw file directly from the worktree")
 
 
+def check_msan_bootstrap_toolchain(capture, prepare):
+    def script(step):
+        return textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+    with tempfile.TemporaryDirectory(prefix="msan bootstrap toolchain ") as directory:
+        root = Path(directory)
+        tools = root / "bin"
+        tools.mkdir()
+        commands = {
+            "clang": 'printf "clang version 18\\nTarget: x86_64-linux-gnu\\n"\n',
+            "dpkg-query": 'printf "zlib1g=1.3\\nclang=18\\n"\n',
+            "git": 'printf "100644 blob fixture GNUmakefile\\n"\n',
+        }
+        for name, command in commands.items():
+            path = tools / name
+            path.write_text(f'#!/bin/sh\necho {name} >> "$CALLS"\n' + command)
+            path.chmod(0o755)
+        output, calls = root / "output", root / "calls"
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                   RUNNER_TEMP=directory, GITHUB_WORKSPACE=str(root / "checkout"),
+                   ImageOS="ubuntu24", ImageVersion="image", CALLS=str(calls),
+                   GITHUB_OUTPUT=str(output), MSAN_BOOTSTRAP_ARGS="-j4 local=1",
+                   MSAN_BOOTSTRAP_VFLAGS="-cc clang", VC_REVISION="1" * 40)
+        bash = ["bash", "-e", "-o", "pipefail", "-c"]
+        subprocess.run([*bash, script(capture)], cwd=root, env=env, check=True)
+        toolchain = Path(output.read_text().strip().removeprefix("path="))
+        require(calls.read_text().splitlines() == ["clang", "dpkg-query"],
+                "capture the Clang version and installed packages before checkout")
+        original_inputs = "\n".join([
+            directory, env["GITHUB_WORKSPACE"], env["ImageOS"], env["ImageVersion"],
+            env["MSAN_BOOTSTRAP_ARGS"], env["MSAN_BOOTSTRAP_VFLAGS"],
+            "100644 blob fixture GNUmakefile", env["VC_REVISION"],
+            "clang version 18\nTarget: x86_64-linux-gnu", "clang=18\nzlib1g=1.3", "",
+        ])
+        fingerprint = hashlib.sha256(original_inputs.encode()).hexdigest()
+        for path, expected in ((str(toolchain), ["git"]), ("", ["git", "clang", "dpkg-query"])):
+            output.write_text("")
+            calls.write_text("")
+            subprocess.run([*bash, script(prepare)], cwd=root, check=True,
+                           env=dict(env, MSAN_BOOTSTRAP_TOOLCHAIN=path))
+            require(output.read_text() == f"fingerprint={fingerprint}\n",
+                    "preserve the existing cache fingerprint with prefetched or live toolchain data")
+            require(calls.read_text().splitlines() == expected,
+                    "reuse the available toolchain data and query again when it is missing")
+
+
 def check_msan_bootstrap_cache(producer):
     fetch_tcc = script_step(producer, "VFLAGS= make -j4 CC=clang latest_tcc")
     vc_lookup = 'vc=$(timeout 5s git ls-remote --exit-code "$repository" HEAD |'
     revision = script_step(producer, vc_lookup)
-    wait_revision = "wait: msan_bootstrap_revision"
+    capture = script_step(producer, 'echo "path=$toolchain" >> "$GITHUB_OUTPUT"')
+    wait_inputs = "wait: [msan_bootstrap_revision, msan_bootstrap_toolchain]"
     prepare = script_step(producer, 'echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"')
     wait_tcc = "wait: msan_bootstrap_tcc"
     partial_clone = 'git clone --quiet --depth=1 --single-branch --filter=blob:none --no-checkout "$repository" "$snapshot"'
@@ -2021,9 +2068,17 @@ def check_msan_bootstrap_cache(producer):
             and field(prepare, "if", 8) == "steps.msan_bootstrap_revision.outputs.vc-revision != ''"
             and field(prepare, "VC_REVISION", 10) == "${{ steps.msan_bootstrap_revision.outputs.vc-revision }}"
             and '"$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "$sources"' in prepare
-            and '"$VC_REVISION" "$clang_version" "$packages"' in prepare
+            and '"$sources" "$VC_REVISION"' in prepare and 'cat -- "$toolchain"' in prepare
+            and field(prepare, "MSAN_BOOTSTRAP_TOOLCHAIN", 10)
+            == "${{ steps.msan_bootstrap_toolchain.outputs.path }}"
             and "clang --version" in prepare and "dpkg-query -W" in prepare,
             "fingerprint the exact sources and Clang toolchain")
+    require(field(capture, "id", 8) == "msan_bootstrap_toolchain"
+            and field(capture, "background", 8) == "true"
+            and field(capture, "continue-on-error", 8) == "true"
+            and "clang --version" in capture and "dpkg-query -W" in capture,
+            "capture the toolchain while checkout runs and fall back when needed")
+    check_msan_bootstrap_toolchain(capture, prepare)
     require(field(fetch_tcc, "id", 8) == "msan_bootstrap_tcc"
             and field(fetch_tcc, "background", 8) == "true"
             and "continue-on-error:" not in fetch_tcc
@@ -2062,8 +2117,8 @@ def check_msan_bootstrap_cache(producer):
             and "steps.msan_bootstrap_vc.outputs.revision == steps.msan_bootstrap_revision.outputs.vc-revision" in stage,
             "save the bootstrap only when the fetched VC matches the cache key")
     require(field(save, "if", 8) == "steps.msan_bootstrap_stage.outcome == 'success'"
-            and producer.index(revision) < producer.index("uses: actions/checkout@v7") < producer.index(fetch_tcc)
-            < producer.index(wait_revision) < producer.index(prepare) < producer.index(restore)
+            and producer.index(revision) < producer.index(capture) < producer.index("uses: actions/checkout@v7")
+            < producer.index(fetch_tcc) < producer.index(wait_inputs) < producer.index(prepare) < producer.index(restore)
             < producer.index(verify) < producer.index(checkout) < producer.index(bootstrap) < producer.index(stage)
             < producer.index("name: Build V with MemorySanitizer") < producer.index(save) < producer.index(wait_tcc)
             < producer.index("name: Stage the instrumented compiler and bundled TCC"),

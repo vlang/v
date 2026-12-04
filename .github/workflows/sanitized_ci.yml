@@ -741,6 +741,17 @@ jobs:
             exit 0
           fi
           echo "vc-revision=$vc" >> "$GITHUB_OUTPUT"
+      - name: Record the MemorySanitizer bootstrap toolchain
+        id: msan_bootstrap_toolchain
+        background: true
+        continue-on-error: true
+        shell: bash
+        run: |
+          toolchain=$(mktemp "$RUNNER_TEMP/msan-bootstrap-toolchain.XXXXXX")
+          clang_version=$(clang --version)
+          packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
+          printf '%s\n' "$clang_version" "$packages" > "$toolchain"
+          echo "path=$toolchain" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -751,23 +762,31 @@ jobs:
         run: |
           VFLAGS= make -j4 CC=clang latest_tcc
           git -C thirdparty/tcc rev-parse --verify HEAD
-      - name: Wait for the MemorySanitizer VC checkout preparation
-        wait: msan_bootstrap_revision
+      - name: Wait for the MemorySanitizer bootstrap inputs
+        wait: [msan_bootstrap_revision, msan_bootstrap_toolchain]
       - name: Identify the MemorySanitizer bootstrap inputs
         if: steps.msan_bootstrap_revision.outputs.vc-revision != ''
         id: msan_bootstrap_inputs
         shell: bash
         env:
           VC_REVISION: ${{ steps.msan_bootstrap_revision.outputs.vc-revision }}
+          MSAN_BOOTSTRAP_TOOLCHAIN: ${{ steps.msan_bootstrap_toolchain.outputs.path }}
         run: |
           sources=$(git ls-tree HEAD -- GNUmakefile cmd thirdparty v.mod vlib \
             .github/problem-matchers .github/workflows/prepare_v.sh)
-          clang_version=$(clang --version)
-          packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
+          toolchain=${MSAN_BOOTSTRAP_TOOLCHAIN:-}
+          if [[ ! -s "$toolchain" ]]; then
+            toolchain=$(mktemp "$RUNNER_TEMP/msan-bootstrap-toolchain.XXXXXX")
+            clang_version=$(clang --version)
+            packages=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort)
+            printf '%s\n' "$clang_version" "$packages" > "$toolchain"
+          fi
           fingerprint=$(
-            printf '%s\n' "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "${ImageOS:-}" "${ImageVersion:-}" \
-              "$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "$sources" \
-              "$VC_REVISION" "$clang_version" "$packages" | sha256sum
+            {
+              printf '%s\n' "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "${ImageOS:-}" "${ImageVersion:-}" \
+                "$MSAN_BOOTSTRAP_ARGS" "$MSAN_BOOTSTRAP_VFLAGS" "$sources" "$VC_REVISION"
+              cat -- "$toolchain"
+            } | sha256sum
           )
           echo "fingerprint=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
       - name: Restore the MemorySanitizer bootstrap compiler
