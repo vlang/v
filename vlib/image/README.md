@@ -11,7 +11,7 @@ The module currently includes:
 - Y'CbCr buffers with common chroma subsampling ratios.
 - `Uniform` images for a single color.
 - `image.color`, with standard color types, color model conversion, palettes,
-  Y'CbCr conversion, and CMYK conversion.
+  Y'CbCr conversion, CMYK conversion, and linear sRGB to Oklab conversion.
 - Format registration hooks with `register_format`, `decode`, and
   `decode_config`.
 
