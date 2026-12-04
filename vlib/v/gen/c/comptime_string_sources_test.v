@@ -170,6 +170,7 @@ fn check_comptime_string_diagnostics(root string, name string, source string, ex
 	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-nocolor', '-o',
 		os.join_path(root, '${name}.c'), path])
 	assert result.exit_code != 0, result.output
+	assert !result.output.contains('C compilation error'), result.output
 	path_prefix := os.real_path(path).replace('\\', '/')
 	errors := result.output.replace('\\', '/').split_into_lines().filter(it.starts_with(path_prefix + ':')
 		&& it.contains(': error: '))
@@ -193,14 +194,19 @@ fn runtime_source(path string) { $for part in path.split('/') { println(part) } 
 fn unsupported_source() { $for part in 'abc'.bytes() { println(part) } }
 fn mutable_condition() { mut path := 'a'; path = 'b'; $if path.starts_with('a') { println('bad') } }
 fn overflow_high_slice() { $for part in 'abc'[..4294967296].fields() { println(part) } }
-fn main() { mutable_source(); runtime_source('a/b'); unsupported_source(); mutable_condition(); overflow_high_slice() }
+fn mutable_shadow() { mut route := 'first'; route = 'second'; $if route.starts_with('con') { panic('wrong') } }
+const route = 'constant'
+fn main() { mutable_source(); runtime_source('a/b'); unsupported_source(); mutable_condition(); overflow_high_slice(); mutable_shadow() }
 ", [loop_error, loop_error, loop_error, '`path` is mut and may have changed since its definition',
-		loop_error])!
+		loop_error, '`route` is mut and may have changed since its definition'])!
 	check_comptime_string_diagnostics(root, 'transform', r"fn overflow_slice() { $for part in 'abc'[4294967296..].fields() { println(part) } }
 fn overflow_condition() { $if 'abc'[4294967296..].starts_with('a') { println('bad') } }
 fn unsupported_condition() { $if 'abc'.repeat(1) == 'abc' { println('bad') } }
-fn main() { overflow_slice(); overflow_condition(); unsupported_condition() }
-", [loop_error, condition_error, condition_error])!
+fn parameter_shadow(route string) { $if route.starts_with('con') { panic('wrong') } }
+fn closure_shadow() { route := 'constant'; check := fn(route string) { $if route.starts_with('con') { panic('wrong') } }; check('runtime') }
+const route = 'constant'
+fn main() { overflow_slice(); overflow_condition(); unsupported_condition(); parameter_shadow('runtime'); closure_shadow() }
+", [loop_error, condition_error, condition_error, condition_error, condition_error])!
 }
 
 const comptime_route_data_source = "module route_data
@@ -370,24 +376,7 @@ fn test_immutable_local_string_sources_in_normal_function_blocks() {
 	assert run.output.trim_space() == 'users\nposts', run.output
 }
 
-fn test_static_string_conditions_reject_runtime_shadows_of_constants() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_runtime_shadow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	for body in [
-		"fn check(route string) { \$if route.starts_with('con') { panic('wrong') } }\nfn main() { check('runtime') }",
-		"fn main() { mut route := 'first'; route = 'second'; \$if route.starts_with('con') { panic('wrong') } }",
-		"fn main() { route := 'constant'; check := fn(route string) { \$if route.starts_with('con') { panic('wrong') } }; check('runtime') }",
-	] {
-		path := os.join_path(root, 'main.v')
-		os.write_file(path, "const route = 'constant'\n${body}\n")!
-		result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-			os.join_path(root, 'shadow.c'), path])
-		assert result.exit_code != 0, result.output
-		assert !result.output.contains('C compilation error'), result.output
-		assert result.output.contains('cannot evaluate `\$if` condition')
-			|| result.output.contains('is mut and may have changed'), result.output
-	}
+fn test_static_string_conditions_restore_constant_after_runtime_shadow() {
 	run := run_comptime_string_case('restored_shadow')!
 	assert run.exit_code == 0, run.output
 }
