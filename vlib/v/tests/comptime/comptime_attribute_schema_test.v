@@ -223,3 +223,44 @@ fn test_attribute_schema_array_edge_values() {
 	}
 	assert seen
 }
+
+@[attribute]
+struct TestArrayCommentSchema {
+	flags []bool
+}
+
+/* enabled */
+@[TestArrayCommentSchema(flags: [true /* enabled */, false])]
+fn test_array_comment_schema_fn() {}
+
+fn test_attribute_schema_array_strips_comments() {
+	mut seen := false
+	$for attr in test_array_comment_schema_fn.attributes {
+		$if attr is TestArrayCommentSchema {
+			assert attr.flags == [true, false]
+			seen = true
+		}
+	}
+	assert seen
+}
+
+@[attribute]
+struct TestArrayRawSchema {
+	labels []string
+}
+
+@[TestArrayRawSchema: r'a\'; TestArrayRawSchema_labels: ; TestArrayRawSchema_1: 'b'; TestArrayRawSchema_2: ]
+fn test_array_raw_schema_fn() {}
+
+fn test_attribute_schema_array_honors_raw_strings() {
+	mut seen := false
+	$for attr in test_array_raw_schema_fn.attributes {
+		$if attr is TestArrayRawSchema {
+			assert attr.labels.len == 2
+			assert attr.labels[0] == 'a\\'
+			assert attr.labels[1] == 'b'
+			seen = true
+		}
+	}
+	assert seen
+}
