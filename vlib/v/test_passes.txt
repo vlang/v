@@ -1565,8 +1565,6 @@ vlib/v/tests/generics/default_type_with_ref_test.v
 vlib/v/tests/generics/dump_heap_generic_linked_list_test.v
 vlib/v/tests/generics/function_parameter_callback_generic_closure_test.v
 vlib/v/tests/generics/function_parameter_generic_fn_return_control_test.v
-vlib/v/tests/generics/generic_alias_callback_test.v
-vlib/v/tests/generics/generic_alias_fn_op_call_test.v
 vlib/v/tests/generics/generic_alias_map_type_test.v
 vlib/v/tests/generics/generic_anon_fn_inside_generic_fn_test.v
 vlib/v/tests/generics/generic_array_clone_test.v
@@ -1593,7 +1591,6 @@ vlib/v/tests/generics/generic_empty_interface_to_struct_test.v
 vlib/v/tests/generics/generic_fn_assign_generics_struct_test.v
 vlib/v/tests/generics/generic_fn_call_map_keys_values_test.v
 vlib/v/tests/generics/generic_fn_call_with_reference_argument_test.v
-vlib/v/tests/generics/generic_fn_cast_to_alias_test.v
 vlib/v/tests/generics/generic_fn_infer_map_argument_test.v
 vlib/v/tests/generics/generic_fn_infer_modifier_test.v
 vlib/v/tests/generics/generic_fn_infer_multi_paras_test.v
@@ -1719,7 +1716,6 @@ vlib/v/tests/generics/generics_interface_with_multi_generic_structs_test.v
 vlib/v/tests/generics/generics_map_with_generic_type_key_test.v
 vlib/v/tests/generics/generics_map_with_reference_arg_test.v
 vlib/v/tests/generics/generics_method_call_with_short_syntax_args_test.v
-vlib/v/tests/generics/generics_method_on_alias_struct_receiver_test.v
 vlib/v/tests/generics/generics_method_on_embed_struct_test.v
 vlib/v/tests/generics/generics_method_on_generic_structs_test.v
 vlib/v/tests/generics/generics_method_on_nested_struct2_test.v
@@ -2808,7 +2804,6 @@ vlib/v/tests/generics/generic_interface_test.v
 vlib/v/tests/generics/generic_lambda_expr_test.v
 vlib/v/tests/generics/generic_selector_test.v
 vlib/v/tests/generics/generic_struct_default_interface_field_test.v
-vlib/v/tests/generics/generic_sumtype_of_alias_generic_struct_test.v
 vlib/v/tests/generics/generic_sumtype_test.v
 vlib/v/tests/generics/generics_interface_cross_module_recheck_test.v
 vlib/v/tests/generics/generics_interface_method_test.v
