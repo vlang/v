@@ -14,6 +14,10 @@ const record = 1
 struct Record {
 	values [4]u16
 }
+struct Pair {
+	head u8
+	text string
+}
 fn measure(buf [8]u8) {
 	println(sizeof(buf))
 	println(sizeof(buf[0]))
@@ -23,6 +27,12 @@ fn constant_sizes() {
 	println(sizeof(buf))
 	println(sizeof(buf[0]))
 }
+// These option and result types are used only by sizeof and still need C typedefs.
+fn wrapper_sizes() {
+	println(sizeof(?u64) > sizeof(u64))
+	println(sizeof(!string) > sizeof(string))
+	println(sizeof(![2]Pair) > sizeof([2]Pair))
+}
 fn main() {
 	buf := [8]u8{}
 	record := Record{}
@@ -31,6 +41,7 @@ fn main() {
 	println(sizeof(record.values))
 	measure(buf)
 	constant_sizes()
+	wrapper_sizes()
 }
 ')!
 	// Build an ordinary program so test-only constant lowering cannot hide its local bindings.
@@ -40,5 +51,6 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run_with_timeout(program, []string{}, 10_000)
 	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n') == '8\n1\n8\n8\n1\ntrue\n6\n2\n', run.output
+	assert run.output.replace('\r\n', '\n').split_into_lines() == ['8', '1', '8', '8', '1', 'true',
+		'6', '2', 'true', 'true', 'true'], run.output
 }
