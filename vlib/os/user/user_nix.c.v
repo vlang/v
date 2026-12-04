@@ -3,34 +3,48 @@ module user
 import os
 
 #include <pwd.h>
+#include <errno.h>
 
 struct C.passwd {
 	pw_name   &char
 	pw_passwd &char
-	pw_uid    int
-	pw_gid    int
+	pw_uid    u32
+	pw_gid    u32
 	pw_gecos  &char
 	pw_dir    &char
 	pw_shell  &char
 }
 
-fn C.getpwuid(int) &C.passwd
-fn C.getpwnam(&char) &C.passwd
+fn C.geteuid() u32
+fn C.getpwnam_r(&char, &C.passwd, &char, usize, &&C.passwd) int
+fn C.getpwuid_r(u32, &C.passwd, &char, usize, &&C.passwd) int
+
+const max_passwd_buf = 1048576
+const init_passwd_buf = 16384
 
 fn make_user(pw &C.passwd) User {
 	unsafe {
-		username := cstring_to_vstring(pw.pw_name)
-		mut name := cstring_to_vstring(pw.pw_gecos)
+		mut username := ''
+		if !isnil(pw.pw_name) {
+			username = cstring_to_vstring(pw.pw_name)
+		}
+		mut name := ''
+		if !isnil(pw.pw_gecos) {
+			name = cstring_to_vstring(pw.pw_gecos)
+		}
 		if name == '' {
 			name = username
 		}
-		mut home := cstring_to_vstring(pw.pw_dir)
+		mut home := ''
+		if !isnil(pw.pw_dir) {
+			home = cstring_to_vstring(pw.pw_dir)
+		}
 		if home == '' {
 			home = os.home_dir()
 		}
 		return User{
-			uid:      int(pw.pw_uid).str()
-			gid:      int(pw.pw_gid).str()
+			uid:      pw.pw_uid.str()
+			gid:      pw.pw_gid.str()
 			username: username
 			name:     name
 			home_dir: home
@@ -38,10 +52,59 @@ fn make_user(pw &C.passwd) User {
 	}
 }
 
+fn lookup_by_uid(uid u32) !User {
+	mut buflen := init_passwd_buf
+	for {
+		mut buf := []u8{len: buflen}
+		mut pwd := C.passwd{}
+		mut result := &C.passwd(unsafe { nil })
+		rc := C.getpwuid_r(uid, &pwd, unsafe { &char(buf.data) }, usize(buflen), &result)
+		if rc == 0 && !isnil(result) {
+			return make_user(&pwd)
+		}
+		if rc == C.ERANGE {
+			buflen *= 2
+			if buflen > max_passwd_buf {
+				return error('user: passwd buffer too large')
+			}
+			continue
+		}
+		return error('user: unknown uid ${uid}')
+	}
+}
+
+fn lookup_by_name(name string) !User {
+	if name.contains('\x00') {
+		return error('user: unknown user ${name}')
+	}
+	mut buflen := init_passwd_buf
+	for {
+		mut buf := []u8{len: buflen}
+		mut pwd := C.passwd{}
+		mut result := &C.passwd(unsafe { nil })
+		rc := C.getpwnam_r(name.str, &pwd, unsafe { &char(buf.data) }, usize(buflen), &result)
+		if rc == 0 && !isnil(result) {
+			return make_user(&pwd)
+		}
+		if rc == C.ERANGE {
+			buflen *= 2
+			if buflen > max_passwd_buf {
+				return error('user: passwd buffer too large')
+			}
+			continue
+		}
+		return error('user: unknown user ${name}')
+	}
+}
+
 pub fn current() !User {
-	uid := os.geteuid()
-	pw := C.getpwuid(uid)
-	if isnil(pw) {
+	uid := C.geteuid()
+	if u := lookup_by_uid(uid) {
+		return u
+	} else {
+		if !err.msg().contains('unknown uid') {
+			return err
+		}
 		mut username := os.getenv('USER')
 		if username == '' {
 			username = os.getenv('LOGNAME')
@@ -58,15 +121,10 @@ pub fn current() !User {
 			home_dir: home
 		}
 	}
-	return make_user(pw)
 }
 
 pub fn lookup(name string) !User {
-	pw := C.getpwnam(name.str)
-	if isnil(pw) {
-		return error('user: unknown user ${name}')
-	}
-	return make_user(pw)
+	return lookup_by_name(name)
 }
 
 pub fn lookup_id(uid string) !User {
@@ -75,19 +133,18 @@ pub fn lookup_id(uid string) !User {
 	}
 	// Strictly parse the decimal UID: uid.int() silently yields 0 for
 	// '', 'not-a-uid' or '0suffix', which would look up UID 0 instead.
-	mut n := i64(0)
+	// Linux uid_t is 32-bit unsigned, so accept the full 0..4294967295
+	// range instead of imposing a signed-int cutoff.
+	mut n := u64(0)
 	for c in uid.bytes() {
 		if c < `0` || c > `9` {
 			return error('user: invalid uid ${uid}')
 		}
-		n = n * 10 + i64(c) - 48
-		if n > 2147483647 {
+		d := u64(c - `0`)
+		if n > (u64(4294967295) - d) / 10 {
 			return error('user: invalid uid ${uid}')
 		}
+		n = n * 10 + d
 	}
-	pw := C.getpwuid(int(n))
-	if isnil(pw) {
-		return error('user: unknown uid ${uid}')
-	}
-	return make_user(pw)
+	return lookup_by_uid(u32(n))
 }
