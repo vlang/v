@@ -77,6 +77,7 @@ fn main() { println(accept(1)) }
 }
 
 fn test_fourth_constraints_reject_growing_sum_declarations() {
+	mut cases := map[string]string{}
 	for name, declaration in {
 		'array_growth':          'type Part[T] = T | bool\ntype Expanding[T] = T | Part[Expanding[[]T]]'
 		'mutual_growth':         'type Part[T] = T | bool\ntype Expanding[T] = T | Part[Other[[]T]]\ntype Other[T] = T | Part[Expanding[[]T]]'
@@ -84,14 +85,18 @@ fn test_fourth_constraints_reject_growing_sum_declarations() {
 		'identity_alias_growth': 'type Part[T] = T | bool\ntype Identity[T] = T\ntype Expanding[T] = T | Part[Expanding[Identity[T]]]'
 		'constant_alias_growth': 'type Part[T] = T | bool\ntype Drop[T] = int\ntype Expanding[T] = T | Part[Expanding[Drop[T]]]'
 	} {
-		result := fourth_constraint_program(name, 'module main
-${declaration}
+		cases[name] = '${declaration}
 fn accept[T Expanding[int]](value T) T { return value }
-fn main() { println(accept([]int{})) }
-', '')
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('constraint `Expanding[int]` cannot expand a recursive sum type'), result.output
-		assert !result.output.contains('it is not in its constraint'), result.output
+pub fn check() { println(accept([]int{})) }
+'
+	}
+	result := fourth_constraint_cases('growing_sums', cases, '')
+	assert result.exit_code != 0, result.output
+	assert !result.output.contains('it is not in its constraint'), result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+		&& it.contains('Expanding[int]` cannot expand a recursive sum type'))
+	for name in cases.keys() {
+		assert diagnostics.any(it.contains('case_${name}.v:')), '${name}: ${result.output}'
 	}
 }
 
@@ -161,13 +166,15 @@ fn test_fourth_constraints_reject_changing_recursive_value_layouts() {
 }
 
 fn test_fourth_constraints_ignore_growth_in_atomic_or_unused_arguments() {
+	mut cases := map[string]string{}
 	for name, declaration in {
 		'array':           'type Values[T] = int | []Values[[]T]'
 		'unused_argument': 'type Dormant[U] = bool | string\ntype Values[T] = T | Dormant[Values[[]T]]'
 	} {
-		result := fourth_constraint_program(name, 'module main\n${declaration}\nfn accept[T Values[int]](value T) T { return value }\nfn main() { println(accept(1)) }\n', '')
-		assert result.exit_code == 0, result.output
+		cases[name] = '${declaration}\nfn accept[T Values[int]](value T) T { return value }\npub fn check() { println(accept(1)) }'
 	}
+	result := fourth_constraint_cases('allowed_growth', cases, '')
+	assert result.exit_code == 0, result.output
 }
 
 fn test_fourth_constraints_parameter_dependencies_require_a_growing_cycle() {
@@ -192,12 +199,19 @@ fn main() { println(accept(1)) }
 }
 
 fn test_fourth_constraints_preserve_distinct_alias_members() {
-	positive := fourth_constraint_program('alias_member', 'module main
-type Integer = int
+	positive := fourth_constraint_cases('alias_members', {
+		'alias_member':           'type Integer = int
 type Part[T] = T | bool
 fn accept[T Part[Integer]](value T) T { return value }
-fn main() { println(accept(Integer(1))); println(accept(true)) }
-', '')
+pub fn check() { println(accept(Integer(1))); println(accept(true)) }
+'
+		'alias_and_plain_member': 'type Integer = int
+type Part[T] = T | bool
+type Values = Part[Integer] | Part[int]
+fn accept[T Values](value T) T { return value }
+pub fn check() { println(accept(Integer(1))); println(accept(1)); println(accept(true)) }
+'
+	}, '')
 	assert positive.exit_code == 0, positive.output
 	negative := fourth_constraint_program('alias_member_invalid', 'module main
 type Integer = int
@@ -207,32 +221,37 @@ fn main() { println(accept(1)) }
 ', '')
 	assert negative.exit_code != 0, negative.output
 	assert negative.output.contains('it is not in its constraint `Part[Integer]`'), negative.output
-	separate := fourth_constraint_program('alias_and_plain_member', 'module main
-type Integer = int
-type Part[T] = T | bool
-type Values = Part[Integer] | Part[int]
-fn accept[T Values](value T) T { return value }
-fn main() { println(accept(Integer(1))); println(accept(1)); println(accept(true)) }
-', '')
-	assert separate.exit_code == 0, separate.output
 }
 
 fn test_fourth_constraints_reject_value_cycles_in_imported_modules() {
-	for name, definition in {
+	definitions := {
 		'permutation': 'pub type Recursive[T, U] = T | Part[Recursive[U, T]]\npub fn accept[T Recursive[int, string]](value T) T { return value }'
 		'constant':    'pub type Recursive[T] = T | Part[Recursive[int]]\npub fn accept[T Recursive[string]](value T) T { return value }'
-	} {
-		result := fourth_constraint_program_with_module('imported_${name}', 'module main\nimport limits\nfn main() { println(limits.accept(1)); println(limits.accept("ok")) }\n', '', 'module limits\npub type Part[T] = T | bool\n${definition}\n')
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot be defined recursively'), result.output
-	}
-	growing := fourth_constraint_program_with_module('imported_growth', 'module main\nimport limits\nfn main() { println(limits.accept(1)) }\n', '', 'module limits
-pub type Part[T] = T | bool
-pub type Expanding[T] = T | Part[Expanding[[]T]]
+		'growth':      'pub type Expanding[T] = T | Part[Expanding[[]T]]
 pub fn accept[T Expanding[int]](value T) T { return value }
-')
-	assert growing.exit_code != 0, growing.output
-	assert growing.output.contains('constraint `Expanding[int]` cannot expand a recursive sum type'), growing.output
+'
+	}
+	mut files := map[string]string{}
+	mut calls := []string{cap: definitions.len}
+	for name, definition in definitions {
+		files[os.join_path(name, 'limits', 'limits_${name}.v')] = 'module limits\npub type Part[T] = T | bool\n${definition}\n'
+		second_call := if name == 'growth' { '' } else { '; println(limits.accept("ok"))' }
+		files['case_${name}.v'] = 'import ${name}.limits\nfn check_${name}() { println(limits.accept(1))${second_call} }\n'
+		calls << 'check_${name}()'
+	}
+	files['main.v'] = 'fn main() { ${calls.join('; ')} }\n'
+	result := fourth_constraint_files('imported_cycles', files, '')
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for name in definitions.keys() {
+		message := if name == 'growth' {
+			'Expanding[int]` cannot expand a recursive sum type'
+		} else {
+			'cannot be defined recursively'
+		}
+		assert diagnostics.any((it.contains('limits_${name}.v:') || it.contains('case_${name}.v:'))
+			&& it.contains(message)), '${name}: ${result.output}'
+	}
 }
 
 fn test_recursive_sum_diagnostic_locates_imported_generic_field() {
