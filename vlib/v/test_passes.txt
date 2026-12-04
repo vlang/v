@@ -1623,8 +1623,6 @@ vlib/v/tests/fns/go_call_generic_fn_test.v
 vlib/v/tests/fns/go_call_interface_method_test.v
 vlib/v/tests/fns/go_handle_for_functions_returning_array_test.v
 vlib/v/tests/fns/go_wait_1_test.v
-vlib/v/tests/fns/go_wait_2_test.v
-vlib/v/tests/fns/go_wait_3_test.v
 vlib/v/tests/fns/go_wait_option_test.v
 vlib/v/tests/fns/go_wait_with_fn_of_interface_parameter_test.v
 vlib/v/tests/fns/iface_method_fixed_arr_test.v
