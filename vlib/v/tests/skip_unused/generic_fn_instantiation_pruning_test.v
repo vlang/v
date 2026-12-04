@@ -191,8 +191,8 @@ fn test_skip_unused_does_not_emit_impl_methods_for_interface_extensions() {
 }
 
 fn test_skip_unused_keeps_json2_embedded_struct_decode_helpers() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_26928')
-	os.mkdir_all(tmp_dir) or { panic(err) }
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_26928_${os.getpid()}')
+	os.mkdir_all(tmp_dir)!
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
@@ -213,27 +213,25 @@ fn test_skip_unused_keeps_json2_embedded_struct_decode_helpers() {
 		'}',
 		'',
 		'fn main() {',
-		'\t_ := json2.decode[Req](\'{"name":"x"}\') or { panic(err) }',
+		'\tmissing := json2.decode[Req](\'{"name":"x"}\') or { panic(err) }',
+		'\tassert missing.name == "x"',
+		'\tassert missing.created_at == none',
+		'\tr := json2.decode[Req](\'{"name":"x","created_at":"2024-01-02T03:04:05.000Z"}\') or { panic(err) }',
+		"\tcreated := r.created_at or { panic('created_at was not decoded') }",
+		"\tprintln('\${r.name} \${created.year}')",
 		'}',
 	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	res := os.exec([vexe, '-w', '-o', '-', source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-	assert res.output.contains('json2__decode_struct_key_T_'), res.output
-	assert res.output.contains('json2__check_required_struct_fields_T_'), res.output
-	// The `?time.Time` payload of the embedded `Meta` is only reachable through
-	// comptime `$for field` codegen, so skip-unused used to prune it. Which helper
-	// carries that payload is a backend detail; decoding the value is not.
-	binary_path := os.join_path(tmp_dir, 'issue_26928')
-	os.write_file(source_path, source.replace('_ := json2.decode[Req](\'{"name":"x"}\') or { panic(err) }',
-		'r := json2.decode[Req](\'{"name":"x","created_at":"2024-01-02T03:04:05.000Z"}\') or { panic(err) }\n\tcreated := r.created_at or { panic(\'created_at was not decoded\') }\n\tprintln(\'\${r.name} \${created.year}\')')) or {
-		panic(err)
-	}
-	build :=
-		os.exec([vexe, '-w', '-o', binary_path, source_path])
+	os.write_file(source_path, source)!
+	binary_path := os.join_path(tmp_dir, 'issue_26928' + $if windows { '.exe' } $else { '' })
+	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary_path, source_path],
+		os.getwd(), {
+			'VTMP': tmp_dir
+		})
 	assert build.exit_code == 0, build.output
+	generated := read_retained_c(tmp_dir)!
+	assert generated.contains('json2__decode_struct_key_T_')
+	assert generated.contains('json2__check_required_struct_fields_T_')
+	// The embedded optional payload's decoder is reached through comptime `$for field`.
 	run := os.exec([binary_path])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'x 2024', run.output
