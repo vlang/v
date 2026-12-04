@@ -1,0 +1,101 @@
+name: Diagnose Windows module-cache staging paths
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows_modulecache_path_replay.yml
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, msvc]
+    env:
+      VJOBS: '4'
+      VTEST_FAIL_FAST: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 97edfa8663d60208e6da66722986246165559868
+          persist-credentials: false
+      - name: Prepare failing revision and toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git rev-parse HEAD
+          if ((git rev-parse HEAD) -ne '97edfa8663d60208e6da66722986246165559868') { throw 'Wrong revision' }
+          if ((git hash-object vlib/v/modulecache/modulecache_test.v) -ne '8cb5d999e529217dfa59e4549ad4e4863f858dbc') { throw 'Wrong fixture' }
+          .\.github\workflows\setup_windows_tool_cache.ps1
+          .\makev.bat -tcc
+          if ($LASTEXITCODE -ne 0) { throw "Bootstrap failed: $LASTEXITCODE" }
+      - if: matrix.cc == 'msvc'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+          version: 'true'
+      - name: Replay identical ownership cache test at controlled path lengths
+        shell: pwsh
+        env:
+          REPLAY_CC: ${{ matrix.cc }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $out = Join-Path $env:RUNNER_TEMP 'modulecache-path-replay'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $exe = (Resolve-Path .\v.exe).Path
+          $fixture = 'vlib/v/modulecache/modulecache_test.v'
+          $env:VFLAGS = "-cc $env:REPLAY_CC"
+          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction Continue | Out-String | Tee-Object -FilePath (Join-Path $out 'registry.txt')
+          Get-Command gcc,cc,cl -ErrorAction SilentlyContinue | Format-List Name,Source | Out-String | Tee-Object -FilePath (Join-Path $out 'tools.txt')
+          & $exe version
+          $drive = [IO.Path]::GetPathRoot($env:RUNNER_TEMP)
+          $base = Join-Path $drive ("vpath-" + [Guid]::NewGuid().ToString('N').Substring(0,8))
+          New-Item -ItemType Directory $base | Out-Null
+          $results = @()
+          # Both original failing session prefixes were exactly 55 characters.
+          # Keep every original test assertion and nested compiler/cache option.
+          # V's VTMP, not TMP/TEMP, is the controlled independent variable.
+          foreach ($length in @(30,55,75)) {
+            $root = Join-Path $base ('s' * ($length - $base.Length - 1))
+            if ($root.Length -ne $length) { throw "Unexpected root length: $root" }
+            New-Item -ItemType Directory $root | Out-Null
+            $env:VTMP = $root
+            $stdout = Join-Path $out "$length.stdout.txt"
+            $stderr = Join-Path $out "$length.stderr.txt"
+            Write-Host "START cc=$env:REPLAY_CC VTMP=$root length=$length"
+            $argsForV = @('-cc', $env:REPLAY_CC, '-stats', '-run-only',
+              'test_ownership_dispatch_refreshes_the_primary_isolated_cache', $fixture)
+            $p = Start-Process -FilePath $exe -ArgumentList $argsForV -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $status = -1
+            if ($p.WaitForExit(1200000)) {
+              $p.Refresh()
+              $status = $p.ExitCode
+            } else {
+              taskkill.exe /PID $p.Id /T /F
+              Write-Host 'DIAGNOSTIC DEADLINE: 20 minutes, not a GitHub job timeout'
+            }
+            $log = (Get-Content $stdout,$stderr -Raw) -join [Environment]::NewLine
+            Write-Host $log
+            $paths = @([regex]::Matches($log, '(?i)[A-Z]:\\[^\r\n"]*?(?:\.stamp\.tmp\.\d+\.\d+\.\d+|\.tmp\.\d+\.\d+\.\d+\\[^:\r\n"]+\.c)') | ForEach-Object {
+              [ordered]@{path=$_.Value; length=$_.Value.Length}
+            })
+            $results += [ordered]@{cc=$env:REPLAY_CC; root=$root; length=$length; exit=$status; paths=$paths}
+            $results | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $out 'results.json')
+            Write-Host "END cc=$env:REPLAY_CC length=$length exit=$status"
+          }
+          # A successful short-root control is necessary but does not prove the
+          # longer-root failure was caused by MAX_PATH. Retain all failing runs
+          # and never interpret a successful diagnostic job as a production fix.
+          if (@($results | Where-Object { $_.exit -ne 0 }).Count -ne 0) {
+            throw 'At least one unchanged original test failed; inspect results and logs'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: modulecache-path-${{ matrix.cc }}
+          path: ${{ runner.temp }}/modulecache-path-replay
