@@ -484,8 +484,9 @@ ancestor, even while the rest of that portability run is pending. The path check
 the selector queries GitHub again. It checks the run metadata and the required job results in
 parallel. If the newest candidate fails validation, it checks up to three older runs at a time
 and considers the results in their original order. The selector stops retrying or fetching job
-pages for runs it rejects. If GitHub reports that a candidate's run or jobs cannot be found, the
-selector continues to older candidates. Once it verifies a baseline, older lookups stop as well.
+pages when either the metadata or the job results rule out a candidate. If GitHub reports that a
+candidate's run or jobs cannot be found, the selector continues to older candidates. Once it
+verifies a baseline, older lookups stop as well.
 API requests have a five-second connection and read timeout. The selector checks out 128 commits
 and fetches up to 1,001 if a passing candidate or its comparison needs older history. It runs the
 suite when no tested range can be verified within 45 seconds or the range exceeds 1,000 commits.

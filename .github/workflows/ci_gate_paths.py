@@ -10,7 +10,7 @@ compiler suite uses its own successful ancestor even if portability is pending.
 No external Python packages are required.
 """
 import argparse
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 from functools import cache
 from itertools import islice
 import json
@@ -406,6 +406,10 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, e
                     shards = pool.submit(msan_shards_passed, api, candidate_id, sha, cancel=cancel)
                     lookups.append((candidate_id, sha, known_ancestor, details, shards, cancel))
                 for candidate_id, sha, known_ancestor, details, shards, cancel in lookups:
+                    completed, _ = wait((details, shards), return_when=FIRST_COMPLETED)
+                    if shards in completed and shards.exception() is None and not shards.result():
+                        cancel.set()
+                        continue
                     run = details.result()
                     if run is None or not (
                             run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"

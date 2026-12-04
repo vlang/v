@@ -735,6 +735,42 @@ exit "$SELECTOR_STATUS"
             self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda *_: True, artifacts),
                              f"{9:040x}")
 
+    def test_memory_sanitizer_stops_reading_metadata_for_failed_jobs(self):
+        artifacts = [
+            {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+             "workflow_run": {"id": number, "head_branch": "master", "head_sha": f"{number:040x}"}}
+            for number in (10, 9)
+        ]
+        slow_metadata_started = Event()
+        slow_metadata_cancelled = Event()
+        repository = {"full_name": "vlang/v"}
+
+        def get(path, *, cancel=None, missing_ok=False):
+            _, _, number, *suffix = path.split("/")
+            number = int(number)
+            sha = f"{number:040x}"
+            if suffix:
+                jobs = self.successful_msan_jobs(sha)
+                if number == 10:
+                    self.assertTrue(slow_metadata_started.wait(2))
+                    jobs[0]["conclusion"] = "failure"
+                return {"jobs": jobs}
+            if number == 10:
+                slow_metadata_started.set()
+                self.assertTrue(cancel.wait(2))
+                slow_metadata_cancelled.set()
+                raise CancelledError()
+            self.assertTrue(slow_metadata_cancelled.wait(2))
+            return {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+                    "head_branch": "master", "head_sha": sha,
+                    "repository": repository, "head_repository": repository}
+
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        with patch.object(api, "get", side_effect=get):
+            self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda *_: True, artifacts),
+                             f"{9:040x}")
+        self.assertTrue(slow_metadata_cancelled.is_set())
+
     def test_memory_sanitizer_looks_past_missing_runs_or_jobs(self):
         repository = {"full_name": "vlang/v"}
         artifacts = [
