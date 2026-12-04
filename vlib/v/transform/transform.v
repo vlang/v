@@ -20424,6 +20424,174 @@ fn (mut t Transformer) make_optional_none_with_err(optional_type_id u32, err_exp
 	})
 }
 
+// expr_is_owned_temporary reports whether a value belongs to no variable, so the code
+// that uses it up must drop it. A call result can hold storage of a variable argument,
+// as `t.columns()` does when it returns the field `t.cols`. That storage still belongs to
+// the variable, so the result is not an owned temporary.
+fn (mut t Transformer) expr_is_owned_temporary(id flat.NodeId) bool {
+	return !t.expr_can_take_address(id) && !t.call_result_borrows_variable(id)
+}
+
+// call_result_borrows_variable reports whether the ownership return analysis found that a
+// call result can hold storage of a variable argument. A local that the caller declared in
+// this statement list and does not mention again gives its storage to the result. Nothing
+// drops that local, so the result must drop the storage.
+fn (mut t Transformer) call_result_borrows_variable(id flat.NodeId) bool {
+	if isnil(t.tc) {
+		return false
+	}
+	call_id := t.unwrap_parens(id)
+	if int(call_id) < 0 || int(call_id) >= t.a.nodes.len || t.a.nodes[int(call_id)].kind != .call {
+		return false
+	}
+	// Resolving a call can report errors for a receiver that is itself a call, as in
+	// `c.text().bytes()`. Only a variable can own the storage, so look for one first.
+	if !t.call_has_variable_operand(call_id) {
+		return false
+	}
+	for arg_id in t.tc.ownership_call_result_source_args(call_id) {
+		name := t.storage_root_ident(arg_id) or { continue }
+		if !t.local_is_given_to_call(name, call_id) {
+			return true
+		}
+	}
+	return false
+}
+
+// call_has_variable_operand reports whether the receiver or an argument of a call is
+// storage of a variable.
+fn (t &Transformer) call_has_variable_operand(call_id flat.NodeId) bool {
+	node := t.a.nodes[int(call_id)]
+	if node.children_count == 0 {
+		return false
+	}
+	fn_node := t.a.child_node(&node, 0)
+	if fn_node.kind == .selector && fn_node.children_count > 0 {
+		if _ := t.storage_root_ident(t.a.child(fn_node, 0)) {
+			return true
+		}
+	}
+	for i in 1 .. node.children_count {
+		mut arg_id := t.a.child(&node, i)
+		arg := t.a.nodes[int(arg_id)]
+		if arg.kind == .field_init && arg.children_count > 0 {
+			arg_id = t.a.child(&arg, 0)
+		}
+		if _ := t.storage_root_ident(arg_id) {
+			return true
+		}
+	}
+	return false
+}
+
+// storage_root_ident returns the variable that holds the storage of a field, element or
+// dereference expression.
+fn (t &Transformer) storage_root_ident(id flat.NodeId) ?string {
+	mut current := t.unwrap_parens(id)
+	for int(current) >= 0 && int(current) < t.a.nodes.len {
+		node := t.a.nodes[int(current)]
+		match node.kind {
+			.ident {
+				return if node.value.len > 0 { node.value } else { none }
+			}
+			.selector {
+				if node.children_count == 0 {
+					return none
+				}
+			}
+			.index {
+				if node.children_count == 0 || node.value_text() == 'range' {
+					return none
+				}
+			}
+			.prefix {
+				if node.children_count == 0 || node.op !in [.mul, .amp] {
+					return none
+				}
+			}
+			else {
+				return none
+			}
+		}
+		current = t.unwrap_parens(t.a.child(&node, 0))
+	}
+	return none
+}
+
+// local_is_given_to_call reports whether the call is the last use of a local that an
+// earlier statement in the current statement list declares. No later statement, no other
+// part of the statement with the call, and no deferred statement may mention the local.
+fn (t &Transformer) local_is_given_to_call(name string, call_id flat.NodeId) bool {
+	ids := t.cur_stmt_list
+	mut call_stmt := -1
+	for i, stmt_id in ids {
+		if t.node_contains(stmt_id, call_id) {
+			call_stmt = i
+			break
+		}
+	}
+	if call_stmt < 0 {
+		return false
+	}
+	mut declared := false
+	for i in 0 .. call_stmt {
+		stmt := t.a.nodes[int(ids[i])]
+		if stmt.kind == .defer_stmt && t.node_mentions_ident(ids[i], name, flat.empty_node) {
+			return false
+		}
+		if stmt.kind == .decl_assign {
+			for lhs_id in t.multi_assign_lhs_ids(stmt) {
+				if t.node_is_local_ident(lhs_id, name) {
+					declared = true
+				}
+			}
+		}
+	}
+	if !declared || t.node_mentions_ident(ids[call_stmt], name, call_id) {
+		return false
+	}
+	for i in call_stmt + 1 .. ids.len {
+		if t.node_mentions_ident(ids[i], name, flat.empty_node) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (t &Transformer) node_contains(id flat.NodeId, target flat.NodeId) bool {
+	if id == target {
+		return true
+	}
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	for i in 0 .. node.children_count {
+		if t.node_contains(t.a.child(&node, i), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// node_mentions_ident reports whether an ident with the name occurs in the subtree,
+// outside the subtree of `skip`.
+fn (t &Transformer) node_mentions_ident(id flat.NodeId, name string, skip flat.NodeId) bool {
+	if id == skip || int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind == .ident && node.value == name {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if t.node_mentions_ident(t.a.child(&node, i), name, skip) {
+			return true
+		}
+	}
+	return false
+}
+
 // expr_can_take_address supports expr can take address handling for Transformer.
 fn (t &Transformer) expr_can_take_address(id flat.NodeId) bool {
 	if int(id) < 0 {
