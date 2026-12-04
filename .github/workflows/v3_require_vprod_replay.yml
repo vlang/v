@@ -1,0 +1,96 @@
+name: V3 require-vprod fixture replay (diagnostic)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/v3_require_vprod_replay.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: 97edfa8663d60208e6da66722986246165559868
+            baseline: true
+          - revision: 15bb1463dc27034842eb4f96140e2211e1879743
+            baseline: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Replay original and corrected require-vprod fixture
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ matrix.revision }}
+          OLD_FIXTURE: ${{ matrix.baseline }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          unset VFLAGS VEXE
+          fixture=vlib/v/compiler_tests/driver_cli_test.v
+          fixed_blob=cbd84f946bda4c7c564ba4529f0786acaea4e8b2
+          old_blob=49f98794a90b85cc7061a0d99f5d584afe3a6ff4
+          out="$RUNNER_TEMP/require-vprod-replay"
+          mkdir -p "$out" "$out/project/src"
+          export V3_TEST_UNIT_V3_SRC="$PWD/vlib/v/v.v"
+          ./v version
+          # Use the original CI recipe for its optimized shared driver.
+          sh .github/workflows/build_test_compilers.sh "$out" replay
+          ./v -gc none -path "$PWD/vlib" -cc clang -o "$out/plain" vlib/v/v.v
+          sha256sum "$out/plain" "$out/replay-shared-v3"
+          printf 'Module { require_vprod: true }\n' > "$out/project/v.mod"
+          printf 'fn main() {}\n' > "$out/project/src/main.v"
+          "$out/replay-shared-v3" -check "$out/project/src/main.v"
+          set +e
+          "$out/plain" -check "$out/project/src/main.v" > "$out/plain-negative.log" 2>&1
+          plain_status=$?
+          set -e
+          cat "$out/plain-negative.log"
+          test "$plain_status" -ne 0
+          grep -F 'require_vprod requires a V compiler built with -prod' "$out/plain-negative.log"
+          export V3_TEST_UNIT_SHARED_V3="$out/replay-shared-v3"
+          export V3_TEST_UNIT_SHARED_V3_OWNERSHIP="$out/replay-shared-v3-ownership"
+          export V3_TEST_PROD_COMPILER=1
+          export VTMP="$out/vtmp"
+          mkdir -p "$VTMP"
+          args=(-gc none -path "$PWD/vlib" -enable-globals -stats -run-only test_driver_enforces_require_vprod_for_the_input_project "$fixture")
+          if [ "$OLD_FIXTURE" = true ]; then
+            test "$(git hash-object "$fixture")" = "$old_blob"
+            set +e
+            ./v "${args[@]}" > "$out/old-fixture.log" 2>&1
+            status=$?
+            set -e
+            cat "$out/old-fixture.log"
+            test "$status" -ne 0
+            grep -F 'assert result.exit_code != 0' "$out/old-fixture.log"
+            grep -F 'test_driver_enforces_require_vprod_for_the_input_project' "$out/old-fixture.log"
+            git fetch --no-tags --depth=1 origin 43c83f6833a7be9d138c4bd6af1258ca6134242e
+            trap 'git restore -- "$fixture"' EXIT
+            git show '43c83f6833a7be9d138c4bd6af1258ca6134242e:'"$fixture" > "$fixture"
+          fi
+          test "$(git hash-object "$fixture")" = "$fixed_blob"
+          ./v "${args[@]}" 2>&1 | tee "$out/fixed-prod.log"
+          export V3_TEST_UNIT_SHARED_V3="$out/plain"
+          export V3_TEST_PROD_COMPILER=0
+          ./v "${args[@]}" 2>&1 | tee "$out/fixed-plain.log"
+          # The complete current fixture exercises the other CLI assertions too.
+          export V3_TEST_UNIT_SHARED_V3="$out/replay-shared-v3"
+          export V3_TEST_PROD_COMPILER=1
+          ./v -gc none -path "$PWD/vlib" -enable-globals -stats "$fixture" 2>&1 | tee "$out/full-fixture.log"
+          if [ "$OLD_FIXTURE" = true ]; then
+            git restore -- "$fixture"
+            test "$(git hash-object "$fixture")" = "$old_blob"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: require-vprod-${{ matrix.revision }}
+          path: ${{ runner.temp }}/require-vprod-replay/*.log
