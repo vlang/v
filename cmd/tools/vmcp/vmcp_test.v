@@ -2419,3 +2419,63 @@ fn test_affected_includes_same_module_tests_of_transitively_reached_modules() {
 	assert answer.contains('consumer/consumer_test.v'), answer
 	assert answer.contains('"count": 1') || answer.contains('"count":\t1'), answer
 }
+
+// git_affected_root creates an isolated git checkout for worktree-default
+// `v_affected` tests. Each caller uses its own directory so parallel cases
+// cannot share state.
+fn git_affected_root(name string) string {
+	root := os.join_path(os.vtmp_dir(), 'v_vmcp_affected_${name}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'v.mod'), sample_manifest)!
+	assert os.exec(['git', '-C', root, 'init']).exit_code == 0
+	os.exec(['git', '-C', root, 'config', 'user.email', 'test@example.com'])
+	os.exec(['git', '-C', root, 'config', 'user.name', 'Test'])
+	return os.real_path(root)
+}
+
+fn git_commit_all(root string) {
+	assert os.exec(['git', '-C', root, 'add', '-A']).exit_code == 0
+	commit := os.exec(['git', '-C', root, 'commit', '-m', 'fixture'])
+	assert commit.exit_code == 0, commit.output
+}
+
+fn test_affected_keeps_deleted_sources_in_the_seeds() {
+	root := git_affected_root('deleted')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'library.v'), 'module main\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'library_test.v'), 'module main\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	git_commit_all(root)
+	os.rm(os.join_path(root, 'library.v'))!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// The remaining test depends on the removed function and must run, even
+	// though its worktree file is gone.
+	assert answer.contains('library_test.v'), answer
+	assert answer.contains('library.v'), answer
+}
+
+fn test_affected_expands_new_untracked_directories() {
+	root := git_affected_root('untracked')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() {}\n')!
+	git_commit_all(root)
+	os.mkdir_all(os.join_path(root, 'fresh'))!
+	os.write_file(os.join_path(root, 'fresh', 'fresh.v'), 'module fresh\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'fresh', 'fresh_test.v'), 'module fresh\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// `git status --porcelain` collapses `fresh/` to one directory entry;
+	// the tool must still report the files inside it.
+	assert answer.contains('fresh/fresh_test.v') || answer.contains('fresh_test.v'), answer
+}
+
+fn test_changed_path_from_status_unquotes_quoted_paths() {
+	assert changed_path_from_status('?? "fresh file.v"') == 'fresh file.v'
+	assert changed_path_from_status(' M "a\\"b.v"') == 'a"b.v'
+	assert changed_path_from_status('R  old.v -> "new file.v"') == 'new file.v'
+}
