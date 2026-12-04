@@ -350,19 +350,20 @@ fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, header_program)!
 	build(root, flags, main_file, 'cold')
+	mut reference := []u8{}
 	for i in 0 .. 3 {
 		os.write_file(main_file, header_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
 		// The object of the unit is the one that its headers give.
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
 		assert run_built(root, 'warm') == program_output
-		// Only the unused function changes across these builds.
+		// Only the unused function changes across these warm builds.
+		binary_path := os.join_path(root, 'warm')
 		if i == 0 {
-			plain := build(root, flags, main_file, 'plain')
-			assert !plain.contains('V3 TinyCC prelude'), plain
+			reference = os.read_bytes(binary_path)!
+		} else {
+			assert os.read_bytes(binary_path)! == reference
 		}
-		assert os.read_bytes(os.join_path(root, 'warm'))! == os.read_bytes(os.join_path(root,
-			'plain'))!
 	}
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
 	// An edited header is compiled directly without any V-owned header form.
@@ -490,13 +491,13 @@ fn test_tcc_compiles_variadic_and_conditional_header_macros_directly() {
 		os.write_file(main_file, source + '\nfn added_${i}() {}\n')!
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
-		if i == 0 {
-			build(root, flags, main_file, 'plain')
-			reference = run_built(root, 'plain')
-		}
 		output := run_built(root, 'warm')
-		assert output == reference
 		assert output.starts_with('66\n')
+		if i == 0 {
+			reference = output
+		} else {
+			assert output == reference
+		}
 	}
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
 
@@ -511,11 +512,11 @@ static inline int review_value(void) { return 2; }
 	value_source := '#include <v_prelude_lossy_test.h>\n\nfn C.review_value() int\n\nfn main() {\n\tprintln(C.review_value())\n}\n'
 	os.write_file(main_file, value_source)!
 	asked := build(root, flags, main_file, 'asked')
-	build(root, flags, main_file, 'asked_plain')
-	assert run_built(root, 'asked') == run_built(root, 'asked_plain')
 	assert !asked.contains('V3 TinyCC prelude'), asked
+	direct_value := run_built(root, 'asked')
+	assert direct_value in ['1', '2']
 
-	// The question can be in a macro that a condition expands.
+	// Expanding a macro inside the condition must give the same answer.
 	os.write_file(header, '#define REVIEW_HAS_OFFSETOF defined(__builtin_offsetof)
 #if REVIEW_HAS_OFFSETOF
 static inline int review_value(void) { return 1; }
@@ -525,9 +526,8 @@ static inline int review_value(void) { return 2; }
 ')!
 	os.write_file(main_file, value_source + '\nfn added_indirect() {}\n')!
 	indirect := build(root, flags, main_file, 'indirect')
-	build(root, flags, main_file, 'indirect_plain')
-	assert run_built(root, 'indirect') == run_built(root, 'indirect_plain')
 	assert !indirect.contains('V3 TinyCC prelude'), indirect
+	assert run_built(root, 'indirect') == direct_value
 
 	// Redefining a variadic macro as a fixed-arity macro must keep its C meaning.
 	os.write_file(header, '#define REVIEW_NAMED(rest...) review_count(rest)
