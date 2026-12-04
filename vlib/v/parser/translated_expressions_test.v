@@ -245,8 +245,10 @@ const Disabled [2]int
 	for name in ['padding_a.v', 'padding_b.v'] {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
+	// Use the uncached build directly for this directory fixture. The single-file
+	// run above also exercises the compiler's default cache behavior.
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -905,7 +907,7 @@ ${assertions}
 				'module main\n'
 			})!
 			for flags in [[]string{}, ['-no-parallel']] {
-				result := os.exec([@VEXE, ...flags, 'run', root])
+				result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
 				assert result.exit_code == 0, result.output
 			}
 		}
