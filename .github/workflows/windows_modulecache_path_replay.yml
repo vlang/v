@@ -1,8 +1,11 @@
-name: Diagnose Windows module-cache staging paths
+name: Verify Windows module-cache staging paths
 on:
   pull_request:
     paths:
       - .github/workflows/windows_modulecache_path_replay.yml
+      - vlib/v/driver/driver.v
+      - vlib/v/modulecache/**
+      - vlib/v/tempname/**
 permissions:
   contents: read
 jobs:
@@ -13,21 +16,23 @@ jobs:
       fail-fast: false
       matrix:
         cc: [gcc, msvc]
+        role: [baseline, candidate]
     env:
       VJOBS: '4'
       VTEST_FAIL_FAST: '1'
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 97edfa8663d60208e6da66722986246165559868
+          ref: ${{ matrix.role == 'baseline' && '97edfa8663d60208e6da66722986246165559868' || github.sha }}
           persist-credentials: false
       - name: Prepare failing revision and toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           git rev-parse HEAD
-          if ((git rev-parse HEAD) -ne '97edfa8663d60208e6da66722986246165559868') { throw 'Wrong revision' }
-          if ((git hash-object vlib/v/modulecache/modulecache_test.v) -ne '8cb5d999e529217dfa59e4549ad4e4863f858dbc') { throw 'Wrong fixture' }
+          if ('${{ matrix.role }}' -eq 'baseline' -and (git rev-parse HEAD) -ne '97edfa8663d60208e6da66722986246165559868') { throw 'Wrong baseline' }
+          if ('${{ matrix.role }}' -eq 'candidate' -and (git rev-parse HEAD) -ne '${{ github.sha }}') { throw 'Wrong candidate' }
+          if ('${{ matrix.role }}' -eq 'baseline' -and (git hash-object vlib/v/modulecache/modulecache_test.v) -ne '8cb5d999e529217dfa59e4549ad4e4863f858dbc') { throw 'Wrong baseline fixture' }
           .\.github\workflows\setup_windows_tool_cache.ps1
           .\makev.bat -tcc
           if ($LASTEXITCODE -ne 0) { throw "Bootstrap failed: $LASTEXITCODE" }
@@ -38,10 +43,21 @@ jobs:
           use-prebuilt: 'false'
           symlink: 'false'
           version: 'true'
+      - name: Candidate format and focused native regressions
+        if: matrix.role == 'candidate'
+        shell: pwsh
+        run: |
+          .\v.exe fmt -verify vlib/v/driver/driver.v vlib/v/modulecache/modulecache.v vlib/v/modulecache/modulecache_test.v vlib/v/tempname/tempname.v vlib/v/tempname/tempname_test.v
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting failed' }
+          .\v.exe -cc ${{ matrix.cc }} -stats vlib/v/tempname/tempname_test.v
+          if ($LASTEXITCODE -ne 0) { throw 'Token regression failed' }
+          .\v.exe -cc ${{ matrix.cc }} -stats -run-only test_write_atomic_with_long_stamp_name vlib/v/modulecache/modulecache_test.v
+          if ($LASTEXITCODE -ne 0) { throw 'Stamp regression failed' }
       - name: Replay identical ownership cache test at controlled path lengths
         shell: pwsh
         env:
           REPLAY_CC: ${{ matrix.cc }}
+          REPLAY_ROLE: ${{ matrix.role }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -84,18 +100,19 @@ jobs:
             $paths = @([regex]::Matches($log, '(?i)[A-Z]:\\[^\r\n"]*?(?:\.stamp\.tmp\.\d+\.\d+\.\d+|\.tmp\.\d+\.\d+\.\d+\\[^:\r\n"]+\.c)') | ForEach-Object {
               [ordered]@{path=$_.Value; length=$_.Value.Length}
             })
-            $results += [ordered]@{cc=$env:REPLAY_CC; root=$root; length=$length; exit=$status; paths=$paths}
+            $results += [ordered]@{cc=$env:REPLAY_CC; root=$root; length=$length; exit=$status; paths=$paths; matched_original=($log.Contains('assert cold.exit_code == 0') -and ($log.Contains('failed to open file') -or $log.Contains('No such file or directory')))}
             $results | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $out 'results.json')
             Write-Host "END cc=$env:REPLAY_CC length=$length exit=$status"
           }
-          # A successful short-root control is necessary but does not prove the
-          # longer-root failure was caused by MAX_PATH. Retain all failing runs
-          # and never interpret a successful diagnostic job as a production fix.
-          if (@($results | Where-Object { $_.exit -ne 0 }).Count -ne 0) {
-            throw 'At least one unchanged original test failed; inspect results and logs'
+          if ($env:REPLAY_ROLE -eq 'baseline') {
+            if ($results[0].exit -ne 0 -or @($results | Where-Object { $_.length -in @(55,75) -and $_.exit -eq 1 -and $_.matched_original }).Count -ne 2) {
+              throw 'Baseline did not reproduce the exact long-root failure with a passing short control'
+            }
+          } elseif (@($results | Where-Object { $_.exit -ne 0 }).Count -ne 0) {
+            throw 'At least one unchanged original test failed on candidate'
           }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: modulecache-path-${{ matrix.cc }}
+          name: modulecache-path-${{ matrix.role }}-${{ matrix.cc }}
           path: ${{ runner.temp }}/modulecache-path-replay

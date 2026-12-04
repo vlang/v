@@ -447,11 +447,12 @@ fn test_generic_recursive_self_method_call_should_compile() {
 	assert os.exists(expected_output_path)
 }
 
-fn test_sync_waitgroup_should_check_for_windows() {
-	source_path := os.join_path(os.vtmp_dir(), 'sync_waitgroup_issue_14468_${os.getpid()}.v')
+fn test_sync_waitgroup_and_readline_should_check_for_windows() {
+	source_path := os.join_path(os.vtmp_dir(), 'windows_waitgroup_readline_${os.getpid()}.v')
 	source := [
 		'module main',
 		'',
+		'import readline',
 		'import sync',
 		'',
 		'fn main() {',
@@ -459,6 +460,13 @@ fn test_sync_waitgroup_should_check_for_windows() {
 		'\twg.add(1)',
 		'\twg.done()',
 		'\twg.wait()',
+		'',
+		'\tmut r := readline.Readline{}',
+		'\tr.enable_raw_mode()',
+		'\tr.disable_raw_mode()',
+		'\tr.enable_raw_mode_nosig()',
+		'\tprintln(r.read_char()!)',
+		'\tr.disable_raw_mode()',
 		'}',
 	].join_lines()
 	write_file(source_path, source)
@@ -515,27 +523,4 @@ fn main() {
 		result := cmdexec.run_in_merged_with_env(@VEXE, ['run', source], root, environment)
 		assert result.exit_code == 0, result.output
 	}
-}
-
-fn test_readline_raw_mode_methods_should_check_for_windows() {
-	source_path := os.join_path(os.vtmp_dir(), 'readline_raw_mode_issue_24686_${os.getpid()}.v')
-	source := [
-		'module main',
-		'',
-		'import readline',
-		'',
-		'fn main() {',
-		'\tmut r := readline.Readline{}',
-		'\tr.enable_raw_mode()',
-		'\tr.disable_raw_mode()',
-		'\tr.enable_raw_mode_nosig()',
-		'\tprintln(r.read_char()!)',
-		'\tr.disable_raw_mode()',
-		'}',
-	].join_lines()
-	write_file(source_path, source)
-	defer {
-		os.rm(source_path) or {}
-	}
-	_ = vrun_ok('-os windows -check', source_path)
 }

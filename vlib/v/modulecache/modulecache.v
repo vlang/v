@@ -2468,7 +2468,14 @@ fn write_atomic(path string, content string) ! {
 	// The temporary name must be unique per writer, not just per process: a
 	// persistent worker pool can publish the same cache path from several
 	// threads at once, and `${path}.tmp.${pid}` would collide between them.
-	tmp := '${path}.tmp.${tempname.unique_token()}'
+	mut tmp := '${path}.tmp.${tempname.unique_token()}'
+	$if windows {
+		// Publication is a same-directory rename; the staging name does not
+		// need to repeat the destination's basename.
+		if tmp.len >= 240 {
+			tmp = os.join_path_single(os.dir(path), '.tmp.${tempname.compact_unique_token()}')
+		}
+	}
 	defer {
 		os.rm(tmp) or {}
 	}

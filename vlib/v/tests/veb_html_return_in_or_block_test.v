@@ -1,9 +1,12 @@
 module main
 
+import os
 import veb
 
 struct Context {
 	veb.Context
+mut:
+	called string
 }
 
 struct App {
@@ -59,4 +62,74 @@ fn test_veb_html_return_in_if_block_does_not_continue() {
 	assert !app.continued
 	assert ctx.res.status_code == 404
 	assert ctx.res.body.trim_space() == 'Order not found!'
+}
+
+struct ImplicitContextApp {}
+
+fn (app &ImplicitContextApp) index() veb.Result {
+	ctx.called = 'index'
+	return veb.no_result()
+}
+
+fn (app &ImplicitContextApp) route(mut ctx Context, value string) veb.Result {
+	ctx.called = value
+	return veb.no_result()
+}
+
+fn dispatch_implicit_context[A](app &A, mut ctx Context, name string, args []string) {
+	$for method in A.methods {
+		if method.name == name {
+			if method.args.len > 1 {
+				app.$method(mut ctx, ...args)
+			} else {
+				app.$method(mut ctx)
+			}
+		}
+	}
+}
+
+fn test_runtime_method_dispatch_uses_implicit_veb_context() {
+	app := &ImplicitContextApp{}
+	mut ctx := Context{}
+	dispatch_implicit_context(app, mut ctx, 'index', [])
+	assert ctx.called == 'index'
+	dispatch_implicit_context(app, mut ctx, 'route', ['route'])
+	assert ctx.called == 'route'
+}
+
+fn test_runtime_method_dispatch_rejects_invalid_veb_context_arguments() {
+	root := os.join_path(os.vtmp_dir(), 'veb_context_arity_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'context.v')
+	os.write_file(path, 'import veb
+struct Context {}
+struct App {}
+fn (app App) index() veb.Result { return veb.no_result() }
+fn missing_mut(app App) {
+  mut ctx := Context{}
+  \$for method in App.methods {
+    \$if method.name == "index" {
+      app.\$method(ctx)
+    }
+  }
+}
+fn wrong_type(app App) {
+  mut number := 1
+  \$for method in App.methods {
+    \$if method.name == "index" {
+      app.\$method(mut number)
+    }
+  }
+}
+fn main() {
+  missing_mut(App{})
+  wrong_type(App{})
+}
+')!
+	result := os.exec([@VEXE, '-check', path])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('method `index` parameter `ctx` is `mut'), result.output
+	assert result.output.contains('cannot use `int`'), result.output
+	assert result.output.contains('in argument 1 to `App.index`'), result.output
 }

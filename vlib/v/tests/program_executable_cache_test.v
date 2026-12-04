@@ -351,11 +351,11 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 	os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
 }
 
-fn test_changed_module_rebuilds_the_program_that_imports_it() {
+fn test_run_restores_the_executable_and_keeps_its_exit_code() {
 	$if windows {
 		return
 	}
-	root := new_project('module')
+	root := new_project('run')
 	for flags in cache_modes() {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
@@ -370,42 +370,19 @@ fn test_changed_module_rebuilds_the_program_that_imports_it() {
 		module_file := os.join_path(modules, 'exeanswer', 'exeanswer.v')
 		os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 42\n}\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'import exeanswer\n\nfn main() {\n\tprintln(exeanswer.answer())\n}\n')!
-		assert_rebuilt(build(root, flags, main_file, 'cold'))
-		assert run_built(root, 'cold') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
+		os.write_file(main_file, 'import exeanswer
 
-		// The body of a function of the module: its interface stays what it was.
-		os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
-		changed := build(root, flags, main_file, 'changed')
-		assert !restored(changed), changed
-		assert run_built(root, 'changed') == '43'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
-		assert run_built(root, 'changed_again') == '43'
-
-		// One more file in the module.
-		os.write_file(os.join_path(modules, 'exeanswer', 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
-		more := build(root, flags, main_file, 'more')
-		assert !restored(more), more
-		assert run_built(root, 'more') == 'more\n43'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
-	}
-}
-
-fn test_restored_build_prints_the_notices_of_the_program_again() {
-	$if windows {
+fn main() {
+	unused := 5
+	if arguments().len == 1 {
+		println("done")
+		println(exeanswer.answer())
 		return
 	}
-	root := new_project('notices')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'fn main() {\n\tunused := 5\n\tprintln("done")\n}\n')!
+	println("ran " + arguments()[1..].join(","))
+	exit(3)
+}
+')!
 		warning := 'unused variable: `unused`'
 		shown_warnings := if flags == ['-cc', 'cc'] {
 			// Showing the C compiler leaves its C in the cache without keeping the executable.
@@ -420,43 +397,29 @@ fn test_restored_build_prints_the_notices_of_the_program_again() {
 			0
 		}
 
-		// A link from cached C must retain the warnings for the executable cache.
-		first_link := build(root, flags, main_file, 'cold')
-		assert_rebuilt(first_link)
-		assert first_link.contains('warning: ${warning}'), first_link
-		if shown_warnings > 0 {
-			assert first_link.count(warning) == shown_warnings, first_link
-		}
-		same := build(root, flags, main_file, 'same')
-		assert_reused_or_native_header_rebuild(same)
-		assert same.contains('main.v:2:2: warning: ${warning}'), same
-		assert same.count('unused variable') == first_link.count('unused variable'), same
-		assert run_built(root, 'same') == 'done'
-	}
-}
-
-fn test_run_restores_the_executable_and_keeps_its_exit_code() {
-	$if windows {
-		return
-	}
-	root := new_project('run')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'fn main() {\n\tprintln("ran " + arguments()[1..].join(","))\n\texit(3)\n}\n')!
-		output := os.join_path(root, 'runner')
+		runner := 'runner${flags.join('')}'
+		output := os.join_path(root, runner)
 		mut args := [@VEXE]
 		args << flags
 		args << ['-show-timings', '-o', output, 'run', main_file, 'a', 'b']
+		// A first link, including a link from cached C, must retain its warning.
 		cold := os.exec(args)
 		assert cold.exit_code == 3, cold.output
 		assert cold.output.contains('ran a,b'), cold.output
 		assert !restored(cold.output), cold.output
+		assert os.is_file(output)
+		assert run_built(root, runner) == 'done\n42'
+		assert cold.output.contains('warning: ${warning}'), cold.output
+		if shown_warnings > 0 {
+			assert cold.output.count(warning) == shown_warnings, cold.output
+		}
+
+		same := build(root, flags, main_file, 'same')
+		assert_reused_or_native_header_rebuild(same)
+		assert same.contains('main.v:4:2: warning: ${warning}'), same
+		assert same.count('unused variable') == cold.output.count('unused variable'), same
+		assert run_built(root, 'same') == 'done\n42'
+
 		for _ in 0 .. 2 {
 			warm := os.exec(args)
 			assert warm.exit_code == 3, warm.output
@@ -464,7 +427,24 @@ fn test_run_restores_the_executable_and_keeps_its_exit_code() {
 			assert_reused_or_native_header_rebuild(warm.output)
 			assert os.is_file(output)
 		}
+		assert_module_edits_rebuild_the_program(root, flags, main_file, module_file)!
 	}
+}
+
+fn assert_module_edits_rebuild_the_program(root string, flags []string, main_file string, module_file string) ! {
+	// The body of a function of the module changes while its interface stays the same.
+	os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
+	changed := build(root, flags, main_file, 'changed')
+	assert !restored(changed), changed
+	assert run_built(root, 'changed') == 'done\n43'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
+	assert run_built(root, 'changed_again') == 'done\n43'
+
+	os.write_file(os.join_path(os.dir(module_file), 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
+	more := build(root, flags, main_file, 'more')
+	assert !restored(more), more
+	assert run_built(root, 'more') == 'more\ndone\n43'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
 }
 
 fn test_libraries_of_the_link_are_inputs_of_the_executable() {
