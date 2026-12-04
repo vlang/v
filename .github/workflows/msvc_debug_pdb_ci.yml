@@ -188,7 +188,10 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/pdb-benchmark"
-          args=(-nocache -gc none -prealloc -compile-backend fastc -building-v)
+          # The fixed fixture's driver used to include wasm implicitly for cmd/v.
+          # Modern drivers default to C; opt wasm back in to restore that input closure.
+          # Keep the documented 559990-line/562-file gate until it actually matches.
+          args=(-nocache -gc none -prealloc -compile-backend fastc,wasm -building-v)
           run_role() {
             role="$1"
             sample="$2"
@@ -220,12 +223,20 @@ jobs:
             cat "$out/$role.inventory.stdout" "$out/$role.inventory.stderr"
             awk '$1=="parsed" && ($2==".v" || $2==".vh") && $3=="lines" { n++; total+=$4 } END { exit !(n==2 && total==559990) }' \
               "$out/$role.inventory.stdout" "$out/$role.inventory.stderr"
+            awk '$1=="parsed" && ($2==".v" || $2==".vh") && $3=="files" { n++; total+=$4 } END { exit !(n==2 && total==562) }' \
+              "$out/$role.inventory.stdout" "$out/$role.inventory.stderr"
+            awk '$1==".v" || $1==".vh" { if ($2=="files:") print }' \
+              "$out/$role.inventory.stdout" "$out/$role.inventory.stderr" > "$out/$role.inventory.files"
+            test "$(wc -l < "$out/$role.inventory.files" | tr -d ' ')" = 2
             cp "$out/self.c" "$out/$role.inventory.c"
             clang -std=gnu11 -fsyntax-only -I thirdparty -I thirdparty/stdatomic/nix \
               "$out/self.c" > "$out/$role.syntax.log" 2>&1
+          done
+          cmp "$out/baseline.inventory.files" "$out/candidate.inventory.files"
+          cmp "$out/baseline.inventory.c" "$out/candidate.inventory.c"
+          for role in baseline candidate; do
             run_role "$role" "$role-warmup"
           done
-          cmp "$out/baseline.inventory.c" "$out/candidate.inventory.c"
           for i in $(seq 1 10); do
             if [ "$((i % 2))" = 1 ]; then
               run_role baseline "baseline-$i"
