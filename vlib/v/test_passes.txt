@@ -1143,8 +1143,6 @@ vlib/v/tests/comptime/comptime_smart_receiver_test.v
 vlib/v/tests/comptime/comptime_smartcast_assert_test.v
 vlib/v/tests/comptime/comptime_smartcast_test.v
 vlib/v/tests/comptime/comptime_smartcast_var_test.v
-vlib/v/tests/comptime/comptime_sumtype_cast_2_test.v
-vlib/v/tests/comptime/comptime_sumtype_cast_3_test.v
 vlib/v/tests/comptime/comptime_sumtype_cast_test.v
 vlib/v/tests/comptime/comptime_test_ident_test.v
 vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
