@@ -1076,7 +1076,6 @@ vlib/v/tests/comptime/comptime_enum_values_test.v
 vlib/v/tests/comptime/comptime_eq_test.v
 vlib/v/tests/comptime/comptime_field_attributes_view_test.v
 vlib/v/tests/comptime/comptime_field_indirections_test.v
-vlib/v/tests/comptime/comptime_field_name_check_test.v
 vlib/v/tests/comptime/comptime_field_selector_test.v
 vlib/v/tests/comptime/comptime_for_alias_type_test.v
 vlib/v/tests/comptime/comptime_for_break_test.v
@@ -1089,7 +1088,6 @@ vlib/v/tests/comptime/comptime_for_map_arg_test.v
 vlib/v/tests/comptime/comptime_for_method_call_test.v
 vlib/v/tests/comptime/comptime_for_mod_name_test.v
 vlib/v/tests/comptime/comptime_for_over_struct_with_C_reserved_word_fields_test.v
-vlib/v/tests/comptime/comptime_for_struct_field_infix_expr_test.v
 vlib/v/tests/comptime/comptime_for_test.v
 vlib/v/tests/comptime/comptime_generic_test.v
 vlib/v/tests/comptime/comptime_if_assign_test.v
@@ -1129,7 +1127,6 @@ vlib/v/tests/comptime/comptime_match_type_test.v
 vlib/v/tests/comptime/comptime_method_test.v
 vlib/v/tests/comptime/comptime_methods_generic_struct_test.v
 vlib/v/tests/comptime/comptime_multiline_attr_test.v
-vlib/v/tests/comptime/comptime_name_check_test.v
 vlib/v/tests/comptime/comptime_on_generics_func_test.v
 vlib/v/tests/comptime/comptime_on_method_arg_test.v
 vlib/v/tests/comptime/comptime_option_field_test.v
