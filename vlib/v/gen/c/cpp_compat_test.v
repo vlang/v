@@ -1,6 +1,7 @@
 module c
 
 import os
+import time
 import v.cmdexec
 import v.flat
 import v.types
@@ -111,33 +112,78 @@ int main() {
 	assert run.exit_code == 0, run.output
 }
 
+const cpp_runtime_batch_root = os.join_path(os.vtmp_dir(),
+	'cgen_cpp_runtime_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(cpp_runtime_batch_root) or {}
+}
+
+const cpp_runtime_dispatch = 'module main
+
+fn C.getenv(const_name &char) &char
+
+fn main() {
+	selected := unsafe { C.getenv(c"V_CPP_RUNTIME_CASE") }
+	if selected == unsafe { nil } { panic("missing C++ runtime case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"compat" { check_compat() }
+		"nested_sum" { check_nested_sum() }
+		else { panic("unknown C++ runtime case") }
+	}
+}
+'
+
+fn run_cpp_runtime_case(cpp string, name string) ! {
+	root := cpp_runtime_batch_root
+	main := os.join_path(root, 'main.v')
+	if !os.is_file(main) {
+		os.mkdir_all(root)!
+		for case, file in {
+			'compat':     'cpp_compat_runtime.vv'
+			'nested_sum': 'cpp_nested_sum_runtime.vv'
+		} {
+			text := os.read_file(os.join_path(@VMODROOT, 'vlib/v/gen/c/testdata', file))!
+			os.write_file(os.join_path(root, '${case}.v'),
+				text.replace_once('fn main() {', 'fn check_${case}() {'))!
+		}
+		os.write_file(main, cpp_runtime_dispatch)!
+	}
+	mut modes := [][]string{}
+	for standard in cpp_test_standards() {
+		modes << ['-cc', cpp, '-no-std', '-cflags', '-std=${standard}']
+	}
+	if gcc := os.find_abs_path_of_executable('gcc') {
+		modes << ['-cc', gcc]
+	}
+	for index, flags in modes {
+		program := os.join_path(root, 'program_${index}')
+		if !os.is_executable(program) {
+			args := ['-no-retry-compilation', '-gc', 'none', ...flags, '-o', program, root]
+			built := cmdexec.run(@VEXE, args)
+			assert built.exit_code == 0, '${flags}: ${built.output}'
+		}
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'V_CPP_RUNTIME_CASE': name
+		})
+		assert run.exit_code == 0, '${flags}: ${run.output}'
+	}
+}
+
 fn test_cpp_runtime_copy_order_names_and_thread_local_storage() {
 	$if !linux {
 		return
 	}
 	cpp := cpp_test_compiler() or { return }
+	run_cpp_runtime_case(cpp, 'compat')!
 	root := os.join_path(os.vtmp_dir(), 'cgen_cpp_compat_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/gen/c/testdata/cpp_compat_runtime.vv'), source)!
-	mut modes := [][]string{}
-	for standard in cpp_test_standards() {
-		modes << ['-no-std', '-cflags', '-std=${standard}']
-	}
-	modes << ['-prealloc']
-	for flags in modes {
-		mut args := ['-no-retry-compilation', '-gc', 'none', '-cc', cpp]
-		args << flags
-		args << ['run', source]
-		result := cmdexec.run(@VEXE, args)
-		assert result.exit_code == 0, '${args}: ${result.output}'
-	}
-	if cc := os.find_abs_path_of_executable('gcc') {
-		result := cmdexec.run(@VEXE, ['-no-retry-compilation', '-gc', 'none', '-cc', cc, 'run',
-			source])
-		assert result.exit_code == 0, result.output
-	}
+	result := cmdexec.run(@VEXE, ['-no-retry-compilation', '-gc', 'none', '-cc', cpp, '-prealloc',
+		'run', source])
+	assert result.exit_code == 0, result.output
 }
 
 fn test_cpp_keyword_escaping_preserves_explicit_c_export_name() {
@@ -163,21 +209,7 @@ fn test_cpp_nested_sum_initializers_preserve_values() {
 		return
 	}
 	cpp := cpp_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'cgen_cpp_nested_sum_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.cp(os.join_path(@VMODROOT, 'vlib/v/gen/c/testdata/cpp_nested_sum_runtime.vv'), source)!
-	for standard in cpp_test_standards() {
-		result := cmdexec.run(@VEXE, ['-no-retry-compilation', '-gc', 'none', '-cc', cpp, '-no-std',
-			'-cflags', '-std=${standard}', 'run', source])
-		assert result.exit_code == 0, result.output
-	}
-	if cc := os.find_abs_path_of_executable('gcc') {
-		result := cmdexec.run(@VEXE, ['-no-retry-compilation', '-gc', 'none', '-cc', cc, 'run',
-			source])
-		assert result.exit_code == 0, result.output
-	}
+	run_cpp_runtime_case(cpp, 'nested_sum')!
 }
 
 fn test_cpp_interface_metadata_keeps_layout_lifetime_and_constant_initialization() {
