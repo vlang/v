@@ -8063,7 +8063,12 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	}
 	if clean_recv is Struct && !tc.selector_is_call_callee(id)
 		&& !tc.selector_is_assignment_lhs(id) && tc.struct_guarded_by.len > 0 {
-		tc.check_guarded_field_access(id, node, clean_recv.source_type_id())
+		if tc.selector_is_postfix_mutation_operand(id) {
+			// `++`/`--` mutate: a read lock cannot authorize the write.
+			tc.check_guarded_assign_lhs(id)
+		} else {
+			tc.check_guarded_field_access(id, node, clean_recv.source_type_id())
+		}
 	}
 	if typ := tc.selector_type(id, node) {
 		tc.register_synth_type(id, typ)
@@ -8161,6 +8166,31 @@ fn (tc &TypeChecker) selector_is_assignment_lhs(id flat.NodeId) bool {
 	parent := tc.a.node(parent_id)
 	return parent.kind in [.assign, .selector_assign, .index_assign] && parent.children_count > 0
 		&& tc.a.child(parent, 0) == id
+}
+
+// selector_is_postfix_mutation_operand reports whether the selector is the
+// operand of a `++`/`--` update, tolerating parentheses between them. Such a
+// selector mutates its field, so it needs the write-mode guarded check even
+// though it is not an assignment left-hand side.
+fn (tc &TypeChecker) selector_is_postfix_mutation_operand(id flat.NodeId) bool {
+	mut current := id
+	for _ in 0 .. 8 {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind == .paren {
+			if parent.children_count == 0 {
+				return false
+			}
+			current = parent_id
+			continue
+		}
+		return parent.kind == .postfix && parent.op in [.inc, .dec] && parent.children_count > 0
+			&& tc.a.child(parent, 0) == current
+	}
+	return false
 }
 
 fn (tc &TypeChecker) ident_is_multi_pattern_match_subject(id flat.NodeId) bool {

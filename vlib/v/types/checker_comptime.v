@@ -15848,9 +15848,12 @@ fn (mut tc TypeChecker) check_lock_expr(id flat.NodeId, node flat.Node) {
 	}
 	mut locked_names := []string{}
 	mut locked_base_keys := []string{}
-	// Snapshot the mutex facts: the block body may itself call `lock()` /
-	// `unlock()` methods, so restoring is fail-safe where a pop list is not.
-	saved_mutex_locks, saved_mutex_modes := tc.snapshot_held_mutex_locks()
+	// Snapshot the mutex facts: the block exit below unwinds only the lexical
+	// lock contributions of this block, retaining unrelated explicit-mutex
+	// changes the body made (e.g. an `unlock()` of a mutex held before the
+	// block must still be visible after it).
+	saved_mutex_locks, _ := tc.snapshot_held_mutex_locks()
+	mut pushed_mutex_keys := []string{}
 	for i in 0 .. node.children_count - 1 {
 		object_id := tc.a.child(&node, i)
 		object := tc.a.node(object_id)
@@ -15912,6 +15915,7 @@ fn (mut tc TypeChecker) check_lock_expr(id flat.NodeId, node flat.Node) {
 					tc.record_error_at(.assignment_mismatch, '${keyword} blocks are not supported for `sync.Mutex`/`sync.RwMutex` values yet; ${suggestion}',
 						object_id, object.pos)
 					tc.push_held_mutex_lock(mutex_key, mode)
+					pushed_mutex_keys << mutex_key
 				}
 			}
 		}
@@ -15934,7 +15938,18 @@ fn (mut tc TypeChecker) check_lock_expr(id flat.NodeId, node flat.Node) {
 	for key in locked_base_keys {
 		tc.fn_context.locked_shared_base_names.delete(key)
 	}
-	tc.restore_held_mutex_locks(saved_mutex_locks, saved_mutex_modes)
+	// Unwind only what this block acquired: for each lexical mutex push, pop
+	// down to the entry count. Body changes to unrelated mutexes (including
+	// releasing a mutex held before the block) are retained instead of being
+	// resurrected by a whole-snapshot restore.
+	for key in pushed_mutex_keys {
+		saved := saved_mutex_locks[key] or { 0 }
+		for (tc.fn_context.held_mutex_locks[key] or { 0 }) > saved {
+			if !tc.pop_held_mutex_lock(key) {
+				break
+			}
+		}
+	}
 }
 
 fn (tc &TypeChecker) lock_object_unstable_dependency(id flat.NodeId) ?flat.NodeId {
@@ -20846,6 +20861,15 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		rhs_id := tc.a.child(&node, 1)
 		tc.record_error_at(.assignment_mismatch, 'expecting `:=` (e.g. `mut x :=`)', id, tc.assignment_operator_pos(node, lhs_id, rhs_id))
 		return
+	}
+	// Rebinding an identifier invalidates lock identities that mention it:
+	// `stores[idx]` names a different mutex after `idx = 1`.
+	for pair_idx := 0; pair_idx + 1 < node.children_count; pair_idx += 2 {
+		rebound_id := tc.unwrap_paren_expr_id(tc.a.child(&node, pair_idx))
+		rebound := tc.a.node(rebound_id)
+		if rebound.kind == .ident && rebound.value.len > 0 && rebound.value != '_' {
+			tc.invalidate_guarded_locks_for_rebinding(rebound.value)
+		}
 	}
 	if tc.check_multi_return_assign(id, node) {
 		return
