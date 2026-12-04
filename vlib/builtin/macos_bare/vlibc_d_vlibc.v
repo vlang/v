@@ -363,13 +363,22 @@ $if !i386 {
 		return vlibc_now_realtime_ns()
 	}
 
-	// vlibc_sleep_ns requests a sleep duration in nanoseconds; signals may interrupt it.
+	// vlibc_sleep_ns requests a sleep duration in nanoseconds, retrying the
+	// unelapsed part when a signal handler interrupts select().
 	pub fn vlibc_sleep_ns(nsec u64) {
-		mut tv := MacTimeval{
-			sec:  i64(nsec / 1_000_000_000)
-			usec: i32((nsec % 1_000_000_000) / 1000)
+		mut remaining := nsec
+		for remaining > 0 {
+			mut tv := MacTimeval{
+				sec:  i64(remaining / 1_000_000_000)
+				usec: i32((remaining % 1_000_000_000) / 1000)
+			}
+			_, e := vlibc_sys_select(0, unsafe { nil }, unsafe { nil }, unsafe { nil }, &tv)
+			if e == .eintr {
+				remaining = u64(tv.sec) * 1_000_000_000 + u64(tv.usec) * 1000
+				continue
+			}
+			return
 		}
-		vlibc_sys_select(0, unsafe { nil }, unsafe { nil }, unsafe { nil }, &tv)
 	}
 
 	fn vlibc_sysctl_string(mib0 int, mib1 int) string {
