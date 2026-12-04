@@ -801,31 +801,14 @@ fn main() {
 			distinct_sources << distinct_loan.replace('FALLBACK', fallback).replace('MUTATE', '${root} = Item{code: 3}')
 		}
 	}
-	loan_checks := write_module_programs(os.join_path(dir, 'loan_checks'), [
-		...mixed_sources,
-		...distinct_sources,
-	])!
+	loan_sources := [...mixed_sources, ...distinct_sources]
 	loan_rejections := [
 		...[]ProgramRejection{len: mixed_sources.len, init: ProgramRejection{12, 'borrowed by `alias`'}},
 		...[]ProgramRejection{len: distinct_sources.len, init: ProgramRejection{10, 'borrowed by `alias`'}},
 	]
-	for mode in ['-autofree', '-ownership'] {
-		for prealloc in [false, true] {
-			mut command := [compiler, '-no-closures', '-gc', 'none', '-message-limit', '100000',
-				mode]
-			if prealloc { command << '-prealloc' }
-			command << ['-check', loan_checks]
-			assert_programs_rejected(os.exec(command), loan_rejections)
-		}
-	}
 	for source, expected in unsupported {
 		rejected_sources << source
 		rejections << ProgramRejection{0, expected}
-	}
-	unsupported_checks := write_module_programs(os.join_path(dir, 'unsupported_checks'), rejected_sources)!
-	for mode in ['-autofree', '-ownership'] {
-		assert_programs_rejected(os.exec([compiler, '-no-closures', '-gc', 'none', '-message-limit',
-			'100000', mode, '-check', unsupported_checks]), rejections)
 	}
 	moved_source := 'struct Item implements Drop { code int }
 fn (mut item Item) drop() {}
@@ -840,14 +823,8 @@ fn main() {
  assert (destination.value as &Item).code == 1
  assert (source.value as &Item).code == 1
 }'
-	mixed_moves := write_module_programs(os.join_path(dir, 'mixed_moves'), mixed_sources.map(it.replace('mut local :=', 'local :=').replace(' local = Item{code: 3}\n', '').replace(' assert alias is &Item', ' assert alias is &Item\n assert (value as &Item).code == 1')))!
-	for prealloc in [false, true] {
-		mut command := [compiler, '-no-closures', '-gc', 'none', '-message-limit', '100000',
-			'-ownership']
-		if prealloc { command << '-prealloc' }
-		command << ['-check', mixed_moves]
-		assert_programs_rejected(os.exec(command), []ProgramRejection{len: mixed_sources.len, init: ProgramRejection{13, 'use of moved value: `value`'}})
-	}
+	mixed_moves := mixed_sources.map(it.replace('mut local :=', 'local :=').replace(' local = Item{code: 3}\n', '').replace(' assert alias is &Item', ' assert alias is &Item\n assert (value as &Item).code == 1'))
+	mixed_move_rejections := []ProgramRejection{len: mixed_moves.len, init: ProgramRejection{13, 'use of moved value: `value`'}}
 	storage_move := 'struct Item implements Drop { code int }
 fn (mut item Item) drop() {}
 type Choice = int | &Item
@@ -880,13 +857,29 @@ fn main() {
 		first := if prealloc { 1 } else { 0 }
 		controls := write_module_programs(os.join_path(dir, 'move_controls_${prealloc}'),
 			move_controls[first..])!
-		checks := write_module_programs(os.join_path(dir, 'move_checks_${prealloc}'),
-			move_sources[first..])!
 		mut command := [compiler, '-no-closures', '-gc', 'none', '-ownership']
 		if prealloc { command << '-prealloc' }
 		control := os.exec([...command, 'run', controls])
 		assert control.exit_code == 0, control.output
-		assert_programs_rejected(os.exec([...command, '-check', checks]), move_rejections[first..])
+		for mode in ['-autofree', '-ownership'] {
+			// Keep each rejected program in its own module and check its diagnostic by file.
+			mut sources := loan_sources.clone()
+			mut expected := loan_rejections.clone()
+			if !prealloc {
+				sources << rejected_sources
+				expected << rejections
+			}
+			if mode == '-ownership' {
+				sources << mixed_moves
+				expected << mixed_move_rejections
+				sources << move_sources[first..]
+				expected << move_rejections[first..]
+			}
+			checks := write_module_programs(os.join_path(dir, 'checks_${mode}_${prealloc}'), sources)!
+			mut args := [compiler, '-no-closures', '-gc', 'none', '-message-limit', '100000', mode]
+			if prealloc { args << '-prealloc' }
+			assert_programs_rejected(os.exec([...args, '-check', checks]), expected)
+		}
 	}
 }
 

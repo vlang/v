@@ -165,24 +165,34 @@ fn main() {
 	}
 }
 
-fn write_fixed_array_pointer_autofree_probes(dir string, source_dir string) !string {
-	borrowed_dir := os.join_path(dir, 'borrowed_slot_probe')
-	os.mkdir_all(borrowed_dir)!
-	os.cp(os.join_path(source_dir, 'aligned_owner.h'), os.join_path(dir, 'aligned_owner.h'))!
-	os.cp(os.join_path(source_dir, 'owning_slot_guard.h'),
-		os.join_path(borrowed_dir, 'owning_slot_guard.h'))!
-	borrowed := os.read_file(os.join_path(source_dir, 'borrowed_slot_rebind.c.v'))!
-	os.write_file(os.join_path(borrowed_dir, 'borrowed.c.v'), 'module borrowed_slot_probe\n' +
-		borrowed.replace_once('fn main() {', 'pub fn verify() {'))!
-	aligned := os.read_file(os.join_path(source_dir, 'aligned_owner.c.v'))!
-	path := os.join_path(dir, 'autofree_probes.c.v')
+fn write_fixed_array_pointer_probes(dir string, source_dir string, autofree bool) !string {
+	os.mkdir_all(dir)!
+	os.cp(os.join_path(source_dir, 'owning_slot_guard.h'), os.join_path(dir, 'owning_slot_guard.h'))!
+	for name in ['borrowed_slot_rebind', 'owning_sum_replace'] {
+		probe_dir := os.join_path(dir, name)
+		os.mkdir_all(probe_dir)!
+		source := os.read_file(os.join_path(source_dir, '${name}.c.v'))!
+		os.write_file(os.join_path(probe_dir, '${name}.c.v'), 'module ${name}\n' +
+			source.replace_once('@DIR/owning_slot_guard.h', '@DIR/../owning_slot_guard.h')
+				.replace_once('fn main() {', 'pub fn verify() {'))!
+	}
+	aligned := if autofree {
+		os.cp(os.join_path(source_dir, 'aligned_owner.h'), os.join_path(dir, 'aligned_owner.h'))!
+		source := os.read_file(os.join_path(source_dir, 'aligned_owner.c.v'))!
+		source.replace_once('fn main() {', 'fn verify_aligned() {') + '\n'
+	} else {
+		''
+	}
+	aligned_case := if autofree { '\n		"aligned" { verify_aligned() }' } else { '' }
+	path := os.join_path(dir, 'main.c.v')
 	os.write_file(path, 'import os
-import borrowed_slot_probe
-' + aligned.replace_once('fn main() {', 'fn verify_aligned() {') + '
+import borrowed_slot_rebind
+import owning_sum_replace
+' + aligned + '
 fn main() {
-	match os.args[1] {
-		"aligned" { verify_aligned() }
-		"borrowed" { borrowed_slot_probe.verify() }
+	match os.args[1] {${aligned_case}
+		"borrowed" { borrowed_slot_rebind.verify() }
+		"replacement" { owning_sum_replace.verify() }
 		else { panic("unknown fixed-array ownership probe") }
 	}
 }
@@ -210,28 +220,25 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 		@VEXE
 	}
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
-	autofree_source := write_fixed_array_pointer_autofree_probes(dir, source_dir) or { panic(err) }
-	program := os.join_path(dir, 'autofree_probes' + $if windows { '.exe' } $else { '' })
-	for prealloc in [false, true] {
-		for mode in ['autofree', 'ownership'] {
+	program := os.join_path(dir, 'probes' + $if windows { '.exe' } $else { '' })
+	for mode in ['autofree', 'ownership'] {
+		autofree := mode == 'autofree'
+		source := write_fixed_array_pointer_probes(os.join_path(dir, mode), source_dir, autofree)!
+		probes := if autofree {
+			['aligned', 'borrowed', 'replacement']
+		} else {
+			['borrowed', 'replacement']
+		}
+		for prealloc in [false, true] {
 			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}']
 			if prealloc { args << '-prealloc' }
-			run_args := [compiler, ...args, '-cc', cc]
-			if mode == 'autofree' {
-				built := os.exec([...run_args, '-o', program, autofree_source])
-				assert built.exit_code == 0, 'autofree, prealloc=${prealloc}: ${built.output}'
-				for probe in ['aligned', 'borrowed'] {
-					result := os.exec([program, probe])
-					assert result.exit_code == 0, '${probe}, autofree, prealloc=${prealloc}: ${result.output}'
-				}
-			} else {
-				borrowed := os.exec([...run_args, 'run',
-					os.join_path(source_dir, 'borrowed_slot_rebind.c.v')])
-				assert borrowed.exit_code == 0, 'borrowed, ${mode}, prealloc=${prealloc}: ${borrowed.output}'
+			built := os.exec([compiler, ...args, '-cc', cc, '-o', program, source])
+			assert built.exit_code == 0, '${mode}, prealloc=${prealloc}: ${built.output}'
+			// Each probe starts with fresh drop counters even though they share the build.
+			for probe in probes {
+				result := os.exec([program, probe])
+				assert result.exit_code == 0, '${probe}, ${mode}, prealloc=${prealloc}: ${result.output}'
 			}
-			replacement := os.exec([...run_args, 'run',
-				os.join_path(source_dir, 'owning_sum_replace.c.v')])
-			assert replacement.exit_code == 0, 'replacement, ${mode}, prealloc=${prealloc}: ${replacement.output}'
 			rejected := os.exec([compiler, ...args, '-check', os.join_path(source_dir,
 				'owning_slot_rebind_err.c.v')])
 			assert rejected.exit_code != 0, 'implicit owning slot rebind was accepted: ${mode}, prealloc=${prealloc}'
