@@ -538,6 +538,33 @@ fn test_ticket_replay_cache_bounded() {
 	assert is_ticket_used(zero)
 }
 
+fn test_ticket_replay_cache_full_preserves_live_entries() {
+	clear_used_tickets()
+	defer {
+		clear_used_tickets()
+	}
+	// Fill the cache entirely with fresh entries: with no stale entry to
+	// evict, recording one more nonce must fail closed (return false) while
+	// keeping every live record. Clearing the map instead would re-enable
+	// already-consumed, still-valid tickets for replay.
+	for i in 0 .. max_replay_cache_entries {
+		mut nonce := []u8{len: 8}
+		nonce[0] = u8(i & 0xff)
+		nonce[1] = u8((i >> 8) & 0xff)
+		nonce[2] = u8((i >> 16) & 0xff)
+		nonce[3] = u8((i >> 24) & 0xff)
+		assert mark_ticket_used(nonce)
+	}
+	assert used_ticket_nonces.len == max_replay_cache_entries
+	first := []u8{len: 8}
+	assert is_ticket_used(first)
+	extra := [u8(0xde), 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]
+	assert !mark_ticket_used(extra)
+	assert !is_ticket_used(extra)
+	assert used_ticket_nonces.len == max_replay_cache_entries
+	assert is_ticket_used(first)
+}
+
 // Direct-Conn drain tests drive drain_early_data with caller-chosen keys over
 // a live loopback socket, without a full handshake. The peer sender writes
 // raw records then closes.

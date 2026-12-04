@@ -76,12 +76,18 @@ fn is_ticket_used(nonce []u8) bool {
 	return nonce.hex() in used_ticket_nonces
 }
 
-// mark_ticket_used records a ticket nonce as consumed. When the cache is
-// full, entries too old to resume are evicted first; only if every entry is
-// still fresh (more resumptions than the cap within one ticket lifetime on
-// one process) does it clear, trading replay protection for bounded memory
-// in that extreme case.
-fn mark_ticket_used(nonce []u8) {
+// mark_ticket_used records a ticket nonce as consumed, enforcing single-use
+// resumption. When the cache is full, entries too old to resume are evicted
+// first. If every entry is still fresh, the nonce canNOT be recorded and
+// false is returned: the caller must then refuse resumption (and early-data
+// acceptance) for that ticket, falling back to a full handshake. Evicting or
+// clearing live records would re-enable already-consumed, still-valid tickets,
+// so bounded memory must never trade away replay safety.
+fn mark_ticket_used(nonce []u8) bool {
+	key := nonce.hex()
+	if key in used_ticket_nonces {
+		return true
+	}
 	if used_ticket_nonces.len >= max_replay_cache_entries {
 		now := time.now().unix()
 		mut stale := []string{}
@@ -94,10 +100,11 @@ fn mark_ticket_used(nonce []u8) {
 			used_ticket_nonces.delete(k)
 		}
 		if used_ticket_nonces.len >= max_replay_cache_entries {
-			used_ticket_nonces = map[string]i64{}
+			return false
 		}
 	}
-	used_ticket_nonces[nonce.hex()] = time.now().unix()
+	used_ticket_nonces[key] = time.now().unix()
+	return true
 }
 
 // clear_used_tickets drops the replay cache. Tests use it to isolate

@@ -1256,7 +1256,14 @@ fn (mut s ServerHandshake) try_accept_psk(ch_msg []u8, psk_data []u8) (bool, []u
 			if d > 10000 && d < u32(0xffffffff) - 10000 {
 				continue
 			}
-			mark_ticket_used(tnonce)
+			// The replay cache is full of still-fresh entries, so single-use
+			// cannot be enforced for this ticket: refuse resumption and fall
+			// back to a full handshake instead of accepting a ticket of
+			// unknown replay status. Early-data acceptance is gated on the
+			// same accepted-PSK outcome below, so it is refused as well.
+			if !mark_ticket_used(tnonce) {
+				continue
+			}
 			s.accepted_psk_idx = idx
 			return true, es_psk
 		}
