@@ -1,3 +1,5 @@
+import crypto.sha256
+import encoding.hex
 import os
 
 const vexe = @VEXE
@@ -187,6 +189,18 @@ fn test_toolchain_run_uses_requested_version() ! {
 		'version'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('V 0.5.2'), result.output
+	// The documented `run <version> [--] [args...]` form also works without
+	// the separator: everything after the version belongs to the compiler.
+	without_separator := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run',
+		'1.2.3', 'version'])
+	assert without_separator.exit_code == 0, without_separator.output
+	assert without_separator.output.contains('V 0.5.2'), without_separator.output
+	// A compiler flag after the version must reach the compiler, not the
+	// manager: the manager rejects `-version` as an unknown option.
+	child_flag := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '1.2.3',
+		'-version'])
+	assert child_flag.exit_code == 0, child_flag.output
+	assert child_flag.output.contains('V 0.5.2'), child_flag.output
 	missing := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '9.9.9', '--',
 		'version'])
 	assert missing.exit_code == 1, missing.output
@@ -382,6 +396,9 @@ fn test_toolchain_update_prebuilt_uses_manifest() ! {
 	os.mkdir_all(os.join_path(dir, 'cmd'))!
 	exe_name := if os.user_os() == 'windows' { 'v.exe' } else { 'v' }
 	os.cp(vexe, os.join_path(dir, exe_name))!
+	// The replacement must be runnable too: a source-only bundle cannot
+	// replace a working built toolchain.
+	os.cp(vexe, os.join_path(bundle, exe_name))!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -393,4 +410,59 @@ fn test_toolchain_update_prebuilt_uses_manifest() ! {
 	assert result.output.contains('Updated prebuilt'), result.output
 	assert os.is_dir(os.join_path(dir, 'vlib'))
 	assert !os.exists(dir + '_old')
+}
+
+fn test_toolchain_update_prebuilt_without_executable_restores_original() ! {
+	tool := vtoolchain_test_tool()!
+	root := os.join_path(os.vtmp_dir(), 'vtoolchain_prebuilt_noexe_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	bundle := os.join_path(root, 'bundle')
+	os.mkdir_all(os.join_path(bundle, 'vlib'))!
+	os.mkdir_all(os.join_path(bundle, 'cmd'))!
+	dir := os.join_path(root, 'v1.2.3')
+	os.mkdir_all(os.join_path(dir, 'vlib'))!
+	os.mkdir_all(os.join_path(dir, 'cmd'))!
+	exe_name := if os.user_os() == 'windows' { 'v.exe' } else { 'v' }
+	os.cp(vexe, os.join_path(dir, exe_name))!
+	os.write_file(os.join_path(dir, 'marker'), 'original')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	manifest := os.join_path(root, 'versions.json')
+	os.write_file(manifest, '{"v1.2.3":{"url":"${bundle.replace('\\', '/')}","sha256":""}}')!
+	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+		'toolchain', 'update', '1.2.3'])
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('no built compiler'), result.output
+	// The working checkout is restored, not deleted with the backup.
+	assert os.is_file(os.join_path(dir, exe_name)), result.output
+	assert (os.read_file(os.join_path(dir, 'marker'))!) == 'original'
+	assert !os.exists(dir + '_old')
+}
+
+fn test_toolchain_install_from_zip_bundle() ! {
+	$if !windows {
+		if os.find_abs_path_of_executable('unzip') == none {
+			return
+		}
+	}
+	tool := vtoolchain_test_tool()!
+	root := os.join_path(os.vtmp_dir(), 'vtoolchain_zip_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	zip_name := 'toolchain_bundle.zip'
+	os.cp(os.join_path(vroot, 'cmd', 'tools', 'testdata', zip_name), os.join_path(root, zip_name))!
+	zip_path := os.join_path(root, zip_name)
+	digest := hex.encode(sha256.sum(os.read_bytes(zip_path)!))
+	manifest := os.join_path(root, 'versions.json')
+	os.write_file(manifest, '{"v1.2.3":{"url":"${zip_path.replace('\\', '/')}","sha256":"${digest}"}}')!
+	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+		'toolchain', 'install', '1.2.3'])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('prebuilt'), result.output
+	assert os.is_file(os.join_path(root, 'v1.2.3', 'vlib', 'README')), result.output
+	assert os.is_file(os.join_path(root, 'v1.2.3', 'cmd', 'README')), result.output
 }

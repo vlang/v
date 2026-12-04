@@ -49,8 +49,13 @@ const usage = 'Usage: v toolchain <command> [options]\n' +
 const help_options = ['-h', '-help', '--help', 'help']
 
 fn wants_help(rest []string) bool {
-	for arg in rest {
+	for i, arg in rest {
 		if arg == '--' {
+			break
+		}
+		// `run <version> [--] [args...]` forwards everything after the
+		// version to the selected compiler; those are not manager options.
+		if rest[0] == 'run' && i >= 2 {
 			break
 		}
 		if arg in help_options {
@@ -71,9 +76,14 @@ fn tool_args() []string {
 fn unknown_options(rest []string) []string {
 	mut unknown := []string{}
 	forward_up_options := rest.len > 0 && rest[0] == 'update'
-	for arg in rest {
+	for i, arg in rest {
 		// Everything after `--` belongs to the command run by `toolchain run`.
 		if arg == '--' {
+			break
+		}
+		// `run <version> [--] [args...]` forwards everything after the
+		// version to the selected compiler; those are not manager options.
+		if rest[0] == 'run' && i >= 2 {
 			break
 		}
 		if arg.starts_with('-') && arg !in help_options
@@ -155,8 +165,35 @@ fn verify_sha256(path string, expected string) ! {
 	}
 }
 
+// extract_archive unpacks `archive` into `dir`, choosing the extractor by the
+// bundle name. The manifest advertises `.zip` bundles, which GNU tar cannot
+// read, so ZIP archives go through `unzip` (through `tar` on Windows, whose
+// bsdtar reads ZIP); everything else goes through `tar`.
+fn extract_archive(archive string, bundle string, dir string) ! {
+	if bundle.to_lower().ends_with('.zip') {
+		$if windows {
+			res := os.exec(['tar', '-xf', archive, '-C', dir])
+			if res.exit_code != 0 {
+				return error('could not extract prebuilt archive: ${res.output.trim_space()}')
+			}
+			return
+		} $else {
+			res := os.exec(['unzip', '-q', archive, '-d', dir])
+			if res.exit_code != 0 {
+				return error('could not extract prebuilt archive: ${res.output.trim_space()}')
+			}
+			return
+		}
+	}
+	res := os.exec(['tar', '-xf', archive, '-C', dir])
+	if res.exit_code != 0 {
+		return error('could not extract prebuilt archive: ${res.output.trim_space()}')
+	}
+}
+
 // install_prebuilt installs a manifest-provided bundle. Local directories are
-// copied directly; files and URLs are treated as tar archives.
+// copied directly; files and URLs are treated as archives (`.zip` bundles are
+// extracted with `unzip`, except on Windows where `tar` reads them).
 fn install_prebuilt(version string, release Release, dest string) ! {
 	if !os.is_dir(release.url) && release.sha256.trim_space() == '' {
 		return error('manifest entry for `${version}` has no sha256 for a downloaded bundle')
@@ -180,12 +217,12 @@ fn install_prebuilt(version string, release Release, dest string) ! {
 			}
 		}
 		os.mkdir_all(staging)!
-		res := os.exec(['tar', '-xf', archive, '-C', staging])
-		os.rm(archive) or {}
-		if res.exit_code != 0 {
+		extract_archive(archive, release.url, staging) or {
+			os.rm(archive) or {}
 			os.rmdir_all(staging) or {}
-			return error('could not extract prebuilt archive: ${res.output.trim_space()}')
+			return err
 		}
+		os.rm(archive) or {}
 	}
 	if !os.is_dir(os.join_path(staging, 'vlib')) || !os.is_dir(os.join_path(staging, 'cmd')) {
 		os.rmdir_all(staging) or {}
@@ -458,6 +495,19 @@ fn update_version(raw string, rest []string) {
 			return
 		}
 		apply_shared_cache(checkout.dir)
+		// The replacement must be runnable before the backup is deleted: a
+		// source-only bundle cannot replace a working built toolchain.
+		if toolchain.executable_in(checkout.dir) == '' {
+			os.rmdir_all(checkout.dir) or {}
+			os.rename(old, checkout.dir) or {
+				eprintln('prebuilt update failed: replacement has no built compiler; could not restore `${old}`: ${err.msg()}')
+				exit(1)
+				return
+			}
+			eprintln('prebuilt update failed: replacement has no built compiler; the original checkout in `${checkout.dir}` is unchanged.')
+			exit(1)
+			return
+		}
 		os.rmdir_all(old) or {}
 		println('Updated prebuilt `${version}` in `${checkout.dir}`.')
 		return
