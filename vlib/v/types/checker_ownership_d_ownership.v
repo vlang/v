@@ -293,6 +293,11 @@ mut:
 	library_body_depth int
 	library_files      map[string]bool // file name -> keeps value semantics
 	library_file_ids   map[int]bool    // source file ids of checked value-semantics bodies
+	// -autofree fresh locals (see checker_ownership_autofree_d_ownership.v).
+	autofree_fn_items        map[string]bool
+	autofree_param_contained map[string]bool // fn + param index -> the argument never escapes
+	autofree_fresh_fns       map[string]bool // fn -> always returns new storage
+	autofree_fresh_locals    map[string]bool // fn + local -> owned fresh scalar array
 }
 
 fn ownership_clone_name_snapshots(names map[string]OwnershipNameSnapshot) map[string]OwnershipNameSnapshot {
@@ -338,6 +343,10 @@ fn new_ownership_state() &OwnershipState {
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
 		ownership_fns:                    map[string]bool{}
+		autofree_fn_items:                map[string]bool{}
+		autofree_param_contained:         map[string]bool{}
+		autofree_fresh_fns:               map[string]bool{}
+		autofree_fresh_locals:            map[string]bool{}
 		ownership_fn_params:              map[string]bool{}
 		ownership_fn_returns_param:       map[string][]int{}
 		ownership_fn_array_headers:       map[string][]int{}
@@ -469,6 +478,10 @@ fn ownership_clone_state_sharing(src &OwnershipState, observe bool) &OwnershipSt
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
 		ownership_fns:                    src.ownership_fns.clone()
+		autofree_fn_items:                src.autofree_fn_items.clone()
+		autofree_param_contained:         src.autofree_param_contained.clone()
+		autofree_fresh_fns:               src.autofree_fresh_fns.clone()
+		autofree_fresh_locals:            map[string]bool{}
 		ownership_fn_params:              src.ownership_fn_params.clone()
 		ownership_fn_returns_param:       ownership_clone_int_lists(src.ownership_fn_returns_param)
 		ownership_fn_array_headers:       ownership_clone_int_lists(src.ownership_fn_array_headers)
@@ -1428,7 +1441,9 @@ fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEnt
 		return none
 	}
 	type_name := st.owned_var_types.type_id(name) or { return none }
-	target := tc.ownership_owned_storage_drop_target_for_type_name(type_name) or { return none }
+	target := tc.ownership_owned_storage_drop_target_for_type_name(type_name) or {
+		tc.autofree_fresh_local_drop_target(name, type_name) or { return none }
+	}
 	return OwnershipDropEntry{
 		name:             name
 		type_name:        target.type_name
@@ -2397,6 +2412,7 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 	max_rounds := ownership_prescan_max_rounds(fn_items.len)
 	tc.ownership_prescan_fn_returns(fn_items, max_rounds)
 	tc.ownership_prescan_owned_call_params(fn_items, max_rounds)
+	tc.ownership_prescan_autofree_fresh(fn_items, max_rounds)
 	tc.ownership_collect_globals_after_prescan()
 }
 
@@ -7686,6 +7702,7 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 	}
 	tc.ownership_assign_to_name(lhs_name, rhs_id, lhs_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
+	tc.autofree_mark_fresh_local(lhs_name, rhs_id, lhs_type, assign_id)
 }
 
 fn (mut tc TypeChecker) ownership_after_multi_return_decl_assign(lhs_ids []flat.NodeId, rhs_id flat.NodeId, rhs_type MultiReturn, assign_id flat.NodeId) {
