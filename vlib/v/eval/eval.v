@@ -283,8 +283,15 @@ mut:
 	deferred_enum_fields map[string]map[string]string
 	deferred_globals     map[string]string
 	deferred_consts      map[string]string
+	script_args          []string
+	script_args_set      bool
+	exit_requested       bool
+	exit_code            int
+	panic_requested      bool
+	panic_message        string
 	functions            map[string]map[string]FunctionDef
 	consts               map[string]map[string]ConstEntry
+	enum_values          map[string]map[string]Value
 	globals              map[string]map[string]Value
 	global_types         map[string]map[string]u32
 	global_inits         []GlobalEntry
@@ -333,6 +340,7 @@ pub fn (e &Eval) stderr() string {
 
 // run_text parses and executes a single V source string in memory.
 pub fn (mut e Eval) run_text(code string) ![]Value {
+	e.exit_requested, e.exit_code, e.panic_requested, e.panic_message = false, 0, false, ''
 	mut p := parser.Parser.new(&e.prefs)
 	a := p.parse_text('<eval>.v', code)
 	return e.run_files(a)
@@ -341,6 +349,24 @@ pub fn (mut e Eval) run_text(code string) ![]Value {
 // run_files executes parsed flat AST files and invokes `main.main`.
 pub fn (mut e Eval) run_files(a &flat.FlatAst) ![]Value {
 	e.reset(a)
+	defer {
+		e.restore_eval_stacks(0, 0)
+	}
+	return e.run_files_inner() or {
+		if err is ExitSignalError {
+			e.exit_requested, e.exit_code = true, err.code
+			if err.code == 0 { return [void_value()] }
+			return err
+		}
+		if err is PanicSignalError {
+			e.panic_requested, e.panic_message = true, err.message
+			return err
+		}
+		return err
+	}
+}
+
+fn (mut e Eval) run_files_inner() ![]Value {
 	e.register_files()!
 	e.run_inits()!
 	if e.has_main_function() {
@@ -369,6 +395,7 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.a = unsafe { a }
 	e.stdout_data = ''
 	e.stderr_data = ''
+	e.exit_requested, e.exit_code, e.panic_requested, e.panic_message = false, 0, false, ''
 	e.vlib_roots = []string{}
 	e.deferred_enum_fields = map[string]map[string]string{}
 	e.deferred_globals = map[string]string{}
@@ -395,6 +422,7 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	}
 	e.functions = map[string]map[string]FunctionDef{}
 	e.consts = map[string]map[string]ConstEntry{}
+	e.enum_values = map[string]map[string]Value{}
 	e.globals = map[string]map[string]Value{}
 	e.global_types = map[string]map[string]u32{}
 	e.global_inits = []GlobalEntry{}
@@ -507,9 +535,12 @@ fn (mut e Eval) register_implicit_main_stmt(module_name string, file_name string
 
 fn (mut e Eval) register_files() ! {
 	mut declaration_attrs := map[int][]string{}
+	mut declared_modules := map[string]bool{}
 	for node in e.a.nodes {
 		if node.kind == .directive && node.value.starts_with('@attributes:') {
 			declaration_attrs[node.value.all_after(':').int()] = node.generic_params().clone()
+		} else if node.kind == .module_decl {
+			declared_modules[node.value] = true
 		}
 	}
 	for file_id, file_node in e.a.nodes {
@@ -536,22 +567,34 @@ fn (mut e Eval) register_files() ! {
 		}
 		mut import_aliases := map[string]string{}
 		mut import_symbols := map[string]string{}
+		mut import_symbol_paths := map[string]string{}
 		for child_id in top_level_children {
 			child := e.node(child_id)
 			if child.kind != .import_decl {
 				continue
 			}
-			imported_module := child.value.all_after_last('.')
+			mut imported_module := child.value
+			if imported_module !in declared_modules {
+				imported_module = imported_module.all_after_last('.')
+			}
 			if imported_module.len > 0 && imported_module != module_name
 				&& imported_module !in e.module_imports[module_name] {
 				e.module_imports[module_name] << imported_module
 			}
-			import_aliases[child.typ_text()] = imported_module
-			import_aliases[imported_module] = imported_module
-			for symbol_id in e.children(child) {
-				symbol := e.node(symbol_id)
-				if symbol.kind == .ident {
-					import_symbols[symbol.value] = imported_module
+			mut alias_name := child.typ_text()
+			if alias_name.len == 0 {
+				alias_name = imported_module.all_after_last('.')
+			}
+			import_aliases[alias_name] = imported_module
+			for sym_id in e.children(child) {
+				sym_node := e.node(sym_id)
+				if sym_node.kind == .ident && sym_node.value.len > 0 {
+					sym := sym_node.value
+					if sym in import_symbol_paths && import_symbol_paths[sym] != child.value {
+						return error('v.eval: ambiguous selective import `${sym}`')
+					}
+					import_symbol_paths[sym] = child.value
+					import_symbols[sym] = imported_module
 				}
 			}
 		}
@@ -713,11 +756,11 @@ fn (mut e Eval) register_files() ! {
 		}
 		_ = file_id
 	}
-	e.evaluate_enum_inits()!
-	e.evaluate_global_inits()!
 	if !e.has_main_function() && e.implicit_main.len == 0 && !e.a.has_vsh_source {
 		return error('v.eval: missing main.main entry point')
 	}
+	e.evaluate_enum_inits()!
+	e.evaluate_global_inits()!
 }
 
 fn (mut e Eval) evaluate_enum_inits() ! {
@@ -760,13 +803,7 @@ fn (mut e Eval) evaluate_enum_inits() ! {
 				e.deferred_enum_fields[enum_key][field.value] = 'preceding enum member depends on C'
 				continue
 			}
-			e.consts[entry.module_name][field.value] = ConstEntry{
-				node:        field_id
-				module_name: entry.module_name
-				file_name:   entry.file_name
-				cached:      true
-				value:       Value(value)
-			}
+			e.enum_values[entry.module_name][field.value] = Value(value)
 			e.consts[entry.module_name]['${node.value}.${field.value}'] = ConstEntry{
 				node:        field_id
 				module_name: entry.module_name
@@ -880,6 +917,7 @@ fn (mut e Eval) evaluate_global_init(entry GlobalEntry) ! {
 		module_name: entry.module_name
 		file_name:   entry.file_name
 		fn_name:     '<global ${entry.name}>'
+		scope_idx:   e.scopes.len
 	}
 	defer {
 		e.call_stack.trim(saved_stack)
@@ -897,6 +935,7 @@ fn (mut e Eval) eval_expr_in_module(id flat.NodeId, module_name string, file_nam
 		module_name: module_name
 		file_name:   file_name
 		fn_name:     label
+		scope_idx:   e.scopes.len
 	}
 	defer {
 		e.call_stack.delete(e.call_stack.len - 1)
@@ -980,6 +1019,11 @@ fn (mut e Eval) close_scope() ! {
 	}
 }
 
+fn (mut e Eval) restore_eval_stacks(saved_scopes int, saved_call_stack int) {
+	if e.scopes.len > saved_scopes { e.scopes.trim(saved_scopes) }
+	if e.call_stack.len > saved_call_stack { e.call_stack.trim(saved_call_stack) }
+}
+
 fn (mut e Eval) declare_var(name string, value Value) {
 	e.declare_var_typed(name, value, u32(0))
 }
@@ -992,11 +1036,19 @@ fn (mut e Eval) declare_var_typed(name string, value Value, type_name_id u32) {
 	if declared != 0 { e.scopes[e.scopes.len - 1].types.set_id(name, declared) }
 }
 
+fn (e &Eval) current_frame_scope_start() int {
+	if e.call_stack.len > 0 && e.call_stack[e.call_stack.len - 1].scope_idx >= 0 {
+		return e.call_stack[e.call_stack.len - 1].scope_idx
+	}
+	return 0
+}
+
 fn (mut e Eval) set_var(name string, value Value) ! {
 	if name == '_' {
 		return
 	}
-	for i := e.scopes.len - 1; i >= 0; i-- {
+	scope_start := e.current_frame_scope_start()
+	for i := e.scopes.len - 1; i >= scope_start; i-- {
 		if name in e.scopes[i].vars {
 			e.scopes[i].vars[name] = value
 			return
@@ -1014,7 +1066,8 @@ fn (mut e Eval) set_var(name string, value Value) ! {
 fn (mut e Eval) set_var_type(name string, type_name_id u32) {
 	declared := e.qualify_expected_type_name(e.current_module_name(), type_name_id)
 	if declared == 0 { return }
-	for i := e.scopes.len - 1; i >= 0; i-- {
+	scope_start := e.current_frame_scope_start()
+	for i := e.scopes.len - 1; i >= scope_start; i-- {
 		if name in e.scopes[i].vars {
 			e.scopes[i].types.set_id(name, declared)
 			return
@@ -1023,7 +1076,8 @@ fn (mut e Eval) set_var_type(name string, type_name_id u32) {
 }
 
 fn (e &Eval) lookup_var(name string) MaybeValue {
-	for i := e.scopes.len - 1; i >= 0; i-- {
+	scope_start := e.current_frame_scope_start()
+	for i := e.scopes.len - 1; i >= scope_start; i-- {
 		if name in e.scopes[i].vars {
 			return MaybeValue{
 				found: true
@@ -1084,11 +1138,7 @@ fn (e &Eval) read_var(name string) !MaybeValue {
 }
 
 fn (e &Eval) lookup_var_type(name string) ?u32 {
-	scope_start := if e.call_stack.len > 0 && e.call_stack[e.call_stack.len - 1].scope_idx >= 0 {
-		e.call_stack[e.call_stack.len - 1].scope_idx
-	} else {
-		0
-	}
+	scope_start := e.current_frame_scope_start()
 	for i := e.scopes.len - 1; i >= scope_start; i-- {
 		if e.scopes[i].types.contains(name) {
 			return e.scopes[i].types.value_id(name)
@@ -1407,7 +1457,7 @@ fn (mut e Eval) exec_stmt(id flat.NodeId) !FlowSignal {
 				if node.children_count > 1 {
 					msg = e.display_string(e.eval_expr(e.child(node, 1))!)!
 				}
-				return error('v.eval: ${msg}')
+				return script_panic(msg)
 			}
 			return normal_flow()
 		}
@@ -1880,7 +1930,8 @@ fn (e &Eval) infer_call_return_type_name(callee_id flat.NodeId, allow_locals boo
 				}
 			}
 		}
-		if target := e.function_def(e.current_module_name(), callee.value_text()) {
+		call_module := e.unqualified_call_module(callee.value_text())
+		if target := e.function_def(call_module, callee.value_text()) {
 			return e.qualify_declared_type_name(target.module_name, target.file_name, e.node(target.node).typ)
 		}
 	}
@@ -2681,7 +2732,7 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			return e.eval_ident(node.value_text())
 		}
 		.enum_val {
-			return e.lookup_const(e.current_module_name(), node.value) or { Value(i64(0)) }
+			return e.lookup_enum_short_value(e.current_module_name(), node.value) or { Value(i64(0)) }
 		}
 		.paren {
 			return e.eval_expr(e.child(node, 0))
@@ -3129,17 +3180,26 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if found.found {
 		return found.value
 	}
-	if value := e.lookup_const(e.current_module_name(), name) {
-		return value
+	cur_mod := e.current_module_name()
+	if cur_mod in e.consts && name in e.consts[cur_mod] {
+		return e.lookup_const(cur_mod, name) or {
+			if deferred_err := e.deferred_const_error(cur_mod, name) {
+				return deferred_err
+			}
+			return e.unknown_variable_error(name)
+		}
 	}
 	if err := e.deferred_const_error(e.current_module_name(), name) {
 		return err
 	}
 	mod_name := e.resolve_module_name(name)
-	if mod_name in e.modules || name in ['os', 'time', 'strings'] {
+	if mod_name in e.modules || mod_name in ['os', 'time', 'strings'] {
 		return ModuleValue{
 			name: mod_name
 		}
+	}
+	if value := e.lookup_const(cur_mod, name) {
+		return value
 	}
 	if e.has_type_name(e.current_module_name(), flat.source_type_id(name)) {
 		return TypeValue{
@@ -3194,16 +3254,15 @@ fn (mut e Eval) lookup_const(module_name string, name string) ?Value {
 		e.consts[module_name][name] = entry
 		mut value := Value(void_value())
 		if e.node(entry.node).children_count > 0 {
-			saved_stack := e.call_stack.len
-			saved_scopes := e.scopes.len
+			saved_scopes, saved_call_stack := e.scopes.len, e.call_stack.len
 			e.call_stack << CallFrame{
 				module_name: entry.module_name
 				file_name:   entry.file_name
 				fn_name:     '<const ${name}>'
+				scope_idx:   e.scopes.len
 			}
 			value = e.eval_expr(e.child(e.node(entry.node), 0)) or {
-				e.call_stack.trim(saved_stack)
-				e.scopes.trim(saved_scopes)
+				e.restore_eval_stacks(saved_scopes, saved_call_stack)
 				entry.evaluating = false
 				e.consts[module_name][name] = entry
 				if err is CInteropError {
@@ -3211,7 +3270,7 @@ fn (mut e Eval) lookup_const(module_name string, name string) ?Value {
 				}
 				return none
 			}
-			e.call_stack.trim(saved_stack)
+			e.call_stack.trim(saved_call_stack)
 		}
 		entry.cached = true
 		entry.evaluating = false
@@ -3256,16 +3315,18 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 			}
 		}
 		call_module := e.unqualified_call_module(fn_name)
-		expected_types := if target := e.function_def(call_module, fn_name) {
-			e.function_param_type_names(target, 0)
+		mut expected_types := []u32{}
+		if target := e.function_def(call_module, fn_name) {
+			expected_types = e.function_param_type_names(target, 0)
 		} else if e.a.has_vsh_source && call_module == 'main' {
 			if os_target := e.function_def('os', fn_name) {
-				e.function_param_type_names(os_target, 0)
-			} else {
-				[]u32{}
+				expected_types = e.function_param_type_names(os_target, 0)
+			} else if fn_name == 'exit' && int(node.children_count) - 1 != 1 {
+				return fail_exit_arity(int(node.children_count) - 1)
 			}
-		} else {
-			[]u32{}
+		} else if call_module == e.current_module_name() && fn_name == 'exit'
+			&& int(node.children_count) - 1 != 1 {
+			return fail_exit_arity(int(node.children_count) - 1)
 		}
 		args_signal := e.eval_call_arg_values(node, expected_types)!
 		if args_signal.kind != .normal {
@@ -3285,16 +3346,19 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 		}
 		left := receiver_resolved.value
 		if left is ModuleValue {
-			expected_types := if target := e.function_def(left.name, callee.value_text()) {
-				e.function_param_type_names(target, 0)
-			} else {
-				[]u32{}
+			mod_fn := callee.value_text()
+			mut expected_types := []u32{}
+			if target := e.function_def(left.name, mod_fn) {
+				expected_types = e.function_param_type_names(target, 0)
+			} else if left.name in ['', 'main', e.current_module_name()] && mod_fn == 'exit'
+				&& int(node.children_count) - 1 != 1 {
+				return fail_exit_arity(int(node.children_count) - 1)
 			}
 			args_signal := e.eval_call_arg_values(node, expected_types)!
 			if args_signal.kind != .normal {
 				return args_signal
 			}
-			result := e.call_function(left.name, callee.value_text(), args_signal.values)!
+			result := e.call_function(left.name, mod_fn, args_signal.values)!
 			e.write_back_mutated_args(node, result, args_signal.mut_lvalues)!
 			return FlowSignal{
 				values: [e.call_result_value(result)]
@@ -3440,9 +3504,7 @@ fn (e &Eval) unqualified_call_module(fn_name string) string {
 	file_name := e.current_file_name()
 	if file_name in e.file_import_symbols {
 		if imported := e.file_import_symbols[file_name][fn_name] {
-			if _ := e.function_def(imported, fn_name) {
-				return imported
-			}
+			return imported
 		}
 	}
 	return module_name
@@ -3886,8 +3948,16 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 			if left.name in e.globals && field in e.globals[left.name] {
 				return e.globals[left.name][field] or { void_value() }
 			}
-			if value := e.lookup_const(left.name, field) {
-				return value
+			if left.name in e.consts && field in e.consts[left.name] {
+				return e.lookup_const(left.name, field) or {
+					if deferred_err := e.deferred_const_error(left.name, field) {
+						return deferred_err
+					}
+					return e.unknown_variable_error(field)
+				}
+			}
+			if left.name == 'os' && field == 'args' {
+				return e.eval_os_args_value()
 			}
 			if err := e.deferred_const_error(left.name, field) {
 				return err
@@ -3908,7 +3978,7 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 			if value := e.lookup_enum_value(qualified_enum, field) {
 				return value
 			}
-			if value := e.lookup_const(mod, field) {
+			if value := e.lookup_enum_short_value(mod, field) {
 				return e.enum_value(left.name, value)
 			}
 			return TypeValue{
@@ -4316,10 +4386,11 @@ fn (mut e Eval) eval_array_init_values(len int, cap int, has_init bool, init_id 
 	mut values := []Value{cap: cap}
 	for i in 0 .. len {
 		if has_init {
+			saved_scopes, saved_call_stack := e.scopes.len, e.call_stack.len
 			e.open_scope()
 			e.declare_var_typed('index', Value(i64(i)), flat.source_type_int)
 			signal := e.eval_expr_flow_expected(init_id, elem_type_name_id) or {
-				e.close_scope()!
+				e.restore_eval_stacks(saved_scopes, saved_call_stack)
 				return err
 			}
 			e.close_scope()!
@@ -4689,12 +4760,13 @@ fn (mut e Eval) eval_or_failure(node &flat.Node, value Value) !FlowSignal {
 		or_id := e.child(node, 1)
 		or_node := e.node(or_id)
 		if or_node.kind == .block {
+			saved_scopes, saved_call_stack := e.scopes.len, e.call_stack.len
 			e.open_scope()
 			if value is StructValue && value.type_name == eval_type_result {
 				e.declare_var('err', value.fields['err'] or { void_value() })
 			}
 			signal := e.eval_block_value_flow(or_node) or {
-				e.close_scope() or {}
+				e.restore_eval_stacks(saved_scopes, saved_call_stack)
 				return err
 			}
 			e.close_scope()!
@@ -4944,6 +5016,18 @@ fn (e &Eval) type_value_name_from_expr(id flat.NodeId) ?u32 {
 	return none
 }
 
+fn (e &Eval) lookup_enum_short_value(module_name string, name string) ?Value {
+	if val := e.enum_values[module_name][name] {
+		return val
+	}
+	for _, vals in e.enum_values {
+		if val := vals[name] {
+			return val
+		}
+	}
+	return none
+}
+
 fn (e &Eval) resolve_enum_type_name(type_name_id u32) u32 {
 	mut raw := eval_trimmed_source_type_id(type_name_id)
 	for flat.source_type_shape(raw).has(.optional) || flat.source_type_shape(raw).has(.pointer) {
@@ -5093,8 +5177,19 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 					value: Value(e.display_string(args[0] or { void_value() })!)
 				}
 			}
+			'exit' {
+				if e.function_def(module_name, 'exit') == none {
+					if args.len != 1 { return fail_exit_arity(args.len) }
+					if args[0] !is i64 {
+						return error('v.eval: exit expects an integer argument, got `${e.runtime_type_name(args[0])}`')
+					}
+					return IError(ExitSignalError{ code: int(args[0] as i64) })
+				}
+			}
 			'panic' {
-				return error(e.display_string(args[0] or { Value('panic') })!)
+				if e.function_def(module_name, 'panic') == none {
+					return script_panic(e.display_string(args[0] or { Value('panic') })!)
+				}
 			}
 			else {}
 		}
@@ -6118,16 +6213,15 @@ fn (mut e Eval) zero_struct_value(type_name_id u32, initialized_fields []string)
 }
 
 fn (mut e Eval) eval_struct_field_default(field FieldInfo) !Value {
-	saved_stack := e.call_stack.len
-	saved_scopes := e.scopes.len
+	saved_scopes, saved_call_stack := e.scopes.len, e.call_stack.len
 	e.call_stack << CallFrame{
 		module_name: field.module_name
 		file_name:   field.file_name
 		fn_name:     '<field ${field.name}>'
+		scope_idx:   e.scopes.len
 	}
 	defer {
-		e.call_stack.trim(saved_stack)
-		e.scopes.trim(saved_scopes)
+		e.restore_eval_stacks(saved_scopes, saved_call_stack)
 	}
 	value := e.eval_expr_expected(field.default_node, field.typ) or {
 		if err is CInteropError {
