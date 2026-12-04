@@ -245,23 +245,24 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		assert_rebuilt(cold)
 		assert run_built(root, 'cold') == '42'
 
-		// The same build, to another path: the executable does not carry its name.
+		// Re-saving the same source and changing the output path preserve the cache hit.
+		os.write_file(main_file, program)!
 		same := build(root, flags, main_file, 'same')
 		assert_reused_or_native_header_rebuild(same)
-		assert run_built(root, 'same') == '42'
 		if restored(same) {
-			assert os.read_bytes(os.join_path(root, 'same'))! == os.read_bytes(os.join_path(root, 'cold'))!
+			same_path := os.join_path(root, 'same')
+			assert os.is_executable(same_path)
+			assert os.read_bytes(same_path)! == os.read_bytes(os.join_path(root, 'cold'))!
+			// Linux can keep a recently run executable busy. Overwrite this
+			// copy in place now and run the next restored copy.
+			os.write_file(same_path, 'not an executable')!
+		} else {
+			assert run_built(root, 'same') == '42'
 		}
 
-		// A restored executable is a file of its own: changing it changes no other.
-		os.write_file(os.join_path(root, 'same'), 'not an executable')!
 		again := build(root, flags, main_file, 'again')
 		assert_reused_or_native_header_rebuild(again)
 		assert run_built(root, 'again') == '42'
-
-		// Saved again with the text it has: it is the same program.
-		os.write_file(main_file, program)!
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'saved'))
 
 		// Another declaration: the program is built, and its executable replaces the old one.
 		os.write_file(main_file, program.replace('println(n + 1)', 'println(twice(n + 1))') +
@@ -300,6 +301,17 @@ fn test_flags_and_link_inputs_decide_whether_an_executable_is_restored() {
 		assert_rebuilt(build(root, flags, main_file, 'cold'))
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
 
+		// A build that is asked to show its C compiler runs it.
+		mut with_showcc := flags.clone()
+		with_showcc << '-showcc'
+		assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
+		// Debug builds leave their symbols next to the executable.
+		mut with_debug := flags.clone()
+		with_debug << '-g'
+		assert !restored(build(root, with_debug, main_file, 'debug'))
+		assert !restored(build(root, with_debug, main_file, 'debug_again'))
+		assert run_built(root, 'debug_again') == '42'
+
 		// Flags of the C compiler and of the linker are inputs of the executable.
 		mut with_cflags := flags.clone()
 		with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
@@ -312,20 +324,8 @@ fn test_flags_and_link_inputs_decide_whether_an_executable_is_restored() {
 		assert_rebuilt(build(root, flags, main_file, 'plain'))
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
 
-		// A build that is asked to show its C compiler runs it.
-		mut with_showcc := flags.clone()
-		with_showcc << '-showcc'
-		assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
-		// Debug builds leave their symbols next to the executable.
-		mut with_debug := flags.clone()
-		with_debug << '-g'
-		assert !restored(build(root, with_debug, main_file, 'debug'))
-		assert !restored(build(root, with_debug, main_file, 'debug_again'))
-		assert run_built(root, 'debug_again') == '42'
-
-		// The object of a module is a link input: without it the executable is not
-		// known to be what a link would produce.
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'before_object'))
+		// Remove a link input immediately after verifying that the plain build
+		// can use the cache.
 		objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
 		assert objects.len > 0
 		for object in objects {
