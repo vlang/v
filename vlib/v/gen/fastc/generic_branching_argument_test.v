@@ -1,13 +1,6 @@
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
 // A generic argument written as an `or`, `match` or `if` expression must select a
 // concrete instance; the erased placeholder exits when it is called.
 fn test_branching_generic_arguments_select_concrete_instances() ! {
@@ -54,7 +47,10 @@ fn main() {
 }
 ')!
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

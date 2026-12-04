@@ -4,11 +4,9 @@ import os
 import v.cmdexec
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const interleaved_import_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 fn test_fastc_import_scan_bound_ignores_longer_identifiers() {
@@ -73,8 +71,8 @@ fn main() { assert positions.location().value == 42; println("interleaved import
 		os.write_file(os.join_path(root, 'positions', 'positions.v'), 'module positions\n' +
 			declarations + 'pub fn location() coordinates.Position { return coordinates.Position{value: marker} }\n') or { panic(err) }
 		executable := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-gc', 'none', '-o', executable,
-			root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-gc', 'none',
+			'-o', executable, root], '', interleaved_import_compiler_env)
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(executable, [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'
@@ -127,8 +125,8 @@ fn main() {
 ') or { panic(err) }
 	for backend in ['c', 'fastc'] {
 		executable := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-gc', 'none', '-o', executable,
-			root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-gc', 'none',
+			'-o', executable, root], '', interleaved_import_compiler_env)
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(executable, [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'
@@ -138,8 +136,8 @@ import alpha { hidden }
 fn main() { println(hidden()) }
 ') or { panic(err) }
 	for backend in ['c', 'fastc'] {
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-gc', 'none', '-o',
-			os.join_path(root, 'private_${backend}'), main_path])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-gc', 'none',
+			'-o', os.join_path(root, 'private_${backend}'), main_path], '', interleaved_import_compiler_env)
 		assert build.exit_code != 0, backend
 		assert build.output.contains('private'), '${backend}: ${build.output}'
 	}

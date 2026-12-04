@@ -1,16 +1,22 @@
 module c
 
 import os
+import v.cmdexec
 import v.flat
 import v.pref
 import v.types
 
-fn testsuite_begin() {
-	// The MSVC that a Windows job selects through VFLAGS cannot target Linux, and
-	// this file generates Linux C; let those builds use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
+// run_source_directive_probe preserves the flags of the requested target compiler.
+fn run_source_directive_probe(args []string) os.Result {
+	// Some probes generate Linux C, which MSVC cannot target.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
 	}
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
 fn test_cached_builtin_request_keeps_its_header_owned_declaration() {
@@ -616,8 +622,8 @@ fn test_darwin_task_api_runs_with_headerless_and_explicit_sdk_bindings() ! {
 	for explicit_header in [false, true] {
 		prefix := if explicit_header { '#include <mach/mach.h>\n' } else { '' }
 		os.write_file(source, prefix + program)!
-		ran := os.exec([@VEXE, '-cc', cc, '-cstrict', '-gc', 'none', '-nocache', '-no-retry-compilation',
-			'run', source])
+		ran := run_source_directive_probe(['-cc', cc, '-cstrict', '-gc', 'none', '-nocache',
+			'-no-retry-compilation', 'run', source])
 		assert ran.exit_code == 0, ran.output
 		layouts << ran.output.trim_space()
 	}
@@ -659,8 +665,8 @@ fn test_target_libc_headers_own_generated_errno_declarations() ! {
 	// no Linux toolchain is needed, even when the host is Windows or macOS.
 	for freestanding in [false, true] {
 		for target_headers in [false, true] {
-			mut args := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-nocache', '-os', 'linux',
-				'-arch', 'amd64']
+			mut args := ['-no-retry-compilation', '-gc', 'none', '-nocache', '-os', 'linux', '-arch',
+				'amd64']
 			if freestanding {
 				args << '-freestanding'
 			}
@@ -668,7 +674,7 @@ fn test_target_libc_headers_own_generated_errno_declarations() ! {
 				args << '-target-libc-headers'
 			}
 			args << ['-o', output, source]
-			result := os.exec(args)
+			result := run_source_directive_probe(args)
 			assert result.exit_code == 0, result.output
 			generated := os.read_file(output)!
 			assert generated.contains('#include <errno.h>') == target_headers
@@ -711,8 +717,8 @@ fn main() {
 	println("errno ok")
 }
 ')!
-	built := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-freestanding', '-gc', 'none',
-		'-cstrict', '-cc', cc, '-o', executable, source])
+	built := run_source_directive_probe(['-no-retry-compilation', '-nocache', '-freestanding',
+		'-gc', 'none', '-cstrict', '-cc', cc, '-o', executable, source])
 	assert built.exit_code == 0, built.output
 	ran := os.exec([executable])
 	assert ran.exit_code == 0, ran.output

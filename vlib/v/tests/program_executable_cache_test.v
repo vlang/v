@@ -686,8 +686,7 @@ exit $status
 
 // header_change_took_effect checks for the changed value. A toolchain that
 // resolves a different value must agree with a build that forces a fresh link.
-fn header_change_took_effect(root string, flags []string, main_file string, name string, want string) bool {
-	actual := run_built(root, name)
+fn header_change_took_effect(root string, flags []string, main_file string, name string, actual string, want string) bool {
 	if actual == want {
 		return true
 	}
@@ -724,50 +723,61 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		}
 		first := os.join_path(root, 'first_headers${flags.join('')}')
 		later := os.join_path(root, 'later_headers${flags.join('')}')
-		os.mkdir_all(first)!
+		nested_dir := os.join_path(first, 'nested')
+		os.mkdir_all(nested_dir)!
 		os.mkdir_all(later)!
 		os.setenv('CPATH', [first, later].join(os.path_delimiter), true)
 		name := 'v_executable_header_test.h'
+		outer := 'outer_${name}'
+		inner := 'inner_${name}'
 		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 1; }\n')!
+		os.write_file(os.join_path(nested_dir, outer), '#include "${inner}"\n')!
+		os.write_file(os.join_path(later, inner), 'static inline int nested_answer(void) { return 1; }\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, '#include <${name}>\n\nfn C.header_answer() int\n\nfn main() {\n\tprintln(C.header_answer())\n}\n')!
+		os.write_file(main_file, '#include <${name}>
+#include <nested/${outer}>
+
+fn C.header_answer() int
+fn C.nested_answer() int
+
+fn main() {
+	println(C.header_answer())
+	println(C.nested_answer())
+}
+')!
 		assert_rebuilt(build(root, flags, main_file, 'cold'))
-		assert run_built(root, 'cold') == '1'
+		assert run_built(root, 'cold') == '1\n1'
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
-		assert run_built(root, 'same') == '1'
+		assert run_built(root, 'same') == '1\n1'
 
 		// Replacing the header must give the value from a fresh link.
 		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 2; }\n')!
 		edited := build(root, flags, main_file, 'edited')
-		if header_change_took_effect(root, flags, main_file, 'edited', '2') {
+		if header_change_took_effect(root, flags, main_file, 'edited', run_built(root, 'edited'),
+			'2\n1') {
 			assert !restored(edited), edited
 			assert native_headers_prevent_reuse(edited) || edited.contains('V3 program executable miss: an input of the compiler or the linker changed'), edited
 			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
-			assert run_built(root, 'edited_same') == '2'
+			assert run_built(root, 'edited_same') == '2\n1'
 		}
 
 		// A header of the same name appears where the compiler finds it first.
 		os.write_file(os.join_path(first, name), 'static inline int header_answer(void) { return 3; }\n')!
 		shadowed := build(root, flags, main_file, 'shadowed')
-		if header_change_took_effect(root, flags, main_file, 'shadowed', '3') {
+		shadowed_output := run_built(root, 'shadowed')
+		assert shadowed_output.all_after('\n') == '1', shadowed_output
+		if header_change_took_effect(root, flags, main_file, 'shadowed', shadowed_output, '3\n1') {
 			assert !restored(shadowed), shadowed
 			assert native_headers_prevent_reuse(shadowed) || shadowed.contains('V3 program executable miss: a file appeared where the compiler or the linker looks'), shadowed
 		}
 
 		// A header includes another in quotation marks: the directory of the header
 		// is where the compiler looks for that one first.
-		outer := 'nested/outer_${name}'
-		inner := 'inner_${name}'
-		os.mkdir_all(os.join_path(first, 'nested'))!
-		os.write_file(os.join_path(first, outer), '#include "${inner}"\n')!
-		os.write_file(os.join_path(later, inner), 'static inline int nested_answer(void) { return 1; }\n')!
-		os.write_file(main_file, '#include <${outer}>\n\nfn C.nested_answer() int\n\nfn main() {\n\tprintln(C.nested_answer())\n}\n')!
-		assert_rebuilt(build(root, flags, main_file, 'nested'))
-		assert run_built(root, 'nested') == '1'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'nested_same'))
-		os.write_file(os.join_path(first, 'nested', inner), 'static inline int nested_answer(void) { return 2; }\n')!
+		os.write_file(os.join_path(nested_dir, inner), 'static inline int nested_answer(void) { return 2; }\n')!
 		nested := build(root, flags, main_file, 'nested_shadowed')
-		if header_change_took_effect(root, flags, main_file, 'nested_shadowed', '2') {
+		nested_expected := shadowed_output.all_before('\n') + '\n2'
+		if header_change_took_effect(root, flags, main_file, 'nested_shadowed',
+			run_built(root, 'nested_shadowed'), nested_expected) {
 			assert !restored(nested), nested
 		}
 

@@ -144,45 +144,43 @@ fn test_interface_struct_smartcast_retains_object_reference() {
 }
 
 fn test_explicit_pointer_branches_still_require_dereferencing_for_value_returns() {
-	path := os.join_path(os.vtmp_dir(), 'interface_reference_return_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	for expression in [
-		'if flag { &Item{} } else { &Item{} }',
-		'match flag { true { &Item{} } else { &Item{} } }',
-	] {
-		os.write_file(path, 'struct Item {}\nfn invalid(flag bool) Item { return ${expression} }\nfn main() { _ = invalid(true) }\n')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('non reference type'), result.output
-	}
-}
-
-fn test_invalid_explicit_pointer_branches_in_wrapped_returns_stay_rejected() {
 	path := os.join_path(os.vtmp_dir(), 'interface_wrapped_reference_return_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	for body in [
-		'?Item { return match flag { true { &Item{} } else { none } } }',
-		"!Item { return if flag { &Item{} } else { error('missing') } }",
-		"!Item { return match flag { true { &Item{} } else { error('missing') } } }",
-	] {
-		os.write_file(path, 'struct Item {}\nfn invalid(flag bool) ${body}\nfn main() {}\n')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('&Item'), result.output
+	mut lines := 'struct Item {}
+interface Named { name() string }
+struct Record {}
+fn (_ &Record) name() string { return "record" }'.split_into_lines()
+	cases := [
+		[
+			'(flag bool) Item { return if flag { &Item{} } else { &Item{} } }',
+			'(flag bool) Item { return match flag { true { &Item{} } else { &Item{} } } }',
+		],
+		[
+			'(flag bool) ?Item { return match flag { true { &Item{} } else { none } } }',
+			"(flag bool) !Item { return if flag { &Item{} } else { error('missing') } }",
+			"(flag bool) !Item { return match flag { true { &Item{} } else { error('missing') } } }",
+		],
+		[
+			'(item Named) Record { if item is &Record { return item } return Record{} }',
+			'(item Named) Record { return if item is &Record { item } else { Record{} } }',
+		],
+	]
+	mut expected := map[int]string{}
+	for group, functions in cases {
+		message := if group == 1 { '&Item' } else { 'non reference type' }
+		for i, body in functions {
+			lines << 'fn invalid_${group}_${i}${body}'
+			expected[lines.len] = message
+		}
 	}
-}
-
-fn test_explicit_interface_pointer_smartcast_requires_dereference() {
-	path := os.join_path(os.vtmp_dir(), 'interface_explicit_pointer_return_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	for body in [
-		'if item is &Record { return item } return Record{}',
-		'return if item is &Record { item } else { Record{} }',
-	] {
-		os.write_file(path, 'interface Named { name() string }\nstruct Record {}\nfn (_ &Record) name() string { return "record" }\nfn invalid(item Named) Record { ${body} }\nfn main() {}\n')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('non reference type'), result.output
+	lines << 'fn main() { _ = invalid_0_0(true); _ = invalid_0_1(true) }'
+	os.write_file(path, lines.join('\n') + '\n')!
+	result := os.exec([@VEXE, '-check', path])
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for line, message in expected {
+		location := '${os.file_name(path)}:${line}:'
+		assert diagnostics.any(it.contains(location) && it.contains(message)), result.output
 	}
 }
 

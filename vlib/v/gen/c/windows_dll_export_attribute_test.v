@@ -3,11 +3,6 @@ module main
 import os
 import v.cmdexec
 
-fn testsuite_begin() {
-	// The Windows CI jobs put `-cc msvc` in VFLAGS; each generation here picks its compiler.
-	os.unsetenv('VFLAGS')
-}
-
 // TinyCC exports only `__declspec(dllexport)` functions from a Windows DLL, so an
 // `@[export]` function of a TinyCC-built DLL was missing and `dl.sym` returned nil.
 // MinGW's linker exports every symbol of a DLL that marks none, so GCC keeps the
@@ -37,8 +32,10 @@ pub fn answer() int {
 		'msvc': dllexport
 	} {
 		c_file := os.join_path(root, 'lib_${cc}.c')
-		res := cmdexec.run(@VEXE, ['-os', 'windows', '-arch', 'amd64', '-cc', cc, '-shared', '-o',
-			c_file, source])
+		res := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-arch', 'amd64', '-cc',
+			cc, '-shared', '-o', c_file, source], '', {
+			'VFLAGS': ''
+		})
 		assert res.exit_code == 0, '${cc}: ${res.output}'
 		code := os.read_file(c_file) or { panic(err) }
 		assert code.contains(attribute), cc

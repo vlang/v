@@ -1,14 +1,6 @@
 import os
 import v.cmdexec
 
-fn testsuite_begin() {
-	// The MSVC that a Windows job selects through VFLAGS cannot target macOS or
-	// Linux, and this file generates their C; let those builds use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
-	}
-}
-
 const darwin_x64_guard = '#if defined(__APPLE__) && defined(__x86_64__)'
 
 // darwin_x64_program_symbols are the SDK-renamed functions reached by the
@@ -64,8 +56,16 @@ fn main() {
 
 fn generate_darwin_x64_symbols_c(root string, target_os string) ![]string {
 	c_source := os.join_path(root, '${target_os}.c')
-	result := os.exec([@VEXE, '-nocache', '-os', target_os, '-gc', 'none', '-o', c_source,
-		os.join_path(root, 'main.c.v')])
+	// MSVC cannot generate the macOS and Linux C requested by this probe.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-os', target_os, '-gc', 'none',
+		'-o', c_source, os.join_path(root, 'main.c.v')], '', environment)
 	assert result.exit_code == 0, result.output
 	return os.read_lines(c_source)!
 }

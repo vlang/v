@@ -7,9 +7,7 @@
 // name, so the generated code failed to parse with:
 //   `error: unexpected token `@`, expecting name`
 import os
-
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
+import v.cmdexec
 
 const vexe = @VEXE
 
@@ -39,14 +37,13 @@ fn compile_project(target string) os.Result {
 	basepath := project_path()
 	write_project()
 	out_name := os.join_path(os.vtmp_dir(), 'issue_28074_out')
-	old_wd := os.getwd()
-	os.chdir(basepath) or { panic(err) }
 	defer {
-		os.chdir(old_wd) or {}
 		os.rmdir_all(basepath) or {}
 		os.rm(out_name) or {}
 	}
-	return os.exec([vexe, '-o', '${out_name}', '${target}'])
+	return cmdexec.run_in_merged_with_env(vexe, ['-o', out_name, target], basepath, {
+		'VCOLORS': 'never'
+	})
 }
 
 fn test_root_submodule_with_enum_compiles_from_project_dir() {

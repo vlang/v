@@ -1,13 +1,10 @@
 module main
 
 import os
+import v.cmdexec
 
 // A param or local named like a const-owned ident and a foreign `__global` is a shadow error,
 // but its body must still see the param/local — a regression bound it to the const (`cannot use &api.ConstType as type int`).
-
-fn testsuite_begin() {
-	os.setenv('VCOLORS', 'never', true)
-}
 
 fn write_file(path string, content string) {
 	os.mkdir_all(os.dir(path)) or { panic(err) }
@@ -71,7 +68,9 @@ fn test_param_and_local_win_over_const_and_global() {
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
-	res := os.exec([@VEXE, '-enable-globals', '-check', '${workspace}'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-check', '${workspace}'], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.output.contains('variable `default_logger` shadows a global variable'), res.output
 	assert !res.output.contains('ConstType'), res.output
 	assert !res.output.contains('cannot use'), res.output

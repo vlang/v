@@ -324,29 +324,40 @@ fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
 	}
 	first := os.join_path(root, 'first')
 	later := os.join_path(root, 'later')
-	os.mkdir_all(first)!
+	nested_dir := os.join_path(first, 'nested')
+	os.mkdir_all(nested_dir)!
 	os.mkdir_all(later)!
 	header := os.join_path(first, 'v_cached_headers_contract.h')
 	os.write_file(header, 'static inline int review_cached_headers_value(void) { return 37; }\n')!
 	os.write_file(os.join_path(later, 'v_prelude_choice_test.h'), 'static inline int review_choice(void) { return 1; }\n')!
+	os.write_file(os.join_path(nested_dir, 'v_prelude_outer_test.h'), '#include "v_prelude_inner_test.h"\n')!
+	os.write_file(os.join_path(later, 'v_prelude_inner_test.h'), 'static inline int review_nested_choice(void) { return 1; }\n')!
 	saved_cpath := cpath_headers([first, later])
 	defer {
 		restore_cpath(saved_cpath)
 	}
-	header_program := '#include <v_cached_headers_contract.h>\n#include <v_prelude_choice_test.h>\n' +
-		program.replace('struct Point {', 'fn C.review_cached_headers_value() int\nfn C.review_choice() int\n\nstruct Point {').replace('fn main() {',
-			'fn main() {\n\tassert C.review_cached_headers_value() == 37\n\tprintln(C.review_choice())')
+	header_program := '#include <v_cached_headers_contract.h>
+#include <v_prelude_choice_test.h>
+#include <nested/v_prelude_outer_test.h>
+' + program.replace('struct Point {', 'fn C.review_cached_headers_value() int
+fn C.review_choice() int
+fn C.review_nested_choice() int
+
+struct Point {').replace('fn main() {', 'fn main() {
+	assert C.review_cached_headers_value() == 37
+	println(C.review_choice())
+	println(C.review_nested_choice())')
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, header_program)!
 	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold') == '1\n' + program_output
+	assert run_built(root, 'cold') == '1\n1\n' + program_output
 	mut reference := []u8{}
 	for i in 0 .. 3 {
 		os.write_file(main_file, header_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
 		// The object of the unit is the one that its headers give.
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
-		assert run_built(root, 'warm') == '1\n' + program_output
+		assert run_built(root, 'warm') == '1\n1\n' + program_output
 		// Only the unused function changes across these warm builds.
 		binary_path := os.join_path(root, 'warm')
 		if i == 0 {
@@ -362,30 +373,21 @@ fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
 	os.write_file(main_file, edited_program)!
 	again := build(root, flags, main_file, 'again')
 	assert !again.contains('V3 TinyCC prelude'), again
-	assert run_built(root, 'again') == '1\n' + program_output
+	assert run_built(root, 'again') == '1\n1\n' + program_output
 
 	// The environment is what it was, and so is every header that was read.
 	os.write_file(os.join_path(first, 'v_prelude_choice_test.h'), 'static inline int review_choice(void) { return 2; }\n')!
 	os.write_file(main_file, edited_program + '\nfn added_1() {}\n')!
 	shadowed := build(root, flags, main_file, 'shadowed')
 	assert !shadowed.contains('V3 TinyCC prelude'), shadowed
-	assert run_built(root, 'shadowed') == '2\n' + program_output
+	assert run_built(root, 'shadowed') == '2\n1\n' + program_output
 
-	// A header includes another in quotation marks: the directory of the header is
-	// where TinyCC looks for that one first, before any directory of the search.
-	os.mkdir_all(os.join_path(first, 'nested'))!
-	os.write_file(os.join_path(first, 'nested', 'v_prelude_outer_test.h'), '#include "v_prelude_inner_test.h"\n')!
-	os.write_file(os.join_path(later, 'v_prelude_inner_test.h'), 'static inline int review_choice(void) { return 1; }\n')!
-	nested_source := '#include <nested/v_prelude_outer_test.h>\n\nfn C.review_choice() int\n\nfn main() {\n\tprintln(C.review_choice())\n}\n'
-	os.write_file(main_file, nested_source)!
-	nested := build(root, flags, main_file, 'nested')
-	assert !nested.contains('V3 TinyCC prelude'), nested
-	assert run_built(root, 'nested') == '1'
-	os.write_file(os.join_path(first, 'nested', 'v_prelude_inner_test.h'), 'static inline int review_choice(void) { return 2; }\n')!
-	os.write_file(main_file, nested_source + '\nfn added_2() {}\n')!
+	// TinyCC looks beside the including header first for a quoted include.
+	os.write_file(os.join_path(nested_dir, 'v_prelude_inner_test.h'), 'static inline int review_nested_choice(void) { return 2; }\n')!
+	os.write_file(main_file, edited_program + '\nfn added_2() {}\n')!
 	nested_shadowed := build(root, flags, main_file, 'nested_shadowed')
 	assert !nested_shadowed.contains('V3 TinyCC prelude'), nested_shadowed
-	assert run_built(root, 'nested_shadowed') == '2'
+	assert run_built(root, 'nested_shadowed') == '2\n2\n' + program_output
 }
 
 // cpath_headers makes TinyCC and the system compiler search `dirs` for headers, and
@@ -439,18 +441,36 @@ static inline int review_value(void) { return review_next(1); }
 #define REVIEW_NAMED(first, rest...) review_sum3(first, rest)
 #define REVIEW_LINE() __LINE__
 ')!
-	combined_source := '#include <v_prelude_macro_test.h>\n#include <v_prelude_lossy_test.h>\n\nfn C.review_value() int\n\nfn C.REVIEW_SUM(a int, b int, c int) int\n\nfn C.REVIEW_NAMED(a int, b int, c int) int\n\nfn C.REVIEW_LINE() int\n\nfn main() {\n\tprintln(C.review_value())\n\tprintln(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))\n\tprintln(C.REVIEW_LINE())\n}\n'
+	// Calling review_next directly also checks that the macro remains defined
+	// for the rest of the translation unit.
+	combined_source := '#include <v_prelude_macro_test.h>
+#include <v_prelude_lossy_test.h>
+
+fn C.review_value() int
+fn C.review_next(n int) int
+fn C.REVIEW_SUM(a int, b int, c int) int
+fn C.REVIEW_NAMED(a int, b int, c int) int
+fn C.REVIEW_LINE() int
+
+fn main() {
+	println(C.review_value())
+	println(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))
+	println(C.review_value() + C.review_next(10))
+	println(C.REVIEW_LINE())
+}
+'
+	expected_prefix := '2\n66\n13\n'
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, combined_source)!
 	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold').starts_with('2\n66\n')
+	assert run_built(root, 'cold').starts_with(expected_prefix)
 	mut reference := ''
 	for i in 0 .. 2 {
 		os.write_file(main_file, combined_source + '\nfn added_${i}() {}\n')!
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
 		output := run_built(root, 'warm')
-		assert output.starts_with('2\n66\n')
+		assert output.starts_with(expected_prefix)
 		if i == 0 {
 			reference = output
 		} else {
@@ -458,12 +478,6 @@ static inline int review_value(void) { return review_next(1); }
 		}
 	}
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
-
-	// The macro is there for the rest of the unit, as the header left it.
-	os.write_file(main_file, '#include <v_prelude_macro_test.h>\n\nfn C.review_value() int\n\nfn C.review_next(n int) int\n\nfn main() {\n\tprintln(C.review_value() + C.review_next(10))\n}\n')!
-	used := build(root, flags, main_file, 'used')
-	assert !used.contains('V3 TinyCC prelude: not'), used
-	assert run_built(root, 'used') == '13'
 
 	// A header can replace a compiler macro with a function. Its source is
 	// compiled directly, preserving the undefinition.
@@ -501,28 +515,23 @@ static inline int review_value(void) { return 2; }
 	direct_value := run_built(root, 'asked')
 	assert direct_value in ['1', '2']
 
-	// Expanding a macro inside the condition must give the same answer.
+	// Check both an indirect condition and a variadic macro redefined with fixed arity.
 	os.write_file(header, '#define REVIEW_HAS_OFFSETOF defined(__builtin_offsetof)
 #if REVIEW_HAS_OFFSETOF
 static inline int review_value(void) { return 1; }
 #else
 static inline int review_value(void) { return 2; }
 #endif
-')!
-	os.write_file(main_file, value_source + '\nfn added_indirect() {}\n')!
-	indirect := build(root, flags, main_file, 'indirect')
-	assert !indirect.contains('V3 TinyCC prelude'), indirect
-	assert run_built(root, 'indirect') == direct_value
-
-	// Redefining a variadic macro as a fixed-arity macro must keep its C meaning.
-	os.write_file(header, '#define REVIEW_NAMED(rest...) review_count(rest)
+#define REVIEW_NAMED(rest...) review_count(rest)
 #undef REVIEW_NAMED
 #define REVIEW_NAMED(rest) (rest)
 ')!
-	os.write_file(main_file, '#include <v_prelude_lossy_test.h>\n\nfn C.REVIEW_NAMED(a int) int\n\nfn main() {\n\tprintln(C.REVIEW_NAMED(5))\n}\n')!
-	both := build(root, flags, main_file, 'both')
-	assert !both.contains('V3 TinyCC prelude'), both
-	assert run_built(root, 'both') == '5'
+	indirect_source := value_source.replace('fn main() {',
+		'fn C.REVIEW_NAMED(a int) int\n\nfn main() {\n\tprintln(C.REVIEW_NAMED(5))')
+	os.write_file(main_file, indirect_source + '\nfn added_indirect() {}\n')!
+	indirect := build(root, flags, main_file, 'indirect')
+	assert !indirect.contains('V3 TinyCC prelude'), indirect
+	assert run_built(root, 'indirect') == '5\n${direct_value}'
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {

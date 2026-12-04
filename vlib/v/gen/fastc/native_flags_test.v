@@ -4,11 +4,9 @@ import os
 import v.cmdexec
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const native_flags_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 fn test_fastc_native_input_deduplication_preserves_link_order_and_option_operands() {
@@ -185,8 +183,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-enable-globals', '-prealloc', '-o', program,
-		root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-prealloc',
+		'-o', program, root], '', native_flags_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -240,7 +238,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-enable-globals', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-o', program,
+		root], '', native_flags_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -268,7 +267,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-enable-globals', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-o', program,
+		root], '', native_flags_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -318,7 +318,9 @@ fn main() {
 		program := os.join_path(root, 'program_${jobs}')
 		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-o',
 			program, root], '', {
-			'VJOBS': jobs
+			'VFLAGS':  ''
+			'VOSARGS': ''
+			'VJOBS':   jobs
 		})
 		assert build.exit_code == 0, '${jobs} jobs: ${build.output}'
 		run := cmdexec.run(program, [])
@@ -400,8 +402,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-enable-globals', '-gc', 'none', '-no-prealloc',
-		'-nocache', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-gc', 'none',
+		'-no-prealloc', '-nocache', '-o', program, root], '', native_flags_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -422,7 +424,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
+		program, root], '', native_flags_compiler_env)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

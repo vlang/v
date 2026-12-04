@@ -4,11 +4,9 @@ import os
 import v.cmdexec
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const call_result_member_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 fn test_fastc_map_field_of_pointer_call_result_is_evaluated_once() ! {
@@ -33,7 +31,8 @@ fn main() {
 ')!
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, backend)
-		build := cmdexec.run(@VEXE, ['-b', backend, '-enable-globals', '-o', program, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-enable-globals', '-o',
+			program, root], '', call_result_member_compiler_env)
 		assert build.exit_code == 0, build.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
@@ -73,8 +72,8 @@ fn main() {
 	source_file := os.join_path(root, 'main.v')
 	program := os.join_path(root, 'program')
 	os.write_file(source_file, source) or { panic(err) }
-	compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc', '-nocache', '-o',
-		program, root])
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
+		'-nocache', '-o', program, root], '', call_result_member_compiler_env)
 	assert compiled.exit_code == 0, compiled.output
 	executed := cmdexec.run(program, [])
 	assert executed.exit_code == 0, executed.output
@@ -121,8 +120,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc', '-nocache', '-o',
-		program, root])
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
+		'-nocache', '-o', program, root], '', call_result_member_compiler_env)
 	assert compiled.exit_code == 0, compiled.output
 	executed := cmdexec.run(program, [])
 	assert executed.exit_code == 0, executed.output

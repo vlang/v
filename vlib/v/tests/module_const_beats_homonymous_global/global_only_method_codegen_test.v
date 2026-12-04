@@ -1,13 +1,10 @@
 module main
 
 import os
+import v.cmdexec
 
 // A const-owned bare name resolves against the const's type only; a global-only method is rejected
 // by the V checker instead of silently pairing the foreign global's method.
-
-fn testsuite_begin() {
-	os.setenv('VCOLORS', 'never', true)
-}
 
 fn write_file(path string, content string) {
 	os.mkdir_all(os.dir(path)) or { panic(err) }
@@ -81,7 +78,9 @@ pub fn shared() int {
 		os.rmdir_all(workspace) or {}
 	}
 	c_path := os.join_path(workspace, 'out.c')
-	gen := os.exec([@VEXE, '-enable-globals', '-o', c_path, '${workspace}'])
+	gen := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-o', c_path, '${workspace}'], '', {
+		'VCOLORS': 'never'
+	})
 	assert gen.exit_code == 0, gen.output
 	c := os.read_file(c_path) or { panic(err) }
 	assert c.contains('api__ConstType__shared(consumer__default_logger)'), c
@@ -115,7 +114,9 @@ pub fn (g &GlobalType) only_global() int {
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
-	res := os.exec([@VEXE, '-enable-globals', '-check', '${workspace}'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-check', '${workspace}'], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('unknown method or field: `ConstType.only_global`'), res.output
 	assert !res.output.contains('api__GlobalType__only_global('), res.output

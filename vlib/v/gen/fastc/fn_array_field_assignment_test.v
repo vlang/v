@@ -1,13 +1,6 @@
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
 // `d.callbacks = []fn () {}` assigns an empty array of a function type; the `fn`
 // after `[]` is the element type, not a function literal.
 fn test_empty_function_array_assignment_to_field() ! {
@@ -40,7 +33,11 @@ fn main() {
 ")!
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, 'program_' + backend)
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-o', program, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-o', program,
+			root], '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'

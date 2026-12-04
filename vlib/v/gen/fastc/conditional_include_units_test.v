@@ -57,17 +57,11 @@ fn C.conditional_value() int
 fn helper() int { return C.conditional_value() }
 ')!
 	os.write_file(os.join_path(root, 'main.v'), 'fn main() { assert helper() == 42 }\n')!
-	previous_jobs := os.getenv_opt('VJOBS')
-	os.setenv('VJOBS', '4', true)
-	defer {
-		if jobs := previous_jobs {
-			os.setenv('VJOBS', jobs, true)
-		} else {
-			os.unsetenv('VJOBS')
-		}
-	}
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-cc', 'tcc', '-nocache', '-o', program, root])
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-cc', 'tcc', '-nocache', '-o',
+		program, root], '', {
+		'VJOBS': '4'
+	})
 	assert built.exit_code == 0, built.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

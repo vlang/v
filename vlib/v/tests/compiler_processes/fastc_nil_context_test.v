@@ -3,11 +3,9 @@ module main
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const fastc_nil_context_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 struct FastcNilCase {
@@ -169,8 +167,8 @@ fn main() { assert count(nil, nil) == 2; println("ok") }
 fn check_fastc_nil_project(name string, root string, cases int) {
 	for backend in ['c', 'fastc'] {
 		executable := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-gc', 'none', '-o', executable,
-			root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-gc', 'none',
+			'-o', executable, root], '', fastc_nil_context_compiler_env)
 		assert build.exit_code == 0, '${name} ${backend}: ${build.output}'
 		run := cmdexec.run(executable, [])
 		assert run.exit_code == 0, '${name} ${backend}: ${run.output}'
@@ -242,8 +240,8 @@ fn test_fastc_nil_still_rejects_erased_function_and_typed_pointer_storage() {
 		fastc_root := os.join_path(root, case.name)
 		os.mkdir_all(fastc_root)!
 		os.write_file(os.join_path(fastc_root, 'main.v'), case.source)!
-		result := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o',
-			os.join_path(fastc_root, 'program'), fastc_root])
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none',
+			'-o', os.join_path(fastc_root, 'program'), fastc_root], '', fastc_nil_context_compiler_env)
 		assert result.exit_code != 0, '${case.name} fastc unexpectedly accepted nil'
 
 		os.write_file(os.join_path(c_root, '${case.name}.v'),
@@ -254,8 +252,8 @@ fn test_fastc_nil_still_rejects_erased_function_and_typed_pointer_storage() {
 	// The C checker reports all cases together. Match an error to each source.
 	os.write_file(os.join_path(c_root, 'main.v'),
 		'module main\n\nfn main() {\n${calls.join('\n')}\n}\n')!
-	result := cmdexec.run(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-o',
-		os.join_path(c_root, 'program'), c_root])
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-o',
+		os.join_path(c_root, 'program'), c_root], '', fastc_nil_context_compiler_env)
 	assert result.exit_code != 0, 'c unexpectedly accepted nil'
 	lines := result.output.split_into_lines()
 	for case in cases {

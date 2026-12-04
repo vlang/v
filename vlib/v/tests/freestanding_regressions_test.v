@@ -2,6 +2,7 @@
 // `div`, wide immediates), the -syscalls path, ioctl, newline reads and wait4, and the
 // aligned allocation of the freestanding runtime, and the macOS arm64 freestanding build. Each program is compiled and run, so the checks are what the binaries do.
 import os
+import v.cmdexec
 
 const vexe = @VEXE
 
@@ -366,9 +367,11 @@ fn test_macos_arm64_freestanding_builds_and_runs() {
 	assert header[0..8] == [u8(0xcf), 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]
 	assert !header.bytestr().contains('_getline')
 	$if macos && arm64 {
-		os.setenv('V_FREESTANDING_PROBE', 'probe', true)
 		data := os.join_path(root, 'data.txt')
-		run := os.exec(['sh', '-c', 'printf "line\\nrest" | "$@"', 'sh', exe, data, 'shadow'])
+		run := cmdexec.run_in_merged_with_env('sh', ['-c', 'printf "line\\nrest" | "$@"', 'sh',
+			exe, data, 'shadow'], '', {
+			'V_FREESTANDING_PROBE': 'probe'
+		})
 		assert run.exit_code == 0, run.output
 		// argc 3: the local `helper` gives 2 inside its block and the function 1 after
 		// it, and -7 >>> 28 is 15 at 32 bits

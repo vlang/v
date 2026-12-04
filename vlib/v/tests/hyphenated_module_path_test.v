@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 import rand
 
 const vexe = @VEXE
@@ -22,14 +23,9 @@ fn test_value() {
 	assert value() == 3
 }
 ')!
-	old_wd := os.getwd()
-	defer {
-		os.chdir(old_wd) or {}
-	}
-	os.chdir(test_root)!
 	module_path := os.join_path('some-dir', 'somemodule')
 	cmd := '${os.quoted_path(vexe)} test ${os.quoted_path(module_path)}'
-	res := os.exec([vexe, 'test', module_path])
+	res := cmdexec.run_in_merged(vexe, ['test', module_path], test_root)
 	if res.exit_code != 0 {
 		eprintln('> failing test cmd: ${cmd}')
 		eprintln('> output:\n${res.output}')

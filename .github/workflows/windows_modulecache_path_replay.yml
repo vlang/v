@@ -53,6 +53,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Token regression failed' }
           .\v.exe -cc ${{ matrix.cc }} -stats -run-only test_write_atomic_with_long_stamp_name vlib/v/modulecache/modulecache_test.v
           if ($LASTEXITCODE -ne 0) { throw 'Stamp regression failed' }
+      - name: Restore the exact historical long-root fixture for candidate replay only
+        if: matrix.role == 'candidate'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = 'vlib/v/modulecache/modulecache_test.v'
+          git fetch --depth=1 origin 749f8604de51da9cb5514f6d589ded769865a4fa
+          if ($LASTEXITCODE -ne 0) { throw 'Historical fixture fetch failed' }
+          git restore --source=749f8604de51da9cb5514f6d589ded769865a4fa --worktree -- $fixture
+          if ($LASTEXITCODE -ne 0 -or (git hash-object $fixture) -ne 'fe80b784a9f2b4c0d0a94937074ff50fcb9c92cc') { throw 'Historical fixture hash mismatch' }
       - name: Replay identical ownership cache test at controlled path lengths
         shell: pwsh
         env:
@@ -111,8 +121,53 @@ jobs:
           } elseif (@($results | Where-Object { $_.exit -ne 0 }).Count -ne 0) {
             throw 'At least one unchanged original test failed on candidate'
           }
+      - name: Restore current regression source
+        if: always() && matrix.role == 'candidate'
+        shell: pwsh
+        run: |
+          $fixture = 'vlib/v/modulecache/modulecache_test.v'
+          git restore --source=HEAD --worktree -- $fixture
+          if ($LASTEXITCODE -ne 0 -or (git hash-object $fixture) -ne (git rev-parse "HEAD:$fixture")) { throw 'Current fixture restoration failed' }
+      - name: Full current modulecache and object publication regressions
+        if: matrix.role == 'candidate'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:VFLAGS = '-cc ${{ matrix.cc }}'
+          .\v.exe -cc ${{ matrix.cc }} -stats vlib/v/modulecache/modulecache_test.v
+          if ($LASTEXITCODE -ne 0) { throw 'Full modulecache suite failed' }
+          .\v.exe -cc ${{ matrix.cc }} -stats vlib/v/driver/shared_module_object_cache_test.v
+          if ($LASTEXITCODE -ne 0) { throw 'Shared cache publication regression failed' }
+          .\v.exe -cc ${{ matrix.cc }} -stats vlib/v/tests/module_cache_reuse_test.v
+          if ($LASTEXITCODE -ne 0) { throw 'Module reuse regression failed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: modulecache-path-${{ matrix.role }}-${{ matrix.cc }}
           path: ${{ runner.temp }}/modulecache-path-replay
+  linux-full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VJOBS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+          version: 'true'
+      - name: Rebuild and verify formatting
+        run: |
+          ./v self
+          ./v fmt -verify vlib/v/driver/driver.v vlib/v/modulecache/modulecache.v vlib/v/modulecache/modulecache_test.v vlib/v/tempname/tempname.v vlib/v/tempname/tempname_test.v
+      - name: Install Objective-C dependencies
+        run: sudo apt-get install -y gobjc libobjc-14-dev
+      - name: Full native compiler and C backend
+        run: |
+          ./v -silent vlib/v/compiler_errors_test.v
+          ./v -silent test vlib/v/
+          ./v -silent test vlib/v/gen/c/

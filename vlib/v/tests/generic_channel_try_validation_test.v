@@ -7,11 +7,47 @@ struct ChannelTryCase {
 	message string
 }
 
+fn check_channel_try_cases(directory string, cases []ChannelTryCase) ! {
+	source := os.join_path(directory, 'main.v')
+	mut lines := []string{}
+	mut calls := []string{}
+	for i, case in cases {
+		name := 'invalid_${i}'
+		lines << [case.decl, 'fn ${name}[T](ch chan T) {', case.body, '}']
+		calls << '\t${name}[${case.typ}](chan ${case.typ}{cap: 1})'
+	}
+	lines << 'fn main() {'
+	lines << calls
+	lines << '}'
+	os.write_file(source, lines.join('\n') + '\n')!
+	result := os.exec([@VEXE, '-o', os.join_path(directory, 'out.c'), source])
+	assert result.exit_code != 0, result.output
+	for case in cases {
+		assert result.output.contains(case.message), '${case.body}\n${result.output}'
+	}
+}
+
 fn test_generic_channel_try_methods_validate_specialized_arguments() {
 	directory := os.join_path(os.vtmp_dir(), 'generic_channel_try_${os.getpid()}')
 	os.mkdir_all(directory)!
 	defer { os.rmdir_all(directory) or {} }
-	source := os.join_path(directory, 'main.v')
+	// These push arguments are rejected before the specialization checks run.
+	check_channel_try_cases(directory, [
+		ChannelTryCase{
+			body:    'ch.try_push(1.5)'
+			typ:     'f64'
+			message: 'cannot use `float literal` as `&f64`'
+		},
+		ChannelTryCase{
+			body:    'value := 42\nch.try_push(value)'
+			typ:     '&int'
+			message: 'cannot use `int`'
+		},
+	])!
+	// Specialization diagnostics carry no source location. Keep repeated messages
+	// in separate builds so each case must emit its own diagnostic.
+	mut batches := [][]ChannelTryCase{}
+	mut next_batch := map[string]int{}
 	for case in [
 		ChannelTryCase{
 			decl:    'type Value = int | string'
@@ -36,11 +72,6 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: 'cannot use `i64`'
 		},
 		ChannelTryCase{
-			body:    'ch.try_push(1.5)'
-			typ:     'f64'
-			message: 'cannot use `float literal` as `&f64`'
-		},
-		ChannelTryCase{
 			body:    'ch.try_pop()'
 			message: 'argument count mismatch'
 		},
@@ -50,11 +81,6 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 		},
 		ChannelTryCase{
 			body:    'mut value := 0\nch.try_pop(mut value)'
-			typ:     '&int'
-			message: 'cannot use `int`'
-		},
-		ChannelTryCase{
-			body:    'value := 42\nch.try_push(value)'
 			typ:     '&int'
 			message: 'cannot use `int`'
 		},
@@ -93,9 +119,14 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: 'unknown function'
 		},
 	] {
-		os.write_file(source, '${case.decl}\nfn invalid[T](ch chan T) {\n${case.body}\n}\nfn main() { invalid[${case.typ}](chan ${case.typ}{cap: 1}) }\n')!
-		result := os.exec([@VEXE, '-o', os.join_path(directory, 'out.c'), source])
-		assert result.exit_code != 0, case.body
-		assert result.output.contains(case.message), result.output
+		batch := next_batch[case.message]
+		if batch == batches.len {
+			batches << []ChannelTryCase{}
+		}
+		batches[batch] << case
+		next_batch[case.message] = batch + 1
+	}
+	for batch in batches {
+		check_channel_try_cases(directory, batch)!
 	}
 }
