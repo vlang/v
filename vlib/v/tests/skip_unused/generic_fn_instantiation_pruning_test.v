@@ -97,39 +97,6 @@ fn read_retained_c(root string) !string {
 	return os.read_file(os.join_path(root, kept[0]))
 }
 
-fn test_skip_unused_keeps_generic_offsetof_struct_instantiations() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_27283_generic_offsetof')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'issue_27283_generic_offsetof.v')
-	binary_path := os.join_path(tmp_dir, 'issue_27283_generic_offsetof')
-	source := [
-		'module main',
-		'',
-		'struct Box[T] {',
-		'\ta int',
-		'\tb T',
-		'}',
-		'',
-		'fn off[T]() u32 {',
-		'\treturn __offsetof(Box[T], b)',
-		'}',
-		'',
-		'fn main() {',
-		'\tprintln(off[int]())',
-		'\tprintln(off[string]())',
-		'}',
-	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	res :=
-		os.exec([vexe, '-o', binary_path, source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-}
-
 fn test_skip_unused_does_not_emit_impl_methods_for_interface_extensions() {
 	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_interface_extension_collision')
 	os.mkdir_all(tmp_dir) or { panic(err) }
@@ -288,23 +255,30 @@ fn test_skip_unused_marks_dependencies_inside_generic_anon_fns() {
 	}
 }
 
-fn test_skip_unused_keeps_generic_next_for_for_in_when_direct_calls_use_other_types() {
-	// Regression for https://github.com/vlang/v/issues/27147 .
+fn test_skip_unused_keeps_offsetof_and_iterator_instantiations() ! {
+	// `__offsetof` must keep the struct instantiations it references (#27283).
 	// A `for in` over a generic iterator instantiation (e.g. `Range[big.Integer]`)
 	// must emit the matching `next` instantiation, even when other code calls
 	// methods on a different instantiation of the same generic struct directly
-	// (e.g. `iter.next()` on a `Range[int]`).
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_27147')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'issue_27147.v')
-	binary_path := os.join_path(tmp_dir, 'issue_27147')
+	// (e.g. `iter.next()` on a `Range[int]`, #27147).
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_layout_iterator_${os.getpid()}')
+	os.mkdir_all(tmp_dir)!
+	defer { os.rmdir_all(tmp_dir) or {} }
+	source_path := os.join_path(tmp_dir, 'main.v')
+	binary_path := os.join_path(tmp_dir, 'probe')
 	source := [
 		'module main',
 		'',
 		'import math.big',
+		'',
+		'struct Box[T] {',
+		'\ta int',
+		'\tb T',
+		'}',
+		'',
+		'fn off[T]() u32 {',
+		'\treturn __offsetof(Box[T], b)',
+		'}',
 		'',
 		'struct Range[T] {',
 		'\tstart T',
@@ -331,6 +305,8 @@ fn test_skip_unused_keeps_generic_next_for_for_in_when_direct_calls_use_other_ty
 		'}',
 		'',
 		'fn main() {',
+		'\tprintln(off[int]())',
+		'\tprintln(off[string]())',
 		'\tmut iter := range(0, 5, 1)',
 		'\titer.reset()',
 		'\titer.next()',
@@ -340,10 +316,7 @@ fn test_skip_unused_keeps_generic_next_for_for_in_when_direct_calls_use_other_ty
 		'\t}',
 		'}',
 	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	res :=
-		os.exec([vexe, '-o', binary_path, source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
+	os.write_file(source_path, source)!
+	result := os.exec([vexe, '-o', binary_path, source_path])
+	assert result.exit_code == 0, result.output
 }
