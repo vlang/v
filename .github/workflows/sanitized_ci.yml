@@ -71,15 +71,6 @@ jobs:
             ubsan_options: ''
             asan_options: detect_leaks=1
             lsan_options: max_leaks=1:print_suppressions=0:suppressions=/home/runner/work/v/v/.github/workflows/run_sanitizers_leak.suppressions
-          - name: address-clang-without-gc
-            cc: clang
-            sanitizer: address
-            gc: none
-            timeout: 300
-            vflags: -cc clang -gc none -cflags -fno-omit-frame-pointer
-            ubsan_options: ''
-            asan_options: ''
-            lsan_options: detect_leaks=0
     name: &sanitizer_job_name sanitize-${{ matrix.name }}${{ matrix.shard_count && format(' (shard {0})', matrix.shard) || '' }}
     env: &sanitizer_env
       SAVE_MSAN_APT_CACHE: 'true'
@@ -464,6 +455,64 @@ jobs:
         with:
           path: *msan_native_object_path
           key: *msan_native_object_key
+
+  sanitize-address-clang-without-gc:
+    # The shared plain compiler instruments the tests. No instrumented compiler is needed.
+    if: github.ref == 'refs/heads/master' && inputs.platform != 'windows' && inputs.suite != 'msan-compiler' && !cancelled()
+    runs-on: ubuntu-22.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [address-clang-without-gc]
+        shard: [0, 1, 2, 3]
+        include:
+          - name: address-clang-without-gc
+            cc: clang
+            sanitizer: address
+            gc: none
+            timeout: 300
+            shard_count: 4
+            vflags: -cc clang -gc none -cflags -fno-omit-frame-pointer
+            ubsan_options: ''
+            asan_options: ''
+            lsan_options: detect_leaks=0
+    name: *sanitizer_job_name
+    env: *sanitizer_env
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Refresh APT lists during compiler setup
+        id: asan_apt_lists
+        background: true
+        run: |
+          bash .github/workflows/disable_azure_mirror.sh
+          bash .github/workflows/refresh_apt_package_lists.sh
+      - uses: ./.github/actions/setup-v
+        env:
+          # Keep bundled TCC for tests that select it. This lane needs no VC snapshot.
+          V_CI_PREBUILT_BOOTSTRAP_SOURCES: '0'
+          V_CI_PREBUILT_CACHE_WARMUP: '0'
+          V_CI_REPORT_TCC: '0'
+        with:
+          reuse-bundled-tcc: 'true'
+          symlink: 'false'
+      - name: Wait for APT lists
+        wait: asan_apt_lists
+      - name: Install test dependencies
+        # Install once via APT. Restoring extracted package files did not replace this step.
+        run: |
+          bash .github/workflows/retry.sh sudo apt-get install --quiet -y \
+            $SANITIZER_BASE_PACKAGES libpq-dev sqlite3 $SANITIZER_GRAPHICS_PACKAGES \
+            $SANITIZER_FREETYPE_ALSA_PACKAGES \
+            $SANITIZER_CLANG_PACKAGES $SANITIZER_RUNTIME_PACKAGES
+      - name: Add V to PATH and report Clang version
+        run: |
+          echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
+          clang --version
+      - name: Self tests (-fsanitize=address)
+        run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=address -silent test-self vlib
 
   # A build of an instrumented compiler takes 7 to 10 minutes, as long as some shards need for
   # their tests. One job for each suite builds it for all of its jobs, which never build V.

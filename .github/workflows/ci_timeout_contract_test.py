@@ -369,6 +369,14 @@ def check_sanitizer_matrix(lane, sharded, standalone):
                 "              -cflags -maes -cflags -mpclmul" in row,
                 "MemorySanitizer library tests need instrumented Boehm and AES intrinsics",
             )
+        elif name == "address-clang-without-gc":
+            require(field(row, "cc", 12) == "clang", "ASan without GC compiler changed")
+            require(field(row, "sanitizer", 12) == "address", "ASan without GC sanitizer changed")
+            require(field(row, "gc", 12) == "none", "ASan without GC must disable GC")
+            require(field(row, "vflags", 12) == "-cc clang -gc none -cflags -fno-omit-frame-pointer",
+                    "ASan without GC flags changed")
+            require(field(row, "lsan_options", 12) == "detect_leaks=0",
+                    "ASan without GC must keep leak detection disabled")
         elif name in sharded:
             sanitizer, cc = name.split("-")
             require(field(row, "cc", 12) == cc, f"{name} compiler changed")
@@ -379,8 +387,7 @@ def check_sanitizer_matrix(lane, sharded, standalone):
 
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
-    check_sanitizer_matrix(lane, ["address-gcc"],
-                           ["address-clang", "address-clang-without-gc"])
+    check_sanitizer_matrix(lane, ["address-gcc"], ["address-clang"])
     undefined = job(workflow, "sanitize-undefined-linux")
     check_sanitizer_matrix(undefined, ["undefined-clang", "undefined-gcc"], [])
     memory = job(workflow, "sanitize-memory-linux")
@@ -705,6 +712,37 @@ def check_sanitizer_compilers(workflow):
     require(lane.index("./v -cflags -fsanitize=address -silent test-self vlib")
             < lane.index("name: Download V compiled with -fsanitize=address"),
             "the self tests of address-gcc leave its compiler time to be built")
+
+
+def check_asan_without_gc(workflow):
+    lane = job(workflow, "sanitize-address-clang-without-gc")
+    check_sanitizer_matrix(lane, ["address-clang-without-gc"], [])
+    require("\n    needs:" not in lane, "ASan without GC does not use an instrumented compiler")
+    require(field(lane, "runs-on", 4) == "ubuntu-22.04", "ASan without GC runner changed")
+    require(field(lane, "fail-fast", 6) == "false", "ASan without GC must run all shards")
+    require(field(lane, "env", 4) == "*sanitizer_env" and field(lane, "name", 4) == "*sanitizer_job_name",
+            "ASan without GC must keep its sanitizer identity and per-runner limits")
+    require("VTEST_ONLY" not in lane, "ASan without GC must retain the complete test corpus")
+    refresh = script_step(lane, "bash .github/workflows/refresh_apt_package_lists.sh")
+    require(field(refresh, "background", 8) == "true", "refresh APT lists during compiler setup")
+    require("bash .github/workflows/disable_azure_mirror.sh" in refresh, "configure the APT mirrors")
+    setup = next(step for step in lane.split("\n      - ") if step.startswith("uses: ./.github/actions/setup-v\n"))
+    require("use-prebuilt:" not in setup and "bootstrap-fallback:" not in setup,
+            "ASan without GC uses the shared compiler")
+    for option in ("V_CI_PREBUILT_BOOTSTRAP_SOURCES", "V_CI_PREBUILT_CACHE_WARMUP", "V_CI_REPORT_TCC"):
+        require(field(setup, option, 10) == "'0'", f"skip unused compiler setup for {option}")
+    require(field(setup, "reuse-bundled-tcc", 10) == "'true'", "reuse the shared TCC with its probe")
+    require(field(setup, "symlink", 10) == "'false'", "ASan without GC uses a job-local PATH")
+    tests = 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -cflags -fsanitize=address -silent test-self vlib'
+    command_step(lane, tests)
+    wait = f'wait: {field(refresh, "id", 8)}'
+    install = "bash .github/workflows/retry.sh sudo apt-get install"
+    require(lane.count(install) == 1 and "cache-apt-packages-action" not in lane,
+            "install the ASan dependencies once")
+    require('echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"' in lane and "clang --version" in lane
+            and "./v doctor" not in lane, "use the checkout on PATH and report the selected toolchain")
+    require(lane.index(refresh) < lane.index(setup) < lane.index(wait) < lane.index(install) < lane.index(tests),
+            "wait for the APT refresh and install dependencies before running ASan")
 
 
 def check_instrumented_compiler_install():
@@ -2161,7 +2199,8 @@ def check_sanitizer_platforms(workflow):
     require("group: sanitized-sanitized_ci-${{ inputs.platform || 'all' }}-${{ inputs.suite || 'all' }}-" in workflow,
             "each sanitizer invocation needs its own concurrency group")
     for excluded, jobs in (
-        ("msan-compiler", ("sanitize-linux", "sanitize-undefined-linux", "sanitize-memory-linux",
+        ("msan-compiler", ("sanitize-linux", "sanitize-address-clang-without-gc",
+                           "sanitize-undefined-linux", "sanitize-memory-linux",
                            "build-sanitizer-compilers")),
         ("other-sanitizers", ("build-memory-compiler", "test-memory-compiler")),
     ):
@@ -2191,6 +2230,7 @@ if __name__ == "__main__":
     sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()
     check_sanitizer_platforms(sanitized)
     check_sanitizer_shards(sanitized)
+    check_asan_without_gc(sanitized)
     check_msan_bundle_download()
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()

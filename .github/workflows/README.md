@@ -140,8 +140,10 @@ older than that of the Linux compiler. The test jobs wait for their compiler and
 In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
 `undefined-clang`, `undefined-gcc`, `address-gcc` and `address-clang` once for all the jobs of
 each, as the artifacts `v-<suite>-linux-x64-<sha>`, and `build-memory-compiler` that of
-MemorySanitizer. The test jobs wait for them and never build V: a job without a compiler that
-matches its checksum fails.
+MemorySanitizer. The jobs that use those compilers wait for their artifacts and verify their
+checksums. The four Clang AddressSanitizer shards without GC use the regular shared compiler
+to instrument the full `test-self vlib` suite. They can start alongside the instrumented
+compiler builds and refresh the APT lists while setting up the compiler and bundled TCC.
 
 Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
 riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
