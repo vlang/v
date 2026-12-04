@@ -1499,6 +1499,12 @@ fn (mut tc TypeChecker) check_postfix(id flat.NodeId, node flat.Node) {
 	child_id := tc.a.child(&node, 0)
 	child := tc.a.nodes[int(child_id)]
 	tc.check_node(child_id)
+	if node.op in [.inc, .dec] && child.kind == .ident && child.value.len > 0
+		&& child.value != '_' {
+		// A postfix update rebinds its operand: `stores[idx]` names a
+		// different mutex after `idx++`.
+		tc.invalidate_guarded_locks_for_rebinding(child.value)
+	}
 	if node.op in [.inc, .dec] {
 		postfix_is_translated := tc.node_is_from_translated_file(node)
 		op := if node.op == .inc { '++' } else { '--' }
@@ -23646,7 +23652,10 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		} else if condition_is_false || !then_mutex_reachable {
 			tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
 		} else {
-			// Paths: then taken vs skipped. Keep only what both hold.
+			// Paths: then taken vs skipped. Keep only what both hold. The
+			// current facts were already restored to the base above, so the
+			// saved then facts must be intersected with the base explicitly.
+			tc.restore_held_mutex_locks(then_mutex_locks, then_mutex_modes)
 			then_copy_locks, then_copy_modes := tc.snapshot_held_mutex_locks()
 			tc.intersect_held_mutex_locks(then_copy_locks, then_copy_modes, base_mutex_locks,
 				base_mutex_modes)

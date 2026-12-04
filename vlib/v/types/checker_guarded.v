@@ -189,6 +189,47 @@ fn (tc &TypeChecker) guarded_lock_held(key string) bool {
 	return (tc.fn_context.held_mutex_locks[key] or { 0 }) > 0
 }
 
+// guarded_lock_key_depends_on reports whether the textual lock identity
+// `key` mentions `name` as a path segment: `stores[idx]` depends on both
+// `stores` and `idx`, while `idx2` does not depend on `idx`. The owner
+// storage suffix (after the separator) is not a source path and is ignored.
+fn guarded_lock_key_depends_on(name string, key string) bool {
+	if name.len == 0 || key.len == 0 {
+		return false
+	}
+	mut textual := key
+	if i := textual.index('\x00') {
+		textual = textual[..i]
+	}
+	for part in textual.split('[') {
+		for seg in part.split('.') {
+			for token in seg.split(']') {
+				if token == name {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// invalidate_guarded_locks_for_rebinding drops held-mutex facts whose
+// identity mentions the rebound variable `name`. A textual path plus its
+// scope owner does not establish a stable object identity when an index is
+// mutable: after `idx = 1`, `stores[idx].mu` names a different mutex than
+// the one the earlier `stores[idx].mu.lock()` acquired.
+fn (mut tc TypeChecker) invalidate_guarded_locks_for_rebinding(name string) {
+	if name.len == 0 || tc.fn_context.held_mutex_locks.len == 0 {
+		return
+	}
+	for key in tc.fn_context.held_mutex_locks.keys() {
+		if guarded_lock_key_depends_on(name, key) {
+			tc.fn_context.held_mutex_locks.delete(key)
+			tc.fn_context.held_mutex_modes.delete(key)
+		}
+	}
+}
+
 // check_guarded_field_access diagnoses a read of a `@[guarded_by]` field
 // without the guard lock held. Assignment targets are handled by
 // check_guarded_assign_lhs; callers skip those via selector_is_assignment_lhs.
@@ -343,7 +384,10 @@ fn (mut tc TypeChecker) check_call_requires_lock(id flat.NodeId, node flat.Node,
 		return
 	}
 	required := tc.guarded_required_lock_key(base_id, guard)
-	if tc.guarded_lock_held(required) {
+	// The callee body is seeded assuming a write hold, so the caller must
+	// hold the write mode as well: a read lock cannot justify the write the
+	// body was verified with.
+	if tc.guarded_write_lock_held(required) {
 		return
 	}
 	base_textual := tc.shared_lock_key(base_id)
