@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 const vexe = @VEXE
 
@@ -71,19 +72,29 @@ pub fn unused() string {
 	return callback("unused")
 }
 ')!
-	for flags in [[]string{}, ['-no-skip-unused']] {
-		mut args := ['-w']
-		args << flags
-		args << ['-o', '-', source]
-		result := os.exec([vexe, ...args])
-		assert result.exit_code == 0, result.output
-		assert result.output.contains('route__identity_T_u32('), result.output
-		assert result.output.contains('route__unused(') == (flags.len > 0), result.output
-		assert result.output.contains('route__identity_T_string(') == (flags.len > 0), result.output
-	}
-	run := os.exec([vexe, '-w', 'run', source])
+	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	run := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary, 'run', source],
+		os.getwd(), {
+			'VTMP': root
+		})
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output
+	generated := read_retained_c(root)!
+	assert generated.contains('route__identity_T_u32(')
+	assert !generated.contains('route__unused(')
+	assert !generated.contains('route__identity_T_string(')
+
+	unpruned := os.exec([vexe, '-w', '-no-skip-unused', '-o', '-', source])
+	assert unpruned.exit_code == 0, unpruned.output
+	assert unpruned.output.contains('route__identity_T_u32(')
+	assert unpruned.output.contains('route__unused(')
+	assert unpruned.output.contains('route__identity_T_string(')
+}
+
+fn read_retained_c(root string) !string {
+	kept := os.ls(root)!.filter(it.ends_with('.tmp.c'))
+	assert kept.len == 1, 'expected one retained C file in ${root}, got ${kept}'
+	return os.read_file(os.join_path(root, kept[0]))
 }
 
 fn test_skip_unused_keeps_generic_offsetof_struct_instantiations() {
@@ -164,18 +175,16 @@ fn test_skip_unused_does_not_emit_impl_methods_for_interface_extensions() {
 		'}',
 	].join('\n')
 	os.write_file(source_path, source) or { panic(err) }
-	res := os.exec([vexe, '-o', '-', source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-	// The interface extension and the struct method share the name `equal`. The
-	// generated C must keep them apart; assert that by building and running the
-	// program instead of by pinning one backend's mangling of either symbol.
-	assert res.output.contains('equal('), res.output
-	binary_path := os.join_path(tmp_dir, 'interface_extension_collision')
-	build :=
-		os.exec([vexe, '-o', binary_path, source_path])
+	binary_path := os.join_path(tmp_dir, 'interface_extension_collision' + $if windows { '.exe' } $else { '' })
+	build := cmdexec.run_in_merged_with_env(vexe, ['-keepc', '-o', binary_path, source_path],
+		os.getwd(), {
+			'VTMP': tmp_dir
+		})
 	assert build.exit_code == 0, build.output
+	// The interface extension and the struct method share the name `equal`. The
+	// generated C must keep them apart for the program to build and run.
+	generated := read_retained_c(tmp_dir)!
+	assert generated.contains('equal(')
 	run := os.exec([binary_path])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'true', run.output
