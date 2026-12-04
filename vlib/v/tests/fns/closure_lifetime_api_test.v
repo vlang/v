@@ -1050,16 +1050,16 @@ fn main() {
 }
 "
 	source_path := write_program(tmp_dir, 'closure_cleanup', source)
-	c_res := os.exec([vexe, '-o', '-', source_path])
-	assert c_res.exit_code == 0, c_res.output
-	borrowed := c_function_body(c_res.output, 'borrowed_callback(void) {') or { panic(c_res.output) }
+	binary := os.join_path(tmp_dir, 'closure_cleanup' + $if windows { '.exe' } $else { '' })
+	// The explicit C backend keeps the source used for the executable.
+	build := os.exec([vexe, '-gc', 'none', '-b', 'c', '-o', binary, source_path])
+	assert build.exit_code == 0, build.output
+	generated := os.read_file('${binary}.c')!
+	borrowed := c_function_body(generated, 'borrowed_callback(void) {') or { panic(generated) }
 	assert !borrowed.contains('closure_try_destroy('), borrowed
-	nested := c_function_body(c_res.output, 'nested_map_append(void) {') or { panic(c_res.output) }
+	nested := c_function_body(generated, 'nested_map_append(void) {') or { panic(generated) }
 	assert total_closure_destroys(nested) == 2, nested
 
-	binary := os.join_path(tmp_dir, 'closure_cleanup' + $if windows { '.exe' } $else { '' })
-	build := os.exec([vexe, '-gc', 'none', '-o', binary, source_path])
-	assert build.exit_code == 0, build.output
 	for name in ['borrowed_callback', 'nested_map_append'] {
 		result := os.exec([binary, name])
 		assert result.exit_code == 0, '${name}: ${result.output}'
