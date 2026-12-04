@@ -25,6 +25,8 @@ pub type InnerCallback = fn (ud voidptr, l &InnerLoop, r ?ErrorKind) CallbackAct
 pub type Callback = fn (ud voidptr, l &Loop, r ?ErrorKind) CallbackAction
 
 fn Loop.from_inner(l &InnerLoop) &Loop {
+	// Timer.run borrows Loop.inner from a Loop that stays alive for the callback.
+	// Loop.inner is the first field, so l and the enclosing Loop share an address.
 	return unsafe { &Loop(l) }
 }
 
