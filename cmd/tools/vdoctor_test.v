@@ -38,7 +38,7 @@ fn run_doctor_case(name string) ! {
 		path := os.join_path(doctor_fixture_dir, 'doctor_fixture.v')
 		os.write_file(path, source.replace('fn main() {', 'fn doctor_main() {') +
 			doctor_fixture_main + doctor_command_output_case + doctor_vlib_report_case +
-			doctor_fetch_case)!
+			doctor_fetch_case + doctor_long_paths_case)!
 		build := os.exec([@VEXE, '-o', tool, path])
 		if build.exit_code != 0 {
 			os.rm(tool) or {}
@@ -63,6 +63,7 @@ fn main() {
 		"command_output" { check_doctor_command_output() }
 		"vlib_report" { check_doctor_vlib_report() }
 		"fetch" { check_doctor_fetch()! }
+		"long_paths" { check_doctor_long_paths() }
 		else { panic("unknown doctor fixture case") }
 	}
 }
@@ -200,12 +201,14 @@ fn test_doctor_fetch_reaches_git_through_timeout() {
 	run_doctor_case('fetch')!
 }
 
-fn test_vdoctor_reports_win32_long_paths_policy() {
-	run_doctor_with_main('long_paths', '
-fn main() {
+const doctor_long_paths_case = '
+fn check_doctor_long_paths() {
 	// Read-only: safe on every machine, including CI.
 	status := doctor_long_paths_status()
 	assert status == "enabled" || status == "unknown" || status.starts_with("disabled ("), status
 }
-')!
+'
+
+fn test_vdoctor_reports_win32_long_paths_policy() {
+	run_doctor_case('long_paths')!
 }
