@@ -221,3 +221,42 @@ fn test_native_string_int_parses_at_the_width_of_int() {
 		assert native_result.output == c_result.output
 	}
 }
+
+fn test_native_string_int_helper_avoids_user_export_collision() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_string_int_export_${os.getpid()}.v')
+		output := path.all_before_last('.')
+		defer {
+			os.rm(path) or {}
+			os.rm(output) or {}
+			os.rm(output + '_c') or {}
+		}
+		os.write_file(path, "module main
+
+@[export: '__ssa_parse_string_integer']
+fn answer() int {
+	return 23
+}
+
+@[export: '__ssa_parse_string_integer_']
+fn other() int {
+	return 29
+}
+
+fn main() {
+	println(answer())
+	println(other())
+	println('17'.int())
+}
+")!
+		native := os.exec([@VEXE, '-b', 'arm64', '-gc', 'none', '-o', output, path])
+		assert native.exit_code == 0, native.output
+		c := os.exec([@VEXE, '-b', 'c', '-nocache', '-gc', 'none', '-o', output + '_c', path])
+		assert c.exit_code == 0, c.output
+		native_result := os.exec([output])
+		c_result := os.exec([output + '_c'])
+		assert native_result.exit_code == 0, native_result.output
+		assert c_result.exit_code == 0, c_result.output
+		assert native_result.output == c_result.output
+	}
+}

@@ -3285,14 +3285,7 @@ fn (mut b Builder) register_basic_format_stubs() {
 		b.generate_bool_str_body(bool_str_id)
 	}
 
-	mut p1_string := []TypeID{}
-	p1_string << b.str_type
-	if string_int_id := b.register_runtime_function('string.int', b.i64_type, p1_string) {
-		b.generate_string_int_body(string_int_id)
-	}
-	if string_int_c_id := b.register_runtime_function('string__int', b.i64_type, p1_string) {
-		b.generate_string_int_body(string_int_c_id)
-	}
+	b.register_string_integer_methods()
 
 	mut p2_i64 := []TypeID{}
 	p2_i64 << b.i64_type
@@ -3589,21 +3582,55 @@ fn (mut b Builder) generate_int_format_body(func_id int, is_signed bool, has_rad
 	b.block_instr1(.ret, done_block, b.void_type, result)
 }
 
-// generate_string_int_body supports generate string int body handling for Builder.
-//
-// It mirrors strconv.common_parse_int as driven by builtin.string_int_base, so a
-// wasm or native build parses what a C `s.int()` does: an optional sign, a base chosen
-// from a 0x/0b/0o prefix, digits validated against that base, and a clamp at the
-// limits of the target's `int`, 32 bits on wasm32 and 64 bits on the native targets.
-// A byte the base cannot use stops the parse and keeps the value accumulated so far,
-// which is the partial result common_parse_uint2 returns on a bad digit. An illicit
-// underscore instead yields 0, matching the same rule in the reference.
+// register_string_integer_methods registers the SSA string-to-integer parsers.
+fn (mut b Builder) register_string_integer_methods() {
+	mut parser_name := '__ssa_parse_string_integer'
+	for (parser_name in b.fn_ids) || (parser_name in b.source_fn_names)
+		|| (parser_name in b.v_fn_decl_names) || (parser_name in b.c_fn_ids)
+		|| (parser_name in b.runtime_fn_ids) || (parser_name in b.export_fn_c_names)
+		|| (parser_name in b.m.export_c_names) {
+		parser_name += '_'
+	}
+	parser := b.register_runtime_function(parser_name, b.i64_type,
+		[b.str_type, b.i64_type, b.i64_type]) or { return }
+	b.generate_string_int_body(parser)
+	parse := b.m.add_value(.func_ref, b.void_type, b.m.funcs[parser].name, parser)
+	mut names := ['string.int', 'string__int']
+	if b.m.target.ptr_size == 4 {
+		// Wasm does not materialize the builtin methods that call strconv.
+		names << ['string.i8', 'string.i16', 'string.i32', 'string.i64', 'string.u8', 'string.u16',
+			'string.u32', 'string.u64']
+	}
+	for name in names {
+		is_int := name in ['string.int', 'string__int']
+		method := if is_int { 'int' } else { name.all_after('.') }
+		typ := b.resolve_type(flat.source_type_id(method))
+		// The existing string.int runtime entry points return a sign-extended i64.
+		ret := if is_int { b.i64_type } else { typ }
+		id := b.register_runtime_function(name, ret, [b.str_type]) or { continue }
+		block := b.m.add_block(id, 'entry')
+		s := b.func_add_argument(id, b.str_type, 's')
+		max_unsigned := max_u64 >> (64 - b.scalar_type_width(typ))
+		max_positive := if b.is_unsigned_type(typ) { max_unsigned } else { max_unsigned >> 1 }
+		umax := b.m.get_or_add_const(b.i64_type, i64(max_unsigned).str())
+		positive := b.m.get_or_add_const(b.i64_type, i64(max_positive).str())
+		value := b.block_instr4(.call, block, b.i64_type, parse, s, umax, positive)
+		result := b.coerce_numeric_value_in_block(value, ret, block)
+		b.block_instr1(.ret, block, b.void_type, result)
+	}
+}
+
+// generate_string_int_body shares the digit loop across integer widths. As in strconv,
+// a bad digit ends a partial parse, a misplaced underscore returns zero, and unsigned
+// overflow stops the scan.
 fn (mut b Builder) generate_string_int_body(func_id int) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
 	ptr_string := b.m.type_store.get_ptr(b.str_type)
 	entry := b.m.add_block(func_id, 'entry')
 	s := b.func_add_argument(func_id, b.str_type, 's')
+	unsigned_max := b.func_add_argument(func_id, b.i64_type, 'unsigned_max')
+	positive_max := b.func_add_argument(func_id, b.i64_type, 'positive_max')
 	s_slot := b.block_instr0(.alloca, entry, ptr_string)
 	result_slot := b.block_instr0(.alloca, entry, ptr_i64)
 	i_slot := b.block_instr0(.alloca, entry, ptr_i64)
@@ -3630,13 +3657,6 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	upper_adjust := b.m.get_or_add_const(b.i64_type, '55')
 	lower_adjust := b.m.get_or_add_const(b.i64_type, '87')
 	ascii_zero_i64 := b.m.get_or_add_const(b.i64_type, '48')
-	max_i32 := b.m.get_or_add_const(b.i64_type, '2147483647')
-	min_i32 := b.m.get_or_add_const(b.i64_type, '-2147483648')
-	max_u32 := b.m.get_or_add_const(b.i64_type, '4294967295')
-	max_i64 := b.m.get_or_add_const(b.i64_type, '9223372036854775807')
-	min_i64 := b.m.get_or_add_const(b.i64_type, '-9223372036854775808')
-	// A 64-bit `int` keeps the accumulated value as u64 bits, as strconv does at bit size 64.
-	wide := b.resolve_type(flat.source_type_int) == b.i64_type
 	ascii_minus := b.m.get_or_add_const(b.i8_type, '45')
 	ascii_plus := b.m.get_or_add_const(b.i8_type, '43')
 	ascii_underscore := b.m.get_or_add_const(b.i8_type, '95')
@@ -3652,6 +3672,7 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 
 	b.block_instr2(.store, entry, b.void_type, zero64, result_slot)
 	b.block_instr2(.store, entry, b.void_type, zero64, i_slot)
+	b.block_instr2(.store, entry, b.void_type, zero64, digits_slot)
 	b.block_instr2(.store, entry, b.void_type, ten64, base_slot)
 	b.block_instr2(.store, entry, b.void_type, one64, sign_slot)
 
@@ -3661,6 +3682,7 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	prefix_take := b.m.add_block(func_id, 'string_int_prefix_take')
 	prefix_base := b.m.add_block(func_id, 'string_int_prefix_base')
 	prefix_octal := b.m.add_block(func_id, 'string_int_prefix_octal')
+	prepare := b.m.add_block(func_id, 'string_int_prepare')
 	loop := b.m.add_block(func_id, 'string_int_loop')
 	body := b.m.add_block(func_id, 'string_int_body')
 	underscore := b.m.add_block(func_id, 'string_int_underscore')
@@ -3672,7 +3694,9 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	stop := b.m.add_block(func_id, 'string_int_stop')
 
 	has_chars := b.block_instr2(.gt, entry, b.i1_type, len, zero64)
-	b.block_instr3(.br, entry, b.void_type, has_chars, ValueID(check_sign), ValueID(stop))
+	is_signed := b.block_instr2(.ne, entry, b.i1_type, positive_max, unsigned_max)
+	read_sign := b.block_instr2(.and_, entry, b.i1_type, has_chars, is_signed)
+	b.block_instr3(.br, entry, b.void_type, read_sign, ValueID(check_sign), ValueID(prefix))
 
 	// A sign is skipped for the prefix scan as well as the digits, so the parse never
 	// has to remember which of the two it started at.
@@ -3694,7 +3718,7 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	start := b.block_instr1(.load, prefix, b.i64_type, i_slot)
 	rest := b.block_instr2(.sub, prefix, b.i64_type, len, start)
 	has_rest2 := b.block_instr2(.ge, prefix, b.i1_type, rest, two64)
-	b.block_instr3(.br, prefix, b.void_type, has_rest2, ValueID(prefix_read), ValueID(loop))
+	b.block_instr3(.br, prefix, b.void_type, has_rest2, ValueID(prefix_read), ValueID(prepare))
 
 	start_ptr := b.block_instr2(.add, prefix_read, ptr_i8, data, start)
 	zero_ch := b.block_instr1(.load, prefix_read, b.i8_type, start_ptr)
@@ -3710,7 +3734,7 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	hex_or_oct := b.block_instr2(.or_, prefix_read, b.i1_type, hex_or_bin, is_oct)
 	has_prefix := b.block_instr2(.and_, prefix_read, b.i1_type, is_zero, hex_or_oct)
 	b.block_instr3(.br, prefix_read, b.void_type, has_prefix, ValueID(prefix_take),
-		ValueID(loop))
+		ValueID(prepare))
 
 	// common_parse_uint2 needs three bytes to read a prefix, so "0x" on its own falls
 	// back to base 8 and stops on the `x` as a bad digit.
@@ -3719,7 +3743,7 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 		ValueID(prefix_octal))
 
 	b.block_instr2(.store, prefix_octal, b.void_type, eight64, base_slot)
-	b.block_instr1(.jmp, prefix_octal, b.void_type, ValueID(loop))
+	b.block_instr1(.jmp, prefix_octal, b.void_type, ValueID(prepare))
 
 	// Two nested selects cover the three prefixes: the inner one splits 0b from 0o,
 	// and the outer one lifts 0x out of both.
@@ -3736,7 +3760,11 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 		prefix_end)
 	b.block_instr2(.store, prefix_base, b.void_type, digits, i_slot)
 	b.block_instr2(.store, prefix_base, b.void_type, digits, digits_slot)
-	b.block_instr1(.jmp, prefix_base, b.void_type, ValueID(loop))
+	b.block_instr1(.jmp, prefix_base, b.void_type, ValueID(prepare))
+
+	base := b.block_instr1(.load, prepare, b.i64_type, base_slot)
+	mul_limit := b.block_instr2(.udiv, prepare, b.i64_type, unsigned_max, base)
+	b.block_instr1(.jmp, prepare, b.void_type, ValueID(loop))
 
 	i := b.block_instr1(.load, loop, b.i64_type, i_slot)
 	more := b.block_instr2(.lt, loop, b.i1_type, i, len)
@@ -3748,8 +3776,9 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	is_us := b.block_instr2(.eq, body, b.i1_type, ch, ascii_underscore)
 	b.block_instr3(.br, body, b.void_type, is_us, ValueID(underscore), ValueID(digit))
 
-	// After the sign and any prefix (including its optional underscore), reject
-	// leading, trailing, or doubled underscores in the remaining digits.
+	// A `_` separates digits and may appear once after an explicit base prefix,
+	// but may not lead or trail the digits or double up; each of those is a syntax
+	// error, so the whole value collapses to 0 rather than to a partial parse.
 	digits_start := b.block_instr1(.load, underscore, b.i64_type, digits_slot)
 	at_start := b.block_instr2(.eq, underscore, b.i1_type, body_i, digits_start)
 	last := b.block_instr2(.sub, underscore, b.i64_type, len, one64)
@@ -3780,7 +3809,6 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	digit_adjust := b.block_instr3(.select, digit, b.i64_type, is_letter, letter_adjust,
 		ascii_zero_i64)
 	folded := b.block_instr2(.sub, digit, b.i64_type, ch64, digit_adjust)
-	base := b.block_instr1(.load, digit, b.i64_type, base_slot)
 	below_base := b.block_instr2(.lt, digit, b.i1_type, folded, base)
 	not_negative := b.block_instr2(.ge, digit, b.i1_type, folded, zero64)
 	in_base := b.block_instr2(.and_, digit, b.i1_type, below_base, not_negative)
@@ -3792,22 +3820,12 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	b.block_instr3(.br, digit, b.void_type, valid, ValueID(accumulate), ValueID(stop))
 
 	cur := b.block_instr1(.load, accumulate, b.i64_type, result_slot)
-	scale_base := b.block_instr1(.load, accumulate, b.i64_type, base_slot)
-	scaled := b.block_instr2(.mul, accumulate, b.i64_type, cur, scale_base)
+	scaled := b.block_instr2(.mul, accumulate, b.i64_type, cur, base)
 	accumulated := b.block_instr2(.add, accumulate, b.i64_type, scaled, folded)
-	// The reference stops immediately on overflow of the unsigned range of `int`,
-	// before inspecting any suffix. For 32 bits, keeping this bound also prevents the
-	// next multiply/add from overflowing i64. For 64 bits the product overflows when
-	// cur exceeds max_u64 / base, and the sum when it wraps below the product.
-	overflow := if wide {
-		limit := b.block_instr2(.udiv, accumulate, b.i64_type, minus_one, scale_base)
-		mul_overflow := b.block_instr2(.ugt, accumulate, b.i1_type, cur, limit)
-		add_overflow := b.block_instr2(.ult, accumulate, b.i1_type, accumulated, scaled)
-		b.block_instr2(.or_, accumulate, b.i1_type, mul_overflow, add_overflow)
-	} else {
-		b.block_instr2(.gt, accumulate, b.i1_type, accumulated, max_u32)
-	}
-	unsigned_max := if wide { minus_one } else { max_u32 }
+	mul_overflow := b.block_instr2(.ugt, accumulate, b.i1_type, cur, mul_limit)
+	room := b.block_instr2(.sub, accumulate, b.i64_type, unsigned_max, scaled)
+	add_overflow := b.block_instr2(.ugt, accumulate, b.i1_type, folded, room)
+	overflow := b.block_instr2(.or_, accumulate, b.i1_type, mul_overflow, add_overflow)
 	bounded := b.block_instr3(.select, accumulate, b.i64_type, overflow, unsigned_max,
 		accumulated)
 	b.block_instr2(.store, accumulate, b.void_type, bounded, result_slot)
@@ -3820,29 +3838,16 @@ fn (mut b Builder) generate_string_int_body(func_id int) {
 	b.block_instr2(.store, stop_zero, b.void_type, zero64, result_slot)
 	b.block_instr1(.jmp, stop_zero, b.void_type, ValueID(stop))
 
-	// common_parse_int clamps at the signed limits rather than wrapping or erroring.
-	// For 32 bits the range check happens on the signed value. For 64 bits the
-	// parsed value is u64 bits: a positive one from 2^63 on reads as negative, and a
-	// negative one may reach 2^63 itself.
+	// The magnitude of a signed minimum is one larger than its positive maximum.
 	parsed := b.block_instr1(.load, stop, b.i64_type, result_slot)
 	sign := b.block_instr1(.load, stop, b.i64_type, sign_slot)
-	signed_val := b.block_instr2(.mul, stop, b.i64_type, parsed, sign)
-	clamped := if wide {
-		is_minus_sign := b.block_instr2(.lt, stop, b.i1_type, sign, zero64)
-		positive_too_big := b.block_instr2(.lt, stop, b.i1_type, parsed, zero64)
-		positive_value := b.block_instr3(.select, stop, b.i64_type, positive_too_big, max_i64,
-			parsed)
-		negative_too_big := b.block_instr2(.ugt, stop, b.i1_type, parsed, min_i64)
-		negative_value := b.block_instr3(.select, stop, b.i64_type, negative_too_big, min_i64,
-			signed_val)
-		b.block_instr3(.select, stop, b.i64_type, is_minus_sign, negative_value, positive_value)
-	} else {
-		too_big := b.block_instr2(.gt, stop, b.i1_type, signed_val, max_i32)
-		too_small := b.block_instr2(.lt, stop, b.i1_type, signed_val, min_i32)
-		high := b.block_instr3(.select, stop, b.i64_type, too_big, max_i32, signed_val)
-		b.block_instr3(.select, stop, b.i64_type, too_small, min_i32, high)
-	}
-	b.block_instr1(.ret, stop, b.void_type, clamped)
+	neg := b.block_instr2(.lt, stop, b.i1_type, sign, zero64)
+	extra := b.block_instr1(.zext, stop, b.i64_type, neg)
+	limit := b.block_instr2(.add, stop, b.i64_type, positive_max, extra)
+	over := b.block_instr2(.ugt, stop, b.i1_type, parsed, limit)
+	magnitude := b.block_instr3(.select, stop, b.i64_type, over, limit, parsed)
+	result := b.block_instr2(.mul, stop, b.i64_type, magnitude, sign)
+	b.block_instr1(.ret, stop, b.void_type, result)
 }
 
 // generate_string_pad_body implements the v3 string-interpolation padding helper for SSA.
