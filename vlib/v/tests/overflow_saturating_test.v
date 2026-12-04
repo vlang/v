@@ -103,6 +103,25 @@ fn test_saturating_policy_clamps_unsigned_add() {
 	assert sat_add_u8(200, 100) == max_u8
 }
 
+@[overflow: 'saturating']
+fn sat_mixed_add(x i8, y i16) i16 {
+	return x + y
+}
+
+@[overflow: 'saturating']
+fn sat_literal_first_add(x u8) u8 {
+	return 100 + x
+}
+
+fn test_saturating_policy_uses_promoted_expression_type() {
+	// `i8 + i16` promotes to `i16`: 200 fits and must not clamp to 127.
+	assert sat_mixed_add(100, 100) == 200
+	assert sat_mixed_add(max_i8, max_i16) == max_i16
+	// An untyped literal adopts the other operand's type: 300 clamps to 255.
+	assert sat_literal_first_add(200) == max_u8
+	assert sat_literal_first_add(10) == 110
+}
+
 fn test_saturating_policy_sub_mul_neg_div_mod() {
 	assert sat_sub_i8(max_i8, min_i8) == max_i8
 	assert sat_sub_i8(min_i8, max_i8) == min_i8

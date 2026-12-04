@@ -28979,9 +28979,10 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 				kind.helper_suffix()
 			}
 			helper := if op == .left_shift { 'shl' } else { 'shr' }
+			shift_helper := g.overflow_helper_c_name('${helper}_${suffix}')
 			g.write('({ ${lhs_type_name} ${lhs_tmp} = (${lhs_type_name})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
 			g.gen_shift_count_value(rhs_id)
-			g.write('); (${result_type})overflow__${helper}_${suffix}(${lhs_tmp}, ${rhs_tmp}); })')
+			g.write('); (${result_type})${shift_helper}(${lhs_tmp}, ${rhs_tmp}); })')
 			return
 		}
 	}
@@ -29166,6 +29167,15 @@ fn (mut g FlatGen) gen_saturating_integer_infix(id flat.NodeId, node flat.Node, 
 			}
 			translated_ct = g.translated_numeric_c_type(id, result_type)
 		}
+	} else {
+		// Ordinary V integer promotion gives the expression its own type, which
+		// can differ from the left operand (e.g. `i8 + i16` is `i16`, and an
+		// untyped literal adopts the other operand's type). The helper must
+		// clamp to the expression's limits, not the left operand's.
+		result_type := unalias_type(g.usable_expr_type(id))
+		if result_type.is_integer() {
+			helper_type = result_type
+		}
 	}
 	helper := g.integer_overflow_sat_helper(helper_type, node.op) or { return false }
 	g.write('${helper}(')
@@ -29188,6 +29198,20 @@ fn (mut g FlatGen) gen_saturating_integer_infix(id flat.NodeId, node flat.Node, 
 	return true
 }
 
+// overflow_helper_c_name resolves the C name of the builtin overflow helper
+// `base` (e.g. `add_i8`) through the module identity the program actually
+// uses for it. Normally the helpers are emitted under the short `overflow`
+// module, but when a program module also short-names `overflow` the driver
+// forces the full `builtin.overflow` identity and the definitions are
+// emitted as `builtin__overflow__*`. Calling a hardcoded short name then
+// fails to link, so the canonical identity is resolved here instead.
+fn (g &FlatGen) overflow_helper_c_name(base string) string {
+	if _ := g.tc.fn_ret_types['builtin.overflow.${base}'] {
+		return g.fn_c_name_in_module('builtin.overflow', base)
+	}
+	return 'overflow__${base}'
+}
+
 fn (g &FlatGen) integer_overflow_helper(typ &types.Type, op flat.Op) ?string {
 	if !g.fn_overflow_checked() {
 		return none
@@ -29199,7 +29223,7 @@ fn (g &FlatGen) integer_overflow_helper(typ &types.Type, op flat.Op) ?string {
 		else { return none }
 	}
 	kind := g.checked_int_kind(typ) or { return none }
-	return 'overflow__${op_name}_${kind.helper_suffix()}'
+	return g.overflow_helper_c_name('${op_name}_${kind.helper_suffix()}')
 }
 
 // integer_overflow_sat_helper names the `overflow` helper that clamps
@@ -29216,7 +29240,7 @@ fn (g &FlatGen) integer_overflow_sat_helper(typ &types.Type, op flat.Op) ?string
 		else { return none }
 	}
 	kind := g.checked_int_kind(typ) or { return none }
-	return 'overflow__${op_name}_${kind.helper_suffix()}'
+	return g.overflow_helper_c_name('${op_name}_${kind.helper_suffix()}')
 }
 
 // CheckedIntKind is the width and signedness of an integer type that has
@@ -29340,7 +29364,8 @@ fn (mut g FlatGen) gen_checked_integer_negation(id flat.NodeId, child_id flat.No
 		if kind.unsigned {
 			return false
 		}
-		g.write('overflow__neg_sat_${kind.helper_suffix()}(')
+		neg_sat_helper := g.overflow_helper_c_name('neg_sat_${kind.helper_suffix()}')
+		g.write('${neg_sat_helper}(')
 		g.gen_expr(child_id)
 		g.write(')')
 		return true
@@ -29357,7 +29382,8 @@ fn (mut g FlatGen) gen_checked_integer_negation(id flat.NodeId, child_id flat.No
 	if kind.unsigned {
 		return false
 	}
-	g.write('overflow__neg_${kind.helper_suffix()}(')
+	neg_helper := g.overflow_helper_c_name('neg_${kind.helper_suffix()}')
+	g.write('${neg_helper}(')
 	g.gen_expr(child_id)
 	g.write(')')
 	return true
@@ -29401,9 +29427,10 @@ fn (mut g FlatGen) gen_checked_integer_cast(id flat.NodeId, target_type types.Ty
 	}
 	wide := if src.unsigned { 'u64' } else { 'i64' }
 	reporter := if src.unsigned { 'cast_overflow_unsigned' } else { 'cast_overflow_signed' }
+	reporter_c := g.overflow_helper_c_name(reporter)
 	g.write('({ ${wide} ${tmp} = (${wide})(')
 	g.gen_cast_value_operand(arg_id, target_type)
-	g.write('); if (${check}) overflow__${reporter}(${tmp}, _S("${src.name_text()}"), _S("${dst.name_text()}")); (${ct})(${tmp}); })')
+	g.write('); if (${check}) ${reporter_c}(${tmp}, _S("${src.name_text()}"), _S("${dst.name_text()}")); (${ct})(${tmp}); })')
 	return true
 }
 
@@ -29555,7 +29582,8 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 		if kind := g.checked_int_kind(result_type) {
 			if !kind.unsigned {
 				op_name := if op in [.div, .div_assign] { 'div_sat' } else { 'mod_sat' }
-				g.write('(${c_type})overflow__${op_name}_${kind.helper_suffix()}(${lhs_text}, ${rhs_tmp})')
+				div_sat_helper := g.overflow_helper_c_name('${op_name}_${kind.helper_suffix()}')
+				g.write('(${c_type})${div_sat_helper}(${lhs_text}, ${rhs_tmp})')
 				return
 			}
 		}
@@ -29564,7 +29592,8 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 		if kind := g.checked_int_kind(result_type) {
 			if !kind.unsigned {
 				op_name := if op in [.div, .div_assign] { 'div' } else { 'mod' }
-				g.write('(${c_type})overflow__${op_name}_${kind.helper_suffix()}(${lhs_text}, ${rhs_tmp})')
+				div_helper := g.overflow_helper_c_name('${op_name}_${kind.helper_suffix()}')
+				g.write('(${c_type})${div_helper}(${lhs_text}, ${rhs_tmp})')
 				return
 			}
 		}
