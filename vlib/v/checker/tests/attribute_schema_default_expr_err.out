@@ -1,0 +1,7 @@
+vlib/v/checker/tests/attribute_schema_default_expr_err.vv:5:17: error: attribute schema `Route` field `first` default must be a string literal or a string constant
+    3 | @[attribute]
+    4 | struct Route {
+    5 |     first string = names[0]
+      |                    ~~~~~~~~
+    6 | }
+    7 | 
