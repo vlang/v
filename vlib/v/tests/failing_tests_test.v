@@ -63,27 +63,20 @@ fn test_assert_failure_preserves_builtin_source_spelling() {
 	}
 }
 
-fn test_assert_failure_runs_scoped_defer_cleanup() {
+fn test_assert_failure_runs_scoped_cleanup_and_flushes_files() {
 	defer {
 		os.rm(assert_failed_defer_cleanup_path) or {}
-	}
-	os.rm(assert_failed_defer_cleanup_path) or {}
-	res := vexecute('vlib/v/tests/testdata/assert_with_scoped_defer_cleanup_failing_test.v')
-	assert res.exit_code == 1
-	assert res.output.contains('assert_with_scoped_defer_cleanup_failing_test.v')
-	assert res.output.contains('assert false')
-	assert !os.exists(assert_failed_defer_cleanup_path)
-}
-
-fn test_assert_failure_runs_deferred_file_close_flush() {
-	defer {
 		os.rm(assert_failed_deferred_file_close_path) or {}
 	}
+	os.rm(assert_failed_defer_cleanup_path) or {}
 	os.rm(assert_failed_deferred_file_close_path) or {}
 	res := vexecute('vlib/v/tests/testdata/assert_with_scoped_defer_cleanup_failing_test.v')
-	assert res.exit_code == 1
-	assert res.output.contains('assert_with_scoped_defer_cleanup_failing_test.v')
-	assert res.output.contains('assert false')
+	assert res.exit_code == 1, res.output
+	assert res.output.contains('assert_with_scoped_defer_cleanup_failing_test.v'), res.output
+	assert res.output.contains('assert false'), res.output
+	assert res.output.contains('fn test_scoped_defer_cleanup_runs_on_assert_failure'), res.output
+	assert res.output.contains('fn test_deferred_file_close_flushes_on_assert_failure'), res.output
+	assert !os.exists(assert_failed_defer_cleanup_path)
 	content := os.read_file(assert_failed_deferred_file_close_path)!
 	assert content == deferred_file_flush_expected()
 }
