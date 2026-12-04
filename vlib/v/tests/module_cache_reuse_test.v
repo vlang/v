@@ -1299,12 +1299,12 @@ fn main() {
 	}
 }
 
-fn test_cached_global_defaults_follow_module_dependency_order() {
+fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_modules() {
 	$if windows {
 		return
 	}
 	for flags in [['-cc', 'cc', '-enable-globals'], ['-cc', 'tcc', '-enable-globals']] {
-		root := new_project('module_cache_global_defaults_${flags[1]}')
+		root := new_project('module_cache_owned_consts_${flags[1]}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('VMODULES')
 		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
@@ -1335,45 +1335,6 @@ fn make_default() int {
 }
 pub fn value() int { return user_holder.value }
 ')!
-		main_file := os.join_path(root, 'main.v')
-		program := 'import auser
-import zbase
-fn main() {
-	assert zbase.snapshot == 41
-	assert zbase.value() == 41
-	assert auser.snapshot == 42
-	println(auser.value())
-}
-'
-		expected := 'base default initialized\nuser default initialized\n42'
-		os.write_file(main_file, program)!
-		build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == expected
-		published := module_objects(root)
-		assert published.filter(os.file_name(it).starts_with('zbase_')).len == 1
-		assert published.filter(os.file_name(it).starts_with('auser_')).len == 1
-		// Changing only the program forces startup code to be generated from cached interfaces.
-		os.write_file(main_file, program + '\nfn added() {}\n')!
-		warm := build(root, flags, main_file, 'warm')
-		assert_reused_modules(warm)
-		assert module_objects(root) == published
-		assert run_built(root, 'warm') == expected
-	}
-}
-
-fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_modules() {
-	$if windows {
-		return
-	}
-	for flags in [['-cc', 'cc', '-enable-globals'], ['-cc', 'tcc', '-enable-globals']] {
-		root := new_project('module_cache_owned_consts_${flags[1]}')
-		mut saved := pin_module_cache(os.join_path(root, 'cache'))
-		saved << save_env('VMODULES')
-		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
-		defer {
-			for env in saved { env.restore() }
-			os.rmdir_all(root) or {}
-		}
 		os.mkdir_all(os.join_path(root, 'modules', 'cachebase'))!
 		os.write_file(os.join_path(root, 'modules', 'cachebase', 'cachebase.v'), 'module cachebase
 pub const values = make_values()
@@ -1409,11 +1370,17 @@ pub struct Unused { data [128]int }
 pub fn unused(value Unused) int { return value.data[0] }
 ')!
 		main_file := os.join_path(root, 'main.v')
-		program := 'import cachebase
+		program := 'import auser
+import zbase
+import cachebase
 import cacheowned
 const fresh = cachebase.fresh()
 const indirect = cachebase.hidden.clone()
 fn main() {
+	assert zbase.snapshot == 41
+	assert zbase.value() == 41
+	assert auser.snapshot == 42
+	assert auser.value() == 42
 	assert fresh[0] == 20
 	assert indirect[2] == 3
 	assert cachebase.values.data == cachebase.address()
@@ -1424,7 +1391,10 @@ fn main() {
 '
 		os.write_file(main_file, program)!
 		build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == 'default initialized\nbase initialized\nconsumer initialized\n42'
+		assert_cached_initializer_output(run_built(root, 'cold'), 42)
+		published := module_objects(root)
+		assert published.filter(os.file_name(it).starts_with('zbase_')).len == 1
+		assert published.filter(os.file_name(it).starts_with('auser_')).len == 1
 		for i in 0 .. 2 {
 			os.write_file(main_file, program.replace('println(cacheowned.result())',
 				'width := &cachebase.width
@@ -1434,7 +1404,19 @@ fn main() {
 			warm := build(root, flags, main_file, 'warm')
 			assert_reused_modules(warm)
 			assert !warm.contains('regenerating it with'), warm
-			assert run_built(root, 'warm') == 'default initialized\nbase initialized\nconsumer initialized\n${43 + i}'
+			assert module_objects(root) == published
+			assert_cached_initializer_output(run_built(root, 'warm'), 43 + i)
 		}
 	}
+}
+
+// Each initializer chain follows its own dependencies, regardless of how the
+// two chains interleave during program startup.
+fn assert_cached_initializer_output(output string, result int) {
+	lines := output.split_into_lines()
+	defaults := ['base default initialized', 'user default initialized']
+	assert lines.filter(it in defaults) == defaults, output
+	assert lines.filter(it !in defaults) == ['default initialized', 'base initialized',
+		'consumer initialized', result.str()], output
+	assert lines.last() == result.str(), output
 }
