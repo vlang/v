@@ -304,6 +304,7 @@ fn (mut tc TypeChecker) collect_resolution_tail_beside_interface_memo(a &flat.Fl
 // valid_collected_interface_memo returns the method receiver index that a
 // lane built beside the end of collection, or nil when there is none or a
 // table it indexed has changed since.
+@[unsafe]
 fn (tc &TypeChecker) valid_collected_interface_memo() &InterfaceImplMemo {
 	if isnil(tc.collected_interface_memo)
 		|| tc.collected_interface_memo_keys[0] != tc.fn_param_types.len
