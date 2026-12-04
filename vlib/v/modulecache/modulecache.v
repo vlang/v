@@ -5,6 +5,7 @@ import crypto.sha256
 import strings
 import v.flat
 import v.pref
+import v.scanner
 import v.tempname
 import v.types
 import v.util
@@ -7322,6 +7323,13 @@ fn source_balanced_declaration_end(source string, start int, open u8, close u8) 
 			block_comment = true
 			i += 2
 			continue
+		}
+		if c == `'` {
+			// A lifetime (`&'a T`, `get['a]()`) is not a string.
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				continue
+			}
 		}
 		if c in [`'`, `"`, `\``] {
 			quote = c

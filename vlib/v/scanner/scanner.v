@@ -789,6 +789,19 @@ pub fn (mut s Scanner) scan() token.Token {
 	}
 }
 
+// lifetime_end_at returns the end of the lifetime annotation (`'a`) that begins at byte
+// `offset` of `src`, or none when the quote there begins a string. Tools that look for
+// the end of a declaration in its source use it to skip lifetimes.
+pub fn lifetime_end_at(src string, offset int) ?int {
+	if offset < 0 || offset >= src.len || src[offset] != `'` {
+		return none
+	}
+	mut s := new_scanner(&pref.Preferences{}, .skip_interpolation)
+	s.init(unsafe { nil }, src)
+	s.offset = offset
+	return s.lifetime_name_end()
+}
+
 // lifetime_name_end recognizes annotations at reference and generic boundaries.
 // Complete string expressions take precedence outside unambiguous type contexts.
 fn (s &Scanner) lifetime_name_end() ?int {
