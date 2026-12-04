@@ -13,7 +13,9 @@ PLATFORMS = {
 }
 WORKFLOWS = {
     ".github/workflows/ci_master.yml": ("CI master", {"linux-x64"}),
-    ".github/workflows/ci_master_portability.yml": ("CI master portability", PLATFORMS),
+    ".github/workflows/ci_master_portability.yml": (
+        "CI master portability", PLATFORMS - {"linux-x64"},
+    ),
 }
 ARTIFACT_NAME = re.compile(
     r"vprod-(linux-x64|macos-arm64|macos-x64|windows-x64|termux-arm64|termux-x64)-([0-9a-f]{40})"
