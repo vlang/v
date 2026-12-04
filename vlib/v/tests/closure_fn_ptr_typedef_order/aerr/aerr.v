@@ -7,6 +7,7 @@ pub enum ErrorKind as i32 {
 	cannot_open = 0x01
 }
 
+// kind returns .cannot_open when ok is true and none otherwise.
 pub fn kind(ok bool) ?ErrorKind {
 	if ok {
 		return .cannot_open
