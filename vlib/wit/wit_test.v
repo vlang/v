@@ -486,3 +486,30 @@ world echo {
 		assert rv == re_alias, 'realloc opt must use component-level alias index ${re_alias}, got ${rv}'
 	}
 }
+
+fn test_print_roundtrip_preserves_named_types() {
+	src := 'package p:q;
+
+interface api {
+	enum color { red, blue }
+	type count = u32;
+	flags perms { read, write }
+	variant value { none, some(u32) }
+	f: func(c: color) -> count;
+}
+'
+	doc := parse(src) or { panic(err) }
+	validate(doc) or { panic(err) }
+	assert doc.interfaces[0].items.len == 5
+	printed := doc.str()
+	assert printed.contains('enum color { red, blue }'), printed
+	assert printed.contains('type count = u32;'), printed
+	assert printed.contains('flags perms { read, write }'), printed
+	assert printed.contains('variant value { none, some(u32) }'), printed
+	// the reparse must keep every declaration and validate: dropping enum,
+	// flags, variant, or the alias breaks the func signature
+	doc2 := parse(printed) or { panic(err) }
+	validate(doc2) or { panic(err) }
+	assert doc2.interfaces[0].items.len == 5
+	assert doc2.str() == printed
+}

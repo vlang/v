@@ -158,6 +158,85 @@ fn component_import_names(data []u8) []string {
 	return out
 }
 
+fn test_component_export_names_are_validated() {
+	// `__v_alloc` is a backend runtime internal, `add_one` is not a valid
+	// plain Component Model label (underscores), and `main` is a valid
+	// export that must survive. Only valid labels may be encoded as
+	// component exports; the rest stay in the core module.
+	mut m := Module{}
+	mut alloc := m.new_function('__v_alloc', [.i32_t, .i32_t], [.i32_t])
+	{
+		alloc.local_get(0)
+	}
+	m.commit(alloc, true)
+	mut add_one := m.new_function('add_one', [.i32_t, .i32_t], [.i32_t])
+	{
+		add_one.local_get(0)
+		add_one.local_get(1)
+		add_one.add(.i32_t)
+	}
+	m.commit(add_one, true)
+	mut main := m.new_function('main', [.i32_t], [.i32_t])
+	{
+		main.local_get(0)
+	}
+	m.commit(main, true)
+	core := m.compile()
+	out := wrap_core_module(core)
+	assert is_component(out)
+	enames := component_export_names(out)
+	assert enames == ['main'], 'only the valid plain-label export survives, got ${enames}'
+	for n in enames {
+		assert is_component_label(n), 'component export ${n} is not a valid label, got ${enames}'
+		assert !n.contains('_'), 'component export ${n} must not contain underscores, got ${enames}'
+	}
+}
+
+fn test_component_export_names_are_canonically_unique() {
+	// `foo-bar` and `foobar` are both valid labels but canonicalize equal,
+	// violating the Component Model strong-uniqueness rule: only the first
+	// may be exported.
+	mut m := Module{}
+	mut a := m.new_function('foo-bar', [.i32_t], [.i32_t])
+	{
+		a.local_get(0)
+	}
+	m.commit(a, true)
+	mut b := m.new_function('foobar', [.i32_t], [.i32_t])
+	{
+		b.local_get(0)
+	}
+	m.commit(b, true)
+	core := m.compile()
+	out := wrap_core_module(core)
+	assert is_component(out)
+	enames := component_export_names(out)
+	assert enames == ['foo-bar'], 'canonically duplicated export must be dropped, got ${enames}'
+}
+
+fn component_export_names(data []u8) []string {
+	body := component_section(data, 11)
+	if body.len == 0 {
+		return []string{}
+	}
+	mut r := CompReader{
+		data: body
+	}
+	count := r.uleb()
+	mut out := []string{}
+	for _ in 0 .. count {
+		r.pos++ // nameattributes plain
+		nlen := r.uleb()
+		name := r.data[r.pos..r.pos + nlen].bytestr()
+		r.pos += nlen
+		r.pos++ // sort func
+		_ = r.uleb() // func idx
+		r.pos++ // absent optional externtype
+		out << name
+	}
+	return out
+}
+
 fn core_instantiate_args(data []u8) ([]string, int) {
 	body := component_section(data, 2)
 	if body.len == 0 {

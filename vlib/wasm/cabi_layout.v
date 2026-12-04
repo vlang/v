@@ -132,12 +132,14 @@ pub fn cabi_result_layout(ok_size int, ok_align int, err_size int, err_align int
 // cabi_variant_layout lays out a variant with ncases cases: the discriminant
 // is sized by case count, then the largest case payload follows at its own
 // alignment. Cases carry their payload layout in order; a case with no
-// payload contributes size 0, align 1. Returns (payload_offset, size, align)
-// where payload_offset is the discriminant slot rounded up to the max case
-// align (i.e. where any payload starts).
+// payload contributes size 0, align 1. The aggregate alignment is the maximum
+// of the discriminant alignment and the case payload aligns; the size is the
+// payload end rounded up to that alignment. Returns (payload_offset, size,
+// align) where payload_offset is the discriminant slot rounded up to the
+// aggregate align (i.e. where any payload starts).
 pub fn cabi_variant_layout(ncases int, cases []CabiField) (int, int, int) {
-	dsize, _ := cabi_discriminant_size_align(ncases)
-	mut max_align := 1
+	dsize, dalign := cabi_discriminant_size_align(ncases)
+	mut max_align := dalign
 	mut max_size := 0
 	for c in cases {
 		a := if c.align < 1 { 1 } else { c.align }

@@ -62,7 +62,10 @@ Function-signature shapes the component wrapper lifts today:
   (`wit_func_lift_with_doc`); the V guest already passes both as `i32`, so
   no guest remarshal is needed. Flags with more than 32 bits are refused.
 - **use codegen**: single-file codegen emits all interfaces into one namespace,
-  so used names resolve locally; the `// use ...` comment records the source.
+  so plain used names resolve locally; the `// use ...` comment records the
+  source. Renamed (`as`) type members additionally get a `pub type Local =
+  Source` declaration, so references spelled with the local name resolve;
+  renaming a function declares nothing (functions are not types).
 - **own/borrow codegen**: handle types map to `voidptr`; `own`/`borrow` of a
   non-resource is rejected (`error_not_a_resource`).
 - **async codegen**: `future<T>` / `stream<T>` surface types map to `voidptr`;

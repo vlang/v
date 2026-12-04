@@ -51,6 +51,80 @@ fn wit_use_member(entry string) string {
 	return entry.trim_space()
 }
 
+// wit_use_local_name returns the name a `use` entry is visible under in the
+// importing interface: the alias after `as`, or the member name itself.
+fn wit_use_local_name(entry string) string {
+	if entry.contains(' as ') {
+		return entry.all_after(' as ').trim_space()
+	}
+	return entry.trim_space()
+}
+
+// wit_interface_item_is_type reports whether interfaces[idx] declares an
+// item called `name` that is a type (record, variant, enum, flags, resource,
+// or type alias) rather than a function: only type items can be referenced
+// from type positions.
+fn wit_interface_item_is_type(doc WitDoc, idx int, name string) bool {
+	if idx < 0 || idx >= doc.interfaces.len {
+		return false
+	}
+	for it in doc.interfaces[idx].items {
+		match it.kind {
+			.func {
+				if f := it.func {
+					if f.name == name {
+						return false
+					}
+				}
+			}
+			.record {
+				if r := it.record {
+					if r.name == name {
+						return true
+					}
+				}
+			}
+			.variant {
+				if v := it.variant {
+					if v.name == name {
+						return true
+					}
+				}
+			}
+			.enum_ {
+				if e := it.enum_ {
+					if e.name == name {
+						return true
+					}
+				}
+			}
+			.flags {
+				if f := it.flags {
+					if f.name == name {
+						return true
+					}
+				}
+			}
+			.resource {
+				if r := it.resource {
+					if r.name == name {
+						return true
+					}
+				}
+			}
+			.type_alias {
+				if t := it.type_def {
+					if t.name == name {
+						return true
+					}
+				}
+			}
+			else {}
+		}
+	}
+	return false
+}
+
 fn wit_item_version(items []WitItem, name string, d0 int, d1 int, d2 int) []int {
 	for it in items {
 		mut iname := ''
@@ -329,6 +403,17 @@ pub fn validate(doc WitDoc) ! {
 						if wit_version_newer(v0, v1, v2, iv0, iv1, iv2) {
 							return error('error_version_incompatible: use of "${mname}" at ${v0}.${v1}.${v2} exceeds importer "${iface.name}" at ${iv0}.${iv1}.${iv2}')
 						}
+						// Register the imported type under its local name so
+						// the destination interface can reference it: `use
+						// base.{number as count}` makes `count` a known type.
+						// Plain (unrenamed) type members are already collected
+						// document-wide; only the local alias needs recording.
+						// Functions are not types and never enter the type
+						// environment.
+						local := wit_use_local_name(entry)
+						if wit_interface_item_is_type(doc, target, mname) {
+							types[local] = true
+						}
 					}
 				}
 			}
@@ -444,6 +529,11 @@ fn check_type(t WitType, types map[string]bool, resources map[string]bool) ! {
 		}
 		.result {
 			for it in t.items {
+				// `_` marks an absent ok/err payload (e.g. `result<_,
+				// string>`); it is not a type reference.
+				if it.kind == .named && it.name == '_' {
+					continue
+				}
 				check_type(it, types, resources)!
 			}
 		}

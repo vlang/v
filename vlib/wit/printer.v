@@ -90,6 +90,34 @@ pub fn (d WitDoc) str() string {
 						}
 					}
 				}
+				.enum_ {
+					if e := it.enum_ {
+						out << '\tenum ${e.name} { ${e.cases.join(', ')} }'
+					}
+				}
+				.flags {
+					if f := it.flags {
+						out << '\tflags ${f.name} { ${f.flags.join(', ')} }'
+					}
+				}
+				.variant {
+					if v := it.variant {
+						mut parts := []string{}
+						for c in v.cases {
+							if ct := c.typ {
+								parts << '${c.name}(${ct.str()})'
+							} else {
+								parts << c.name
+							}
+						}
+						out << '\tvariant ${v.name} { ${parts.join(', ')} }'
+					}
+				}
+				.type_alias {
+					if t := it.type_def {
+						out << '\ttype ${t.name} = ${t.typ.str()};'
+					}
+				}
 				else {}
 			}
 		}

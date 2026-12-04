@@ -333,6 +333,35 @@ fn canonical_component_label(s string) string {
 	return out.bytestr()
 }
 
+// is_internal_core_export reports whether a core func export is a toolchain
+// internal (the canonical realloc adapter, the WASI `_start` command entry,
+// or a `__`-prefixed runtime helper such as `__v_alloc`) rather than a guest
+// API: such exports are never lifted to component exports.
+fn is_internal_core_export(name string) bool {
+	if name == 'cabi_realloc' || name == 'realloc' || name == '_start' {
+		return true
+	}
+	return name.starts_with('__')
+}
+
+// claim_export_name validates the component export name for a liftable core
+// export and reserves it against canonical duplicates (the Component Model
+// requires strong uniqueness: canonical forms must differ). It returns false
+// for names that are not valid Component Model labels (e.g. core names with
+// underscores such as `add_one`); such exports stay in the core module
+// instead of being encoded as component exports.
+fn claim_export_name(ename string, mut seen map[string]bool) bool {
+	if !is_component_label(ename) {
+		return false
+	}
+	canon := canonical_component_label(ename)
+	if canon in seen {
+		return false
+	}
+	seen[canon] = true
+	return true
+}
+
 fn write_section(mut out []u8, id u8, payload []u8) {
 	out << id
 	out << leb128.encode_u32(u32(payload.len))
@@ -374,8 +403,11 @@ pub mut:
 // Cores with unsupported imports (non-func kinds, unmappable types, or more
 // than 16 flattened params) fall back to plain module wrapping instead of
 // emitting an invalid zero-arg instantiation. Over-arity exports are
-// skipped the same way (each string counts as two flat slots); when no
-// export remains liftable the wrapper also falls back to plain wrapping.
+// skipped the same way (each string counts as two flat slots), as are
+// internal exports (`cabi_realloc`, `_start`, `__`-prefixed runtime
+// helpers) and exports whose component name is not a valid, canonically
+// unique label; when no export remains liftable the wrapper also falls
+// back to plain wrapping.
 // Known limitations: the scratch/sret scheme above is not reentrant
 // (nested host -> guest -> host -> guest calls clobber outer slots);
 // lifted string results assume static-lifetime guest data; composite types
@@ -403,20 +435,20 @@ pub fn wrap_core_module_strings(core []u8, string_exports map[string]CabiStringE
 			realloc_name = e.name
 		}
 	}
-	// Determine liftable exports, excluding the canonical realloc itself
-	// (it is an adapter for canon opts, not a component export) and the
-	// WASI `_start` entry (a command export, not a component function; its
-	// name is not a valid component extern name).
+	// Determine liftable exports. Internal core exports (the canonical
+	// realloc adapter, the WASI `_start` command entry, and `__`-prefixed
+	// runtime helpers such as `__v_alloc`) are never component exports.
+	// Remaining exports lift only under a valid Component Model label (the
+	// WIT name when mapped, else the core name); invalid or canonically
+	// duplicated names stay in the core module instead of being encoded.
 	mut liftable := []CoreExport{}
 	mut str_specs := map[string]CabiStringExport{}
+	mut seen_export_names := map[string]bool{}
 	for e in exports {
 		if e.kind != 0 {
 			continue
 		}
-		if e.name == 'cabi_realloc' || e.name == 'realloc' {
-			continue
-		}
-		if e.name == '_start' {
+		if is_internal_core_export(e.name) {
 			continue
 		}
 		// Canonical-ABI string export: core signature must match the expansion.
@@ -427,8 +459,10 @@ pub fn wrap_core_module_strings(core []u8, string_exports map[string]CabiStringE
 				if ft.params == spec.core_params && ft.results == spec.core_results {
 					flat := component_flat_param_count(spec.comp_params)
 					if flat >= 0 && flat <= max_flat_params {
-						liftable << e
-						str_specs[e.name] = spec
+						if claim_export_name(spec.wit_name, mut seen_export_names) {
+							liftable << e
+							str_specs[e.name] = spec
+						}
 						continue
 					}
 					// Arity above MAX_FLAT_PARAMS needs an indirect
@@ -464,7 +498,9 @@ pub fn wrap_core_module_strings(core []u8, string_exports map[string]CabiStringE
 			}
 		}
 		if ok {
-			liftable << e
+			if claim_export_name(e.name, mut seen_export_names) {
+				liftable << e
+			}
 		}
 	}
 	if liftable.len == 0 {

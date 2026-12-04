@@ -28,7 +28,40 @@ pub fn (d WitDoc) to_v() string {
 			}
 		}
 	}
+	// collect `use ... as` renames: local name -> source member name. Only
+	// renames of type members are recorded; functions are not types.
+	mut aliases := map[string]string{}
+	for iface in d.interfaces {
+		for it in iface.items {
+			if it.kind == .use {
+				if u := it.use_ {
+					target := wit_find_interface(d, u.path)
+					for entry in u.items {
+						mname := wit_use_member(entry)
+						local := wit_use_local_name(entry)
+						if local == mname {
+							continue
+						}
+						if local in aliases {
+							continue
+						}
+						if wit_interface_item_is_type(d, target, mname) {
+							aliases[local] = mname
+						}
+					}
+				}
+			}
+		}
+	}
+	// Renamed members are referenceable like declared types: recording them
+	// here keeps references spelled with the local name instead of
+	// collapsing to voidptr. Their declarations are emitted at the `use`
+	// items below.
+	for local, _ in aliases {
+		defined[local] = true
+	}
 	mut out := []string{}
+	mut emitted_aliases := map[string]bool{}
 	if d.package.name != '' {
 		out << '// package: ${d.package.namespace}:${d.package.name}'
 		if d.package.version != '' { out << '// version: ${d.package.version}' }
@@ -125,6 +158,25 @@ pub fn (d WitDoc) to_v() string {
 				.use {
 					if u := it.use_ {
 						out << '// use ${u.path} { ${u.items.join(', ')} }'
+						// Renamed type members need a real declaration: the
+						// single-namespace output does not otherwise define
+						// the local name. Plain (unrenamed) members resolve
+						// to the source interface's own declaration.
+						for entry in u.items {
+							mname := wit_use_member(entry)
+							local := wit_use_local_name(entry)
+							if local == mname {
+								continue
+							}
+							if local in emitted_aliases {
+								continue
+							}
+							src := aliases[local]
+							if src != '' && src == mname {
+								emitted_aliases[local] = true
+								out << 'pub type ${to_v_type_name(local)} = ${to_v_type_name(mname)}'
+							}
+						}
 					}
 				}
 				.func {

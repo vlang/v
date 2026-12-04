@@ -85,3 +85,23 @@ fn test_cabi_variant_layout() {
 	poff2, _, _ := cabi_variant_layout(300, [CabiField{'a', 1, 1}])
 	assert poff2 == 2
 }
+
+fn test_cabi_variant_layout_large_discriminant() {
+	// 257 absent payload cases: the 2-byte discriminant sets both the
+	// payload offset and the aggregate alignment (Canonical ABI: the
+	// discriminant is sized like an integer of its case count).
+	mut cases := []CabiField{cap: 257}
+	for i in 0 .. 257 {
+		cases << CabiField{'c${i}', 0, 1}
+	}
+	poff, size, align := cabi_variant_layout(257, cases)
+	assert poff == 2
+	assert size == 2
+	assert align == 2
+	// placed after a u8, the variant starts at offset 2: the record is
+	// 4 bytes with alignment 2.
+	offs, rsize, ralign := cabi_record_layout([CabiField{'tag', 1, 1}, CabiField{'v', size, align}])
+	assert offs == [0, 2]
+	assert rsize == 4
+	assert ralign == 2
+}
