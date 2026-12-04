@@ -11,6 +11,9 @@ pub mut:
 	server &http.Server
 pub:
 	url string
+mut:
+	listen_thread thread
+	closed        bool
 }
 
 // TestServerConfig configures a TestServer. `handler` is required and
@@ -58,16 +61,25 @@ pub fn new_server_with_config(cfg TestServerConfig) !TestServer {
 		accept_timeout:       cfg.accept_timeout
 		show_startup_message: false
 	}
-	_ := spawn s.listen_and_serve()
+	listen_thread := spawn s.listen_and_serve()
 	s.wait_till_running()!
 	time.sleep(50 * time.millisecond)
 	return TestServer{
-		server: s
-		url:    'http://${s.addr}'
+		server:        s
+		url:           'http://${s.addr}'
+		listen_thread: listen_thread
 	}
 }
 
-// close shuts the test server down.
+// close shuts the test server down: it stops accepting, aborts accepted
+// connections (so no request sent afterwards is served, even on an idle
+// keep-alive connection), and waits for the server's workers and accept
+// loop to finish. Calling close more than once is safe.
 pub fn (mut t TestServer) close() {
-	t.server.close()
+	if t.closed {
+		return
+	}
+	t.closed = true
+	t.server.shutdown()
+	t.listen_thread.wait()
 }

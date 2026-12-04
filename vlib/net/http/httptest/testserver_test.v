@@ -37,6 +37,37 @@ fn test_server_with_config_roundtrip() {
 	assert resp.body == 'hello test'
 }
 
+// test_server_close_rejects_requests_on_existing_connections is a
+// regression test for teardown that only closed the listener: a request
+// sent on an idle keep-alive connection after close() was still served a
+// complete 200 response. close() must abort accepted connections and wait
+// for the workers, so nothing is served afterwards.
+fn test_server_close_rejects_requests_on_existing_connections() {
+	mut ts := new_server_with_config(handler: HelloHandler{}, worker_num: 1)!
+	defer {
+		ts.close()
+	}
+	addr := ts.server.addr
+	mut conn := net.dial_tcp(addr)!
+	defer {
+		conn.close() or {}
+	}
+	conn.set_read_timeout(5 * time.second)
+	conn.set_write_timeout(5 * time.second)
+	conn.write_string('GET /before-close HTTP/1.1\r\nHost: ${addr}\r\nConnection: keep-alive\r\n\r\n')!
+	resp1 := read_raw_response(mut conn)!
+	assert resp1.contains('200 OK')
+	assert resp1.contains('hello test')
+	ts.close()
+	assert ts.server.status() == .closed
+	// Closing twice is safe.
+	ts.close()
+	// A request on the pre-existing idle connection must not be served.
+	conn.write_string('GET /after-close HTTP/1.1\r\nHost: ${addr}\r\nConnection: close\r\n\r\n') or {}
+	resp2 := read_raw_response(mut conn) or { '' }
+	assert !resp2.contains('200 OK'), 'request after close was served: ${resp2}'
+}
+
 // test_server_handles_concurrent_connections is a regression test for a
 // single-worker starvation: an idle keep-alive connection occupies its
 // worker's read loop, so a second client needs another worker to be
