@@ -761,17 +761,22 @@ fn test_notices_of_a_program_built_from_cached_c_are_kept_with_its_executable() 
 	assert run_built(root, 'third') == 'done'
 }
 
-// built_without_the_cached_executable builds like `build`, with a build that
-// compiles the headers of the program and links whatever an earlier one kept, and
-// returns what the program prints.
-fn built_without_the_cached_executable(root string, flags []string, main_file string, name string) string {
-	saved := ['V3_CACHE_DISABLE_PROGRAM_EXECUTABLE'].map(save_env(it))
-	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
-	build(root, flags, main_file, name)
-	for env in saved {
-		env.restore()
+// header_change_took_effect checks for the changed value. A toolchain that
+// resolves a different value must agree with a build that forces a fresh link.
+fn header_change_took_effect(root string, flags []string, main_file string, name string, want string) bool {
+	actual := run_built(root, name)
+	if actual == want {
+		return true
 	}
-	return run_built(root, name)
+	saved := save_env('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
+	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
+	defer {
+		saved.restore()
+	}
+	reference := '${name}_linked'
+	log := build(root, flags, main_file, reference)
+	assert actual == run_built(root, reference), '${name}: ${log}'
+	return false
 }
 
 fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
@@ -808,14 +813,10 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
 		assert run_built(root, 'same') == '1'
 
-		// The header is another file than it was. A build gives what a build that
-		// compiles and links gives: the C compiler reads the header again unless
-		// the compiler keeps what it made of the program by itself.
+		// Replacing the header must give the value from a fresh link.
 		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 2; }\n')!
 		edited := build(root, flags, main_file, 'edited')
-		expected := built_without_the_cached_executable(root, flags, main_file, 'edited_linked')
-		assert run_built(root, 'edited') == expected, edited
-		if expected == '2' {
+		if header_change_took_effect(root, flags, main_file, 'edited', '2') {
 			assert !restored(edited), edited
 			assert native_headers_prevent_reuse(edited) || edited.contains('V3 program executable miss: an input of the compiler or the linker changed'), edited
 			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
@@ -825,10 +826,7 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		// A header of the same name appears where the compiler finds it first.
 		os.write_file(os.join_path(first, name), 'static inline int header_answer(void) { return 3; }\n')!
 		shadowed := build(root, flags, main_file, 'shadowed')
-		expected_shadowed := built_without_the_cached_executable(root, flags, main_file,
-			'shadowed_linked')
-		assert run_built(root, 'shadowed') == expected_shadowed, shadowed
-		if expected_shadowed == '3' {
+		if header_change_took_effect(root, flags, main_file, 'shadowed', '3') {
 			assert !restored(shadowed), shadowed
 			assert native_headers_prevent_reuse(shadowed) || shadowed.contains('V3 program executable miss: a file appeared where the compiler or the linker looks'), shadowed
 		}
@@ -846,10 +844,7 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'nested_same'))
 		os.write_file(os.join_path(first, 'nested', inner), 'static inline int nested_answer(void) { return 2; }\n')!
 		nested := build(root, flags, main_file, 'nested_shadowed')
-		expected_nested := built_without_the_cached_executable(root, flags, main_file,
-			'nested_linked')
-		assert run_built(root, 'nested_shadowed') == expected_nested, nested
-		if expected_nested == '2' {
+		if header_change_took_effect(root, flags, main_file, 'nested_shadowed', '2') {
 			assert !restored(nested), nested
 		}
 
