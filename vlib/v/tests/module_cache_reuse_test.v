@@ -277,17 +277,14 @@ fn test_default_cache_keeps_the_closure_runtime_when_module_bodies_are_not_parse
 	}
 	main_file := os.join_path(root, 'main.v')
 	program := "import os\nfn main() { println(os.file_name('test/example.v')) }\n"
-	for i, flags in [([]string{}), ['-cc', 'cc']] {
-		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
-		os.write_file(main_file, program)!
-		_ := build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == 'example.v'
-		os.write_file(main_file, program + '\nfn added() {}\n')!
-		warm := build(root, flags, main_file, 'warm')
-		assert_reused_modules(warm)
-		assert !warm.contains('implicit tcc could not be used'), warm
-		assert run_built(root, 'warm') == 'example.v'
-	}
+	os.write_file(main_file, program)!
+	_ := build(root, [], main_file, 'cold')
+	assert run_built(root, 'cold') == 'example.v'
+	os.write_file(main_file, program + '\nfn added() {}\n')!
+	warm := build(root, [], main_file, 'warm')
+	assert_reused_modules(warm)
+	assert !warm.contains('implicit tcc could not be used'), warm
+	assert run_built(root, 'warm') == 'example.v'
 }
 
 fn test_warm_generic_function_literals_belong_to_program_specializations() {
@@ -471,13 +468,20 @@ fn test_cached_builtin_declares_string_comparison_before_fixed_array_map_helpers
 	}
 	main_file := os.join_path(root, 'main.v')
 	// stdatomic declares C.memory_order_* constants supplied by its headers.
-	program_start := 'import sync.stdatomic
-
+	mut program_start := 'import sync.stdatomic\n'
+	$if linux || macos {
+		program_start += 'import os\n'
+	}
+	program_start += '
 fn main() {
 	mut value := u64(40)
 	assert stdatomic.add_u64(&value, 2) == 42
 	println(stdatomic.load_u64(&value))
 '
+	$if linux || macos {
+		// Exercise os's implicit closure runtime with the system C compiler as well.
+		program_start += '\tassert os.file_name("test/example.v") == "example.v"\n'
+	}
 	flags := ['-cc', 'cc']
 	os.write_file(main_file, program_start + '	mut counts := map[string]int{}
 	counts["key"] = 1
@@ -497,6 +501,7 @@ fn main() {
 ') or { panic(err) }
 	warm := build(root, flags, main_file, 'second')
 	assert_reused_modules(warm)
+	assert !warm.contains('implicit tcc could not be used'), warm
 	assert run_built(root, 'second') == '42\n2'
 	os.write_file(main_file, program_start + '	mut counts := map[[2]string]int{}
 	key := ["another", "key"]!
