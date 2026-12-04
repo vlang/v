@@ -854,8 +854,10 @@ fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sizeof_header_kind' }")!
 	os.write_file(os.join_path(root, 'header.h'), '#include <stdint.h>
-#define Item ((int64_t)0)
-#define Pair ((int64_t[2]){0, 0})
+#define Item0 ((int64_t)0)
+#define Item1 ((int64_t)0)
+#define Pair0 ((int64_t[2]){0, 0})
+#define Pair1 ((int64_t[2]){0, 0})
 ')!
 	path := os.join_path(root, 'a.c.v')
 	later := os.join_path(root, 'z.c.v')
@@ -863,35 +865,47 @@ fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
 	for condition in ['int is $int', 'int is $float'] {
-		for const_in_then in [true, false] {
-			constant := 'const Item i64\nconst (\n Pair [2]i64\n)'
-			alias := 'type Item = u8\ntype Pair = u16'
+		mut constants := ''
+		mut assertions := ''
+		mut declarations := ''
+		for index, const_in_then in [true, false] {
+			constant := 'const Item${index} i64\nconst (\n Pair${index} [2]i64\n)'
+			alias := 'type Item${index} = u8\ntype Pair${index} = u16'
 			then_decl := if const_in_then { constant } else { alias }
 			else_decl := if const_in_then { alias } else { constant }
 			selected := (condition == 'int is $int') == const_in_then
 			expected_item := if selected { 'i64' } else { 'u8' }
 			expected_pair := if selected { '[2]i64' } else { 'u16' }
-			source := '@[translated]
-module main
-#include "@VMODROOT/header.h"
-const chosen_size = sizeof(Item)
-fn main() {
- assert sizeof(Item) == sizeof(${expected_item})
- assert chosen_size == sizeof(${expected_item})
- assert sizeof(Pair) == sizeof(${expected_pair})
+			constants += 'const chosen_size_${index} = sizeof(Item${index})\n'
+			assertions += ' assert sizeof(Item${index}) == sizeof(${expected_item})
+ assert chosen_size_${index} == sizeof(${expected_item})
+ assert sizeof(Pair${index}) == sizeof(${expected_pair})
+'
+			declarations += '
+$if ${condition} {
+${then_decl}
+} $else {
+${else_decl}
 }
 '
-			declarations := '\n\$if ${condition} {\n${then_decl}\n} \$else {\n${else_decl}\n}\n'
-			os.write_file(path, source + declarations)!
-			os.write_file(later, 'module main\n')!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
-				assert result.exit_code == 0, result.output
-			}
-			os.write_file(path, source)!
-			os.write_file(later, '@[translated]\nmodule main\n' + declarations)!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
+		}
+		source := '@[translated]
+module main
+#include "@VMODROOT/header.h"
+${constants}
+fn main() {
+${assertions}
+}
+'
+		for declarations_later in [false, true] {
+			os.write_file(path, source + if declarations_later { '' } else { declarations })!
+			os.write_file(later, if declarations_later {
+				'@[translated]\nmodule main\n' + declarations
+			} else {
+				'module main\n'
+			})!
+			for flags in [[]string{}, ['-no-parallel']] {
+				result := os.exec([@VEXE, ...flags, 'run', root])
 				assert result.exit_code == 0, result.output
 			}
 		}
@@ -903,29 +917,20 @@ fn test_translated_sizeof_deferred_constant_compound_operands() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
-	for condition in ['int is $int', 'int is $float'] {
-		then_decl := if condition == 'int is $int' {
-			'const Item = i64(1)'
-		} else {
-			'type Item = u8'
-		}
-		else_decl := if condition == 'int is $int' {
-			'type Item = u8'
-		} else {
-			'const Item = i64(1)'
-		}
-		os.write_file(path, '@[translated]
+	os.write_file(path, '@[translated]
 module main
 fn main() {
- assert sizeof(Item + 0) == sizeof(i64)
- assert sizeof(Item * 2) == sizeof(i64)
+ assert sizeof(ItemThen + 0) == sizeof(i64)
+ assert sizeof(ItemThen * 2) == sizeof(i64)
+ assert sizeof(ItemElse + 0) == sizeof(i64)
+ assert sizeof(ItemElse * 2) == sizeof(i64)
 }
-$if ${condition} { ${then_decl} } $else { ${else_decl} }
+$if int is $int { const ItemThen = i64(1) } $else { type ItemThen = u8 }
+$if int is $float { type ItemElse = u8 } $else { const ItemElse = i64(1) }
 ')!
-		for flags in ['', '-no-parallel'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', path])
-			assert result.exit_code == 0, result.output
-		}
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, 'run', path])
+		assert result.exit_code == 0, result.output
 	}
 }
 
