@@ -1100,9 +1100,7 @@ vlib/v/tests/comptime/comptime_for_in_fields_FieldData_test.v
 vlib/v/tests/comptime/comptime_for_in_options_struct_test.v
 vlib/v/tests/comptime/comptime_for_lock_field_test.v
 vlib/v/tests/comptime/comptime_for_map_arg_test.v
-vlib/v/tests/comptime/comptime_for_method_call_in_print_call_test.v
 vlib/v/tests/comptime/comptime_for_method_call_test.v
-vlib/v/tests/comptime/comptime_for_method_call_with_args_test.v
 vlib/v/tests/comptime/comptime_for_method_param_test.v
 vlib/v/tests/comptime/comptime_for_mod_name_test.v
 vlib/v/tests/comptime/comptime_for_over_struct_with_C_reserved_word_fields_test.v
@@ -2921,7 +2919,6 @@ vlib/net/http/h2_conn_test.v
 vlib/net/http/h2_mux_conn_test.v
 vlib/net/http/h2_server_test.v
 vlib/net/jsonrpc/server_test.v
-vlib/v/tests/comptime/comptime_call_method_closure_test.v
 vlib/v/tests/comptime/comptime_call_test.v
 vlib/v/tests/comptime/comptime_if_fn_type_signature_test.v
 vlib/v/tests/generics/concrete_type_as_generic_fn_type_2_test.v
