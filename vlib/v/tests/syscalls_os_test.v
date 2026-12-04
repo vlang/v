@@ -5,9 +5,35 @@ import v.cmdexec
 
 const vexe = @VEXE
 
+const permission_writers = "fn write_file(path string, writer string) ! {
+	match writer {
+		'text' { os.write_file(path, 'written')! }
+		'bytes' { os.write_bytes(path, [u8(1), 0, 2])! }
+		'empty' { os.write_file(path, '')! }
+		'create' {
+			mut file := os.create(path)!
+			file.close()
+		}
+		else { assert false }
+	}
+}
+
+fn write_files(dir string, writers []string) ! {
+	for writer in writers {
+		write_file(os.join_path(dir, 'new_\${writer}'), writer)!
+		write_file(os.join_path(dir, 'existing_\${writer}'), writer)!
+	}
+}
+"
+
 const syscalls_program = "import os
 
+${permission_writers}
 fn main() {
+	if os.args.len > 2 {
+		write_files(os.args[1], os.args[2..])!
+		return
+	}
 	if os.args[1] == '--stdin' {
 		println(input_character())
 		print(os.get_raw_line())
@@ -29,8 +55,7 @@ fn main() {
 
 // test_syscalls_program_runs_os_on_raw_syscalls builds the program with the
 // default C compiler and with each of gcc and clang that is installed, then runs it.
-// The default build also checks that input_character and os.get_raw_line share
-// libc's stdin buffer.
+// The default build also checks stdin buffering and syscall file permissions.
 fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	$if !linux {
 		return
@@ -69,6 +94,9 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 				'sh', exe, '--stdin'], '', environment)
 			assert stdin_run.exit_code == 0, stdin_run.output
 			assert stdin_run.output == '97\nbc\nde\n', stdin_run.output
+			$if amd64 || arm64 {
+				assert_file_writes_respect_permissions(root, exe, 'syscalls')!
+			}
 		}
 	}
 }
@@ -86,30 +114,13 @@ fn test_file_writes_respect_umask_and_preserve_existing_permissions() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "import os
 
-fn write_file(path string, writer string) ! {
-	match writer {
-		'text' { os.write_file(path, 'written')! }
-		'bytes' { os.write_bytes(path, [u8(1), 0, 2])! }
-		'empty' { os.write_file(path, '')! }
-		'create' {
-			mut file := os.create(path)!
-			file.close()
-		}
-		else { assert false }
-	}
-}
-
+${permission_writers}
 fn main() {
-	dir := os.args[1]
-	for writer in os.args[2..] {
-		write_file(os.join_path(dir, 'new_\${writer}'), writer)!
-		write_file(os.join_path(dir, 'existing_\${writer}'), writer)!
-	}
+	write_files(os.args[1], os.args[2..])!
 }
 ")!
 
-	writers := ['text', 'bytes', 'empty', 'create']
-	for mode in ['hosted', 'syscalls', 'freestanding'] {
+	for mode in ['hosted', 'freestanding'] {
 		exe := os.join_path(root, mode)
 		mut args := [vexe, '-no-retry-compilation', '-nocache', '-gc', 'none']
 		if mode != 'hosted' {
@@ -122,34 +133,38 @@ fn main() {
 		args << ['-o', exe, source]
 		build := os.exec(args)
 		assert build.exit_code == 0, '${mode}: ${build.output}'
-		for mask in [0o000, 0o022, 0o077] {
-			dir := os.join_path(root, '${mode}_${mask:o}')
-			os.mkdir_all(dir)!
-			for writer in writers {
-				existing := os.join_path(dir, 'existing_${writer}')
-				os.write_file(existing, 'previous longer contents')!
-				os.chmod(existing, 0o640)!
+		assert_file_writes_respect_permissions(root, exe, mode)!
+	}
+}
+
+fn assert_file_writes_respect_permissions(root string, exe string, mode string) ! {
+	writers := ['text', 'bytes', 'empty', 'create']
+	for mask in [0o000, 0o022, 0o077] {
+		dir := os.join_path(root, '${mode}_${mask:o}')
+		os.mkdir_all(dir)!
+		for writer in writers {
+			existing := os.join_path(dir, 'existing_${writer}')
+			os.write_file(existing, 'previous longer contents')!
+			os.chmod(existing, 0o640)!
+		}
+		// All writes inherit the same umask, with separate files for each case.
+		result := os.exec(['/bin/sh', '-c', 'umask ${mask:o}; exec "$@"', 'sh', exe, dir, ...writers])
+		assert result.exit_code == 0, '${mode}/${mask:o}: ${result.output}'
+		for writer in writers {
+			context := '${mode}/${writer}/${mask:o}'
+			created := os.join_path(dir, 'new_${writer}')
+			existing := os.join_path(dir, 'existing_${writer}')
+			permissions := os.stat(created)!.mode & 0o777
+			assert permissions == (0o666 & ~mask), '${context}: ${permissions:o}'
+			expected := match writer {
+				'text' { 'written'.bytes() }
+				'bytes' { [u8(1), 0, 2] }
+				else { []u8{} }
 			}
-			// All writes inherit the same umask, with separate files for each case.
-			result := os.exec(['/bin/sh', '-c', 'umask ${mask:o}; exec "$@"', 'sh', exe, dir,
-				...writers])
-			assert result.exit_code == 0, '${mode}/${mask:o}: ${result.output}'
-			for writer in writers {
-				context := '${mode}/${writer}/${mask:o}'
-				created := os.join_path(dir, 'new_${writer}')
-				existing := os.join_path(dir, 'existing_${writer}')
-				permissions := os.stat(created)!.mode & 0o777
-				assert permissions == (0o666 & ~mask), '${context}: ${permissions:o}'
-				expected := match writer {
-					'text' { 'written'.bytes() }
-					'bytes' { [u8(1), 0, 2] }
-					else { []u8{} }
-				}
-				assert os.read_bytes(created)! == expected, context
-				// Truncation must keep existing permissions under every umask.
-				assert os.stat(existing)!.mode & 0o777 == 0o640, context
-				assert os.read_bytes(existing)! == expected, context
-			}
+			assert os.read_bytes(created)! == expected, context
+			// Truncation must keep existing permissions under every umask.
+			assert os.stat(existing)!.mode & 0o777 == 0o640, context
+			assert os.read_bytes(existing)! == expected, context
 		}
 	}
 }
