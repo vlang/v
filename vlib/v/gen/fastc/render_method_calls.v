@@ -424,11 +424,9 @@ fn (g &Parser) render_method_call_expression(tokens []FastcExpressionToken, rend
 			} else {
 				'.'
 			}
-			comparison := if fastc_trim_pointer_type(g.underlying_alias_type(element_type)) == flat.source_type_string {
-				'builtin__string_eq(__vf_contains_item, ((${flat.source_type_name(element_type)} *)__vf_contains_collection${access}data)[__vf_contains_index])'
-			} else {
-				'(__vf_contains_item == ((${element_storage_type} *)__vf_contains_collection${access}data)[__vf_contains_index])'
-			}
+			candidate := '((${element_storage_type} *)__vf_contains_collection${access}data)[__vf_contains_index]'
+			comparison := g.stored_equality_source('__vf_contains_item', candidate, element_type, [],
+				0)
 			receiver_decl_type := g.declaration_c_type(receiver_type, receiver.source)
 			call_source := '({ ${element_storage_type} __vf_contains_item = (${argument}); ${receiver_decl_type} __vf_contains_collection = (${receiver.source}); bool __vf_contains_found = false; for (${fastc_output_c_type('int')} __vf_contains_index = 0; __vf_contains_index < __vf_contains_collection${access}len; __vf_contains_index++) { if (${comparison}) { __vf_contains_found = true; break; } } __vf_contains_found; })'
 			if receiver_start == 0 && call_end == tokens.len - 1 {
@@ -990,7 +988,23 @@ fn (g &Parser) render_method_call_expression(tokens []FastcExpressionToken, rend
 				named_initializer := g.render_named_struct_initializer(named_parameter_type, call_args[named_start..]) or { continue }
 				direct_arguments << named_initializer
 			} else {
+				insert_argument := match method_c_name {
+					'builtin__array_insert' { 1 }
+					'builtin__array_prepend' { 0 }
+					else { -1 }
+				}
 				for argument_index, argument in call_args {
+					if argument_index == insert_argument {
+						if element := g.array_element_type(g.underlying_alias_type(receiver_type)) {
+							if fastc_is_pointer_type(g.underlying_alias_type(element)) {
+								value := g.render_call_argument_expression(argument, element) or { continue }
+								// The array runtime copies an element-sized slot, including
+								// when the slot itself stores a pointer.
+								direct_arguments << '((${g.collection_storage_type(element)}[]){${value}})'
+								continue
+							}
+						}
+					}
 					if argument_index == 0 && tokens[i].lit == 'delete'
 						&& g.map_type_of(receiver_type) != none {
 						key_type_source_id, _ := g.map_key_value_types(fastc_trim_pointer_type(receiver_type)) or {

@@ -25,8 +25,7 @@ fn test_detached_spawn_error_uses_v_allocator_free() ! {
 	source := os.join_path(dir, 'main.v')
 	c_source := os.join_path(dir, 'main.c')
 	os.write_file(source, "fn work() ! { return error('closed') }\nfn main() { spawn work() }\n")!
-	result := os.exec([@VEXE, '-new-compiler', '-nocache', '-os', 'windows', '-gc', 'none', '-o',
-		c_source, source])
+	result := os.exec([@VEXE, '-nocache', '-os', 'windows', '-gc', 'none', '-o', c_source, source])
 	assert result.exit_code == 0, result.output
 	generated := os.read_file(c_source)!
 	wrapper := generated.all_after('static void* work_thread_wrapper_detached(void* arg) {').all_before('return NULL; }')
@@ -35,11 +34,27 @@ fn test_detached_spawn_error_uses_v_allocator_free() ! {
 	runtime := generated.split_into_lines().filter(it.starts_with('static DWORD WINAPI __v_windows_detached_thread_start')).first()
 	assert runtime.contains('__v_thread_free(raw_context)'), runtime
 	assert runtime.contains('__v_thread_free(result)'), runtime
-	allocator_free := generated.all_after('void v_free(void* ptr) {').all_before('\nu64')
-	assert allocator_free.contains('_aligned_free(ptr)'), allocator_free
+	allocator_free := detached_cleanup_function_body(generated, 'v_free')
+	assert allocator_free.contains('free_impl(ptr, true)'), allocator_free
+	manual_free := detached_cleanup_function_body(generated, 'free_impl')
+	assert manual_free.contains('_aligned_free(ptr)'), manual_free
+}
+
+fn detached_cleanup_function_body(generated string, name string) string {
+	for line in generated.split_into_lines() {
+		if line.contains('${name}(') && line.ends_with(' {') {
+			return generated.all_after(line).all_before('\n}')
+		}
+	}
+	panic('missing generated function ${name}')
 }
 
 fn test_detached_spawn_nested_error_cleanup_compiles_as_c11() ! {
+	// This checks a Clang diagnostic. A Windows `clang` usually targets the MSVC
+	// ABI, which V cannot build Windows programs with.
+	$if windows {
+		return
+	}
 	cc := os.find_abs_path_of_executable('clang') or { return }
 	dir := os.join_path(os.vtmp_dir(), 'detached_error_cleanup_${os.getpid()}')
 	os.mkdir_all(dir)!
