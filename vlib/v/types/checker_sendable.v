@@ -278,6 +278,14 @@ fn (mut tc TypeChecker) check_sendable_spawn_closure_captures(call_id flat.NodeI
 			tc.check_sendable_fn_literal_captures(cur_id)
 			continue
 		}
+		if cur.kind == .call {
+			// A nested call executes locally while computing the spawn
+			// argument: only its result crosses into the new thread. A
+			// closure that is invoked here (`(fn [p] ...)()`) never becomes
+			// the spawned closure, so neither it nor the call's other
+			// locally-consumed arguments are transferred captures.
+			continue
+		}
 		for i in 0 .. cur.children_count {
 			stack << tc.a.child(cur, i)
 		}
@@ -294,6 +302,59 @@ fn (mut tc TypeChecker) check_sendable_spawn_closure_captures(call_id flat.NodeI
 	}
 }
 
+// local_closure_value_rhs_before resolves the value a closure binding holds
+// at `use_id`: the latest declaration or plain assignment right-hand side
+// before the use. `local_decl_rhs_before` only sees the original
+// initializer, so `f = fn [p] ...` after `mut f := fn () ...` would keep
+// checking the stale non-capturing literal while the capturing value is the
+// one that reaches `spawn f()`.
+fn (tc &TypeChecker) local_closure_value_rhs_before(name string, use_id flat.NodeId) ?flat.NodeId {
+	fn_id := flat.NodeId(tc.fn_context.node_id)
+	if name == '' || !tc.valid_node_id(fn_id) || !tc.valid_node_id(use_id) {
+		return none
+	}
+	use_pos := tc.a.node(use_id).pos
+	fn_node := tc.a.node(fn_id)
+	mut stack := []flat.NodeId{}
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(fn_node, i)
+		if tc.a.node(child_id).kind != .param {
+			stack << child_id
+		}
+	}
+	mut seen := map[int]bool{}
+	mut best_id := flat.empty_node
+	mut best_offset := -1
+	for stack.len > 0 {
+		current_id := stack.pop()
+		if seen[int(current_id)] || !tc.valid_node_id(current_id) {
+			continue
+		}
+		seen[int(current_id)] = true
+		current := tc.a.node(current_id)
+		if current.kind in [.decl_assign, .assign] {
+			for i := 0; i + 1 < int(current.children_count); i += 2 {
+				lhs := tc.a.child_node(current, i)
+				if lhs.kind == .ident && lhs.value == name && lhs.pos.id == use_pos.id
+					&& lhs.pos.offset < use_pos.offset && lhs.pos.offset > best_offset {
+					best_id = tc.a.child(current, i + 1)
+					best_offset = lhs.pos.offset
+				}
+			}
+		}
+		if current.kind in [.fn_literal, .lambda_expr] {
+			continue
+		}
+		for i in 0 .. current.children_count {
+			stack << tc.a.child(current, i)
+		}
+	}
+	if best_id == flat.empty_node {
+		return none
+	}
+	return best_id
+}
+
 // check_sendable_bound_closure_captures validates the captures behind a
 // closure spawned through a local binding. `name` is resolved to the nearest
 // preceding declaration, following alias chains (`g := f`) to the bound
@@ -306,7 +367,7 @@ fn (mut tc TypeChecker) check_sendable_bound_closure_captures(name string, call_
 			return
 		}
 		seen[current] = true
-		rhs := tc.local_decl_rhs_before(current, call_id) or { return }
+		rhs := tc.local_closure_value_rhs_before(current, call_id) or { return }
 		rhs_node := tc.a.node(rhs)
 		if rhs_node.kind == .fn_literal {
 			tc.check_sendable_fn_literal_captures(rhs)
