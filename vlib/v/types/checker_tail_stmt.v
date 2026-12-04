@@ -4149,7 +4149,11 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
 	saved_mut_local_owners_shared := tc.fn_context.mut_local_owners_shared
 	saved_mut_local_owners := tc.share_mut_local_owners()
 	defer {
+		changed_scope := voidptr(tc.cur_scope) != voidptr(saved_scope)
 		tc.cur_scope = saved_scope
+		if changed_scope {
+			tc.selected_file_resolve_context_changed()
+		}
 		tc.fn_context.mut_local_owners = saved_mut_local_owners
 		tc.fn_context.mut_local_owners_shared = saved_mut_local_owners_shared
 	}
@@ -4166,6 +4170,9 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
 				untyped << binding.name
 			}
 		}
+		// Earlier queries can have resolved a guard name in the outer scope.
+		// Do not reuse those body-memo entries under the newly bound names.
+		tc.selected_file_resolve_context_changed()
 	}
 	tc.insert_branch_tail_locals(branch_id, saved_scope, mut untyped)
 	for name in untyped {
@@ -4257,6 +4264,7 @@ fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &
 			}
 			typ := types[j]
 			tc.cur_scope.insert(lhs.value, typ)
+			tc.selected_file_resolve_context_changed()
 			if typ is Void || type_contains_unknown(typ) {
 				untyped << lhs.value
 			}
