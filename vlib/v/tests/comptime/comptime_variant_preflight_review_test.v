@@ -93,9 +93,10 @@ fn main() {
 	])
 }
 
-fn test_nested_variant_guards_preserve_both_payloads() {
-	run_variant_review_case('nested', r'
+fn test_concrete_variant_payloads() {
+	run_variant_review_case('concrete_payloads', r'
 type Choice = int | string
+
 type Alias = Choice
 fn payload_name[T](_ T) string { return typeof(T).name }
 fn names[T](a T, b T, enabled bool) string {
@@ -108,17 +109,13 @@ fn names[T](a T, b T, enabled bool) string {
 	}
 	return "disabled"
 }
-fn main() {
+fn check_nested_guards() {
 	assert names(Alias(42), Alias(1), true) == "int:int"
 	assert names(Alias("a"), Alias("b"), true) == "string:string"
 	assert names(Alias(42), Alias("b"), true) == "disabled"
 	assert names(Alias(42), Alias(1), false) == "disabled"
-}', false)
 }
 
-fn test_concrete_variant_guard_preserves_mutable_sum_storage() {
-	run_variant_review_case('mutable', r'
-type Choice = int | string
 fn replace(mut value Choice) {
 	$for variant in Choice.variants {
 		if mut value is variant {
@@ -127,18 +124,14 @@ fn replace(mut value Choice) {
 		}
 	}
 }
-fn main() {
+fn check_mutable_storage() {
 	mut value := Choice(42)
 	replace(mut value)
 	assert value == Choice("next")
 	replace(mut value)
 	assert value == Choice("next")
-}', false)
 }
 
-fn test_concrete_variant_passes_infer_independent_array_types() {
-	run_variant_review_case('arrays', r'
-type Choice = int | string
 fn describe(value Choice) string {
 	$for variant in Choice.variants {
 		if value is variant {
@@ -151,9 +144,73 @@ fn describe(value Choice) string {
 	}
 	return "missing"
 }
-fn main() {
+fn check_array_types() {
 	assert describe(Choice(42)) == "[]int"
 	assert describe(Choice("hello")) == "[]string"
+}
+
+fn extract_by_numeric_id(value Choice) int {
+	$for variant in Choice.variants {
+		if value is variant {
+			$if variant.typ == 8 && 8 == variant.typ && variant.typ <= 8 {
+				return value
+			} $else {
+				return value.len
+			}
+		}
+	}
+	return -1
+}
+fn check_numeric_type_ids() {
+	assert extract_by_numeric_id(Choice(42)) == 42
+	assert extract_by_numeric_id(Choice("hello")) == 5
+}
+
+struct Record { marker int }
+fn extract_by_field_metadata(value Choice) int {
+	$for field in Record.fields {
+		$for variant in Choice.variants {
+			if value is variant {
+				$if variant.typ is int && field.name == "marker" {
+					return value
+				} $else {
+					return value.len
+				}
+			}
+		}
+	}
+	return -1
+}
+fn check_outer_field_metadata() {
+	assert extract_by_field_metadata(Choice(42)) == 42
+	assert extract_by_field_metadata(Choice("hello")) == 5
+}
+
+fn extract_by_local_metadata(value Choice) int {
+	$for variant in Choice.variants {
+		type_id := variant.typ
+		if value is variant {
+			$if variant.typ is int && type_id == 8 {
+				return value
+			} $else {
+				return value.len
+			}
+		}
+	}
+	return -1
+}
+fn check_local_metadata() {
+	assert extract_by_local_metadata(Choice(42)) == 42
+	assert extract_by_local_metadata(Choice("hello")) == 5
+}
+
+fn main() {
+	check_nested_guards()
+	check_mutable_storage()
+	check_array_types()
+	check_numeric_type_ids()
+	check_outer_field_metadata()
+	check_local_metadata()
 }', false)
 }
 
@@ -180,51 +237,6 @@ fn main() {
 	assert extract(Choice(Named(Record{"record", 42}))) == 42
 	assert extract(Choice(1)) == -1
 }', true)
-}
-
-fn test_concrete_variant_conditions_preserve_numeric_type_ids() {
-	run_variant_review_case('numeric', r'
-type Choice = int | string
-fn extract(value Choice) int {
-	$for variant in Choice.variants {
-		if value is variant {
-			$if variant.typ == 8 && 8 == variant.typ && variant.typ <= 8 {
-				return value
-			} $else {
-				return value.len
-			}
-		}
-	}
-	return -1
-}
-fn main() {
-	assert extract(Choice(42)) == 42
-	assert extract(Choice("hello")) == 5
-}', false)
-}
-
-fn test_concrete_variant_preflight_defers_outer_field_metadata() {
-	run_variant_review_case('outer', r'
-struct Record { marker int }
-type Choice = int | string
-fn extract(value Choice) int {
-	$for field in Record.fields {
-		$for variant in Choice.variants {
-			if value is variant {
-				$if variant.typ is int && field.name == "marker" {
-					return value
-				} $else {
-					return value.len
-				}
-			}
-		}
-	}
-	return -1
-}
-fn main() {
-	assert extract(Choice(42)) == 42
-	assert extract(Choice("hello")) == 5
-}', false)
 }
 
 fn test_concrete_variant_preflight_resolves_threads_condition() {
@@ -282,28 +294,6 @@ fn main() {
 	assert booleans(true, false)
 	assert !booleans(false, true)
 	assert booleans(true, none)
-}', false)
-}
-
-fn test_variant_preflight_defers_local_metadata_values() {
-	run_variant_review_case('local_metadata', r'
-type Choice = int | string
-fn extract(value Choice) int {
-	$for variant in Choice.variants {
-		type_id := variant.typ
-		if value is variant {
-			$if variant.typ is int && type_id == 8 {
-				return value
-			} $else {
-				return value.len
-			}
-		}
-	}
-	return -1
-}
-fn main() {
-	assert extract(Choice(42)) == 42
-	assert extract(Choice("hello")) == 5
 }', false)
 }
 
