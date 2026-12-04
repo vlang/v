@@ -165,6 +165,31 @@ fn main() {
 	}
 }
 
+fn write_fixed_array_pointer_autofree_probes(dir string, source_dir string) !string {
+	borrowed_dir := os.join_path(dir, 'borrowed_slot_probe')
+	os.mkdir_all(borrowed_dir)!
+	os.cp(os.join_path(source_dir, 'aligned_owner.h'), os.join_path(dir, 'aligned_owner.h'))!
+	os.cp(os.join_path(source_dir, 'owning_slot_guard.h'),
+		os.join_path(borrowed_dir, 'owning_slot_guard.h'))!
+	borrowed := os.read_file(os.join_path(source_dir, 'borrowed_slot_rebind.c.v'))!
+	os.write_file(os.join_path(borrowed_dir, 'borrowed.c.v'), 'module borrowed_slot_probe\n' +
+		borrowed.replace_once('fn main() {', 'pub fn verify() {'))!
+	aligned := os.read_file(os.join_path(source_dir, 'aligned_owner.c.v'))!
+	path := os.join_path(dir, 'autofree_probes.c.v')
+	os.write_file(path, 'import os
+import borrowed_slot_probe
+' + aligned.replace_once('fn main() {', 'fn verify_aligned() {') + '
+fn main() {
+	match os.args[1] {
+		"aligned" { verify_aligned() }
+		"borrowed" { borrowed_slot_probe.verify() }
+		else { panic("unknown fixed-array ownership probe") }
+	}
+}
+')!
+	return path
+}
+
 fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
@@ -185,26 +210,30 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 		@VEXE
 	}
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
+	autofree_source := write_fixed_array_pointer_autofree_probes(dir, source_dir) or { panic(err) }
+	program := os.join_path(dir, 'autofree_probes' + $if windows { '.exe' } $else { '' })
 	for prealloc in [false, true] {
-		for source_name in ['aligned_owner.c.v', 'borrowed_slot_rebind.c.v', 'owning_sum_replace.c.v'] {
-			modes := if source_name == 'aligned_owner.c.v' {
-				['autofree']
-			} else {
-				['autofree', 'ownership']
-			}
-			for mode in modes {
-				mut args := ['-nocache', '-no-closures', '-gc', 'none', '-cc', cc, '-${mode}']
-				if prealloc { args << '-prealloc' }
-				args << ['run', os.join_path(source_dir, source_name)]
-				result := os.exec([compiler, ...args])
-				assert result.exit_code == 0, '${source_name}, ${mode}, prealloc=${prealloc}: ${result.output}'
-			}
-		}
 		for mode in ['autofree', 'ownership'] {
 			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}']
 			if prealloc { args << '-prealloc' }
-			args << ['-check', os.join_path(source_dir, 'owning_slot_rebind_err.c.v')]
-			rejected := os.exec([compiler, ...args])
+			run_args := [compiler, ...args, '-cc', cc]
+			if mode == 'autofree' {
+				built := os.exec([...run_args, '-o', program, autofree_source])
+				assert built.exit_code == 0, 'autofree, prealloc=${prealloc}: ${built.output}'
+				for probe in ['aligned', 'borrowed'] {
+					result := os.exec([program, probe])
+					assert result.exit_code == 0, '${probe}, autofree, prealloc=${prealloc}: ${result.output}'
+				}
+			} else {
+				borrowed := os.exec([...run_args, 'run',
+					os.join_path(source_dir, 'borrowed_slot_rebind.c.v')])
+				assert borrowed.exit_code == 0, 'borrowed, ${mode}, prealloc=${prealloc}: ${borrowed.output}'
+			}
+			replacement := os.exec([...run_args, 'run',
+				os.join_path(source_dir, 'owning_sum_replace.c.v')])
+			assert replacement.exit_code == 0, 'replacement, ${mode}, prealloc=${prealloc}: ${replacement.output}'
+			rejected := os.exec([compiler, ...args, '-check', os.join_path(source_dir,
+				'owning_slot_rebind_err.c.v')])
 			assert rejected.exit_code != 0, 'implicit owning slot rebind was accepted: ${mode}, prealloc=${prealloc}'
 			assert rejected.output.contains('cannot use `SlotOwner`'), rejected.output
 			assert rejected.output.contains('in argument 1 to `replace`'), rejected.output
