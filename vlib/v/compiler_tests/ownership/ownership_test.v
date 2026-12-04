@@ -3800,7 +3800,7 @@ fn main() {
 // stored in a struct field or array must be copyable under -autofree without
 // requiring every IError implementer in the program to define clone().
 fn test_autofree_copy_ierror_from_storage() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	build, run := run_autofree_program(v3_bin, 'copy_ierror_storage', "
 import io
 
@@ -3827,4 +3827,62 @@ fn main() {
 ")
 	assert build.exit_code == 0, build.output
 	assert run.exit_code == 0, run.output
+}
+
+// test_autofree_owned_ierror_field_keeps_cleanup locks the #32563 P2 resolution.
+// An owning IError stored in a struct field keeps its cleanup in autofree mode:
+// dropping the field still emits the payload destructor and the boxed-storage
+// free. Borrowed copies created by the autofree share paths are marked unboxed
+// where the alias is created, so the same guard skips the aliases.
+fn test_autofree_owned_ierror_field_keeps_cleanup() {
+	v3_bin := ownership_compiler
+	name := 'owned_ierror_field_cleanup'
+	result := run_autofree_check_c_only(v3_bin, name, '
+struct Conn {
+mut:
+	last_err IError = none
+}
+
+fn main() {
+	mut c := Conn{}
+	c.last_err = error("boom")
+}
+')
+	assert result.exit_code == 0, result.output
+	c_path := os.join_path(ownership_work_dir, name, 'out.c')
+	c_source := os.read_file(c_path) or { panic(err) }
+	assert c_source.contains('builtin__error_sentinel'), c_source
+	assert c_source.contains('string__free'), c_source
+}
+
+// test_autofree_borrowed_ierror_copy_skips_cleanup locks the alias half of the
+// #32563 P2 resolution. A copy of a retained IError shares the owner storage and
+// is marked unboxed at the copy site, so ownership drops skip the alias while
+// the original owning value keeps its cleanup.
+fn test_autofree_borrowed_ierror_copy_skips_cleanup() {
+	v3_bin := ownership_compiler
+	name := 'borrowed_ierror_copy_cleanup'
+	result := run_autofree_check_c_only(v3_bin, name, '
+struct Conn {
+mut:
+	last_err IError = none
+}
+
+fn (mut c Conn) run() ! {
+	if c.last_err !is none {
+		return c.last_err
+	}
+}
+
+fn main() {
+	mut c := Conn{}
+	c.last_err = error("boom")
+	c.run() or { println(err) }
+}
+')
+	assert result.exit_code == 0, result.output
+	c_path := os.join_path(ownership_work_dir, name, 'out.c')
+	c_source := os.read_file(c_path) or { panic(err) }
+	assert c_source.contains('builtin__error_sentinel'), c_source
+	assert c_source.contains('_clone_ierror_result'), c_source
 }
