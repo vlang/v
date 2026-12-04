@@ -51,6 +51,22 @@ struct BorrowInfo {
 	is_mut   bool
 }
 
+// OwnershipNameUse is one appearance of a name in a function body.
+struct OwnershipNameUse {
+	offset i32
+	// is_decl marks the name of a single `name := value` declaration.
+	is_decl bool
+	// keeps_value marks a use that may keep or hand on the value: anything but reading a
+	// field or calling a method through it, or a smartcast check. A use inside a closure
+	// or a defer may run after any later statement, so it also counts.
+	keeps_value bool
+}
+
+struct OwnershipSpan {
+	start i32
+	end   i32
+}
+
 struct OwnershipBorrowConflict {
 	name   string
 	borrow BorrowInfo
@@ -241,9 +257,15 @@ mut:
 	// ownership_fn_param_mut_base holds the entries of ownership_fn_param_mut that an
 	// observation state reads from the state it observes, instead of copying one list
 	// per function on every observation. Observations are discarded, never merged.
-	ownership_fn_param_mut_base    &OwnershipState = unsafe { nil }
-	ownership_fn_param_descs       map[string][]OwnershipParamDescendant
-	ownership_fn_param_desc_count  int
+	ownership_fn_param_mut_base   &OwnershipState = unsafe { nil }
+	ownership_fn_param_descs      map[string][]OwnershipParamDescendant
+	ownership_fn_param_desc_count int
+	// The uses of each name in the function `borrower_uses_fn` names, so a borrow can end
+	// at its borrower's last use. See ownership_release_dead_borrows.
+	borrower_uses_fn               int = -1
+	borrower_uses                  map[string][]OwnershipNameUse
+	borrower_loop_spans            []OwnershipSpan
+	borrower_uses_goto             bool
 	owned_structs                  map[u32]bool
 	copy_structs                   map[u32]bool
 	drop_structs                   map[u32]bool
@@ -12831,6 +12853,7 @@ fn (mut tc TypeChecker) ownership_can_move_var(name string, target string, pos f
 			return false
 		}
 	}
+	tc.ownership_release_dead_borrows(pos)
 	if conflict := tc.ownership_borrow_conflict(name) {
 		msg := if conflict.name == name {
 			'cannot move `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
@@ -13589,6 +13612,7 @@ fn (mut tc TypeChecker) ownership_report_moved(name string, info MovedVar, id fl
 }
 
 fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
+	tc.ownership_release_dead_borrows(pos)
 	if conflict := tc.ownership_borrow_conflict(name) {
 		msg := if conflict.name == name {
 			'cannot assign to `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
@@ -13596,6 +13620,256 @@ fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
 			'cannot assign to `${name}` because `${conflict.name}` is borrowed by `${conflict.borrow.borrower}`'
 		}
 		tc.record_error(.assignment_mismatch, msg, pos)
+	}
+}
+
+// ownership_release_dead_borrows ends the borrows held by locals that aren't used again at
+// or after `at`, so a borrow lasts until its borrower's last use, not the end of its scope.
+// Only a local from a single `name := value` declaration ends its borrows early, and only
+// when every use reads through it (a field, a method call or a smartcast check) outside
+// closures and defers. A use earlier in a loop around `at` that doesn't also hold the
+// declaration runs again after it, and `goto` can jump back, so those keep the borrow.
+fn (mut tc TypeChecker) ownership_release_dead_borrows(at flat.NodeId) {
+	st := tc.ownership_state()
+	if st.borrowed_vars.len == 0 || !tc.valid_node_id(at) || tc.cur_fn_node_id < 0
+		|| tc.cur_fn_node_id >= tc.a.nodes.len {
+		return
+	}
+	mut borrowers := []string{}
+	for _, borrows in st.borrowed_vars {
+		for borrow in borrows {
+			if borrow.borrower !in borrowers {
+				borrowers << borrow.borrower
+			}
+		}
+	}
+	at_start := tc.ownership_node_span(at).start
+	for borrower in borrowers {
+		if tc.ownership_borrower_is_dead(borrower, at_start) {
+			tc.ownership_release_borrower(borrower)
+		}
+	}
+}
+
+fn (mut tc TypeChecker) ownership_borrower_is_dead(borrower string, at i32) bool {
+	root := borrower.all_before('.').all_before('[')
+	if root == '' {
+		return false
+	}
+	tc.ownership_collect_borrower_uses()
+	st := tc.ownership_state()
+	if st.borrower_uses_goto {
+		return false
+	}
+	uses := st.borrower_uses[root] or { return false }
+	mut decl_offset := i32(-1)
+	for use in uses {
+		if use.is_decl {
+			if decl_offset >= 0 {
+				return false
+			}
+			decl_offset = use.offset
+		}
+	}
+	if decl_offset < 0 || decl_offset >= at {
+		return false
+	}
+	for use in uses {
+		if use.is_decl {
+			continue
+		}
+		if use.keeps_value || use.offset >= at {
+			return false
+		}
+	}
+	for span in st.borrower_loop_spans {
+		if at < span.start || at >= span.end
+			|| (decl_offset >= span.start && decl_offset < span.end) {
+			continue
+		}
+		for use in uses {
+			if !use.is_decl && use.offset >= span.start && use.offset < span.end {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ownership_node_span returns the source span of `id` and everything under it.
+fn (tc &TypeChecker) ownership_node_span(id flat.NodeId) OwnershipSpan {
+	node := tc.a.nodes[int(id)]
+	mut span := OwnershipSpan{node.pos.offset, node.pos.end}
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(&node, i)
+		if !tc.valid_node_id(child_id) {
+			continue
+		}
+		child := tc.ownership_node_span(child_id)
+		if child.start < span.start {
+			span = OwnershipSpan{child.start, span.end}
+		}
+		if child.end > span.end {
+			span = OwnershipSpan{span.start, child.end}
+		}
+	}
+	return span
+}
+
+fn (mut tc TypeChecker) ownership_collect_borrower_uses() {
+	mut st := tc.ownership_state()
+	if st.borrower_uses_fn == tc.cur_fn_node_id {
+		return
+	}
+	st.borrower_uses_fn = tc.cur_fn_node_id
+	st.borrower_uses = map[string][]OwnershipNameUse{}
+	st.borrower_loop_spans = []OwnershipSpan{}
+	st.borrower_uses_goto = false
+	mut ancestors := []flat.NodeId{}
+	tc.ownership_collect_borrower_uses_in(flat.NodeId(tc.cur_fn_node_id), mut ancestors,
+		false)
+}
+
+fn (mut tc TypeChecker) ownership_collect_borrower_uses_in(id flat.NodeId, mut ancestors []flat.NodeId, deferred bool) {
+	if !tc.valid_node_id(id) {
+		return
+	}
+	node := tc.a.nodes[int(id)]
+	mut st := tc.ownership_state()
+	match node.kind {
+		.ident {
+			if node.value.len > 0 {
+				mut is_decl := false
+				mut reads_through := false
+				if ancestors.len > 0 {
+					parent := tc.a.nodes[int(ancestors.last())]
+					first := parent.children_count > 0 && tc.a.child(&parent, 0) == id
+					is_decl = parent.kind == .decl_assign && parent.children_count == 2 && first
+					reads_through = parent.kind == .is_expr
+						|| (parent.kind == .selector && first
+							&& tc.ownership_borrower_read_ends_here(id, ancestors))
+				}
+				st.borrower_uses[node.value] << OwnershipNameUse{
+					offset:      node.pos.offset
+					is_decl:     is_decl
+					keeps_value: !is_decl && (deferred || !reads_through)
+				}
+			}
+		}
+		.for_stmt, .for_in_stmt {
+			st.borrower_loop_spans << tc.ownership_node_span(id)
+		}
+		.goto_stmt {
+			st.borrower_uses_goto = true
+		}
+		else {}
+	}
+	child_deferred := deferred
+		|| node.kind in [.defer_stmt, .fn_literal, .lambda_expr, .spawn_expr]
+	ancestors << id
+	for i in 0 .. node.children_count {
+		tc.ownership_collect_borrower_uses_in(tc.a.child(&node, i), mut ancestors, child_deferred)
+	}
+	ancestors.delete_last()
+}
+
+// ownership_borrower_read_ends_here reports whether nothing derived from the borrower
+// `id` outlives the expression around it. It follows the field reads and method calls
+// through `id` (its innermost ancestors). Each method call must take no `mut` argument
+// and no argument that may hold a reference, since the method could store a reference
+// taken from its receiver there. The value the chain produces must hold no reference,
+// since a returned `&` or a struct holding one would keep the borrowed value.
+fn (tc &TypeChecker) ownership_borrower_read_ends_here(id flat.NodeId, ancestors []flat.NodeId) bool {
+	mut cur := id
+	mut i := ancestors.len - 1
+	for i >= 0 {
+		parent_id := ancestors[i]
+		parent := tc.a.nodes[int(parent_id)]
+		if parent.children_count == 0 || tc.a.child(&parent, 0) != cur {
+			break
+		}
+		if parent.kind == .call && cur != id {
+			for j in 1 .. parent.children_count {
+				arg_id := tc.a.child(&parent, j)
+				if !tc.valid_node_id(arg_id) {
+					continue
+				}
+				arg := tc.a.nodes[int(arg_id)]
+				if arg.is_mut {
+					return false
+				}
+				if arg.kind in [.int_literal, .float_literal, .bool_literal, .char_literal,
+					.string_literal] {
+					continue
+				}
+				arg_type := tc.expr_type(arg_id) or { return false }
+				mut seen := map[u32]bool{}
+				if tc.ownership_type_may_hold_reference(arg_type, mut seen) {
+					return false
+				}
+			}
+		} else if parent.kind != .selector {
+			break
+		}
+		cur = parent_id
+		i--
+	}
+	if cur == id {
+		return false
+	}
+	typ := tc.expr_type(cur) or { return false }
+	mut seen := map[u32]bool{}
+	return !tc.ownership_type_may_hold_reference(typ, mut seen)
+}
+
+// ownership_type_may_hold_reference reports whether a value of `typ` may hold a
+// reference: a pointer, or an interface, sum type, function or channel, which can all
+// carry one, or a container or struct (including private fields) with one inside.
+fn (tc &TypeChecker) ownership_type_may_hold_reference(typ Type, mut seen map[u32]bool) bool {
+	clean := unalias_type(typ)
+	match clean {
+		Void, Primitive, String, Char, Rune, ISize, USize, Nil, None, Enum {
+			return false
+		}
+		Array {
+			return tc.ownership_type_may_hold_reference(*clean.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_type_may_hold_reference(*clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_type_may_hold_reference(*clean.key_type, mut seen)
+				|| tc.ownership_type_may_hold_reference(*clean.value_type, mut seen)
+		}
+		OptionType {
+			return tc.ownership_type_may_hold_reference(*clean.base_type, mut seen)
+		}
+		ResultType {
+			return tc.ownership_type_may_hold_reference(*clean.base_type, mut seen)
+		}
+		MultiReturn {
+			for t in clean.types {
+				if tc.ownership_type_may_hold_reference(t, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		Struct {
+			if seen[clean.name_id] {
+				return false
+			}
+			seen[clean.name_id] = true
+			for field in tc.struct_fields_for_init(clean.source_type_id()) {
+				if tc.ownership_type_may_hold_reference(field.typ, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return true
+		}
 	}
 }
 
@@ -13675,6 +13949,7 @@ fn ownership_storage_keys_dynamic_overlap(pattern string, key string) bool {
 }
 
 fn (mut tc TypeChecker) ownership_add_borrow(var_name string, borrower string, pos flat.NodeId, is_mut bool) {
+	tc.ownership_release_dead_borrows(pos)
 	if conflict := tc.ownership_overlapping_borrow_conflict(var_name, is_mut) {
 		if is_mut {
 			msg := if conflict.borrow.is_mut {
