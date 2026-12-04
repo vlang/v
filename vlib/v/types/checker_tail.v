@@ -5608,6 +5608,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		$if ownership ? {
 			tc.ownership_after_call(id, node, tc.builtin_copy_ownership_call_info(id, node,
 				info))
+			tc.ownership_clone_dropped_local_fields_in_args(node)
 		}
 		return
 	}
