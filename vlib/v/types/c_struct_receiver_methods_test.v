@@ -321,6 +321,31 @@ pub fn (c ${receiver}) hex${signature} string { return "pointer" }
 	}
 }
 
+const c_index_operator_cases = {
+	'read':     'println(value[0])'
+	'write':    'value[0] = 7'
+	'compound': 'value[0] += 3'
+}
+
+fn write_c_index_operator_cases(root string, imports string, prepare string) ! {
+	mut calls := []string{cap: c_index_operator_cases.len}
+	// Keep each operator in its own file so unused imports are checked per operator.
+	for name, body in c_index_operator_cases {
+		function_name := 'check_${name}'
+		os.write_file(os.join_path(root, 'index_${name}.v'), 'module main\nimport provider\n${imports}\nfn ${function_name}() { ${prepare} mut value := provider.make(); ${body} }\n')!
+		calls << '${function_name}()'
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { ${calls.join('; ')} }\n')!
+}
+
+fn assert_c_index_operator_errors(result os.Result) {
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for name in c_index_operator_cases.keys() {
+		assert diagnostics.any(it.contains('index_${name}.v:') && it.all_after(': error: ').contains('index')), '${name}: ${result.output}'
+	}
+}
+
 fn test_imported_c_index_operators_keep_visibility_and_import_usage() {
 	root := os.join_path(os.vtmp_dir(), 'v3_c_index_operators_${os.getpid()}')
 	for name in ['provider', 'left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
@@ -330,24 +355,24 @@ fn test_imported_c_index_operators_keep_visibility_and_import_usage() {
 pub struct C.Buffer { mut: value int }
 pub fn make() C.Buffer { return C.Buffer{} }
 ')!
+	write_c_index_operator_cases(root, 'import left as extension', '')!
 	for visibility in ['pub ', ''] {
 		os.write_file(os.join_path(root, 'left', 'buffer.c.v'), 'module left
 pub struct C.Buffer { mut: value int }
 ${visibility}fn (b C.Buffer) [](index int) int { return b.value + index }
 ${visibility}fn (mut b C.Buffer) []= (index int, value int) { b.value = value - index }
 ')!
-		for body in ['println(value[0])', 'value[0] = 7', 'value[0] += 3'] {
-			os.write_file(os.join_path(root, 'main.v'), 'module main\nimport provider\nimport left as extension\nfn main() { mut value := provider.make(); ${body} }\n')!
-			for flags in ['-W', '-W -no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check',
-					root])
-				if visibility.len > 0 {
-					assert result.exit_code == 0, result.output
-				} else {
-					assert result.exit_code != 0, result.output
-				}
+		for flags in [['-W'], ['-W', '-no-parallel']] {
+			result := os.exec([@VEXE, ...flags, '-check', root])
+			if visibility.len > 0 {
+				assert result.exit_code == 0, result.output
+			} else {
+				assert_c_index_operator_errors(result)
 			}
 		}
+	}
+	for name in c_index_operator_cases.keys() {
+		os.rm(os.join_path(root, 'index_${name}.v'))!
 	}
 	// A compound update can select its getter and setter from different imports.
 	os.write_file(os.join_path(root, 'left', 'buffer.c.v'), 'module left
@@ -375,11 +400,8 @@ pub fn (b C.Buffer) [](index int) int { return b.value + index }
 pub fn (mut b C.Buffer) []= (index int, value int) { b.value = value - index }
 ')!
 	}
-	for body in ['println(value[0])', 'value[0] = 7', 'value[0] += 3'] {
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport provider\nimport left\nimport right\nfn main() { left.used(); right.used(); mut value := provider.make(); ${body} }\n')!
-		result := os.exec([@VEXE, '-check', root])
-		assert result.exit_code != 0, result.output
-	}
+	write_c_index_operator_cases(root, 'import left\nimport right', 'left.used(); right.used();')!
+	assert_c_index_operator_errors(os.exec([@VEXE, '-check', root]))
 }
 
 fn test_local_c_hex_pointer_fallbacks_keep_receiver_eligibility() {
