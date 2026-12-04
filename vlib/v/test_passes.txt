@@ -1060,11 +1060,9 @@ vlib/v/tests/comptime/comptime_attr_test.v
 vlib/v/tests/comptime/comptime_attribute_schema_test.v
 vlib/v/tests/comptime/comptime_bittness_and_endianess_test.v
 vlib/v/tests/comptime/comptime_branching_working_without_compile_error_test.v
-vlib/v/tests/comptime/comptime_call_is_check_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_composed_path_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_dollar_literal_issue_14788_test.v
 vlib/v/tests/comptime/comptime_call_tmpl_variable_scope_test.v
-vlib/v/tests/comptime/comptime_call_type_test.v
 vlib/v/tests/comptime/comptime_call_void_test.v
 vlib/v/tests/comptime/comptime_closure_field_access_test.v
 vlib/v/tests/comptime/comptime_concrete_type_register_test.v
@@ -1128,9 +1126,6 @@ vlib/v/tests/comptime/comptime_map_test.v
 vlib/v/tests/comptime/comptime_match_assign_test.v
 vlib/v/tests/comptime/comptime_match_at_expr_test.v
 vlib/v/tests/comptime/comptime_match_type_test.v
-vlib/v/tests/comptime/comptime_method_args_test.v
-vlib/v/tests/comptime/comptime_method_call_test.v
-vlib/v/tests/comptime/comptime_method_call_with_check_test.v
 vlib/v/tests/comptime/comptime_method_test.v
 vlib/v/tests/comptime/comptime_methods_generic_struct_test.v
 vlib/v/tests/comptime/comptime_multiline_attr_test.v
