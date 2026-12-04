@@ -34,8 +34,8 @@ portability while Linux and MemorySanitizer continue on later commits. Within
 the portability run, a failed bootstrap group fails the run and the suites that
 depend on that group. Other groups can finish their tests.
 
-The MemorySanitizer compiler suite runs four compiler test shards across two jobs.
-Each job runs its two shards in sequence and shares the compiler download and package setup.
+The MemorySanitizer compiler suite runs one test shard per job across two jobs.
+Each job keeps a single queue of test batches and continues testing if a batch fails.
 Both example batches share a third runner.
 
 `ci_master_status.yml` creates a commit check on each master push while the
@@ -515,7 +515,7 @@ when the shared Linux compiler is ready. The Windows sanitizer checks wait for V
 their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
 LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and a checksum
-for four compiler test shards and two example build shards.
+for two compiler test shards and one example build job.
 After the instrumented compiler builds, the optional bootstrap cache upload runs alongside
 artifact staging and publication, with a one-minute limit.
 The producer streams the compiler and TCC into one Zstandard archive using four compression
