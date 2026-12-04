@@ -358,10 +358,22 @@ fn launch_ownership_compiler(args []string) {
 	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args, args)
 }
 
+// optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+fn optional_compiler_build_args(base_args []string) []string {
+	$if prod {
+		mut args := base_args.clone()
+		args << '-prod'
+		return args
+	} $else {
+		return base_args
+	}
+}
+
 // launch_optional_compiler shares source validation, locking, and cache publication with tools.
 @[noreturn]
-fn launch_optional_compiler(vexe string, vroot string, name string, description string, build_args []string, args []string) {
+fn launch_optional_compiler(vexe string, vroot string, name string, description string, base_build_args []string, args []string) {
 	compiler_source := os.join_path(vroot, 'cmd', 'v')
+	build_args := optional_compiler_build_args(base_build_args)
 	if tool_cache_is_disabled() {
 		run_uncached_optional_compiler(vexe, compiler_source, name, description, build_args, args)
 	}

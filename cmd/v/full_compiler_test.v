@@ -1,5 +1,17 @@
 module main
 
+fn test_optional_compiler_inherits_launcher_build_mode() {
+	for base_args in [ownership_compiler_build_args, ['-all-backends', '-gc', 'none']] {
+		args := optional_compiler_build_args(base_args)
+		$if prod {
+			assert args[..args.len - 1] == base_args
+			assert args.last() == '-prod'
+		} $else {
+			assert args == base_args
+		}
+	}
+}
+
 fn test_full_compiler_dispatch_respects_argument_boundaries() {
 	for args in [
 		['-compile-backend', 'arm64', 'cmd/v'],

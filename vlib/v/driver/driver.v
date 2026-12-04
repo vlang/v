@@ -11226,6 +11226,14 @@ pub fn run(args []string) {
 	if os.getenv(v3_embedded_env) != '1' {
 		maybe_delegate_v3_to_vvmrc(input_file, verbose)
 	}
+	$if !prod {
+		if !is_generated_source(input_file) {
+			pref.check_vprod_requirement(input_file) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+		}
+	}
 	// JS and FastC dispatch before the common runtime-injection validation below.
 	if 'vlibc' in user_defines && backend != 'c' {
 		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64 target')
