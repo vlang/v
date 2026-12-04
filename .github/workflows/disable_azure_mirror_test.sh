@@ -356,7 +356,7 @@ cat >"$work/bin/curl" <<'EOF'
 set -euo pipefail
 url=${!#}
 case " $* " in
-    *' --range 0-524287 -w %{stderr}%{http_code} %{time_starttransfer} %{time_total} '*) ;;
+    *' --connect-timeout 3 --speed-limit 1 --speed-time 3 --max-time 8 --range 0-524287 -w %{stderr}%{http_code} %{time_starttransfer} %{time_total} '*) ;;
     *) exit 99 ;;
 esac
 printf '%s\n' "$url" >>"$V_CI_TEST_CURL_LOG"
@@ -368,7 +368,7 @@ code=206
 size=524288
 status=0
 case "$speed" in
-    timeout) printf '000 0 8 ' >&2; exit 28 ;;
+    timeout) printf '000 0 3 ' >&2; exit 28 ;;
     stalled) size=4096; speed=4096000; status=28 ;;
     short) size=4096; speed=4096000 ;;
     full-*)

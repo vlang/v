@@ -23403,14 +23403,19 @@ fn comptime_condition_strip_outer_parens(cond string) string {
 	return clean
 }
 
+@[direct_array_access]
 fn comptime_condition_top_level_index(s string, needle string) int {
 	if needle == '' || s.len < needle.len {
 		return -1
 	}
+	// Most operator probes miss. Only track nesting when the bytes occur at all.
+	first_match := s.index(needle) or { return -1 }
+	first_byte := needle[0]
 	mut paren_depth := 0
 	mut bracket_depth := 0
 	for i := 0; i <= s.len - needle.len; i++ {
-		match s[i] {
+		ch := s[i]
+		match ch {
 			`'`, `"`, `\`` {
 				// Brackets and operators inside a literal (`'a)b'`, `'x || y'`) are
 				// text, not structure.
@@ -23437,7 +23442,7 @@ fn comptime_condition_top_level_index(s string, needle string) int {
 		}
 
 		// The loop bounds leave room for every byte of the needle.
-		if paren_depth == 0 && bracket_depth == 0
+		if ch == first_byte && i >= first_match && paren_depth == 0 && bracket_depth == 0
 			&& unsafe { vmemcmp(s.str + i, needle.str, needle.len) } == 0 {
 			// A type can start with `&&` (for example `&&char`). That is two pointer
 			// indirections, not a logical AND with an empty left operand. Keep looking
@@ -23753,6 +23758,10 @@ fn comptime_const_int_value(raw string) ?int {
 	if clean.len == 0 {
 		return none
 	}
+	// A decimal literal cannot contain any of the binary operators below.
+	if comptime_is_int(clean) {
+		return clean.int()
+	}
 	if clean.starts_with('int(') {
 		end := comptime_condition_matching_paren(clean, 'int'.len)
 		if end == clean.len - 1 {
@@ -23820,9 +23829,6 @@ fn comptime_const_int_value(raw string) ?int {
 			value = value * 16 + digit
 		}
 		return value
-	}
-	if comptime_is_int(clean) {
-		return clean.int()
 	}
 	return none
 }

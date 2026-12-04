@@ -1,5 +1,5 @@
-name: Cache MemorySanitizer APT packages
-description: Reuse downloaded Ubuntu packages selected by APT
+name: Plan MemorySanitizer APT packages
+description: Resolve Ubuntu packages and identify compatible download caches
 inputs:
   packages:
     description: Space-separated list of packages to install
@@ -8,10 +8,33 @@ inputs:
     description: Add Valgrind if this test shard selects its tests
     required: false
     default: 'false'
-  warm-test-tool:
-    description: Prepare test-self or build-examples while refreshing the APT lists
+  refresh-directory:
+    description: Directory reported by the early APT refresh step
     required: false
     default: ''
+  skip-service-scan:
+    description: Skip needrestart when the job launches fresh processes after installing packages
+    required: false
+    default: 'false'
+outputs:
+  key:
+    description: Exact cache key for the packages selected by APT
+    value: ${{ steps.plan.outputs.key }}
+  legacy-key:
+    description: Exact cache key used before the package profile was added
+    value: ${{ steps.plan.outputs.legacy-key }}
+  profile-prefix:
+    description: Cache prefix for the requested packages
+    value: ${{ steps.plan.outputs.profile-prefix }}
+  prefix:
+    description: Cache prefix for the Ubuntu release and runner architecture
+    value: ${{ steps.plan.outputs.prefix }}
+  packages:
+    description: Packages to install, including Valgrind when selected
+    value: ${{ format('{0} {1}', inputs.packages, steps.plan.outputs.valgrind-package) }}
+  needrestart-suspend:
+    description: Set when the install should skip the service scan
+    value: ${{ inputs.skip-service-scan == 'true' && '1' || '' }}
 
 runs:
   using: composite
@@ -22,45 +45,29 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
         PLAN_VALGRIND: ${{ inputs.plan-valgrind }}
-        WARM_TEST_TOOL: ${{ inputs.warm-test-tool }}
+        APT_REFRESH_DIRECTORY: ${{ inputs.refresh-directory }}
       run: |
         set -euo pipefail
         tool_pid=
-        if [ "$PLAN_VALGRIND" = true ] || [ -n "$WARM_TEST_TOOL" ]; then
+        if [ "$PLAN_VALGRIND" = true ]; then
           directory=$(mktemp -d)
           trap 'rm -rf -- "$directory"' EXIT
           plan="$directory/units"
           (
             export GITHUB_JOB="$SANITIZER_GITHUB_JOB" VTEST_LIST_UNITS="$plan"
-            if [ "$PLAN_VALGRIND" = true ]; then
-              # A successful empty plan is the only case that can skip Valgrind.
-              VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
-                ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
-                && [ -f "$plan" ] && [ ! -s "$plan" ]
-            else
-              # Compile the launcher tool with an empty selection. Resolve the real tests
-              # and examples when the runner has all of its packages.
-              export VTEST_ONLY="$directory/no-tests"
-              case "$WARM_TEST_TOOL" in
-                test-self) ./v -cc tcc -silent test-self -msan-compiler .github ;;
-                build-examples) VJOBS=4 ./v -silent build-examples ;;
-                *) exit 1 ;;
-              esac
-            fi
+            # A successful empty plan is the only case that can skip Valgrind.
+            VTEST_ONLY=vlib/v/slow_tests/valgrind/valgrind_test.v \
+              ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib \
+              && [ -f "$plan" ] && [ ! -s "$plan" ]
           ) &
           tool_pid=$!
         fi
         apt_status=0
         # Fetch the indexes APT needs to resolve dependencies and verify package hashes.
-        bash .github/workflows/disable_azure_mirror.sh --skip-microsoft-prod &&
-          bash .github/workflows/refresh_apt_package_lists.sh --try-regional -o Acquire::Languages=none || apt_status=$?
+        bash "$GITHUB_ACTION_PATH/refresh_lists.sh" "$APT_REFRESH_DIRECTORY" || apt_status=$?
         valgrind_package=
         if [ -n "$tool_pid" ] && ! wait "$tool_pid"; then
-          if [ "$PLAN_VALGRIND" = true ]; then
-            valgrind_package=valgrind
-          else
-            echo 'The test step will prepare its tool again'
-          fi
+          valgrind_package=valgrind
         fi
         [ "$apt_status" -eq 0 ] || exit "$apt_status"
         echo "valgrind-package=$valgrind_package" >> "$GITHUB_OUTPUT"
@@ -91,46 +98,3 @@ runs:
             echo "prefix=$prefix"
           } >> "$GITHUB_OUTPUT"
         fi
-    - name: Restore downloaded packages
-      id: restore
-      if: steps.plan.outputs.key != ''
-      continue-on-error: true
-      uses: actions/cache/restore@v6
-      env:
-        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
-      with:
-        path: ${{ runner.temp }}/msan-apt/archives/*.deb
-        key: ${{ steps.plan.outputs.key }}
-        restore-keys: |
-          ${{ steps.plan.outputs.legacy-key }}
-          ${{ steps.plan.outputs.profile-prefix }}
-          ${{ steps.plan.outputs.prefix }}
-    - name: Install packages with APT
-      shell: bash
-      env:
-        CACHE_KEY: ${{ steps.plan.outputs.key }}
-        PACKAGES: ${{ inputs.packages }} ${{ steps.plan.outputs.valgrind-package }}
-      run: |
-        set -euo pipefail
-        options=(--no-install-recommends)
-        if [ -n "$CACHE_KEY" ]; then
-          cache="$RUNNER_TEMP/msan-apt"
-          # A partial restore can include packages from a different install plan.
-          # Prefetch in parallel when the verified cache is missing several archives.
-          download_start=$SECONDS
-          missing=$(PATH="$PATH:/usr/lib/apt" python3 "$GITHUB_ACTION_PATH/prune_archives.py" "$cache")
-          options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
-          if [ "$missing" -gt 0 ]; then
-            bash .github/workflows/disable_azure_mirror.sh --try-regional-download \
-              --elapsed "$((SECONDS - download_start))" \
-              sudo apt-get --quiet -y --download-only -o Acquire::Retries=0 "${options[@]}" install $PACKAGES
-          fi
-        fi
-        timeout 15m bash .github/workflows/retry.sh sudo apt-get --quiet -y "${options[@]}" install $PACKAGES
-    - name: Save downloaded packages
-      if: steps.plan.outputs.key != '' && steps.restore.outputs.cache-hit != 'true'
-      continue-on-error: true
-      uses: actions/cache/save@v6
-      with:
-        path: ${{ runner.temp }}/msan-apt/archives/*.deb
-        key: ${{ steps.plan.outputs.key }}

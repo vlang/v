@@ -20,6 +20,7 @@ module wasm
 
 import encoding.hex
 import os
+import time
 import v.parser
 import v.pref
 import v.ssa
@@ -27,8 +28,9 @@ import v.ssa.optimize
 import v.transform
 import v.types
 
-// Keep the default stable after shape_enter_workspace changes TMPDIR.
-const shape_default_scratch = os.join_path(os.vtmp_dir(), 'wasm_shapes_${os.getpid()}')
+// Give each test run its own scratch directory before shape_enter_workspace changes TMPDIR.
+const shape_default_scratch = os.join_path(os.vtmp_dir(),
+	'wasm_shapes_${os.getpid()}_${time.now().unix_nano()}')
 
 fn shape_scratch() string {
 	custom := os.getenv('SHAPE_SCRATCH')
@@ -115,9 +117,22 @@ fn shape_native(tag string, source string, main_tail string) string {
 	dir := os.join_path(shape_scratch(), tag, 'native')
 	os.mkdir_all(dir) or { panic(err) }
 	path := os.join_path(dir, '${tag}.v')
-	os.write_file(path, source + main_tail) or { panic(err) }
+	native_source := source + main_tail
+	stdout_path := os.join_path(dir, 'stdout')
+	// Optimized and unoptimized Wasm cases can share a native result within one run.
+	reuse := os.getenv('SHAPE_SCRATCH') == ''
+	if reuse && os.is_file(stdout_path) {
+		if (os.read_file(path) or { '' }) == native_source {
+			return os.read_file(stdout_path) or { panic(err) }
+		}
+		os.rm(stdout_path) or { panic(err) }
+	}
+	os.write_file(path, native_source) or { panic(err) }
 	res := os.exec([shape_vexe(), '-silent', 'run', path])
 	assert res.exit_code == 0, '${tag}: native reference build failed: ${res.output}'
+	if reuse {
+		os.write_file(stdout_path, res.output) or { panic(err) }
+	}
 	return res.output
 }
 
@@ -417,19 +432,17 @@ fn shape_values(out string) map[string]string {
 	return values
 }
 
-// shape_case compiles one program for both backends, runs the wasm module and
-// compares. `native` is asserted exactly: it is the one thing the case has to
-// prove, and the only way to catch a module that prints a wrong value nobody
-// asked it to assert. `main_tail` is appended for the native build only, for a
-// shape that prints nothing itself.
+// shape_case compares the native and wasm runs and returns the emitted module
+// for checks of its binary sections. `main_tail` gives shapes that print
+// nothing themselves a native entry point for comparing their values.
 fn shape_case(tag string, source string, native string, main_tail string, production bool,
-	runs []ShapeRun) {
+	runs []ShapeRun) []u8 {
 	shape_enter_workspace()
 	wasm_native := shape_native(tag, source, main_tail)
 	assert wasm_native == native, '${tag}: native reference is `${wasm_native}`, expected `${native}`'
 	wasm := shape_module(tag, source, production) or {
 		assert false, '${tag}: the wasm backend refused this program: ${err.msg()}'
-		return
+		return []
 	}
 	out := shape_node(tag, wasm, shape_checks(runs))
 	assert out.contains('SHAPE_OK'), '${tag}: node run did not finish: ${out}'
@@ -458,19 +471,12 @@ fn shape_case(tag string, source string, native string, main_tail string, produc
 	println('  ${tag} native=[${wasm_native.trim_space().replace('\n', ', ')}] wasm=[${measured.join(', ')}]')
 	assert wrong.len == 0, '${tag}: ${wrong.len} shape(s) disagree with the native build -- ' +
 		wrong.join('; ')
+	return wasm
 }
 
-// shape_signature_test documents what an exported signature is, which is the
-// only way to prove a value's width: the source type is what the program says,
-// the type section is what the module will compute with.
-fn shape_signature_test(tag string, source string, name string, want_params []u8,
+// check_shape_signature verifies the signature declared in the module's type section.
+fn check_shape_signature(tag string, sigs map[string]ShapeSignature, name string, want_params []u8,
 	want_results []u8) {
-	shape_enter_workspace()
-	wasm := shape_module(tag, source, false) or {
-		assert false, '${tag}: the wasm backend refused this program: ${err.msg()}'
-		return
-	}
-	sigs := shape_export_types(wasm)
 	sig := sigs[name] or {
 		assert false, '${tag}: `${name}` is not exported: ${sigs.keys()}'
 		return
@@ -507,7 +513,7 @@ fn main() {
 '
 
 fn test_shape_f64_arithmetic() {
-	shape_case('f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
+	wasm := shape_case('f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
 		shape_main_tail_f64_arith, false, [
 			ShapeRun{
 				name:     'f_add'
@@ -526,7 +532,7 @@ fn test_shape_f64_arithmetic() {
 				expected: '4.5'
 			},
 		])
-	shape_signature_test('f64_arith', shape_source_f64_arith, 'f_div', [], [valtype_f64])
+	check_shape_signature('f64_arith', shape_export_types(wasm), 'f_div', [], [valtype_f64])
 }
 
 // ---- 2. f32 versus f64 precision and width ----
@@ -551,7 +557,7 @@ fn main() {
 '
 
 fn test_shape_float32_precision_and_width() {
-	shape_case('float_precision', shape_source_float_precision,
+	wasm := shape_case('float_precision', shape_source_float_precision,
 		'0.30000001192092896\n0.30000000000000004\n1.6777216e+07\n1.6777217e+07\n',
 		shape_main_tail_float_precision, false, [
 			ShapeRun{
@@ -571,13 +577,11 @@ fn test_shape_float32_precision_and_width() {
 				expected: '16777217'
 			},
 		])
-	// The width is asserted from the module's type section, not from the source:
-	// an f32 export must be declared f32 or the backend widened it.
-	src := shape_source_float_precision
-	shape_signature_test('float_precision', src, 'f32_pair', [], [valtype_f32])
-	shape_signature_test('float_precision', src, 'f64_pair', [], [valtype_f64])
-	shape_signature_test('float_precision', src, 'f32_wide', [], [valtype_f32])
-	shape_signature_test('float_precision', src, 'f64_wide', [], [valtype_f64])
+	sigs := shape_export_types(wasm)
+	check_shape_signature('float_precision', sigs, 'f32_pair', [], [valtype_f32])
+	check_shape_signature('float_precision', sigs, 'f64_pair', [], [valtype_f64])
+	check_shape_signature('float_precision', sigs, 'f32_wide', [], [valtype_f32])
+	check_shape_signature('float_precision', sigs, 'f64_wide', [], [valtype_f64])
 }
 
 // ---- 3. string comparison ----
@@ -757,7 +761,7 @@ fn main() {
 '
 
 fn test_shape_string_concatenation() {
-	shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', '',
+	wasm := shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', '',
 		false, [
 			ShapeRun{
 				name:     'cat2_len'
@@ -772,25 +776,8 @@ fn test_shape_string_concatenation() {
 				expected: '97098'
 			},
 		])
-	// A `fn f() string` never reaches the export section: fn_info (gen.v:561)
-	// drops any function a non-primitive signature names, so a host has no
-	// binding for it. That rules out the aggregate-return protocol altogether —
-	// verified on this module, the exports are cat2_len, cat3_len,
-	// cat3_first_two, main and _start, so there is no `cat3` to call and no
-	// trailing pointer to pass one to. The concatenated value is measured
-	// through the module's stdout above and through the primitive wrappers
-	// here, so its correctness is still a measured value rather than an
-	// assumption.
-	shape_enter_workspace()
-	wasm := shape_module('string_concat', shape_source_string_concat, false) or {
-		assert false, 'the wasm backend refused this program: ${err.msg()}'
-		return
-	}
+	// A string is a three-word struct and returns through the sret slot.
 	exports := shape_exports(wasm)
-	// A `fn f() string` is exported now: a string is a three-word struct, so it
-	// travels through the sret slot the same way a declared struct does. The
-	// host still reaches the concatenated value through the primitive wrappers,
-	// but nothing filters cat3 out for returning a string.
 	assert 'cat3' in exports, 'a `fn f() string` must be exported: ${exports.keys()}'
 	assert 'cat3_first_two' in exports, 'the primitive wrapper must be exported: ${exports.keys()}'
 }
@@ -889,7 +876,7 @@ fn main() {
 '
 
 fn test_shape_match_enum_returns_value() {
-	shape_case('match_enum', shape_source_match_enum, '3\n5\n7\n3\n5\n7\n', '', false, [
+	wasm := shape_case('match_enum', shape_source_match_enum, '3\n5\n7\n3\n5\n7\n', '', false, [
 		ShapeRun{
 			name:     'score_at'
 			js_args:  ['0']
@@ -906,14 +893,7 @@ fn test_shape_match_enum_returns_value() {
 			expected: '7'
 		},
 	])
-	// An enum parameter lowers as the i32 it already is, so score is exported
-	// now: the host reaches the match through score_at, whose signature is all
-	// primitive, but nothing filters score out for naming an enum.
-	shape_enter_workspace()
-	wasm := shape_module('match_enum', shape_source_match_enum, false) or {
-		assert false, 'the wasm backend refused this program: ${err.msg()}'
-		return
-	}
+	// An enum parameter lowers to i32, so the host can also call score directly.
 	exports := shape_exports(wasm)
 	assert 'score' in exports, 'a `fn f(c Color)` must be exported: ${exports.keys()}'
 	assert 'score_at' in exports, 'the primitive wrapper must be exported: ${exports.keys()}'

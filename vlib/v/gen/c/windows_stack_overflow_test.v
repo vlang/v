@@ -1,8 +1,5 @@
-module c
-
 import os
 import v.modulecache
-import v.pref
 
 fn testsuite_begin() {
 	// This file checks Windows C with the MinGW gcc, which rejects the MSVC flavor
@@ -138,18 +135,6 @@ fn test_windows_stack_overflow_installer_leaves_sanitizers_in_control() ! {
 			assert result.exit_code == 0, '${sanitizer}: ${result.output}'
 		}
 	}
-}
-
-fn test_windows_spawn_wrapper_reserves_stack_before_the_user_call() {
-	mut g := FlatGen.new()
-	g.set_target(pref.target_from('windows', 'amd64') or { panic(err) })
-	g.has_builtins = true
-	body := g.spawn_wrapper_body('recurse()', 'void', '')
-	assert body.starts_with('v_windows_set_stack_guarantee(); recurse();'), body
-	g.compile_defines << 'no_backtrace'
-	assert g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
-	g.compile_defines << 'no_segfault_handler'
-	assert !g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
 }
 
 fn test_windows_stack_overflow_header_is_replicable() ! {

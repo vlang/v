@@ -1,5 +1,3 @@
-module js
-
 import os
 
 // A js_run records what one V program compiled with the JS backend did:
