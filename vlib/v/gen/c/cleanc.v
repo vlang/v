@@ -12656,6 +12656,34 @@ fn c_flag_strip_start_markers(flag string) (string, bool) {
 	return result, at_start
 }
 
+// c_flag_resolve_env_values expands `$env('NAME')` in a `#flag`. A value with
+// whitespace is quoted so the argument split keeps the expanded path whole.
+fn c_flag_resolve_env_values(raw string) ?string {
+	marker := "\$env('"
+	if !raw.contains(marker) {
+		return raw
+	}
+	mut result := raw
+	for result.contains(marker) {
+		at := result.index(marker) or { return none }
+		name_at := at + marker.len
+		rest := result[name_at..]
+		close_at := rest.index("')") or { return none }
+		name := rest[..close_at]
+		value := os.getenv(name)
+		if value == '' {
+			return none
+		}
+		mut replacement := value
+		if (value.contains(' ') || value.contains('\t'))
+			&& !(value.starts_with('"') && value.ends_with('"')) {
+			replacement = '"${value}"'
+		}
+		result = result[..at] + replacement + rest[close_at + 2..]
+	}
+	return result
+}
+
 // c_flag_args_with_start_marker resolves a `#flag` directive without its start
 // markers, and reports whether it had one.
 fn c_flag_args_with_start_marker(raw string, vroot string, source_file string, target pref.Target, compile_values map[string]string) ([]string, bool) {
@@ -12666,10 +12694,8 @@ fn c_flag_args_with_start_marker(raw string, vroot string, source_file string, t
 	defaults_expanded := c_expand_default_define_macros(without_comment, compile_values) or {
 		return []string{}, false
 	}
-	environment_expanded := if defaults_expanded.contains('\$env(') {
-		util.resolve_env_value(defaults_expanded, true) or { return []string{}, false }
-	} else {
-		defaults_expanded
+	environment_expanded := c_flag_resolve_env_values(defaults_expanded) or {
+		return []string{}, false
 	}
 	clean := c_expand_existing_path_macros(environment_expanded, vroot, source_file) or {
 		return []string{}, false
