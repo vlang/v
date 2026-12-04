@@ -70,9 +70,9 @@ fn run_variant_review_cases(name string, cases []VariantReviewCase) {
 	}
 }
 
-// Outside `main`, `value is variant` names the module's spelling of the loop variable.
-fn test_variant_guards_in_a_module_bind_each_variant() {
-	run_variant_review_cases('module_guard', [
+fn test_variant_guards_and_fallthrough() {
+	// Outside `main`, `value is variant` names the module's spelling of the loop variable.
+	mut cases := [
 		VariantReviewCase{'module_guard', r'
 type Choice = int | string
 fn extract(value Choice) int {
@@ -91,7 +91,10 @@ fn main() {
 	assert extract(Choice(42)) == 42
 	assert extract(Choice("text")) == 4
 }', false},
-	])
+	]
+	check_variant_option_guard_fallthrough(mut cases)
+	check_variant_reflected_fallthrough(mut cases)
+	run_variant_review_cases('variant_guards_and_fallthrough', cases)
 }
 
 fn test_concrete_variant_payloads() {
@@ -417,8 +420,7 @@ fn main() {
 	check_variant_review_case('invalid_option_guard', source.replace('return payload\n', 'return payload.len\n'), true, '`int` has no property `len`')
 }
 
-fn test_variant_preflight_preserves_option_guard_fallthrough() {
-	mut cases := []VariantReviewCase{}
+fn check_variant_option_guard_fallthrough(mut cases []VariantReviewCase) {
 	source := r'
 type Choice = ?int | string
 fn extract(value Choice) int {
@@ -456,11 +458,9 @@ fn main() {
 	check_variant_review_case('invalid_fallthrough_payload', source.replace('return value\n', 'return value.len\n'), true, '`int` has no property `len`')
 	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\tprintln(variant.typ)\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
 	check_variant_review_case('conditional_fallthrough_scope', scoped, true, '`?int` as type `int`')
-	run_variant_review_cases('variant_preflight_preserves_option_guard_fallthrough', cases)
 }
 
-fn test_variant_preflight_resolves_reflected_fallthrough_targets() {
-	mut cases := []VariantReviewCase{}
+fn check_variant_reflected_fallthrough(mut cases []VariantReviewCase) {
 	deferred := r'
 type Choice = int | string
 fn consume(value Choice) { assert value is int || value is string }
@@ -513,7 +513,6 @@ fn main() {
 	cases << VariantReviewCase{'concrete_reflected_fallthrough', source, false}
 	cases << VariantReviewCase{'concrete_reflected_assert', source.replace('if value !is variant { return 0 }', 'assert value is variant'), false}
 	check_variant_review_case('invalid_reflected_fallthrough_payload', source.replace('return value }', 'return value.len }'), true, '`int` has no property `len`')
-	run_variant_review_cases('variant_preflight_resolves_reflected_fallthrough_targets', cases)
 }
 
 fn test_variant_preflight_preserves_local_storage_after_guards() {
