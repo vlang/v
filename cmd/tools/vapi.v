@@ -3,7 +3,8 @@
 // The snapshot is deterministic JSON with no paths or timestamps, listing
 // public functions and methods, structs with field mutability, enum and
 // sum-type variants, generic parameters with constraints, aliases,
-// interfaces, constants, and attributes. `v api check` semantically diffs
+// interfaces (recording whether each member is a field or a method),
+// constants, and attributes. `v api check` semantically diffs
 // the current API against a committed baseline, naming breaking changes.
 module main
 
@@ -92,13 +93,17 @@ pub:
 	target   string
 }
 
-// ApiIfaceMethod is one interface method.
+// ApiIfaceMethod is one interface member: a method or, when `is_field` is
+// set, a data field. Fields and methods share the `interface_field` AST node
+// and are distinguished by its `op` (methods use `.dot`); without this bit a
+// field `name string` and a method `name() string` snapshot identically.
 pub struct ApiIfaceMethod {
 pub:
-	name   string
-	params []ApiParam
-	ret    string @[json: 'return']
-	is_mut bool
+	name     string
+	params   []ApiParam
+	ret      string @[json: 'return']
+	is_mut   bool
+	is_field bool
 }
 
 // ApiInterface is one public interface.
@@ -233,6 +238,10 @@ fn print_usage() {
 // subdirectory is its own (sub)module, so recursing would silently merge
 // unrelated declarations (e.g. `hello` from `collision` and `hello` from
 // `collision.child`) into one snapshot under a single module name.
+// Files carrying an OS or architecture suffix for another platform (e.g.
+// `platform_windows.c.v` on linux) are skipped using the compiler's own
+// target filter, so a declaration that exists only for one platform cannot
+// be masked by a same-named declaration for another platform.
 fn collect_v_files(target string) []string {
 	if os.is_file(target) {
 		if target.ends_with('.v') {
@@ -241,13 +250,15 @@ fn collect_v_files(target string) []string {
 		return []string{}
 	}
 	root := os.real_path(target)
+	host := pref.host_target()
 	entries := os.ls(root) or { return []string{} }
 	mut files := []string{}
 	for entry in entries {
 		path := os.join_path(root, entry)
 		if os.is_file(path) && entry.ends_with('.v') && !entry.ends_with('_test.v')
 			&& !entry.ends_with('.js.v') && !entry.ends_with('.native.v')
-			&& !entry.ends_with('.wasm.v') {
+			&& !entry.ends_with('.wasm.v')
+			&& !pref.file_has_incompatible_target_suffix(entry, host) {
 			files << os.real_path(path)
 		}
 	}
@@ -522,10 +533,11 @@ fn iface_from_node(a &flat.FlatAst, tc &types.TypeChecker, idx int) ApiInterface
 			ret = 'void'
 		}
 		methods << ApiIfaceMethod{
-			name:   cn.value
-			params: params
-			ret:    ret
-			is_mut: cn.is_mut
+			name:     cn.value
+			params:   params
+			ret:      ret
+			is_mut:   cn.is_mut
+			is_field: cn.op != .dot
 		}
 	}
 	methods.sort(a.name < b.name)
@@ -732,6 +744,8 @@ fn encode_snapshot(s ApiSnapshot) string {
 		for m in it.methods {
 			w.array_item()
 			w.begin_object()
+			w.key('is_field')
+			w.boolean(m.is_field)
 			w.key('is_mut')
 			w.boolean(m.is_mut)
 			w.key('name')
@@ -1006,6 +1020,9 @@ fn check_enums(base ApiSnapshot, cur ApiSnapshot, mut breaking []string, mut ok 
 		if has_non_exhaustive(be.attrs) && !has_non_exhaustive(ce.attrs) {
 			breaking << 'enum `${name}` became exhaustive'
 		}
+		if !has_non_exhaustive(be.attrs) && has_non_exhaustive(ce.attrs) {
+			breaking << 'enum `${name}` became non-exhaustive'
+		}
 		mut base_vars := map[string]bool{}
 		for v in be.variants {
 			base_vars[v] = true
@@ -1055,6 +1072,9 @@ fn check_sums(base ApiSnapshot, cur ApiSnapshot, mut breaking []string, mut ok [
 		check_generics('sum type `${name}`', bs.generics, cs.generics, mut breaking)
 		if has_non_exhaustive(bs.attrs) && !has_non_exhaustive(cs.attrs) {
 			breaking << 'sum type `${name}` became exhaustive'
+		}
+		if !has_non_exhaustive(bs.attrs) && has_non_exhaustive(cs.attrs) {
+			breaking << 'sum type `${name}` became non-exhaustive'
 		}
 		mut base_vars := map[string]bool{}
 		for v in bs.variants {
@@ -1144,6 +1164,13 @@ fn check_interfaces(base ApiSnapshot, cur ApiSnapshot, mut breaking []string, mu
 				continue
 			}
 			cm := cur_methods[mname]
+			if bm.is_field != cm.is_field {
+				if cm.is_field {
+					breaking << 'interface `${name}` member `${mname}` changed from method to field'
+				} else {
+					breaking << 'interface `${name}` member `${mname}` changed from field to method'
+				}
+			}
 			if bm.params.len != cm.params.len {
 				breaking << 'interface `${name}` method `${mname}` param count changed'
 			} else {

@@ -10,6 +10,112 @@ fn build_vapi_tool(root string) string {
 	return tool
 }
 
+// test_vapi_iface_field_vs_method_is_breaking covers the field/method
+// identity regression: `name string` and `name() string` share the
+// `interface_field` AST node but differ in `op`, and changing one into the
+// other must be reported as breaking instead of snapshotting identically.
+fn test_vapi_iface_field_vs_method_is_breaking() {
+	root := os.join_path(os.vtmp_dir(), 'vapi_p2_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	tool := build_vapi_tool(root)
+
+	iface_dir := os.join_path(root, 'box')
+	os.mkdir_all(iface_dir)!
+	os.write_file(os.join_path(iface_dir, 'box.v'), 'module box\n\npub interface Box {\n\tname string\n}\n')!
+	snap := os.exec([tool, 'snapshot', iface_dir])
+	assert snap.exit_code == 0, snap.output
+	assert snap.output.contains('"name"'), snap.output
+	assert snap.output.contains('"is_field"'), snap.output
+	base := os.join_path(root, 'box_base.json')
+	os.write_file(base, snap.output)!
+	same := os.exec([tool, 'check', '--baseline', base, iface_dir])
+	assert same.exit_code == 0, same.output
+	os.write_file(os.join_path(iface_dir, 'box.v'), 'module box\n\npub interface Box {\n\tname() string\n}\n')!
+	msnap := os.exec([tool, 'snapshot', iface_dir])
+	assert msnap.exit_code == 0, msnap.output
+	assert msnap.output != snap.output, msnap.output
+	mcheck := os.exec([tool, 'check', '--baseline', base, iface_dir])
+	assert mcheck.exit_code == 1, mcheck.output
+	assert mcheck.output.contains('changed from field to method'), mcheck.output
+}
+
+// test_vapi_platform_files_are_target_filtered covers the platform identity
+// regression: same-named public declarations in `*_linux.c.v` and
+// `*_windows.c.v` must not merge into one entry, so removing the
+// implementation for the current target is reported as breaking.
+fn test_vapi_platform_files_are_target_filtered() {
+	root := os.join_path(os.vtmp_dir(), 'vapi_p3_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	tool := build_vapi_tool(root)
+
+	mut host_suffix := 'linux'
+	$if windows {
+		host_suffix = 'windows'
+	}
+	$if macos {
+		host_suffix = 'macos'
+	}
+	plat_dir := os.join_path(root, 'plat')
+	os.mkdir_all(plat_dir)!
+	os.write_file(os.join_path(plat_dir, 'plat.v'), 'module plat\n\npub fn plat_common() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(plat_dir, 'plat_linux.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'linux'\n}\n")!
+	os.write_file(os.join_path(plat_dir, 'plat_windows.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'windows'\n}\n")!
+	os.write_file(os.join_path(plat_dir, 'plat_macos.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'macos'\n}\n")!
+	snap := os.exec([tool, 'snapshot', plat_dir])
+	assert snap.exit_code == 0, snap.output
+	assert snap.output.contains('"plat_name"'), snap.output
+	base := os.join_path(root, 'plat_base.json')
+	os.write_file(base, snap.output)!
+	os.rm(os.join_path(plat_dir, 'plat_${host_suffix}.c.v'))!
+	check := os.exec([tool, 'check', '--baseline', base, plat_dir])
+	assert check.exit_code == 1, check.output
+	assert check.output.contains('removed function `plat_name`'), check.output
+}
+
+// test_vapi_non_exhaustive_addition_is_breaking covers the exhaustiveness
+// regression: adding `@[non_exhaustive]` to a public enum or sum type breaks
+// external exhaustive matches, so it must be reported just like removal.
+fn test_vapi_non_exhaustive_addition_is_breaking() {
+	root := os.join_path(os.vtmp_dir(), 'vapi_p4_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	tool := build_vapi_tool(root)
+
+	enum_dir := os.join_path(root, 'hue')
+	os.mkdir_all(enum_dir)!
+	os.write_file(os.join_path(enum_dir, 'hue.v'), 'module hue\n\npub enum Hue {\n\tred\n\tgreen\n}\n\npub type Shape = int | string\n')!
+	snap := os.exec([tool, 'snapshot', enum_dir])
+	assert snap.exit_code == 0, snap.output
+	base := os.join_path(root, 'hue_base.json')
+	os.write_file(base, snap.output)!
+	same := os.exec([tool, 'check', '--baseline', base, enum_dir])
+	assert same.exit_code == 0, same.output
+	os.write_file(os.join_path(enum_dir, 'hue.v'), 'module hue\n\n@[non_exhaustive]\npub enum Hue {\n\tred\n\tgreen\n}\n\n@[non_exhaustive]\npub type Shape = int | string\n')!
+	added := os.exec([tool, 'check', '--baseline', base, enum_dir])
+	assert added.exit_code == 1, added.output
+	assert added.output.contains('enum `Hue` became non-exhaustive'), added.output
+	assert added.output.contains('sum type `Shape` became non-exhaustive'), added.output
+	// Removal stays breaking as well: an open type becoming closed breaks
+	// external matches that relied on the `else` branch being optional.
+	open_base := os.join_path(root, 'hue_open_base.json')
+	open_snap := os.exec([tool, 'snapshot', enum_dir])
+	assert open_snap.exit_code == 0, open_snap.output
+	os.write_file(open_base, open_snap.output)!
+	os.write_file(os.join_path(enum_dir, 'hue.v'), 'module hue\n\npub enum Hue {\n\tred\n\tgreen\n}\n\npub type Shape = int | string\n')!
+	closed := os.exec([tool, 'check', '--baseline', open_base, enum_dir])
+	assert closed.exit_code == 1, closed.output
+	assert closed.output.contains('enum `Hue` became exhaustive'), closed.output
+	assert closed.output.contains('sum type `Shape` became exhaustive'), closed.output
+}
+
 // test_vapi_module_isolation_and_iface_mutability covers two regressions:
 // snapshots must not merge sibling submodules into the parent module, and
 // interface method mutability must be recorded and diffed.
