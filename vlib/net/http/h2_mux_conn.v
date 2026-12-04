@@ -141,6 +141,7 @@ fn h2_response_field_with_value_error(f H2HeaderField) string {
 fn h2_response_headers_error(fields []H2HeaderField) string {
 	mut seen_regular := false
 	mut seen_status := false
+	mut content_length := ''
 	for f in fields {
 		if f.name.starts_with(':') {
 			if f.name != ':status' || seen_regular || seen_status {
@@ -153,6 +154,16 @@ fn h2_response_headers_error(fields []H2HeaderField) string {
 		reason := h2_response_field_with_value_error(f)
 		if reason != '' {
 			return reason
+		}
+		// Multiple content-length fields with differing values are a malformed
+		// response (RFC 9110 §8.6); validate every occurrence, not just the last.
+		// Compare the digits without leading zeros rather than u64() values:
+		// u64() saturates, so different values past its range would compare equal.
+		if f.name == 'content-length' && all_digits(f.value) {
+			if content_length != '' && content_length.trim_left('0') != f.value.trim_left('0') {
+				return 'conflicting content-length values ${content_length} and ${f.value}'
+			}
+			content_length = f.value
 		}
 	}
 	return ''
