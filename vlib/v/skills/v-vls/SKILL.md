@@ -66,7 +66,7 @@ MCP tools exposed:
 - `vls_hover`: hover information at a position.
 - `vls_definition`: go to definition at a position.
 - `vls_references`: find references at a position.
-- `vls_rename`: rename a symbol at a position.
+- `vls_rename`: print a rename WorkspaceEdit (does not apply it).
 - `vls_symbols`: list document symbols in a file.
 - `vls_completion`: completion candidates at a position.
 
@@ -77,7 +77,9 @@ When `vls` is on PATH, V MCP exposes:
 - `v_vls_hover`: hover info at a position via VLS.
 - `v_vls_definition`: go to definition via VLS.
 - `v_vls_references`: find references via VLS.
-- `v_vls_rename`: rename a symbol via VLS.
+- `v_vls_rename`: return a rename plan (WorkspaceEdit JSON) via VLS. Read-only:
+  no file is modified; apply the returned edits with the editing tools after
+  reviewing them.
 
 VLS is usually launched by the editor (VS Code, etc.), not by hand. For agent
 use, invoke `vls` over stdio with LSP framing, or use the editor's LSP client.
@@ -92,6 +94,10 @@ Key settings:
 - `vls.inlayHints.variableTypes` / `.parameterNames` (default on)
 - diagnostics enabled (fast 150 ms / slow 800 ms debounce tiers)
 - compiler path via `VLS_V_COMMAND` or `VFLAGS`
+
+V MCP passes its workspace compiler as `VLS_V_COMMAND` to every `vls`
+subprocess unless `VLS_V_COMMAND` is already set, so a checkout launch
+without a global `v` still analyzes with the right compiler.
 
 ## Performance and diagnostics
 
