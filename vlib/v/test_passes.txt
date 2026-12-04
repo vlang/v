@@ -1094,12 +1094,7 @@ vlib/v/tests/comptime/comptime_for_mod_name_test.v
 vlib/v/tests/comptime/comptime_for_over_struct_with_C_reserved_word_fields_test.v
 vlib/v/tests/comptime/comptime_for_struct_field_infix_expr_test.v
 vlib/v/tests/comptime/comptime_for_test.v
-vlib/v/tests/comptime/comptime_generic_arg_test.v
-vlib/v/tests/comptime/comptime_generic_container_test.v
-vlib/v/tests/comptime/comptime_generic_map_test.v
-vlib/v/tests/comptime/comptime_generic_ret_test.v
 vlib/v/tests/comptime/comptime_generic_test.v
-vlib/v/tests/comptime/comptime_generic_unaliased_typ_test.v
 vlib/v/tests/comptime/comptime_if_assign_test.v
 vlib/v/tests/comptime/comptime_if_at_expr_test.v
 vlib/v/tests/comptime/comptime_if_bsd_family_test.v
