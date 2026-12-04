@@ -3,6 +3,14 @@ module dtls
 
 import net.tls
 
+// test_psk_local is the fixed handshake PSK shared by these unit tests.
+// psk_test.v defines an identical helper for its own compilation unit;
+// V compiles each _test.v file separately, so the value is duplicated
+// rather than shared. Keep the literals in sync.
+fn dtls_psk_fixture() []u8 {
+	return 'dtls-test-psk-0123456789abcdef'.bytes()
+}
+
 fn test_dtls_record_roundtrip() {
 	rec := DtlsRecord{
 		content_type:    tls.ContentType.handshake
@@ -166,7 +174,7 @@ fn test_dtls_finished_roundtrip() {
 	sh := build_server_hello_msg(sr, suite)!
 	mut trans := ch.clone()
 	trans << sh
-	hs := derive_handshake_secrets(suite, trans, cr, sr)!
+	hs := derive_handshake_secrets(suite, trans, dtls_psk_fixture())!
 	sfin := build_finished_msg(hs.server_secret, trans, suite)!
 	verify_finished_msg(sfin, hs.server_secret, trans, suite)!
 	// wrong secret must fail

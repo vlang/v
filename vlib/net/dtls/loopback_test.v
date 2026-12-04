@@ -3,6 +3,14 @@ module dtls
 
 import time
 
+// dtls_psk_fixture is the fixed handshake PSK shared by these loopback tests.
+// psk_test.v and retransmit_test.v define an identical helper for their own
+// compilation units; V compiles each _test.v file separately, so the value
+// is duplicated rather than shared. Keep the literals in sync.
+fn dtls_psk_fixture() []u8 {
+	return 'dtls-test-psk-0123456789abcdef'.bytes()
+}
+
 fn dtls_run_echo_server(cfg Config, addr_ch chan string, done chan bool) {
 	mut srv := bind('127.0.0.1:0', cfg) or {
 		eprintln('server bind err: ${err}')
@@ -38,13 +46,16 @@ fn dtls_run_echo_server(cfg Config, addr_ch chan string, done chan bool) {
 }
 
 fn test_dtls_loopback_no_loss() {
-	cfg := default_config()
+	mut cfg := default_config()
+	cfg.psk = dtls_psk_fixture()
+	mut ccfg := default_config()
+	ccfg.psk = dtls_psk_fixture()
 	addr_ch := chan string{cap: 1}
 	done := chan bool{cap: 1}
 	spawn dtls_run_echo_server(cfg, addr_ch, done)
 	srv_addr := <-addr_ch
 	assert srv_addr != ''
-	mut cli := dial(srv_addr, default_config()) or { panic('dial: ${err}') }
+	mut cli := dial(srv_addr, ccfg) or { panic('dial: ${err}') }
 	cli.handshake() or { panic('client hs: ${err}') }
 	assert cli.is_handshake_done()
 	msg := 'hello dtls'.bytes()
@@ -60,9 +71,11 @@ fn test_dtls_loopback_no_loss() {
 
 fn test_dtls_loopback_with_loss() {
 	mut scfg := default_config()
+	scfg.psk = dtls_psk_fixture()
 	scfg.drop_tx_first_n = 1
 	scfg.drop_rx_first_n = 1
 	mut ccfg := default_config()
+	ccfg.psk = dtls_psk_fixture()
 	ccfg.drop_tx_first_n = 2
 	addr_ch := chan string{cap: 1}
 	done := chan bool{cap: 1}

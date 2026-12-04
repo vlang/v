@@ -146,17 +146,26 @@ pub fn verify_finished_msg(msg []u8, secret []u8, transcript []u8, suite tls.Cip
 	}
 }
 
-// derive_handshake_secrets derives handshake secrets from randoms.
-// derive_handshake_secrets uses the TLS 1.3 key schedule with a minimal
-// shared secret (client_random + server_random); no forward secrecy is
-// claimed in this minimal profile.
-pub fn derive_handshake_secrets(suite tls.CipherSuite, transcript_ch_sh []u8, client_random []u8, server_random []u8) !tls.HandshakeSecrets {
-	early := tls.derive_early_secret_for_suite(suite)!
-	mut shared := []u8{cap: 64}
-	shared << client_random
-	shared << server_random
+// min_psk_len is the minimum accepted pre-shared key length (128 bits).
+// Shorter keys fail the handshake closed.
+pub const min_psk_len = 16
+
+// derive_handshake_secrets derives handshake secrets in PSK-only mode
+// (RFC 8446 §7.1 with a PSK and no (EC)DHE input): the early secret comes
+// from the PSK and the handshake secret mixes in a zero string, so only
+// PSK holders can derive keys or forge Finished messages. The randoms are
+// freshness/anti-replay values bound through the transcript only — they
+// are public and must never serve as key material. Fails closed without
+// a long-enough PSK. No forward secrecy is claimed in this minimal profile:
+// a disclosed PSK decrypts recorded sessions.
+pub fn derive_handshake_secrets(suite tls.CipherSuite, transcript_ch_sh []u8, psk []u8) !tls.HandshakeSecrets {
+	if psk.len < min_psk_len {
+		return error('dtls: pre-shared key of at least ${min_psk_len} bytes required')
+	}
+	early := tls.derive_early_secret_with_psk(psk, suite)!
+	zeros := []u8{len: tls.cipher_suite_hash_len(suite)}
 	th := tls.transcript_hash_for_suite(transcript_ch_sh, suite)
-	return tls.derive_handshake_secrets_for_suite(early, shared, th, suite)
+	return tls.derive_handshake_secrets_for_suite(early, zeros, th, suite)
 }
 
 // derive_app_traffic derives application traffic keys bound through server Finished.

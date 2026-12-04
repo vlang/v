@@ -1,5 +1,7 @@
 // dtls is a minimal DTLS 1.3 (RFC 9147) profile over UDP (epoch 0/1).
 // File-disjoint from net.tls: own Config/Conn, imports tls codecs only.
+// Authentication and confidentiality come from a provisioned PSK
+// (PSK-only mode, no (EC)DHE, no certificates, no forward secrecy).
 module dtls
 
 import net
@@ -8,11 +10,18 @@ import time
 import crypto.rand
 
 // Config holds DTLS settings. Cipher suites default to TLS defaults.
+// The handshake is PSK-only (RFC 8446 §2.2 PSK mode without (EC)DHE):
+// both sides must provision the same psk out of band. There is no
+// forward secrecy and no certificate authentication in this minimal
+// profile; it suits controlled test deployments, not the open internet.
 @[params]
 pub struct Config {
 pub mut:
-	server_name       string
-	cipher_suites     []tls.CipherSuite
+	server_name   string
+	cipher_suites []tls.CipherSuite
+	// psk is the pre-shared key for the PSK-only handshake. The handshake
+	// fails closed when it is missing or shorter than min_psk_len bytes.
+	psk               []u8
 	read_timeout      time.Duration
 	write_timeout     time.Duration
 	handshake_timeout time.Duration
@@ -353,7 +362,7 @@ fn (mut c Conn) handshake_client() ! {
 	}
 	mut ch_sh := ch_msg.clone()
 	ch_sh << sh_msg
-	hs := derive_handshake_secrets(suite, ch_sh.clone(), client_random, server_random)!
+	hs := derive_handshake_secrets(suite, ch_sh.clone(), cfg.psk)!
 	verify_finished_msg(sfin_msg, hs.server_secret, ch_sh.clone(), suite)!
 	c.suite = suite
 	c.server_random = server_random.clone()
@@ -450,7 +459,7 @@ fn (mut c Conn) handshake_server() ! {
 	sh_msg := build_server_hello_msg(server_random, suite)!
 	mut transcript_ch_sh := ch_msg.clone()
 	transcript_ch_sh << sh_msg
-	hs := derive_handshake_secrets(suite, transcript_ch_sh.clone(), client_random, server_random)!
+	hs := derive_handshake_secrets(suite, transcript_ch_sh.clone(), cfg.psk)!
 	sfin_msg := build_finished_msg(hs.server_secret, transcript_ch_sh.clone(), suite)!
 	mut transcript_up_to_sfin := ch_msg.clone()
 	transcript_up_to_sfin << sh_msg
