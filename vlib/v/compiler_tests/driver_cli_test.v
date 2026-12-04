@@ -2243,6 +2243,32 @@ fn main() {
 	assert_driver_wasm_output(explicit_output)
 }
 
+fn test_driver_enforces_required_vprod_for_the_input_project() {
+	$if prod {
+		// The fixture compiler inherits VFLAGS, including -prod.
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'v3_driver_required_vprod_${os.getpid()}')
+	src_dir := os.join_path(root, 'src')
+	os.mkdir_all(src_dir)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	manifest := os.join_path(root, 'v.mod')
+	source := os.join_path(src_dir, 'main.v')
+	os.write_file(source, 'fn main() {}\n')!
+	os.write_file(manifest, 'Module { required_vprod: true }\n')!
+	v3_bin := build_driver_cli_v3()
+	message := 'required_vprod requires a V compiler built with -prod'
+	for args in [['-check', source], ['-prod', '-cc', 'clang', '-check', source],
+		['-b', 'c', '-check', src_dir]] {
+		assert_driver_cli_failure(v3_bin, args, message)
+	}
+	os.write_file(manifest, 'Module { required_vprod: false }\n')!
+	result := cmdexec.run(v3_bin, ['-check', source])
+	assert result.exit_code == 0, result.output
+}
+
 fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	root := os.join_path(os.vtmp_dir(), 'v3_driver_cli_${os.getpid()}')
 	os.rmdir_all(root) or {}

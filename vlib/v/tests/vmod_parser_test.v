@@ -49,3 +49,23 @@ fn test_decode_with_comptime_vmod_file() {
 	assert mod.repo_url == 'https://github.com/vlang/v'
 	assert mod.license == 'MIT'
 }
+
+fn test_required_vprod_manifest_field() {
+	required := vmod.decode("Module { required_vprod: true, name: 'app' }")!
+	assert required.required_vprod
+	assert required.name == 'app'
+	assert vmod.decode(vmod.encode(required))!.required_vprod
+
+	disabled := vmod.decode('Module { required_vprod: false }')!
+	assert !disabled.required_vprod
+	assert !vmod.decode('Module {}')!.required_vprod
+	assert !vmod.encode(disabled).contains('required_vprod')
+
+	for invalid in ["'true'", '1', 'yes', '[]'] {
+		vmod.decode('Module { required_vprod: ${invalid} }') or {
+			assert err.msg().contains('value of field "required_vprod" must be a boolean')
+			continue
+		}
+		assert false, 'accepted required_vprod: ${invalid}'
+	}
+}
