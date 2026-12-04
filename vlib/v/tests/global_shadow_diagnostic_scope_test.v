@@ -166,29 +166,6 @@ fn main() {
 	assert_generic_shadow_diagnostics(source, res, 2)
 }
 
-fn test_unselected_generic_branches_do_not_report_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	source := generic_shadow_header + generic_shadow_specialization + "
-fn custom_flag[T](x T) T {
-	\$if shadow_branch ? {
-		counter := 1
-		println(counter)
-	}
-	return x
-}
-
-fn main() {
-	println(custom_flag[int](1))
-	println(specialized[string]('ok'))
-}
-"
-	write_file(os.join_path(app_dir, 'main.v'), source)
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains(generic_shadow_error), res.output
-}
-
 fn test_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
@@ -437,27 +414,51 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 	assert second.output.contains('variable `counter` shadows a global variable'), second.output
 }
 
-fn test_dependency_shadow_alone_still_builds() {
+// Dependency locals keep their own values even when they share a name with
+// a global in main or in another project module.
+fn test_dependency_local_named_like_project_module_global_keeps_its_value() {
 	write_project(sibling_modules_dir, false)
-	res := compile_app(sibling_modules_dir)
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('shadows a global variable'), res.output
+	write_file(os.join_path(app_dir, 'state', 'state.v'), '@[has_globals]\nmodule state\n\npub struct Point {\npub:\n\tx u64\n}\n\n__global point Point\n\npub fn x() u64 {\n\treturn point.x\n}\n')
+	write_file(os.join_path(sibling_modules_dir, 'shadowdep', 'format.v'), 'module shadowdep
+
+pub fn format_point(text string) string {
+	point := text.len - 2
+	return text[..point] + "." + text[point..] + (point + 1).str()
+}
+')
+	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]
+module main
+
+import helpers
+import shadowdep
+import state
+
+__global counter int
+' + generic_shadow_specialization + r'
+
+fn custom_flag[T](x T) T {
+	$if shadow_branch ? {
+		counter := 1
+		println(counter)
+	}
+	return x
 }
 
-// A dependency may name a local like a module global of the project, and the local
-// keeps its own value: `point` here is not the `__global point` of `state`.
-fn test_dependency_local_named_like_project_module_global_keeps_its_value() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'state', 'state.v'), '@[has_globals]\nmodule state\n\npub struct Point {\npub:\n\tx u64\n}\n\n__global point Point\n\npub fn x() u64 {\n\treturn point.x\n}\n')
-	write_file(os.join_path(sibling_modules_dir, 'shadowdep', 'shadowdep.v'), "module shadowdep\n\npub fn compute(text string) string {\n\tpoint := text.len - 2\n\treturn text[..point] + '.' + text[point..] + (point + 1).str()\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "module main\n\nimport shadowdep\nimport state\n\nfn main() {\n\tprintln(state.x())\n\tprintln(shadowdep.compute('12345'))\n}\n")
+fn main() {
+	println(custom_flag[int](1))
+	println(specialized[string]("ok"))
+	println(shadowdep.compute() + helpers.helper())
+	println(state.x())
+	println(shadowdep.format_point("12345"))
+}
+')
 	res := cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', 'run', app_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': sibling_modules_dir
 	})
 	assert res.exit_code == 0, res.output
-	assert res.output.split_into_lines() == ['0', '123.454'], res.output
+	assert !res.output.contains('shadows a global variable'), res.output
+	assert res.output.split_into_lines() == ['1', 'ok', '49', '0', '123.454'], res.output
 }
 
 // The module root inside the project root is the case plain containment gets
