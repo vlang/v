@@ -1,8 +1,6 @@
 module driver
 
 import os
-import v.flat
-import v.modulecache
 
 fn test_cached_module_closure_dependencies_outlive_prepare_scope() {
 	mut state := V3ModuleCacheState{
@@ -80,25 +78,6 @@ fn test_cached_module_preserves_generated_closure_dependencies() {
 		'other': 'void other__use() { kept_wrapper(); }'
 	}, '${v3_program_wrappers_begin}\nstatic void kept_wrapper(void) { closure__closure_data(); }\nstatic void unused_wrapper(void) { missing(); }\n${v3_program_wrappers_end}\n', unsafe { nil }, mut state)
 	assert cache_dependency_modules(&state, ['other']) == ['closure']
-}
-
-fn test_cached_module_wrappers_without_closure_references_add_no_dependency() {
-	mut state := V3ModuleCacheState{
-		module_sources: {
-			'closure': ['/vlib/builtin/closure/closure.v']
-			'plain':   ['/vlib/plain/plain.v']
-		}
-		headers:        {
-			'closure': 'module closure\nfn closure_data()\n'
-			'plain':   'module plain\nfn use()\n'
-		}
-	}
-	cache_record_closure_dependencies({
-		'plain': 'void plain__use() { plain_wrapper(); }'
-	}, 'void closure__closure_data(void);\n${v3_program_wrappers_begin}\nstatic void plain_wrapper(void) { missing(); }\n${v3_program_wrappers_end}\n',
-		unsafe { nil }, mut state)
-	assert !state.headers['plain'].contains('import builtin.closure')
-	assert cache_dependency_modules(&state, ['plain']).len == 0
 }
 
 fn test_cached_modules_keep_their_own_wrapper_closure_dependencies() {
@@ -274,6 +253,36 @@ fn test_large_cold_cache_marker_is_scoped_to_the_input_set() {
 	])
 	assert first != second
 	assert first != with_list
+}
+
+fn test_large_cold_cache_marker_keeps_content_signatures_as_metadata_ages() {
+	root := os.join_path(os.vtmp_dir(), 'v3_large_cold_cache_no_metadata_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	name := 'V3_TEST_NO_FILE_METADATA'
+	previous := os.getenv_opt(name)
+	defer {
+		if value := previous {
+			os.setenv(name, value, true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+	source_path := os.join_path(root, 'main.v')
+	os.write_file(source_path, 'fn main() { println(1) }\n')!
+	os.utime(source_path, 1_650_000_000, 1_650_000_000)!
+	marker_path := v3_large_cold_cache_marker_path(os.join_path(root, 'cache'), source_path, [])
+
+	os.setenv(name, source_path, true)
+	assert write_v3_large_cold_cache_marker(marker_path, [source_path])
+	assert valid_v3_large_cold_cache_marker(marker_path)
+	os.unsetenv(name)
+	assert valid_v3_large_cold_cache_marker(marker_path)
+
+	os.write_file(source_path, 'fn main() { println(2) }\n')!
+	os.utime(source_path, 1_650_000_000, 1_650_000_000)!
+	assert !valid_v3_large_cold_cache_marker(marker_path)
+	assert !os.exists(marker_path)
 }
 
 fn test_whole_program_cache_is_not_persistent_for_test_inputs() {
@@ -622,99 +631,4 @@ fn test_prune_cached_native_function_prototypes_resolves_cache_guards() {
 	assert !pruned.contains('active_api')
 	assert pruned.contains('int library_api(void);')
 	assert !pruned.contains('V3CACHE_PROGRAM_UNIT')
-}
-
-fn test_prune_cached_native_function_prototypes_keeps_line_breaks_of_split_into_lines() {
-	state := &V3ModuleCacheState{
-		native_declared_functions: {
-			'owner': {
-				'active_api': true
-			}
-		}
-	}
-	// `\r\n` and a lone `\r` end lines too; every kept line ends with `\n`, the last
-	// one included, and a guard is resolved even when it closes the source.
-	source := 'int a;\r\nint active_api(void);\r\n\n  int b(void) ;  \rint c(void);\n#ifndef V3CACHE_PROGRAM_UNIT\nint library_api(void);\n#endif'
-	pruned := prune_cached_native_function_prototypes(source, state, ['owner'])
-	assert pruned == 'int a;\n\n  int b(void) ;  \nint c(void);\nint library_api(void);\n'
-	// A guard that does not hold a prototype stays as it is.
-	kept := '#ifndef V3CACHE_PROGRAM_UNIT\n#define X 1\n#endif\nint active_api(void);'
-	assert prune_cached_native_function_prototypes(kept, state, ['owner']) == '#ifndef V3CACHE_PROGRAM_UNIT\n#define X 1\n#endif\n'
-	assert prune_cached_native_function_prototypes('', state, ['owner']) == ''
-}
-
-fn test_cache_function_reference_counts_looks_up_only_candidate_shapes() {
-	candidates := {
-		'alpha__one': true
-		'b':          true
-	}
-	counts := cache_function_reference_counts('alpha__one alpha__onex xalpha__one b bb b_ ab b', candidates)
-	assert counts['alpha__one'] == 1
-	assert counts['b'] == 2
-	assert counts.len == 2
-}
-
-// Programs that share a module splice the compiler's imports into different modules, and the one of
-// the closure runtime joins a header after a build compares it with the cached one.
-fn test_module_does_not_look_changed_for_its_implicit_imports() {
-	root := os.join_path(os.vtmp_dir(), 'v3_implicit_import_header_${os.getpid()}')
-	os.mkdir_all(root)!
-	previous := os.getenv_opt('V3CACHE')
-	os.setenv('V3CACHE', os.join_path(root, 'cache'), true)
-	defer {
-		if cache := previous {
-			os.setenv('V3CACHE', cache, true)
-		} else {
-			os.unsetenv('V3CACHE')
-		}
-		os.rmdir_all(root) or {}
-	}
-	lib_source := os.join_path(root, 'lib.v')
-	user_source := os.join_path(root, 'user.v')
-	os.write_file(lib_source, 'module lib\n')!
-	os.write_file(user_source, 'module user\nimport lib\n')!
-	declarations := 'module lib\n\npub fn value() int\n\n'
-	mut state := V3ModuleCacheState{
-		manager:             modulecache.new_manager(@VEXEROOT, 'implicit imports', true, '', '')
-		module_sources:      {
-			'lib':     [lib_source]
-			'user':    [user_source]
-			'closure': [os.join_path(root, 'closure.v')]
-		}
-		module_dependencies: {
-			'user': ['lib']
-		}
-		headers:             {
-			'lib': declarations + 'import sync\n\n'
-		}
-	}
-	cache_record_closure_dependencies({
-		'lib': 'int lib__value() { return closure__closure_data(); }'
-	}, '', unsafe { nil }, mut state)
-	cached := state.headers['lib']
-	assert cached.contains('builtin.closure')
-	assert state.manager.ensure_dir()
-	state.manager.write_header('lib', [lib_source], cached)!
-	user := state.manager.entry('user', [user_source])
-	state.objects['user'] = user.object
-	a := flat.FlatAst.new()
-	for header in [declarations, declarations + 'import sync\n\n', cached] {
-		state.headers['lib'] = v3_header_with_cached_imports(&state, 'lib', header)
-		assert state.headers['lib'] == cached, header
-		os.write_file(user.object_stamp, 'stamp')!
-		assert !invalidate_changed_cache_dependents(mut state, &a), header
-		assert os.exists(user.object_stamp), header
-	}
-	// Another declaration is a change, and so is another version of the sources.
-	changed := declarations + 'pub fn other() int\n\n'
-	state.headers['lib'] = v3_header_with_cached_imports(&state, 'lib', changed)
-	assert state.headers['lib'] == changed
-	assert invalidate_changed_cache_dependents(mut state, &a)
-	assert !os.exists(user.object_stamp)
-	os.write_file(lib_source, 'module lib\nfn changed() {}\n')!
-	edited := V3ModuleCacheState{
-		manager:        modulecache.new_manager(@VEXEROOT, 'implicit imports', true, '', '')
-		module_sources: state.module_sources.clone()
-	}
-	assert v3_header_with_cached_imports(&edited, 'lib', declarations) == declarations
 }

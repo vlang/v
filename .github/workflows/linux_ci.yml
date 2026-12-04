@@ -393,9 +393,7 @@ jobs:
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
       VTEST_SELF_SHARD_COUNT: ${{ matrix.suite == 'strict' && '1' || '4' }}
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
-      # The -prod shards list every file by compilation time, the largest cost of the
-      # suites, to tell which tests it goes to.
-      VTEST_SHOW_LONGEST_BY_COMPTIME: ${{ matrix.suite == 'prod' && '2000' || '3' }}
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
     steps:
       - uses: actions/checkout@v7
