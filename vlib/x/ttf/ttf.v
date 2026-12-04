@@ -768,7 +768,12 @@ fn (mut tf TTF_File) read_name_table() {
 			2 { tf.font_sub_family = name }
 			4 { tf.full_name = name }
 			6 { tf.postscript_name = name }
-			else {}
+			else {
+				// Unicode names are decoded into owned strings; other names borrow tf.buf.
+				if platform_id == 0 || platform_id == 3 {
+					unsafe { name.free() }
+				}
+			}
 		}
 	}
 }

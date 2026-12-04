@@ -34,3 +34,45 @@ jobs:
         run: |
           ./v -cc clang -gc none -cflags -fno-omit-frame-pointer \
             -cflags -fsanitize=address -silent vlib/x/ttf/ttf_bitmap_render_test.v
+
+  name-ownership:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Verify focused test formatting
+        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v
+      - name: Require original ignored-name leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_name_table_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("vlib/x/ttf/ttf.v")
+          s = p.read_text()
+          fixed = "\t\t\t6 { tf.postscript_name = name }\n\t\t\telse {\n\t\t\t\t// Unicode names are decoded into owned strings; other names borrow tf.buf.\n\t\t\t\tif platform_id == 0 || platform_id == 3 {\n\t\t\t\t\tunsafe { name.free() }\n\t\t\t\t}\n\t\t\t}"
+          old = "\t\t\t6 { tf.postscript_name = name }\n\t\t\telse {}"
+          assert s.count(fixed) == 1
+          p.write_text(s.replace(fixed, old))
+          PY
+          test "$(git hash-object "$source")" = 4cfeb1f06e24e281c9fdbe965a62130a6cd1d63f
+          set +e
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture" > baseline-name.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-name.log
+          test "$rc" -ne 0
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-name.log
+          grep -q 'TTF_File__get_unicode_string' baseline-name.log
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture"
