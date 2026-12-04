@@ -1070,12 +1070,12 @@ exec ${os.quoted_path(cc)} "$@"
 	return saved
 }
 
-fn test_warm_tuple_signatures_retain_nested_struct_payload_layouts() {
+fn test_cached_declarations_keep_required_payload_layouts() {
 	$if windows {
 		return
 	}
 	for flags in [['-cc', 'cc'], ['-cc', 'tcc']] {
-		root := new_project('module_cache_tuple_payload_${flags[1]}')
+		root := new_project('module_cache_payload_layouts_${flags[1]}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('VMODULES')
 		if flags[1] == 'cc' { saved << capture_cached_program_c(root) }
@@ -1099,54 +1099,6 @@ pub fn marker() int { return 1 }
 pub fn optional_pair() ?(Box, string) { return Box{ child: Child{ value: 41 } }, "option" }
 pub fn result_pair() !(Box, string) { return Box{ child: Child{ value: 42 } }, "result" }
 ')!
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'import cachetuple\nfn main() { println(cachetuple.marker()) }\n')!
-		build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == '1'
-		published := module_objects(root)
-		program := 'import cachetuple
-fn main() {
-	option_box, option_label := cachetuple.optional_pair() or { panic("none") }
-	result_box, result_label := cachetuple.result_pair() or { panic(err) }
-	println("\${option_box.child.value} \${option_label} \${result_box.child.value} \${result_label}")
-}
-'
-		for i in 0 .. 2 {
-			os.write_file(main_file, program + '\nfn added_${i}() {}\n')!
-			mut warm_flags := flags.clone()
-			if i == 1 { warm_flags << '-no-parallel' }
-			warm := build(root, warm_flags, main_file, 'warm')
-			assert_reused_modules(warm)
-			assert module_objects(root) == published
-			assert run_built(root, 'warm') == '41 option 42 result'
-			if flags[1] == 'cc' {
-				output := os.read_file(os.join_path(root, 'program.c'))!
-				child_position := output.index('struct cachetuple__Child {') or { -1 }
-				box_position := output.index('struct cachetuple__Box {') or { -1 }
-				tuple_position := output.index('struct multi_return_cachetuple__Box_string {') or { -1 }
-				assert child_position >= 0, output
-				assert box_position > child_position, output
-				assert tuple_position > box_position, output
-				assert !output.contains('struct cachetuple__Unused {'), output
-			}
-		}
-	}
-}
-
-fn test_unused_cached_option_and_result_constants_do_not_pull_in_payload_declarations() {
-	$if windows {
-		return
-	}
-	for flags in [['-cc', 'cc'], ['-cc', 'tcc']] {
-		root := new_project('module_cache_unused_wrappers_${flags[1]}')
-		mut saved := pin_module_cache(os.join_path(root, 'cache'))
-		saved << save_env('VMODULES')
-		if flags[1] == 'cc' { saved << capture_cached_program_c(root) }
-		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
-		defer {
-			for env in saved { env.restore() }
-			os.rmdir_all(root) or {}
-		}
 		os.mkdir_all(os.join_path(root, 'modules', 'cachepayloads'))!
 		os.write_file(os.join_path(root, 'modules', 'cachepayloads', 'cachepayloads.v'), 'module cachepayloads
 struct UnusedLeaf { value int }
@@ -1166,30 +1118,55 @@ fn make_used_result() !Used { return Used{ value: 7 } }
 pub fn value() int { return 42 }
 ')!
 		main_file := os.join_path(root, 'main.v')
-		program := 'import cachepayloads
-fn main() {
+		prefix := 'import cachetuple
+import cachepayloads
+fn assert_kept_constants() {
 	assert cachepayloads.kept_option == none
 	kept_result := cachepayloads.kept_result or { panic(err) }
 	assert kept_result.value == 7
-	println(cachepayloads.value())
+	assert cachepayloads.value() == 42
 }
 '
-		os.write_file(main_file, program)!
-		build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == '42'
+		os.write_file(main_file, prefix + 'fn main() {
+	assert_kept_constants()
+	println(cachetuple.marker())
+}
+')!
+		cold := build(root, flags, main_file, 'cold')
+		assert run_built(root, 'cold') == '1'
 		published := module_objects(root)
-		assert published.filter(os.file_name(it).starts_with('cachepayloads_')).len == 1
-		if flags[1] == 'cc' { os.rm(os.join_path(root, 'program.c'))! }
-		os.write_file(main_file, program + '\nfn added() {}\n')!
-		warm := build(root, flags, main_file, 'warm')
-		assert_reused_modules(warm)
-		assert module_objects(root) == published
-		assert run_built(root, 'warm') == '42'
-		if flags[1] == 'cc' {
-			c_source := os.read_file(os.join_path(root, 'program.c'))!
-			assert c_source.contains('cachepayloads__Used'), c_source
-			for name in ['OptionLarge', 'ResultLarge', 'UnusedMiddle', 'UnusedLeaf'] {
-				assert !c_source.contains('cachepayloads__${name}'), name
+		for module_name in ['cachetuple', 'cachepayloads'] {
+			assert published.filter(os.file_name(it).starts_with(module_name + '_')).len == 1, cold
+		}
+		program := prefix + 'fn main() {
+	assert_kept_constants()
+	option_box, option_label := cachetuple.optional_pair() or { panic("none") }
+	result_box, result_label := cachetuple.result_pair() or { panic(err) }
+	println("\${option_box.child.value} \${option_label} \${result_box.child.value} \${result_label}")
+}
+'
+		for i in 0 .. 2 {
+			os.write_file(main_file, program + '\nfn added_${i}() {}\n')!
+			mut warm_flags := flags.clone()
+			if i == 1 { warm_flags << '-no-parallel' }
+			if flags[1] == 'cc' { os.rm(os.join_path(root, 'program.c'))! }
+			warm := build(root, warm_flags, main_file, 'warm')
+			assert_reused_modules(warm)
+			assert module_objects(root) == published
+			assert run_built(root, 'warm') == '41 option 42 result'
+			if flags[1] == 'cc' {
+				output := os.read_file(os.join_path(root, 'program.c'))!
+				child_position := output.index('struct cachetuple__Child {') or { -1 }
+				box_position := output.index('struct cachetuple__Box {') or { -1 }
+				tuple_position := output.index('struct multi_return_cachetuple__Box_string {') or { -1 }
+				assert child_position >= 0, output
+				assert box_position > child_position, output
+				assert tuple_position > box_position, output
+				assert !output.contains('struct cachetuple__Unused {'), output
+				assert output.contains('cachepayloads__Used'), output
+				for name in ['OptionLarge', 'ResultLarge', 'UnusedMiddle', 'UnusedLeaf'] {
+					assert !output.contains('cachepayloads__${name}'), name
+				}
 			}
 		}
 	}
