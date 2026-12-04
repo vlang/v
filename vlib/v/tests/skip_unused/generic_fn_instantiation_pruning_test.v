@@ -97,17 +97,19 @@ fn read_retained_c(root string) !string {
 	return os.read_file(os.join_path(root, kept[0]))
 }
 
-fn test_skip_unused_does_not_emit_impl_methods_for_interface_extensions() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_interface_extension_collision')
+fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_runtime_dependencies_${os.getpid()}')
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	source_path := os.join_path(tmp_dir, 'interface_extension_collision.v')
+	source_path := os.join_path(tmp_dir, 'runtime_dependencies.v')
 	source := [
 		'module main',
 		'',
 		'import crypto.subtle',
+		'import json2',
+		'import time',
 		'',
 		'interface Elem {}',
 		'',
@@ -136,39 +138,10 @@ fn test_skip_unused_does_not_emit_impl_methods_for_interface_extensions() {
 		'\treturn false',
 		'}',
 		'',
-		'fn main() {',
+		'fn check_interface_extension() {',
 		'\th := Holder{items: [Elem(Thing{}), Elem(Thing{})]}',
 		'\tprintln(h.ok())',
 		'}',
-	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	binary_path := os.join_path(tmp_dir, 'interface_extension_collision' + $if windows { '.exe' } $else { '' })
-	build := cmdexec.run_in_merged_with_env(vexe, ['-keepc', '-o', binary_path, source_path],
-		os.getwd(), {
-			'VTMP': tmp_dir
-		})
-	assert build.exit_code == 0, build.output
-	// The interface extension and the struct method share the name `equal`. The
-	// generated C must keep them apart for the program to build and run.
-	generated := read_retained_c(tmp_dir)!
-	assert generated.contains('equal(')
-	run := os.exec([binary_path])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'true', run.output
-}
-
-fn test_skip_unused_keeps_json2_embedded_struct_decode_helpers() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_26928_${os.getpid()}')
-	os.mkdir_all(tmp_dir)!
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'issue_26928.v')
-	source := [
-		'module main',
-		'',
-		'import time',
-		'import json2',
 		'',
 		'struct Meta {',
 		'\tcreated_at ?time.Time',
@@ -179,7 +152,7 @@ fn test_skip_unused_keeps_json2_embedded_struct_decode_helpers() {
 		'\tname string',
 		'}',
 		'',
-		'fn main() {',
+		'fn check_embedded_decode() {',
 		'\tmissing := json2.decode[Req](\'{"name":"x"}\') or { panic(err) }',
 		'\tassert missing.name == "x"',
 		'\tassert missing.created_at == none',
@@ -187,21 +160,29 @@ fn test_skip_unused_keeps_json2_embedded_struct_decode_helpers() {
 		"\tcreated := r.created_at or { panic('created_at was not decoded') }",
 		"\tprintln('\${r.name} \${created.year}')",
 		'}',
+		'',
+		'fn main() {',
+		'\tcheck_interface_extension()',
+		'\tcheck_embedded_decode()',
+		'}',
 	].join('\n')
-	os.write_file(source_path, source)!
-	binary_path := os.join_path(tmp_dir, 'issue_26928' + $if windows { '.exe' } $else { '' })
-	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary_path, source_path],
+	os.write_file(source_path, source) or { panic(err) }
+	binary_path := os.join_path(tmp_dir, 'runtime_dependencies' + $if windows { '.exe' } $else { '' })
+	build := cmdexec.run_in_merged_with_env(vexe, ['-keepc', '-o', binary_path, source_path],
 		os.getwd(), {
 			'VTMP': tmp_dir
 		})
 	assert build.exit_code == 0, build.output
+	// The interface extension and the struct method share the name `equal`. The
+	// generated C must keep them apart for the program to build and run.
 	generated := read_retained_c(tmp_dir)!
+	assert generated.contains('Elem__equal(')
+	// The embedded optional payload's decoder is reached through comptime `$for field`.
 	assert generated.contains('json2__decode_struct_key_T_')
 	assert generated.contains('json2__check_required_struct_fields_T_')
-	// The embedded optional payload's decoder is reached through comptime `$for field`.
 	run := os.exec([binary_path])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'x 2024', run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == 'true\nx 2024', run.output
 }
 
 fn test_skip_unused_marks_dependencies_inside_generic_anon_fns() {
