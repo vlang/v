@@ -614,14 +614,14 @@ jobs:
       fail-fast: false
       matrix:
         name: [memory-clang]
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4]
         include:
           - name: memory-clang
             cc: clang
             sanitizer: memory
             gc: none
             timeout: 300
-            shard_count: 4
+            shard_count: 5
             # Some tests explicitly select Boehm. Build its source with MSan too;
             # the prebuilt archive cannot update the sanitizer's shadow memory.
             # AES-NI intrinsics let MSan track mbedTLS output writes on this x86_64 runner.

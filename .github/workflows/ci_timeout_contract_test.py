@@ -347,17 +347,17 @@ def check_windows_msvc(workflow):
     require(tests not in serial and "steps.self_tests" not in serial, "Windows MSVC serial checks depend on moved tests")
 
 
-def check_sanitizer_matrix(lane, sharded, standalone):
+def check_sanitizer_matrix(lane, sharded, standalone, shard_count=4):
     matrix = lane.split("\n    name:", 1)[0]
     require(axis(matrix, "name") == sharded, "wrong sharded sanitizer suites")
-    require(axis(matrix, "shard") == ["0", "1", "2", "3"], "sanitizers must schedule all four shards")
+    require(axis(matrix, "shard") == list(map(str, range(shard_count))), "sanitizers must schedule every shard")
     require("exclude:" not in matrix, "sanitizer matrix must retain all shards")
     entries = [entry.split("\n", 1) for entry in re.split(r"^          - name: ", matrix, flags=re.M)[1:]]
     require(sorted(name for name, _ in entries) == sorted(sharded + standalone), "sanitizer coverage changed")
     for name, row in entries:
         require("            shard:" not in row, f"{name} must not override individual shards")
         if name in sharded:
-            require(field(row, "shard_count", 12) == "4", f"{name} shard count")
+            require(field(row, "shard_count", 12) == str(shard_count), f"{name} shard count")
         else:
             require("            shard_count:" not in row, f"{name} must run its full suite")
         if name == "memory-clang":
@@ -391,7 +391,7 @@ def check_sanitizer_shards(workflow):
     undefined = job(workflow, "sanitize-undefined-linux")
     check_sanitizer_matrix(undefined, ["undefined-clang", "undefined-gcc"], [])
     memory = job(workflow, "sanitize-memory-linux")
-    check_sanitizer_matrix(memory, ["memory-clang"], [])
+    check_sanitizer_matrix(memory, ["memory-clang"], [], shard_count=5)
     require(field(memory, "runs-on", 4) == "ubuntu-24.04", "MSan needs its Clang 18 runner")
     require("\n    needs:" not in memory, "MSan library shards can start alongside the compiler builds")
     for suite in (undefined, memory):

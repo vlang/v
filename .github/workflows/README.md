@@ -530,7 +530,7 @@ The compiler test shards install the SQLite CLI for ORM tests. Both sets of shar
 OpenGL and X11 development packages. The example shards also install FreeType, ALSA and the
 PostgreSQL client headers. The broader sanitizer suites also install the PostgreSQL server.
 
-The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
+The `memory-clang` self tests split the full `vlib` suite across five runners, with three workers
 per runner. The shards add the checkout to the runner's PATH, report Clang directly, and can
 start while the instrumented compilers are building. With a shared compiler, they prepare bundled
 TCC and skip the bootstrap sources and plain module warmup. The portability shards download the
