@@ -3801,7 +3801,7 @@ fn main() {
 // strings. The string length is runtime-dependent so it cannot be folded
 // into a literal, which otherwise hides the double free.
 fn test_autofree_copied_struct_field_no_uaf() {
-	v3_bin := ownership_build_v3()
+	v3_bin := ownership_compiler
 	build, run := run_autofree_program(v3_bin, 'copied_field_uaf', "
 import os
 
