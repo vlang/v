@@ -558,12 +558,13 @@ object cache also includes Valgrind and its detached glibc debug symbols. Both c
 the glibc runtime and development package versions.
 The job discards partial files left by an unsuccessful cache restore and checks each restored
 library's build recipe and instrumentation. GNU Make rebuilds missing or changed libraries with
-one shared four-worker limit. A libpq-only rebuild tries a cache for its pinned archive before the
-grouped source cache. SQLite and FreeType restore their individual source caches in parallel when
-their archives are missing from the grouped restore or fail checksum verification. Builders verify
-the pinned checksums before unpacking. Library shard 0 saves the source caches it uses for a
-rebuild, with a two-minute upload timeout alongside its tests. Every shard can restore these
-caches or download the pinned sources directly.
+one shared four-worker limit. A libpq-only rebuild tries the grouped source cache after a clean
+miss on its individual cache. If that first restore fails or times out, the builder downloads
+the pinned archive directly. SQLite and FreeType restore their individual source caches in parallel
+when their archives are missing from the grouped restore or fail checksum verification.
+Builders verify the pinned checksums before unpacking. Library shard 0 saves the source caches
+it uses for a rebuild, with a two-minute upload timeout alongside its tests. Every shard can
+restore these caches or download the pinned sources directly.
 On a source cache miss, FreeType's first Savannah attempt stops if the rate stays below
 16 KiB/s for 15 seconds. It then tries the project's SourceForge mirror. Other attempts stop
 after 15 seconds below one byte per second. Interrupted downloads resume when the server

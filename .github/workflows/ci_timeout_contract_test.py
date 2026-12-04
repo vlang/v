@@ -506,11 +506,13 @@ def check_sanitizer_shards(workflow):
             and "restore-keys:" not in libpq_sources
             and lane.index(plan) < lane.index(libpq_sources) < lane.index(sources),
             "prefer the exact libpq archive for a libpq-only rebuild")
-    require(field(sources, "if", 8)
-            == ("${{ steps.msan_library_plan.outputs.libpq == 'true' && "
-                "steps.msan_libpq_sources.outputs.cache-hit != 'true' }}")
+    require("        if: >-\n"
+            "          steps.msan_library_plan.outputs.libpq == 'true' &&\n"
+            "          steps.msan_libpq_sources.outputs.cache-hit != 'true' &&\n"
+            "          (steps.msan_libpq_sources.outcome == 'skipped' || steps.msan_libpq_sources.outcome == 'success')\n"
+            in sources
             and field(sources, "uses", 8) == "actions/cache/restore@v6" and field(sources, "id", 8) == "msan_sources",
-            "use the grouped source cache when libpq has no individual cache hit")
+            "use the grouped source cache for multiple libraries or a successful libpq cache lookup that missed")
     require("s/^checksum=//p" in identify
             and field(sources, "key", 10) == "msan-source-archives-v1-${{ steps.msan_toolchain.outputs.source-pins }}"
             and field(sources, "restore-keys", 10) == "msan-source-archives-v1-",

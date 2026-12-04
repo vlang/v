@@ -293,8 +293,11 @@ jobs:
           path: &msan_libpq_source_archive_path ${{ runner.temp }}/msan-source-archives/libpq
           key: msan-libpq-source-archive-v1-${{ steps.msan_toolchain.outputs.libpq-source-pin }}
       - name: Restore MemorySanitizer library source archives
-        # Reuse the grouped cache for multiple libraries or a miss on the libpq-only cache.
-        if: ${{ steps.msan_library_plan.outputs.libpq == 'true' && steps.msan_libpq_sources.outputs.cache-hit != 'true' }}
+        # A failed libpq-only restore goes straight to the pinned source.
+        if: >-
+          steps.msan_library_plan.outputs.libpq == 'true' &&
+          steps.msan_libpq_sources.outputs.cache-hit != 'true' &&
+          (steps.msan_libpq_sources.outcome == 'skipped' || steps.msan_libpq_sources.outcome == 'success')
         id: msan_sources
         timeout-minutes: 1
         continue-on-error: true
