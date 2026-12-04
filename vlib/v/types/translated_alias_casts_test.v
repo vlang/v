@@ -1,69 +1,146 @@
 module main
 
 import os
+import time
 
-fn test_translated_alias_casts_preserve_argument_checks() {
-	root := os.join_path(os.vtmp_dir(), 'translated_alias_casts_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), '@[translated]
+const translated_scope_fixtures = {
+	'cast_arguments':  '@[translated]
 module main
 type uintptr_t = uint
-fn main() {
+fn check_cast_arguments() {
 	_ = uintptr_t("invalid")
 	_ = uint("invalid")
 	_ = missing_typedef(42)
 }
-')!
-	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot cast'), result.output
-		assert result.output.contains('to `uintptr_t`'), result.output
-		assert result.output.contains('to `uint`'), result.output
-		assert result.output.contains('unknown function: missing_typedef'), result.output
-		assert !result.output.contains('unknown function: uintptr_t'), result.output
-	}
-}
-
-fn test_translated_cast_rules_do_not_leak_into_regular_files() {
-	root := os.join_path(os.vtmp_dir(), 'translated_cast_scope_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'translated.v'), '@[translated]\nmodule main\nfn translated() {}\n')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+'
+	'regular_casts':   'module main
 enum Token { zero one }
-fn main() {
+fn check_regular_casts() {
 	value := 1
 	_ = Token(value)
 	_ = bool(value)
 }
-')!
-	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('casting numbers to enums'), result.output
-		assert result.output.contains('cannot cast to bool'), result.output
-	}
-}
-
-fn test_translated_pointer_cast_does_not_override_function_bindings() {
-	root := os.join_path(os.vtmp_dir(), 'translated_pointer_cast_shadow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), '@[translated]
+'
+	'pointer_binding': '@[translated]
 module main
 struct debug_info { value int }
 fn use_shadow(debug_info fn (int) int) {
 	_ = &debug_info(0)
 }
-fn main() {
+fn check_pointer_binding() {
 	use_shadow(fn (value int) int { return value })
 }
+'
+	'memory_scope':    'module main
+fn check_memory_scope() {
+	state := &State{}
+	state.count++
+	mut values := [3, 5]!
+	pointer := unsafe { &values[1] }
+	println(unsafe { pointer[-1] })
+}
+'
+	'global_shadow':   '@[has_globals]
+module main
+struct AliasState { mut: count int }
+__global count = int(5)
+fn state_alias(state &AliasState) &AliasState { return state }
+fn echo_count(count int) int { return count }
+fn check_global_shadow() {
+	state := AliasState{count: 40}
+	state_alias(&state).count |= 2
+	translated()
+}
+'
+	'array_args':      'module main
+fn check_array_args() {
+	values := [1, 2]!
+	pointer_arg(values)
+	pointer := unsafe { &values[0] }
+	_ = pointer == values
+}
+'
+}
+
+const translated_scope_root = os.join_path(os.vtmp_dir(),
+	'translated_scope_diagnostics_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(translated_scope_root) or {}
+}
+
+fn translated_scope_diagnostics(name string) ![]string {
+	root := translated_scope_root
+	main_file := os.join_path(root, 'main.v')
+	if !os.is_file(main_file) {
+		os.mkdir_all(root)!
+		for case, source in translated_scope_fixtures {
+			os.write_file(os.join_path(root, '${case}.v'), source)!
+		}
+		os.write_file(os.join_path(root, 'translated_support.v'), '@[translated]
+module main
+struct State { count int }
+fn translated() {}
+fn pointer_arg(values &int) {}
 ')!
-	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot take the address of debug_info(0)'), result.output
+		calls := translated_scope_fixtures.keys().map('check_${it}()')
+		os.write_file(main_file, 'fn main() { ${calls.join('; ')} }\n')!
+	}
+	mut diagnostics := []string{cap: 2}
+	for i, flags in [[]string{}, ['-no-parallel', '-nocache']] {
+		path := os.join_path(root, 'diagnostics_${i}.txt')
+		if !os.is_file(path) {
+			result := os.exec([@VEXE, ...flags, '-message-limit', '10000', '-check', root])
+			assert result.exit_code != 0, result.output
+			os.write_file(path, result.output)!
+		}
+		lines := os.read_lines(path)!
+		diagnostics << lines.filter(it.contains('${name}.v:') && it.contains(': error: ')).join('\n')
+	}
+	return diagnostics
+}
+
+fn test_translated_alias_casts_preserve_argument_checks() {
+	for diagnostics in translated_scope_diagnostics('cast_arguments')! {
+		assert diagnostics.contains('cannot cast'), diagnostics
+		assert diagnostics.contains('to `uintptr_t`'), diagnostics
+		assert diagnostics.contains('to `uint`'), diagnostics
+		assert diagnostics.contains('unknown function: missing_typedef'), diagnostics
+		assert !diagnostics.contains('unknown function: uintptr_t'), diagnostics
+	}
+}
+
+fn test_translated_cast_rules_do_not_leak_into_regular_files() {
+	for diagnostics in translated_scope_diagnostics('regular_casts')! {
+		assert diagnostics.contains('casting numbers to enums'), diagnostics
+		assert diagnostics.contains('cannot cast to bool'), diagnostics
+	}
+}
+
+fn test_translated_pointer_cast_does_not_override_function_bindings() {
+	for diagnostics in translated_scope_diagnostics('pointer_binding')! {
+		assert diagnostics.contains('cannot take the address of debug_info(0)'), diagnostics
+	}
+}
+
+fn test_translated_memory_rules_are_local_to_the_source_file() {
+	for diagnostics in translated_scope_diagnostics('memory_scope')! {
+		assert diagnostics.contains('field `count`'), diagnostics
+		assert diagnostics.contains('is immutable'), diagnostics
+		assert diagnostics.contains('negative index `-1`'), diagnostics
+	}
+}
+
+fn test_ordinary_files_keep_global_shadow_and_alias_checks() {
+	for diagnostics in translated_scope_diagnostics('global_shadow')! {
+		assert diagnostics.contains('shadows a global variable'), diagnostics
+		assert diagnostics.contains('aliases mutable data from an immutable value'), diagnostics
+	}
+}
+
+fn test_translated_array_decay_does_not_leak_into_regular_calls() {
+	for diagnostics in translated_scope_diagnostics('array_args')! {
+		assert diagnostics.contains('cannot use `[2]int` as `&int`'), diagnostics
+		assert diagnostics.contains('infix expr:'), diagnostics
 	}
 }
