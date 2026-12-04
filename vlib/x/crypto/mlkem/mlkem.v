@@ -366,6 +366,11 @@ fn sha3_512(data []u8) []u8 {
 
 // ---------- SampleNTT ----------
 
+// sample_ntt samples a uniform polynomial from rho (FIPS 203 Algorithm 7):
+// every 3-byte XOF block yields two 12-bit candidates,
+// d1 = b0 + 256*(b1 mod 16) and d2 = b1/16 + 16*b2, each accepted when
+// below q. Consuming 16-bit draws instead skews the distribution and does
+// not interoperate.
 fn sample_ntt(rho []u8, i int, j int) Poly {
 	mut input := []u8{}
 	input << rho
@@ -376,17 +381,52 @@ fn sample_ntt(rho []u8, i int, j int) Poly {
 	mut buf := shake128_xof(input, 3 * 256)
 	mut pos := 0
 	for ctr < n {
-		if pos + 2 > buf.len {
+		if pos + 3 > buf.len {
 			buf = shake128_xof(input, buf.len + 3 * 256)
 		}
-		d := int(buf[pos]) | (int(buf[pos + 1]) << 8)
-		pos += 2
-		if d < q {
-			out[ctr] = d
+		d1 := int(buf[pos]) | ((int(buf[pos + 1]) & 0x0f) << 8)
+		d2 := (int(buf[pos + 1]) >> 4) | (int(buf[pos + 2]) << 4)
+		pos += 3
+		if d1 < q {
+			out[ctr] = d1
+			ctr++
+		}
+		if ctr < n && d2 < q {
+			out[ctr] = d2
 			ctr++
 		}
 	}
 	return out
+}
+
+// basemul_add accumulates the NTT-domain product of f and g into acc
+// (FIPS 203 Algorithms 11/12): the seven-layer NTT splits R_q into 128
+// quadratics x^2 - gamma, so each coefficient pair multiplies as
+// (c0, c1) = (a0*b0 + gamma*a1*b1, a0*b1 + a1*b0). The gammas are the
+// last-layer twiddles (zetas[64+i]), negated on alternating pairs per the
+// (x^2 - g)(x^2 + g) = x^4 - g^2 CRT pairing. A plain componentwise
+// product is not the ML-KEM product.
+fn basemul_add(mut acc Poly, f Poly, g Poly) {
+	for i in 0 .. 64 {
+		gamma := zetas[64 + i]
+		// pair 2i uses +gamma
+		a0 := f[4 * i]
+		a1 := f[4 * i + 1]
+		b0 := g[4 * i]
+		b1 := g[4 * i + 1]
+		acc[4 * i] = (acc[4 * i] + a0 * b0 + a1 * b1 * gamma) % q
+		acc[4 * i + 1] = (acc[4 * i + 1] + a0 * b1 + a1 * b0) % q
+		// pair 2i+1 uses -gamma
+		c0 := f[4 * i + 2]
+		c1 := f[4 * i + 3]
+		d0 := g[4 * i + 2]
+		d1 := g[4 * i + 3]
+		acc[4 * i + 2] = (acc[4 * i + 2] + c0 * d0 - c1 * d1 * gamma) % q
+		acc[4 * i + 3] = (acc[4 * i + 3] + c0 * d1 + c1 * d0) % q
+	}
+	for l in 0 .. n {
+		acc[l] = ((acc[l] % q) + q) % q
+	}
 }
 
 // ---------- K-PKE (parameterized) ----------
@@ -447,9 +487,7 @@ fn kpke_keygen_params(p MlKemParams, d []u8) !([]u8, []u8) {
 	for i in 0 .. kk {
 		mut acc := Poly{}
 		for j in 0 .. kk {
-			for l in 0 .. n {
-				acc[l] = (acc[l] + a[i][j][l] * s_hat[j][l]) % q
-			}
+			basemul_add(mut acc, a[i][j], s_hat[j])
 		}
 		for l in 0 .. n {
 			t_hat[i][l] = (acc[l] + e_hat[i][l]) % q
@@ -514,8 +552,11 @@ fn kpke_encrypt_params(p MlKemParams, ek []u8, m []u8, r []u8) ![]u8 {
 		inbuf << r
 		inbuf << u8(nctr)
 		nctr++
-		b := shake256_xof(inbuf, 64 * eta1_)
-		if eta1_ == 2 {
+		// FIPS 203 Algorithm 5 samples e1 with eta2 (like e2), not eta1:
+		// they coincide for ML-KEM-768/1024 (eta1 == eta2 == 2) but differ
+		// for ML-KEM-512 (eta1 == 3, eta2 == 2).
+		b := shake256_xof(inbuf, 64 * eta2_)
+		if eta2_ == 2 {
 			e1[i] = sample_cbd2(b)
 		} else {
 			e1[i] = sample_cbd3(b)
@@ -536,18 +577,14 @@ fn kpke_encrypt_params(p MlKemParams, ek []u8, m []u8, r []u8) ![]u8 {
 	for i in 0 .. kk {
 		mut acc := Poly{}
 		for j in 0 .. kk {
-			for l in 0 .. n {
-				acc[l] = (acc[l] + a[j][i][l] * r_hat[j][l]) % q
-			}
+			basemul_add(mut acc, a[j][i], r_hat[j])
 		}
 		inv_ntt(mut acc)
 		u[i] = poly_add(acc, e1[i])
 	}
 	mut acc := Poly{}
 	for i in 0 .. kk {
-		for l in 0 .. n {
-			acc[l] = (acc[l] + t_hat[i][l] * r_hat[i][l]) % q
-		}
+		basemul_add(mut acc, t_hat[i], r_hat[i])
 	}
 	inv_ntt(mut acc)
 	mut m_poly := Poly{}
@@ -596,9 +633,7 @@ fn kpke_decrypt_params(p MlKemParams, dk []u8, ct []u8) ![]u8 {
 	}
 	mut acc := Poly{}
 	for i in 0 .. kk {
-		for l in 0 .. n {
-			acc[l] = (acc[l] + s_hat[i][l] * u_hat[i][l]) % q
-		}
+		basemul_add(mut acc, s_hat[i], u_hat[i])
 	}
 	inv_ntt(mut acc)
 	mut w := poly_sub(v, acc)
@@ -615,9 +650,19 @@ fn kpke_decrypt_params(p MlKemParams, dk []u8, ct []u8) ![]u8 {
 // ---------- ML-KEM ----------
 
 pub fn generate_keypair(variant MlKemVariant) !(PublicKey, SecretKey) {
-	p := params_of(variant)
 	d := rand.bytes(32)!
 	z := rand.bytes(32)!
+	return keypair_from_seed(variant, d, z)
+}
+
+// keypair_from_seed deterministically builds a keypair from fixed seeds;
+// interop/KAT tests use it so vectors are reproducible. generate_keypair
+// is this same function with fresh randomness.
+fn keypair_from_seed(variant MlKemVariant, d []u8, z []u8) !(PublicKey, SecretKey) {
+	p := params_of(variant)
+	if d.len != 32 || z.len != 32 {
+		return error('mlkem: seeds must be 32 bytes')
+	}
 	ek, dk_pke := kpke_keygen_params(p, d)!
 	h := sha3_256(ek)
 	mut dk := []u8{}
@@ -629,11 +674,18 @@ pub fn generate_keypair(variant MlKemVariant) !(PublicKey, SecretKey) {
 }
 
 pub fn encapsulate(pk PublicKey) !(Ciphertext, SharedSecret) {
-	p := params_of(pk.variant)
-	if pk.data.len != p.ek_size {
-		return error('mlkem: invalid encapsulation key length')
-	}
 	m := rand.bytes(32)!
+	return encapsulate_with_coins(pk, m)
+}
+
+// encapsulate_with_coins runs ML-KEM encapsulation with caller-provided
+// message coins; encapsulate is this same function with fresh randomness.
+// KAT/interop tests use it so vectors are reproducible.
+fn encapsulate_with_coins(pk PublicKey, m []u8) !(Ciphertext, SharedSecret) {
+	p := params_of(pk.variant)
+	if pk.data.len != p.ek_size || m.len != 32 {
+		return error('mlkem: invalid encapsulation input length')
+	}
 	h := sha3_256(pk.data)
 	mut input := []u8{}
 	input << m
