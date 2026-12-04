@@ -67,21 +67,63 @@ jobs:
           [IO.File]::WriteAllText((Resolve-Path $file), $prefix + $addition + $source.Substring($prefix.Length), [Text.UTF8Encoding]::new($false))
           if ((git hash-object $file) -ne 'beb2aae0d07ce67974da5423ffab2df89b71ed1d') { throw 'Collector proposal hash mismatch' }
           git diff -- $file
-          # Keep compiler and tests unchanged. Build a real bundled collector
-          # from the new flags in a separate cache and preserve the C command.
+          # V3's native-object helper does not print its compiler argv with
+          # -showcc. Require a compiler-enforced witness in the actual
+          # collector translation unit, plus a linked and executed V probe.
           $out = Join-Path $env:RUNNER_TEMP 'mbedtls-replay'
           New-Item -ItemType Directory -Force $out | Out-Null
+          $wrapper = 'vlib/builtin/gc_tinyc_windows.c'
+          if ((git hash-object $wrapper) -ne '9eeb3a58749b323145efed5d1e5396b9d576e772') { throw 'Unexpected collector wrapper' }
+          $guard = @'
+          #if !defined(NO_WRAP_MARK_SOME) || NO_WRAP_MARK_SOME != 1
+          #error V_CI_NO_WRAP_REQUIRED
+          #endif
+          #ifdef WRAP_MARK_SOME
+          #error V_CI_WRAP_STILL_ENABLED
+          #endif
+          #ifndef GC_THREADS
+          #error V_CI_GC_THREADS_REQUIRED
+          #endif
+          int v_ci_gc_no_wrap_probe(void) { GC_gcollect(); return 31546; }
+          '@
+          $originalWrapper = [IO.File]::ReadAllText((Resolve-Path $wrapper))
+          [IO.File]::WriteAllText((Resolve-Path $wrapper), $originalWrapper + [Environment]::NewLine + $guard + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+          git diff -- $wrapper
+          git hash-object $wrapper
           $probe = Join-Path $out 'collector_probe.v'
-          "fn main() { println('collector probe') }" | Set-Content -Encoding utf8 $probe
+          @'
+          fn C.v_ci_gc_no_wrap_probe() int
+          fn main() {
+              assert C.v_ci_gc_no_wrap_probe() == 31546
+              println('collector no-wrap witness passed')
+          }
+          '@ | Set-Content -Encoding utf8 $probe
+          $env:VFLAGS = ''
+          $env:V3_CACHE_TRACE = '1'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $flags = @('-cc','tcc','-b','c','-gc','boehm_full_opt','-d','use_bundled_libgc','-no-retry-compilation','-showcc','-show-c-output')
+          $patched = [IO.File]::ReadAllText((Resolve-Path $file))
+          $baselineExe = Join-Path $out 'collector-baseline.exe'
+          $negativeLog = Join-Path $out 'collector-baseline.log'
+          try {
+            [IO.File]::WriteAllText((Resolve-Path $file), $source, [Text.UTF8Encoding]::new($false))
+            if ((git hash-object $file) -ne 'ab37ea3e548ba15ea2534564622856bbb8670b36') { throw 'Baseline collector hash mismatch' }
+            .\v.exe @flags -o $baselineExe $probe 2>&1 | Tee-Object -FilePath $negativeLog
+            $negativeExit = $LASTEXITCODE
+            if ($negativeExit -eq 0 -or -not (Select-String -Path $negativeLog -SimpleMatch 'V_CI_NO_WRAP_REQUIRED' -Quiet)) { throw "Missing expected real collector macro-negative control (exit $negativeExit)" }
+          } finally {
+            [IO.File]::WriteAllText((Resolve-Path $file), $patched, [Text.UTF8Encoding]::new($false))
+          }
+          if ((git hash-object $file) -ne 'beb2aae0d07ce67974da5423ffab2df89b71ed1d') { throw 'Restored proposal hash mismatch' }
           $exe = Join-Path $out 'collector_probe.exe'
           $log = Join-Path $out 'collector-build.log'
-          $env:VFLAGS = ''
-          .\v.exe -cc tcc -d use_bundled_libgc -nocache -showcc -o $exe $probe 2>&1 | Tee-Object -FilePath $log
-          if ($LASTEXITCODE -ne 0) { throw 'Bundled collector build failed' }
-          $commands = Get-Content $log
-          if (-not ($commands | Where-Object { $_ -match 'NO_WRAP_MARK_SOME' -and $_ -match 'gc_tinyc_windows\.c' })) { throw 'No explicit source collector compile command with proposal macro' }
+          .\v.exe @flags -o $exe $probe 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled collector build or link witness failed' }
           & $exe
-          if ($LASTEXITCODE -ne 0) { throw 'Collector smoke failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Collector linked witness failed' }
+          # Keep the compile-time guard in this disposable checkout for every
+          # subsequent network build, so a missing flag cannot silently pass.
+          Remove-Item Env:V3_CACHE_TRACE -ErrorAction SilentlyContinue
       - name: Isolate original test, record timed-out process tree
         shell: pwsh
         run: |
