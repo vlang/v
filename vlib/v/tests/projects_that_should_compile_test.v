@@ -205,26 +205,6 @@ fn test_running_project_from_its_own_vmod_with_parent_vmod_works_issue_26828() {
 	assert res.trim_space() == 'greetings from sub'
 }
 
-fn test_custom_print_should_compile_with_no_builtin() {
-	source_path := os.join_path(os.vtmp_dir(), 'custom_print_no_builtin_${os.getpid()}.v')
-	output_path := os.join_path(os.vtmp_dir(), 'custom_print_no_builtin_${os.getpid()}.c')
-	source := [
-		'@[markused]',
-		'pub fn error() {',
-		"\tprint(c'\\n')",
-		'}',
-		'',
-		'pub fn print(fmt voidptr, ...) {}',
-	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-		os.rm(output_path) or {}
-	}
-	_ = vrun_ok('-o ${os.quoted_path(output_path)} -no-builtin', source_path)
-	assert os.exists(output_path)
-}
-
 // Without builtin there is no `IError`, so option/result wrappers have no `err`
 // field. `or {}` blocks, if-guard `else` branches, `?`/`!` propagation and `none`
 // must neither bind nor copy one (issue #28887).
@@ -341,11 +321,18 @@ fn test_implicit_err_is_undefined_with_no_builtin() {
 	assert res.output.contains('undefined ident: `err`'), res.output
 }
 
-// https://github.com/vlang/v/issues/28886
-fn test_enum_shorthand_match_branches_should_compile_with_no_builtin() {
-	source_path := os.join_path(os.vtmp_dir(), 'enum_shorthand_match_no_builtin_${os.getpid()}.v')
-	output_path := os.join_path(os.vtmp_dir(), 'enum_shorthand_match_no_builtin_${os.getpid()}.c')
+// Include both a user-defined variadic print and enum shorthand in match branches (#28886).
+fn test_custom_print_and_enum_match_compile_with_no_builtin() {
+	source_path := os.join_path(os.vtmp_dir(), 'print_and_enum_no_builtin_${os.getpid()}.v')
+	output_path := os.join_path(os.vtmp_dir(), 'print_and_enum_no_builtin_${os.getpid()}.c')
 	source := [
+		'@[markused]',
+		'pub fn error() {',
+		"\tprint(c'\\n')",
+		'}',
+		'',
+		'pub fn print(fmt voidptr, ...) {}',
+		'',
 		'enum Foo {',
 		'\tfoo',
 		'\tbar',
