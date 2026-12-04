@@ -359,10 +359,14 @@ fn launch_ownership_compiler(args []string) {
 }
 
 // optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
-fn optional_compiler_build_args(base_args []string) []string {
+fn optional_compiler_build_args(base_args []string, github_job string) []string {
 	$if prod {
 		mut args := base_args.clone()
 		args << '-prod'
+		if github_job == 'sanitize-memory-clang' {
+			// Match the main MemorySanitizer compiler's C optimization recipe.
+			args << ['-cc', 'clang', '-parallel-cc', '-no-prod-options', '-cflags', '-O2']
+		}
 		return args
 	} $else {
 		return base_args
@@ -373,7 +377,7 @@ fn optional_compiler_build_args(base_args []string) []string {
 @[noreturn]
 fn launch_optional_compiler(vexe string, vroot string, name string, description string, base_build_args []string, args []string) {
 	compiler_source := os.join_path(vroot, 'cmd', 'v')
-	build_args := optional_compiler_build_args(base_build_args)
+	build_args := optional_compiler_build_args(base_build_args, os.getenv('GITHUB_JOB'))
 	if tool_cache_is_disabled() {
 		run_uncached_optional_compiler(vexe, compiler_source, name, description, build_args, args)
 	}
