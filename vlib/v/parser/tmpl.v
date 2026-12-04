@@ -832,6 +832,9 @@ fn (mut p Parser) process_tmpl_includes(source_line TemplateSourceLine, mut seen
 		}
 		return []
 	}
+	if os.is_file(file_path) && file_path !in p.a.veb_template_paths {
+		p.a.veb_template_paths << file_path
+	}
 	// Mark this file as on the current recursion stack while its own includes are
 	// resolved, then pop it so a later sibling include of the same file still expands.
 	seen[file_path] = true
@@ -1213,6 +1216,9 @@ fn (mut p Parser) parse_veb_template_expr(is_html bool) flat.NodeId {
 			p.record_diagnostic(message, call_start)
 		}
 		return p.add_val_id(5, '')
+	}
+	if path !in p.a.veb_template_paths {
+		p.a.veb_template_paths << path
 	}
 	p.has_veb_template = true
 	return p.add_node(flat.Node{

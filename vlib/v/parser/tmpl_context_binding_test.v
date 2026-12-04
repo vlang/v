@@ -71,3 +71,28 @@ fn test_template_lookup_stops_at_project_boundaries() {
 		os.rm(marker)!
 	}
 }
+
+fn test_veb_template_paths_include_partials_and_const_selections() {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_tmpl_deps_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	template_dir := os.join_path(root, 'templates')
+	os.mkdir_all(template_dir)!
+	index := os.join_path(template_dir, 'index.html')
+	partial := os.join_path(template_dir, 'partial.html')
+	os.write_file(index, "one @include 'partial.html'\n")!
+	os.write_file(partial, 'two\n')!
+	handler := os.join_path(template_dir, 'handler.html')
+	os.write_file(handler, 'handler\n')!
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "module main\nimport veb\nconst page = 'index.html'\nfn handler() veb.Result {\n\treturn \$veb.html()\n}\nfn selected() string {\n\treturn \$tmpl(page)\n}\nfn literal() string {\n\treturn \$tmpl('index.html')\n}\n")!
+	mut prefs := pref.new_preferences()
+	mut p := Parser.new(prefs)
+	_ := p.parse_file(source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert os.real_path(index) in p.a.veb_template_paths, p.a.veb_template_paths.join(', ')
+	assert os.real_path(partial) in p.a.veb_template_paths, p.a.veb_template_paths.join(', ')
+	assert os.real_path(handler) in p.a.veb_template_paths, p.a.veb_template_paths.join(', ')
+}
