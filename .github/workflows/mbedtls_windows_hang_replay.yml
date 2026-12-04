@@ -35,7 +35,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           git rev-parse HEAD
           if ((git rev-parse HEAD) -ne '${{ matrix.revision }}') { throw 'Unexpected revision' }
-          git hash-object vlib/net/mbedtls/mbedtls_concurrent_large_response_test.v
+          git hash-object vlib/net/mbedtls/mbedtls_concurrent_large_response_test.v vlib/net/http/transport_h2_test.v
           .\.github\workflows\setup_windows_tool_cache.ps1
           .\makev.bat -tcc
           if ($LASTEXITCODE -ne 0) { throw "TCC bootstrap: $LASTEXITCODE" }
@@ -101,9 +101,17 @@ jobs:
               Write-Host 'Windows SDK cdb not installed; stack evidence unavailable'
               return
             }
-            foreach ($id in ($ids | Sort-Object -Unique)) {
-              $target = Get-Process -Id $id -ErrorAction SilentlyContinue
-              if ($null -eq $target -or $target.ProcessName -ne 'mbedtls_concurrent_large_response_test') { continue }
+            # The same suspended-thread symptom also occurred in transport_h2_test.
+            # Select every surviving test executable in the isolated process tree,
+            # not a single fixture name. Do not attach to compiler/harness parents.
+            $targets = @($ids | Sort-Object -Unique | ForEach-Object {
+              Get-Process -Id $_ -ErrorAction SilentlyContinue
+            } | Where-Object { $_.ProcessName -match '_test$' })
+            Write-Host "Live test debugger targets: $($targets.Count)"
+            if ($targets.Count -eq 0) { Write-Host 'No surviving test executable for stack capture' }
+            foreach ($target in $targets) {
+              $id = $target.Id
+              Write-Host "Capturing stacks for $($target.ProcessName) PID $id"
               $stackOut = Join-Path $out "$tag.$id.stack.stdout.txt"
               $stackErr = Join-Path $out "$tag.$id.stack.stderr.txt"
               try {
@@ -196,7 +204,9 @@ jobs:
             if (Test-Path 'thirdparty/tcc/lib/libgc.a') {
               Get-FileHash 'thirdparty/tcc/lib/libgc.a' -Algorithm SHA256
             }
-            $rounds = if ($collector -eq 'default') { 1..2 } else { @(1) }
+            # Compare both rounds in every collector mode: the second default
+            # round reproduced the stall after a successful first round.
+            $rounds = 1..2
             foreach ($round in $rounds) {
               $tag = "tcc-net-harness-$collector-$round"
               $stdout = Join-Path $out "$tag.stdout.txt"
