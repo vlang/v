@@ -36,8 +36,10 @@ fn test_delegated_compilers_share_the_primary_isolated_cache() {
 fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	primary := os.real_path(@VEXE)
 	vroot := os.dir(primary)
-	root := os.join_path(os.vtmp_dir(), 'v3_ownership_dispatch_${os.getpid()}')
-	name := 'vup_ownership_${os.getpid()}'
+	// The isolated cache adds two directory hashes and temporary object names.
+	// Use the system temp folder to keep those paths outside the nested test session.
+	root := os.join_path(os.temp_dir(), 'v3own_${os.getpid()}')
+	name := 'vup_own_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
@@ -57,7 +59,7 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 		os.rmdir_all(root) or {}
 	}
 	os.unsetenv('V3CACHE')
-	os.setenv('VTMP', os.join_path(root, 'cache'), true)
+	os.setenv('VTMP', root, true)
 	os.setenv('V3_TEST_ISOLATE_CACHE', '1', true)
 	os.setenv('VEXE', primary, true)
 	// A fresh primary invocation must replace an unrelated parent's identity,
