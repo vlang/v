@@ -1,4 +1,6 @@
-Installs, updates, and executes the V language server program
+Installs, updates, and runs the V language server (VLS).
+
+https://github.com/vlang/vls
 
 Usage:
   v ls [options] [ARGS]

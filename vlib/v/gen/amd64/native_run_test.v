@@ -1,6 +1,7 @@
 module amd64
 
 import os
+import v.util.vtest.native_fixture
 
 const amd64_test_compiler = os.join_path(os.vtmp_dir(), 'amd64_run_compiler_${os.getpid()}')
 
@@ -8,19 +9,12 @@ fn testsuite_end() {
 	os.rm(amd64_test_compiler) or {}
 }
 
-fn amd64_test_compiler_path() string {
-	if !os.exists(amd64_test_compiler) {
-		result := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-d', 'skip_fastc',
-			'-compile-backend', 'amd64', '-o', amd64_test_compiler,
-			os.join_path(@VEXEROOT, 'cmd', 'v')])
-		assert result.exit_code == 0, result.output
-	}
-	return amd64_test_compiler
+fn exec_native(args []string) os.Result {
+	return native_fixture.run('amd64', @VEXE, amd64_test_compiler, args)
 }
 
 fn test_amd64_backend_compiles_and_runs_a_program() {
 	$if linux && amd64 {
-		compiler := amd64_test_compiler_path()
 		root := os.join_path(os.vtmp_dir(), 'amd64_native_${os.getpid()}')
 		os.mkdir_all(root)!
 		source := os.join_path(root, 'main.v')
@@ -29,8 +23,8 @@ fn test_amd64_backend_compiles_and_runs_a_program() {
 			os.rmdir_all(root) or {}
 		}
 		os.write_file(source, "fn main() {\n\tprintln('amd64 backend works')\n}\n")!
-		compiled := os.exec([compiler, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64', '-o',
-			output, source])
+		compiled := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64',
+			'-o', output, source])
 		assert compiled.exit_code == 0, compiled.output
 		ran := os.exec([output])
 		assert ran.exit_code == 0, ran.output
@@ -42,7 +36,6 @@ fn test_amd64_backend_compiles_and_runs_a_program() {
 // a relocatable object. The old x64 CLI spelling remains an alias.
 fn test_amd64_hello_world_is_linux_elf() {
 	$if linux && amd64 {
-		compiler := amd64_test_compiler_path()
 		root := os.join_path(os.vtmp_dir(), 'amd64_elf_${os.getpid()}')
 		os.mkdir_all(root)!
 		defer {
@@ -53,7 +46,7 @@ fn test_amd64_hello_world_is_linux_elf() {
 		object := os.join_path(root, 'hello.o')
 		os.write_file(source, "fn main() {\n\tprintln('Hello, world!')\n}\n")!
 
-		built := os.exec([compiler, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64', '-o',
+		built := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64', '-o',
 			executable, source])
 		assert built.exit_code == 0, built.output
 		bytes := os.read_bytes(executable)!
@@ -68,7 +61,7 @@ fn test_amd64_hello_world_is_linux_elf() {
 		assert result.exit_code == 0, result.output
 		assert result.output == 'Hello, world!\n', result.output
 
-		built_object := os.exec([compiler, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64',
+		built_object := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64',
 			'-o', object, source])
 		assert built_object.exit_code == 0, built_object.output
 		object_bytes := os.read_bytes(object)!
@@ -86,7 +79,7 @@ fn test_amd64_hello_world_is_linux_elf() {
 		assert object_run.exit_code == 0, object_run.output
 		assert object_run.output == 'Hello, world!\n', object_run.output
 
-		compat := os.exec([compiler, '-no-retry-compilation', '-gc', 'none', '-b', 'x64', '-o',
+		compat := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'x64', '-o',
 			executable, source])
 		assert compat.exit_code == 0, compat.output
 		compat_run := os.exec([executable])
@@ -97,7 +90,6 @@ fn test_amd64_hello_world_is_linux_elf() {
 
 fn test_amd64_inline_assembly_accepts_canonical_and_legacy_backend_names() {
 	$if linux && amd64 {
-		compiler := amd64_test_compiler_path()
 		root := os.join_path(os.vtmp_dir(), 'amd64_asm_alias_${os.getpid()}')
 		os.mkdir_all(root)!
 		defer { os.rmdir_all(root) or {} }
@@ -117,7 +109,7 @@ fn test_amd64_inline_assembly_accepts_canonical_and_legacy_backend_names() {
 }
 ')!
 		for backend in ['amd64', 'x64'] {
-			compiled := os.exec([compiler, '-no-retry-compilation', '-gc', 'none', '-b', backend,
+			compiled := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', backend,
 				'-o', output, source])
 			assert compiled.exit_code == 0, compiled.output
 			result := os.exec([output])

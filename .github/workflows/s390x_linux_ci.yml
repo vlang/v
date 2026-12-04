@@ -45,7 +45,8 @@ jobs:
             make --version
             gcc --version
             ls -la
-            make
+            # The compiler that the snapshot builds; `generate` builds the optimized one with it.
+            make BOOTSTRAP_STAGES=2
             file ./v
             ls -la ./v
             V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh
@@ -78,6 +79,9 @@ jobs:
             git config --global --add safe.directory "$(pwd -P)"
             # Installing runs the compiler on s390x first (`v -version`).
             V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=install sh .github/workflows/prepare_v.sh
+            # A batch of vlib/os tests stopped once under QEMU, and the job waited for it until
+            # its timeout. The slowest batch takes about 13 minutes.
+            export VTEST_RUN_TIMEOUT=1800
             # V3 is the default compiler on Linux. Keep bootstrap fallback-compatible,
             # then make ordinary test compilation fail instead of silently retrying V1.
             ./v test vlib/builtin vlib/os vlib/encoding/binary

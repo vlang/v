@@ -160,3 +160,15 @@ fn test_windows_error_macros_match_sdk() {
 	result := os.exec([cc, '-std=gnu11', '-fsyntax-only', source])
 	assert result.exit_code == 0, result.output
 }
+
+fn test_windows_spawn_wrapper_reserves_stack_before_the_user_call() {
+	mut g := FlatGen.new()
+	g.set_target(pref.target_from('windows', 'amd64') or { panic(err) })
+	g.has_builtins = true
+	body := g.spawn_wrapper_body('recurse()', 'void', '')
+	assert body.starts_with('v_windows_set_stack_guarantee(); recurse();'), body
+	g.compile_defines << 'no_backtrace'
+	assert g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
+	g.compile_defines << 'no_segfault_handler'
+	assert !g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
+}

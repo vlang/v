@@ -32,7 +32,7 @@ pub fn new_sink[T](token T) Sink[T] {
  return Sink[T]{stats_: Stats{value: 42, bytes: [u8(2), 3]}, token: token}
 }
 
-pub fn (sink &^a Sink[T]) stats[^a]() &^a Stats {
+pub fn (sink &\'a Sink[T]) stats[\'a]() &\'a Stats {
  return &sink.stats_
 }
 ') or { panic(err) }

@@ -672,6 +672,33 @@ pub fn (mut ts TestSession) exec(args []string, mtc MessageThreadContext) os.Res
 	return os.exec(args)
 }
 
+// test_run_timeout is how long one run of a test program may take: `VTEST_RUN_TIMEOUT` seconds.
+// Without it, or with 0, the runner waits for as long as it takes.
+fn test_run_timeout() time.Duration {
+	seconds := os.getenv('VTEST_RUN_TIMEOUT').int()
+	return if seconds > 0 { seconds * time.second } else { time.Duration(0) }
+}
+
+// test_timed_out reports whether a run of a test program that took `duration` was over the
+// limit of test_run_timeout.
+fn test_timed_out(duration time.Duration) bool {
+	limit := test_run_timeout()
+	return limit > 0 && duration >= limit
+}
+
+// exec_test runs a compiled test program. One that is over the limit of test_run_timeout is
+// killed, with the programs it started, and fails.
+fn (mut ts TestSession) exec_test(args []string, mtc MessageThreadContext) os.Result {
+	limit := test_run_timeout()
+	if limit <= 0 || args.len == 0 {
+		return ts.exec(args, mtc)
+	}
+	if show_cmd {
+		ts.append_message(.info, '> execute cmd: ${args.join(' ')}', mtc)
+	}
+	return cmdexec.run_with_timeout(args[0], args[1..], limit.milliseconds())
+}
+
 fn (mut ts TestSession) exec_compiler(args []string, mtc MessageThreadContext) os.Result {
 	// Stats also launches the test program; preserve its environment.
 	if !ts.will_compile || ts.show_stats || ts.compiler_jobs < 1
@@ -867,12 +894,23 @@ pub fn (mut ts TestSession) test() {
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
 	// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
 	ts.setup_build_environment(remaining_files)
+	if list := os.getenv_opt(test_list_units_env) {
+		ts.write_units(list, remaining_files) or {
+			eprintln('cannot write the test units to `${list}`: ${err}')
+			exit(1)
+		}
+		os.rmdir_all(ts.vtmp_dir) or {}
+		exit(0)
+	}
 	ts.prepare_shared_v3(remaining_files)
 	// The pool works on units: a single file, or a batch of the tests of one module.
-	units := ts.test_units(remaining_files)
+	mut units := ts.test_units(remaining_files)
 	mut njobs := test_runner_jobs(ts.will_compile)
 	if units.len < njobs {
 		njobs = units.len
+	}
+	if njobs > 1 {
+		units = test_units_longest_first(units)
 	}
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())
@@ -1219,7 +1257,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 		mut failure_output := strings.new_builder(1024)
 		ts.append_message(.cmd_begin, run_cmd, mtc)
 		d_cmd := time.new_stopwatch()
-		mut r := ts.exec(os.split_args(run_cmd) or { panic(err) }, mtc)
+		mut r := ts.exec_test(os.split_args(run_cmd) or { panic(err) }, mtc)
 		cmd_duration = d_cmd.elapsed()
 		ts.append_message_with_duration(.cmd_end, r.output, cmd_duration, mtc)
 		if ts.show_asserts && r.exit_code == 0 {
@@ -1241,7 +1279,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 				os.setenv('VTEST_RETRY', '${retry}', true)
 				ts.append_message(.cmd_begin, run_cmd, mtc)
 				d_cmd_2 := time.new_stopwatch()
-				r = ts.exec(os.split_args(run_cmd) or { panic(err) }, mtc)
+				r = ts.exec_test(os.split_args(run_cmd) or { panic(err) }, mtc)
 				cmd_duration = d_cmd_2.elapsed()
 				ts.append_message_with_duration(.cmd_end, r.output, cmd_duration, mtc)
 

@@ -129,15 +129,17 @@ fn v3_native_interface_diagnostic_flags(flags []string) []string {
 }
 
 fn v3_native_interface_closure(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs) V3NativeInputClosure {
-	return v3_native_interface_closure_cached(a, prefs, user_flags, compiler, native_inputs, '')
+	mut stats := CObjectCacheStats{}
+	return v3_native_interface_closure_cached(a, prefs, user_flags, compiler, native_inputs, '', mut
+		stats)
 }
 
 // v3_native_interface_closure_cached is v3_native_interface_closure that takes the
 // digests of the pinned interfaces from `digest_cache_dir` while they are unchanged.
-fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs, digest_cache_dir string) V3NativeInputClosure {
+fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs, digest_cache_dir string, mut stats CObjectCacheStats) V3NativeInputClosure {
 	mut result := v3_native_input_closure(native_inputs)
 	if result.unassignable == '' { return result }
-	tinycc := pref.ccompiler_is_tinycc(compiler)
+	tinycc := c_object_compiler_is_tinycc(compiler, mut stats)
 	if tinycc && !v3_pinned_web_native_interfaces_digests_cached(prefs.vroot, mut result.digests,
 		digest_cache_dir) {
 		return result
@@ -197,19 +199,24 @@ fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, 
 		args << v3_tcc_object_compile_flags(prefs.vroot, compiler, bundled_tcc,
 			os.is_file(bundled_tcc), prefs.normalized_target_os(), sdk_root)
 	}
-	// -M does not expand macros in ordinary code. Let the selected C
-	// preprocessor validate them too, discarding its output without inspecting it.
-	if !tinycc {
+	deps := if tinycc {
+		// Suppress warnings only for the dependency manifest, whose parser expects
+		// compiler-produced dependency data without interleaved diagnostics.
+		c_object_dependencies(compiler, [...args, '-x', 'c', '-w'], path)
+	} else {
+		// -M does not expand macros in ordinary code. Let the selected C
+		// preprocessor validate them too, discarding its output without inspecting it.
 		// -w also suppresses -Werror=date-time, including in forced headers
 		// processed before the poison pragma in the probe itself.
+		depfile := path + '.d'
+		defer { os.rm(depfile) or {} }
 		mut check_args := v3_native_interface_diagnostic_flags(args)
-		check_args << ['-x', 'c', '-Werror=date-time', '-E', '-o', os.path_devnull, path]
+		check_args << ['-x', 'c', '-Werror=date-time', '-E', '-MD', '-MF', depfile, '-MT', 'v3cache',
+			'-o', os.path_devnull, path]
 		checked := cmdexec.run(compiler, check_args)
 		if checked.exit_code != 0 { return result }
+		c_object_dependencies_from_output(os.read_file(depfile) or { '' }, path)
 	}
-	// Suppress warnings only for the dependency manifest, whose parser expects
-	// compiler-produced dependency data without interleaved diagnostics.
-	deps := c_object_dependencies(compiler, [...args, '-x', 'c', '-w'], path)
 	if deps.used_fallback { return result }
 	// A fresh compiler manifest captures nested includes and current search-path
 	// choices. Every cached unit sees these interfaces, so all depend on it.

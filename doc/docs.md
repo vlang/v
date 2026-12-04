@@ -5278,6 +5278,11 @@ println(sum)
 The built-in method `type_name` returns the name of the currently held
 type.
 
+You can construct a sum directly from a function when exactly one of its function alias
+variants has the same signature. If multiple aliases share the signature, cast the
+function to the intended alias first. After narrowing the sum to a function variant,
+include `mut` when passing an argument to a mutable parameter.
+
 Copying a sum type copies its held value. Reference variants still refer to the same object.
 
 For example, after `b := a`, changing a scalar field of a value variant in `a` leaves `b`
@@ -6870,7 +6875,8 @@ which is handy when developing new functionality, to keep your invariants in che
 Failure reports keep type names and string literals as written in the assertion.
 
 > [!NOTE]
-> All `assert` statements are *removed*, when you compile your program with the `-prod` flag.
+> All `assert` statements are *removed*, when you compile your program with the `-prod` flag,
+> except for those in `_test.v` files: `v -prod test` checks them too.
 
 ### Asserts with an extra message
 

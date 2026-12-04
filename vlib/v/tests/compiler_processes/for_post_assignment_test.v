@@ -240,29 +240,38 @@ fn check_defer_before_post() {
 	assert seen == [0, 10, 20, 1, 11, 21]
 }
 
-fn main() {
+pub fn exercise() {
 	check_field_continue_and_break()
 	check_normal_fallthrough()
 	check_indexed_posts()
 	check_string_compound_post()
 	check_nested_and_labelled_control()
 	check_defer_before_post()
-	println('for post assignments ok')
 }
 "
-	for translated in [false, true] {
-		attribute := if translated { '@[translated]\n' } else { '' }
-		source := os.join_path(root, 'main.v')
-		os.write_file(source, '${attribute}module main\n${program}')!
-		for autofree in [false, true] {
-			mut args := [@VEXE, '-gc', 'none']
-			if autofree {
-				args << '-autofree'
-			}
-			args << ['run', source]
-			result := os.exec(args)
-			assert result.exit_code == 0, 'translated=${translated}, autofree=${autofree}: ${result.output}'
-			assert result.output == 'for post assignments ok\n', result.output
+	// Build both source modes together while keeping translation scoped to one module.
+	mut imports := []string{}
+	mut calls := []string{}
+	for variant in ['plain', 'translated'] {
+		attribute := if variant == 'translated' { '@[translated]\n' } else { '' }
+		name := 'post_${variant}'
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, '${name}.v'), '${attribute}module ${name}\n${program}')!
+		imports << 'import ${name}'
+		calls << '\t${name}.exercise()'
+		calls << '\tprintln("${variant} for post assignments ok")'
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'module main\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+	for autofree in [false, true] {
+		mut args := [@VEXE, '-gc', 'none']
+		if autofree {
+			args << '-autofree'
 		}
+		args << ['run', source]
+		result := os.exec(args)
+		assert result.exit_code == 0, 'autofree=${autofree}: ${result.output}'
+		assert result.output == 'plain for post assignments ok\ntranslated for post assignments ok\n', 'autofree=${autofree}: ${result.output}'
 	}
 }

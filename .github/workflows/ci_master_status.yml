@@ -1,0 +1,57 @@
+name: Master CI status
+
+on:
+  push:
+    branches: [master]
+  workflow_run:
+    workflows: [CI master, CI master portability]
+    branches: [master]
+    types: [in_progress, completed]
+
+permissions:
+  actions: read
+  statuses: write
+
+jobs:
+  report:
+    name: Report master CI status
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.action == 'completed' || github.event.workflow_run.run_attempt > 1))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    concurrency:
+      group: ci-master-status-${{ github.event.workflow_run.head_sha || github.sha }}
+      queue: max
+    steps:
+      - name: Publish the combined status of both master CI lanes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          # Re-read both lanes so delayed notifications cannot overwrite newer results.
+          # Include the completion event in case its result has not reached the runs API yet.
+          state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=master&event=push&head_sha=$COMMIT_SHA&per_page=100" |
+            jq -r --slurpfile event "$GITHUB_EVENT_PATH" '
+              [.workflow_runs[], $event[0].workflow_run]
+              | map(select(.path == ".github/workflows/ci_master.yml" or
+                           .path == ".github/workflows/ci_master_portability.yml"))
+              | group_by(.path)
+              | map(max_by([.run_number, .run_attempt, (.status == "completed")]))
+              | if length < 2 or any(.status != "completed") then "pending"
+                elif all(.conclusion == "success") then "success"
+                else "failure"
+                end')
+          case "$state" in
+            pending) description="Linux and portability CI queued or running" ;;
+            success) description="Linux and portability CI passed" ;;
+            failure) description="Linux or portability CI failed or was cancelled" ;;
+          esac
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$COMMIT_SHA" \
+            --raw-field context='Master CI suites' \
+            --raw-field state="$state" \
+            --raw-field description="$description" \
+            --raw-field target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$COMMIT_SHA/checks"

@@ -2405,6 +2405,9 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				}
 			}
 			if node.kind == .call {
+				if owner_id := tc.returned_reference_drop_owner_arg(id, node) {
+					return tc.returned_receiver_local_storage(owner_id, ancestors, true, local_sources)
+				}
 				return none
 			}
 		}
@@ -2541,6 +2544,65 @@ fn (mut tc TypeChecker) returned_receiver_call_source_borrows_storage(id flat.No
 		}
 	}
 	return true
+}
+
+// A reference returned by a call borrows the receiver, or the only reference parameter of a
+// function. When that argument's type has a `drop()`, it can release what the reference points
+// to, even through pointer fields (`arc.Arc.get`), so the reference cannot outlive the argument.
+// Lifetime annotations are erased before checking; this is the elision rule they would spell.
+// A `drop()` of a field or element releases only what that value reaches: see
+// ownership_drop_can_release.
+fn (mut tc TypeChecker) returned_reference_drop_owner_arg(id flat.NodeId, node flat.Node) ?flat.NodeId {
+	$if ownership ? {
+		mut result_type := unalias_type(tc.resolve_type(id))
+		for result_type is OptionType || result_type is ResultType {
+			result_type = if result_type is OptionType {
+				unalias_type(result_type.base_type)
+			} else {
+				unalias_type((result_type as ResultType).base_type)
+			}
+		}
+		if result_type !is Pointer {
+			return none
+		}
+		info := tc.resolve_call_info(id, node) or { return none }
+		mut owner_idx := -1
+		if info.has_receiver {
+			if info.params.len == 0 || !tc.returned_reference_param_borrows(info, 0) {
+				return none
+			}
+			owner_idx = 0
+		} else {
+			for i in 0 .. info.params.len {
+				if tc.returned_reference_param_borrows(info, i) {
+					if owner_idx >= 0 {
+						return none
+					}
+					owner_idx = i
+				}
+			}
+			if owner_idx < 0 {
+				return none
+			}
+		}
+		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, owner_idx) or {
+			return none
+		}
+		owner_type := unwrap_all_pointers(tc.resolve_type(arg_id))
+		if !tc.ownership_drop_can_release(owner_type, (result_type as Pointer).base_type) {
+			return none
+		}
+		return arg_id
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) returned_reference_param_borrows(info CallInfo, idx int) bool {
+	$if ownership ? {
+		return unalias_type(info.params[idx]) is Pointer
+			|| tc.ownership_call_param_is_mut(info.name, idx)
+	}
+	return false
 }
 
 // Returned wrappers and aggregates can contain the same borrowed pointers as a direct return.
@@ -5398,9 +5460,6 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			if arg_is_void || arg_is_send || has_wrapped_receiver || invalid_pointer_infix
 				|| invalid_index_call || invalid_interface_selector || invalid_struct_selector
 				|| invalid_unknown_method || invalid_import_function {
-				if arg_is_void && tc.unresolved_local_method_call(arg_id) {
-					return
-				}
 				tc.check_node(arg_id)
 				if tc.resolution_type_mode {
 					return
@@ -5915,29 +5974,6 @@ fn (mut tc TypeChecker) check_os_file_raw_io_call(id flat.NodeId, node flat.Node
 	if reason := tc.os_raw_io_unsupported_type(raw_type, '', mut checked) {
 		tc.record_error_at(.call_arg_mismatch, '`os.File.${method}` only supports plain data types; `${raw_type.name()}` ${reason}', diagnostic_id, diagnostic_pos)
 	}
-}
-
-fn (tc &TypeChecker) unresolved_local_method_call(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	call := tc.a.node(id)
-	if call.kind != .call || call.children_count == 0 {
-		return false
-	}
-	callee := tc.a.child_node(call, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return false
-	}
-	receiver := tc.a.child_node(callee, 0)
-	if receiver.kind != .ident || receiver.value.len == 0 || receiver.value[0] < `a`
-		|| receiver.value[0] > `z` {
-		return false
-	}
-	if _ := tc.non_file_scope_type(receiver.value) {
-		return false
-	}
-	return true
 }
 
 fn (tc &TypeChecker) magic_call_diagnostic_pos(node flat.Node) token.Pos {
@@ -11097,7 +11133,7 @@ fn (tc &TypeChecker) lookup_c_struct_receiver_method_for_type(receiver Type, met
 	mut visible := []string{}
 	mut private_names := []string{}
 	for key in keys {
-		name := tc.receiver_method_suffix_index[key] or { continue }
+		name := tc.receiver_method_suffix(key) or { continue }
 		mut candidates := []string{}
 		if name == receiver_method_suffix_ambiguous {
 			for candidate, _ in tc.fn_ret_types {
@@ -12136,21 +12172,23 @@ fn (tc &TypeChecker) alias_return_type_from_text(fn_name string) ?Type {
 		&& scope_unqualified_type_name(clean_id) !in tc.alias_short_names {
 		return none
 	}
-	if tc.type_aliases.contains(clean_id) {
+	mod := tc.fn_type_modules[fn_name] or { '' }
+	if mod.len == 0 || mod in ['main', 'builtin'] || flat.source_type_shape(clean_id).has(.dotted) {
+		if tc.type_aliases.contains(clean_id) {
+			return tc.parse_canonical_type(clean_id)
+		}
+		return none
+	}
+	// A bare spelling in a module's function names that module's type first: the
+	// program's `type Parser = int` is not the `Parser` struct of `toml.parser`.
+	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
+	if tc.type_aliases.contains(qname_id) {
+		return tc.parse_canonical_type(qname_id)
+	}
+	if tc.type_aliases.contains(clean_id) && !tc.type_symbol_known(qname_id) {
 		return tc.parse_canonical_type(clean_id)
 	}
-	if flat.source_type_shape(clean_id).has(.dotted) {
-		return none
-	}
-	mod := tc.fn_type_modules[fn_name] or { '' }
-	if mod.len == 0 || mod in ['main', 'builtin'] {
-		return none
-	}
-	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
-	if !tc.type_aliases.contains(qname_id) {
-		return none
-	}
-	return tc.parse_canonical_type(qname_id)
+	return none
 }
 
 fn array_type_from_receiver(t Type) ?Array {
@@ -16794,6 +16832,17 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 	channel_method := channel_builtin_call_method(info.name)
 	mut expanded_arg_offset := 0
 	mut pointer_slot_call_args := []flat.NodeId{}
+	// The narrowed signature is authoritative for calls through smartcasts.
+	smartcast_fn := if info.name.len == 0 {
+		callee_id := tc.unwrap_paren_expr_id(tc.a.child(&node, 0))
+		if narrowed := tc.smartcast_type(callee_id) {
+			fn_type_from_type(narrowed)
+		} else {
+			none
+		}
+	} else {
+		none
+	}
 	// The declaration and generic source of the call, resolved once for all of
 	// its arguments.
 	mut param_hint := CallParamHint{}
@@ -17235,16 +17284,20 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			continue
 		}
-		param_is_mut := (channel_method == .try_pop
-			&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
-			|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
-			|| (info.name.len == 0
-				&& (tc.call_literal_param_is_mut(node, param_idx)
-					|| tc.call_field_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
-					|| tc.call_fn_typed_param_is_mut(node, param_idx)
-					|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		param_is_mut := if narrowed := smartcast_fn {
+			fn_param_is_mut(narrowed, param_idx)
+		} else {
+			(channel_method == .try_pop
+				&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
+				|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
+				|| (info.name.len == 0
+					&& (tc.call_literal_param_is_mut(node, param_idx)
+						|| tc.call_field_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
+						|| tc.call_fn_typed_param_is_mut(node, param_idx)
+						|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		}
 		if param_is_mut && mut_arg_node.is_mut {
 			tc.check_locked_shared_base_lvalue_mutation(arg_id)
 		}
