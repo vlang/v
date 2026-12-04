@@ -450,38 +450,6 @@ fn main() {
 	}
 }
 
-fn test_cached_module_keeps_c_macro_constants_in_the_header() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_c_macro')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	// stdatomic declares C.memory_order_* constants supplied by its headers.
-	program := 'import sync.stdatomic
-fn main() {
-	mut value := u64(40)
-	assert stdatomic.add_u64(&value, 2) == 42
-	println(stdatomic.load_u64(&value))
-}
-'
-	os.write_file(main_file, program)!
-	cold := build(root, ['-cc', 'cc'], main_file, 'cold')
-	assert cold.contains('Caching module sync.stdatomic...'), cold
-	assert run_built(root, 'cold') == '42'
-	os.write_file(main_file, program + '\nfn added() {}\n')!
-	warm := build(root, ['-cc', 'cc'], main_file, 'warm')
-	assert_reused_modules(warm)
-	assert run_built(root, 'warm') == '42'
-}
-
 fn test_cached_builtin_declares_string_comparison_before_fixed_array_map_helpers() {
 	$if windows {
 		return
@@ -496,37 +464,44 @@ fn test_cached_builtin_declares_string_comparison_before_fixed_array_map_helpers
 		os.rmdir_all(root) or {}
 	}
 	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, 'fn main() {
-	mut counts := map[string]int{}
+	// stdatomic declares C.memory_order_* constants supplied by its headers.
+	program_start := 'import sync.stdatomic
+
+fn main() {
+	mut value := u64(40)
+	assert stdatomic.add_u64(&value, 2) == 42
+	println(stdatomic.load_u64(&value))
+'
+	flags := ['-cc', 'cc']
+	os.write_file(main_file, program_start + '	mut counts := map[string]int{}
 	counts["key"] = 1
 	println(counts["key"])
 }
 ') or { panic(err) }
-	cold := build(root, ['-cc', 'cc'], main_file, 'first')
+	cold := build(root, flags, main_file, 'first')
 	assert parsed_source_files(cold) > 1, cold
-	assert run_built(root, 'first') == '1'
-	os.write_file(main_file, 'fn main() {
-	mut counts := map[[2]string]int{}
+	assert cold.contains('Caching module sync.stdatomic...'), cold
+	assert run_built(root, 'first') == '42\n1'
+	os.write_file(main_file, program_start + '	mut counts := map[[2]string]int{}
 	key := ["first", "second"]!
 	counts[key] = 2
 	assert counts[["first", "second"]!] == 2
 	println(counts[key])
 }
 ') or { panic(err) }
-	warm := build(root, ['-cc', 'cc'], main_file, 'second')
+	warm := build(root, flags, main_file, 'second')
 	assert_reused_modules(warm)
-	assert run_built(root, 'second') == '2'
-	os.write_file(main_file, 'fn main() {
-	mut counts := map[[2]string]int{}
+	assert run_built(root, 'second') == '42\n2'
+	os.write_file(main_file, program_start + '	mut counts := map[[2]string]int{}
 	key := ["another", "key"]!
 	counts[key] = 3
 	assert counts[["another", "key"]!] == 3
 	println(counts[key])
 }
 ') or { panic(err) }
-	repeated := build(root, ['-cc', 'cc'], main_file, 'third')
+	repeated := build(root, flags, main_file, 'third')
 	assert_reused_modules(repeated)
-	assert run_built(root, 'third') == '3'
+	assert run_built(root, 'third') == '42\n3'
 }
 
 fn test_incremental_program_reuses_shared_literals_and_keeps_new_literals() {
