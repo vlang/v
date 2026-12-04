@@ -3,7 +3,7 @@ import v.cmdexec
 
 const vexe = @VEXE
 
-fn test_skip_unused_prunes_generic_instantiations() {
+fn test_skip_unused_prunes_generic_instantiations_and_imported_function_values() {
 	root := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_instantiations_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'route'))!
 	defer {
@@ -25,42 +25,19 @@ fn not_used_fn() map[u8]int {
 }
 
 fn main() {
-	route.used()
+	println(route.used())
 	x := new[u32]()
-	dump(x)
+	assert x.len == 0
 }
 ')!
-	os.write_file(os.join_path(root, 'route', 'route.v'), 'module route
+	decoder := os.join_path(root, 'route', 'decoder.v')
+	os.write_file(decoder, 'module route
 import json2
 struct Unused { value int }
-pub fn used() {}
 pub fn decode_unused(raw string) {
 	_ := json2.decode[Unused](raw) or { return }
 }
 ')!
-	for flags in [[]string{}, ['-no-parallel']] {
-		mut args := ['-w']
-		args << flags
-		args << ['-o', '-', source]
-		result := os.exec([vexe, ...args])
-		assert result.exit_code == 0, result.output
-		// Match the specialization suffix so backend-specific prefixes can vary.
-		assert result.output.contains('new_T_u32('), result.output
-		assert !result.output.contains('new_T_int('), result.output
-		assert result.output.contains('route__used('), result.output
-		assert !result.output.contains('route__decode_unused('), result.output
-		assert !result.output.contains('json2__decode_T_route__Unused('), result.output
-	}
-}
-
-fn test_skip_unused_prunes_imported_generic_function_values() {
-	root := os.join_path(os.vtmp_dir(), 'v_unused_imported_generic_values_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'route'))!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main\nimport route\nfn main() { println(route.used()) }\n')!
 	os.write_file(os.join_path(root, 'route', 'route.v'), 'module route
 fn identity[T](value T) T { return value }
 pub fn used() u32 {
@@ -73,17 +50,31 @@ pub fn unused() string {
 }
 ')!
 	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
-	run := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary, 'run', source],
+	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary, source],
 		os.getwd(), {
 			'VTMP': root
 		})
+	assert build.exit_code == 0, build.output
+	run := os.exec([binary])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output
-	generated := read_retained_c(root)!
-	assert generated.contains('route__identity_T_u32(')
-	assert !generated.contains('route__unused(')
-	assert !generated.contains('route__identity_T_string(')
+	compiled := read_retained_c(root)!
+	serial := os.exec([vexe, '-w', '-no-parallel', '-o', '-', source])
+	assert serial.exit_code == 0, serial.output
+	for generated in [compiled, serial.output] {
+		// Match the specialization suffix so backend-specific prefixes can vary.
+		assert generated.contains('new_T_u32('), generated
+		assert !generated.contains('new_T_int('), generated
+		assert generated.contains('route__used('), generated
+		assert !generated.contains('route__decode_unused('), generated
+		assert !generated.contains('json2__decode_T_route__Unused('), generated
+	}
+	assert compiled.contains('route__identity_T_u32(')
+	assert !compiled.contains('route__unused(')
+	assert !compiled.contains('route__identity_T_string(')
 
+	// The unpruned comparison exercises the imported function values.
+	os.rm(decoder)!
 	unpruned := os.exec([vexe, '-w', '-no-skip-unused', '-o', '-', source])
 	assert unpruned.exit_code == 0, unpruned.output
 	assert unpruned.output.contains('route__identity_T_u32(')
