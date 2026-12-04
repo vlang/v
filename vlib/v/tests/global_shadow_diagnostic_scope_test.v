@@ -8,9 +8,7 @@
 // puts it inside, as `$PWD/.vmodules`. Both are covered here, because plain
 // containment reads the nested one as project code.
 import os
-
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
+import v.cmdexec
 
 const vexe = os.getenv('VEXE')
 
@@ -61,10 +59,13 @@ fn testsuite_end() {
 }
 
 fn compile_project_with_path(project_dir string, modules_dir string, module_path string) os.Result {
-	os.setenv('VMODULES', modules_dir, true)
 	out := os.join_path(tmp_root, 'app.c')
 	path_options := if module_path.len > 0 { ['-path', module_path] } else { []string{} }
-	return os.exec([vexe, '-enable-globals', ...path_options, '-o', out, project_dir])
+	return cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', ...path_options, '-o', out,
+		project_dir], '', {
+		'VCOLORS':  'never'
+		'VMODULES': modules_dir
+	})
 }
 
 fn compile_app_with_path(modules_dir string, module_path string) os.Result {
@@ -205,7 +206,9 @@ fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := os.exec([vexe, '-check', '-enable-globals', app_dir])
+	res := cmdexec.run_in_merged_with_env(vexe, ['-check', '-enable-globals', app_dir], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('variable `counter` shadows a global variable'), res.output
 }
@@ -239,7 +242,10 @@ fn metadata_condition[T](x T) T {
 		}
 		source := generic_shadow_header + declarations + '\nfn main() {\n\t${calls}\n}\n'
 		write_file(os.join_path(app_dir, 'main.v'), source)
-		res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', out, app_dir])
+		res := cmdexec.run_in_merged_with_env(vexe, ['-os', 'cross', '-enable-globals', '-o', out,
+			app_dir], '', {
+			'VCOLORS': 'never'
+		})
 		if selected {
 			assert_generic_shadow_diagnostics(source, res, 2)
 		} else {
@@ -393,36 +399,37 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 	$if windows {
 		return
 	}
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
-	}
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
 	write_file(os.join_path(app_dir, 'helpers', 'helpers.v'), 'module helpers\n\npub fn helper() int {\n\tcounter := 7\n\treturn counter\n}\n')
 	write_file(os.join_path(app_dir, 'main.v'), 'module main\n\nimport helpers\n\nfn main() {\n\tprintln(helpers.helper())\n}\n')
 	cache_dir := os.join_path(tmp_root, 'cache')
+	environment := {
+		'VCOLORS': 'never'
+		'VFLAGS':  ''
+		'V3CACHE': cache_dir
+	}
 	first_output := os.join_path(tmp_root, 'first')
-	first := os.exec(['env', 'V3CACHE=' + '${cache_dir}', vexe, '-prod', '-gc', 'none',
-		'-enable-globals', '-o', first_output, app_dir])
+	first := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
+		first_output, app_dir], '', environment)
 	assert first.exit_code == 0, first.output
 	cache_headers := os.walk_ext(cache_dir, '.vh')
 	assert cache_headers.any(os.file_name(it).starts_with('helpers_')), '${first.output}\ncache headers: ${cache_headers}'
 	write_file(os.join_path(app_dir, 'main.v'), 'module main\n\nimport helpers\n\nfn main() {\n\tprintln(helpers.helper() + 1)\n}\n')
 	warm_output := os.join_path(tmp_root, 'warm')
-	warm := os.exec(['env', 'V3CACHE=' + '${cache_dir}', vexe, '-prod', '-gc', 'none', '-enable-globals',
-		'-o', warm_output, app_dir])
+	warm := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
+		warm_output, app_dir], '', environment)
 	assert warm.exit_code == 0, warm.output
-	warm_run := os.exec([warm_output])
+	warm_run := cmdexec.run_in_merged_with_env(warm_output, [], '', {
+		'VCOLORS': 'never'
+		'VFLAGS':  ''
+	})
 	assert warm_run.exit_code == 0, warm_run.output
 	assert warm_run.output.trim_space() == '8', warm_run.output
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nimport helpers\n\n__global (\n\tcounter int\n)\n\nfn main() {\n\tprintln(helpers.helper())\n}\n')
 	second_output := os.join_path(tmp_root, 'second')
-	second := os.exec(['env', 'V3CACHE=' + '${cache_dir}', vexe, '-prod', '-gc', 'none',
-		'-enable-globals', '-o', second_output, app_dir])
+	second := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals',
+		'-o', second_output, app_dir], '', environment)
 	assert second.exit_code != 0, second.output
 	assert second.output.contains(os.join_path('helpers', 'helpers.v')), second.output
 	assert second.output.contains('variable `counter` shadows a global variable'), second.output
@@ -449,8 +456,10 @@ fn test_dependency_local_named_like_project_module_global_keeps_its_value() {
 	write_file(os.join_path(app_dir, 'state', 'state.v'), '@[has_globals]\nmodule state\n\npub struct Point {\npub:\n\tx u64\n}\n\n__global point Point\n\npub fn x() u64 {\n\treturn point.x\n}\n')
 	write_file(os.join_path(sibling_modules_dir, 'shadowdep', 'shadowdep.v'), "module shadowdep\n\npub fn compute(text string) string {\n\tpoint := text.len - 2\n\treturn text[..point] + '.' + text[point..] + (point + 1).str()\n}\n")
 	write_file(os.join_path(app_dir, 'main.v'), "module main\n\nimport shadowdep\nimport state\n\nfn main() {\n\tprintln(state.x())\n\tprintln(shadowdep.compute('12345'))\n}\n")
-	os.setenv('VMODULES', sibling_modules_dir, true)
-	res := os.exec([vexe, '-enable-globals', 'run', app_dir])
+	res := cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', 'run', app_dir], '', {
+		'VCOLORS':  'never'
+		'VMODULES': sibling_modules_dir
+	})
 	assert res.exit_code == 0, res.output
 	assert res.output.split_into_lines() == ['0', '123.454'], res.output
 }

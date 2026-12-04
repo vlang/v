@@ -1,8 +1,11 @@
 import os
 import v.cmdexec
 
+const project_probe_env = {
+	'VCOLORS': 'never'
+}
+
 fn testsuite_begin() {
-	os.setenv('VCOLORS', 'never', true)
 	// TODO: remove this, when after vc/v.c *also* uses `_cache`, instead of `cache`:
 	old_cache_path := os.join_path(os.vmodules_dir(), 'cache')
 	dump(old_cache_path)
@@ -13,15 +16,6 @@ fn testsuite_begin() {
 
 fn vroot_path(relpath string) string {
 	return os.real_path(os.join_path(@VMODROOT, relpath))
-}
-
-fn vrun_ok_in_dir(workdir string, options string, path string) string {
-	old_wd := os.getwd()
-	os.chdir(workdir) or { panic(err) }
-	defer {
-		os.chdir(old_wd) or { panic(err) }
-	}
-	return vrun_ok(options, path)
 }
 
 fn write_file(path string, content string) {
@@ -48,8 +42,13 @@ fn setup_module_resolution_workdir_fixture() string {
 }
 
 fn vrun_ok(options string, path string) string {
+	return vrun_ok_in_dir('', options, path)
+}
+
+fn vrun_ok_in_dir(workdir string, options string, path string) string {
 	cmd := '${os.quoted_path(@VEXE)} ${options} ${os.quoted_path(path)}'
-	res := os.exec([@VEXE, ...(os.split_args(options) or { panic(err) }), path])
+	args := os.split_args(options) or { panic(err) }
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...args, path], workdir, project_probe_env)
 	if res.exit_code != 0 {
 		eprintln('> failing vrun cmd: ${cmd}')
 		eprintln('> output:\n${res.output}')
@@ -78,12 +77,7 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 		'module application\n\npub struct AuthUseCase {}\n')!
 	os.write_file(os.join_path(root, 'hexagonal', 'main.v'),
 		"module main\n\nimport application\n\nfn main() {\n\t_ := application.AuthUseCase{}\n\tprintln('built')\n}\n")!
-	old_dir := os.getwd()
-	defer {
-		os.chdir(old_dir) or {}
-	}
-	os.chdir(root)!
-	res := os.exec([@VEXE, 'run', 'hexagonal'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['run', 'hexagonal'], root, project_probe_env)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'built'
 }
@@ -103,12 +97,7 @@ fn test_running_module_with_same_module_subdirs_setting_works() {
 		'module foo\n\npub fn answer() int {\n\treturn secret()\n}\n')!
 	os.write_file(os.join_path(root, 'app', 'foo', 'internal', 'nested', 'secret.v'),
 		'module foo\n\nfn secret() int {\n\treturn 42\n}\n')!
-	old_dir := os.getwd()
-	defer {
-		os.chdir(old_dir) or {}
-	}
-	os.chdir(root)!
-	res := os.exec([@VEXE, 'run', 'app/main.v'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['run', 'app/main.v'], root, project_probe_env)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '42'
 }
@@ -163,12 +152,7 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 		'<html><body><p>CI Runs</p></body></html>\n')!
 	os.write_file(os.join_path(root, 'templates', 'settings.html'),
 		'<html><body><p>Settings</p></body></html>\n')!
-	old_dir := os.getwd()
-	defer {
-		os.chdir(old_dir) or {}
-	}
-	os.chdir(root)!
-	res := os.exec([@VEXE, '.'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['.'], root, project_probe_env)
 	assert res.exit_code == 0, res.output
 }
 
@@ -351,7 +335,8 @@ fn test_implicit_err_is_undefined_with_no_builtin() {
 		os.rm(output_path) or {}
 	}
 	res :=
-		os.exec([@VEXE, '-gc', 'none', '-no-builtin', '-o', output_path, source_path])
+		cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-no-builtin', '-o', output_path,
+			source_path], '', project_probe_env)
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('undefined ident: `err`'), res.output
 }
@@ -517,8 +502,10 @@ fn main() {
 	assert (value as payload.Foo).n == 42
 }
 ')
-	mut environment := os.environ()
-	environment['V3CACHE'] = os.join_path(root, '.cache')
+	environment := {
+		'VCOLORS': 'never'
+		'V3CACHE': os.join_path(root, '.cache')
+	}
 	for _ in 0 .. 2 {
 		result := cmdexec.run_in_merged_with_env(@VEXE, ['run', source], root, environment)
 		assert result.exit_code == 0, result.output

@@ -1,6 +1,7 @@
 // A `-syscalls` program links libc, but its os module takes the raw-syscall
 // routes of vlib/builtin/linux_bare. The routes are verified on Linux only.
 import os
+import v.cmdexec
 
 const vexe = @VEXE
 
@@ -47,7 +48,9 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 			compilers << cc
 		}
 	}
-	os.setenv('SYSCALLS_TEST_VALUE', 'ok', true)
+	environment := {
+		'SYSCALLS_TEST_VALUE': 'ok'
+	}
 	for cc in compilers {
 		name := if cc == '' { 'default' } else { cc }
 		exe := os.join_path(root, 'main_${name}')
@@ -58,11 +61,12 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		args << ['-o', exe, source]
 		build := os.exec(args)
 		assert build.exit_code == 0, '${name}: ${build.output}'
-		run := os.exec([exe, root])
+		run := cmdexec.run_in_merged_with_env(exe, [root], '', environment)
 		assert run.exit_code == 0, '${name}: ${run.output}'
 		assert run.output == 'abc\n3\ntrue\nok\n', '${name}: ${run.output}'
 		if cc == '' {
-			stdin_run := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe, '--stdin'])
+			stdin_run := cmdexec.run_in_merged_with_env('sh', ['-c', 'printf "abc\\nde\\nrest" | "$@"',
+				'sh', exe, '--stdin'], '', environment)
 			assert stdin_run.exit_code == 0, stdin_run.output
 			assert stdin_run.output == '97\nbc\nde\n', stdin_run.output
 		}

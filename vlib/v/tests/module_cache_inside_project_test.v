@@ -1,48 +1,9 @@
 import os
+import v.cmdexec
 
 // These fixtures put the V3 module cache inside the project being built, the way
 // VTMP-based tests and a project-local V3CACHE do. A warm cached header must be
 // judged by the module it stands for, never as the project's own code.
-
-struct SavedEnv {
-	name    string
-	value   string
-	present bool
-}
-
-fn save_env(name string) SavedEnv {
-	value := os.getenv_opt(name) or {
-		return SavedEnv{
-			name: name
-		}
-	}
-	return SavedEnv{
-		name:    name
-		value:   value
-		present: true
-	}
-}
-
-fn (s SavedEnv) restore() {
-	if s.present {
-		os.setenv(s.name, s.value, true)
-	} else {
-		os.unsetenv(s.name)
-	}
-}
-
-// pin_module_cache points the module cache at `dir`, whatever the runner exports:
-// V3CACHE would move it elsewhere, and VFLAGS (e.g. `-nocache`) or
-// V3_CACHE_FORCE_SOURCE would keep the cached headers from being written or read,
-// hiding the regressions. It returns the previous values for restore().
-fn pin_module_cache(dir string) []SavedEnv {
-	saved := ['VTMP', 'V3CACHE', 'VFLAGS', 'V3_CACHE_FORCE_SOURCE', 'VMODULES'].map(save_env(it))
-	os.setenv('VTMP', dir, true)
-	os.setenv('V3CACHE', dir, true)
-	os.unsetenv('VFLAGS')
-	os.unsetenv('V3_CACHE_FORCE_SOURCE')
-	return saved
-}
 
 // The module cache is only used with the platform `cc`, not with tcc.
 fn module_cache_is_usable() bool {
@@ -53,17 +14,20 @@ fn module_cache_is_usable() bool {
 	return true
 }
 
-fn build(dir string, name string, cache_only bool) {
-	// The setup builds only need to publish the module headers and objects.
-	command := if cache_only { ['env', 'V3_CACHE_REFRESH=1', @VEXE] } else { [@VEXE] }
+fn build(dir string, name string, cache_only bool, environment map[string]string) {
+	mut child_env := environment.clone()
+	// The setup build only needs to publish the module headers and objects.
+	if cache_only {
+		child_env['V3_CACHE_REFRESH'] = '1'
+	}
 	// All builds need the same flags to share a cache.
-	res := os.exec([...command, '-cc', 'cc', '-enable-globals', '-o', os.join_path(dir, '${name}.exe'),
-		os.join_path(dir, '${name}.v')])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', 'cc', '-enable-globals', '-o',
+		os.join_path(dir, '${name}.exe'), os.join_path(dir, '${name}.v')], '', child_env)
 	assert res.exit_code == 0, res.output
 }
 
-fn run_built(dir string, name string) string {
-	res := os.exec([os.join_path(dir, '${name}.exe')])
+fn run_built(dir string, name string, environment map[string]string) string {
+	res := cmdexec.run_in_merged_with_env(os.join_path(dir, '${name}.exe'), [], '', environment)
 	assert res.exit_code == 0
 	return res.output.trim_space()
 }
@@ -77,13 +41,14 @@ fn test_script_and_dependency_generics_use_a_warm_project_local_cache() {
 	vmodules := os.join_path(root, 'vmodules')
 	os.mkdir_all(app)!
 	os.mkdir_all(os.join_path(vmodules, 'mydep'))!
-	saved := pin_module_cache(app)
-	os.setenv('VMODULES', vmodules, true)
-	defer {
-		for s in saved {
-			s.restore()
-		}
-		os.rmdir_all(root) or {}
+	defer { os.rmdir_all(root) or {} }
+	// Keep the cache in the project, and allow its objects and headers to be reused.
+	environment := {
+		'VTMP':                  app
+		'V3CACHE':               app
+		'VFLAGS':                ''
+		'V3_CACHE_FORCE_SOURCE': ''
+		'VMODULES':              vmodules
 	}
 	os.write_file(os.join_path(vmodules, 'mydep', 'mydep.v'), 'module mydep
 
@@ -95,13 +60,13 @@ pub fn pick[T](items []T) T {
 ')!
 	os.write_file(os.join_path(app, 'v.mod'), "Module {\n\tname: 'app'\n}\n")!
 	os.write_file(os.join_path(app, 'warm.v'), "import mydep\n\nfn main() {\n\tprintln(mydep.pick(['a']))\n}\n")!
-	build(app, 'warm', true)
+	build(app, 'warm', true, environment)
 
 	// A script beside the cache must treat its headers as dependencies.
 	// Use a variable so the script goes through the module cache.
 	os.write_file(os.join_path(app, 'script.v'), "message := 'after warm cache'\nprintln(message)\n")!
-	build(app, 'script', false)
-	assert run_built(app, 'script') == 'after warm cache'
+	build(app, 'script', false, environment)
+	assert run_built(app, 'script', environment) == 'after warm cache'
 
 	if os.walk_ext(app, '.vh').filter(os.file_name(it).starts_with('mydep_')).len == 0 {
 		eprintln('> skipping: this platform did not cache the `mydep` header')
@@ -116,6 +81,6 @@ fn main() {
 	println(mydep.pick([3, 4]) + x)
 }
 ')!
-	build(app, 'main', false)
-	assert run_built(app, 'main') == '10'
+	build(app, 'main', false, environment)
+	assert run_built(app, 'main', environment) == '10'
 }
