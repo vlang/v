@@ -337,18 +337,19 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	// A test file without recover() panics without running its deferred block,
-	// and one that calls it, or uses it as a value, runs it first; the same with
-	// coverage, as `v -no-skip-unused -coverage DIR test` runs them.
-	// Each run has a file of its own, so they all run side by side.
-	mut runs := []thread string{}
-	for name, body in {
+	// Check each case as a single-file test and again with coverage. The value
+	// case also covers the single-file coverage command; the other coverage
+	// cases share the directory run.
+	sources := {
 		'plain':   'fn test_panics() {' + panic_tail
 		'guarded': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn test_panics() {\n\tif arguments().len > 99 {\n\t\tstop()\n\t}' +
 			panic_tail
 		'value':   'fn test_panics() {\n\tf := recover\n\t_ = f' + panic_tail
-	} {
-		for kind in ['plain', 'coverage'] {
+	}
+	mut runs := []thread string{}
+	for name, body in sources {
+		kinds := if name == 'value' { ['plain', 'coverage'] } else { ['plain'] }
+		for kind in kinds {
 			test_file := os.join_path(dir, '${name}_${kind}_test.v')
 			os.write_file(test_file, body) or {
 				runs.wait()
@@ -371,17 +372,17 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	assert failures.len == 0, failures.join('\n')
 	test_dir := os.join_path(dir, 'tests')
 	os.mkdir_all(test_dir)!
-	for name, body in {
-		'plain':   'fn test_panics() {'
-		'guarded': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn test_panics() {\n\tif arguments().len > 99 {\n\t\tstop()\n\t}'
-	} {
-		os.write_file(os.join_path(test_dir, '${name}_test.v'), body +
-			panic_tail.replace('cleanup', '${name} cleanup'))!
+	for name in ['plain', 'guarded'] {
+		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
+		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
 	directory := os.exec([vexe, '-no-skip-unused', '-coverage',
 		os.join_path(dir, 'directory_coverage'), 'test', test_dir])
-	assert directory.exit_code != 0 && directory.output.contains('guarded cleanup')
-		&& !directory.output.contains('plain cleanup'), directory.output
+	assert directory.exit_code == 1, directory.output
+	assert directory.output.contains('V panic: plain boom'), directory.output
+	assert directory.output.contains('V panic: guarded boom'), directory.output
+	assert directory.output.contains('guarded cleanup'), directory.output
+	assert !directory.output.contains('plain cleanup'), directory.output
 }
 
 // check_test_file runs a test file that panics, and returns what did not match.
