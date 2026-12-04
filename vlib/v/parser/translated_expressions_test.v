@@ -1,6 +1,7 @@
 module parser
 
 import os
+import time
 import v.flat
 import v.pref
 
@@ -279,15 +280,64 @@ fn test_translated_sizeof_ignores_unparsed_siblings() {
 	}
 }
 
-fn test_translated_sizeof_later_active_comptime_constants() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_comptime_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, '@[translated]
-module main
-type Item = int
-fn main() {
+const translated_sizeof_batch_root = os.join_path(os.vtmp_dir(),
+	'translated_sizeof_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+const translated_sizeof_feature_modes = [
+	[]string{},
+	['-d', 'feature'],
+	['-no-parallel'],
+	['-no-parallel', '-d', 'feature'],
+]
+
+fn testsuite_end() {
+	os.rmdir_all(translated_sizeof_batch_root) or {}
+}
+
+fn write_translated_sizeof_batch_source(path string) ! {
+	// Keep every probe in one translated input file while giving its declarations unique names.
+	mut source := '@[translated]\nmodule main\nimport os\n' + translated_sizeof_active_source +
+		translated_sizeof_attributes_source + translated_sizeof_metadata_else_source +
+		translated_sizeof_local_source.replace_once('\nfn main() {', '\nfn check_local() {')
+	for index, condition in ['sizeof(int) > 0', 'int is $int'] {
+		source += translated_sizeof_metadata_source(index, condition)
+	}
+	source += 'fn main() {
+	match os.args[1] {
+		"check_active" { check_active() }
+		"check_attributes" { check_attributes() }
+		"check_metadata_0" { check_metadata_0() }
+		"check_metadata_1" { check_metadata_1() }
+		"check_metadata_else" { check_metadata_else() }
+		"check_local" { check_local() }
+		else { panic("unknown translated sizeof case") }
+	}
+}
+'
+	os.write_file(path, source)!
+}
+
+fn run_translated_sizeof_case(name string, flags []string) ! {
+	root := translated_sizeof_batch_root
+	suffix := $if windows { '.exe' } $else { '' }
+	program := os.join_path(root, 'program_${flags.join('_')}${suffix}')
+	if !os.is_file(program) {
+		path := os.join_path(root, 'main.v')
+		if !os.is_file(path) {
+			os.mkdir_all(root)!
+			write_translated_sizeof_batch_source(path)!
+		}
+		pending := os.join_path(root, 'pending' + suffix)
+		build := os.exec([@VEXE, ...flags, '-o', pending, path])
+		assert build.exit_code == 0, build.output
+		os.mv(pending, program)!
+	}
+	result := os.exec([program, name])
+	assert result.exit_code == 0, '${name} ${flags}: ${result.output}'
+}
+
+const translated_sizeof_active_source = 'type Item = int
+fn check_active() {
  assert sizeof(Regs) == sizeof([2]int)
  assert sizeof(NestedRegs) == sizeof([3]int)
  assert sizeof(Item) == sizeof(int)
@@ -307,10 +357,11 @@ $if feature ? {
   const NestedRegs = [4, 5, 6]!
  }
 }
-')!
-	for flags in ['', '-d feature', '-no-parallel', '-no-parallel -d feature'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', main_file])
-		assert result.exit_code == 0, result.output
+'
+
+fn test_translated_sizeof_later_active_comptime_constants() ! {
+	for flags in translated_sizeof_feature_modes {
+		run_translated_sizeof_case('check_active', flags)!
 	}
 }
 
@@ -576,14 +627,7 @@ fn test_translated_postfix_before_complex_dereference_assignments() {
 	}
 }
 
-fn test_translated_sizeof_function_local_types_keep_their_scope() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_local_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]
-module main
-const c_record = [1, 2]!
+const translated_sizeof_local_source = 'const c_record = [1, 2]!
 fn main() {
  assert sizeof(c_record) > 0
  struct c_record { value int }
@@ -599,7 +643,14 @@ fn other() {
  assert sizeof(c_union) == sizeof([2]int)
  assert sizeof(c_record) == sizeof([2]int)
 }
-')!
+'
+
+fn test_translated_sizeof_function_local_types_keep_their_scope() ! {
+	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_local_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, '@[translated]\nmodule main\n' + translated_sizeof_local_source)!
 	mut p := Parser.new(pref.new_preferences())
 	p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -609,8 +660,7 @@ fn other() {
 	assert sizes[2].value_text().contains('c_union@local@')
 	assert sizes[3].children_count == 1
 	assert sizes[5].children_count == 1
-	result := os.exec([@VEXE, 'run', path])
-	assert result.exit_code == 0, result.output
+	run_translated_sizeof_case('check_local', []string{})!
 }
 
 fn test_translated_sizeof_declaration_cache_is_scoped_and_refreshed() {
@@ -646,70 +696,58 @@ fn test_translated_sizeof_declaration_cache_is_scoped_and_refreshed() {
 	}
 }
 
-fn test_translated_sizeof_filters_conditional_declaration_attributes() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_attributes_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]
-module main
-fn main() {
+const translated_sizeof_attributes_source = 'fn check_attributes() {
  $if feature ? {
-  assert sizeof(Item) == sizeof([2]int)
+  assert sizeof(AttributedItem) == sizeof([2]int)
  } $else {
-  assert sizeof(Item) == sizeof(int)
+  assert sizeof(AttributedItem) == sizeof(int)
  }
 }
 @[if feature ?]
-const Item = [1, 2]!
+const AttributedItem = [1, 2]!
 @[if !feature ?]
-type Item = int
-')!
-	for flags in ['', '-d feature', '-no-parallel', '-no-parallel -d feature'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', path])
-		assert result.exit_code == 0, result.output
+type AttributedItem = int
+'
+
+fn test_translated_sizeof_filters_conditional_declaration_attributes() ! {
+	for flags in translated_sizeof_feature_modes {
+		run_translated_sizeof_case('check_attributes', flags)!
 	}
 }
 
-fn test_translated_sizeof_indexes_constants_in_deferred_metadata_branches() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_deferred_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	for condition in ['sizeof(int) > 0', 'int is $int'] {
-		os.write_file(path, '@[translated]
-module main
-fn main() {
- assert sizeof(Regs) == sizeof([2]int)
- assert sizeof(Item) == sizeof(int)
- assert sizeof(lower_item) == sizeof(int)
+fn translated_sizeof_metadata_source(index int, condition string) string {
+	return 'fn check_metadata_${index}() {
+ assert sizeof(MetadataRegs${index}) == sizeof([2]int)
+ assert sizeof(MetadataItem${index}) == sizeof(int)
+ assert sizeof(metadata_item_${index}) == sizeof(int)
 }
 $if ${condition} {
- const Regs = [1, 2]!
- type Item = int
- type lower_item = int
+ const MetadataRegs${index} = [1, 2]!
+ type MetadataItem${index} = int
+ type metadata_item_${index} = int
 } $else {
- const OtherRegs = [1, 2, 3]!
- const Item = [1, 2, 3]!
- const lower_item = [1, 2, 3]!
+ const MetadataOtherRegs${index} = [1, 2, 3]!
+ const MetadataItem${index} = [1, 2, 3]!
+ const metadata_item_${index} = [1, 2, 3]!
 }
-')!
-		for flags in ['', '-no-parallel'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', path])
-			assert result.exit_code == 0, result.output
+'
+}
+
+const translated_sizeof_metadata_else_source = 'fn check_metadata_else() { assert sizeof(MetadataElseRegs) == sizeof([2]int) }
+$if sizeof(int) == 0 {
+ const MetadataElseOtherRegs = [1, 2, 3]!
+} $else {
+ const MetadataElseRegs = [1, 2]!
+}
+'
+
+fn test_translated_sizeof_indexes_constants_in_deferred_metadata_branches() ! {
+	for name in ['check_metadata_0', 'check_metadata_1'] {
+		for flags in [[]string{}, ['-no-parallel']] {
+			run_translated_sizeof_case(name, flags)!
 		}
 	}
-	os.write_file(path, '@[translated]
-module main
-fn main() { assert sizeof(Regs) == sizeof([2]int) }
-$if sizeof(int) == 0 {
- const OtherRegs = [1, 2, 3]!
-} $else {
- const Regs = [1, 2]!
-}
-')!
-	result := os.exec([@VEXE, 'run', path])
-	assert result.exit_code == 0, result.output
+	run_translated_sizeof_case('check_metadata_else', []string{})!
 }
 
 fn test_translated_sizeof_qualified_constants_and_types() {
