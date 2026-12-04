@@ -6,6 +6,13 @@ import v.pref
 import v.scanner
 import v.token
 
+// testsuite_begin clears the outer flags: when this file is run directly, a C compiler chosen in
+// VFLAGS (`-cc gcc`) reaches the nested FastC builds, and FastC accepts only TinyCC and Clang.
+fn testsuite_begin() {
+	os.unsetenv('VFLAGS')
+	os.unsetenv('VOSARGS')
+}
+
 fn fastc_dollar_keyword_parser_at_dollar(source string) Parser {
 	prefs := pref.new_preferences()
 	mut scan := scanner.new_scanner(prefs, .normal)
@@ -610,4 +617,61 @@ fn main() {
 		assert c_source.contains(' z = (((Perm)0));'), c_source
 		assert c_source.contains(' m = (Mode__first);'), c_source
 	}
+}
+
+// A `$new` pointer belongs to the V program, which may free it: it must come from the V-owned heap
+// copy, not from the box arena of the full-program runtime (a program built from a directory, or the
+// compiler itself), which outside Windows, without a GC and without the target's libc headers hands
+// out slots of one shared block; free() on such a slot aborts the program. The allocation fastc emits
+// is run inside that runtime, beside an `&Foo{}` literal, which already uses the heap copy.
+fn test_fastc_comptime_new_pointer_can_be_freed_in_the_full_program_runtime() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_new_free_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	for name, allocation in {
+		'literal':  '&Foo{}'
+		'comptime': '\$new(Foo)'
+	} {
+		mut prefs := pref.new_preferences()
+		prefs.building_v = true
+		c_source := generate('module main\n\nfn C.free(p voidptr)\n\nstruct Foo {\n\ta int = 7\n}\n\nfn main() {\n\tp := ${allocation}\n\tunsafe { C.free(p) }\n}\n',
+			'comptime_new_free.v', prefs) or { panic('${name}: ${err}') }
+		lines := c_source.split_into_lines().filter(it.trim_space().starts_with('p = '))
+		assert lines.len == 1, '${name}: ${c_source}'
+		source_file := os.join_path(root, '${name}.c')
+		program := os.join_path(root, name)
+		os.write_file(source_file, c_selfhost_preamble +
+			'\ntypedef struct { int a; } Foo;\nint main(void) {\n\tFoo *p;\n${lines[0]}\n\tint value = p->a;\n\tfree(p);\n\treturn value == 7 ? 0 : 3;\n}\n') or {
+			panic(err)
+		}
+		build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-w', '-o', program, source_file])
+		assert build.exit_code == 0, '${name}: ${build.output}'
+		run := cmdexec.run(program, [])
+		assert run.exit_code == 0, '${name}: ${lines[0]} ${run.output}'
+	}
+	// The same through the command line: a program built from a directory with the GC off.
+	program_root := os.join_path(root, 'program_source')
+	os.mkdir_all(program_root) or { panic(err) }
+	os.write_file(os.join_path(program_root, 'main.v'), r'module main
+
+struct Foo {
+	a int = 7
+}
+
+fn main() {
+	p := $new(Foo)
+	assert p.a == 7
+	unsafe { free(p) }
+	println("freed")
+}
+') or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o', program, program_root])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'freed', run.output
 }

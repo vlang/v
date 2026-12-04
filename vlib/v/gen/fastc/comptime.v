@@ -2012,7 +2012,8 @@ fn (mut g Parser) read_comptime_new_expression() !string {
 	fastc_register_composite_type(typ, mut g.composite_types)
 	init := g.render_empty_struct_initializer(layout)
 	c_type := fastc_output_c_type(flat.source_type_name(typ))
-	value := '({ ${c_type} __vf_new_value = ${init}; (${c_type}*)v_fastc_interface_box(&__vf_new_value, sizeof(${c_type})); })'
+	// The pointer belongs to the program, which may free it, so it never comes from the box arena.
+	value := '({ ${c_type} __vf_new_value = ${init}; (${c_type}*)v_fastc_heap_copy(&__vf_new_value, sizeof(${c_type})); })'
 	g.last_expression_type = fastc_with_pointer_depth(typ, 1)
 	g.last_expression = []FastcExpressionToken{}
 	return value
