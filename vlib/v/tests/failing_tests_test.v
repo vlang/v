@@ -30,29 +30,16 @@ fn deferred_file_flush_expected() string {
 	return lines.join(line_sep) + line_sep
 }
 
-fn test_returning_options() {
-	res := vexecute('vlib/v/tests/testdata/tests_returning_options_failing_test.v')
-	assert res.exit_code == 1
-	// dump(res)
-	assert res.output.contains('tests_returning_options_failing_test.v:13: fn test_example failed propagation with error: failing test with return, err: oh no')
-	assert res.output.contains('tests_returning_options_failing_test.v:19: fn test_example_2 failed propagation with error: oh no')
-}
-
-fn test_sizeof_in_assert() {
-	res := vexecute('vlib/v/tests/testdata/sizeof_used_in_assert_test.v')
-	assert res.exit_code == 1
-	// dump(res)
-	assert res.output.contains('sizeof_used_in_assert_test.v:11: fn test_assert_offsetof')
-	assert res.output.contains('assert __offsetof(Abc, y) == 1')
-
-	assert res.output.contains('sizeof_used_in_assert_test.v:15: fn test_assert_sizeof')
-	assert res.output.contains('assert sizeof(Abc) == sizeof(Xyz)')
-}
-
-fn test_assert_failure_preserves_builtin_source_spelling() {
-	res := vexecute('vlib/v/tests/testdata/assert_builtin_source_spelling_failing_test.v')
+fn test_assertions_and_result_propagation_report_failures() {
+	res := vexecute('vlib/v/tests/testdata/failure_diagnostics_test.v')
 	assert res.exit_code == 1, res.output
+	assert res.output.contains('failure_diagnostics_test.v:11: fn test_assert_offsetof')
+	assert res.output.contains('failure_diagnostics_test.v:15: fn test_assert_sizeof')
+	assert res.output.contains('failure_diagnostics_test.v:50: fn test_example failed propagation with error: failing test with return, err: oh no')
+	assert res.output.contains('failure_diagnostics_test.v:56: fn test_example_2 failed propagation with error: oh no')
 	for expression in [
+		'assert __offsetof(Abc, y) == 1',
+		'assert sizeof(Abc) == sizeof(Xyz)',
 		"assert 'sizeof(AssertSourceType)' == 'sizeof(int)'",
 		"assert '__offsetof(AssertSourceType, value)' == 'offsetof(AssertSourceType, value)'",
 		'assert sizeof(&AssertSourceType) == 0',

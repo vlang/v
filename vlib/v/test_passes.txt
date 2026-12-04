@@ -2685,8 +2685,7 @@ vlib/v/tests/supports__likely__test.v
 vlib/v/tests/tcc_arm64_atomic_fence_test.v
 vlib/v/tests/test_global_init_test.v
 vlib/v/tests/testdata/assert_with_scoped_defer_cleanup_failing_test.v
-vlib/v/tests/testdata/sizeof_used_in_assert_test.v
-vlib/v/tests/testdata/tests_returning_options_failing_test.v
+vlib/v/tests/testdata/failure_diagnostics_test.v
 vlib/v/tests/tmpl_dot_var_test.v
 vlib/v/tests/tmpl_escape_test.v
 vlib/v/tests/tmpl_if_cond_test.v
