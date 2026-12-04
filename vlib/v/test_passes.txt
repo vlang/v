@@ -1065,7 +1065,6 @@ vlib/v/tests/comptime/comptime_call_void_test.v
 vlib/v/tests/comptime/comptime_closure_field_access_test.v
 vlib/v/tests/comptime/comptime_concrete_type_register_test.v
 vlib/v/tests/comptime/comptime_const_def_test.v
-vlib/v/tests/comptime/comptime_default_value_indexexpr_test.v
 vlib/v/tests/comptime/comptime_default_value_test.v
 vlib/v/tests/comptime/comptime_dump_test.v
 vlib/v/tests/comptime/comptime_else_map_init_markused_test.v
@@ -1598,7 +1597,6 @@ vlib/v/tests/generics/generic_alias_fn_op_call_test.v
 vlib/v/tests/generics/generic_alias_map_type_test.v
 vlib/v/tests/generics/generic_anon_fn_inside_generic_fn_test.v
 vlib/v/tests/generics/generic_array_clone_test.v
-vlib/v/tests/generics/generic_array_init_test.v
 vlib/v/tests/generics/generic_array_of_sumtype_push_test.v
 vlib/v/tests/generics/generic_array_pass_test.v
 vlib/v/tests/generics/generic_array_ret_test.v
@@ -1661,7 +1659,6 @@ vlib/v/tests/generics/generic_function_error_propagation_test.v
 vlib/v/tests/generics/generic_functions_with_normal_function_test.v
 vlib/v/tests/generics/generic_if_guard_string_interpolation_test.v
 vlib/v/tests/generics/generic_if_ret_test.v
-vlib/v/tests/generics/generic_init_syntax_test.v
 vlib/v/tests/generics/generic_interface_array_type_infer_test.v
 vlib/v/tests/generics/generic_interface_field_test.v
 vlib/v/tests/generics/generic_interface_implements_concrete_type_test.v
