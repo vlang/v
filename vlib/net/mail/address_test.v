@@ -21,3 +21,27 @@ fn test_address_string_escapes_quotes() {
 	assert b.name == 'Jane "JJ" Doe'
 	assert b.address == 'jane@example.com'
 }
+
+fn test_parse_address_rejects_header_injection() {
+	if _ := parse_address('alice@example.com\r\nBcc: attacker@example.net') {
+		assert false, 'CRLF header injection must fail'
+	}
+	if _ := parse_address('Alice <alice@example.com\r\nBcc: x>') {
+		assert false, 'CRLF in angle address must fail'
+	}
+}
+
+fn test_parse_address_rejects_multiple_mailboxes() {
+	if _ := parse_address('Alice <alice@example.com>, Bob <bob@example.net>') {
+		assert false, 'single parser must not silently keep first mailbox'
+	}
+	if _ := parse_address('alice@example.com, bob@example.net') {
+		assert false, 'bare list must fail in single parser'
+	}
+}
+
+fn test_parse_address_ignores_brackets_in_comments() {
+	a := parse_address('Alice (a < b) <alice@example.com>')!
+	assert a.address == 'alice@example.com'
+	assert a.name == 'Alice'
+}
