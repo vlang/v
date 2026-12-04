@@ -279,6 +279,8 @@ mut:
 	cur_file                            string
 	cur_module                          string
 	cur_fn_name                         string
+	fn_literal_owner                    string // names the function being transformed, see new_fn_literal_name
+	fn_literal_count                    int
 	cur_fn_source_file                  string
 	cur_fn_source_module                string
 	cur_fn_receiver_name                u32
@@ -5844,6 +5846,8 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []flat.Node, children []fl
 	return &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        t.a.guard_exhaustive_match
+		batch_renamed_types:           t.a.batch_renamed_types
 		user_code_start:               t.a.user_code_start
 		parsed_node_count:             t.a.parsed_node_count
 		disabled_fns:                  t.a.disabled_fns
@@ -13663,6 +13667,10 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 		t.transformed_fns[fn_idx] = true
 	}
 	t.cur_fn_name = fn_node.value
+	old_fn_literal_owner := t.fn_literal_owner
+	old_fn_literal_count := t.fn_literal_count
+	t.fn_literal_owner = if t.cur_module in ['', 'main'] { '' } else { fn_node.value }
+	t.fn_literal_count = 0
 	old_source_file := t.cur_fn_source_file
 	old_source_module := t.cur_fn_source_module
 	t.cur_fn_source_file = t.node_file_or(fn_idx, t.cur_file)
@@ -13948,6 +13956,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_receiver_name = old_receiver_name_source_id
 	t.cur_fn_source_file = old_source_file
 	t.cur_fn_source_module = old_source_module
+	t.fn_literal_owner = old_fn_literal_owner
+	t.fn_literal_count = old_fn_literal_count
 	t.temp_counter = outer_temp_counter
 }
 
@@ -23393,14 +23403,19 @@ fn comptime_condition_strip_outer_parens(cond string) string {
 	return clean
 }
 
+@[direct_array_access]
 fn comptime_condition_top_level_index(s string, needle string) int {
 	if needle == '' || s.len < needle.len {
 		return -1
 	}
+	// Most operator probes miss. Only track nesting when the bytes occur at all.
+	first_match := s.index(needle) or { return -1 }
+	first_byte := needle[0]
 	mut paren_depth := 0
 	mut bracket_depth := 0
 	for i := 0; i <= s.len - needle.len; i++ {
-		match s[i] {
+		ch := s[i]
+		match ch {
 			`'`, `"`, `\`` {
 				// Brackets and operators inside a literal (`'a)b'`, `'x || y'`) are
 				// text, not structure.
@@ -23426,7 +23441,9 @@ fn comptime_condition_top_level_index(s string, needle string) int {
 			else {}
 		}
 
-		if paren_depth == 0 && bracket_depth == 0 && s[i..i + needle.len] == needle {
+		// The loop bounds leave room for every byte of the needle.
+		if ch == first_byte && i >= first_match && paren_depth == 0 && bracket_depth == 0
+			&& unsafe { vmemcmp(s.str + i, needle.str, needle.len) } == 0 {
 			// A type can start with `&&` (for example `&&char`). That is two pointer
 			// indirections, not a logical AND with an empty left operand. Keep looking
 			// for a real binary operator later in the condition.
@@ -23741,6 +23758,10 @@ fn comptime_const_int_value(raw string) ?int {
 	if clean.len == 0 {
 		return none
 	}
+	// A decimal literal cannot contain any of the binary operators below.
+	if comptime_is_int(clean) {
+		return clean.int()
+	}
 	if clean.starts_with('int(') {
 		end := comptime_condition_matching_paren(clean, 'int'.len)
 		if end == clean.len - 1 {
@@ -23808,9 +23829,6 @@ fn comptime_const_int_value(raw string) ?int {
 			value = value * 16 + digit
 		}
 		return value
-	}
-	if comptime_is_int(clean) {
-		return clean.int()
 	}
 	return none
 }
@@ -24598,9 +24616,10 @@ mut:
 }
 
 // assert_reports_operands reports whether a failed assert with this condition reports
-// the values of its operands. `-prod` builds remove all asserts.
+// the values of its operands. `-prod` builds remove all asserts but those of test files.
 fn (t &Transformer) assert_reports_operands(cond flat.Node) bool {
-	if isnil(t.tc) || t.tc.is_prod || cond.kind != .infix || cond.children_count != 2
+	if isnil(t.tc) || cond.kind != .infix || cond.children_count != 2
+		|| t.tc.removes_asserts_of(t.cur_file)
 		|| cond.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
 		return false
 	}

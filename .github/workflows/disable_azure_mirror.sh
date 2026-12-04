@@ -15,6 +15,23 @@ as_root() {
     fi
 }
 
+mirrors="$apt_root/apt-mirrors.txt"
+regional=
+if [ -f "$mirrors" ]; then
+    regional=$(awk '$1 ~ /^https?:\/\/[^\/]+\.ec2\.archive\.ubuntu\.com\// { print $1; exit }' "$mirrors")
+fi
+
+move_regional_mirror_last() {
+    awk -v url="$regional" '
+        $1 == url && !sub(/priority:[0-9]+/, "priority:99") { $0 = $0 "\tpriority:99" }
+        { print }
+    ' "$mirrors" | as_root tee "$mirrors.new" >/dev/null &&
+    as_root mv "$mirrors.new" "$mirrors" && {
+        echo "APT SLOW MIRROR: $regional comes last"
+        cat "$mirrors"
+    }
+}
+
 sources=()
 for source in "$apt_root/apt-mirrors.txt" "$apt_root/sources.list" \
     "$apt_root"/sources.list.d/*.list "$apt_root"/sources.list.d/*.sources; do
@@ -28,6 +45,67 @@ has_source_host() {
         END { exit !found }
     ' "${sources[@]}"
 }
+
+uses_apt_mirror_list() {
+    has_source_host 'mirror[+]file:/+etc/apt/apt-mirrors[.]txt([[:space:]]|$)'
+}
+
+prefers_regional_mirror() {
+    [ -n "$regional" ] && awk -v url="$regional" '
+        $1 == url && $0 !~ /[[:space:]]priority:99([[:space:]]|$)/ { preferred = 1 }
+        $1 != url && $1 ~ /^https?:\/\// { alternate = 1 }
+        END { exit !(preferred && alternate) }
+    ' "$mirrors"
+}
+
+mode="${1:-}"
+if [ "$mode" = --can-defer-regional ]; then
+    uses_apt_mirror_list && prefers_regional_mirror
+    exit "$?"
+fi
+if [ "$mode" = --defer-regional ]; then
+    uses_apt_mirror_list && prefers_regional_mirror && move_regional_mirror_last
+    exit "$?"
+fi
+if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ]; then
+    shift
+    remaining=60
+    if [ "$mode" = --try-regional-download ] && [ "${1:-}" = --elapsed ]; then
+        elapsed=${2:-}
+        if ! [[ "$elapsed" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+            echo 'Elapsed prefetch time must be a non-negative integer' >&2
+            exit 2
+        fi
+        remaining=$((remaining - elapsed))
+        shift 2
+    fi
+    if [ "$mode" = --try-regional-update ] && ! uses_apt_mirror_list; then
+        exec "$@"
+    fi
+    status=0
+    # Give the regional mirror a limited attempt when another mirror is available.
+    if prefers_regional_mirror; then
+        if [ "$mode" = --try-regional-update ]; then
+            # The refresh helper can retry on another mirror after a transport failure.
+            set -- "$@" -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15
+        fi
+        if [ "$remaining" -gt 0 ]; then
+            timeout --kill-after=5s "${remaining}s" "$@" || status=$?
+        else
+            status=124
+        fi
+        if [ "$status" -eq 124 ] || [ "$status" -eq 137 ] ||
+           { [ "$mode" = --try-regional-download ] && [ "$status" -ne 0 ]; }; then
+            move_regional_mirror_last || echo 'APT mirror order could not be updated' >&2
+        fi
+    elif [ "$mode" = --try-regional-update ]; then
+        exec "$@"
+    fi
+    if [ "$mode" = --try-regional-update ]; then
+        exit "$status"
+    fi
+    exit 0
+fi
 
 resolves() {
     local status
@@ -44,11 +122,25 @@ resolves() {
 archive_host=archive.ubuntu.com
 security_host=security.ubuntu.com
 need_fallback=false
-if has_source_host 'https?://(azure[.]archive|archive)[.]ubuntu[.]com/'; then
-    resolves "$archive_host" || need_fallback=true
+fallback_reason=DNS
+# The refresh helper may request the same fallback after an actual transport error.
+if [ "${1:-}" = --fallback ] && has_source_host 'https?://(azure[.]archive|archive|security)[.]ubuntu[.]com/'; then
+    need_fallback=true
+    fallback_reason=TRANSPORT
 fi
-if has_source_host 'https?://security[.]ubuntu[.]com/'; then
-    resolves "$security_host" || need_fallback=true
+if ! "$need_fallback"; then
+    dns_pids=()
+    if has_source_host 'https?://(azure[.]archive|archive)[.]ubuntu[.]com/'; then
+        resolves "$archive_host" &
+        dns_pids+=("$!")
+    fi
+    if has_source_host 'https?://security[.]ubuntu[.]com/'; then
+        resolves "$security_host" &
+        dns_pids+=("$!")
+    fi
+    for pid in "${dns_pids[@]}"; do
+        wait "$pid" || need_fallback=true
+    done
 fi
 if "$need_fallback"; then
     # Launchpad lists this exact HTTPS URL as an enabled, official Ubuntu mirror:
@@ -61,7 +153,7 @@ if "$need_fallback"; then
     fi
     archive_host="$fallback_host"
     security_host="$fallback_host"
-    echo "APT DNS FALLBACK: https://$fallback_host/ubuntu/"
+    echo "APT $fallback_reason FALLBACK: https://$fallback_host/ubuntu/"
 fi
 
 # Hosted images use either mirror lists, one-line sources, or deb822 sources.
@@ -75,8 +167,69 @@ for source in "${sources[@]}"; do
     cat "$source"
 done
 
-for source in "$apt_root/sources.list.d/azure-cli.list" \
-    "$apt_root/sources.list.d/azure-cli.sources"; do
+# Hosted runners list the regional mirror of their cloud first in apt-mirrors.txt, and apt moves
+# on to the next mirror after an error, but not when one is slow. The us-west-2 mirror of the
+# runners sent packages at about 100 kB/s for hours, and jobs ran out of time installing them.
+# A regional mirror that is much slower than the archive comes after the other mirrors.
+download_speed() {
+    local sample_bytes=524288 result status=0 code bytes start end
+    result=$(
+        # Write curl's timing fields separately from the bounded response body.
+        exec 3>&1
+        bytes=$(curl -q -s --connect-timeout 3 --speed-limit 1 --speed-time 3 \
+            --max-time 8 --range "0-$((sample_bytes - 1))" \
+            -w '%{stderr}%{http_code} %{time_starttransfer} %{time_total} ' "$1" 2>&3 |
+            head -c "$sample_bytes" | wc -c) || status=$?
+        printf '%s %s\n' "$status" "$bytes"
+    )
+    read -r code start end status bytes <<< "$result"
+    # Curl reports a write error (23) when head closes the pipe on a full response.
+    if [[ "$code" = 200 && ( "$status" = 0 || ( "$status" = 23 && "$bytes" = "$sample_bytes" ) ) ]] ||
+        [[ "$code" = 206 && "$status" = 0 && "$bytes" = "$sample_bytes" ]]; then
+        # Measure the body transfer so connection setup does not skew the shorter sample.
+        LC_ALL=C awk -v bytes="$bytes" -v start="$start" -v end="$end" \
+            'BEGIN { printf "%.0f\n", (end > start ? bytes / (end - start) : 0) }'
+    else
+        echo 0
+    fi
+}
+
+codename=
+if prefers_regional_mirror && command -v curl >/dev/null 2>&1; then
+    codename=$(. "${V_CI_OS_RELEASE:-/etc/os-release}" 2>/dev/null && echo "${VERSION_CODENAME:-}") || true
+fi
+if [ -n "$codename" ]; then
+    index="dists/$codename/main/binary-amd64/Packages.gz"
+    regional_speed=$(download_speed "$regional$index")
+    echo "APT MIRROR SPEED: $regional $regional_speed B/s"
+    # Only a slow regional mirror needs a comparison with the archive.
+    if [ "$regional_speed" -lt 1000000 ]; then
+        archive="https://$archive_host/ubuntu/"
+        archive_speed=$(download_speed "$archive$index")
+        echo "APT MIRROR SPEED: $archive $archive_speed B/s"
+        if [ "$archive_speed" -gt $((regional_speed * 4)) ]; then
+            move_regional_mirror_last
+        fi
+    fi
+fi
+
+optional_sources=("$apt_root/sources.list.d/azure-cli.list" "$apt_root/sources.list.d/azure-cli.sources")
+# The MSan opt-in applies to a list dedicated to the Noble Microsoft product feed.
+microsoft_prod="$apt_root/sources.list.d/microsoft-prod.list"
+if [ "${1:-}" = --skip-microsoft-prod ] && [ -f "$microsoft_prod" ] &&
+    awk -v prod_url='https?://packages[.]microsoft[.]com/ubuntu/24[.]04/prod/?' '
+        BEGIN {
+            prefix = "^[[:space:]]*deb[[:space:]]+(\\[[^]]*\\][[:space:]]+)?"
+            entry = prefix prod_url "[[:space:]]+noble([[:space:]]|$)"
+        }
+        /^[[:space:]]*(#|$)/ { next }
+        $0 !~ entry { exit 1 }
+        { found = 1 }
+        END { if (!found) exit 1 }
+    ' "$microsoft_prod"; then
+    optional_sources+=("$microsoft_prod")
+fi
+for source in "${optional_sources[@]}"; do
     if [ -f "$source" ]; then
         echo "DISABLE OPTIONAL APT SOURCE: $source"
         as_root mv "$source" "$source.disabled"

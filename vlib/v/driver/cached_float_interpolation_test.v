@@ -1,5 +1,3 @@
-module driver
-
 import os
 
 fn test_cached_float_interpolation_preserves_its_allocation_budget() ! {

@@ -41,45 +41,74 @@ fn self_test_shard_for_file(path string, count int) int {
 }
 
 struct SelfTestChunk {
-	key   string
-	files []string
+	key    string
+	files  []SelfTestShardFile
+	weight int
+}
+
+struct SelfTestShardFile {
+	path   string
+	weight int
 }
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
 // folders, to `count` shards. The runner builds the tests of one module in one folder
-// into shared binaries of up to testing.test_batch_size() files, compiling the module
-// once for each. A shard therefore gets such tests in whole chunks of that size, the
-// largest first to the shard with the fewest files, instead of file by file: spread
-// over every shard, each batch would be compiled once per shard. `files` must not
-// depend on the runner (which files it can run), so that every runner computes the
-// same assignment.
-fn self_test_shards(files []string, count int) map[string]int {
-	chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
+// into shared binaries of up to testing.test_module_batch_size() files (other tests in
+// binaries of up to testing.test_batch_size() files), compiling the module
+// once for each. Shards get whole chunks in decreasing order of weight. The
+// weight is normally the file count and includes estimated runtime for
+// instrumented tests. All runners compute their assignment from the same files.
+fn self_test_shards(files []string, count int, estimate_cost bool) map[string]int {
+	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
+	module_chunk_size := if testing.test_module_batch_size() > 1 {
+		testing.test_module_batch_size()
+	} else {
+		1
+	}
 	mut sorted := files.clone()
 	sorted.sort()
-	mut groups := map[string][]string{}
+	mut groups := map[string][]SelfTestShardFile{}
 	mut group_keys := []string{}
 	for file in sorted {
-		key := os.dir(file[vroot.len + 1..]).replace('\\', '/') + '\n' + self_test_file_module(file)
+		source := os.read_file(file) or { '' }
+		module_name := self_test_source_module(source)
+		group := if module_name in ['', 'main'] {
+			vtest.test_import_group(source)
+		} else {
+			''
+		}
+		key := os.dir(file[vroot.len + 1..]).replace('\\', '/') + '\n' + group + '\n' + module_name
 		if key !in groups {
 			group_keys << key
 		}
-		groups[key] << file
+		groups[key] << SelfTestShardFile{
+			path:   file
+			weight: if estimate_cost { testing.test_file_weight(source) } else { 1 }
+		}
 	}
 	mut chunks := []SelfTestChunk{}
 	for key in group_keys {
 		group := groups[key]
+		// The key ends with the module of the files: none, or `main`, for programs.
+		key_module := key.all_after_last('\n')
+		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
 		for start := 0; start < group.len; start += chunk_size {
 			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
+			files_in_chunk := group[start..end]
+			mut weight := 0
+			for file in files_in_chunk {
+				weight += file.weight
+			}
 			chunks << SelfTestChunk{
-				key:   '${key}#${start / chunk_size}'
-				files: group[start..end]
+				key:    '${key}#${start / chunk_size}'
+				files:  files_in_chunk
+				weight: weight
 			}
 		}
 	}
 	chunks.sort_with_compare(fn (a &SelfTestChunk, b &SelfTestChunk) int {
-		if a.files.len != b.files.len {
-			return b.files.len - a.files.len
+		if a.weight != b.weight {
+			return b.weight - a.weight
 		}
 		return compare_strings(a.key, b.key)
 	})
@@ -92,18 +121,16 @@ fn self_test_shards(files []string, count int) map[string]int {
 				target = shard
 			}
 		}
-		loads[target] += chunk.files.len
+		loads[target] += chunk.weight
 		for file in chunk.files {
-			shards[file] = target
+			shards[file.path] = target
 		}
 	}
 	return shards
 }
 
-// self_test_file_module returns the module that the test file at `path` declares in
-// its `module` clause, or '' for none. It only groups the files of a shard.
-fn self_test_file_module(path string) string {
-	source := os.read_file(path) or { return '' }
+// self_test_source_module returns the module declared in the test source, or '' if absent.
+fn self_test_source_module(source string) string {
 	// The clause comes before any code: read lines only up to the first other one.
 	mut start := 0
 	for start < source.len {
@@ -615,7 +642,7 @@ fn main() {
 		})
 	}
 	shards := if shard.count > 1 {
-		self_test_shards(shard_paths, shard.count)
+		self_test_shards(shard_paths, shard.count, cfg.sanitize_memory)
 	} else {
 		map[string]int{}
 	}

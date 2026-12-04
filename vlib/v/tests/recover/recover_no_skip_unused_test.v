@@ -337,28 +337,24 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	// A test file without recover() panics without running its deferred block,
-	// and one that calls it, or uses it as a value, runs it first; the same with
-	// coverage, as `v -no-skip-unused -coverage DIR test` runs them.
-	// Each run has a file of its own, so they all run side by side.
-	mut runs := []thread string{}
-	for name, body in {
+	// Plain files use the compiler's single-file test path. The value case
+	// also exercises `v test` with coverage, alongside the directory run.
+	sources := {
 		'plain':   'fn test_panics() {' + panic_tail
 		'guarded': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn test_panics() {\n\tif arguments().len > 99 {\n\t\tstop()\n\t}' +
 			panic_tail
 		'value':   'fn test_panics() {\n\tf := recover\n\t_ = f' + panic_tail
-	} {
-		for kind in ['plain', 'coverage'] {
+	}
+	mut runs := []thread string{}
+	for name, body in sources {
+		kinds := if name == 'value' { ['plain', 'coverage'] } else { ['plain'] }
+		for kind in kinds {
 			test_file := os.join_path(dir, '${name}_${kind}_test.v')
 			os.write_file(test_file, body) or {
 				runs.wait()
 				panic(err)
 			}
-			mut flags := ['-no-skip-unused']
-			if kind == 'coverage' {
-				flags << ['-coverage', test_file + '.coverage']
-			}
-			runs << spawn check_test_file(test_file, flags, name != 'plain')
+			runs << spawn check_test_file(test_file, kind == 'coverage', name != 'plain')
 		}
 	}
 	coverage := build_and_run(dir, cases[0], ['-no-skip-unused', '-coverage',
@@ -371,28 +367,30 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	assert failures.len == 0, failures.join('\n')
 	test_dir := os.join_path(dir, 'tests')
 	os.mkdir_all(test_dir)!
-	for name, body in {
-		'plain':   'fn test_panics() {'
-		'guarded': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn test_panics() {\n\tif arguments().len > 99 {\n\t\tstop()\n\t}'
-	} {
-		os.write_file(os.join_path(test_dir, '${name}_test.v'), body +
-			panic_tail.replace('cleanup', '${name} cleanup'))!
+	for name in ['plain', 'guarded'] {
+		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
+		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
 	directory := os.exec([vexe, '-no-skip-unused', '-coverage',
 		os.join_path(dir, 'directory_coverage'), 'test', test_dir])
-	assert directory.exit_code != 0 && directory.output.contains('guarded cleanup')
-		&& !directory.output.contains('plain cleanup'), directory.output
+	assert directory.exit_code == 1, directory.output
+	assert directory.output.contains('V panic: plain boom'), directory.output
+	assert directory.output.contains('V panic: guarded boom'), directory.output
+	assert directory.output.contains('guarded cleanup'), directory.output
+	assert !directory.output.contains('plain cleanup'), directory.output
 }
 
 // check_test_file runs a test file that panics, and returns what did not match.
-fn check_test_file(test_file string, flags []string, cleanup bool) string {
-	mut args := [vexe]
-	args << flags
-	args << ['test', test_file]
+fn check_test_file(test_file string, coverage bool, cleanup bool) string {
+	mut args := [vexe, '-no-skip-unused']
+	if coverage {
+		args << ['-coverage', test_file + '.coverage', 'test']
+	}
+	args << test_file
 	run := os.exec(args)
 	if run.exit_code != 1 || !run.output.contains('V panic: boom')
 		|| run.output.contains('cleanup') != cleanup {
-		return '${test_file} ${flags}: exit ${run.exit_code}: ${run.output}'
+		return '${args}: exit ${run.exit_code}: ${run.output}'
 	}
 	return ''
 }

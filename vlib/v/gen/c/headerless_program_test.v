@@ -98,16 +98,17 @@ fn test_posix_hello_world_c_has_no_includes() {
 	c_file := os.join_path(root, 'hello_world.c')
 	os.write_file(source, "println('Hello, World!')\n")!
 	for gc in ['none', 'boehm', 'boehm_leak'] {
-		generated := run_headerless_v(['-nocache', '-gc', gc, '-o', c_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(c_file)!
+		program := os.join_path(root, 'hello_world_${gc}')
+		// An explicit C backend keeps the source file used by this build.
+		run := run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc', gc, '-o',
+			program, 'run', source])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'Hello, World!\n', run.output
+		code := os.read_file('${program}.c')!
 		assert !code.contains('#include'), gc
 		assert code.len < 256, '${gc}: ${code.len} bytes'
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
-		run := run_headerless_v(['-nocache', '-no-retry-compilation', '-gc', gc, 'run', source])
-		assert run.exit_code == 0, run.output
-		assert run.output == 'Hello, World!\n', run.output
 	}
 	for target in ['linux', 'macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
 		'qnx', 'serenity', 'termux', 'wasm32_emscripten', 'windows'] {
@@ -273,12 +274,25 @@ fn assert_self_c_directory_bindings(code string) {
 
 fn assert_self_c_compiler_owned_includes(code string) {
 	allowed := '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'
-	for line in code.split_into_lines() {
-		// Compiler string literals still contain text used to generate other C files.
+	// Only slice lines containing an include marker. Compiler string literals can
+	// also contain that text, so check that it starts the trimmed line.
+	mut next := 0
+	for {
+		include := code.index_after('#include', next) or { break }
+		mut start := include
+		for start > 0 && code[start - 1] !in [`\n`, `\r`] {
+			start--
+		}
+		mut end := include + '#include'.len
+		for end < code.len && code[end] !in [`\n`, `\r`] {
+			end++
+		}
+		line := code[start..end]
 		trimmed := line.trim_space()
 		if trimmed.starts_with('#include') {
 			assert trimmed == allowed, line
 		}
+		next = end + 1
 	}
 }
 

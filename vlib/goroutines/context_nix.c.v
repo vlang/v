@@ -12,16 +12,19 @@ module goroutines
 #include "@VMODROOT/vlib/goroutines/context_nix.h"
 
 fn C.goroutines_context_alloc() voidptr
+fn C.goroutines_context_free(p voidptr)
+fn C.goroutines_context_can_reuse() i32
+fn C.goroutines_run_with_scheduler_context(run voidptr, arg voidptr)
 fn C.goroutines_context_init(ctx voidptr, stack voidptr, stack_size int, entry_fn voidptr, arg voidptr)
 fn C.goroutines_context_switch(from voidptr, to voidptr)
 fn C.goroutines_context_set(to voidptr)
 
 // Context wraps ucontext_t for goroutine context switching.
-// The actual ucontext_t is heap-allocated in C to avoid issues with
-// ucontext_t being a typedef rather than a struct tag.
+// C owns the storage: user contexts are heap-allocated and the worker's
+// scheduler context lives in the enclosing native stack frame.
 pub struct Context {
 pub mut:
-	uctx voidptr // heap-allocated ucontext_t
+	uctx voidptr // native context storage
 }
 
 // context_init initializes a context for a new goroutine.
@@ -46,12 +49,34 @@ pub fn context_set(to &Context) {
 	C.goroutines_context_set(to.uctx)
 }
 
-// context_detach_dead returns nil: the ucontext buffer of an exiting goroutine stays with it
-// and is reused by context_init, so the scheduler has nothing to release.
+// context_detach_dead hands the exiting context to the scheduler, which releases
+// it only after switching back to g0.
 fn context_detach_dead(mut ctx Context) voidptr {
-	return unsafe { nil }
+	// The small register context can be initialized again when its G is reused.
+	if C.goroutines_context_can_reuse() != 0 {
+		return unsafe { nil }
+	}
+	buffer := ctx.uctx
+	ctx.uctx = unsafe { nil }
+	return buffer
 }
 
-// context_release_dead does nothing on ucontext platforms (see context_detach_dead).
+// context_release_dead releases the detached context after the switch.
 fn context_release_dead(handle voidptr) {
+	if handle != unsafe { nil } {
+		C.goroutines_context_free(handle)
+	}
+}
+
+// run_with_scheduler_context keeps g0 storage alive for the native worker loop.
+fn run_with_scheduler_context(mut mp Machine) {
+	C.goroutines_run_with_scheduler_context(voidptr(scheduler_context_callback), voidptr(mp))
+}
+
+fn scheduler_context_callback(arg voidptr, buffer voidptr) {
+	// The C caller owns buffer until schedule_loop returns.
+	mut mp := unsafe { &Machine(arg) }
+	mp.g0.context.uctx = buffer
+	schedule_loop(mut mp)
+	mp.g0.context.uctx = unsafe { nil }
 }

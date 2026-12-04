@@ -75,6 +75,16 @@ jobs:
             echo "::error title=notices::the gate module list is empty"
             exit 1
           fi
+          # One session for all of the modules keeps all CPUs busy, and takes less than
+          # half of the time of a session for each of them.
+          paths=()
+          for module in $NOTICE_GATE_MODULES; do
+            paths+=("vlib/$module")
+          done
+          if ${{ matrix.v }} -N -silent test "${paths[@]}"; then
+            exit 0
+          fi
+          # Report each module that has notices, not only the first file that failed.
           failed=0
           for module in $NOTICE_GATE_MODULES; do
             if ! ${{ matrix.v }} -N -silent test "vlib/$module"; then

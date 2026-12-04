@@ -115,7 +115,7 @@ fn test_decode_maps_in_array() {
 		}
 		{
 			'x': 2
-		},
+		}
 	]
 	assert c.texts == [{
 		'label': 'a'
@@ -142,7 +142,7 @@ fn test_decode_arrays_of_arrays() {
 	c := toml.decode[Collections](toml_text) or { panic(err) }
 	assert c.lists == [
 		[1, 2]
-		[3],
+		[3]
 	]
 }
 
@@ -185,7 +185,7 @@ fn test_decode_skips_non_array_element() {
 	assert c.lists == [
 		[2, 3]
 		[]
-		[5],
+		[5]
 	]
 }
 
@@ -206,7 +206,7 @@ fn test_decode_skips_non_array_element_in_nested_map_array() {
 	assert c.matrix == [{
 		'keep': [
 			[1]
-			[],
+			[]
 		]
 	}]
 }
