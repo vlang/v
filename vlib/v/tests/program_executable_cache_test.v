@@ -472,13 +472,14 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	earlier := os.join_path(root, 'earlier_libraries')
 	searched := os.join_path(root, 'searched_libraries')
 	os.mkdir_all(earlier)!
-	make_answer_library(os.join_path(searched, 'libanswer.a'), 51, false)
+	searched_archive := os.join_path(searched, 'libanswer.a')
+	make_answer_library(searched_archive, 51, false)
 	mut with_search := answer_flags.clone()
 	with_search << ['-ldflags', '-L${earlier} -L${searched} -lanswer']
 	assert_rebuilt(build(root, with_search, main_file, 'searched'))
 	assert run_built(root, 'searched') == '51'
 	assert_reused_or_native_header_rebuild(build(root, with_search, main_file, 'searched_same'))
-	make_answer_library(os.join_path(searched, 'libanswer.a'), 52, false)
+	make_answer_library(searched_archive, 52, false)
 	assert !restored(build(root, with_search, main_file, 'searched_replaced'))
 	assert run_built(root, 'searched_replaced') == '52'
 	assert_reused_or_native_header_rebuild(build(root, with_search, main_file, 'searched_again'))
@@ -518,20 +519,15 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 		assert run_built(root, 'unlisted_replaced') == '73'
 	}
 
-	// The same command links another library when the environment sends the
-	// linker to another directory, though no file is another one than it was.
-	env_first := os.join_path(root, 'env_first_libraries')
-	env_second := os.join_path(root, 'env_second_libraries')
-	make_answer_library(os.join_path(env_first, 'libanswer.a'), 81, false)
-	make_answer_library(os.join_path(env_second, 'libanswer.a'), 82, false)
+	// Reuse the search-path archives so changing LIBRARY_PATH leaves both files intact.
 	mut with_environment := answer_flags.clone()
 	with_environment << ['-ldflags', '-lanswer']
 	saved_library_path := os.getenv_opt('LIBRARY_PATH')
-	os.setenv('LIBRARY_PATH', env_first, true)
+	os.setenv('LIBRARY_PATH', searched, true)
 	assert_rebuilt(build(root, with_environment, main_file, 'env_first'))
-	assert run_built(root, 'env_first') == '81'
+	assert run_built(root, 'env_first') == '52'
 	assert_reused_or_native_header_rebuild(build(root, with_environment, main_file, 'env_first_same'))
-	os.setenv('LIBRARY_PATH', env_second, true)
+	os.setenv('LIBRARY_PATH', earlier, true)
 	env_changed := build(root, with_environment, main_file, 'env_second')
 	if value := saved_library_path {
 		os.setenv('LIBRARY_PATH', value, true)
@@ -539,20 +535,18 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 		os.unsetenv('LIBRARY_PATH')
 	}
 	assert !restored(env_changed), env_changed
-	assert run_built(root, 'env_second') == '82'
+	assert run_built(root, 'env_second') == '53'
 
 	// A linker script names the archive that is read: its name says nothing of it.
 	if linker_reads_scripts() {
-		scripted := os.join_path(root, 'scripted_library', 'libscripted.a')
-		make_answer_library(scripted, 91, false)
 		script := os.join_path(root, 'answer.ld')
-		os.write_file(script, 'INPUT ( ${scripted} )\n')!
+		os.write_file(script, 'INPUT ( ${searched_archive} )\n')!
 		mut with_script := answer_flags.clone()
 		with_script << ['-ldflags', script]
 		assert_rebuilt(build(root, with_script, main_file, 'scripted'))
-		assert run_built(root, 'scripted') == '91'
+		assert run_built(root, 'scripted') == '52'
 		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
-		make_answer_library(scripted, 92, false)
+		make_answer_library(searched_archive, 92, false)
 		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
 		assert !restored(scripted_replaced), scripted_replaced
 		assert run_built(root, 'scripted_replaced') == '92'
