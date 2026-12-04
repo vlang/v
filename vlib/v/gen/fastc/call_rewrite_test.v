@@ -3,13 +3,6 @@ module fastc
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
 fn test_fastc_call_head_rewriting_ignores_c_literals() {
 	assert fastc_replace_c_call_at_head(r'"m->get(1)" + m->get(id(2))', 'm->get(',
 		'replacement()') == r'"m->get(1)" + replacement()'
@@ -43,7 +36,11 @@ fn main() {
 ') or { panic(err) }
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache',
+			'-o', program, root], '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'
