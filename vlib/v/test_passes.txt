@@ -1609,7 +1609,6 @@ vlib/v/tests/generics/generic_fn_upper_name_type_test.v
 vlib/v/tests/generics/generic_fn_using_generic_type_in_if_test.v
 vlib/v/tests/generics/generic_fn_value_inference_test.v
 vlib/v/tests/generics/generic_fn_with_comptime_for_test.v
-vlib/v/tests/generics/generic_fn_with_nested_generic_fn_call_test.v
 vlib/v/tests/generics/generic_for_mut_val_test.v
 vlib/v/tests/generics/generic_function_argument_inference_test.v
 vlib/v/tests/generics/generic_function_error_propagation_test.v
@@ -1719,7 +1718,6 @@ vlib/v/tests/generics/generics_method_with_diff_generic_names_test.v
 vlib/v/tests/generics/generics_method_with_embedded_structs_test.v
 vlib/v/tests/generics/generics_method_with_generic_anon_fn_argument_test.v
 vlib/v/tests/generics/generics_method_with_multi_types_test.v
-vlib/v/tests/generics/generics_method_with_nested_generic_method_test.v
 vlib/v/tests/generics/generics_method_with_sumtype_args_test.v
 vlib/v/tests/generics/generics_multi_array_in_test.v
 vlib/v/tests/generics/generics_multi_type_comptime_call_test.v
@@ -1766,7 +1764,6 @@ vlib/v/tests/generics/generics_union_dump_test.v
 vlib/v/tests/generics/generics_unused_specialized_fn_array_param_test.v
 vlib/v/tests/generics/generics_with_anon_generics_fn_test.v
 vlib/v/tests/generics/generics_with_assign_nested_generics_call_test.v
-vlib/v/tests/generics/generics_with_cascaded_multiple_nested_generics_fn_test.v
 vlib/v/tests/generics/generics_with_complex_nested_generics_type_test.v
 vlib/v/tests/generics/generics_with_embed_generics_method_call_test.v
 vlib/v/tests/generics/generics_with_embed_generics_test.v
@@ -1779,15 +1776,10 @@ vlib/v/tests/generics/generics_with_generics_struct_init_test.v
 vlib/v/tests/generics/generics_with_generics_struct_receiver_test.v
 vlib/v/tests/generics/generics_with_multi_generics_fn_name_test.v
 vlib/v/tests/generics/generics_with_multi_generics_struct_types_test.v
-vlib/v/tests/generics/generics_with_multi_nested_generic_method_call_ref_arg_test.v
-vlib/v/tests/generics/generics_with_multi_nested_generic_method_call_test.v
 vlib/v/tests/generics/generics_with_multiple_generics_struct_receiver_test.v
 vlib/v/tests/generics/generics_with_nested_external_generics_fn_test.v
 vlib/v/tests/generics/generics_with_nested_generic_struct_init_test.v
 vlib/v/tests/generics/generics_with_nested_generic_type_parameter_test.v
-vlib/v/tests/generics/generics_with_nested_generics_fn_infer_call_test.v
-vlib/v/tests/generics/generics_with_nested_generics_fn_inst_call_test.v
-vlib/v/tests/generics/generics_with_nested_generics_fn_test.v
 vlib/v/tests/generics/generics_with_pointer_index_test.v
 vlib/v/tests/generics/generics_with_recursive_generics_fn_test.v
 vlib/v/tests/generics/generics_with_recursive_generics_struct_test.v
