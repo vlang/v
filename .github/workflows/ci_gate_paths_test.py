@@ -183,6 +183,7 @@ test "$name" != "$FAILED_COMMAND"
     def test_memory_sanitizer_helpers_select_sanitizers(self):
         for path in (
             ".github/actions/cache-msan-apt/action.yml",
+            ".github/actions/save-msan-library-cache/action.yml",
             ".github/workflows/ci_gate_filters/part3.json",
             ".github/workflows/ci_gate_paths.py",
             ".github/workflows/ci_master_portability.yml",

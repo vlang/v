@@ -590,9 +590,25 @@ def check_sanitizer_shards(workflow):
                 f"save {label} after building and during testing when the exact cache is missing")
     require(field(save, "if", 8) == cache_miss and field(save, "key", 10) == "*msan_library_key"
             and field(save, "path", 10) == "*msan_library_paths"
+            and field(save, "uses", 8) == "./.github/actions/save-msan-library-cache"
             and field(save, "background", 8) == "true" and field(save, "timeout-minutes", 8) == "2"
-            and field(save, "continue-on-error", 8) == "true",
+            and field(save, "continue-on-error", 8) == "true"
+            and lane.index(build_libraries) < lane.index(save) < lane.index(msan_tests),
             "save the newly built MSan libraries without holding up tests")
+    publisher = (ROOT / ".github/actions/save-msan-library-cache/action.yml").read_text()
+    lookup, publish = re.split(r"^    - ", publisher, flags=re.M)[1:]
+    require(field(lookup, "uses", 6) == "actions/cache/restore@v6"
+            and field(lookup, "id", 6) == "published"
+            and field(lookup, "continue-on-error", 6) == "true"
+            and field(lookup, "lookup-only", 8) == "true"
+            and "restore-keys:" not in lookup
+            and field(publish, "uses", 6) == "actions/cache/save@v6"
+            and field(publish, "if", 6) == "steps.published.outputs.cache-hit != 'true'",
+            "skip saving only when the same library cache has already been published")
+    for step in (lookup, publish):
+        require(field(step, "path", 8) == "${{ inputs.path }}"
+                and field(step, "key", 8) == "${{ inputs.key }}",
+                "look up and publish the same key and paths, which identify the cache version")
     need_build = " || ".join(
         f"steps.msan_library_plan.outputs.{name} == 'true'" for name in ("libpq", "sqlite", "freetype")
     )

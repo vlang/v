@@ -411,7 +411,7 @@ jobs:
         background: true
         timeout-minutes: 2
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-msan-library-cache
         with:
           path: *msan_library_paths
           key: *msan_library_key
