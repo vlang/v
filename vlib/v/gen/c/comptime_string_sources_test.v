@@ -1,6 +1,8 @@
 module main
 
 import os
+import time
+import v.cmdexec
 
 // exe_suffix is needed because os.exec spawns an absolute path as written, without adding .exe.
 const exe_suffix = $if windows { '.exe' } $else { '' }
@@ -201,68 +203,169 @@ fn main() { overflow_slice(); overflow_condition(); unsupported_condition() }
 ", [loop_error, condition_error, condition_error])!
 }
 
-fn test_comptime_string_constant_operands_keep_their_module_scope() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_constant_scope_${os.getpid()}')
+const comptime_route_data_source = "module route_data
+const private_prefix = 'GET /module'
+pub const route = private_prefix.all_after(' ').trim_left('/')
+pub const yes = route.starts_with('mod')
+"
+
+const comptime_scope_source = "import route_data
+const prefix = 'POST /main'
+const enabled = route_data.yes
+\$if route_data.yes { const direct = true } \$else { const direct = false }
+\$if enabled { const selected = 'yes' } \$else { const selected = 'no' }
+fn main() {
+ prefix := 'DELETE /local'
+ assert prefix.all_after(' ') == '/local'
+ assert route_data.route == 'module'
+ assert selected == 'yes'
+ assert direct
+ \$if selected == 'yes' { assert true } \$else { assert false }
+ \$if route_data.route == 'module' { assert true } \$else { assert false }
+ \$for word in route_data.route.fields() { assert word == 'module' }
+}"
+
+const comptime_top_level_source = "const route = 'GET /users'.all_after(' ').trim_left('/')
+\$if route.starts_with('users') {
+ fn selected() int { return 1 }
+} \$else {
+ fn selected() Unavailable { return unavailable() }
+}
+\$if 'ABC'.to_lower().starts_with('z') {
+ fn fallback() Unavailable { return unavailable() }
+} \$else {
+ fn fallback() int { return 2 }
+}
+fn main() { assert selected() == 1; assert fallback() == 2 }
+"
+
+const comptime_guard_order_source = "import guard_data as rd
+\$if rd.selected == 'yes' {
+ const chosen = 'yes'
+ fn selected() int { return 1 }
+} \$else {
+ const chosen = 'no'
+ fn selected() Unavailable { return unavailable() }
+}
+fn main() { assert chosen == 'yes'; assert selected() == 1 }
+"
+
+const comptime_immutable_local_source = "fn main() {
+ path := 'GET /users/:id/posts'.all_after(' ').trim_left('/')
+ \$for segment in path.split('/') {
+ \$if !segment.starts_with(':') { println(segment) }
+ }
+}
+"
+
+const comptime_restored_shadow_source = "fn main() {
+ route := 'constant'
+ check := fn(route string) { assert route == 'runtime' }
+ check('runtime')
+ \$if route.starts_with('con') { assert true } \$else { assert false }
+}
+"
+
+const comptime_loop_shadow_source = "fn main() {
+ route := 'constant'
+ \$for route in 'runtime'.fields() {
+  \$if route.starts_with('con') { panic('wrong') } \$else { assert route == 'runtime' }
+ }
+ \$if route.starts_with('con') { assert true } \$else { assert false }
+}
+"
+
+const comptime_string_batch_root = os.join_path(os.vtmp_dir(),
+	'comptime_string_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(comptime_string_batch_root) or {}
+}
+
+fn comptime_string_batch_program() !string {
+	root := comptime_string_batch_root
+	program := os.join_path(root, 'shared${exe_suffix}')
+	if os.is_executable(program) {
+		return program
+	}
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "comptime_string_probes" }')!
 	os.mkdir_all(os.join_path(root, 'route_data'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "string_scope" }')!
-	os.write_file(os.join_path(root, 'route_data/route_data.v'), "module route_data\nconst private_prefix = 'GET /module'\npub const route = private_prefix.all_after(' ').trim_left('/')\npub const yes = route.starts_with('mod')\n")!
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, "import route_data\nconst prefix = 'POST /main'\nconst enabled = route_data.yes\n\$if route_data.yes { const direct = true } \$else { const direct = false }\n\$if enabled { const selected = 'yes' } \$else { const selected = 'no' }\nfn main() {\n prefix := 'DELETE /local'\n assert prefix.all_after(' ') == '/local'\n assert route_data.route == 'module'\n assert selected == 'yes'\n assert direct\n \$if selected == 'yes' { assert true } \$else { assert false }\n \$if route_data.route == 'module' { assert true } \$else { assert false }\n \$for word in route_data.route.fields() { assert word == 'module' }\n}")!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-		os.join_path(root, 'scope${exe_suffix}'), path])
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(root, 'scope${exe_suffix}')])
-	assert run.exit_code == 0, run.output
-	alias_source := os.read_file(path)!.replace('import route_data', 'import route_data as rd').replace('route_data.', 'rd.')
-	os.write_file(path, alias_source)!
-	alias_result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-		os.join_path(root, 'alias_scope${exe_suffix}'), path])
-	assert alias_result.exit_code == 0, alias_result.output
-	alias_run := os.exec([os.join_path(root, 'alias_scope${exe_suffix}')])
-	assert alias_run.exit_code == 0, alias_run.output
+	os.write_file(os.join_path(root, 'route_data', 'route_data.v'), comptime_route_data_source)!
+	os.mkdir_all(os.join_path(root, 'guard_data'))!
+	os.mkdir_all(os.join_path(root, 'config'))!
+	os.write_file(os.join_path(root, 'config', 'config.v'), 'module config\npub const enabled = true\n')!
+	os.write_file(os.join_path(root, 'guard_data', 'guard_data.v'),
+		"module guard_data\nimport config as cfg\n\$if cfg.enabled { pub const selected = 'yes' } \$else { pub const selected = 'no' }\n")!
+	cases := {
+		'scope':           comptime_scope_source
+		'alias_scope':     comptime_scope_source.replace('import route_data', 'import route_data as rd').replace('route_data.', 'rd.')
+		'top_level':       comptime_top_level_source
+		'guard_order':     comptime_guard_order_source
+		'immutable_local': comptime_immutable_local_source
+		'restored_shadow': comptime_restored_shadow_source
+		'loop_shadow':     comptime_loop_shadow_source
+	}
+	mut imports := []string{cap: cases.len}
+	mut branches := []string{cap: cases.len}
+	for name, fixture in cases {
+		// Keep each probe's constants and imports in their own scope.
+		module_name := 'probe_${name}'
+		dir := os.join_path(root, module_name)
+		os.mkdir_all(dir)!
+		assert fixture.contains('fn main() {'), name
+		os.write_file(os.join_path(dir, 'case.v'), 'module ${module_name}\n' +
+			fixture.replace_once('fn main() {', 'pub fn exercise() {'))!
+		imports << 'import ${module_name}'
+		branches << '"${name}" { ${module_name}.exercise() }'
+	}
+	entry := 'module main
+${imports.join('\n')}
+
+fn C.getenv(&char) &char
+
+fn main() {
+	selected := unsafe { C.getenv(c"V_COMPTIME_STRING_CASE") }
+	if selected == unsafe { nil } { panic("missing compile-time string case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		${branches.join('\n')}
+		else { panic("unknown compile-time string case") }
+	}
+}
+'
+	os.write_file(os.join_path(root, 'main.v'), entry)!
+	built := cmdexec.run(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none', '-o', program,
+		root])
+	assert built.exit_code == 0, built.output
+	return program
+}
+
+fn run_comptime_string_case(name string) !os.Result {
+	program := comptime_string_batch_program()!
+	return cmdexec.run_in_merged_with_env(program, [], '', {
+		'V_COMPTIME_STRING_CASE': name
+	})
+}
+
+fn test_comptime_string_constant_operands_keep_their_module_scope() {
+	for name in ['scope', 'alias_scope'] {
+		run := run_comptime_string_case(name)!
+		assert run.exit_code == 0, run.output
+	}
 }
 
 fn test_static_string_conditions_discard_unavailable_top_level_declarations() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_top_level_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, "const route = 'GET /users'.all_after(' ').trim_left('/')\n\$if route.starts_with('users') {\n fn selected() int { return 1 }\n} \$else {\n fn selected() Unavailable { return unavailable() }\n}\n\$if 'ABC'.to_lower().starts_with('z') {\n fn fallback() Unavailable { return unavailable() }\n} \$else {\n fn fallback() int { return 2 }\n}\nfn main() { assert selected() == 1; assert fallback() == 2 }\n")!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-		os.join_path(root, 'selected${exe_suffix}'), path])
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(root, 'selected${exe_suffix}')])
+	run := run_comptime_string_case('top_level')!
 	assert run.exit_code == 0, run.output
 }
 
 fn test_imported_guarded_constants_resolve_before_consumer_declarations() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_guard_order_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'route_data'))!
-	os.mkdir_all(os.join_path(root, 'config'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "guard_order" }')!
-	os.write_file(os.join_path(root, 'config/config.v'), 'module config\npub const enabled = true\n')!
-	os.write_file(os.join_path(root, 'route_data/route_data.v'), "module route_data\nimport config as cfg\n\$if cfg.enabled { pub const selected = 'yes' } \$else { pub const selected = 'no' }\n")!
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, "import route_data as rd\n\$if rd.selected == 'yes' {\n const chosen = 'yes'\n fn selected() int { return 1 }\n} \$else {\n const chosen = 'no'\n fn selected() Unavailable { return unavailable() }\n}\nfn main() { assert chosen == 'yes'; assert selected() == 1 }\n")!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-		os.join_path(root, 'guard_order${exe_suffix}'), path])
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(root, 'guard_order${exe_suffix}')])
+	run := run_comptime_string_case('guard_order')!
 	assert run.exit_code == 0, run.output
 }
 
 fn test_immutable_local_string_sources_in_normal_function_blocks() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_local_source_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, "fn main() {\n path := 'GET /users/:id/posts'.all_after(' ').trim_left('/')\n \$for segment in path.split('/') {\n \$if !segment.starts_with(':') { println(segment) }\n }\n}\n")!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-		os.join_path(root, 'local${exe_suffix}'), path])
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(root, 'local${exe_suffix}')])
+	run := run_comptime_string_case('immutable_local')!
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'users\nposts', run.output
 }
@@ -285,12 +388,7 @@ fn test_static_string_conditions_reject_runtime_shadows_of_constants() {
 		assert result.output.contains('cannot evaluate `\$if` condition')
 			|| result.output.contains('is mut and may have changed'), result.output
 	}
-	path := os.join_path(root, 'restored.v')
-	os.write_file(path, "fn main() {\n route := 'constant'\n check := fn(route string) { assert route == 'runtime' }\n check('runtime')\n \$if route.starts_with('con') { assert true } \$else { assert false }\n}\n")!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-		os.join_path(root, 'restored${exe_suffix}'), path])
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(root, 'restored${exe_suffix}')])
+	run := run_comptime_string_case('restored_shadow')!
 	assert run.exit_code == 0, run.output
 }
 
@@ -394,14 +492,6 @@ fn main() {
 }
 
 fn test_comptime_string_loop_bindings_restore_outer_values_after_unrolling() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_loop_shadow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, "fn main() {\n route := 'constant'\n \$for route in 'runtime'.fields() {\n  \$if route.starts_with('con') { panic('wrong') } \$else { assert route == 'runtime' }\n }\n \$if route.starts_with('con') { assert true } \$else { assert false }\n}\n")!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-		os.join_path(root, 'restored${exe_suffix}'), path])
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(root, 'restored${exe_suffix}')])
+	run := run_comptime_string_case('loop_shadow')!
 	assert run.exit_code == 0, run.output
 }
