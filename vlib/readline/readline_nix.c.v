@@ -231,66 +231,63 @@ fn (mut r Readline) analyse(c int) Action {
 	}
 }
 
-// analyse_control returns an `Action` based on the type of input read by `read_char`.
+// analyse_control returns an `Action` for the escape sequence after an ESC.
+// The whole sequence is read, so the rest of a sequence that isn't known
+// (such as shift with an arrow) isn't inserted as characters.
 fn (r Readline) analyse_control() Action {
-	c := r.read_char() or { panic('Control sequence incomplete') }
-	match u8(c) {
-		`[` {
-			sequence := r.read_char() or { panic('Control sequence incomplete') }
-			match u8(sequence) {
-				`C` { return .move_cursor_right }
-				`D` { return .move_cursor_left }
-				`B` { return .history_next }
-				`A` { return .history_previous }
-				`H` { return .move_cursor_start }
-				`F` { return .move_cursor_end }
-				`1` { return r.analyse_extended_control() }
-				`2`, `3` { return r.analyse_extended_control_no_eat(u8(sequence)) }
-				else {}
-			}
+	mut seq := []u8{}
+	for {
+		c := r.read_char() or { panic('Control sequence incomplete') }
+		if c > 0x7f {
+			return .nothing
 		}
-		else {}
+		seq << u8(c)
+		if escape_sequence_complete(seq) {
+			break
+		}
 	}
-
-	return .nothing
+	return escape_sequence_action(seq.bytestr())
 }
 
-// analyse_extended_control returns an `Action` based on the type of input read by `read_char`.
-// analyse_extended_control specialises in cursor control.
-fn (r Readline) analyse_extended_control() Action {
-	r.read_char() or { panic('Control sequence incomplete') } // Removes ;
-	c := r.read_char() or { panic('Control sequence incomplete') }
-	match u8(c) {
-		`5` {
-			direction := r.read_char() or { panic('Control sequence incomplete') }
-			match u8(direction) {
-				`C` { return .move_cursor_word_right }
-				`D` { return .move_cursor_word_left }
-				else {}
-			}
-		}
-		else {}
+// escape_sequence_complete returns true when `seq` (the bytes after an ESC) is
+// a whole escape sequence: a CSI sequence (`[`) ends with a byte from `@` to
+// `~`, an SS3 sequence (`O`) has one more byte, an ESC is a prefix for the
+// sequence after it (alt or option with an arrow in some terminals), and
+// anything else is one byte (alt with a key).
+fn escape_sequence_complete(seq []u8) bool {
+	if seq.len == 0 {
+		return false
 	}
-
-	return .nothing
+	return match seq[0] {
+		`[` { seq.len > 1 && seq.last() >= `@` && seq.last() <= `~` }
+		`O` { seq.len == 2 }
+		27 { escape_sequence_complete(seq[1..]) }
+		else { true }
+	}
 }
 
-// analyse_extended_control_no_eat returns an `Action` based on the type of input byte given in `c`.
-// analyse_extended_control_no_eat specialises in detection of delete and insert keys.
-fn (r Readline) analyse_extended_control_no_eat(last_c u8) Action {
-	c := r.read_char() or { panic('Control sequence incomplete') }
-	match u8(c) {
-		`~` {
-			match last_c {
-				`3` { return .delete_right } // Suppr key
-				`2` { return .overwrite }
-				else {}
-			}
-		}
-		else {}
+// escape_sequence_action returns the `Action` for an escape sequence `seq` (the
+// bytes after an ESC). Terminals send different sequences for the same keys:
+// - Home and End are `[H` and `[F`, `OH` and `OF`, `[1~` and `[4~`, or `[7~`
+//   and `[8~`. The arrows can also be `OA` to `OD`.
+// - Ctrl with left or right (`[1;5D` and `[1;5C`) moves by word, and so does
+//   alt or option with left or right, which is `[1;3D` and `[1;3C`, `b` and `f`
+//   (like emacs, and the default of the macOS Terminal), or an ESC before
+//   `[D` and `[C`.
+fn escape_sequence_action(seq string) Action {
+	return match seq {
+		'[A', 'OA' { .history_previous }
+		'[B', 'OB' { .history_next }
+		'[C', 'OC' { .move_cursor_right }
+		'[D', 'OD' { .move_cursor_left }
+		'[H', 'OH', '[1~', '[7~' { .move_cursor_start }
+		'[F', 'OF', '[4~', '[8~' { .move_cursor_end }
+		'[3~' { .delete_right }
+		'[2~' { .overwrite }
+		'[1;5C', '[1;3C', 'f', '\x1b[C' { .move_cursor_word_right }
+		'[1;5D', '[1;3D', 'b', '\x1b[D' { .move_cursor_word_left }
+		else { .nothing }
 	}
-
-	return .nothing
 }
 
 // execute executes the corresponding methods on `Readline` based on `a Action` and `c int` arguments.
