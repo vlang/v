@@ -5325,10 +5325,16 @@ fn (t &Transformer) current_module_global_type(name string) ?u32 {
 		}
 		return none
 	}
-	if name in t.globals.ids {
+	if name in t.globals.ids && !t.own_fn_hides_global(name) {
 		return t.globals.value_id(name)
 	}
 	return none
+}
+
+// own_fn_hides_global reports whether `name` is a function of the current module here, rather
+// than the global of that name of another module.
+fn (t &Transformer) own_fn_hides_global(name string) bool {
+	return !isnil(t.tc) && t.tc.own_fn_hides_global(t.cur_module, name)
 }
 
 // imported_global_name resolves a bare global through the imports of the active
@@ -5346,7 +5352,11 @@ fn (t &Transformer) imported_global_name(name string) ?string {
 			return candidate
 		}
 	}
-	for candidate in t.global_qualified_names[name] or { []string{} } {
+	candidates := t.global_qualified_names[name] or { return none }
+	if t.own_fn_hides_global(name) {
+		return none
+	}
+	for candidate in candidates {
 		owner := candidate.all_before_last('.')
 		alias := owner.all_after_last('.')
 		resolved := t.file_import_module(t.cur_file, alias) or {
@@ -5356,7 +5366,6 @@ fn (t &Transformer) imported_global_name(name string) ?string {
 			return candidate
 		}
 	}
-	candidates := t.global_qualified_names[name] or { []string{} }
 	if candidates.len == 1 {
 		return candidates[0]
 	}

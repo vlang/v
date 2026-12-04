@@ -3739,6 +3739,8 @@ pub fn (mut tc TypeChecker) push_scope() {
 	tc.cur_scope = tc.reuse_scope(tc.cur_scope)
 	if tc.cur_module.len > 0 {
 		tc.cur_scope.module_name = tc.cur_module
+	} else if tc.cur_scope.module_name.len == 0 {
+		tc.cur_scope.module_name = 'main'
 	}
 	$if ownership ? {
 		tc.ownership_push_scope()
@@ -6082,6 +6084,108 @@ fn (mut tc TypeChecker) note_global_decl_modules(a &flat.FlatAst, entries []i32)
 			else {}
 		}
 	}
+	tc.note_fns_hiding_globals(a)
+}
+
+// note_fns_hiding_globals records the functions that share their name with a global of
+// another module: in the code of their own module the name is the function's, unless the
+// module declares a global of that name as well.
+fn (mut tc TypeChecker) note_fns_hiding_globals(a &flat.FlatAst) {
+	mut global_names := NameBloom{
+		count: u64(tc.global_decl_modules.len)
+	}
+	for name, _ in tc.global_decl_modules {
+		global_names.add(name)
+	}
+	mut module_name := ''
+	// All declarations, not only the ones just collected: these may hold the global.
+	for tl_idx in tc.top_level_idx {
+		node := a.node(flat.NodeId(tl_idx))
+		match node.kind {
+			.file {
+				module_name = tc.file_modules[node.value] or { '' }
+			}
+			.module_decl {
+				module_name = node.value
+			}
+			.fn_decl {
+				if global_names.excludes(node.value, u64(tc.global_decl_modules.len)) {
+					continue
+				}
+				owner := tc.global_decl_modules[node.value] or { continue }
+				// Files of `main` may have no module declaration.
+				in_main := module_name in ['', 'main']
+				if owner == module_name || (in_main && tc.main_global_names[node.value])
+					|| (owner == '*' && !in_main
+						&& tc.module_declares_global(a, module_name, node.value)) {
+					continue
+				}
+				if isnil(tc.file_scope.module_globals) {
+					tc.file_scope.module_globals = &ScopeModuleGlobals{}
+				}
+				tc.file_scope.module_globals.fn_hidden_names[node.value] = true
+				owner_module := if module_name == '' { 'main' } else { module_name }
+				tc.file_scope.module_globals.fn_hidden['${owner_module}.${node.value}'] = true
+			}
+			else {}
+		}
+	}
+}
+
+// module_declares_global reports whether `module_name` declares the global `name`.
+fn (tc &TypeChecker) module_declares_global(a &flat.FlatAst, module_name string, name string) bool {
+	mut current := ''
+	for tl_idx in tc.top_level_idx {
+		node := a.node(flat.NodeId(tl_idx))
+		match node.kind {
+			.file {
+				current = tc.file_modules[node.value] or { '' }
+			}
+			.module_decl {
+				current = node.value
+			}
+			.global_decl {
+				if current != module_name {
+					continue
+				}
+				for i in 0 .. node.children_count {
+					if a.child_node(node, i).value == name {
+						return true
+					}
+				}
+			}
+			else {}
+		}
+	}
+	return false
+}
+
+// own_fn_hides_global reports whether `name` is, in the code of `module_name`, the module's
+// own function rather than the global of that name of another module.
+pub fn (tc &TypeChecker) own_fn_hides_global(module_name string, name string) bool {
+	// The file scope of a worker is a child of the one that holds the globals.
+	mut scope := tc.file_scope
+	for scope != unsafe { nil } {
+		if scope.module_globals != unsafe { nil } {
+			return scope.module_globals.hidden_by_fn(if module_name == '' {
+				'main'
+			} else {
+				module_name
+			}, name)
+		}
+		scope = scope.parent
+	}
+	return false
+}
+
+// file_scope_type returns the type that `name` has in the file scope for the code of the
+// current module (see own_fn_hides_global).
+fn (tc &TypeChecker) file_scope_type(name string) ?Type {
+	typ := tc.file_scope.lookup(name) or { return none }
+	if tc.own_fn_hides_global(tc.cur_module, name) {
+		return none
+	}
+	return typ
 }
 
 // keeps_bare_global reports whether the current module binds the bare name of its global
@@ -7212,7 +7316,8 @@ fn (tc &TypeChecker) global_type_for_selector(node flat.Node) ?Type {
 		if tc.qualify_name(node.value) in tc.const_types {
 			return none
 		}
-		if node.value in tc.global_names {
+		if node.value in tc.global_names
+			&& !tc.own_fn_hides_global(resolved, node.value) {
 			return tc.file_scope.lookup(node.value)
 		}
 	}

@@ -2016,7 +2016,7 @@ fn (tc &TypeChecker) lvalue_ident_is_known(name string) bool {
 	if _ := tc.cur_scope.lookup(name) {
 		return true
 	}
-	if _ := tc.file_scope.lookup(name) {
+	if _ := tc.file_scope_type(name) {
 		return true
 	}
 	qname := tc.qualify_name(name)
@@ -2085,7 +2085,7 @@ fn (mut tc TypeChecker) resolve_lvalue_type(lhs_id flat.NodeId) Type {
 		if typ := tc.cur_scope.lookup(lhs.value) {
 			return typ
 		}
-		if typ := tc.file_scope.lookup(lhs.value) {
+		if typ := tc.file_scope_type(lhs.value) {
 			return typ
 		}
 		qname := tc.qualify_name(lhs.value)
@@ -9810,7 +9810,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		if typ := tc.cur_scope.lookup(fn_node.value) {
 			binding_type = typ
 			is_local_binding = true
-		} else if typ := tc.file_scope.lookup(fn_node.value) {
+		} else if typ := tc.file_scope_type(fn_node.value) {
 			binding_type = typ
 		} else if typ := tc.const_type_for_name(fn_node.value) {
 			binding_type = typ

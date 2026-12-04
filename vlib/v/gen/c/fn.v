@@ -10358,6 +10358,9 @@ fn (g &FlatGen) global_type_for_ident(name string) ?types.Type {
 		return typ
 	}
 	if mod := g.global_modules[name] {
+		if g.tc.own_fn_hides_global(module_name, name) {
+			return none
+		}
 		module_qname := qualify_name_in_module(mod, name)
 		if typ := g.global_types[module_qname] {
 			return typ
@@ -10381,6 +10384,9 @@ fn (g &FlatGen) global_name_for_ident(name string) ?string {
 		return name
 	}
 	if mod := g.global_modules[name] {
+		if g.tc.own_fn_hides_global(g.tc.cur_module, name) {
+			return none
+		}
 		module_qname := qualify_name_in_module(mod, name)
 		if module_qname in g.global_types {
 			return module_qname

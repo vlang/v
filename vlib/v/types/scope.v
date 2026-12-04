@@ -34,11 +34,23 @@ pub mut:
 	module_globals &ScopeModuleGlobals = unsafe { nil }
 }
 
-// ScopeModuleGlobals holds the global names that several modules declare.
+// ScopeModuleGlobals holds the global names that several modules declare, and those that a
+// function of another module hides.
 @[heap]
 pub struct ScopeModuleGlobals {
 pub mut:
 	names map[string]bool
+	// fn_hidden_names lists the global names that a function of some other module has too.
+	fn_hidden_names map[string]bool
+	// fn_hidden lists these functions as `module.name`: in the code of `module`, `name` is
+	// the function, unless the module declares a global of that name itself.
+	fn_hidden map[string]bool
+}
+
+// hidden_by_fn reports whether `name` is, in the code of `module_name`, the module's own
+// function rather than the global of that name of another module.
+fn (m &ScopeModuleGlobals) hidden_by_fn(module_name string, name string) bool {
+	return m.fn_hidden_names[name] && m.fn_hidden['${module_name}.${name}']
 }
 
 pub struct ScopeBindingOwner {
@@ -213,7 +225,12 @@ pub fn (s &Scope) lookup(name string) ?Type {
 				i := scope.own_binding_index(name)
 				if i >= 0 {
 					if scope.module_globals != unsafe { nil } {
-						return scope.types[scope.module_global_index(name, i, s.module_name)]
+						index := scope.module_global_index(name, i, s.module_name)
+						if index < 0 {
+							scope = scope.parent
+							continue
+						}
+						return scope.types[index]
 					}
 					return scope.types[i]
 				}
@@ -227,7 +244,11 @@ pub fn (s &Scope) lookup(name string) ?Type {
 		for i := scope.names.len - 1; i >= 0; i-- {
 			if scope.names[i] == name {
 				if scope.module_globals != unsafe { nil } {
-					return scope.types[scope.module_global_index(name, i, s.module_name)]
+					index := scope.module_global_index(name, i, s.module_name)
+					if index < 0 {
+						break
+					}
+					return scope.types[index]
 				}
 				return scope.types[i]
 			}
@@ -238,9 +259,16 @@ pub fn (s &Scope) lookup(name string) ?Type {
 }
 
 // module_global_index returns `index`, the binding of `name` in this file scope, or, when
-// several modules declare a global `name`, the binding of the global of `module_name`.
+// several modules declare a global `name`, the binding of the global of `module_name`, or -1
+// when `name` is a function of `module_name` there.
 fn (s &Scope) module_global_index(name string, index int, module_name string) int {
-	if module_name.len > 0 && s.module_globals.names[name] {
+	if module_name.len == 0 {
+		return index
+	}
+	if s.module_globals.hidden_by_fn(module_name, name) {
+		return -1
+	}
+	if s.module_globals.names[name] {
 		qualified_name := '${module_name}.${name}'
 		$if ownership ? {
 			// Ownership builds keep the names of a scope only in its list.
@@ -323,6 +351,10 @@ pub fn (s &Scope) lookup_owner(name string) ?ScopeBindingOwner {
 			if i >= 0 {
 				if scope.module_globals != unsafe { nil } {
 					i = scope.module_global_index(name, i, s.module_name)
+					if i < 0 {
+						scope = scope.parent
+						continue
+					}
 				}
 				return ScopeBindingOwner{
 					scope:       scope
@@ -344,6 +376,9 @@ pub fn (s &Scope) lookup_owner(name string) ?ScopeBindingOwner {
 					scope.module_global_index(name, j, s.module_name)
 				} else {
 					j
+				}
+				if i < 0 {
+					break
 				}
 				return ScopeBindingOwner{
 					scope:       scope
