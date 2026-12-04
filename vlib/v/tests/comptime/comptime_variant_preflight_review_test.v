@@ -134,8 +134,7 @@ fn main() {
 	run_variant_review_cases('variant_guards_and_fallthrough', cases)
 }
 
-fn test_concrete_variant_payloads() {
-	run_variant_review_case('concrete_payloads', r'
+const concrete_variant_payload_source = r'
 type Choice = int | string
 
 type Alias = Choice
@@ -252,8 +251,7 @@ fn main() {
 	check_numeric_type_ids()
 	check_outer_field_metadata()
 	check_local_metadata()
-}', false)
-}
+}'
 
 fn test_concrete_variant_preflight_resolves_threads_condition() {
 	source := r'
@@ -281,8 +279,7 @@ fn main() {
 	run_variant_review_case('no_threads', source.replace('&& threads', '&& !threads').replace('job := spawn worker()\n\tjob.wait()', 'worker()'), false)
 }
 
-fn test_variant_optional_payload_inference_and_metadata_ids() {
-	run_variant_review_case('optional_payloads', r'
+const optional_variant_payload_source = r'
 type Choice = ?string | int
 fn text(value Choice) string {
 	$for variant in Choice.variants {
@@ -326,8 +323,7 @@ fn main() {
 	assert extract(Choice(?string("hello"))) == 5
 	assert extract(Choice(?string(none))) == 0
 	assert extract(Choice(42)) == 42
-}', false)
-}
+}'
 
 fn test_variant_preflight_accepts_interface_and_local_refinements() {
 	// Exercise checker preflight independently of native interface-in-sum lowering.
@@ -563,8 +559,7 @@ fn main() {
 	}
 }
 
-fn test_variant_preflight_accepts_metadata_assignment_after_none_guard() {
-	run_variant_review_case('metadata_assignment_after_none_guard', r'
+const metadata_assignment_after_none_guard_source = r'
 type Choice = int | string
 fn extract() int {
 	mut x := ?int(42)
@@ -575,7 +570,14 @@ fn extract() int {
 	}
 	return -1
 }
-fn main() { assert extract() == 8 }', false)
+fn main() { assert extract() == 8 }'
+
+fn test_variant_payload_inference_and_metadata() {
+	run_variant_review_cases('variant_payload_inference_and_metadata', [
+		VariantReviewCase{'concrete_payloads', concrete_variant_payload_source, false},
+		VariantReviewCase{'optional_payloads', optional_variant_payload_source, false},
+		VariantReviewCase{'metadata_assignment_after_none_guard', metadata_assignment_after_none_guard_source, false},
+	])
 }
 
 fn add_variant_guard_option_cases(mut cases []VariantReviewCase) string {
