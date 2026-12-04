@@ -2,7 +2,7 @@ import os
 import v.cmdexec
 import v.tempname
 
-fn test_ownership_clone_specialization_and_moves() {
+fn occf_compile_and_run(tag string, source string) {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v3_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
@@ -14,9 +14,21 @@ fn test_ownership_clone_specialization_and_moves() {
 	root := os.join_path(os.vtmp_dir(), 'v3_ownership_clone_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'main.v')
-	out := os.join_path(root, 'program')
-	os.write_file(src, 'module main
+	src := os.join_path(root, 'v3_${tag}.v')
+	out := os.join_path(root, 'v3_${tag}_prog')
+	os.write_file(src, source) or { panic(err) }
+	compile := cmdexec.run_in_merged_with_env(compiler, [src, '-d', 'ownership', '-b', 'c', '-o',
+		out], '', {
+		'VFLAGS':               ''
+		'VTOOLS_CACHE_VERBOSE': ''
+	})
+	assert compile.exit_code == 0, compile.output
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_clones_arc_arrays_and_owned_values() {
+	occf_compile_and_run('clone_arc_arrays_and_owned_values', 'module main
 
 import sync.arc
 
@@ -74,14 +86,25 @@ fn check_array_iteration_clone() {
 	assert records[0].arg or { "" } == "5"
 }
 
-struct Item {
-	value int
+fn main() {
+	check_arc_array_clone()
+	check_drop_type_clone()
+	check_array_iteration_clone()
+}
+')
 }
 
 // Captured function literals retain their declared parameter types during checking, so
 // generic builtin methods can validate them against the specialized element
 // type instead of falling back to `fn (voidptr, voidptr)`.
-fn check_captured_sort_compare() {
+fn test_captured_sort_compare_keeps_parameter_types() {
+	occf_compile_and_run('captured_sort_compare', 'module main
+
+struct Item {
+	value int
+}
+
+fn main() {
 	reverse := true
 	mut items := [Item{value: 1}, Item{value: 2}]
 	items.sort_with_compare(fn [reverse] (a &Item, b &Item) int {
@@ -92,6 +115,11 @@ fn check_captured_sort_compare() {
 	})
 	assert items[0].value == 2
 }
+')
+}
+
+fn test_generic_calls_preserve_interface_arguments_and_mutable_receivers() {
+	occf_compile_and_run('generic_interface_and_receiver_calls', 'module main
 
 // A concrete generic interface uses the base runtime box with specialized parameters.
 interface CaptureFinder[T] {
@@ -126,23 +154,23 @@ interface Reader {
 	value() int
 }
 
-struct Borrowed[\'a] {
-	value &\'a int
+struct Borrowed[^a] {
+	value &^a int
 }
 
-fn Borrowed.new[\'a](value &\'a int) Borrowed[\'a] {
-	return Borrowed[\'a]{
+fn Borrowed.new[^a](value &^a int) Borrowed[^a] {
+	return Borrowed[^a]{
 		value: value
 	}
 }
 
-fn (borrowed Borrowed[\'a]) value[\'a]() int {
+fn (borrowed Borrowed[^a]) value[^a]() int {
 	return *borrowed.value
 }
 
 struct Searcher {}
 
-fn (searcher Searcher) search[\'a](reader &\'a Reader) int {
+fn (searcher Searcher) search[^a](reader &^a Reader) int {
 	_ = searcher
 	return reader.value()
 }
@@ -196,8 +224,19 @@ fn check_chained_mut_receiver() {
 	assert *value == 42
 }
 
+fn main() {
+	check_generic_interface_box()
+	check_borrowed_interface_parameter()
+	check_chained_mut_receiver()
+}
+')
+}
+
+fn test_owned_assignments_and_aggregate_moves_preserve_lifetimes() {
+	occf_compile_and_run('owned_assignments_and_aggregate_moves', 'module main
+
 // The drop-before-assign temporary keeps ?string storage after the smartcast.
-fn assign_optional_string(input ?string) ?string {
+fn f(input ?string) ?string {
 	mut preprocessor := ?string(none)
 	if value := input {
 		preprocessor = value.clone()
@@ -206,7 +245,7 @@ fn assign_optional_string(input ?string) ?string {
 }
 
 fn check_optional_assignment() {
-	assert (assign_optional_string("hello") or { "none" }) == "hello"
+	assert (f("hello") or { "none" }) == "hello"
 }
 
 struct FieldOwned implements Drop {
@@ -272,7 +311,7 @@ fn check_consuming_call() {
 	assert consume(first, wrap(second)) == 2
 }
 
-struct MovedValue implements Drop {
+struct Owned implements Drop {
 mut:
 	value string
 	drops &int
@@ -284,10 +323,10 @@ struct BorrowedAggregate {
 }
 
 struct WrappedOwned {
-	value MovedValue
+	value Owned
 }
 
-fn (mut value MovedValue) drop() {
+fn (mut value Owned) drop() {
 	unsafe {
 		*value.drops += 1
 	}
@@ -296,12 +335,12 @@ fn (mut value MovedValue) drop() {
 
 // Reassigning a moved-from aggregate initializes the source without a stale drop.
 fn direct_move(drops &int) {
-	mut current := MovedValue{
+	mut current := Owned{
 		value: "old".to_owned()
 		drops: drops
 	}
 	saved := current
-	current = MovedValue{
+	current = Owned{
 		value: "new".to_owned()
 		drops: drops
 	}
@@ -313,13 +352,13 @@ fn direct_move(drops &int) {
 }
 
 fn optional_move(drops &int) {
-	mut current := MovedValue{
+	mut current := Owned{
 		value: "old".to_owned()
 		drops: drops
 	}
-	mut previous := ?MovedValue(none)
-	previous = ?MovedValue(current)
-	current = MovedValue{
+	mut previous := ?Owned(none)
+	previous = ?Owned(current)
+	current = Owned{
 		value: "new".to_owned()
 		drops: drops
 	}
@@ -333,13 +372,13 @@ fn optional_move(drops &int) {
 }
 
 fn nested_array_append_move(drops &int) {
-	mut outer := [][]MovedValue{}
-	mut inner := [MovedValue{
+	mut outer := [][]Owned{}
+	mut inner := [Owned{
 		value: "nested".to_owned()
 		drops: drops
 	}]
 	outer << inner
-	inner = []MovedValue{}
+	inner = []Owned{}
 	unsafe {
 		assert *drops == 0
 	}
@@ -363,7 +402,7 @@ fn borrowed_scalar_field_is_copy(value &BorrowedAggregate) string {
 	return unsafe { u8(value.tag).ascii_str() }
 }
 
-fn wrap_owned(value MovedValue) WrappedOwned {
+fn wrap_owned(value Owned) WrappedOwned {
 	return WrappedOwned{
 		value: value
 	}
@@ -374,7 +413,7 @@ fn consume_wrapped(value WrappedOwned) bool {
 }
 
 fn nested_call_moves_source_once(drops &int) {
-	value := MovedValue{
+	value := Owned{
 		value: "nested call".to_owned()
 		drops: drops
 	}
@@ -403,25 +442,10 @@ fn check_moved_aggregate_reassignment() {
 }
 
 fn main() {
-	check_arc_array_clone()
-	check_drop_type_clone()
-	check_array_iteration_clone()
-	check_captured_sort_compare()
-	check_generic_interface_box()
-	check_borrowed_interface_parameter()
-	check_chained_mut_receiver()
 	check_optional_assignment()
 	check_owned_field_assignment()
 	check_consuming_call()
 	check_moved_aggregate_reassignment()
 }
-') or { panic(err) }
-	compile := cmdexec.run_in_merged_with_env(compiler, [src, '-d', 'ownership', '-b', 'c', '-o',
-		out], '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([out])
-	assert run.exit_code == 0, run.output
+')
 }

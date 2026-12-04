@@ -132,7 +132,7 @@ fn (g &FlatGen) string_interp_child_type(child_id flat.NodeId, child flat.Node) 
 	// locals introduced during generation (e.g. the `err` of an or-body lowered here,
 	// or for-loop vars) that resolve_type may stale-cache as `int`.
 	if child.kind == .ident {
-		if scope_typ := g.tc.cur_scope.lookup(child.value) {
+		if scope_typ := g.tc.cur_scope.lookup_id(child.name_id()) {
 			if scope_typ !is types.Void {
 				typ = scope_typ
 			}
@@ -485,46 +485,6 @@ fn (mut g FlatGen) string_literals_from(start int) {
 	}
 }
 
-// strip_batch_file_suffixes removes from `s` the marks of the names that the driver gives
-// declarations of the files of a test batch: the suffixes `__batch_file_N` of test
-// functions and `VbatchN` of types, and the prefix `vbatchN_` of functions and globals.
-fn strip_batch_file_suffixes(s string) string {
-	if !s.contains('__batch_file_') && !s.contains('Vbatch') && !s.contains('vbatch') {
-		return s
-	}
-	mut out := []u8{cap: s.len}
-	mut i := 0
-	for i < s.len {
-		marker := if s[i] == `_` && s[i..].starts_with('__batch_file_') {
-			'__batch_file_'
-		} else if s[i] == `V` && i > 0 && s[i..].starts_with('Vbatch') {
-			'Vbatch'
-		} else if s[i] == `v` && (i == 0 || !is_batch_name_byte(s[i - 1]))
-			&& s[i..].starts_with('vbatch') {
-			'vbatch'
-		} else {
-			''
-		}
-		if marker.len > 0 {
-			mut end := i + marker.len
-			for end < s.len && s[end].is_digit() {
-				end++
-			}
-			if end > i + marker.len && (marker != 'vbatch' || (end < s.len && s[end] == `_`)) {
-				i = if marker == 'vbatch' { end + 1 } else { end }
-				continue
-			}
-		}
-		out << s[i]
-		i++
-	}
-	return out.bytestr()
-}
-
-fn is_batch_name_byte(c u8) bool {
-	return c.is_letter() || c.is_digit() || c == `_`
-}
-
 // write_string_literal_def emits one literal table entry straight into the
 // output builder: escaping into a temporary and interpolating the line would
 // leave two copies of every literal behind in the cgen arena.
@@ -551,8 +511,7 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 }
 
 // intern_string supports intern string handling for FlatGen.
-fn (mut g FlatGen) intern_string(value string) int {
-	s := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
+fn (mut g FlatGen) intern_string(s string) int {
 	if id := g.str_lit_ids[s] {
 		return id
 	}
