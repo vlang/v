@@ -2,49 +2,33 @@ import os
 
 const vexe = @VEXE
 
-fn test_skip_unused_prunes_unused_generic_fn_instantiations() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_issue_26019')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'issue_26019.v')
-	source := [
-		'module main',
-		'',
-		'fn new[T]() map[u8]T {',
-		'\tx := map[u8]T{}',
-		'\treturn x',
-		'}',
-		'',
-		'fn not_used_fn() map[u8]int {',
-		'\tx := new[int]()',
-		'\treturn x',
-		'}',
-		'',
-		'fn main() {',
-		'\tx := new[u32]()',
-		'\tdump(x)',
-		'}',
-	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	res := os.exec([vexe, '-o', '-', source_path])
-	if res.exit_code != 0 {
-		panic(res.output)
-	}
-	// Assert on the instantiation itself, not on a backend's exact C spelling of it.
-	assert res.output.contains('new_T_u32('), res.output
-	assert !res.output.contains('new_T_int('), res.output
-}
-
-fn test_skip_unused_prunes_json_decode_in_unused_imported_function() {
-	root := os.join_path(os.vtmp_dir(), 'v_issue_31285_${os.getpid()}')
+fn test_skip_unused_prunes_generic_instantiations() {
+	root := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_instantiations_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'route'))!
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main\nimport route\nfn main() { route.used() }\n')!
+	os.write_file(source, 'module main
+
+import route
+
+fn new[T]() map[u8]T {
+	x := map[u8]T{}
+	return x
+}
+
+fn not_used_fn() map[u8]int {
+	x := new[int]()
+	return x
+}
+
+fn main() {
+	route.used()
+	x := new[u32]()
+	dump(x)
+}
+')!
 	os.write_file(os.join_path(root, 'route', 'route.v'), 'module route
 import json2
 struct Unused { value int }
@@ -59,6 +43,9 @@ pub fn decode_unused(raw string) {
 		args << ['-o', '-', source]
 		result := os.exec([vexe, ...args])
 		assert result.exit_code == 0, result.output
+		// Match the specialization suffix so backend-specific prefixes can vary.
+		assert result.output.contains('new_T_u32('), result.output
+		assert !result.output.contains('new_T_int('), result.output
 		assert result.output.contains('route__used('), result.output
 		assert !result.output.contains('route__decode_unused('), result.output
 		assert !result.output.contains('json2__decode_T_route__Unused('), result.output
