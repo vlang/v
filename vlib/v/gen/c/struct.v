@@ -1683,6 +1683,10 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 				continue
 			}
 			has_field = g.gen_unset_struct_field_default(sname, f.name, f.typ, g.init_field_c_name(sname, f.name), has_field)
+
+			// Its defaults are in the literal now: the element stores below
+			// must not evaluate them a second time.
+			set_fields[f.name] = true
 		}
 	}
 	if !has_field {
