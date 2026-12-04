@@ -64,6 +64,44 @@ fn test_reflected_method_omits_optional_argument() {
 	}
 }
 
+type MaybeInt = ?int
+
+type NestedMaybeInt = MaybeInt
+
+struct MaybeIntCounter {
+mut:
+	hits int
+}
+
+fn (mut counter MaybeIntCounter) touch(value MaybeInt) {
+	_ = value
+	counter.hits++
+}
+
+struct NestedMaybeIntCounter {
+mut:
+	hits int
+}
+
+fn (mut counter NestedMaybeIntCounter) touch(value NestedMaybeInt) {
+	_ = value
+	counter.hits++
+}
+
+fn test_reflected_methods_accept_explicit_aliased_option_arguments() {
+	mut direct := MaybeIntCounter{}
+	$for method in MaybeIntCounter.methods {
+		direct.$method(?int(7))
+	}
+	assert direct.hits == 1
+
+	mut nested := NestedMaybeIntCounter{}
+	$for method in NestedMaybeIntCounter.methods {
+		nested.$method(?int(7))
+	}
+	assert nested.hits == 1
+}
+
 fn test_reflected_method_argument_diagnostics() {
 	root := os.join_path(os.vtmp_dir(), 'runtime_method_arity_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -71,7 +109,7 @@ fn test_reflected_method_argument_diagnostics() {
 	path := os.join_path(root, 'arity.v')
 	mut lines := ['type MaybeInt = ?int', 'type NestedMaybeInt = MaybeInt']
 	mut expected := map[int]string{}
-	mut alias_calls := []string{}
+	mut calls := []string{}
 	for i, parameter in ['MaybeInt', 'NestedMaybeInt'] {
 		counter_type := '${parameter}Counter'
 		lines << '
@@ -88,10 +126,8 @@ fn call_alias_${i}() {
   }
   assert counter.hits == 1
 }'.split_into_lines()
-		alias_calls << '  call_alias_${i}()'
+		calls << '  call_alias_${i}()'
 	}
-	control_source := '${lines.join_lines()}\nfn main() {\n${alias_calls.join_lines()}\n}\n'.replace('counter.\$method()',
-		'counter.\$method(?int(7))')
 
 	lines << ['struct App {}', 'fn (app App) zero() int { return 1 }']
 	for i, condition in ['', 'if method.name == "zero"', 'if app.\$method() == 1',
@@ -126,7 +162,7 @@ fn (app PointerApp) change(mut pointer &Counter) {}'.split_into_lines()
 		lines << ['      app.\$method(${argument})', '    }', '  }', '}']
 	}
 	lines << 'fn main() {'
-	lines << alias_calls
+	lines << calls
 	lines << '  check_always_selected()
   invalid_pointer_0(PointerApp{}, true)
   invalid_pointer_1(PointerApp{}, true)
@@ -138,8 +174,4 @@ fn (app PointerApp) change(mut pointer &Counter) {}'.split_into_lines()
 	for line, message in expected {
 		assert diagnostics.any(it.contains('arity.v:${line}:') && it.contains(message)), result.output
 	}
-
-	os.write_file(path, control_source)!
-	control := os.exec([@VEXE, '-gc', 'none', 'run', path])
-	assert control.exit_code == 0, control.output
 }
