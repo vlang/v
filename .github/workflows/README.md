@@ -171,6 +171,7 @@ and every batch starts from a copy of it. With `--claims dir` the shards take th
 list, those with the most tests that start programs first, instead of a fixed part each; a shard
 fails if another one listed other tests, or if nobody took a batch. Local runs can select another
 optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
+The portability producer builds both shared test compilers at Clang `-O2` in V production mode.
 
 Changes to shared compiler setup or the bootstrap workflow select all suites in both lanes, even
 when a suite's normal path filter would skip them. Local setup regression checks are

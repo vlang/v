@@ -1749,10 +1749,11 @@ exit "$COMPILER_STATUS"
 
 def check_test_compilers():
     """The first jobs build the compilers that tests build from vlib/v/v.v; test jobs install them."""
-    build = 'sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"\n'
+    build = 'sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"'
     for name in ("bootstrapping_ci.yml", "ci_master.yml"):
         text = (ROOT / ".github/workflows" / name).read_text()
-        require(text.count(build) == 1, f"{name} must build the test compilers with its compiler")
+        flags = " -cflags -O2" if name == "ci_master.yml" else ""
+        require(text.count(f"{build}{flags}\n") == 1, f"{name} must build the test compilers with its compiler")
         require(text.index('cp v "vprod-artifacts/$asset"') < text.index(build)
                 < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
     action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
