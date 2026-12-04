@@ -1578,12 +1578,14 @@ fn test_linux_glibc_bundled_tcc_links_and_runs_boehm_gc() {
 }
 
 // Exercise both a fresh CI clone and a shallow checkout left by an earlier CI run.
-fn check_linux_tcc_shallow_history_legacy_git(cached bool) {
+fn check_linux_tcc_shallow_history_legacy_git(cached bool, legacy_protocol bool) {
 	fixture := new_tcc_history_fixture(true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
 	run_checked('git -C ${os.quoted_path(fixture.remote)} config uploadpack.allowFilter true')
+	// Older Git transports require permission to lazily fetch reachable blobs.
+	run_checked('git -C ${os.quoted_path(fixture.remote)} config uploadpack.allowReachableSHA1InWant true')
 	if cached {
 		run_checked('git clone --quiet --depth=1 --single-branch --branch ${fixture.branch} ${os.quoted_path('file://${fixture.remote}')} ${os.quoted_path(fixture.tcc_dir)}')
 		assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse --is-shallow-repository').trim_space() == 'true'
@@ -1594,6 +1596,7 @@ fn check_linux_tcc_shallow_history_legacy_git(cached bool) {
 	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
 	legacy_git := os.join_path(fixture.root, 'legacy-git')
 	trace_path := os.join_path(fixture.root, 'legacy-git.trace')
+	protocol_option := if legacy_protocol { '-c protocol.version=0 ' } else { '' }
 	write_executable(legacy_git, '#!/bin/sh
 set -eu
 printf "%s\\n" "\$*" >> ${os.quoted_path(trace_path)}
@@ -1609,7 +1612,7 @@ if [ "\${1:-}" = -C ] && [ "\${3:-}" = fetch ]; then
 		esac
 	done
 fi
-exec ${os.quoted_path(real_git)} "\$@"
+exec ${os.quoted_path(real_git)} ${protocol_option}"\$@"
 ')
 	command := if cached { fixture.latest_cmd } else { fixture.fresh_cmd }
 	result := os.exec(['env', 'GITHUB_ACTIONS=true', ...(os.split_args(command) or { panic(err) }),
@@ -1634,12 +1637,19 @@ fn test_linux_tcc_ci_fresh_shallow_history_supports_legacy_git() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	check_linux_tcc_shallow_history_legacy_git(false)
+	check_linux_tcc_shallow_history_legacy_git(false, false)
 }
 
 fn test_linux_tcc_ci_cached_shallow_history_supports_legacy_git() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	check_linux_tcc_shallow_history_legacy_git(true)
+	check_linux_tcc_shallow_history_legacy_git(true, false)
+}
+
+fn test_linux_tcc_ci_fresh_shallow_history_supports_legacy_protocol() {
+	if os.user_os() != 'linux' {
+		return
+	}
+	check_linux_tcc_shallow_history_legacy_git(false, true)
 }
