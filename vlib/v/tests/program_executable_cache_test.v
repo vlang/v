@@ -392,11 +392,11 @@ fn test_changed_module_rebuilds_the_program_that_imports_it() {
 	}
 }
 
-fn test_restored_build_prints_the_notices_of_the_program_again() {
+fn test_run_restores_the_executable_and_keeps_its_exit_code() {
 	$if windows {
 		return
 	}
-	root := new_project('notices')
+	root := new_project('run')
 	for flags in cache_modes() {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
@@ -405,7 +405,16 @@ fn test_restored_build_prints_the_notices_of_the_program_again() {
 			}
 		}
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'fn main() {\n\tunused := 5\n\tprintln("done")\n}\n')!
+		os.write_file(main_file, 'fn main() {
+	unused := 5
+	if arguments().len == 1 {
+		println("done")
+		return
+	}
+	println("ran " + arguments()[1..].join(","))
+	exit(3)
+}
+')!
 		warning := 'unused variable: `unused`'
 		shown_warnings := if flags == ['-cc', 'cc'] {
 			// Showing the C compiler leaves its C in the cache without keeping the executable.
@@ -420,43 +429,27 @@ fn test_restored_build_prints_the_notices_of_the_program_again() {
 			0
 		}
 
-		// A link from cached C must retain the warnings for the executable cache.
-		first_link := build(root, flags, main_file, 'cold')
-		assert_rebuilt(first_link)
-		assert first_link.contains('warning: ${warning}'), first_link
-		if shown_warnings > 0 {
-			assert first_link.count(warning) == shown_warnings, first_link
-		}
-		same := build(root, flags, main_file, 'same')
-		assert_reused_or_native_header_rebuild(same)
-		assert same.contains('main.v:2:2: warning: ${warning}'), same
-		assert same.count('unused variable') == first_link.count('unused variable'), same
-		assert run_built(root, 'same') == 'done'
-	}
-}
-
-fn test_run_restores_the_executable_and_keeps_its_exit_code() {
-	$if windows {
-		return
-	}
-	root := new_project('run')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'fn main() {\n\tprintln("ran " + arguments()[1..].join(","))\n\texit(3)\n}\n')!
-		output := os.join_path(root, 'runner')
+		output := os.join_path(root, 'runner${flags.join('')}')
 		mut args := [@VEXE]
 		args << flags
 		args << ['-show-timings', '-o', output, 'run', main_file, 'a', 'b']
+		// A first link, including a link from cached C, must retain its warning.
 		cold := os.exec(args)
 		assert cold.exit_code == 3, cold.output
 		assert cold.output.contains('ran a,b'), cold.output
 		assert !restored(cold.output), cold.output
+		assert os.is_file(output)
+		assert cold.output.contains('warning: ${warning}'), cold.output
+		if shown_warnings > 0 {
+			assert cold.output.count(warning) == shown_warnings, cold.output
+		}
+
+		same := build(root, flags, main_file, 'same')
+		assert_reused_or_native_header_rebuild(same)
+		assert same.contains('main.v:2:2: warning: ${warning}'), same
+		assert same.count('unused variable') == cold.output.count('unused variable'), same
+		assert run_built(root, 'same') == 'done'
+
 		for _ in 0 .. 2 {
 			warm := os.exec(args)
 			assert warm.exit_code == 3, warm.output
