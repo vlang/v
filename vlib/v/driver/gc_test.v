@@ -97,8 +97,19 @@ fn test_v3_gc_keeps_bundled_boehm_for_macos_linux_amd64_cross_builds() {
 		assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'fastc', mode)
 		assert !v3_gc_cross_builds_bundled_boehm('linux', 'arm64', 'c', mode)
 		assert !v3_gc_cross_builds_bundled_boehm('windows', 'amd64', 'c', mode)
-		// An explicit -cross C output build still leaves the collector out.
-		assert v3_gc_is_disabled(false, true, 'linux', 'amd64', 'c', mode)
+		// An explicit -cross C output build keeps the collector for a
+		// host-identical target and for the bundled-collector exception
+		// above; other foreign targets stay collector-free.
+		host_identical := pref.normalized_os('linux') == host.os
+			&& pref.normalized_arch('amd64') == host.arch
+		bundled := v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', mode)
+		assert v3_gc_is_disabled(false, true, 'linux', 'amd64', 'c', mode) == !(host_identical
+			|| bundled)
+		// A concrete foreign target stays collector-free under -cross
+		// output, unless it is the bundled-collector exception.
+		foreign_os := if host.os == 'linux' { 'macos' } else { 'linux' }
+		assert v3_gc_is_disabled(false, true, foreign_os, host.arch, 'c', mode) == !v3_gc_cross_builds_bundled_boehm(foreign_os,
+			host.arch, 'c', mode)
 	}
 	assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', 'none')
 	assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', 'vgc')
