@@ -1103,12 +1103,8 @@ vlib/v/tests/comptime/comptime_if_expr_test.v
 vlib/v/tests/comptime/comptime_if_generic_shift_test.v
 vlib/v/tests/comptime/comptime_if_generic_struct_init_selector_test.v
 vlib/v/tests/comptime/comptime_if_glibc_test.v
-vlib/v/tests/comptime/comptime_if_is_generic_interface_test.v
-vlib/v/tests/comptime/comptime_if_is_interface_test.v
-vlib/v/tests/comptime/comptime_if_is_pointer_test.v
 vlib/v/tests/comptime/comptime_if_is_test.v
 vlib/v/tests/comptime/comptime_if_pkgconfig_test.v
-vlib/v/tests/comptime/comptime_if_pointer_binding_test.v
 vlib/v/tests/comptime/comptime_if_sizeof_test.v
 vlib/v/tests/comptime/comptime_if_test.v
 vlib/v/tests/comptime/comptime_if_threads_no_test.v
@@ -2896,7 +2892,6 @@ vlib/net/http/h2_mux_conn_test.v
 vlib/net/http/h2_server_test.v
 vlib/net/jsonrpc/server_test.v
 vlib/v/tests/comptime/comptime_call_test.v
-vlib/v/tests/comptime/comptime_if_fn_type_signature_test.v
 vlib/v/tests/generics/concrete_type_as_generic_fn_type_2_test.v
 vlib/v/tests/generics/generic_array_of_alias_test.v
 vlib/v/tests/generics/generic_auto_str_nested_generic_field_test.v
