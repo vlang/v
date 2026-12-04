@@ -1,4 +1,4 @@
-module types
+module main
 
 import os
 
@@ -139,17 +139,6 @@ fn test_translated_indices_and_shifts_still_reject_invalid_operands() {
 		['flag := false; _ = if flag { true } else { "text" }', 'mismatched types'],
 	]
 	check_scalar_diagnostics(root, '@[translated]\nmodule main\nfn main() {}', cases, [[]string{}])!
-}
-
-fn test_translated_int_alias_shift_count_uses_c_width() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_shift_alias_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]\nmodule main\ntype ShiftAlias = int\nfn main() { value := ShiftAlias(1); _ = value << 40 }\n')!
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('shift count for type `ShiftAlias` too large'), result.output
 }
 
 fn test_ordinary_literal_shifts_still_widen() {

@@ -17657,7 +17657,7 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 			return b.m.get_or_add_const(typ, constant.value)
 		}
 		if value := native_platform_constant(field_name, b.m.target) {
-			typ := if field_name == 'MAP_FAILED' {
+			typ := if field_name in ['MAP_FAILED', 'SIG_ERR'] {
 				b.m.type_store.get_ptr(b.i8_type)
 			} else {
 				b.i64_type

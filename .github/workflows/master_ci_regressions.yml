@@ -27,6 +27,7 @@ on:
       - '.github/actions/setup-v/**'
       - '.github/actions/cache-apt-packages-action/**'
       - '.github/actions/cache-msan-apt/**'
+      - '.github/actions/save-msan-library-cache/**'
       - 'ci/linux_ci.vsh'
       - 'ci/linux_ci_resume_test.sh'
       - 'makev.bat'

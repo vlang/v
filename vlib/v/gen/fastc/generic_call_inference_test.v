@@ -1,18 +1,12 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
 import v.token
-
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
 
 fn test_fastc_qualified_test_source_identifies_its_entry_module() {
 	mut prefs := pref.new_preferences()
@@ -72,7 +66,11 @@ fn announce[T]() {
 }
 ')!
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-o', program,
+		root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -105,41 +103,76 @@ fn test_generic() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o', program, source])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
+		program, source], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.contains('qualified generic ran'), run.output
 }
 
+const generic_inference_batch_root = os.join_path(os.vtmp_dir(),
+	'fastc_generic_inference_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(generic_inference_batch_root) or {}
+}
+
+fn generic_inference_program(backend string) string {
+	root := generic_inference_batch_root
+	program := os.join_path(root, 'program_${backend}')
+	if os.is_executable(program) {
+		return program
+	}
+	os.mkdir_all(root) or { panic(err) }
+	// Use distinct functions so the explicit call cannot supply the implicit instance.
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+fn C.getenv(&char) &char
+fn first[T, H](value T, hint H) T { return value }
+fn first_explicit[T, H](value T, hint H) T { return value }
+fn first_deferred[A, B](value A, hint B) A { return value }
+fn outer[T](value T) T { return first_deferred(value, 2) }
+
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_INFERENCE_CASE") }
+	if selected == unsafe { nil } { panic("missing generic inference case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"implicit" { println(first(1 + 0.5, 2)) }
+		"explicit" { println(first_explicit[f64, int](1 + 0.5, 2)) }
+		"deferred" { println(outer(7)) }
+		else { panic("unknown generic inference case") }
+	}
+}
+') or { panic(err) }
+	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o',
+		program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert built.exit_code == 0, built.output
+	return program
+}
+
+fn run_generic_inference_case(backend string, name string) os.Result {
+	return cmdexec.run_in_merged_with_env(generic_inference_program(backend), [], '', {
+		'FASTC_INFERENCE_CASE': name
+	})
+}
+
 fn test_fastc_compound_generic_arguments_preserve_float_arithmetic() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_compound_generic_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	declaration := 'module main\nfn first[T, H](value T, hint H) T { return value }\n'
-	os.write_file(os.join_path(root, 'main.v'), declaration + 'fn main() { println(first(1 + 0.5, 2)) }\n') or { panic(err) }
 	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'implicit_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '1.5', run.output
-	}
-	os.write_file(os.join_path(root, 'main.v'), declaration + 'fn main() { println(first[f64, int](1 + 0.5, 2)) }\n') or { panic(err) }
-	for backend in ['c', 'fastc'] {
-		explicit_program := os.join_path(root, 'explicit_${backend}')
-		explicit_build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o',
-			explicit_program, root])
-		assert explicit_build.exit_code == 0, explicit_build.output
-		explicit_run := cmdexec.run(explicit_program, [])
-		assert explicit_run.exit_code == 0, explicit_run.output
-		assert explicit_run.output.trim_space() == '1.5', explicit_run.output
+		for name in ['implicit', 'explicit'] {
+			run := run_generic_inference_case(backend, name)
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == '1.5', run.output
+		}
 	}
 }
 
@@ -155,8 +188,11 @@ fn first[T, H](value T, hint H) T { return value }
 fn number() f64 { return 0.5 }
 fn main() { println(first(1 + number(), 2)) }
 ') or { panic(err) }
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
-		os.join_path(root, 'program'), root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
+		os.join_path(root, 'program'), root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code != 0, build.output
 	assert build.output.contains('cannot infer generic type arguments for `first`'), build.output
 	assert build.output.contains('use explicit type arguments'), build.output
@@ -186,8 +222,11 @@ fn main() { println(answer) }
 ',
 	] {
 		os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-		build := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
-			os.join_path(root, 'program_${index}'), root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
+			'-o', os.join_path(root, 'program_${index}'), root], '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
 		assert build.exit_code != 0, build.output
 		assert build.output.contains('cannot infer generic type arguments for `first`'), build.output
 	}
@@ -197,19 +236,8 @@ fn test_fastc_generic_body_calls_are_deferred_until_specialization() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_deferred_generic_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-fn first[A, B](value A, hint B) A { return value }
-fn outer[T](value T) T { return first(value, 2) }
-fn main() { println(outer(7)) }
-') or { panic(err) }
 	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
+		run := run_generic_inference_case(backend, 'deferred')
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '7', run.output
 	}

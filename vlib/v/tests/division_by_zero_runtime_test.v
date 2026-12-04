@@ -1,54 +1,59 @@
 import os
+import v.cmdexec
 
-const vexe = @VEXE
-const vtmp_folder = os.join_path(os.vtmp_dir(), 'division_by_zero_runtime_tests')
+const arithmetic_panic_program = r'import os
 
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
-
-fn test_indirect_integer_division_by_zero_panics_in_v() {
-	output :=
-		compile_and_run_program('fn divide(a int, b int) int {\n\treturn a / b\n}\n\nfn main() {\n\tprintln(divide(1, 0))\n}\n', [])
-	assert_valid_panic_output(output, 'division by zero')
+fn divide(a int, b int) int {
+	return a / b
 }
 
-fn test_indirect_integer_modulo_by_zero_panics_in_v() {
-	output :=
-		compile_and_run_program('fn modulo(a int, b int) int {\n\treturn a % b\n}\n\nfn main() {\n\tprintln(modulo(3, 0))\n}\n', [])
-	assert_valid_panic_output(output, 'modulo by zero')
+fn modulo(a int, b int) int {
+	return a % b
 }
 
-fn assert_valid_panic_output(output string, message string) {
-	normalized := output.replace('\r', '')
-	assert normalized.contains('V panic: ${message}'), normalized
-	assert !normalized.to_lower().contains('runtime error:'), normalized
+fn inner() {
+	_ = print_backtrace_skipping_top_frames(0)
+	panic("after backtrace")
 }
 
-fn test_debug_integer_division_by_zero_panics_in_v() {
-	output := compile_and_run_program('fn divide(a int, b int) int { return a / b }\nfn main() { println(divide(1, 0)) }\n', ['-g'])
-	assert_valid_panic_output(output, 'division by zero')
-}
-
-fn test_backtrace_returns_before_a_panic() {
-	output := compile_and_run_program("fn inner() { _ = print_backtrace_skipping_top_frames(0); panic('after backtrace') }\nfn main() { inner() }\n", [])
-	assert_valid_panic_output(output, 'after backtrace')
-}
-
-fn compile_and_run_program(source string, flags []string) string {
-	os.mkdir_all(vtmp_folder) or {}
-	defer {
-		os.rmdir_all(vtmp_folder) or {}
+fn main() {
+	match os.args[1] {
+		"divide" { println(divide(1, 0)) }
+		"modulo" { println(modulo(3, 0)) }
+		"backtrace" { inner() }
+		else { panic("unknown panic probe") }
 	}
-	source_path := os.join_path(vtmp_folder, 'division_by_zero_program.v')
-	exe_path := os.join_path(vtmp_folder, 'division_by_zero_test${exe_suffix()}')
-	os.write_file(source_path, source) or { panic(err) }
-	compilation := os.exec([vexe, ...flags, '-o', exe_path, source_path])
-	assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
-	result := os.exec([exe_path])
-	assert result.exit_code != 0, 'program unexpectedly succeeded'
-	return result.output
 }
+'
 
-fn exe_suffix() string {
-	return if os.user_os() == 'windows' { '.exe' } else { '' }
+fn test_arithmetic_and_backtrace_panics() ! {
+	root := os.join_path(os.vtmp_dir(), 'division_by_zero_runtime_tests_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source_path := os.join_path(root, 'division_by_zero_program.v')
+	os.write_file(source_path, arithmetic_panic_program)!
+	environment := {
+		'VCOLORS': 'never'
+	}
+	messages := {
+		'divide':    'division by zero'
+		'modulo':    'modulo by zero'
+		'backtrace': 'after backtrace'
+	}
+	suffix := $if windows { '.exe' } $else { '' }
+	for debug in [false, true] {
+		exe_path := os.join_path(root, 'division_by_zero_test_${debug}${suffix}')
+		flags := if debug { ['-g'] } else { []string{} }
+		compilation := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-o', exe_path, source_path],
+			'', environment)
+		assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
+		modes := if debug { ['divide'] } else { ['divide', 'modulo', 'backtrace'] }
+		for mode in modes {
+			result := cmdexec.run_in_merged_with_env(exe_path, [mode], '', environment)
+			assert result.exit_code != 0, '${mode} unexpectedly succeeded'
+			normalized := result.output.replace('\r', '')
+			assert normalized.contains('V panic: ${messages[mode]}'), normalized
+			assert !normalized.to_lower().contains('runtime error:'), normalized
+		}
+	}
 }

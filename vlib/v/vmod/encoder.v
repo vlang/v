@@ -38,7 +38,7 @@ fn encode_array(mut b strings.Builder, input []string) {
 	}
 }
 
-// encode serializes manifest metadata, including catalog and workspaces.
+// encode serializes a project manifest to v.mod syntax.
 pub fn encode(manifest Manifest) string {
 	mut b := strings.new_builder(512)
 	b.writeln('Module {')
@@ -69,6 +69,9 @@ pub fn encode(manifest Manifest) string {
 	if manifest.backend != '' {
 		b.write_string('\tbackend: ')
 		b.writeln(quote(manifest.backend))
+	}
+	if manifest.require_vprod {
+		b.writeln('\trequire_vprod: true')
 	}
 	b.write_string('\tdependencies: ')
 	encode_array(mut b, manifest.dependencies)

@@ -1,6 +1,4 @@
 // vtest build: linux
-module driver
-
 import os
 
 const debug_info_program = 'module main

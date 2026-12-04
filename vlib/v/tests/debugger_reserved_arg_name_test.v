@@ -1,6 +1,6 @@
 import os
 
-fn test_dbg_compiles_with_reserved_function_argument_name() {
+fn test_dbg_compiles_with_reserved_argument_and_global_anon_fn() {
 	pid := os.getpid()
 	source_path := os.join_path(os.vtmp_dir(), 'v_issue_26746_debugger_reserved_arg_name_${pid}.v')
 	exe_path := os.join_path(os.vtmp_dir(), 'v_issue_26746_debugger_reserved_arg_name_${pid}.exe')
@@ -10,8 +10,13 @@ fn test_dbg_compiles_with_reserved_function_argument_name() {
 		'	return array[0]',
 		'}',
 		'',
+		'__global cb = fn () {',
+		r'	$dbg',
+		'}',
+		'',
 		'fn main() {',
 		'	_ = bad_function([u8(1)])',
+		'	cb()',
 		'}',
 	].join_lines()
 	os.write_file(source_path, source)!
@@ -19,8 +24,8 @@ fn test_dbg_compiles_with_reserved_function_argument_name() {
 		os.rm(source_path) or {}
 		os.rm(exe_path) or {}
 	}
-	cmd := '${os.quoted_path(@VEXE)} -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
-	res := os.exec([@VEXE, '-o', exe_path, source_path])
+	cmd := '${os.quoted_path(@VEXE)} -enable-globals -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
+	res := os.exec([@VEXE, '-enable-globals', '-o', exe_path, source_path])
 	if res.exit_code != 0 {
 		eprintln('> failed command: ${cmd}')
 		eprintln(res.output)
@@ -146,31 +151,4 @@ fn test_dbg_compiles_after_hash_in_first_script_comptime_branches() {
 		}
 		assert res.exit_code == 0
 	}
-}
-
-fn test_dbg_compiles_in_global_anon_fn_initializer() {
-	pid := os.getpid()
-	source_path := os.join_path(os.vtmp_dir(), 'v_dbg_global_anon_fn_initializer_${pid}.v')
-	exe_path := os.join_path(os.vtmp_dir(), 'v_dbg_global_anon_fn_initializer_${pid}.exe')
-	source := [
-		'__global cb = fn () {',
-		r'	$dbg',
-		'}',
-		'',
-		'fn main() {',
-		'	cb()',
-		'}',
-	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-		os.rm(exe_path) or {}
-	}
-	cmd := '${os.quoted_path(@VEXE)} -enable-globals -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
-	res := os.exec([@VEXE, '-enable-globals', '-o', exe_path, source_path])
-	if res.exit_code != 0 {
-		eprintln('> failed command: ${cmd}')
-		eprintln(res.output)
-	}
-	assert res.exit_code == 0
 }

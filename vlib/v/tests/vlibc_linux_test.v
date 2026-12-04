@@ -5,6 +5,8 @@ const vexe = @VEXE
 
 const vlibc_program = "import os
 
+const child_exit_delay_ns = 5_000_000
+
 struct State {
 mut:
 	mutex VlibcMutex
@@ -15,7 +17,6 @@ mut:
 
 struct Work {
 	index int
-	delay u64
 mut:
 	state &State
 }
@@ -23,7 +24,6 @@ mut:
 fn worker(arg u64) {
 	assert !os.is_main_thread()
 	mut work := unsafe { &Work(arg) }
-	if work.delay > 0 { vlibc_sleep_ns(work.delay) }
 	for _ in 0 .. 10000 {
 		vlibc_mutex_lock(mut work.state.mutex)
 		work.state.count++
@@ -47,13 +47,14 @@ fn main() {
 	assert vlibc_cas_u32(&words[1], 7, 9) && words[1] == 9
 	assert words[0] == 0x11223344 && words[2] == 0xaabbccdd
 	mut state := State{mutex: vlibc_mutex_init(), cond: vlibc_cond_init()}
-	slow := Work{state: &state, index: 0, delay: 50000000}
-	fast := Work{state: &state, index: 1, delay: 0}
-	mut one, e1 := vlibc_thread_spawn(worker, u64(&slow))
-	check(e1)
-	mut two, e2 := vlibc_thread_spawn(worker, u64(&fast))
-	check(e2)
+	first := Work{state: &state, index: 0}
+	second := Work{state: &state, index: 1}
+	// Keep count at zero until the first condition wait releases the mutex.
 	vlibc_mutex_lock(mut state.mutex)
+	mut one, e1 := vlibc_thread_spawn(worker, u64(&first))
+	check(e1)
+	mut two, e2 := vlibc_thread_spawn(worker, u64(&second))
+	check(e2)
 	for state.count < 20000 {
 		vlibc_cond_wait(mut state.cond, mut state.mutex)
 	}
@@ -107,7 +108,7 @@ fn main() {
 	child := vlibc_fork()
 	assert child >= 0
 	if child == 0 {
-		vlibc_sleep_ns(50000000)
+		vlibc_sleep_ns(child_exit_delay_ns)
 		exit(7)
 	}
 	mut status := i32(0)
@@ -117,7 +118,7 @@ fn main() {
 	other := vlibc_fork()
 	assert other >= 0
 	if other == 0 {
-		vlibc_sleep_ns(50000000)
+		vlibc_sleep_ns(child_exit_delay_ns)
 		exit(9)
 	}
 	wp, wpe := vlibc_waitpid(other)

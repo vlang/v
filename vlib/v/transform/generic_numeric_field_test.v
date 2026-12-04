@@ -1,14 +1,102 @@
 module transform
 
 import os
+import time
 
 fn generic_numeric_field_program(directory string, name string, source string, check bool) os.Result {
 	path := os.join_path(directory, name + '.v')
 	os.write_file(path, source) or { panic(err) }
+	return compile_generic_numeric_fixture(path, os.join_path(directory, name), check)
+}
+
+fn compile_generic_numeric_fixture(path string, output string, check bool) os.Result {
 	mut args := [@VEXE, '-b', 'c', '-message-limit', '1000']
 	if check { args << '-check' }
-	args << ['-o', os.join_path(directory, name), path]
+	args << ['-o', output, path]
 	return os.exec(args)
+}
+
+const generic_numeric_batch_root = os.join_path(os.vtmp_dir(),
+	'generic_numeric_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+const generic_numeric_runtime_sources = {
+	'scalar_values':    generic_numeric_scalar_values_source
+	'imported_alias':   generic_numeric_imported_alias_source
+	'evaluation_order': generic_numeric_evaluation_order_source
+	'mutable_receiver': generic_numeric_mutable_receiver_source
+	'translated':       generic_numeric_translated_source
+	'generic_callees':  generic_numeric_generic_callees_source
+	'runtime_callees':  generic_numeric_runtime_callees_source
+	'references':       generic_numeric_references_source
+}
+
+const generic_numeric_checked_cases = ['imported_alias', 'translated', 'generic_callees',
+	'runtime_callees']
+
+fn testsuite_end() {
+	os.rmdir_all(generic_numeric_batch_root) or {}
+}
+
+fn write_generic_numeric_runtime_project(root string) ! {
+	os.mkdir_all(os.join_path(root, 'numeric_fields'))!
+	os.mkdir_all(os.join_path(root, 'state'))!
+	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "generic_numeric_fixtures" }')!
+	os.write_file(os.join_path(root, 'numeric_fields', 'types.v'), generic_numeric_imported_alias_types)!
+	os.write_file(os.join_path(root, 'state', 'state.v'), generic_numeric_receiver_state)!
+	mut imports := []string{cap: generic_numeric_runtime_sources.len}
+	mut branches := []string{cap: generic_numeric_runtime_sources.len}
+	mut check_imports := []string{cap: generic_numeric_checked_cases.len}
+	mut checks := []string{cap: generic_numeric_checked_cases.len}
+	for name, fixture in generic_numeric_runtime_sources {
+		// Keep each fixture's declarations and translated attributes in its own module.
+		module_name := 'numeric_case_${name}'
+		assert fixture.contains('module main\n') && fixture.contains('\nfn main() {'), name
+		dir := os.join_path(root, module_name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'case.v'), fixture.replace_once('module main\n',
+			'module ${module_name}\n').replace_once('\nfn main() {', '\npub fn exercise() ! {'))!
+		import_line := 'import ${module_name}'
+		call := '${module_name}.exercise()!'
+		imports << import_line
+		branches << '"${name}" { ${call} }'
+		if name in generic_numeric_checked_cases {
+			check_imports << import_line
+			checks << call
+		}
+	}
+	os.write_file(os.join_path(root, 'run.v'), 'module main\nimport os\n${imports.join('\n')}
+fn main() {
+	match os.args[1] {
+		${branches.join('\n\t\t')}
+		else { panic("unknown generic numeric fixture") }
+	}
+}
+')!
+	os.write_file(os.join_path(root, 'check.v'), 'module main\n${check_imports.join('\n')}\nfn main() {\n\t${checks.join('\n\t')}\n}\n')!
+}
+
+fn run_generic_numeric_runtime_case(name string) ! {
+	root := generic_numeric_batch_root
+	suffix := $if windows { '.exe' } $else { '' }
+	program := os.join_path(root, 'program' + suffix)
+	checked := os.join_path(root, 'checked')
+	if !os.is_file(os.join_path(root, 'check.v')) {
+		write_generic_numeric_runtime_project(root)!
+	}
+	if name in generic_numeric_checked_cases && !os.is_file(checked) {
+		check := compile_generic_numeric_fixture(os.join_path(root, 'check.v'),
+			os.join_path(root, 'checked_program' + suffix), true)
+		assert check.exit_code == 0, check.output
+		os.write_file(checked, '')!
+	}
+	if !os.is_file(program) {
+		pending := os.join_path(root, 'pending' + suffix)
+		build := compile_generic_numeric_fixture(os.join_path(root, 'run.v'), pending, false)
+		assert build.exit_code == 0, build.output
+		os.mv(pending, program)!
+	}
+	run := os.exec([program, name])
+	assert run.exit_code == 0, '${name}: ${run.output}'
 }
 
 fn test_generic_numeric_field_assignments_reject_incompatible_concrete_values() {
@@ -65,11 +153,7 @@ fn check_generic_numeric_rejections(name string, programs map[string]GenericNume
 	}
 }
 
-fn test_generic_numeric_fields_keep_valid_integer_float_and_alias_values() {
-	directory := os.join_path(os.vtmp_dir(), 'generic_numeric_values_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	source := 'module main
+const generic_numeric_scalar_values_source = 'module main
 type Measure = f64
 struct Number { width f64 }
 struct Model { width int height f32 }
@@ -122,10 +206,9 @@ fn main() {
 	assert observed.second == 2
 	assert trace.values == [2]
 }'
-	result := generic_numeric_field_program(directory, 'valid', source, false)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(directory, 'valid')])
-	assert run.exit_code == 0, run.output
+
+fn test_generic_numeric_fields_keep_valid_integer_float_and_alias_values() {
+	run_generic_numeric_runtime_case('scalar_values') or { panic(err) }
 }
 
 fn test_numeric_field_errors_remain_separate_across_generic_instances() ! {
@@ -157,39 +240,35 @@ fn main() {
 	}
 }
 
-fn test_imported_numeric_alias_fields_validate_generic_values() ! {
-	directory := os.join_path(os.vtmp_dir(), 'imported_numeric_fields_${os.getpid()}')
-	os.mkdir_all(os.join_path(directory, 'numeric_fields'))!
-	defer { os.rmdir_all(directory) or {} }
-	os.write_file(os.join_path(directory, 'numeric_fields', 'types.v'), 'module numeric_fields
+const generic_numeric_imported_alias_types = 'module numeric_fields
 pub type Measure = f64
 pub struct Number {
 pub:
 	width Measure
 }
-')!
-	for index, value in ['true', '"12"', 'numeric_fields.Measure(12.5)'] {
-		verification := if index == 2 {
-			'assert f64(number(${value}).width) == 12.5'
-		} else {
-			'_ = number(${value})'
-		}
-		source := 'module main\nimport numeric_fields\nfn number[T](value T) numeric_fields.Number { return numeric_fields.Number{width: value} }\nfn main() { ${verification} }\n'
+'
+
+const generic_numeric_imported_alias_source = 'module main
+import numeric_fields
+fn number[T](value T) numeric_fields.Number { return numeric_fields.Number{width: value} }
+fn main() { assert f64(number(numeric_fields.Measure(12.5)).width) == 12.5 }
+'
+
+fn test_imported_numeric_alias_fields_validate_generic_values() ! {
+	directory := os.join_path(os.vtmp_dir(), 'imported_numeric_fields_${os.getpid()}')
+	os.mkdir_all(os.join_path(directory, 'numeric_fields'))!
+	defer { os.rmdir_all(directory) or {} }
+	os.write_file(os.join_path(directory, 'numeric_fields', 'types.v'), generic_numeric_imported_alias_types)!
+	for index, value in ['true', '"12"'] {
+		source := generic_numeric_imported_alias_source.all_before('fn main()') +
+			'fn main() { _ = number(${value}) }\n'
 		for check in [false, true] {
-			name := 'imported_${index}_${check}'
-			result := generic_numeric_field_program(directory, name, source, check)
-			if index == 2 {
-				assert result.exit_code == 0, result.output
-			} else {
-				assert result.exit_code != 0, result.output
-				assert result.output.contains('cannot assign to field `width`'), result.output
-			}
-		}
-		if index == 2 {
-			run := os.exec([os.join_path(directory, 'imported_2_false')])
-			assert run.exit_code == 0, run.output
+			result := generic_numeric_field_program(directory, 'imported_${index}_${check}', source, check)
+			assert result.exit_code != 0, result.output
+			assert result.output.contains('cannot assign to field `width`'), result.output
 		}
 	}
+	run_generic_numeric_runtime_case('imported_alias')!
 }
 
 fn test_generic_numeric_fields_validate_fallible_generic_method_results() {
@@ -218,11 +297,7 @@ fn test_generic_numeric_fields_validate_fallible_generic_method_results() {
 	}
 }
 
-fn test_struct_initializers_and_call_arguments_evaluate_before_later_or_preludes() {
-	directory := os.join_path(os.vtmp_dir(), 'struct_numeric_order_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	source := 'module main
+const generic_numeric_evaluation_order_source = 'module main
 struct Pair { first f64 second f64 }
 struct Trace { mut: values []int }
 fn (mut trace Trace) read(value int) !int {
@@ -254,25 +329,21 @@ fn main() {
     assert call_result.second == 2
     assert called.values == [2]
 }'
-	result := generic_numeric_field_program(directory, 'evaluation_order', source, false)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(directory, 'evaluation_order')])
-	assert run.exit_code == 0, run.output
+
+fn test_struct_initializers_and_call_arguments_evaluate_before_later_or_preludes() {
+	run_generic_numeric_runtime_case('evaluation_order') or { panic(err) }
 }
 
-fn test_imported_generic_mutable_receivers_keep_identity_before_or_arguments() {
-	directory := os.join_path(os.vtmp_dir(), 'struct_numeric_receiver_${os.getpid()}')
-	os.mkdir_all(os.join_path(directory, 'state')) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	os.write_file(os.join_path(directory, 'state', 'state.v'), 'module state
+const generic_numeric_receiver_state = 'module state
 @[heap]
 pub struct Counter[T] { pub mut: updates int value T }
 pub type Action = fn () !
 pub fn (mut counter Counter[T]) update(value T) ! { counter.updates++ counter.value = value }
 pub fn (mut counter Counter[T]) bind(source fn () !T) Action {
     return fn [mut counter, source] [T] () ! { counter.update(source()!)! }
-}') or { panic(err) }
-	source := 'module main
+}'
+
+const generic_numeric_mutable_receiver_source = 'module main
 import state
 fn source() !int { return 2 }
 fn main() {
@@ -283,17 +354,12 @@ fn main() {
     assert counter.updates == 2
     assert counter.value == 2
 }'
-	result := generic_numeric_field_program(directory, 'receiver', source, false)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(directory, 'receiver')])
-	assert run.exit_code == 0, run.output
+
+fn test_imported_generic_mutable_receivers_keep_identity_before_or_arguments() {
+	run_generic_numeric_runtime_case('mutable_receiver') or { panic(err) }
 }
 
-fn test_translated_generic_numeric_fields_keep_source_conversion_rules() {
-	directory := os.join_path(os.vtmp_dir(), 'translated_generic_numeric_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	source := '@[translated]
+const generic_numeric_translated_source = '@[translated]
 module main
 struct Number { width f64 }
 struct Integer { value int }
@@ -311,13 +377,14 @@ fn main() {
     assert integer(true) == 1
     assert integer(false) == 0
 }'
-	for check in [false, true] {
-		result := generic_numeric_field_program(directory, 'translated', source, check)
-		assert result.exit_code == 0, result.output
-	}
-	run := os.exec([os.join_path(directory, 'translated')])
-	assert run.exit_code == 0, run.output
-	invalid := source.all_before('fn main()') + "fn main() { _ = direct('12') }\n"
+
+fn test_translated_generic_numeric_fields_keep_source_conversion_rules() {
+	directory := os.join_path(os.vtmp_dir(), 'translated_generic_numeric_${os.getpid()}')
+	os.mkdir_all(directory) or { panic(err) }
+	defer { os.rmdir_all(directory) or {} }
+	run_generic_numeric_runtime_case('translated') or { panic(err) }
+
+	invalid := generic_numeric_translated_source.all_before('fn main()') + "fn main() { _ = direct('12') }\n"
 	for check in [false, true] {
 		result := generic_numeric_field_program(directory, 'translated_string', invalid, check)
 		assert result.exit_code != 0, result.output
@@ -325,11 +392,7 @@ fn main() {
 	}
 }
 
-fn test_explicit_generic_callees_keep_type_arguments_before_fallible_arguments() {
-	directory := os.join_path(os.vtmp_dir(), 'generic_fallible_callees_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	source := 'module main
+const generic_numeric_generic_callees_source = 'module main
 import json2
 struct User { name string }
 fn values() ![]int { return [2, 3] }
@@ -341,19 +404,12 @@ fn main() {
     assert users.len == 1
     assert users[0].name == \'Ada\'
 }'
-	for check in [false, true] {
-		result := generic_numeric_field_program(directory, 'generic_callees', source, check)
-		assert result.exit_code == 0, result.output
-	}
-	run := os.exec([os.join_path(directory, 'generic_callees')])
-	assert run.exit_code == 0, run.output
+
+fn test_explicit_generic_callees_keep_type_arguments_before_fallible_arguments() {
+	run_generic_numeric_runtime_case('generic_callees') or { panic(err) }
 }
 
-fn test_function_array_callees_keep_runtime_order_before_fallible_arguments() {
-	directory := os.join_path(os.vtmp_dir(), 'runtime_fallible_callees_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	source := 'module main
+const generic_numeric_runtime_callees_source = 'module main
 struct Trace { mut: steps []int callbacks []fn (int) int }
 fn initial(value int) int { return value + 1 }
 fn replacement(value int) int { return value + 20 }
@@ -376,19 +432,12 @@ fn main() {
     assert indexed.steps == [2]
     assert indexed.callbacks[0](5) == 25
 }'
-	for check in [false, true] {
-		result := generic_numeric_field_program(directory, 'runtime_callees', source, check)
-		assert result.exit_code == 0, result.output
-	}
-	run := os.exec([os.join_path(directory, 'runtime_callees')])
-	assert run.exit_code == 0, run.output
+
+fn test_function_array_callees_keep_runtime_order_before_fallible_arguments() {
+	run_generic_numeric_runtime_case('runtime_callees') or { panic(err) }
 }
 
-fn test_generic_numeric_fields_auto_dereference_matching_reference_values() {
-	directory := os.join_path(os.vtmp_dir(), 'generic_numeric_references_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
-	defer { os.rmdir_all(directory) or {} }
-	source := 'module main
+const generic_numeric_references_source = 'module main
 type Count = int
 type Measure = f64
 struct Number { width int }
@@ -403,10 +452,9 @@ fn main() {
     assert number(alias_value).width == 7
     assert fraction(fraction_value).width == 1.25
 }'
-	result := generic_numeric_field_program(directory, 'references', source, false)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(directory, 'references')])
-	assert run.exit_code == 0, run.output
+
+fn test_generic_numeric_fields_auto_dereference_matching_reference_values() {
+	run_generic_numeric_runtime_case('references') or { panic(err) }
 }
 
 fn test_generic_numeric_fields_reject_references_to_incompatible_values() {

@@ -3156,12 +3156,19 @@ fn arm64_linux_linker(c_compiler string, compiler_explicit bool) !string {
 	return error('linking Linux ARM64 executables requires an AArch64 Linux toolchain; install aarch64-linux-gnu-gcc or select one with -cc (use -o file.o for object output)')
 }
 
-fn link_arm64_linux_object(object string, output string, c_compiler string, compiler_explicit bool, c_flags []string, ld_flags []string, show_cc bool) ! {
+fn link_arm64_linux_object(object string, output string, c_compiler string, compiler_explicit bool, c_flags []string, ld_flags []string, inputs Arm64LinkInputs, show_cc bool) ! {
 	defer { os.rm(object) or {} }
 	linker := arm64_linux_linker(c_compiler, compiler_explicit)!
+	// Like the other native linkers, build the adjacent C sources of object flags.
+	// The selected compiler already targets Linux ARM64 (or receives user target flags).
+	mut stats := CObjectCacheStats{}
+	link_flags := prepare_c_flags_for_link(amd64_native_link_flags(c_flags),
+		inputs.environment_cflags, []string{}, inputs.optimization_flags, inputs.c99,
+		inputs.no_std, '', []string{}, inputs.target, linker, false, os.vtmp_dir(), mut stats)!
 	// Generated address relocations currently require a non-PIE executable.
 	mut args := ['-no-pie', object, '-o', output]
-	args << amd64_native_link_flags(c_flags)
+	args << amd64_native_link_flags(inputs.environment_cflags)
+	args << link_flags
 	args << ['-lm', '-ldl', '-lpthread']
 	args << ld_flags
 	if show_cc {
@@ -11219,6 +11226,14 @@ pub fn run(args []string) {
 	if os.getenv(v3_embedded_env) != '1' {
 		maybe_delegate_v3_to_vvmrc(input_file, verbose)
 	}
+	$if !prod {
+		if !is_generated_source(input_file) {
+			pref.check_vprod_requirement(input_file) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+		}
+	}
 	// JS and FastC dispatch before the common runtime-injection validation below.
 	if 'vlibc' in user_defines && backend != 'c' {
 		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64 target')
@@ -15404,6 +15419,8 @@ pub fn run(args []string) {
 					c_type:  layout.c_type
 				}
 			}
+			linux_links_process_capture := target.os == 'linux' && !is_o
+				&& os.join_path(prefs.vroot, 'vlib', 'os', 'execute_capture_nix.o') in arm64_directive_flags
 			// SSA + ARM64 native backend
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				literal_output:       trivial_literal_output
@@ -15414,7 +15431,7 @@ pub fn run(args []string) {
 				hot_fn:               prefs.hot_fn
 				// The system linker brings the C side of the program, so the
 				// V-shipped C helpers are linked instead of SSA replacements.
-				use_native_c_sources: arm64_link_mode == .external
+				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
@@ -15483,11 +15500,10 @@ pub fn run(args []string) {
 					exit(1)
 				}
 				if !is_o {
-					mut linux_c_flags := environment_c_flags.clone()
-					linux_c_flags << user_c_flags
+					mut linux_c_flags := user_c_flags.clone()
 					linux_c_flags << arm64_directive_flags
 					link_arm64_linux_object(obj_file, bin_file, c_compiler, c_compiler_explicit,
-						linux_c_flags, link_ld_flags, show_cc) or {
+						linux_c_flags, link_ld_flags, arm64_link_inputs, show_cc) or {
 						eprintln(err.msg())
 						exit(1)
 					}

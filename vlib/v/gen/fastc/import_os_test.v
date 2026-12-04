@@ -1,13 +1,9 @@
-module fastc
-
 import os
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const import_os_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 const nil_util_module = 'module util
@@ -67,7 +63,8 @@ fn fastc_build_directory_program(name string, source string) (string, os.Result)
 	}
 	os.write_file(os.join_path(root, 'util', 'util.v'), nil_util_module) or { panic(err) }
 	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-	return root, cmdexec.run(@VEXE, ['-b', 'fastc', '-o', os.join_path(root, 'program'), root])
+	return root, cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o',
+		os.join_path(root, 'program'), root], '', import_os_compiler_env)
 }
 
 // A program that imports `os` builds: vlib's os.Mmap.close assigns `nil` to voidptr fields
@@ -171,7 +168,8 @@ fn main() { println(accept_callback(nil)) }
 	assert fastc_build.exit_code == 0, fastc_build.output
 	for backend in ['c', 'fastc'] {
 		program := os.join_path(root, 'callback_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache',
+			'-o', program, root], '', import_os_compiler_env)
 		assert build.exit_code == 0, build.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output

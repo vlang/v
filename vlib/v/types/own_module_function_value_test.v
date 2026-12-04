@@ -1,4 +1,4 @@
-module types
+module main
 
 import os
 
@@ -32,8 +32,8 @@ pub fn field_value() int {
 pub fn constant_value() int { return local.answer }
 pub fn function_call() int { return local.answer() }
 ')!
-	main := os.join_path(directory, 'main.v')
-	os.write_file(main, 'module main
+	main_file := os.join_path(directory, 'main.v')
+	os.write_file(main_file, 'module main
 import local as imported
 fn consume(callback fn (int) int) int { return callback(8) }
 fn main() {
@@ -52,7 +52,7 @@ fn main() {
 	for check in [false, true] {
 		mut args := [@VEXE, '-b', 'c']
 		if check { args << '-check' }
-		args << ['-o', os.join_path(directory, 'program'), main]
+		args << ['-o', os.join_path(directory, 'program'), main_file]
 		result := os.exec(args)
 		assert result.exit_code == 0, result.output
 		if !check {
@@ -78,8 +78,8 @@ fn test_own_module_global_precedes_function_value() {
 	directory := os.join_path(os.vtmp_dir(), 'own_module_global_values_${os.getpid()}')
 	os.mkdir_all(os.join_path(directory, 'local'))!
 	defer { os.rmdir_all(directory) or {} }
-	main := os.join_path(directory, 'main.v')
-	os.write_file(main, 'module main\nimport local\nfn main() { assert local.result() == 17 }\n')!
+	main_file := os.join_path(directory, 'main.v')
+	os.write_file(main_file, 'module main\nimport local\nfn main() { assert local.result() == 17 }\n')!
 	for declaration in ['__global callback int = 17', '@[c_extern]\n__global callback int'] {
 		os.write_file(os.join_path(directory, 'local', 'local.v'), 'module local
 ${declaration}
@@ -89,7 +89,7 @@ pub fn result() int {
     return value
 }
 ')!
-		result := os.exec([@VEXE, '-b', 'c', '-enable-globals', '-check', main])
+		result := os.exec([@VEXE, '-b', 'c', '-enable-globals', '-check', main_file])
 		assert result.exit_code == 0, result.output
 	}
 }

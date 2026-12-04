@@ -135,9 +135,7 @@ fn test_same_shaped_self_referential_interface_parameters() {
 	assert first.accepts(AcceptsLeaf{})
 }
 
-// Treating an in-progress pair as satisfied must not let a type through that
-// fails a different requirement of the same interface.
-fn test_self_referential_interface_requirements_still_enforced() {
+fn test_self_referential_interface_rejects_unproven_implementations() {
 	tmp := os.join_path(os.temp_dir(), 'self_referential_interface_${os.getpid()}')
 	os.mkdir_all(tmp)!
 	defer {
@@ -165,27 +163,7 @@ fn (p Partial) clone() Incomplete {
 	return Complete{}
 }
 
-fn main() {
-	println(Incomplete(Partial{}))
-}
-")!
-	output := os.join_path(tmp, 'main.c')
-	result := os.exec([@VEXE, '-o', output, source])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains("doesn't implement method `tag`"), result.output
-}
-
-// A pair that is still being proved must not count as proven: otherwise any type with
-// `clone() Self`, such as `string`, implements `Cloner` through a covariant return, and
-// same-shaped interfaces implement each other, none of which cgen can dispatch.
-fn test_self_referential_interface_cycle_is_not_assumed() {
-	tmp := os.join_path(os.temp_dir(), 'self_referential_interface_cycle_${os.getpid()}')
-	os.mkdir_all(tmp)!
-	defer {
-		os.rmdir_all(tmp) or {}
-	}
-	source := os.join_path(tmp, 'main.v')
-	os.write_file(source, "interface Cloner {
+interface Cloner {
 	clone() Cloner
 }
 
@@ -200,6 +178,7 @@ fn (l Leaf) clone() Cloner {
 }
 
 fn main() {
+	println(Incomplete(Partial{}))
 	c := Cloner(Leaf{})
 	println(OtherCloner(c))
 	println(Cloner('abc'))
@@ -208,7 +187,13 @@ fn main() {
 	output := os.join_path(tmp, 'main.c')
 	result := os.exec([@VEXE, '-o', output, source])
 	assert result.exit_code != 0, result.output
-	assert result.output.contains('incorrectly implements method `clone` of interface `Cloner`'), result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	// A recursive match must still check the remaining methods.
+	assert diagnostics.any(it.contains('`Partial`') && it.contains("doesn't implement method `tag`")), result.output
+	// A recursive return cannot make same-shaped interfaces or string interchangeable.
+	assert diagnostics.any(it.contains('`Cloner`') && it.contains('`OtherCloner`')), result.output
+	assert diagnostics.any(it.contains('`string`')
+		&& it.contains('incorrectly implements method `clone` of interface `Cloner`')), result.output
 }
 
 // The recursion happened while the checker built its interface implementation

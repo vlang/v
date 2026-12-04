@@ -1,5 +1,3 @@
-module c
-
 import os
 import v.cmdexec
 

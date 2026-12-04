@@ -4,11 +4,9 @@ import os
 import v.cmdexec
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const embed_file_path_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
 fn test_fastc_embedded_literals_roundtrip_through_c_compilers() {
@@ -137,7 +135,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root], '', embed_file_path_compiler_env)
 	assert build.exit_code == 0, build.output
 	os.rm(os.join_path(root, 'payload.bin')) or { panic(err) }
 	os.rm(os.join_path(root, 'empty.bin')) or { panic(err) }
@@ -202,8 +200,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc', '-nocache', '-o',
-		program, root])
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
+		'-nocache', '-o', program, root], '', embed_file_path_compiler_env)
 	assert compiled.exit_code == 0, compiled.output
 	executed := cmdexec.run(program, [])
 	assert executed.exit_code == 0, executed.output

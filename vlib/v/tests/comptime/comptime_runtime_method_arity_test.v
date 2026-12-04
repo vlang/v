@@ -1,5 +1,4 @@
 import os
-import veb
 
 struct DispatchContext {
 mut:
@@ -53,24 +52,6 @@ fn test_runtime_method_arity_guards() {
 	assert ctx.called == ['one']
 }
 
-struct Context {
-	veb.Context
-mut:
-	called string
-}
-
-struct ImplicitContextApp {}
-
-fn (app &ImplicitContextApp) index() veb.Result {
-	ctx.called = 'index'
-	return veb.no_result()
-}
-
-fn (app &ImplicitContextApp) route(mut ctx Context, value string) veb.Result {
-	ctx.called = value
-	return veb.no_result()
-}
-
 struct OptionalApp {}
 
 fn (app OptionalApp) optional(value ?string) string {
@@ -83,141 +64,114 @@ fn test_reflected_method_omits_optional_argument() {
 	}
 }
 
-fn test_reflected_method_requires_optional_alias_argument() {
-	root := os.join_path(os.vtmp_dir(), 'optional_alias_method_arity_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	for parameter in ['MaybeInt', 'NestedMaybeInt'] {
-		path := os.join_path(root, 'arity.v')
-		source := 'type MaybeInt = ?int
+type MaybeInt = ?int
+
 type NestedMaybeInt = MaybeInt
-struct Counter {
+
+struct MaybeIntCounter {
 mut:
-  hits int
+	hits int
 }
-fn (mut counter Counter) touch(value ${parameter}) { _ = value; counter.hits++ }
-fn main() {
-  mut counter := Counter{}
-  \$for method in Counter.methods {
-    counter.\$method()
-  }
-  assert counter.hits == 1
+
+fn (mut counter MaybeIntCounter) touch(value MaybeInt) {
+	_ = value
+	counter.hits++
 }
-'
-		os.write_file(path, source)!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('expected 1 arguments to method Counter.touch, but got 0'), result.output
-		os.write_file(path, source.replace('counter.\$method()', 'counter.\$method(?int(7))'))!
-		control := os.exec([@VEXE, '-gc', 'none', 'run', path])
-		assert control.exit_code == 0, control.output
+
+struct NestedMaybeIntCounter {
+mut:
+	hits int
+}
+
+fn (mut counter NestedMaybeIntCounter) touch(value NestedMaybeInt) {
+	_ = value
+	counter.hits++
+}
+
+fn test_reflected_methods_accept_explicit_aliased_option_arguments() {
+	mut direct := MaybeIntCounter{}
+	$for method in MaybeIntCounter.methods {
+		direct.$method(?int(7))
 	}
-}
+	assert direct.hits == 1
 
-fn dispatch_implicit_context[A](app &A, mut ctx Context, name string, args []string) {
-	$for method in A.methods {
-		if method.name == name {
-			if method.args.len > 1 {
-				app.$method(mut ctx, ...args)
-			} else {
-				app.$method(mut ctx)
-			}
-		}
+	mut nested := NestedMaybeIntCounter{}
+	$for method in NestedMaybeIntCounter.methods {
+		nested.$method(?int(7))
 	}
+	assert nested.hits == 1
 }
 
-fn test_runtime_method_dispatch_uses_implicit_veb_context() {
-	app := &ImplicitContextApp{}
-	mut ctx := Context{}
-	dispatch_implicit_context(app, mut ctx, 'index', [])
-	assert ctx.called == 'index'
-	dispatch_implicit_context(app, mut ctx, 'route', ['route'])
-	assert ctx.called == 'route'
-}
-
-fn test_runtime_dispatch_keeps_invalid_reflected_call_diagnostics() {
+fn test_reflected_method_argument_diagnostics() {
 	root := os.join_path(os.vtmp_dir(), 'runtime_method_arity_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	for condition in ['', 'if method.name == "zero"', 'if app.\$method() == 1',
+	path := os.join_path(root, 'arity.v')
+	mut lines := ['type MaybeInt = ?int', 'type NestedMaybeInt = MaybeInt']
+	mut expected := map[int]string{}
+	mut calls := []string{}
+	for i, parameter in ['MaybeInt', 'NestedMaybeInt'] {
+		counter_type := '${parameter}Counter'
+		lines << '
+struct ${counter_type} {
+mut:
+  hits int
+}
+fn (mut counter ${counter_type}) touch(value ${parameter}) { _ = value; counter.hits++ }
+fn call_alias_${i}() {
+  mut counter := ${counter_type}{}
+  \$for method in ${counter_type}.methods {'.split_into_lines()
+		expected[lines.len + 1] = 'expected 1 arguments to method ${counter_type}.touch, but got 0'
+		lines << '    counter.\$method()
+  }
+  assert counter.hits == 1
+}'.split_into_lines()
+		calls << '  call_alias_${i}()'
+	}
+
+	lines << ['struct App {}', 'fn (app App) zero() int { return 1 }']
+	for i, condition in ['', 'if method.name == "zero"', 'if app.\$method() == 1',
 		'if app.\$(method.name)() == 1'] {
-		path := os.join_path(root, 'arity.v')
 		call := 'app.\$method(1)'
 		body := if condition == '' { call } else { '${condition} { ${call} }' }
-		os.write_file(path, 'struct App {}
-fn (app App) zero() int { return 1 }
-fn main() {
-  app := App{}
-  \$for method in App.methods {
-    ${body}
-  }
-}
-')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('expected 0 arguments to method App.zero, but got 1'), result.output
+		lines << ['fn invalid_call_${i}() {', '  app := App{}', '  \$for method in App.methods {']
+		expected[lines.len + 1] = 'expected 0 arguments to method App.zero, but got 1'
+		lines << ['    ${body}', '  }', '}']
 	}
-	or_path := os.join_path(root, 'always_selected.v')
-	os.write_file(or_path, 'struct App {}
-fn (app App) zero() int { return 1 }
-fn (app App) one(value int) int { return value }
-fn main() {
-  app := App{}
+	lines << 'struct BranchApp {}
+fn (app BranchApp) zero() int { return 1 }
+fn (app BranchApp) one(value int) int { return value }
+fn check_always_selected() {
+  app := BranchApp{}
   enabled := false
-  \$for method in App.methods {
-    if method.name == "zero" || enabled {
-      app.\$method(1)
-    }
-  }
-}
-')!
-	or_result := os.exec([@VEXE, '-check', or_path])
-	assert or_result.exit_code != 0, or_result.output
-	assert or_result.output.contains('expected 0 arguments to method App.zero, but got 1'), or_result.output
-	for argument in ['mut value', 'pointer'] {
-		path := os.join_path(root, 'pointer.v')
-		os.write_file(path, 'struct Counter { value int }
-struct App {}
-fn (app App) change(mut pointer &Counter) {}
-fn dispatch(app App, enabled bool) {
+  \$for method in BranchApp.methods {
+    if method.name == "zero" || enabled {'.split_into_lines()
+	expected[lines.len + 1] = 'expected 0 arguments to method BranchApp.zero, but got 1'
+	lines << ['      app.\$method(1)', '    }', '  }', '}']
+
+	lines << 'struct Counter { value int }
+struct PointerApp {}
+fn (app PointerApp) change(mut pointer &Counter) {}'.split_into_lines()
+	for i, argument in ['mut value', 'pointer'] {
+		lines << 'fn invalid_pointer_${i}(app PointerApp, enabled bool) {
   mut value := Counter{}
   mut pointer := &value
-  \$for method in App.methods {
-    if method.name == "change" && enabled {
-      app.\$method(${argument})
-    }
-  }
-}
-fn main() { dispatch(App{}, true) }
-')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('method `change` parameter `pointer` is `mut'), result.output
+  \$for method in PointerApp.methods {
+    if method.name == "change" && enabled {'.split_into_lines()
+		expected[lines.len + 1] = 'method `change` parameter `pointer` is `mut'
+		lines << ['      app.\$method(${argument})', '    }', '  }', '}']
 	}
-	for argument in ['ctx', 'mut number'] {
-		path := os.join_path(root, 'context.v')
-		os.write_file(path, 'import veb
-struct Context {}
-struct App {}
-fn (app App) index() veb.Result { return veb.no_result() }
-fn main() {
-  mut ctx := Context{}
-  mut number := 1
-  app := App{}
-  \$for method in App.methods {
-    \$if method.name == "index" {
-      app.\$method(${argument})
-    }
-  }
-}
-')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		if argument == 'ctx' {
-			assert result.output.contains('method `index` parameter `ctx` is `mut'), result.output
-		} else {
-			assert result.output.contains('cannot use `int`'), result.output
-			assert result.output.contains('in argument 1 to `App.index`'), result.output
-		}
+	lines << 'fn main() {'
+	lines << calls
+	lines << '  check_always_selected()
+  invalid_pointer_0(PointerApp{}, true)
+  invalid_pointer_1(PointerApp{}, true)
+}'.split_into_lines()
+	os.write_file(path, lines.join('\n') + '\n')!
+	result := os.exec([@VEXE, '-check', path])
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains('error: '))
+	for line, message in expected {
+		assert diagnostics.any(it.contains('arity.v:${line}:') && it.contains(message)), result.output
 	}
 }

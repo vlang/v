@@ -245,8 +245,10 @@ const Disabled [2]int
 	for name in ['padding_a.v', 'padding_b.v'] {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
+	// Use the uncached build directly for this directory fixture. The single-file
+	// run above also exercises the compiler's default cache behavior.
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -800,36 +802,51 @@ fn main() {
 	}
 }
 
+fn translated_sizeof_deferred_case(index int, condition string, then_decl string, else_decl string,
+	expected string) string {
+	// Give each case its own names and keep the declarations after the sizeof uses.
+	return 'const chosen_size_${index} = sizeof(Item${index})
+fn check_${index}(int string) {
+ assert sizeof(Item${index}) == chosen_size_${index}
+ assert sizeof(int) == sizeof(string)
+}
+fn run_${index}() {
+ assert sizeof(Item${index}) == sizeof(${expected})
+ assert chosen_size_${index} == sizeof(${expected})
+ check_${index}("")
+}
+$if ${condition} { ${then_decl} } $else { ${else_decl} }
+'
+}
+
 fn test_translated_sizeof_selects_deferred_constant_or_type() {
 	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_selected_kind_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
+	mut source := '@[translated]\nmodule main\n'
+	mut calls := []string{cap: 4}
 	for condition in ['int is $int', 'int is $float'] {
 		for const_in_then in [true, false] {
-			then_decl := if const_in_then { 'const Item = [1, 2]!' } else { 'type Item = int' }
-			else_decl := if const_in_then { 'type Item = int' } else { 'const Item = [1, 2]!' }
+			index := calls.len
+			constant := 'const Item${index} = [1, 2]!'
+			alias := 'type Item${index} = int'
+			then_decl := if const_in_then { constant } else { alias }
+			else_decl := if const_in_then { alias } else { constant }
 			expected := if (condition == 'int is $int') == const_in_then {
 				'[2]int'
 			} else {
 				'int'
 			}
-			os.write_file(path, '@[translated]
-module main
-const chosen_size = sizeof(Item)
-fn check(int string) { assert sizeof(Item) == chosen_size; assert sizeof(int) == sizeof(string) }
-fn main() {
- assert sizeof(Item) == sizeof(${expected})
- assert chosen_size == sizeof(${expected})
- check("")
-}
-$if ${condition} { ${then_decl} } $else { ${else_decl} }
-')!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', path])
-				assert result.exit_code == 0, result.output
-			}
+			source += translated_sizeof_deferred_case(index, condition, then_decl, else_decl,
+				expected)
+			calls << 'run_${index}()'
 		}
+	}
+	os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, 'run', path])
+		assert result.exit_code == 0, result.output
 	}
 }
 
@@ -839,8 +856,10 @@ fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sizeof_header_kind' }")!
 	os.write_file(os.join_path(root, 'header.h'), '#include <stdint.h>
-#define Item ((int64_t)0)
-#define Pair ((int64_t[2]){0, 0})
+#define Item0 ((int64_t)0)
+#define Item1 ((int64_t)0)
+#define Pair0 ((int64_t[2]){0, 0})
+#define Pair1 ((int64_t[2]){0, 0})
 ')!
 	path := os.join_path(root, 'a.c.v')
 	later := os.join_path(root, 'z.c.v')
@@ -848,35 +867,47 @@ fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
 	for condition in ['int is $int', 'int is $float'] {
-		for const_in_then in [true, false] {
-			constant := 'const Item i64\nconst (\n Pair [2]i64\n)'
-			alias := 'type Item = u8\ntype Pair = u16'
+		mut constants := ''
+		mut assertions := ''
+		mut declarations := ''
+		for index, const_in_then in [true, false] {
+			constant := 'const Item${index} i64\nconst (\n Pair${index} [2]i64\n)'
+			alias := 'type Item${index} = u8\ntype Pair${index} = u16'
 			then_decl := if const_in_then { constant } else { alias }
 			else_decl := if const_in_then { alias } else { constant }
 			selected := (condition == 'int is $int') == const_in_then
 			expected_item := if selected { 'i64' } else { 'u8' }
 			expected_pair := if selected { '[2]i64' } else { 'u16' }
-			source := '@[translated]
-module main
-#include "@VMODROOT/header.h"
-const chosen_size = sizeof(Item)
-fn main() {
- assert sizeof(Item) == sizeof(${expected_item})
- assert chosen_size == sizeof(${expected_item})
- assert sizeof(Pair) == sizeof(${expected_pair})
+			constants += 'const chosen_size_${index} = sizeof(Item${index})\n'
+			assertions += ' assert sizeof(Item${index}) == sizeof(${expected_item})
+ assert chosen_size_${index} == sizeof(${expected_item})
+ assert sizeof(Pair${index}) == sizeof(${expected_pair})
+'
+			declarations += '
+$if ${condition} {
+${then_decl}
+} $else {
+${else_decl}
 }
 '
-			declarations := '\n\$if ${condition} {\n${then_decl}\n} \$else {\n${else_decl}\n}\n'
-			os.write_file(path, source + declarations)!
-			os.write_file(later, 'module main\n')!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
-				assert result.exit_code == 0, result.output
-			}
-			os.write_file(path, source)!
-			os.write_file(later, '@[translated]\nmodule main\n' + declarations)!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
+		}
+		source := '@[translated]
+module main
+#include "@VMODROOT/header.h"
+${constants}
+fn main() {
+${assertions}
+}
+'
+		for declarations_later in [false, true] {
+			os.write_file(path, source + if declarations_later { '' } else { declarations })!
+			os.write_file(later, if declarations_later {
+				'@[translated]\nmodule main\n' + declarations
+			} else {
+				'module main\n'
+			})!
+			for flags in [[]string{}, ['-no-parallel']] {
+				result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
 				assert result.exit_code == 0, result.output
 			}
 		}
@@ -888,29 +919,20 @@ fn test_translated_sizeof_deferred_constant_compound_operands() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
-	for condition in ['int is $int', 'int is $float'] {
-		then_decl := if condition == 'int is $int' {
-			'const Item = i64(1)'
-		} else {
-			'type Item = u8'
-		}
-		else_decl := if condition == 'int is $int' {
-			'type Item = u8'
-		} else {
-			'const Item = i64(1)'
-		}
-		os.write_file(path, '@[translated]
+	os.write_file(path, '@[translated]
 module main
 fn main() {
- assert sizeof(Item + 0) == sizeof(i64)
- assert sizeof(Item * 2) == sizeof(i64)
+ assert sizeof(ItemThen + 0) == sizeof(i64)
+ assert sizeof(ItemThen * 2) == sizeof(i64)
+ assert sizeof(ItemElse + 0) == sizeof(i64)
+ assert sizeof(ItemElse * 2) == sizeof(i64)
 }
-$if ${condition} { ${then_decl} } $else { ${else_decl} }
+$if int is $int { const ItemThen = i64(1) } $else { type ItemThen = u8 }
+$if int is $float { type ItemElse = u8 } $else { const ItemElse = i64(1) }
 ')!
-		for flags in ['', '-no-parallel'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', path])
-			assert result.exit_code == 0, result.output
-		}
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, 'run', path])
+		assert result.exit_code == 0, result.output
 	}
 }
 
@@ -920,26 +942,23 @@ fn test_translated_sizeof_selects_deferred_global_or_type() {
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
 	for condition in ['int is $int', 'int is $float'] {
+		mut source := '@[translated]\nmodule main\n'
+		mut calls := []string{cap: 2}
 		for global_in_then in [true, false] {
-			then_decl := if global_in_then { '__global Item = [2]i64{}' } else { 'type Item = u8' }
-			else_decl := if global_in_then { 'type Item = u8' } else { '__global Item = [2]i64{}' }
+			index := calls.len
+			global := '__global Item${index} = [2]i64{}'
+			alias := 'type Item${index} = u8'
+			then_decl := if global_in_then { global } else { alias }
+			else_decl := if global_in_then { alias } else { global }
 			expected := if (condition == 'int is $int') == global_in_then { '[2]i64' } else { 'u8' }
-			os.write_file(path, '@[translated]
-module main
-const chosen_size = sizeof(Item)
-fn check(int string) { assert sizeof(Item) == chosen_size; assert sizeof(int) == sizeof(string) }
-fn main() {
- assert sizeof(Item) == sizeof(${expected})
- assert chosen_size == sizeof(${expected})
- check("")
-}
-$if ${condition} { ${then_decl} } $else { ${else_decl} }
-')!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-enable-globals',
-					'run', path])
-				assert result.exit_code == 0, result.output
-			}
+			source += translated_sizeof_deferred_case(index, condition, then_decl, else_decl,
+				expected)
+			calls << 'run_${index}()'
+		}
+		os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
+		for flags in [[]string{}, ['-no-parallel']] {
+			result := os.exec([@VEXE, ...flags, '-enable-globals', 'run', path])
+			assert result.exit_code == 0, result.output
 		}
 	}
 }

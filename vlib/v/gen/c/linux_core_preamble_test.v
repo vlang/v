@@ -1,6 +1,7 @@
 module c
 
 import os
+import time
 import v.cmdexec
 import v.flat
 import v.types
@@ -14,10 +15,31 @@ fn linux_native_probe_cc() string {
 	return 'cc'
 }
 
-fn test_linux_open_flags_match_native_libc() {
-	$if !linux || freestanding {
+const linux_native_abi_root = os.join_path(os.vtmp_dir(),
+	'linux_native_abi_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(linux_native_abi_root) or {}
+}
+
+fn check_linux_native_abi() ! {
+	root := linux_native_abi_root
+	checked := os.join_path(root, 'passed')
+	if os.is_file(checked) {
 		return
 	}
+	os.mkdir_all(root)!
+	flags := os.join_path(root, 'open_flags.c')
+	rusage := os.join_path(root, 'rusage.c')
+	os.write_file(flags, linux_open_flags_sdk_source())!
+	os.write_file(rusage, linux_rusage_sdk_source())!
+	result := cmdexec.run(linux_native_probe_cc(), ['-std=c11', '-Werror', '-fsyntax-only', flags,
+		rusage])
+	assert result.exit_code == 0, result.output
+	os.write_file(checked, '')!
+}
+
+fn linux_open_flags_sdk_source() string {
 	mut g := FlatGen.new()
 	g.headerless_linux_constants()
 	constants := ['O_DIRECTORY', 'O_NOFOLLOW', 'O_RDONLY', 'O_WRONLY', 'O_RDWR', 'O_CREAT', 'O_EXCL',
@@ -44,19 +66,10 @@ fn test_linux_open_flags_match_native_libc() {
 	for name in constants {
 		code += '_Static_assert(${name} == SDK_${name}, "${name} value");\n'
 	}
-	dir := os.join_path(os.vtmp_dir(), 'linux_open_flags_sdk_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'sdk.c')
-	os.write_file(source, code)!
-	result := cmdexec.run(linux_native_probe_cc(), ['-std=c11', '-Werror', '-fsyntax-only', source])
-	assert result.exit_code == 0, result.output
+	return code
 }
 
-fn test_linux_rusage_storage_matches_native_libc() {
-	$if !linux || freestanding {
-		return
-	}
+fn linux_rusage_sdk_source() string {
 	mut g := FlatGen.new()
 	g.headerless_rusage_struct()
 	mut defines := ''
@@ -73,13 +86,21 @@ fn test_linux_rusage_storage_matches_native_libc() {
 		code += '_Static_assert(offsetof(struct rusage, ${field}) == offsetof(struct SDK_rusage, ${field}), "${field} offset");\n'
 		code += '_Static_assert(sizeof(((struct rusage*)0)->${field}) == sizeof(((struct SDK_rusage*)0)->${field}), "${field} width");\n'
 	}
-	dir := os.join_path(os.vtmp_dir(), 'linux_rusage_sdk_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'sdk.c')
-	os.write_file(source, code)!
-	result := cmdexec.run(linux_native_probe_cc(), ['-std=c11', '-Werror', '-fsyntax-only', source])
-	assert result.exit_code == 0, result.output
+	return code
+}
+
+fn test_linux_open_flags_match_native_libc() {
+	$if !linux || freestanding {
+		return
+	}
+	check_linux_native_abi()!
+}
+
+fn test_linux_rusage_storage_matches_native_libc() {
+	$if !linux || freestanding {
+		return
+	}
+	check_linux_native_abi()!
 }
 
 fn test_linux_headerless_rwmutex_uses_native_libc_support() {

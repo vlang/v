@@ -1,5 +1,3 @@
-module driver
-
 import os
 
 const missing_test_function_message = 'a _test.v file should have *at least* one `test_` function'

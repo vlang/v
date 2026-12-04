@@ -15,15 +15,13 @@ fn test_trace_fns() {
 	os.chdir(@VEXEROOT)!
 	folder := os.join_path('vlib', 'v', 'tests', 'testdata', 'trace_calls')
 	fpath := os.join_path(folder, 'single_println.vv')
-	should_match_fpath := os.join_path(folder, 'single_println.vv.must_match.simple')
-	assert run_trace_fns(fpath, 'println') == 1
-	assert run_trace_fns(fpath, '_vinit') == 1
-	assert run_trace_fns(fpath, 'println,main.main') == 2
-	assert run_trace_fns(fpath, 'builtin') > 3
-	assert run_trace_fns(fpath, 'C.main') == 1
-	assert run_trace_fns(fpath, '_vcleanup') == 1
-	assert run_trace_fns(fpath, 'main.*') == 1
-	assert run_trace_fns(fpath, 'missing_function') == 0
+	assert run_trace_fns(fpath, 'println') == ['builtin println/1']
+	combined := run_trace_fns(fpath, 'println,main.main,_vinit,C.main,_vcleanup')
+	assert combined.sorted() == ['C.main', '_vcleanup', '_vinit', 'builtin println/1',
+		'main main.main/0']
+	assert run_trace_fns(fpath, 'builtin').len > 3
+	assert run_trace_fns(fpath, 'main.*') == ['main main.main/0']
+	assert run_trace_fns(fpath, 'missing_function').len == 0
 	eprintln('> `-trace-calls -trace-fns PATTERNS` works')
 	separator()
 }
@@ -65,9 +63,17 @@ fn run(fpath string, compiler_opts string, label string) CmdOutput {
 	return CmdOutput{cmd, res.output}
 }
 
-fn run_trace_fns(fpath string, patterns string) int {
-	// ignore the header line and the final output `hi` line:
-	return run(fpath, '-trace-fns ${patterns}', 'trace_fns_only_println').output.split_into_lines().len - 2
+fn run_trace_fns(fpath string, patterns string) []string {
+	output := run(fpath, '-trace-fns ${patterns}', 'trace_fns').output
+	mut labels := []string{}
+	for line in output.split_into_lines() {
+		if line.starts_with('> trace ') {
+			fields := line.fields()
+			assert fields.len >= 6, line
+			labels << fields[5..].join(' ')
+		}
+	}
+	return labels
 }
 
 fn run_single_program(fpath string, should_match_fpath string, compiler_opts string, label string) {

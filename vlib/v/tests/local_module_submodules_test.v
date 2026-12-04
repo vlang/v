@@ -1,7 +1,5 @@
 import os
-
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
+import v.cmdexec
 
 const vexe = @VEXE
 
@@ -60,25 +58,23 @@ fn write_issue_24649_project() {
 fn compile_local_module_submodules(target string, out_name string) os.Result {
 	basepath := project_path()
 	write_local_module_submodules_project()
-	old_wd := os.getwd()
-	os.chdir(basepath) or { panic(err) }
 	defer {
-		os.chdir(old_wd) or {}
 		os.rmdir_all(basepath) or {}
 	}
-	return os.exec([vexe, '-o', '${out_name}', '${target}'])
+	return cmdexec.run_in_merged_with_env(vexe, ['-o', out_name, target], basepath, {
+		'VCOLORS': 'never'
+	})
 }
 
 fn compile_issue_24649_project(target string, out_name string, cwd string) os.Result {
 	basepath := issue_24649_project_path()
 	write_issue_24649_project()
-	old_wd := os.getwd()
-	os.chdir(cwd) or { panic(err) }
 	defer {
-		os.chdir(old_wd) or {}
 		os.rmdir_all(basepath) or {}
 	}
-	return os.exec([vexe, '-o', '${out_name}', '${target}'])
+	return cmdexec.run_in_merged_with_env(vexe, ['-o', out_name, target], cwd, {
+		'VCOLORS': 'never'
+	})
 }
 
 fn test_local_module_submodules_compile_from_main_file() {

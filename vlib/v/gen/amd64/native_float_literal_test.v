@@ -1,6 +1,7 @@
 module amd64
 
 import os
+import v.util.vtest.native_fixture
 
 $if linux && amd64 {
 	import v.parser
@@ -16,19 +17,8 @@ fn testsuite_end() {
 	os.rm(native_test_compiler) or {}
 }
 
-// exec_native runs a compiler command. `cmd/v` leaves the AMD64 backend out by default, so
-// when @VEXE reports that, the command runs with a compiler built here that includes it.
 fn exec_native(args []string) os.Result {
-	if !os.exists(native_test_compiler) {
-		result := os.exec(args)
-		if !result.output.contains('amd64 support is not compiled into this executable') {
-			return result
-		}
-		bootstrap := os.exec([@VEXE, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend', 'amd64',
-			'-o', native_test_compiler, os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')])
-		assert bootstrap.exit_code == 0, bootstrap.output
-	}
-	return os.exec(args.map(if it == @VEXE { native_test_compiler } else { it }))
+	return native_fixture.run('amd64', @VEXE, native_test_compiler, args)
 }
 
 fn test_native_real_float_unions_share_storage_before_and_after_transform() {

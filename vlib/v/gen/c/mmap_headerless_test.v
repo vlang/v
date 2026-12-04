@@ -120,9 +120,7 @@ fn test_mmap_sync_constants_follow_each_platform_abi() {
 	root := os.join_path(os.vtmp_dir(), 'mmap_constants_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'constants.c')
-	os.write_file(source, g.sb.str() + '\nint mmap_flags[] = {MAP_SHARED, MS_SYNC};\n')!
-	for macro, value in {
+	cases := {
 		'__APPLE__':     '0x0010'
 		'__FreeBSD__':   '0x0'
 		'__OpenBSD__':   '0x2'
@@ -130,10 +128,20 @@ fn test_mmap_sync_constants_follow_each_platform_abi() {
 		'__DragonFly__': '0x0'
 		'__sun':         '0x4'
 		'__linux__':     '0x4'
-	} {
-		preprocessed := cmdexec.run('cc', ['-E', '-P', '-undef', '-D${macro}', source])
-		assert preprocessed.exit_code == 0, preprocessed.output
-		assert preprocessed.output.contains('int mmap_flags[] = {0x0001, ${value}};'), '${macro}: ${preprocessed.output}'
+	}
+	constants := g.sb.str()
+	mut files := []string{cap: cases.len}
+	for macro, _ in cases {
+		source := os.join_path(root, '${macro}.c')
+		// Each input has its own preprocessor state.
+		os.write_file(source, '#define ${macro} 1\n' + constants +
+			'\nint mmap_flags_${macro}[] = {MAP_SHARED, MS_SYNC};\n')!
+		files << source
+	}
+	preprocessed := cmdexec.run('cc', ['-E', '-P', '-undef', ...files])
+	assert preprocessed.exit_code == 0, preprocessed.output
+	for macro, value in cases {
+		assert preprocessed.output.contains('int mmap_flags_${macro}[] = {0x0001, ${value}};'), '${macro}: ${preprocessed.output}'
 	}
 }
 
@@ -195,22 +203,28 @@ fn main() {
 		} else {
 			program
 		})!
-		generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-o', c_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(c_file)!
+		mut compile_args := ['-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
+			'-Werror=implicit-function-declaration', '-o', executable, source]
 		if with_header {
-			assert code.contains('#include <sys/mman.h>')
-			assert !code.contains('i32 msync('), 'SDK owns the msync prototype'
+			// Inspect the same C translation used to build the executable.
+			compile_args.prepend(['-b', 'c'])
 		} else {
+			generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-o', c_file, source])
+			assert generated.exit_code == 0, generated.output
+			code := os.read_file(c_file)!
 			assert code.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'), 'native mmap must preserve the standalone preamble'
 			os.write_file(c_file, code + '\n_Static_assert(__builtin_types_compatible_p(__typeof__(&msync), int (*)(void*, size_t, int)), "native msync ABI");\n')!
 			abi := cmdexec.run('clang', ['-fsyntax-only', '-Werror=implicit-function-declaration',
 				c_file])
 			assert abi.exit_code == 0, abi.output
 		}
-		compiled := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
-			'-Werror=implicit-function-declaration', '-o', executable, source])
+		compiled := cmdexec.run(@VEXE, compile_args)
 		assert compiled.exit_code == 0, compiled.output
+		if with_header {
+			code := os.read_file('${executable}.c')!
+			assert code.contains('#include <sys/mman.h>')
+			assert !code.contains('i32 msync('), 'SDK owns the msync prototype'
+		}
 		run := cmdexec.run(executable, [data_file])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'mapped and synced\n', run.output

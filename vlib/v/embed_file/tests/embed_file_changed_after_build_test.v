@@ -14,6 +14,7 @@
 // So the bytes that were read decide the size, and a build of the compiler carries
 // its embedded files instead of loading them.
 import os
+import v.cmdexec
 
 const program = "fn main() {
 	file := \$embed_file('data.txt')
@@ -47,8 +48,6 @@ struct Probe {
 
 // build_probe compiles the program with `flags`, while `data.txt` holds `text`.
 fn build_probe(name string, flags []string, text string) !Probe {
-	// The build under test is the one that the flags below describe.
-	os.unsetenv('VFLAGS')
 	dir := os.join_path(os.vtmp_dir(), 'embed_file_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir)!
@@ -60,10 +59,11 @@ fn build_probe(name string, flags []string, text string) !Probe {
 	os.write_file(probe.data, text)!
 	source := os.join_path(dir, 'probe.v')
 	os.write_file(source, program)!
-	mut args := [@VEXE]
-	args << flags
+	mut args := flags.clone()
 	args << ['-o', probe.exe, source]
-	res := os.exec(args)
+	res := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS': ''
+	})
 	if res.exit_code != 0 {
 		return error('could not build ${source}:\n${res.output}')
 	}

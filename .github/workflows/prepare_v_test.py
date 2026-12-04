@@ -309,8 +309,8 @@ class PrepareVTests(unittest.TestCase):
         (fixture / "lib").mkdir(parents=True)
         (fixture / "lib/libgc.a").write_text("shared libgc")
         self.executable(fixture / "tcc.exe", MOCK)
-        shared = self.base / "workflow tcc artifact"
-        shared.mkdir()
+        compiler = self.asset()
+        shared = compiler.parent
         archive = shared / "tcc.tar"
         with tarfile.open(archive, "w") as tar:
             tar.add(fixture, arcname="tcc")
@@ -320,7 +320,7 @@ class PrepareVTests(unittest.TestCase):
                 self.log.write_text("")
                 (shared / "tcc.tar.sha256").write_text(f"{checksum}  tcc.tar\n")
                 result = self.run_prepare(
-                    "-j2", V_CI_PREBUILT=str(self.asset()), V_CI_PREBUILT_TCC=str(shared),
+                    "-j2", V_CI_PREBUILT=str(compiler), V_CI_PREBUILT_TCC=str(shared),
                     V_CI_PREBUILT_BOOTSTRAP_SOURCES="0", V_CI_PREBUILT_CACHE_WARMUP="0",
                     V_CI_REPORT_TCC="0", MOCK_TCC_STATUS=probe_status,
                 )
@@ -615,6 +615,58 @@ class PrepareVTests(unittest.TestCase):
                                   PREFIX="/data/data/comXtermux/files/usr")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "")
+
+
+class SetupVSelectionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="setup-v-selection-")
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.artifacts = self.base / "artifacts"
+        self.artifacts.mkdir()
+        self.output = self.base / "output"
+        action = (ROOT / ".github/actions/setup-v/action.yml").read_text(encoding="utf-8")
+        step = action.split("    - name: Select the downloaded compiler\n", 1)[1]
+        step = step.split("\n    - name: ", 1)[0]
+        script = step.split("      run: |\n", 1)[1]
+        self.script = "\n".join(line[8:] for line in script.splitlines())
+
+    def select(self, **overrides):
+        env = dict(os.environ, USE_PREBUILT="true", PREBUILT_REQUIRED="true",
+                   DOWNLOAD_OUTCOME="skipped", COMPILER_SHA=SHA, RUN_SHA=SHA,
+                   COMPILER_PLATFORM="linux-x64", RUNNER_OS="Linux",
+                   ARTIFACT_DIRECTORY=str(self.artifacts), GITHUB_OUTPUT=str(self.output))
+        env.update(overrides)
+        return subprocess.run(["bash", "-c", self.script], env=env, cwd=self.base,
+                              capture_output=True, text=True, timeout=10)
+
+    def test_advanced_checkout_builds_its_own_compiler(self):
+        old_sha = "f" * 40
+        (self.artifacts / f"{old_sha}-linux-x64").touch()
+        result = self.select(RUN_SHA=old_sha)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.output.read_text(), "path=\n")
+
+    def test_same_checkout_requires_artifact(self):
+        result = self.select(DOWNLOAD_OUTCOME="failure")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("there is no artifact", result.stdout + result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_successful_download_requires_binary_and_checksum(self):
+        (self.artifacts / f"{SHA}-linux-x64").touch()
+        result = self.select(DOWNLOAD_OUTCOME="success")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing its binary or checksum", result.stdout + result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_same_checkout_selects_matching_artifact(self):
+        candidate = self.artifacts / f"{SHA}-linux-x64"
+        candidate.touch()
+        candidate.with_suffix(".sha256").touch()
+        result = self.select(DOWNLOAD_OUTCOME="success")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.output.read_text(), f"path={candidate}\n")
 
 
 if __name__ == "__main__":

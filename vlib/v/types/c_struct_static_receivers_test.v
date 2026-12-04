@@ -13,6 +13,10 @@ pub struct C.Counter { value int }
 pub fn make() C.Counter { return C.Counter{} }
 pub fn C.Counter.read(c C.Counter) int
 ')!
+	invalid_cases := {
+		'method_call':  'println(value.read())'
+		'method_value': 'callback := value.read; println(callback())'
+	}
 	for imported in [false, true] {
 		declarations := if imported {
 			'import bridge\n'
@@ -27,18 +31,28 @@ fn main() { value := ${initializer}; println(C.Counter.read(value)) }
 			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
 			assert result.exit_code == 0, result.output
 		}
-		for body in ['println(value.read())', 'callback := value.read; println(callback())'] {
-			os.write_file(os.join_path(root, 'main.c.v'), 'module main\n${declarations}
-fn main() { value := ${initializer}; ${body} }
+		case_import := if imported { declarations } else { '' }
+		main_declarations := if imported { '' } else { declarations }
+		os.write_file(os.join_path(root, 'main.c.v'), 'module main\n${main_declarations}
+fn main() { method_call(); method_value() }
 ')!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check',
-					root])
-				assert result.exit_code != 0, '${imported}: ${body}: ${result.output}'
-				assert result.output.contains('unknown function')
-					|| result.output.contains('unknown method')
-					|| result.output.contains('unknown field'), result.output
+		for name, body in invalid_cases {
+			os.write_file(os.join_path(root, '${name}.c.v'), 'module main\n${case_import}
+fn ${name}() { value := ${initializer}; ${body} }
+')!
+		}
+		for flags in ['', '-no-parallel'] {
+			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
+			assert result.exit_code != 0, '${imported}: ${result.output}'
+			diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+				&& (it.contains('unknown function') || it.contains('unknown method')
+					|| it.contains('unknown field')))
+			for name in invalid_cases.keys() {
+				assert diagnostics.any(it.contains('${name}.c.v:')), '${name}: ${result.output}'
 			}
+		}
+		for name in invalid_cases.keys() {
+			os.rm(os.join_path(root, '${name}.c.v'))!
 		}
 	}
 }

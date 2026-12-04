@@ -685,6 +685,20 @@ pub fn vmod_root_for_dir(start string) ?string {
 	return none
 }
 
+// check_vprod_requirement rejects a project that requires a production build of V
+// when this compiler was built without -prod.
+pub fn check_vprod_requirement(input string) ! {
+	$if !prod {
+		dir := if os.is_dir(input) { input } else { os.dir(input) }
+		root := vmod_root_for_dir(dir) or { return }
+		path := os.join_path_single(root, 'v.mod')
+		manifest := vmod.from_file(path) or { return }
+		if manifest.require_vprod {
+			return error('${path}: require_vprod requires a V compiler built with -prod. Rebuild V with `v -prod self`.')
+		}
+	}
+}
+
 // vlib_module_path maps an import name to its directory below vlib.
 fn vlib_module_path(mod string) string {
 	return mod.replace('.', os.path_separator)

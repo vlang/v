@@ -1,4 +1,4 @@
-module fastc
+module main
 
 import os
 import v.cmdexec

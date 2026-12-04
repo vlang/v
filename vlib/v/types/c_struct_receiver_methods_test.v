@@ -73,16 +73,22 @@ pub fn (c C.Counter) read() int { return c.value }
 pub fn (c C.Counter) @select[T](marker T) int { return c.value }
 ')!
 	path := os.join_path(root, 'main.v')
-	for body in [
-		'println(provider.make_holder().value.read())',
-		'println(provider.make_holder().value.@select[int](1))',
-		'callback := provider.make_holder().value.read; println(callback())',
-	] {
-		os.write_file(path, 'module main\nimport provider\nimport extensions as ext\nfn main() { ${body} }\n')!
-		for flags in ['-W', '-W -no-parallel', '-prod'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-			assert result.exit_code == 0, result.output
-		}
+	cases := {
+		'direct_call':  'println(provider.make_holder().value.read())'
+		'generic_call': 'println(provider.make_holder().value.@select[int](1))'
+		'method_value': 'callback := provider.make_holder().value.read; println(callback())'
+	}
+	// Each file must account for its own extension import.
+	for name, body in cases {
+		os.write_file(os.join_path(root, '${name}.v'), 'module main\nimport provider\nimport extensions as ext\nfn ${name}() { ${body} }\n')!
+	}
+	os.write_file(path, 'module main\nfn main() { direct_call(); generic_call(); method_value() }\n')!
+	for flags in [['-W'], ['-W', '-no-parallel'], ['-prod']] {
+		result := os.exec([@VEXE, ...flags, '-check', root])
+		assert result.exit_code == 0, result.output
+	}
+	for name in cases.keys() {
+		os.rm(os.join_path(root, '${name}.v'))!
 	}
 	os.write_file(path, 'module main\nimport provider\nimport extensions as ext\nfn main() { _ = provider.make_holder() }\n')!
 	unused := os.exec([@VEXE, '-W', '-check', root])
@@ -145,36 +151,60 @@ pub fn make_holder() Holder { return Holder{} }
 pub fn (c C.Counter) read() int { return 1 }
 fn (c C.Counter) private_read() int { return 2 }
 ')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-import left
-fn main() { println(left.make_holder().value.private_read()) }
-')!
-	private_result := os.exec([@VEXE, '-check', root])
-	assert private_result.exit_code != 0, private_result.output
-	assert private_result.output.contains('is private'), private_result.output
 	os.write_file(os.join_path(root, 'right', 'right.c.v'), 'module right
 pub struct C.Counter { value int }
 pub fn (c C.Counter) read() int { return 3 }
 pub fn (c C.Counter) secret_read() int { return 4 }
 pub fn used() {}
 ')!
+	os.write_file(os.join_path(root, 'left', 'escaped.c.v'), 'module left\npub fn (c C.Counter) @union() int { return 7 }\n')!
+	os.write_file(os.join_path(root, 'right', 'escaped.c.v'), 'module right\npub fn (c C.Counter) @union() int { return 8 }\n')!
+	os.write_file(os.join_path(root, 'case_private.v'), 'module main
+import left
+fn check_private() { println(left.make_holder().value.private_read()) }
+')!
+	os.write_file(os.join_path(root, 'case_ambiguous.v'), 'module main
+import left
+import right
+fn check_ambiguous() { right.used(); println(left.make_holder().value.read()) }
+')!
+	os.write_file(os.join_path(root, 'case_escaped.v'), 'module main
+import left
+import right
+fn check_escaped() { right.used(); println(left.make_holder().value.@union()) }
+')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+fn main() { check_private(); check_ambiguous(); check_escaped() }
+')!
+	rejected := os.exec([@VEXE, '-check', root])
+	assert rejected.exit_code != 0, rejected.output
+	diagnostics := rejected.output.split_into_lines().filter(it.contains(': error: '))
+	for case, message in {
+		'private':   'is private'
+		'ambiguous': 'ambiguous method'
+		'escaped':   'ambiguous method'
+	} {
+		assert diagnostics.any(it.contains('case_${case}.v:') && it.contains(message)), '${case}: ${rejected.output}'
+		os.rm(os.join_path(root, 'case_${case}.v'))!
+	}
+	for method_module in ['left', 'right'] {
+		other_module := if method_module == 'left' { 'right' } else { 'left' }
+		os.write_file(os.join_path(root, method_module, 'choice.c.v'), 'module ${method_module}
+pub fn (c C.Counter) ${method_module}_choice() int { return 42 }
+fn (c C.Counter) ${other_module}_choice() int { return 42 }
+')!
+	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 import left
 import right
-fn main() { right.used(); println(left.make_holder().value.read()) }
+fn main() {
+	right.used()
+	println(left.make_holder().value.left_choice())
+	println(left.make_holder().value.right_choice())
+}
 ')!
-	ambiguous := os.exec([@VEXE, '-check', root])
-	assert ambiguous.exit_code != 0, ambiguous.output
-	assert ambiguous.output.contains('ambiguous method'), ambiguous.output
-	for public_module in ['left', 'right'] {
-		for method_module in ['left', 'right'] {
-			visibility := if method_module == public_module { 'pub ' } else { '' }
-			os.write_file(os.join_path(root, method_module, 'choice.c.v'), 'module ${method_module}\n${visibility}fn (c C.Counter) choice() int { return 42 }\n')!
-		}
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); println(left.make_holder().value.choice()) }\n')!
-		public_choice := os.exec([@VEXE, '-check', root])
-		assert public_choice.exit_code == 0, public_choice.output
-	}
+	public_choice := os.exec([@VEXE, '-check', root])
+	assert public_choice.exit_code == 0, public_choice.output
 	os.write_file(os.join_path(root, 'facade', 'facade.v'), 'module facade\nimport right\npub fn used() { right.used() }\n')!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport facade\nfn main() { facade.used(); println(left.make_holder().value.read()) }\n')!
 	visible := os.exec([@VEXE, '-check', root])
@@ -190,18 +220,10 @@ fn main() { right.used(); println(left.make_holder().value.read()) }
 	hidden_by_path := os.exec([@VEXE, '-check', root])
 	assert hidden_by_path.exit_code != 0, hidden_by_path.output
 	assert hidden_by_path.output.contains('unknown function') || hidden_by_path.output.contains('unknown method'), hidden_by_path.output
-	for visibility in ['pub ', ''] {
-		os.write_file(os.join_path(root, 'left', 'escaped.c.v'), 'module left\npub fn (c C.Counter) @union() int { return 7 }\n')!
-		os.write_file(os.join_path(root, 'right', 'escaped.c.v'), 'module right\n${visibility}fn (c C.Counter) @union() int { return 8 }\n')!
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); println(left.make_holder().value.@union()) }\n')!
-		escaped := os.exec([@VEXE, '-check', root])
-		if visibility.len > 0 {
-			assert escaped.exit_code != 0, escaped.output
-			assert escaped.output.contains('ambiguous method'), escaped.output
-		} else {
-			assert escaped.exit_code == 0, escaped.output
-		}
-	}
+	os.write_file(os.join_path(root, 'right', 'escaped.c.v'), 'module right\nfn (c C.Counter) @union() int { return 8 }\n')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); println(left.make_holder().value.@union()) }\n')!
+	escaped := os.exec([@VEXE, '-check', root])
+	assert escaped.exit_code == 0, escaped.output
 }
 
 fn test_static_interop_generic_is_not_a_receiver_method() {
@@ -229,11 +251,18 @@ pub fn (c C.Counter) clone() C.Counter { return c }
 pub fn (c C.Counter) free() {}
 ')!
 	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+import left
+import right
+fn check_str() { _ := right.make_holder(); left.make_holder().value.str() }
+fn check_clone() { _ := right.make_holder(); left.make_holder().value.clone() }
+fn check_free() { _ := right.make_holder(); left.make_holder().value.free() }
+fn main() { check_str(); check_clone(); check_free() }
+')!
+	result := os.exec([@VEXE, '-check', root])
+	assert result.exit_code != 0, result.output
 	for method in ['str', 'clone', 'free'] {
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { _ := right.make_holder(); left.make_holder().value.${method}() }\n')!
-		result := os.exec([@VEXE, '-check', root])
-		assert result.exit_code != 0, '${method}: ${result.output}'
-		assert result.output.contains('ambiguous method'), result.output
+		assert result.output.contains('ambiguous method `${method}`'), result.output
 	}
 }
 
@@ -251,15 +280,23 @@ pub fn (c &C.Counter) pointer_read() int { return c.value }
 pub fn (mut c C.Counter) increment() { c.value++ }
 pub fn (c C.Counter) generic_read[T](marker T) int { return c.value }
 ')!
-	for source, expected in {
-		'fn main() { cb := bridge.make_holder().value.private_read; println(cb()) }':                                          'is private'
-		'fn main() { value := bridge.make_holder().value; cb := value.pointer_read; println(cb()) }':                          'cannot be used as a variable outside `unsafe`'
-		'fn escaped() fn () { mut value := bridge.make_holder().value; return value.increment } fn main() { _ := escaped() }': 'mutable local receiver cannot escape'
-		'fn main() { value := bridge.make_holder().value; cb := value.generic_read; println(cb(1)) }':                         'as a generic function value'
-	} {
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport bridge\n${source}\n')!
-		result := os.exec([@VEXE, '-check', root])
-		assert result.exit_code != 0, result.output
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+import bridge
+fn check_private_read() { cb := bridge.make_holder().value.private_read; println(cb()) }
+fn check_pointer_read() { value := bridge.make_holder().value; cb := value.pointer_read; println(cb()) }
+fn escaped() fn () { mut value := bridge.make_holder().value; return value.increment }
+fn check_generic_read() { value := bridge.make_holder().value; cb := value.generic_read; println(cb(1)) }
+fn main() {
+	check_private_read()
+	check_pointer_read()
+	_ := escaped()
+	check_generic_read()
+}
+')!
+	result := os.exec([@VEXE, '-check', root])
+	assert result.exit_code != 0, result.output
+	for expected in ['is private', 'cannot be used as a variable outside `unsafe`',
+		'mutable local receiver cannot escape', 'as a generic function value'] {
 		assert result.output.contains(expected), result.output
 	}
 }
@@ -286,6 +323,7 @@ fn test_imported_hex_filters_pointer_candidates_before_ambiguity() {
 	for name in ['left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_hex_candidates' }\n")!
+	method_value_path := os.join_path(root, 'method_value.v')
 	for generic in [false, true] {
 		signature := if generic { '[T](marker T)' } else { '()' }
 		os.write_file(os.join_path(root, 'left', 'counter.c.v'), 'module left
@@ -293,6 +331,24 @@ pub struct C.Counter { value int }
 pub fn make() C.Counter { return C.Counter{} }
 pub fn (c C.Counter) hex${signature} string { return "value" }
 ')!
+		if !generic {
+			os.write_file(method_value_path, 'module main
+import left
+import right
+fn check_method_value() {
+	right.used()
+	value := left.make()
+	ptr := &value
+	unsafe { callback := ptr.hex; println(callback()) }
+}
+')!
+		}
+		body := if generic {
+			'println(ptr.hex[int](1))'
+		} else {
+			'println(ptr.hex()); check_method_value()'
+		}
+		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); value := left.make(); ptr := &value; ${body} }\n')!
 		for pointer in [true, false] {
 			receiver := if pointer { '&C.Counter' } else { 'C.Counter' }
 			os.write_file(os.join_path(root, 'right', 'counter.c.v'), 'module right
@@ -300,24 +356,49 @@ pub struct C.Counter { value int }
 pub fn used() {}
 pub fn (c ${receiver}) hex${signature} string { return "pointer" }
 ')!
-			bodies := if generic {
-				['println(ptr.hex[int](1))']
-			} else {
-				['println(ptr.hex())', 'unsafe { callback := ptr.hex; println(callback()) }']
-			}
-			for body in bodies {
-				os.write_file(os.join_path(root, 'main.v'), 'module main\nimport left\nimport right\nfn main() { right.used(); value := left.make(); ptr := &value; ${body} }\n')!
-				for flags in ['', '-no-parallel'] {
-					result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check',
-						root])
-					if pointer {
-						assert result.exit_code == 0, result.output
-					} else {
-						assert result.exit_code != 0, result.output
+			for flags in [[]string{}, ['-no-parallel']] {
+				result := os.exec([@VEXE, ...flags, '-check', root])
+				if pointer {
+					assert result.exit_code == 0, result.output
+				} else {
+					assert result.exit_code != 0, result.output
+					diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+						&& it.all_after(': error: ').contains('hex'))
+					assert diagnostics.any(it.contains('main.v:')), result.output
+					if !generic {
+						assert diagnostics.any(it.contains('method_value.v:')), result.output
 					}
 				}
 			}
 		}
+		if !generic {
+			os.rm(method_value_path)!
+		}
+	}
+}
+
+const c_index_operator_cases = {
+	'read':     'println(value[0])'
+	'write':    'value[0] = 7'
+	'compound': 'value[0] += 3'
+}
+
+fn write_c_index_operator_cases(root string, imports string, prepare string) ! {
+	mut calls := []string{cap: c_index_operator_cases.len}
+	// Keep each operator in its own file so unused imports are checked per operator.
+	for name, body in c_index_operator_cases {
+		function_name := 'check_${name}'
+		os.write_file(os.join_path(root, 'index_${name}.v'), 'module main\nimport provider\n${imports}\nfn ${function_name}() { ${prepare} mut value := provider.make(); ${body} }\n')!
+		calls << '${function_name}()'
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { ${calls.join('; ')} }\n')!
+}
+
+fn assert_c_index_operator_errors(result os.Result) {
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for name in c_index_operator_cases.keys() {
+		assert diagnostics.any(it.contains('index_${name}.v:') && it.all_after(': error: ').contains('index')), '${name}: ${result.output}'
 	}
 }
 
@@ -330,24 +411,24 @@ fn test_imported_c_index_operators_keep_visibility_and_import_usage() {
 pub struct C.Buffer { mut: value int }
 pub fn make() C.Buffer { return C.Buffer{} }
 ')!
+	write_c_index_operator_cases(root, 'import left as extension', '')!
 	for visibility in ['pub ', ''] {
 		os.write_file(os.join_path(root, 'left', 'buffer.c.v'), 'module left
 pub struct C.Buffer { mut: value int }
 ${visibility}fn (b C.Buffer) [](index int) int { return b.value + index }
 ${visibility}fn (mut b C.Buffer) []= (index int, value int) { b.value = value - index }
 ')!
-		for body in ['println(value[0])', 'value[0] = 7', 'value[0] += 3'] {
-			os.write_file(os.join_path(root, 'main.v'), 'module main\nimport provider\nimport left as extension\nfn main() { mut value := provider.make(); ${body} }\n')!
-			for flags in ['-W', '-W -no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check',
-					root])
-				if visibility.len > 0 {
-					assert result.exit_code == 0, result.output
-				} else {
-					assert result.exit_code != 0, result.output
-				}
+		for flags in [['-W'], ['-W', '-no-parallel']] {
+			result := os.exec([@VEXE, ...flags, '-check', root])
+			if visibility.len > 0 {
+				assert result.exit_code == 0, result.output
+			} else {
+				assert_c_index_operator_errors(result)
 			}
 		}
+	}
+	for name in c_index_operator_cases.keys() {
+		os.rm(os.join_path(root, 'index_${name}.v'))!
 	}
 	// A compound update can select its getter and setter from different imports.
 	os.write_file(os.join_path(root, 'left', 'buffer.c.v'), 'module left
@@ -375,31 +456,40 @@ pub fn (b C.Buffer) [](index int) int { return b.value + index }
 pub fn (mut b C.Buffer) []= (index int, value int) { b.value = value - index }
 ')!
 	}
-	for body in ['println(value[0])', 'value[0] = 7', 'value[0] += 3'] {
-		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport provider\nimport left\nimport right\nfn main() { left.used(); right.used(); mut value := provider.make(); ${body} }\n')!
-		result := os.exec([@VEXE, '-check', root])
-		assert result.exit_code != 0, result.output
-	}
+	write_c_index_operator_cases(root, 'import left\nimport right', 'left.used(); right.used();')!
+	assert_c_index_operator_errors(os.exec([@VEXE, '-check', root]))
 }
 
 fn test_local_c_hex_pointer_fallbacks_keep_receiver_eligibility() {
-	path := os.join_path(os.vtmp_dir(), 'v3_local_c_hex_${os.getpid()}.c.v')
-	defer { os.rm(path) or {} }
+	root := os.join_path(os.vtmp_dir(), 'v3_local_c_hex_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), 'fn main() { check_generic(); check_value() }\n')!
 	for pointer in [true, false] {
-		receiver := if pointer { '&C.Counter' } else { 'C.Counter' }
+		receiver := if pointer { '&' } else { '' }
 		for generic in [true, false] {
+			name := if generic { 'generic' } else { 'value' }
+			counter := if generic { 'C.GenericCounter' } else { 'C.Counter' }
 			signature := if generic { '[T](marker T)' } else { '()' }
 			body := if generic {
 				'println(ptr.hex[int](1))'
 			} else {
 				'unsafe { callback := ptr.hex; println(callback()) }'
 			}
-			os.write_file(path, 'struct C.Counter { value int }\nfn (c ${receiver}) hex${signature} string { return "counter" }\nfn main() { value := C.Counter{}; ptr := &value; ${body} }\n')!
-			result := os.exec([@VEXE, '-check', path])
-			if pointer {
-				assert result.exit_code == 0, result.output
-			} else {
-				assert result.exit_code != 0, result.output
+			os.write_file(os.join_path(root, 'case_${name}.c.v'), 'struct ${counter} { value int }
+fn (c ${receiver}${counter}) hex${signature} string { return "counter" }
+fn check_${name}() { value := ${counter}{}; ptr := &value; ${body} }
+')!
+		}
+		result := os.exec([@VEXE, '-check', root])
+		if pointer {
+			assert result.exit_code == 0, result.output
+		} else {
+			assert result.exit_code != 0, result.output
+			diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+				&& it.all_after(': error: ').contains('hex'))
+			for name in ['generic', 'value'] {
+				assert diagnostics.any(it.contains('case_${name}.c.v:')), '${name}: ${result.output}'
 			}
 		}
 	}

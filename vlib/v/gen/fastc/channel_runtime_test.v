@@ -1,17 +1,13 @@
-module fastc
+module main
 
 import os
+import time
 import v.cmdexec
 
-fn test_fastc_channels_use_the_sync_runtime() {
-	$if !macos && !linux {
-		return
-	}
-	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
-	root := os.join_path(os.vtmp_dir(), 'fastc_channel_runtime_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
+const fastc_channel_batch_source = r'module main
+
+import v.workers
+
 struct Selection {
 	items chan []int
 }
@@ -24,7 +20,7 @@ fn receive(selection Selection) []int {
 	values = <-selection.items
 	return values
 }
-fn main() {
+fn check_channels() {
 	big := int(1) << 40
 	numbers := chan int{cap: 2}
 	select {
@@ -70,15 +66,103 @@ fn main() {
 	writer.wait()
 	println("channels work")
 }
-') or { panic(err) }
-	fastc_channel_runtime_build_run(root, vroot, 'channels work')
+
+struct Job { mut: value int }
+fn do_job(arg voidptr) voidptr {
+	mut job := unsafe { &Job(arg) }
+	job.value++
+	return unsafe { nil }
+}
+fn check_workers() {
+	mut pool := workers.new(2)
+	mut jobs := []&Job{}
+	mut tasks := []workers.Task{}
+	for _ in 0 .. 64 {
+		job := &Job{}
+		jobs << job
+		tasks << workers.Task{run: do_job, arg: voidptr(job)}
+	}
+	assert pool.run(tasks)
+	assert pool.run(tasks)
+	assert pool.tasks_run() == 128
+	for job in jobs { assert job.value == 2 }
+	pool.close()
+	println("workers work")
+}
+
+struct Entry {
+	text string
+mut:
+	count u16
+}
+fn populate(mut texts [4]string, mut numbers [4]u16, mut entries [4]Entry, mut pointers [4]&Entry) {
+	texts[1] = "hello"
+	assert texts[1].len == 5
+	numbers[1] = u16(513)
+	entries[1] = Entry{text: texts[1], count: numbers[1]}
+	pointers[1] = &entries[1]
+	pointers[1].count += 2
+}
+fn check_fixed_arrays() {
+	mut texts := [4]string{}
+	mut numbers := [4]u16{}
+	mut entries := [4]Entry{}
+	mut pointers := [4]&Entry{}
+	populate(mut texts, mut numbers, mut entries, mut pointers)
+	assert texts[1] == "hello"
+	assert numbers[1] == 513
+	assert entries[1].count == 515
+	assert pointers[1].text == "hello"
+	println("fixed arrays work")
+}
+
+fn C.getenv(const_name &char) &char
+
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_CHANNEL_CASE") }
+	if selected == unsafe { nil } { panic("missing test case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"channels" { check_channels() }
+		"workers" { check_workers() }
+		"fixed_arrays" { check_fixed_arrays() }
+		else { panic("unknown test case") }
+	}
+}
+'
+
+const fastc_channel_batch_root = os.join_path(os.vtmp_dir(),
+	'fastc_channel_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_channel_batch_root) or {}
+}
+
+fn fastc_run_channel_case(name string) string {
+	root := fastc_channel_batch_root
+	program := os.join_path(root, 'program')
+	if !os.is_executable(program) {
+		os.mkdir_all(root) or { panic(err) }
+		os.write_file(os.join_path(root, 'main.v'), fastc_channel_batch_source) or { panic(err) }
+		fastc_build_channel_program(root, program)
+	}
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_CHANNEL_CASE': name
+	})
+	assert run.exit_code == 0, run.output
+	return run.output
+}
+
+fn test_fastc_channels_use_the_sync_runtime() {
+	$if !macos && !linux {
+		return
+	}
+	assert fastc_run_channel_case('channels').trim_space() == 'channels work'
 }
 
 fn test_fastc_select_preserves_global_channel_element_types() {
 	$if !macos && !linux {
 		return
 	}
-	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
 	root := os.join_path(os.vtmp_dir(), 'fastc_global_channels_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
@@ -109,92 +193,33 @@ fn main() {
 	println("global channels work")
 }
 ') or { panic(err) }
-	fastc_channel_runtime_build_run(root, vroot, 'global channels work', '-d', 'fastc_real_builtin')
+	program := os.join_path(root, 'program')
+	fastc_build_channel_program(root, program, '-d', 'fastc_real_builtin')
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'global channels work', run.output
 }
 
 fn test_fastc_compiler_workers_run_parallel_batches() {
 	$if !macos && !linux {
 		return
 	}
-	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
-	root := os.join_path(os.vtmp_dir(), 'fastc_worker_runtime_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-import v.workers
-struct Job { mut: value int }
-fn do_job(arg voidptr) voidptr {
-	mut job := unsafe { &Job(arg) }
-	job.value++
-	return unsafe { nil }
-}
-fn main() {
-	mut pool := workers.new(2)
-	mut jobs := []&Job{}
-	mut tasks := []workers.Task{}
-	for _ in 0 .. 64 {
-		job := &Job{}
-		jobs << job
-		tasks << workers.Task{run: do_job, arg: voidptr(job)}
-	}
-	assert pool.run(tasks)
-	assert pool.run(tasks)
-	assert pool.tasks_run() == 128
-	for job in jobs { assert job.value == 2 }
-	pool.close()
-	println("workers work")
-}
-') or { panic(err) }
-	fastc_channel_runtime_build_run(root, vroot, 'workers work')
+	assert fastc_run_channel_case('workers').trim_space() == 'workers work'
 }
 
 fn test_fastc_mutable_fixed_array_parameters_keep_element_types() {
 	$if !macos && !linux {
 		return
 	}
-	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
-	root := os.join_path(os.vtmp_dir(), 'fastc_mut_fixed_arrays_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-struct Entry {
-	text string
-mut:
-	count u16
-}
-fn populate(mut texts [4]string, mut numbers [4]u16, mut entries [4]Entry, mut pointers [4]&Entry) {
-	texts[1] = "hello"
-	assert texts[1].len == 5
-	numbers[1] = u16(513)
-	entries[1] = Entry{text: texts[1], count: numbers[1]}
-	pointers[1] = &entries[1]
-	pointers[1].count += 2
-}
-fn main() {
-	mut texts := [4]string{}
-	mut numbers := [4]u16{}
-	mut entries := [4]Entry{}
-	mut pointers := [4]&Entry{}
-	populate(mut texts, mut numbers, mut entries, mut pointers)
-	assert texts[1] == "hello"
-	assert numbers[1] == 513
-	assert entries[1].count == 515
-	assert pointers[1].text == "hello"
-	println("fixed arrays work")
-}
-') or { panic(err) }
-	fastc_channel_runtime_build_run(root, vroot, 'fixed arrays work')
+	assert fastc_run_channel_case('fixed_arrays').trim_space() == 'fixed arrays work'
 }
 
-fn fastc_channel_runtime_build_run(root string, vroot string, expected string, flags ...string) {
-	program := os.join_path(root, 'program')
+fn fastc_build_channel_program(root string, program string, flags ...string) {
+	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', ...flags,
 		'-o', program, root], vroot, {
 		'VEXE':   @VEXE
 		'VFLAGS': ''
 	})
 	assert build.exit_code == 0, '${root}: ${build.output}'
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == expected, run.output
 }

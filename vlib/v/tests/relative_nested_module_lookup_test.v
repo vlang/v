@@ -1,7 +1,7 @@
 import os
+import v.cmdexec
 
 fn test_nested_module_lookup_works_with_relative_paths() {
-	os.setenv('VCOLORS', 'never', true)
 	wd := os.getwd()
 	root_name := '.tmp_relative_nested_module_lookup'
 	root := os.join_path(wd, root_name)
@@ -26,8 +26,9 @@ fn test_nested_module_lookup_works_with_relative_paths() {
 		"module v2\n\nconst version = 'v2'\n\npub fn print_version() {\n\tprintln(v2.version)\n}\n") or {
 		panic(err)
 	}
-	cmd := '${os.quoted_path(@VEXE)} run ${os.quoted_path(rel_main_path)}'
-	res := os.exec([@VEXE, 'run', rel_main_path])
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['run', rel_main_path], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.exit_code == 0, res.output
 	assert res.output.replace('\r\n', '\n').trim_space() == 'v1\nv2'
 }

@@ -87,13 +87,10 @@ jobs:
           shards="$(nproc)"
           logs="$RUNNER_TEMP/v3-unit-tests"
           mkdir -p "$logs"
-          # Optimize the nested test driver once before fan-out. Each shard
-          # copies it into its private directory instead of running concurrent
-          # production compiler builds with multiplied peak memory.
-          ./v -gc none -path "$PWD/vlib" -prod -cc clang -parallel-cc \
-            -o "$logs/shared-v3" vlib/v/v.v || exit $?
-          export V3_TEST_UNIT_SHARED_V3="$logs/shared-v3"
-          export V3_TEST_UNIT_V3_SRC="$PWD/vlib/v/v.v"
+          # The first job of the run built the optimized nested test driver, and the setup action
+          # named it in V3_TEST_UNIT_SHARED_V3. Each shard copies it into its private directory.
+          test -x "${V3_TEST_UNIT_SHARED_V3:?}" || exit 1
+          test "$V3_TEST_UNIT_V3_SRC" = "$PWD/vlib/v/v.v" || exit 1
           ./v run vlib/v/test_all.vsh --prepare-unit-cache "$logs/unit-cache" || exit $?
           export V3_TEST_UNIT_CACHE="$logs/unit-cache"
           # Each batch runs in the shard that creates its directory here first.

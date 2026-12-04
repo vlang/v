@@ -20,7 +20,7 @@ jobs:
       (github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       (github.event.action == 'completed' || github.event.workflow_run.run_attempt > 1))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     concurrency:
       group: ci-master-status-${{ github.event.workflow_run.head_sha || github.sha }}

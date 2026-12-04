@@ -8,9 +8,7 @@
 // puts it inside, as `$PWD/.vmodules`. Both are covered here, because plain
 // containment reads the nested one as project code.
 import os
-
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
+import v.cmdexec
 
 const vexe = os.getenv('VEXE')
 
@@ -61,10 +59,13 @@ fn testsuite_end() {
 }
 
 fn compile_project_with_path(project_dir string, modules_dir string, module_path string) os.Result {
-	os.setenv('VMODULES', modules_dir, true)
 	out := os.join_path(tmp_root, 'app.c')
 	path_options := if module_path.len > 0 { ['-path', module_path] } else { []string{} }
-	return os.exec([vexe, '-enable-globals', ...path_options, '-o', out, project_dir])
+	return cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', ...path_options, '-o', out,
+		project_dir], '', {
+		'VCOLORS':  'never'
+		'VMODULES': modules_dir
+	})
 }
 
 fn compile_app_with_path(modules_dir string, module_path string) os.Result {
@@ -81,6 +82,7 @@ fn test_project_module_shadow_is_reported() {
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('variable `counter` shadows a global variable'), res.output
 	assert res.output.contains(os.join_path('helpers', 'helpers.v')), res.output
+	assert !res.output.contains('shadowdep.v'), res.output
 }
 
 // Imports resolve from the nearest `v.mod`, even when the explicit entry is a
@@ -98,207 +100,277 @@ fn test_vmod_root_owns_sibling_module_of_nested_entry() {
 	assert !res.output.contains('shadowdep.v'), res.output
 }
 
+const generic_shadow_header = '@[has_globals]
+module main
+
+__global (
+	counter int
+)
+'
+
+const generic_shadow_specialization = r'
+fn specialized[T](x T) T {
+	$if T is int {
+		counter := 1
+		println(counter)
+	}
+	return x
+}
+'
+
+const generic_shadow_error = 'variable `counter` shadows a global variable'
+
+fn assert_generic_shadow_diagnostics(source string, result os.Result, expected_count int) {
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	mut shadow_count := 0
+	for i, line in source.split_into_lines() {
+		if line.contains('counter := ') {
+			location := 'main.v:${i + 1}:'
+			assert diagnostics.any(it.contains(location) && it.contains(generic_shadow_error)), result.output
+			shadow_count++
+		}
+	}
+	assert shadow_count == expected_count, source
+}
+
 // Open generic bodies are deferred until a concrete specialization is needed.
 // Their source bindings still obey the global-shadow invariant in normal builds.
-fn test_reachable_generic_local_shadow_is_reported() {
+fn test_reachable_generic_shadows_are_reported() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\tcounter := x\n\treturn counter\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('main.v'), res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	source := generic_shadow_header + '
+fn local_value[T](x T) T {
+	counter := x
+	return counter
 }
 
-fn test_reachable_generic_if_guard_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn maybe[T](x T) ?T {\n\treturn x\n}\n\nfn get[T](x T) T {\n\tif counter := maybe(x) {\n\t\treturn counter\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+fn maybe[T](x T) ?T {
+	return x
 }
 
-fn test_inactive_custom_flag_branch_in_generic_does_not_report_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t$if shadow_branch ? {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
+fn guarded[T](x T) T {
+	if counter := maybe(x) {
+		return counter
+	}
+	return x
+}
+
+fn main() {
+	println(local_value[int](1))
+	println(guarded[int](1))
+}
+'
+	write_file(os.join_path(app_dir, 'main.v'), source)
 	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
+	assert_generic_shadow_diagnostics(source, res, 2)
 }
 
 fn test_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n\tprintln(get[string]('ok'))\n}\n")
+	source := generic_shadow_header + generic_shadow_specialization + "
+fn main() {
+	println(specialized[int](1))
+	println(specialized[string]('ok'))
+}
+"
+	write_file(os.join_path(app_dir, 'main.v'), source)
 	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	assert_generic_shadow_diagnostics(source, res, 1)
 }
 
 fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := os.exec([vexe, '-check', '-enable-globals', app_dir])
+	res := cmdexec.run_in_merged_with_env(vexe, ['-check', '-enable-globals', app_dir], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('variable `counter` shadows a global variable'), res.output
 }
 
-fn test_unselected_specialized_comptime_branch_does_not_report_shadow() {
+fn test_cross_target_mixed_conditions_respect_specializations() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[string]('ok'))\n}\n")
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
+	declarations := '
+fn type_condition[T](x T) T {
+	\$if ${host_target_condition} && T is int {
+		counter := 1
+		println(counter)
+	}
+	return x
 }
 
-fn test_cross_target_mixed_unselected_specialization_does_not_report_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[string]('ok'))\n}\n")
+fn metadata_condition[T](x T) T {
+	\$if ${host_target_condition} && T.indirections != 0 {
+		counter := 1
+		println(counter)
+	}
+	return x
+}
+'
 	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
+	for selected in [false, true] {
+		calls := if selected {
+			'println(type_condition[int](1))\n\tvalue := 1\n\tprintln(metadata_condition[&int](&value))'
+		} else {
+			"println(type_condition[string]('ok'))\n\tprintln(metadata_condition[int](1))"
+		}
+		source := generic_shadow_header + declarations + '\nfn main() {\n\t${calls}\n}\n'
+		write_file(os.join_path(app_dir, 'main.v'), source)
+		res := cmdexec.run_in_merged_with_env(vexe, ['-os', 'cross', '-enable-globals', '-o', out,
+			app_dir], '', {
+			'VCOLORS': 'never'
+		})
+		if selected {
+			assert_generic_shadow_diagnostics(source, res, 2)
+		} else {
+			assert res.exit_code == 0, res.output
+			assert !res.output.contains(generic_shadow_error), res.output
+		}
+	}
 }
 
-fn test_cross_target_mixed_selected_specialization_reports_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+const static_comptime_shadow_cases = {
+	'declaration':      r'
+		$for field in Item.fields {
+			counter := field.name
+			println(counter)
+		}'
+	'loop_binding':     r'
+		$for field in TaggedItem.fields {
+			for counter in field.attrs {
+				println(counter)
+			}
+		}'
+	'loop_body':        r'
+		$for field in TaggedItem.fields {
+			for attr in field.attrs {
+				counter := attr
+				println(counter)
+			}
+		}'
+	'initializer':      r'
+		$for field in Item.fields {
+			cb := fn (counter string) string {
+				return field.name + counter
+			}
+			println(cb(" value"))
+		}'
+	'call_argument':    r'
+		$for field in Item.fields {
+			print_value(fn (counter string) string {
+				return field.name + counter
+			})
+		}'
+	'immediate_callee': r'
+		$for field in Item.fields {
+			fn (counter string) {
+				println(field.name + counter)
+			}(" value")
+		}'
+	'assignment':       r'
+		mut cb := fn (value string) string {
+			return value
+		}
+		$for field in Item.fields {
+			cb = fn (counter string) string {
+				return field.name + counter
+			}
+		}
+		println(cb(" value"))'
+	'deferred_body':    r'
+		$for field in Item.fields {
+			defer {
+				counter := field.name
+				println(counter)
+			}
+		}'
+	'match_branch':     r'
+		$for item in Choice.values {
+			match item.value {
+				.foo {
+					counter := item.name
+					println(counter)
+				}
+				.bar {
+					println(item.name)
+				}
+			}
+		}'
+	'select_receive':   r"
+		ch := chan string{cap: 1}
+		ch <- 'value'
+		$for field in Item.fields {
+			select {
+				counter := <-ch {
+					nested := field.name
+					println(field.name + counter + nested)
+				}
+			}
+		}"
+	'c_style_loop':     r'
+		$for field in Item.fields {
+			for loop_counter := 0; loop_counter < field.name.len; loop_counter++ {
+				nested := field.name
+				println(loop_counter)
+				println(nested)
+			}
+		}'
 }
 
-fn test_cross_target_mixed_unselected_metadata_condition_does_not_report_shadow() {
+fn test_static_comptime_for_shadows_are_reported() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T.indirections != 0 {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code == 0, res.output
-	assert !res.output.contains('variable `counter` shadows a global variable'), res.output
+	mut calls := []string{cap: static_comptime_shadow_cases.len}
+	for name, body in static_comptime_shadow_cases {
+		write_file(os.join_path(app_dir, '${name}.v'), 'module main\n\nfn check_${name}() {${body}\n}\n')
+		calls << '\tcheck_${name}()'
+	}
+	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]
+module main
+
+struct Item {
+	name string
 }
 
-fn test_cross_target_mixed_selected_metadata_condition_reports_shadow() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if ${host_target_condition} && T.indirections != 0 {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tvalue := 1\n\tprintln(get[&int](&value))\n}\n')
-	out := os.join_path(tmp_root, 'app.c')
-	res := os.exec([vexe, '-os', 'cross', '-enable-globals', '-o', '${out}', app_dir])
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+struct TaggedItem {
+	name string @[json: "name"]
 }
 
-fn test_static_comptime_for_decl_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tcounter := field.name\n\t\tprintln(counter)\n\t}\n}\n')
+enum Choice {
+	foo
+	bar
+}
+
+__global (
+	counter string
+	loop_counter int
+	nested string
+)
+
+fn print_value(callback fn (string) string) {
+	println(callback(" value"))
+}
+
+fn main() {
+${calls.join('\n')}
+}
+')
 	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
 	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_static_comptime_for_runtime_loop_binding_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string @[json: "name"]\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfor counter in field.attrs {\n\t\t\tprintln(counter)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_static_comptime_for_runtime_loop_body_decl_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string @[json: "name"]\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfor attr in field.attrs {\n\t\t\tcounter := attr\n\t\t\tprintln(counter)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_static_comptime_for_decl_initializer_binding_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tcb := fn (counter string) string {\n\t\t\treturn field.name + counter\n\t\t}\n\t\tprintln(cb(" value"))\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_static_comptime_for_call_argument_fn_literal_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn print_value(callback fn (string) string) {\n\tprintln(callback(" value"))\n}\n\nfn main() {\n\t$for field in Item.fields {\n\t\tprint_value(fn (counter string) string {\n\t\t\treturn field.name + counter\n\t\t})\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_immediate_fn_literal_callee_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfn (counter string) {\n\t\t\tprintln(field.name + counter)\n\t\t}(" value")\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_assignment_fn_literal_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\tmut cb := fn (value string) string {\n\t\treturn value\n\t}\n\t$for field in Item.fields {\n\t\tcb = fn (counter string) string {\n\t\t\treturn field.name + counter\n\t\t}\n\t}\n\tprintln(cb(" value"))\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_defer_body_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tdefer {\n\t\t\tcounter := field.name\n\t\t\tprintln(counter)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_match_branch_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nenum Choice {\n\tfoo\n\tbar\n}\n\n__global (\n\tcounter string\n)\n\nfn main() {\n\t$for item in Choice.values {\n\t\tmatch item.value {\n\t\t\t.foo {\n\t\t\t\tcounter := item.name\n\t\t\t\tprintln(counter)\n\t\t\t}\n\t\t\t.bar {\n\t\t\t\tprintln(item.name)\n\t\t\t}\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-}
-
-fn test_static_comptime_for_select_receive_shadow_is_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter string\n\tnested string\n)\n\nfn main() {\n\tch := chan string{cap: 1}\n\tch <- 'value'\n\t$for field in Item.fields {\n\t\tselect {\n\t\t\tcounter := <-ch {\n\t\t\t\tnested := field.name\n\t\t\t\tprintln(field.name + counter + nested)\n\t\t\t}\n\t\t}\n\t}\n}\n")
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert res.output.contains('variable `nested` shadows a global variable'), res.output
-	assert !res.output.contains('unknown identifier'), res.output
-}
-
-fn test_static_comptime_for_c_style_loop_shadows_are_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nstruct Item {\n\tname string\n}\n\n__global (\n\tcounter int\n\tnested string\n)\n\nfn main() {\n\t$for field in Item.fields {\n\t\tfor counter := 0; counter < field.name.len; counter++ {\n\t\t\tnested := field.name\n\t\t\tprintln(counter)\n\t\t\tprintln(nested)\n\t\t}\n\t}\n}\n')
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
-	assert res.output.contains('variable `nested` shadows a global variable'), res.output
+	diagnostics := res.output.split_into_lines().filter(it.contains(': error: '))
+	for name, _ in static_comptime_shadow_cases {
+		counter := if name == 'c_style_loop' { 'loop_counter' } else { 'counter' }
+		assert diagnostics.any(it.contains('${name}.v:')
+			&& it.contains('variable `${counter}` shadows a global variable')), res.output
+	}
+	for name in ['select_receive', 'c_style_loop'] {
+		assert diagnostics.any(it.contains('${name}.v:')
+			&& it.contains('variable `nested` shadows a global variable')), res.output
+	}
 	assert !res.output.contains('unknown identifier'), res.output
 }
 
@@ -306,66 +378,91 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 	$if windows {
 		return
 	}
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
-	}
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
 	write_file(os.join_path(app_dir, 'helpers', 'helpers.v'), 'module helpers\n\npub fn helper() int {\n\tcounter := 7\n\treturn counter\n}\n')
 	write_file(os.join_path(app_dir, 'main.v'), 'module main\n\nimport helpers\n\nfn main() {\n\tprintln(helpers.helper())\n}\n')
 	cache_dir := os.join_path(tmp_root, 'cache')
+	environment := {
+		'VCOLORS': 'never'
+		'VFLAGS':  ''
+		'V3CACHE': cache_dir
+	}
+	// The first build only needs to publish the cache for the warm builds.
+	mut refresh_environment := environment.clone()
+	refresh_environment['V3_CACHE_REFRESH'] = '1'
 	first_output := os.join_path(tmp_root, 'first')
-	first := os.exec(['env', 'V3CACHE=' + '${cache_dir}', vexe, '-prod', '-gc', 'none',
-		'-enable-globals', '-o', first_output, app_dir])
+	first := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
+		first_output, app_dir], '', refresh_environment)
 	assert first.exit_code == 0, first.output
+	assert !os.exists(first_output), first.output
 	cache_headers := os.walk_ext(cache_dir, '.vh')
 	assert cache_headers.any(os.file_name(it).starts_with('helpers_')), '${first.output}\ncache headers: ${cache_headers}'
 	write_file(os.join_path(app_dir, 'main.v'), 'module main\n\nimport helpers\n\nfn main() {\n\tprintln(helpers.helper() + 1)\n}\n')
 	warm_output := os.join_path(tmp_root, 'warm')
-	warm := os.exec(['env', 'V3CACHE=' + '${cache_dir}', vexe, '-prod', '-gc', 'none', '-enable-globals',
-		'-o', warm_output, app_dir])
+	warm := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
+		warm_output, app_dir], '', environment)
 	assert warm.exit_code == 0, warm.output
-	warm_run := os.exec([warm_output])
+	warm_run := cmdexec.run_in_merged_with_env(warm_output, [], '', {
+		'VCOLORS': 'never'
+		'VFLAGS':  ''
+	})
 	assert warm_run.exit_code == 0, warm_run.output
 	assert warm_run.output.trim_space() == '8', warm_run.output
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nimport helpers\n\n__global (\n\tcounter int\n)\n\nfn main() {\n\tprintln(helpers.helper())\n}\n')
 	second_output := os.join_path(tmp_root, 'second')
-	second := os.exec(['env', 'V3CACHE=' + '${cache_dir}', vexe, '-prod', '-gc', 'none',
-		'-enable-globals', '-o', second_output, app_dir])
+	second := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals',
+		'-o', second_output, app_dir], '', environment)
 	assert second.exit_code != 0, second.output
 	assert second.output.contains(os.join_path('helpers', 'helpers.v')), second.output
 	assert second.output.contains('variable `counter` shadows a global variable'), second.output
 }
 
-fn test_dependency_shadow_is_not_reported() {
-	write_project(sibling_modules_dir, true)
-	res := compile_app(sibling_modules_dir)
-	assert !res.output.contains('shadowdep.v'), res.output
+// Dependency locals keep their own values even when they share a name with
+// a global in main or in another project module.
+fn test_dependency_local_named_like_project_module_global_keeps_its_value() {
+	write_project(sibling_modules_dir, false)
+	write_file(os.join_path(app_dir, 'state', 'state.v'), '@[has_globals]\nmodule state\n\npub struct Point {\npub:\n\tx u64\n}\n\n__global point Point\n\npub fn x() u64 {\n\treturn point.x\n}\n')
+	write_file(os.join_path(sibling_modules_dir, 'shadowdep', 'format.v'), 'module shadowdep
+
+pub fn format_point(text string) string {
+	point := text.len - 2
+	return text[..point] + "." + text[point..] + (point + 1).str()
+}
+')
+	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]
+module main
+
+import helpers
+import shadowdep
+import state
+
+__global counter int
+' + generic_shadow_specialization + r'
+
+fn custom_flag[T](x T) T {
+	$if shadow_branch ? {
+		counter := 1
+		println(counter)
+	}
+	return x
 }
 
-fn test_dependency_shadow_alone_still_builds() {
-	write_project(sibling_modules_dir, false)
-	res := compile_app(sibling_modules_dir)
+fn main() {
+	println(custom_flag[int](1))
+	println(specialized[string]("ok"))
+	println(shadowdep.compute() + helpers.helper())
+	println(state.x())
+	println(shadowdep.format_point("12345"))
+}
+')
+	res := cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', 'run', app_dir], '', {
+		'VCOLORS':  'never'
+		'VMODULES': sibling_modules_dir
+	})
 	assert res.exit_code == 0, res.output
 	assert !res.output.contains('shadows a global variable'), res.output
-}
-
-// A dependency may name a local like a module global of the project, and the local
-// keeps its own value: `point` here is not the `__global point` of `state`.
-fn test_dependency_local_named_like_project_module_global_keeps_its_value() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'state', 'state.v'), '@[has_globals]\nmodule state\n\npub struct Point {\npub:\n\tx u64\n}\n\n__global point Point\n\npub fn x() u64 {\n\treturn point.x\n}\n')
-	write_file(os.join_path(sibling_modules_dir, 'shadowdep', 'shadowdep.v'), "module shadowdep\n\npub fn compute(text string) string {\n\tpoint := text.len - 2\n\treturn text[..point] + '.' + text[point..] + (point + 1).str()\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), "module main\n\nimport shadowdep\nimport state\n\nfn main() {\n\tprintln(state.x())\n\tprintln(shadowdep.compute('12345'))\n}\n")
-	os.setenv('VMODULES', sibling_modules_dir, true)
-	res := os.exec([vexe, '-enable-globals', 'run', app_dir])
-	assert res.exit_code == 0, res.output
-	assert res.output.split_into_lines() == ['0', '123.454'], res.output
+	assert res.output.split_into_lines() == ['1', 'ok', '49', '0', '123.454'], res.output
 }
 
 // The module root inside the project root is the case plain containment gets

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split the normal example builds and keep the live builds together."""
+"""Run both example batches and keep the live builds together."""
 
 import argparse
 import os
@@ -8,16 +8,32 @@ import subprocess
 import tempfile
 
 
+# Relative build costs for the Veb examples that compile the HTTP/TLS stack.
+EXAMPLE_BUILD_WEIGHTS = {
+    "js_dom_cube/main.v": 16,
+    "js_dom_draw/main.v": 16,
+    "wasm/change_color_by_id/serve_folder.v": 14,
+    "wasm/mandelbrot/serve_folder.v": 13,
+}
+
+
 def example_filters(targets, hot_reload_prefix):
     """Return two VTEST_ONLY filters if they select disjoint sets of targets."""
     hot_reload = {path for path in targets if path.startswith(hot_reload_prefix)}
-    ordinary = sorted(set(targets) - hot_reload)
-    first, second = ordinary[::2], ordinary[1::2]
-    # Each hot-reload target builds twice on shard zero. Move one ordinary
-    # target per live target to balance the planned build counts.
-    keep = max(0, len(first) - len(hot_reload))
-    second.extend(first[keep:])
-    first = first[:keep]
+    example_root = str(Path(hot_reload_prefix).parent) + os.sep
+    weights = {
+        path: EXAMPLE_BUILD_WEIGHTS.get(path.removeprefix(example_root), 1)
+        for path in targets
+    }
+    ordinary = sorted(set(targets) - hot_reload, key=lambda path: (-weights[path], path))
+    shards = [[], []]
+    # Start shard zero with the cost of both passes through the hot-reload examples.
+    loads = [2 * sum(weights[path] for path in hot_reload), 0]
+    for path in ordinary:
+        shard = 0 if loads[0] <= loads[1] else 1
+        shards[shard].append(path)
+        loads[shard] += weights[path]
+    first, second = shards
     filters = [[hot_reload_prefix, *first], second]
     expected = [hot_reload | set(first), set(second)]
     # VTEST_ONLY uses comma-separated substrings. A project directory can
@@ -32,8 +48,9 @@ def example_filters(targets, hot_reload_prefix):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", choices=("examples-0", "examples-1"))
-    index = int(parser.parse_args().shard[-1])
+    parser.add_argument("shard", nargs="?", choices=("examples-0", "examples-1"))
+    shard = parser.parse_args().shard
+    indices = [0, 1] if shard is None else [int(shard[-1])]
     command = ["./v", "-silent", "build-examples"]
     env = os.environ.copy()
     with tempfile.TemporaryDirectory(prefix="msan-examples-") as tmp:
@@ -44,12 +61,18 @@ def main():
     hot_reload_prefix = str(Path("examples/hot_reload").resolve()) + os.sep
     filters = example_filters(targets, hot_reload_prefix)
     if filters is None:
-        print("The targets cannot be split with VTEST_ONLY. The first shard builds all examples.", flush=True)
-        return subprocess.run(command, env=env).returncode if index == 0 else 0
-    if not filters[index]:
-        return 0
-    env["VTEST_ONLY"] = filters[index]
-    return subprocess.run(command, env=env).returncode
+        if 0 not in indices:
+            return 0
+        print("The targets cannot be split with VTEST_ONLY. Building all examples.", flush=True)
+        return subprocess.run(command, env=env).returncode
+
+    # Finish the two batches independently even when a build fails in the first.
+    status = 0
+    for index in indices:
+        if filters[index]:
+            result = subprocess.run(command, env=dict(env, VTEST_ONLY=filters[index]))
+            status = result.returncode or status
+    return status
 
 
 if __name__ == "__main__":

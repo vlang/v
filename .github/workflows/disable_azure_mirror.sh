@@ -59,6 +59,10 @@ prefers_regional_mirror() {
 }
 
 mode="${1:-}"
+if [ "$mode" = --can-defer-regional ]; then
+    uses_apt_mirror_list && prefers_regional_mirror
+    exit "$?"
+fi
 if [ "$mode" = --defer-regional ]; then
     uses_apt_mirror_list && prefers_regional_mirror && move_regional_mirror_last
     exit "$?"
@@ -81,6 +85,10 @@ if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ];
     status=0
     # Give the regional mirror a limited attempt when another mirror is available.
     if prefers_regional_mirror; then
+        if [ "$mode" = --try-regional-update ]; then
+            # The refresh helper can retry on another mirror after a transport failure.
+            set -- "$@" -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15
+        fi
         if [ "$remaining" -gt 0 ]; then
             timeout --kill-after=5s "${remaining}s" "$@" || status=$?
         else
@@ -168,7 +176,8 @@ download_speed() {
     result=$(
         # Write curl's timing fields separately from the bounded response body.
         exec 3>&1
-        bytes=$(curl -q -s --max-time 8 --range "0-$((sample_bytes - 1))" \
+        bytes=$(curl -q -s --connect-timeout 3 --speed-limit 1 --speed-time 3 \
+            --max-time 8 --range "0-$((sample_bytes - 1))" \
             -w '%{stderr}%{http_code} %{time_starttransfer} %{time_total} ' "$1" 2>&3 |
             head -c "$sample_bytes" | wc -c) || status=$?
         printf '%s %s\n' "$status" "$bytes"
