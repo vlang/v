@@ -461,68 +461,6 @@ fn main() {
 	}
 }
 
-fn test_cached_builtin_declares_string_comparison_before_fixed_array_map_helpers() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_fixed_array_keys')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	// stdatomic declares C.memory_order_* constants supplied by its headers.
-	mut program_start := 'import sync.stdatomic\n'
-	$if linux || macos {
-		program_start += 'import os\n'
-	}
-	program_start += '
-fn main() {
-	mut value := u64(40)
-	assert stdatomic.add_u64(&value, 2) == 42
-	println(stdatomic.load_u64(&value))
-'
-	$if linux || macos {
-		// Exercise os's implicit closure runtime with the system C compiler as well.
-		program_start += '\tassert os.file_name("test/example.v") == "example.v"\n'
-	}
-	flags := ['-cc', 'cc']
-	os.write_file(main_file, program_start + '	mut counts := map[string]int{}
-	counts["key"] = 1
-	println(counts["key"])
-}
-') or { panic(err) }
-	cold := build(root, flags, main_file, 'first')
-	assert parsed_source_files(cold) > 1, cold
-	assert cold.contains('Caching module sync.stdatomic...'), cold
-	assert run_built(root, 'first') == '42\n1'
-	os.write_file(main_file, program_start + '	mut counts := map[[2]string]int{}
-	key := ["first", "second"]!
-	counts[key] = 2
-	assert counts[["first", "second"]!] == 2
-	println(counts[key])
-}
-') or { panic(err) }
-	warm := build(root, flags, main_file, 'second')
-	assert_reused_modules(warm)
-	assert !warm.contains('implicit tcc could not be used'), warm
-	assert run_built(root, 'second') == '42\n2'
-	os.write_file(main_file, program_start + '	mut counts := map[[2]string]int{}
-	key := ["another", "key"]!
-	counts[key] = 3
-	assert counts[["another", "key"]!] == 3
-	println(counts[key])
-}
-') or { panic(err) }
-	repeated := build(root, flags, main_file, 'third')
-	assert_reused_modules(repeated)
-	assert run_built(root, 'third') == '42\n3'
-}
-
 fn test_incremental_program_reuses_shared_literals_and_keeps_new_literals() {
 	$if !macos {
 		return
@@ -780,12 +718,12 @@ fn total(shapes []Shape) int {
 
 // Interface implementer changes can require a new object. An installed module
 // with a previously unreachable recover handler must still work from its cold object.
-fn test_cached_modules_follow_implementers_and_keep_recover() {
+fn test_cached_fixed_array_maps_and_interface_implementers() {
 	$if windows {
 		return
 	}
 	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_implementers')
+	root := new_project('module_cache_reuse_maps_and_implementers')
 	mut saved := pin_module_cache(os.join_path(root, 'cache'))
 	saved << save_env('VMODULES')
 	os.setenv('VMODULES', os.join_path(root, 'modules'), true)
@@ -827,7 +765,22 @@ pub fn plain(n int) int {
 	return n + 1
 }
 ')!
-	one := 'import shapes
+	// stdatomic declares C.memory_order_* constants supplied by its headers.
+	mut imports := 'import sync.stdatomic\n'
+	mut setup := 'fn main() {
+	mut value := u64(40)
+	assert stdatomic.add_u64(&value, 2) == 42
+	println(stdatomic.load_u64(&value))
+'
+	$if linux || macos {
+		// Exercise os's implicit closure runtime with the system C compiler as well.
+		imports += 'import os\n'
+		setup += '\tassert os.file_name("test/example.v") == "example.v"\n'
+	}
+	scalar_map := setup + '	mut counts := map[string]int{}
+	counts["key"] = 1
+	println(counts["key"])'
+	one := imports + 'import shapes
 import guarded
 
 struct Square {
@@ -856,18 +809,20 @@ fn main() {
 	println(shapes.describe(Rect{2, 5}))')
 	main_file := os.join_path(root, 'main.v')
 	flags := ['-cc', 'cc']
-	os.write_file(main_file, one)!
+	os.write_file(main_file, one.replace_once('fn main() {', scalar_map))!
 	cold := build(root, flags, main_file, 'one')
 	assert compiled_a_module(cold), cold
-	assert run_built(root, 'one') == 'Square 9\n2'
+	assert parsed_source_files(cold) > 1, cold
+	assert cold.contains('Caching module sync.stdatomic...'), cold
+	assert run_built(root, 'one') == '42\n1\nSquare 9\n2'
 	guarded_objects := module_objects(root).filter(os.file_name(it).starts_with('guarded_'))
 	assert guarded_objects.len > 0
 
-	os.write_file(main_file, two)!
+	os.write_file(main_file, two.replace_once('fn main() {', scalar_map))!
 	middle := build(root, flags, main_file, 'two')
 	assert !middle.contains('Caching module guarded'), middle
 	assert module_objects(root).filter(os.file_name(it).starts_with('guarded_')) == guarded_objects
-	assert run_built(root, 'two') == 'Rect 10\nSquare 9\n2'
+	assert run_built(root, 'two') == '42\n1\nRect 10\nSquare 9\n2'
 
 	// Restore the shape set and reach guarded.checked for the first time.
 	back := one.replace('Square{3}', 'Square{4}').replace('fn main() {', 'fn limited(n int) int {
@@ -877,15 +832,28 @@ fn main() {
 fn main() {').replace('println(guarded.plain(1))', 'println(guarded.plain(1))
 	println(limited(5))
 	println("after")')
-	os.write_file(main_file, back)!
-	warm := build(root, flags, main_file, 'restored')
-	assert !compiled_a_module(warm), warm
-	assert_no_module_cache_misses(warm)
-	// The local shapes module can be parsed again, but guarded uses its cached header.
-	assert parsed_source_files(warm) in [1, 2], warm
-	assert warm.split_into_lines().any(it.contains('.vh files:') && it.contains('guarded_')), warm
-	assert !warm.contains('/guarded/guarded.v'), warm
-	assert run_built(root, 'restored') == 'Square 16\n2\nrecovered: too big\n0\nafter'
+	for i, key in ['["first", "second"]!', '["another", "key"]!'] {
+		count := i + 2
+		fixed_array_map := setup + '	mut counts := map[[2]string]int{}
+	key := ${key}
+	counts[key] = ${count}
+	assert counts[${key}] == ${count}
+	println(counts[key])'
+		os.write_file(main_file, back.replace_once('fn main() {', fixed_array_map))!
+		warm := build(root, flags, main_file, 'restored')
+		assert !compiled_a_module(warm), warm
+		assert_no_module_cache_misses(warm)
+		assert !warm.contains('implicit tcc could not be used'), warm
+		// Only the program and the local shapes module may be parsed from source.
+		parsed := parsed_source_files(warm)
+		assert parsed in [1, 2], warm
+		if parsed == 2 {
+			assert warm.split_into_lines().any(it.contains('.v files:') && it.contains('/shapes/shapes.v')), warm
+		}
+		assert warm.split_into_lines().any(it.contains('.vh files:') && it.contains('guarded_')), warm
+		assert !warm.contains('/guarded/guarded.v'), warm
+		assert run_built(root, 'restored') == '42\n${count}\nSquare 16\n2\nrecovered: too big\n0\nafter'
+	}
 }
 
 fn write_cached_lifecycle_modules(root string) ! {
