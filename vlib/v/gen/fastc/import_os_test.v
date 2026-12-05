@@ -6,51 +6,9 @@ const import_os_compiler_env = {
 	'VOSARGS': ''
 }
 
-const nil_util_module = 'module util
+const nil_util_module = $embed_file('testdata/nil_context_util.vv').to_string()
 
-pub struct Node {
-pub:
-	x int
-}
-
-pub fn is_null(p voidptr) bool {
-	return isnil(p)
-}
-
-pub fn take(n &Node) int {
-	return n.x
-}
-'
-
-const nil_program_prelude = 'module main
-
-import util
-
-struct Node {
-	x int
-}
-
-struct Handle {
-mut:
-	ptr  voidptr
-	node &Node = unsafe { nil }
-	cb   fn () = unsafe { nil }
-}
-
-struct Slots {
-	ptr  voidptr
-	node &Node
-	next voidptr
-}
-
-fn take(n &Node) int {
-	return n.x
-}
-
-fn is_null(p voidptr) bool {
-	return isnil(p)
-}
-'
+const nil_program_prelude = $embed_file('testdata/nil_context_main.vv').to_string()
 
 // fastc_build_directory_program builds `source` as the main.v of a directory program with the
 // `util` module beside it, which FastC compiles against the real vlib. It returns the directory
@@ -156,7 +114,7 @@ fn main() {
 	}
 }
 
-fn test_fastc_callback_nil_arguments_match_the_c_backend() {
+fn test_fastc_callback_nil_arguments_compile_with_default_flags() {
 	$if !macos && !linux {
 		return
 	}
@@ -166,13 +124,4 @@ fn main() { println(accept_callback(nil)) }
 ')
 	defer { os.rmdir_all(root) or {} }
 	assert fastc_build.exit_code == 0, fastc_build.output
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'callback_${backend}')
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache',
-			'-o', program, root], '', import_os_compiler_env)
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'true', run.output
-	}
 }

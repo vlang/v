@@ -10,20 +10,16 @@ fn testsuite_end() {
 	os.rmdir_all(fastc_storage_probe_root) or {}
 }
 
-fn fastc_storage_probe_program() !string {
-	root := fastc_storage_probe_root
-	program := os.join_path(root, 'program')
-	if os.is_executable(program) {
-		return program
-	}
+fn generate_fastc_storage_probe_c(root string, c_path string) ! {
 	os.mkdir_all(os.join_path(root, 'registry'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'global_assignment' }")!
 	os.write_file(os.join_path(root, 'registry', 'registry.v'), fastc_storage_registry)!
 	probes := {
-		'global_assignment': fastc_storage_global_assignment
-		'map_mutation':      fastc_storage_map_mutation
-		'fixed_arrays':      fastc_storage_fixed_arrays
-		'postfix':           fastc_storage_postfix
+		'global_assignment':    fastc_storage_global_assignment
+		'map_mutation':         fastc_storage_map_mutation
+		'fixed_arrays':         fastc_storage_fixed_arrays
+		'postfix':              fastc_storage_postfix
+		'option_void_callback': fastc_storage_option_void_callback
 	}
 	mut dispatch := 'module main
 fn C.getenv(&char) &char
@@ -38,7 +34,6 @@ fn main() {
 	}
 	dispatch += '		else { panic("unknown FastC storage case") }\n	}\n}\n'
 	os.write_file(os.join_path(root, 'main.v'), dispatch)!
-	c_path := os.join_path(root, 'main.c')
 	generated := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
 		'-no-prealloc', '-no-parallel', '-d', 'no_backtrace', '-cc', 'clang', '-enable-globals',
 		'-o', c_path, root], '', {
@@ -46,14 +41,30 @@ fn main() {
 		'VOSARGS': ''
 	})
 	assert generated.exit_code == 0, generated.output
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-Werror=incompatible-pointer-types',
-		'-O2', '-o', program, c_path])
+}
+
+fn fastc_storage_probe_program(optimized bool) !string {
+	root := fastc_storage_probe_root
+	program := os.join_path(root, if optimized { 'program_optimized' } else { 'program' })
+	if os.is_executable(program) {
+		return program
+	}
+	c_path := os.join_path(root, 'main.c')
+	if !os.is_file(c_path) {
+		generate_fastc_storage_probe_c(root, c_path)!
+	}
+	mut args := ['-std=gnu11', '-pthread', '-Werror=incompatible-pointer-types']
+	if optimized {
+		args << '-O2'
+	}
+	args << ['-o', program, c_path]
+	build := cmdexec.run('cc', args)
 	assert build.exit_code == 0, build.output
 	return program
 }
 
 fn run_fastc_storage_probe(name string) ! {
-	program := fastc_storage_probe_program()!
+	program := fastc_storage_probe_program(name != 'option_void_callback')!
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_STORAGE_CASE': name
 	})
@@ -286,5 +297,61 @@ fn check_postfix() {
 fn test_fastc_assignment_uses_old_postfix_value_and_mutates_storage_once() {
 	$if macos || linux {
 		run_fastc_storage_probe('postfix')!
+	}
+}
+
+const fastc_storage_option_void_callback = r'module main
+struct FramebufferInfo { id int }
+struct FramebufferDriver {
+mut:
+	init fn () = unsafe { nil }
+	register_device fn (FramebufferInfo) ? = unsafe { nil }
+	reset fn (bool) ! = unsafe { nil }
+}
+type RegisterDevice = fn (FramebufferInfo) ?
+__global (global_register fn (FramebufferInfo) ? = unsafe { nil })
+fn register(info FramebufferInfo) ? {
+	if info.id < 0 { return none }
+}
+fn reset(fail bool) ! {
+	if fail { return error("reset failed") }
+}
+fn invoke_alias(callback RegisterDevice, info FramebufferInfo) bool {
+	callback(info) or { return false }
+	return true
+}
+fn check_option_void_callback() {
+	mut driver := FramebufferDriver{}
+	assert driver.init == unsafe { nil }
+	assert driver.register_device == unsafe { nil }
+	assert driver.reset == unsafe { nil }
+	assert global_register == unsafe { nil }
+	driver.register_device = register
+	mut failures := 0
+	driver.register_device(FramebufferInfo{ id: 7 }) or { failures++ }
+	assert failures == 0
+	driver.register_device(FramebufferInfo{ id: -1 }) or { failures++ }
+	assert failures == 1
+	assert invoke_alias(RegisterDevice(register), FramebufferInfo{ id: 9 })
+	assert !invoke_alias(RegisterDevice(register), FramebufferInfo{ id: -2 })
+	global_register = register
+	global_register(FramebufferInfo{ id: 11 }) or { failures++ }
+	assert failures == 1
+	global_register(FramebufferInfo{ id: -3 }) or { failures++ }
+	assert failures == 2
+	driver.reset = reset
+	driver.reset(false) or { failures++ }
+	assert failures == 2
+	driver.reset(true) or {
+		assert err.msg() == "reset failed"
+		failures++
+	}
+	assert failures == 3
+}
+'
+
+fn test_fastc_option_void_callback_fields_aliases_and_globals() {
+	$if macos || linux {
+		run_fastc_storage_probe('option_void_callback')!
 	}
 }

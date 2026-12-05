@@ -15,7 +15,7 @@ fn testsuite_end() {
 	os.rmdir_all(backend_value_lifetime_root) or {}
 }
 
-fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBuild) ! {
+fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBuild, backend string) ! {
 	main_file := os.join_path(root, 'main.v')
 	if os.is_file(main_file) {
 		return
@@ -32,6 +32,7 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 			os.write_file(os.join_path(root, 'external.v'), backend_value_lifetime_external)!
 			os.write_file(os.join_path(root, 'forward.v'), backend_value_lifetime_forward)!
 			{
+				'parallel_declaration':      backend_value_parallel_declaration
 				'callback_signature_key':    backend_value_lifetime_callback_signature_key
 				'fn_array_field_assignment': backend_value_lifetime_fn_array_field_assignment
 				'if_guard_option_branch':    backend_value_lifetime_if_guard_option_branch
@@ -44,6 +45,10 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 			}
 		}
 		.no_gc {
+			write_backend_import_fixtures(root, backend)!
+			os.mkdir_all(os.join_path(root, 'util'))!
+			os.write_file(os.join_path(root, 'util', 'util.v'), $embed_file('testdata/nil_context_util.vv').to_string())!
+			checks << ['interleaved', 'selected']
 			os.write_file(os.join_path(root, 'pointer_value.v'), backend_value_lifetime_pointer_value)!
 			os.write_file(os.join_path(root, 'generic_inference.v'), backend_value_lifetime_generic_inference)!
 			os.write_file(os.join_path(root, 'review_regressions.c.v'), backend_value_lifetime_review_regressions)!
@@ -52,6 +57,7 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 				'voidptr_alias', 'numeric_alias_sum', 'fixed_array_struct_copy', 'conditional_constant',
 				'tab_channel']
 			{
+				'nil_callback':              backend_value_nil_callback
 				'call_rewrite':              backend_value_lifetime_call_rewrite
 				'generic_constant':          backend_value_lifetime_generic_constant
 				'mixed_callback_parameters': backend_value_lifetime_mixed_callback_parameters
@@ -84,13 +90,15 @@ fn main() {
 }
 
 fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild) !string {
-	root := os.join_path(backend_value_lifetime_root, mode.str())
+	profile_root := os.join_path(backend_value_lifetime_root, mode.str())
+	// Only the no-GC import fixtures differ between C and FastC.
+	root := if mode == .no_gc { os.join_path(profile_root, backend) } else { profile_root }
 	suffix := $if windows { '.exe' } $else { '' }
 	program := os.join_path(root, 'program_${backend}${suffix}')
 	if os.is_executable(program) {
 		return program
 	}
-	write_backend_value_lifetime_sources(root, mode)!
+	write_backend_value_lifetime_sources(root, mode, backend)!
 	mut args := ['-b', backend]
 	if mode != .cached {
 		args << '-nocache'
@@ -853,11 +861,11 @@ interface INode {
 	tag() int
 }
 
-struct Node {
+struct PointerValueNode {
 	n int
 }
 
-fn (n Node) tag() int {
+fn (n PointerValueNode) tag() int {
 	return n.n
 }
 
@@ -885,24 +893,24 @@ fn check_pointer_array() {
 }
 
 fn check_pointer_interface() {
-	p := &Node{n: 7}
+	p := &PointerValueNode{n: 7}
 	x := INode(p)
-	if x is &Node && x == p {
+	if x is &PointerValueNode && x == p {
 		println("identity")
 	}
 }
 
 fn check_pointer_interface_body() {
-	p := &Node{n: 7}
-	q := &Node{n: 9}
+	p := &PointerValueNode{n: 7}
+	q := &PointerValueNode{n: 9}
 	x := INode(p)
 	z := INode(q)
-	if x is &Node && true { assert x == p; println(x.n) }
-	if x is &Node && z is &Node { assert x == p; assert z == q; println(z.n) }
-	y := if x is &Node && true { x } else { p }
+	if x is &PointerValueNode && true { assert x == p; println(x.n) }
+	if x is &PointerValueNode && z is &PointerValueNode { assert x == p; assert z == q; println(z.n) }
+	y := if x is &PointerValueNode && true { x } else { p }
 	assert y == p
 	println(y.n)
-	w := if x is &Node && z is &Node { z } else { q }
+	w := if x is &PointerValueNode && z is &PointerValueNode { z } else { q }
 	assert w == q
 	println(w.n)
 }
@@ -1070,5 +1078,118 @@ fn test_fastc_generic_body_calls_are_deferred_until_specialization() {
 		run := run_backend_value_lifetime_case(backend, 'generic_deferred', .no_gc)!
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '7', run.output
+	}
+}
+
+const backend_value_parallel_declaration = r'module main
+fn pair() (int, int) { return 3, 4 }
+fn parallel_missing() ?(int, int) { return none }
+fn check_parallel_declaration() {
+    mut left, top, right := 1, 2, 3
+    left, top, right = top, right, left
+    assert left == 2 && top == 3 && right == 1
+    mut a, b := pair()
+    a, b = b, a
+    assert a == 4 && b == 3
+    mut x, y := parallel_missing() or { 5, 6 }
+    x, y = y, x
+    assert x == 6 && y == 5
+    first, mut second := 7, 8
+    second = first
+    assert second == 7
+}
+'
+
+fn test_leading_mut_applies_to_every_parallel_declaration_target() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run_backend_value_lifetime_case(backend, 'parallel_declaration', .default_gc)!
+		}
+	}
+}
+
+const fastc_interleaved_app_source = r'module main
+import positions
+fn check_interleaved() { assert positions.location().value == 42; println("interleaved imports work") }
+'
+
+const fastc_selected_app_source = r'module main
+import alpha { label, make_value, describe }
+fn check_selected() {
+	assert from_alpha() == "alpha"
+	assert from_beta() == "beta"
+	value := make_value(17)
+	assert describe(value) == "number=17"
+	callback := label
+	assert callback() == "alpha"
+	assert "${label()}" == "alpha"
+}
+'
+
+fn write_backend_import_fixtures(root string, backend string) ! {
+	os.mkdir_all(os.join_path(root, 'alpha'))!
+	os.mkdir_all(os.join_path(root, 'beta'))!
+	os.write_file(os.join_path(root, 'alpha', 'alpha.v'), $embed_file('testdata/selected_alpha.vv').to_string())!
+	os.write_file(os.join_path(root, 'beta', 'beta.v'), r'module beta
+pub fn label() string { return "beta" }
+')!
+	os.write_file(os.join_path(root, 'a.v'), r'module main
+import alpha { label }
+fn from_alpha() string { return label() }
+')!
+	os.write_file(os.join_path(root, 'b.v'), r'module main
+import beta { label }
+fn from_beta() string { return label() }
+')!
+	os.mkdir_all(os.join_path(root, 'positions'))!
+	os.mkdir_all(os.join_path(root, 'coordinates'))!
+	os.write_file(os.join_path(root, 'coordinates', 'coordinates.v'), r'module coordinates
+pub struct Position { pub: value int }
+')!
+	// The C checker diagnoses interleaved imports in user fixtures; keep its
+	// oracle equivalent while exercising compiler-source order in FastC.
+	declarations := if backend == 'fastc' {
+		'const marker = 42\nimport coordinates\n'
+	} else {
+		'import coordinates\nconst marker = 42\n'
+	}
+	os.write_file(os.join_path(root, 'positions', 'positions.v'), 'module positions\n' +
+		declarations + 'pub fn location() coordinates.Position { return coordinates.Position{value: marker} }\n')!
+	os.write_file(os.join_path(root, 'selected.v'), fastc_selected_app_source)!
+	os.write_file(os.join_path(root, 'interleaved.v'), fastc_interleaved_app_source)!
+}
+
+fn test_fastc_import_after_constant_resolves_qualified_return_type() {
+	$if !macos && !linux {
+		return
+	}
+	for backend in ['c', 'fastc'] {
+		run := run_backend_value_lifetime_case(backend, 'interleaved', .no_gc)!
+		assert run.exit_code == 0, '${backend}: ${run.output}'
+		assert run.output.trim_space() == 'interleaved imports work', '${backend}: ${run.output}'
+	}
+}
+
+fn test_fastc_selected_functions_keep_each_files_import_context() {
+	$if !macos && !linux {
+		return
+	}
+	for backend in ['c', 'fastc'] {
+		run := run_backend_value_lifetime_case(backend, 'selected', .no_gc)!
+		assert run.exit_code == 0, '${backend}: ${run.output}'
+	}
+}
+
+const backend_value_nil_callback = $embed_file('testdata/nil_context_main.vv').to_string() + '
+fn accept_callback(callback fn ()) bool { return isnil(callback) }
+fn check_nil_callback() { println(accept_callback(nil)) }
+'
+
+fn test_fastc_callback_nil_arguments_match_the_c_backend() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'nil_callback', .no_gc)!
+			assert run.output.trim_space() == 'true', '${backend}: ${run.output}'
+		}
 	}
 }
