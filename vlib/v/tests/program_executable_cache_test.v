@@ -49,6 +49,7 @@ fn pin_module_cache(dir string) []SavedEnv {
 // build, so that `builtin` is compiled once for all of them. It is fixed before a
 // test points VTMP at a cache.
 const suite_dir = os.join_path(os.vtmp_dir(), 'v_program_executable_cache_${os.getpid()}')
+const default_cache_mode_file = os.join_path(suite_dir, 'usecache_with_tcc')
 
 fn suite_root() string {
 	return suite_dir
@@ -192,29 +193,37 @@ fn assert_rebuilt_with_reason(output string, reason string) {
 	assert native_headers_prevent_reuse(output) || output.contains(reason), output
 }
 
-// cache_modes returns the flags of the builds that use the module cache on this
-// host: with the system C compiler, and with the bundled TinyCC where it runs.
-// The first call builds a program with TinyCC to find out.
-fn cache_modes() [][]string {
+fn record_default_cache_mode(output string) bool {
+	uses_tcc := output.contains('  tcc ') && output.contains('C module plan')
+	os.write_file(default_cache_mode_file, uses_tcc.str()) or { panic(err) }
+	return uses_tcc
+}
+
+// default_cache_builds_with_tcc probes the default mode when the first fixture did not run.
+fn default_cache_builds_with_tcc() bool {
+	if answer := os.read_file(default_cache_mode_file) {
+		return answer == 'true'
+	}
+	root := new_project('probe')
+	probe := os.join_path(root, 'probe.v')
+	os.write_file(probe, 'fn main() {}\n') or { panic(err) }
+	saved := pin_module_cache(cache_dir([]string{}))
+	defer {
+		for env in saved {
+			env.restore()
+		}
+	}
+	return record_default_cache_mode(build(root, []string{}, probe, 'probe'))
+}
+
+// cache_modes returns build flags for the system C compiler and the default
+// compiler when it uses the module cache with the bundled TinyCC.
+fn cache_modes(try_default bool) [][]string {
 	mut modes := [][]string{}
 	if _ := os.find_abs_path_of_executable('cc') {
 		modes << ['-cc', 'cc']
 	}
-	answer := os.join_path(suite_root(), 'usecache_with_tcc')
-	if !os.exists(answer) {
-		root := new_project('probe')
-		probe := os.join_path(root, 'probe.v')
-		os.write_file(probe, 'fn main() {}\n') or { panic(err) }
-		saved := pin_module_cache(cache_dir([]string{}))
-		cold := build(root, []string{}, probe, 'probe')
-		for env in saved {
-			env.restore()
-		}
-		os.write_file(answer, (cold.contains('  tcc ') && cold.contains('C module plan')).str()) or {
-			panic(err)
-		}
-	}
-	if (os.read_file(answer) or { '' }) == 'true' {
+	if try_default || default_cache_builds_with_tcc() {
 		modes << []string{}
 	}
 	return modes
@@ -235,7 +244,8 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		return
 	}
 	root := new_project('unchanged')
-	for flags in cache_modes() {
+	// Use the first fixture's cold build to detect the default cache mode.
+	for flags in cache_modes(true) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -252,6 +262,9 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		cold_path := os.join_path(root, 'cold')
 		cold := os.exec([...with_umask, cold_path, main_file])
 		assert cold.exit_code == 0, cold.output
+		if flags.len == 0 && !record_default_cache_mode(cold.output) {
+			continue
+		}
 		assert_rebuilt(cold.output)
 		cold_mode := os.stat(cold_path)!.mode & 0o777
 		assert cold_mode == 0o700, cold.output
@@ -363,7 +376,7 @@ fn test_run_restores_the_executable_and_keeps_its_exit_code() {
 		return
 	}
 	root := new_project('run')
-	for flags in cache_modes() {
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -714,7 +727,7 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 			os.unsetenv('CPATH')
 		}
 	}
-	for flags in cache_modes() {
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
