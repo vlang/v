@@ -77,41 +77,32 @@ fn main() {
 	}
 }
 
-fn test_translated_enum_arithmetic_with_overflow_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_enum_overflow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]\nmodule main\nenum OverflowEnum as u32 {\n\tzero = 0\n}\nfn main() {\n\tassert (int(-1) + OverflowEnum.zero) > i64(0)\n\tassert (OverflowEnum.zero + int(-1)) > i64(0)\n}\n')!
-	result := os.exec([@VEXE, '-check-overflow', 'run', path])
-	assert result.exit_code == 0, result.output
+struct ScalarDiagnosticCase {
+	location string
+	message  string
+	source   string
 }
 
-fn check_scalar_diagnostics(root string, header string, cases [][]string, modes [][]string) ! {
+fn write_scalar_diagnostic_cases(root string, file string, header string, cases [][]string) ![]ScalarDiagnosticCase {
 	mut lines := header.split_into_lines()
-	first_case_line := lines.len + 1
+	mut expected := []ScalarDiagnosticCase{cap: cases.len}
 	for i, test_case in cases {
-		lines << 'fn check_${i}() { ${test_case[0]} }'
-	}
-	os.write_file(os.join_path(root, 'main.v'), lines.join('\n') + '\n')!
-	for flags in modes {
-		result := os.exec([@VEXE, ...flags, '-check', root])
-		assert result.exit_code != 0, result.output
-		diagnostics := result.output.split_into_lines()
-		for i, test_case in cases {
-			location := 'main.v:${first_case_line + i}:'
-			assert diagnostics.any(it.contains(location) && it.contains(': error: ')
-				&& it.contains(test_case[1])), '${test_case[0]}\n${result.output}'
+		lines << 'fn check_${file}_${i}() { ${test_case[0]} }'
+		expected << ScalarDiagnosticCase{
+			location: '${file}.v:${lines.len}:'
+			message:  test_case[1]
+			source:   test_case[0]
 		}
 	}
+	os.write_file(os.join_path(root, '${file}.v'), lines.join('\n') + '\n')!
+	return expected
 }
 
-fn test_translated_promotions_do_not_leak_into_ordinary_files() {
+fn test_translated_and_ordinary_operands_keep_scalar_diagnostics() {
 	root := os.join_path(os.vtmp_dir(), 'v3_translated_promotions_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'translated.v'), '@[translated]\nmodule main\nfn translated() {}\n')!
-	cases := [
+	ordinary := [
 		['values := [11,22]!; _ = values[true]', 'non-integer index `bool`'],
 		['value := u64(0); _ = value == -1', 'cannot be compared with negative value'],
 		['mut value := u64(0); value = -1', 'cannot assign negative value'],
@@ -122,15 +113,7 @@ fn test_translated_promotions_do_not_leak_into_ordinary_files() {
 		['value := 0xffff_ffff; _ = value', 'overflow in implicit type'],
 		['value := 4294967295; _ = value', 'overflow in implicit type'],
 	]
-	check_scalar_diagnostics(root, 'module main\nfn main() { translated() }', cases,
-		[[]string{}, ['-no-parallel']])!
-}
-
-fn test_translated_indices_and_shifts_still_reject_invalid_operands() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_integral_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	cases := [
+	translated := [
 		['values := [11,22]!; _ = values[1.5]', 'non-integer index'],
 		['value := u16(2); _ = value << 32', 'shift count'],
 		['value := int(1); _ = value << 40', 'shift count'],
@@ -138,25 +121,40 @@ fn test_translated_indices_and_shifts_still_reject_invalid_operands() {
 		['value := f64(2.5); _ = ~value', 'can only be used with integer types'],
 		['flag := false; _ = if flag { true } else { "text" }', 'mismatched types'],
 	]
-	check_scalar_diagnostics(root, '@[translated]\nmodule main\nfn main() {}', cases, [[]string{}])!
+	expected := [
+		...write_scalar_diagnostic_cases(root, 'main', 'module main\nfn main() { translated() }', ordinary)!,
+		...write_scalar_diagnostic_cases(root, 'translated', '@[translated]\nmodule main\nfn translated() {}', translated)!,
+	]
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, '-check', root])
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+		for case in expected {
+			assert diagnostics.any(it.contains(case.location) && it.contains(case.message)), '${case.source}\n${result.output}'
+		}
+	}
 }
 
-fn test_ordinary_literal_shifts_still_widen() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ordinary_literal_shift_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'module main\nconst wide = 1 << 40\nfn main() { value := 1 << 40; assert value == u64(1099511627776); assert wide == u64(1099511627776) }\n')!
-	result := os.exec([@VEXE, 'run', path])
-	assert result.exit_code == 0, result.output
-}
-
-fn test_ordinary_int_casts_keep_the_native_width() {
+fn test_ordinary_int_casts_and_literal_shifts_keep_their_width() {
 	root := os.join_path(os.vtmp_dir(), 'v3_ordinary_int_cast_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'translated.v'), '@[translated]\nmodule main\nfn translated() {}\n')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main\ntype IntAlias = int\nfn main() { translated(); if sizeof(int) == 8 { value := u32(0xffff_ffff); assert i64(int(value)) == 4294967295; assert i64(IntAlias(value)) == 4294967295 } }\n')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+type IntAlias = int
+const wide = 1 << 40
+fn main() {
+ translated()
+ shifted := 1 << 40
+ assert shifted == u64(1099511627776)
+ assert wide == u64(1099511627776)
+ if sizeof(int) == 8 {
+  value := u32(0xffff_ffff)
+  assert i64(int(value)) == 4294967295
+  assert i64(IntAlias(value)) == 4294967295
+ }
+}
+')!
 	result := os.exec([@VEXE, 'run', root])
 	assert result.exit_code == 0, result.output
 }
@@ -189,8 +187,11 @@ fn test_translated_compound_arithmetic_respects_overflow_checks() {
 		'mut value := int(2147483647); value += int(1)',
 		'mut values := [i64(9223372036854775807)]!; values[0] += i64(1)',
 	]
-	non_overflowing := 'mut value := int(-1); value += u32(0); assert value == -1; mut narrow := u8(255); narrow += u8(1); assert narrow == 0'
-	exe := build_translated_overflow_cases(root, '', [...cases, non_overflowing])!
+	non_overflowing := 'mut value := int(-1); value += u32(0); assert value == -1; mut narrow := u8(255); narrow += u8(1); assert narrow == 0; assert (int(-1) + OverflowEnum.zero) > i64(0); assert (OverflowEnum.zero + int(-1)) > i64(0)'
+	exe := build_translated_overflow_cases(root, 'enum OverflowEnum as u32 { zero = 0 }', [
+		...cases,
+		non_overflowing,
+	])!
 	for i, body in cases {
 		result := os.exec([exe, i.str()])
 		assert result.exit_code != 0, body + '\n' + result.output
