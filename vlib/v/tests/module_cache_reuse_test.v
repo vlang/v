@@ -364,6 +364,12 @@ fn test_cached_reflection_preserves_caller_environment() {
 	$if !linux && !macos {
 		return
 	}
+	// Runtime reflection uses the same metadata with or without Boehm GC.
+	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		['-gc', 'none']
+	} else {
+		[]string{}
+	}
 	root := new_project('module_cache_reflection_environment')
 	mut saved := pin_module_cache(os.join_path(root, 'cache'))
 	saved << save_env('VMODULES')
@@ -424,7 +430,8 @@ fn main() {
 				uncached := if ci == 1 {
 					os.exec([uncached_exe, 'program-argument'])
 				} else {
-					os.exec([@VEXE, '-nocache', '-o', uncached_exe, 'run', main_file, 'program-argument'])
+					os.exec([@VEXE, ...gc_flags, '-nocache', '-o', uncached_exe, 'run', main_file,
+						'program-argument'])
 				}
 				assert uncached.exit_code == 0, uncached.output
 				assert uncached.output.trim_space() == expected, uncached.output
@@ -435,6 +442,7 @@ fn main() {
 			} else {
 				[@VEXE]
 			}
+			cached_args << gc_flags
 			cached_args << flags
 			cached_args << ['run', main_file, 'program-argument']
 			// Both compilers keep one cache across the environments: the first one
