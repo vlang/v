@@ -1,17 +1,4 @@
-module fastc
-
-import os
-import v.cmdexec
-import v.pref
-
-fn test_fastc_collection_field_defaults_preserve_storage_width() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_collection_default_storage_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.c.v'), r"module main
+module main
 @[c_extern]
 fn C.alias_map_value_size(voidptr) uint
 type Counts = map[string]int
@@ -75,23 +62,4 @@ fn main() {
     selected := if found := optional(value) { found } else { -1 }
     assert selected == value, 'wide optional guard expression'
     println('42')
-}
-") or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.target = pref.host_target()
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'program.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source + '\nsize_t alias_map_value_size(void *value) { return ((map *)value)->data->value_bytes; }\n') or {
-		panic(err)
-	}
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-Werror=implicit-function-declaration',
-		c_path, '-o', program])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '42', run.output
 }
