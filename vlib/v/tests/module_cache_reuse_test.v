@@ -202,15 +202,20 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 	$if windows {
 		return
 	}
+	tcc_flags := ['-cc', 'tcc']
 	mut flag_sets := [([]string{})]
 	$if linux || macos {
-		flag_sets << [['-cc', 'cc'], ['-cc', 'tcc']]
+		flag_sets << [['-cc', 'cc'], tcc_flags]
 	} $else {
 		if _ := os.find_abs_path_of_executable('cc') {
 			flag_sets << ['-cc', 'cc']
 		}
 	}
+	mut shared_tcc_cache := false
 	for i, flags in flag_sets {
+		if shared_tcc_cache && flags == tcc_flags {
+			continue
+		}
 		root := new_project('module_cache_default_opt_out_${i}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('CFLAGS')
@@ -231,8 +236,13 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		$if linux || macos {
 			assert cold.contains('C module plan'), cold
 			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
-			option := if flags == ['-cc', 'tcc'] { '--no-cache' } else { '-nocache' }
+			option := if flags == tcc_flags { '--no-cache' } else { '-nocache' }
 			assert_cli_cache_opt_out(root, flags, main_file, option)
+			if uses_bundled_tcc {
+				// An explicit TinyCC build can use the already populated cache.
+				assert_cli_cache_opt_out(root, tcc_flags, main_file, '--no-cache')
+				shared_tcc_cache = true
+			}
 		}
 		if uses_bundled_tcc {
 			os.write_file(main_file, program_with_another_function)!
