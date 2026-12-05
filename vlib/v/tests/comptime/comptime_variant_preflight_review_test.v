@@ -79,12 +79,15 @@ struct VariantReturnRejection {
 
 fn check_variant_return_rejections(name string, rejections []VariantReturnRejection) {
 	// Keep the rejected returns in the main module, each with its own source line.
-	mut lines := []string{}
+	// Both sets of option cases use the same sum type.
+	mut lines := ['type Choice = ?int | string']
 	mut calls := []string{}
 	mut expected := map[int]string{}
 	for i, rejection in rejections {
 		entry := 'check_return_${i}'
 		snippet := rejection.source.trim_space().replace_each([
+			'type Choice = ?int | string\n',
+			'',
 			'extract(',
 			'extract_${i}(',
 			'fn main()',
@@ -105,7 +108,7 @@ fn check_variant_return_rejections(name string, rejections []VariantReturnReject
 	}
 }
 
-fn test_variant_guards_and_fallthrough() {
+fn test_variant_guards_fallthrough_and_option_layers() {
 	// Outside `main`, `value is variant` names the module's spelling of the loop variable.
 	mut cases := [
 		VariantReviewCase{'module_guard', r'
@@ -130,8 +133,9 @@ fn main() {
 	mut rejections := []VariantReturnRejection{}
 	add_variant_option_guard_fallthrough_cases(mut cases, mut rejections)
 	add_variant_reflected_fallthrough_cases(mut cases, mut rejections)
-	check_variant_return_rejections('fallthrough_rejections', rejections)
-	run_variant_review_cases('variant_guards_and_fallthrough', cases)
+	add_variant_option_layer_cases(mut cases, mut rejections)
+	check_variant_return_rejections('variant_return_rejections', rejections)
+	run_variant_review_cases('variant_guards_and_option_layers', cases)
 }
 
 const concrete_variant_payload_source = r'
@@ -496,7 +500,7 @@ fn main() {
 	}
 	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\tprintln(variant.typ)\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
 	rejections << VariantReturnRejection{
-		source:  scoped.replace_once('type Choice = ?int | string\n', '').replace_once('return value\n',
+		source:  scoped.replace_once('return value\n',
 			'return value ${rejected_return_marker}\n')
 		message: '`?int` as type `int`'
 	}
@@ -686,8 +690,7 @@ fn main() {
 	return source
 }
 
-fn test_variant_preflight_keeps_option_layers_separate() {
-	mut cases := []VariantReviewCase{}
+fn add_variant_option_layer_cases(mut cases []VariantReviewCase, mut rejections []VariantReturnRejection) {
 	sources := [
 		add_variant_guard_option_cases(mut cases),
 		add_variant_loop_option_cases(mut cases),
@@ -695,17 +698,12 @@ fn test_variant_preflight_keeps_option_layers_separate() {
 	]
 	// Exercise checker preflight independently of native interface-in-sum lowering.
 	cases << VariantReviewCase{'interface_and_local_refinements', interface_and_local_refinement_source(), true}
-	run_variant_review_cases('option_layers', cases)
 
-	sum_type := 'type Choice = ?int | string'
 	valid_return := 'return value or { 0 }'
-	mut rejections := []VariantReturnRejection{}
-	for i, source in sources {
-		snippet := if i == 0 { source } else { source.replace_once(sum_type + '\n', '') }
+	for source in sources {
 		rejections << VariantReturnRejection{
-			source:  snippet.replace_once(valid_return, 'return value ${rejected_return_marker}')
+			source:  source.replace_once(valid_return, 'return value ${rejected_return_marker}')
 			message: '`?int` as type `int`'
 		}
 	}
-	check_variant_return_rejections('invalid_option_layers', rejections)
 }
