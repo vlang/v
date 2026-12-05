@@ -159,7 +159,8 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 	entry := $if windows { 'wmain' } $else { 'main' }
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int plain_answer(void);\nint ${entry}(void) { return answer<42>() == plain_answer() ? 0 : 1; }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\nint plain_answer(void) { return class(); }\n')!
-	for options in [
+	mut joined_args := []string{}
+	for index, options in [
 		V3CCompilerFlagOptions{
 			dependencies: ['-xc++', cpp_source, '-xnone', c_source]
 		},
@@ -196,7 +197,16 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 			target_os:  os.user_os()
 			c_compiler: compiler
 		})
-		built := cmdexec.run(compiler, plan.compiler_args(output, [], []))
+		args := plan.compiler_args(output, [], [])
+		// The first two inputs should produce exactly the same host command.
+		if index == 1 {
+			assert args == joined_args
+			continue
+		}
+		if index == 0 {
+			joined_args = args.clone()
+		}
+		built := cmdexec.run(compiler, args)
 		assert built.exit_code == 0, built.output
 		ran := cmdexec.run(output, [])
 		assert ran.exit_code == 0, ran.output

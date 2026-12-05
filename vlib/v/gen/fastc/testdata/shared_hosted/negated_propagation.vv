@@ -1,0 +1,32 @@
+module main
+
+fn maybe(ok bool) !int {
+	if ok {
+		return 5
+	}
+	return error("no")
+}
+
+fn negated_cast(ok bool) !i64 {
+	return -i64(maybe(ok)!)
+}
+
+fn negated_group(ok bool) !int {
+	value := -(maybe(ok)!)
+	return value
+}
+
+fn negated_cast_minus_one(ok bool) !i64 {
+	value := -i64(maybe(ok)!) - 1
+	return value
+}
+
+fn main() {
+	assert (negated_cast(true) or { 0 }) == -5
+	assert (negated_cast(false) or { 1 }) == 1
+	assert (negated_group(true) or { 0 }) == -5
+	assert (negated_group(false) or { 1 }) == 1
+	assert (negated_cast_minus_one(true) or { 0 }) == -6
+	assert (negated_cast_minus_one(false) or { 1 }) == 1
+	println("ok")
+}

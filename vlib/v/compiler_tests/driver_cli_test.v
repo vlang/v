@@ -86,7 +86,7 @@ fn driver_cli_module_cache_args(args []string) []string {
 
 fn assert_driver_cli_failure(v3_bin string, args []string, message string) {
 	result := cmdexec.run(v3_bin, args)
-	assert result.exit_code != 0
+	assert result.exit_code != 0, 'expected failure for ${args}: ${result.output}'
 	assert result.output.contains(message), result.output
 }
 
@@ -2244,10 +2244,6 @@ fn main() {
 }
 
 fn test_driver_enforces_require_vprod_for_the_input_project() {
-	$if prod {
-		// The fixture compiler inherits VFLAGS, including -prod.
-		return
-	}
 	root := os.join_path(os.vtmp_dir(), 'v3_driver_require_vprod_${os.getpid()}')
 	src_dir := os.join_path(root, 'src')
 	os.mkdir_all(src_dir)!
@@ -2259,10 +2255,18 @@ fn test_driver_enforces_require_vprod_for_the_input_project() {
 	os.write_file(source, 'fn main() {}\n')!
 	os.write_file(manifest, 'Module { require_vprod: true }\n')!
 	v3_bin := build_driver_cli_v3()
-	message := 'require_vprod requires a V compiler built with -prod'
+	// The unit-test runner can supply an optimized driver to an unoptimized test.
+	shared_prod := os.getenv('V3_TEST_PROD_COMPILER') == '1'
+		&& v3_bin == os.real_path(os.getenv('V3_TEST_UNIT_SHARED_V3'))
+	vflags := cmdexec.split_args(os.getenv('VFLAGS'))!
 	for args in [['-check', source], ['-prod', '-cc', 'clang', '-check', source],
 		['-b', 'c', '-check', src_dir]] {
-		assert_driver_cli_failure(v3_bin, args, message)
+		if shared_prod || '-prod' in vflags {
+			result := cmdexec.run(v3_bin, args)
+			assert result.exit_code == 0, result.output
+		} else {
+			assert_driver_cli_failure(v3_bin, args, 'require_vprod requires a V compiler built with -prod')
+		}
 	}
 	os.write_file(manifest, 'Module { require_vprod: false }\n')!
 	result := cmdexec.run(v3_bin, ['-check', source])

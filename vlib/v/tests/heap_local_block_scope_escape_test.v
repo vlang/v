@@ -1,6 +1,7 @@
 // A local whose address is stored in a variable of an outer block outlives its own
 // block, and a loop body reuses its storage in the next iteration: it is moved to the
 // heap, as in V 0.5.2. vsql's parser builds its left-recursive expressions this way.
+
 import os
 
 struct Node {
@@ -396,11 +397,28 @@ fn test_address_stored_through_dump() {
 	assert holder_depth(saved) == 3
 }
 
-fn test_block_local_kept_by_a_declaration_initializer_is_heap_allocated() {
-	// `holder` is only read later in the same frame, where a reused slot is not reliably
-	// observable at run time: check that `x` gets storage of its own.
-	source_path := os.join_path(os.vtmp_dir(), 'heap_decl_initializer_${os.getpid()}.v')
-	os.write_file(source_path, [
+fn test_generated_c_preserves_pointer_storage() {
+	source_path := os.join_path(os.vtmp_dir(), 'heap_storage_cgen_${os.getpid()}.v')
+	defer { os.rm(source_path) or {} }
+	source := [
+		'module main',
+		'',
+		'struct StructA {',
+		'\tcommands []string',
+		'}',
+		'',
+		'struct StructB {',
+		'\ts StructA',
+		'}',
+		'',
+		'fn check_shared_copy() {',
+		'\tmut src := &StructB{}',
+		'\tshared copy := src',
+		'\trlock copy {',
+		'\t\tprintln(copy.s)',
+		'\t}',
+		'}',
+		'',
 		'struct Node {',
 		'\tfactor int',
 		'}',
@@ -422,15 +440,65 @@ fn test_block_local_kept_by_a_declaration_initializer_is_heap_allocated() {
 		'}',
 		'',
 		'fn main() {',
+		'\tcheck_shared_copy()',
 		'\tprintln(pick(true))',
+		'\tcheck_interface_smartcasts()',
 		'}',
-	].join('\n'))!
-	defer {
-		os.rm(source_path) or {}
-	}
+	].join_lines()
+	os.write_file(source_path, source + '\n' + interface_smartcast_source) or { panic(err) }
 	res := os.exec([@VEXE, '-o', '-', source_path])
 	assert res.exit_code == 0, res.output
-	x_decls := res.output.split_into_lines().filter(it.contains(' x = ')
-		&& it.contains('main__Node'))
+	csrc := res.output
+	assert csrc.contains('__shared__main__StructB* copy = (__shared__main__StructB*)__dup__shared__main__StructB')
+	assert csrc.contains('*src}, sizeof(__shared__main__StructB))')
+	assert !csrc.contains('__shared__main__StructB* copy = src;')
+	// The block local in pick needs storage that survives the branch.
+	x_decls := csrc.split_into_lines().filter(it.contains(' x = ') && it.contains('main__Node'))
 	assert x_decls.len > 0 && x_decls.all(it.contains('main__Node* x = ')), x_decls.str()
+	// The stringifier uses the stored object pointer directly.
+	assert csrc.contains('(main__Record*)(item._object)')
+	assert !csrc.contains('(main__Record**)')
+	assert csrc.contains('(main__CustomRecord*)(item->_object)')
+	assert !csrc.contains('(main__CustomRecord**)')
 }
+
+const interface_smartcast_source = 'interface Named { name() string }
+struct Record { label string }
+fn (r &Record) name() string { return r.label }
+struct CustomRecord { label string }
+fn (r &CustomRecord) name() string { return r.label }
+fn (r &CustomRecord) str() string { return r.label }
+fn render_if(item Named) string {
+	if item is Record { return "\${item}" }
+	return ""
+}
+fn render_explicit(item Named) string {
+	if item is &Record { return "\${item}" }
+	return ""
+}
+fn render_assert(item Named) string {
+	assert item is Record
+	return "\${item}"
+}
+fn render_match(item Named) string {
+	return match item {
+		Record { "\${item}" }
+		else { "" }
+	}
+}
+fn render_custom_str(item &Named) string {
+	return match item {
+		CustomRecord { item.str() }
+		else { "" }
+	}
+}
+fn check_interface_smartcasts() {
+	item := Named(&Record{ label: "record" })
+	println(render_if(item))
+	println(render_explicit(item))
+	println(render_assert(item))
+	println(render_match(item))
+	custom := Named(&CustomRecord{ label: "custom" })
+	println(render_custom_str(&custom))
+}
+'

@@ -1,5 +1,3 @@
-module main
-
 import v.tests.generics.generics_from_modules.genericmodule
 
 // Row has the name of genericmodule.Row: a placeholder inferred from callback,

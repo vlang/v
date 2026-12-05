@@ -1,0 +1,2 @@
+module main
+fn main() { p := voidptr(1); assert 1 + nil == p }

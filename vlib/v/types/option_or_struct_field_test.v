@@ -1,15 +1,13 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
 fn option_or_field_errors(source string) []TypeError {
-	path := os.join_path(os.vtmp_dir(), 'option_or_field_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer { os.rm(path) or {} }
+	path := 'option_or_field.v'
 	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	p.keep_source_texts = true
+	a := p.parse_text(path, source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)
