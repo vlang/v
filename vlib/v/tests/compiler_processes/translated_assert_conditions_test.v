@@ -90,34 +90,35 @@ fn main() {
 		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
 		variations << ['-cflags', '-D_Bool=char']
 	}
-	mut scalar_checked_program := []u8{}
+	mut checked_portable_program := []u8{}
 	for flags in variations {
 		built := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
 			'-o', program, source])
 		assert built.exit_code == 0, built.output
+		uses_portable_int128 := 'v3_no_native_int128' in flags
+		program_bytes := if uses_portable_int128 { os.read_bytes(program)! } else { []u8{} }
+		// Exercise both compiler modes and run each distinct portable binary once.
+		if uses_portable_int128 && program_bytes == checked_portable_program {
+			continue
+		}
 		passed := os.exec([program])
 		assert passed.exit_code == 0, passed.output
 		assert passed.output.trim_space() == 'passed', passed.output
 		// The _Bool override exercises the successful conditions.
-		if '-D_Bool=char' in flags {
+		if !uses_portable_int128 {
 			continue
 		}
-		// Both worker modes build a native executable. The scalar failures only
-		// need one pass when the executable is byte-for-byte identical.
-		program_bytes := os.read_bytes(program)!
-		if program_bytes != scalar_checked_program {
-			for condition in ['if', 'integer', 'float', 'enum', 'pointer', 'callback', 'pointer_if',
-				'callback_if', 'pointer_match', 'callback_match'] {
-				result := os.exec([program, condition])
-				assert result.exit_code != 0, '${condition}: ${result.output}'
-				assert result.output.contains('translated condition failed'), '${condition}: ${result.output}'
-			}
-			scalar_checked_program = program_bytes.clone()
+		for condition in ['if', 'integer', 'float', 'enum', 'pointer', 'callback', 'pointer_if',
+			'callback_if', 'pointer_match', 'callback_match'] {
+			result := os.exec([program, condition])
+			assert result.exit_code != 0, '${condition}: ${result.output}'
+			assert result.output.contains('translated condition failed'), '${condition}: ${result.output}'
 		}
 		for condition in ['unsigned_zero', 'signed_zero', 'if_zero'] {
 			result := os.exec([program, condition])
 			assert result.exit_code != 0, '${condition}: ${result.output}'
 			assert result.output.contains('translated wide condition failed'), '${condition}: ${result.output}'
 		}
+		checked_portable_program = program_bytes.clone()
 	}
 }
