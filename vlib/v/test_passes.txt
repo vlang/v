@@ -911,8 +911,6 @@ vlib/v/tests/builtin_maps/map_get_anon_fn_value_test.v
 vlib/v/tests/builtin_maps/map_get_anon_fn_value_with_mut_arg_test.v
 vlib/v/tests/builtin_maps/map_get_assign_blank_test.v
 vlib/v/tests/builtin_maps/map_high_order_assign_test.v
-vlib/v/tests/builtin_maps/map_init_with_enum_keys_test.v
-vlib/v/tests/builtin_maps/map_init_with_multi_enum_keys_test.v
 vlib/v/tests/builtin_maps/map_init_with_update_test.v
 vlib/v/tests/builtin_maps/map_key_alias_test.v
 vlib/v/tests/builtin_maps/map_key_expr_test.v
