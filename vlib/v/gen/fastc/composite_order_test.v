@@ -1,7 +1,6 @@
 module fastc
 
 import v.flat
-import v.pref
 
 fn test_fastc_composite_dependencies_preserve_packed_blocks_and_intervening_text() {
 	head := '/* head */\n'
