@@ -82,6 +82,8 @@ fn main() {
 }
 ```
 
+### Wiping secrets
+
 Use `subtle.secure_zero` to wipe a secret once you are done with it.
 The C compiler cannot optimize these writes away:
 

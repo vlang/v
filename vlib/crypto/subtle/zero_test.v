@@ -15,7 +15,7 @@ fn test_secure_zero_empty_slice() {
 
 fn test_secure_zero_only_touches_the_slice() {
 	mut buf := []u8{len: 16, init: 0xaa}
-	mut middle := buf[4..12]
+	mut middle := unsafe { buf[4..12] }
 	subtle.secure_zero(mut middle)
 	assert buf[..4].all(it == 0xaa)
 	assert buf[4..12].all(it == 0)
