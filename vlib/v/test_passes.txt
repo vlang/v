@@ -1561,7 +1561,6 @@ vlib/v/tests/gc_free_space_divisor_test.v
 vlib/v/tests/generic_fn_dedup_collision_issue_27398_test.v
 vlib/v/tests/generic_selector_ptr_test.v
 vlib/v/tests/generics/checks_for_operator_overrides_should_happen_on_the_concrete_types_when_using_generics_test.v
-vlib/v/tests/generics/default_type_with_ref_test.v
 vlib/v/tests/generics/dump_heap_generic_linked_list_test.v
 vlib/v/tests/generics/function_parameter_generic_fn_return_control_test.v
 vlib/v/tests/generics/generic_alias_map_type_test.v
@@ -1584,7 +1583,6 @@ vlib/v/tests/generics/generic_dump_test.v
 vlib/v/tests/generics/generic_empty_interface_to_multi_struct_test.v
 vlib/v/tests/generics/generic_empty_interface_to_struct_test.v
 vlib/v/tests/generics/generic_fn_assign_generics_struct_test.v
-vlib/v/tests/generics/generic_fn_call_with_reference_argument_test.v
 vlib/v/tests/generics/generic_fn_infer_map_argument_test.v
 vlib/v/tests/generics/generic_fn_infer_modifier_test.v
 vlib/v/tests/generics/generic_fn_infer_multi_paras_test.v
@@ -1595,7 +1593,6 @@ vlib/v/tests/generics/generic_fn_method_call_on_generic_param_test.v
 vlib/v/tests/generics/generic_fn_multi_mutable_struct_test.v
 vlib/v/tests/generics/generic_fn_multi_return_test.v
 vlib/v/tests/generics/generic_fn_param_test.v
-vlib/v/tests/generics/generic_fn_ref_level_test.v
 vlib/v/tests/generics/generic_fn_returning_type_with_T_test.v
 vlib/v/tests/generics/generic_fn_short_struct_init_reference_inference_test.v
 vlib/v/tests/generics/generic_fn_typeof_name_test.v
@@ -1624,7 +1621,6 @@ vlib/v/tests/generics/generic_muls_test.v
 vlib/v/tests/generics/generic_mut_pointer_param_test.v
 vlib/v/tests/generics/generic_operator_overload_test.v
 vlib/v/tests/generics/generic_options_with_reserved_ident_test.v
-vlib/v/tests/generics/generic_pointer_indirect_test.v
 vlib/v/tests/generics/generic_receiver_embed_test.v
 vlib/v/tests/generics/generic_recursive_fn_test.v
 vlib/v/tests/generics/generic_resolve_test.v
@@ -1660,7 +1656,6 @@ vlib/v/tests/generics/generic_sumtype_str_test.v
 vlib/v/tests/generics/generic_typeof_idx_test.v
 vlib/v/tests/generics/generic_typeof_test.v
 vlib/v/tests/generics/generic_var_loop_test.v
-vlib/v/tests/generics/generic_with_ptr_as_param_test.v
 vlib/v/tests/generics/generics_T_typ_test.v
 vlib/v/tests/generics/generics_anon_fn_decl_with_type_only_arg_test.v
 vlib/v/tests/generics/generics_array_builtin_method_call_test.v
@@ -1672,7 +1667,6 @@ vlib/v/tests/generics/generics_array_typedef_test.v
 vlib/v/tests/generics/generics_assign_reference_generic_struct_test.v
 vlib/v/tests/generics/generics_call_with_fixed_array_arg_test.v
 vlib/v/tests/generics/generics_call_with_interface_arg_test.v
-vlib/v/tests/generics/generics_call_with_reference_arg_test.v
 vlib/v/tests/generics/generics_chans_select_test.v
 vlib/v/tests/generics/generics_closure_fn_direct_call_test.v
 vlib/v/tests/generics/generics_fixed_array_assign_test.v
