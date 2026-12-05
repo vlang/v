@@ -2,6 +2,7 @@
 // routes of vlib/builtin/linux_bare. The routes are verified on Linux only.
 import os
 import v.cmdexec
+import v.tests.testdata.c_compiler_choices
 
 const vexe = @VEXE
 
@@ -74,6 +75,7 @@ fn main() {
 	path := os.join_path(dir, 'data.txt')
 	os.write_file(path, 'abc') or { panic(err) }
 	text := os.read_file(path) or { panic(err) }
+	println(@CCOMPILER)
 	println(text)
 	println(os.file_size(path))
 	println(os.exists(path))
@@ -84,7 +86,7 @@ fn main() {
 "
 
 // test_syscalls_program_runs_os_on_raw_syscalls builds the program with the
-// default C compiler and with each of gcc and clang that is installed, then runs it.
+// default C compiler and each distinct installed GCC or Clang, then runs it.
 // The default build also checks stdin buffering, file permissions, and the
 // regression probes for path resolution, ioctl, newline reads, and process syscalls.
 fn test_syscalls_program_runs_os_on_raw_syscalls() {
@@ -107,7 +109,11 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	environment := {
 		'SYSCALLS_TEST_VALUE': 'ok'
 	}
+	mut default_cc := ''
 	for cc in compilers {
+		if c_compiler_choices.matches_default(default_cc, cc) {
+			continue
+		}
 		name := if cc == '' { 'default' } else { cc }
 		exe := os.join_path(root, 'main_${name}')
 		mut args := [vexe, '-nocache', '-syscalls']
@@ -119,8 +125,10 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		assert build.exit_code == 0, '${name}: ${build.output}'
 		run := cmdexec.run_in_merged_with_env(exe, [root], '', environment)
 		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output == 'abc\n3\ntrue\nok\n', '${name}: ${run.output}'
+		compiler, output := run.output.split_once('\n') or { panic(run.output) }
+		assert output == 'abc\n3\ntrue\nok\n', '${name}: ${run.output}'
 		if cc == '' {
+			default_cc = compiler
 			stdin_run := cmdexec.run_in_merged_with_env('sh', ['-c', 'printf "abc\\nde\\nrest" | "$@"',
 				'sh', exe, '--stdin'], '', environment)
 			assert stdin_run.exit_code == 0, stdin_run.output

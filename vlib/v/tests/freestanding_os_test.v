@@ -3,6 +3,7 @@
 // (`$if freestanding && linux` in vlib/os/freestanding.c.v), so the os file,
 // env and cwd paths here run without glibc.
 import os
+import v.tests.testdata.c_compiler_choices
 
 const vexe = @VEXE
 
@@ -51,6 +52,7 @@ fn main() {
 			return
 		}
 	}
+	println(@CCOMPILER)
 	root := '/tmp/freestanding_os_' + os.getpid().str()
 	os.rmdir_all(root) or { }
 	os.mkdir_all(os.join_path_single(root, 'sub'))!
@@ -93,7 +95,7 @@ fn main() {
 "
 
 // test_freestanding_os_program_runs_without_libc exercises the freestanding os
-// surface. On Linux the explicit C compiler builds also run the core runtime probe.
+// surface. On Linux the GCC, Clang and TinyCC cases also run the core runtime probe.
 fn test_freestanding_os_program_runs_without_libc() {
 	// linux_bare makes syscalls only on these.
 	$if !amd64 && !arm64 {
@@ -123,13 +125,23 @@ fn test_freestanding_os_program_runs_without_libc() {
 			compilers << 'tcc'
 		}
 	}
+	mut default_cc := ''
+	mut default_exe := ''
 	for cc in compilers {
 		name := if cc == '' { 'default' } else { cc }
-		exe := build_freestanding(root, source, name, cc)!
-		run := os.exec([exe, 'first', 'second'])
-		assert run.exit_code == 0, '${name}: ${run.output}'
-		expected := 'read: hello freestanding\nbytes: 18\nfile: 3 3 120 120121122\ntrunc: hello\nls: true true false\nenv: true true\nexe: true\nwd: true\nclean: true\nfirst,second\n'
-		assert run.output == expected, '${name}: ${run.output}'
+		reused := c_compiler_choices.matches_default(default_cc, cc)
+		exe := if reused { default_exe } else { build_freestanding(root, source, name, cc)! }
+		if !reused {
+			run := os.exec([exe, 'first', 'second'])
+			assert run.exit_code == 0, '${name}: ${run.output}'
+			compiler, output := run.output.split_once('\n') or { panic(run.output) }
+			expected := 'read: hello freestanding\nbytes: 18\nfile: 3 3 120 120121122\ntrunc: hello\nls: true true false\nenv: true true\nexe: true\nwd: true\nclean: true\nfirst,second\n'
+			assert output == expected, '${name}: ${run.output}'
+			if cc == '' {
+				default_cc = compiler
+				default_exe = exe
+			}
+		}
 		$if linux {
 			if cc != '' {
 				assert_freestanding_runtime(os.exec([exe, '--runtime', 'first', 'second']), name)
