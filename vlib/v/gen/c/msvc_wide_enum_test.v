@@ -1,9 +1,28 @@
 module main
 
 import os
+import time
 import v.cmdexec
 
-const wide_enum_source = '#include "@VMODROOT/probe.h"
+const c_abi_codegen_root = os.join_path(os.vtmp_dir(), 'c_abi_codegen_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(c_abi_codegen_root) or {}
+}
+
+fn c_abi_codegen(msvc bool) !string {
+	root := os.join_path(c_abi_codegen_root, if msvc { 'msvc' } else { 'native' })
+	output := os.join_path(root, 'output.c')
+	if os.is_file(output) {
+		return os.read_file(output)!
+	}
+	input := os.join_path(root, 'sources')
+	os.mkdir_all(input)!
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_abi_probes' }")!
+	os.write_file(os.join_path(root, 'probe.h'), 'enum {\n\tprobe_one = 1\n};\n')!
+	os.write_file(os.join_path(root, 'point.h'), 'typedef struct Point {\n\tint x;\n} Point;\n')!
+	mut sources := {
+		'enum': '#include "@VMODROOT/probe.h"
 
 enum Wide {
 	small = 1
@@ -26,31 +45,86 @@ fn main() {
 	println(int(Wide.big) + int(Wide.after) + int(Symbolic.wide) + int(Narrow.c))
 }
 '
+		'cast': '#include "@VMODROOT/point.h"
+
+@[typedef]
+struct C.Point {
+	x int
+}
+
+type PointAlias = C.Point
+
+struct Plain {
+	x int
+}
+
+type PlainAlias = Plain
+
+fn take_point(p PointAlias) int {
+	return p.x
+}
+
+fn main() {
+	p := PointAlias(C.Point{
+		x: 7
+	})
+	src := &p
+	copied := PointAlias(*src)
+	plain := Plain{
+		x: 3
+	}
+	plain_ref := &plain
+	plain_copy := PlainAlias(*plain_ref)
+	println(take_point(PointAlias(*src)) + copied.x + plain_copy.x)
+}
+'
+	}
+	if msvc {
+		sources['consts'] = "const esc = `\\e`
+const from_define = \$d('cgen_msvc_const_init', 'three')
+
+fn main() {
+	println(int(esc))
+	println(from_define)
+}
+"
+	}
+	mut calls := []string{cap: sources.len}
+	for name, source in sources {
+		entry := 'probe_${name}'
+		assert source.contains('fn main() {'), name
+		os.write_file(os.join_path(input, '${name}.c.v'), source.replace_once('fn main() {',
+			'fn ${entry}() {'))!
+		calls << '\t${entry}()'
+	}
+	os.write_file(os.join_path(input, 'main.v'), 'fn main() {\n${calls.join('\n')}\n}\n')!
+	flags := if msvc { ['-os', 'windows', '-cc', 'msvc'] } else { []string{} }
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', ...flags, '-o', output, input], '', {
+		'VFLAGS': ''
+	})
+	if compiled.exit_code != 0 {
+		os.rm(output) or {}
+	}
+	assert compiled.exit_code == 0, compiled.output
+	return os.read_file(output)!
+}
+
+// MSVC reads the GNU escape `'\e'` as `'e'`, and rejects a string's compound literal as a
+// file-scope initializer, so a `$d` string constant is assigned when the program starts.
+fn test_msvc_consts_avoid_gnu_escapes_and_static_string_literals() {
+	code := c_abi_codegen(true)!
+	assert !code.contains("'\\e'")
+	assert code.contains('#define main__esc (27)')
+	assert code.contains('string main__from_define;')
+	assert !code.contains('string main__from_define =')
+	assert code.contains('main__from_define = ')
+}
 
 // MSVC gives every enumerator the type `int` and truncates a wider value, so a plain
 // enum that can hold a value outside `int` is written as `#define`d 64 bit constants.
 // GCC, Clang and TinyCC widen the enumeration, so their C keeps the enumeration.
 fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
-	root := os.join_path(os.vtmp_dir(), 'cgen_msvc_wide_enum_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'msvc_wide_enum' }") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'probe.h'), 'enum {\n\tprobe_one = 1\n};\n') or {
-		panic(err)
-	}
-	source := os.join_path(root, 'main.c.v')
-	os.write_file(source, wide_enum_source) or { panic(err) }
-	msvc_file := os.join_path(root, 'msvc.c')
-	msvc := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-os', 'windows', '-cc', 'msvc',
-		'-o', msvc_file, source], '', {
-		'VFLAGS': ''
-	})
-	assert msvc.exit_code == 0, msvc.output
-	msvc_c := os.read_file(msvc_file) or { panic(err) }
+	msvc_c := c_abi_codegen(true)!
 	wide_decl := 'typedef i64 main__Wide;
 #define Wide____v3_internal_symbol_macro_small ((main__Wide)(1))
 #define Wide__big ((main__Wide)(1099511627776))
@@ -69,18 +143,13 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 	assert msvc_c.contains(wide_decl)
 	assert msvc_c.contains(symbolic_decl)
 	assert msvc_c.contains(narrow_decl)
-	native_file := os.join_path(root, 'native.c')
-	native := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-o', native_file, source], '', {
-		'VFLAGS': ''
-	})
-	assert native.exit_code == 0, native.output
-	native_c := os.read_file(native_file) or { panic(err) }
+	native_c := c_abi_codegen(false)!
 	assert native_c.contains('\tWide__big = 1099511627776,\n')
 	assert native_c.contains('\tSymbolic__wide = ((i64)(((i64)(probe_one)) + (1099511627776))),\n')
 	assert native_c.contains(narrow_decl)
 	// Clang's MSVC mode applies MSVC's enumerator rules; check the values it computes.
 	clang := os.find_abs_path_of_executable('clang') or { return }
-	probe := os.join_path(root, 'probe.c')
+	probe := os.join_path(c_abi_codegen_root, 'msvc', 'probe.c')
 	os.write_file(probe, 'typedef long long i64;
 #include "probe.h"
 ${wide_decl}${symbolic_decl}${narrow_decl}_Static_assert(Wide__big == 1099511627776LL, "Wide.big");
@@ -92,4 +161,20 @@ _Static_assert(Narrow__c == 6, "Narrow.c");
 	}
 	checked := os.exec([clang, '-target', 'x86_64-pc-windows-msvc', '-fsyntax-only', probe])
 	assert checked.exit_code == 0, checked.output
+}
+
+// A cast whose operand already has the target's C struct type emits the operand: C casts
+// only to scalar types, and MSVC rejects `(Point)(value)` (C2440) that GCC and Clang accept.
+// The MSVC lowering drops such casts only for the struct typedefs that V itself writes,
+// so a C struct from a header kept its cast.
+fn test_struct_cast_to_its_own_c_type_emits_the_value() {
+	for msvc in [true, false] {
+		c := c_abi_codegen(msvc)!
+		assert c.contains('Point p = ((Point){.x = 7});'), 'msvc=${msvc}'
+		assert c.contains('Point copied = (*src);'), 'msvc=${msvc}'
+		assert c.contains('take_point((*src))'), 'msvc=${msvc}'
+		assert c.contains('main__Plain plain_copy = (*plain_ref);'), 'msvc=${msvc}'
+		assert !c.contains('(Point)('), 'msvc=${msvc}'
+		assert !c.contains('(main__Plain)('), 'msvc=${msvc}'
+	}
 }
