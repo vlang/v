@@ -128,6 +128,16 @@ fn main() {
 	for name in checks {
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
+	if mode == .default_gc {
+		dispatch += '\t\t"value_lifetime_batch" {
+			check_callback_signature_key()
+			check_if_guard_option_branch()
+			check_option_control_flow()
+			check_sum_conversion_reference()
+			check_interface_method_index()
+			check_parallel_declaration()
+		}\n'
+	}
 	dispatch += '\t\telse { panic("unknown value lifetime case") }\n\t}\n}\n'
 	os.write_file(main_file, dispatch)!
 }
@@ -174,6 +184,21 @@ fn run_backend_value_lifetime_case(backend string, name string, mode BackendValu
 	return run
 }
 
+// These probes only use local state. Run them once per backend and reuse the
+// successful output for each of the test functions that checks the batch.
+fn run_backend_value_lifetime_batch(backend string, name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		return run_backend_value_lifetime_case(backend, name, .default_gc)!.output
+	}
+	result_file := os.join_path(backend_value_lifetime_root, 'value_lifetime_${backend}.out')
+	if os.is_file(result_file) {
+		return os.read_file(result_file)
+	}
+	result := run_backend_value_lifetime_case(backend, 'value_lifetime_batch', .default_gc)!
+	os.write_file(result_file, result.output)!
+	return result.output
+}
+
 const backend_value_lifetime_callback_signature_key = r'module main
 struct Value { items []int }
 fn increment(value int) int { return value + 1 }
@@ -209,7 +234,7 @@ fn check_callback_signature_key() {
 fn test_callback_aliases_do_not_retype_option_values_in_other_functions() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'callback_signature_key', .default_gc)!
+			run_backend_value_lifetime_batch(backend, 'callback_signature_key')!
 		}
 	}
 }
@@ -276,8 +301,8 @@ fn check_if_guard_option_branch() {
 fn test_if_guard_expression_keeps_option_branch_payload() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'if_guard_option_branch', .default_gc)!
-			assert run.output.trim_space() == 'next.html 1\nnone', '${backend}: ${run.output}'
+			output := run_backend_value_lifetime_batch(backend, 'if_guard_option_branch')!
+			assert output.trim_space() == 'next.html 1\nnone', '${backend}: ${output}'
 		}
 	}
 }
@@ -305,7 +330,7 @@ fn check_option_control_flow() {
 fn test_explicit_unwrap_after_terminal_none_guard_retains_option_storage() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'option_control_flow', .default_gc)!
+			run_backend_value_lifetime_batch(backend, 'option_control_flow')!
 		}
 	}
 }
@@ -603,7 +628,7 @@ fn check_sum_conversion_reference() {
 fn test_references_to_sum_conversions_keep_the_carrier_and_variant_alive() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'sum_conversion_reference', .default_gc)!
+			run_backend_value_lifetime_batch(backend, 'sum_conversion_reference')!
 		}
 	}
 }
@@ -715,7 +740,7 @@ fn check_interface_method_index() {
 fn test_indexed_interface_queries_keep_positive_and_negative_types_separate() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'interface_method_index', .default_gc)!
+			run_backend_value_lifetime_batch(backend, 'interface_method_index')!
 		}
 	}
 }
@@ -1152,7 +1177,7 @@ fn check_parallel_declaration() {
 fn test_leading_mut_applies_to_every_parallel_declaration_target() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'parallel_declaration', .default_gc)!
+			run_backend_value_lifetime_batch(backend, 'parallel_declaration')!
 		}
 	}
 }
