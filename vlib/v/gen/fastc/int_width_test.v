@@ -36,6 +36,7 @@ fn fastc_value_lowering_program() !string {
 		'member_smartcast_value':         $embed_file('testdata/shared_hosted/member_smartcast_value.vv').to_string()
 		'negated_propagation':            $embed_file('testdata/shared_hosted/negated_propagation.vv').to_string()
 		'option_payload_type':            $embed_file('testdata/shared_hosted/option_payload_type.vv').to_string()
+		'escape_bytes':                   $embed_file('testdata/shared_hosted/escape_bytes.vv').to_string()
 		'embed_member_chain':             $embed_file('testdata/shared_hosted/embed_member_chain.vv').to_string()
 	}
 	mut imports := []string{cap: cases.len}
@@ -782,5 +783,12 @@ fn test_fastc_embed_file_declaration_continued_by_member_chain() {
 		run := run_fastc_value_lowering_case('embed_member_chain')
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'ok', run.output
+	}
+}
+
+fn test_fastc_hosted_escape_key_and_ansi_strings_keep_escape_bytes() {
+	$if macos || linux {
+		run := run_fastc_value_lowering_case('escape_bytes')
+		assert run.exit_code == 0, run.output
 	}
 }
