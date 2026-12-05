@@ -11,6 +11,22 @@ struct PrivateReturnCase {
 
 const private_return_cases = [
 	PrivateReturnCase{
+		name:     'fields'
+		provider: 'module opaque
+struct PrivateFieldRecord {
+ secret int
+pub:
+ value int
+}
+pub fn make_record() PrivateFieldRecord { return PrivateFieldRecord{secret: 1, value: 2} }
+'
+		body:     '
+ value := opaque.make_record()
+ println(value.secret)
+ _ := opaque.PrivateFieldRecord{}
+'
+	},
+	PrivateReturnCase{
 		name:     'missing_str'
 		provider: 'module opaque\nstruct Record { secret int }\npub fn make_record() Record { return Record{secret: 7} }\n'
 		body:     ' println(opaque.make_record().str()) '
@@ -115,31 +131,11 @@ fn assert_private_return_diagnostic(name string, message string) ! {
 }
 
 fn test_private_return_type_still_hides_private_fields_and_its_name() {
-	root := os.join_path(os.vtmp_dir(), 'v3_private_return_fields_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'opaque'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'opaque', 'opaque.v'), 'module opaque
-struct Record {
- secret int
-pub:
- value int
-}
-
-pub fn make_record() Record { return Record{secret: 1, value: 2} }
-')!
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'import opaque
-fn main() {
- value := opaque.make_record()
- println(value.secret)
- _ := opaque.Record{}
-}
-')!
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('private'), result.output
-	assert result.output.contains('value.secret'), result.output
-	assert result.output.contains('opaque.Record'), result.output
+	diagnostics := private_return_diagnostics()!
+	assert diagnostics.any(it.contains('case_fields.v:4:') && it.contains(': error: ')
+		&& it.contains('PrivateFieldRecord` was declared as private')), diagnostics.join('\n')
+	assert diagnostics.any(it.contains('case_fields.v:5:') && it.contains(': error: ')
+		&& it.contains('fields.opaque.PrivateFieldRecord` is private')), diagnostics.join('\n')
 }
 
 fn test_private_return_type_requires_explicit_str() {
