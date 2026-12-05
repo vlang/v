@@ -61,3 +61,23 @@ fn test_syscalls_reaches_driver_without_full_compiler_dispatch() {
 	}
 	assert !full_compiler_is_required(['-native', '-arch', 'amd64', '-syscalls', 'main.v'])
 }
+
+fn test_vlibc_reaches_driver_without_full_compiler_dispatch() {
+	for backend in ['arm64', 'amd64', 'wasm', 'eval', 'fastc'] {
+		for define in [['-d', 'vlibc'], ['-define', 'vlibc=1'], ['-dvlibc=1'],
+			['-d', 'other', '-d', 'vlibc=1']] {
+			args := ['-b', backend, ...define, 'main.v']
+			assert !full_compiler_is_required(args), args.str()
+		}
+	}
+	$if skip_fastc ? {
+		for args in [
+			['-b', 'fastc', '-d', 'vlibc=', 'main.v'],
+			['-b', 'fastc', '-dvlibc=', 'main.v'],
+			['-b', 'fastc', '-cflags', '-dvlibc', 'main.v'],
+			['-b', 'fastc', 'run', 'main.v', '-d', 'vlibc'],
+		] {
+			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
+		}
+	}
+}
