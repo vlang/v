@@ -1,0 +1,51 @@
+// vtest vflags: -autofree -gc none
+// A local whose address goes into a returned literal (`return Outer{p: &e}`) lives on the
+// heap and belongs to the result, as with `return &e`. The function must not free it.
+struct Inner {
+	s   string
+	lim ?int
+}
+
+struct Outer {
+	p &Inner
+}
+
+fn text(s string) string {
+	return s.repeat(2)
+}
+
+fn in_struct(s string) Outer {
+	e := Inner{
+		s: text(s)
+	}
+	return Outer{
+		p: &e
+	}
+}
+
+fn in_heap_struct(s string) &Outer {
+	e := Inner{
+		s: text(s)
+	}
+	return &Outer{
+		p: &e
+	}
+}
+
+fn in_array(s string) []&Inner {
+	e := Inner{
+		s: text(s)
+	}
+	return [&e]
+}
+
+fn test_address_of_local_in_returned_literal() {
+	for _ in 0 .. 3 {
+		a := in_struct('a')
+		assert a.p.s == 'aa'
+		b := in_heap_struct('b')
+		assert b.p.s == 'bb'
+		c := in_array('c')
+		assert c[0].s == 'cc'
+	}
+}
