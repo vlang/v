@@ -50,7 +50,13 @@ fn pin_module_cache(dir string) []SavedEnv {
 	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
 	// TinyCC's backtrace tables contain the random C build directory. Keep these
 	// builds free of that debug metadata so byte comparisons measure the program.
-	os.setenv('VFLAGS', '-d no_backtrace', true)
+	// These fixtures can also use the MemorySanitizer shard's no-GC mode.
+	vflags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		'-d no_backtrace -gc none'
+	} else {
+		'-d no_backtrace'
+	}
+	os.setenv('VFLAGS', vflags, true)
 	return saved
 }
 
