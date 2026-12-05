@@ -2,6 +2,7 @@
 import os
 
 const vexe = @VEXE
+const vlibc_os_file_operations = $embed_file('testdata/vlibc_os_file_operations.vv')
 
 const vlibc_program = "import os
 
@@ -38,6 +39,10 @@ fn check(e VlibcErrno) {
 }
 
 fn main() {
+	if os.args[1] == '--os-files' {
+		check_vlibc_os_files(os.args[2..])!
+		return
+	}
 	assert os.is_main_thread()
 	mut words := [u32(0x11223344), u32(0), u32(0xaabbccdd), u32(0)]!
 	vlibc_store_u32(&words[1], 7)
@@ -160,7 +165,7 @@ fn test_vlibc_freestanding() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, vlibc_program)!
+	os.write_file(source, vlibc_program + vlibc_os_file_operations.to_string())!
 	os.symlink('fixture.txt', os.join_path(root, 'file_link'))!
 	os.symlink('.', os.join_path(root, 'dir_link'))!
 	os.symlink('missing.txt', os.join_path(root, 'dangling_link'))!
@@ -181,6 +186,25 @@ fn test_vlibc_freestanding() {
 			run := os.exec([exe, os.join_path(root, 'fixture.txt'), root])
 			assert run.exit_code == 0, '${name} prod=${optimized}: ${run.output}'
 			assert run.output == 'threads and atomics ok\ndescriptors and network order ok\nwaitpid and status ok\nfile=hello\n', run.output
+			if cc == '' {
+				check_os_files(root, exe)!
+			}
 		}
 	}
+}
+
+// Check the freestanding os paths in a fresh process with the default compiler.
+fn check_os_files(root string, exe string) ! {
+	dir := os.join_path(root, 'os_files')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'data.bin')
+	missing := os.join_path(dir, 'missing')
+	link := os.join_path(dir, 'link')
+	os.symlink(path, link)!
+	run := os.exec(['/bin/sh', '-c', 'umask 0; exec "$@"', 'sh', exe, '--os-files', path, missing,
+		link, os.getwd()])
+	assert run.exit_code == 0, run.output
+	assert run.output == 'file operations ok\n', run.output
+	assert os.stat(path)!.mode & 0o777 == 0o666
 }
