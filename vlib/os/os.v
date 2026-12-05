@@ -808,16 +808,24 @@ pub fn join_path(base string, dirs ...string) string {
 pub fn join_path_single(base string, elem string) string {
 	// TODO: deprecate this and make it `return os.join_path(base, elem)`,
 	// when freeing variadic args vs ...arr is solved in the compiler
-	mut sb := strings.new_builder(base.len + elem.len + 1)
+	// Own the builder header explicitly: mutable helper calls can promote it to the heap.
+	mut sb := unsafe { &strings.Builder(vcalloc(int(sizeof(strings.Builder)))) }
+	unsafe { *sb = strings.new_builder(base.len + elem.len + 1) }
 	defer {
-		unsafe { sb.free() }
+		unsafe {
+			sb.free()
+			free(voidptr(sb))
+		}
 	}
 	write_path_base(mut sb, base)
 	append_path_component(mut sb, elem)
 	normalize_path_in_builder(mut sb)
-	mut res := sb.str()
-	if base == '' && res.starts_with('.${path_separator}') {
-		res = if res.len == 2 { '.' } else { res[2..] }
+	res := sb.str()
+	if base == '' && res.len >= 2 && res[0] == `.` && res[1] == path_separator[0] {
+		defer {
+			unsafe { res.free() }
+		}
+		return if res.len == 2 { '.' } else { res[2..] }
 	}
 	return res
 }
