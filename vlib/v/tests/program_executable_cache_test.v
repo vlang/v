@@ -97,11 +97,15 @@ fn run_built(root string, name string) string {
 // `archive`, in place of the one that is there. A thin archive names its member
 // instead of holding it; `false` says that this `ar` makes none.
 fn make_answer_library(archive string, value int, thin bool) bool {
+	return make_test_library(archive, 'answer', value, thin)
+}
+
+fn make_test_library(archive string, symbol string, value int, thin bool) bool {
 	dir := os.dir(archive)
 	os.mkdir_all(dir) or { panic(err) }
-	source := os.join_path(dir, 'answer_${value}.c')
-	object := os.join_path(dir, 'answer.o')
-	os.write_file(source, 'int answer(void) { return ${value}; }\n') or { panic(err) }
+	source := os.join_path(dir, '${symbol}_${value}.c')
+	object := os.join_path(dir, '${symbol}.o')
+	os.write_file(source, 'int ${symbol}(void) { return ${value}; }\n') or { panic(err) }
 	compiled := os.exec(['cc', '-c', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
 	if thin && os.exists(archive) {
@@ -468,53 +472,58 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	with_option << ['-ldflags', '-Wl,${direct}']
 	assert_direct_archive_replacement(root, main_file, real_cc, direct, with_option)!
 
-	// A library that the linker looks up, and one that appears before it.
+	// Link libraries found through ordinary and forwarded search flags together.
+	// Replace each archive separately before adding one earlier in the search path.
 	earlier := os.join_path(root, 'earlier_libraries')
 	searched := os.join_path(root, 'searched_libraries')
 	os.mkdir_all(earlier)!
 	searched_archive := os.join_path(searched, 'libanswer.a')
+	forwarded := os.join_path(root, 'forwarded_libraries', 'libforwarded.a')
 	make_answer_library(searched_archive, 51, false)
+	make_test_library(forwarded, 'forwarded_answer', 71, false)
+	searched_file := os.join_path(root, 'searched.v')
+	os.write_file(searched_file, 'fn C.answer() int
+fn C.forwarded_answer() int
+
+fn main() {
+	println(C.answer())
+	println(C.forwarded_answer())
+}
+')!
 	mut with_search := answer_flags.clone()
-	with_search << ['-ldflags', '-L${earlier} -L${searched} -lanswer']
-	assert_rebuilt(build(root, with_search, main_file, 'searched'))
-	assert run_built(root, 'searched') == '51'
-	assert_reused_or_native_header_rebuild(build(root, with_search, main_file, 'searched_same'))
+	with_search << ['-ldflags',
+		'-L${earlier} -L${searched} -lanswer -Wl,-L,${os.dir(forwarded)},-lforwarded']
+	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
+	assert run_built(root, 'searched') == '51\n71'
+	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
 	make_answer_library(searched_archive, 52, false)
-	assert !restored(build(root, with_search, main_file, 'searched_replaced'))
-	assert run_built(root, 'searched_replaced') == '52'
-	assert_reused_or_native_header_rebuild(build(root, with_search, main_file, 'searched_again'))
+	assert !restored(build(root, with_search, searched_file, 'searched_replaced'))
+	assert run_built(root, 'searched_replaced') == '52\n71'
+	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
+	make_test_library(forwarded, 'forwarded_answer', 72, false)
+	forwarded_replaced := build(root, with_search, searched_file, 'forwarded_replaced')
+	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
+	assert run_built(root, 'forwarded_replaced') == '52\n72'
+	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
 	make_answer_library(os.join_path(earlier, 'libanswer.a'), 53, false)
-	shadowed := build(root, with_search, main_file, 'shadowed')
+	shadowed := build(root, with_search, searched_file, 'shadowed')
 	assert !restored(shadowed), shadowed
 	assert native_headers_prevent_reuse(shadowed) || shadowed.contains('V3 program executable miss: a file appeared where the compiler or the linker looks'), shadowed
-	assert run_built(root, 'shadowed') == '53'
-
-	// A directory and a library that the linker is handed one by one.
-	forwarded := os.join_path(root, 'forwarded_libraries', 'libanswer.a')
-	make_answer_library(forwarded, 71, false)
-	mut with_forwarded := answer_flags.clone()
-	with_forwarded << ['-ldflags', '-Wl,-L,${os.dir(forwarded)},-lanswer']
-	assert_rebuilt(build(root, with_forwarded, main_file, 'forwarded'))
-	assert run_built(root, 'forwarded') == '71'
-	assert_reused_or_native_header_rebuild(build(root, with_forwarded, main_file, 'forwarded_same'))
-	make_answer_library(forwarded, 72, false)
-	forwarded_replaced := build(root, with_forwarded, main_file, 'forwarded_replaced')
-	assert !restored(forwarded_replaced), forwarded_replaced
-	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
-	assert run_built(root, 'forwarded_replaced') == '72'
-	assert_reused_or_native_header_rebuild(build(root, with_forwarded, main_file, 'forwarded_again'))
+	assert run_built(root, 'shadowed') == '53\n72'
 
 	// An option of the linker that the driver has no word of: Apple's linker tells
 	// every file that it read and every place where it found none, so an
 	// executable is kept of such a link, and follows its library.
 	$if macos {
+		forwarded_file := os.join_path(root, 'forwarded.v')
+		os.write_file(forwarded_file, answer_program.replace('answer()', 'forwarded_answer()'))!
 		mut with_unlisted := answer_flags.clone()
-		with_unlisted << ['-ldflags', '-Wl,-no_order_inits -L${os.dir(forwarded)} -lanswer']
-		assert_rebuilt(build(root, with_unlisted, main_file, 'unlisted'))
+		with_unlisted << ['-ldflags', '-Wl,-no_order_inits -L${os.dir(forwarded)} -lforwarded']
+		assert_rebuilt(build(root, with_unlisted, forwarded_file, 'unlisted'))
 		assert run_built(root, 'unlisted') == '72'
-		assert_reused_or_native_header_rebuild(build(root, with_unlisted, main_file, 'unlisted_same'))
-		make_answer_library(forwarded, 73, false)
-		unlisted_replaced := build(root, with_unlisted, main_file, 'unlisted_replaced')
+		assert_reused_or_native_header_rebuild(build(root, with_unlisted, forwarded_file, 'unlisted_same'))
+		make_test_library(forwarded, 'forwarded_answer', 73, false)
+		unlisted_replaced := build(root, with_unlisted, forwarded_file, 'unlisted_replaced')
 		assert !restored(unlisted_replaced), unlisted_replaced
 		assert run_built(root, 'unlisted_replaced') == '73'
 	}
