@@ -269,16 +269,18 @@ fn build_and_run(dir string, c Case, flags []string) !os.Result {
 
 // check_cases builds and runs each case with `flags`, and returns what did not match.
 fn check_cases(dir string, part []Case, flags []string) []string {
+	// On Linux x64, omit backtrace symbolization from the panic-frame matrix.
+	build_flags := $if linux && amd64 { [...flags, '-d', 'no_backtrace'] } $else { flags }
 	mut failures := []string{}
 	for c in part {
 		want := if flags == ['-no-skip-unused'] { c.kept_cleanup } else { c.cleanup }
-		run := build_and_run(dir, c, flags) or {
-			failures << '${c.name} ${flags}: ${err}'
+		run := build_and_run(dir, c, build_flags) or {
+			failures << '${c.name} ${build_flags}: ${err}'
 			continue
 		}
 		if run.exit_code != c.code || run.output.contains('cleanup') != want
 			|| (c.output != '' && run.output != c.output) {
-			failures << '${c.name} ${flags}: exit ${run.exit_code}: ${run.output}'
+			failures << '${c.name} ${build_flags}: exit ${run.exit_code}: ${run.output}'
 		}
 	}
 	return failures
