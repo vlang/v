@@ -309,12 +309,15 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 	mut with_showcc := flags.clone()
 	with_showcc << '-showcc'
 	assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
-	// Debug builds leave their symbols next to the executable.
-	mut with_debug := flags.clone()
-	with_debug << '-g'
-	assert !restored(build(root, with_debug, main_file, 'debug'))
-	assert !restored(build(root, with_debug, main_file, 'debug_again'))
-	assert run_built(root, 'debug_again') == '42'
+	// Debug builds link a fresh executable and leave existing cache entries intact.
+	cached_before_debug := cached_executables(flags).sorted()
+	contents_before_debug := cached_before_debug.map(os.read_bytes(it) or { panic(err) })
+	assert_rebuilt(build(root, [...flags, '-g'], main_file, 'debug'))
+	assert run_built(root, 'debug') == '42'
+	assert cached_executables(flags).sorted() == cached_before_debug
+	for i, cached in cached_before_debug {
+		assert os.read_bytes(cached)! == contents_before_debug[i], cached
+	}
 
 	// Flags of the C compiler and of the linker are inputs of the executable.
 	mut with_cflags := flags.clone()
