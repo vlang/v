@@ -76,11 +76,20 @@ fn cache_dir(flags []string) string {
 	return os.join_path(suite_root(), 'cache${flags.join('')}')
 }
 
+// The executable-cache probes do not depend on GC. Use the shard's GC mode for
+// their child compilers after pin_module_cache clears the inherited VFLAGS.
+fn fixture_build_flags(flags []string) []string {
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		return [...flags, '-gc', 'none']
+	}
+	return flags
+}
+
 // build compiles `main_file` to `root/name` and returns what the compiler printed,
 // with the stage table of `-show-timings`.
 fn build(root string, flags []string, main_file string, name string) string {
 	mut args := [@VEXE]
-	args << flags
+	args << fixture_build_flags(flags)
 	args << ['-show-timings', '-o', os.join_path(root, name), main_file]
 	res := os.exec(args)
 	assert res.exit_code == 0, res.output
@@ -259,7 +268,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		kept_for_others := cached_executables(flags).len
 		// The linked and restored copies must both honor the caller's umask.
 		mut with_umask := ['/bin/sh', '-c', 'umask 077 && exec "$0" "$@"', @VEXE]
-		with_umask << flags
+		with_umask << fixture_build_flags(flags)
 		with_umask << ['-show-timings', '-o']
 		cold_path := os.join_path(root, 'cold')
 		cold := os.exec([...with_umask, cold_path, main_file])
@@ -422,7 +431,7 @@ fn main() {
 		runner := 'runner${flags.join('')}'
 		output := os.join_path(root, runner)
 		mut args := [@VEXE]
-		args << flags
+		args << fixture_build_flags(flags)
 		args << ['-show-timings', '-o', output, 'run', main_file, 'a', 'b']
 		// A first link, including a link from cached C, must retain its warning.
 		cold := os.exec(args)
@@ -476,11 +485,7 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	real_cc := os.find_abs_path_of_executable('cc') or { return }
 	os.find_abs_path_of_executable('ar') or { return }
 	// The program declares answer to V, not to the C compiler.
-	mut answer_flags := ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
-	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		// The archive checks do not use GC. Keep these links on the shard's no-GC path.
-		answer_flags << ['-gc', 'none']
-	}
+	answer_flags := ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
 	root := new_project('libraries')
 	saved := pin_module_cache(cache_dir(['-cc', 'cc']))
 	defer {
