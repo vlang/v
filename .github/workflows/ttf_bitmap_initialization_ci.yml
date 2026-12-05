@@ -45,7 +45,7 @@ jobs:
         with:
           symlink: 'false'
       - name: Verify focused test formatting
-        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v vlib/x/ttf/ttf_simple_glyph_ownership_test.v vlib/x/ttf/text_block.v vlib/x/ttf/ttf_text_block_ownership_test.v vlib/x/ttf/render_bmp.v vlib/x/ttf/ttf_filler_ownership_test.v
+        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v vlib/x/ttf/ttf_simple_glyph_ownership_test.v vlib/x/ttf/text_block.v vlib/x/ttf/ttf_text_block_ownership_test.v vlib/x/ttf/render_bmp.v vlib/x/ttf/ttf_filler_ownership_test.v vlib/x/ttf/ttf_cmap_segment_ownership_test.v
       - name: Require original ignored-name leak then run corrected fixture
         env:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
@@ -169,5 +169,33 @@ jobs:
           grep -q 'array__ensure_cap' baseline-filler.log
           git show HEAD:"$source" > "$source"
           test "$(git hash-object "$source")" = ccee58ea4f0d344ed1fd501099b1d773938de7f7
+          git diff --exit-code -- "$source"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+
+      - name: Require original cmap segment growth leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_cmap_segment_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin 9a7ba4de7e252f13ba02428b8bd3c5d1c9ccf77a
+          git show 9a7ba4de7e252f13ba02428b8bd3c5d1c9ccf77a:"$source" > "$source"
+          test "$(git hash-object "$source")" = 30ca859fa5f11f22d35cdde660b53e59723b65c3
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-cmap.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-cmap.log
+          test "$rc" -ne 0
+          grep -q '8 asserts' baseline-cmap.log
+          grep -q '1 passed, 1 total' baseline-cmap.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-cmap.log
+          grep -q 'TrueTypeCmap__init_4' baseline-cmap.log
+          grep -q 'array__ensure_cap' baseline-cmap.log
+          git show HEAD:"$source" > "$source"
+          test "$(git hash-object "$source")" = 76d15faf9bbf8757d5a77ee3d3286a9a66b5e8a0
           git diff --exit-code -- "$source"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"

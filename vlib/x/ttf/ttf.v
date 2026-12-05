@@ -925,6 +925,8 @@ fn (mut tm TrueTypeCmap) init_4(mut tf TTF_File) {
 	// range_shift    :=
 	tf.get_u16()
 
+	// Reserve the known segment count before appending, avoiding intermediate buffers.
+	tm.segments.ensure_cap(tm.segments.len + int(seg_count))
 	// Ending character code for each segment, last is 0xffff
 	for _ in 0 .. seg_count {
 		tm.segments << Segment{0, 0, tf.get_u16(), 0}
