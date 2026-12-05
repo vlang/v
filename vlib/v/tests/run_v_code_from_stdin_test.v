@@ -3,9 +3,6 @@ import os
 const vtmp_folder = os.join_path(os.vtmp_dir(), 'run_v_code_tests')
 const vexe = os.getenv('VEXE')
 
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
-
 fn test_vexe_is_set() {
 	assert vexe != ''
 }
@@ -19,7 +16,10 @@ fn pipe_to_v_run() ! {
 	// eprintln('>>> tmp_v_file: ${tmp_v_file}')
 	os.write_file(tmp_v_file, 'println(1 + 3)\nprintln("hello")\n')!
 	assert os.is_file(tmp_v_file)
+	mut environment := os.environ()
+	environment['VCOLORS'] = 'never'
 	mut process := os.new_process(vexe)
+	process.set_environment(environment)
 	process.set_args(['run', '-'])
 	process.set_redirect_stdio_merged()
 	process.set_stdin_path(tmp_v_file)

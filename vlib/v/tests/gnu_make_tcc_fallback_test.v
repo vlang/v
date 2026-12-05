@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 import rand
 import v.modulecache
 
@@ -1543,15 +1544,10 @@ fn test_linuxmusl_native_bundle_stays_on_its_own_clean_branch() {
 }
 
 fn execute_tcc_gc_probe_without_vflags(command string) os.Result {
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	result := os.exec(os.split_args(command) or { panic(err) })
-	if vflags := old_vflags {
-		os.setenv('VFLAGS', vflags, true)
-	} else {
-		os.unsetenv('VFLAGS')
-	}
-	return result
+	args := os.split_args(command) or { panic(err) }
+	return cmdexec.run_in_merged_with_env(args[0], args[1..], '', {
+		'VFLAGS': ''
+	})
 }
 
 fn test_linux_glibc_bundled_tcc_links_and_runs_boehm_gc() {

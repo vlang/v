@@ -30,3 +30,26 @@ fn test_comptime_tmpl_resolves_join_path_variable() {
 	rendered := $tmpl(tmpl_path)
 	assert rendered.contains(value)
 }
+
+fn test_tmpl_bare_dollar_interpolation_is_literal() {
+	name := 'Peter'
+	age := 25
+	numbers := [1, 2, 3]
+	out := $tmpl('comptime_call_tmpl_dollar_literal_issue_14788.tpl')
+	assert out.trim_space() == 'name: \$name\n\nage: \$age\n\nnumbers: \$numbers\n\n  \$number\n  \$number\n  \$number'
+}
+
+@[heap]
+struct MyHeapStruct {
+	name string
+}
+
+// make sure dereferencing of heap structs works in selector expr (in tmpl),
+fn test_heap_struct_dereferencing_in_selector_expr() {
+	a := MyHeapStruct{
+		name: 'my_heap_struct_a'
+	}
+	b := 2
+	out := $tmpl('comptime_call_tmpl_variable_scope_test.tpl')
+	assert out.trim_space() == 'my_heap_struct_a\n2'
+}

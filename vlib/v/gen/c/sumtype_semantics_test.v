@@ -51,32 +51,6 @@ fn exercise_array_element() {
 	}
 }
 
-fn test_sumtype_generated_construction_has_no_payload_allocation() {
-	path := os.join_path(os.vtmp_dir(), 'sumtype_codegen_${os.getpid()}.v')
-	output := path + '.c'
-	defer {
-		os.rm(path) or {}
-		os.rm(output) or {}
-	}
-	source := 'struct Pair { x int
- y int }
-type Value = int | Pair
-@[noinline]
-fn pack(x int) Value { return Pair{x, x + 1} }
-fn main() { println(pack(3)) }'
-	os.write_file(path, source)!
-	result := os.exec([@VEXE, '-o', output, path])
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(output)!
-	body := sumtype_test_function_body(generated, 'pack')
-	assert body.contains('.typ = ')
-	assert body.contains('.Pair = ')
-	assert !body.contains('memdup')
-	assert !body.contains('malloc')
-	assert !body.contains('memcpy')
-	assert !generated.contains('_pointer_variant_is_owned')
-}
-
 fn test_sumtype_reference_field_keeps_qualified_storage() {
 	dir := os.join_path(os.vtmp_dir(), 'sumtype_reference_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'model'))!

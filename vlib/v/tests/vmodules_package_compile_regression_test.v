@@ -1,21 +1,16 @@
 import os
-
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
+import v.cmdexec
 
 const issue_20147_vexe = @VEXE
 
-fn issue_20147_env_snapshot(name string) (string, bool) {
-	val := os.getenv_opt(name) or { return '', false }
-	return val, true
-}
-
-fn issue_20147_restore_env(name string, value string, existed bool) {
-	if existed {
-		os.setenv(name, value, true)
-	} else {
-		os.unsetenv(name)
+fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result {
+	mut environment := {
+		'VCOLORS': 'never'
 	}
+	if modules_dir != '' {
+		environment['VMODULES'] = modules_dir
+	}
+	return cmdexec.run_in_merged_with_env(issue_20147_vexe, args, workdir, environment)
 }
 
 fn issue_20147_workspace() string {
@@ -46,7 +41,6 @@ fn issue_20147_write_project() {
 	test_contents := ['fn test_a() {', '\tassert true', '}'].join_lines()
 	import_config_test_contents := ['import msgpack.config', '', test_contents].join_lines() + '\n'
 	import_decoder_test_contents := ['import decoder', '', test_contents].join_lines() + '\n'
-	import_to_test_contents := ['import msgpack.config', '', test_contents].join_lines() + '\n'
 	os.rmdir_all(issue_20147_workspace()) or {}
 	os.mkdir_all(os.join_path(basepath, 'config')) or { panic(err) }
 	os.mkdir_all(os.join_path(basepath, 'decoder')) or { panic(err) }
@@ -60,21 +54,13 @@ fn issue_20147_write_project() {
 		import_config_test_contents)
 	issue_20147_write_file(os.join_path(basepath, 'import_decoder_test.v'),
 		import_decoder_test_contents)
-	issue_20147_write_file(os.join_path(basepath, 'import_to_test.v'), import_to_test_contents)
 }
 
 fn test_issue_20147_vmodules_package_tests_compile() {
 	issue_20147_write_project()
-	old_wd := os.getwd()
-	old_vmodules, had_vmodules := issue_20147_env_snapshot('VMODULES')
-	os.setenv('VMODULES', os.join_path(issue_20147_workspace(), '.vmodules'), true)
-	os.chdir(issue_20147_module_root()) or { panic(err) }
-	defer {
-		os.chdir(old_wd) or { panic(err) }
-		issue_20147_restore_env('VMODULES', old_vmodules, had_vmodules)
-		os.rmdir_all(issue_20147_workspace()) or {}
-	}
-	res := os.exec([issue_20147_vexe, 'test', '.'])
+	defer { os.rmdir_all(issue_20147_workspace()) or {} }
+	modules_dir := os.join_path(issue_20147_workspace(), '.vmodules')
+	res := issue_20147_run(['test', '.'], issue_20147_module_root(), modules_dir)
 	assert res.exit_code == 0, res.output
 }
 
@@ -131,24 +117,17 @@ fn test_issue_27391_symlinked_namespaced_vmodules_import_compiles() {
 			panic(err)
 		}
 	}
-	old_vmodules, had_vmodules := issue_20147_env_snapshot('VMODULES')
-	os.setenv('VMODULES', os.join_path(issue_27391_workspace(), '.vmodules'), true)
-	defer {
-		issue_20147_restore_env('VMODULES', old_vmodules, had_vmodules)
-		os.rmdir_all(issue_27391_workspace()) or {}
-	}
+	modules_dir := os.join_path(issue_27391_workspace(), '.vmodules')
+	defer { os.rmdir_all(issue_27391_workspace()) or {} }
 	main_file := os.join_path(issue_27391_workspace(), 'app', 'main.v')
-	res := os.exec([issue_20147_vexe, 'run', main_file])
+	res := issue_20147_run(['run', main_file], '', modules_dir)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'luuid-ok\nluuid-ok', res.output
 	app_dir := os.join_path(issue_27391_workspace(), 'app')
-	dir_res := os.exec([issue_20147_vexe, 'run', app_dir])
+	dir_res := issue_20147_run(['run', app_dir], '', modules_dir)
 	assert dir_res.exit_code == 0, dir_res.output
 	assert dir_res.output.trim_space() == 'luuid-ok\nluuid-ok', dir_res.output
-	old_wd := os.getwd()
-	os.chdir(app_dir) or { panic(err) }
-	dot_res := os.exec([issue_20147_vexe, 'run', '.'])
-	os.chdir(old_wd) or { panic(err) }
+	dot_res := issue_20147_run(['run', '.'], app_dir, modules_dir)
 	assert dot_res.exit_code == 0, dot_res.output
 	assert dot_res.output.trim_space() == 'luuid-ok\nluuid-ok', dot_res.output
 }
@@ -190,33 +169,15 @@ fn issue_28810_write_project(api_contents string, app_files map[string]string) {
 
 fn issue_28810_run(api_contents string, app_files map[string]string) os.Result {
 	issue_28810_write_project(api_contents, app_files)
-	old_vmodules, had_vmodules := issue_20147_env_snapshot('VMODULES')
-	os.setenv('VMODULES', os.join_path(issue_28810_workspace(), '.vmodules'), true)
-	defer {
-		issue_20147_restore_env('VMODULES', old_vmodules, had_vmodules)
-		os.rmdir_all(issue_28810_workspace()) or {}
-	}
+	modules_dir := os.join_path(issue_28810_workspace(), '.vmodules')
+	defer { os.rmdir_all(issue_28810_workspace()) or {} }
 	main_file := os.join_path(issue_28810_workspace(), 'app', 'main.v')
-	return os.exec([issue_20147_vexe, 'run', main_file])
-}
-
-fn test_issue_28810_namespaced_module_keeps_one_identity_beside_colliding_submodule() {
-	api_contents :=
-		['module api', '', 'import mod.types', '', 'pub fn take(t types.Thing) int {', '\treturn t.value',
-			'}'].join_lines() +
-			'\n'
-	main_contents :=
-		['module main', '', 'import smilecat.mod.types', 'import smilecat.mod.api', '', 'fn main() {',
-			'\tprintln(api.take(types.Thing{ value: 42 }))', '}'].join_lines() +
-			'\n'
-	res := issue_28810_run(api_contents, {
-		'main.v': main_contents
-	})
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == '42', res.output
+	return issue_20147_run(['run', main_file], '', modules_dir)
 }
 
 fn test_issue_28810_namespaced_submodules_with_same_short_name_stay_distinct() {
+	// Check both the public spelling of mod.types and the type from its colliding
+	// sibling after the public path was parsed first.
 	api_contents :=
 		['module api', '', 'import mod.types', 'import mod.api.types as itypes', '',
 			'pub fn take(t types.Thing) int {', '\treturn t.value', '}', '',
@@ -281,14 +242,9 @@ fn test_issue_28810_symlinked_module_dir_still_checks_module_declarations() {
 	issue_20147_write_file(main_file,
 		['module main', '', 'import foo', 'import bar', '', 'fn main() {',
 			'\tprintln(foo.answer + bar.answer)', '}'].join_lines() + '\n')
-	old_vmodules, had_vmodules := issue_20147_env_snapshot('VMODULES')
-	os.setenv('VMODULES', vmodules, true)
-	defer {
-		issue_20147_restore_env('VMODULES', old_vmodules, had_vmodules)
-	}
 	// `bar` is the parsed `foo` directory under another name, but its files
 	// declare `module foo`, so importing it as `bar` must still be rejected.
-	res := os.exec([issue_20147_vexe, 'run', main_file])
+	res := issue_20147_run(['run', main_file], '', vmodules)
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('bad module definition'), res.output
 	assert res.output.contains('imports module "bar"'), res.output
@@ -325,46 +281,50 @@ fn issue_27281_write_boundary_project(case_name string, marker string, marker_is
 	return workspace
 }
 
-fn issue_27281_assert_boundary_marker_stops_parent_vmod(case_name string, marker string, marker_is_dir bool) {
-	workspace := issue_27281_write_boundary_project(case_name, marker, marker_is_dir)
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	main_file := os.real_path(os.join_path(workspace, 'parent', 'repo', 'main.v'))
-	res := os.exec([issue_20147_vexe, 'run', main_file])
+fn issue_27281_assert_boundary_project_commands(repo_dir string) {
+	main_file := os.join_path(repo_dir, 'main.v')
+	res := issue_20147_run(['run', main_file], '', '')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'boundary-ok', res.output
-	repo_dir := os.real_path(os.join_path(workspace, 'parent', 'repo'))
-	dir_res := os.exec([issue_20147_vexe, 'run', repo_dir])
+	dir_res := issue_20147_run(['run', repo_dir], '', '')
 	assert dir_res.exit_code == 0, dir_res.output
 	assert dir_res.output.trim_space() == 'boundary-ok', dir_res.output
-	test_res := os.exec([issue_20147_vexe, 'test', repo_dir])
-	assert test_res.exit_code == 0, test_res.output
-	old_wd := os.getwd()
-	os.chdir(repo_dir) or { panic(err) }
-	dot_run_res := os.exec([issue_20147_vexe, 'run', '.'])
-	dot_test_res := os.exec([issue_20147_vexe, 'test', '.'])
-	os.chdir(old_wd) or { panic(err) }
+	dot_run_res := issue_20147_run(['run', '.'], repo_dir, '')
+	dot_test_res := issue_20147_run(['test', '.'], repo_dir, '')
 	assert dot_run_res.exit_code == 0, dot_run_res.output
 	assert dot_run_res.output.trim_space() == 'boundary-ok', dot_run_res.output
 	assert dot_test_res.exit_code == 0, dot_test_res.output
 }
 
-fn test_issue_27281_git_file_marker_stops_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('git_file', '.git', false)
+struct Issue27281BoundaryMarker {
+	case_name string
+	filename  string
+	is_dir    bool
 }
 
-fn test_issue_27281_git_dir_marker_stops_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('git_dir', '.git', true)
-}
-
-fn test_issue_27281_other_vcs_dir_markers_stop_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('hg_dir', '.hg', true)
-	issue_27281_assert_boundary_marker_stops_parent_vmod('svn_dir', '.svn', true)
-}
-
-fn test_issue_27281_vmod_stop_marker_stops_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('vmod_stop', '.v.mod.stop', false)
+fn test_issue_27281_boundary_markers_stop_fallback_parent_vmod_scan() {
+	markers := [
+		Issue27281BoundaryMarker{'git_file', '.git', false},
+		Issue27281BoundaryMarker{'git_dir', '.git', true},
+		Issue27281BoundaryMarker{'hg_dir', '.hg', true},
+		Issue27281BoundaryMarker{'svn_dir', '.svn', true},
+		Issue27281BoundaryMarker{'vmod_stop', '.v.mod.stop', false},
+	]
+	defer {
+		for marker in markers {
+			os.rmdir_all(issue_27281_boundary_workspace(marker.case_name)) or {}
+		}
+	}
+	mut test_args := ['test']
+	for marker in markers {
+		workspace := issue_27281_write_boundary_project(marker.case_name, marker.filename,
+			marker.is_dir)
+		repo_dir := os.real_path(os.join_path(workspace, 'parent', 'repo'))
+		issue_27281_assert_boundary_project_commands(repo_dir)
+		test_args << repo_dir
+	}
+	res := issue_20147_run(test_args, '', '')
+	assert res.exit_code == 0, res.output
 }
 
 fn test_issue_27281_boundary_rejects_unrelated_parent_module() {
@@ -389,7 +349,7 @@ fn test_issue_27281_boundary_rejects_unrelated_parent_module() {
 		['module foo', '', "pub fn value() string { return 'unrelated-parent' }"].join_lines() +
 			'\n')
 	main_file := os.join_path(repo, 'main.v')
-	res := os.exec([issue_20147_vexe, 'run', main_file])
+	res := issue_20147_run(['run', main_file], '', '')
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('cannot import module "foo" (not found)'), res.output
 }
@@ -414,36 +374,14 @@ fn test_issue_27281_test_lookup_rejects_sibling_above_boundary() {
 	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'),
 
 		['module bar', '', 'pub const present = true'].join_lines() + '\n')
-	res := os.exec([issue_20147_vexe, 'test', foo_dir])
+	res := issue_20147_run(['test', foo_dir], '', '')
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('cannot import module "bar" (not found)'), res.output
 	explicit_lookup := '@vlib|${project}'
 	explicit_test_file := os.join_path(foo_dir, 'foo_test.v')
 	explicit_res :=
-		os.exec([issue_20147_vexe, '-path', '${explicit_lookup}', '-check', explicit_test_file])
+		issue_20147_run(['-path', '${explicit_lookup}', '-check', explicit_test_file], '', '')
 	assert explicit_res.exit_code == 0, explicit_res.output
-}
-
-fn test_issue_27281_external_only_test_directory_keeps_module_prefix() {
-	workspace := issue_27281_boundary_workspace('external_only_test')
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	project := os.join_path(workspace, 'project')
-	foo_dir := os.join_path(project, 'foo')
-	bar_dir := os.join_path(foo_dir, 'bar')
-	os.rmdir_all(workspace) or {}
-	os.mkdir_all(bar_dir) or { panic(err) }
-	issue_20147_write_file(os.join_path(project, '.v.mod.stop'), '')
-	issue_20147_write_file(os.join_path(foo_dir, 'foo_test.v'),
-		['module foo_test', '', 'import foo.bar', '', 'fn test_nested_module_name() {',
-			"\tassert bar.module_name() in ['bar', 'foo.bar']", '}'].join_lines() +
-			'\n')
-	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'),
-		['module bar', '', 'pub fn module_name() string {', '\treturn @MOD', '}'].join_lines() +
-			'\n')
-	res := os.exec([issue_20147_vexe, 'test', foo_dir])
-	assert res.exit_code == 0, res.output
 }
 
 fn issue_27281_base_url_workspace() string {
@@ -476,20 +414,17 @@ fn test_issue_27281_temp_project_allows_uppercase_base_url() {
 		os.rmdir_all(issue_27281_base_url_workspace()) or {}
 	}
 	main_file := os.real_path(os.join_path(issue_27281_base_url_workspace(), 'Source', 'main.v'))
-	res := os.exec([issue_20147_vexe, 'run', main_file])
+	res := issue_20147_run(['run', main_file], '', '')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'base-url-ok', res.output
 	source_dir := os.real_path(os.join_path(issue_27281_base_url_workspace(), 'Source'))
-	dir_res := os.exec([issue_20147_vexe, 'run', source_dir])
+	dir_res := issue_20147_run(['run', source_dir], '', '')
 	assert dir_res.exit_code == 0, dir_res.output
 	assert dir_res.output.trim_space() == 'base-url-ok', dir_res.output
-	test_res := os.exec([issue_20147_vexe, 'test', source_dir])
+	test_res := issue_20147_run(['test', source_dir], '', '')
 	assert test_res.exit_code == 0, test_res.output
-	old_wd := os.getwd()
-	os.chdir(source_dir) or { panic(err) }
-	dot_run_res := os.exec([issue_20147_vexe, 'run', '.'])
-	dot_test_res := os.exec([issue_20147_vexe, 'test', '.'])
-	os.chdir(old_wd) or { panic(err) }
+	dot_run_res := issue_20147_run(['run', '.'], source_dir, '')
+	dot_test_res := issue_20147_run(['test', '.'], source_dir, '')
 	assert dot_run_res.exit_code == 0, dot_run_res.output
 	assert dot_run_res.output.trim_space() == 'base-url-ok', dot_run_res.output
 	assert dot_test_res.exit_code == 0, dot_test_res.output
@@ -518,7 +453,7 @@ fn test_issue_27281_temp_project_allows_session_shaped_entry_folder() {
 	issue_20147_write_file(os.join_path(workspace, 'dep', 'v.mod'), dep_vmod)
 	issue_20147_write_file(os.join_path(cmd_dir, 'main.v'), main_source)
 	issue_20147_write_file(os.join_path(module_dir, 'mymod.v'), module_source)
-	res := os.exec([issue_20147_vexe, 'run', cmd_dir])
+	res := issue_20147_run(['run', cmd_dir], '', '')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'uppercase-entry-ok', res.output
 }
@@ -549,7 +484,7 @@ fn test_issue_27281_marker_bounded_module_directory_keeps_prefix() {
 	issue_20147_write_file(os.join_path(foo_dir, 'foo_test.v'), foo_test_source)
 	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'), bar_source)
 	issue_20147_write_file(os.join_path(ancestor_bar_dir, 'bar.v'), bar_source)
-	res := os.exec([issue_20147_vexe, 'test', foo_dir])
+	res := issue_20147_run(['test', foo_dir], '', '')
 	assert res.exit_code == 0, res.output
 	project_link := os.join_path(workspace, 'project_link')
 	os.symlink(project_dir, project_link) or {
@@ -561,40 +496,45 @@ fn test_issue_27281_marker_bounded_module_directory_keeps_prefix() {
 	}
 	linked_foo_dir := os.join_path(project_link, 'foo')
 	link_res :=
-		os.exec([issue_20147_vexe, 'test', linked_foo_dir])
+		issue_20147_run(['test', linked_foo_dir], '', '')
 	assert link_res.exit_code == 0, link_res.output
 }
 
-fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_external_test_file')
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	project_dir := os.join_path(workspace, 'project')
-	foo_dir := os.join_path(project_dir, 'foo')
+fn issue_27281_write_external_test_project(workspace string, test_filename string) string {
+	project := os.join_path(workspace, 'project')
+	foo_dir := os.join_path(project, 'foo')
 	bar_dir := os.join_path(foo_dir, 'bar')
 	os.rmdir_all(workspace) or {}
 	os.mkdir_all(bar_dir) or { panic(err) }
+	issue_20147_write_file(os.join_path(project, '.v.mod.stop'), '')
+	issue_20147_write_file(os.join_path(foo_dir, test_filename),
+		['module foo_test', '', 'import foo.bar', '', 'fn test_nested_module_name() {',
+			"\tassert bar.module_name() in ['bar', 'foo.bar']", '}'].join_lines() +
+			'\n')
+	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'),
+		['module bar', '', 'pub fn module_name() string {', '\treturn @MOD', '}'].join_lines() +
+			'\n')
+	return foo_dir
+}
+
+fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
+	external_only := issue_27281_boundary_workspace('external_only_test')
+	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_external_test_file')
+	defer {
+		os.rmdir_all(external_only) or {}
+		os.rmdir_all(workspace) or {}
+	}
+	external_only_dir := issue_27281_write_external_test_project(external_only, 'foo_test.v')
+	foo_dir := issue_27281_write_external_test_project(workspace, 'foo_test.c.v')
 	foo_source :=
 		['#!/usr/bin/env -S v run', 'module/* before name */ foo/* adjacent comment */', '',
 			'pub const present = true'].join_lines() +
 			'\n'
-	foo_test_source :=
-		['module foo_test', '', 'import foo.bar', '', 'fn test_nested_module_name() {',
-			"\tassert bar.module_name() in ['bar', 'foo.bar']", '}'].join_lines() +
-			'\n'
-	bar_source :=
-		['module bar', '', 'pub fn module_name() string {', '\treturn @MOD', '}'].join_lines() +
-			'\n'
-	issue_20147_write_file(os.join_path(project_dir, '.v.mod.stop'), '')
 	issue_20147_write_file(os.join_path(foo_dir, 'foo.v'), foo_source)
-	foo_test_file := os.join_path(foo_dir, 'foo_test.c.v')
-	issue_20147_write_file(foo_test_file, foo_test_source)
-	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'), bar_source)
-	dir_res := os.exec([issue_20147_vexe, 'test', foo_dir])
+	dir_res := issue_20147_run(['test', external_only_dir, foo_dir], '', '')
 	assert dir_res.exit_code == 0, dir_res.output
-	file_res :=
-		os.exec([issue_20147_vexe, 'test', foo_test_file])
+	foo_test_file := os.join_path(foo_dir, 'foo_test.c.v')
+	file_res := issue_20147_run(['test', foo_test_file], '', '')
 	assert file_res.exit_code == 0, file_res.output
 }
 
@@ -620,7 +560,7 @@ fn test_issue_27281_marker_bounded_directory_ignores_inactive_module_sources() {
 	issue_20147_write_file(os.join_path(foo_dir, 'foo.js.v'), inactive_source)
 	issue_20147_write_file(os.join_path(foo_dir, 'foo_test.v'), 'module foo\n')
 	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'), bar_source)
-	res := os.exec([issue_20147_vexe, 'run', foo_dir])
+	res := issue_20147_run(['run', foo_dir], '', '')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'bar', res.output
 }
@@ -654,7 +594,7 @@ fn test_issue_27281_marker_bounded_symlinked_module_root_keeps_logical_name() {
 		}
 	}
 	res :=
-		os.exec([issue_20147_vexe, '-shared', '-check', logical_foo_dir])
+		issue_20147_run(['-shared', '-check', logical_foo_dir], '', '')
 	assert res.exit_code == 0, res.output
 }
 
@@ -678,7 +618,7 @@ fn test_issue_27281_marker_bounded_bare_keyword_module_keeps_prefix() {
 	issue_20147_write_file(os.join_path(project_dir, '.v.mod.stop'), '')
 	issue_20147_write_file(os.join_path(type_dir, 'type_test.v'), type_test_source)
 	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'), bar_source)
-	res := os.exec([issue_20147_vexe, 'test', type_dir])
+	res := issue_20147_run(['test', type_dir], '', '')
 	assert res.exit_code == 0, res.output
 }
 
@@ -700,6 +640,6 @@ fn test_issue_27281_bare_keyword_module_names_resolve() {
 	main_file := os.join_path(project_dir, 'main.v')
 	issue_20147_write_file(main_file,
 		'module main\nimport type.bar\nimport type\nfn main() { assert type.value() == 1; assert bar.value() == 2 }\n')
-	res := os.exec([issue_20147_vexe, 'run', main_file])
+	res := issue_20147_run(['run', main_file], '', '')
 	assert res.exit_code == 0, res.output
 }

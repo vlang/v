@@ -50,13 +50,20 @@ fn pin_module_cache(dir string) []SavedEnv {
 	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
 	// TinyCC's backtrace tables contain the random C build directory. Keep these
 	// builds free of that debug metadata so byte comparisons measure the program.
-	os.setenv('VFLAGS', '-d no_backtrace', true)
+	// These fixtures can also use the MemorySanitizer shard's no-GC mode.
+	vflags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		'-d no_backtrace -gc none'
+	} else {
+		'-d no_backtrace'
+	}
+	os.setenv('VFLAGS', vflags, true)
 	return saved
 }
 
 // suite_dir holds the projects of the tests and one module cache for each kind of
 // build. It is fixed before a test points VTMP at a cache.
 const suite_dir = os.join_path(os.vtmp_dir(), 'v_cached_declarations_${os.getpid()}')
+const default_cache_mode_file = os.join_path(suite_dir, 'usecache_with_tcc')
 
 fn testsuite_begin() {
 	os.rmdir_all(suite_dir) or {}
@@ -109,34 +116,34 @@ fn started_again(output string) bool {
 	return output.contains('V3 cached declarations: starting again')
 }
 
-// default_cache_builds_with_tcc reports whether the default cache makes the bundled TinyCC
-// build and link module objects on this host. The first call builds a program to
-// find out.
+fn record_default_cache_mode(output string) bool {
+	uses_tcc := output.contains('  tcc ') && output.contains('C module plan')
+	os.write_file(default_cache_mode_file, uses_tcc.str()) or { panic(err) }
+	return uses_tcc
+}
+
+// default_cache_builds_with_tcc probes the cache mode when a test runs on its own.
 fn default_cache_builds_with_tcc() bool {
-	answer := os.join_path(suite_dir, 'usecache_with_tcc')
-	if !os.exists(answer) {
-		root := new_project('probe')
-		probe := os.join_path(root, 'probe.v')
-		os.write_file(probe, 'fn main() {}\n') or { panic(err) }
-		saved := pin_module_cache(cache_dir([]string{}))
-		cold := build(root, []string{}, probe, 'probe')
-		for env in saved {
-			env.restore()
-		}
-		os.write_file(answer, (cold.contains('  tcc ') && cold.contains('C module plan')).str()) or {
-			panic(err)
-		}
+	if answer := os.read_file(default_cache_mode_file) {
+		return answer == 'true'
 	}
-	return (os.read_file(answer) or { '' }) == 'true'
+	root := new_project('probe')
+	probe := os.join_path(root, 'probe.v')
+	os.write_file(probe, 'fn main() {}\n') or { panic(err) }
+	saved := pin_module_cache(cache_dir([]string{}))
+	defer {
+		for env in saved { env.restore() }
+	}
+	return record_default_cache_mode(build(root, []string{}, probe, 'probe'))
 }
 
 // cache_modes returns the flags of the builds that use the module cache on this host.
-fn cache_modes() [][]string {
+fn cache_modes(try_default bool) [][]string {
 	mut modes := [][]string{}
 	if _ := os.find_abs_path_of_executable('cc') {
 		modes << ['-cc', 'cc']
 	}
-	if default_cache_builds_with_tcc() {
+	if try_default || default_cache_builds_with_tcc() {
 		modes << []string{}
 	}
 	return modes
@@ -172,7 +179,8 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 		return
 	}
 	root := new_project('same_program')
-	for flags in cache_modes() {
+	// The first fixture already builds with the default compiler to fill its cache.
+	for flags in cache_modes(true) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -182,6 +190,9 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, program)!
 		cold := build(root, flags, main_file, 'cold')
+		if flags.len == 0 && !record_default_cache_mode(cold) {
+			continue
+		}
 		// A build that compiles its modules has all of them in front of it.
 		assert left_out(cold) == -1, cold
 		assert run_built(root, 'cold') == program_output
@@ -243,7 +254,7 @@ fn test_a_function_that_only_generated_c_names_is_found_and_kept_from_then_on() 
 		return
 	}
 	root := new_project('named_by_c')
-	for flags in cache_modes() {
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -307,7 +318,7 @@ fn main() {
 	}
 }
 
-fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
+fn test_tcc_keeps_native_headers_and_macro_expansion() {
 	$if windows {
 		return
 	}
@@ -324,29 +335,61 @@ fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
 	}
 	first := os.join_path(root, 'first')
 	later := os.join_path(root, 'later')
-	os.mkdir_all(first)!
+	nested_dir := os.join_path(first, 'nested')
+	os.mkdir_all(nested_dir)!
 	os.mkdir_all(later)!
 	header := os.join_path(first, 'v_cached_headers_contract.h')
 	os.write_file(header, 'static inline int review_cached_headers_value(void) { return 37; }\n')!
 	os.write_file(os.join_path(later, 'v_prelude_choice_test.h'), 'static inline int review_choice(void) { return 1; }\n')!
+	os.write_file(os.join_path(nested_dir, 'v_prelude_outer_test.h'), '#include "v_prelude_inner_test.h"\n')!
+	os.write_file(os.join_path(later, 'v_prelude_inner_test.h'), 'static inline int review_nested_choice(void) { return 1; }\n')!
+	macro_header := os.join_path(first, 'v_prelude_macro_test.h')
+	variadic_header := os.join_path(first, 'v_prelude_lossy_test.h')
+	write_tcc_macro_headers(macro_header, variadic_header)!
 	saved_cpath := cpath_headers([first, later])
 	defer {
 		restore_cpath(saved_cpath)
 	}
-	header_program := '#include <v_cached_headers_contract.h>\n#include <v_prelude_choice_test.h>\n' +
-		program.replace('struct Point {', 'fn C.review_cached_headers_value() int\nfn C.review_choice() int\n\nstruct Point {').replace('fn main() {',
-			'fn main() {\n\tassert C.review_cached_headers_value() == 37\n\tprintln(C.review_choice())')
+	header_program := '#include <v_cached_headers_contract.h>
+#include <v_prelude_choice_test.h>
+#include <nested/v_prelude_outer_test.h>
+' + program.replace('struct Point {', 'fn C.review_cached_headers_value() int
+fn C.review_choice() int
+fn C.review_nested_choice() int
+
+struct Point {').replace('fn main() {', 'fn main() {
+	assert C.review_cached_headers_value() == 37
+	println(C.review_choice())
+	println(C.review_nested_choice())')
+	combined_program := '#include <v_prelude_macro_test.h>
+#include <v_prelude_lossy_test.h>
+' + header_program.replace_once('struct Point {', 'fn C.review_value() int
+fn C.review_next(n int) int
+fn C.REVIEW_SUM(a int, b int, c int) int
+fn C.REVIEW_NAMED(a int, b int, c int) int
+fn C.REVIEW_LINE() int
+
+struct Point {').replace_once('println(C.review_nested_choice())', 'println(C.review_nested_choice())
+	println(C.review_value())
+	println(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))
+	println(C.review_value() + C.review_next(10))
+	println(C.REVIEW_LINE())')
+	// The generated C line number may vary between toolchains.
+	expected_prefix := '1\n1\n2\n66\n13\n'
+	expected_suffix := '\n' + program_output
 	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, header_program)!
+	os.write_file(main_file, combined_program)!
 	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold') == '1\n' + program_output
+	cold_output := run_built(root, 'cold')
+	assert cold_output.starts_with(expected_prefix) && cold_output.ends_with(expected_suffix), cold_output
 	mut reference := []u8{}
 	for i in 0 .. 3 {
-		os.write_file(main_file, header_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
+		os.write_file(main_file, combined_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
 		// The object of the unit is the one that its headers give.
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
-		assert run_built(root, 'warm') == '1\n' + program_output
+		warm_output := run_built(root, 'warm')
+		assert warm_output.starts_with(expected_prefix) && warm_output.ends_with(expected_suffix), warm_output
 		// Only the unused function changes across these warm builds.
 		binary_path := os.join_path(root, 'warm')
 		if i == 0 {
@@ -362,30 +405,22 @@ fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
 	os.write_file(main_file, edited_program)!
 	again := build(root, flags, main_file, 'again')
 	assert !again.contains('V3 TinyCC prelude'), again
-	assert run_built(root, 'again') == '1\n' + program_output
+	assert run_built(root, 'again') == '1\n1\n' + program_output
 
 	// The environment is what it was, and so is every header that was read.
 	os.write_file(os.join_path(first, 'v_prelude_choice_test.h'), 'static inline int review_choice(void) { return 2; }\n')!
 	os.write_file(main_file, edited_program + '\nfn added_1() {}\n')!
 	shadowed := build(root, flags, main_file, 'shadowed')
 	assert !shadowed.contains('V3 TinyCC prelude'), shadowed
-	assert run_built(root, 'shadowed') == '2\n' + program_output
+	assert run_built(root, 'shadowed') == '2\n1\n' + program_output
 
-	// A header includes another in quotation marks: the directory of the header is
-	// where TinyCC looks for that one first, before any directory of the search.
-	os.mkdir_all(os.join_path(first, 'nested'))!
-	os.write_file(os.join_path(first, 'nested', 'v_prelude_outer_test.h'), '#include "v_prelude_inner_test.h"\n')!
-	os.write_file(os.join_path(later, 'v_prelude_inner_test.h'), 'static inline int review_choice(void) { return 1; }\n')!
-	nested_source := '#include <nested/v_prelude_outer_test.h>\n\nfn C.review_choice() int\n\nfn main() {\n\tprintln(C.review_choice())\n}\n'
-	os.write_file(main_file, nested_source)!
-	nested := build(root, flags, main_file, 'nested')
-	assert !nested.contains('V3 TinyCC prelude'), nested
-	assert run_built(root, 'nested') == '1'
-	os.write_file(os.join_path(first, 'nested', 'v_prelude_inner_test.h'), 'static inline int review_choice(void) { return 2; }\n')!
-	os.write_file(main_file, nested_source + '\nfn added_2() {}\n')!
+	// TinyCC looks beside the including header first for a quoted include.
+	os.write_file(os.join_path(nested_dir, 'v_prelude_inner_test.h'), 'static inline int review_nested_choice(void) { return 2; }\n')!
+	os.write_file(main_file, edited_program + '\nfn added_2() {}\n')!
 	nested_shadowed := build(root, flags, main_file, 'nested_shadowed')
 	assert !nested_shadowed.contains('V3 TinyCC prelude'), nested_shadowed
-	assert run_built(root, 'nested_shadowed') == '2'
+	assert run_built(root, 'nested_shadowed') == '2\n2\n' + program_output
+	assert_tcc_native_header_macro_changes(root, flags, main_file, macro_header, variadic_header)!
 }
 
 // cpath_headers makes TinyCC and the system compiler search `dirs` for headers, and
@@ -404,70 +439,25 @@ fn restore_cpath(saved ?string) {
 	}
 }
 
-fn test_tcc_native_header_macros_keep_their_original_expansion() {
-	$if windows {
-		return
-	}
-	if !default_cache_builds_with_tcc() {
-		return
-	}
-	flags := []string{}
-	root := new_project('prelude_macros')
-	saved := pin_module_cache(cache_dir(flags))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-	headers := os.join_path(root, 'headers')
-	os.mkdir_all(headers)!
-	saved_cpath := cpath_headers([headers])
-	defer {
-		restore_cpath(saved_cpath)
-	}
+fn write_tcc_macro_headers(macro_header string, variadic_header string) ! {
 	// A macro that names itself in what it expands to is expanded once: the C that
 	// it left is not to be read with the macro defined.
-	header := os.join_path(headers, 'v_prelude_macro_test.h')
-	os.write_file(header, 'static int review_next(int n) { return n; }
+	os.write_file(macro_header, 'static int review_next(int n) { return n; }
 #define review_next(n) review_next((n) + 1)
 static inline int review_value(void) { return review_next(1); }
 ')!
 	// Variadic macros and source line macros remain entirely under TinyCC.
-	variadic_header := os.join_path(headers, 'v_prelude_lossy_test.h')
 	os.write_file(variadic_header, 'static inline int review_sum3(int a, int b, int c) { return a + b + c; }
 #define REVIEW_SUM(first, ...) review_sum3(first, __VA_ARGS__)
 #define REVIEW_NAMED(first, rest...) review_sum3(first, rest)
 #define REVIEW_LINE() __LINE__
 ')!
-	combined_source := '#include <v_prelude_macro_test.h>\n#include <v_prelude_lossy_test.h>\n\nfn C.review_value() int\n\nfn C.REVIEW_SUM(a int, b int, c int) int\n\nfn C.REVIEW_NAMED(a int, b int, c int) int\n\nfn C.REVIEW_LINE() int\n\nfn main() {\n\tprintln(C.review_value())\n\tprintln(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))\n\tprintln(C.REVIEW_LINE())\n}\n'
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, combined_source)!
-	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold').starts_with('2\n66\n')
-	mut reference := ''
-	for i in 0 .. 2 {
-		os.write_file(main_file, combined_source + '\nfn added_${i}() {}\n')!
-		warm := build(root, flags, main_file, 'warm')
-		assert !warm.contains('V3 TinyCC prelude'), warm
-		output := run_built(root, 'warm')
-		assert output.starts_with('2\n66\n')
-		if i == 0 {
-			reference = output
-		} else {
-			assert output == reference
-		}
-	}
-	assert os.walk_ext(cache_dir(flags), '.i').len == 0
+}
 
-	// The macro is there for the rest of the unit, as the header left it.
-	os.write_file(main_file, '#include <v_prelude_macro_test.h>\n\nfn C.review_value() int\n\nfn C.review_next(n int) int\n\nfn main() {\n\tprintln(C.review_value() + C.review_next(10))\n}\n')!
-	used := build(root, flags, main_file, 'used')
-	assert !used.contains('V3 TinyCC prelude: not'), used
-	assert run_built(root, 'used') == '13'
-
+fn assert_tcc_native_header_macro_changes(root string, flags []string, main_file string, macro_header string, variadic_header string) ! {
 	// A header can replace a compiler macro with a function. Its source is
 	// compiled directly, preserving the undefinition.
-	os.write_file(header, '#undef __STDC_HOSTED__
+	os.write_file(macro_header, '#undef __STDC_HOSTED__
 static inline int __STDC_HOSTED__(void) { return 7; }
 static inline int review_value(void) { return __STDC_HOSTED__(); }
 ')!
@@ -501,37 +491,33 @@ static inline int review_value(void) { return 2; }
 	direct_value := run_built(root, 'asked')
 	assert direct_value in ['1', '2']
 
-	// Expanding a macro inside the condition must give the same answer.
+	// Check both an indirect condition and a variadic macro redefined with fixed arity.
 	os.write_file(header, '#define REVIEW_HAS_OFFSETOF defined(__builtin_offsetof)
 #if REVIEW_HAS_OFFSETOF
 static inline int review_value(void) { return 1; }
 #else
 static inline int review_value(void) { return 2; }
 #endif
-')!
-	os.write_file(main_file, value_source + '\nfn added_indirect() {}\n')!
-	indirect := build(root, flags, main_file, 'indirect')
-	assert !indirect.contains('V3 TinyCC prelude'), indirect
-	assert run_built(root, 'indirect') == direct_value
-
-	// Redefining a variadic macro as a fixed-arity macro must keep its C meaning.
-	os.write_file(header, '#define REVIEW_NAMED(rest...) review_count(rest)
+#define REVIEW_NAMED(rest...) review_count(rest)
 #undef REVIEW_NAMED
 #define REVIEW_NAMED(rest) (rest)
 ')!
-	os.write_file(main_file, '#include <v_prelude_lossy_test.h>\n\nfn C.REVIEW_NAMED(a int) int\n\nfn main() {\n\tprintln(C.REVIEW_NAMED(5))\n}\n')!
-	both := build(root, flags, main_file, 'both')
-	assert !both.contains('V3 TinyCC prelude'), both
-	assert run_built(root, 'both') == '5'
+	indirect_source := value_source.replace('fn main() {',
+		'fn C.REVIEW_NAMED(a int) int\n\nfn main() {\n\tprintln(C.REVIEW_NAMED(5))')
+	os.write_file(main_file, indirect_source + '\nfn added_indirect() {}\n')!
+	indirect := build(root, flags, main_file, 'indirect')
+	assert !indirect.contains('V3 TinyCC prelude'), indirect
+	assert run_built(root, 'indirect') == '5\n${direct_value}'
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
-	$if windows {
+	// module_cache_reuse_test.v checks function listing on Linux and macOS.
+	$if windows || linux || macos {
 		return
 	}
 	// A project in a directory named `reflection` does not compile with `v.reflection`.
 	root := new_project('listed_functions')
-	for flags in cache_modes() {
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -541,16 +527,8 @@ fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
 		modules := os.join_path(root, 'modules${flags.join('')}')
 		os.setenv('VMODULES', modules, true)
 		os.mkdir_all(os.join_path(modules, 'listed'))!
-		os.write_file(os.join_path(modules, 'listed', 'listed.v'), 'module listed
-
-pub fn marker() int {
-	return 1
-}
-
-pub fn only_listed() int {
-	return 2
-}
-')!
+		os.cp(os.join_path(@VEXEROOT, 'vlib/v/tests/testdata/cached_reflection/listed.vv'),
+			os.join_path(modules, 'listed', 'listed.v'))!
 		source := 'import listed
 import v.reflection
 
@@ -575,20 +553,13 @@ fn main() {
 }
 
 fn test_a_host_of_shared_libraries_keeps_the_lookup_of_their_interfaces() {
-	// A program and a shared library of V are two runtimes in one process: see
-	// plugin_interface_shared_library_test.v, which this follows.
 	if os.user_os() != 'linux' {
 		return
 	}
-	os.find_abs_path_of_executable('cc') or { return }
 	root := new_project('plugin_host')
-	flags := ['-cc', 'cc', '-gc', 'none', '-d', 'no_backtrace']
-	saved := pin_module_cache(cache_dir(flags))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
+	// The host and plugin are separate V runtimes in one process, so they use
+	// no GC while exercising the interface ABI.
+	plain_flags := ['-gc', 'none', '-d', 'no_backtrace']
 	plugin_file := os.join_path(root, 'plugin.v')
 	os.write_file(plugin_file, 'module main
 
@@ -607,7 +578,7 @@ pub fn create_plugin() Plugin {
 	return MyPlugin{}
 }
 ')!
-	build(root, ['-gc', 'none', '-d', 'no_backtrace', '-shared'], plugin_file, 'plugin')
+	build(root, [...plain_flags, '-shared'], plugin_file, 'plugin')
 	library := os.join_path(root, 'plugin.so')
 	assert os.is_file(library)
 	source := 'module main
@@ -636,8 +607,39 @@ fn main() {
 	plugin.print_msg()
 }
 '
+	ordinary_file := os.join_path(root, 'ordinary_host.v')
+	os.write_file(ordinary_file, source)!
+	ordinary_log := os.join_path(root, 'ordinary.log')
+	// Start the ordinary build before pinning the cache environment for the
+	// other host. It has its own source, executable, and log.
+	mut ordinary := os.new_process('/bin/sh')
+	ordinary.set_args(['-c', 'exec "$@" > "$0" 2>&1', ordinary_log, @VEXE, ...plain_flags, 'run',
+		ordinary_file])
+	ordinary.set_stdin_path('/dev/null')
+	ordinary.run()
+	defer {
+		ordinary.wait()
+		ordinary.close()
+	}
+
+	if _ := os.find_abs_path_of_executable('cc') {
+		check_cached_plugin_host(root, source, ['-cc', 'cc', ...plain_flags])!
+	}
+	ordinary.wait()
+	output := os.read_file(ordinary_log)!
+	assert ordinary.code == 0, output
+	assert output.contains('Hello, World!'), output
+}
+
+fn check_cached_plugin_host(root string, source string, flags []string) ! {
 	host_file := os.join_path(root, 'host.v')
 	os.write_file(host_file, source)!
+	saved := pin_module_cache(cache_dir(flags))
+	defer {
+		for env in saved {
+			env.restore()
+		}
+	}
 	build(root, flags, host_file, 'host')
 	assert run_built(root, 'host') == 'Hello, World!'
 	// The program names no function that finds the methods of a type of the

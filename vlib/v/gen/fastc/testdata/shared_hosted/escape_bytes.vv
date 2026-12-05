@@ -1,0 +1,15 @@
+module main
+fn C._vinit(argc int, argv voidptr)
+const keys = [`\0`, `\e`, `\n`, `\\`, `é`]
+fn main() {
+	$if vinix { C._vinit(0, unsafe { nil }) }
+	assert keys[0] == 0 && keys[1] == 27 && keys[2] == 10
+	assert keys[3] == 92 && keys[4] == 233
+	text := "\e7A"
+	assert text.len == 3 && text[0] == 27 && text[1] == `7` && text[2] == `A`
+	c_text := c"\e7A"
+	assert unsafe { c_text[0] } == 27
+	assert unsafe { c_text[1] } == `7`
+	raw := r"\e7A"
+	assert raw.len == 4 && raw[0] == `\\` && raw[1] == `e`
+}

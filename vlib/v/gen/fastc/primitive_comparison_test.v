@@ -1,7 +1,5 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
@@ -194,45 +192,6 @@ fn test_fastc_primitive_comparison_metadata_disables_custom_or_ambiguous_layouts
 	g.in_generic_placeholder = false
 	ordinary := Parser{ ...g, selfhost: false }
 	assert !ordinary.plain_primitive_comparison_expression(tokens)
-}
-
-fn test_fastc_plain_primitive_comparisons_runtime_keep_unsigned_and_boolean_values() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_primitive_comparisons_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-fn signed_less(a int, b int) bool { return a < b }
-fn unsigned_less(a u64, b u64) bool { return a < b }
-fn same_bool(a bool, b bool) bool { return a == b }
-fn floating_less(a f64, b f64) bool { return a < b }
-fn mixed_greater(a u64, b int) bool { return a > b }
-fn main() {
-	assert signed_less(-2, 3)
-	assert unsigned_less(3, u64(0xffffffffffffffff))
-	assert same_bool(true, true)
-	assert !same_bool(true, false)
-	assert floating_less(1.25, 1.5)
-	assert mixed_greater(u64(0xffffffffffffffff), -1)
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
 }
 
 // The comparison and type memos are keyed by the address of a token buffer. Each

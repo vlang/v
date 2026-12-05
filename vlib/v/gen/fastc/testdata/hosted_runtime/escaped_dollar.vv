@@ -1,0 +1,11 @@
+module main
+fn main() {
+	price := 5
+	plain := "cost: \$5"
+	quoted := "x\${y}"
+	mixed := "n=${price} \$price \${price}"
+	assert plain == "cost: " + "$" + "5"
+	assert quoted.len == 5 && quoted[1] == `$` && quoted[2] == `{`
+	assert mixed == "n=5 " + "$" + "price " + "$" + "{price}"
+	println(plain)
+}

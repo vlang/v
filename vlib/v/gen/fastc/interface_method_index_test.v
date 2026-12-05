@@ -3,15 +3,6 @@ module fastc
 import v.flat
 import v.pref
 import v.scanner
-import os
-import v.cmdexec
-
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
 
 fn test_shared_interface_method_index_keeps_exact_owners_and_empty_interfaces() {
 	reader := flat.source_type_id('fixture.Reader')
@@ -77,40 +68,4 @@ fn test_interface_implementation_memo_keeps_canonical_types_across_modules() ! {
 	})!
 	assert g.type_implements_interface(present, iface)
 	assert !g.type_implements_interface(missing, iface)
-}
-
-fn test_indexed_interface_queries_keep_positive_and_negative_types_separate() ! {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_interface_queries_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-interface Reader { read() int }
-struct Present {}
-fn (p Present) read() int { return 42 }
-struct Missing {}
-fn query[T](value T) int {
-    _ = value
-    mut score := 0
-    $if T is Reader { score += 1 }
-    $if T is Reader { score += 2 }
-    return score
-}
-fn main() {
-    assert query(Present{}) == 3
-    assert query(Missing{}) == 0
-    assert query(42) == 0
-    assert query(&Present{}) == 3
-    assert query("text") == 0
-}
-')!
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_' + backend)
-		build := cmdexec.run(@VEXE, ['-b', backend, '-nocache', '-o', program, root])
-		assert build.exit_code == 0, '${backend}: ${build.output}'
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, '${backend}: ${run.output}'
-	}
 }

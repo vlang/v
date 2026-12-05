@@ -1,0 +1,10 @@
+module callbacks
+#include "@DIR/../native.h"
+pub type Word = u64
+fn C.native_context_read(context voidptr) u64
+pub fn pair(context voidptr, argument u64) (Word, u64) {
+	return Word(C.native_context_read(context) ^ argument), u64(0xfedcba9876543210) ^ argument
+}
+pub fn native_only(context voidptr, argument u64) (Word, u64) {
+	return Word(C.native_context_read(context) ^ argument), u64(0xfedcba9876543210) ^ argument
+}

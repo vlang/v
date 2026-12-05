@@ -3,6 +3,8 @@ import rand
 
 const vexe = @VEXE
 
+// The ordinary Boehm program shares the build in closure_runtime_not_seeded_test.v.
+//
 // Regression test for vlang/v#27178: when a V `-shared` library is built
 // with `-gc boehm`, the generated C must call `GC_allow_register_threads()`
 // during library init. Without it, host-spawned threads (Rust workers,
@@ -56,10 +58,5 @@ fn test_shared_library_boehm_emits_allow_register_threads() {
 
 	without_gc := os.exec([vexe, '-gc', 'none', '-shared', '-o', lib_c, lib_src])
 	assert without_gc.exit_code == 0, without_gc.output
-	assert !os.read_file(lib_c)!.contains('GC_set_markers_count(1);')
-	program := os.join_path(workdir, 'program.v')
-	os.write_file(program, 'fn main() {}') or { panic(err) }
-	ordinary := os.exec([vexe, '-gc', 'boehm', '-o', lib_c, program])
-	assert ordinary.exit_code == 0, ordinary.output
 	assert !os.read_file(lib_c)!.contains('GC_set_markers_count(1);')
 }

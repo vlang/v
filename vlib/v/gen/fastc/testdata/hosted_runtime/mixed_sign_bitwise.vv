@@ -1,0 +1,26 @@
+module main
+
+fn big() u64 {
+	return 0xFFFF_FFFF_FFFF_FFF0
+}
+
+fn main() {
+	x := i64(-1)
+	m := u64(3)
+	println(x & 1 == u64(1))
+	println(x & -2 < u64(1))
+	println(u64(1) > x & -2)
+	println(x | 0 < m)
+	println(m > x ^ 0)
+	println((x & 7) != u64(7))
+	println(x & 1 <= big())
+	println(m & 1 >= x)
+	y := x & -4 < u64(1)
+	println(y)
+	mut taken := false
+	if x | 2 < m {
+		taken = true
+	}
+	println(taken)
+	println(x & 0xF == u64(15))
+}
