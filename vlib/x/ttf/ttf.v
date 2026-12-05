@@ -15,7 +15,6 @@ module ttf
 * - check for unicode > 0xFFFF if supported
 * - evaluate use a buffer for the points in the glyph
 **********************************************************************/
-import strings
 
 /******************************************************************************
 *
@@ -605,7 +604,9 @@ fn (mut tf TTF_File) get_string(length int) string {
 }
 
 fn (mut tf TTF_File) get_unicode_string(length int) string {
-	mut tmp_txt := strings.new_builder(length)
+	// Each input pair produces at most two output bytes, plus the NUL terminator.
+	mut tmp_txt := unsafe { malloc_noscan(length + 1) }
+	mut out_len := 0
 	mut real_len := 0
 
 	for _ in 0 .. (length >> 1) {
@@ -613,17 +614,21 @@ fn (mut tf TTF_File) get_unicode_string(length int) string {
 		c_len := int(((u32(0xe5000000) >> ((c >> 3) & 0x1e)) & 3) + 1)
 		real_len += c_len
 		if c_len == 1 {
-			tmp_txt.write_u8(u8(c & 0xff))
+			unsafe { tmp_txt[out_len] = u8(c & 0xff) }
+			out_len++
 		} else {
-			tmp_txt.write_u8(u8((c >> 8) & 0xff))
-			tmp_txt.write_u8(u8(c & 0xff))
+			unsafe {
+				tmp_txt[out_len] = u8((c >> 8) & 0xff)
+				tmp_txt[out_len + 1] = u8(c & 0xff)
+			}
+			out_len += 2
 		}
 		// dprintln("c: ${c:c}|${ u8(c &0xff) :c} c_len: ${c_len} str_len: ${real_len} in_len: ${length}")
 	}
 	tf.pos += u32(real_len)
-	res_txt := tmp_txt.str()
-	// str() returns an independent copy; the temporary builder is no longer needed.
-	unsafe { tmp_txt.free() }
+	unsafe { tmp_txt[out_len] = 0 }
+	// Transfer the allocated bytes to the returned string.
+	res_txt := unsafe { tmp_txt.vstring_with_len(out_len) }
 	// dprintln("get_unicode_string: ${res_txt}")
 	return res_txt
 }

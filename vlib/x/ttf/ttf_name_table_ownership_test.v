@@ -5,11 +5,53 @@ module ttf
 fn test_read_name_table_ignored_unicode_ownership() {
 	mut tf := TTF_File{
 		buf: [
-			u8(0), 0, 0, 3, 0, 42,
-			0, 3, 0, 1, 0, 0, 0, 0, 0, 2, 0, 0,
-			0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2,
-			0, 3, 0, 1, 0, 0, 0, 1, 0, 2, 0, 3,
-			0, 88, 89, 0, 65,
+			u8(0),
+			0,
+			0,
+			3,
+			0,
+			42,
+			0,
+			3,
+			0,
+			1,
+			0,
+			0,
+			0,
+			0,
+			0,
+			2,
+			0,
+			0,
+			0,
+			1,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			1,
+			0,
+			2,
+			0,
+			3,
+			0,
+			1,
+			0,
+			0,
+			0,
+			1,
+			0,
+			2,
+			0,
+			3,
+			0,
+			88,
+			89,
+			0,
+			65,
 		]
 	}
 	tf.tables['name'] = Offset_Table{}
@@ -35,4 +77,23 @@ fn test_read_name_table_ignored_unicode_ownership() {
 	assert tf.buf[44] == 89
 	assert tf.buf[45] == 0
 	assert tf.buf[46] == 65
+
+	// Preserve the existing byte decoding and cursor behavior for a two-byte
+	// output and odd input length. The result owns a NUL-terminated buffer.
+	tf.pos = 42
+	tf.buf[42] = 0x12
+	tf.buf[43] = 0xff
+	decoded := tf.get_unicode_string(3)
+	defer { unsafe { decoded.free() } }
+	assert decoded.len == 2
+	assert decoded[0] == 0x12
+	assert decoded[1] == 0xff
+	assert unsafe { decoded.str[2] } == 0
+	assert tf.pos == 48
+
+	empty := tf.get_unicode_string(0)
+	defer { unsafe { empty.free() } }
+	assert empty.len == 0
+	assert unsafe { empty.str[0] } == 0
+	assert tf.pos == 48
 }

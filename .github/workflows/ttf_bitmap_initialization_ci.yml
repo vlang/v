@@ -55,15 +55,8 @@ jobs:
           source=vlib/x/ttf/ttf.v
           fixture=vlib/x/ttf/ttf_name_table_ownership_test.v
           trap 'git show HEAD:"$source" > "$source"' EXIT
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("vlib/x/ttf/ttf.v")
-          s = p.read_text()
-          fixed = "\t\t\t6 { tf.postscript_name = name }\n\t\t\telse {\n\t\t\t\t// Unicode names are decoded into owned strings; other names borrow tf.buf.\n\t\t\t\tif platform_id == 0 || platform_id == 3 {\n\t\t\t\t\tunsafe { name.free() }\n\t\t\t\t}\n\t\t\t}"
-          old = "\t\t\t6 { tf.postscript_name = name }\n\t\t\telse {}"
-          assert s.count(fixed) == 1
-          p.write_text(s.replace(fixed, old))
-          PY
+          git fetch --no-tags --depth=1 origin a794282a94d17eaf56846b4aae22390c407bca98
+          git show a794282a94d17eaf56846b4aae22390c407bca98:"$source" > "$source"
           test "$(git hash-object "$source")" = 4cfeb1f06e24e281c9fdbe965a62130a6cd1d63f
           set +e
           ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture" > baseline-name.log 2>&1
