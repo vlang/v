@@ -1792,7 +1792,6 @@ vlib/v/tests/interfaces/interface_edge_cases/interface_many_named_test.v
 vlib/v/tests/interfaces/interface_edge_cases/pass_voidptr_as_interface_reference_test.v
 vlib/v/tests/interfaces/interface_edge_cases/voidptr_casted_as_an_interface_test.v
 vlib/v/tests/interfaces/interface_embedding_call_test.v
-vlib/v/tests/interfaces/interface_embedding_complex_test.v
 vlib/v/tests/interfaces/interface_embedding_deep_nesting_test.v
 vlib/v/tests/interfaces/interface_embedding_method_call_test.v
 vlib/v/tests/interfaces/interface_embedding_recursive_test.v
