@@ -69,6 +69,10 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		if is_prod {
 			// Exercise visibility with an optimizing C compiler at a lower compile cost.
 			args << ['-prod', '-no-prod-options', '-cflags', '-O1']
+			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+				// The debug build already checks visibility with the default GC.
+				args << ['-gc', 'none']
+			}
 		}
 		args << ['-o', lib_out, lib_src]
 		build := cmdexec.run_in_merged_with_env(vexe, args, '', compiler_env)
