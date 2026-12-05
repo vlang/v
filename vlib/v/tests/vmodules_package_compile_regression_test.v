@@ -41,7 +41,6 @@ fn issue_20147_write_project() {
 	test_contents := ['fn test_a() {', '\tassert true', '}'].join_lines()
 	import_config_test_contents := ['import msgpack.config', '', test_contents].join_lines() + '\n'
 	import_decoder_test_contents := ['import decoder', '', test_contents].join_lines() + '\n'
-	import_to_test_contents := ['import msgpack.config', '', test_contents].join_lines() + '\n'
 	os.rmdir_all(issue_20147_workspace()) or {}
 	os.mkdir_all(os.join_path(basepath, 'config')) or { panic(err) }
 	os.mkdir_all(os.join_path(basepath, 'decoder')) or { panic(err) }
@@ -55,7 +54,6 @@ fn issue_20147_write_project() {
 		import_config_test_contents)
 	issue_20147_write_file(os.join_path(basepath, 'import_decoder_test.v'),
 		import_decoder_test_contents)
-	issue_20147_write_file(os.join_path(basepath, 'import_to_test.v'), import_to_test_contents)
 }
 
 fn test_issue_20147_vmodules_package_tests_compile() {
@@ -177,23 +175,9 @@ fn issue_28810_run(api_contents string, app_files map[string]string) os.Result {
 	return issue_20147_run(['run', main_file], '', modules_dir)
 }
 
-fn test_issue_28810_namespaced_module_keeps_one_identity_beside_colliding_submodule() {
-	api_contents :=
-		['module api', '', 'import mod.types', '', 'pub fn take(t types.Thing) int {', '\treturn t.value',
-			'}'].join_lines() +
-			'\n'
-	main_contents :=
-		['module main', '', 'import smilecat.mod.types', 'import smilecat.mod.api', '', 'fn main() {',
-			'\tprintln(api.take(types.Thing{ value: 42 }))', '}'].join_lines() +
-			'\n'
-	res := issue_28810_run(api_contents, {
-		'main.v': main_contents
-	})
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == '42', res.output
-}
-
 fn test_issue_28810_namespaced_submodules_with_same_short_name_stay_distinct() {
+	// Check both the public spelling of mod.types and the type from its colliding
+	// sibling after the public path was parsed first.
 	api_contents :=
 		['module api', '', 'import mod.types', 'import mod.api.types as itypes', '',
 			'pub fn take(t types.Thing) int {', '\treturn t.value', '}', '',
