@@ -1132,6 +1132,7 @@ mut:
 	global_linker_sections        map[string]string
 	global_cinit_names            map[string]bool
 	static_c_initializer          bool
+	static_struct_initializer_id  int                             // node ID + 1; zero outside an aggregate initializer
 	spawn_coroutine               bool                            // the detached go being emitted can use the native scheduler
 	const_init_depth              int                             // >0 while a const initializer is inlined; see ident_is_local_binding
 	shared_type_names             map[string]SharedTypeInfo       // __shared__ wrapper name -> wrapped type metadata
@@ -4271,6 +4272,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.global_linker_sections.clear()
 	g.global_cinit_names.clear()
 	g.static_c_initializer = false
+	g.static_struct_initializer_id = 0
 	g.shared_type_names.clear()
 	g.shared_alias_pointer_shorts.clear()
 	g.shared_alias_pointer_cache.clear()
@@ -25978,7 +25980,7 @@ fn (mut g FlatGen) gen_c_static_initializer(id flat.NodeId, typ types.Type) {
 	g.static_c_initializer = true
 	if fixed := array_fixed_type(unalias_type(typ)) {
 		g.gen_c_static_fixed_array_initializer(id, fixed)
-	} else {
+	} else if !g.gen_c_static_struct_initializer(id, typ) {
 		g.gen_expr_with_expected_type(id, typ)
 	}
 	g.static_c_initializer = old_static_c_initializer

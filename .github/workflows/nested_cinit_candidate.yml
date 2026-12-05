@@ -1,0 +1,104 @@
+name: Nested static initializer candidate
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/nested_cinit_candidate.yml'
+      - 'vlib/v/gen/c/**'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - name: Install Objective-C compiler and verify dependencies
+        run: |
+          sudo apt-get install -y gobjc
+          # Clang may choose a newer GCC toolchain than the distro's default gobjc.
+          # Install the runtime development link for the actual selected toolchain.
+          clang --version
+          gcc --version
+          clang -v -E -x c /dev/null > "$RUNNER_TEMP/clang-toolchain.txt" 2>&1
+          cat "$RUNNER_TEMP/clang-toolchain.txt"
+          gcc_install=$(sed -n 's/^Selected GCC installation: //p' "$RUNNER_TEMP/clang-toolchain.txt")
+          test -n "$gcc_install"
+          gcc_major=${gcc_install##*/}
+          gcc_major=${gcc_major%%.*}
+          case "$gcc_major" in
+            ''|*[!0-9]*) echo "Unexpected GCC installation: $gcc_install"; exit 1 ;;
+          esac
+          sudo apt-get install -y "libobjc-${gcc_major}-dev"
+          objc_lib=$(clang -print-file-name=libobjc.so)
+          printf 'Clang Objective-C runtime: %s\n' "$objc_lib"
+          test -f "$objc_lib"
+          printf 'int main(void) { return 0; }\n' | clang -x objective-c - -lobjc -o "$RUNNER_TEMP/clang-objc-probe"
+          "$RUNNER_TEMP/clang-objc-probe"
+          printf 'int main() { return 0; }\n' | clang++ -x objective-c++ - -lobjc -o "$RUNNER_TEMP/clang-objcpp-probe"
+          "$RUNNER_TEMP/clang-objcpp-probe"
+          printf 'int main(void) { return 0; }\n' | gcc -x objective-c - -lobjc -o "$RUNNER_TEMP/objc-probe"
+          "$RUNNER_TEMP/objc-probe"
+          printf '#include <X11/Xcursor/Xcursor.h>\n' | gcc -x c -fsyntax-only -
+      - name: Build baseline and verify original failure
+        shell: bash
+        run: |
+          git clone --no-checkout https://github.com/vlang/v.git "$RUNNER_TEMP/baseline"
+          cd "$RUNNER_TEMP/baseline"
+          git checkout --detach 2fdaed1562bc8b8f42a49fa223e6e058dcdd0c97
+          make
+          ./v self
+          ./v version
+          gcc --version
+          fixture=vlib/v/checker/tests/globals_run/global_nested_struct_test.vv
+          test "$(git hash-object "$fixture")" = e8017c49a42b11f18f1c6b9b31823d0a5e560057
+          ./v -enable-globals -cc gcc -o "$RUNNER_TEMP/baseline.c" "$fixture"
+          grep -F 'main__Foo baz = (main__Foo){.val = (main__Bar){.number = 5}};' "$RUNNER_TEMP/baseline.c"
+          set +e
+          ./v -enable-globals -cc gcc -show-c-output run "$fixture" > "$RUNNER_TEMP/baseline.log" 2>&1
+          result=$?
+          set -e
+          cat "$RUNNER_TEMP/baseline.log"
+          test "$result" -ne 0
+          grep -F 'initializer element is not constant' "$RUNNER_TEMP/baseline.log"
+      - name: Rebuild candidate and verify formatting
+        shell: bash
+        run: |
+          make
+          ./v self
+          ./v version
+          ./v fmt -w vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/gen/c/global_nested_cinit_test.v vlib/v/compiler_tests/c_global_static_codegen_test.v
+          git diff --exit-code -- vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v vlib/v/gen/c/global_nested_cinit_test.v vlib/v/compiler_tests/c_global_static_codegen_test.v
+      - name: Original and focused generator regression
+        shell: bash
+        run: |
+          fixture=vlib/v/checker/tests/globals_run/global_nested_struct_test.vv
+          test "$(git hash-object "$fixture")" = e8017c49a42b11f18f1c6b9b31823d0a5e560057
+          ./v -enable-globals -cc gcc -o "$RUNNER_TEMP/candidate.c" "$fixture"
+          grep -F 'main__Foo baz = {' "$RUNNER_TEMP/candidate.c"
+          ./v -enable-globals -cc gcc run "$fixture"
+          ./v -enable-globals -cc clang run "$fixture"
+          ./v -silent vlib/v/gen/c/global_nested_cinit_test.v
+          ./v -silent vlib/v/compiler_tests/c_global_static_codegen_test.v
+      - name: Full C backend tests
+        if: always()
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Compiler error fixtures
+        if: always()
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Original Objective-C integration blocker
+        if: always()
+        run: ./v -silent vlib/v/compiler_tests/post_merge_review_fixes_test.v
+      - name: Full compiler tests
+        if: always()
+        run: ./v -silent test vlib/v/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nested-cinit-output
+          path: |
+            ${{ runner.temp }}/baseline.c
+            ${{ runner.temp }}/baseline.log
+            ${{ runner.temp }}/candidate.c
