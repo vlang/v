@@ -1,0 +1,145 @@
+name: TTF bitmap initialization regression
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/x/ttf/**'
+      - '.github/workflows/ttf_bitmap_initialization_ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bitmap:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Verify formatting
+        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_bitmap_render_test.v
+      - name: Test initialized bitmap with nonzero malloc fill
+        env:
+          MALLOC_PERTURB_: '65'
+        run: ./v -cc clang -gc none -silent vlib/x/ttf/ttf_bitmap_render_test.v
+      - name: Test original renderer and font suite
+        run: ./v -cc gcc -silent test vlib/x/ttf/
+      - name: Test original renderer with AddressSanitizer and no GC
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        run: |
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer \
+            -cflags -fsanitize=address -silent vlib/x/ttf/ttf_bitmap_render_test.v
+
+  name-ownership:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Verify focused test formatting
+        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v vlib/x/ttf/ttf_simple_glyph_ownership_test.v vlib/x/ttf/text_block.v vlib/x/ttf/ttf_text_block_ownership_test.v
+      - name: Require original ignored-name leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_name_table_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin a794282a94d17eaf56846b4aae22390c407bca98
+          git show a794282a94d17eaf56846b4aae22390c407bca98:"$source" > "$source"
+          test "$(git hash-object "$source")" = 4cfeb1f06e24e281c9fdbe965a62130a6cd1d63f
+          set +e
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture" > baseline-name.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-name.log
+          test "$rc" -ne 0
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-name.log
+          grep -q 'TTF_File__get_unicode_string' baseline-name.log
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture"
+
+      - name: Require replaced Unicode name leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_replaced_name_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin c2de891d86255bab313f8a5fe81f5a931d522579
+          git show c2de891d86255bab313f8a5fe81f5a931d522579:"$source" > "$source"
+          test "$(git hash-object "$source")" = e0ae7fa7f5020df77917cae9ef43bee53d65bd49
+          set +e
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture" > baseline-replaced.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-replaced.log
+          test "$rc" -ne 0
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-replaced.log
+          grep -q 'TTF_File__get_unicode_string' baseline-replaced.log
+          grep -q '12 byte(s) leaked in 4 allocation(s)' baseline-replaced.log
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture"
+
+      - name: Require temporary glyph flags leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_simple_glyph_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin a00600ffd5d9f9301a4399fd0f76ddf366eb4b7f
+          git show a00600ffd5d9f9301a4399fd0f76ddf366eb4b7f:"$source" > "$source"
+          test "$(git hash-object "$source")" = c49a9a38c569517b2c35a973b2a7065e0a588997
+          set +e
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-glyph.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-glyph.log
+          test "$rc" -ne 0
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-glyph.log
+          grep -q 'TTF_File__read_simple_glyph' baseline-glyph.log
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+
+      - name: Require temporary text layout leaks then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/text_block.v
+          fixture=vlib/x/ttf/ttf_text_block_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin 56d58d6f4a2370ef6df2a6933251e285c41e107d
+          git show 56d58d6f4a2370ef6df2a6933251e285c41e107d:"$source" > "$source"
+          test "$(git hash-object "$source")" = 0a6b0bb2f354748c3b0e6da6636bce147707c604
+          set +e
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-text.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-text.log
+          test "$rc" -ne 0
+          grep -q '1 passed, 1 total' baseline-text.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-text.log
+          grep -q 'BitMap__draw_text_block' baseline-text.log
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"

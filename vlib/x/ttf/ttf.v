@@ -15,7 +15,6 @@ module ttf
 * - check for unicode > 0xFFFF if supported
 * - evaluate use a buffer for the points in the glyph
 **********************************************************************/
-import strings
 
 /******************************************************************************
 *
@@ -374,7 +373,11 @@ fn (mut tf TTF_File) read_simple_glyph(mut in_glyph Glyph) {
 	num_points++
 
 	mut i := 0
-	mut flags := []u8{}
+	mut flags := []u8{cap: num_points}
+	defer {
+		// The flags are scratch data; the glyph owns only the decoded points.
+		unsafe { flags.free() }
+	}
 	for i < num_points {
 		flag := tf.get_u8()
 		flags << flag
@@ -605,7 +608,9 @@ fn (mut tf TTF_File) get_string(length int) string {
 }
 
 fn (mut tf TTF_File) get_unicode_string(length int) string {
-	mut tmp_txt := strings.new_builder(length)
+	// Each input pair produces at most two output bytes, plus the NUL terminator.
+	mut tmp_txt := unsafe { malloc_noscan(length + 1) }
+	mut out_len := 0
 	mut real_len := 0
 
 	for _ in 0 .. (length >> 1) {
@@ -613,15 +618,21 @@ fn (mut tf TTF_File) get_unicode_string(length int) string {
 		c_len := int(((u32(0xe5000000) >> ((c >> 3) & 0x1e)) & 3) + 1)
 		real_len += c_len
 		if c_len == 1 {
-			tmp_txt.write_u8(u8(c & 0xff))
+			unsafe { tmp_txt[out_len] = u8(c & 0xff) }
+			out_len++
 		} else {
-			tmp_txt.write_u8(u8((c >> 8) & 0xff))
-			tmp_txt.write_u8(u8(c & 0xff))
+			unsafe {
+				tmp_txt[out_len] = u8((c >> 8) & 0xff)
+				tmp_txt[out_len + 1] = u8(c & 0xff)
+			}
+			out_len += 2
 		}
 		// dprintln("c: ${c:c}|${ u8(c &0xff) :c} c_len: ${c_len} str_len: ${real_len} in_len: ${length}")
 	}
 	tf.pos += u32(real_len)
-	res_txt := tmp_txt.str()
+	unsafe { tmp_txt[out_len] = 0 }
+	// Transfer the allocated bytes to the returned string.
+	res_txt := unsafe { tmp_txt.vstring_with_len(out_len) }
 	// dprintln("get_unicode_string: ${res_txt}")
 	return res_txt
 }
@@ -738,6 +749,8 @@ fn (mut tf TTF_File) read_name_table() {
 	assert format == 0
 	count := tf.get_u16()
 	string_offset := tf.get_u16()
+	// Track only names allocated by this read, not caller-owned field values.
+	mut owned_names := [7]bool{}
 
 	for _ in 0 .. count {
 		platform_id := tf.get_u16()
@@ -753,7 +766,8 @@ fn (mut tf TTF_File) read_name_table() {
 		tf.pos = u32(table_offset) + u32(string_offset) + u32(offset)
 
 		mut name := ''
-		if platform_id == 0 || platform_id == 3 {
+		unicode_name := platform_id == 0 || platform_id == 3
+		if unicode_name {
 			name = tf.get_unicode_string(length)
 		} else {
 			name = tf.get_string(length)
@@ -762,11 +776,40 @@ fn (mut tf TTF_File) read_name_table() {
 		tf.pos = old_pos
 
 		match name_id {
-			1 { tf.font_family = name }
-			2 { tf.font_sub_family = name }
-			4 { tf.full_name = name }
-			6 { tf.postscript_name = name }
-			else {}
+			1 {
+				if owned_names[1] {
+					unsafe { tf.font_family.free() }
+				}
+				tf.font_family = name
+				owned_names[1] = unicode_name
+			}
+			2 {
+				if owned_names[2] {
+					unsafe { tf.font_sub_family.free() }
+				}
+				tf.font_sub_family = name
+				owned_names[2] = unicode_name
+			}
+			4 {
+				if owned_names[4] {
+					unsafe { tf.full_name.free() }
+				}
+				tf.full_name = name
+				owned_names[4] = unicode_name
+			}
+			6 {
+				if owned_names[6] {
+					unsafe { tf.postscript_name.free() }
+				}
+				tf.postscript_name = name
+				owned_names[6] = unicode_name
+			}
+			else {
+				// Unicode names are decoded into owned strings; other names borrow tf.buf.
+				if unicode_name {
+					unsafe { name.free() }
+				}
+			}
 		}
 	}
 }
