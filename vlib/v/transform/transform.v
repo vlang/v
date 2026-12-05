@@ -609,6 +609,7 @@ mut:
 	generic_specialization_args_log    []SpecializationArgsKey
 	generic_specialization_args_parent &SpecializationArgsBindings = unsafe { nil }
 	generic_fn_specs_in_progress       GenericFnSpecBoolMap
+	specialization_profile             &SpecializationProfile = unsafe { nil }
 	library_bodies                     LibraryBodies // which library instances a check clones without their bodies
 	generic_fn_spec_nodes              GenericFnSpecNodeMap
 	monomorph_cache_specs              GenericFnSpecCacheSpecMap
@@ -2785,6 +2786,17 @@ fn (t &Transformer) only_collects_diagnostics() bool {
 pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, parallel bool, stage_scope voidptr, cached_specs []MonomorphCacheSpec, after_transform bool) (map[string]bool, []string, []MonomorphCacheSpec) {
 	debug_started := time.ticks()
 	mut t := new_transformer(mut a, tc, used_fns)
+	if !isnil(tc) && tc.verbose {
+		t.specialization_profile = &SpecializationProfile{
+			phase: if tc.specialization_diagnostic_child {
+				'diagnostic child'
+			} else if tc.check_concrete_generic_bodies || tc.checker_fixture_mode {
+				'check'
+			} else {
+				'build'
+			}
+		}
+	}
 	// This transformer scans its declarations many times; keep the appended ones.
 	t.appended_decls_kept = true
 	// Checker fixtures fully re-check every specialized body
@@ -2894,6 +2906,7 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	}
 	t.report_alloc_warnings()
 	t.report_unevaluated_comptime_ifs()
+	t.specialization_profile.report()
 	return t.used_fns, t.monomorph_errors, final_specs
 }
 
@@ -7750,7 +7763,9 @@ fn (mut t Transformer) transform_late_candidate(ci int, mut candidates []LateFnC
 	t.cur_module = candidates[ci].module
 	log_start := t.used_fns_log.len
 	node_count_before := t.a.nodes.len
+	started := t.specialization_profile.start()
 	t.transform_fn_body(idx)
+	t.specialization_profile.record(.late_body_lowering, started)
 	if idx < t.lowered_fn_bodies.len {
 		t.lowered_fn_bodies[idx] = true
 	}
@@ -32062,6 +32077,23 @@ fn (t &Transformer) resolve_nonident_expr_type(id flat.NodeId) u32 {
 				if node.op == .plus && t.is_pointer_like_type_name(rhs_type_source_id)
 					&& t.is_integer_type_name(lhs_type_source_id) {
 					return rhs_type_source_id
+				}
+				if node.op in [.plus, .minus, .mul, .div] {
+					// Generic specializations can retain aliases in their operand types.
+					// Resolve the full chain before deciding whether arithmetic is floating point,
+					// and run ahead of the C-selector fallback so typed C integers promote too.
+					left_numeric := t.normalize_type_alias_chain(lhs_type_source_id)
+					right_numeric := t.normalize_type_alias_chain(rhs_type_source_id)
+					if left_numeric in [flat.source_type_f32, flat.source_type_f64]
+						&& t.is_integer_type_name(right_numeric)
+						&& right_numeric !in [transform_source_type_i128, transform_source_type_u128] {
+						return left_numeric
+					}
+					if right_numeric in [flat.source_type_f32, flat.source_type_f64]
+						&& t.is_integer_type_name(left_numeric)
+						&& left_numeric !in [transform_source_type_i128, transform_source_type_u128] {
+						return right_numeric
+					}
 				}
 				if node.op in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor] {
 					if t.expr_is_c_selector(lhs_id) || t.expr_is_c_selector(rhs_id) {

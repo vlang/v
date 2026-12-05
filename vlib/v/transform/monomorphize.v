@@ -252,6 +252,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
 	for changed {
 		debug_round++
 		debug_round_started := time.ticks()
+		instances_before := t.specialization_profile.instances()
 		changed = false
 		t.ensure_node_module_map()
 		t.monomorph_profile('mono round ${debug_round} modules: ${time.ticks() - debug_round_started} ms')
@@ -528,13 +529,15 @@ fn (mut t Transformer) monomorphize_pass() []string {
 			changed = true
 		}
 		t.monomorph_profile('mono round ${debug_round} methods: ${time.ticks() - method_started} ms')
+		queued := t.pending_generic_fn_specs.len
+		drain_started := t.specialization_profile.start()
 		if t.drain_pending_generic_fn_specs(struct_decls, sum_decls, mut emitted, mut generated) {
 			changed = true
 		}
+		t.specialization_profile.report_round(queued, instances_before, drain_started)
 		// Every specialization scans its own appended range while it is transformed,
 		// including on parallel workers; do not rescan those nodes next round.
 		interface_box_scan_start = t.a.nodes.len
-		t.monomorph_profile('mono round ${debug_round} drain: ${time.ticks() - debug_round_started} ms')
 	}
 	t.monomorph_profile('mono driver rounds: ${time.ticks() - debug_started} ms')
 	t.collect_generic_refresh_call_parents(generic_refresh_scan_start, t.a.nodes.len, mut generic_refresh_call_parents,
@@ -5037,11 +5040,13 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 			t.tc.library_headers++
 		}
 	}
+	clone_started := t.specialization_profile.start()
 	clone_id := if header_only {
 		t.clone_generic_fn_header(decl.node, concrete_args_source_ids)
 	} else {
 		t.clone_generic_fn_node(decl.node, concrete_args_source_ids)
 	}
+	t.specialization_profile.record(.instance_clone, clone_started)
 	t.set_cur_fn_ret_type(old_clone_ret_type_source_id)
 	t.cloning_generic_fn_depth--
 	// Declaration attributes are indexed by the parsed declaration node. A
@@ -5089,17 +5094,23 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	check_fixture_semantics := !isnil(t.tc) && t.tc.checker_fixture_mode && instance_satisfies
 	if check_fixture_semantics {
 		concrete_error_count = t.tc.errors.len
+		started := t.specialization_profile.start()
 		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
+		t.specialization_profile.record(.body_recheck, started)
 	} else if !isnil(t.tc) && t.tc.check_concrete_generic_bodies && instance_satisfies
 		&& (decl.file in t.tc.diagnostic_files || program_library_instance) {
+		started := t.specialization_profile.start()
 		t.tc.check_concrete_instance_members(int(clone_id), decl.file, decl.module, concrete_args_source_ids)
+		t.specialization_profile.record(.body_recheck, started)
 	}
 	// A check only looks at the program's own instances. A library clone stays as
 	// it was cloned, so the calls in its body start no specializations to lower.
 	check_skips_body := !isnil(t.tc) && t.tc.check_concrete_generic_bodies
 		&& decl.file !in t.tc.diagnostic_files
 	if !check_skips_body {
+		started := t.specialization_profile.start()
 		t.transform_specialized_fn_body(clone_id, specialization_nodes_start, decl.module, decl.file, generic_params, concrete_args_source_ids, decl.node.value, validate_return)
+		t.specialization_profile.record(.specialized_body_lowering, started)
 	}
 	was_boxed_types_frozen := t.interface_boxed_types_frozen
 	t.interface_boxed_types_frozen = false
@@ -5107,7 +5118,9 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	t.interface_boxed_types_frozen = was_boxed_types_frozen
 	t.mut_param_values = old_clone_mut_param_values.clone()
 	if check_fixture_semantics && t.tc.errors.len == concrete_error_count {
+		started := t.specialization_profile.start()
 		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
+		t.specialization_profile.record(.body_recheck, started)
 	}
 	t.ensure_node_context_map_capacity()
 	t.mark_node_context(clone_id, decl.module, decl.file)
@@ -5909,10 +5922,13 @@ fn (t &Transformer) generic_fn_return_type_text(decl GenericFnDecl) u32 {
 }
 
 fn (mut t Transformer) specialized_signature_type_text(decl GenericFnDecl, typ_id u32, args_ids []u32, params []string) u32 {
+	substitution_started := t.specialization_profile.start()
 	if direct_source_id := t.specialized_direct_generic_type_text(typ_id, args_ids, params) {
+		t.specialization_profile.record(.type_substitution, substitution_started)
 		return t.lock_colliding_main_generic_type_text(direct_source_id, decl.module)
 	}
 	substituted := substitute_generic_type_text_with_params(typ_id, args_ids, params)
+	t.specialization_profile.record(.type_substitution, substitution_started)
 	// The scalar `direct` branch above pins a colliding main type to `main.` before it can be
 	// rebased into the decl module. A composite (`fn (T)`, `[]T`, `map[string]T`) hides that
 	// type from the direct check, so lock it here too: otherwise the decl-module qualify below
@@ -5963,7 +5979,9 @@ fn (mut t Transformer) specialized_signature_type_text(decl GenericFnDecl, typ_i
 	t.cur_file = decl.file
 	t.tc.cur_module = decl.module
 	t.tc.cur_file = decl.file
+	resolution_started := t.specialization_profile.start()
 	parsed := t.tc.parse_resolution_type(qualified_source_id)
+	t.specialization_profile.record(.type_resolution, resolution_started)
 	t.cur_module = old_module
 	t.cur_file = old_file
 	t.tc.cur_module = old_tc_module
@@ -6965,7 +6983,7 @@ fn (mut t Transformer) infer_generic_call_args_from_params(decl GenericFnDecl, c
 		}
 		arg_type := generic_arg_type_for_param(inference_param_type, inferred_arg_type)
 		if arg_type != 0 {
-			infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+			t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
 			t.infer_generic_sum_variant_args(child.typ, arg_type, mut inferred)
 			if is_recv_param {
 				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
@@ -7035,7 +7053,7 @@ fn (mut t Transformer) infer_generic_variadic_call_arg(param_type_id u32, elem_p
 	inferred_arg_type := t.generic_call_arg_type_for_inference(value_id)
 	arg_type := generic_arg_type_for_param(inference_param_type, inferred_arg_type)
 	if arg_type != 0 {
-		infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+		t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
 	}
 	if inference_param_type == param_type_id {
 		return
@@ -7114,7 +7132,7 @@ fn (mut t Transformer) infer_generic_field_init_type_arg(param_type_id u32, fiel
 	value_id := t.a.child(&field, 0)
 	value_type_source_id := t.generic_call_arg_type_for_inference(value_id)
 	if value_type_source_id != 0 {
-		infer_generic_type_args(field_type, value_type_source_id, mut inferred)
+		t.infer_generic_type_args(field_type, value_type_source_id, mut inferred)
 	}
 }
 
@@ -7373,7 +7391,7 @@ fn (mut t Transformer) specialize_generic_fn_value_arg(arg_id flat.NodeId, expec
 			flat.source_type_composition(.void_function_type_spaced, signature_params)
 		}
 		mut inferred := map[string]u32{}
-		infer_generic_type_args(signature_source_id, expected_source_id, mut inferred)
+		t.infer_generic_type_args(signature_source_id, expected_source_id, mut inferred)
 		mut concrete_args := []u32{cap: params.len}
 		for param in params {
 			value_source_id := inferred[param] or { continue }
@@ -7764,6 +7782,8 @@ fn (mut t Transformer) unregister_generic_fn_signature(decl GenericFnDecl) {
 }
 
 fn (mut t Transformer) cached_generic_call_specialization(id flat.NodeId, node flat.Node, module_name string, decls map[string]GenericFnDecl) ?(string, []u32) {
+	started := t.specialization_profile.start()
+	defer { t.specialization_profile.record(.call_resolution, started) }
 	idx := int(id)
 	// Generated calls without source context cannot safely be re-inferred in the
 	// declaration module: a bare caller type in an encoded specialization can bind
@@ -8258,7 +8278,7 @@ fn (mut t Transformer) infer_generic_call_args_from_raw_node_types(decl GenericF
 		}
 		raw_type := generic_arg_type_for_param(inference_param_type, raw_arg_type)
 		if raw_type != 0 {
-			infer_generic_type_args(inference_param_type, raw_type, mut inferred)
+			t.infer_generic_type_args(inference_param_type, raw_type, mut inferred)
 		}
 		param_idx++
 	}
@@ -9606,7 +9626,7 @@ fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id fl
 		}
 		arg_type := generic_arg_type_for_param(inference_param_type, inferred_arg_type)
 		if arg_type != 0 && !defer_numeric_literal {
-			infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+			t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
 			arg_type_id := arg_type
 			// A type passed for a generic interface, a `UserShelf` for `Shelf[T]`:
 			// its methods bind what the members of the interface name.
@@ -9662,7 +9682,7 @@ fn (mut t Transformer) infer_missing_generic_receiver_args_from_return(decl Gene
 		return
 	}
 	mut ret_inferred := map[string]u32{}
-	infer_generic_type_args(decl.node.typ, ret_id, mut ret_inferred)
+	t.infer_generic_type_args(decl.node.typ, ret_id, mut ret_inferred)
 	for name in receiver_params {
 		if name in inferred {
 			continue
@@ -9680,7 +9700,7 @@ fn (mut t Transformer) infer_generic_return_type_args(decl GenericFnDecl, ret_id
 		return
 	}
 	mut ret_inferred := map[string]u32{}
-	infer_generic_type_args(decl.node.typ, ret_id, mut ret_inferred)
+	t.infer_generic_type_args(decl.node.typ, ret_id, mut ret_inferred)
 	for name, arg_source_id in ret_inferred {
 		if name in inferred || name in skip {
 			continue
@@ -9770,7 +9790,7 @@ fn (mut t Transformer) infer_generic_struct_init_args(param_type_id u32, arg_id 
 		value_id := t.a.child(field, 0)
 		value_type_source_id_2 := t.generic_call_arg_type_for_inference(value_id)
 		if value_type_source_id_2 != 0 {
-			infer_generic_type_args(field_type, value_type_source_id_2, mut inferred)
+			t.infer_generic_type_args(field_type, value_type_source_id_2, mut inferred)
 		}
 	}
 }
@@ -9840,7 +9860,7 @@ fn (mut t Transformer) infer_generic_short_struct_init_args(param_type_id u32, a
 		value_id := t.a.child(field, 0)
 		value_type_source_id_3 := t.generic_call_arg_type_for_inference(value_id)
 		if value_type_source_id_3 != 0 {
-			infer_generic_type_args(field_type, value_type_source_id_3, mut inferred)
+			t.infer_generic_type_args(field_type, value_type_source_id_3, mut inferred)
 		}
 	}
 }
@@ -9881,7 +9901,7 @@ fn (mut t Transformer) infer_generic_sum_variant_args(param_type_id u32, arg_typ
 			continue
 		}
 		before_len := inferred.len
-		infer_generic_type_args(variant, arg, mut inferred)
+		t.infer_generic_type_args(variant, arg, mut inferred)
 		if inferred.len == before_len {
 			t.infer_generic_receiver_suffix_args(variant, arg, mut inferred)
 		}
@@ -9900,7 +9920,7 @@ fn (mut t Transformer) infer_generic_sum_variant_args(param_type_id u32, arg_typ
 			continue
 		}
 		before_len := inferred.len
-		infer_generic_type_args(variant, arg, mut inferred)
+		t.infer_generic_type_args(variant, arg, mut inferred)
 		if inferred.len == before_len {
 			t.infer_generic_receiver_suffix_args(variant, arg, mut inferred)
 		}
@@ -11120,7 +11140,7 @@ fn (mut t Transformer) generic_receiver_needs_decl_type_fallback(param_type_id u
 	mut inferred := map[string]u32{}
 	probe_arg_type := generic_arg_type_for_param(param_type_id, arg_type_id)
 	if probe_arg_type != 0 {
-		infer_generic_type_args(param_type_id, probe_arg_type, mut inferred)
+		t.infer_generic_type_args(param_type_id, probe_arg_type, mut inferred)
 		t.infer_generic_receiver_suffix_args(param_type_id, probe_arg_type, mut inferred)
 		t.infer_generic_embedded_receiver_args(param_type_id, probe_arg_type, mut inferred)
 	}
@@ -11539,7 +11559,7 @@ fn (t &Transformer) infer_generic_embedded_receiver_args(param_type_id u32, arg_
 		if !field_syntax.generic_app_valid() { continue }
 		field_base := field_syntax.generic_app_base()
 		if field_base == base || flat.source_type_syntax(field_base).unqualified() == flat.source_type_syntax(base).unqualified() {
-			infer_generic_type_args(param, field_type, mut inferred)
+			t.infer_generic_type_args(param, field_type, mut inferred)
 			return
 		}
 	}
@@ -11561,7 +11581,7 @@ fn (t &Transformer) generic_call_receiver_id(node flat.Node) ?flat.NodeId {
 	return t.a.child(&callee, 0)
 }
 
-fn infer_generic_type_args(param_type_id u32, arg_type_id u32, mut inferred map[string]u32) {
+fn (t &Transformer) infer_generic_type_args(param_type_id u32, arg_type_id u32, mut inferred map[string]u32) {
 	param := flat.source_type_syntax(param_type_id).trimmed()
 	arg := flat.source_type_syntax(arg_type_id).trimmed()
 	if param == 0 || arg == 0 || arg in [flat.source_type_unknown, flat.source_type_generic] {
@@ -11574,79 +11594,84 @@ fn infer_generic_type_args(param_type_id u32, arg_type_id u32, mut inferred map[
 	if p_shape.has(.variadic) {
 		// Variadic parameters denote packed arrays at this point.
 		if a_shape.has(.array_type) {
-			infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
+			t.infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
 		}
 		return
 	}
 	if flat.source_type_query(param).has(.generic_fn_name) {
 		// Keep an open generic argument open; T -> T is not inference.
+		// A concrete type that merely shares the placeholder's name (e.g. a
+		// main-module struct named `T` for a type parameter `T`) is not the
+		// same generic placeholder, so it must still be inferred.
 		key := flat.source_type_name(param)
-		if key !in inferred && arg != param { inferred[key] = arg }
+		same_placeholder := !t.is_known_concrete_type_name(flat.source_type_name(arg))
+			&& flat.source_type_query(arg).has(.generic_fn_name) && arg == param
+		if key !in inferred && !same_placeholder { inferred[key] = arg }
 		return
 	}
 	if p_shape.has(.pointer) {
 		inner := if a_shape.has(.pointer) { a.raw_base() } else { arg }
-		infer_generic_type_args(p.raw_base(), inner, mut inferred)
+		t.infer_generic_type_args(p.raw_base(), inner, mut inferred)
 		return
 	}
 	if p_shape.has(.mutable_type) {
-		infer_generic_type_args(p.raw_base(), a.pointer_raw_base(), mut inferred)
+		t.infer_generic_type_args(p.raw_base(), a.pointer_raw_base(), mut inferred)
 		return
 	}
 	if p_shape.has(.thread_type) {
 		if a_shape.has(.thread_type) {
-			infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
+			t.infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
 		}
 		return
 	}
 	if p_shape.has(.array_type) && a_shape.has(.array_type) {
-		infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
+		t.infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
 		return
 	}
 	if p_shape.has(.channel_type) {
 		if a_shape.has(.channel_type) {
-			infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
+			t.infer_generic_type_args(p.raw_base(), a.raw_base(), mut inferred)
 		}
 		return
 	}
 	if p_shape.has(.leading_bracket) && a_shape.has(.leading_bracket) {
 		if p.bracket_closed() && a.bracket_closed() {
-			infer_generic_type_args(p.bracket_base(), a.bracket_base(), mut inferred)
+			t.infer_generic_type_args(p.bracket_base(), a.bracket_base(), mut inferred)
 		}
 		return
 	}
 	if p_shape.has(.leading_bracket) && a.closing_bracket() && a_shape.has(.bracketed) {
 		if fixed_array_length_id(param) == fixed_array_length_id(arg) {
-			infer_generic_type_args(fixed_array_elem_type(param), fixed_array_elem_type(arg), mut inferred)
+			t.infer_generic_type_args(fixed_array_elem_type(param), fixed_array_elem_type(arg), mut inferred)
 		}
 		return
 	}
 	if p_shape.has(.option_type) {
 		inner := if a_shape.has(.option_type) { a.raw_base() } else { arg }
-		infer_generic_type_args(p.raw_base(), inner, mut inferred)
+		t.infer_generic_type_args(p.raw_base(), inner, mut inferred)
 		return
 	}
 	if p_shape.has(.result_type) {
 		inner := if a_shape.has(.result_type) { a.raw_base() } else { arg }
-		infer_generic_type_args(p.raw_base(), inner, mut inferred)
+		t.infer_generic_type_args(p.raw_base(), inner, mut inferred)
 		return
 	}
 	if p.tuple_like() && a.tuple_like() && p.contains_comma() && a.contains_comma() {
 		if p.tuple_components().len == a.tuple_components().len {
 			for i, part in p.tuple_components() {
-				infer_generic_type_args(part, a.tuple_components()[i], mut inferred)
+				t.infer_generic_type_args(part, a.tuple_components()[i], mut inferred)
 			}
 		}
 		return
 	}
 	if p.function_prefix() && a.function_prefix() {
-		infer_generic_fn_type_args(param, arg, mut inferred)
+		t.infer_generic_fn_type_args(param, arg, mut inferred)
 		return
 	}
 	if p_shape.has(.map_type) && a_shape.has(.map_type) {
 		if p.bracket_closed() && a.bracket_closed() {
-			infer_generic_type_args(p.bracket_raw_inner(), a.bracket_raw_inner(), mut inferred)
-			infer_generic_type_args(p.bracket_base(), a.bracket_base(), mut inferred)
+			t.infer_generic_type_args(p.bracket_raw_inner(), a.bracket_raw_inner(), mut inferred)
+			t.infer_generic_type_args(p.bracket_base(), a.bracket_base(), mut inferred)
 		}
 		return
 	}
@@ -11654,27 +11679,27 @@ fn infer_generic_type_args(param_type_id u32, arg_type_id u32, mut inferred map[
 		&& flat.source_type_syntax(p.generic_app_base()).unqualified() == flat.source_type_syntax(a.generic_app_base()).unqualified() {
 		for i, p_arg in p.generic_app_args() {
 			if i < a.generic_app_args().len {
-				infer_generic_type_args(p_arg, a.generic_app_args()[i], mut inferred)
+				t.infer_generic_type_args(p_arg, a.generic_app_args()[i], mut inferred)
 			}
 		}
 	}
 }
 
-fn infer_generic_type_args_bytes(param_type string, arg_type string, mut inferred map[string]u32) {
-	infer_generic_type_args(flat.source_type_id(param_type), flat.source_type_id(arg_type), mut inferred)
+fn (t &Transformer) infer_generic_type_args_bytes(param_type string, arg_type string, mut inferred map[string]u32) {
+	t.infer_generic_type_args(flat.source_type_id(param_type), flat.source_type_id(arg_type), mut inferred)
 }
 
-fn infer_generic_fn_type_args(param_id u32, arg_id u32, mut inferred map[string]u32) {
+fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inferred map[string]u32) {
 	p := flat.source_type_syntax(param_id)
 	a := flat.source_type_syntax(arg_id)
 	if !p.function_closed() || !a.function_closed() { return }
 	for i, p_param in p.function_params() {
 		if i >= a.function_params().len { break }
-		infer_generic_type_args(flat.source_type_syntax(p_param).generic_parameter_payload(),
+		t.infer_generic_type_args(flat.source_type_syntax(p_param).generic_parameter_payload(),
 			flat.source_type_syntax(a.function_params()[i]).generic_parameter_payload(), mut inferred)
 	}
 	if p.function_result() != 0 && a.function_result() != 0 {
-		infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
+		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
 	}
 }
 
@@ -12025,7 +12050,7 @@ fn (mut t Transformer) generic_clone_call_type_args(node flat.Node, decl Generic
 				param_type, value_id := t.generic_variadic_arg_for_inference(param.typ, elem_param_type, arg_id)
 				arg_type := t.generic_clone_argument_type(value_id, args_ids)
 				if decl_type_is_usable(arg_type) && !t.generic_arg_is_unresolved(arg_type) {
-					infer_generic_type_args(param_type, generic_arg_type_for_param(param_type, arg_type), mut inferred)
+					t.infer_generic_type_args(param_type, generic_arg_type_for_param(param_type, arg_type), mut inferred)
 				}
 			}
 			param_idx++
@@ -12042,7 +12067,7 @@ fn (mut t Transformer) generic_clone_call_type_args(node flat.Node, decl Generic
 				&& flat.source_type_shape(arg_type).has(.pointer) {
 				arg_type = t.trim_pointer_type(arg_type)
 			}
-			infer_generic_type_args(param_type, generic_arg_type_for_param(param_type, arg_type), mut inferred)
+			t.infer_generic_type_args(param_type, generic_arg_type_for_param(param_type, arg_type), mut inferred)
 		}
 		param_idx++
 	}
@@ -13573,7 +13598,7 @@ fn (mut t Transformer) receiver_fixed_type_args(decl GenericFnDecl, receiver_typ
 		}
 		param_type := generic_inference_param_type(receiver_param)
 		arg_type := generic_arg_type_for_param(param_type, receiver_type_id)
-		infer_generic_type_args(param_type, arg_type, mut fixed)
+		t.infer_generic_type_args(param_type, arg_type, mut fixed)
 		t.infer_generic_embedded_receiver_args(receiver_param.typ, arg_type, mut fixed)
 		break
 	}
@@ -13696,7 +13721,7 @@ fn (mut t Transformer) retarget_cloned_generic_call(node flat.Node, mut children
 			}
 			arg_type := generic_arg_type_for_param(inference_param_type, raw_arg_type)
 			if arg_type != 0 {
-				infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+				t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
 			}
 			param_idx++
 		}
@@ -14038,7 +14063,7 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id flat.NodeI
 			}
 			arg_type = generic_arg_type_for_param(inference_param_type, arg_type)
 			if arg_type != 0 {
-				infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+				t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
 			}
 			param_idx++
 		}
@@ -15144,7 +15169,11 @@ fn generic_fn_type_param_head_is_name(head string, tail string) bool {
 // active generic parameter names (so non-canonical params resolve by name). Falls
 // back to positional substitution when no params are active.
 fn (t &Transformer) subst_type(typ_id u32, args_ids []u32) u32 {
-	return substitute_generic_type_text_with_params(typ_id, args_ids, t.active_generic_params)
+	mut profile := unsafe { t.specialization_profile } // Mutable counters belong to this worker.
+	started := profile.start()
+	result := substitute_generic_type_text_with_params(typ_id, args_ids, t.active_generic_params)
+	profile.record(.type_substitution, started)
+	return result
 }
 
 // subst_node_source_value substitutes type syntax while retaining its interned spelling.
@@ -15349,6 +15378,14 @@ fn (t &Transformer) qualify_generic_alias_cast_type_text_bytes(typ string) strin
 }
 
 fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
+	mut profile := unsafe { t.specialization_profile } // Mutable counters belong to this worker.
+	started := profile.start()
+	result := t.resolve_substituted_type_text_inner(typ_id)
+	profile.record(.type_resolution, started)
+	return result
+}
+
+fn (t &Transformer) resolve_substituted_type_text_inner(typ_id u32) u32 {
 	clean := transform_trimmed_type_id(typ_id)
 	if clean == 0 || isnil(t.tc) { return typ_id }
 	shape := flat.source_type_shape(clean)
@@ -15359,7 +15396,7 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 		} else {
 			flat.SourceTypeComposition.atomic_type
 		}
-		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text(syntax.raw_base()))
+		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text_inner(syntax.raw_base()))
 	}
 	if flat.source_type_query(clean).has(.main_prefix) && !t.ident_is_import_alias('main') {
 		bare := syntax.main_base()
@@ -15369,19 +15406,19 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 	}
 	if t.substituted_type_belongs_to_main_generic(clean) { return clean }
 	if kind := generic_type_wrapper_composition(shape) {
-		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text(syntax.raw_base()))
+		return flat.source_type_composition_one(kind, t.resolve_substituted_type_text_inner(syntax.raw_base()))
 	}
 	// Resolve component types independently to preserve caller-module provenance.
 	if shape.has(.map_type) && syntax.bracket_closed() && syntax.bracket_suffix() != 0 {
-		return flat.source_type_composition_two(.map, t.resolve_substituted_type_text(syntax.bracket_raw_inner()), t.resolve_substituted_type_text(syntax.bracket_suffix()))
+		return flat.source_type_composition_two(.map, t.resolve_substituted_type_text_inner(syntax.bracket_raw_inner()), t.resolve_substituted_type_text_inner(syntax.bracket_suffix()))
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() && syntax.bracket_raw_inner() != 0 && syntax.bracket_suffix() != 0 {
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.resolve_substituted_type_text(syntax.bracket_suffix()))
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.resolve_substituted_type_text_inner(syntax.bracket_suffix()))
 	}
 	if (shape.has(.function_compact) || shape.has(.function_spaced)) && syntax.function_closed() {
 		mut parts := []u32{cap: syntax.function_params().len + 1}
-		for param in syntax.function_params() { parts << t.resolve_substituted_type_text(param) }
-		ret := t.resolve_substituted_type_text(syntax.function_result())
+		for param in syntax.function_params() { parts << t.resolve_substituted_type_text_inner(param) }
+		ret := t.resolve_substituted_type_text_inner(syntax.function_result())
 		if ret != 0 {
 			parts << ret
 			return flat.source_type_composition(.function_type_spaced, parts)
@@ -15398,7 +15435,7 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 		if qualified_base in t.tc.struct_generic_params || qualified_base in t.tc.sum_generic_params {
 			mut parts := []u32{cap: args.len + 1}
 			parts << qualified_base
-			for arg in args { parts << t.resolve_substituted_type_text(arg) }
+			for arg in args { parts << t.resolve_substituted_type_text_inner(arg) }
 			return flat.source_type_composition(.generic, parts)
 		}
 	}
@@ -15410,7 +15447,7 @@ fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 		if resolved_base != 0 && (resolved_base != base || flat.source_type_shape(base).has(.dotted)) {
 			mut parts := []u32{cap: args.len + 1}
 			parts << resolved_base
-			for arg in args { parts << t.resolve_substituted_type_text(arg) }
+			for arg in args { parts << t.resolve_substituted_type_text_inner(arg) }
 			return flat.source_type_composition(.generic, parts)
 		}
 	}

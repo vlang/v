@@ -14522,7 +14522,10 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 		cast_target := g.canonical_import_alias_type_in_file(target_type_id, g.node_source_file(node))
 		translated_int_cast := g.expr_is_in_translated_file(id)
 			&& unalias_type(cast_target).source_type_id() == flat.source_type_int
-		if !translated_int_cast && g.cast_alias_matches_expected_storage(target_type_id, expected) {
+		int128_float_alias_cast := unalias_type(cast_target).is_float()
+			&& int128_signedness(g.usable_expr_type(g.a.child(node, 0))) != none
+		if !translated_int_cast && !int128_float_alias_cast
+			&& g.cast_alias_matches_expected_storage(target_type_id, expected) {
 			g.gen_expr_with_expected_type(g.a.child(node, 0), expected)
 			return
 		}
@@ -21386,11 +21389,13 @@ fn (mut g FlatGen) system_libc_headers() {
 	for header in posix_preamble_headers {
 		g.writeln('#include <${header}>')
 	}
-	// Solaris ships no sys/ptrace.h. Only user code declaring fn C.ptrace needs
-	// it, so the include is skipped there rather than failing the build.
-	g.writeln('#if !defined(__sun)')
-	g.writeln('#include <sys/ptrace.h>')
-	g.writeln('#endif')
+	// Solaris and iOS ship no sys/ptrace.h. Only user code declaring fn C.ptrace
+	// needs it, so the include is skipped there rather than failing the build.
+	if g.target.os != 'ios' {
+		g.writeln('#if !defined(__sun)')
+		g.writeln('#include <sys/ptrace.h>')
+		g.writeln('#endif')
+	}
 	g.writeln('#if defined(__linux__) && defined(__GLIBC__)')
 	g.writeln('#include <sys/poll.h>')
 	g.writeln('#else')
@@ -28652,6 +28657,9 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 		return false
 	}
 	node := g.a.nodes[int(id)]
+	if g.int128_float_expr_uses_helpers(id, node) {
+		return false
+	}
 	return match node.kind {
 		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal, .enum_val,
 		.nil_literal, .sizeof_expr, .offsetof_expr {
@@ -29282,6 +29290,10 @@ fn (mut g FlatGen) gen_checked_integer_infix(id flat.NodeId, node flat.Node, lhs
 			}
 			translated_ct = g.translated_numeric_c_type(id, result_type)
 		}
+	} else if unalias_type(rhs_type).is_float() {
+		// An integer and a float make a float: `u64(3) * 0.5` is 1.5. An integer
+		// helper would convert 0.5 to 0 and multiply integers.
+		return false
 	}
 	helper := g.integer_overflow_helper(helper_type, node.op) or { return false }
 	g.write('${helper}(')

@@ -25,6 +25,8 @@ a root manifest that declares it makes vpm treat the root and matching member
 directories as one project, aggregating their dependencies with the lockfile at
 the workspace root. The compiler resolves imports against workspace members by
 manifest name, so siblings build against each other without being installed.
+Workspace members take precedence over installed modules; the standard library
+and explicitly supplied `-path` roots retain priority.
 `vmod.workspace_member_dirs` and `vmod.nearest_workspace_root` are the shared
 helpers both sides use. Dependency strings retain their literal meaning in the
 package manager.

@@ -1872,6 +1872,15 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 		|| call_name.starts_with('builtin.drop_owned_T_') || call_name.starts_with('drop_owned_T_')) {
 		arg_id := t.unwrap_parens(t.a.child(&node, 1))
 		arg := t.a.nodes[int(arg_id)]
+		$if ownership ? {
+			if !isnil(t.tc) {
+				typ := t.tc.parse_type(t.node_type(arg_id))
+				method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+				for receiver in t.tc.ownership_drop_methods_for_type(typ) {
+					t.mark_fn_used_name('${flat.source_type_name(receiver)}.${method}')
+				}
+			}
+		}
 		if arg.kind == .ident && arg.value in t.heaped_amp_locals {
 			// Promotion adds storage indirection, not a language-level reference.
 			// Explicit destruction still targets the original value's elements.
@@ -11094,7 +11103,7 @@ fn (mut t Transformer) generic_str_method_specialization(fn_name string, receive
 			}
 			continue
 		}
-		infer_generic_type_args(generic_inference_param_type(param), receiver_type_id, mut inferred)
+		t.infer_generic_type_args(generic_inference_param_type(param), receiver_type_id, mut inferred)
 		break
 	}
 	if inferred.len < params.len && alias_target_id != u32(0) {
@@ -20445,7 +20454,7 @@ fn (t &Transformer) generic_call_declared_return_type(id flat.NodeId, node flat.
 			flat.source_type_void] {
 			continue
 		}
-		infer_generic_type_args(inference_param_type, arg_type_source_id_7, mut inferred)
+		t.infer_generic_type_args(inference_param_type, arg_type_source_id_7, mut inferred)
 	}
 	mut args := []u32{cap: params.len}
 	for param in params {

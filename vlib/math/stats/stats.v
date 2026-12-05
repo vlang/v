@@ -113,22 +113,35 @@ pub fn mode[T](data []T) T {
 	return data[max_idx]
 }
 
-// rms, Root Mean Square, calculates the sqrt of the mean of the squares of the given input array
-// Based on
-// https://en.wikipedia.org/wiki/Root_mean_square
+// rms returns the root mean square of the data. Empty data returns zero.
+// Floating-point inputs are scaled before squaring to handle extreme magnitudes.
 pub fn rms[T](data []T) T {
 	if data.len == 0 {
 		return T(0)
 	}
 
-	$if T is f64 {
-		mut sum := f64(0)
-		for v in data {
-			sum += math.pow(v, 2)
+	$if T is $float {
+		mut scale := f64(0)
+		for value in data {
+			magnitude := math.abs(f64(value))
+			if math.is_nan(magnitude) {
+				return T(magnitude)
+			}
+			if magnitude > scale {
+				scale = magnitude
+			}
 		}
-		return math.sqrt(sum / data.len)
+		if scale == 0 || math.is_inf(scale, 1) {
+			return T(scale)
+		}
+		mut sum := f64(0)
+		for value in data {
+			scaled := f64(value) / scale
+			sum += scaled * scaled
+		}
+		return T(scale * math.sqrt(sum / data.len))
 	} $else {
-		// use f32 for f32/int/...
+		// Preserve the conversion and rounding for integer inputs.
 		mut sum := f32(0)
 		for v in data {
 			sum += math.powf(f32(v), 2)
@@ -414,13 +427,15 @@ pub fn range[T](data []T) T {
 	return hi - lo
 }
 
-// covariance calculates directional association between datasets
-// positive value denotes variables move in same direction and negative denotes variables move in opposite directions
+// covariance calculates the population covariance of paired observations.
+// If the datasets differ in length, only the entries paired by index are used.
+// It returns zero when there are no pairs.
 @[inline]
 pub fn covariance[T](data1 []T, data2 []T) T {
-	mean1 := mean[T](data1)
-	mean2 := mean[T](data2)
-	return covariance_mean[T](data1, data2, mean1, mean2)
+	count := math.min(data1.len, data2.len)
+	paired1 := data1[..count]
+	paired2 := data2[..count]
+	return covariance_mean[T](paired1, paired2, mean[T](paired1), mean[T](paired2))
 }
 
 // covariance_mean computes the covariance of a dataset with means provided

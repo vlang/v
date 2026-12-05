@@ -446,7 +446,7 @@ fn decoder_for_text(val string, params DecoderOptions) !Decoder {
 // Use decode_standard to avoid generating JSON5 decoding code for the target type.
 // Input nested deeper than 512 array/object levels errors. Recursive Any values are
 // additionally limited to 256 containers.
-@[manualfree]
+@[inline; manualfree]
 pub fn decode[T](val string, params DecoderOptions) !T {
 	if params.json5 {
 		mut buffer := DecodeBuffer{}
@@ -509,6 +509,7 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 	return decoder.decode_root[T]()
 }
 
+@[inline]
 fn (mut decoder Decoder) decode_root[T]() !T {
 	mut result := T{}
 	$if T.unaliased_typ is $array_dynamic {
@@ -1072,8 +1073,9 @@ fn (mut decoder Decoder) decode_struct_field[F](field &F, is_raw bool, is_requir
 				*field = decoder.decode_new_pointer(*field)!
 			}
 		} $else {
-			mut target := unsafe { field }
-			decoder.decode_value(mut target)!
+			unsafe {
+				decoder.decode_value(mut *field)!
+			}
 		}
 	}
 }
@@ -1596,8 +1598,9 @@ fn (mut decoder Decoder) decode_fixed_array_element[E](element &E) ! {
 			*element = decoder.decode_array_element(*element)!
 		}
 	} $else {
-		mut target := unsafe { element }
-		decoder.decode_value(mut target)!
+		unsafe {
+			decoder.decode_value(mut *element)!
+		}
 	}
 }
 

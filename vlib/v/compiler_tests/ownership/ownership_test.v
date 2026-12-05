@@ -4020,6 +4020,97 @@ fn test_ownership_and_autofree_build_every_program_shape() {
 	}
 }
 
+fn test_ownership_retains_destructors_for_explicit_generic_drops() {
+	v3_bin := ownership_build_v3()
+	name := 'explicit_generic_drop'
+	res := run_ownership_check(v3_bin, name, r'
+struct Tracked implements Drop {
+	text string
+	released chan int
+}
+
+fn report_drop(released chan int, length int) {
+	released <- length
+}
+
+fn (mut tracked Tracked) drop() {
+	report_drop(tracked.released, tracked.text.len)
+	drop_owned(tracked.text)
+}
+
+fn destroy[T](address voidptr) {
+	payload := unsafe { &T(address) }
+	drop_owned(*payload)
+	unsafe { free(payload) }
+}
+
+fn main() {
+	released := chan int{cap: 2}
+	address := unsafe { memdup(&Tracked{text: "drop".to_owned(), released: released}, int(sizeof(Tracked))) }
+	destroy[Tracked](address)
+	assert <-released == 4
+	mut extra := 0
+	assert released.try_pop(mut extra) == .not_ready
+}
+')
+	assert res.exit_code == 0, res.output
+	binary := os.join_path(os.temp_dir(), 'v3_ownership_${name}_${os.getpid()}', 'out')
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_drops_generic_with_qualified_argument_in_option() {
+	v3_bin := ownership_build_v3()
+	name := 'qualified_generic_option_drop'
+	result := run_ownership_check_with_module(v3_bin, name, r'
+import owner
+
+type Filter = owner.Slot[&owner.Label, bool]
+
+struct Holder {
+	filter ?Filter
+}
+
+fn create(released chan bool) Holder {
+	return Holder{filter: owner.new_slot[&owner.Label, bool](released)}
+}
+
+fn main() {
+	released := chan bool{cap: 2}
+	{
+		holder := create(released)
+		assert holder.filter != none
+	}
+	mut was_released := false
+	assert released.try_pop(mut was_released) == .success
+	assert was_released
+	assert released.try_pop(mut was_released) == .not_ready
+}
+', 'owner', r'
+module owner
+
+pub struct Label {}
+
+pub struct Slot[A, R] implements Drop {
+	released chan bool
+}
+
+pub fn new_slot[A, R](released chan bool) Slot[A, R] {
+	return Slot[A, R]{
+		released: released
+	}
+}
+
+pub fn (mut slot Slot[A, R]) drop() {
+	slot.released <- true
+}
+')
+	assert result.exit_code == 0, result.output
+	binary := os.join_path(os.temp_dir(), 'v3_ownership_${name}_${os.getpid()}', 'out')
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_ownership_reads_scalar_fields_and_pointers_through_borrowed_projections() {
 	v3_bin := ownership_compiler
 	res := run_ownership_check(v3_bin, 'copy_borrowed_projections', r'

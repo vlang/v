@@ -22036,6 +22036,14 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				lt) {
 				return int_promoted
 			}
+			// Promote integers up to 64 bits to the float alias's base type.
+			// Keep 128-bit arithmetic on its existing path until float operands
+			// are supported by its portable representation.
+			if node.op in [.plus, .minus, .mul, .div] && rt is Alias
+				&& unalias_type(rt_raw).is_float() && unalias_type(lt).is_integer()
+				&& !wide_integer_type_for_widening(*unalias_type(lt)) {
+				return *unalias_type(rt_raw)
+			}
 			if lt.is_float() || rt.is_float() {
 				if type_is_f32(lt) && (type_is_f32(rt) || unalias_type(rt).is_integer()
 					|| tc.is_untyped_float_literal_expr(rhs_id)) {

@@ -29,6 +29,7 @@ import v.types
 import v.util
 import v.util.cache_refresh
 import v.util.machosign
+import v.util.testsession
 import v.util.vtest
 import v.workers
 import v.build_constraint
@@ -2651,14 +2652,33 @@ fn cleanup_c_build_dir(dir string) {
 	}
 }
 
-fn run_test_binary(bin_file string) int {
-	return run_binary(bin_file, []string{}, true)
+// run_test_binary runs a test in its own temporary session, so that the programs which the
+// test compiles do not outlive it.
+fn run_test_binary(bin_file string, args []string) int {
+	mut environment := run_environment()
+	mut session := testsession.begin_run(mut environment)
+	defer {
+		session.end()
+	}
+	return run_binary_with_environment(bin_file, args, true, environment)
+}
+
+fn run_environment() map[string]string {
+	mut environment := pref.macos_v3_caller_environment()
+	environment.delete(macos_v3_vhash_env)
+	environment.delete(macos_v3_vcurrent_hash_env)
+	environment.delete(v3_cache_recovery_env)
+	return environment
 }
 
 fn ignore_run_signal(_ os.Signal) {
 }
 
 fn run_binary(bin_file string, args []string, remove_after_run bool) int {
+	return run_binary_with_environment(bin_file, args, remove_after_run, run_environment())
+}
+
+fn run_binary_with_environment(bin_file string, args []string, remove_after_run bool, environment map[string]string) int {
 	defer {
 		if remove_after_run {
 			os.rm(bin_file) or {}
@@ -2674,10 +2694,6 @@ fn run_binary(bin_file string, args []string, remove_after_run bool) int {
 	run_path := executable_path_for_run(bin_file)
 	mut process := os.new_process(run_path)
 	process.set_args(args)
-	mut environment := pref.macos_v3_caller_environment()
-	environment.delete(macos_v3_vhash_env)
-	environment.delete(macos_v3_vcurrent_hash_env)
-	environment.delete(v3_cache_recovery_env)
 	process.set_environment(environment)
 	// `v3 run` is interactive: leave all three standard streams inherited so
 	// prompts are visible immediately and the program can read the caller's stdin.
@@ -12040,7 +12056,10 @@ pub fn run(args []string) {
 		eprintln('v: -no-system-libc is only supported by the C backend (-b c) for now')
 		exit(1)
 	}
-	disable_gc := v3_configure_runtime_gc(building_v, cross_output, target_os, target_arch,
+	// Compiler bootstraps use the arena. A hosted C self-build can explicitly
+	// opt out of the arena and select Boehm for large imported graphs.
+	compiler_without_gc := building_v && !v3_compiler_requests_boehm(backend, gc_mode, no_prealloc)
+	disable_gc := v3_configure_runtime_gc(compiler_without_gc, cross_output, target_os, target_arch,
 		backend, gc_mode, mut user_defines, mut compile_values)
 	if 'no_system_libc' in user_defines {
 		// Cached hosted artifacts may include system startup or collector objects.
@@ -12105,7 +12124,6 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
-	// A bare shared library or object inherits process startup from its host.
 	if 'freestanding' in user_defines && (is_shared || is_o) {
 		// A library/object is initialized by its host and has no process entry.
 		record_user_define(mut user_defines, mut compile_values, 'v_bare_no_startup')
@@ -13046,7 +13064,11 @@ pub fn run(args []string) {
 				}
 			}
 			if should_run {
-				run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+				run_result := if fastc_test_file {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
 				if run_result != 0 {
 					exit(run_result)
 				}
@@ -14182,7 +14204,11 @@ pub fn run(args []string) {
 			}
 		}
 		if os.is_file(bin_file) && v3_crun_cache_matches(bin_file, crun_build_identity, input_file) {
-			run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+			run_result := if is_v3_test_file(input_file, backend, target) {
+				run_test_binary(bin_file, run_args)
+			} else {
+				run_binary(bin_file, run_args, remove_binary_after_run)
+			}
 			if run_result != 0 {
 				exit(run_result)
 			}
@@ -14305,7 +14331,11 @@ pub fn run(args []string) {
 					}
 					b.step(if cache_with_tcc { 'tcc (cached)' } else { 'cc (cached)' })
 					if should_run {
-						run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+						run_result := if test_files.len > 0 {
+							run_test_binary(bin_file, run_args)
+						} else {
+							run_binary(bin_file, run_args, remove_binary_after_run)
+						}
 						if run_result != 0 {
 							exit(run_result)
 						}
@@ -16249,13 +16279,17 @@ pub fn run(args []string) {
 			}
 			b.step('link')
 			if should_run {
-				run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+				run_result := if test_files.len > 0 {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
 				if run_result != 0 {
 					exit(run_result)
 				}
 				b.step('run')
 			} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
-				test_result := run_test_binary(bin_file)
+				test_result := run_test_binary(bin_file, [])
 				if test_result != 0 {
 					exit(test_result)
 				}
@@ -16543,13 +16577,17 @@ pub fn run(args []string) {
 				b.step('unchanged build receipt')
 			}
 			if should_run {
-				run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+				run_result := if test_files.len > 0 {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
 				if run_result != 0 {
 					exit(run_result)
 				}
 				b.step('run')
 			} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
-				test_result := run_test_binary(bin_file)
+				test_result := run_test_binary(bin_file, [])
 				if test_result != 0 {
 					exit(test_result)
 				}
@@ -18464,13 +18502,17 @@ Please install the corresponding development package/libraries and make sure the
 			if (is_crun || is_direct_vsh) && !explicit_output && !remove_binary_after_run {
 				write_v3_crun_cache_marker(bin_file, crun_build_identity) or {}
 			}
-			run_result := run_binary(bin_file, run_args, remove_binary_after_run)
+			run_result := if test_files.len > 0 {
+				run_test_binary(bin_file, run_args)
+			} else {
+				run_binary(bin_file, run_args, remove_binary_after_run)
+			}
 			if run_result != 0 {
 				exit(run_result)
 			}
 			b.step('run')
 		} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
-			test_result := run_test_binary(bin_file)
+			test_result := run_test_binary(bin_file, [])
 			if test_result != 0 {
 				exit(test_result)
 			}
@@ -20607,16 +20649,28 @@ fn v3_large_cold_cache_directory_signature(path string) string {
 	return sha256.hexhash(relevant.join('\n'))
 }
 
+struct V3LargeColdCacheFileSignature {
+	kind  string
+	value string
+}
+
 fn v3_large_cold_cache_marker_content(source_files []string) ?string {
-	mut files := map[string]string{}
+	mut files := map[string]V3LargeColdCacheFileSignature{}
 	mut directories := map[string]string{}
 	for source_file in source_files {
 		path := os.real_path(source_file)
-		metadata := modulecache.file_metadata_signature(path)
-		if metadata == '' {
+		mut kind := 'f'
+		mut signature := modulecache.file_metadata_signature(path)
+		if signature == '' {
+			// A fresh file on a coarse-timestamp volume can gain a usable
+			// metadata signature later. Keep comparing contents for this entry.
+			kind = 'c'
+			signature = modulecache.file_signature(path)
+		}
+		if signature == '' {
 			return none
 		}
-		files[path] = metadata
+		files[path] = V3LargeColdCacheFileSignature{kind, signature}
 		directory := os.dir(path)
 		directory_signature := v3_large_cold_cache_directory_signature(directory)
 		if directory_signature == '' {
@@ -20634,7 +20688,8 @@ fn v3_large_cold_cache_marker_content(source_files []string) ?string {
 	mut content := strings.new_builder((file_paths.len + directory_paths.len) * 96)
 	content.write_string(v3_large_cold_cache_marker_version)
 	for path in file_paths {
-		for part in ['f', path, files[path]] {
+		signature := files[path]
+		for part in [signature.kind, path, signature.value] {
 			content.write_u8(0)
 			content.write_string(part)
 		}
@@ -20679,6 +20734,8 @@ fn valid_v3_large_cold_cache_marker(path string) bool {
 		expected := parts[i + 2]
 		actual := if kind == 'f' {
 			modulecache.file_metadata_signature(input_path)
+		} else if kind == 'c' {
+			modulecache.file_signature(input_path)
 		} else if kind == 'd' {
 			v3_large_cold_cache_directory_signature(input_path)
 		} else {
@@ -28531,9 +28588,8 @@ fn resolve_project_or_pref_module_path(prefs &pref.Preferences, mod_name string,
 	if local_path.len > 0 {
 		return local_path
 	}
-	// vlib and the global module directory do not depend on the importing file.
-	// Resolve them once per import name instead of repeating the same alias probes
-	// and directory scans for every module that imports them.
+	// Explicit search paths and vlib have priority over workspace members and do
+	// not depend on the importing file. Keep their probes cached per import name.
 	global_key := '@global\n${mod_name}'
 	if global_key in cache {
 		global_path := cache[global_key].dir
@@ -28541,10 +28597,36 @@ fn resolve_project_or_pref_module_path(prefs &pref.Preferences, mod_name string,
 			return global_path
 		}
 	} else {
-		global_path := resolve_global_module_path(prefs, mod_name, mod_path)
+		search_roots := if prefs.module_search_paths.len > 0 {
+			prefs.module_search_paths
+		} else {
+			[os.join_path_single(prefs.vroot, 'vlib')]
+		}
+		global_path := resolve_module_path_in_roots(prefs, mod_name, mod_path, search_roots)
 		cache[global_key] = V3ImportResolution{ dir: global_path }
 		if global_path.len > 0 {
 			return global_path
+		}
+	}
+	if prefs.module_search_paths.len == 0 {
+		// Workspace membership belongs to the importer, not the global cache.
+		// A declared member must win over an unrelated installed copy of itself.
+		workspace_path := pref.workspace_sibling_module_path(mod_name, importing_file)
+		if workspace_path.len > 0 && module_path_has_v_sources(workspace_path, prefs) {
+			return workspace_path
+		}
+		installed_key := '@installed\n${mod_name}'
+		if query := cache[installed_key] {
+			if query.dir.len > 0 {
+				return query.dir
+			}
+		} else {
+			installed_path := resolve_module_path_in_roots(prefs, mod_name, mod_path,
+				os.vmodules_paths())
+			cache[installed_key] = V3ImportResolution{ dir: installed_path }
+			if installed_path.len > 0 {
+				return installed_path
+			}
 		}
 	}
 	ancestor_path := resolve_ancestor_module_path(prefs, mod_name, mod_path, importing_file)
@@ -28702,6 +28784,10 @@ fn resolve_global_module_path(prefs &pref.Preferences, mod_name string, mod_path
 		roots << os.vmodules_paths()
 		roots
 	}
+	return resolve_module_path_in_roots(prefs, mod_name, mod_path, search_roots)
+}
+
+fn resolve_module_path_in_roots(prefs &pref.Preferences, mod_name string, mod_path string, search_roots []string) string {
 	for root in search_roots {
 		if alias_path := pref.resolve_module_alias_path(root, mod_name) {
 			return alias_path

@@ -1141,7 +1141,11 @@ fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
 		&& !g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
 		return ''
 	}
-	return g.resolve_method_name(type_name_id, g.ownership_destructor_method_name())
+	method := g.ownership_destructor_method_name()
+	if resolved := g.resolve_qualified_generic_method_name(type_name_id, method) {
+		return resolved
+	}
+	return g.resolve_method_name(type_name_id, method)
 }
 
 // ownership_free_call releases boxed storage with the allocator used to create it.
@@ -7079,7 +7083,7 @@ fn (g &FlatGen) option_c_name_for_base(base &types.Type) string {
 	if base is types.Void {
 		return '__v_option'
 	}
-	inner_ct := g.tc.c_type(base)
+	inner_ct := g.enum_pointer_c_type(base) or { g.tc.c_type(base) }
 	if inner_ct == 'int' {
 		return '__v_option'
 	}

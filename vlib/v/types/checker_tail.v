@@ -9895,7 +9895,18 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if base_node.kind == .call {
-			tc.check_node(base_id)
+			// A receiver call with a known concrete type has been checked:
+			// checking it again re-checks every earlier link of a method
+			// chain (`a.f(x).f(y).f(z)`), at a cost that doubles with each
+			// link. Its diagnostics still run where its call is visited.
+			checked := if cached := tc.cached_expr_type(base_id) {
+				!type_contains_unknown(cached) && !generic_semantic_type_has_placeholder(cached)
+			} else {
+				false
+			}
+			if !checked {
+				tc.check_node(base_id)
+			}
 		}
 		callee_id := tc.a.child(&node, 0)
 		if tc.integer_literal_source(base_id) != none {
@@ -17614,13 +17625,17 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			&& tc.record_null_constant_reference_error(.call_arg_mismatch, arg_id, expected) {
 			continue
 		}
+		// Float arithmetic also fits a nested alias of its base float type,
+		// just as it fits a direct alias.
 		if call_arg_numeric_type(expected) && call_arg_numeric_type(actual) && actual.source_type_id() != expected.source_type_id() && !(actual.source_type_id() in [
 			flat.source_type_int,
 			flat.source_type_i32,
 		] && expected.source_type_id() in [flat.source_type_int, flat.source_type_i32]) && !call_arg_implicit_numeric_widening(actual, expected) && !call_arg_byte_rune_compatible(actual, expected) && tc.integer_literal_source(arg_id) == none && tc.a.node(arg_id).kind !in [
 			.float_literal,
 			.char_literal,
-		] && !(expected is Alias && actual.source_type_id() == expected.base_type.source_type_id()) && !(actual is Alias
+		] && !(expected is Alias && (actual.source_type_id() == expected.base_type.source_type_id()
+			|| (actual.is_float()
+				&& actual.source_type_id() == unalias_type(expected).source_type_id()))) && !(actual is Alias
 			&& actual.base_type.source_type_id() == expected.source_type_id())
 			&& !implicit_integer_to_float_compatible(actual, expected)
 			&& !tc.c_call_arg_compatible(info.name, arg_id, expected, actual)
