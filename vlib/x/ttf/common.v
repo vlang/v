@@ -127,8 +127,14 @@ pub fn (mut bmp BitMap) get_raw_bytes() []u8 {
 }
 
 // save_raw_data saves the raw data to `file_name`.
+@[manualfree]
 pub fn (mut bmp BitMap) save_raw_data(file_name string) {
-	os.write_file_array(file_name, bmp.get_raw_bytes()) or { panic(err) }
+	data := bmp.get_raw_bytes()
+	defer {
+		// The synchronous write does not retain the temporary bitmap bytes.
+		unsafe { data.free() }
+	}
+	os.write_file_array(file_name, data) or { panic(err) }
 }
 
 //

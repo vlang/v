@@ -240,3 +240,35 @@ jobs:
           test "$(git hash-object vlib/x/ttf/ttf.v)" = e29df836f6386d0d01372d2a8319b5f56fb80425
           ./v fmt -verify "$fixture"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+
+      - name: Require original raw-save allocation leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/common.v
+          fixture=vlib/x/ttf/ttf_raw_save_ownership_test.v
+          ./v fmt -verify "$source" "$fixture"
+          test "$(git hash-object "$source")" = ac34ccac1037533efe422b15785f9176ac3e4e09
+          test "$(git hash-object "$fixture")" = 6ac64e562d2dc179c9b1fd20ea6138b1a589be93
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin 704ce5b037cf4267d4773013b392e0b83573c5b8
+          git show 704ce5b037cf4267d4773013b392e0b83573c5b8:"$source" > "$source"
+          test "$(git hash-object "$source")" = 6002d13d978f8b12ea1fe97c1c0af99705504e4e
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-raw-save.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-raw-save.log
+          test "$rc" -ne 0
+          grep -q '5 asserts' baseline-raw-save.log
+          grep -q '1 passed, 1 total' baseline-raw-save.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-raw-save.log
+          grep -q 'BitMap__save_raw_data' baseline-raw-save.log
+          grep -q 'BitMap__get_raw_bytes' baseline-raw-save.log
+          git show HEAD:"$source" > "$source"
+          test "$(git hash-object "$source")" = ac34ccac1037533efe422b15785f9176ac3e4e09
+          git diff --exit-code -- "$source"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+          ./v -cc gcc -silent "$fixture"
