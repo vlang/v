@@ -94,14 +94,12 @@ fn run_built(root string, name string) string {
 	return res.output.trim_space()
 }
 
-// make_answer_library puts a static library whose `answer()` returns `value` at
-// `archive`, in place of the one that is there. A thin archive names its member
-// instead of holding it; `false` says that this `ar` makes none.
-fn make_answer_library(archive string, value int, thin bool) bool {
-	return make_test_library(archive, 'answer', value, thin)
+// make_answer_library writes a static library whose answer function returns value.
+fn make_answer_library(archive string, value int) {
+	make_test_library(archive, 'answer', value)
 }
 
-fn make_test_library(archive string, symbol string, value int, thin bool) bool {
+fn make_test_library(archive string, symbol string, value int) {
 	dir := os.dir(archive)
 	os.mkdir_all(dir) or { panic(err) }
 	source := os.join_path(dir, '${symbol}_${value}.c')
@@ -109,10 +107,12 @@ fn make_test_library(archive string, symbol string, value int, thin bool) bool {
 	os.write_file(source, 'int ${symbol}(void) { return ${value}; }\n') or { panic(err) }
 	compiled := os.exec(['cc', '-c', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
-	if thin && os.exists(archive) {
-		// The archive stays the file that it is: only its member is built again.
-		return true
-	}
+	write_test_archive(archive, object, false)
+}
+
+// write_test_archive packages an existing object. It reports whether ar supports
+// thin archives when the archive should refer to the object by path.
+fn write_test_archive(archive string, object string, thin bool) bool {
 	next := archive + '.next'
 	os.rm(next) or {}
 	kind := if thin { 'rcsT' } else { 'rcs' }
@@ -497,8 +497,8 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	os.mkdir_all(earlier)!
 	searched_archive := os.join_path(searched, 'libanswer.a')
 	forwarded := os.join_path(root, 'forwarded_libraries', 'libforwarded.a')
-	make_answer_library(searched_archive, 51, false)
-	make_test_library(forwarded, 'forwarded_answer', 71, false)
+	make_answer_library(searched_archive, 51)
+	make_test_library(forwarded, 'forwarded_answer', 71)
 	searched_file := os.join_path(root, 'searched.v')
 	os.write_file(searched_file, 'fn C.answer() int
 fn C.forwarded_answer() int
@@ -514,17 +514,17 @@ fn main() {
 	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
 	assert run_built(root, 'searched') == '51\n71'
 	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
-	make_answer_library(searched_archive, 52, false)
+	make_answer_library(searched_archive, 52)
 	assert !restored(build(root, with_search, searched_file, 'searched_replaced'))
 	assert run_built(root, 'searched_replaced') == '52\n71'
 	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
-	make_test_library(forwarded, 'forwarded_answer', 72, false)
+	make_test_library(forwarded, 'forwarded_answer', 72)
 	forwarded_replaced := build(root, with_search, searched_file, 'forwarded_replaced')
 	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
 	assert run_built(root, 'forwarded_replaced') == '52\n72'
 	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
 	earlier_archive := os.join_path(earlier, 'libanswer.a')
-	make_answer_library(earlier_archive, 53, false)
+	make_answer_library(earlier_archive, 53)
 	shadowed := build(root, with_search, searched_file, 'shadowed')
 	assert !restored(shadowed), shadowed
 	assert native_headers_prevent_reuse(shadowed) || shadowed.contains('V3 program executable miss: a file appeared where the compiler or the linker looks'), shadowed
@@ -541,7 +541,7 @@ fn main() {
 		assert_rebuilt(build(root, with_unlisted, forwarded_file, 'unlisted'))
 		assert run_built(root, 'unlisted') == '72'
 		assert_reused_or_native_header_rebuild(build(root, with_unlisted, forwarded_file, 'unlisted_same'))
-		make_test_library(forwarded, 'forwarded_answer', 73, false)
+		make_test_library(forwarded, 'forwarded_answer', 73)
 		unlisted_replaced := build(root, with_unlisted, forwarded_file, 'unlisted_replaced')
 		assert !restored(unlisted_replaced), unlisted_replaced
 		assert run_built(root, 'unlisted_replaced') == '73'
@@ -598,7 +598,7 @@ fn main() {
 		assert_rebuilt(build(root, with_script, main_file, 'scripted'))
 		assert run_built(root, 'scripted') == '52'
 		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
-		make_answer_library(searched_archive, 92, false)
+		make_answer_library(searched_archive, 92)
 		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
 		assert !restored(scripted_replaced), scripted_replaced
 		assert run_built(root, 'scripted_replaced') == '92'
@@ -613,8 +613,8 @@ fn main() {
 	} else {
 		'-Wl,--dependency-file=${own_report}'
 	}
-	if os.exec(['cc', own_option, '-o', os.join_path(root, 'own_probe'), os.join_path(os.dir(direct),
-		'answer_42.c'), '-shared']).exit_code == 0 {
+	direct_object := os.join_path(os.dir(direct), 'answer.o')
+	if os.exec(['cc', own_option, '-o', os.join_path(root, 'own_probe'), direct_object, '-shared']).exit_code == 0 {
 		os.rm(own_report) or {}
 		mut with_report := with_option.clone()
 		with_report[with_report.len - 1] += ' ${own_option}'
@@ -628,18 +628,25 @@ fn main() {
 		assert os.file_size(own_report) > 0
 	}
 
-	// A thin archive names its members: what the link reads is another file.
-	thin := os.join_path(root, 'thin_library', 'libanswer.a')
-	if make_answer_library(thin, 61, true) {
+	// A thin archive names its member. Reuse two objects from the earlier links
+	// to change that member while keeping the archive byte-for-byte identical.
+	thin_dir := os.join_path(root, 'thin_library')
+	thin := os.join_path(thin_dir, 'libanswer.a')
+	thin_member := os.join_path(thin_dir, 'answer.o')
+	os.mkdir_all(thin_dir)!
+	os.cp(direct_object, thin_member)!
+	if write_test_archive(thin, thin_member, true) {
+		archive_bytes := os.read_bytes(thin)!
 		mut with_thin := answer_flags.clone()
 		with_thin << ['-ldflags', '-L${os.dir(thin)} -lanswer']
 		first := build(root, with_thin, main_file, 'thin')
 		assert_rebuilt_with_reason(first, 'is a thin archive')
-		assert run_built(root, 'thin') == '61'
-		make_answer_library(thin, 62, true)
+		assert run_built(root, 'thin') == '42'
+		os.cp(os.join_path(os.dir(earlier_archive), 'answer.o'), thin_member)!
+		assert os.read_bytes(thin)! == archive_bytes
 		second := build(root, with_thin, main_file, 'thin_member')
 		assert !restored(second), second
-		assert run_built(root, 'thin_member') == '62'
+		assert run_built(root, 'thin_member') == '53'
 	}
 }
 
@@ -648,9 +655,9 @@ fn assert_direct_archive_replacement(root string, main_file string, real_cc stri
 	output_dir := os.join_path(root, 'with,comma')
 	os.mkdir_all(output_dir)!
 	replacement := os.join_path(os.dir(archive), 'libanswer.replacement')
-	make_answer_library(archive, 41, false)
+	make_answer_library(archive, 41)
 	os.mv(archive, replacement)!
-	make_answer_library(archive, 40, false)
+	make_answer_library(archive, 40)
 	// The wrapper swaps the archive immediately after the first successful link.
 	bin := os.join_path(root, 'bin')
 	os.mkdir_all(bin)!
@@ -691,7 +698,7 @@ exit $status
 	assert run_built(output_dir, 'direct_same') == '41'
 
 	// Replacing the archive between builds invalidates the cached executable.
-	make_answer_library(archive, 42, false)
+	make_answer_library(archive, 42)
 	replaced := build(output_dir, flags, main_file, 'direct_replaced')
 	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
 	assert run_built(output_dir, 'direct_replaced') == '42'
