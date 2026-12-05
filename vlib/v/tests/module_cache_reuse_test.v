@@ -40,7 +40,12 @@ fn pin_module_cache(dir string) []SavedEnv {
 	os.setenv('VTMP', dir, true)
 	os.setenv('V3CACHE', dir, true)
 	os.setenv('V3_CACHE_TRACE', '1', true)
-	os.unsetenv('VFLAGS')
+	// Keep the shard's GC mode while letting each fixture select its own C compiler.
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		os.setenv('VFLAGS', '-gc none', true)
+	} else {
+		os.unsetenv('VFLAGS')
+	}
 	os.unsetenv('V3_CACHE_FORCE_SOURCE')
 	os.unsetenv('V3_INTERNAL_CACHE_FORCE_SOURCE')
 	return saved
@@ -374,12 +379,6 @@ fn test_cached_reflection_preserves_caller_environment() {
 	$if !linux && !macos {
 		return
 	}
-	// Runtime reflection uses the same metadata with or without Boehm GC.
-	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		['-gc', 'none']
-	} else {
-		[]string{}
-	}
 	root := new_project('module_cache_reflection_environment')
 	mut saved := pin_module_cache(os.join_path(root, 'cache'))
 	saved << save_env('VMODULES')
@@ -440,8 +439,7 @@ fn main() {
 				uncached := if ci == 1 {
 					os.exec([uncached_exe, 'program-argument'])
 				} else {
-					os.exec([@VEXE, ...gc_flags, '-nocache', '-o', uncached_exe, 'run', main_file,
-						'program-argument'])
+					os.exec([@VEXE, '-nocache', '-o', uncached_exe, 'run', main_file, 'program-argument'])
 				}
 				assert uncached.exit_code == 0, uncached.output
 				assert uncached.output.trim_space() == expected, uncached.output
@@ -452,7 +450,6 @@ fn main() {
 			} else {
 				[@VEXE]
 			}
-			cached_args << gc_flags
 			cached_args << flags
 			cached_args << ['run', main_file, 'program-argument']
 			// Both compilers keep one cache across the environments: the first one
@@ -829,12 +826,7 @@ fn (r Rect) area() int {
 fn main() {
 	println(shapes.describe(Rect{2, 5}))')
 	main_file := os.join_path(root, 'main.v')
-	// Keep the module-cache probes on the MemorySanitizer shard's no-GC path.
-	flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		['-cc', 'cc', '-gc', 'none']
-	} else {
-		['-cc', 'cc']
-	}
+	flags := ['-cc', 'cc']
 	os.write_file(main_file, one.replace_once('fn main() {', scalar_map))!
 	cold := build(root, flags, main_file, 'one')
 	assert compiled_a_module(cold), cold
@@ -944,14 +936,8 @@ fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
 	$if windows {
 		return
 	}
-	// These layout and lifecycle checks use the shard's no-GC path.
-	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		['-gc', 'none']
-	} else {
-		[]string{}
-	}
 	for compiler in ['cc', 'tcc'] {
-		flags := ['-cc', compiler, ...gc_flags]
+		flags := ['-cc', compiler]
 		root := new_project('module_cache_lifecycle_payload_${compiler}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('VMODULES')
