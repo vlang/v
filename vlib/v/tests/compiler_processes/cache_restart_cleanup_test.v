@@ -35,8 +35,14 @@ fn test_cache_restart_cleans_its_first_build_directory() ! {
 }
 
 fn run_cache_restart_probe(root string, cache string, source string, expected string) ! {
+	mut args := []string{}
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// Exercise the cache restarts without building or linking Boehm GC.
+		args << ['-gc', 'none']
+	}
+	args << ['run', source]
 	mut process := os.new_process(@VEXE)
-	process.set_args(['run', source])
+	process.set_args(args)
 	mut environment := os.environ()
 	environment.delete('VFLAGS')
 	environment.delete('VEXE')
