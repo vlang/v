@@ -180,27 +180,20 @@ fn main() {
 		} else {
 			program
 		})!
-		mut compile_args := ['-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
-			'-Werror=implicit-function-declaration', '-o', executable, source]
+		// Inspect the same C translation used to build each executable.
+		compiled := cmdexec.run(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
+			'-Werror=implicit-function-declaration', '-o', executable, source])
+		assert compiled.exit_code == 0, compiled.output
+		code := os.read_file('${executable}.c')!
 		if with_header {
-			// Inspect the same C translation used to build the executable.
-			compile_args.prepend(['-b', 'c'])
+			assert code.contains('#include <sys/mman.h>')
+			assert !code.contains('i32 msync('), 'SDK owns the msync prototype'
 		} else {
-			generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-o', c_file, source])
-			assert generated.exit_code == 0, generated.output
-			code := os.read_file(c_file)!
 			assert code.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'), 'native mmap must preserve the standalone preamble'
 			os.write_file(c_file, code + '\n_Static_assert(__builtin_types_compatible_p(__typeof__(&msync), int (*)(void*, size_t, int)), "native msync ABI");\n')!
 			abi := cmdexec.run('clang', ['-fsyntax-only', '-Werror=implicit-function-declaration',
 				c_file])
 			assert abi.exit_code == 0, abi.output
-		}
-		compiled := cmdexec.run(@VEXE, compile_args)
-		assert compiled.exit_code == 0, compiled.output
-		if with_header {
-			code := os.read_file('${executable}.c')!
-			assert code.contains('#include <sys/mman.h>')
-			assert !code.contains('i32 msync('), 'SDK owns the msync prototype'
 		}
 		run := cmdexec.run(executable, [data_file])
 		assert run.exit_code == 0, run.output
