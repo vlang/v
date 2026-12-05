@@ -750,7 +750,7 @@ fn (mut g FlatGen) gen_unset_struct_field_default(struct_name_id u32, field_name
 		return true
 	}
 	if fixed := array_fixed_type(clean_type) {
-		if fixed.len > 0 && fixed_array_elem_needs_runtime_header(fixed.elem_type) {
+		if fixed.len > 0 && g.fixed_array_elem_needs_default_init(fixed.elem_type) {
 			if has {
 				g.write(', ')
 			}
@@ -1683,6 +1683,10 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 				continue
 			}
 			has_field = g.gen_unset_struct_field_default(sname, f.name, f.typ, g.init_field_c_name(sname, f.name), has_field)
+
+			// Its defaults are in the literal now: the element stores below
+			// must not evaluate them a second time.
+			set_fields[f.name] = true
 		}
 	}
 	if !has_field {
@@ -3164,6 +3168,14 @@ fn (mut g FlatGen) struct_needs_default_init_inner(type_name_id u32, mut visited
 		if fixed := array_fixed_type(clean_ftyp) {
 			if fixed_array_elem_needs_runtime_header(fixed.elem_type)
 				|| g.fixed_array_has_enum_default(fixed) {
+				found = true
+				continue
+			}
+			// `e [6]Ratio` with `den i64 = 1` needs each element's defaults, also when
+			// the struct holding it is itself a field.
+			clean_elem := unalias_type(fixed.elem_type)
+			if clean_elem is types.Struct
+				&& g.struct_needs_default_init_inner(clean_elem.source_type_id(), mut visited) {
 				found = true
 			}
 		}
