@@ -85,6 +85,7 @@ const test_data = [
 		question: '23:3'
 		output:   ''
 	},
+	// An unfinished call still offers completions and signature help.
 	TestData{
 		method:   .completion
 		question: '26:28'
@@ -105,6 +106,7 @@ const test_data = [
 		question: '28:9'
 		output:   ''
 	},
+	// Module declarations remain available beyond the incomplete calls.
 	TestData{
 		method:   .hover
 		question: '30:hv^10'

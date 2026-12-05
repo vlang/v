@@ -188,8 +188,14 @@ const test_cases = [
 		description: 'Go to variable definition from match expression condition'
 	},
 	// test_imported_enum() tests
-	// The cursor is on `a` of `s.PublicEnum1.a`. On `PublicEnum1`, col 25, the
-	// definition is the enum's, as for `LocalEnum` of `LocalEnum.first`.
+	// The type and value in `s.PublicEnum1.a` each have their own definition.
+	TestCase{
+		name:        'imported_enum_type'
+		line:        129
+		col:         20
+		expected:    '${mod1_text_file}:23:9'
+		description: 'Go to imported enum type definition'
+	},
 	TestCase{
 		name:        'imported_enum_value'
 		line:        129
