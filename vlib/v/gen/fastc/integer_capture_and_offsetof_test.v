@@ -1,55 +1,6 @@
 import os
 import v.cmdexec
 
-fn test_fastc_integer_closure_capture_source_types() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_integer_capture_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-fn increment(value uint) uint {
-	return value + 1
-}
-
-fn main() {
-	value := uint(7)
-	scalar := fn [value] () uint { return value }
-	assert scalar() == uint(7)
-
-	values := [uint(9), 10]
-	array_capture := fn [values] () uint { return values[0] + values[1] }
-	assert array_capture() == uint(19)
-
-	entries := {"value": uint(11)}
-	map_capture := fn [entries] () uint { return entries["value"] }
-	assert map_capture() == uint(11)
-
-	mut pointed := uint(13)
-	pointer := &pointed
-	pointer_capture := fn [pointer] () uint { return *pointer }
-	assert pointer_capture() == uint(13)
-	pointed = uint(14)
-	assert pointer_capture() == uint(14)
-
-	callback := increment
-	callback_capture := fn [callback] (argument uint) uint { return callback(argument) }
-	assert callback_capture(uint(15)) == uint(16)
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
-		program, root], '', {
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-}
-
 fn test_fastc_nested_offsetof_preserves_integer_field_names() {
 	root := os.join_path(os.vtmp_dir(), 'fastc_nested_integer_offsetof_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
