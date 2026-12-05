@@ -570,6 +570,7 @@ fn test_get_raw_bytes_takes_one_byte_per_pixel() {
 	assert raw[0] == 0
 }
 
+@[manualfree]
 fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 	tf := load_font()
 	mut bmp := new_bmp(&tf, 8, 4)
@@ -582,16 +583,34 @@ fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 	path := os.join_path(os.vtmp_dir(), 'x_ttf_render_test_ppm.ppm_${os.getpid()}')
 	bmp.save_as_ppm(path)
 	text := os.read_file(path) or { panic('could not read the ppm back: ${err}') }
+	defer {
+		unsafe { text.free() }
+	}
 	lines := text.split('\n')
+	defer {
+		// split returns owned strings and an owned array.
+		unsafe { lines.free() }
+	}
 	assert lines[0] == 'P3'
 	assert lines[1] == '8 4'
 	assert lines[2] == '255'
 	// One triple of decimals per pixel, all on the fourth line.
-	values := lines[3].trim_space().split(' ')
+	pixels := lines[3].trim_space()
+	defer {
+		unsafe { pixels.free() }
+	}
+	values := pixels.split(' ')
+	defer {
+		unsafe { values.free() }
+	}
 	assert values.len == 8 * 4 * 3
 	// A cleared bitmap is all background, so every triple is the background
 	// colour: 0x0A, 0x0B, 0x0C.
-	assert values[0..6] == ['10', '11', '12', '10', '11', '12']
+	expected := ['10', '11', '12', '10', '11', '12']
+	defer {
+		unsafe { expected.free() }
+	}
+	assert values[0..6] == expected
 	assert lines.len == 4
 	// `save_as_ppm` formats a private copy and restores the coverage buffer,
 	// so the bitmap is untouched by the write.
