@@ -1948,7 +1948,7 @@ vlib/v/tests/nested_map_of_fn_call_test.v
 vlib/v/tests/nested_map_test.v
 vlib/v/tests/nested_multiline_comments_test.v
 vlib/v/tests/nested_or_in_assign_decl_test.v
-vlib/v/tests/net_http_external_types_test.v
+vlib/v/tests/comptime/config_module_fields/net_http_external_types_test.v
 vlib/v/tests/old_generic_scanner_test.v
 vlib/v/tests/option_result_alias_fn_ret_test.v
 vlib/v/tests/option_struct_eq_test.v
