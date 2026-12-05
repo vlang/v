@@ -83,24 +83,14 @@ fn main() {
 	assert result.exit_code == 0, result.output
 }
 
-fn test_c_struct_alias_visibility_preserves_private_v_fields() {
-	root := c_alias_visibility_fixture('fields')
-	defer { os.rmdir_all(root) or {} }
-	cases := ['_ = bridge.PublicV{secret: 1}', 'value := bridge.PublicV{}; _ = value.secret',
-		'_ = bridge.PublicVAlias{secret: 1}', 'value := bridge.PublicVAlias{}; _ = value.secret']
-	for i, body in cases {
-		os.write_file(os.join_path(root, 'case_${i}.v'), 'import bridge\nfn check_case_${i}() { ${body} }\n')!
-	}
-	diagnostics := check_c_alias_visibility_cases(root, cases.len)!
-	for i, body in cases {
-		assert diagnostics.any(it.contains('case_${i}.v:') && it.contains('secret')
-			&& (it.contains('private') || it.contains('not public'))), '${body}: ${diagnostics}'
-	}
-}
-
-fn test_c_struct_alias_initialization_preserves_private_names() {
+fn test_c_struct_alias_visibility_preserves_private_fields_and_names() {
 	root := c_alias_visibility_fixture('private')
 	defer { os.rmdir_all(root) or {} }
+	fields := ['_ = bridge.PublicV{secret: 1}', 'value := bridge.PublicV{}; _ = value.secret',
+		'_ = bridge.PublicVAlias{secret: 1}', 'value := bridge.PublicVAlias{}; _ = value.secret']
+	for i, body in fields {
+		os.write_file(os.join_path(root, 'case_${i}.v'), 'import bridge\nfn check_case_${i}() { ${body} }\n')!
+	}
 	private_names := {
 		'bridge.PrivateValue': 'bridge.PrivateValue'
 		'bridge.PrivateV':     'bridge.PrivateV'
@@ -109,17 +99,23 @@ fn test_c_struct_alias_initialization_preserves_private_names() {
 	}
 	type_names := private_names.keys()
 	for i, type_name in type_names {
-		os.write_file(os.join_path(root, 'case_${i}.v'), 'import bridge
-fn check_case_${i}() {
+		index := fields.len + i
+		os.write_file(os.join_path(root, 'case_${index}.v'), 'import bridge
+fn check_case_${index}() {
 	_ = bridge.Value{}
 	_ = ${type_name}{value: 1}
 }
 ')!
 	}
-	diagnostics := check_c_alias_visibility_cases(root, type_names.len)!
+	diagnostics := check_c_alias_visibility_cases(root, fields.len + type_names.len)!
+	for i, body in fields {
+		assert diagnostics.any(it.contains('case_${i}.v:') && it.contains('secret')
+			&& (it.contains('private') || it.contains('not public'))), '${body}: ${diagnostics}'
+	}
 	for i, type_name in type_names {
+		index := fields.len + i
 		private_name := private_names[type_name]
-		assert diagnostics.any(it.contains('case_${i}.v:')
+		assert diagnostics.any(it.contains('case_${index}.v:')
 			&& it.contains('type `${private_name}` is private')), '${type_name}: ${diagnostics}'
 	}
 }

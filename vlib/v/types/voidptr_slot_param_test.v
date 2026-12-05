@@ -39,13 +39,10 @@ fn check_${index}() {
 // function definition and as `&fn (...)` in a struct field: a `&voidptr` parameter
 // stands for a pointer to any pointer-sized slot, at the same depth.
 fn test_voidptr_slot_parameters_match_pointer_slots() {
-	callback_slots := voidptr_slot_check('callback', [['&fn (int) int', '&voidptr'],
-		['&voidptr', '&fn (int) int']])!
-	assert callback_slots.exit_code == 0, callback_slots.output
-	for i, params in [['&&i32', '&voidptr'], ['&&&i32', '&&voidptr'], ['&&fn (int) int', '&&voidptr']] {
-		result := voidptr_slot_check('ok${i}', [params])!
-		assert result.exit_code == 0, '${params}: ${result.output}'
-	}
+	result := voidptr_slot_check('valid', [['&fn (int) int', '&voidptr'],
+		['&voidptr', '&fn (int) int'], ['&&i32', '&voidptr'], ['&&&i32', '&&voidptr'],
+		['&&fn (int) int', '&&voidptr']])!
+	assert result.exit_code == 0, result.output
 }
 
 // A `&voidptr` parameter does not stand for a pointer to a value: the callee would store
