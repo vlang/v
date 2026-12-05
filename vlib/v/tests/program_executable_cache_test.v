@@ -727,7 +727,11 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		name := 'v_executable_header_test.h'
 		outer := 'outer_${name}'
 		inner := 'inner_${name}'
-		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 1; }\n')!
+		// The unchanged build also checks that an unused time macro in an opaque
+		// header allows reuse whenever native headers can be cached.
+		unused_time_macro := '#define HEADER_BUILT __DATE__ " " __TIME__\n'
+		os.write_file(os.join_path(later, name), unused_time_macro +
+			'static inline int header_answer(void) { return 1; }\n')!
 		os.write_file(os.join_path(nested_dir, outer), '#include "${inner}"\n')!
 		os.write_file(os.join_path(later, inner), 'static inline int nested_answer(void) { return 1; }\n')!
 		main_file := os.join_path(root, 'main.v')
@@ -801,17 +805,10 @@ fn main() {
 			assert !restored(build(root, flags, main_file, 'pasted_again'))
 		}
 
-		// Even unused time macro definitions remain opaque to V. The C compiler
-		// still produces the same runtime value.
-		os.write_file(os.join_path(later, name), '#define HEADER_BUILT __DATE__ " " __TIME__\nstatic inline const char *header_answer(void) { return "always"; }\n')!
-		named := build(root, flags, main_file, 'named')
-		if compiles_each_time {
-			assert run_built(root, 'named') == 'always'
-			assert native_headers_prevent_reuse(named) || !named.contains('V3 program executable not cached'), named
-		}
-
-		// Keep the header's unused time macro and add one on the command line.
-		// The warm build then checks reuse with both unused definitions.
+		// Also check reuse when both the header and the command line define an
+		// unused time macro.
+		os.write_file(os.join_path(later, name), unused_time_macro +
+			'static inline const char *header_answer(void) { return "always"; }\n')!
 		mut with_definition := flags.clone()
 		with_definition << ['-cflags', '-DHEADER_UNUSED=__TIME__']
 		defined := build(root, with_definition, main_file, 'defined')
