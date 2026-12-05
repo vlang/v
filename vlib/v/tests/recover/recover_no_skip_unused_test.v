@@ -29,6 +29,16 @@ const panic_tail = "
 
 const recover_guard = 'module guard\n\npub fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\npub fn other() int {\n\treturn 2\n}\n'
 
+const unused_recover_call = 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn main() {'
+const unused_recover_value = 'fn keep() {\n\tf := recover\n\t_ = f\n}\n\nfn main() {'
+
+// These functions are unreachable with -nocache. Under -no-skip-unused,
+// each still gets its own build so it must enable panic frames on its own.
+const unused_recover_cases = {
+	'function_nothing_calls':       unused_recover_call
+	'function_value_nothing_calls': unused_recover_value
+}
+
 const cases = [
 	Case{
 		name:         'without_recover'
@@ -72,7 +82,7 @@ const cases = [
 	Case{
 		name:         'function_nothing_calls'
 		files:        {
-			'main.v': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn main() {' + panic_tail
+			'main.v': unused_recover_call + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -90,7 +100,7 @@ const cases = [
 	Case{
 		name:         'function_value_nothing_calls'
 		files:        {
-			'main.v': 'fn keep() {\n\tf := recover\n\t_ = f\n}\n\nfn main() {' + panic_tail
+			'main.v': unused_recover_value + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -269,7 +279,12 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 	}
 	mut checks := []thread []string{}
 	for flags in [['-nocache'], ['-no-skip-unused']] {
-		for i, part in [cases[..cases.len / 2], cases[cases.len / 2..]] {
+		selected := if flags[0] == '-nocache' {
+			cases.filter(it.name !in unused_recover_cases)
+		} else {
+			cases
+		}
+		for i, part in [selected[..selected.len / 2], selected[selected.len / 2..]] {
 			part_dir := os.join_path(dir, '${flags[0].trim_left('-')}_${i}')
 			checks << spawn check_cases(part_dir, part, flags)
 		}
@@ -278,14 +293,10 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 	assert failures.len == 0, failures.join('\n')
 }
 
-fn test_shadowed_recover_does_not_run_panic_defer() {
-	dir := os.join_path(os.vtmp_dir(), 'recover_shadowed_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-
+fn shadowed_recover_case(probes map[string]string) Case {
 	mut functions := ['import own']
 	mut branches := []string{}
-	for name, source in shadowed_recover_cases {
+	for name, source in probes {
 		functions << source.replace_once('fn main() {', 'fn ${name}() {') +
 			panic_tail.replace_once("panic('boom')", "panic('${name}')")
 		branches << "		'${name}' { ${name}() }"
@@ -298,7 +309,7 @@ ${branches.join('
 	}
 }
 "
-	case := Case{
+	return Case{
 		name:  'shadowed'
 		files: {
 			'main.v':    functions.join('
@@ -320,9 +331,22 @@ pub fn use_as_value() int {
 '
 		}
 	}
+}
+
+fn test_shadowed_recover_does_not_run_panic_defer() {
+	dir := os.join_path(os.vtmp_dir(), 'recover_shadowed_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+
 	for flags in [['-nocache'], ['-no-skip-unused']] {
-		exe := build_case(dir, case, flags)!
-		for name, _ in shadowed_recover_cases {
+		mut probes := shadowed_recover_cases.clone()
+		if flags[0] == '-nocache' {
+			for name, source in unused_recover_cases {
+				probes[name] = source
+			}
+		}
+		exe := build_case(dir, shadowed_recover_case(probes), flags)!
+		for name, _ in probes {
 			run := os.exec([exe, name])
 			assert run.exit_code == 1, '${name} ${flags}: ${run.output}'
 			assert run.output.contains('V panic: ${name}'), '${flags}: ${run.output}'
