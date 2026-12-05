@@ -197,6 +197,49 @@ $if enabled_${name} {
 	}
 }
 
+fn write_translated_sizeof_global_import_case(root string) ! {
+	os.mkdir_all(os.join_path(root, 'dependency'))!
+	os.mkdir_all(os.join_path(root, 'values'))!
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sizeof_global_modules' }")!
+	dependency := os.join_path(root, 'dependency', 'dependency.v')
+	values := os.join_path(root, 'values', 'values.v')
+	main_file := os.join_path(root, 'imported_globals.v')
+	os.write_file(dependency, '@[translated]
+module dependency
+__global Item = [1, 2]!
+__global foo = 1
+pub fn touch() {}
+')!
+	os.write_file(values, 'module values\npub type Count = u32\n')!
+	os.write_file(main_file, '@[translated]
+module main
+import dependency
+import values as foo
+type Item = int
+fn check_imported_globals() {
+ dependency.touch()
+ assert sizeof(Item) == sizeof(int)
+ assert sizeof(foo.Count) == sizeof(u32)
+}
+')!
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_file(dependency)
+	p.parse_file(values)
+	p.parse_file(main_file)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == 4
+	assert sizes[0].value_text() == 'Item'
+	assert sizes[0].children_count == 0
+	assert sizes[2].value_text() == 'foo.Count'
+}
+
+fn write_translated_sizeof_selected_siblings(root string) ! {
+	os.write_file(os.join_path(root, 'selected.v'), '@[translated]\nmodule main\nfn check_selected_siblings() { assert sizeof(SelectedItem) > 0 }\n')!
+	os.write_file(os.join_path(root, 'item_notd_feature.v'), '@[translated]\nmodule main\ntype SelectedItem = int\n')!
+	os.write_file(os.join_path(root, 'item_d_feature.v'), '@[translated]\nmodule main\nconst SelectedItem = [3, 4]!\n')!
+}
+
 fn test_translated_sizeof_globals_and_location_conditions_after_use() {
 	// `@FILE` uses the resolved path, e.g. /private/tmp instead of /tmp on macOS.
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'translated_sizeof_globals_${os.getpid()}')
@@ -204,6 +247,8 @@ fn test_translated_sizeof_globals_and_location_conditions_after_use() {
 	defer { os.rmdir_all(root) or {} }
 	write_translated_sizeof_location_case(root, false)!
 	write_translated_sizeof_location_case(root, true)!
+	write_translated_sizeof_global_import_case(root)!
+	write_translated_sizeof_selected_siblings(root)!
 	os.write_file(os.join_path(root, 'a.v'), '@[translated]
 module main
 fn main() {
@@ -217,6 +262,8 @@ fn main() {
  assert sizeof(DisabledRegs) == sizeof(int)
  check_location_same()
  check_location_sibling()
+ check_imported_globals()
+ check_selected_siblings()
 }
 __global LocalRegs = [1, 2]!
 type DisabledRegs = int
@@ -248,90 +295,9 @@ $if feature ? {
 	}
 }
 
-fn test_translated_sizeof_typed_only_constants() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_headers_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sizeof_headers' }")!
-	os.write_file(os.join_path(root, 'header.h'), '#include <stdint.h>
-#define Earlier ((uint16_t)0)
-#define Foo ((intptr_t)0)
-#define Grouped ((uint64_t[2]){0, 0})
-#define Callback ((intptr_t (*)(intptr_t))0)
-')!
-	main_file := os.join_path(root, 'a.c.v')
-	source := '@[translated]
-module main
-#include "@VMODROOT/header.h"
-const Earlier u16
-type Disabled = int
-fn main() {
- assert sizeof(Earlier) == sizeof(u16)
- assert sizeof(Foo) == sizeof(int)
- assert sizeof(Grouped) == sizeof([2]u64)
- assert sizeof(Callback) == sizeof(fn (int) int)
- assert sizeof(Mixed) == sizeof([2]int)
- assert sizeof(Disabled) == sizeof(int)
-}
-'
-	declarations := '
-const Foo int
-const (
- Grouped [2]u64
- Callback fn (int) int
- Mixed = [1, 2]!
-)
-@[if false]
-const Disabled [2]int
-'
-	os.write_file(main_file, source + declarations)!
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(main_file)
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
-	assert sizes.len == 12
-	for i in [0, 2, 4, 6, 8] {
-		assert sizes[i].children_count == 1
-	}
-	assert sizes[10].children_count == 0
-	single := os.exec([@VEXE, 'run', main_file])
-	assert single.exit_code == 0, single.output
-	os.write_file(main_file, source)!
-	os.write_file(os.join_path(root, 'z.c.v'), '@[translated]\nmodule main\n' + declarations)!
-	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
-	}
-	// Use the uncached build directly for this directory fixture. The single-file
-	// run above also exercises the compiler's default cache behavior.
+fn test_translated_sizeof_ignores_unparsed_siblings() ! {
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
-		assert result.exit_code == 0, result.output
-	}
-}
-
-fn test_translated_sizeof_ignores_excluded_sibling_files() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_selected_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), '@[translated]\nmodule main\nfn main() { assert sizeof(Item) > 0 }\n')!
-	os.write_file(os.join_path(root, 'item_notd_feature.v'), '@[translated]\nmodule main\ntype Item = int\n')!
-	os.write_file(os.join_path(root, 'item_d_feature.v'), '@[translated]\nmodule main\nconst Item = [3, 4]!\n')!
-	for flags in ['', '-d feature'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
-		assert result.exit_code == 0, result.output
-	}
-}
-
-fn test_translated_sizeof_ignores_unparsed_siblings() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_single_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, '@[translated]\nmodule main\ntype Item = int\nfn main() { assert sizeof(Item) == sizeof(int) }\n')!
-	os.write_file(os.join_path(root, 'unused.v'), '@[translated]\nmodule main\nconst Item = [3, 4]!\n')!
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', main_file])
-		assert result.exit_code == 0, result.output
+		run_translated_sizeof_case('check_unparsed_sibling', flags)!
 	}
 }
 
@@ -357,6 +323,9 @@ fn write_translated_sizeof_batch_source(path string, include_deferred bool) ! {
 	for index, condition in ['sizeof(int) > 0', 'int is $int'] {
 		source += translated_sizeof_metadata_source(index, condition)
 	}
+	source += 'type UnparsedItem = int
+fn check_unparsed_sibling() { assert sizeof(UnparsedItem) == sizeof(int) }
+'
 	mut deferred_dispatch := ''
 	if include_deferred {
 		source += translated_sizeof_selected_kind_source() + translated_sizeof_compound_source
@@ -371,7 +340,8 @@ fn write_translated_sizeof_batch_source(path string, include_deferred bool) ! {
 		"check_metadata_0" { check_metadata_0() }
 		"check_metadata_1" { check_metadata_1() }
 		"check_metadata_else" { check_metadata_else() }
-		"check_local" { check_local() }${deferred_dispatch}
+		"check_local" { check_local() }
+		"check_unparsed_sibling" { check_unparsed_sibling() }${deferred_dispatch}
 		else { panic("unknown translated sizeof case") }
 	}
 }
@@ -392,6 +362,7 @@ fn run_translated_sizeof_case(name string, flags []string) ! {
 		path := os.join_path(root, 'main.v')
 		if !os.is_file(path) {
 			os.mkdir_all(root)!
+			os.write_file(os.join_path(root, 'unused.v'), '@[translated]\nmodule main\nconst UnparsedItem = [3, 4]!\n')!
 			write_translated_sizeof_batch_source(path, !with_feature)!
 		}
 		pending := os.join_path(root, 'pending' + suffix)
@@ -432,7 +403,40 @@ fn test_translated_sizeof_later_active_comptime_constants() ! {
 	}
 }
 
-fn test_translated_sizeof_top_level_comptime_matches() {
+fn write_translated_sizeof_lowercase_case(root string) ! {
+	use_types := '@[translated]
+module main
+fn main() {
+ assert sizeof(c_record) > 0
+ assert sizeof(c_enum) > 0
+ assert sizeof(c_interface) > 0
+ assert sizeof(c_union) > 0
+ assert sizeof(c_box[int]) == sizeof(int)
+ assert sizeof(c_box[[2]int]) == sizeof([2]int)
+}
+'
+	definitions := '
+struct c_record { value int }
+enum c_enum { zero }
+interface c_interface { value() int }
+union c_union { first int second i64 }
+struct c_box[T] { value T }
+'
+	main_file := os.join_path(root, 'a_lowercase.v')
+	os.write_file(main_file, use_types + definitions)!
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_file(main_file)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == 8
+	assert sizes.all(it.children_count == 0)
+	result := os.exec([@VEXE, 'run', main_file])
+	assert result.exit_code == 0, result.output
+	os.write_file(main_file, use_types.replace_once('fn main()', 'fn check_lowercase()'))!
+	os.write_file(os.join_path(root, 'z_lowercase.v'), '@[translated]\nmodule main\n' + definitions)!
+}
+
+fn test_translated_sizeof_matches_and_lowercase_declarations() {
 	// `@FILE` is the resolved path, e.g. /private/tmp instead of /tmp on macOS.
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'translated_sizeof_match_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -504,7 +508,9 @@ $match @FILE {
 	assert p.translated_sizeof_const_names[p.translated_sizeof_declaration_key('OtherRegs')]
 	single := os.exec([@VEXE, 'run', main_file])
 	assert single.exit_code == 0, single.output
-	os.write_file(main_file, source)!
+	write_translated_sizeof_lowercase_case(root)!
+	os.write_file(main_file, source.replace_once('fn main()', 'fn check_matches()'))!
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { check_matches(); check_lowercase() }\n')!
 	later_file := os.join_path(root, 'z.v')
 	os.write_file(later_file, '@[translated]\nmodule main\n' + declarations.replace('__DECL_FILE__',
 		later_file.replace('\\', '\\\\').replace('"', '\\"')))!
@@ -533,93 +539,6 @@ fn test_translated_sizeof_ignores_constants_from_other_modules() {
 	assert sizes.len == 2
 	assert sizes[0].value_text() == 'item'
 	assert sizes[0].children_count == 0
-}
-
-fn test_translated_sizeof_ignores_globals_from_other_modules() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_global_modules_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'dependency'))!
-	os.mkdir_all(os.join_path(root, 'values'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sizeof_global_modules' }")!
-	dependency := os.join_path(root, 'dependency', 'dependency.v')
-	values := os.join_path(root, 'values', 'values.v')
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(dependency, '@[translated]
-module dependency
-__global Item = [1, 2]!
-__global foo = 1
-pub fn touch() {}
-')!
-	os.write_file(values, 'module values\npub type Count = u32\n')!
-	os.write_file(main_file, '@[translated]
-module main
-import dependency
-import values as foo
-type Item = int
-fn main() {
- dependency.touch()
- assert sizeof(Item) == sizeof(int)
- assert sizeof(foo.Count) == sizeof(u32)
-}
-')!
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(dependency)
-	p.parse_file(values)
-	p.parse_file(main_file)
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
-	assert sizes.len == 4
-	assert sizes[0].value_text() == 'Item'
-	assert sizes[0].children_count == 0
-	assert sizes[2].value_text() == 'foo.Count'
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-enable-globals',
-			'run', root])
-		assert result.exit_code == 0, result.output
-	}
-}
-
-fn test_translated_sizeof_later_lowercase_type_declarations() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_lowercase_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	use_types := '@[translated]
-module main
-fn main() {
- assert sizeof(c_record) > 0
- assert sizeof(c_enum) > 0
- assert sizeof(c_interface) > 0
- assert sizeof(c_union) > 0
- assert sizeof(c_box[int]) == sizeof(int)
- assert sizeof(c_box[[2]int]) == sizeof([2]int)
-}
-'
-	definitions := '
-struct c_record { value int }
-enum c_enum { zero }
-interface c_interface { value() int }
-union c_union { first int second i64 }
-struct c_box[T] { value T }
-'
-	main_file := os.join_path(root, 'a.v')
-	os.write_file(main_file, use_types + definitions)!
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(main_file)
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
-	assert sizes.len == 8
-	assert sizes.all(it.children_count == 0)
-	result := os.exec([@VEXE, 'run', main_file])
-	assert result.exit_code == 0, result.output
-	os.write_file(main_file, use_types)!
-	os.write_file(os.join_path(root, 'z.v'), '@[translated]\nmodule main\n' + definitions)!
-	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
-	}
-	for flags in ['', '-no-parallel'] {
-		batch := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
-		assert batch.exit_code == 0, batch.output
-	}
 }
 
 fn test_translated_postfix_before_complex_dereference_assignments() {
@@ -895,11 +814,60 @@ fn test_translated_sizeof_selects_deferred_constant_or_type() ! {
 	}
 }
 
+fn write_translated_sizeof_typed_only_case(root string) ! {
+	os.write_file(os.join_path(root, 'typed_only.h'), '#include <stdint.h>
+#define Earlier ((uint16_t)0)
+#define Foo ((intptr_t)0)
+#define Grouped ((uint64_t[2]){0, 0})
+#define Callback ((intptr_t (*)(intptr_t))0)
+')!
+	main_file := os.join_path(root, 'a_typed_only.c.v')
+	source := '@[translated]
+module main
+#include "@VMODROOT/typed_only.h"
+const Earlier u16
+type Disabled = int
+fn main() {
+ assert sizeof(Earlier) == sizeof(u16)
+ assert sizeof(Foo) == sizeof(int)
+ assert sizeof(Grouped) == sizeof([2]u64)
+ assert sizeof(Callback) == sizeof(fn (int) int)
+ assert sizeof(Mixed) == sizeof([2]int)
+ assert sizeof(Disabled) == sizeof(int)
+}
+'
+	declarations := '
+const Foo int
+const (
+ Grouped [2]u64
+ Callback fn (int) int
+ Mixed = [1, 2]!
+)
+@[if false]
+const Disabled [2]int
+'
+	os.write_file(main_file, source + declarations)!
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_file(main_file)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == 12
+	for i in [0, 2, 4, 6, 8] {
+		assert sizes[i].children_count == 1
+	}
+	assert sizes[10].children_count == 0
+	single := os.exec([@VEXE, 'run', main_file])
+	assert single.exit_code == 0, single.output
+	os.write_file(main_file, source.replace_once('fn main()', 'fn check_typed_only()'))!
+	os.write_file(os.join_path(root, 'z_typed_only.c.v'), '@[translated]\nmodule main\n' + declarations)!
+}
+
 fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_header_kind_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sizeof_header_kind' }")!
+	write_translated_sizeof_typed_only_case(root)!
 	path := os.join_path(root, 'a.c.v')
 	later := os.join_path(root, 'z.c.v')
 	for name in ['padding_a.v', 'padding_b.v'] {
@@ -949,6 +917,7 @@ module main
 #include "@VMODROOT/header.h"
 ${constants}
 fn main() {
+ check_typed_only()
 ${assertions}
 }
 '
