@@ -97,16 +97,6 @@ pub fn startup_phase() int { return native_startup_phase }
 	}
 }
 
-fn test_native_panic_preserves_its_message() {
-	$if macos && arm64 {
-		result := native_runtime_fixture_result('panic', ['module main
-fn main() { panic("native panic message") }
-'])
-		assert result.exit_code == 1
-		assert result.output.contains('native panic message')
-	}
-}
-
 fn test_native_literal_pointer_store_preserves_adjacent_canary() {
 	$if macos && arm64 {
 		mut m := ssa.Module.new()
@@ -140,86 +130,6 @@ fn test_native_literal_pointer_store_preserves_adjacent_canary() {
 		g.write_and_link(output)
 		result := os.exec([output])
 		assert result.exit_code == 0, result.output
-	}
-}
-
-fn test_native_filelock_headers_preserve_modes_ranges_and_unlocking() {
-	$if macos && arm64 {
-		run_native_runtime_fixture('filelock', 'module main
-fn C.exit(int)
-fn C.alarm(u32) u32
-fn C.malloc(uint) voidptr
-fn C.free(voidptr)
-fn C.memcpy(voidptr, voidptr, uint) voidptr
-fn C.mkstemp(voidptr) i32
-fn C.unlink(voidptr) i32
-fn C.close(i32) i32
-fn C.fork() i32
-fn C.waitpid(i32, &i32, i32) i32
-fn C.v_filelock_lock(i32, i32, i32, u64, u64) i32
-fn C.v_filelock_unlock(i32, u64, u64) i32
-fn check_child(pid i32) {
-	mut status := i32(0)
-	if C.waitpid(pid, &status, 0) != pid || status != 0 { C.exit(10) }
-}
-fn main() {
-	C.alarm(5)
-	name := "/tmp/v-native-filelock-XXXXXX"
-	path := C.malloc(128)
-	C.memcpy(path, name.str, uint(name.len + 1))
-	fd := C.mkstemp(path)
-	if fd < 0 { C.exit(1) }
-	if C.v_filelock_lock(fd, 1, 1, 2, 3) != 0 { C.exit(2) }
-	child := C.fork()
-	if child < 0 { C.exit(3) }
-	if child == 0 {
-		if C.v_filelock_lock(fd, 0, 1, 2, 1) == 0 { C.exit(4) }
-		if C.v_filelock_lock(fd, 1, 1, 6, 1) != 0 { C.exit(5) }
-		C.exit(0)
-	}
-	check_child(child)
-	if C.v_filelock_unlock(fd, 2, 3) != 0 { C.exit(6) }
-	if C.v_filelock_lock(fd, 0, 0, 2, 3) != 0 { C.exit(7) }
-	reader := C.fork()
-	if reader < 0 { C.exit(8) }
-	if reader == 0 {
-		if C.v_filelock_lock(fd, 0, 1, 2, 1) != 0 { C.exit(11) }
-		if C.v_filelock_lock(fd, 1, 1, 2, 1) == 0 { C.exit(12) }
-		C.exit(0)
-	}
-	check_child(reader)
-	C.v_filelock_unlock(fd, 2, 3)
-	C.close(fd)
-	C.unlink(path)
-	C.free(path)
-	C.alarm(0)
-}
-')
-	}
-}
-
-fn test_native_flat_payload_header_helpers_preserve_pointer_identity() {
-	$if macos && arm64 {
-		run_native_runtime_fixture('payload_pointer', 'module main
-fn C.exit(int)
-fn C.malloc(uint) voidptr
-fn C.free(voidptr)
-fn C.v_flat_payload_ptr_get(voidptr, uint) voidptr
-fn C.v_flat_payload_ptr_set(voidptr, uint, voidptr)
-fn main() {
-	base := C.malloc(24)
-	C.v_flat_payload_ptr_set(base, 0, unsafe { nil })
-	C.v_flat_payload_ptr_set(base, 1, unsafe { nil })
-	mut payload := i64(73)
-	C.v_flat_payload_ptr_set(base, 2, &payload)
-	if C.v_flat_payload_ptr_get(base, 0) != unsafe { nil } { C.exit(1) }
-	pointer := &i64(C.v_flat_payload_ptr_get(base, 2))
-	if pointer != &payload || unsafe { *pointer } != 73 { C.exit(2) }
-	unsafe { *pointer = 91 }
-	if payload != 91 { C.exit(3) }
-	C.free(base)
-}
-')
 	}
 }
 
@@ -305,50 +215,24 @@ fn main() {
 	}
 }
 
-fn test_native_string_ordering_preserves_signed_libc_comparisons() {
+fn test_native_runtime_fixtures() {
 	$if macos && arm64 {
-		run_native_runtime_fixture('string_ordering', 'module main
-fn C.exit(int)
-fn main() {
-	if !("alpha" < "beta") { C.exit(1) }
-	if "beta" < "alpha" { C.exit(2) }
-	if "same" < "same" { C.exit(3) }
-	if !("prefix" < "prefix suffix") { C.exit(4) }
-	if "prefix suffix" < "prefix" { C.exit(5) }
-}
-')
-	}
-}
-
-fn test_native_backtrace_capture_honors_skipped_frames() {
-	$if macos && arm64 {
-		run_native_runtime_fixture('backtrace', 'module main
-fn C.exit(int)
-fn print_backtrace_skipping_top_frames(skipframes int) bool { return false }
-fn main() {
-	if print_backtrace_skipping_top_frames(1000) { C.exit(1) }
-}
-')
-	}
-}
-
-fn test_native_map_get_and_set_inserts_once_and_returns_writable_storage() {
-	$if macos && arm64 {
-		run_native_runtime_fixture('map_get_and_set', 'module main
-fn C.exit(int)
-fn map__get_and_set(m &map[string]i64, key voidptr, fallback voidptr) voidptr { return 0 }
-fn main() {
-	mut values := map[string]i64{}
-	key := "new"
-	fallback := i64(3)
-	slot := &i64(map__get_and_set(&values, &key, &fallback))
-	unsafe { *slot += 4 }
-	if values["new"] != 7 { C.exit(1) }
-	replacement := i64(99)
-	same := &i64(map__get_and_set(&values, &key, &replacement))
-	if same != slot || values["new"] != 7 || values.len != 1 { C.exit(2) }
-}
-')
+		dir := os.join_path(os.vtmp_dir(), 'arm64_runtime_batch_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		path := os.join_path(dir, 'main.v')
+		output := os.join_path(dir, 'program')
+		os.cp(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'testdata', 'native_runtime.vv'), path)!
+		build_native_runtime_fixture([path], output)
+		for name in ['filelock', 'payload_pointer', 'string_ordering', 'backtrace', 'map_get_and_set'] {
+			result := os.exec([output, name])
+			assert result.exit_code == 0, '${name}: ${result.exit_code}: ${result.output}'
+		}
+		result := os.exec([output, 'panic'])
+		assert result.exit_code == 1
+		assert result.output.contains('native panic message')
 	}
 }
 
@@ -371,6 +255,11 @@ fn native_runtime_fixture_result(name string, sources []string) os.Result {
 		}
 		os.rm(output) or {}
 	}
+	build_native_runtime_fixture(paths, output)
+	return os.exec([output])
+}
+
+fn build_native_runtime_fixture(paths []string, output string) {
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_files(paths)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -382,5 +271,4 @@ fn native_runtime_fixture_result(name string, sources []string) os.Result {
 	mut g := Gen.new(m)
 	g.gen()
 	g.write_and_link(output)
-	return os.exec([output])
 }

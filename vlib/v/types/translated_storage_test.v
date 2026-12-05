@@ -1,4 +1,4 @@
-module types
+module main
 
 import os
 
@@ -9,24 +9,21 @@ fn test_regular_v_storage_rules_remain_checked() {
 	translated := os.join_path(root, 'translated.v')
 	regular := os.join_path(root, 'main.v')
 	os.write_file(translated, '@[translated]\nmodule main\nfn translated() {}\n')!
-	os.write_file(regular, 'module main\n__global ordinary = int(0)\nfn write_pointer(p &int) { *p = 3 }\nfn main() { translated() }\n')!
+	os.write_file(regular, 'module main\n__global ordinary = int(0)\nfn write_pointer(p &int) { *p = 3 }\nfn main() { translated(); check_pointer_call() }\n')!
+	os.write_file(os.join_path(root, 'pointer_call.v'), 'module main
+fn ptr(value &int) &int { return value }
+fn check_pointer_call() { value := 0; unsafe { *ptr(&value) = 42 } }
+')!
 	for flags in ['', '-no-parallel'] {
 		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
 		assert result.exit_code != 0, result.output
-		assert result.output.contains('enable globals'), result.output
-		assert result.output.contains('modifying variables via dereferencing'), result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+		for message in ['enable globals', 'modifying variables via dereferencing'] {
+			assert diagnostics.any(it.contains('main.v:') && it.contains(message)), result.output
+		}
+		assert diagnostics.any(it.contains('pointer_call.v:')
+			&& it.contains('cannot dereference a function call on the left side')), result.output
 	}
-}
-
-fn test_ordinary_assignment_through_pointer_call_remains_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'v3_pointer_call_storage_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'module main\nfn ptr(value &int) &int { return value }\nfn main() { value := 0; unsafe { *ptr(&value) = 42 } }\n')!
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot dereference a function call on the left side'), result.output
 }
 
 fn test_translated_shared_mutations_still_require_write_locks() {

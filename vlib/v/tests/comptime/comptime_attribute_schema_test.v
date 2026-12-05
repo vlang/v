@@ -171,3 +171,327 @@ fn test_attribute_schema_fields_do_not_replace_method_callees() {
 	}
 	assert seen
 }
+
+@[attribute]
+struct Custom {
+	flag  bool
+	count int
+}
+
+// vfmt off
+@[deprecated('use NewPositional instead')]
+struct OldPositional {}
+
+@[deprecated(msg: 'use NewNamed instead', after: '2999-01-01')]
+struct OldNamed {}
+
+@[deprecated('use NewMixed instead', after: '2999-01-02')]
+struct OldMixed {}
+
+@[Custom(flag: true, count: 2)]
+struct CustomNamed {}
+// vfmt on
+
+fn test_attribute_call_syntax_positional_and_named_args() {
+	mut positional_msg := ''
+	$for attr in OldPositional.attributes {
+		if attr.name == 'deprecated' {
+			positional_msg = attr.arg
+		}
+	}
+	assert positional_msg == 'use NewPositional instead'
+
+	mut named_msg := ''
+	mut named_after := ''
+	$for attr in OldNamed.attributes {
+		if attr.name == 'deprecated' {
+			named_msg = attr.arg
+		}
+		if attr.name == 'deprecated_after' {
+			named_after = attr.arg
+		}
+	}
+	assert named_msg == 'use NewNamed instead'
+	assert named_after == '2999-01-01'
+
+	mut mixed_msg := ''
+	mut mixed_after := ''
+	$for attr in OldMixed.attributes {
+		if attr.name == 'deprecated' {
+			mixed_msg = attr.arg
+		}
+		if attr.name == 'deprecated_after' {
+			mixed_after = attr.arg
+		}
+	}
+	assert mixed_msg == 'use NewMixed instead'
+	assert mixed_after == '2999-01-02'
+}
+
+fn test_attribute_call_syntax_generic_named_args() {
+	mut has_custom := false
+	mut custom_flag := ''
+	mut custom_count := ''
+	$for attr in CustomNamed.attributes {
+		$if attr is Custom {
+			has_custom = true
+			custom_flag = attr.flag.str()
+			custom_count = attr.count.str()
+		}
+	}
+	assert has_custom
+	assert custom_flag == 'true'
+	assert custom_count == '2'
+}
+
+@[attribute]
+struct Foo {
+	value bool
+}
+
+@[attribute]
+struct Amount {
+	value int
+}
+
+@[attribute]
+struct Marker {}
+
+@[Foo: true]
+@[name: 'abc']
+@[Amount: 2]
+@[Marker]
+struct Abc {}
+
+fn test_comptime_for_attributes() {
+	mut res := ''
+	mut amount := 0
+	$for attr in Abc.attributes {
+		if attr.name == 'Amount' && attr.has_arg && attr.kind == .number {
+			amount = attr.arg.int()
+		}
+		if attr.name == 'name' && attr.has_arg && attr.kind == .string {
+			res = attr.arg
+		}
+	}
+	res = res.repeat(amount)
+	assert res == 'abcabc'
+}
+
+fn test_attributes() {
+	$for attr in Abc.attributes {
+		if attr.has_arg && attr.kind == .string {
+			assert attr.name == 'name'
+			assert attr.arg == 'abc'
+		} else if attr.has_arg && attr.kind == .number {
+			assert attr.name == 'Amount'
+			assert attr.arg == '2'
+		} else if attr.kind != .bool {
+			assert attr.name == 'Marker'
+		}
+	}
+}
+
+fn test_attr_boolean() {
+	mut bool_fields := []string{}
+	$for attr in Abc.attributes {
+		if attr.kind == .bool {
+			bool_fields << attr.name
+		}
+	}
+	assert bool_fields.len == 1
+	assert bool_fields[0] == 'Foo'
+}
+
+@[attribute]
+struct AttrStr {
+	value string
+}
+
+@[attribute]
+struct AttrNum {
+	value int
+}
+
+@[attribute]
+struct AttrBoolT {
+	value bool
+}
+
+@[attribute]
+struct AttrBoolF {
+	value bool
+}
+
+@[attribute]
+struct AttrCall {
+	field string
+}
+
+@[attribute]
+struct AttrPos {
+	first  string
+	second string
+}
+
+@[attribute]
+struct AttrPos2 {
+	first  string
+	second string
+}
+
+@[attribute]
+struct AttrNamed {
+	msg   string
+	after string
+}
+
+@[attribute]
+struct AttrTypes {
+	first  int
+	second bool
+}
+
+@[attribute]
+struct AttrEmpty {}
+
+@[attribute]
+struct AttrMulti {
+	value int
+}
+
+@[attribute]
+struct AttrOther {}
+
+@[attribute]
+struct AttrPlain {}
+
+// Characterization of the current attribute shapes produced by the
+// parser and observed through comptime `$for ... .attributes`.
+// The parser flattens `@[Name(args)]` into a base attribute plus
+// `Name_arg: value` pieces. A registered schema groups those pieces
+// into one comptime attribute with typed fields.
+// Note: `vfmt` moves the bare `@[AttrPlain]` group after the
+// valued groups (canonical attribute order); iteration follows
+// that source order.
+// vfmt off
+@[AttrStr: 'hello']
+@[AttrNum: 42]
+@[AttrBoolT: true]
+@[AttrBoolF: false]
+@[AttrCall(field: 'value')]
+@[AttrPos('p0', second: 's1')]
+@[AttrPos2('a', 'b')]
+@[AttrNamed(msg: 'hello', after: '2026-01-01')]
+@[AttrTypes(1, true)]
+@[AttrEmpty()]
+@[AttrMulti: 1; AttrOther]
+@[AttrPlain]
+struct AttrShapes {}
+// vfmt on
+
+fn test_attr_shapes_decl_attributes() {
+	mut got := []string{}
+	$for attr in AttrShapes.attributes {
+		mut kind := 'plain'
+		if attr.kind == .string {
+			kind = 'string'
+		} else if attr.kind == .number {
+			kind = 'number'
+		} else if attr.kind == .bool {
+			kind = 'bool'
+		}
+		has_arg := if attr.has_arg { 'true' } else { 'false' }
+		got << '${attr.name}|${has_arg}|${attr.arg}|${kind}'
+		$if attr is AttrCall {
+			assert attr.field == 'value'
+		}
+		$if attr is AttrPos {
+			assert attr.first == 'p0'
+			assert attr.second == 's1'
+		}
+		$if attr is AttrPos2 {
+			assert attr.first == 'a'
+			assert attr.second == 'b'
+		}
+		$if attr is AttrNamed {
+			assert attr.msg == 'hello'
+			assert attr.after == '2026-01-01'
+		}
+		$if attr is AttrTypes {
+			assert attr.first == 1
+			assert attr.second
+		}
+	}
+	// Schemas group their flattened arguments into one comptime attribute.
+	assert got == [
+		'AttrStr|true|hello|string',
+		'AttrNum|true|42|number',
+		'AttrBoolT|true|true|bool',
+		'AttrBoolF|true|false|bool',
+		'AttrCall|false||plain',
+		'AttrPos|true|p0|string',
+		'AttrPos2|true|a|string',
+		'AttrNamed|false||plain',
+		'AttrTypes|true|1|number',
+		'AttrEmpty|false||plain',
+		'AttrMulti|true|1|number',
+		'AttrOther|false||plain',
+		'AttrPlain|false||plain',
+	]
+}
+
+@[attribute]
+struct ApiName {
+	value string
+}
+
+@[attribute]
+struct Secured {
+	value bool
+}
+
+@[attribute]
+struct Retries {
+	value int
+}
+
+struct MethodAttributeHolder {}
+
+@[ApiName: 'handler']
+@[Secured: true]
+@[Retries: 3]
+fn (m MethodAttributeHolder) endpoint() {}
+
+fn (m MethodAttributeHolder) no_attrs() {}
+
+fn find_method_attr(attrs []VAttribute, name string, kind AttributeKind) string {
+	for attr in attrs {
+		if attr.name == name && attr.kind == kind {
+			return attr.arg
+		}
+	}
+	return ''
+}
+
+fn test_comptime_method_attributes_are_structured() {
+	mut saw_endpoint := false
+	mut saw_no_attrs := false
+	$for method in MethodAttributeHolder.methods {
+		if method.name == 'endpoint' {
+			saw_endpoint = true
+			assert method.attrs.len == 3
+			assert method.attributes.len == 3
+			assert find_method_attr(method.attributes, 'ApiName', .string) == 'handler'
+			assert find_method_attr(method.attributes, 'Secured', .bool) == 'true'
+			assert find_method_attr(method.attributes, 'Retries', .number) == '3'
+		}
+		if method.name == 'no_attrs' {
+			saw_no_attrs = true
+			assert method.attrs.len == 0
+			assert method.attributes.len == 0
+		}
+	}
+	assert saw_endpoint
+	assert saw_no_attrs
+}

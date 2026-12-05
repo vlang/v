@@ -1,27 +1,63 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.flat
 
 // Programs FastC compiled without an error but to code that computes something else than
 // the C backend; each was found running vlib's or blobly_emb's tests under FastC.
 
-// fastc_build_program builds `source` with FastC into `output`
-// in a fresh directory named after `name`, which the caller removes.
-fn fastc_build_program(name string, source string, output string) (string, string) {
-	root := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-	program := os.join_path(root, output)
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root],
-		os.real_path(os.join_path(@DIR, '../../../..')), {
-			'VEXE':    @VEXE
-			'VFLAGS':  ''
-			'VOSARGS': ''
-		})
+const fastc_miscompile_root = os.join_path(os.vtmp_dir(),
+	'fastc_miscompile_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_miscompile_root) or {}
+}
+
+fn fastc_miscompile_program() string {
+	program := os.join_path(fastc_miscompile_root, 'program')
+	if os.is_executable(program) {
+		return program
+	}
+	source_dir := os.join_path(fastc_miscompile_root, 'source')
+	tmp := os.join_path(fastc_miscompile_root, 'tmp')
+	os.mkdir_all(source_dir) or { panic(err) }
+	os.mkdir_all(tmp) or { panic(err) }
+	cases := {
+		'mut_section_interface':    mut_section_interface_source
+		'custom_error':             custom_error_source
+		'result_interface_payload': result_interface_payload_source
+		'integer_operators':        integer_operators_source
+		'fixed_array_mut':          fixed_array_mut_source
+		'packed_struct':            packed_struct_source
+	}
+	mut dispatch := 'module main\nfn C.getenv(&char) &char\nfn main() {\n'
+	dispatch += 'selected := unsafe { C.getenv(c"FASTC_MISCOMPILE_CASE") }\n'
+	dispatch += 'if selected == unsafe { nil } { panic("missing FastC miscompile case") }\n'
+	dispatch += 'match unsafe { cstring_to_vstring(selected) } {\n'
+	for name, source in cases {
+		probe := source.replace_once('\nfn main() {', '\nfn probe_${name}() {')
+		os.write_file(os.join_path(source_dir, '${name}.v'), probe) or { panic(err) }
+		dispatch += '"${name}" { probe_${name}() }\n'
+	}
+	dispatch += 'else { panic("unknown FastC miscompile case") }\n}\n}\n'
+	os.write_file(os.join_path(source_dir, 'main.v'), dispatch) or { panic(err) }
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-keepc', '-o',
+		program, source_dir], os.real_path(os.join_path(@DIR, '../../../..')), {
+		'VEXE':    @VEXE
+		'VFLAGS':  ''
+		'VOSARGS': ''
+		'VTMP':    tmp
+	})
 	assert build.exit_code == 0, build.output
-	return root, program
+	return program
+}
+
+fn run_fastc_miscompile_case(name string) os.Result {
+	return cmdexec.run_in_merged_with_env(fastc_miscompile_program(), [], '', {
+		'FASTC_MISCOMPILE_CASE': name
+	})
 }
 
 // An interface method in a `mut:` section may be implemented with an immutable receiver
@@ -67,10 +103,7 @@ fn test_fastc_mut_section_interface_dispatch_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_mut_section_interface', mut_section_interface_source,
-		'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_miscompile_case('mut_section_interface')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'mut section interfaces work', run.output
 }
@@ -81,10 +114,12 @@ fn test_fastc_interface_dispatch_without_a_match_panics() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_dispatch_default', mut_section_interface_source,
-		'program.c')
-	defer { os.rmdir_all(root) or {} }
-	source := os.read_file(program) or { panic(err) }
+	_ = fastc_miscompile_program()
+	tmp := os.join_path(fastc_miscompile_root, 'tmp')
+	files := os.ls(tmp) or { panic(err) }
+	kept := files.filter(it.starts_with('program.') && it.ends_with('.tmp.c'))
+	assert kept.len == 1, 'expected one retained C file, got ${kept}'
+	source := os.read_file(os.join_path(tmp, kept[0])) or { panic(err) }
 	// The dispatcher returns the C spelling of `int` for the target (`i64` or `i32`).
 	dispatch := source.all_after(' Sizer_size(Sizer value) {').all_before('\n}')
 	assert dispatch.contains('case __v_typeid_Digest:'), dispatch
@@ -150,9 +185,7 @@ fn test_fastc_custom_error_returns_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_custom_error', custom_error_source, 'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_miscompile_case('custom_error')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'custom errors work', run.output
 }
@@ -244,10 +277,7 @@ fn test_fastc_result_interface_payload_returns_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_result_interface_payload', result_interface_payload_source,
-		'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_miscompile_case('result_interface_payload')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'result interface payloads work', run.output
 }
@@ -338,9 +368,7 @@ fn test_fastc_integer_operator_grouping_and_literal_width_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_integer_operators', integer_operators_source, 'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_miscompile_case('integer_operators')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'integer operators work', run.output
 }
@@ -380,9 +408,7 @@ fn test_fastc_fixed_array_mut_argument_is_its_storage_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_fixed_array_mut', fixed_array_mut_source, 'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_miscompile_case('fixed_array_mut')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'fixed arrays work', run.output
 }
@@ -481,9 +507,7 @@ fn test_fastc_packed_struct_layout_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_packed_struct', packed_struct_source, 'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_miscompile_case('packed_struct')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'packed structs work', run.output
 }

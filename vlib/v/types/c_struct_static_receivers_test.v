@@ -13,32 +13,51 @@ pub struct C.Counter { value int }
 pub fn make() C.Counter { return C.Counter{} }
 pub fn C.Counter.read(c C.Counter) int
 ')!
-	for imported in [false, true] {
-		declarations := if imported {
-			'import bridge\n'
-		} else {
-			'struct C.Counter { value int }\nfn C.Counter.read(c C.Counter) int\n'
-		}
-		initializer := if imported { 'bridge.make()' } else { 'C.Counter{}' }
-		os.write_file(os.join_path(root, 'main.c.v'), 'module main\n${declarations}
-fn main() { value := ${initializer}; println(C.Counter.read(value)) }
+	os.write_file(os.join_path(root, 'local.c.v'), 'module main
+struct C.LocalCounter { value int }
+fn C.LocalCounter.read(c C.LocalCounter) int
 ')!
-		for flags in ['', '-no-parallel'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-			assert result.exit_code == 0, result.output
-		}
-		for body in ['println(value.read())', 'callback := value.read; println(callback())'] {
-			os.write_file(os.join_path(root, 'main.c.v'), 'module main\n${declarations}
-fn main() { value := ${initializer}; ${body} }
+	path := os.join_path(root, 'main.c.v')
+	os.write_file(path, 'module main
+import bridge
+fn main() {
+	println(C.LocalCounter.read(C.LocalCounter{}))
+	println(C.Counter.read(bridge.make()))
+}
 ')!
-			for flags in ['', '-no-parallel'] {
-				result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check',
-					root])
-				assert result.exit_code != 0, '${imported}: ${body}: ${result.output}'
-				assert result.output.contains('unknown function')
-					|| result.output.contains('unknown method')
-					|| result.output.contains('unknown field'), result.output
-			}
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, '-check', root])
+		assert result.exit_code == 0, result.output
+	}
+	// Use independent receiver types and file-local imports in the two scopes.
+	invalid_cases := {
+		'method_call':  'println(value.read())'
+		'method_value': 'callback := value.read; println(callback())'
+	}
+	mut calls := []string{cap: invalid_cases.len * 2}
+	for scope, initializer in {
+		'local':    'C.LocalCounter{}'
+		'imported': 'bridge.make()'
+	} {
+		imports := if scope == 'imported' { 'import bridge' } else { '' }
+		for name, body in invalid_cases {
+			probe := '${scope}_${name}'
+			os.write_file(os.join_path(root, '${probe}.c.v'), 'module main
+${imports}
+fn ${probe}() { value := ${initializer}; ${body} }
+')!
+			calls << probe
+		}
+	}
+	os.write_file(path, 'module main\nfn main() { ${calls.map(it + '()').join('; ')} }\n')!
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, '-check', root])
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+			&& (it.contains('unknown function') || it.contains('unknown method')
+				|| it.contains('unknown field')))
+		for probe in calls {
+			assert diagnostics.any(it.contains('${probe}.c.v:')), '${probe}: ${result.output}'
 		}
 	}
 }
@@ -53,34 +72,42 @@ fn test_static_c_declarations_do_not_hide_actual_receiver_methods() {
 pub struct C.Counter { value int }
 pub fn make() C.Counter { return C.Counter{} }
 pub fn C.Counter.read(c C.Counter) int
+pub struct C.LocalCounter { value int }
+pub fn make_local() C.LocalCounter { return C.LocalCounter{} }
+pub fn C.LocalCounter.read(c C.LocalCounter) int
 ')!
 	os.write_file(os.join_path(root, 'actual', 'counter.c.v'), 'module actual
 pub struct C.Counter { value int }
 pub fn (c C.Counter) read() int { return 7 }
 pub fn used() {}
 ')!
-	for local in [false, true] {
-		declarations := if local {
-			'fn (c C.Counter) read() int { return 8 }'
-		} else {
-			'import actual'
-		}
-		use_import := if local { '' } else { 'actual.used();' }
-		os.write_file(os.join_path(root, 'main.c.v'), 'module main
+	os.write_file(os.join_path(root, 'main.c.v'), 'module main
 import bridge
-${declarations}
+fn (c C.LocalCounter) read() int { return 8 }
+
 fn main() {
- ${use_import}
+ value := bridge.make_local()
+ println(value.read())
+ callback := value.read
+ println(callback())
+ check_imported()
+}
+')!
+	os.write_file(os.join_path(root, 'imported.c.v'), 'module main
+import actual
+import bridge
+
+fn check_imported() {
+ actual.used()
  value := bridge.make()
  println(value.read())
  callback := value.read
  println(callback())
 }
 ')!
-		for flags in ['', '-no-parallel'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-			assert result.exit_code == 0, result.output
-		}
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, '-check', root])
+		assert result.exit_code == 0, result.output
 	}
 }
 

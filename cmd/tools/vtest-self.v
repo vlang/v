@@ -642,7 +642,7 @@ fn main() {
 		})
 	}
 	shards := if shard.count > 1 {
-		self_test_shards(shard_paths, shard.count, cfg.sanitize_memory)
+		self_test_shards(shard_paths, shard.count, cfg.sanitize_memory || cfg.is_msan_compiler)
 	} else {
 		map[string]int{}
 	}

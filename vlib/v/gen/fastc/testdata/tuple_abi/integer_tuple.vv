@@ -1,0 +1,42 @@
+module main
+type Word = u64
+struct Counter {
+mut:
+	value int
+}
+fn unsigned_pair() (u64, u64) { return 0, 22 }
+fn aliased_pair() (Word, Word) { return 0, 22 }
+fn signed_pair() (i64, i64) { return 7, -1 }
+fn plain_pair() (int, int) { return 7, -1 }
+fn counted(mut calls Counter) (u64, u64) {
+	calls.value++
+	return 0, 22
+}
+fn forwarded_if(flag bool, mut calls Counter) (u64, u64) {
+	return if flag { counted(mut calls) } else { 0, 22 }
+}
+fn forwarded_match(selector int, mut calls Counter) (u64, u64) {
+	return match selector {
+		0 { counted(mut calls) }
+		else { 0, 22 }
+	}
+}
+fn main() {
+	plain_first, plain_second := plain_pair()
+	assert plain_first == 7 && plain_second == -1, "plain int tuple width"
+	first, second := unsigned_pair()
+	assert first == 0 && second == 22, "unsigned tuple width"
+	alias_first, alias_second := aliased_pair()
+	assert alias_first == Word(0) && alias_second == Word(22), "aliased tuple width"
+	signed_first, signed_second := signed_pair()
+	assert signed_first == 7 && signed_second == -1, "signed tuple width"
+	mut calls := Counter{}
+	if_first, if_second := forwarded_if(true, mut calls)
+	assert if_first == 0 && if_second == 22 && calls.value == 1, "forwarded if tuple"
+	else_first, else_second := forwarded_if(false, mut calls)
+	assert else_first == 0 && else_second == 22 && calls.value == 1, "literal if tuple"
+	match_first, match_second := forwarded_match(0, mut calls)
+	assert match_first == 0 && match_second == 22 && calls.value == 2, "forwarded match tuple"
+	other_first, other_second := forwarded_match(1, mut calls)
+	assert other_first == 0 && other_second == 22 && calls.value == 2, "literal match tuple"
+}

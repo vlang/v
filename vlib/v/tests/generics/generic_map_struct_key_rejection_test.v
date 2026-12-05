@@ -4,30 +4,44 @@ fn test_generic_maps_reject_struct_keys_before_codegen() {
 	root := os.join_path(os.vtmp_dir(), 'generic_map_keys_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut lines := []string{}
+	mut calls := []string{}
+	mut expected := map[string]string{}
 	for key_type in ['Key', 'Alias'] {
 		for init in ['map[K]int{}', 'map[K]int{keys[0]: 1}', '{keys[0]: 1}'] {
 			for in_comptime_loop in [false, true] {
-				statements := 'mut m := ${init}\nfor key in keys { m[key] = 1 }\nreturn m.len'
-				body := if in_comptime_loop {
-					'\$for field in K.fields {\n${statements}\n}\nreturn 0'
-				} else {
-					statements
+				i := calls.len
+				// The specialization error identifies the struct by name.
+				key := 'Key${i}'
+				input_type := '${key_type}${i}'
+				lines << [
+					'struct ${key} { a string; b string }',
+					'type Alias${i} = ${key}',
+					'fn count_${i}[K](keys []K) int {',
+				]
+				if in_comptime_loop {
+					lines << '\$for field in K.fields {'
 				}
-				source := os.join_path(root, 'main.v')
-				os.write_file(source, 'struct Key { a string; b string }
-type Alias = Key
-fn count[K](keys []K) int {
-    ${body}
-}
-fn main() { println(count([${key_type}{a: "x", b: "a"}, ${key_type}{a: "x", b: "b"}])) }
-')!
-				result := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
-					'run', source])
-				assert result.exit_code != 0, '${key_type}, ${init}, comptime=${in_comptime_loop}: ${result.output}'
-				assert result.output.contains('map key type `Key` not supported'), result.output
-				assert !result.output.contains('C compilation error'), result.output
+				lines << ['mut m := ${init}', 'for key in keys { m[key] = 1 }', 'return m.len']
+				if in_comptime_loop {
+					lines << ['}', 'return 0']
+				}
+				lines << '}'
+				calls << 'println(count_${i}([${input_type}{a: "x", b: "a"}, ${input_type}{a: "x", b: "b"}]))'
+				expected[key] = '${key_type}, ${init}, comptime=${in_comptime_loop}'
 			}
 		}
+	}
+	lines << 'fn main() {'
+	lines << calls
+	lines << '}'
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, lines.join('\n') + '\n')!
+	result := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run', source])
+	assert result.exit_code != 0, result.output
+	assert !result.output.contains('C compilation error'), result.output
+	for key, case_name in expected {
+		assert result.output.contains('map key type `${key}` not supported'), '${case_name}: ${result.output}'
 	}
 }
 

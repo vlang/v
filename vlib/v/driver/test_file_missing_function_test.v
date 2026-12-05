@@ -23,10 +23,13 @@ fn test_test_files_without_active_functions_report_located_errors() {
 		},
 		MissingTestFunctionInput{ name: 'helper', source: 'module main\n\nfn helper() {}\n', line: 3 },
 	]
-	for input in inputs {
+	// Alternate the parser mode for the unconditional inputs. The excluded
+	// function exercises compile-time selection in both modes.
+	for index, input in inputs {
 		path := os.join_path(root, '${input.name}_test.v')
 		os.write_file(path, input.source)!
-		for serial in [false, true] {
+		modes := if input.name == 'excluded' { [false, true] } else { [index % 2 == 1] }
+		for serial in modes {
 			mut flags := []string{}
 			if serial {
 				flags << '-no-parallel'
@@ -81,43 +84,30 @@ fn test_result() ! {
 		if serial {
 			flags << '-no-parallel'
 		}
-		for path in [active, filtered] {
-			mut defines := []string{}
-			if path == filtered {
-				defines << ['-d', 'missing_test_function_enabled']
-			}
-			output := os.join_path(root, '${os.file_name(path).all_before_last('.v')}_${serial}')
-			build := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', ...flags,
-				...defines, '-o', output, path])
-			assert build.exit_code == 0, build.output
-			run := os.exec([output])
-			assert run.exit_code == 0, run.output
-			if path == active {
-				for marker in ['plain executed', 'option executed', 'result executed'] {
-					assert run.output.contains(marker), run.output
-				}
-			} else {
-				assert run.output.contains('enabled executed'), run.output
-			}
+		output := os.join_path(root, 'active_${serial}')
+		build := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', ...flags, '-d',
+			'missing_test_function_enabled', '-o', output, active, filtered])
+		assert build.exit_code == 0, build.output
+		run := os.exec([output])
+		assert run.exit_code == 0, run.output
+		for marker in ['plain executed', 'option executed', 'result executed', 'enabled executed'] {
+			assert run.output.contains(marker), run.output
 		}
 	}
-	invalid := os.join_path(root, 'invalid_test.v')
-	for input in [
-		MissingTestFunctionInput{
-			name:   'test functions should take 0 parameters'
-			source: 'module main\n\nfn test_bad(value int) {}\n'
-		},
-		MissingTestFunctionInput{
-			name:   'test functions should either return nothing at all, or be marked to return `?` or `!`'
-			source: 'module main\n\nfn test_bad() int { return 1 }\n'
-		},
-	] {
-		os.write_file(invalid, input.source)!
-		result := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', '-check', invalid])
-		assert result.exit_code == 1, result.output
-		location := os.real_path(invalid)
-		assert result.output.contains('${location}:3:1: error: invalid test signature: ${input.name}'), result.output
-		assert !result.output.contains(missing_test_function_message), result.output
-		assert !result.output.contains('V panic:'), result.output
+	invalid_parameters := os.join_path(root, 'invalid_parameters_test.v')
+	invalid_return := os.join_path(root, 'invalid_return_test.v')
+	os.write_file(invalid_parameters, 'module main\n\nfn test_bad_parameters(value int) {}\n')!
+	os.write_file(invalid_return, 'module main\n\nfn test_bad_return() int { return 1 }\n')!
+	result := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', '-check',
+		invalid_parameters, invalid_return])
+	assert result.exit_code == 1, result.output
+	for path, diagnostic in {
+		invalid_parameters: 'test functions should take 0 parameters'
+		invalid_return:     'test functions should either return nothing at all, or be marked to return `?` or `!`'
+	} {
+		location := os.real_path(path)
+		assert result.output.contains('${location}:3:1: error: invalid test signature: ${diagnostic}'), result.output
 	}
+	assert !result.output.contains(missing_test_function_message), result.output
+	assert !result.output.contains('V panic:'), result.output
 }

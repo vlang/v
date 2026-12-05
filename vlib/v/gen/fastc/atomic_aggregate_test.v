@@ -1,7 +1,5 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
@@ -119,67 +117,4 @@ fn test_fastc_atomic_aggregate_rejections_leave_the_scanner_and_metadata_unchang
 	assert !narrowed.try_read_atomic_expression(stops, false, true).found
 	mut stopped := fastc_atomic_aggregate_parser('value;')
 	assert !stopped.try_read_atomic_expression([token.Token.name], false, true).found
-}
-
-fn test_fastc_atomic_aggregate_returns_declarations_and_destination_coercions() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_atomic_aggregates_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-struct Record { count int }
-interface Scored { score() int }
-type Choice = Record | int
-fn (value Record) score() int { return value.count }
-fn return_record(value Record) Record { return value }
-fn return_array(values []int) []int { return values }
-fn return_map(values map[string]int) map[string]int { return values }
-fn return_interface(value Record) Scored { return value }
-fn return_sum(value Record) Choice { return value }
-fn return_option(value Record) ?Record { return value }
-fn return_result(value Record) !Record { return value }
-fn main() {
-	original := Record{count: 12}
-	declared := original
-	returned := return_record(declared)
-	assert returned.count == 12
-	items := [3, 4]
-	declared_items := items
-	returned_items := return_array(declared_items)
-	assert returned_items[0] == 3 && returned_items[1] == 4
-	values := {"entry": 7}
-	declared_values := values
-	returned_values := return_map(declared_values)
-	assert returned_values["entry"] == 7
-	boxed := return_interface(original)
-	assert boxed.score() == 12
-	choice := return_sum(original)
-	if choice is Record {
-		assert choice.count == 12
-	} else {
-		assert false
-	}
-	optional := return_option(original) or { panic("missing option") }
-	assert optional.count == 12
-	result := return_result(original) or { panic(err) }
-	assert result.count == 12
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
 }
