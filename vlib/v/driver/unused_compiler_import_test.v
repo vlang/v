@@ -1,5 +1,3 @@
-module driver
-
 import os
 import v.cmdexec
 import v.gen.c.naming
@@ -39,5 +37,5 @@ fn test_unused_compiler_entry_and_worker_helpers_leave_generated_c() ! {
 	}
 	executed := cmdexec.run(binary, [])
 	assert executed.exit_code == 0, executed.output
-	assert executed.output.trim_space() == project_backend_flag, executed.output
+	assert executed.output.trim_space() == '-v3-internal-project-backend', executed.output
 }

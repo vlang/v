@@ -16,7 +16,9 @@ fn fastc_vox_review_run_modules(name string, sources map[string]string) {
 		imports << 'import ${case_name}'
 		calls << '\t${case_name}.exercise()'
 	}
-	files['main.v'] = 'module main\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n'
+	// Keep the optional bounds case in main so that entries()! still propagates there.
+	files['main.c.v'] = 'module main\n${imports.join('\n')}\n\n' +
+		fastc_vox_optional_bounds_source.replace_once('fn main() {', 'fn main() {\n${calls.join('\n')}')
 	fastc_vox_review_run_files(name, files)
 }
 
@@ -246,11 +248,7 @@ fn main() {
 	})
 }
 
-// `entries()!` propagates only from `main`, so this case keeps a program of its own.
-fn test_fastc_vox_review_optional_elements_keep_missing_index_fallback() {
-	fastc_vox_review_run_files('optional_bounds', {
-		'main.c.v': r'module main
-type Recursive = []Recursive | int
+const fastc_vox_optional_bounds_source = r'type Recursive = []Recursive | int
 fn entries() ![]Recursive { return [Recursive(42)] }
 fn missing_index(mut calls []int) int { calls << 1; return 5 }
 fn main() {
@@ -275,8 +273,6 @@ fn main() {
 	}
 }
 '
-	})
-}
 
 const fastc_vox_native_review_root = os.join_path(os.vtmp_dir(),
 	'fastc_vox_native_review_${os.getpid()}_${time.now().unix_nano()}')
@@ -296,10 +292,12 @@ fn main() {
 	selected := unsafe { C.getenv(c"FASTC_VOX_NATIVE_CASE") }
 	if selected == unsafe { nil } { panic("missing Vox native probe") }
 	match unsafe { cstring_to_vstring(selected) } {
-		"cross_file_macros" { check_cross_file_macros() }
+		"native_macros" {
+			check_cross_file_macros()
+			check_native_macros()
+		}
 		"following_header" { check_following_header() }
 		"header_macro_default" { check_header_macro_default() }
-		"native_macros" { check_native_macros() }
 		else { panic("unknown Vox native probe") }
 	}
 }
@@ -370,10 +368,6 @@ fn native_box_value() int {
 		}
 		run_fastc_vox_review_modes(root, probe)
 	}
-}
-
-fn test_fastc_vox_review_native_includes_keep_cross_file_macro_context() {
-	run_fastc_vox_native_review_case('cross_file_macros')
 }
 
 fn test_fastc_vox_review_headers_after_native_includes_define_field_types() {
