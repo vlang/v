@@ -294,13 +294,20 @@ fn testsuite_end() {
 	os.rmdir_all(translated_sizeof_batch_root) or {}
 }
 
-fn write_translated_sizeof_batch_source(path string) ! {
+fn write_translated_sizeof_batch_source(path string, include_deferred bool) ! {
 	// Keep every probe in one translated input file while giving its declarations unique names.
 	mut source := '@[translated]\nmodule main\nimport os\n' + translated_sizeof_active_source +
 		translated_sizeof_attributes_source + translated_sizeof_metadata_else_source +
 		translated_sizeof_local_source.replace_once('\nfn main() {', '\nfn check_local() {')
 	for index, condition in ['sizeof(int) > 0', 'int is $int'] {
 		source += translated_sizeof_metadata_source(index, condition)
+	}
+	mut deferred_dispatch := ''
+	if include_deferred {
+		source += translated_sizeof_selected_kind_source() + translated_sizeof_compound_source
+		deferred_dispatch = '
+		"check_selected_kind" { check_selected_kind() }
+		"check_compound" { check_compound() }'
 	}
 	source += 'fn main() {
 	match os.args[1] {
@@ -309,7 +316,7 @@ fn write_translated_sizeof_batch_source(path string) ! {
 		"check_metadata_0" { check_metadata_0() }
 		"check_metadata_1" { check_metadata_1() }
 		"check_metadata_else" { check_metadata_else() }
-		"check_local" { check_local() }
+		"check_local" { check_local() }${deferred_dispatch}
 		else { panic("unknown translated sizeof case") }
 	}
 }
@@ -318,14 +325,19 @@ fn write_translated_sizeof_batch_source(path string) ! {
 }
 
 fn run_translated_sizeof_case(name string, flags []string) ! {
-	root := translated_sizeof_batch_root
+	with_feature := 'feature' in flags
+	root := os.join_path(translated_sizeof_batch_root, if with_feature {
+		'feature'
+	} else {
+		'default'
+	})
 	suffix := $if windows { '.exe' } $else { '' }
 	program := os.join_path(root, 'program_${flags.join('_')}${suffix}')
 	if !os.is_file(program) {
 		path := os.join_path(root, 'main.v')
 		if !os.is_file(path) {
 			os.mkdir_all(root)!
-			write_translated_sizeof_batch_source(path)!
+			write_translated_sizeof_batch_source(path, !with_feature)!
 		}
 		pending := os.join_path(root, 'pending' + suffix)
 		build := os.exec([@VEXE, ...flags, '-o', pending, path])
@@ -857,12 +869,8 @@ $if ${condition} { ${then_decl} } $else { ${else_decl} }
 '
 }
 
-fn test_translated_sizeof_selects_deferred_constant_or_type() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_selected_kind_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	mut source := '@[translated]\nmodule main\n'
+fn translated_sizeof_selected_kind_source() string {
+	mut source := ''
 	mut calls := []string{cap: 4}
 	for condition in ['int is $int', 'int is $float'] {
 		for const_in_then in [true, false] {
@@ -881,10 +889,12 @@ fn test_translated_sizeof_selects_deferred_constant_or_type() {
 			calls << 'run_${index}()'
 		}
 	}
-	os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
+	return source + 'fn check_selected_kind() { ${calls.join('; ')} }\n'
+}
+
+fn test_translated_sizeof_selects_deferred_constant_or_type() ! {
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, 'run', path])
-		assert result.exit_code == 0, result.output
+		run_translated_sizeof_case('check_selected_kind', flags)!
 	}
 }
 
@@ -893,22 +903,19 @@ fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sizeof_header_kind' }")!
-	os.write_file(os.join_path(root, 'header.h'), '#include <stdint.h>
-#define Item0 ((int64_t)0)
-#define Item1 ((int64_t)0)
-#define Pair0 ((int64_t[2]){0, 0})
-#define Pair1 ((int64_t[2]){0, 0})
-')!
 	path := os.join_path(root, 'a.c.v')
 	later := os.join_path(root, 'z.c.v')
 	for name in ['padding_a.v', 'padding_b.v'] {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
-	for condition in ['int is $int', 'int is $float'] {
-		mut constants := ''
-		mut assertions := ''
-		mut declarations := ''
-		for index, const_in_then in [true, false] {
+	mut header := '#include <stdint.h>\n'
+	mut constants := ''
+	mut assertions := ''
+	mut declarations := ''
+	for condition_index, condition in ['int is $int', 'int is $float'] {
+		for branch_index, const_in_then in [true, false] {
+			index := condition_index * 2 + branch_index
+			header += '#define Item${index} ((int64_t)0)\n#define Pair${index} ((int64_t[2]){0, 0})\n'
 			constant := 'const Item${index} i64\nconst (\n Pair${index} [2]i64\n)'
 			alias := 'type Item${index} = u8\ntype Pair${index} = u16'
 			then_decl := if const_in_then { constant } else { alias }
@@ -929,7 +936,9 @@ ${else_decl}
 }
 '
 		}
-		source := '@[translated]
+	}
+	os.write_file(os.join_path(root, 'header.h'), header)!
+	source := '@[translated]
 module main
 #include "@VMODROOT/header.h"
 ${constants}
@@ -937,29 +946,22 @@ fn main() {
 ${assertions}
 }
 '
-		for declarations_later in [false, true] {
-			os.write_file(path, source + if declarations_later { '' } else { declarations })!
-			os.write_file(later, if declarations_later {
-				'@[translated]\nmodule main\n' + declarations
-			} else {
-				'module main\n'
-			})!
-			for flags in [[]string{}, ['-no-parallel']] {
-				result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
-				assert result.exit_code == 0, result.output
-			}
+	// Run both selected branches with the declarations in the same file and in a sibling.
+	for declarations_later in [false, true] {
+		os.write_file(path, source + if declarations_later { '' } else { declarations })!
+		os.write_file(later, if declarations_later {
+			'@[translated]\nmodule main\n' + declarations
+		} else {
+			'module main\n'
+		})!
+		for flags in [[]string{}, ['-no-parallel']] {
+			result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
+			assert result.exit_code == 0, result.output
 		}
 	}
 }
 
-fn test_translated_sizeof_deferred_constant_compound_operands() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_compound_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]
-module main
-fn main() {
+const translated_sizeof_compound_source = 'fn check_compound() {
  assert sizeof(ItemThen + 0) == sizeof(i64)
  assert sizeof(ItemThen * 2) == sizeof(i64)
  assert sizeof(ItemElse + 0) == sizeof(i64)
@@ -967,10 +969,11 @@ fn main() {
 }
 $if int is $int { const ItemThen = i64(1) } $else { type ItemThen = u8 }
 $if int is $float { type ItemElse = u8 } $else { const ItemElse = i64(1) }
-')!
+'
+
+fn test_translated_sizeof_deferred_constant_compound_operands() ! {
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, 'run', path])
-		assert result.exit_code == 0, result.output
+		run_translated_sizeof_case('check_compound', flags)!
 	}
 }
 
@@ -979,9 +982,9 @@ fn test_translated_sizeof_selects_deferred_global_or_type() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
+	mut source := '@[translated]\nmodule main\n'
+	mut calls := []string{cap: 4}
 	for condition in ['int is $int', 'int is $float'] {
-		mut source := '@[translated]\nmodule main\n'
-		mut calls := []string{cap: 2}
 		for global_in_then in [true, false] {
 			index := calls.len
 			global := '__global Item${index} = [2]i64{}'
@@ -993,11 +996,11 @@ fn test_translated_sizeof_selects_deferred_global_or_type() {
 				expected)
 			calls << 'run_${index}()'
 		}
-		os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
-		for flags in [[]string{}, ['-no-parallel']] {
-			result := os.exec([@VEXE, ...flags, '-enable-globals', 'run', path])
-			assert result.exit_code == 0, result.output
-		}
+	}
+	os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, '-enable-globals', 'run', path])
+		assert result.exit_code == 0, result.output
 	}
 }
 
