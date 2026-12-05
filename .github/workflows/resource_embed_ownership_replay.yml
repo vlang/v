@@ -1,0 +1,92 @@
+name: Resource and embedded payload ownership replay
+on:
+  pull_request:
+    paths:
+      - 'vlib/os/os.v'
+      - 'vlib/os/resource_abs_path_ownership_test.v'
+      - 'vlib/v/embed_file/**'
+      - '.github/workflows/resource_embed_ownership_replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            cc: clang
+          - runner: macos-15
+            cc: clang
+          - runner: windows-2022
+            cc: gcc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Focused and existing native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=./v
+          if [ "$RUNNER_OS" = Windows ]; then v=./v.exe; fi
+          "$v" fmt -verify vlib/os/os.v vlib/os/resource_abs_path_ownership_test.v vlib/v/embed_file/embed_file_notd_freestanding.v vlib/v/embed_file/runtime_path_ownership_test.v
+          "$v" -cc ${{ matrix.cc }} -gc none -stats vlib/os/resource_abs_path_ownership_test.v
+          "$v" -cc ${{ matrix.cc }} -gc none -stats vlib/v/embed_file/runtime_path_ownership_test.v
+          "$v" -cc ${{ matrix.cc }} -silent test vlib/os/os_path_helpers_test.v vlib/os/resource_abs_path_ownership_test.v vlib/v/embed_file/
+  sanitizer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Exact negative ownership controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 2fe13336879620aafbb8fb25e27dbcd861b28832
+          osfile=vlib/os/os.v
+          embedfile=vlib/v/embed_file/embed_file_notd_freestanding.v
+          cp "$osfile" "$RUNNER_TEMP/fixed-os.v"
+          cp "$embedfile" "$RUNNER_TEMP/fixed-embed.v"
+          trap 'cp "$RUNNER_TEMP/fixed-os.v" "$osfile"; cp "$RUNNER_TEMP/fixed-embed.v" "$embedfile"' EXIT
+          test "$(git hash-object "$osfile")" = ec97d76e558f2deb96dc9cf47258216819aff3f9
+          test "$(git hash-object "$embedfile")" = 289640314e9fbc749391fd0f19088787633c04a0
+          git show 2fe13336879620aafbb8fb25e27dbcd861b28832:"$osfile" > "$osfile"
+          test "$(git hash-object "$osfile")" = de15dcc61c171091191f9bdf2344c53fdfefdc4d
+          set +e
+          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' vlib/os/resource_abs_path_ownership_test.v > "$RUNNER_TEMP/old-os.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/old-os.log"
+          test "$rc" -ne 0
+          grep -F 'attempting double-free' "$RUNNER_TEMP/old-os.log"
+          grep -F 'os__resource_abs_path' "$RUNNER_TEMP/old-os.log"
+          cp "$RUNNER_TEMP/fixed-os.v" "$osfile"
+          git show 2fe13336879620aafbb8fb25e27dbcd861b28832:"$embedfile" > "$embedfile"
+          test "$(git hash-object "$embedfile")" = 062bf4cc9343065cbc637d423c9963f8fd821d13
+          set +e
+          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' vlib/v/embed_file/runtime_path_ownership_test.v > "$RUNNER_TEMP/old-embed.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/old-embed.log"
+          test "$rc" -ne 0
+          grep -F 'attempting free on address which was not malloc' "$RUNNER_TEMP/old-embed.log"
+          grep -F 'EmbedFileData__free' "$RUNNER_TEMP/old-embed.log"
+          cp "$RUNNER_TEMP/fixed-embed.v" "$embedfile"
+          git diff --exit-code -- "$osfile" "$embedfile"
+      - name: Unsuppressed candidate sanitizer and original renderer
+        shell: bash
+        run: |
+          set -uo pipefail
+          rc=0
+          for fixture in vlib/os/resource_abs_path_ownership_test.v vlib/v/embed_file/runtime_path_ownership_test.v vlib/x/ttf/ttf_bitmap_render_test.v; do
+            ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture" || rc=1
+          done
+          exit "$rc"

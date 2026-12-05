@@ -1470,7 +1470,10 @@ pub fn resource_abs_path(path string) string {
 	res := real_path(fp)
 	unsafe {
 		fp.free()
-		vresource.free()
+		// A nonempty override is already owned by base_path.
+		if vresource.len == 0 {
+			vresource.free()
+		}
 		base_path.free()
 		dexe.free()
 		exe.free()
