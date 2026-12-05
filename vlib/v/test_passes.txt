@@ -1908,7 +1908,6 @@ vlib/v/tests/imported_interface_auto_eq_18326/imported_interface_auto_eq_18326_t
 vlib/v/tests/imported_static_method_fn_ref_test.v
 vlib/v/tests/interface_array_concat_from_another_module/main_test.v
 vlib/v/tests/interface_from_another_module/ifam_test.v
-vlib/v/tests/methods_struct_another_module/import_symbol_static_method_test.v
 vlib/v/tests/methods_struct_another_module/methods_struct_test.v
 vlib/v/tests/private_mutability/private_mutability_test.v
 vlib/v/tests/same_module_type_name_fn_test.v
