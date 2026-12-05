@@ -4,35 +4,48 @@ import os
 
 // full_compiler_is_required checks the selected target, not backends being compiled into V.
 fn full_compiler_is_required(args []string) bool {
-	match selected_backend(args) {
+	missing_backend := match selected_backend(args) {
 		'fastc' {
 			$if skip_fastc ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'arm64' {
 			$if skip_arm64 ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'amd64', 'x64', 'x86_64', 'x86-64' {
 			$if skip_amd64 ?|| skip_x64 ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'wasm' {
 			$if skip_wasm ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'eval' {
 			$if skip_eval ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
-		else {}
+		else {
+			false
+		}
 	}
-	return false
+	// The driver rejects tracing on these backends before loading backend code.
+	return missing_backend && !compiler_option_requested(args, '-trace-calls')
 }
 
 // launch_full_compiler builds all optional backends once, then forwards the original request.

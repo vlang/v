@@ -33,6 +33,8 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 			['-backend=arm64', 'main.v'],
 			['main.v', '-b', 'arm64'],
 			['-b', 'c', '-backend', 'arm64', 'run', 'main.v'],
+			['-backend=arm64', '-cflags', '-trace-calls', 'main.v'],
+			['-backend=arm64', 'run', 'main.v', '-trace-calls'],
 		] {
 			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
@@ -41,5 +43,11 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 		for name in ['amd64', 'x64', 'x86_64', 'x86-64'] {
 			assert full_compiler_is_required(['-b', name, 'main.v']), name
 		}
+	}
+}
+
+fn test_trace_calls_reaches_driver_without_full_compiler_dispatch() {
+	for backend in ['arm64', 'amd64', 'wasm', 'eval', 'fastc'] {
+		assert !full_compiler_is_required(['-b', backend, '-trace-calls', 'main.v']), backend
 	}
 }
