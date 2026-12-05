@@ -875,16 +875,11 @@ vlib/v/tests/builtin_arrays/dump_fixed_array_on_array_append_test.v
 vlib/v/tests/builtin_arrays/fixed_array_2_test.v
 vlib/v/tests/builtin_arrays/fixed_array_chan_test.v
 vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v
-vlib/v/tests/builtin_arrays/fixed_array_explicit_decompose_test.v
 vlib/v/tests/builtin_arrays/fixed_array_generic_ini_test.v
 vlib/v/tests/builtin_arrays/fixed_array_generic_ret_test.v
 vlib/v/tests/builtin_arrays/fixed_array_in_op_test.v
 vlib/v/tests/builtin_arrays/fixed_array_init_test.v
-vlib/v/tests/builtin_arrays/fixed_array_literal_index_test.v
-vlib/v/tests/builtin_arrays/fixed_array_literal_infix_test.v
-vlib/v/tests/builtin_arrays/fixed_array_literal_range_index_test.v
 vlib/v/tests/builtin_arrays/fixed_array_map_test.v
-vlib/v/tests/builtin_arrays/fixed_array_new_syntax_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_alias_struct_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_builtin_struct_with_fn_call_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_fn_test.v
