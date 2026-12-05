@@ -1,0 +1,162 @@
+name: Windows cmdexec descendant readiness investigation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cmdexec_windows_ready_replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [original-shard, focused-trace]
+    env:
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+      VFLAGS: -cc msvc
+      VTEST_SELF_SHARD_INDEX: '2'
+      VTEST_SELF_SHARD_COUNT: '4'
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+    steps:
+      - uses: actions/checkout@v7
+        id: uses_checkout_v7
+        with:
+          persist-credentials: false
+      - name: Pin exact failing revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin c93e1105745809709ec789dbdd43e66bb27bc5a8
+          git checkout --detach c93e1105745809709ec789dbdd43e66bb27bc5a8
+          test "$(git rev-parse HEAD)" = c93e1105745809709ec789dbdd43e66bb27bc5a8
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7d6d4f4ff1e3abab080819c0b867f2135a4ec9c7
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = 674b945f4a69af481aec2fec7979cb945ea147fb
+          test "$(git hash-object vlib/os/process_windows.c.v)" = 32a1ace5d633ce7c794944302b12c573b33fc2b2
+      - name: Prepare private tool cache
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
+      - name: Install OpenSSL
+        id: install_openssl
+        if: ${{ success() && !cancelled() && steps.uses_checkout_v7.outcome == 'success' }}
+        run: |
+          $opensslBin = 'C:\Program Files\OpenSSL\bin'
+          $libDir = 'C:\Program Files\OpenSSL\lib\VC\x64\MD'
+          $cryptoLib = Join-Path $libDir 'libcrypto.lib'
+          $sslLib = Join-Path $libDir 'libssl.lib'
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $sslLib)) {
+            choco install openssl --version=3.5.4 --allow-downgrade -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Chocolatey failed to install OpenSSL 3.5.4 (exit $LASTEXITCODE)"
+            }
+          }
+          # choco's openssl package (Win64OpenSSL installer under the hood)
+          # deploys to `C:\Program Files\OpenSSL\`, matching
+          # ecdsa.c.v/rsa_pss.c.v's SECOND `#flag windows` fallback path --
+          # NOT the first one (`...OpenSSL-Win64\...`), confirmed by an
+          # actual CI run after guessing wrong the first time.
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $sslLib)) {
+            throw "OpenSSL installation is incomplete under C:\Program Files\OpenSSL"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $opensslBin
+
+          # ecdsa.c.v/rsa_pss.c.v use the unqualified `#flag -lcrypto`,
+          # which MSVC's linker (unlike gcc/tcc/clang's own `-l` convention,
+          # which implies a `lib` prefix automatically) passes straight
+          # through as a literal `crypto.lib` reference. This OpenSSL
+          # package only ships `libcrypto.lib` (confirmed via a real CI
+          # failure: `LNK1104: cannot open file 'crypto.lib'`) -- V's own
+          # `#flag` mechanism has no compiler-specific gating that can
+          # special-case MSVC here (only OS-name gates and one hardcoded
+          # `mingw` case are ever actually selected at build time, verified
+          # by the compiler's platform flag selection), so fix
+          # it here instead: alias the file under the name MSVC expects.
+          # A plain copy is safe -- a Windows import library doesn't embed
+          # its own filename.
+          Copy-Item -Path $cryptoLib -Destination (Join-Path $libDir 'crypto.lib') -Force
+          # pkg-config also emits -lssl for the SMTP TLS helper, which MSVC
+          # resolves to ssl.lib while the installer ships libssl.lib.
+          Copy-Item -Path $sslLib -Destination (Join-Path $libDir 'ssl.lib') -Force
+
+          Write-Host "OpenSSL install:"
+          Get-ChildItem $libDir
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        id: uses_msvc_dev_cmd_0b201ec74fa43914dc39ae48a89fd1d8cb592756_v1_13_0
+        if: ${{ success() && !cancelled() && steps.install_openssl.outcome == 'success' }}
+        with:
+          arch: x64
+      - name: Verify MSVC tools
+        id: verify_msvc_tools
+        if: ${{ success() && !cancelled() && steps.uses_msvc_dev_cmd_0b201ec74fa43914dc39ae48a89fd1d8cb592756_v1_13_0.outcome == 'success' }}
+        run: |
+          where.exe cl.exe
+          where.exe link.exe
+          where.exe dumpbin.exe
+          $headers = @($env:INCLUDE -split ';' | Where-Object { $_ -and $_.Trim().Length -gt 0 } | ForEach-Object { Join-Path $_ 'd3d11.h' } | Where-Object { Test-Path $_ })
+          if ($headers.Count -eq 0) {
+            throw 'd3d11.h not found in INCLUDE; Windows SDK is not visible to the D3D11 multiwindow lane'
+          }
+          Write-Host "Found d3d11.h at $($headers[0])"
+      - name: Prepare optimized V compiler
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+      - name: Install dependencies
+        run: |
+          v retry -- v setup-freetype
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.github\workflows\windows-install-sqlite.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exact original shard
+        if: matrix.role == 'original-shard'
+        run: v -silent test-self vlib
+      - name: Original focused test and timestamped witness
+        if: matrix.role == 'focused-trace'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v.exe version
+          fixture=vlib/v/cmdexec/cmdexec_timeout_test.v
+          original="$RUNNER_TEMP/original-timeout-test.v"
+          cp "$fixture" "$original"
+          trap 'cp "$original" "$fixture"' EXIT
+          run_rounds() {
+            local role="$1" rc=0 failures=0
+            for round in $(seq 1 8); do
+              log="$RUNNER_TEMP/$role-$round.log"
+              set +e
+              ./v.exe -nocache -cc msvc -stats "$fixture" > "$log" 2>&1
+              rc=$?
+              set -e
+              cat "$log"
+              echo "role=$role round=$round exit=$rc"
+              if [ "$rc" -ne 0 ]; then
+                failures=$((failures+1))
+                grep -F 'assert output.contains(timeout_descendant_ready)' "$log"
+                grep -F 'did not finish within 500ms' "$log"
+              fi
+            done
+            echo "matching failures ($role): $failures/8"
+          }
+          run_rounds original
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('vlib/v/cmdexec/cmdexec_timeout_test.v')
+          s = p.read_text(encoding='utf-8')
+          for old, new in [["fn wait_for_timeout_descendant(marker string, output string) {","fn timeout_trace(marker string, phase string) {\n\tif marker == '' {\n\t\treturn\n\t}\n\tdir := os.getenv('V_CI_TIMEOUT_TRACE_DIR')\n\tif dir == '' {\n\t\treturn\n\t}\n\tpath := os.join_path(dir, os.file_name(marker) + '.' + phase)\n\tos.write_file(path, '${time.now().unix_nano()} pid=${os.getpid()} phase=${phase}\\n') or {\n\t\teprintln('timeout trace write failed: ${err}')\n\t}\n}\n\nfn wait_for_timeout_descendant(marker string, output string) {"],["\t\twriter.run()\n\t\texit(if mode","\t\ttimeout_trace(os.args[3], 'leader-before-spawn')\n\t\twriter.run()\n\t\ttimeout_trace(os.args[3], 'leader-after-spawn')\n\t\texit(if mode"],["\t\t\tmut writer_lock := filelock.new(marker + '.lock')","\t\t\ttimeout_trace(marker, 'writer-entered')\n\t\t\tmut writer_lock := filelock.new(marker + '.lock')"],["\t\t\twriter_lock.acquire() or { exit(3) }","\t\t\twriter_lock.acquire() or { exit(3) }\n\t\t\ttimeout_trace(marker, 'writer-locked')"],["\t\t\tos.flush()\n\t\t}","\t\t\tos.flush()\n\t\t\ttimeout_trace(marker, 'writer-flushed')\n\t\t}"],["\t\tresult := run_in_mode(os.executable(), [timeout_pipe_probe, 'leader-success', marker, '2500'], '', merge_output, 500)","\t\ttimeout_trace(marker, 'parent-before-call')\n\t\tresult := run_in_mode(os.executable(), [timeout_pipe_probe, 'leader-success', marker, '2500'], '', merge_output, 500)\n\t\ttimeout_trace(marker, 'parent-after-call')\n\t\teprintln('timeout trace: output=' + result.output + ' exit=' + result.exit_code.str())"]]:
+              assert s.count(old) == 1, old
+              s = s.replace(old, new, 1)
+          p.write_text(s, encoding='utf-8', newline='\n')
+          PY
+          ./v.exe fmt -w "$fixture"
+          ./v.exe fmt -verify "$fixture"
+          mkdir -p "$RUNNER_TEMP/cmdexec-traces"
+          export V_CI_TIMEOUT_TRACE_DIR="$(cygpath -w "$RUNNER_TEMP/cmdexec-traces")"
+          run_rounds trace
+          find "$RUNNER_TEMP/cmdexec-traces" -type f -print -exec cat {} \;
+          cp "$original" "$fixture"
+          git diff --exit-code -- "$fixture"
