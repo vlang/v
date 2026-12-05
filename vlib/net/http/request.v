@@ -104,7 +104,7 @@ pub mut:
 	cert_key                 string
 	in_memory_verification   bool // if true, verify, cert, and cert_key are read from memory, not from a file
 	allow_redirect           bool = true // whether to allow redirect
-	max_retries              int  = 5    // maximum number of retries required when an underlying socket error occurs
+	max_retries              int  = 5    // outer attempt limit, including the initial attempt; 0 makes one attempt without retrying
 	enable_http2             bool // opt in to HTTP/2 for HTTPS: advertise ALPN `h2, http/1.1` and use HTTP/2 if selected. HTTP/1.1 is the default. Ignored for plain http://. Progress callbacks and receive limits work on HTTP/2; on_progress fires per DATA frame payload.
 	enable_http3             bool // when true and the URL is https, use HTTP/3 (QUIC over UDP) for this request instead of the TCP-based HTTP/1.1/2 path. **Requires building with `-d http3`**: the QUIC/TLS/QPACK stack is compiled only on demand so ordinary net.http and veb builds do not pay its compile-time cost -- without the flag, an enable_http3 request fails fast with a "not compiled in" error. Opt-in only (default false) and, unlike enable_http2, never automatically probed: UDP has no fast-fail signal the way a closed TCP port does, so there is no automatic fallback to HTTP/1.1/2 if the h3 attempt fails or times out -- that decision is the caller's. Ignored for plain http://. req.cert/req.cert_key (mutual TLS) are not supported by this v1 HTTP/3 client; setting either alongside enable_http3 fails the request immediately rather than silently ignoring them. req.validate is also not honorable yet: net.quic's client TLS stack has no skip-verification mode at all (v1 limitation, unlike the h1/h2 ssl.SSLConn path), so certificate validation is always enforced regardless of this flag. **req.verify is effectively REQUIRED for HTTP/3 today**: net.quic's TLS 1.3 stack has no OS/default trust-store fallback of any kind (unlike the h1/h2 ssl.SSLConn path, which uses the platform's own trust store when req.verify is empty) -- leaving req.verify unset means every h3 request fails certificate verification against every real server, since there are no trust anchors to validate against at all. on_progress / on_progress_body / stop_copying_limit / stop_receiving_limit are not honored on the HTTP/3 path (see H3ClientRequest's own scope note).
 	disable_connection_reuse bool // opt out of the shared connection pool: open a fresh connection for this request, send `Connection: close`, and close the connection after the response (the pre-pooling behavior)
@@ -450,15 +450,15 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 			nport = 443
 		}
 	}
-	// println('fetch ${method}, ${scheme}, ${host_name}, ${nport}, ${path} ')
+	attempts := if req.max_retries > 1 { req.max_retries } else { 1 }
 	if req.proxy == unsafe { nil } && !req.disable_connection_reuse
 		&& (scheme == 'http' || scheme == 'https') {
 		// Default path: route through the shared connection-pooling Transport,
 		// which reuses keep-alive connections across requests to the same origin.
 		mut transport := default_transport()
-		for i in 0 .. req.max_retries {
+		for i in 0 .. attempts {
 			res := transport.round_trip(req, method, scheme, host_name, nport, path, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
@@ -467,11 +467,14 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 		}
 		return error('http.request.method_and_url_to_response: exhausted retries')
 	}
+	// Unlike the pooled transport, these paths do not distinguish pre-send
+	// errors from failures after the request may have reached the server.
+	unpooled_attempts := if transport_is_idempotent(method) { attempts } else { 1 }
 	if scheme == 'https' && req.proxy == unsafe { nil } {
 		// println('ssl_do( ${nport}, ${method}, ${host_name}, ${path} )')
-		for i in 0 .. req.max_retries {
+		for i in 0 .. unpooled_attempts {
 			res := req.ssl_do(nport, method, host_name, path, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
@@ -480,9 +483,9 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 		}
 	} else if scheme == 'http' && req.proxy == unsafe { nil } {
 		// println('http_do( ${nport}, ${method}, ${host_name}, ${path} )')
-		for i in 0 .. req.max_retries {
+		for i in 0 .. unpooled_attempts {
 			res := req.http_do('${host_name}:${nport}', method, path, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
@@ -490,9 +493,9 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 			return res
 		}
 	} else if req.proxy != unsafe { nil } {
-		for i in 0 .. req.max_retries {
+		for i in 0 .. unpooled_attempts {
 			res := req.proxy.http_do(url, method, path, req, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
