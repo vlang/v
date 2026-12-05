@@ -22,9 +22,10 @@ In strict V3 mode, `v test` and `v test-self` apply `VFLAGS` to test compilation
 it from the test program's environment. Nested compiler calls can select their own backend
 and C compiler without inheriting the outer test runner's options.
 
-When `v test-self` uses MemorySanitizer, it balances whole test chunks across shards
-using the same source-based cost estimates that order tests within a shard. Tests
-that launch other programs or build with `-prod` count for more than small tests.
+When MemorySanitizer instruments the compiler or the test programs, `v test-self`
+balances whole test chunks across shards using the same source-based cost estimates
+that order tests within a shard. Tests that launch other programs or build with
+`-prod` count for more than small tests.
 
 Concurrent test compilations share the available CPUs, including Linux cgroup CPU quotas.
 Each compiler receives a process-local `VJOBS` limit: available CPUs divided by test workers,
