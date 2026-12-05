@@ -56,12 +56,12 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: 'cannot use `int`'
 		},
 		ChannelTryCase{
-			body:    'shared value := T{}\nch.try_pop(mut value)'
-			message: '`value` is immutable'
+			body:    'shared shared_item := T{}\nch.try_pop(mut shared_item)'
+			message: '`shared_item` is immutable'
 		},
 		ChannelTryCase{
-			body:    'shared value := T{}\nrlock value { ch.try_pop(mut value) }'
-			message: '`value` is immutable'
+			body:    'shared locked_item := T{}\nrlock locked_item { ch.try_pop(mut locked_item) }'
+			message: '`locked_item` is immutable'
 		},
 		ChannelTryCase{
 			body:    'mut value := i64(0)\nch.try_pop(mut value)'
@@ -90,12 +90,12 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: 'cannot use `&int`'
 		},
 		ChannelTryCase{
-			body:    'value := T{}\nch.try_pop(mut value)'
-			message: '`value` is immutable'
+			body:    'immutable_item := T{}\nch.try_pop(mut immutable_item)'
+			message: '`immutable_item` is immutable'
 		},
 		ChannelTryCase{
-			body:    'value := T{}\nch.try_pop(mut &value)'
-			message: '`value` is immutable'
+			body:    'addressed_item := T{}\nch.try_pop(mut &addressed_item)'
+			message: '`addressed_item` is immutable'
 		},
 		ChannelTryCase{
 			decl:    'struct Holder[T] { mut: value T }'
