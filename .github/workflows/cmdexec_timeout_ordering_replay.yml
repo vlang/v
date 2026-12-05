@@ -110,6 +110,55 @@ jobs:
           VTEST_SELF_SHARD_INDEX: '1'
           VTEST_SELF_SHARD_COUNT: '2'
         run: ./v -silent test-self cmd
+      - name: Same-tree alternating Unix timeout stress on ARM64
+        if: matrix.runner == 'macos-15'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/v/cmdexec/cmdexec.v
+          old="$RUNNER_TEMP/cmdexec-baseline/$source"
+          fixed="$RUNNER_TEMP/cmdexec-candidate.v"
+          test "$(git hash-object "$old")" = 674b945f4a69af481aec2fec7979cb945ea147fb
+          test "$(git hash-object "$source")" = 7d8f7816bcbd72557a38d7f89b7068a364a03e10
+          cp "$source" "$fixed"
+          trap 'cp "$fixed" "$source"' EXIT
+          compiler_hash=$(shasum -a 256 ./v)
+          ./v -version
+          echo "Same compiler for both roles: $compiler_hash"
+          failures=0
+          for round in $(seq 1 20); do
+            if [ $((round % 2)) -eq 1 ]; then
+              roles="baseline candidate"
+            else
+              roles="candidate baseline"
+            fi
+            for role in $roles; do
+              if [ "$role" = baseline ]; then
+                cp "$old" "$source"
+                test "$(git hash-object "$source")" = 674b945f4a69af481aec2fec7979cb945ea147fb
+              else
+                cp "$fixed" "$source"
+                test "$(git hash-object "$source")" = 7d8f7816bcbd72557a38d7f89b7068a364a03e10
+              fi
+              echo "Same-tree pair $round role $role"
+              log="$RUNNER_TEMP/same-tree-$round-$role.log"
+              set +e
+              ./v -nocache -cc clang -stats -run-only test_run_with_timeout_does_not_resume_a_shell_after_killing_its_child vlib/v/cmdexec/cmdexec_timeout_test.v > "$log" 2>&1
+              rc=$?
+              set -e
+              cat "$log"
+              if [ "$rc" -ne 0 ]; then
+                test "$role" = baseline
+                grep -E "assert !result.output.contains\('finished'\)|a timed out shell resumed execution" "$log"
+                grep -F "did not finish within 500ms" "$log"
+                failures=$((failures + 1))
+              fi
+            done
+          done
+          cp "$fixed" "$source"
+          test "$(shasum -a 256 ./v)" = "$compiler_hash"
+          git diff --exit-code -- "$source"
+          echo "Same-tree matching baseline failure count: $failures / 20 rounds (zero is non-reproduction)"
       - name: Install Objective-C compiler and GUI libraries
         if: runner.os == 'Linux'
         run: |
