@@ -168,10 +168,32 @@ fn test_importing_submodule_through_nested_vmod_works_issue_27138() {
 		'module foo\n\npub fn answer() int {\n\treturn secret()\n}\n')!
 	os.write_file(os.join_path(root, 'foo', 'internal', 'nested', 'secret.v'),
 		'module foo\n\nfn secret() int {\n\treturn 42\n}\n')!
-	os.write_file(os.join_path(root, 'main.v'),
-		'module main\n\nimport dep.mymod\nimport foo\n\nfn main() {\n\tprintln(mymod.color_name(mymod.Color.red))\n\tprintln(foo.answer())\n}\n')!
+	// Enum helpers use the declared module name of a file at the project root (#28074).
+	os.write_file(os.join_path(root, 'calculator.v'), 'module calculator
+
+pub enum Op {
+	add
+	sub
+}
+
+pub fn evaluate(op Op) int {
+	return if op == .add { 1 } else { -1 }
+}
+')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+import dep.mymod
+import foo
+import calculator
+
+fn main() {
+	println(mymod.color_name(mymod.Color.red))
+	println(foo.answer())
+	println(calculator.evaluate(calculator.Op.add))
+}
+')!
 	res := vrun_ok_in_dir(root, 'run', '.')
-	assert res.split_into_lines() == ['red', '42'], res
+	assert res.split_into_lines() == ['red', '42', '1'], res
 }
 
 fn test_running_project_from_its_own_vmod_with_parent_vmod_works_issue_26828() {
