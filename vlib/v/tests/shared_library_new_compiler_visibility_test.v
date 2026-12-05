@@ -91,9 +91,21 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		// Hidden implementation symbols must remain callable from the exported
 		// wrappers; checking nm alone would not verify the library's behavior.
 		host_bin := os.join_path(workdir, 'host_${mode}')
-		link := cmdexec.run('cc', [host_src, lib_so, '-Wl,-rpath,${workdir}', '-o', host_bin])
+		// Check both a direct link and lookup by library name.
+		library_args := if is_prod {
+			[lib_so, '-Wl,-rpath,${workdir}']
+		} else {
+			['-L${workdir}', '-lmylib_${mode}']
+		}
+		link := cmdexec.run('cc', [host_src, ...library_args, '-o', host_bin])
 		assert link.exit_code == 0, link.output
-		run := cmdexec.run(host_bin, []string{})
+		run := if is_prod {
+			cmdexec.run(host_bin, [])
+		} else {
+			cmdexec.run_in_merged_with_env(host_bin, [], '', {
+				'LD_LIBRARY_PATH': workdir
+			})
+		}
 		assert run.exit_code == 0, run.output
 	}
 	project_dir := os.join_path(workdir, 'generated')
