@@ -4,6 +4,7 @@
 // env and cwd paths here run without glibc.
 import os
 import v.tests.testdata.c_compiler_choices
+import v.tests.testdata.file_permission_probes
 
 const vexe = @VEXE
 
@@ -49,6 +50,10 @@ fn main() {
 		args := arguments()
 		if args.len > 1 && args[1] == '--runtime' {
 			probe_runtime(args[2..])
+			return
+		}
+		if args.len > 1 && args[1] == '--file-permissions' {
+			write_files(args[2], args[3..])!
 			return
 		}
 	}
@@ -111,7 +116,11 @@ fn test_freestanding_os_program_runs_without_libc() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	program := freestanding_os_program + $if linux { freestanding_runtime_probe } $else { '' }
+	program := freestanding_os_program + $if linux {
+		freestanding_runtime_probe + file_permission_probes.writer_source
+	} $else {
+		''
+	}
 	os.write_file(source, program)!
 	mut compilers := ['']
 	for cc in ['gcc', 'clang'] {
@@ -143,7 +152,9 @@ fn test_freestanding_os_program_runs_without_libc() {
 			}
 		}
 		$if linux {
-			if cc != '' {
+			if cc == '' {
+				file_permission_probes.check(root, [exe, '--file-permissions'], 'freestanding')!
+			} else {
 				assert_freestanding_runtime(os.exec([exe, '--runtime', 'first', 'second']), name)
 			}
 		}
