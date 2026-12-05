@@ -1840,9 +1840,7 @@ vlib/v/tests/interfaces/interface_value_semantics_test.v
 vlib/v/tests/interfaces/interface_var_selector_test.v
 vlib/v/tests/interfaces/interface_var_test.v
 vlib/v/tests/interfaces/interface_variadic_test.v
-vlib/v/tests/interfaces/interface_with_multi_nested_embed_1_test.v
-vlib/v/tests/interfaces/interface_with_multi_nested_embed_2_test.v
-vlib/v/tests/interfaces/interface_with_multi_nested_embed_3_test.v
+vlib/v/tests/interfaces/interface_with_multi_nested_embed_test.v
 vlib/v/tests/interfaces/interface_with_option_field_test.v
 vlib/v/tests/interfaces/interfaces_map_test.v
 vlib/v/tests/interfaces/redis_connection_poolable_test.v
