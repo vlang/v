@@ -139,3 +139,30 @@ fn test_backend_gate_rejects_power_in_reachable_initializers_and_assignments() {
 		}
 	}
 }
+
+fn test_wasm_gate_rejects_array_text_after_storage_escapes() {
+	source := $embed_file('../gen/testdata/wasm_shared_array_text.vv').to_string()
+	for mutation in ['mut view := unsafe { values[..] }; view[0] = 9', 'change(values)',
+		'alias := values; change(alias)'] {
+		for print_expr in ['println("\${values}")', 'println(values.str())'] {
+			mut preferences := pref.new_preferences()
+			preferences.backend = 'wasm'
+			mut p := parser.Parser.new(preferences)
+			mut a := p.parse_text('array_text.v', source.replace_once('// mutation', mutation).replace_once('// print',
+				print_expr))
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			mut tc := types.TypeChecker.new(a)
+			tc.collect(a)
+			_ = tc.check_semantics_opt(false)
+			assert tc.errors.len == 0, tc.errors.str()
+			tc.annotate_types()
+			used := markused.mark_used(a, &tc)
+			assert unsupported_backend_error(a, &tc, used, 'wasm') == none, mutation
+			lowered_used := transform.transform_with_used(mut a, &tc, used)
+			diagnostic := unsupported_backend_error(a, &tc, lowered_used, 'wasm') or {
+				panic('missing runtime formatting diagnostic for ${mutation}, ${print_expr}')
+			}
+			assert diagnostic.contains('the V wasm backend does not support runtime value formatting yet'), diagnostic
+		}
+	}
+}
