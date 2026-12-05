@@ -861,7 +861,6 @@ vlib/v/tests/builtin_arrays/arraydecompose_nonvariadic_test.v
 vlib/v/tests/builtin_arrays/arrays_and_maps_of_empty_structs_should_work_test.v
 vlib/v/tests/builtin_arrays/dump_fixed_array_on_array_append_test.v
 vlib/v/tests/builtin_arrays/fixed_array_2_test.v
-vlib/v/tests/builtin_arrays/fixed_array_chan_test.v
 vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v
 vlib/v/tests/builtin_arrays/fixed_array_generic_ini_test.v
 vlib/v/tests/builtin_arrays/fixed_array_generic_ret_test.v
@@ -875,8 +874,6 @@ vlib/v/tests/builtin_arrays/fixed_array_of_fn_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_interfaces_equality_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_option_multi_size_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_option_test.v
-vlib/v/tests/builtin_arrays/fixed_array_of_threads_test.v
-vlib/v/tests/builtin_arrays/fixed_array_of_threads_wait_test.v
 vlib/v/tests/builtin_arrays/fixed_array_op_overload_test.v
 vlib/v/tests/builtin_arrays/fixed_array_return_decl_test.v
 vlib/v/tests/builtin_arrays/fixed_array_test.v
@@ -1153,12 +1150,11 @@ vlib/v/tests/concurrency/spawn_with_cond_fncall_test.v
 vlib/v/tests/concurrency/spawn_with_different_method_receivers_test.v
 vlib/v/tests/concurrency/sync_channel_push_string_literal_test.v
 vlib/v/tests/concurrency/tcc_atomic_postfix_test.v
-vlib/v/tests/concurrency/thread_array_test.v
+vlib/v/tests/concurrency/thread_fixed_array_wait_test.v
 vlib/v/tests/concurrency/thread_ptr_ret_test.v
 vlib/v/tests/concurrency/thread_returns_test.v
 vlib/v/tests/concurrency/thread_to_string_test.v
 vlib/v/tests/concurrency/thread_type_test.v
-vlib/v/tests/concurrency/thread_wait_ptr_test.v
 vlib/v/tests/concurrency/volatile_vars_test.v
 vlib/v/tests/conditions/ifs/check_in_is_consistency_test.v
 vlib/v/tests/conditions/ifs/if_assign_test.v
