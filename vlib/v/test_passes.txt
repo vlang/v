@@ -1758,7 +1758,6 @@ vlib/v/tests/interfaces/big_array_allocation_test.v
 vlib/v/tests/interfaces/empty_interface_ierror_or_block_test.v
 vlib/v/tests/interfaces/empty_interface_is_another_empty_interface_check_test.v
 vlib/v/tests/interfaces/empty_interface_test.v
-vlib/v/tests/interfaces/interface_and_embedded_struct_build_test.v
 vlib/v/tests/interfaces/interface_arg_test.v
 vlib/v/tests/interfaces/interface_arr_auto_str_test.v
 vlib/v/tests/interfaces/interface_arr_for_mut_iter_index_test.v
