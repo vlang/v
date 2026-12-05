@@ -94,6 +94,8 @@ pub fn (mut bmp BitMap) init_filler() {
 	if h < 1 {
 		return
 	}
+	// Reserve the rows together to avoid discarding intermediate backing buffers.
+	bmp.filler.ensure_cap(bmp.height)
 	for _ in 0 .. h {
 		bmp.filler << []int{len: 4}
 	}

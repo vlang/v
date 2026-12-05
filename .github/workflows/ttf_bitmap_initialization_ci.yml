@@ -45,7 +45,7 @@ jobs:
         with:
           symlink: 'false'
       - name: Verify focused test formatting
-        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v vlib/x/ttf/ttf_simple_glyph_ownership_test.v vlib/x/ttf/text_block.v vlib/x/ttf/ttf_text_block_ownership_test.v
+        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v vlib/x/ttf/ttf_simple_glyph_ownership_test.v vlib/x/ttf/text_block.v vlib/x/ttf/ttf_text_block_ownership_test.v vlib/x/ttf/render_bmp.v vlib/x/ttf/ttf_filler_ownership_test.v
       - name: Require original ignored-name leak then run corrected fixture
         env:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
@@ -143,3 +143,31 @@ jobs:
           git show HEAD:"$source" > "$source"
           git diff --exit-code -- "$source"
           ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+
+      - name: Require intermediate filler backing-buffer leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/render_bmp.v
+          fixture=vlib/x/ttf/ttf_filler_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin a95d72fa70bfa1bd4876d21b1642917eccf6804b
+          git show a95d72fa70bfa1bd4876d21b1642917eccf6804b:"$source" > "$source"
+          test "$(git hash-object "$source")" = 254289df3cf7cf61e453a0f021a60e0d7ce34842
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-filler.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-filler.log
+          test "$rc" -ne 0
+          grep -q '6 asserts' baseline-filler.log
+          grep -q '1 passed, 1 total' baseline-filler.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-filler.log
+          grep -q 'BitMap__init_filler' baseline-filler.log
+          grep -q 'array__ensure_cap' baseline-filler.log
+          git show HEAD:"$source" > "$source"
+          test "$(git hash-object "$source")" = ccee58ea4f0d344ed1fd501099b1d773938de7f7
+          git diff --exit-code -- "$source"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
