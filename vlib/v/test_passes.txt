@@ -2195,7 +2195,6 @@ vlib/v/tests/parse_invalid_map_type_test.v
 vlib/v/tests/parse_thread_type_test.v
 vlib/v/tests/parse_type_of_ref_array_from_another_mod_test.v
 vlib/v/tests/parser_line_test.v
-vlib/v/tests/plugin_interface_shared_library_test.v
 vlib/v/tests/pointers/addr_test.v
 vlib/v/tests/pointers/autogen_free_test.v
 vlib/v/tests/pointers/deref_mut_variable_in_if_expr_test.v

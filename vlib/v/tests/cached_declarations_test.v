@@ -577,20 +577,13 @@ fn main() {
 }
 
 fn test_a_host_of_shared_libraries_keeps_the_lookup_of_their_interfaces() {
-	// A program and a shared library of V are two runtimes in one process: see
-	// plugin_interface_shared_library_test.v, which this follows.
 	if os.user_os() != 'linux' {
 		return
 	}
-	os.find_abs_path_of_executable('cc') or { return }
 	root := new_project('plugin_host')
-	flags := ['-cc', 'cc', '-gc', 'none', '-d', 'no_backtrace']
-	saved := pin_module_cache(cache_dir(flags))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
+	// The host and plugin are separate V runtimes in one process, so they use
+	// no GC while exercising the interface ABI.
+	plain_flags := ['-gc', 'none', '-d', 'no_backtrace']
 	plugin_file := os.join_path(root, 'plugin.v')
 	os.write_file(plugin_file, 'module main
 
@@ -609,7 +602,7 @@ pub fn create_plugin() Plugin {
 	return MyPlugin{}
 }
 ')!
-	build(root, ['-gc', 'none', '-d', 'no_backtrace', '-shared'], plugin_file, 'plugin')
+	build(root, [...plain_flags, '-shared'], plugin_file, 'plugin')
 	library := os.join_path(root, 'plugin.so')
 	assert os.is_file(library)
 	source := 'module main
@@ -640,6 +633,18 @@ fn main() {
 '
 	host_file := os.join_path(root, 'host.v')
 	os.write_file(host_file, source)!
+	ordinary := os.exec([@VEXE, ...plain_flags, 'run', host_file])
+	assert ordinary.exit_code == 0, ordinary.output
+	assert ordinary.output.contains('Hello, World!'), ordinary.output
+
+	os.find_abs_path_of_executable('cc') or { return }
+	flags := ['-cc', 'cc', ...plain_flags]
+	saved := pin_module_cache(cache_dir(flags))
+	defer {
+		for env in saved {
+			env.restore()
+		}
+	}
 	build(root, flags, host_file, 'host')
 	assert run_built(root, 'host') == 'Hello, World!'
 	// The program names no function that finds the methods of a type of the
