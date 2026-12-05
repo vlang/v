@@ -423,11 +423,11 @@ fn main() {
 			// The unset and explicitly empty cases have the same compile-time
 			// value. Run their shared reference under both environments.
 			if i == 0 {
-				if ci == 0 || caller.value != '' {
-					compiled := os.exec([@VEXE, '-nocache', '-o', uncached_exe, main_file])
-					assert compiled.exit_code == 0, compiled.output
+				uncached := if ci == 1 {
+					os.exec([uncached_exe, 'program-argument'])
+				} else {
+					os.exec([@VEXE, '-nocache', '-o', uncached_exe, 'run', main_file, 'program-argument'])
 				}
-				uncached := os.exec([uncached_exe, 'program-argument'])
 				assert uncached.exit_code == 0, uncached.output
 				assert uncached.output.trim_space() == expected, uncached.output
 			}
