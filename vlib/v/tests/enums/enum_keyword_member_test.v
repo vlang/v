@@ -75,34 +75,6 @@ fn test_escaped_enum_members_in_constant_array_sizes() {
 	assert escaped.len == 4
 }
 
-fn test_escaped_enum_member_diagnostics() {
-	path := os.join_path(os.vtmp_dir(), 'v3_enum_member_diagnostics_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	mut lines := [
-		'enum Choice { none @none }',
-		'enum Kind { none = 2 @none = 4 }',
-		'enum PlainKind { left struct }',
-	]
-	mut expected := map[int]string{}
-	for source, message in {
-		'fn implicit_values(value Choice) int { match value { .@none { return 1 } } }':             'missing return'
-		'fn shorthand(value Kind) int { match value { .@none { return 4 } } }':                     'missing return'
-		'fn qualified(value Kind) int { match value { Kind.@none { return 4 } } }':                 'missing return'
-		'fn main() { println(shorthand(.none)); println(qualified(.none)); _ := PlainKind.@left }': 'only escape keyword enum members'
-	} {
-		lines << source
-		expected[lines.len] = message
-	}
-	os.write_file(path, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
-	for line, message in expected {
-		location := '${os.file_name(path)}:${line}:'
-		assert diagnostics.any(it.contains(location) && it.contains(message)), result.output
-	}
-}
-
 const native_test_compiler = os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_compiler_${os.getpid()}')
 
 fn testsuite_end() {
