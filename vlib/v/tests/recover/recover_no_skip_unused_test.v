@@ -107,26 +107,6 @@ const cases = [
 		code:         1
 	},
 	Case{
-		name:         'module_with_its_own_recover'
-		files:        {
-			'own/own.v': 'module own\n\npub fn recover() int {\n\treturn 1\n}\n\npub fn use() int {\n\treturn recover()\n}\n'
-			'main.v':    'import own\n\nfn main() {\n\tprintln(own.use())' + panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'module_with_its_own_recover_as_a_value'
-		files:        {
-			'own/own.v': 'module own\n\npub fn recover() int {\n\treturn 1\n}\n\npub fn use() int {\n\tf := recover\n\treturn f()\n}\n'
-			'main.v':    'import own\n\nfn main() {\n\tprintln(own.use())' + panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
 		name:         'module_recover_nothing_calls'
 		files:        {
 			'guard/guard.v': recover_guard
@@ -214,14 +194,16 @@ const cases = [
 	},
 ]
 
-// A local binding named recover must not enable panic frames. These probes can
-// share a binary because none of them calls the builtin.
+// These probes resolve recover to a local binding or a module function. They can
+// share a binary because any use of the builtin would enable panic frames for it.
 const shadowed_recover_cases = {
 	'variable_named_recover':                      'fn main() {\n\trecover := 3\n\tprintln(recover)'
 	'function_parameter_named_recover':            'fn invoke(recover fn ()) {\n\trecover()\n}\n\nfn noop() {}\n\nfn main() {\n\tinvoke(noop)'
 	'local_closure_named_recover':                 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\t_ = recover()'
 	'variable_named_recover_in_an_unused_generic': 'fn unused[T](x T) {\n\trecover := 3\n\tprintln(recover)\n\t_ = x\n}\n\nfn main() {'
 	'closure_capturing_a_local_named_recover':     'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\tg := fn [recover] () {\n\t\t_ = recover()\n\t}\n\tg()'
+	'module_with_its_own_recover':                 'fn main() {\n\tprintln(own.use())'
+	'module_with_its_own_recover_as_a_value':      'fn main() {\n\tprintln(own.use_as_value())'
 }
 
 fn write_project(dir string, c Case) !string {
@@ -301,7 +283,7 @@ fn test_shadowed_recover_does_not_run_panic_defer() {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 
-	mut functions := []string{}
+	mut functions := ['import own']
 	mut branches := []string{}
 	for name, source in shadowed_recover_cases {
 		functions << source.replace_once('fn main() {', 'fn ${name}() {') +
@@ -319,8 +301,23 @@ ${branches.join('
 	case := Case{
 		name:  'shadowed'
 		files: {
-			'main.v': functions.join('
+			'main.v':    functions.join('
 ') + main
+			'own/own.v': 'module own
+
+pub fn recover() int {
+	return 1
+}
+
+pub fn use() int {
+	return recover()
+}
+
+pub fn use_as_value() int {
+	f := recover
+	return f()
+}
+'
 		}
 	}
 	for flags in [['-nocache'], ['-no-skip-unused']] {
