@@ -1845,7 +1845,6 @@ vlib/v/tests/interfaces/interface_with_multi_nested_embed_2_test.v
 vlib/v/tests/interfaces/interface_with_multi_nested_embed_3_test.v
 vlib/v/tests/interfaces/interface_with_option_field_test.v
 vlib/v/tests/interfaces/interfaces_map_test.v
-vlib/v/tests/interfaces/multiple_embed_external_interface_test.v
 vlib/v/tests/interfaces/redis_connection_poolable_test.v
 vlib/v/tests/keyword_as_params_field_test.v
 vlib/v/tests/keyword_escaping_test.v
