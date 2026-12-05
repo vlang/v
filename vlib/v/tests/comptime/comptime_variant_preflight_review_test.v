@@ -325,9 +325,7 @@ fn main() {
 	assert extract(Choice(42)) == 42
 }'
 
-fn test_variant_preflight_accepts_interface_and_local_refinements() {
-	// Exercise checker preflight independently of native interface-in-sum lowering.
-	source := r'
+const interface_refinement_source = r'
 interface Named { name string }
 struct Record {
 	name string
@@ -353,6 +351,8 @@ fn extract(value Choice) int {
 fn main() {
 	_ = extract(Choice(Named(Record{"record", 42})))
 }'
+
+fn interface_and_local_refinement_source() string {
 	guard := r'
 fn extract_guard(value Choice) int {
 	$for variant in Choice.variants {
@@ -384,13 +384,14 @@ fn main() {
 	assert extract_guard(Choice(1)) == -1
 	visit_after_return(LocalChoice(42))
 	visit_after_assert(LocalChoice(42))'
-	run_variant_review_case('interface_and_local_refinements', source.replace_once('fn main() {',
-		controls), true)
-	check_variant_review_case('invalid_match_metadata', source.replace('return value.x', 'return value.missing'), true, 'type `Record` has no field named `missing`')
+	return interface_refinement_source.replace_once('fn main() {', controls)
 }
 
-fn test_variant_preflight_unwraps_if_guard_bindings() {
-	source := r'
+fn test_variant_preflight_rejects_invalid_match_metadata() {
+	check_variant_review_case('invalid_match_metadata', interface_refinement_source.replace('return value.x', 'return value.missing'), true, 'type `Record` has no field named `missing`')
+}
+
+const option_guard_source = r'
 type Choice = ?int | string
 fn extract(value Choice) int {
 	$for variant in Choice.variants {
@@ -449,8 +450,9 @@ fn main() {
 	assert scoped(Choice(?int(42))) == 5
 	assert scoped(Choice(?int(none))) == 5
 }'
-	run_variant_review_case('option_guard', source, false)
-	check_variant_review_case('invalid_option_guard', source.replace('return payload\n', 'return payload.len\n'), true, '`int` has no property `len`')
+
+fn test_variant_preflight_rejects_invalid_option_guard() {
+	check_variant_review_case('invalid_option_guard', option_guard_source.replace('return payload\n', 'return payload.len\n'), true, '`int` has no property `len`')
 }
 
 fn add_variant_option_guard_fallthrough_cases(mut cases []VariantReviewCase, mut rejections []VariantReturnRejection) {
@@ -576,6 +578,7 @@ fn test_variant_payload_inference_and_metadata() {
 	run_variant_review_cases('variant_payload_inference_and_metadata', [
 		VariantReviewCase{'concrete_payloads', concrete_variant_payload_source, false},
 		VariantReviewCase{'optional_payloads', optional_variant_payload_source, false},
+		VariantReviewCase{'option_guard', option_guard_source, false},
 		VariantReviewCase{'metadata_assignment_after_none_guard', metadata_assignment_after_none_guard_source, false},
 	])
 }
@@ -690,6 +693,8 @@ fn test_variant_preflight_keeps_option_layers_separate() {
 		add_variant_loop_option_cases(mut cases),
 		add_variant_post_refinement_option_cases(mut cases),
 	]
+	// Exercise checker preflight independently of native interface-in-sum lowering.
+	cases << VariantReviewCase{'interface_and_local_refinements', interface_and_local_refinement_source(), true}
 	run_variant_review_cases('option_layers', cases)
 
 	sum_type := 'type Choice = ?int | string'
