@@ -129,35 +129,42 @@ fn count(values ...voidptr) int { return values.len }
 fn main() { assert count(nil, nil) == 2; println("ok") }
 ', false},
 	]
-	// Group the cases as imported modules. FastC still builds .c.v cases as standalone
-	// projects, and the collision case keeps its own v.mod under both backends.
+	// Group the cases as imported modules. FastC builds the .c.v cases together
+	// in a standalone project. The collision case keeps its own v.mod under both backends.
 	shared_root := os.join_path(os.vtmp_dir(), 'fastc_nil_modules_${os.getpid()}')
-	os.mkdir_all(shared_root)!
+	fastc_c_root := os.join_path(shared_root, 'fastc_c')
+	os.mkdir_all(fastc_c_root)!
 	defer { os.rmdir_all(shared_root) or {} }
+	mut fastc_c_calls := []string{}
 	for case in cases {
 		suffix := if case.c_file { '.c.v' } else { '.v' }
-		if case.c_file || case.name == 'generic_collision' {
+		if case.name == 'generic_collision' {
 			root := os.join_path(os.vtmp_dir(), 'fastc_nil_${case.name}_${os.getpid()}')
 			os.mkdir_all(root)!
 			defer { os.rmdir_all(root) or {} }
-			os.write_file(os.join_path(root, 'main${suffix}'), case.source)!
-			if case.name == 'generic_collision' {
-				os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'nil_collision' }")!
-				os.mkdir_all(os.join_path(root, 'other'))!
-				os.write_file(os.join_path(root, 'other', 'other.v'), 'module other\npub const marker = 1\npub fn consume[T](value T) T { return value }\n')!
-				check_fastc_nil_project(case.name, root, 'c', 1)
-			}
+			os.write_file(os.join_path(root, 'main.v'), case.source)!
+			os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'nil_collision' }")!
+			os.mkdir_all(os.join_path(root, 'other'))!
+			os.write_file(os.join_path(root, 'other', 'other.v'), 'module other\npub const marker = 1\npub fn consume[T](value T) T { return value }\n')!
+			check_fastc_nil_project(case.name, root, 'c', 1)
 			check_fastc_nil_project(case.name, root, 'fastc', 1)
-			if case.name == 'generic_collision' {
-				continue
-			}
+			continue
 		}
 		module_name := 'case_${case.name}'
 		assert case.source.starts_with('module main\n') && case.source.contains('\nfn main() {')
+		if case.c_file {
+			entry := 'exercise_${case.name}'
+			os.write_file(os.join_path(fastc_c_root, '${case.name}.c.v'),
+				case.source.replace_once('\nfn main() {', '\nfn ${entry}() {'))!
+			fastc_c_calls << '\t${entry}()'
+		}
 		os.mkdir_all(os.join_path(shared_root, module_name))!
 		os.write_file(os.join_path(shared_root, module_name, '${case.name}${suffix}'), 'module ${module_name}\n' +
 			case.source.replace_once('\nfn main() {', '\npub fn exercise() {').all_after('module main\n'))!
 	}
+	os.write_file(os.join_path(fastc_c_root, 'main.c.v'),
+		'module main\n\nfn main() {\n${fastc_c_calls.join('\n')}\n}\n')!
+	check_fastc_nil_project('standalone_c', fastc_c_root, 'fastc', fastc_c_calls.len)
 	for backend in ['c', 'fastc'] {
 		group := cases.filter(it.name != 'generic_collision' && (backend == 'c' || !it.c_file))
 		imports := group.map('import case_${it.name}').join('\n')
