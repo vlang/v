@@ -98,8 +98,23 @@ number', '0'))
 		imports << 'import ${name}'
 		checks << '\t${name}.exercise()'
 	}
-	os.write_file(os.join_path(root, 'main.v'), 'module main\n${imports.join('\n')}\nfn main() {\n${checks.join('\n')}\n}\n')!
+	selected_dir := os.join_path(root, 'selected_branch')
+	os.mkdir_all(selected_dir)!
+	selected := $embed_file('testdata/oracle_selected_branch.vv').to_string().replace_once('module main', 'module selected_branch').replace_once('fn main()', 'pub fn exercise()')
+	os.write_file(os.join_path(selected_dir, 'case.v'), selected)!
 	for backend in ['c', 'fastc'] {
+		// The ordinary backend shares the original selected-branch reference with these variants.
+		entry_imports := imports.join('\n') + if backend == 'c' {
+			'\nimport selected_branch'
+		} else {
+			''
+		}
+		entry_checks := checks.join('\n') + if backend == 'c' {
+			'\n\tselected_branch.exercise()'
+		} else {
+			''
+		}
+		os.write_file(os.join_path(root, 'main.v'), 'module main\n${entry_imports}\nfn main() {\n${entry_checks}\n}\n')!
 		program := os.join_path(root, 'program_${backend}')
 		mut args := ['-b', backend, '-gc', 'none', '-nocache', '-o', program]
 		if backend == 'fastc' {
@@ -112,5 +127,8 @@ number', '0'))
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'
+		if backend == 'c' {
+			assert run.output == 'selected branch\n', run.output
+		}
 	}
 }

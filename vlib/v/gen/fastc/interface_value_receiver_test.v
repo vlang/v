@@ -14,72 +14,7 @@ fn test_fastc_mutable_interface_dispatches_value_and_pointer_receivers() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-interface Factory {
-mut:
-	instantiate(offset int) &Factory
-	record(mut total Total) int
-}
-struct Total {
-mut:
-	value int
-}
-struct ValueFactory {
-	seed int
-}
-struct PointerFactory {
-mut:
-	seed int
-}
-fn (factory ValueFactory) instantiate(offset int) &Factory {
-	instance := &ValueFactory{seed: factory.seed + offset}
-	return instance
-}
-fn (factory ValueFactory) record(mut total Total) int {
-	total.value += factory.seed
-	return factory.seed
-}
-fn (mut factory PointerFactory) instantiate(offset int) &Factory {
-	factory.seed += offset
-	instance := &PointerFactory{seed: factory.seed}
-	return instance
-}
-fn (mut factory PointerFactory) record(mut total Total) int {
-	factory.seed++
-	total.value += factory.seed
-	return factory.seed
-}
-fn main() {
-	value := &ValueFactory{seed: 35}
-	mut factory := &Factory(value)
-	mut factories := map[string]&Factory{}
-	factories["value"] = factory
-	mut selected := unsafe { factories["value"] }
-	mut instance := selected.instantiate(7)
-	assert instance != unsafe { nil }, "value receiver dispatch returned nil"
-	mut total := Total{}
-	assert instance.record(mut total) == 42
-	assert total.value == 42 && value.seed == 35
-	mut pointer := &PointerFactory{seed: 10}
-	mut mutable_factory := &Factory(pointer)
-	mut other := mutable_factory.instantiate(4)
-	assert pointer.seed == 14
-	assert other.record(mut total) == 15
-	assert total.value == 57 && pointer.seed == 14
-	println("interface receiver ABI works")
-}
-') or { panic(err) }
-	ordinary := os.join_path(root, 'ordinary')
-	ordinary_build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none',
-		'-o', ordinary, root], @VEXEROOT, {
-		'VEXE':    @VEXE
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert ordinary_build.exit_code == 0, ordinary_build.output
-	ordinary_run := cmdexec.run(ordinary, [])
-	assert ordinary_run.exit_code == 0, ordinary_run.output
-	assert ordinary_run.output == 'interface receiver ABI works\n', ordinary_run.output
+	os.write_file(os.join_path(root, 'main.v'), $embed_file('testdata/oracle_interface_receiver.vv').to_string()) or { panic(err) }
 	for target_headers in [false, true] {
 		mut prefs := pref.new_preferences()
 		prefs.vroot = @VEXEROOT
@@ -103,7 +38,7 @@ fn main() {
 		assert build.exit_code == 0, build.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
-		assert run.output == ordinary_run.output, run.output
+		assert run.output == 'interface receiver ABI works\n', run.output
 	}
 }
 
@@ -117,29 +52,38 @@ fn test_fastc_interface_dispatch_keeps_invalid_mutability_contracts_rejected() {
 		os.rmdir_all(root) or {}
 	}
 	for i, source in [
-		r'module main
+		r'module first_reader
 interface Reader { read() int }
 struct Counter { mut: value int }
 fn (mut counter Counter) read() int { counter.value++; return counter.value }
-fn main() { _ := Reader(Counter{}) }
+pub fn reject() { _ := Reader(Counter{}) }
 ',
-		r'module main
+		r'module second_reader
 struct Counter { mut: value int }
 interface Reader { read(mut total Counter) int }
 struct Source {}
 fn (source Source) read(total Counter) int { return total.value }
-fn main() { _ := Reader(Source{}) }
+pub fn reject() { _ := Reader(Source{}) }
 ',
 	] {
-		path := os.join_path(root, 'invalid_${i}.v')
-		os.write_file(path, source) or { panic(err) }
-		ordinary := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none',
-			'-o', os.join_path(root, 'invalid_${i}'), path], @VEXEROOT, {
-			'VEXE':    @VEXE
-			'VFLAGS':  ''
-			'VOSARGS': ''
-		})
-		assert ordinary.exit_code != 0, ordinary.output
+		name := if i == 0 { 'first_reader' } else { 'second_reader' }
+		folder := os.join_path(root, name)
+		os.mkdir_all(folder) or { panic(err) }
+		os.write_file(os.join_path(folder, 'invalid_${i}.v'), source) or { panic(err) }
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nimport first_reader\nimport second_reader\nfn main() { first_reader.reject(); second_reader.reject() }\n') or {
+		panic(err)
+	}
+	ordinary := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-o',
+		os.join_path(root, 'invalid'), root], @VEXEROOT, {
+		'VEXE':    @VEXE
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert ordinary.exit_code != 0, ordinary.output
+	diagnostics := ordinary.output.split_into_lines().filter(it.contains(': error: '))
+	for file in ['invalid_0.v', 'invalid_1.v'] {
+		assert diagnostics.any(it.contains('${file}:') && it.contains('read')), ordinary.output
 	}
 	read_only := FastcFunctionSignature{
 		parameter_types:      flat.TypeTextList.from_names(['Reader'])

@@ -11,39 +11,7 @@ fn test_fastc_generic_arguments_inside_unsafe_blocks_keep_indexed_global_types()
 	root := os.join_path(os.vtmp_dir(), 'fastc_transparent_generic_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-@[export: "native_guard_bitmap"]
-__global guards [8]u64
-fn load[T](value &T) T { return unsafe { *value } }
-fn read_guard(slot u64) bool {
-	return load(unsafe { &guards[slot / 64] }) & (u64(1) << (slot % 64)) != 0
-}
-fn read_grouped_guard(slot u64) bool {
-	return load((unsafe { &guards[slot / 64] })) & (u64(1) << (slot % 64)) != 0
-}
-fn main() {
-	guards[1] = u64(1) << 63
-	assert load(&guards[1]) == u64(1) << 63
-	assert read_guard(127)
-	assert !read_guard(126)
-	assert read_grouped_guard(127)
-	assert !read_grouped_guard(64)
-	value := u64(1) << 60
-	assert load(unsafe { &value }) == value
-	assert load((unsafe { &value })) == value
-	println("transparent generic arguments work")
-}
-') or { panic(err) }
-	ordinary := os.join_path(root, 'ordinary')
-	ordinary_build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none',
-		'-enable-globals', '-o', ordinary, root], @VEXEROOT, {
-		'VEXE':    @VEXE
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert ordinary_build.exit_code == 0, ordinary_build.output
-	ordinary_run := cmdexec.run(ordinary, [])
-	assert ordinary_run.exit_code == 0, ordinary_run.output
+	os.write_file(os.join_path(root, 'main.v'), $embed_file('testdata/oracle_transparent_generic.vv').to_string()) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.vroot = @VEXEROOT
 	prefs.building_v = true
@@ -64,6 +32,5 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
-	assert run.output == ordinary_run.output, run.output
 	assert run.output == 'transparent generic arguments work\n', run.output
 }

@@ -41,56 +41,7 @@ fn test_fastc_translated_positive_constant_division_matches_ordinary_c() {
 	root := os.join_path(os.vtmp_dir(), 'fastc_translated_division_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'@[translated]
-module main
-struct Socket { keep_idle u32 }
-fn seconds(socket &Socket, output &i32) {
-	unsafe { *output = i32(socket.keep_idle / u32(1000)) }
-}
-fn mutate(initial u32, ptr &u32) u32 {
-	mut value := initial
-	value /= u32(1000)
-	value %= u32(3)
-	unsafe {
-		*ptr /= 1000
-		(*ptr) %= u32(3)
-	}
-	return value
-}
-fn frequency(value u64) bool {
-	return value > u64(-1) / 4 || value % u64(2) != u64(0)
-}
-fn main() {
-	mut output := i32(0)
-	seconds(&Socket{keep_idle: 7999}, &output)
-	assert output == 7
-	mut pointed := u32(8999)
-	value := mutate(7999, &pointed)
-	assert value == 1
-	assert pointed == 2
-	assert !frequency(2)
-	assert frequency(3)
-	assert frequency(u64(-1))
-	assert i32(-7999) / i32(1000) == -7
-	assert i32(-7999) % i32(1000) == -999
-	assert u32(7999) / (u32(1000)) == 7
-	assert u32(7999) / u8(232) == 34
-	assert u32(7999) / u8(-1) == 31
-	assert u32(7999) / 1000 * 2 == 14
-	assert u32(7999) / (900 + 100) == 7
-	println("translated constant division works")
-}
-') or { panic(err) }
-	ordinary := os.join_path(root, 'ordinary')
-	ordinary_build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none',
-		'-o', ordinary, root], @VEXEROOT, {
-		'VEXE':    @VEXE
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert ordinary_build.exit_code == 0, ordinary_build.output
-	ordinary_run := cmdexec.run(ordinary, [])
-	assert ordinary_run.exit_code == 0, ordinary_run.output
+	os.write_file(os.join_path(root, 'main.v'), $embed_file('testdata/oracle_translated_division.vv').to_string()) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.vroot = @VEXEROOT
 	prefs.building_v = true
@@ -105,6 +56,5 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
-	assert run.output == ordinary_run.output, run.output
 	assert run.output == 'translated constant division works\n', run.output
 }

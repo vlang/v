@@ -4,11 +4,6 @@ import os
 import v.cmdexec
 import v.pref
 
-const grouped_cast_expression_compiler_env = {
-	'VFLAGS':  ''
-	'VOSARGS': ''
-}
-
 fn test_fastc_grouped_arithmetic_and_embedded_casts_preserve_evaluation() {
 	$if !macos && !linux {
 		return
@@ -51,23 +46,4 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
-}
-
-fn test_c_smartcast_pointer_rebinding_preserves_original_storage() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_smartcast_pointer_rebind_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, $embed_file('testdata/smartcast_pointer_rebind.vv').to_string())!
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-o',
-		program, source], '', grouped_cast_expression_compiler_env)
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'smartcast pointer rebinding preserves original storage', run.output
 }

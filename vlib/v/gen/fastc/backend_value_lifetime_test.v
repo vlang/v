@@ -8,6 +8,7 @@ const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 enum BackendValueLifetimeBuild {
 	default_gc
 	no_gc
+	no_gc_globals
 	cached
 	no_prealloc
 }
@@ -52,6 +53,11 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 			}
 		}
 		.no_gc {
+			$if macos || linux {
+				if backend == 'c' {
+					checks << write_c_oracle_probes(root)!
+				}
+			}
 			write_backend_import_fixtures(root, backend)!
 			os.mkdir_all(os.join_path(root, 'util'))!
 			os.write_file(os.join_path(root, 'util', 'util.v'), $embed_file('testdata/nil_context_util.vv').to_string())!
@@ -71,6 +77,10 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 				'generic_constant':          backend_value_lifetime_generic_constant
 				'mixed_callback_parameters': backend_value_lifetime_mixed_callback_parameters
 			}
+		}
+		.no_gc_globals {
+			checks << write_c_globals_oracle_probes(root)!
+			map[string]string{}
 		}
 		.cached {
 			{
@@ -136,11 +146,14 @@ fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild
 	if mode != .cached {
 		args << '-nocache'
 	}
-	if mode in [.no_gc, .no_prealloc] {
+	if mode in [.no_gc, .no_gc_globals, .no_prealloc] {
 		args << ['-gc', 'none']
 	}
 	if mode == .no_prealloc {
 		args << '-no-prealloc'
+	}
+	if mode == .no_gc_globals {
+		args << '-enable-globals'
 	}
 	args << ['-o', program, root]
 	build := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
@@ -2364,6 +2377,100 @@ fn test_fastc_heap_struct_locals_keep_value_semantics() {
 		for backend in ['c', 'fastc'] {
 			run := run_backend_value_lifetime_case(backend, 'heap_values', .default_gc)!
 			assert run.output.trim_space() == 'heap values preserved', '${backend}: ${run.output}'
+		}
+	}
+}
+
+fn write_c_oracle_probe(root string, name string, filename string, source string) ! {
+	folder := os.join_path(root, name)
+	os.mkdir_all(folder)!
+	// Keep file attributes such as @[translated] while isolating unrelated symbols.
+	unit := source.replace_once('module main', 'module ${name}').replace_once('fn main()', 'pub fn exercise()')
+	os.write_file(os.join_path(folder, filename), unit)!
+	write_fastc_process_comparison_entry(root, name, [name])!
+}
+
+fn write_c_oracle_probes(root string) ![]string {
+	os.mkdir_all(os.join_path(root, 'atomics'))!
+	os.write_file(os.join_path(root, 'atomics', 'atomic_host.h'), $embed_file('testdata/oracle_atomic_host.h').to_string())!
+	os.write_file(os.join_path(root, 'atomics', 'atomics.c.v'), $embed_file('testdata/oracle_atomics.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_checked_division', 'main.c.v', $embed_file('testdata/oracle_checked_division.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_interface_receiver', 'main.v', $embed_file('testdata/oracle_interface_receiver.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_assert_fallback', 'main.v', $embed_file('testdata/oracle_assert_fallback.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_translated_division', 'main.v', $embed_file('testdata/oracle_translated_division.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_generic_interface_fields', 'main.v', $embed_file('testdata/oracle_generic_interface_fields.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_smartcast_pointer', 'main.v',
+		$embed_file('testdata/smartcast_pointer_rebind.vv').to_string())!
+	return ['oracle_checked_division', 'oracle_interface_receiver', 'oracle_assert_fallback',
+		'oracle_translated_division', 'oracle_generic_interface_fields', 'oracle_smartcast_pointer']
+}
+
+fn write_c_globals_oracle_probes(root string) ![]string {
+	os.mkdir_all(os.join_path(root, 'sizing'))!
+	os.write_file(os.join_path(root, 'sizing', 'sizing.v'), 'module sizing\npub const width = 3\n')!
+	write_c_oracle_probe(root, 'oracle_transparent_generic', 'main.v', $embed_file('testdata/oracle_transparent_generic.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_indexed_callback', 'main.v', $embed_file('testdata/oracle_indexed_callback.vv').to_string())!
+	write_c_oracle_probe(root, 'oracle_compound_dimensions', 'main.v', $embed_file('testdata/oracle_compound_dimensions.vv').to_string())!
+	return ['oracle_transparent_generic', 'oracle_indexed_callback', 'oracle_compound_dimensions']
+}
+
+fn test_c_reference_for_fastc_runtime_probes() {
+	$if macos || linux {
+		for name, expected in {
+			'oracle_interface_receiver':       'interface receiver ABI works\n'
+			'oracle_assert_fallback':          'assert fallback boundaries work\n'
+			'oracle_translated_division':      'translated constant division works\n'
+			'oracle_generic_interface_fields': 'generic interface atomics work\n'
+		} {
+			run := run_backend_value_lifetime_case('c', name, .no_gc)!
+			assert run.output == expected, '${name}: ${run.output}'
+		}
+	}
+}
+
+fn test_c_translated_checked_division() {
+	$if macos || linux {
+		program := backend_value_lifetime_program('c', .no_gc)!
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'BACKEND_VALUE_LIFETIME_CASE': 'oracle_checked_division'
+			'FASTC_DIVISION_MODE':         ''
+		})
+		assert run.exit_code == 0, run.output
+		assert run.output == 'checked target division works\n', run.output
+		for mode, message in {
+			'd': 'division by zero'
+			'm': 'modulo by zero'
+			't': 'division by zero'
+			'b': 'division by zero'
+			'n': 'modulo by zero'
+			'a': 'division by zero'
+		} {
+			failed := cmdexec.run_in_merged_with_env(program, [], '', {
+				'BACKEND_VALUE_LIFETIME_CASE': 'oracle_checked_division'
+				'FASTC_DIVISION_MODE':         mode
+			})
+			assert failed.exit_code != 0, '${mode}: ${failed.output}'
+			assert failed.output.contains(message), '${mode}: ${failed.output}'
+		}
+	}
+}
+
+fn test_c_smartcast_pointer_rebinding_preserves_original_storage() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('c', 'oracle_smartcast_pointer', .no_gc)!
+		assert run.output.trim_space() == 'smartcast pointer rebinding preserves original storage', run.output
+	}
+}
+
+fn test_c_reference_for_fastc_runtime_probes_with_globals() {
+	$if macos || linux {
+		for name, expected in {
+			'oracle_transparent_generic': 'transparent generic arguments work\n'
+			'oracle_indexed_callback':    'indexed callbacks work\n'
+			'oracle_compound_dimensions': 'compound dimensions work\n'
+		} {
+			run := run_backend_value_lifetime_case('c', name, .no_gc_globals)!
+			assert run.output == expected, '${name}: ${run.output}'
 		}
 	}
 }

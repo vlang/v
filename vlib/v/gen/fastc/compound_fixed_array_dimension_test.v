@@ -16,79 +16,7 @@ fn test_fastc_compound_fixed_array_dimensions_preserve_native_layout() {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "compound_dimensions" }') or { panic(err) }
 	os.write_file(os.join_path(root, 'sizing/sizing.v'), 'module sizing\npub const width = 3\n') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-import sizing
-const nodes = 4
-__global grid [nodes * nodes]u64
-struct Layout {
-mut:
-	wide [nodes * nodes]u64
-	numeric_wide [16]u64
-	numeric_nested [5][6]u8
-	narrow [(nodes + 1) * 2]u16
-	nested [nodes + 1][sizing.width * 2]u8
-	precedence [nodes | 2 + 2]u8
-	hexadecimal [0x1e + 2]u8
-	cast_sum [u8(255) + u8(2)]u8
-	cast_value [u8(256)]u8
-}
-fn identity(values [nodes * nodes]u64) [nodes * nodes]u64 { return values }
-fn mutate(mut values [nodes * nodes]u64, value u64) { values[15] = value }
-fn nested_value(values [nodes + 1][sizing.width * 2]u8) u8 { return values[4][5] }
-fn mutate_nested(mut values [nodes + 1][sizing.width * 2]u8, value u8) { values[4][5] = value }
-fn main() {
-	grid[15] = u64(1) << 50
-	mut local := [nodes * nodes]u64{}
-	mutate(mut local, grid[15])
-	assert local.len == 16 && sizeof(local) == 128
-	assert local[0] == 0 && local[15] == u64(1) << 50
-	copied := identity(local)
-	assert copied[15] == local[15]
-	mut numeric := [16]u64{}
-	mutate(mut numeric, u64(1) << 51)
-	numeric_copy := identity(numeric)
-	assert numeric_copy[15] == u64(1) << 51
-	assert identity([16]u64{})[15] == 0
-	mut layout := Layout{}
-	layout.wide[15] = copied[15]
-	mutate(mut layout.numeric_wide, u64(1) << 52)
-	assert identity(layout.numeric_wide)[15] == u64(1) << 52
-	mutate_nested(mut layout.numeric_nested, 33)
-	assert nested_value(layout.numeric_nested) == 33
-	layout.narrow[9] = 513
-	layout.nested[4][5] = 77
-	layout.precedence[7] = 9
-	layout.hexadecimal[31] = 19
-	assert sizeof(layout.wide) == 128
-	assert sizeof(layout.narrow) == 20
-	assert sizeof(layout.nested) == 30
-	assert sizeof(layout.precedence) == 8
-	assert sizeof(layout.hexadecimal) == 32
-	assert sizeof(layout.cast_sum) == 257 && sizeof(layout.cast_value) == 256
-	assert layout.wide[15] == u64(1) << 50
-	assert layout.narrow[9] == 513 && nested_value(layout.nested) == 77
-	assert layout.precedence[7] == 9 && layout.hexadecimal[31] == 19
-	mut nested := [nodes + 1][sizing.width * 2]u8{}
-	nested[4][5] = 23
-	assert nested_value(nested) == 23
-	mut numeric_nested := [5][6]u8{}
-	numeric_nested[4][5] = 31
-	assert nested_value(numeric_nested) == 31
-	mutate_nested(mut numeric_nested, 41)
-	assert numeric_nested[4][5] == 41
-	println("compound dimensions work")
-}
-') or { panic(err) }
-	ordinary := os.join_path(root, 'ordinary')
-	ordinary_build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none',
-		'-enable-globals', '-o', ordinary, root], @VEXEROOT, {
-		'VEXE':    @VEXE
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert ordinary_build.exit_code == 0, ordinary_build.output
-	ordinary_run := cmdexec.run(ordinary, [])
-	assert ordinary_run.exit_code == 0, ordinary_run.output
+	os.write_file(os.join_path(root, 'main.v'), $embed_file('testdata/oracle_compound_dimensions.vv').to_string()) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.vroot = @VEXEROOT
 	prefs.building_v = true
@@ -111,7 +39,6 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
-	assert run.output == ordinary_run.output, run.output
 	assert run.output == 'compound dimensions work\n', run.output
 }
 
