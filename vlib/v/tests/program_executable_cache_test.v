@@ -130,6 +130,12 @@ fn write_test_archive(archive string, object string, thin bool) bool {
 	return true
 }
 
+fn replace_test_archive(archive string, replacement string) ! {
+	next := archive + '.next'
+	os.cp(replacement, next)!
+	os.mv(next, archive)!
+}
+
 // linker_reads_scripts reports whether the linker of `cc` takes a file of text
 // among its inputs for a script that names inputs: GNU ld and LLD do.
 fn linker_reads_scripts() bool {
@@ -582,9 +588,7 @@ fn main() {
 	assert !restored(other_place), other_place
 	assert run_built(root, 'place_b/out') == '53'
 	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
-	replacement := place_b_archive + '.next'
-	os.cp(searched_archive, replacement)!
-	os.mv(replacement, place_b_archive)!
+	replace_test_archive(place_b_archive, searched_archive)!
 	relative_replaced := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(relative_replaced), relative_replaced
 	assert run_built(root, 'place_b/out') == '52'
@@ -598,10 +602,10 @@ fn main() {
 		assert_rebuilt(build(root, with_script, main_file, 'scripted'))
 		assert run_built(root, 'scripted') == '52'
 		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
-		make_answer_library(searched_archive, 92)
+		replace_test_archive(searched_archive, earlier_archive)!
 		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
 		assert !restored(scripted_replaced), scripted_replaced
-		assert run_built(root, 'scripted_replaced') == '92'
+		assert run_built(root, 'scripted_replaced') == '53'
 		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
 	}
 
