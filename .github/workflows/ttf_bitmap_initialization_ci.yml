@@ -250,7 +250,7 @@ jobs:
           source=vlib/x/ttf/common.v
           fixture=vlib/x/ttf/ttf_raw_save_ownership_test.v
           ./v fmt -verify "$source" "$fixture"
-          test "$(git hash-object "$source")" = ac34ccac1037533efe422b15785f9176ac3e4e09
+          test "$(git hash-object "$source")" = 1d25646ceedc600f5cba945b622a7ad2edb86699
           test "$(git hash-object "$fixture")" = 6ac64e562d2dc179c9b1fd20ea6138b1a589be93
           trap 'git show HEAD:"$source" > "$source"' EXIT
           git fetch --no-tags --depth=1 origin 704ce5b037cf4267d4773013b392e0b83573c5b8
@@ -268,7 +268,39 @@ jobs:
           grep -q 'BitMap__save_raw_data' baseline-raw-save.log
           grep -q 'BitMap__get_raw_bytes' baseline-raw-save.log
           git show HEAD:"$source" > "$source"
-          test "$(git hash-object "$source")" = ac34ccac1037533efe422b15785f9176ac3e4e09
+          test "$(git hash-object "$source")" = 1d25646ceedc600f5cba945b622a7ad2edb86699
           git diff --exit-code -- "$source"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
           ./v -cc gcc -silent "$fixture"
+
+      - name: Require original PPM string leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/common.v
+          fixture=vlib/x/ttf/ttf_ppm_save_ownership_test.v
+          ./v fmt -verify "$source" "$fixture"
+          test "$(git hash-object "$source")" = 1d25646ceedc600f5cba945b622a7ad2edb86699
+          test "$(git hash-object "$fixture")" = 71e3836f146f5ec2f826233b7f8cc7801c6228dc
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin d943ac39e947db2c23d98cec77f5bb6c54d59c6d
+          git show d943ac39e947db2c23d98cec77f5bb6c54d59c6d:"$source" > "$source"
+          test "$(git hash-object "$source")" = ac34ccac1037533efe422b15785f9176ac3e4e09
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-ppm-save.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-ppm-save.log
+          test "$rc" -ne 0
+          grep -q '5 asserts' baseline-ppm-save.log
+          grep -q '1 passed, 1 total' baseline-ppm-save.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-ppm-save.log
+          grep -q 'BitMap__save_as_ppm' baseline-ppm-save.log
+          git show HEAD:"$source" > "$source"
+          test "$(git hash-object "$source")" = 1d25646ceedc600f5cba945b622a7ad2edb86699
+          git diff --exit-code -- "$source"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+          ./v -cc gcc -silent "$fixture"
+          ./v -cc gcc -autofree -silent "$fixture"

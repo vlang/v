@@ -84,6 +84,7 @@ pub fn (mut bmp BitMap) format_texture() {
 }
 
 // save_as_ppm saves the `BitMap` data in .ppm file format to `file_name`.
+@[manualfree]
 pub fn (mut bmp BitMap) save_as_ppm(file_name string) {
 	tmp_buf := bmp.buf
 	mut buf := unsafe { malloc_noscan(bmp.buf_size) }
@@ -94,16 +95,23 @@ pub fn (mut bmp BitMap) save_as_ppm(file_name string) {
 	npixels := bmp.width * bmp.height
 	mut f_out := os.create(file_name) or { panic(err) }
 	f_out.writeln('P3') or { panic(err) }
-	f_out.writeln('${bmp.width} ${bmp.height}') or { panic(err) }
+	dimensions := '${bmp.width} ${bmp.height}'
+	defer {
+		unsafe { dimensions.free() }
+	}
+	f_out.writeln(dimensions) or { panic(err) }
 	f_out.writeln('255') or { panic(err) }
 	for i in 0 .. npixels {
 		pos := i * bmp.bp
-		unsafe {
-			c_r := bmp.buf[pos]
-			c_g := bmp.buf[pos + 1]
-			c_b := bmp.buf[pos + 2]
-			f_out.write_string('${c_r} ${c_g} ${c_b} ') or { panic(err) }
+		c_r := unsafe { bmp.buf[pos] }
+		c_g := unsafe { bmp.buf[pos + 1] }
+		c_b := unsafe { bmp.buf[pos + 2] }
+		pixel := '${c_r} ${c_g} ${c_b} '
+		// The synchronous write does not retain the formatted pixel.
+		defer {
+			unsafe { pixel.free() }
 		}
+		f_out.write_string(pixel) or { panic(err) }
 	}
 	f_out.close()
 
