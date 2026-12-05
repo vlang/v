@@ -1,7 +1,6 @@
 module fastc
 
 import os
-import time
 import v.cmdexec
 import v.flat
 import v.pref
@@ -114,68 +113,6 @@ fn test_generic() {
 	assert run.output.contains('qualified generic ran'), run.output
 }
 
-const generic_inference_batch_root = os.join_path(os.vtmp_dir(),
-	'fastc_generic_inference_${os.getpid()}_${time.now().unix_nano()}')
-
-fn testsuite_end() {
-	os.rmdir_all(generic_inference_batch_root) or {}
-}
-
-fn generic_inference_program(backend string) string {
-	root := generic_inference_batch_root
-	program := os.join_path(root, 'program_${backend}')
-	if os.is_executable(program) {
-		return program
-	}
-	os.mkdir_all(root) or { panic(err) }
-	// Use distinct functions so the explicit call cannot supply the implicit instance.
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-
-fn C.getenv(&char) &char
-fn first[T, H](value T, hint H) T { return value }
-fn first_explicit[T, H](value T, hint H) T { return value }
-fn first_deferred[A, B](value A, hint B) A { return value }
-fn outer[T](value T) T { return first_deferred(value, 2) }
-
-fn main() {
-	selected := unsafe { C.getenv(c"FASTC_INFERENCE_CASE") }
-	if selected == unsafe { nil } { panic("missing generic inference case") }
-	match unsafe { cstring_to_vstring(selected) } {
-		"implicit" { println(first(1 + 0.5, 2)) }
-		"explicit" { println(first_explicit[f64, int](1 + 0.5, 2)) }
-		"deferred" { println(outer(7)) }
-		else { panic("unknown generic inference case") }
-	}
-}
-') or { panic(err) }
-	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o',
-		program, root], '', {
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert built.exit_code == 0, built.output
-	return program
-}
-
-fn run_generic_inference_case(backend string, name string) os.Result {
-	return cmdexec.run_in_merged_with_env(generic_inference_program(backend), [], '', {
-		'FASTC_INFERENCE_CASE': name
-	})
-}
-
-fn test_fastc_compound_generic_arguments_preserve_float_arithmetic() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		for name in ['implicit', 'explicit'] {
-			run := run_generic_inference_case(backend, name)
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == '1.5', run.output
-		}
-	}
-}
-
 fn test_fastc_unknown_compound_generic_argument_requires_explicit_types() {
 	$if !macos && !linux {
 		return
@@ -229,16 +166,5 @@ fn main() { println(answer) }
 		})
 		assert build.exit_code != 0, build.output
 		assert build.output.contains('cannot infer generic type arguments for `first`'), build.output
-	}
-}
-
-fn test_fastc_generic_body_calls_are_deferred_until_specialization() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		run := run_generic_inference_case(backend, 'deferred')
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '7', run.output
 	}
 }

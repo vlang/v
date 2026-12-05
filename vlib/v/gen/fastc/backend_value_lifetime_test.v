@@ -5,23 +5,27 @@ import v.cmdexec
 const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 	'backend_value_lifetime_${os.getpid()}_${time.now().unix_nano()}')
 
-enum BackendValueLifetimeGc {
+enum BackendValueLifetimeBuild {
 	default_gc
 	no_gc
+	cached
 }
 
 fn testsuite_end() {
 	os.rmdir_all(backend_value_lifetime_root) or {}
 }
 
-fn write_backend_value_lifetime_sources(root string, gc BackendValueLifetimeGc) ! {
+fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBuild) ! {
 	main_file := os.join_path(root, 'main.v')
 	if os.is_file(main_file) {
 		return
 	}
 	os.mkdir_all(root)!
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'backend_value_lifetime' }")!
-	cases := match gc {
+	if mode != .cached {
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'backend_value_lifetime' }")!
+	}
+	mut checks := []string{}
+	cases := match mode {
 		.default_gc {
 			os.mkdir_all(os.join_path(root, 'values'))!
 			os.write_file(os.join_path(root, 'values', 'values.v'), backend_value_lifetime_values)!
@@ -40,10 +44,24 @@ fn write_backend_value_lifetime_sources(root string, gc BackendValueLifetimeGc) 
 			}
 		}
 		.no_gc {
+			os.write_file(os.join_path(root, 'pointer_value.v'), backend_value_lifetime_pointer_value)!
+			os.write_file(os.join_path(root, 'generic_inference.v'), backend_value_lifetime_generic_inference)!
+			os.write_file(os.join_path(root, 'review_regressions.c.v'), backend_value_lifetime_review_regressions)!
+			checks << ['pointer_array', 'pointer_interface', 'pointer_interface_body',
+				'generic_implicit', 'generic_explicit', 'generic_deferred', 'pointer_sum',
+				'voidptr_alias', 'numeric_alias_sum', 'fixed_array_struct_copy', 'conditional_constant',
+				'tab_channel']
 			{
 				'call_rewrite':              backend_value_lifetime_call_rewrite
 				'generic_constant':          backend_value_lifetime_generic_constant
 				'mixed_callback_parameters': backend_value_lifetime_mixed_callback_parameters
+			}
+		}
+		.cached {
+			{
+				'or_conditional_return_struct': backend_value_lifetime_or_conditional_return_struct
+				'parallel_option_fields':       backend_value_lifetime_parallel_option_fields
+				'promoted_pointer_method':      backend_value_lifetime_promoted_pointer_method
 			}
 		}
 	}
@@ -56,21 +74,28 @@ fn main() {
 '
 	for name, source in cases {
 		os.write_file(os.join_path(root, '${name}.v'), source)!
+		checks << name
+	}
+	for name in checks {
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
 	dispatch += '\t\telse { panic("unknown value lifetime case") }\n\t}\n}\n'
 	os.write_file(main_file, dispatch)!
 }
 
-fn backend_value_lifetime_program(backend string, gc BackendValueLifetimeGc) !string {
-	root := os.join_path(backend_value_lifetime_root, gc.str())
-	program := os.join_path(root, 'program_${backend}')
+fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild) !string {
+	root := os.join_path(backend_value_lifetime_root, mode.str())
+	suffix := $if windows { '.exe' } $else { '' }
+	program := os.join_path(root, 'program_${backend}${suffix}')
 	if os.is_executable(program) {
 		return program
 	}
-	write_backend_value_lifetime_sources(root, gc)!
-	mut args := ['-b', backend, '-nocache']
-	if gc == .no_gc {
+	write_backend_value_lifetime_sources(root, mode)!
+	mut args := ['-b', backend]
+	if mode != .cached {
+		args << '-nocache'
+	}
+	if mode == .no_gc {
 		args << ['-gc', 'none']
 	}
 	args << ['-o', program, root]
@@ -82,8 +107,8 @@ fn backend_value_lifetime_program(backend string, gc BackendValueLifetimeGc) !st
 	return program
 }
 
-fn run_backend_value_lifetime_case(backend string, name string, gc BackendValueLifetimeGc) !os.Result {
-	program := backend_value_lifetime_program(backend, gc)!
+fn run_backend_value_lifetime_case(backend string, name string, mode BackendValueLifetimeBuild) !os.Result {
+	program := backend_value_lifetime_program(backend, mode)!
 	// Keep each probe's process state and output independent.
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'BACKEND_VALUE_LIFETIME_CASE': name
@@ -706,5 +731,344 @@ fn test_fastc_function_pointer_prototypes_allow_mixed_parameter_names() {
 			run := run_backend_value_lifetime_case(backend, 'mixed_callback_parameters', .no_gc)!
 			assert run.output.trim_space() == '70\n70\n7\n7', '${backend}: ${run.output}'
 		}
+	}
+}
+
+const backend_value_lifetime_or_conditional_return_struct = r'module main
+struct Box { number f64 }
+fn make_box(fail bool) !Box {
+    if fail { return error("requested") }
+    return Box{number: 9.5}
+}
+fn forward(fail bool, replace bool) !Box {
+    box := make_box(fail) or {
+        if replace { return error("replacement") } else { return err }
+    }
+    return box
+}
+fn fallback(fail bool, propagate bool) !Box {
+    box := make_box(fail) or {
+        if propagate { return err } else { Box{number: 4.25} }
+    }
+    return box
+}
+fn check_or_conditional_return_struct() {
+    success := forward(false, true) or { panic(err) }
+    assert success.number == 9.5
+    if _ := forward(true, true) { panic("expected replacement") } else {
+        assert err.msg() == "replacement"
+    }
+    if _ := forward(true, false) { panic("expected propagation") } else {
+        assert err.msg() == "requested"
+    }
+    alternate := fallback(true, false) or { panic(err) }
+    assert alternate.number == 4.25
+    if _ := fallback(true, true) { panic("expected fallback propagation") } else {
+        assert err.msg() == "requested"
+    }
+    println("conditional struct returns work")
+}
+'
+
+fn test_conditional_returns_in_struct_result_or_blocks_match_c() {
+	for backend in ['c', 'fastc'] {
+		run := run_backend_value_lifetime_case(backend, 'or_conditional_return_struct', .cached)!
+		assert run.output.trim_space() == 'conditional struct returns work', '${backend}: ${run.output}'
+	}
+}
+
+const backend_value_lifetime_parallel_option_fields = r'module main
+struct Insets {
+    left ?f64
+    right ?f64
+}
+fn adjust(insets Insets) Insets {
+    mut left, mut right := insets.left, insets.right
+    if value := right { right = value - 2.5 }
+    if value := left { left = value + 1.25 }
+    return Insets{left: left, right: right}
+}
+fn check_parallel_option_fields() {
+    both := adjust(Insets{left: 1.5, right: 7.75})
+    assert (both.left or { -1 }) == 2.75
+    assert (both.right or { -1 }) == 5.25
+    one := adjust(Insets{left: 8.5})
+    assert (one.left or { -1 }) == 9.75
+    if _ := one.right { panic("unexpected right") }
+    empty := adjust(Insets{})
+    if _ := empty.left { panic("unexpected left") }
+    mut maybe, count := both.left, 42
+    if value := maybe { maybe = value + 0.5 }
+    assert (maybe or { -1 }) == 3.25
+    assert count == 42
+    println("parallel option fields work")
+}
+'
+
+fn test_parallel_option_fields_keep_payloads_for_guards_and_fallbacks() {
+	for backend in ['c', 'fastc'] {
+		run := run_backend_value_lifetime_case(backend, 'parallel_option_fields', .cached)!
+		assert run.output.trim_space() == 'parallel option fields work', '${backend}: ${run.output}'
+	}
+}
+
+const backend_value_lifetime_promoted_pointer_method = r'module main
+struct Record {
+    value u64
+}
+fn (record &Record) value() u64 { return record.value }
+struct State {
+    record &Record
+}
+type StateRef = &State
+struct App {
+    StateRef
+}
+fn score(app &App) u64 {
+    mut result := u64(1)
+    result += app.record.value() * 31 + app.record.value() * 17
+    return result
+}
+fn check_promoted_pointer_method() {
+    record := Record{value: 7}
+    state := State{record: &record}
+    app := App{StateRef: &state}
+    assert score(&app) == 337
+    assert app.record.value() + app.record.value() == 14
+    assert 3 * app.record.value() == 21
+    println("promoted pointer methods work")
+}
+'
+
+fn test_promoted_pointer_methods_in_compound_expressions_match_c() {
+	for backend in ['c', 'fastc'] {
+		run := run_backend_value_lifetime_case(backend, 'promoted_pointer_method', .cached)!
+		assert run.output.trim_space() == 'promoted pointer methods work', '${backend}: ${run.output}'
+	}
+}
+
+const backend_value_lifetime_pointer_value = 'module main
+
+interface INode {
+	tag() int
+}
+
+struct Node {
+	n int
+}
+
+fn (n Node) tag() int {
+	return n.n
+}
+
+struct ArrayNode {
+mut:
+	n int
+}
+
+fn use(n &ArrayNode) int {
+	return n.n
+}
+
+fn first_node(mut nodes [2]&ArrayNode) int {
+	return nodes[0].n
+}
+
+fn check_pointer_array() {
+	mut p := &ArrayNode{n: 7}
+	q := &ArrayNode{n: 9}
+	mut a := [p, q]!
+	p.n = 11
+	println(use(a[0]))
+	println(a[1].n)
+	println(first_node(mut a))
+}
+
+fn check_pointer_interface() {
+	p := &Node{n: 7}
+	x := INode(p)
+	if x is &Node && x == p {
+		println("identity")
+	}
+}
+
+fn check_pointer_interface_body() {
+	p := &Node{n: 7}
+	q := &Node{n: 9}
+	x := INode(p)
+	z := INode(q)
+	if x is &Node && true { assert x == p; println(x.n) }
+	if x is &Node && z is &Node { assert x == p; assert z == q; println(z.n) }
+	y := if x is &Node && true { x } else { p }
+	assert y == p
+	println(y.n)
+	w := if x is &Node && z is &Node { z } else { q }
+	assert w == q
+	println(w.n)
+}
+'
+
+fn check_no_gc_value_case(name string, expected string) ! {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, name, .no_gc)!
+			assert run.output.trim_space() == expected, '${backend}, ${name}: ${run.output}'
+		}
+	}
+}
+
+fn test_fastc_local_fixed_arrays_preserve_pointer_elements() {
+	check_no_gc_value_case('pointer_array', '11\n9\n11')!
+}
+
+fn test_fastc_narrowed_interface_reference_compares_pointer_identity() {
+	check_no_gc_value_case('pointer_interface', 'identity')!
+}
+
+fn test_fastc_narrowed_interface_references_preserve_whole_branch_values() {
+	check_no_gc_value_case('pointer_interface_body', '7\n9\n7\n9')!
+}
+
+const backend_value_lifetime_review_regressions = 'module main
+
+type Value = int | voidptr
+fn read(value Value) int { if value is int { return value }; return -1 }
+fn check_pointer_sum() {
+	pointer := voidptr(unsafe { nil })
+	mut value := Value(pointer)
+	if value !is voidptr { return }
+	println(isnil(value))
+	println(uint(value))
+	mut alternate := Value(pointer)
+	if alternate !is voidptr {
+		assert false
+	} else {
+		println(uint(alternate))
+		alternate = Value(13)
+	}
+	println(read(alternate))
+	value = Value(12)
+	println(read(value))
+	number := 7
+	address := voidptr(&number)
+	mut nonnil := Value(address)
+	if nonnil !is voidptr { return }
+	assert uint(nonnil) == uint(address)
+	println("identity")
+	mut scalar := Value(9)
+	if scalar !is int { return }
+	println(scalar + 1)
+	println(1 + scalar)
+	println((scalar + 1) * 2)
+	println(scalar & 3)
+	println(scalar << 1)
+}
+
+type Raw = voidptr
+fn check_voidptr_alias() {
+	value := 7
+	mut pointer := Raw(voidptr(&value))
+	pointer = nil
+	println(isnil(pointer))
+	println(isnil(if true { pointer } else { pointer }))
+}
+
+type Count = int
+type NumericValue = Count | voidptr
+fn check_numeric_alias_sum() {
+	mut scalar := NumericValue(Count(9))
+	if scalar !is Count { return }
+	println(scalar + 1)
+	println(1 + scalar)
+	println((scalar + 1) * 2)
+}
+
+const names = ["alpha", "beta"]!
+struct Record {
+	names [2]string
+	fallback []int
+}
+struct Counter { mut: calls int }
+fn make_names(mut counter Counter) [2]string { counter.calls++; return ["gamma", "delta"]! }
+fn copy_record(record &Record) Record { return Record{names: record.names} }
+fn check_fixed_array_struct_copy() {
+	original := Record{names: ["field", "array"]!}
+	copied := copy_record(&original)
+	parenthesized := Record{names: (original.names)}
+	constant := Record{names: names}
+	mut counter := Counter{}
+	returned := Record{names: make_names(mut counter)}
+	assert copied.fallback.len == 0
+	assert counter.calls == 1
+	println(copied.names[0])
+	println(parenthesized.names[1])
+	println(constant.names[0])
+	println(returned.names[0])
+	println(counter.calls)
+}
+
+fn initial() int { return 3 }
+const a = $if windows { b } $else { initial() }
+const b = a + 1
+fn check_conditional_constant() { println(b) }
+
+fn check_tab_channel() {\n\tc := chan\tint{cap: 1}\n\tc <- 7\n\tvalue := <-c\n\tprintln(value)\n}
+'
+
+fn test_fastc_negated_mutable_sum_pointer_variant_preserves_nil() {
+	check_no_gc_value_case('pointer_sum', 'true\n0\n0\n13\n12\nidentity\n10\n10\n20\n1\n18')!
+}
+
+fn test_fastc_voidptr_alias_local_can_be_reset_to_nil() {
+	check_no_gc_value_case('voidptr_alias', 'true\ntrue')!
+}
+
+fn test_fastc_negated_mutable_sum_numeric_alias_reads_value() {
+	check_no_gc_value_case('numeric_alias_sum', '10\n10\n20')!
+}
+
+fn test_fastc_fixed_array_struct_copies_match_c() {
+	check_no_gc_value_case('fixed_array_struct_copy', 'field\narray\nalpha\ngamma\n1')!
+}
+
+fn test_fastc_constant_dependencies_ignore_inactive_comptime_branches() {
+	check_no_gc_value_case('conditional_constant', '4')!
+}
+
+fn test_fastc_channel_runtime_import_accepts_tabs_after_chan() {
+	check_no_gc_value_case('tab_channel', '7')!
+}
+
+const backend_value_lifetime_generic_inference = 'module main
+fn first[T, H](value T, hint H) T { return value }
+fn first_explicit[T, H](value T, hint H) T { return value }
+fn first_deferred[A, B](value A, hint B) A { return value }
+fn outer[T](value T) T { return first_deferred(value, 2) }
+fn check_generic_implicit() { println(first(1 + 0.5, 2)) }
+fn check_generic_explicit() { println(first_explicit[f64, int](1 + 0.5, 2)) }
+fn check_generic_deferred() { println(outer(7)) }
+'
+
+fn test_fastc_compound_generic_arguments_preserve_float_arithmetic() {
+	$if !macos && !linux {
+		return
+	}
+	for backend in ['c', 'fastc'] {
+		for name in ['generic_implicit', 'generic_explicit'] {
+			run := run_backend_value_lifetime_case(backend, name, .no_gc)!
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == '1.5', run.output
+		}
+	}
+}
+
+fn test_fastc_generic_body_calls_are_deferred_until_specialization() {
+	$if !macos && !linux {
+		return
+	}
+	for backend in ['c', 'fastc'] {
+		run := run_backend_value_lifetime_case(backend, 'generic_deferred', .no_gc)!
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '7', run.output
 	}
 }
