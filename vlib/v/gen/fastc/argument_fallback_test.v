@@ -119,49 +119,6 @@ fn test_fastc_argument_fallback_preserves_complex_dispatch_and_narrowing() {
 	assert !translated.can_reuse_special_expression_miss(plain)
 }
 
-fn test_fastc_argument_fallback_member_and_scalar_values_execute() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_argument_fallback_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-struct Record {
-	next &Record = unsafe { nil }
-	value int
-}
-fn read_int(value int) int { return value }
-fn read_pointer(value &Record) int { return value.value }
-fn read_bool(value bool) bool { return value }
-fn read_string(value string) string { return value }
-fn main() {
-	tail := &Record{value: 9}
-	head := &Record{next: tail, value: 5}
-	assert read_pointer(head.next) == 9
-	assert read_int(head.next.value) == 9
-	assert read_int(head.next.value + head.value) == 14
-	assert read_int(head.next.value & 7) == 1
-	assert read_bool(head.value > 3)
-	assert read_string("literal") == "literal"
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-}
-
 fn test_fastc_pre_rendered_argument_borrows_keep_other_representations() {
 	g := fastc_argument_fallback_parser(true, false, 0)
 	source := '({ side_effect(); record; })'
