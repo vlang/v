@@ -37,6 +37,7 @@ pub fn (mut dev BitMap) get_justify_space_cw(txt string, w int, block_w int, spa
 }
 
 // draw_text_block renders out `text` in the `Text_block` `block`.
+@[manualfree]
 pub fn (mut bmp BitMap) draw_text_block(text string, block Text_block) {
 	mut x := block.x
 	mut y := block.y
@@ -57,7 +58,11 @@ pub fn (mut bmp BitMap) draw_text_block(text string, block Text_block) {
 		offset_flag = 0.5
 	}
 
-	for txt in text.split_into_lines() {
+	mut lines := text.split_into_lines()
+	defer {
+		unsafe { lines.free() }
+	}
+	for txt in lines {
 		bmp.space_cw = old_space_cw
 		mut w, _ := bmp.get_bbox(txt)
 		if w <= block.w || block.cut_lines == false {
@@ -75,11 +80,18 @@ pub fn (mut bmp BitMap) draw_text_block(text string, block Text_block) {
 			y += y_base
 		} else {
 			// println("to cut: ${txt}")
-			mut txt1 := txt.split(' ')
-			mut c := txt1.len
+			mut words := txt.split(' ')
+			defer {
+				unsafe { words.free() }
+			}
+			mut start := 0
+			mut c := words.len
 			// mut done := false
 			for c > 0 {
-				tmp_str := txt1[0..c].join(' ')
+				tmp_str := words[start..start + c].join(' ')
+				defer {
+					unsafe { tmp_str.free() }
+				}
 				// println("tmp_str: ${tmp_str}")
 				if tmp_str == '' {
 					break
@@ -106,8 +118,8 @@ pub fn (mut bmp BitMap) draw_text_block(text string, block Text_block) {
 					// bmp.box(x + left_offset,y + y_base - int((bmp.tf.y_min)*bmp.scale), x + txt_w + left_offset, y + y_base - int((bmp.tf.y_max) * bmp.scale), u32(0x00ff_0000) )
 					//---------------
 					y += y_base
-					txt1 = unsafe { txt1[c..] }
-					c = txt1.len
+					start += c
+					c = words.len - start
 					//---- DEBUG ----
 					// txt2 := txt1.join(' ')
 					// println("new string: ${txt2} len: ${c}")
