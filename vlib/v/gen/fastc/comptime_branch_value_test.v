@@ -60,6 +60,8 @@ fn main() {
     }
 }
 '
+	mut imports := []string{}
+	mut checks := []string{}
 	for branch in 0 .. 3 {
 		mut source := template.replace('STRUCT_BRANCH', comptime_branch_value_expression(branch,
 			r'number := fallible(ok) or { return false }
@@ -88,20 +90,27 @@ number', '0'))
 $if true { number++ }
 defer { observed.value = number; number = 0 }
 number', '0'))
-		os.write_file(os.join_path(root, 'main.v'), source)!
-		for backend in ['c', 'fastc'] {
-			program := os.join_path(root, 'program_${branch}_${backend}')
-			mut args := ['-b', backend, '-gc', 'none', '-nocache', '-o', program]
-			if backend == 'fastc' {
-				// FastC supports TCC and Clang, not an inherited GCC from VFLAGS.
-				// The C backend omits this compile-time branch defer.
-				args << ['-cc', 'clang', '-d', 'check_fastc_cleanup']
-			}
-			args << root
-			build := cmdexec.run(@VEXE, args)
-			assert build.exit_code == 0, '${backend}, branch ${branch}: ${build.output}'
-			run := cmdexec.run(program, [])
-			assert run.exit_code == 0, '${backend}, branch ${branch}: ${run.output}'
+		name := 'branch_value_${branch}'
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		module := source.replace_once('module main', 'module ${name}').replace_once('fn main() {', 'pub fn exercise() {')
+		os.write_file(os.join_path(dir, 'case.v'), module)!
+		imports << 'import ${name}'
+		checks << '\t${name}.exercise()'
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n${imports.join('\n')}\nfn main() {\n${checks.join('\n')}\n}\n')!
+	for backend in ['c', 'fastc'] {
+		program := os.join_path(root, 'program_${backend}')
+		mut args := ['-b', backend, '-gc', 'none', '-nocache', '-o', program]
+		if backend == 'fastc' {
+			// FastC supports TCC and Clang, not an inherited GCC from VFLAGS.
+			// The C backend omits this compile-time branch defer.
+			args << ['-cc', 'clang', '-d', 'check_fastc_cleanup']
 		}
+		args << root
+		build := cmdexec.run(@VEXE, args)
+		assert build.exit_code == 0, '${backend}: ${build.output}'
+		run := cmdexec.run(program, [])
+		assert run.exit_code == 0, '${backend}: ${run.output}'
 	}
 }

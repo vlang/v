@@ -31,6 +31,9 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 	mut checks := []string{}
 	cases := match mode {
 		.default_gc {
+			$if macos || linux {
+				checks << write_default_backend_storage_probes(root, backend)!
+			}
 			os.mkdir_all(os.join_path(root, 'values'))!
 			os.write_file(os.join_path(root, 'values', 'values.v'), backend_value_lifetime_values)!
 			os.write_file(os.join_path(root, 'external.v'), backend_value_lifetime_external)!
@@ -469,24 +472,24 @@ fn nonfinal_wrappers() int {
 	}
 }
 
-struct Box { number int }
+struct OrBlockBox { number int }
 
-fn missing_box() !Box {
+fn missing_box() !OrBlockBox {
 	return error("missing box")
 }
 
-fn comptime_return() !Box {
+fn comptime_return() !OrBlockBox {
 	box := missing_box() or {
 		$if true {
 			return err
 		} $else {
-			Box{number: 1}
+			OrBlockBox{number: 1}
 		}
 	}
 	return box
 }
 
-fn unsafe_return() !Box {
+fn unsafe_return() !OrBlockBox {
 	box := missing_box() or {
 		assert err.msg() == "missing box"
 		unsafe { return err }
@@ -494,14 +497,14 @@ fn unsafe_return() !Box {
 	return box
 }
 
-fn nested_return() !Box {
+fn nested_return() !OrBlockBox {
 	box := missing_box() or {
 		assert err.msg() == "missing box"
 		unsafe {
 			$if true {
 				return err
 			} $else {
-				Box{number: 1}
+				OrBlockBox{number: 1}
 			}
 		}
 	}
@@ -2124,5 +2127,243 @@ fn test_fastc_typed_pointer_nil_comparisons_match_the_c_backend() ! {
 	for backend in ['c', 'fastc'] {
 		run := run_backend_value_lifetime_case(backend, 'typed_pointer_nil_comparisons', .cached)!
 		assert run.output.trim_space() == 'pointer comparisons work', run.output
+	}
+}
+
+fn write_default_backend_storage_probes(root string, backend string) ![]string {
+	os.mkdir_all(os.join_path(root, 'clipboard'))!
+	os.mkdir_all(os.join_path(root, 'events'))!
+	os.write_file(os.join_path(root, 'clipboard', 'event.v'), project_shadow_clipboard_source)!
+	os.write_file(os.join_path(root, 'events', 'events.v'), project_shadow_events_source)!
+	os.write_file(os.join_path(root, 'project_module_shadow.v'), project_shadow_entry_source)!
+	os.write_file(os.join_path(root, 'heap_values.v'), heap_struct_local_values_source)!
+	mut names := ['project_module_shadow', 'heap_values']
+	if backend == 'fastc' {
+		os.write_file(os.join_path(root, 'heap_lifetime.v'), heap_struct_local_lifetime_source)!
+		names << 'heap_lifetime'
+	}
+	return names
+}
+
+const project_shadow_clipboard_source = 'module clipboard
+pub struct Event {
+pub mut:
+	stamp f64
+}
+pub fn Event.make() !&Event {
+	return &Event{}
+}
+pub fn (mut e Event) set_stamp(stamp f64) {
+	e.stamp = stamp
+}
+'
+
+const project_shadow_events_source = 'module events
+import clipboard
+pub fn stamp() f64 {
+	mut event := clipboard.Event.make() or { panic(err) }
+	if event.stamp == 0 {
+		event.set_stamp(2.5)
+	}
+	return event.stamp
+}
+'
+
+const project_shadow_entry_source = 'module main
+import events
+fn check_project_module_shadow() {
+	println(events.stamp())
+}
+'
+
+// A project module named like a vlib module must win in every importing directory.
+fn test_project_module_shadows_vlib_module_in_submodules() ! {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'project_module_shadow', .default_gc)!
+			assert run.output.trim_space() == '2.5', '${backend}: ${run.output}'
+		}
+	}
+}
+
+const heap_struct_local_values_source = 'module main
+@[heap]
+struct Box {
+mut:
+	value int
+}
+fn box_value(box Box) int {
+	return box.value
+}
+fn bump_box(mut box Box) {
+	box.value++
+}
+fn check_heap_values() {
+	mut original := Box{ value: 1 }
+	equal := Box{ value: 1 }
+	assert original == equal
+	assert !(original != equal)
+	assert &original != &equal
+	parenthesized_copy := (original)
+	copy_type := typeof(parenthesized_copy).name
+	original_type := typeof(original).name
+	assert copy_type == "Box"
+	assert original_type == "Box"
+	values := [original]
+	values_type := typeof(values).name
+	assert values_type == "[]Box"
+	grouped_pointer := &(original)
+	pointers := [&original]
+	pointer_type := typeof(grouped_pointer).name
+	pointers_type := typeof(pointers).name
+	assert pointer_type == "&Box"
+	assert pointers_type == "[]&Box"
+	assert grouped_pointer == &original
+	assert pointers[0] == &original
+	unsafe {
+		assert voidptr(original) == voidptr(&original)
+	}
+	assert (original).value == 1
+	snapshot := fn [original] () int {
+		return original.value
+	}
+	nested_snapshot := fn [original] () int {
+		inner := fn [original] () int {
+			return original.value
+		}
+		return inner()
+	}
+	mutable_snapshot := fn [mut original] () int {
+		original.value++
+		return original.value
+	}
+	rebound_snapshot := fn [mut original] () int {
+		original = Box{ value: 7 }
+		return original.value
+	}
+	mut pointer := &original
+	pointer_snapshot := fn [pointer] () int {
+		return pointer.value
+	}
+	mutable_pointer_snapshot := fn [mut pointer] () int {
+		pointer.value++
+		return pointer.value
+	}
+	assert box_value((original)) == 1
+	bump_box(mut (original))
+	assert original.value == 2
+	original.value = 10
+	assert parenthesized_copy.value == 1
+	assert values[0].value == 1
+	assert snapshot() == 1
+	assert nested_snapshot() == 1
+	assert mutable_snapshot() == 2
+	assert mutable_snapshot() == 3
+	assert rebound_snapshot() == 7
+	assert original.value == 10
+	assert grouped_pointer.value == 10
+	assert pointers[0].value == 10
+	assert pointer_snapshot() == 10
+	assert mutable_pointer_snapshot() == 11
+	assert original.value == 11
+	assert snapshot() == 1
+	assert &original == pointer
+	assert pointer != &equal
+	println("heap values preserved")
+}
+'
+
+const heap_struct_local_lifetime_source = 'module main
+@[heap]
+struct Ctrl {
+mut:
+	n     int
+	name  string
+	owner &Owner = unsafe { nil }
+}
+struct Owner {
+mut:
+	ctrl &Ctrl = unsafe { nil }
+	all  []&Ctrl
+}
+fn (c Ctrl) describe() string {
+	return "\${c.name}:\${c.n}"
+}
+fn (mut c Ctrl) bump() {
+	c.n++
+}
+fn by_value(c Ctrl) int {
+	return c.n
+}
+fn attach(mut o Owner, mut c Ctrl) {
+	o.ctrl = &c
+	c.owner = &o
+}
+fn make_value() Ctrl {
+	c := Ctrl{ n: 7, name: "value" }
+	return c
+}
+fn make_ref() &Ctrl {
+	mut c := Ctrl{ n: 8 }
+	c.bump()
+	return &c
+}
+fn setup(mut o Owner) {
+	mut c := Ctrl{ n: 42, name: "setup" }
+	attach(mut o, mut c)
+	c.bump()
+	for i in 0 .. 3 {
+		mut item := Ctrl{ n: i }
+		o.all << &item
+	}
+}
+@[noinline]
+fn clobber() int {
+	mut arr := [64]int{}
+	for i in 0 .. arr.len { arr[i] = 0x400 + i }
+	return arr[3]
+}
+fn check_heap_lifetime() {
+	mut o := Owner{}
+	setup(mut o)
+	clobber()
+	println(o.ctrl.n)
+	println(o.ctrl.describe())
+	println(o.ctrl.owner == &o)
+	println(o.all.map(it.n))
+	mut c := make_value()
+	println(by_value(c))
+	c = Ctrl{ n: 3, name: "re" }
+	println(c.describe())
+	r := make_ref()
+	clobber()
+	println(r.n)
+	snapshot := c
+	c.bump()
+	println("\${snapshot.n} \${c.n}")
+	f := fn [c] () int {
+		return c.n
+	}
+	println(f())
+	println([c, snapshot].map(it.n))
+}
+
+'
+
+// A local of a @[heap] struct outlives the frame when a callee keeps its address.
+fn test_fastc_heap_struct_locals_outlive_their_frame() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'heap_lifetime', .default_gc)!
+		assert run.output.trim_space() == '43\nsetup:43\ntrue\n[0, 1, 2]\n7\nre:3\n9\n3 4\n4\n[4, 3]', run.output
+	}
+}
+
+// Heap storage preserves value copies, equality, closure captures and pointer identity.
+fn test_fastc_heap_struct_locals_keep_value_semantics() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'heap_values', .default_gc)!
+			assert run.output.trim_space() == 'heap values preserved', '${backend}: ${run.output}'
+		}
 	}
 }
