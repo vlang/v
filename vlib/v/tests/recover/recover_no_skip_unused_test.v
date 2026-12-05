@@ -107,15 +107,6 @@ const cases = [
 		code:         1
 	},
 	Case{
-		name:         'variable_named_recover'
-		files:        {
-			'main.v': 'fn main() {\n\trecover := 3\n\tprintln(recover)' + panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
 		name:         'module_with_its_own_recover'
 		files:        {
 			'own/own.v': 'module own\n\npub fn recover() int {\n\treturn 1\n}\n\npub fn use() int {\n\treturn recover()\n}\n'
@@ -165,47 +156,6 @@ const cases = [
 		kept_cleanup: true
 		code:         0
 		output:       'inner cleanup\nouter cleanup\nrecovered boom\nafter\n'
-	},
-	// Names a function binds itself, which the checker can leave unresolved.
-	Case{
-		name:         'function_parameter_named_recover'
-		files:        {
-			'main.v': 'fn invoke(recover fn ()) {\n\trecover()\n}\n\nfn noop() {}\n\nfn main() {\n\tinvoke(noop)' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'local_closure_named_recover'
-		files:        {
-			'main.v': 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\t_ = recover()' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'variable_named_recover_in_an_unused_generic'
-		files:        {
-			'main.v': 'fn unused[T](x T) {\n\trecover := 3\n\tprintln(recover)\n\t_ = x\n}\n\nfn main() {' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'closure_capturing_a_local_named_recover'
-		files:        {
-			'main.v': 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\tg := fn [recover] () {\n\t\t_ = recover()\n\t}\n\tg()' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
 	},
 	Case{
 		name:         'closure_with_the_builtin_inside_a_generic_that_binds_recover'
@@ -264,6 +214,16 @@ const cases = [
 	},
 ]
 
+// A local binding named recover must not enable panic frames. These probes can
+// share a binary because none of them calls the builtin.
+const shadowed_recover_cases = {
+	'variable_named_recover':                      'fn main() {\n\trecover := 3\n\tprintln(recover)'
+	'function_parameter_named_recover':            'fn invoke(recover fn ()) {\n\trecover()\n}\n\nfn noop() {}\n\nfn main() {\n\tinvoke(noop)'
+	'local_closure_named_recover':                 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\t_ = recover()'
+	'variable_named_recover_in_an_unused_generic': 'fn unused[T](x T) {\n\trecover := 3\n\tprintln(recover)\n\t_ = x\n}\n\nfn main() {'
+	'closure_capturing_a_local_named_recover':     'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\tg := fn [recover] () {\n\t\t_ = recover()\n\t}\n\tg()'
+}
+
 fn write_project(dir string, c Case) !string {
 	project := os.join_path(dir, c.name)
 	for name, text in c.files {
@@ -274,7 +234,7 @@ fn write_project(dir string, c Case) !string {
 	return project
 }
 
-fn build_and_run(dir string, c Case, flags []string) !os.Result {
+fn build_case(dir string, c Case, flags []string) !string {
 	project := write_project(dir, c)!
 	exe := os.join_path(project, 'app')
 	mut args := [vexe]
@@ -284,6 +244,11 @@ fn build_and_run(dir string, c Case, flags []string) !os.Result {
 	if compile.exit_code != 0 {
 		return error(compile.output)
 	}
+	return exe
+}
+
+fn build_and_run(dir string, c Case, flags []string) !os.Result {
+	exe := build_case(dir, c, flags)!
 	return os.exec([exe])
 }
 
@@ -329,6 +294,44 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 	}
 	failures := arrays.flatten(checks.wait())
 	assert failures.len == 0, failures.join('\n')
+}
+
+fn test_shadowed_recover_does_not_run_panic_defer() {
+	dir := os.join_path(os.vtmp_dir(), 'recover_shadowed_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+
+	mut functions := []string{}
+	mut branches := []string{}
+	for name, source in shadowed_recover_cases {
+		functions << source.replace_once('fn main() {', 'fn ${name}() {') +
+			panic_tail.replace_once("panic('boom')", "panic('${name}')")
+		branches << "		'${name}' { ${name}() }"
+	}
+	main := "fn main() {
+	match arguments()[1] {
+${branches.join('
+')}
+		else { panic('unknown recover probe') }
+	}
+}
+"
+	case := Case{
+		name:  'shadowed'
+		files: {
+			'main.v': functions.join('
+') + main
+		}
+	}
+	for flags in [['-nocache'], ['-no-skip-unused']] {
+		exe := build_case(dir, case, flags)!
+		for name, _ in shadowed_recover_cases {
+			run := os.exec([exe, name])
+			assert run.exit_code == 1, '${name} ${flags}: ${run.output}'
+			assert run.output.contains('V panic: ${name}'), '${flags}: ${run.output}'
+			assert !run.output.contains('cleanup'), '${name} ${flags}: ${run.output}'
+		}
+	}
 }
 
 fn test_coverage_and_test_runs_keep_the_default_behavior() {
