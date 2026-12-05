@@ -11,10 +11,12 @@ fn check_channel_try_cases(directory string, cases []ChannelTryCase) ! {
 	source := os.join_path(directory, 'main.v')
 	mut lines := []string{}
 	mut calls := []string{}
+	mut expected_counts := map[string]int{}
 	for i, case in cases {
 		name := 'invalid_${i}'
 		lines << [case.decl, 'fn ${name}[T](ch chan T) {', case.body, '}']
 		calls << '\t${name}[${case.typ}](chan ${case.typ}{cap: 1})'
+		expected_counts[case.message]++
 	}
 	lines << 'fn main() {'
 	lines << calls
@@ -22,8 +24,8 @@ fn check_channel_try_cases(directory string, cases []ChannelTryCase) ! {
 	os.write_file(source, lines.join('\n') + '\n')!
 	result := os.exec([@VEXE, '-o', os.join_path(directory, 'out.c'), source])
 	assert result.exit_code != 0, result.output
-	for case in cases {
-		assert result.output.contains(case.message), '${case.body}\n${result.output}'
+	for message, count in expected_counts {
+		assert result.output.count(message) == count, result.output
 	}
 }
 
@@ -44,16 +46,14 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: 'cannot use `int`'
 		},
 	])!
-	// Specialization diagnostics carry no source location. Keep repeated messages
-	// in separate builds so each case must emit its own diagnostic.
-	mut batches := [][]ChannelTryCase{}
-	mut next_batch := map[string]int{}
-	for case in [
+	// Specialization diagnostics carry no source location. Match the types and
+	// methods in each message and require both occurrences of the repeated error.
+	check_channel_try_cases(directory, [
 		ChannelTryCase{
 			decl:    'type Value = int | string'
 			typ:     'Value'
 			body:    'mut value := 0\nch.try_pop(mut value)'
-			message: 'cannot use `int`'
+			message: 'cannot use `int` as argument to `try_pop`; expected `Value`'
 		},
 		ChannelTryCase{
 			body:    'shared shared_item := T{}\nch.try_pop(mut shared_item)'
@@ -65,11 +65,11 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 		},
 		ChannelTryCase{
 			body:    'mut value := i64(0)\nch.try_pop(mut value)'
-			message: 'cannot use `i64`'
+			message: 'cannot use `i64` as argument to `try_pop`'
 		},
 		ChannelTryCase{
 			body:    'value := i64(0)\nch.try_push(value)'
-			message: 'cannot use `i64`'
+			message: 'cannot use `i64` as argument to `try_push`'
 		},
 		ChannelTryCase{
 			body:    'ch.try_pop()'
@@ -82,7 +82,7 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 		ChannelTryCase{
 			body:    'mut value := 0\nch.try_pop(mut value)'
 			typ:     '&int'
-			message: 'cannot use `int`'
+			message: 'cannot use `int` as argument to `try_pop`; expected `&int`'
 		},
 		ChannelTryCase{
 			body:    'mut value := 0\nmut pointer := &value\nch.try_pop(mut pointer)'
@@ -118,15 +118,5 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			body:    'ch.no_such_method()'
 			message: 'unknown function'
 		},
-	] {
-		batch := next_batch[case.message]
-		if batch == batches.len {
-			batches << []ChannelTryCase{}
-		}
-		batches[batch] << case
-		next_batch[case.message] = batch + 1
-	}
-	for batch in batches {
-		check_channel_try_cases(directory, batch)!
-	}
+	])!
 }
