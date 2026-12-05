@@ -68,6 +68,10 @@ fn fastc_output_batch_program() string {
 		'wide_collection_strings':  fastc_output_wide_collection_strings_source
 		'enum_power':               fastc_output_enum_power_source
 		'generic_struct_operators': fastc_output_generic_struct_operators_source
+		// The explicit main.Payload reference must stay in the entry module.
+		'pointer_embed_defaults':   $embed_file('testdata/hosted_runtime/pointer_embed_defaults.vv').to_string()
+		'spawn_append':             $embed_file('testdata/hosted_runtime/spawn_append.vv').to_string()
+		'spawn_detach':             $embed_file('testdata/hosted_runtime/spawn_detach.vv').to_string()
 	}
 	mut files := map[string]string{}
 	mut dispatch := 'module main\nfn C.getenv(&char) &char\nfn main() {\n'
@@ -81,8 +85,25 @@ fn fastc_output_batch_program() string {
 		files['${name}.v'] = source.replace_once('\nfn main() {', '\nfn probe_${name}() {')
 		dispatch += '"${name}" { probe_${name}() }\n'
 	}
+	hosted_cases := {
+		'mixed_sign_comparison':          $embed_file('testdata/hosted_runtime/mixed_sign_comparison.vv').to_string()
+		'mixed_sign_bitwise':             $embed_file('testdata/hosted_runtime/mixed_sign_bitwise.vv').to_string()
+		'struct_field_default_attribute': $embed_file('testdata/hosted_runtime/struct_field_default_attribute.vv').to_string()
+		'numeric_promotion':              $embed_file('testdata/hosted_runtime/numeric_promotion.vv').to_string()
+		'power_expression':               $embed_file('testdata/hosted_runtime/power_expression.vv').to_string()
+		'escaped_dollar':                 $embed_file('testdata/hosted_runtime/escaped_dollar.vv').to_string()
+	}
+	mut imports := []string{cap: hosted_cases.len}
+	for name, fixture in hosted_cases {
+		probe := 'probe_${name}'
+		files['${probe}/probe.v'] = fixture.replace_once('module main\n', 'module ${probe}\n')
+			.replace_once('\nfn main() {', '\npub fn exercise() {')
+		imports << 'import ${probe}'
+		dispatch += '"${name}" { ${probe}.exercise() }\n'
+	}
+	files['hits.h'] = $embed_file('testdata/hosted_runtime/spawn_hits.h').to_string()
 	dispatch += 'else { panic("unknown FastC output case") }\n}\n}\n'
-	files['main.v'] = dispatch
+	files['main.v'] = dispatch.replace_once('module main\n', 'module main\n${imports.join('\n')}\n')
 	return build_fastc_output_program(fastc_output_batch_root, files)
 }
 
@@ -650,4 +671,162 @@ fn test_fastc_monomorphizes_generic_struct_operators() {
 	expected := ['6', '8', '20', '3.5', '5', 'true', 'true', 'true', 'false', '1024', '5.0625',
 		'5', '84', '3', 'ab', ''].join('\n')
 	assert output == expected, output
+}
+
+// A comparison of a signed and an unsigned integer compares their values, as cgen does,
+// rather than converting the signed operand to unsigned as plain C would. Casts and calls
+// as operands render specially, which must not skip that lowering.
+fn test_fastc_mixed_sign_comparisons_compare_values() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('mixed_sign_comparison')
+	assert output.trim_space().split_into_lines() == ['true'].repeat(11), output
+}
+
+// V's bitwise operators bind tighter than comparisons, so a comparison with a bitwise
+// operand is composed on its own; a signed and an unsigned operand still compare by value.
+fn test_fastc_mixed_sign_comparisons_with_bitwise_operands_compare_values() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('mixed_sign_bitwise')
+	assert output.trim_space().split_into_lines() == ['true', 'true', 'true', 'true', 'true', 'false',
+		'true', 'true', 'true', 'true', 'true'], output
+}
+
+// A struct field may combine a default value and an attribute, in either order.
+fn test_fastc_struct_field_accepts_default_and_attribute() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('struct_field_default_attribute')
+	assert output.trim_space() == 'ok'
+}
+
+// Promoted fields copy pointer embeds before applying overrides to shared defaults.
+fn test_fastc_pointer_embeds_preserve_defaults_and_copy_on_override() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('pointer_embed_defaults')
+	assert output.trim_space() == 'ok', output
+}
+
+// Mixed numeric operands are promoted as the checker promotes them: the operand
+// that the other widens to wins (`u8 * int` is `int`, `int * i64` is `i64`),
+// otherwise the left one does; an integer literal adopts the other operand's
+// type unless it does not fit a narrow one; `f32` stays `f32` unless the other
+// operand is `f64`. A prefix `&` addresses only its own operand, so
+// `&u8(raw) + step` steps over `u8`s.
+fn test_fastc_mixed_numeric_operands_are_promoted_like_the_checker() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('numeric_promotion')
+	expected := [
+		'20000',
+		'int',
+		'i64',
+		'u16',
+		'u16',
+		'i8',
+		'u8',
+		'int',
+		'44',
+		'20000',
+		'f32',
+		'f32',
+		'f32',
+		'f64',
+		'i8',
+		'-2',
+		'98',
+		'',
+	].join('\n')
+	assert output == expected, output
+}
+
+// `a ** b` is lowered as in the C backend: an integer power by squaring with V's
+// results for negative exponents and the result wrapped to the operands' type, a
+// float power through `pow`. `**` groups to the right, binds tighter than `*`,
+// and a prefix minus applies to its result. A power of integer literals stays a
+// constant, so it can size a fixed array, and `**=` updates its target once.
+// `**p` dereferences twice.
+fn test_fastc_power_expressions_and_assignments() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('power_expression')
+	expected := [
+		'9',
+		'512',
+		'-9',
+		'13',
+		'64',
+		'0',
+		'1',
+		'-1',
+		'0',
+		'-128',
+		'12157665459056928801',
+		'1.4142135623730951',
+		'2.25',
+		'1024',
+		'2.25',
+		'4',
+		'27',
+		'[9, 8]',
+		'27 9',
+		'27',
+		'1.4142135623730951',
+		'9 3.0 [2, 9]',
+		'25',
+		'3',
+		'',
+	].join('\n')
+	assert output == expected, output
+}
+
+// V escapes `$` as `\$` to keep it out of an interpolation. C has no `\$` escape (TinyCC
+// and clang warn about an unknown escape sequence), so the C literal holds a plain `$`.
+fn test_fastc_escaped_dollar_is_a_plain_dollar_in_c() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('escaped_dollar')
+	c_source := os.read_file(os.join_path(fastc_output_batch_root, 'main.c')) or { panic(err) }
+	assert c_source.contains(r'_S("cost: $5")'), 'plain dollar literal'
+	assert c_source.contains(r'_S("x${y}")'), 'dollar before a brace'
+	assert c_source.contains(r'_S(" $price ${price}")'), 'dollars in an interpolation segment'
+	assert !c_source.contains(r'\$'), r'C has no `\$` escape'
+	assert output.trim_space() == r'cost: $5', output
+}
+
+// A spawn appended to a thread array (`threads << spawn f(arg)`) whose argument renders as
+// a statement expression with a loop (`.map(...)`, `.filter(...)`, `[]T{len: n, init: ...}`,
+// `[]Struct{len: n}` with field defaults) is re-rendered from its tokens by the append path.
+// The spawn must still render as the call, not as an empty `()` element.
+fn test_fastc_spawn_with_statement_expression_argument_appended_to_thread_array() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('spawn_append')
+	c_source := os.read_file(os.join_path(fastc_output_batch_root, 'main.c')) or { panic(err) }
+	assert !c_source.contains(' = ();'), 'a spawn rendered as an empty expression'
+	assert output.trim_space() == 'ok', output
+}
+
+// A fire-and-forget `spawn f()` statement discards the handle, so the thread is detached.
+// The spawn stays in g.last_expression as one atom (for the append path above), so the
+// statement must still be told apart from other thread-typed values.
+fn test_fastc_spawn_statement_detaches_the_thread() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('spawn_detach')
+	c_source := os.read_file(os.join_path(fastc_output_batch_root, 'main.c')) or { panic(err) }
+	detach := c_source.all_after('check_detach(void) {').all_before('\n}')
+	assert detach.count('pthread_detach(') >= 3, detach
+	assert output.trim_space() == 'ok', output
 }
