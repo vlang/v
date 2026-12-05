@@ -333,9 +333,12 @@ fn C.getenv(&char) &char
 fn main() {
 	selected := unsafe { C.getenv(c"V_COMPTIME_STRING_CASE") }
 	if selected == unsafe { nil } { panic("missing compile-time string case") }
-	match unsafe { cstring_to_vstring(selected) } {
-		${branches.join('\n')}
-		else { panic("unknown compile-time string case") }
+	case_names := unsafe { cstring_to_vstring(selected) }
+	for name in case_names.split(",") {
+		match name {
+			${branches.join('\n\t\t\t')}
+			else { panic("unknown compile-time string case") }
+		}
 	}
 }
 '
@@ -346,39 +349,23 @@ fn main() {
 	return program
 }
 
-fn run_comptime_string_case(name string) !os.Result {
+fn run_comptime_string_cases(names ...string) !os.Result {
 	program := comptime_string_batch_program()!
-	return cmdexec.run_in_merged_with_env(program, [], '', {
-		'V_COMPTIME_STRING_CASE': name
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'V_COMPTIME_STRING_CASE': names.join(',')
 	})
+	assert run.exit_code == 0, '${names}: ${run.output}'
+	return run
 }
 
-fn test_comptime_string_constant_operands_keep_their_module_scope() {
-	for name in ['scope', 'alias_scope'] {
-		run := run_comptime_string_case(name)!
-		assert run.exit_code == 0, run.output
-	}
-}
-
-fn test_static_string_conditions_discard_unavailable_top_level_declarations() {
-	run := run_comptime_string_case('top_level')!
-	assert run.exit_code == 0, run.output
-}
-
-fn test_imported_guarded_constants_resolve_before_consumer_declarations() {
-	run := run_comptime_string_case('guard_order')!
-	assert run.exit_code == 0, run.output
+fn test_comptime_string_conditions_resolve_constants_in_their_scope() {
+	run_comptime_string_cases('scope', 'alias_scope', 'top_level', 'guard_order', 'restored_shadow',
+		'loop_shadow')!
 }
 
 fn test_immutable_local_string_sources_in_normal_function_blocks() {
-	run := run_comptime_string_case('immutable_local')!
-	assert run.exit_code == 0, run.output
+	run := run_comptime_string_cases('immutable_local')!
 	assert run.output.trim_space() == 'users\nposts', run.output
-}
-
-fn test_static_string_conditions_restore_constant_after_runtime_shadow() {
-	run := run_comptime_string_case('restored_shadow')!
-	assert run.exit_code == 0, run.output
 }
 
 fn test_scalar_import_guards_resolve_between_import_waves() {
@@ -493,9 +480,4 @@ fn main() {}
 			assert result.output.contains('broken.v'), result.output
 		}
 	}
-}
-
-fn test_comptime_string_loop_bindings_restore_outer_values_after_unrolling() {
-	run := run_comptime_string_case('loop_shadow')!
-	assert run.exit_code == 0, run.output
 }
