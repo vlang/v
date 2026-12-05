@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'vlib/os/os.v'
+      - 'vlib/os/os.c.v'
+      - 'vlib/os/real_path_ownership_test.v'
       - 'vlib/os/resource_abs_path_ownership_test.v'
       - 'vlib/v/embed_file/**'
       - '.github/workflows/resource_embed_ownership_replay.yml'
@@ -34,10 +36,11 @@ jobs:
           set -euo pipefail
           v=./v
           if [ "$RUNNER_OS" = Windows ]; then v=./v.exe; fi
-          "$v" fmt -verify vlib/os/os.v vlib/os/resource_abs_path_ownership_test.v vlib/v/embed_file/embed_file_notd_freestanding.v vlib/v/embed_file/runtime_path_ownership_test.v
+          "$v" fmt -verify vlib/os/os.c.v vlib/os/real_path_ownership_test.v vlib/os/os.v vlib/os/resource_abs_path_ownership_test.v vlib/v/embed_file/embed_file_notd_freestanding.v vlib/v/embed_file/runtime_path_ownership_test.v
+          "$v" -cc ${{ matrix.cc }} -gc none -stats vlib/os/real_path_ownership_test.v
           "$v" -cc ${{ matrix.cc }} -gc none -stats vlib/os/resource_abs_path_ownership_test.v
           "$v" -cc ${{ matrix.cc }} -gc none -stats vlib/v/embed_file/runtime_path_ownership_test.v
-          "$v" -cc ${{ matrix.cc }} -silent test vlib/os/os_path_helpers_test.v vlib/os/resource_abs_path_ownership_test.v vlib/v/embed_file/
+          "$v" -cc ${{ matrix.cc }} -silent test vlib/os/path_ops_test.v vlib/os/filepath_test.v vlib/os/os_path_helpers_test.v vlib/os/resource_abs_path_ownership_test.v vlib/v/embed_file/
   sanitizer:
     runs-on: ubuntu-24.04
     steps:
@@ -81,6 +84,30 @@ jobs:
           grep -F 'EmbedFileData__free' "$RUNNER_TEMP/old-embed.log"
           cp "$RUNNER_TEMP/fixed-embed.v" "$embedfile"
           git diff --exit-code -- "$osfile" "$embedfile"
+      - name: Real path exact scratch ownership replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          pathfile=vlib/os/os.c.v
+          fixture=vlib/os/real_path_ownership_test.v
+          cp "$pathfile" "$RUNNER_TEMP/fixed-realpath.v"
+          trap 'cp "$RUNNER_TEMP/fixed-realpath.v" "$pathfile"' EXIT
+          test "$(git hash-object "$pathfile")" = 87e1268fff148788f560e84bc5f3d62fc444d288
+          test "$(git hash-object "$fixture")" = c6bcb381c41dbab92a2f57269c39a497f8cf44b8
+          git show 2fe13336879620aafbb8fb25e27dbcd861b28832:"$pathfile" > "$pathfile"
+          test "$(git hash-object "$pathfile")" = b53488d8f672767409c712b76a5811a4bc4b0e46
+          set +e
+          ./v -nocache -cc clang -gc none -stats -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture" > "$RUNNER_TEMP/old-realpath.log" 2>&1
+          old_rc=$?
+          set -e
+          cat "$RUNNER_TEMP/old-realpath.log"
+          test "$old_rc" -ne 0
+          grep -F '6 asserts' "$RUNNER_TEMP/old-realpath.log"
+          grep -F 'LeakSanitizer: detected memory leaks' "$RUNNER_TEMP/old-realpath.log"
+          grep -F 'os__real_path' "$RUNNER_TEMP/old-realpath.log"
+          cp "$RUNNER_TEMP/fixed-realpath.v" "$pathfile"
+          ./v -nocache -cc clang -gc none -stats -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture"
+          git diff --exit-code -- "$pathfile"
       - name: Unsuppressed candidate sanitizer and original renderer
         shell: bash
         run: |
