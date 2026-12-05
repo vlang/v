@@ -230,7 +230,9 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		}
 		$if linux || macos {
 			assert cold.contains('C module plan'), cold
-			assert_cli_cache_opt_outs(root, flags, main_file)
+			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
+			option := if flags == ['-cc', 'tcc'] { '--no-cache' } else { '-nocache' }
+			assert_cli_cache_opt_out(root, flags, main_file, option)
 		}
 		if uses_bundled_tcc {
 			os.write_file(main_file, program_with_another_function)!
@@ -245,20 +247,16 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 	}
 }
 
-fn assert_cli_cache_opt_outs(root string, flags []string, main_file string) {
+fn assert_cli_cache_opt_out(root string, flags []string, main_file string, option string) {
 	warm := build(root, flags, main_file, 'warm')
 	assert warm.contains('cc (cached)') || warm.contains('V3 program executable not cached: native headers require C compiler processing'), warm
 	assert run_built(root, 'warm') == '42'
-	for option in ['-nocache', '--no-cache'] {
-		mut disabled_flags := flags.clone()
-		disabled_flags << option
-		disabled := build(root, disabled_flags, main_file, 'disabled')
-		assert parsed_source_files(disabled) > 1, disabled
-		assert !disabled.contains('C module plan'), disabled
-		assert !disabled.contains('cc (cached)'), disabled
-		assert !disabled.contains('Caching module '), disabled
-		assert run_built(root, 'disabled') == '42'
-	}
+	disabled := build(root, [...flags, option], main_file, 'disabled')
+	assert parsed_source_files(disabled) > 1, disabled
+	assert !disabled.contains('C module plan'), disabled
+	assert !disabled.contains('cc (cached)'), disabled
+	assert !disabled.contains('Caching module '), disabled
+	assert run_built(root, 'disabled') == '42'
 }
 
 // Ambient C toolchain flags are outside the cached module object key.
