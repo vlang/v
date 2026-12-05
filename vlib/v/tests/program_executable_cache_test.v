@@ -140,10 +140,6 @@ fn linker_reads_scripts() bool {
 
 const answer_program = 'fn C.answer() int\n\nfn main() {\n\tprintln(C.answer())\n}\n'
 
-// A C compiler that takes a call of an undeclared function for an error is told
-// not to: the program declares `answer` to V only.
-const answer_flags = ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
-
 // restored reports whether a build took its executable from the cache.
 fn restored(output string) bool {
 	return output.contains('V3 program executable restored')
@@ -473,6 +469,12 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	}
 	real_cc := os.find_abs_path_of_executable('cc') or { return }
 	os.find_abs_path_of_executable('ar') or { return }
+	// The program declares answer to V, not to the C compiler.
+	mut answer_flags := ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// The archive checks do not use GC. Keep these links on the shard's no-GC path.
+		answer_flags << ['-gc', 'none']
+	}
 	root := new_project('libraries')
 	saved := pin_module_cache(cache_dir(['-cc', 'cc']))
 	defer {
