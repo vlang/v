@@ -32,7 +32,9 @@ fn test_runtime_reload_keeps_payload_and_releases_lookup_path() {
 		len:   100
 	}
 	defer { unsafe { fallback.free() } }
-	for file in [&direct, &fallback] {
+	files := [&direct, &fallback]
+	defer { unsafe { files.free() } }
+	for file in files {
 		data := file.data()
 		assert file.len == 5
 		assert unsafe { data[0] } == `t`
