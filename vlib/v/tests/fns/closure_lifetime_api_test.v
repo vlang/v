@@ -670,6 +670,7 @@ fn test_closure_lifetime_runtime_api_concurrent_init_and_memory_reclaim() {
 	// Separate processes keep the memory check isolated and let the concurrent
 	// workers exercise initialization before any other closure case runs.
 	functions := closure_lifetime_runtime_source() + '\n\n' + lazy_concurrent_lifetime_init_source()
+	mut run_misuse := true
 	for mode in ['boehm', 'none'] {
 		mut names := ['api', 'concurrent_init']
 		mut imports := 'module main\nimport builtin.closure\n'
@@ -681,13 +682,22 @@ fn test_closure_lifetime_runtime_api_concurrent_init_and_memory_reclaim() {
 			memory_functions = '\n\n' + gc_none_lifetime_reclaim_memory_functions()
 			memory_case = '\t\t"reclaim_memory" { frame_callback_context_is_reclaimed() or { panic(err) } }\n'
 		}
-		source := imports + '\n' + functions + memory_functions + '
+		mut misuse_functions := ''
+		mut misuse_branches := ''
+		if run_misuse {
+			// Run the misuse cases with Boehm, or with gc none when Boehm is unavailable.
+			names << lifetime_misuse_cases
+			misuse_functions = '\n\n' + lifetime_misuse_source()
+			misuse_branches = lifetime_misuse_cases.map("\t\t'${it}' { ${it}() or { panic(err) } }").join('\n') +
+				'\n'
+		}
+		source := imports + '\n' + functions + memory_functions + misuse_functions + '
 
 fn main() {
 	match arguments()[1] {
 		"api" { check_lifetime_api() or { panic(err) } }
 		"concurrent_init" { check_concurrent_init() or { panic(err) } }
-${memory_case}		else { panic("unknown closure lifetime case") }
+${memory_case}${misuse_branches}		else { panic("unknown closure lifetime case") }
 	}
 }
 '
@@ -695,10 +705,14 @@ ${memory_case}		else { panic("unknown closure lifetime case") }
 		if !assert_success_or_skip_missing_boehm(build, 'closure_lifetime_runtime', mode) {
 			continue
 		}
+		mut missing_boehm := false
 		for name in names {
 			run := os.exec([binary, name])
-			assert_success_or_skip_missing_boehm(run, name, mode)
+			if !assert_success_or_skip_missing_boehm(run, name, mode) {
+				missing_boehm = true
+			}
 		}
+		run_misuse = missing_boehm
 	}
 }
 
@@ -1039,42 +1053,27 @@ fn main() {
 	assert_frame_cleanup(generated, nested_destroy_count)
 }
 
-fn test_lifetime_rejects_misuse_with_errors() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_api_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	cases := [
-		'wrong_thread_reclaim',
-		'wrong_thread_dispose',
-		'wrong_thread_suspend',
-		'wrong_thread_frame',
-		'nested_same_lifetime_frame',
-		'second_active_lifetime',
-		'second_suspend_inside_first_frame',
-		'reclaim_dispose_while_active',
-		'dispose_while_suspended',
-		'dispose_while_untracked',
-		'frame_while_suspended',
-		'use_after_dispose',
-	]
-	mut branches := []string{cap: cases.len}
-	for name in cases {
-		branches << "\t\t'${name}' { ${name}() or { panic(err) } }"
-	}
-	source := "import builtin.closure
+const lifetime_misuse_cases = [
+	'wrong_thread_reclaim',
+	'wrong_thread_dispose',
+	'wrong_thread_suspend',
+	'wrong_thread_frame',
+	'nested_same_lifetime_frame',
+	'second_active_lifetime',
+	'second_suspend_inside_first_frame',
+	'reclaim_dispose_while_active',
+	'dispose_while_suspended',
+	'dispose_while_untracked',
+	'frame_while_suspended',
+	'use_after_dispose',
+]
 
-@[heap]
+fn lifetime_misuse_source() string {
+	return "@[heap]
 struct BoolBox {
 mut:
 	value bool
 }
-
-fn no_capture_work() {}
 
 fn reclaim_from_thread(lifetime closure.Lifetime) ! {
 	mut local := lifetime
@@ -1284,22 +1283,5 @@ fn use_after_dispose() ! {
 	assert saw_suspend
 	assert saw_untracked
 	assert saw_dispose
-}
-
-fn main() {
-	match arguments()[1] {
-${branches.join('\n')}
-		else { panic('unknown closure lifetime test case') }
-	}
-}
-"
-	source_path := write_program(tmp_dir, 'misuse', source)
-	binary := os.join_path(tmp_dir, 'misuse' + $if windows { '.exe' } $else { '' })
-	compilation := os.exec([vexe, '-o', binary, source_path])
-	assert compilation.exit_code == 0, compilation.output
-	// Each case starts in a new process with fresh closure lifetime state.
-	for name in cases {
-		result := os.exec([binary, name])
-		assert result.exit_code == 0, '${name}: ${result.output}'
-	}
+}"
 }
