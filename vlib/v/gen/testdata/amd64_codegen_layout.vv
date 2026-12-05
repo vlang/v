@@ -8,59 +8,100 @@ const min_i64 = i64(-9223372036854775807 - 1)
 const max_i64 = i64(9223372036854775807)
 const min_int = int(min_i64)
 const max_int = int(max_i64)
+
 fn required_capacity(initial int, required int) int {
-    mut cap := if initial > 0 { i64(initial) } else { i64(2) }
-    for required > cap { cap *= 2 }
-    if cap > max_int { C.exit(1) }
-    return int(cap)
+	mut cap := if initial > 0 { i64(initial) } else { i64(2) }
+	for required > cap { cap *= 2 }
+	if cap > max_int { C.exit(1) }
+	return int(cap)
 }
+
 fn check_integer_limits() {
-    if max_int != max_i64 { C.exit(20) }
-    if min_int != min_i64 { C.exit(21) }
-    if sizeof(int) != 8 || sizeof(i64) != 8 || sizeof(voidptr) != 8 { C.exit(3) }
-    if required_capacity(8192, 8800) != 16384 { C.exit(4) }
-    if required_capacity(0, 16384) != 16384 { C.exit(5) }
-    if i64(max_i64) <= i64(max_i32) || i64(min_i64) >= i64(min_i32) { C.exit(6) }
+	if max_int != max_i64 { C.exit(20) }
+	if min_int != min_i64 { C.exit(21) }
+	if sizeof(int) != 8 || sizeof(i64) != 8 || sizeof(voidptr) != 8 { C.exit(3) }
+	if required_capacity(8192, 8800) != 16384 { C.exit(4) }
+	if required_capacity(0, 16384) != 16384 { C.exit(5) }
+	if i64(max_i64) <= i64(max_i32) || i64(min_i64) >= i64(min_i32) { C.exit(6) }
 }
 
 struct ManyFields {
- anchor &int = unsafe { nil }
-// mixed fields
+	anchor &int = unsafe { nil }
+	// mixed fields
 }
+
 fn create(anchor &int, value i64) ManyFields {
-    return ManyFields{anchor: anchor, field0: value, field299: 99}
+	return ManyFields{ anchor: anchor, field0: value, field299: 99 }
 }
+
 fn relay(anchor &int, value i64) ManyFields { return create(anchor, value) }
+
 fn observe(value ManyFields) int {
-    if value.field149.len != 0 || value.field150.len != 0 { C.exit(4) }
-    if value.field296 != 0 || value.field297.len != 0 { C.exit(5) }
-    return int(value.field0) + int(value.field299)
+	if value.field149.len != 0 || value.field150.len != 0 { C.exit(4) }
+	if value.field296 != 0 || value.field297.len != 0 { C.exit(5) }
+	return int(value.field0) + int(value.field299)
 }
+
 fn check_large_struct() {
-    marker := 37
-    first := relay(&marker, 11)
-    second := relay(&marker, 23)
-    if first.anchor != &marker || second.anchor != &marker { C.exit(1) }
-    if *first.anchor != 37 || *second.anchor != 37 { C.exit(2) }
-    if first.field0 != 11 || second.field0 != 23 { C.exit(3) }
-    if observe(first) != 110 || observe(second) != 122 { C.exit(6) }
+	marker := 37
+	first := relay(&marker, 11)
+	second := relay(&marker, 23)
+	if first.anchor != &marker || second.anchor != &marker { C.exit(1) }
+	if *first.anchor != 37 || *second.anchor != 37 { C.exit(2) }
+	if first.field0 != 11 || second.field0 != 23 { C.exit(3) }
+	if observe(first) != 110 || observe(second) != 122 { C.exit(6) }
 }
 
 fn check_parse_uint() {
-    value, error_code := strconv.common_parse_uint2("42", 10, 64)
-    if value != u64(42) || error_code != 0 { C.exit(1) }
-    small, small_error := strconv.common_parse_uint2("97", 10, 32)
-    if small != u64(97) || small_error != 0 { C.exit(2) }
-    maximum32, maximum32_error := strconv.common_parse_uint2("4294967295", 10, 32)
-    if maximum32 != u64(max_u32) || maximum32_error != 0 { C.exit(3) }
-    overflow32, overflow32_error := strconv.common_parse_uint2("4294967296", 10, 32)
-    if overflow32 != u64(max_u32) || overflow32_error != -3 { C.exit(4) }
-    maximum64, maximum64_error := strconv.common_parse_uint2("18446744073709551615", 10, 64)
-    if maximum64 != max_u64 || maximum64_error != 0 { C.exit(5) }
-    overflow64, overflow64_error := strconv.common_parse_uint2("18446744073709551616", 10, 64)
-    if overflow64 != max_u64 || overflow64_error != -3 { C.exit(6) }
-    hexadecimal, hexadecimal_error := strconv.common_parse_uint2("0xffff_ffff", 0, 32)
-    if hexadecimal != u64(max_u32) || hexadecimal_error != 0 { C.exit(7) }
-    boundary, boundary_error := strconv.common_parse_uint2("9223372036854775808", 10, 64)
-    if boundary != u64(1) << 63 || boundary_error != 0 { C.exit(8) }
+	value, error_code := strconv.common_parse_uint2('42', 10, 64)
+	if value != u64(42) || error_code != 0 { C.exit(1) }
+	small, small_error := strconv.common_parse_uint2('97', 10, 32)
+	if small != u64(97) || small_error != 0 { C.exit(2) }
+	maximum32, maximum32_error := strconv.common_parse_uint2('4294967295', 10, 32)
+	if maximum32 != u64(max_u32) || maximum32_error != 0 { C.exit(3) }
+	overflow32, overflow32_error := strconv.common_parse_uint2('4294967296', 10, 32)
+	if overflow32 != u64(max_u32) || overflow32_error != -3 { C.exit(4) }
+	maximum64, maximum64_error := strconv.common_parse_uint2('18446744073709551615', 10, 64)
+	if maximum64 != max_u64 || maximum64_error != 0 { C.exit(5) }
+	overflow64, overflow64_error := strconv.common_parse_uint2('18446744073709551616', 10, 64)
+	if overflow64 != max_u64 || overflow64_error != -3 { C.exit(6) }
+	hexadecimal, hexadecimal_error := strconv.common_parse_uint2('0xffff_ffff', 0, 32)
+	if hexadecimal != u64(max_u32) || hexadecimal_error != 0 { C.exit(7) }
+	boundary, boundary_error := strconv.common_parse_uint2('9223372036854775808', 10, 64)
+	if boundary != u64(1) << 63 || boundary_error != 0 { C.exit(8) }
+}
+
+fn check_wide_integer_arithmetic() {
+	u_low_one := (u128(1) << 64) | u128(1)
+	u_low_two := (u128(1) << 64) | u128(2)
+	u_high := (u128(2) << 64) | u128(1)
+	u_top := (u128(1) << 127) | u128(1)
+	if u_low_one == u_low_two || !(u_low_one < u_low_two) || !(u_low_one <= u_low_two) {
+		C.exit(30)
+	}
+	if u_low_two <= u_low_one || !(u_low_two >= u_low_one) || u_low_one != u_low_one { C.exit(31) }
+	if !(u_high > u_low_one) || !(u_high >= u_low_one) || !(u_top > u_high) { C.exit(32) }
+
+	i_negative_two := i128(-2)
+	i_negative_one := i128(-1)
+	i_zero := i128(0)
+	i_positive := i128(1) << 64
+	i_minimum := i128(1) << 127
+	if !(i_negative_two < i_negative_one) || !(i_negative_one < i_zero) { C.exit(33) }
+	if !(i_positive > i_negative_one) || !(i_minimum < i_negative_one) { C.exit(34) }
+	if i_negative_one == i_zero || i_negative_one <= i_minimum { C.exit(35) }
+
+	if (u128(1) << 64 | u128(3)) / u128(3) != u128(0x5555555555555556) { C.exit(36) }
+	if (u128(1) << 64 | u128(3)) % u128(3) != u128(1) { C.exit(37) }
+	if u8(((u128(1) << 64) | u128(3)) % u128(10)) != u8(9) { C.exit(38) }
+	if ((u128(1) << 127) + (u128(1) << 63) + u128(9)) / ((u128(1) << 65) + u128(5)) != u128(0x3fffffffffffffff) {
+		C.exit(39)
+	}
+	if ((u128(1) << 127) + (u128(1) << 63) + u128(9)) % ((u128(1) << 65) + u128(5)) != (u128(1) << 64) | u128(4611686018427387918) {
+		C.exit(40)
+	}
+	if (~u128(0)) / u128(3) != (u128(0x5555555555555555) << 64) | u128(0x5555555555555555) {
+		C.exit(41)
+	}
+	if (~u128(0)) % u128(3) != u128(0) { C.exit(42) }
 }
