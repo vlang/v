@@ -3,14 +3,14 @@ import v.cmdexec
 
 const vexe = @VEXE
 
-fn test_skip_unused_prunes_generic_instantiations_and_imported_function_values() {
+fn test_skip_unused_prunes_generic_instantiations_and_keeps_runtime_dependencies() {
 	root := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_instantiations_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'route'))!
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main
+	pruning_program := 'module main
 
 import route
 
@@ -29,7 +29,7 @@ fn main() {
 	x := new[u32]()
 	assert x.len == 0
 }
-')!
+'
 	decoder := os.join_path(root, 'route', 'decoder.v')
 	os.write_file(decoder, 'module route
 import json2
@@ -49,6 +49,11 @@ pub fn unused() string {
 	return callback("unused")
 }
 ')!
+	// Keep the route decoder unreachable while exercising a different decoder.
+	program := pruning_program.replace_once('import route\n',
+		'import route\nimport crypto.subtle\nimport json2\nimport time\n').replace_once('assert x.len == 0\n}',
+		'assert x.len == 0\n\tcheck_runtime_dependencies()\n}') + '\n' + runtime_dependency_functions()
+	os.write_file(source, program)!
 	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
 	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary, source],
 		os.getwd(), {
@@ -57,8 +62,14 @@ pub fn unused() string {
 	assert build.exit_code == 0, build.output
 	run := os.exec([binary])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '42', run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '42\ntrue\nx 2024\nt', run.output
 	compiled := read_retained_c(root)!
+	// The interface extension and struct method have the same name. The embedded
+	// optional payload's decoder is reached through comptime `$for field`.
+	assert compiled.contains('Elem__equal(')
+	assert compiled.contains('json2__decode_struct_key_T_')
+	assert compiled.contains('json2__check_required_struct_fields_T_')
+	os.write_file(source, pruning_program)!
 	serial := os.exec([vexe, '-w', '-no-parallel', '-o', '-', source])
 	assert serial.exit_code == 0, serial.output
 	for generated in [compiled, serial.output] {
@@ -88,20 +99,8 @@ fn read_retained_c(root string) !string {
 	return os.read_file(os.join_path(root, kept[0]))
 }
 
-fn test_skip_unused_keeps_interface_and_decode_dependencies() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_runtime_dependencies_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'runtime_dependencies.v')
-	source := [
-		'module main',
-		'',
-		'import crypto.subtle',
-		'import json2',
-		'import time',
-		'',
+fn runtime_dependency_functions() string {
+	return [
 		'interface Elem {}',
 		'',
 		'struct Thing {}',
@@ -179,29 +178,12 @@ fn test_skip_unused_keeps_interface_and_decode_dependencies() {
 		"\tprintln('\${r.name} \${created.year}')",
 		'}',
 		'',
-		'fn main() {',
+		'fn check_runtime_dependencies() {',
 		'\tcheck_interface_extension()',
 		'\tcheck_embedded_decode()',
 		'\tcheck_mutable_interface_dispatch()',
 		'}',
 	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	binary_path := os.join_path(tmp_dir, 'runtime_dependencies' + $if windows { '.exe' } $else { '' })
-	build := cmdexec.run_in_merged_with_env(vexe, ['-keepc', '-o', binary_path, source_path],
-		os.getwd(), {
-			'VTMP': tmp_dir
-		})
-	assert build.exit_code == 0, build.output
-	// The interface extension and the struct method share the name `equal`. The
-	// generated C must keep them apart for the program to build and run.
-	generated := read_retained_c(tmp_dir)!
-	assert generated.contains('Elem__equal(')
-	// The embedded optional payload's decoder is reached through comptime `$for field`.
-	assert generated.contains('json2__decode_struct_key_T_')
-	assert generated.contains('json2__check_required_struct_fields_T_')
-	run := os.exec([binary_path])
-	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n').trim_space() == 'true\nx 2024\nt', run.output
 }
 
 fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
