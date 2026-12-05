@@ -228,3 +228,15 @@ jobs:
           test "$(git hash-object "$source")" = e29df836f6386d0d01372d2a8319b5f56fb80425
           git diff --exit-code -- "$source"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+
+      - name: Test exclusively owned fixed font with AddressSanitizer
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=vlib/x/ttf/ttf_exclusive_owner_audit_test.v
+          test "$(git hash-object "$fixture")" = 974d32386450eb928489695bb72234cbff55481a
+          test "$(git hash-object vlib/x/ttf/ttf.v)" = e29df836f6386d0d01372d2a8319b5f56fb80425
+          ./v fmt -verify "$fixture"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
