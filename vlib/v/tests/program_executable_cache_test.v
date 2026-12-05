@@ -790,9 +790,13 @@ fn main() {
 		timed := build(root, flags, main_file, 'timed')
 		assert run_built(root, 'timed').len == 'Jan  1 2026 00:00:00'.len
 		compiles_each_time := flags == []string{} || os.user_os() != 'macos'
+		time_macro_reason := 'V3 program executable not cached: the C of the program asks for the time of its compilation'
 		if compiles_each_time || timed.contains('V3 program executable not cached') {
-			assert native_headers_prevent_reuse(timed) || timed.contains('V3 program executable not cached: the C of the program asks for the time of its compilation'), timed
-			assert !restored(build(root, flags, main_file, 'timed_again'))
+			assert_rebuilt_with_reason(timed, time_macro_reason)
+			// Repeat the build when the time macro is what prevents reuse.
+			if !native_headers_prevent_reuse(timed) {
+				assert !restored(build(root, flags, main_file, 'timed_again'))
+			}
 		}
 
 		// Token pasting can hide a time macro. Opaque headers remain C inputs;
@@ -801,8 +805,10 @@ fn main() {
 		pasted := build(root, flags, main_file, 'pasted')
 		if compiles_each_time {
 			assert run_built(root, 'pasted').len == '00:00:00'.len
-			assert native_headers_prevent_reuse(pasted) || pasted.contains('V3 program executable not cached: the C of the program asks for the time of its compilation'), pasted
-			assert !restored(build(root, flags, main_file, 'pasted_again'))
+			assert_rebuilt_with_reason(pasted, time_macro_reason)
+			if !native_headers_prevent_reuse(pasted) {
+				assert !restored(build(root, flags, main_file, 'pasted_again'))
+			}
 		}
 
 		// Also check reuse when both the header and the command line define an
