@@ -159,70 +159,21 @@ fn main() {
 	assert result.exit_code == 0, result.output
 }
 
-fn build_translated_overflow_cases(root string, declarations string, cases []string) !string {
-	path := os.join_path(root, 'main.v')
+fn build_translated_overflow_cases(root string, compound []string, postfix []string) !string {
 	exe := os.join_path(root, 'cases' + $if windows { '.exe' } $else { '' })
-	mut lines := ['@[translated]', 'module main', 'import os', declarations, 'fn main() {',
-		'\tmatch os.args[1] {']
-	for i, body in cases {
-		lines << '\t\t"${i}" { ${body} }'
+	mut lines := ['@[translated]', 'module main', 'import os', 'enum OverflowEnum as u32 { zero = 0 }',
+		'type IntAlias = int', 'struct Holder { mut: number int }', 'fn main() {', '\tmatch os.args[1] {']
+	for i, body in compound {
+		lines << '\t\t"compound_${i}" { ${body} }'
 	}
+	for i, body in postfix {
+		lines << '\t\t"postfix_${i}" { ${body} }'
+	}
+	lines << '\t\t"postfix_success" { translated_postfix(); ordinary_postfix() }'
 	lines << '\t\telse { panic("unknown test case") }'
 	lines << '\t}'
 	lines << '}'
-	os.write_file(path, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-check-overflow', '-o', exe, path])
-	assert result.exit_code == 0, result.output
-	return exe
-}
-
-fn test_translated_compound_arithmetic_respects_overflow_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_compound_overflow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	cases := [
-		'mut value := i64(9223372036854775807); value += i64(1)',
-		'mut value := i64(-9223372036854775807); value -= i64(2)',
-		'mut value := i64(9223372036854775807); value *= i64(2)',
-		'mut value := int(2147483647); value += int(1)',
-		'mut values := [i64(9223372036854775807)]!; values[0] += i64(1)',
-	]
-	non_overflowing := 'mut value := int(-1); value += u32(0); assert value == -1; mut narrow := u8(255); narrow += u8(1); assert narrow == 0; assert (int(-1) + OverflowEnum.zero) > i64(0); assert (OverflowEnum.zero + int(-1)) > i64(0)'
-	exe := build_translated_overflow_cases(root, 'enum OverflowEnum as u32 { zero = 0 }', [
-		...cases,
-		non_overflowing,
-	])!
-	for i, body in cases {
-		result := os.exec([exe, i.str()])
-		assert result.exit_code != 0, body + '\n' + result.output
-		assert result.output.contains('with overflow('), body + '\n' + result.output
-	}
-	result := os.exec([exe, cases.len.str()])
-	assert result.exit_code == 0, result.output
-}
-
-fn test_translated_postfix_uses_c_int_overflow_width() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_postfix_overflow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	cases := [
-		'mut value := int(2147483647); value++',
-		'mut value := IntAlias(-2147483648); value--',
-		'mut value := Holder{2147483647}; value.number++',
-		'mut values := [int(-2147483648)]!; values[0]--',
-		'mut values := {"a": int(2147483647)}; values["a"]++',
-	]
-	exe := build_translated_overflow_cases(root, 'type IntAlias = int\nstruct Holder { mut: number int }',
-		cases)!
-	for i, body in cases {
-		result := os.exec([exe, i.str()])
-		assert result.exit_code != 0, body + '\n' + result.output
-		assert result.output.contains('overflow(i32('), body + '\n' + result.output
-	}
-	os.write_file(path, '@[translated]
-module main
-fn translated() {
+	lines << 'fn translated_postfix() {
  mut wide := i64(2147483647)
  wide++
  assert wide == i64(2147483648)
@@ -232,11 +183,10 @@ fn translated() {
  mut high := int(2147483646)
  high++
  assert high == 2147483647
-}
-')!
+}'
+	os.write_file(os.join_path(root, 'main.v'), lines.join('\n') + '\n')!
 	os.write_file(os.join_path(root, 'ordinary.v'), 'module main
-fn main() {
- translated()
+fn ordinary_postfix() {
  if sizeof(int) == 8 {
   mut value := int(2147483647)
   value++
@@ -244,6 +194,46 @@ fn main() {
  }
 }
 ')!
-	result := os.exec([@VEXE, '-check-overflow', 'run', root])
+	result := os.exec([@VEXE, '-check-overflow', '-o', exe, root])
 	assert result.exit_code == 0, result.output
+	return exe
+}
+
+fn test_translated_compound_and_postfix_arithmetic_respects_overflow_checks() {
+	root := os.join_path(os.vtmp_dir(), 'v3_translated_overflow_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	compound := [
+		'mut value := i64(9223372036854775807); value += i64(1)',
+		'mut value := i64(-9223372036854775807); value -= i64(2)',
+		'mut value := i64(9223372036854775807); value *= i64(2)',
+		'mut value := int(2147483647); value += int(1)',
+		'mut values := [i64(9223372036854775807)]!; values[0] += i64(1)',
+	]
+	non_overflowing := 'mut value := int(-1); value += u32(0); assert value == -1; mut narrow := u8(255); narrow += u8(1); assert narrow == 0; assert (int(-1) + OverflowEnum.zero) > i64(0); assert (OverflowEnum.zero + int(-1)) > i64(0)'
+	postfix := [
+		'mut value := int(2147483647); value++',
+		'mut value := IntAlias(-2147483648); value--',
+		'mut value := Holder{2147483647}; value.number++',
+		'mut values := [int(-2147483648)]!; values[0]--',
+		'mut values := {"a": int(2147483647)}; values["a"]++',
+	]
+	exe := build_translated_overflow_cases(root, [
+		...compound,
+		non_overflowing,
+	], postfix)!
+	for i, body in compound {
+		result := os.exec([exe, 'compound_${i}'])
+		assert result.exit_code != 0, body + '\n' + result.output
+		assert result.output.contains('with overflow('), body + '\n' + result.output
+	}
+	result := os.exec([exe, 'compound_${compound.len}'])
+	assert result.exit_code == 0, result.output
+	for i, body in postfix {
+		overflow := os.exec([exe, 'postfix_${i}'])
+		assert overflow.exit_code != 0, body + '\n' + overflow.output
+		assert overflow.output.contains('overflow(i32('), body + '\n' + overflow.output
+	}
+	success := os.exec([exe, 'postfix_success'])
+	assert success.exit_code == 0, success.output
 }
