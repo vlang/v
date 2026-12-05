@@ -196,7 +196,7 @@ jobs:
           grep -q 'TrueTypeCmap__init_4' baseline-cmap.log
           grep -q 'array__ensure_cap' baseline-cmap.log
           git show HEAD:"$source" > "$source"
-          test "$(git hash-object "$source")" = 76d15faf9bbf8757d5a77ee3d3286a9a66b5e8a0
+          test "$(git hash-object "$source")" = e29df836f6386d0d01372d2a8319b5f56fb80425
           git diff --exit-code -- "$source"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
 
