@@ -15,6 +15,7 @@ fn test_secure_zero_empty_slice() {
 
 fn test_secure_zero_only_touches_the_slice() {
 	mut buf := []u8{len: 16, init: 0xaa}
+	// unsafe: share memory with `buf` instead of cloning, to check the wipe stays in bounds.
 	mut middle := unsafe { buf[4..12] }
 	subtle.secure_zero(mut middle)
 	assert buf[..4].all(it == 0xaa)
@@ -28,4 +29,16 @@ fn test_secure_zero_fixed_array_slice() {
 	for b in nonce {
 		assert b == 0
 	}
+}
+
+fn test_secure_zero_leaves_bytes_past_len() {
+	mut a := [u8(1), 2, 3, 4]
+	a.trim(2)
+	subtle.secure_zero(mut a)
+	// unsafe: read the backing memory past `a.len`, which `trim` keeps allocated.
+	p := unsafe { &u8(a.data) }
+	assert unsafe { p[0] } == 0
+	assert unsafe { p[1] } == 0
+	assert unsafe { p[2] } == 3
+	assert unsafe { p[3] } == 4
 }
