@@ -153,10 +153,21 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	assert quiet.output.trim_space().ends_with(expected), quiet.output
 	os.setenv('V3CACHE', os.join_path(root, 'default_run_cache'), true)
 	os.unsetenv('V3_CACHE_TRACE')
-	os.write_file(main_file, program)!
+	// The default build also exercises os's implicit closure runtime dependency.
+	ordinary_program := 'import os\n' + program.replace_once('fn main() {',
+		'fn main() {\n\tassert os.file_name("test/example.v") == "example.v"\n\t')
+	os.write_file(main_file, ordinary_program)!
 	ordinary := os.exec([@VEXE, 'run', main_file])
 	assert ordinary.exit_code == 0, ordinary.output
 	assert ordinary.output.trim_space() == expected, ordinary.output
+
+	// Change the program so it must link against os's cached module.
+	os.setenv('V3_CACHE_TRACE', '1', true)
+	os.write_file(main_file, ordinary_program + '\nfn added() {}\n')!
+	warm_default := build(root, [], main_file, 'default_warm')
+	assert_reused_modules(warm_default)
+	assert !warm_default.contains('implicit tcc could not be used'), warm_default
+	assert run_built(root, 'default_warm') == expected
 }
 
 const program_with_imports = 'import time
@@ -261,30 +272,6 @@ fn assert_ambient_c_flags_bypass_module_cache(root string, main_file string) {
 	assert parsed_source_files(flagged) > 1, flagged
 	assert run_built(root, 'flagged') == '42'
 	assert module_objects(root) == published
-}
-
-fn test_default_cache_keeps_the_closure_runtime_when_module_bodies_are_not_parsed() {
-	$if !linux && !macos {
-		return
-	}
-	root := new_project('module_cache_implicit_runtime')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	program := "import os\nfn main() { println(os.file_name('test/example.v')) }\n"
-	os.write_file(main_file, program)!
-	_ := build(root, [], main_file, 'cold')
-	assert run_built(root, 'cold') == 'example.v'
-	os.write_file(main_file, program + '\nfn added() {}\n')!
-	warm := build(root, [], main_file, 'warm')
-	assert_reused_modules(warm)
-	assert !warm.contains('implicit tcc could not be used'), warm
-	assert run_built(root, 'warm') == 'example.v'
 }
 
 fn test_warm_generic_function_literals_belong_to_program_specializations() {
