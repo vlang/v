@@ -88,7 +88,7 @@ fn read_retained_c(root string) !string {
 	return os.read_file(os.join_path(root, kept[0]))
 }
 
-fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
+fn test_skip_unused_keeps_interface_and_decode_dependencies() {
 	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_runtime_dependencies_${os.getpid()}')
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	defer {
@@ -134,6 +134,33 @@ fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
 		'\tprintln(h.ok())',
 		'}',
 		'',
+		'// The mutable interface call must keep the method and its helper (#27404).',
+		'interface Visitor {',
+		'\tvisit()',
+		'}',
+		'',
+		'struct Han {',
+		'mut:',
+		'\tn int',
+		'}',
+		'',
+		'fn helper(s string) {',
+		'\tprintln(s)',
+		'}',
+		'',
+		'fn (mut h Han) visit() {',
+		"\thelper('t')",
+		'}',
+		'',
+		'fn run(mut v Visitor) {',
+		'\tv.visit()',
+		'}',
+		'',
+		'fn check_mutable_interface_dispatch() {',
+		'\tmut h := Han{}',
+		'\trun(mut h)',
+		'}',
+		'',
 		'struct Meta {',
 		'\tcreated_at ?time.Time',
 		'}',
@@ -155,6 +182,7 @@ fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
 		'fn main() {',
 		'\tcheck_interface_extension()',
 		'\tcheck_embedded_decode()',
+		'\tcheck_mutable_interface_dispatch()',
 		'}',
 	].join('\n')
 	os.write_file(source_path, source) or { panic(err) }
@@ -173,7 +201,7 @@ fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
 	assert generated.contains('json2__check_required_struct_fields_T_')
 	run := os.exec([binary_path])
 	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n').trim_space() == 'true\nx 2024', run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == 'true\nx 2024\nt', run.output
 }
 
 fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
