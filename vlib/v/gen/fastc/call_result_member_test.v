@@ -102,28 +102,3 @@ fn main() {
 	assert c_source.contains('sizeof(CachedName*)'), c_source
 	assert !c_source.contains('sizeof(&CachedName)'), c_source
 }
-
-fn test_fastc_nested_pointer_type_sizeof_executes() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_pointer_sizeof_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'main.v'), 'struct CachedName { value int }
-fn multiplied_size(size int) int { return size }
-fn main() {
-	assert multiplied_size(int(3) * int(sizeof(&CachedName))) == int(3 * sizeof(voidptr))
-	assert sizeof(&CachedName) == sizeof(voidptr)
-	size := 1 + sizeof(&CachedName)
-	assert size == 1 + sizeof(voidptr)
-	println("pointer sizes")
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
-		'-nocache', '-o', program, root], '', call_result_member_compiler_env)
-	assert compiled.exit_code == 0, compiled.output
-	executed := cmdexec.run(program, [])
-	assert executed.exit_code == 0, executed.output
-	assert executed.output == 'pointer sizes\n'
-}

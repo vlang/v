@@ -9,6 +9,7 @@ enum BackendValueLifetimeBuild {
 	default_gc
 	no_gc
 	cached
+	no_prealloc
 }
 
 fn testsuite_end() {
@@ -21,7 +22,10 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 		return
 	}
 	os.mkdir_all(root)!
-	if mode != .cached {
+	if mode == .no_prealloc {
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'embed_method' }")!
+		os.write_file(os.join_path(root, 'payload.txt'), 'start')!
+	} else if mode != .cached {
 		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'backend_value_lifetime' }")!
 	}
 	mut checks := []string{}
@@ -70,6 +74,20 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 				'promoted_pointer_method':      backend_value_lifetime_promoted_pointer_method
 			}
 		}
+		.no_prealloc {
+			{
+				'array_literal_names': backend_runtime_array_literal_names
+				'pointer_sizeof':      backend_runtime_pointer_sizeof
+				'embed_method':        backend_runtime_embed_method
+				'range_membership':    $embed_file('testdata/nested_range_membership.vv').to_string().replace_once('fn main()', 'fn check_range_membership()')
+				'index_mutation':      $embed_file('testdata/nested_index_mutation.vv').to_string().replace_once('fn main()', 'fn check_index_mutation()')
+			}
+		}
+	}
+	$if macos || linux {
+		if mode == .cached && backend == 'fastc' {
+			checks << write_fastc_cached_runtime_probes(root)!
+		}
 	}
 	mut dispatch := 'module main
 fn C.getenv(&char) &char
@@ -91,8 +109,12 @@ fn main() {
 
 fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild) !string {
 	profile_root := os.join_path(backend_value_lifetime_root, mode.str())
-	// Only the no-GC import fixtures differ between C and FastC.
-	root := if mode == .no_gc { os.join_path(profile_root, backend) } else { profile_root }
+	// Keep the backend-specific import and cached fixtures in their own directories.
+	root := if mode in [.no_gc, .cached] {
+		os.join_path(profile_root, backend)
+	} else {
+		profile_root
+	}
 	suffix := $if windows { '.exe' } $else { '' }
 	program := os.join_path(root, 'program_${backend}${suffix}')
 	if os.is_executable(program) {
@@ -103,8 +125,11 @@ fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild
 	if mode != .cached {
 		args << '-nocache'
 	}
-	if mode == .no_gc {
+	if mode in [.no_gc, .no_prealloc] {
 		args << ['-gc', 'none']
+	}
+	if mode == .no_prealloc {
+		args << '-no-prealloc'
 	}
 	args << ['-o', program, root]
 	build := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
@@ -1192,4 +1217,386 @@ fn test_fastc_callback_nil_arguments_match_the_c_backend() {
 			assert run.output.trim_space() == 'true', '${backend}: ${run.output}'
 		}
 	}
+}
+
+fn write_fastc_cached_runtime_probes(root string) ![]string {
+	os.write_file(os.join_path(root, 'float_interpolation.v'), fastc_cached_runtime_float_interpolation)!
+	os.write_file(os.join_path(root, 'fn_value_argument.v'), fastc_cached_runtime_fn_value_argument)!
+	os.write_file(os.join_path(root, 'generator_constructs.v'), fastc_cached_runtime_generator_constructs)!
+	os.write_file(os.join_path(root, 'native.h'), fastc_cached_runtime_native_header)!
+	os.write_file(os.join_path(root, 'signed_interpolation.c.v'), fastc_cached_runtime_signed_interpolation)!
+	os.write_file(os.join_path(root, 'mut_interface_argument.v'), fastc_cached_runtime_mut_interface_argument)!
+	os.write_file(os.join_path(root, 'string_literal_names.v'), fastc_cached_runtime_string_literal_names)!
+	return ['float_interpolation', 'fn_value_argument', 'generator_constructs', 'signed_interpolation',
+		'mut_interface_argument', 'string_literal_names']
+}
+
+const fastc_cached_runtime_float_interpolation = "module main
+
+fn check_float_interpolation() {
+	x := 3.14159
+	y := -2.5
+	z := 1234567.891
+	w := 0.000012345
+	println('[\${x:.2}] [\${x:8.2}] [\${x:-8.2}] [\${x:.2f}] [\${y:.3}] [\${y:.1f}]')
+	println('[\${z:.3}] [\${w:.4}] [\${x:.0}] [\${f32(1.5):.1}] [\${100.0:.2}]')
+}
+"
+
+// `${x:.2}`, `${x:8.2}`, `${x:-8.2}` and `${x:.2f}` format a float as the C backend does:
+// the precision rounds, `f` keeps trailing zeros, and the plain form trims them.
+fn test_fastc_float_interpolation_formats_match_the_c_backend() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'float_interpolation', .cached)!
+		assert run.output.trim_space() == '[3.14] [    3.14] [3.14    ] [3.14] [-2.5] [-2.5]\n[1.23e+06] [0] [3] [1.5] [100]'
+	}
+}
+
+const fastc_cached_runtime_fn_value_argument = 'module main
+
+type Hook = fn (x int)
+
+struct Runner {
+mut:
+	hook Hook = unsafe { nil }
+}
+
+fn on_tick(x int) {}
+
+fn edit(name string, change fn (string) string) string {
+	return change(name)
+}
+
+fn check_fn_value_argument() {
+	mut r := Runner{}
+	before := isnil(r.hook)
+	r.hook = on_tick
+	println(before.str() + " " + isnil(r.hook).str())
+	println(edit("ok", fn (s string) string {
+		return s + "!"
+	}))
+}
+'
+
+fn test_fastc_function_values_are_passed_as_pointers() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'fn_value_argument', .cached)!
+		assert run.output.trim_space() == 'true false\nok!'
+	}
+}
+
+const fastc_cached_runtime_generator_constructs = "module main
+
+type Gf = [4]i64
+
+type Val = i64 | string
+
+type Ptr = int | voidptr
+
+struct Named {
+	name string
+}
+
+struct Slots {
+	items [2]&Named
+}
+
+fn find(xs []&Named, name string) ?&Named {
+	for x in xs {
+		if x.name == name {
+			return x
+		}
+	}
+	return none
+}
+
+struct Opt {
+	name string
+	v    ?int
+}
+
+fn fill(mut out [4]u8) {
+	for i in 0 .. 4 {
+		out[i] = u8(i * 2)
+	}
+	out[3] += out[1]
+}
+
+fn check_generator_constructs() {
+	s := 'abcdef'
+	println('0x' + s[0..2])
+	g := Gf([4]i64{})
+	mut h := g
+	h[1] = 7
+	println(h[1] + g[0])
+	mut b := [4]u8{}
+	fill(mut b)
+	println(b[3])
+	o := Opt{
+		name: 'x'
+	}
+	println(o.v == none)
+	vals := [Val(i64(3)), Val('q'), Val('z')]
+	names := ['q', 'r']
+	mut hits := 0
+	for e in vals {
+		if e is string && e !in names {
+			hits += 10
+		}
+		if e is string && e in names {
+			hits += 1
+		}
+		if e is i64 && e != 4 {
+			hits += 100
+		}
+	}
+	println(hits)
+	m := {
+		'k': ['a', 'b']
+	}
+	println(m['k'].len)
+	first := &Named{'a'}
+	second := &Named{'b'}
+	slots := Slots{
+		items: [first, second]!
+	}
+	picked := [slots.items[0], slots.items[1]]
+	println(picked[1].name)
+	p := voidptr(first)
+	ptrs := [p]
+	ptr_vals := [Ptr(1), Ptr(p), Ptr(voidptr(second))]
+	mut ptr_hits := 0
+	for v in ptr_vals {
+		if v is voidptr && v == p {
+			ptr_hits += 1
+		}
+		if v is voidptr && v in ptrs {
+			ptr_hits += 10
+		}
+		if v is voidptr && v !in ptrs {
+			ptr_hits += 100
+		}
+	}
+	println(ptr_hits)
+	found := find([first, second], 'b')
+	if found != none {
+		if found == second && found.name == 'b' {
+			println('found')
+		}
+	}
+}
+"
+
+fn test_fastc_code_generator_constructs_match_the_c_backend() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'generator_constructs', .cached)!
+		assert run.output.trim_space().split_into_lines() == ['0xab', '7', '8', 'true', '111',
+			'2', 'b', '111', 'found']
+	}
+}
+
+const fastc_cached_runtime_native_header = r'#include <stddef.h>
+#include <stdint.h>
+static ptrdiff_t wide_positive(void) {
+#if PTRDIFF_MAX > INT32_MAX
+ return (ptrdiff_t)INT64_C(4294967297);
+#else
+ return (ptrdiff_t)1234567;
+#endif
+}
+static ptrdiff_t wide_negative(void) { return -wide_positive(); }
+'
+
+const fastc_cached_runtime_signed_interpolation = r'module main
+#insert "native.h"
+fn C.wide_positive() C.ptrdiff_t
+fn C.wide_negative() C.ptrdiff_t
+fn check_signed_interpolation() {
+ positive := C.wide_positive()
+ negative := C.wide_negative()
+ positive_text := if sizeof(voidptr) > 4 { "4294967297" } else { "1234567" }
+ negative_text := "-" + positive_text
+ signed_positive_text := "+" + positive_text
+ assert "${positive}" == positive_text
+ assert "${negative}" == negative_text
+ assert "${positive:+}" == signed_positive_text
+ assert "${negative:+}" == negative_text
+ canonical_positive := int(positive)
+ canonical_negative := int(negative)
+ canonical_unsigned := uint(positive)
+ assert "${canonical_positive}" == positive_text
+ assert "${canonical_negative}" == negative_text
+ assert "${canonical_unsigned}" == positive_text
+ assert "${canonical_positive:+}" == signed_positive_text
+ assert "${canonical_negative:+}" == negative_text
+ assert "${canonical_unsigned:+}" == signed_positive_text
+}
+'
+
+fn test_fastc_signed_interpolation_preserves_native_and_canonical_integer_widths() {
+	$if macos || linux {
+		run_backend_value_lifetime_case('fastc', 'signed_interpolation', .cached)!
+	}
+}
+
+const fastc_cached_runtime_mut_interface_argument = 'module main
+
+interface Sink {
+mut:
+	send(x int)
+}
+
+struct Fake {
+mut:
+	n int
+}
+
+fn (mut f Fake) send(x int) {
+	f.n += x
+}
+
+struct Holder {
+mut:
+	fake Fake
+}
+
+struct Link {
+mut:
+	passes int
+}
+
+fn (mut l Link) service(mut t Sink, x int) {
+	t.send(x)
+	l.passes++
+}
+
+fn drive(mut t Sink) {
+	t.send(5)
+}
+
+fn check_mut_interface_argument() {
+	mut l := Link{}
+	mut b := Fake{}
+	l.service(mut b, 3)
+	drive(mut b)
+	mut h := Holder{}
+	drive(mut h.fake)
+	println(b.n.str() + " " + h.fake.n.str() + " " + l.passes.str())
+}
+'
+
+fn test_fastc_mut_argument_to_a_mut_interface_parameter_is_the_value_itself() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'mut_interface_argument', .cached)!
+		assert run.output.trim_space() == '8 5 1'
+	}
+}
+
+const fastc_cached_runtime_string_literal_names = 'module main
+
+const app = \'TAIL\'
+
+struct Tagged {
+	label string = \'<\${app}>\'
+}
+
+fn label(s string) string {
+	return s
+}
+
+fn check_string_literal_names() {
+	println(label(\'x = "app"\' + app))
+	println("y = \'app\'" + app)
+	println(\'z = app\' + app)
+	tagged := Tagged{}
+	println(tagged.label)
+}
+'
+
+// A constant is renamed to its C spelling wherever its name appears in the rendered C, but
+// never inside a string literal: `'x = "app"' + app` keeps the literal's `app`. A field
+// default that names it only inside `${...}` still renders it as the string it is.
+fn test_fastc_constant_names_are_not_rewritten_inside_string_literals() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'string_literal_names', .cached)!
+		assert run.output.trim_space() == 'x = "app"TAIL\ny = \'app\'TAIL\nz = appTAIL\n<TAIL>'
+	}
+}
+
+const backend_runtime_array_literal_names = r'module main
+
+fn parameter_values(__vf_array_literal string, __vf_array_1_literal string) []string {
+	return [__vf_array_literal, __vf_array_1_literal]
+}
+
+fn packed_values(values ...string) []string {
+	return values
+}
+
+fn check_array_literal_names() {
+	__vf_array_literal := "local"
+	__vf_array_1_literal := "fallback"
+	values := [__vf_array_literal, __vf_array_1_literal]
+	assert values[0] == "local"
+	assert values[1] == "fallback"
+	parameters := parameter_values("parameter", "parameter fallback")
+	assert parameters[0] == "parameter"
+	assert parameters[1] == "parameter fallback"
+	nested := [[__vf_array_literal], [__vf_array_1_literal]]
+	assert nested[0][0] == "local"
+	assert nested[1][0] == "fallback"
+	packed := packed_values(__vf_array_literal, __vf_array_1_literal)
+	assert packed[0] == "local"
+	assert packed[1] == "fallback"
+	filtered := [__vf_array_literal, __vf_array_1_literal].filter(it == __vf_array_literal)
+	assert filtered.len == 1
+	assert filtered[0] == "local"
+	combined := "${__vf_array_literal} ${__vf_array_1_literal}"
+	assert combined == "local fallback"
+	println("preserved values")
+}
+'
+
+fn test_selfhost_array_literal_temporaries_preserve_user_values() {
+	run := run_backend_value_lifetime_case('fastc', 'array_literal_names', .no_prealloc)!
+	assert run.output.trim_space() == 'preserved values', run.output
+}
+
+const backend_runtime_pointer_sizeof = 'module main
+struct CachedName { value int }
+fn multiplied_size(size int) int { return size }
+fn check_pointer_sizeof() {
+	assert multiplied_size(int(3) * int(sizeof(&CachedName))) == int(3 * sizeof(voidptr))
+	assert sizeof(&CachedName) == sizeof(voidptr)
+	size := 1 + sizeof(&CachedName)
+	assert size == 1 + sizeof(voidptr)
+	println("pointer sizes")
+}
+'
+
+fn test_fastc_nested_pointer_type_sizeof_executes() {
+	run := run_backend_value_lifetime_case('fastc', 'pointer_sizeof', .no_prealloc)!
+	assert run.output == 'pointer sizes\n'
+}
+
+const backend_runtime_embed_method = 'module main
+fn wrap(value string) string { return value }
+fn check_embed_method() {
+	println(wrap(\$embed_file("@VMODROOT/payload.txt").to_string().replace("start", "finish")))
+}
+'
+
+fn test_fastc_nested_embed_file_method_chain_executes() {
+	run := run_backend_value_lifetime_case('fastc', 'embed_method', .no_prealloc)!
+	assert run.output == 'finish\n'
+}
+
+fn test_fastc_range_membership_lowers_inside_nested_boolean_expressions() {
+	run := run_backend_value_lifetime_case('fastc', 'range_membership', .no_prealloc)!
+	assert run.output == 'range membership\n'
+}
+
+fn test_fastc_nested_index_mutations_preserve_storage_and_evaluate_indices_once() {
+	run := run_backend_value_lifetime_case('fastc', 'index_mutation', .no_prealloc)!
+	assert run.output == 'indexed mutation\n'
 }

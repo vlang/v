@@ -184,30 +184,6 @@ fn main() {
 	assert executed.output == 'compiler\nmodule\nsource\ncompiler\n'
 }
 
-fn test_fastc_nested_embed_file_method_chain_executes() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_embed_method_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'embed_method' }") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'payload.txt'), 'start') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'fn wrap(value string) string { return value }
-fn main() {
-	println(wrap(\$embed_file("@VMODROOT/payload.txt").to_string().replace("start", "finish")))
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
-		'-nocache', '-o', program, root], '', embed_file_path_compiler_env)
-	assert compiled.exit_code == 0, compiled.output
-	executed := cmdexec.run(program, [])
-	assert executed.exit_code == 0, executed.output
-	assert executed.output == 'finish\n'
-}
-
 // A declaration whose `$embed_file(...).to_string()` value is continued on the next
 // lines by leading `.replace(...)` calls (as in vlib/v/gen/c/bootstrap_windows_helpers.v)
 // keeps the whole chain as its value.
