@@ -88,30 +88,23 @@ fn main() {
 }
 
 // `nil` outside `unsafe` stays refused where V3 refuses it: as a non-void reference argument or
-// field, and as a fn-typed field, which FastC stores as `voidptr` too.
+// field, and as a fn-typed field. Check an imported call through the CLI.
 fn test_fastc_refuses_nil_where_v3_does() {
 	$if !macos && !linux {
 		return
 	}
-	for name, statement in {
-		'reference_argument':           'println(take(nil))'
-		'imported_reference_argument':  'println(util.take(nil))'
-		'reference_field':              'h.node = nil'
-		'fn_field':                     'h.cb = nil'
-		'reference_literal':            'h = Handle{node: nil}'
-		'positional_reference_literal': 'println(isnil(Slots{nil, nil, nil}.ptr))'
-	} {
-		root, build := fastc_build_directory_program('nil_${name}', nil_program_prelude + '
+	root, build := fastc_build_directory_program('nil_imported_reference_argument', nil_program_prelude + '
 fn main() {
 	mut h := Handle{}
-	${statement}
+	println(util.take(nil))
 	println(isnil(h.ptr))
 }
 ')
+	defer {
 		os.rmdir_all(root) or {}
-		assert build.exit_code != 0, name
-		assert build.output.contains('`nil` outside an `unsafe` block'), '${name}: ${build.output}'
 	}
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('`nil` outside an `unsafe` block'), build.output
 }
 
 fn test_fastc_callback_nil_arguments_compile_with_default_flags() {

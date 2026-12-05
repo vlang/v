@@ -27,3 +27,55 @@ fn test_fastc_typed_pointer_nil_still_requires_unsafe() {
 		assert message.contains('`nil` outside an `unsafe` block'), message
 	}
 }
+
+fn test_fastc_generator_rejects_nil_in_scalar_callback_and_pointer_contexts() {
+	$if macos || linux {
+		mut prefs := pref.new_preferences()
+		prefs.building_v = true
+		prefs.backend = 'fastc'
+		prefs.user_defines = ['gc_none', 'v3_backend']
+		for name, source in {
+			'integer_compare.v':    $embed_file('testdata/nil_rejections/integer_compare.vv').to_string()
+			'pointer_arithmetic.v': $embed_file('testdata/nil_rejections/pointer_arithmetic.vv').to_string()
+			'callback_field.v':     $embed_file('testdata/nil_rejections/callback_field.vv').to_string()
+			'function_alias.v':     $embed_file('testdata/nil_rejections/function_alias.vv').to_string()
+			'grouped_argument.v':   $embed_file('testdata/nil_rejections/grouped_argument.vv').to_string()
+		} {
+			if _ := generate(source, name, prefs) {
+				assert false, '${name}: FastC accepted nil'
+			} else {
+				assert err.msg().contains('`nil` outside an `unsafe` block'), err.msg()
+			}
+		}
+	}
+}
+
+// The CLI fixture keeps the imported-call case. These cases use only the local declarations.
+fn test_fastc_generator_rejects_nil_for_typed_arguments_and_fields() {
+	$if macos || linux {
+		prelude := $embed_file('testdata/nil_context_main.vv').to_string().replace_once('import util\n', '')
+		mut prefs := pref.new_preferences()
+		prefs.building_v = true
+		prefs.backend = 'fastc'
+		for name, statement in {
+			'reference_argument':           'println(take(nil))'
+			'reference_field':              'h.node = nil'
+			'fn_field':                     'h.cb = nil'
+			'reference_literal':            'h = Handle{node: nil}'
+			'positional_reference_literal': 'println(isnil(Slots{nil, nil, nil}.ptr))'
+		} {
+			source := prelude + '
+fn main() {
+	mut h := Handle{}
+	${statement}
+	println(isnil(h.ptr))
+}
+'
+			if _ := generate(source, '${name}.v', prefs) {
+				assert false, '${name}: FastC accepted nil'
+			} else {
+				assert err.msg().contains('`nil` outside an `unsafe` block'), err.msg()
+			}
+		}
+	}
+}
