@@ -168,7 +168,7 @@ jobs:
           grep -q 'BitMap__init_filler' baseline-filler.log
           grep -q 'array__ensure_cap' baseline-filler.log
           git show HEAD:"$source" > "$source"
-          test "$(git hash-object "$source")" = ccee58ea4f0d344ed1fd501099b1d773938de7f7
+          test "$(git hash-object "$source")" = aacfe09b42c3ce5c5bd6e9b00714815bd23073b5
           git diff --exit-code -- "$source"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
 
@@ -304,3 +304,35 @@ jobs:
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
           ./v -cc gcc -silent "$fixture"
           ./v -cc gcc -autofree -silent "$fixture"
+
+      - name: Require original character bbox growth leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/render_bmp.v
+          fixture=vlib/x/ttf/ttf_bbox_ownership_test.v
+          ./v fmt -verify "$source" "$fixture"
+          test "$(git hash-object "$fixture")" = cf4b5314af5a12983d7126a672835c3c33b3a657
+          test "$(git hash-object vlib/x/ttf/ttf.v)" = e29df836f6386d0d01372d2a8319b5f56fb80425
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin a39535e91642da58959a93224cfcb53ab79da218
+          git show a39535e91642da58959a93224cfcb53ab79da218:"$source" > "$source"
+          test "$(git hash-object "$source")" = ccee58ea4f0d344ed1fd501099b1d773938de7f7
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-bbox.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-bbox.log
+          test "$rc" -ne 0
+          grep -q '39 asserts' baseline-bbox.log
+          grep -q '1 passed, 1 total' baseline-bbox.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-bbox.log
+          grep -q 'BitMap__get_chars_bbox' baseline-bbox.log
+          grep -q 'array__ensure_cap' baseline-bbox.log
+          git show HEAD:"$source" > "$source"
+          test "$(git hash-object "$source")" = aacfe09b42c3ce5c5bd6e9b00714815bd23073b5
+          git diff --exit-code -- "$source"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+          ./v -cc gcc -silent "$fixture"
