@@ -161,17 +161,42 @@ fn (app PointerApp) change(mut pointer &Counter) {}'.split_into_lines()
 		expected[lines.len + 1] = 'method `change` parameter `pointer` is `mut'
 		lines << ['      app.\$method(${argument})', '    }', '  }', '}']
 	}
+	os.write_file(os.join_path(root, 'context.v'), 'import veb
+struct Context {}
+struct VebApp {}
+fn (app VebApp) index() veb.Result { return veb.no_result() }
+fn missing_mut(app VebApp) {
+  mut ctx := Context{}
+  \$for method in VebApp.methods {
+    \$if method.name == "index" {
+      app.\$method(ctx)
+    }
+  }
+}
+fn wrong_type(app VebApp) {
+  mut number := 1
+  \$for method in VebApp.methods {
+    \$if method.name == "index" {
+      app.\$method(mut number)
+    }
+  }
+}
+')!
 	lines << 'fn main() {'
 	lines << calls
 	lines << '  check_always_selected()
   invalid_pointer_0(PointerApp{}, true)
   invalid_pointer_1(PointerApp{}, true)
+  missing_mut(VebApp{})
+  wrong_type(VebApp{})
 }'.split_into_lines()
 	os.write_file(path, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-check', path])
+	result := os.exec([@VEXE, '-check', root])
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains('error: '))
 	for line, message in expected {
 		assert diagnostics.any(it.contains('arity.v:${line}:') && it.contains(message)), result.output
 	}
+	assert diagnostics.any(it.contains('context.v:9:') && it.contains('method `index` parameter `ctx` is `mut')), result.output
+	assert diagnostics.any(it.contains('context.v:17:') && it.contains('cannot use `int`') && it.contains('in argument 1 to `VebApp.index`')), result.output
 }
