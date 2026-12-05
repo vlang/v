@@ -1,6 +1,5 @@
 module fastc
 
-import os
 import v.flat
 import v.pref
 import v.scanner
