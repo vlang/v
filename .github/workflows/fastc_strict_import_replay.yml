@@ -29,7 +29,7 @@ jobs:
           root=vlib/v/gen/fastc
           tmp=$(mktemp -d)
           files=(argument_fallback_test.v pointer_embed_defaults_test.v composite_order_test.v)
-          modules=(os os v.pref)
+          modules=(os os 'pref (v.pref)')
           hashes=(d54bce921bdddeb66e3fc7ef7009055521788477 125e22287b9c1faa9720a49abddca5b4556f69f1 b3247c2951f8152b34040be4d6945f0562a9230a)
           for file in "${files[@]}"; do
             cp "$root/$file" "$tmp/$file"
