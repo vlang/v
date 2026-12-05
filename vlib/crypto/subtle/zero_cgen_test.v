@@ -6,7 +6,9 @@ import os
 fn test_secure_zero_writes_through_volatile() {
 	vexe := @VEXE
 	src := os.join_path(@DIR, 'testdata', 'secure_zero_cgen.vv')
-	res := os.execute('${os.quoted_path(vexe)} -o - ${os.quoted_path(src)}')
+	// Ignore the caller's VFLAGS (for example -prod or -cc), which could change the generated C.
+	os.unsetenv('VFLAGS')
+	res := os.exec([vexe, '-o', '-', src])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('volatile u8* p = (u8*)(b->data);')
 }
