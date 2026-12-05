@@ -1,5 +1,6 @@
 // Vlibc freestanding regression tests for amd64 and arm64 Linux.
 import os
+import v.tests.testdata.c_compiler_choices
 
 const vexe = @VEXE
 const vlibc_os_file_operations = $embed_file('testdata/vlibc_os_file_operations.vv')
@@ -43,6 +44,7 @@ fn main() {
 		check_vlibc_os_files(os.args[2..])!
 		return
 	}
+	println(@CCOMPILER)
 	assert os.is_main_thread()
 	mut words := [u32(0x11223344), u32(0), u32(0xaabbccdd), u32(0)]!
 	vlibc_store_u32(&words[1], 7)
@@ -181,8 +183,12 @@ fn test_vlibc_freestanding() {
 	for cc in ['gcc', 'clang'].filter(it != inherited_cc) {
 		if _ := os.find_abs_path_of_executable(cc) { compilers << cc }
 	}
-	for cc in compilers {
-		for optimized in [false, true] {
+	for optimized in [false, true] {
+		mut default_cc := ''
+		for cc in compilers {
+			if c_compiler_choices.matches_default(default_cc, cc) {
+				continue
+			}
 			name := if cc == '' { 'default' } else { cc }
 			exe := os.join_path(root, 'main_${name}_${optimized}')
 			mut args := [vexe, '-nocache', '-freestanding', '-d', 'vlibc']
@@ -193,8 +199,10 @@ fn test_vlibc_freestanding() {
 			assert build.exit_code == 0, '${name} prod=${optimized}: ${build.output}'
 			run := os.exec([exe, os.join_path(root, 'fixture.txt'), root])
 			assert run.exit_code == 0, '${name} prod=${optimized}: ${run.output}'
-			assert run.output == 'threads and atomics ok\ndescriptors and network order ok\nwaitpid and status ok\nfile=hello\n', run.output
+			compiler, output := run.output.split_once('\n') or { panic(run.output) }
+			assert output == 'threads and atomics ok\ndescriptors and network order ok\nwaitpid and status ok\nfile=hello\n', run.output
 			if cc == '' {
+				default_cc = compiler
 				check_os_files(root, exe)!
 			}
 		}
