@@ -215,6 +215,60 @@ fn test_fmt_preserves_multiple_attribute_groups() {
 	assert unchanged == invalid
 }
 
+fn test_fmt_preserves_schema_calls_on_fields_and_enum_values() {
+	source := "@[attribute]
+struct SingleTag {
+	value string
+	active bool
+}
+
+@[attribute; repeatable]
+struct Tag {
+	value string
+	active bool
+}
+
+struct Entry {
+	item int @[SingleTag('field', active: true); Tag('first', active: true); Tag('second', active: false)]
+}
+
+enum Status {
+	ready @[SingleTag('enum', active: false); Tag('first', active: false); Tag('second', active: true)]
+}
+
+fn main() {
+	mut tags := []string{}
+	\$for field in Entry.fields {
+		\$for attr in field.attributes {
+			\$if attr is SingleTag || attr is Tag {
+				tags << '\${attr.value}/\${attr.active}'
+			}
+		}
+	}
+	\$for value in Status.values {
+		\$for attr in value.attributes {
+			\$if attr is SingleTag || attr is Tag {
+				tags << '\${attr.value}/\${attr.active}'
+			}
+		}
+	}
+	assert tags == ['field/true', 'first/true', 'second/false', 'enum/false', 'first/false', 'second/true']
+}
+"
+	path := os.join_path(vfmt_test_tdir, 'member_schema_calls.v')
+	os.write_file(path, source)!
+	before := os.exec([vexe, 'run', path])
+	assert before.exit_code == 0, before.output
+	formatted := os.exec([vexe, 'fmt', '-w', path])
+	assert formatted.exit_code == 0, formatted.output
+	after := os.exec([vexe, 'run', path])
+	assert after.exit_code == 0, after.output
+	once := os.read_file(path)!
+	twice := os.exec([vexe, 'fmt', '-w', path])
+	assert twice.exit_code == 0, twice.output
+	assert os.read_file(path)! == once
+}
+
 fn test_fmt_preserves_duplicate_deprecated_message_arguments() {
 	source := "@[deprecated(msg: 'old', msg: 'new')] fn old() {}\n"
 	res, formatted := run_vfmt_write('duplicate_deprecated_messages', source, '')
