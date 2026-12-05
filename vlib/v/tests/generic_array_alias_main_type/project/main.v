@@ -12,4 +12,5 @@ fn main() {
 	check_multiple_explicit_arguments()
 	check_conditional_returns()
 	check_generic_interface_dispatch()
+	check_imported_recursive_equality()
 }
