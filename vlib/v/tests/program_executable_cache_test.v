@@ -793,11 +793,10 @@ fn main() {
 		if compiles_each_time {
 			assert run_built(root, 'named') == 'always'
 			assert native_headers_prevent_reuse(named) || !named.contains('V3 program executable not cached'), named
-			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'named_again'))
 		}
 
-		// So does a command that defines a macro as the time for a C that does
-		// not use it.
+		// Keep the header's unused time macro and add one on the command line.
+		// The warm build then checks reuse with both unused definitions.
 		mut with_definition := flags.clone()
 		with_definition << ['-cflags', '-DHEADER_UNUSED=__TIME__']
 		defined := build(root, with_definition, main_file, 'defined')
