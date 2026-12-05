@@ -30,16 +30,32 @@ fn test_joined_cpp_hashflag_selects_language_and_links_runtime() {
 		return
 	}
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'joined_cpp_flag' }\n")!
-	os.write_file(os.join_path(root, 'shim.c'), '#include <string>\nextern "C" int cpp_probe(void) { std::string value(128, \'v\'); return int(value.size()); }\n')!
-	os.write_file(os.join_path(root, 'probe.h'), 'int cpp_probe(void);\n')!
-	for form in ['-xc++', '-x c++'] {
-		for input in ['shim.c', 'shim.o'] {
-			source := os.join_path(root, 'main.c.v')
-			os.write_file(source, 'module main\n#flag ${form} "@VMODROOT/${input}" -xnone\n#include "@VMODROOT/probe.h"\nfn C.cpp_probe() int\nfn main() { assert C.cpp_probe() == 128 }\n')!
-			result := cmdexec.run(os.join_path(@VMODROOT, 'v'), ['-gc', 'none', '-nocache',
-				'-no-retry-compilation', '-cc', compiler, 'run', source])
-			assert result.exit_code == 0, '${form} ${input}: ${result.output}'
-		}
+	os.write_file(os.join_path(root, 'joined.c'), '#include <string>
+extern "C" int joined_cpp_probe(void) { std::string value(128, \'v\'); return int(value.size()); }
+')!
+	os.write_file(os.join_path(root, 'separated.c'), '#include <string>
+extern "C" int separated_cpp_probe(void) { std::string value(129, \'v\'); return int(value.size()); }
+')!
+	os.write_file(os.join_path(root, 'probe.h'), 'int joined_cpp_probe(void);\nint separated_cpp_probe(void);\n')!
+	source := os.join_path(root, 'main.c.v')
+	for extension in ['c', 'o'] {
+		os.write_file(source, 'module main
+
+#flag -xc++ "@VMODROOT/joined.${extension}" -xnone
+#flag -x c++ "@VMODROOT/separated.${extension}" -xnone
+#include "@VMODROOT/probe.h"
+
+fn C.joined_cpp_probe() int
+fn C.separated_cpp_probe() int
+
+fn main() {
+	assert C.joined_cpp_probe() == 128
+	assert C.separated_cpp_probe() == 129
+}
+')!
+		result := cmdexec.run(os.join_path(@VMODROOT, 'v'), ['-gc', 'none', '-nocache',
+			'-no-retry-compilation', '-cc', compiler, 'run', source])
+		assert result.exit_code == 0, '${extension}: ${result.output}'
 	}
 }
 
