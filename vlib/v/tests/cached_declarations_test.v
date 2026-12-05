@@ -57,6 +57,7 @@ fn pin_module_cache(dir string) []SavedEnv {
 // suite_dir holds the projects of the tests and one module cache for each kind of
 // build. It is fixed before a test points VTMP at a cache.
 const suite_dir = os.join_path(os.vtmp_dir(), 'v_cached_declarations_${os.getpid()}')
+const default_cache_mode_file = os.join_path(suite_dir, 'usecache_with_tcc')
 
 fn testsuite_begin() {
 	os.rmdir_all(suite_dir) or {}
@@ -109,34 +110,34 @@ fn started_again(output string) bool {
 	return output.contains('V3 cached declarations: starting again')
 }
 
-// default_cache_builds_with_tcc reports whether the default cache makes the bundled TinyCC
-// build and link module objects on this host. The first call builds a program to
-// find out.
+fn record_default_cache_mode(output string) bool {
+	uses_tcc := output.contains('  tcc ') && output.contains('C module plan')
+	os.write_file(default_cache_mode_file, uses_tcc.str()) or { panic(err) }
+	return uses_tcc
+}
+
+// default_cache_builds_with_tcc probes the cache mode when a test runs on its own.
 fn default_cache_builds_with_tcc() bool {
-	answer := os.join_path(suite_dir, 'usecache_with_tcc')
-	if !os.exists(answer) {
-		root := new_project('probe')
-		probe := os.join_path(root, 'probe.v')
-		os.write_file(probe, 'fn main() {}\n') or { panic(err) }
-		saved := pin_module_cache(cache_dir([]string{}))
-		cold := build(root, []string{}, probe, 'probe')
-		for env in saved {
-			env.restore()
-		}
-		os.write_file(answer, (cold.contains('  tcc ') && cold.contains('C module plan')).str()) or {
-			panic(err)
-		}
+	if answer := os.read_file(default_cache_mode_file) {
+		return answer == 'true'
 	}
-	return (os.read_file(answer) or { '' }) == 'true'
+	root := new_project('probe')
+	probe := os.join_path(root, 'probe.v')
+	os.write_file(probe, 'fn main() {}\n') or { panic(err) }
+	saved := pin_module_cache(cache_dir([]string{}))
+	defer {
+		for env in saved { env.restore() }
+	}
+	return record_default_cache_mode(build(root, []string{}, probe, 'probe'))
 }
 
 // cache_modes returns the flags of the builds that use the module cache on this host.
-fn cache_modes() [][]string {
+fn cache_modes(try_default bool) [][]string {
 	mut modes := [][]string{}
 	if _ := os.find_abs_path_of_executable('cc') {
 		modes << ['-cc', 'cc']
 	}
-	if default_cache_builds_with_tcc() {
+	if try_default || default_cache_builds_with_tcc() {
 		modes << []string{}
 	}
 	return modes
@@ -172,7 +173,8 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 		return
 	}
 	root := new_project('same_program')
-	for flags in cache_modes() {
+	// The first fixture already builds with the default compiler to fill its cache.
+	for flags in cache_modes(true) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -182,6 +184,9 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, program)!
 		cold := build(root, flags, main_file, 'cold')
+		if flags.len == 0 && !record_default_cache_mode(cold) {
+			continue
+		}
 		// A build that compiles its modules has all of them in front of it.
 		assert left_out(cold) == -1, cold
 		assert run_built(root, 'cold') == program_output
@@ -243,7 +248,7 @@ fn test_a_function_that_only_generated_c_names_is_found_and_kept_from_then_on() 
 		return
 	}
 	root := new_project('named_by_c')
-	for flags in cache_modes() {
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -506,7 +511,7 @@ fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
 	}
 	// A project in a directory named `reflection` does not compile with `v.reflection`.
 	root := new_project('listed_functions')
-	for flags in cache_modes() {
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
