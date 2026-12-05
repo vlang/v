@@ -109,12 +109,6 @@ fn run_program_with_track_heap(tmp_dir string, name string, source string) os.Re
 	return os.exec([vexe, '-gc', 'none', '-d', 'track_heap', 'run', source_path])
 }
 
-fn c_output_for_program(tmp_dir string, name string, source string) os.Result {
-	source_path := write_program(tmp_dir, name, source)
-	// These assertions verify the legacy C backend's ownership cleanup shape.
-	return os.exec([vexe, '-o', '-', source_path])
-}
-
 fn assert_boehm_leak_compile_or_missing_lib(tmp_dir string, name string, source string) {
 	res, _ := compile_program_with_gc(tmp_dir, name, source, 'boehm_leak')
 	if res.exit_code != 0 && missing_boehm_lib(res.output) {
@@ -895,19 +889,8 @@ fn test_closure_runtime_setup_state_is_kept_in_v() {
 	}
 }
 
-fn test_closure_lifetime_codegen_cleanup() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_codegen_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source := [
-		'module main',
-		'import builtin.closure',
-		'',
+fn frame_cleanup_source() string {
+	return [
 		'fn frame_with_local_closure() ! {',
 		'\tmut lifetime := closure.new_lifetime()',
 		'\tlifetime.frame(fn () {',
@@ -962,22 +945,24 @@ fn test_closure_lifetime_codegen_cleanup() {
 		'\t})',
 		'}',
 		'',
-		'fn main() {',
-		'\tframe_with_local_closure() or { panic(err) }',
-		'\tframe_bound_method() or { panic(err) }',
-		'\toutside_suspend_untracked() or { panic(err) }',
-		'\tparenthesized_inline_frame() or { panic(err) }',
-		'\ttail_return_frame(9) or { panic(err) }',
+		'fn frame_cleanup() ! {',
+		'\tframe_with_local_closure()!',
+		'\tframe_bound_method()!',
+		'\toutside_suspend_untracked()!',
+		'\tparenthesized_inline_frame()!',
+		'\ttail_return_frame(9)!',
 		'}',
 	].join('\n')
-	res := c_output_for_program(tmp_dir, 'closure_lifetime_codegen_cleanup', source)
-	assert res.exit_code == 0, res.output
-	local_destroy_count := count_closure_destroys(res.output, 'h')
-	assert local_destroy_count == 1, res.output
+}
+
+fn assert_frame_cleanup(generated string, nested_destroy_count int) {
+	local_destroy_count := count_closure_destroys(generated, 'h')
+	assert local_destroy_count == 1, generated
+	// Exclude the nested map stores that share this build.
 	// `Lifetime.frame` borrows its callback: closures created only to be handed to
 	// it stay owned by the caller, so each of the five call sites must destroy its
 	// temporary after the call returns.
-	temporary_destroy_count := total_closure_destroys(res.output) - local_destroy_count
+	temporary_destroy_count := total_closure_destroys(generated) - local_destroy_count - nested_destroy_count
 	if temporary_destroy_count == 0 {
 		// TODO: the C backend does not release temporary closures passed as call
 		// arguments yet, so every call site above leaks one closure. The same gap
@@ -987,10 +972,10 @@ fn test_closure_lifetime_codegen_cleanup() {
 		eprintln('> skipping ${@FN}: this backend emits no cleanup for temporary closure arguments')
 		return
 	}
-	assert temporary_destroy_count == 5, res.output
+	assert temporary_destroy_count == 5, generated
 	// The cleanup has to run after the borrowing call, never before it.
-	parenthesized_fn := c_function_body(res.output, 'parenthesized_inline_frame(void) {') or {
-		panic(res.output)
+	parenthesized_fn := c_function_body(generated, 'parenthesized_inline_frame(void) {') or {
+		panic(generated)
 	}
 	frame_pos := parenthesized_fn.index('Lifetime_frame') or {
 		parenthesized_fn.index('Lifetime__frame') or { panic(parenthesized_fn) }
@@ -999,7 +984,7 @@ fn test_closure_lifetime_codegen_cleanup() {
 	assert destroy_pos > frame_pos, parenthesized_fn
 }
 
-fn test_borrowed_and_staged_closure_cleanup() {
+fn test_closure_cleanup_codegen_and_runtime() {
 	$if gcboehm_leak ? {
 		return
 	}
@@ -1010,6 +995,8 @@ fn test_borrowed_and_staged_closure_cleanup() {
 	}
 	source := "module main
 import builtin.closure
+
+${frame_cleanup_source()}
 
 fn identity(cb fn ()) fn () {
 	return cb
@@ -1043,6 +1030,7 @@ fn nested_map_append() {
 
 fn main() {
 	match arguments()[1] {
+		'frame_cleanup' { frame_cleanup() or { panic(err) } }
 		'borrowed_callback' { borrowed_callback() or { panic(err) } }
 		'nested_map_append' { nested_map_append() }
 		else { panic('unknown closure cleanup case') }
@@ -1058,12 +1046,14 @@ fn main() {
 	borrowed := c_function_body(generated, 'borrowed_callback(void) {') or { panic(generated) }
 	assert !borrowed.contains('closure_try_destroy('), borrowed
 	nested := c_function_body(generated, 'nested_map_append(void) {') or { panic(generated) }
-	assert total_closure_destroys(nested) == 2, nested
+	nested_destroy_count := total_closure_destroys(nested)
+	assert nested_destroy_count == 2, nested
 
 	for name in ['borrowed_callback', 'nested_map_append'] {
 		result := os.exec([binary, name])
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
+	assert_frame_cleanup(generated, nested_destroy_count)
 }
 
 fn test_lifetime_rejects_misuse_with_errors() {
