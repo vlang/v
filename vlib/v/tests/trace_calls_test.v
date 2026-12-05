@@ -114,16 +114,26 @@ fn test_new_compiler_trace_calls_preserves_output_and_stack_base() {
 	stdout_file := os.join_path(dir, 'stdout.txt')
 	stderr_file := os.join_path(dir, 'stderr.txt')
 	profile_file := os.join_path(dir, 'profile.txt')
-	os.write_file(source, 'fn visit(n int) { if n > 0 { visit(n - 1) } }
-fn main() { visit(2) println("traced output") }
-')!
+	program := 'fn visit(n int) { if n > 0 { visit(n - 1) } }
+fn main() {
+	visit(2)
+	println("traced output")
+'
+	os.write_file(source, program + '}\n')!
+	embed_source := os.join_path(dir, 'embedded.v')
+	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
+	// Exercise implicit embed imports in both development builds.
+	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
 	for flags in ['', '-no-parallel', '-prod', '-profile ${os.quoted_path(profile_file)}'] {
+		with_embed := flags in ['', '-no-parallel']
+		build_source := if with_embed { embed_source } else { source }
+		expected := if with_embed { 'traced output\nembedded output' } else { 'traced output' }
 		build := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls', '-o',
-			binary, source])
+			binary, build_source])
 		assert build.exit_code == 0, build.output
 		result := trace_capture_files([binary], stdout_file, stderr_file, map[string]string{})
 		assert result.exit_code == 0, result.output
-		assert os.read_file(stdout_file)!.trim_space() == 'traced output'
+		assert os.read_file(stdout_file)!.trim_space() == expected
 		trace := os.read_file(stderr_file)!
 		assert trace.count('#          tid       ns      ssize name') == 1
 		assert trace.contains('C.main')
@@ -168,24 +178,6 @@ fn test_trace_calls_rejects_unsupported_backends() {
 		result := os.exec([vexe, '-b', '${backend}', '-trace-calls', 'examples/hello_world.v'])
 		assert result.exit_code != 0
 		assert result.output.contains('option `-trace-calls` is only supported by the C backend')
-	}
-}
-
-fn test_trace_calls_preserves_implicit_embed_imports() {
-	dir := os.join_path(os.temp_dir(), 'v_trace_embed_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	source := os.join_path(dir, 'embed.v')
-	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
-	os.write_file(source, 'fn main() { println(\$embed_file("message.txt").to_string()) }')!
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls',
-			'-trace-fns', 'main.main', 'run', source])
-		assert result.exit_code == 0, result.output
-		assert result.output.contains('main main.main/0')
-		assert result.output.contains('embedded output')
 	}
 }
 
