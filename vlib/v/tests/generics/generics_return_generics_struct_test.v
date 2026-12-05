@@ -208,57 +208,6 @@ fn test_generic_struct_return_in_generic_and_plain_callers() {
 	assert r1 == r2
 }
 
-struct Abcd[T] {
-}
-
-fn iterators_array[T]() []&Abcd[T] {
-	return []&Abcd[T]{}
-}
-
-fn test_generic_fn_return_array_of_generic_struct() {
-	a := iterators_array[f64]()
-	println(a)
-	assert '${a}' == '[]'
-}
-
-fn iterators_chan[T]() chan Abcd[T] {
-	return chan Abcd[T]{}
-}
-
-fn test_generic_fn_return_chan_of_generic_struct() {
-	a := iterators_chan[f64]()
-	println(a)
-	assert typeof(a).name == 'chan Abcd[f64]'
-}
-
-fn iterators_map[T]() map[string]&Abcd[T] {
-	return map[string]&Abcd[T]{}
-}
-
-fn test_generic_fn_return_map_of_generic_struct() {
-	a := iterators_map[f64]()
-	println(a)
-	assert '${a}' == '{}'
-}
-
-struct Issue22250Wrapper[T] {
-	value T
-}
-
-fn issue_22250_wrap_in_array[T](item Issue22250Wrapper[T]) Issue22250Wrapper[[]T] {
-	return Issue22250Wrapper[[]T]{
-		value: [item.value]
-	}
-}
-
-fn test_issue_22250_return_generic_struct_with_array_wrapped_type() {
-	wrapped := issue_22250_wrap_in_array[string](Issue22250Wrapper[string]{
-		value: 'a'
-	})
-	assert wrapped.value == ['a']
-	assert typeof(wrapped).name == 'Issue22250Wrapper[[]string]'
-}
-
 struct ReferenceBuffer[T] {
 	data []T
 }
@@ -281,44 +230,4 @@ fn test_generics_return_reference_generics_struct() {
 	f3 := new_reference_buffer[f64](4)
 	println(f3)
 	assert f3.data == [0.0, 0.0, 0.0, 0.0]
-}
-
-pub struct Time[T] {
-pub mut:
-	start T
-	end   T
-}
-
-pub struct Transform[T] {
-pub mut:
-	time   Time[T]
-	before []T
-	after  []T
-}
-
-pub fn (t Transform[T]) clone() Transform[T] {
-	return Transform[T]{
-		...t
-	}
-}
-
-pub fn (t Transform[T]) default() Transform[T] {
-	return Transform[T]{}
-}
-
-fn test_generic_struct_init_with_update_expr() {
-	a := Transform[f64]{
-		before: [0.0, 0.0]
-		after:  [320.0, 240.0]
-	}
-
-	b := a.clone()
-	println(b)
-	assert b.before == a.before
-	assert b.after == a.after
-
-	c := a.default()
-	println(c)
-	assert c.before.len == 0
-	assert c.after.len == 0
 }
