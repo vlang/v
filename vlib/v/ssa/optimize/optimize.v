@@ -36,7 +36,10 @@ pub fn optimize_with_options(mut m ssa.Module, opts OptimizeOptions) {
 	if opts.mem2reg {
 		inline_functions(mut m)
 		rebuild_use_lists(mut m)
-		build_cfg(mut m)
+		// Folding uses instruction operands. The verifier also needs current CFG edges.
+		if opts.verify_each_pass || opts.strict_verify {
+			build_cfg(mut m)
+		}
 		verify_pipeline_checkpoint(m, opts, 'inline')
 	}
 
