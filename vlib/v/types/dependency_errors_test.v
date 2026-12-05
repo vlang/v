@@ -42,18 +42,62 @@ fn test_dependency_function_values_keep_their_errors() {
 	}
 }
 
+// Each function shadows the import in its own scope. If any reference keeps the
+// dependency callback reachable, checking this program reports its invalid return.
+const shadowed_callback_scopes = 'module main
+import dep { unused_callback }
+
+fn check_shadowing_local() {
+	unused_callback := 42
+	println(unused_callback)
+}
+
+fn check_shadowing_parameter() {
+	f := fn (unused_callback int) int { return unused_callback }
+	println(f(42))
+}
+
+fn check_shadowing_parameter_with_capture() {
+	x := 1
+	f := fn [x] (unused_callback int) int { return unused_callback + x }
+	println(f(42))
+}
+
+fn check_shadowing_capture() {
+	unused_callback := 1
+	f := fn [unused_callback] (value int) int { return unused_callback + value }
+	println(f(42))
+}
+
+fn good() int { return 42 }
+
+fn check_shadowing_local_function_value() {
+	unused_callback := good
+	println(unused_callback())
+}
+
+fn check_shadowing_function_parameter() {
+	f := fn (unused_callback fn () int) int { return unused_callback() }
+	println(f(fn () int { return 42 }))
+}
+
+fn main() {
+	check_shadowing_local()
+	check_shadowing_parameter()
+	check_shadowing_parameter_with_capture()
+	check_shadowing_capture()
+	check_shadowing_local_function_value()
+	check_shadowing_function_parameter()
+}
+'
+
 fn test_shadowed_names_do_not_keep_unused_dependency_functions() {
 	for source in [
 		'module main\nimport dep as _\nstruct Holder { rename int }\nfn main() { dep := Holder{ rename: 42 }; println(dep.rename) }\n',
-		'module main\nimport dep { unused_callback }\nfn main() { unused_callback := 42; println(unused_callback) }\n',
-		'module main\nimport dep { unused_callback }\nfn main() { f := fn (unused_callback int) int { return unused_callback }; println(f(42)) }\n',
-		'module main\nimport dep { unused_callback }\nfn main() { x := 1; f := fn [x] (unused_callback int) int { return unused_callback + x }; println(f(42)) }\n',
-		'module main\nimport dep { unused_callback }\nfn main() { unused_callback := 1; f := fn [unused_callback] (value int) int { return unused_callback + value }; println(f(42)) }\n',
+		shadowed_callback_scopes,
 		'module main\nimport dep { unused_callback }\nfn apply(cb fn (int) int) int { return cb(42) }\nfn main() { println(apply(|unused_callback| unused_callback)) }\n',
 		'module main\nimport dep\nfn main() { item := dep.FieldItem{renamed: 42}; println(item.renamed) }\n',
 		'module main\nimport dep { unused_callback }\nfn apply(unused_callback fn () int) int { return unused_callback() }\nfn good() int { return 42 }\nfn main() { println(apply(good)) }\n',
-		'module main\nimport dep { unused_callback }\nfn good() int { return 42 }\nfn main() { unused_callback := good; println(unused_callback()) }\n',
-		'module main\nimport dep { unused_callback }\nfn main() { f := fn (unused_callback fn () int) int { return unused_callback() }; println(f(fn () int { return 42 })) }\n',
 	] {
 		for parallel in [false, true] {
 			tc := dependency_checker_source(source, parallel)!
