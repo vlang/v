@@ -377,28 +377,6 @@ fn test_issue_27281_test_lookup_rejects_sibling_above_boundary() {
 	assert explicit_res.exit_code == 0, explicit_res.output
 }
 
-fn test_issue_27281_external_only_test_directory_keeps_module_prefix() {
-	workspace := issue_27281_boundary_workspace('external_only_test')
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	project := os.join_path(workspace, 'project')
-	foo_dir := os.join_path(project, 'foo')
-	bar_dir := os.join_path(foo_dir, 'bar')
-	os.rmdir_all(workspace) or {}
-	os.mkdir_all(bar_dir) or { panic(err) }
-	issue_20147_write_file(os.join_path(project, '.v.mod.stop'), '')
-	issue_20147_write_file(os.join_path(foo_dir, 'foo_test.v'),
-		['module foo_test', '', 'import foo.bar', '', 'fn test_nested_module_name() {',
-			"\tassert bar.module_name() in ['bar', 'foo.bar']", '}'].join_lines() +
-			'\n')
-	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'),
-		['module bar', '', 'pub fn module_name() string {', '\treturn @MOD', '}'].join_lines() +
-			'\n')
-	res := issue_20147_run(['test', foo_dir], '', '')
-	assert res.exit_code == 0, res.output
-}
-
 fn issue_27281_base_url_workspace() string {
 	return os.join_path(os.vtmp_dir(), 'issue_27281_uppercase_base_url')
 }
@@ -515,36 +493,41 @@ fn test_issue_27281_marker_bounded_module_directory_keeps_prefix() {
 	assert link_res.exit_code == 0, link_res.output
 }
 
-fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_external_test_file')
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	project_dir := os.join_path(workspace, 'project')
-	foo_dir := os.join_path(project_dir, 'foo')
+fn issue_27281_write_external_test_project(workspace string, test_filename string) string {
+	project := os.join_path(workspace, 'project')
+	foo_dir := os.join_path(project, 'foo')
 	bar_dir := os.join_path(foo_dir, 'bar')
 	os.rmdir_all(workspace) or {}
 	os.mkdir_all(bar_dir) or { panic(err) }
+	issue_20147_write_file(os.join_path(project, '.v.mod.stop'), '')
+	issue_20147_write_file(os.join_path(foo_dir, test_filename),
+		['module foo_test', '', 'import foo.bar', '', 'fn test_nested_module_name() {',
+			"\tassert bar.module_name() in ['bar', 'foo.bar']", '}'].join_lines() +
+			'\n')
+	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'),
+		['module bar', '', 'pub fn module_name() string {', '\treturn @MOD', '}'].join_lines() +
+			'\n')
+	return foo_dir
+}
+
+fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
+	external_only := issue_27281_boundary_workspace('external_only_test')
+	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_external_test_file')
+	defer {
+		os.rmdir_all(external_only) or {}
+		os.rmdir_all(workspace) or {}
+	}
+	external_only_dir := issue_27281_write_external_test_project(external_only, 'foo_test.v')
+	foo_dir := issue_27281_write_external_test_project(workspace, 'foo_test.c.v')
 	foo_source :=
 		['#!/usr/bin/env -S v run', 'module/* before name */ foo/* adjacent comment */', '',
 			'pub const present = true'].join_lines() +
 			'\n'
-	foo_test_source :=
-		['module foo_test', '', 'import foo.bar', '', 'fn test_nested_module_name() {',
-			"\tassert bar.module_name() in ['bar', 'foo.bar']", '}'].join_lines() +
-			'\n'
-	bar_source :=
-		['module bar', '', 'pub fn module_name() string {', '\treturn @MOD', '}'].join_lines() +
-			'\n'
-	issue_20147_write_file(os.join_path(project_dir, '.v.mod.stop'), '')
 	issue_20147_write_file(os.join_path(foo_dir, 'foo.v'), foo_source)
-	foo_test_file := os.join_path(foo_dir, 'foo_test.c.v')
-	issue_20147_write_file(foo_test_file, foo_test_source)
-	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'), bar_source)
-	dir_res := issue_20147_run(['test', foo_dir], '', '')
+	dir_res := issue_20147_run(['test', external_only_dir, foo_dir], '', '')
 	assert dir_res.exit_code == 0, dir_res.output
-	file_res :=
-		issue_20147_run(['test', foo_test_file], '', '')
+	foo_test_file := os.join_path(foo_dir, 'foo_test.c.v')
+	file_res := issue_20147_run(['test', foo_test_file], '', '')
 	assert file_res.exit_code == 0, file_res.output
 }
 
