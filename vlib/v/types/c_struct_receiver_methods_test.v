@@ -3,60 +3,7 @@ module types
 import os
 import v.flat
 
-fn test_imported_value_hex_does_not_accept_pointer_receivers() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_hex_receiver_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'bridge'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_hex_receiver' }\n")!
-	os.write_file(os.join_path(root, 'bridge', 'counter.c.v'), 'module bridge
-pub struct C.Counter { value int }
-pub fn make() C.Counter { return C.Counter{} }
-pub fn (c C.Counter) hex() string { return "value" }
-')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-import bridge
-fn main() { value := bridge.make(); ptr := &value; println(ptr.hex()) }
-')!
-	result := os.exec([@VEXE, '-check', root])
-	assert result.exit_code != 0, result.output
-}
-
-fn test_imported_c_iterator_extension_visibility() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_iterator_visibility_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'provider'))!
-	os.mkdir_all(os.join_path(root, 'extensions'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_iterator_visibility' }\n")!
-	os.write_file(os.join_path(root, 'provider', 'counter.c.v'), 'module provider
-pub struct C.Iterator { current int }
-pub fn make() C.Iterator { return C.Iterator{} }
-')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-import provider
-import extensions as ext
-fn main() { iter := provider.make(); for item in iter { println(item) } }
-')!
-	for visibility in ['pub ', ''] {
-		os.write_file(os.join_path(root, 'extensions', 'counter.c.v'), 'module extensions
-pub struct C.Iterator { current int }
-${visibility}fn (mut c C.Iterator) next() ?int {
- if c.current > 0 { return none }
- c.current++
- return c.current
-}
-')!
-		for flags in ['-W', '-W -no-parallel'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
-			if visibility.len > 0 {
-				assert result.exit_code == 0, result.output
-			} else {
-				assert result.exit_code != 0, result.output
-			}
-		}
-	}
-}
-
-fn test_c_receiver_extension_only_imports_are_used() {
+fn test_c_receiver_extensions_keep_visibility_and_import_usage() {
 	root := os.join_path(os.vtmp_dir(), 'v3_c_extension_import_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'provider'))!
 	os.mkdir_all(os.join_path(root, 'extensions'))!
@@ -66,13 +13,19 @@ fn test_c_receiver_extension_only_imports_are_used() {
 pub struct C.Counter { value int }
 pub struct Holder { pub: value C.Counter }
 pub fn make_holder() Holder { return Holder{} }
+pub struct C.Iterator { current int }
+pub fn make_iterator() C.Iterator { return C.Iterator{} }
 ')!
 	os.write_file(os.join_path(root, 'extensions', 'counter.c.v'), 'module extensions
 pub struct C.Counter { value int }
 pub fn (c C.Counter) read() int { return c.value }
 pub fn (c C.Counter) @select[T](marker T) int { return c.value }
 ')!
-	path := os.join_path(root, 'main.v')
+	os.write_file(os.join_path(root, 'iterator.v'), 'module main
+import provider
+import extensions as ext
+fn check_iterator() { iter := provider.make_iterator(); for item in iter { println(item) } }
+')!
 	cases := {
 		'direct_call':  'println(provider.make_holder().value.read())'
 		'generic_call': 'println(provider.make_holder().value.@select[int](1))'
@@ -82,7 +35,18 @@ pub fn (c C.Counter) @select[T](marker T) int { return c.value }
 	for name, body in cases {
 		os.write_file(os.join_path(root, '${name}.v'), 'module main\nimport provider\nimport extensions as ext\nfn ${name}() { ${body} }\n')!
 	}
-	os.write_file(path, 'module main\nfn main() { direct_call(); generic_call(); method_value() }\n')!
+	main_file := os.join_path(root, 'main.v')
+	iter_file := os.join_path(root, 'extensions', 'iterator.c.v')
+	iterator := 'module extensions
+pub struct C.Iterator { current int }
+__VISIBILITY__fn (mut c C.Iterator) next() ?int {
+ if c.current > 0 { return none }
+ c.current++
+ return c.current
+}
+'
+	os.write_file(iter_file, iterator.replace('__VISIBILITY__', 'pub '))!
+	os.write_file(main_file, 'module main\nfn main() { check_iterator(); direct_call(); generic_call(); method_value() }\n')!
 	for flags in [['-W'], ['-W', '-no-parallel'], ['-prod']] {
 		result := os.exec([@VEXE, ...flags, '-check', root])
 		assert result.exit_code == 0, result.output
@@ -90,10 +54,17 @@ pub fn (c C.Counter) @select[T](marker T) int { return c.value }
 	for name in cases.keys() {
 		os.rm(os.join_path(root, '${name}.v'))!
 	}
-	os.write_file(path, 'module main\nimport provider\nimport extensions as ext\nfn main() { _ = provider.make_holder() }\n')!
-	unused := os.exec([@VEXE, '-W', '-check', root])
-	assert unused.exit_code != 0, unused.output
-	assert unused.output.contains('imported but never used'), unused.output
+	os.write_file(iter_file, iterator.replace('__VISIBILITY__', ''))!
+	os.write_file(main_file, 'module main\nimport provider\nimport extensions as ext\nfn main() { _ = provider.make_holder(); check_iterator() }\n')!
+	for flags in [['-W'], ['-W', '-no-parallel']] {
+		result := os.exec([@VEXE, ...flags, '-check', root])
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines()
+		assert diagnostics.any(it.contains('main.v:') && it.contains(': error: ')
+			&& it.contains('imported but never used')), result.output
+		assert diagnostics.any(it.contains('iterator.v:') && it.contains(': error: ')
+			&& it.contains('for in: cannot index `C.Iterator`')), result.output
+	}
 }
 
 fn test_c_backed_alias_inherits_nearest_alias_method() {
@@ -133,6 +104,73 @@ fn test_c_pointer_alias_inherits_methods_without_losing_pointer_eligibility() {
 	assert tc.c_struct_receiver_method_name(outer, 'hex') == none
 	tc.fn_param_types['C.Counter.hex'] = [pointer]
 	assert tc.c_struct_receiver_method_name(outer, 'hex') or { '' } == 'C.Counter.hex'
+}
+
+// Load these fixtures only in the rejected build. Distinct C types keep the receiver
+// candidates from influencing the visibility and ambiguity cases for C.Counter.
+fn write_c_receiver_rejection_cases(root string) ! {
+	for mod in ['left', 'right'] {
+		os.write_file(os.join_path(root, mod, 'fallback.c.v'), 'module ${mod}
+pub struct C.FallbackCounter { value int }
+pub struct FallbackHolder { pub: value C.FallbackCounter }
+pub fn make_fallback() FallbackHolder { return FallbackHolder{} }
+pub fn (c C.FallbackCounter) str() string { return "extension" }
+pub fn (c C.FallbackCounter) clone() C.FallbackCounter { return c }
+pub fn (c C.FallbackCounter) free() {}
+')!
+	}
+	os.write_file(os.join_path(root, 'case_fallbacks.v'), 'module main
+import left
+import right
+fn check_str() { _ := right.make_fallback(); left.make_fallback().value.str() }
+fn check_clone() { _ := right.make_fallback(); left.make_fallback().value.clone() }
+fn check_free() { _ := right.make_fallback(); left.make_fallback().value.free() }
+fn check_fallbacks() { check_str(); check_clone(); check_free() }
+')!
+	os.mkdir_all(os.join_path(root, 'bridge'))!
+	os.write_file(os.join_path(root, 'bridge', 'bridge.c.v'), 'module bridge
+pub struct C.MethodValueCounter { value int }
+pub struct MethodValueHolder { pub: value C.MethodValueCounter }
+pub fn make_holder() MethodValueHolder { return MethodValueHolder{} }
+fn (c C.MethodValueCounter) private_read() int { return c.value }
+pub fn (c &C.MethodValueCounter) pointer_read() int { return c.value }
+pub fn (mut c C.MethodValueCounter) increment() { c.value++ }
+pub fn (c C.MethodValueCounter) generic_read[T](marker T) int { return c.value }
+
+pub struct C.AliasCounter { value int }
+pub type CounterAlias = C.AliasCounter
+pub fn make_alias() CounterAlias { return CounterAlias{} }
+fn (c CounterAlias) private_read() int { return c.value }
+
+pub struct C.HexCounter { value int }
+pub fn make_hex() C.HexCounter { return C.HexCounter{} }
+pub fn (c C.HexCounter) hex() string { return "value" }
+')!
+	os.write_file(os.join_path(root, 'case_method_values.v'), 'module main
+import bridge
+fn check_private_read() { cb := bridge.make_holder().value.private_read; println(cb()) }
+fn check_pointer_read() { value := bridge.make_holder().value; cb := value.pointer_read; println(cb()) }
+fn escaped() fn () { mut value := bridge.make_holder().value; return value.increment }
+fn check_generic_read() { value := bridge.make_holder().value; cb := value.generic_read; println(cb(1)) }
+fn check_method_values() {
+	check_private_read()
+	check_pointer_read()
+	_ := escaped()
+	check_generic_read()
+}
+')!
+	os.write_file(os.join_path(root, 'case_alias_value.v'), 'module main
+import bridge
+fn check_alias_value() { value := bridge.make_alias(); cb := value.private_read; println(cb()) }
+')!
+	os.write_file(os.join_path(root, 'case_hex_pointer.v'), 'module main
+import bridge
+fn check_hex_pointer() { value := bridge.make_hex(); ptr := &value; println(ptr.hex()) }
+')!
+	os.write_file(os.join_path(root, 'case_static_generic.v'), 'module main
+struct JS.DOMQuad {}
+fn JS.DOMQuad.fromQuad[T](other JS.DOMQuad) T
+')!
 }
 
 fn test_c_receiver_method_lookup_keeps_module_visibility_and_ambiguity_checks() {
@@ -180,18 +218,38 @@ fn check_escaped() { right.used(); println(left.make_holder().value.@union()) }
 	os.write_file(os.join_path(root, 'bar', 'foo', 'foo.v'), 'module foo\npub fn used() {}\n')!
 	os.write_file(os.join_path(root, 'case_hidden.v'), 'module main\nimport left\nimport facade\nfn check_hidden() { facade.used(); println(left.make_holder().value.secret_read()) }\n')!
 	os.write_file(os.join_path(root, 'case_hidden_by_path.v'), 'module main\nimport left\nimport facade_path\nimport bar.foo\nfn check_hidden_by_path() { facade_path.used(); foo.used(); println(left.make_holder().value.hidden_by_path()) }\n')!
+	write_c_receiver_rejection_cases(root)!
 	os.write_file(os.join_path(root, 'main.v'), 'module main
-fn main() { check_private(); check_ambiguous(); check_escaped(); check_hidden(); check_hidden_by_path() }
+fn main() {
+	check_private()
+	check_ambiguous()
+	check_escaped()
+	check_hidden()
+	check_hidden_by_path()
+	check_fallbacks()
+	check_method_values()
+	check_alias_value()
+	check_hex_pointer()
+}
 ')!
-	rejected := os.exec([@VEXE, '-check', root])
+	rejected := os.exec([@VEXE, '-message-limit', '100', '-check', root])
 	assert rejected.exit_code != 0, rejected.output
 	diagnostics := rejected.output.split_into_lines().filter(it.contains(': error: '))
-	for case, message in {
-		'private':   'is private'
-		'ambiguous': 'ambiguous method'
-		'escaped':   'ambiguous method'
+	for case, messages in {
+		'private':        ['is private']
+		'ambiguous':      ['ambiguous method']
+		'escaped':        ['ambiguous method']
+		'fallbacks':      ['ambiguous method `str`', 'ambiguous method `clone`',
+			'ambiguous method `free`']
+		'method_values':  ['is private', 'cannot be used as a variable outside `unsafe`',
+			'mutable local receiver cannot escape', 'as a generic function value']
+		'hex_pointer':    ['hex']
+		'static_generic': ['JS functions cannot be declared as generic']
 	} {
-		assert diagnostics.any(it.contains('case_${case}.v:') && it.contains(message)), '${case}: ${rejected.output}'
+		for message in messages {
+			assert diagnostics.any(it.contains('case_${case}.v:')
+				&& it.all_after(': error: ').contains(message)), '${case}: ${rejected.output}'
+		}
 		os.rm(os.join_path(root, 'case_${case}.v'))!
 	}
 	for case in ['hidden', 'hidden_by_path'] {
@@ -199,8 +257,11 @@ fn main() { check_private(); check_ambiguous(); check_escaped(); check_hidden();
 			&& (it.contains('unknown function') || it.contains('unknown method'))), rejected.output
 		os.rm(os.join_path(root, 'case_${case}.v'))!
 	}
+	assert diagnostics.filter(it.contains('case_alias_value.v:') && it.contains('is private')).len == 1, rejected.output
+	os.rm(os.join_path(root, 'case_alias_value.v'))!
 	for method_module in ['left', 'right'] {
 		other_module := if method_module == 'left' { 'right' } else { 'left' }
+		os.rm(os.join_path(root, method_module, 'fallback.c.v'))!
 		os.write_file(os.join_path(root, method_module, 'choice.c.v'), 'module ${method_module}
 pub fn (c C.Counter) ${method_module}_choice() int { return 42 }
 fn (c C.Counter) ${other_module}_choice() int { return 42 }
@@ -224,99 +285,7 @@ fn main() {
 	assert accepted.exit_code == 0, accepted.output
 }
 
-fn test_static_interop_generic_is_not_a_receiver_method() {
-	path := os.join_path(os.vtmp_dir(), 'v3_static_interop_generic_${os.getpid()}.v')
-	os.write_file(path, 'struct JS.DOMQuad {}\nfn JS.DOMQuad.fromQuad[T](other JS.DOMQuad) T\nfn main() {}\n')!
-	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('JS functions cannot be declared as generic'), result.output
-}
-
-fn test_c_receiver_method_ambiguity_precedes_implicit_fallbacks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_receiver_fallbacks_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'left'))!
-	os.mkdir_all(os.join_path(root, 'right'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_receiver_fallbacks' }\n")!
-	for mod in ['left', 'right'] {
-		os.write_file(os.join_path(root, mod, 'counter.c.v'), 'module ${mod}
-pub struct C.Counter { value int }
-pub struct Holder { pub: value C.Counter }
-pub fn make_holder() Holder { return Holder{} }
-pub fn (c C.Counter) str() string { return "extension" }
-pub fn (c C.Counter) clone() C.Counter { return c }
-pub fn (c C.Counter) free() {}
-')!
-	}
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-import left
-import right
-fn check_str() { _ := right.make_holder(); left.make_holder().value.str() }
-fn check_clone() { _ := right.make_holder(); left.make_holder().value.clone() }
-fn check_free() { _ := right.make_holder(); left.make_holder().value.free() }
-fn main() { check_str(); check_clone(); check_free() }
-')!
-	result := os.exec([@VEXE, '-check', root])
-	assert result.exit_code != 0, result.output
-	for method in ['str', 'clone', 'free'] {
-		assert result.output.contains('ambiguous method `${method}`'), result.output
-	}
-}
-
-fn test_imported_c_method_values_keep_visibility_and_receiver_safety() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_method_value_safety_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'bridge'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_method_value_safety' }\n")!
-	os.write_file(os.join_path(root, 'bridge', 'bridge.c.v'), 'module bridge
-pub struct C.Counter { value int }
-pub struct Holder { pub: value C.Counter }
-pub fn make_holder() Holder { return Holder{} }
-fn (c C.Counter) private_read() int { return c.value }
-pub fn (c &C.Counter) pointer_read() int { return c.value }
-pub fn (mut c C.Counter) increment() { c.value++ }
-pub fn (c C.Counter) generic_read[T](marker T) int { return c.value }
-')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-import bridge
-fn check_private_read() { cb := bridge.make_holder().value.private_read; println(cb()) }
-fn check_pointer_read() { value := bridge.make_holder().value; cb := value.pointer_read; println(cb()) }
-fn escaped() fn () { mut value := bridge.make_holder().value; return value.increment }
-fn check_generic_read() { value := bridge.make_holder().value; cb := value.generic_read; println(cb(1)) }
-fn main() {
-	check_private_read()
-	check_pointer_read()
-	_ := escaped()
-	check_generic_read()
-}
-')!
-	result := os.exec([@VEXE, '-check', root])
-	assert result.exit_code != 0, result.output
-	for expected in ['is private', 'cannot be used as a variable outside `unsafe`',
-		'mutable local receiver cannot escape', 'as a generic function value'] {
-		assert result.output.contains(expected), result.output
-	}
-}
-
-fn test_imported_c_alias_private_method_values_are_reported_once() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_alias_private_method_value_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'bridge'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_alias_private_method_value' }\n")!
-	os.write_file(os.join_path(root, 'bridge', 'bridge.c.v'), 'module bridge
-pub struct C.Counter { value int }
-pub type CounterAlias = C.Counter
-pub fn make_alias() CounterAlias { return CounterAlias{} }
-fn (c CounterAlias) private_read() int { return c.value }
-')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main\nimport bridge\nfn main() { value := bridge.make_alias(); cb := value.private_read; println(cb()) }\n')!
-	result := os.exec([@VEXE, '-check', root])
-	assert result.exit_code != 0, result.output
-	assert result.output.count('is private') == 1, result.output
-}
-
-fn test_imported_hex_filters_pointer_candidates_before_ambiguity() {
+fn test_hex_pointer_receivers_keep_local_and_imported_eligibility() {
 	root := os.join_path(os.vtmp_dir(), 'v3_c_hex_candidates_${os.getpid()}')
 	for name in ['left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
@@ -333,7 +302,7 @@ fn check_method_value() {
 }
 ')!
 	os.write_file(os.join_path(root, 'main.v'), 'module main
-fn main() { check_value(); check_generic(); check_method_value() }
+fn main() { check_value(); check_generic(); check_method_value(); check_local_value(); check_local_generic() }
 ')!
 	for pointer in [true, false] {
 		for generic in [false, true] {
@@ -357,6 +326,17 @@ import left
 import right
 fn check_${name}() { right.used(); value := left.make_${name}(); ptr := &value; ${body} }
 ')!
+			local_counter := if generic { 'C.LocalGenericCounter' } else { 'C.LocalCounter' }
+			local_receiver := if pointer { '&${local_counter}' } else { local_counter }
+			local_body := if generic {
+				body
+			} else {
+				'unsafe { callback := ptr.hex; println(callback()) }'
+			}
+			os.write_file(os.join_path(root, 'local_${name}.c.v'), 'struct ${local_counter} { value int }
+fn (c ${local_receiver}) hex${signature} string { return "counter" }
+fn check_local_${name}() { value := ${local_counter}{}; ptr := &value; ${local_body} }
+')!
 		}
 		for flags in [[]string{}, ['-no-parallel']] {
 			result := os.exec([@VEXE, ...flags, '-check', root])
@@ -366,7 +346,8 @@ fn check_${name}() { right.used(); value := left.make_${name}(); ptr := &value; 
 				assert result.exit_code != 0, result.output
 				diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
 					&& it.all_after(': error: ').contains('hex'))
-				for file in ['hex_value.v', 'hex_generic.v', 'method_value.v'] {
+				for file in ['hex_value.v', 'hex_generic.v', 'method_value.v', 'local_value.c.v',
+					'local_generic.c.v'] {
 					assert diagnostics.any(it.contains('${file}:')), result.output
 				}
 			}
@@ -459,39 +440,4 @@ pub fn (mut b C.Buffer) []= (index int, value int) { b.value = value - index }
 	}
 	write_c_index_operator_cases(root, 'import left\nimport right', 'left.used(); right.used();', false)!
 	assert_c_index_operator_errors(os.exec([@VEXE, '-check', root]))
-}
-
-fn test_local_c_hex_pointer_fallbacks_keep_receiver_eligibility() {
-	root := os.join_path(os.vtmp_dir(), 'v3_local_c_hex_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'fn main() { check_generic(); check_value() }\n')!
-	for pointer in [true, false] {
-		receiver := if pointer { '&' } else { '' }
-		for generic in [true, false] {
-			name := if generic { 'generic' } else { 'value' }
-			counter := if generic { 'C.GenericCounter' } else { 'C.Counter' }
-			signature := if generic { '[T](marker T)' } else { '()' }
-			body := if generic {
-				'println(ptr.hex[int](1))'
-			} else {
-				'unsafe { callback := ptr.hex; println(callback()) }'
-			}
-			os.write_file(os.join_path(root, 'case_${name}.c.v'), 'struct ${counter} { value int }
-fn (c ${receiver}${counter}) hex${signature} string { return "counter" }
-fn check_${name}() { value := ${counter}{}; ptr := &value; ${body} }
-')!
-		}
-		result := os.exec([@VEXE, '-check', root])
-		if pointer {
-			assert result.exit_code == 0, result.output
-		} else {
-			assert result.exit_code != 0, result.output
-			diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
-				&& it.all_after(': error: ').contains('hex'))
-			for name in ['generic', 'value'] {
-				assert diagnostics.any(it.contains('case_${name}.c.v:')), '${name}: ${result.output}'
-			}
-		}
-	}
 }
