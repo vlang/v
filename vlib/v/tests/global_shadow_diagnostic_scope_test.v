@@ -388,20 +388,20 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 		'VFLAGS':  ''
 		'V3CACHE': cache_dir
 	}
+	// Use the production cache path without optimizing C for this diagnostics test.
+	flags := ['-prod', '-no-prod-options', '-gc', 'none', '-enable-globals']
 	// The first build only needs to publish the cache for the warm builds.
 	mut refresh_environment := environment.clone()
 	refresh_environment['V3_CACHE_REFRESH'] = '1'
 	first_output := os.join_path(tmp_root, 'first')
-	first := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
-		first_output, app_dir], '', refresh_environment)
+	first := cmdexec.run_in_merged_with_env(vexe, [...flags, '-o', first_output, app_dir], '', refresh_environment)
 	assert first.exit_code == 0, first.output
 	assert !os.exists(first_output), first.output
 	cache_headers := os.walk_ext(cache_dir, '.vh')
 	assert cache_headers.any(os.file_name(it).starts_with('helpers_')), '${first.output}\ncache headers: ${cache_headers}'
 	write_file(os.join_path(app_dir, 'main.v'), 'module main\n\nimport helpers\n\nfn main() {\n\tprintln(helpers.helper() + 1)\n}\n')
 	warm_output := os.join_path(tmp_root, 'warm')
-	warm := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
-		warm_output, app_dir], '', environment)
+	warm := cmdexec.run_in_merged_with_env(vexe, [...flags, '-o', warm_output, app_dir], '', environment)
 	assert warm.exit_code == 0, warm.output
 	warm_run := cmdexec.run_in_merged_with_env(warm_output, [], '', {
 		'VCOLORS': 'never'
@@ -411,8 +411,7 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 	assert warm_run.output.trim_space() == '8', warm_run.output
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nimport helpers\n\n__global (\n\tcounter int\n)\n\nfn main() {\n\tprintln(helpers.helper())\n}\n')
 	second_output := os.join_path(tmp_root, 'second')
-	second := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals',
-		'-o', second_output, app_dir], '', environment)
+	second := cmdexec.run_in_merged_with_env(vexe, [...flags, '-o', second_output, app_dir], '', environment)
 	assert second.exit_code != 0, second.output
 	assert second.output.contains(os.join_path('helpers', 'helpers.v')), second.output
 	assert second.output.contains('variable `counter` shadows a global variable'), second.output
