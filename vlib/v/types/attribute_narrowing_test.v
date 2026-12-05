@@ -35,19 +35,41 @@ fn check_attribute_narrowing_source(body string) os.Result {
 	return os.exec([@VEXE, '-check', path])
 }
 
+fn check_unnarrowed_attribute_fields(target_name string, bodies []string) ! {
+	root := os.join_path(os.vtmp_dir(), 'attribute_narrowing_${target_name}_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut calls := []string{cap: bodies.len}
+	for i, body in bodies {
+		os.write_file(os.join_path(root, 'case_${i}.v'), 'module main
+fn check_case_${i}() {
+	\$for attr in ${target_name}.attributes {
+		${body}
+	}
+}
+')!
+		calls << 'check_case_${i}()'
+	}
+	os.write_file(os.join_path(root, 'main.v'), attribute_narrowing_prefix + '\nfn main() {\n' +
+		calls.join('\n') + '\n}\n')!
+	result := os.exec([@VEXE, '-nocolor', '-check', root])
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for i, body in bodies {
+		assert diagnostics.any(it.contains('case_${i}.v:')
+			&& it.contains('attribute field `path` requires narrowing')), '${body}\n${result.output}'
+	}
+}
+
 fn test_attribute_narrowing_checks_every_expression_shape() {
-	for expression in [
+	check_unnarrowed_attribute_fields('target', [
 		'x := attr.path\nprintln(x)',
 		'mut x := ""\nx = attr.path\nprintln(x)',
 		'assert attr.path == "/r"',
 		'println("path=\${attr.path}")',
 		'if attr.path == "/r" { println("found") }',
 		'println(attr.path.len)',
-	] {
-		result := check_attribute_narrowing_source('$for attr in target.attributes {\n' + expression + '\n}')
-		assert result.exit_code != 0, expression
-		assert result.output.contains('attribute field `path` requires narrowing'), result.output
-	}
+	])!
 	unknown := check_attribute_narrowing_source('$for attr in target.attributes {\nx := attr.missing\nprintln(x)\n}')
 	assert unknown.exit_code != 0
 	assert unknown.output.contains('unknown field `missing` from attr'), unknown.output
@@ -69,18 +91,14 @@ fn test_attribute_narrowing_tracks_boolean_branches_and_field_types() {
 }
 
 fn test_attribute_narrowing_requires_a_schema_guard_for_uniform_fields() {
-	for body in [
+	check_unnarrowed_attribute_fields('uniform_target', [
 		'println(attr.path)',
 		'$if attr.has_arg { println(attr.path) }',
 		'$if attr.name == "Route" { println(attr.path) }',
 		'$if true { println(attr.path) }',
 		'$if attr !is Limit { println(attr.path) }',
 		'$if attr is Route || attr.has_arg { println(attr.path) }',
-	] {
-		result := check_attribute_narrowing_source('$for attr in uniform_target.attributes {\n' + body + '\n}')
-		assert result.exit_code != 0, body
-		assert result.output.contains('attribute field `path` requires narrowing'), result.output
-	}
+	])!
 }
 
 fn test_attribute_narrowing_requires_every_possible_schema_to_agree() {
