@@ -666,8 +666,12 @@ fn (mut g FlatGen) take_loop_control_ownership_drops() []types.OwnershipDropEntr
 	return entries
 }
 
-fn (mut g FlatGen) gen_loop_control_cleanup(label string, defer_end int) {
-	mut entries := g.take_loop_control_ownership_drops()
+fn (mut g FlatGen) gen_loop_control_cleanup(label string, defer_end int, takes_drop_slot bool) {
+	mut entries := if takes_drop_slot {
+		g.take_loop_control_ownership_drops()
+	} else {
+		[]types.OwnershipDropEntry{}
+	}
 	if !g.tc.autofree_mode {
 		g.gen_loop_control_defers(label, defer_end)
 		g.gen_ownership_drops(entries)
@@ -3318,7 +3322,8 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 		.break_stmt {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
-			g.gen_loop_control_cleanup(node.value, defer_end)
+			// A `break` that the transformer added has no drops from the checker.
+			g.gen_loop_control_cleanup(node.value, defer_end, !node.skip_ownership_drops())
 			if node.value.len > 0 {
 				g.writeln('goto ${g.loop_control_c_label(node.value, false)};')
 			} else {
@@ -3328,7 +3333,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 		.continue_stmt {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
-			g.gen_loop_control_cleanup(node.value, defer_end)
+			g.gen_loop_control_cleanup(node.value, defer_end, true)
 			if node.value.len > 0 {
 				g.writeln('${g.labelled_continue_skip_drops_var(node.value)} = true;')
 				g.writeln('goto ${g.loop_control_c_label(node.value, true)};')
