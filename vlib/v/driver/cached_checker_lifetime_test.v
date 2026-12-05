@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel() {
 	// Embedded text and bytes exercise generic calls in cached builtin bodies.
@@ -16,23 +17,6 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 		eprintln('skipping cached checker lifetime test: ${cc} cannot run')
 		return
 	}
-	variables := ['VFLAGS', 'VOSARGS', 'VJOBS', 'V3CACHE', 'V3_CACHE_FORCE_SOURCE']
-	mut previous := map[string]string{}
-	for name in variables {
-		if value := os.getenv_opt(name) {
-			previous[name] = value
-		}
-		os.unsetenv(name)
-	}
-	defer {
-		for name in variables {
-			if value := previous[name] {
-				os.setenv(name, value, true)
-			} else {
-				os.unsetenv(name)
-			}
-		}
-	}
 	root := os.join_path(os.vtmp_dir(), 'cached_checker_lifetime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
@@ -46,18 +30,20 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 	println("\${text.len}:\${bytes.len}")
 }')!
 	for jobs in ['', '4'] {
-		if jobs.len == 0 {
-			os.unsetenv('VJOBS')
-		} else {
-			os.setenv('VJOBS', jobs, true)
-		}
 		cache := os.join_path(root, 'cache_' + if jobs.len == 0 { 'default' } else { jobs })
-		os.setenv('V3CACHE', cache, true)
+		environment := {
+			'VFLAGS':                ''
+			'VOSARGS':               ''
+			'VJOBS':                 jobs
+			'V3CACHE':               cache
+			'V3_CACHE_FORCE_SOURCE': ''
+		}
 		for index in 0 .. 2 {
 			output := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-			build := os.exec([@VEXE, '-cc', cc, '-building-v', '-o', output, source])
+			build := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', cc, '-building-v', '-o', output,
+				source], '', environment)
 			assert build.exit_code == 0, 'VJOBS=${jobs}, build ${index}: ${build.output}'
-			run := os.exec([output])
+			run := cmdexec.run_in_merged_with_env(output, [], '', environment)
 			assert run.exit_code == 0, run.output
 			assert run.output.trim_space() == '${payload.len}:${payload.len}'
 			objects := os.walk_ext(cache, '.o')

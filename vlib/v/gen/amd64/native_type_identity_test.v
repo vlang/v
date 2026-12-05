@@ -9,8 +9,12 @@ $if linux && amd64 {
 	import v.types
 }
 
-fn test_native_compiler_types_preserve_semantic_payload_identity() {
+fn test_native_compiler_metadata_fixtures() {
 	$if linux && amd64 {
+		dir := os.join_path(os.vtmp_dir(), 'amd64_compiler_metadata_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		fixtures := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'testdata')
 		type_source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'type.v'))!
 		identity_source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'type_interner.v'))!
 		assert identity_source.contains('pub fn semantic_type_hash(')
@@ -19,79 +23,55 @@ fn test_native_compiler_types_preserve_semantic_payload_identity() {
 		// Run the production semantic hash/equality over the real recursive Type
 		// layout; copied inline descriptors no longer have boxed payload identity.
 		identity_functions := 'pub fn semantic_type_hash(' + identity_source.all_after('pub fn semantic_type_hash(').all_before('pub fn (tc &TypeChecker) fn_type(')
-		source := type_source.all_before('// clone_owned_type').replace('module types', 'module main').replace('import v.flat', '') +
-			'\n' + identity_functions + r'
-const builtin_void_type = Type(Void{})
-const empty_type = &builtin_void_type
-fn C.exit(int)
-fn C.malloc(uint) voidptr
-fn C.calloc(uint, uint) voidptr
-fn C.memcpy(voidptr, voidptr, uint) voidptr
-fn memdup(value voidptr, size i64) voidptr {
-    result := C.malloc(uint(size))
-    return C.memcpy(result, value, uint(size))
+		cgen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		registration := 'struct FnSignatureRegistration {' +
+			cgen.all_after('struct FnSignatureRegistration {').all_before('\n}') + '\n}\n'
+		decl := os.read_file(@VEXEROOT + '/vlib/os/os.v') or { panic(err) }
+		mkdir_params := decl.all_after('@[params]\npub struct MkdirParams {').all_before('\n}')
+		module_source := 'module defaults\n@[params]\npub struct MkdirParams {' + mkdir_params + '\n}\n' + r'
+fn C.mkdir(&char, u32) int
+pub fn mkdir(path string, params MkdirParams) int {
+    return C.mkdir(path.str, params.mode)
 }
-// SSA sum storage starts with the i32 tag declared in ssa/builder.v.
-struct NativeSumHeader { typ i32 }
-fn native_sum_tag(value &Type) i32 {
-    return unsafe { (&NativeSumHeader(value)).typ }
+const default_count = 37
+fn initial_count() int { return default_count }
+pub struct Inner {
+pub:
+    count int = initial_count()
+    name string = "default"
 }
-fn main() {
-    integer := Type(Primitive{props: .integer, size: 32})
-    boolean := Type(Primitive{props: .boolean, size: 8})
-    copied_integer := integer
-    if integer !is Primitive || boolean !is Primitive
-        || semantic_types_equal(&integer, &boolean)
-        || semantic_type_hash(&integer) == semantic_type_hash(&boolean) { C.exit(1) }
-    if !semantic_types_equal(&copied_integer, &integer)
-        || semantic_type_hash(&copied_integer) != semantic_type_hash(&integer) { C.exit(2) }
-    array := Type(Array{elem_type: new_type_reference(integer)})
-    optional_array := Type(OptionType{base_type: new_type_reference(array)})
-    tuple := Type(MultiReturn{types: [integer, array, boolean]})
-    optional_tuple := Type(OptionType{base_type: new_type_reference(tuple)})
-    copied_optional := optional_array
-    if optional_array !is OptionType || optional_tuple !is OptionType
-        || semantic_types_equal(&optional_array, &optional_tuple)
-        || semantic_type_hash(&optional_array) == semantic_type_hash(&optional_tuple) { C.exit(3) }
-    if !semantic_types_equal(&copied_optional, &optional_array)
-        || semantic_type_hash(&copied_optional) != semantic_type_hash(&optional_array) { C.exit(4) }
-    first := Type(FnType{params: [FnParam{typ: new_type_reference(integer)}], return_type: new_type_reference(boolean)})
-    second := Type(FnType{params: [FnParam{typ: new_type_reference(boolean)}], return_type: new_type_reference(boolean)})
-    if first !is FnType || second !is FnType || semantic_types_equal(&first, &second)
-        || semantic_type_hash(&first) == semantic_type_hash(&second) { C.exit(5) }
-    zero := unsafe { &Type(C.calloc(1, uint(sizeof(Type)))) }
-    if native_sum_tag(zero) != 0 { C.exit(6) }
-    valid_void := Type(Void{})
-    if native_sum_tag(&valid_void) != 1 || valid_void !is Void
-        || !semantic_types_equal(&valid_void, &builtin_void_type)
-        || semantic_type_hash(&valid_void) != semantic_type_hash(&builtin_void_type) { C.exit(6) }
-    equivalent_integer := Type(Primitive{props: .integer, size: 32})
-    equivalent_array := Type(Array{elem_type: new_type_reference(equivalent_integer)})
-    equivalent_optional := Type(OptionType{base_type: new_type_reference(equivalent_array)})
-    if !semantic_types_equal(&integer, &equivalent_integer)
-        || semantic_type_hash(&integer) != semantic_type_hash(&equivalent_integer)
-        || !semantic_types_equal(&optional_array, &equivalent_optional)
-        || semantic_type_hash(&optional_array) != semantic_type_hash(&equivalent_optional) { C.exit(7) }
-    mutable := Type(FnType{params: [FnParam{typ: new_type_reference(integer), is_mut: true}], return_type: new_type_reference(boolean)})
-    if semantic_types_equal(&first, &mutable)
-        || semantic_type_hash(&first) == semantic_type_hash(&mutable) { C.exit(8) }
-    variadic := Type(FnType{params: [FnParam{typ: new_type_reference(integer)}], return_type: new_type_reference(boolean), is_variadic: true})
-    if semantic_types_equal(&first, &variadic)
-        || semantic_type_hash(&first) == semantic_type_hash(&variadic) { C.exit(9) }
+pub type Value = Empty | Pointer
+pub struct Empty { dummy_ u8 }
+pub struct Pointer {
+pub:
+    child Value
+    count int = 53
+}
+pub struct Outer {
+pub:
+    inner Inner
+    enabled bool = true
+    mode u32 = 0o600
+    environment ?string = "VDIFF_CMD"
+    missing ?int = none
+    recursive Pointer
 }
 '
+		type_declarations := type_source.all_before('// clone_owned_type').all_after('module types').replace('import v.flat', '')
+		declarations := type_declarations + '\n' + identity_functions + '\n' + registration.replace('types.Type', 'Type')
+		source := os.read_file(os.join_path(fixtures, 'amd64_compiler_metadata.vv'))!
+		path := os.join_path(dir, 'main.v')
+		callbacks_path := os.join_path(dir, 'callbacks.v')
+		defaults_path := os.join_path(dir, 'defaults.v')
+		os.write_file(path, source.replace_once('// compiler declarations', declarations))!
+		os.cp(os.join_path(fixtures, 'amd64_compiler_metadata_callbacks.vv'), callbacks_path)!
+		os.write_file(defaults_path, module_source)!
 		for building_v in [false, true] {
-			path := os.join_path(os.vtmp_dir(), 'amd64_type_identity_${building_v}_${os.getpid()}.v')
-			output := path.all_before_last('.')
-			defer {
-				os.rm(path) or {}
-				os.rm(output) or {}
-			}
-			os.write_file(path, source)!
+			output := os.join_path(dir, 'program_${building_v}')
 			mut preferences := pref.new_preferences()
 			preferences.backend = 'amd64'
 			mut p := parser.Parser.new(preferences)
-			mut a := p.parse_file(path)
+			mut a := p.parse_files([path, callbacks_path, defaults_path])
 			assert p.diagnostics.len == 0, p.diagnostics.str()
 			mut tc := types.TypeChecker.new(a)
 			tc.building_v_fast = building_v
@@ -107,11 +87,36 @@ fn main() {
 				transform.transform(mut a, tc)
 			}
 			m := ssa.build_with_used(a, map[string]bool{}, tc)
+			for name in ['execute', 'execute_pointer', 'execute_alias', 'execute_nested',
+				'execute_module', 'execute_module_array'] {
+				function := m.funcs.filter(it.name == name)[0]
+				mut indirect_calls := 0
+				for block_id in function.blocks {
+					for value_id in m.blocks[block_id].instrs {
+						instruction := m.instrs[m.values[value_id].index]
+						if instruction.op == .call_indirect {
+							indirect_calls++
+						}
+						if instruction.op == .call {
+							callee := m.values[instruction.operands[0]]
+							assert callee.name != 'Process.run', name
+						}
+					}
+				}
+				assert indirect_calls == 1, name
+			}
 			mut g := Gen.new(m)
 			g.gen()
 			g.write_and_link(output)
-			result := os.exec([output])
-			assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'
+			for name in ['type_identity', 'array', 'fixed_array', 'sum_guard', 'function_field'] {
+				result := os.exec([output, name])
+				assert result.exit_code == 0, 'fixture ${name}, building_v=${building_v}: ${result.exit_code}: ${result.output}'
+			}
+			directory := os.join_path(dir, 'directory_${building_v}')
+			result := os.exec([output, 'struct_defaults', directory])
+			assert result.exit_code == 0, 'fixture struct_defaults, building_v=${building_v}: ${result.exit_code}: ${result.output}'
+			directory_stat := os.stat(directory)!
+			assert directory_stat.mode & 0o700 == 0o700
 		}
 	}
 }

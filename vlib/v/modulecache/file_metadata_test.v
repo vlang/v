@@ -107,17 +107,19 @@ fn test_file_metadata_helper_uses_generated_u64_abi() {
 	}
 
 	aliases := ['typedef unsigned long long u64;', 'typedef uint64_t u64;']
-	branches := [false, true]
-	for alias_index, alias in aliases {
-		for branch_index, fallback in branches {
-			source_path := os.join_path(temp_dir, 'abi_${alias_index}_${branch_index}.c')
+	dispatch := os.join_path(temp_dir, 'main.c')
+	os.write_file(dispatch, 'int check_0(void);\nint check_1(void);\nint main(void) {\n    int first = check_0();\n    int second = check_1();\n    return first ? 1 : second ? 2 : 0;\n}\n')!
+	for fallback in [false, true] {
+		mut sources := []string{cap: aliases.len}
+		for alias_index, alias in aliases {
+			source_path := os.join_path(temp_dir, 'abi_${alias_index}.c')
 			source := '#include <stdint.h>
 ${alias}
 // Match the bodyless V binding in a separate translation unit.
 extern int v3_modulecache_file_metadata(const char *, u64 *, u64 *, u64 *, u64 *,
     u64 *, u64 *, u64 *);
 
-int main(void) {
+int check_${alias_index}(void) {
 	u64 device = 0;
 	u64 inode = 0;
 	u64 size = 0;
@@ -135,16 +137,18 @@ int main(void) {
 }
 '
 			os.write_file(source_path, source) or { panic(err) }
-			executable := os.join_path(temp_dir, 'abi_${alias_index}_${branch_index}')
-			mut args := [cc, '-D_DEFAULT_SOURCE', '-std=c99', '-Werror=incompatible-pointer-types',
-				source_path, helper_path, '-o', executable]
-			if fallback {
-				args << ['-U__APPLE__', '-U__linux__']
-			}
-			result := os.exec(args)
-			assert result.exit_code == 0, result.output
-			run := os.exec([executable])
-			assert run.exit_code == 0, run.output
+			sources << source_path
 		}
+		// The two callers keep their own typedefs while sharing the native implementation.
+		executable := os.join_path(temp_dir, 'abi_${fallback}')
+		mut args := [cc, '-D_DEFAULT_SOURCE', '-std=c99', '-Werror=incompatible-pointer-types',
+			...sources, helper_path, dispatch, '-o', executable]
+		if fallback {
+			args << ['-U__APPLE__', '-U__linux__']
+		}
+		result := os.exec(args)
+		assert result.exit_code == 0, result.output
+		run := os.exec([executable])
+		assert run.exit_code == 0, 'fallback=${fallback}: caller ${run.exit_code} failed\n${run.output}'
 	}
 }

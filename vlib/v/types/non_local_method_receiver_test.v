@@ -1,4 +1,4 @@
-module types
+module main
 
 import os
 
@@ -78,7 +78,7 @@ fn check_non_local_receiver_cases(name string, sources []string, flags []string)
 		panic(err)
 	}
 	result := os.exec([@VEXE, ...flags, '-message-limit', '10000', '-check', root])
-	lines := result.output.split_into_lines()
+	lines := result.output.split_into_lines().filter(it.contains(': error: '))
 	mut diagnostics := [][]string{len: sources.len}
 	for i in 0 .. sources.len {
 		diagnostics[i] = lines.filter(it.contains('case_${i}.v:'))
@@ -86,12 +86,20 @@ fn check_non_local_receiver_cases(name string, sources []string, flags []string)
 	return result, diagnostics
 }
 
-fn test_methods_on_imported_named_types_are_rejected() {
+struct NonLocalReceiverProbe {
+	source       string
+	diagnostic   string
+	hint         string
+	alias_type   string
+	alias_params string
+}
+
+fn test_imported_receiver_diagnostics_and_alias_suggestions() {
 	receivers := ['foreign.Mode', '&foreign.Mode', '&&foreign.Mode', 'foreign.Record', '&foreign.Record',
 		'&&foreign.Record', '&&&foreign.Record', 'mut foreign.Record', 'mut &&foreign.Record',
 		'shared &&foreign.Record', 'foreign.Readable', '&&foreign.Readable', 'foreign.Value',
 		'&&foreign.Value', 'foreign.Count', '&&foreign.Count', 'foreign.Box[T]', '&&foreign.Box[T]']
-	mut sources := []string{cap: receivers.len}
+	mut probes := []NonLocalReceiverProbe{}
 	for receiver in receivers {
 		type_text := receiver.trim_string_left('mut ').trim_string_left('shared ')
 		parameter := if receiver.starts_with('mut ') || receiver.starts_with('shared ') {
@@ -99,7 +107,8 @@ fn test_methods_on_imported_named_types_are_rejected() {
 		} else {
 			'value ${type_text}'
 		}
-		sources << 'import foreign
+		probes << NonLocalReceiverProbe{
+			source:     'import foreign
 
 struct Record {}
 
@@ -109,20 +118,12 @@ pub fn (${parameter}) str() string {
 
 fn main() {}
 '
-	}
-	for flags in [[]string{}, ['-no-parallel'], ['-prod']] {
-		result, diagnostics := check_non_local_receiver_cases('imported', sources, flags)
-		assert result.exit_code != 0, result.output
-		for i, receiver in receivers {
-			type_text := receiver.trim_string_left('mut ').trim_string_left('shared ')
-			assert diagnostics[i].any(it.contains('cannot define new methods on non-local type ${type_text}')
-				&& it.contains('Define an alias and use that instead')), '${receiver}: ${result.output}'
+			diagnostic: 'cannot define new methods on non-local type ${type_text}'
+			hint:       'Define an alias and use that instead'
 		}
 	}
-}
-
-fn test_import_alias_does_not_make_a_receiver_local() {
-	result := check_non_local_receiver('import_alias', 'import foreign as other
+	probes << NonLocalReceiverProbe{
+		source:     'import foreign as other
 
 pub fn (mod &other.Mode) str() string {
  return match mod {
@@ -132,12 +133,29 @@ pub fn (mod &other.Mode) str() string {
 }
 
 fn main() {}
-', [])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot define new methods on non-local type &other.Mode'), result.output
-}
+'
+		diagnostic: 'cannot define new methods on non-local type &other.Mode'
+	}
+	probes << NonLocalReceiverProbe{
+		source:     'import foreign { Mode }
 
-fn test_alias_hints_declare_only_the_receivers_generic_parameters() {
+fn (mode Mode) label() string { return "foreign" }
+
+fn main() {}
+'
+		diagnostic: 'cannot define new methods on non-local type Mode'
+	}
+	for receiver in ['Abc', 'foreign.Missing', '&foreign.Missing', '&&foreign.Missing'] {
+		probes << NonLocalReceiverProbe{
+			source:     'import foreign
+
+fn (value ${receiver}) label() string { return "unknown" }
+
+fn main() {}
+'
+			diagnostic: 'unknown type'
+		}
+	}
 	hints := {
 		'foreign.Box[T]':          'T'
 		'&&foreign.Box[T]':        'T'
@@ -149,42 +167,53 @@ fn test_alias_hints_declare_only_the_receivers_generic_parameters() {
 		'foreign.Box[int]':        ''
 		'foreign.Record':          ''
 	}
-	receivers := hints.keys()
-	mut sources := []string{cap: receivers.len}
-	for receiver in receivers {
+	for receiver, params in hints {
 		type_text := receiver.trim_string_left('shared ')
 		parameter := if receiver.starts_with('shared ') {
 			'shared value ${type_text}'
 		} else {
 			'value ${type_text}'
 		}
-		sources << 'import foreign
+		alias_name := if params == '' { 'AliasName' } else { 'AliasName[${params}]' }
+		probes << NonLocalReceiverProbe{
+			source:       'import foreign
 
 fn (${parameter}) label[X](other X) string { return "local" }
 
 fn main() {}
 '
+			diagnostic:   'cannot define new methods on non-local type ${type_text}'
+			hint:         'Define an alias and use that instead like `type ${alias_name} = ${type_text}`'
+			alias_type:   alias_name
+			alias_params: params
+		}
 	}
+	sources := probes.map(it.source)
 	for flags in [[]string{}, ['-no-parallel'], ['-prod']] {
-		result, diagnostics := check_non_local_receiver_cases('alias_hint', sources, flags)
+		result, diagnostics := check_non_local_receiver_cases('imported', sources, flags)
 		assert result.exit_code != 0, result.output
-		mut fixed_sources := []string{cap: receivers.len}
-		for i, receiver in receivers {
-			params := hints[receiver]
-			type_text := receiver.trim_string_left('shared ')
-			alias_name := if params == '' { 'AliasName' } else { 'AliasName[${params}]' }
-			hint := diagnostics[i].filter(it.contains('Define an alias and use that instead like `type ${alias_name} = ${type_text}`'))
-			assert hint.len > 0, '${receiver}: ${result.output}'
-			if params != '' {
-				assert hint[0].contains('use `${alias_name}` as the receiver'), hint[0]
+		mut fixed_sources := []string{cap: hints.len}
+		for i, probe in probes {
+			lines := diagnostics[i]
+			matching := lines.filter(it.contains(probe.diagnostic) && it.contains(probe.hint))
+			assert matching.len > 0, '${probe.source}\n${result.output}'
+			if probe.diagnostic == 'unknown type' {
+				assert !lines.any(it.contains('cannot define new methods on non-local type')), result.output
 			}
-			alias_declaration := hint[0].all_after('instead like `').all_before('`')
-			method_params := if params == '' { 'X' } else { '${params}, X' }
+			if probe.alias_type == '' {
+				continue
+			}
+			line := matching[0]
+			if probe.alias_params != '' {
+				assert line.contains('use `${probe.alias_type}` as the receiver'), line
+			}
+			alias_declaration := line.all_after('instead like `').all_before('`')
+			method_params := if probe.alias_params == '' { 'X' } else { '${probe.alias_params}, X' }
 			fixed_sources << 'import foreign
 
 ${alias_declaration}
 
-fn (value ${alias_name}) label[${method_params}](other X) string { return "local" }
+fn (value ${probe.alias_type}) label[${method_params}](other X) string { return "local" }
 
 fn main() {}
 '
@@ -192,17 +221,6 @@ fn main() {}
 		fixed, _ := check_non_local_receiver_cases('alias_hint_fixed', fixed_sources, flags)
 		assert fixed.exit_code == 0, fixed.output
 	}
-}
-
-fn test_selectively_imported_receiver_is_not_local() {
-	result := check_non_local_receiver('selective_import', 'import foreign { Mode }
-
-fn (mode Mode) label() string { return "foreign" }
-
-fn main() {}
-', [])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot define new methods on non-local type Mode'), result.output
 }
 
 fn test_local_aliases_and_same_named_types_can_have_methods() {
@@ -228,22 +246,6 @@ fn main() {
 }
 ', [])
 	assert result.exit_code == 0, result.output
-}
-
-fn test_unknown_receivers_keep_the_unknown_type_diagnostic() {
-	receivers := ['Abc', 'foreign.Missing', '&foreign.Missing', '&&foreign.Missing']
-	sources := receivers.map('import foreign
-
-fn (value ${it}) label() string { return "unknown" }
-
-fn main() {}
-')
-	result, diagnostics := check_non_local_receiver_cases('unknown', sources, [])
-	assert result.exit_code != 0, result.output
-	for i, receiver in receivers {
-		assert diagnostics[i].any(it.contains('unknown type')), '${receiver}: ${result.output}'
-	}
-	assert !result.output.contains('cannot define new methods on non-local type'), result.output
 }
 
 fn test_local_receiver_ownership_across_files() {

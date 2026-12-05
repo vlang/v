@@ -1,0 +1,54 @@
+module main
+
+type Name = string
+
+type Value = int | string
+
+fn word_parts(mut words []string) string {
+	mut out := ""
+	for mut word in words {
+		first := word[0]
+		out += first.ascii_str()
+		out += word[1].ascii_str()
+		part := word[0..2]
+		out += part
+		out += word[1..]
+		if word[2] == `c` {
+			out += "!"
+		}
+		word = word.to_upper()
+	}
+	return out
+}
+
+fn value_byte(mut v Value) u8 {
+	if mut v is string {
+		return v[0]
+	}
+	return 0
+}
+
+fn bump(mut uses map[string]int, name string) bool {
+	uses[name]++
+	uses[name]++
+	uses[name]--
+	return uses[name] == 1
+}
+
+fn main() {
+	mut words := ["abc", "xyz"]
+	assert word_parts(mut words) == "abab" + "bc!xyxyyz"
+	assert words == ["ABC", "XYZ"]
+	mut names := [Name("qwe")]
+	for mut name in names {
+		assert name[1] == `w`
+		assert name[1..] == "we"
+	}
+	mut v := Value("hello")
+	assert value_byte(mut v) == `h`
+	mut uses := map[string]int{}
+	assert bump(mut uses, "a")
+	assert !bump(mut uses, "a")
+	assert uses["a"] == 2
+	println("ok")
+}

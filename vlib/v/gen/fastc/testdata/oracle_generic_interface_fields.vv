@@ -1,0 +1,38 @@
+module main
+import atomics
+struct Stat { mut: nlink u64 }
+interface Resource {
+mut:
+	refcount int
+	stat Stat
+}
+struct Item {
+mut:
+	refcount int
+	stat Stat
+	guard u64 = 0x123456789abcdef0
+}
+struct Holder { resource Resource }
+fn main() {
+	item := &Item{refcount: 7, stat: Stat{nlink: u64(1) << 40}}
+	holder := Holder{resource: item}
+	assert atomics.inc(mut &holder.resource.refcount) == 7, "refcount increment result"
+	assert atomics.inc(mut &holder.resource.stat.nlink) == u64(1) << 40, "nlink increment result"
+	assert holder.resource.refcount == 8, "refcount changed"
+	assert holder.resource.stat.nlink == (u64(1) << 40) + 1, "nlink changed"
+	before := holder.resource.refcount
+	assert atomics.cas(mut &holder.resource.refcount, before, before + 2), "CAS true"
+	assert !atomics.cas(mut &holder.resource.refcount, before, before + 3), "CAS false"
+	assert holder.resource.refcount == before + 2, "CAS stored"
+	assert item.refcount == before + 2, "original refcount changed"
+	assert item.stat.nlink == (u64(1) << 40) + 1, "original nlink changed"
+	assert item.guard == 0x123456789abcdef0, "guard preserved"
+	// The FastC full-runtime C representation widens int storage; the checked
+	// ordinary backend uses a 32-bit language int. Verify this ABI separately.
+	$if fastc_interface_width ? {
+		holder.resource.refcount = int(1) << 40
+		assert atomics.inc(mut &holder.resource.refcount) == int(1) << 40, "wide refcount result"
+		assert holder.resource.refcount == (int(1) << 40) + 1, "wide refcount stored"
+	}
+	println("generic interface atomics work")
+}

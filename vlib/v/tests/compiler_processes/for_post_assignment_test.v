@@ -1,10 +1,99 @@
 import os
 import v.cmdexec
 
-fn test_for_post_exits_drop_body_locals_once() {
-	root := os.join_path(os.vtmp_dir(), 'for_post_exits_${os.getpid()}')
+fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
+	root := os.join_path(os.vtmp_dir(), 'for_post_cases_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	exits := write_post_exit_modules(root)!
+	assignments := write_post_assignment_modules(root)!
+	imports := [...exits, ...assignments].map('import ${it}')
+	mut calls := exits.map('\t${it}.exercise()')
+	for name in assignments {
+		calls << '\t${name}.exercise()'
+		calls << '\tprintln("${name} ok")'
+	}
+	value_jumps, value_output := value_jump_cases()
+	source := os.join_path(root, 'main.v')
+	assignment_output := assignments.map('${it} ok').join('\n') + '\n'
+	for autofree in [false, true] {
+		declarations := if autofree { value_jump_declarations } else { '' }
+		loops := if autofree { value_jumps } else { '' }
+		os.write_file(source, 'module main\n${imports.join('\n')}\n${declarations}\nfn main() {\n${calls.join('\n')}\n${loops}}\n')!
+		exit_output := if autofree {
+			'body_0\ndrop 10\nbody_1\ndrop 11\nafter break\ndrop 90\n' +
+				'body_0\ndrop 20\nbody_1\ndrop 21\ndrop 91\n' +
+				'body_0\ndrop 30\nbody_1\ndrop 31\ndrop 92\npropagated\n'
+		} else {
+			'body_0\nbody_1\nafter break\nbody_0\nbody_1\nbody_0\nbody_1\npropagated\n'
+		}
+		jump_output := if autofree { value_output } else { '' }
+		expected := exit_output.repeat(exits.len) + assignment_output + jump_output
+		for serial in [false, true] {
+			mut args := ['-gc', 'none', '-cc', @CCOMPILER]
+			if autofree { args << ['-autofree', '-nocache'] }
+			if serial { args << '-no-parallel' }
+			args << ['run', source]
+			result := cmdexec.run(@VEXE, args)
+			mode := 'autofree=${autofree}, serial=${serial}'
+			assert result.exit_code == 0, '${mode}: ${result.output}'
+			assert result.output == expected, '${mode}: ${result.output}'
+		}
+	}
+}
+
+const value_jump_declarations = '
+struct Tracked { id int }
+fn (item &Tracked) free() { println("drop \${item.id}") }
+fn get_value(fails bool) !int {
+ if fails { return error("skip") }
+ return 42
+}
+'
+
+fn value_jump_cases() (string, string) {
+	cases := {
+		'or_continue':    'get_value(i == 0) or { continue }'
+		'or_break':       'get_value(i == 0) or { break }'
+		'if_continue':    'if i == 0 { continue } else { 42 }'
+		'if_break':       'if i == 0 { break } else { 42 }'
+		'match_continue': 'match i { 0 { continue } else { 42 } }'
+		'match_break':    'match i { 0 { break } else { 42 } }'
+	}
+	mut loops := []string{cap: cases.len}
+	mut expected := []string{cap: cases.len}
+	// These loops run in main so both autofree modes check its local cleanup.
+	for name, expression in cases {
+		loops << '
+ println("${name}")
+ for i in 0 .. 3 {
+  before := Tracked{10 + i}
+  _ := ${expression}
+  middle := Tracked{20 + i}
+  if i == 1 { continue }
+  after := Tracked{30 + i}
+  assert before.id + middle.id + after.id > 0
+ }
+'
+		drops := if name.ends_with('break') {
+			'drop 10'
+		} else {
+			'drop 10\ndrop 21\ndrop 11\ndrop 32\ndrop 22\ndrop 12'
+		}
+		expected << '${name}\n${drops}'
+	}
+	return loops.join(''), expected.join('\n') + '\n'
+}
+
+// Keep translation scoped to each generated module.
+fn write_post_module(root string, name string, translated bool, program string) ! {
+	attribute := if translated { '@[translated]\n' } else { '' }
+	dir := os.join_path(root, name)
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, '${name}.v'), '${attribute}module ${name}\n${program}')!
+}
+
+fn write_post_exit_modules(root string) ![]string {
 	program := '
 struct Tracked { id int }
 
@@ -54,55 +143,25 @@ fn check_propagation() ! {
 	assert false
 }
 
-fn main() {
+pub fn exercise() {
 	check_break()
 	check_return()
 	check_propagation() or { println("propagated") }
 }
 '
-	// The translated and plain variants, with and without `continue`, are modules of one
-	// program, so each mode builds and runs once.
-	mut imports := []string{}
-	mut calls := []string{}
+	mut modules := []string{}
 	for translated in [false, true] {
-		attribute := if translated { '@[translated]\n' } else { '' }
 		for take_continue in [false, true] {
 			name := 'post_${translated}_${take_continue}'
 			code := program.replace('// BODY_CONTINUE', if take_continue { 'continue' } else { '' })
-			os.mkdir_all(os.join_path(root, name))!
-			os.write_file(os.join_path(root, name, '${name}.v'), '${attribute}module ${name}\n' +
-				code.replace_once('\nfn main() {', '\npub fn exercise() {'))!
-			imports << 'import ${name}'
-			calls << '\t${name}.exercise()'
+			write_post_module(root, name, translated, code)!
+			modules << name
 		}
 	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
-	for autofree in [false, true] {
-		for serial in [false, true] {
-			mut args := ['-gc', 'none', '-cc', @CCOMPILER]
-			if autofree { args << '-autofree' }
-			if serial { args << '-no-parallel' }
-			args << ['run', source]
-			result := cmdexec.run(@VEXE, args)
-			mode := 'autofree=${autofree}, serial=${serial}'
-			assert result.exit_code == 0, '${mode}: ${result.output}'
-			expected := if autofree {
-				'body_0\ndrop 10\nbody_1\ndrop 11\nafter break\ndrop 90\n' +
-					'body_0\ndrop 20\nbody_1\ndrop 21\ndrop 91\n' +
-					'body_0\ndrop 30\nbody_1\ndrop 31\ndrop 92\npropagated\n'
-			} else {
-				'body_0\nbody_1\nafter break\nbody_0\nbody_1\nbody_0\nbody_1\npropagated\n'
-			}
-			assert result.output == expected.repeat(calls.len), '${mode}: ${result.output}'
-		}
-	}
+	return modules
 }
 
-fn test_for_post_assignments_preserve_control_flow_and_cleanup() {
-	root := os.join_path(os.vtmp_dir(), 'for_post_assignments_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn write_post_assignment_modules(root string) ![]string {
 	program := "
 struct Cursor {
 mut:
@@ -249,29 +308,11 @@ pub fn exercise() {
 	check_defer_before_post()
 }
 "
-	// Build both source modes together while keeping translation scoped to one module.
-	mut imports := []string{}
-	mut calls := []string{}
+	mut modules := []string{}
 	for variant in ['plain', 'translated'] {
-		attribute := if variant == 'translated' { '@[translated]\n' } else { '' }
-		name := 'post_${variant}'
-		dir := os.join_path(root, name)
-		os.mkdir_all(dir)!
-		os.write_file(os.join_path(dir, '${name}.v'), '${attribute}module ${name}\n${program}')!
-		imports << 'import ${name}'
-		calls << '\t${name}.exercise()'
-		calls << '\tprintln("${variant} for post assignments ok")'
+		name := 'post_assignments_${variant}'
+		write_post_module(root, name, variant == 'translated', program)!
+		modules << name
 	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
-	for autofree in [false, true] {
-		mut args := [@VEXE, '-gc', 'none']
-		if autofree {
-			args << '-autofree'
-		}
-		args << ['run', source]
-		result := os.exec(args)
-		assert result.exit_code == 0, 'autofree=${autofree}: ${result.output}'
-		assert result.output == 'plain for post assignments ok\ntranslated for post assignments ok\n', 'autofree=${autofree}: ${result.output}'
-	}
+	return modules
 }

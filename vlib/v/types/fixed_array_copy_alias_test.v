@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
@@ -11,11 +10,10 @@ struct Party { mut: inner &Hero = unsafe { nil } leader Hero team [2]Hero items 
 const fixed_array_copy_alias_error = 'aliases mutable data from an immutable value, clone it first (or use `unsafe`)'
 
 fn check_fixed_array_copy_source(name string, body string) TypeChecker {
-	path := os.join_path(os.vtmp_dir(), 'v3_fixed_array_copy_alias_${name}_${os.getpid()}.v')
-	os.write_file(path, fixed_array_copy_types + body + '\nfn main() {}\n') or { panic(err) }
-	defer { os.rm(path) or {} }
+	path := 'v3_fixed_array_copy_alias_${name}.v'
 	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	p.keep_source_texts = true
+	a := p.parse_text(path, fixed_array_copy_types + body + '\nfn main() {}\n')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)

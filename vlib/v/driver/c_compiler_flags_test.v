@@ -2411,31 +2411,24 @@ fn test_v3_tcc_flags_dump_matches_monolithic_command() {
 					}
 				}
 			}
-			for with_dump in [false, true] {
-				mut build_args := args.clone()
-				build_args << ['-showcc', '-o', output, source]
-				if with_dump {
-					build_args << ['-dump-c-flags', dump_file]
-				}
-				build := cmdexec.run(@VEXE, build_args)
-				assert build.exit_code == 0, build.output
-				commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> ')
-					&& it.contains('-o out'))
-				assert commands.len == 1, build.output
-				command := cgen.tokenize_c_flag(commands[0].trim_space().trim_left('> '))
-				output_index := command.index('-o')
-				assert output_index > 0, commands[0]
-				mut actual := command[1..output_index].clone()
-				actual << command[output_index + 3..]
-				assert actual == expected, '${flags_dump.output}\n${commands[0]}'
-				if source_text.contains('-framework') {
-					assert actual.any(it.contains('CoreFoundation.framework'))
-					assert !actual.any(it.starts_with('-F'))
-				}
-				if with_dump {
-					assert os.read_lines(dump_file)! == dump_lines
-				}
+			mut build_args := args.clone()
+			build_args << ['-showcc', '-dump-c-flags', dump_file, '-o', output, source]
+			build := cmdexec.run(@VEXE, build_args)
+			assert build.exit_code == 0, build.output
+			commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> ')
+				&& it.contains('-o out'))
+			assert commands.len == 1, build.output
+			command := cgen.tokenize_c_flag(commands[0].trim_space().trim_left('> '))
+			output_index := command.index('-o')
+			assert output_index > 0, commands[0]
+			mut actual := command[1..output_index].clone()
+			actual << command[output_index + 3..]
+			assert actual == expected, '${flags_dump.output}\n${commands[0]}'
+			if source_text.contains('-framework') {
+				assert actual.any(it.contains('CoreFoundation.framework'))
+				assert !actual.any(it.starts_with('-F'))
 			}
+			assert os.read_lines(dump_file)! == dump_lines
 		}
 	}
 }

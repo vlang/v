@@ -1,0 +1,4 @@
+module main
+struct PointerHolder { p voidptr }
+fn pointer_value(p &int) voidptr { return voidptr(p) }
+fn main() { _ = PointerHolder{p: pointer_value(nil)} }
