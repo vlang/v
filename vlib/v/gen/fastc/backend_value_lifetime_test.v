@@ -5,6 +5,11 @@ import v.cmdexec
 const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 	'backend_value_lifetime_${os.getpid()}_${time.now().unix_nano()}')
 
+const no_gc_pointer_probes = ['pointer_array', 'pointer_interface', 'pointer_interface_body',
+	'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy']
+
+const no_gc_pointer_marker = '__value_lifetime_probe__:'
+
 enum BackendValueLifetimeBuild {
 	default_gc
 	no_gc
@@ -137,6 +142,12 @@ fn main() {
 			check_interface_method_index()
 			check_parallel_declaration()
 		}\n'
+	} else if mode == .no_gc {
+		dispatch += '\t\t"no_gc_pointer_batch" {\n'
+		for name in no_gc_pointer_probes {
+			dispatch += '\t\t\tprintln("${no_gc_pointer_marker}${name}")\n\t\t\tcheck_${name}()\n'
+		}
+		dispatch += '\t\t\tprintln("${no_gc_pointer_marker}end")\n\t\t}\n'
 	}
 	dispatch += '\t\telse { panic("unknown value lifetime case") }\n\t}\n}\n'
 	os.write_file(main_file, dispatch)!
@@ -190,11 +201,15 @@ fn run_backend_value_lifetime_batch(backend string, name string) !string {
 	if os.getenv('VTEST_ONLY_FN') != '' {
 		return run_backend_value_lifetime_case(backend, name, .default_gc)!.output
 	}
-	result_file := os.join_path(backend_value_lifetime_root, 'value_lifetime_${backend}.out')
+	return backend_value_lifetime_batch_output(backend, 'value_lifetime_batch', .default_gc)
+}
+
+fn backend_value_lifetime_batch_output(backend string, batch string, mode BackendValueLifetimeBuild) !string {
+	result_file := os.join_path(backend_value_lifetime_root, '${batch}_${backend}.out')
 	if os.is_file(result_file) {
 		return os.read_file(result_file)
 	}
-	result := run_backend_value_lifetime_case(backend, 'value_lifetime_batch', .default_gc)!
+	result := run_backend_value_lifetime_case(backend, batch, mode)!
 	os.write_file(result_file, result.output)!
 	return result.output
 }
@@ -990,11 +1005,31 @@ fn check_pointer_interface_body() {
 }
 '
 
+fn no_gc_value_case_output(backend string, name string) !string {
+	index := no_gc_pointer_probes.index(name)
+	if index < 0 || os.getenv('VTEST_ONLY_FN') != '' {
+		return run_backend_value_lifetime_case(backend, name, .no_gc)!.output
+	}
+	output := backend_value_lifetime_batch_output(backend, 'no_gc_pointer_batch', .no_gc)!
+	assert output.starts_with('${no_gc_pointer_marker}${no_gc_pointer_probes[0]}\n'), output
+	assert output.ends_with('${no_gc_pointer_marker}end\n'), output
+	begin_marker := '${no_gc_pointer_marker}${name}\n'
+	begin := output.index(begin_marker) or {
+		return error('missing output for ${name}: ${output}')
+	}
+	next := no_gc_pointer_probes[index + 1] or { 'end' }
+	start := begin + begin_marker.len
+	end := output.index_after('${no_gc_pointer_marker}${next}\n', start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
+}
+
 fn check_no_gc_value_case(name string, expected string) ! {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, name, .no_gc)!
-			assert run.output.trim_space() == expected, '${backend}, ${name}: ${run.output}'
+			output := no_gc_value_case_output(backend, name)!
+			assert output.trim_space() == expected, '${backend}, ${name}: ${output}'
 		}
 	}
 }
