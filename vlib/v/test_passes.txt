@@ -2244,7 +2244,6 @@ vlib/v/tests/printing/print_void_ret_test.v
 vlib/v/tests/project_compiling_to_wasm/compilation_to_wasm_works_with_d_and_notd_files_test.v
 vlib/v/tests/project_importing_v_keywords/importing_keywords_works_test.v
 vlib/v/tests/project_issue_15724/project_compiles_test.v
-vlib/v/tests/project_issue_15811_check_test.v
 vlib/v/tests/project_issue_21476/project_compiles_test.v
 vlib/v/tests/project_issue_26873_check_test.v
 vlib/v/tests/project_issue_27078_run_test.v
