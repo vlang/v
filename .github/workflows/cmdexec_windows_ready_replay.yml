@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [original-shard, focused-trace]
+        role: [original-shard, focused-trace, shard-trace]
     env:
       VTEST_FAIL_FAST: '1'
       VJOBS: '4'
@@ -115,7 +115,7 @@ jobs:
         if: matrix.role == 'original-shard'
         run: v -silent test-self vlib
       - name: Original focused test and timestamped witness
-        if: matrix.role == 'focused-trace'
+        if: matrix.role != 'original-shard'
         shell: bash
         run: |
           set -euo pipefail
@@ -123,7 +123,13 @@ jobs:
           fixture=vlib/v/cmdexec/cmdexec_timeout_test.v
           original="$RUNNER_TEMP/original-timeout-test.v"
           cp "$fixture" "$original"
-          trap 'cp "$original" "$fixture"' EXIT
+          dump_and_restore() {
+            if [ -d "$RUNNER_TEMP/cmdexec-traces" ]; then
+              find "$RUNNER_TEMP/cmdexec-traces" -type f -print -exec cat {} \;
+            fi
+            cp "$original" "$fixture"
+          }
+          trap dump_and_restore EXIT
           run_rounds() {
             local role="$1" rc=0 failures=0
             for round in $(seq 1 8); do
@@ -142,7 +148,7 @@ jobs:
             done
             echo "matching failures ($role): $failures/8"
           }
-          run_rounds original
+          if [ '${{ matrix.role }}' = focused-trace ]; then run_rounds original; fi
           python - <<'PY'
           from pathlib import Path
           p = Path('vlib/v/cmdexec/cmdexec_timeout_test.v')
@@ -156,7 +162,21 @@ jobs:
           ./v.exe fmt -verify "$fixture"
           mkdir -p "$RUNNER_TEMP/cmdexec-traces"
           export V_CI_TIMEOUT_TRACE_DIR="$(cygpath -w "$RUNNER_TEMP/cmdexec-traces")"
-          run_rounds trace
-          find "$RUNNER_TEMP/cmdexec-traces" -type f -print -exec cat {} \;
-          cp "$original" "$fixture"
+          if [ '${{ matrix.role }}' = focused-trace ]; then
+            run_rounds trace
+          else
+            set +e
+            ./v.exe -silent test-self vlib > "$RUNNER_TEMP/shard-trace.log" 2>&1
+            rc=$?
+            set -e
+            cat "$RUNNER_TEMP/shard-trace.log"
+            echo "instrumented original shard exit=$rc"
+            if [ "$rc" -ne 0 ]; then
+              # Keep the failed shard red, including unrelated failures; the EXIT
+              # trap emits partial traces before restoring the exact source.
+              exit "$rc"
+            fi
+          fi
+          dump_and_restore
+          trap - EXIT
           git diff --exit-code -- "$fixture"
