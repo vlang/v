@@ -45,7 +45,7 @@ jobs:
         with:
           symlink: 'false'
       - name: Verify focused test formatting
-        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v
+        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v
       - name: Require original ignored-name leak then run corrected fixture
         env:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
@@ -66,6 +66,31 @@ jobs:
           test "$rc" -ne 0
           grep -q 'LeakSanitizer: detected memory leaks' baseline-name.log
           grep -q 'TTF_File__get_unicode_string' baseline-name.log
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture"
+
+      - name: Require replaced Unicode name leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_replaced_name_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin c2de891d86255bab313f8a5fe81f5a931d522579
+          git show c2de891d86255bab313f8a5fe81f5a931d522579:"$source" > "$source"
+          test "$(git hash-object "$source")" = e0ae7fa7f5020df77917cae9ef43bee53d65bd49
+          set +e
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture" > baseline-replaced.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-replaced.log
+          test "$rc" -ne 0
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-replaced.log
+          grep -q 'TTF_File__get_unicode_string' baseline-replaced.log
+          grep -q '12 byte(s) leaked in 4 allocation(s)' baseline-replaced.log
           git show HEAD:"$source" > "$source"
           git diff --exit-code -- "$source"
           ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture"

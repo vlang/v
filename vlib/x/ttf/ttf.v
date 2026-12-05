@@ -745,6 +745,8 @@ fn (mut tf TTF_File) read_name_table() {
 	assert format == 0
 	count := tf.get_u16()
 	string_offset := tf.get_u16()
+	// Track only names allocated by this read, not caller-owned field values.
+	mut owned_names := [7]bool{}
 
 	for _ in 0 .. count {
 		platform_id := tf.get_u16()
@@ -760,7 +762,8 @@ fn (mut tf TTF_File) read_name_table() {
 		tf.pos = u32(table_offset) + u32(string_offset) + u32(offset)
 
 		mut name := ''
-		if platform_id == 0 || platform_id == 3 {
+		unicode_name := platform_id == 0 || platform_id == 3
+		if unicode_name {
 			name = tf.get_unicode_string(length)
 		} else {
 			name = tf.get_string(length)
@@ -769,13 +772,37 @@ fn (mut tf TTF_File) read_name_table() {
 		tf.pos = old_pos
 
 		match name_id {
-			1 { tf.font_family = name }
-			2 { tf.font_sub_family = name }
-			4 { tf.full_name = name }
-			6 { tf.postscript_name = name }
+			1 {
+				if owned_names[1] {
+					unsafe { tf.font_family.free() }
+				}
+				tf.font_family = name
+				owned_names[1] = unicode_name
+			}
+			2 {
+				if owned_names[2] {
+					unsafe { tf.font_sub_family.free() }
+				}
+				tf.font_sub_family = name
+				owned_names[2] = unicode_name
+			}
+			4 {
+				if owned_names[4] {
+					unsafe { tf.full_name.free() }
+				}
+				tf.full_name = name
+				owned_names[4] = unicode_name
+			}
+			6 {
+				if owned_names[6] {
+					unsafe { tf.postscript_name.free() }
+				}
+				tf.postscript_name = name
+				owned_names[6] = unicode_name
+			}
 			else {
 				// Unicode names are decoded into owned strings; other names borrow tf.buf.
-				if platform_id == 0 || platform_id == 3 {
+				if unicode_name {
 					unsafe { name.free() }
 				}
 			}
