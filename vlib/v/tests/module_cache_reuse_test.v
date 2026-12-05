@@ -367,7 +367,8 @@ fn test_cached_reflection_preserves_caller_environment() {
 		return
 	}
 	root := new_project('module_cache_reflection_environment')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
+	mut saved := pin_module_cache(os.join_path(root, 'cache'))
+	saved << save_env('VMODULES')
 	defer {
 		for env in saved {
 			env.restore()
@@ -375,13 +376,22 @@ fn test_cached_reflection_preserves_caller_environment() {
 		os.rmdir_all(root) or {}
 	}
 	os.unsetenv('V3_CACHE_TRACE')
+	modules := os.join_path(root, 'modules')
+	listed := os.join_path(modules, 'listed')
+	os.mkdir_all(listed)!
+	os.cp(os.join_path(@VEXEROOT, 'vlib/v/tests/testdata/cached_reflection/listed.vv'),
+		os.join_path(listed, 'listed.v'))!
+	os.setenv('VMODULES', modules, true)
 	main_file := os.join_path(root, 'main.v')
 	trace_file := os.join_path(root, 'reflection.trace')
-	os.write_file(main_file, 'import os
+	program := 'import listed
+import os
 import v.reflection
 fn main() {
 	f := reflection.get_funcs().filter(it.name == "all_after_last")[0]
 	assert reflection.get_string_by_idx(f.file_idx).ends_with("string.v")
+	assert listed.marker() == 1
+	assert reflection.get_funcs().filter(it.name == "only_listed" && it.mod_name == "listed").len == 1
 	assert os.args[1..] == ["program-argument"]
 	println("compile:" + $env("V3_CACHE_FORCE_SOURCE"))
 	if value := os.getenv_opt("V3_CACHE_FORCE_SOURCE") {
@@ -390,14 +400,20 @@ fn main() {
 		println("runtime:unset")
 	}
 }
-')!
+'
 	for i, flags in [([]string{}), ['-cc', 'cc']] {
+		os.write_file(main_file, program)!
 		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
 		for ci, caller in [SavedEnv{ name: 'V3_CACHE_FORCE_SOURCE' },
 			SavedEnv{ name: 'V3_CACHE_FORCE_SOURCE', present: true },
 			SavedEnv{ name: 'V3_CACHE_FORCE_SOURCE', present: true, value: 'caller-value' },
 			SavedEnv{ name: 'V3_CACHE_FORCE_SOURCE', present: true, value: '1' }] {
 			caller.restore()
+			// Exercise function listing after two edits with a warm module cache.
+			edited := ci in [1, 2]
+			if edited {
+				os.write_file(main_file, program + '\npub fn added_${ci}() {}\n')!
+			}
 			expected := 'compile:${caller.value}\nruntime:' + if caller.present {
 				'set:${caller.value}'
 			} else {
@@ -410,8 +426,8 @@ fn main() {
 				assert uncached.exit_code == 0, uncached.output
 				assert uncached.output.trim_space() == expected, uncached.output
 			}
-			// Trace the cold and warm reflection retry while checking stdout separately.
-			mut cached_args := if ci == 0 {
+			trace_enabled := ci == 0 || edited
+			mut cached_args := if trace_enabled {
 				['/bin/sh', '-c', 'V3_CACHE_TRACE=1 exec "$@" 2>"$0"', trace_file, @VEXE]
 			} else {
 				[@VEXE]
@@ -423,17 +439,22 @@ fn main() {
 			// the environment changed.
 			for _ in 0 .. (if ci == 0 { 2 } else { 1 }) {
 				cached := os.exec(cached_args)
-				trace := if ci == 0 { os.read_file(trace_file)! } else { '' }
+				trace := if trace_enabled { os.read_file(trace_file)! } else { '' }
 				assert cached.exit_code == 0, '${cached.output}\n${trace}'
 				// Native object cache tracing also writes diagnostics to stdout.
-				output := if ci == 0 {
+				output := if trace_enabled {
 					cached.output.split_into_lines().filter(!it.starts_with('  C object cache ')).join('\n')
 				} else {
 					cached.output
 				}
 				assert output.trim_space() == expected, cached.output
-				if ci == 0 {
+				if trace_enabled {
 					assert trace.contains('runtime reflection needs the original source-file metadata'), trace
+				}
+				if edited {
+					if _, left_out := trace.split_once('V3 cached declarations: left out ') {
+						assert left_out.all_before(' functions').int() <= 0, trace
+					}
 				}
 			}
 		}

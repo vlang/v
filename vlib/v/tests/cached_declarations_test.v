@@ -535,7 +535,8 @@ static inline int review_value(void) { return 2; }
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
-	$if windows {
+	// module_cache_reuse_test.v checks function listing on Linux and macOS.
+	$if windows || linux || macos {
 		return
 	}
 	// A project in a directory named `reflection` does not compile with `v.reflection`.
@@ -550,16 +551,8 @@ fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
 		modules := os.join_path(root, 'modules${flags.join('')}')
 		os.setenv('VMODULES', modules, true)
 		os.mkdir_all(os.join_path(modules, 'listed'))!
-		os.write_file(os.join_path(modules, 'listed', 'listed.v'), 'module listed
-
-pub fn marker() int {
-	return 1
-}
-
-pub fn only_listed() int {
-	return 2
-}
-')!
+		os.cp(os.join_path(@VEXEROOT, 'vlib/v/tests/testdata/cached_reflection/listed.vv'),
+			os.join_path(modules, 'listed', 'listed.v'))!
 		source := 'import listed
 import v.reflection
 
