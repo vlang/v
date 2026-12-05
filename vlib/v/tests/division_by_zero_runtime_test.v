@@ -3,6 +3,17 @@ import v.cmdexec
 
 const runtime_panic_program = r'import os
 
+fn inner(x int) int {
+	if x > 2 {
+		panic("boom ${x}")
+	}
+	return x
+}
+
+fn middle(x int) int {
+	return inner(x + 1)
+}
+
 fn divide(a int, b int) int {
 	return a / b
 }
@@ -11,9 +22,13 @@ fn modulo(a int, b int) int {
 	return a % b
 }
 
-fn inner() {
+fn backtrace_then_panic() {
 	_ = print_backtrace_skipping_top_frames(0)
 	panic("after backtrace")
+}
+
+fn show() {
+	print_backtrace()
 }
 
 fn clear_for_scalar_store(mut values []i64) i64 {
@@ -40,11 +55,16 @@ fn check_scalar_array(mode string) {
 }
 
 fn main() {
+	if os.args.len == 1 {
+		println(middle(2))
+		return
+	}
 	mode := os.args[1]
 	match mode {
 		"divide" { println(divide(1, 0)) }
 		"modulo" { println(modulo(3, 0)) }
-		"backtrace" { inner() }
+		"backtrace" { backtrace_then_panic() }
+		"show_backtrace" { show() }
 		"addr2line" {
 			eprintln("backtrace_addr2line_probe")
 			print_backtrace()
@@ -95,7 +115,28 @@ fn test_runtime_panics_and_backtraces() ! {
 			check_backtrace_from_path(bin_dir, run_dir)!
 		} else {
 			check_scalar_array_panics(exe_path, environment)
+			check_panic_position_without_debug_info(exe_path, source_path, environment)
 		}
+	}
+}
+
+fn check_panic_position_without_debug_info(exe_path string, source_path string, environment map[string]string) {
+	result := cmdexec.run_in_merged_with_env(exe_path, [], '', environment)
+	assert result.exit_code == 1, result.output
+	lines := result.output.replace('\r', '').split_into_lines()
+	assert lines[0] == 'V panic: boom 3', result.output
+	assert lines[1] == '     at: ${source_path.replace('\\', '/')}:5 in main.inner()', result.output
+	$if macos {
+		// libSystem's backtrace() works for every C compiler, TinyCC included.
+		frames := lines.filter(it.ends_with('()') && !it.contains(' '))
+		assert frames == ['inner()', 'middle()', 'main()'], result.output
+		assert result.output.contains('(build with `-g` to see the .v line of every frame)'), result.output
+
+		caller := cmdexec.run_in_merged_with_env(exe_path, ['show_backtrace'], '', environment)
+		assert caller.exit_code == 0, caller.output
+		caller_frames := caller.output.split_into_lines().filter(it.ends_with('()')
+			&& !it.contains(' '))
+		assert caller_frames == ['show()', 'main()'], caller.output
 	}
 }
 

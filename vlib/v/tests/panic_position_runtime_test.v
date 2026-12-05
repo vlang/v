@@ -32,21 +32,6 @@ fn testsuite_end() {
 	os.rmdir_all(vtmp_folder) or {}
 }
 
-// test_panic_shows_its_v_line_without_debug_info checks that a panic names the .v
-// line of the `panic()` call, and the functions on the stack, without `-g`.
-fn test_panic_shows_its_v_line_without_debug_info() {
-	source_path, output := compile_and_run_panic_program('nodebug', [])
-	lines := output.replace('\r', '').split_into_lines()
-	assert lines[0] == 'V panic: boom 3', output
-	assert lines[1] == '     at: ${source_path.replace('\\', '/')}:3 in main.inner()', output
-	$if macos {
-		// libSystem's backtrace() works for every C compiler, TinyCC included.
-		frames := lines.filter(it.ends_with('()') && !it.contains(' '))
-		assert frames == ['inner()', 'middle()', 'main()'], output
-		assert output.contains('(build with `-g` to see the .v line of every frame)'), output
-	}
-}
-
 // test_debug_panic_shows_the_v_line_of_every_frame checks the Go-like stack trace of a
 // `-g` build: every V frame is followed by its .v file:line.
 fn test_debug_panic_shows_the_v_line_of_every_frame() {
@@ -61,25 +46,6 @@ fn test_debug_panic_shows_the_v_line_of_every_frame() {
 	assert output.contains('     file: ${source_path}:3'), output
 	real_source := os.real_path(source_path)
 	assert output.contains('inner()\n\t${real_source}:3\nmiddle()\n\t${real_source}:9\nmain()\n\t${real_source}:13'), output
-}
-
-// test_print_backtrace_keeps_its_caller checks that `print_backtrace()` starts at the
-// function that called it.
-fn test_print_backtrace_keeps_its_caller() {
-	$if !macos {
-		return
-	}
-	source_path := os.join_path(vtmp_folder, 'print_backtrace.v')
-	exe_path := os.join_path(vtmp_folder, 'print_backtrace${exe_suffix()}')
-	os.write_file(source_path, 'fn show() {\n\tprint_backtrace()\n}\n\nfn main() {\n\tshow()\n}\n') or {
-		panic(err)
-	}
-	compilation := cmdexec.run_in_merged_with_env(vexe, ['-o', exe_path, source_path], '', panic_probe_env)
-	assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
-	result := cmdexec.run_in_merged_with_env(exe_path, [], '', panic_probe_env)
-	assert result.exit_code == 0, result.output
-	frames := result.output.split_into_lines().filter(it.ends_with('()') && !it.contains(' '))
-	assert frames == ['show()', 'main()'], result.output
 }
 
 // The panics are on lines 11, 19 and 27.
