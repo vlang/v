@@ -40,44 +40,12 @@ fn main() {
 	}
 }
 
-fn test_fastc_call_result_fields_lower_array_literal_arguments() {
+fn test_fastc_generated_call_result_fields_lower_array_literal_arguments() {
 	mut prefs := pref.new_preferences()
 	prefs.building_v = true
-	source := 'module main
-struct Result {
-	output string
-	status int
-}
-fn run(values []string) Result {
-	return Result{output: values[0], status: values.len}
-}
-fn main() {
-	flag := "value"
-	version := run([flag]).output
-	println(version)
-	singleton := run(["literal"]).status == 1
-	println(singleton)
-	mut usable := false
-	usable = run(["one", "two"]).status == 2
-	println(usable)
-}
-'
+	source := $embed_file('testdata/array_call_result.vv').to_string()
 	c_source := generate(source, 'call_result_member.v', prefs) or { panic(err) }
 	assert !c_source.contains('run([flag])'), c_source
-	root := os.join_path(os.vtmp_dir(), 'fastc_call_result_member_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source_file := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'program')
-	os.write_file(source_file, source) or { panic(err) }
-	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
-		'-nocache', '-o', program, root], '', call_result_member_compiler_env)
-	assert compiled.exit_code == 0, compiled.output
-	executed := cmdexec.run(program, [])
-	assert executed.exit_code == 0, executed.output
-	assert executed.output == 'value\ntrue\ntrue\n'
 }
 
 fn test_fastc_pointer_type_sizeof_and_empty_array_use_c_type_syntax() {

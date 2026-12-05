@@ -53,6 +53,8 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 			os.mkdir_all(os.join_path(root, 'util'))!
 			os.write_file(os.join_path(root, 'util', 'util.v'), $embed_file('testdata/nil_context_util.vv').to_string())!
 			checks << ['interleaved', 'selected']
+			write_fastc_process_comparisons(root, backend)!
+			checks << ['nil_context_modules', 'remaining_modules']
 			os.write_file(os.join_path(root, 'pointer_value.v'), backend_value_lifetime_pointer_value)!
 			os.write_file(os.join_path(root, 'generic_inference.v'), backend_value_lifetime_generic_inference)!
 			os.write_file(os.join_path(root, 'review_regressions.c.v'), backend_value_lifetime_review_regressions)!
@@ -76,6 +78,8 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 		}
 		.no_prealloc {
 			{
+				'array_call_result':   $embed_file('testdata/array_call_result.vv').to_string().replace_once('fn main()', 'fn check_array_call_result()')
+				'nested_collection':   $embed_file('testdata/nested_collection_expression.vv').to_string().replace_once('fn main()', 'fn check_nested_collection()')
 				'array_literal_names': backend_runtime_array_literal_names
 				'pointer_sizeof':      backend_runtime_pointer_sizeof
 				'embed_method':        backend_runtime_embed_method
@@ -84,9 +88,16 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 			}
 		}
 	}
-	$if macos || linux {
-		if mode == .cached && backend == 'fastc' {
-			checks << write_fastc_cached_runtime_probes(root)!
+	if backend == 'fastc' {
+		if mode == .cached {
+			checks << write_fastc_integer_context_probes(root)!
+		}
+		$if macos || linux {
+			if mode == .cached {
+				checks << write_fastc_cached_runtime_probes(root)!
+			} else if mode == .default_gc {
+				checks << write_fastc_dependency_probes(root)!
+			}
 		}
 	}
 	mut dispatch := 'module main
@@ -109,12 +120,8 @@ fn main() {
 
 fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild) !string {
 	profile_root := os.join_path(backend_value_lifetime_root, mode.str())
-	// Keep the backend-specific import and cached fixtures in their own directories.
-	root := if mode in [.no_gc, .cached] {
-		os.join_path(profile_root, backend)
-	} else {
-		profile_root
-	}
+	// Keep backend-specific sources separate.
+	root := os.join_path(profile_root, backend)
 	suffix := $if windows { '.exe' } $else { '' }
 	program := os.join_path(root, 'program_${backend}${suffix}')
 	if os.is_executable(program) {
@@ -1599,4 +1606,498 @@ fn test_fastc_range_membership_lowers_inside_nested_boolean_expressions() {
 fn test_fastc_nested_index_mutations_preserve_storage_and_evaluate_indices_once() {
 	run := run_backend_value_lifetime_case('fastc', 'index_mutation', .no_prealloc)!
 	assert run.output == 'indexed mutation\n'
+}
+
+struct FastcNilCase {
+	name   string
+	source string
+	c_file bool
+}
+
+fn fastc_nil_runtime_cases() []FastcNilCase {
+	return [
+		FastcNilCase{'alias_field', r'module main
+type Handle = voidptr
+struct Holder { mut: h Handle }
+fn main() { mut s := Holder{}; s.h = nil; assert isnil(s.h); println("ok") }
+', false},
+		FastcNilCase{'array', r'module main
+fn main() { values := [voidptr(0), nil]; assert values.len == 2; assert isnil(values[1]); println("ok") }
+', false},
+		FastcNilCase{'c_typed', r'module main
+struct Node { value int }
+fn take(n &Node) bool { return isnil(n) }
+fn main() { assert take(nil); println("ok") }
+', true},
+		FastcNilCase{'comparison', r'module main
+fn main() { p := voidptr(0); assert p == nil; assert !(p != nil); println("ok") }
+', false},
+		FastcNilCase{'comparison_chain', r'module main
+fn main() { p := voidptr(0); ready := true; assert p == nil && ready; assert p != nil || ready; println("ok") }
+', false},
+		FastcNilCase{'array_return', r'module main
+fn pointers() []voidptr { return [voidptr(0), nil] }
+fn main() { values := pointers(); assert values.len == 2; assert isnil(values[1]); println("ok") }
+', false},
+		FastcNilCase{'array_field', r'module main
+struct Holder { values []voidptr }
+fn main() { h := Holder{values: [voidptr(0), nil]}; assert isnil(h.values[1]); println("ok") }
+', false},
+		FastcNilCase{'static_method', r'module main
+struct Tool {}
+fn Tool.accept(p voidptr) bool { return isnil(p) }
+fn main() { assert Tool.accept(nil); println("ok") }
+', false},
+		FastcNilCase{'left_comparison', r'module main
+fn main() { p := voidptr(0); ready := true; assert nil == p; assert nil != voidptr(1); assert nil == p && ready; println("ok") }
+', false},
+		FastcNilCase{'left_struct_comparison', r'module main
+struct Holder { p voidptr }
+fn main() {
+ assert nil == Holder{}.p
+ assert nil == Holder{p: voidptr(0)}.p
+ if nil == Holder{}.p { println("ok") } else { panic("unexpected pointer") }
+}
+', false},
+		FastcNilCase{'left_nested_struct_comparison', r'module main
+struct Holder { p voidptr }
+struct Wrapper { item Holder }
+struct Counter { mut: calls int }
+fn touched(mut counter Counter) bool { counter.calls++; return true }
+fn main() {
+ ready := true
+ assert nil == Wrapper{item: Holder{p: voidptr(0)}}.item.p && ready
+ mut counter := Counter{}
+ assert (nil != Wrapper{item: Holder{p: voidptr(0)}}.item.p && touched(mut counter)) || ready
+ assert counter.calls == 0
+ println("ok")
+}
+', false},
+		FastcNilCase{'left_alias_struct_comparison', r'module main
+type Handle = voidptr
+struct Holder { p Handle }
+fn main() { ready := true; assert nil == Holder{p: Handle(0)}.p && ready; println("ok") }
+', false},
+		FastcNilCase{'c_call', r'module main
+#include <stdlib.h>
+fn C.free(p voidptr)
+fn main() { C.free(nil); println("ok") }
+', true},
+		FastcNilCase{'option_return', r'module main
+fn empty() ?voidptr { return nil }
+fn main() { p := empty() or { panic("unexpected none") }; assert isnil(p); println("ok") }
+', false},
+		FastcNilCase{'result_return', r'module main
+fn empty() !voidptr { return nil }
+fn main() { p := empty() or { panic(err) }; assert isnil(p); println("ok") }
+', false},
+		FastcNilCase{'multi_return', r'module main
+fn pair() (voidptr, bool) { return nil, true }
+fn main() { p, ok := pair(); assert isnil(p); assert ok; println("ok") }
+', false},
+		FastcNilCase{'default', r'module main
+struct Holder { p voidptr = nil }
+fn main() { holder := Holder{}; assert isnil(holder.p); println("ok") }
+', false},
+		FastcNilCase{'generic_collision', r'module main
+import other
+fn consume(p voidptr) bool { return isnil(p) }
+fn main() { assert other.marker == 1; assert consume(nil); println("ok") }
+', false},
+		FastcNilCase{'local', r'module main
+fn main() { mut vp := voidptr(0); vp = nil; assert isnil(vp); println("ok") }
+', false},
+		FastcNilCase{'method', r'module main
+struct Item {}
+fn (s Item) is_null(p voidptr) bool { return isnil(p) }
+fn main() { assert Item{}.is_null(nil); println("ok") }
+', false},
+		FastcNilCase{'parenthesized', r'module main
+fn is_null(p voidptr) bool { return isnil(p) }
+fn main() { assert is_null((nil)); println("ok") }
+', false},
+		FastcNilCase{'return', r'module main
+fn empty_pointer() voidptr { return nil }
+fn main() { assert isnil(empty_pointer()); println("ok") }
+', false},
+		FastcNilCase{'variadic', r'module main
+fn count(values ...voidptr) int { return values.len }
+fn main() { assert count(nil, nil) == 2; println("ok") }
+', false},
+	]
+}
+
+struct FastcRemainingCase {
+	name      string
+	source    string
+	expected  string
+	bootstrap bool
+}
+
+fn fastc_remaining_runtime_cases() []FastcRemainingCase {
+	return [
+		FastcRemainingCase{'voidptr_variant', r'module main
+type Val = int | voidptr
+fn main() {
+ x := 5
+ p := voidptr(&x)
+ z := unsafe { nil }
+ for v in [Val(1), Val(p), Val(z)] {
+  if v is voidptr {
+   println(if v == p { "p" } else if isnil(v) { "nil" } else { "other" })
+  } else { println("int") }
+ }
+}
+', 'int\np\nnil', false},
+		FastcRemainingCase{'fixed_pointer_literal', r'module main
+struct Named { mut: name string }
+fn main() {
+ mut x := &Named{"a"}
+ y := &Named{"b"}
+ arr := [x, y]!
+ x.name = "changed"
+ println(arr[0].name)
+ assert arr[0] == x
+ assert arr[1] == y
+}
+', 'changed', false},
+		FastcRemainingCase{'bootstrap_defaults', r'module main
+struct Cfg {
+ n int = 7
+ s int = 3
+}
+fn main() {
+ c := Cfg{}
+ println(c.n + c.s)
+}
+', '10', true},
+		FastcRemainingCase{'empty_fixed_pointer_array', r'module main
+struct Named { name string }
+fn main() {
+ mut a := [4]&Named{}
+ assert a.len == 4
+ for p in a { assert isnil(p) }
+ a[0] = &Named{"first"}
+ println(a[0].name)
+}
+', 'first', false},
+		FastcRemainingCase{'function_literal_array', r'module main
+fn main() {
+ fs := [fn (x int) int { return x + 1 }, fn (x int) int { return x * 2 }]
+ assert fs[0](41) == 42
+ assert fs[1](21) == 42
+ strings := [fn (x string) string { return x + "!" }]
+ assert strings[0]("ok") == "ok!"
+ println("functions work")
+}
+', 'functions work', false},
+		FastcRemainingCase{'fixed_function_array', r'module main
+fn main() {
+ fs := [fn (x int) int { return x + 1 }]!
+ assert fs[0](41) == 42
+ println("fixed functions work")
+}
+', 'fixed functions work', false},
+		FastcRemainingCase{'function_alias_signature', r'module main
+type MyInt = int
+fn main() {
+ fs := [fn (x MyInt) MyInt { return x + 1 }]
+ assert fs[0](MyInt(41)) == MyInt(42)
+ println("alias works")
+}
+', 'alias works', false},
+		FastcRemainingCase{'function_array_signature', r'module main
+fn main() {
+ fs := [fn (x []int) []int { return x }]
+ assert fs[0]([1, 2]) == [1, 2]
+ println("array works")
+}
+', 'array works', false},
+		FastcRemainingCase{'function_fixed_array_signature', r'module main
+fn main() {
+ fs := [fn (x [2]int) [2]int { return x }]
+ result := fs[0]([1, 2]!)
+ assert result[0] == 1
+ assert result[1] == 2
+ println("fixed array works")
+}
+', 'fixed array works', false},
+		FastcRemainingCase{'fixed_array_membership', r'module main
+fn main() {
+ assert [3, 4]! in [[1, 2]!, [3, 4]!]
+ assert [5, 6]! !in [[1, 2]!, [3, 4]!]
+ rows := [[1, 2]!, [3, 4]!]
+ value := [3, 4]!
+ assert value in rows
+ println("membership works")
+}
+', 'membership works', false},
+	]
+}
+
+fn write_fastc_process_comparisons(root string, backend string) ! {
+	mut nil_modules := []string{}
+	for case in fastc_nil_runtime_cases() {
+		if case.name == 'generic_collision' || (case.c_file && backend == 'fastc') {
+			continue
+		}
+		name := 'nil_case_${case.name}'
+		suffix := if case.c_file { '.c.v' } else { '.v' }
+		write_fastc_process_comparison_module(root, name, suffix, case.source)!
+		nil_modules << name
+	}
+	write_fastc_process_comparison_entry(root, 'nil_context_modules', nil_modules)!
+
+	mut remaining_modules := []string{}
+	for case in fastc_remaining_runtime_cases() {
+		if backend == 'fastc' && case.bootstrap {
+			continue
+		}
+		name := 'remaining_case_${case.name}'
+		write_fastc_process_comparison_module(root, name, '.v', case.source)!
+		remaining_modules << name
+	}
+	write_fastc_process_comparison_entry(root, 'remaining_modules', remaining_modules)!
+}
+
+fn write_fastc_process_comparison_module(root string, name string, suffix string, source string) ! {
+	assert source.starts_with('module main\n') && source.contains('\nfn main() {'), name
+	folder := os.join_path(root, name)
+	os.mkdir_all(folder)!
+	body := source.replace_once('\nfn main() {', '\npub fn exercise() {').all_after('module main\n')
+	module_source := 'module ${name}\n' + body
+	os.write_file(os.join_path(folder, name + suffix), module_source)!
+}
+
+fn write_fastc_process_comparison_entry(root string, name string, modules []string) ! {
+	imports := modules.map('import ${it}').join('\n')
+	calls := modules.map('\t${it}.exercise()').join('\n')
+	os.write_file(os.join_path(root, '${name}.v'), 'module main\n${imports}\n\nfn check_${name}() {\n${calls}\n}\n')!
+}
+
+fn run_fastc_standalone_process_probe(backend string, root string, source string) !string {
+	program := os.join_path(root, 'program_${backend}')
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-gc', 'none', '-o',
+		program, source], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert build.exit_code == 0, '${backend}: ${build.output}'
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, '${backend}: ${run.output}'
+	return run.output
+}
+
+fn test_fastc_nil_uses_concrete_expected_types() ! {
+	$if macos || linux {
+		root := os.join_path(os.vtmp_dir(), 'fastc_nil_standalone_${os.getpid()}')
+		fastc_c_root := os.join_path(root, 'fastc_c')
+		os.mkdir_all(fastc_c_root)!
+		defer { os.rmdir_all(root) or {} }
+		mut fastc_c_calls := []string{}
+		cases := fastc_nil_runtime_cases()
+		for case in cases {
+			if case.name == 'generic_collision' {
+				collision_root := os.join_path(root, 'collision')
+				os.mkdir_all(os.join_path(collision_root, 'other'))!
+				os.write_file(os.join_path(collision_root, 'main.v'), case.source)!
+				os.write_file(os.join_path(collision_root, 'v.mod'), "Module { name: 'nil_collision' }")!
+				os.write_file(os.join_path(collision_root, 'other', 'other.v'), 'module other\npub const marker = 1\npub fn consume[T](value T) T { return value }\n')!
+				for backend in ['c', 'fastc'] {
+					output := run_fastc_standalone_process_probe(backend, collision_root, collision_root)!
+					assert output.split_into_lines() == ['ok'], output
+				}
+			}
+			if case.c_file {
+				entry := 'exercise_${case.name}'
+				os.write_file(os.join_path(fastc_c_root, '${case.name}.c.v'),
+					case.source.replace_once('\nfn main() {', '\nfn ${entry}() {'))!
+				fastc_c_calls << '\t${entry}()'
+			}
+		}
+		os.write_file(os.join_path(fastc_c_root, 'main.c.v'),
+			'module main\n\nfn main() {\n${fastc_c_calls.join('\n')}\n}\n')!
+		output := run_fastc_standalone_process_probe('fastc', fastc_c_root, fastc_c_root)!
+		assert output.split_into_lines() == []string{len: fastc_c_calls.len, init: 'ok'}, output
+		for backend in ['c', 'fastc'] {
+			selected := cases.filter(it.name != 'generic_collision' && (backend == 'c' || !it.c_file))
+			run := run_backend_value_lifetime_case(backend, 'nil_context_modules', .no_gc)!
+			assert run.output.split_into_lines() == []string{len: selected.len, init: 'ok'}, run.output
+		}
+	}
+}
+
+fn test_fastc_remaining_pointer_array_and_default_regressions() ! {
+	$if macos || linux {
+		cases := fastc_remaining_runtime_cases()
+		for case in cases.filter(it.bootstrap) {
+			root := os.join_path(os.vtmp_dir(), 'fastc_remaining_${case.name}_${os.getpid()}')
+			os.mkdir_all(root)!
+			defer { os.rmdir_all(root) or {} }
+			source := os.join_path(root, 'main.v')
+			os.write_file(source, case.source)!
+			output := run_fastc_standalone_process_probe('fastc', root, source)!
+			assert output.trim_space() == case.expected, output
+		}
+		for backend in ['c', 'fastc'] {
+			selected := cases.filter(backend == 'c' || !it.bootstrap)
+			run := run_backend_value_lifetime_case(backend, 'remaining_modules', .no_gc)!
+			assert run.output.trim_space() == selected.map(it.expected).join('\n'), run.output
+		}
+	}
+}
+
+fn test_fastc_call_result_fields_lower_array_literal_arguments() {
+	run := run_backend_value_lifetime_case('fastc', 'array_call_result', .no_prealloc)!
+	assert run.output == 'value\ntrue\ntrue\n'
+}
+
+fn test_fastc_nested_collection_casts_execute() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'nested_collection', .no_prealloc)!
+		assert run.output == 'nested collections\n'
+	}
+}
+
+const backend_value_composite_integer_callbacks = r'module main
+struct IntegerCallbackHolder[T] { mark int }
+const count = 3
+const usize = 3
+const isize = 3
+type Dynamic = fn(map []int) int
+type Fixed = fn(map [3]int) int
+type Symbolic = fn(map [count]int) int
+type UnsignedName = fn(map [usize]int) int
+type SignedName = fn(map [isize]int) int
+type NamedOption = fn(thread ?int) int
+fn dynamic(map []int) int { return map.len }
+fn optional(thread ?int) int { return 3 }
+fn use_dynamic(callback Dynamic) int {
+ values := [int(1), 2, 3]
+ return callback(values)
+}
+fn use_optional(callback NamedOption) int {
+ value := ?int(3)
+ return callback(value)
+}
+fn canonical[T](value T) bool {
+ $if T is fn([]usize) int || T is fn([2]isize) int || T is fn(?[]usize) int || T is fn(&[]isize) int || T is fn(map[string][]usize) int || T is fn(chan []isize) int || T is fn(thread []usize) int || T is fn(fn([2]isize) int) int || T is fn(IntegerCallbackHolder[usize]) int || T is fn(IntegerCallbackHolder[fn([]isize) int]) int || T is []fn([]usize) int || T is ?fn([]isize) int {
+  return false
+ } $else {
+  $if T !is fn([]usize) int { return true } $else { return false }
+ }
+}
+fn canonical_match[T](value T) bool {
+ $match T {
+  fn([]usize) int, fn([2]isize) int { return false }
+  fn(fn([]usize) int) int { return false }
+  $else { return true }
+ }
+}
+fn check_composite_integer_callbacks() {
+ assert use_dynamic(dynamic) == 3
+ assert use_optional(optional) == 3
+ assert canonical(int(1))
+ assert canonical(uint(1))
+ assert canonical_match(int(1))
+ assert canonical_match(uint(1))
+}
+'
+
+fn test_composite_removed_integer_callback_patterns_never_match() {
+	run_backend_value_lifetime_case('fastc', 'composite_integer_callbacks', .cached)!
+}
+
+const backend_value_integer_argument_contexts = 'module main
+import helper as usize
+type Combined = usize.Value | string
+struct QualifiedArgumentHolder[T] { mark int }
+struct Values {
+ qualified QualifiedArgumentHolder[usize.Value]
+ callback QualifiedArgumentHolder[fn(usize int) int]
+ named QualifiedArgumentHolder[fn(isize int) int]
+}
+fn matches_import[T](value T) bool {
+ $if T is usize.Value { return true } $else { return false }
+}
+fn rejects_legacy[T](value T) bool {
+ $if T is usize { return false } $else { return true }
+}
+fn identity[T](value T) T { return value }
+fn check_integer_argument_contexts() {
+ values := Values{}
+ assert values.qualified.mark == 0
+ assert values.callback.mark == 0
+ assert values.named.mark == 0
+ assert identity[usize.Value](usize.Value{n: 3}).n == 3
+ assert matches_import[usize.Value](usize.Value{n: 3})
+ assert rejects_legacy[usize.Value](usize.Value{n: 3})
+ combined := Combined(usize.Value{n: 3})
+ assert combined is usize.Value
+}
+'
+
+fn test_removed_integer_names_in_generic_argument_value_contexts() {
+	run_backend_value_lifetime_case('fastc', 'integer_argument_contexts', .cached)!
+}
+
+fn write_fastc_integer_context_probes(root string) ![]string {
+	os.write_file(os.join_path(root, 'composite_integer_callbacks.v'), backend_value_composite_integer_callbacks)!
+	os.mkdir_all(os.join_path(root, 'helper'))!
+	os.write_file(os.join_path(root, 'helper', 'helper.v'), 'module helper\npub struct Value { pub: n int }\n')!
+	os.write_file(os.join_path(root, 'integer_argument_contexts.v'), backend_value_integer_argument_contexts)!
+	return ['composite_integer_callbacks', 'integer_argument_contexts']
+}
+
+const backend_value_constant_dependency = 'module main
+import consumer
+fn check_constant_dependency() {
+	println(consumer.copied)
+	println(consumer.text)
+}
+'
+
+fn test_fastc_interpolated_constant_keeps_imported_dependencies() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'constant_dependency', .default_gc)!
+		assert run.output.trim_space() == 'ready\nready:suffix', run.output
+	}
+}
+
+const backend_value_producer = "module producer\npub const base = initial()\nfn initial() string { return 'ready' }\n"
+
+const backend_value_consumer = r'module consumer
+import producer
+pub const text = "${producer.base}:suffix"
+pub const copied = producer.base'
+
+const backend_value_native_input = 'module main
+fn check_native_input() { println(answer()) }
+'
+
+fn test_fastc_declares_functions_from_matching_native_inputs() {
+	$if macos || linux {
+		run := run_backend_value_lifetime_case('fastc', 'native_input', .default_gc)!
+		assert run.output.trim_space() == '42', run.output
+	}
+}
+
+const backend_value_native_helper = 'int fastc_native_answer(void) { return 42; }\n'
+
+const backend_value_native_bridge = 'module main
+#flag @DIR/helper.c
+fn C.fastc_native_answer() int
+fn answer() int { return C.fastc_native_answer() }
+'
+
+fn write_fastc_dependency_probes(root string) ![]string {
+	os.mkdir_all(os.join_path(root, 'producer'))!
+	os.mkdir_all(os.join_path(root, 'consumer'))!
+	os.write_file(os.join_path(root, 'producer', 'value.v'), backend_value_producer)!
+	os.write_file(os.join_path(root, 'consumer', 'value.v'), backend_value_consumer)!
+	os.write_file(os.join_path(root, 'constant_dependency.v'), backend_value_constant_dependency)!
+	os.write_file(os.join_path(root, 'helper.c'), backend_value_native_helper)!
+	os.write_file(os.join_path(root, 'helper_nix.c.v'), backend_value_native_bridge)!
+	os.write_file(os.join_path(root, 'native_input.v'), backend_value_native_input)!
+	return ['constant_dependency', 'native_input']
 }
