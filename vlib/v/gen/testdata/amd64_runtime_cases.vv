@@ -1,0 +1,106 @@
+fn check_arguments() {
+	if g_main_argc != 1 { C.exit(2) }
+	if g_main_argv == unsafe { nil } { C.exit(3) }
+	args := arguments()
+	if args.len != 1 { C.exit(4) }
+	if args[0].len == 0 { C.exit(5) }
+}
+
+fn map_map_eq(a map[string]int, b map[string]int) bool { return false }
+fn check_map_equality() {
+	left := map[string]int{"first": 11, "second": 22}
+	right := map[string]int{"second": 22, "first": 11}
+	if !map_map_eq(left, right) { C.exit(1) }
+	if map_map_eq(left, map[string]int{"first": 11, "second": 23}) { C.exit(2) }
+	if map_map_eq(left, map[string]int{"first": 11, "other": 22}) { C.exit(3) }
+	if map_map_eq(left, map[string]int{"first": 11}) { C.exit(4) }
+	empty := map[string]int{}
+	if !map_map_eq(empty, map[string]int{}) { C.exit(5) }
+	if map_map_eq(empty, left) { C.exit(6) }
+	mut deleted := map[string]int{"first": 11, "second": 22}
+	deleted.delete("first")
+	remaining := map[string]int{"second": 22}
+	if !map_map_eq(deleted, remaining) { C.exit(7) }
+	if !map_map_eq(remaining, deleted) { C.exit(8) }
+	deleted.delete("second")
+	if !map_map_eq(deleted, empty) { C.exit(9) }
+}
+
+fn C.__getpid() int
+fn C.getpid() int
+fn check_external_double_underscore() {
+	if C.__getpid() <= 0 || C.__getpid() != C.getpid() { C.exit(1) }
+}
+
+pub struct C.utsname {
+	sysname &char
+	nodename &char
+	release &char
+	version &char
+	machine &char
+}
+fn C.uname(&C.utsname) int
+fn C.strlen(&char) uint
+fn C.strcmp(&char, &char) int
+struct UnameView { value &C.utsname }
+struct PointerField { value &char }
+fn copy_uname(value &C.utsname) C.utsname {
+	return unsafe { *value }
+}
+fn check_uname() {
+	if sizeof(C.utsname) != 390 { C.exit(1) }
+	mut value := C.utsname{}
+	if C.uname(&value) != 0 { C.exit(2) }
+	pointer := &value
+	if C.strcmp(value.sysname, c"Linux") != 0 { C.exit(3) }
+	if C.strlen(pointer.nodename) == 0 { C.exit(4) }
+	if C.strlen(pointer.release) == 0 { C.exit(5) }
+	if C.strlen(pointer.version) == 0 { C.exit(6) }
+	if C.strcmp(pointer.machine, c"x86_64") != 0 { C.exit(7) }
+	view := UnameView{value: pointer}
+	if C.strcmp(view.value.release, value.release) != 0 { C.exit(8) }
+	if C.strcmp(copy_uname(pointer).machine, value.machine) != 0 { C.exit(9) }
+	control := PointerField{value: c"pointer value"}
+	if C.strcmp(control.value, c"pointer value") != 0 { C.exit(10) }
+}
+
+fn C.v_os_execute_capture_start(voidptr, &int, &int) int
+fn C.v_os_exec_capture_start(voidptr, &int, &int) int
+fn C.memcmp(voidptr, voidptr, uint) i32
+fn check_capture(pid int, fd int, expected string, code int) {
+    mut buffer := [128]u8{}
+    mut total := 0
+    for {
+        n := C.read(i32(fd), &buffer[total], uint(128 - total))
+        if n < 0 { C.exit(1) }
+        if n == 0 { break }
+        total += int(n)
+    }
+    C.close(i32(fd))
+    if total != expected.len || C.memcmp(&buffer[0], expected.str, uint(total)) != 0 {
+        C.exit(2)
+    }
+    mut status := i32(0)
+    if C.waitpid(i32(pid), &status, 0) != pid { C.exit(3) }
+    if ((status >> 8) & 255) != code { C.exit(4) }
+}
+fn check_process_capture() {
+    C.alarm(5)
+    mut pid := 0
+    mut fd := -1
+    command := "printf stdout; printf stderr >&2; exit 7"
+    if C.v_os_execute_capture_start(command.str, &pid, &fd) != 0 { C.exit(5) }
+    check_capture(pid, fd, "stdoutstderr", 7)
+    executable := "/usr/bin/printf"
+    format := "%s"
+    literal := "literal $(echo bad); with spaces"
+    argv := [executable.str, format.str, literal.str, &u8(unsafe { nil })]
+    if C.v_os_exec_capture_start(&argv[0], &pid, &fd) != 0 { C.exit(6) }
+    check_capture(pid, fd, literal, 0)
+    missing := "/codex-native-capture-no-such-executable"
+    missing_argv := [missing.str, &u8(unsafe { nil })]
+    if C.v_os_exec_capture_start(&missing_argv[0], &pid, &fd) != -1 { C.exit(7) }
+    null_argv := [&u8(unsafe { nil })]
+    if C.v_os_exec_capture_start(&null_argv[0], &pid, &fd) != -1 { C.exit(8) }
+    C.alarm(0)
+}
