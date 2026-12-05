@@ -73,12 +73,12 @@ fn test_joined_explicit_cpp_language_compiles_c_named_source() {
 	}
 	source := os.join_path(root, 'template.c')
 	os.write_file(source, 'template<typename T> T identity(T value) { return value; }\nint main() { return identity(0); }\n')!
-	for flags in [['-xc++', source], ['-x', 'c++', source]] {
-		mut args := ['-fsyntax-only']
-		args << c_source_language_flags(flags)
-		result := cmdexec.run(compiler, args)
-		assert result.exit_code == 0, result.output
-	}
+	joined := ['-xc++', source]
+	separated := ['-x', 'c++', source]
+	assert c_source_language_flags(joined) == joined
+	assert c_source_language_flags(separated) == separated
+	result := cmdexec.run(compiler, ['-fsyntax-only', ...joined])
+	assert result.exit_code == 0, result.output
 }
 
 fn test_flag_c_sources_keep_c_language_beside_cpp_sources() {
