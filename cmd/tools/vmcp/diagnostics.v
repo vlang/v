@@ -9,6 +9,7 @@
 module main
 
 import os
+import json2
 import v.astjson
 
 // Diagnostic is one compiler message with the position it points at.
@@ -24,6 +25,16 @@ pub mut:
 	kind string
 	// message is the text after the kind, with the source context stripped.
 	message string
+	// error_code is the stable agent diagnostic code, when available.
+	error_code string
+	// context_snippet is the offending source line, when available.
+	context_snippet string
+	// explanation is the rationale, when available.
+	explanation string
+	// suggested_fix is concrete guidance, when available.
+	suggested_fix string
+	// doc_url points at the SKILL.md anchor, when available.
+	doc_url string
 	// raw is the original line, for a diagnostic that could not be parsed.
 	raw string
 }
@@ -47,6 +58,26 @@ pub fn (d Diagnostic) to_json() string {
 	w.string(d.kind)
 	w.key('message')
 	w.string(d.message)
+	if d.error_code != '' {
+		w.key('error_code')
+		w.string(d.error_code)
+	}
+	if d.context_snippet != '' {
+		w.key('context_snippet')
+		w.string(d.context_snippet)
+	}
+	if d.explanation != '' {
+		w.key('explanation')
+		w.string(d.explanation)
+	}
+	if d.suggested_fix != '' {
+		w.key('suggested_fix')
+		w.string(d.suggested_fix)
+	}
+	if d.doc_url != '' {
+		w.key('doc_url')
+		w.string(d.doc_url)
+	}
 	if d.raw != '' {
 		w.key('raw')
 		w.string(d.raw)
@@ -90,9 +121,16 @@ fn page_diagnostics(items []Diagnostic, max int) ([]Diagnostic, int) {
 pub fn parse_diagnostics(output string) []Diagnostic {
 	mut out := []Diagnostic{}
 	for line in output.split_into_lines() {
+		trimmed := line.trim_space()
+		if trimmed.starts_with('{') {
+			if diagnostic := parse_json_diagnostic(trimmed) {
+				out << diagnostic
+				continue
+			}
+		}
 		if diagnostic := parse_diagnostic_line(line) {
 			out << diagnostic
-		} else if out.len > 0 && line.trim_space() != '' {
+		} else if out.len > 0 && trimmed != '' {
 			// Source context for the diagnostic above; keep it verbatim.
 			mut previous := out[out.len - 1]
 			previous.raw += '\n' + line
@@ -100,6 +138,55 @@ pub fn parse_diagnostics(output string) []Diagnostic {
 		}
 	}
 	return out
+}
+
+// parse_json_diagnostic reads one compiler diagnostic JSON object.
+//
+// A compiler diagnostic has an envelope: a supported `severity` and a
+// `message`. Requiring both keeps a program that prints `{"message":"ready"}`
+// as output instead of turning it into a fabricated error. A diagnostic with
+// no source position still has this envelope, so it is accepted too.
+fn parse_json_diagnostic(line string) ?Diagnostic {
+	obj := json2.decode[map[string]json2.Any](line) or { return none }
+	severity := json_field_string(obj, 'severity')
+	if severity !in diagnostic_kinds {
+		return none
+	}
+	message_value := obj['message'] or { return none }
+	path := json_field_string(obj, 'file', 'path')
+	line_no := json_int(obj, 'line')
+	column := json_int(obj, 'column', 'col')
+	return Diagnostic{
+		path:            path
+		line:            line_no
+		column:          column
+		kind:            severity
+		message:         message_value.str()
+		error_code:      json_field_string(obj, 'error_code')
+		context_snippet: json_field_string(obj, 'context_snippet')
+		explanation:     json_field_string(obj, 'explanation')
+		suggested_fix:   json_field_string(obj, 'suggested_fix')
+		doc_url:         json_field_string(obj, 'doc_url')
+		raw:             line
+	}
+}
+
+fn json_field_string(obj map[string]json2.Any, keys ...string) string {
+	for key in keys {
+		if val := obj[key] {
+			return val.str()
+		}
+	}
+	return ''
+}
+
+fn json_int(obj map[string]json2.Any, keys ...string) int {
+	for key in keys {
+		if val := obj[key] {
+			return val.int()
+		}
+	}
+	return 0
 }
 
 // parse_diagnostic_line reads one `<path>:<line>:<column>: <kind>: <message>`
@@ -204,6 +291,17 @@ pub:
 // started reports whether the compiler actually ran.
 pub fn (r CompilerRun) started() bool {
 	return r.launch_error == ''
+}
+
+// run_compiler_agent runs a compiler command whose output is read as diagnostics.
+//
+// Only the tools that parse diagnostics ask for the agent envelope. Passing the
+// flag to every invocation would hand it to programs that do not understand it,
+// for example a PATH-resolved utility used in place of the compiler.
+fn run_compiler_agent(ws &Workspace, args []string) CompilerRun {
+	mut all_args := ['-agent-errors']
+	all_args << args
+	return run_compiler(ws, all_args)
 }
 
 // run_compiler runs the workspace compiler with `args`.

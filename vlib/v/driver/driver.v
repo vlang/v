@@ -10255,6 +10255,7 @@ fn append_hosted_vlibc_files(prefs &pref.Preferences, builtin_dir string, builti
 pub fn run(args []string) {
 	apply_v3_default_diagnostic_color()
 	compiler_errors.set_json_output(false)
+	compiler_errors.set_agent_errors(false)
 	if args.len == 0 {
 		eprintln(cli_usage())
 		exit(1)
@@ -10864,6 +10865,10 @@ pub fn run(args []string) {
 		} else if args[i] == '-json-errors' {
 			// Prints each diagnostic as a line of JSON, for the tools that read them.
 			compiler_errors.set_json_output(true)
+			i++
+		} else if args[i] in ['-agent-errors', '-ai-diagnostics', '-agent-diagnostics'] {
+			// Prints each diagnostic as a self-contained agent diagnostic payload.
+			compiler_errors.set_agent_errors(true)
 			i++
 		} else if args[i] == '-apk' {
 			// Accepted V1 compatibility switches. V3 always emits direct C,
