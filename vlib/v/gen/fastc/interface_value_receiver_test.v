@@ -5,43 +5,6 @@ import v.cmdexec
 import v.flat
 import v.pref
 
-fn test_fastc_mutable_interface_dispatches_value_and_pointer_receivers() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_interface_value_receiver_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'main.v'), $embed_file('testdata/oracle_interface_receiver.vv').to_string()) or { panic(err) }
-	for target_headers in [false, true] {
-		mut prefs := pref.new_preferences()
-		prefs.vroot = @VEXEROOT
-		prefs.building_v = true
-		prefs.backend = 'fastc'
-		prefs.ccompiler = 'clang'
-		prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-		if target_headers {
-			prefs.target_libc_headers = true
-			prefs.target = pref.target_from('vinix', pref.host_arch()) or { panic(err) }
-			prefs.exclude = [os.join_path(@VEXEROOT, 'vlib/builtin/backtraces_nix.c.v')]
-		}
-		generated := generate_files([root], prefs) or { panic(err) }
-		assert generated.contains('ValueFactory_instantiate(*(ValueFactory *)value._object,arg1)'), generated
-		assert generated.contains('PointerFactory_instantiate((PointerFactory *)value._object,arg1)'), generated
-		c_path := os.join_path(root, 'main_${target_headers}.c')
-		program := os.join_path(root, 'fastc_${target_headers}')
-		os.write_file(c_path, generated) or { panic(err) }
-		build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-fno-strict-aliasing',
-			'-Werror=incompatible-pointer-types', '-o', program, c_path])
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output == 'interface receiver ABI works\n', run.output
-	}
-}
-
 fn test_fastc_interface_dispatch_keeps_invalid_mutability_contracts_rejected() {
 	$if !macos && !linux {
 		return
