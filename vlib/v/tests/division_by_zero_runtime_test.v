@@ -1,7 +1,7 @@
 import os
 import v.cmdexec
 
-const arithmetic_panic_program = r'import os
+const runtime_panic_program = r'import os
 
 fn divide(a int, b int) int {
 	return a / b
@@ -16,8 +16,32 @@ fn inner() {
 	panic("after backtrace")
 }
 
+fn clear_for_scalar_store(mut values []i64) i64 {
+	values.clear()
+	return 42
+}
+
+fn check_scalar_array(mode string) {
+	mut values := []i64{len: 1, cap: 2}
+	if mode == "negative" || mode == "upper" {
+		index := if mode == "negative" { -1 } else { 1 }
+		values[index] = 42
+	} else if mode == "clear" {
+		values[0] = clear_for_scalar_store(mut values)
+	} else if mode == "nogrow" {
+		unsafe { values.flags.set(.nogrow) }
+		values << 1
+		values << 2
+	} else {
+		// A synthetic full header exercises the guard without allocating its capacity.
+		unsafe { values.len = max_int; values.cap = max_int }
+		values << 42
+	}
+}
+
 fn main() {
-	match os.args[1] {
+	mode := os.args[1]
+	match mode {
 		"divide" { println(divide(1, 0)) }
 		"modulo" { println(modulo(3, 0)) }
 		"backtrace" { inner() }
@@ -25,12 +49,13 @@ fn main() {
 			eprintln("backtrace_addr2line_probe")
 			print_backtrace()
 		}
+		"negative", "upper", "clear", "nogrow", "overflow" { check_scalar_array(mode) }
 		else { panic("unknown panic probe") }
 	}
 }
 '
 
-fn test_arithmetic_and_backtrace_panics() ! {
+fn test_runtime_panics_and_backtraces() ! {
 	root := os.join_path(os.vtmp_dir(), 'division_by_zero_runtime_tests_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	bin_dir := os.join_path(root, 'bin')
@@ -38,7 +63,7 @@ fn test_arithmetic_and_backtrace_panics() ! {
 	os.mkdir_all(bin_dir)!
 	os.mkdir_all(run_dir)!
 	source_path := os.join_path(root, 'division_by_zero_program.v')
-	os.write_file(source_path, arithmetic_panic_program)!
+	os.write_file(source_path, runtime_panic_program)!
 	environment := {
 		'VCOLORS': 'never'
 	}
@@ -68,7 +93,24 @@ fn test_arithmetic_and_backtrace_panics() ! {
 		}
 		if debug {
 			check_backtrace_from_path(bin_dir, run_dir)!
+		} else {
+			check_scalar_array_panics(exe_path, environment)
 		}
+	}
+}
+
+fn check_scalar_array_panics(exe_path string, environment map[string]string) {
+	messages := {
+		'negative': 'array.set: index out of range'
+		'upper':    'array.set: index out of range'
+		'clear':    'array.set: index out of range'
+		'nogrow':   'array.ensure_cap: array with the flag'
+		'overflow': 'array.push: len bigger than max_int'
+	}
+	for mode, message in messages {
+		result := cmdexec.run_in_merged_with_env(exe_path, [mode], '', environment)
+		assert result.exit_code != 0, '${mode}: ${result.output}'
+		assert result.output.contains(message), '${mode}: ${result.output}'
 	}
 }
 
