@@ -631,14 +631,33 @@ fn main() {
 	plugin.print_msg()
 }
 '
+	ordinary_file := os.join_path(root, 'ordinary_host.v')
+	os.write_file(ordinary_file, source)!
+	ordinary_log := os.join_path(root, 'ordinary.log')
+	// Start the ordinary build before pinning the cache environment for the
+	// other host. It has its own source, executable, and log.
+	mut ordinary := os.new_process('/bin/sh')
+	ordinary.set_args(['-c', 'exec "$@" > "$0" 2>&1', ordinary_log, @VEXE, ...plain_flags, 'run',
+		ordinary_file])
+	ordinary.set_stdin_path('/dev/null')
+	ordinary.run()
+	defer {
+		ordinary.wait()
+		ordinary.close()
+	}
+
+	if _ := os.find_abs_path_of_executable('cc') {
+		check_cached_plugin_host(root, source, ['-cc', 'cc', ...plain_flags])!
+	}
+	ordinary.wait()
+	output := os.read_file(ordinary_log)!
+	assert ordinary.code == 0, output
+	assert output.contains('Hello, World!'), output
+}
+
+fn check_cached_plugin_host(root string, source string, flags []string) ! {
 	host_file := os.join_path(root, 'host.v')
 	os.write_file(host_file, source)!
-	ordinary := os.exec([@VEXE, ...plain_flags, 'run', host_file])
-	assert ordinary.exit_code == 0, ordinary.output
-	assert ordinary.output.contains('Hello, World!'), ordinary.output
-
-	os.find_abs_path_of_executable('cc') or { return }
-	flags := ['-cc', 'cc', ...plain_flags]
 	saved := pin_module_cache(cache_dir(flags))
 	defer {
 		for env in saved {
