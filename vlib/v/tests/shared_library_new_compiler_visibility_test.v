@@ -67,7 +67,8 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		// Exercise the default compiler choice and a directly linked native object.
 		mut args := ['-nocache', '-enable-globals', '-shared']
 		if is_prod {
-			args << '-prod'
+			// Exercise visibility with an optimizing C compiler at a lower compile cost.
+			args << ['-prod', '-no-prod-options', '-cflags', '-O1']
 		}
 		args << ['-o', lib_out, lib_src]
 		build := cmdexec.run_in_merged_with_env(vexe, args, '', compiler_env)
