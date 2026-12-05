@@ -31,12 +31,16 @@ const recover_guard = 'module guard\n\npub fn stop() {\n\tdefer {\n\t\trecover()
 
 const unused_recover_call = 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn main() {'
 const unused_recover_value = 'fn keep() {\n\tf := recover\n\t_ = f\n}\n\nfn main() {'
+const unused_module_recover = 'fn main() {\n\tprintln(guard.other())'
+const unused_generic_recover = 'fn uninstantiated_recover[T](x T) {\n\trecover()\n\t_ = x\n}\n\nfn main() {'
 
 // These functions are unreachable with -nocache. Under -no-skip-unused,
 // each still gets its own build so it must enable panic frames on its own.
 const unused_recover_cases = {
-	'function_nothing_calls':       unused_recover_call
-	'function_value_nothing_calls': unused_recover_value
+	'function_nothing_calls':            unused_recover_call
+	'function_value_nothing_calls':      unused_recover_value
+	'module_recover_nothing_calls':      unused_module_recover
+	'call_in_an_uninstantiated_generic': unused_generic_recover
 }
 
 const cases = [
@@ -120,7 +124,7 @@ const cases = [
 		name:         'module_recover_nothing_calls'
 		files:        {
 			'guard/guard.v': recover_guard
-			'main.v':        'import guard\n\nfn main() {\n\tprintln(guard.other())' + panic_tail
+			'main.v':        'import guard\n\n' + unused_module_recover + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -186,7 +190,7 @@ const cases = [
 	Case{
 		name:         'call_in_an_uninstantiated_generic'
 		files:        {
-			'main.v': 'fn keep[T](x T) {\n\trecover()\n\t_ = x\n}\n\nfn main() {' + panic_tail
+			'main.v': unused_generic_recover + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -295,6 +299,10 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 
 fn shadowed_recover_case(probes map[string]string) Case {
 	mut functions := ['import own']
+	with_guard := 'module_recover_nothing_calls' in probes
+	if with_guard {
+		functions << 'import guard'
+	}
 	mut branches := []string{}
 	for name, source in probes {
 		functions << source.replace_once('fn main() {', 'fn ${name}() {') +
@@ -309,12 +317,10 @@ ${branches.join('
 	}
 }
 "
-	return Case{
-		name:  'shadowed'
-		files: {
-			'main.v':    functions.join('
+	mut files := {
+		'main.v':    functions.join('
 ') + main
-			'own/own.v': 'module own
+		'own/own.v': 'module own
 
 pub fn recover() int {
 	return 1
@@ -329,7 +335,13 @@ pub fn use_as_value() int {
 	return f()
 }
 '
-		}
+	}
+	if with_guard {
+		files['guard/guard.v'] = recover_guard
+	}
+	return Case{
+		name:  'shadowed'
+		files: files
 	}
 }
 
