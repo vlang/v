@@ -350,6 +350,19 @@ fn add_tuple_rejection(mut batch CheckerDiagnosticBatch) ! {
 }
 
 fn add_veb_method_rejections(mut batch CheckerDiagnosticBatch) ! {
+	// Implicit context depends on the qualified veb.Result type. Supply that API
+	// locally so these checker cases do not load the server and its dependencies.
+	veb_dir := os.join_path(batch.root, 'veb')
+	os.mkdir(veb_dir)!
+	os.write_file(os.join_path(veb_dir, 'result.v'), 'module veb
+
+@[noinit]
+pub struct Result {}
+
+pub fn no_result() Result {
+	return Result{}
+}
+')!
 	batch.add('veb_method.v', 'import veb
 struct Context {}
 struct VebApp {}
