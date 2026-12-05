@@ -730,7 +730,6 @@ vlib/v/tests/array_fixed_none_init_test.v
 vlib/v/tests/array_fixed_ternary_test.v
 vlib/v/tests/array_insert_array_fixed_test.v
 vlib/v/tests/array_len_int_alias_test.v
-vlib/v/tests/array_map_anon_return_fixed_array_test.v
 vlib/v/tests/array_of_alias_passed_to_alias_of_array_test.v
 vlib/v/tests/array_slice_buffer_mark_test.v
 vlib/v/tests/array_variant_arg_upcast_test.v
@@ -823,7 +822,6 @@ vlib/v/tests/builtin_arrays/array_map_cast_interface_test.v
 vlib/v/tests/builtin_arrays/array_map_or_test.v
 vlib/v/tests/builtin_arrays/array_map_ref_it_test.v
 vlib/v/tests/builtin_arrays/array_map_ref_test.v
-vlib/v/tests/builtin_arrays/array_map_to_fixed_array_test.v
 vlib/v/tests/builtin_arrays/array_method_using_it_in_defer_test.v
 vlib/v/tests/builtin_arrays/array_methods_test.v
 vlib/v/tests/builtin_arrays/array_nested_call_test.v
@@ -831,7 +829,6 @@ vlib/v/tests/builtin_arrays/array_of_alias_op_overload_test.v
 vlib/v/tests/builtin_arrays/array_of_alias_pop_test.v
 vlib/v/tests/builtin_arrays/array_of_alias_slice_test.v
 vlib/v/tests/builtin_arrays/array_of_anon_fn_call_test.v
-vlib/v/tests/builtin_arrays/array_of_fixed_array_map_test.v
 vlib/v/tests/builtin_arrays/array_of_fixed_array_test.v
 vlib/v/tests/builtin_arrays/array_of_fns_index_call_with_direct_array_access_test.v
 vlib/v/tests/builtin_arrays/array_of_fns_index_call_with_embeded_array_call_test.v
@@ -879,6 +876,7 @@ vlib/v/tests/builtin_arrays/fixed_array_generic_ini_test.v
 vlib/v/tests/builtin_arrays/fixed_array_generic_ret_test.v
 vlib/v/tests/builtin_arrays/fixed_array_in_op_test.v
 vlib/v/tests/builtin_arrays/fixed_array_init_test.v
+vlib/v/tests/builtin_arrays/fixed_array_map_shape_test.v
 vlib/v/tests/builtin_arrays/fixed_array_map_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_alias_struct_test.v
 vlib/v/tests/builtin_arrays/fixed_array_of_builtin_struct_with_fn_call_test.v
