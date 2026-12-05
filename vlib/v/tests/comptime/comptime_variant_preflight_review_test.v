@@ -93,9 +93,14 @@ fn check_variant_return_rejections(name string, rejections []VariantReturnReject
 			'fn main()',
 			'fn ${entry}()',
 		])
-		offset := snippet.index(rejected_return_marker) or { panic(snippet) }
-		expected[lines.len + snippet[..offset].count('\n') + 1] = rejection.message
-		lines << snippet.split_into_lines()
+		assert snippet.contains(rejected_return_marker), snippet
+		snippet_lines := snippet.split_into_lines()
+		for j, line in snippet_lines {
+			if line.contains(rejected_return_marker) {
+				expected[lines.len + j + 1] = rejection.message
+			}
+		}
+		lines << snippet_lines
 		calls << '\t${entry}()'
 	}
 	lines << 'fn main() {'
@@ -134,6 +139,17 @@ fn main() {
 	add_variant_option_guard_fallthrough_cases(mut cases, mut rejections)
 	add_variant_reflected_fallthrough_cases(mut cases, mut rejections)
 	add_variant_option_layer_cases(mut cases, mut rejections)
+	rejections << [
+		VariantReturnRejection{
+			source:  interface_refinement_source.replace('Choice', 'InterfaceChoice').replace('return value.x',
+				'return value.missing ${rejected_return_marker}')
+			message: 'type `Record` has no field named `missing`'
+		},
+		VariantReturnRejection{
+			source:  option_guard_source.replace('return payload\n', 'return payload.len ${rejected_return_marker}\n')
+			message: '`int` has no property `len`'
+		},
+	]
 	check_variant_return_rejections('variant_return_rejections', rejections)
 	run_variant_review_cases('variant_guards_and_option_layers', cases)
 }
@@ -391,10 +407,6 @@ fn main() {
 	return interface_refinement_source.replace_once('fn main() {', controls)
 }
 
-fn test_variant_preflight_rejects_invalid_match_metadata() {
-	check_variant_review_case('invalid_match_metadata', interface_refinement_source.replace('return value.x', 'return value.missing'), true, 'type `Record` has no field named `missing`')
-}
-
 const option_guard_source = r'
 type Choice = ?int | string
 fn extract(value Choice) int {
@@ -454,10 +466,6 @@ fn main() {
 	assert scoped(Choice(?int(42))) == 5
 	assert scoped(Choice(?int(none))) == 5
 }'
-
-fn test_variant_preflight_rejects_invalid_option_guard() {
-	check_variant_review_case('invalid_option_guard', option_guard_source.replace('return payload\n', 'return payload.len\n'), true, '`int` has no property `len`')
-}
 
 fn add_variant_option_guard_fallthrough_cases(mut cases []VariantReviewCase, mut rejections []VariantReturnRejection) {
 	source := r'
