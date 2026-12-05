@@ -113,7 +113,7 @@ fn check_variant_return_rejections(name string, rejections []VariantReturnReject
 	}
 }
 
-fn test_variant_guards_fallthrough_and_option_layers() {
+fn test_variant_preflight_guards_and_payloads() {
 	// Outside `main`, `value is variant` names the module's spelling of the loop variable.
 	mut cases := [
 		VariantReviewCase{'module_guard', r'
@@ -151,7 +151,14 @@ fn main() {
 		},
 	]
 	check_variant_return_rejections('variant_return_rejections', rejections)
-	run_variant_review_cases('variant_guards_and_option_layers', cases)
+	cases << [
+		VariantReviewCase{'concrete_payloads', concrete_variant_payload_source, false},
+		VariantReviewCase{'optional_payloads', optional_variant_payload_source, false},
+		VariantReviewCase{'option_guard', option_guard_source, false},
+		VariantReviewCase{'metadata_assignment_after_none_guard', metadata_assignment_after_none_guard_source, false},
+		VariantReviewCase{'threads', threads_variant_source, false},
+	]
+	run_variant_review_cases('variant_guards_and_payloads', cases)
 }
 
 const concrete_variant_payload_source = r'
@@ -273,8 +280,7 @@ fn main() {
 	check_local_metadata()
 }'
 
-fn test_concrete_variant_preflight_resolves_threads_condition() {
-	source := r'
+const threads_variant_source = r'
 type Choice = int | string
 fn worker() {}
 fn extract(value Choice) int {
@@ -295,8 +301,11 @@ fn main() {
 	assert extract(Choice(42)) == 42
 	assert extract(Choice("hello")) == 5
 }'
-	run_variant_review_case('threads', source, false)
-	run_variant_review_case('no_threads', source.replace('&& threads', '&& !threads').replace('job := spawn worker()\n\tjob.wait()', 'worker()'), false)
+
+fn test_variant_preflight_without_threads() {
+	// The absence of threads is a property of the entire program.
+	source := threads_variant_source.replace('&& threads', '&& !threads').replace('job := spawn worker()\n\tjob.wait()', 'worker()')
+	run_variant_review_case('no_threads', source, false)
 }
 
 const optional_variant_payload_source = r'
@@ -585,15 +594,6 @@ fn extract() int {
 	return -1
 }
 fn main() { assert extract() == 8 }'
-
-fn test_variant_payload_inference_and_metadata() {
-	run_variant_review_cases('variant_payload_inference_and_metadata', [
-		VariantReviewCase{'concrete_payloads', concrete_variant_payload_source, false},
-		VariantReviewCase{'optional_payloads', optional_variant_payload_source, false},
-		VariantReviewCase{'option_guard', option_guard_source, false},
-		VariantReviewCase{'metadata_assignment_after_none_guard', metadata_assignment_after_none_guard_source, false},
-	])
-}
 
 fn add_variant_guard_option_cases(mut cases []VariantReviewCase) string {
 	source := r'
