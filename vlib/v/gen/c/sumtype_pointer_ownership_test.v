@@ -6,6 +6,7 @@ fn test_sumtype_pointer_owners_move_once_and_borrows_remain_copyable() {
 	cc := os.find_abs_path_of_executable('clang') or { return }
 	dir := os.join_path(os.vtmp_dir(), 'sumtype_pointer_ownership_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'or_owners'))!
+	os.mkdir_all(os.join_path(dir, 'ordinary_owners'))!
 	defer { os.rmdir_all(dir) or {} }
 	vlib := os.join_path(@VEXEROOT, 'vlib')
 	// A quick build of the driver costs less than an optimized one for these few dozen
@@ -35,6 +36,7 @@ static void* sum_last_drop(int code) { return dropped_addresses[code]; }
 	os.write_file(source, '#include "${header}"
 import os
 import or_owners
+import ordinary_owners
 import strconv
 fn C.sum_record_drop(code int, address voidptr)
 fn C.sum_drop_count(code int) int
@@ -222,14 +224,16 @@ fn main() {
  match os.args[1] {
   "owners" { verify_owners() }
   "fallible" { or_owners.verify_fallible() }
+  "ordinary" { ordinary_owners.verify_ordinary() }
   else { panic("unknown pointer ownership probe") }
  }
 }
 ')!
 	// A method named drop is ordinary user code unless the type implements Drop.
 	// Keep it unreachable so a spurious destructor also exposes missing C retention.
-	ordinary_source := os.join_path(dir, 'ordinary_drop.c.v')
-	os.write_file(ordinary_source, '#include "${header}"
+	ordinary_source := os.join_path(dir, 'ordinary_owners', 'ordinary_owners.c.v')
+	os.write_file(ordinary_source, 'module ordinary_owners
+#include "${header}"
 fn C.sum_record_drop(code int, address voidptr)
 fn C.sum_drop_count(code int) int
 struct Item { code int }
@@ -251,7 +255,7 @@ fn ordinary_scope() {
  assert plain.code == 10
  assert plain_copy.code == 10
 }
-fn main() {
+pub fn verify_ordinary() {
  ordinary_scope()
  assert C.sum_drop_count(8) == 0
  assert C.sum_drop_count(9) == 0
@@ -481,13 +485,11 @@ pub fn verify_fallible() {
 				if prealloc { command << '-prealloc' }
 				built := os.exec([...command, '-o', program, source])
 				assert built.exit_code == 0, '${mode}, jobs=${jobs}, prealloc=${prealloc}: ${built.output}'
-				// The two probes share code but each process starts with fresh drop counters.
-				for probe in ['owners', 'fallible'] {
+				// Each probe starts in its own process with fresh drop counters.
+				for probe in ['owners', 'fallible', 'ordinary'] {
 					result := os.exec([program, probe])
 					assert result.exit_code == 0, '${probe}, ${mode}, jobs=${jobs}, prealloc=${prealloc}: ${result.output}'
 				}
-				ordinary := os.exec([...command, 'run', ordinary_source])
-				assert ordinary.exit_code == 0, 'ordinary drop, ${mode}, jobs=${jobs}, prealloc=${prealloc}: ${ordinary.output}'
 			}
 		}
 	}
