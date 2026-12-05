@@ -42,6 +42,9 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 	$if skip_amd64 ?|| skip_x64 ? {
 		for name in ['amd64', 'x64', 'x86_64', 'x86-64'] {
 			assert full_compiler_is_required(['-b', name, 'main.v']), name
+			assert full_compiler_is_required(['-b', name, '-cflags', '-syscalls', 'main.v']), name
+			args := ['-b', name, 'run', 'main.v', '-syscalls']
+			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
 	}
 }
@@ -50,4 +53,11 @@ fn test_trace_calls_reaches_driver_without_full_compiler_dispatch() {
 	for backend in ['arm64', 'amd64', 'wasm', 'eval', 'fastc'] {
 		assert !full_compiler_is_required(['-b', backend, '-trace-calls', 'main.v']), backend
 	}
+}
+
+fn test_syscalls_reaches_driver_without_full_compiler_dispatch() {
+	for backend in ['amd64', 'x64', 'x86_64', 'x86-64'] {
+		assert !full_compiler_is_required(['-b', backend, '-syscalls', 'main.v']), backend
+	}
+	assert !full_compiler_is_required(['-native', '-arch', 'amd64', '-syscalls', 'main.v'])
 }

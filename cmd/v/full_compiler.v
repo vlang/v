@@ -21,7 +21,8 @@ fn full_compiler_is_required(args []string) bool {
 		}
 		'amd64', 'x64', 'x86_64', 'x86-64' {
 			$if skip_amd64 ?|| skip_x64 ? {
-				true
+				// The driver rejects -syscalls before it needs the amd64 backend.
+				!compiler_option_requested(args, '-syscalls')
 			} $else {
 				false
 			}
