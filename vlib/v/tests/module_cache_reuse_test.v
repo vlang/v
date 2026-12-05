@@ -888,21 +888,9 @@ fn main() {').replace('println(guarded.plain(1))', 'println(guarded.plain(1))
 	assert run_built(root, 'restored') == 'Square 16\n2\nrecovered: too big\n0\nafter'
 }
 
-fn test_cached_enum_strings_and_lifecycle_functions_survive_warm_rebuilds() {
-	$if windows {
-		return
-	}
-	for flags in [['-cc', 'cc'], ['-cc', 'tcc']] {
-		root := new_project('module_cache_late_support_${flags[1]}')
-		mut saved := pin_module_cache(os.join_path(root, 'cache'))
-		saved << save_env('VMODULES')
-		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
-		defer {
-			for env in saved { env.restore() }
-			os.rmdir_all(root) or {}
-		}
-		os.mkdir_all(os.join_path(root, 'modules', 'cachelate'))!
-		os.write_file(os.join_path(root, 'modules', 'cachelate', 'cachelate.v'), 'module cachelate
+fn write_cached_lifecycle_modules(root string) ! {
+	os.mkdir_all(os.join_path(root, 'modules', 'cachelate'))!
+	os.write_file(os.join_path(root, 'modules', 'cachelate', 'cachelate.v'), 'module cachelate
 pub enum Mode { ready }
 pub enum Wide as u64 { ready = 1 }
 @[flag]
@@ -911,8 +899,8 @@ fn init() { println("module init") }
 fn cleanup() { println("module cleanup") }
 pub fn marker() {}
 ')!
-		os.mkdir_all(os.join_path(root, 'modules', 'cacheinit'))!
-		os.write_file(os.join_path(root, 'modules', 'cacheinit', 'cacheinit.v'), 'module cacheinit
+	os.mkdir_all(os.join_path(root, 'modules', 'cacheinit'))!
+	os.write_file(os.join_path(root, 'modules', 'cacheinit', 'cacheinit.v'), 'module cacheinit
 pub const answer = make_answer()
 fn make_answer() int {
 	println("const initialized")
@@ -921,54 +909,20 @@ fn make_answer() int {
 pub fn v3_init_consts() int { return answer - 1 }
 pub fn v3_init_consts_defaults() int { return answer }
 ')!
-		os.mkdir_all(os.join_path(root, 'modules', 'cachevoid'))!
-		os.write_file(os.join_path(root, 'modules', 'cachevoid', 'cachevoid.v'), 'module cachevoid
+	os.mkdir_all(os.join_path(root, 'modules', 'cachevoid'))!
+	os.write_file(os.join_path(root, 'modules', 'cachevoid', 'cachevoid.v'), 'module cachevoid
 pub fn v3_init_consts() { println("user const function") }
 pub fn v3_init_consts_defaults() { println("user defaults function") }
 ')!
-		main_file := os.join_path(root, 'main.v')
-		program := 'import cachelate
-import cacheinit
-import cachevoid
-fn main() {
-	cachelate.marker()
-	println(cachelate.Mode.ready)
-	println(cachelate.Wide.ready)
-	println(cachelate.Permission.read | cachelate.Permission.write)
-	assert cacheinit.answer == 42
-	assert cacheinit.v3_init_consts() == 41
-	assert cacheinit.v3_init_consts_defaults() == 42
-	cachevoid.v3_init_consts()
-	cachevoid.v3_init_consts_defaults()
-	println("body")
-}
-'
-		os.write_file(main_file, program)!
-		cold := build(root, flags, main_file, 'cold')
-		assert_cached_lifecycle_output(run_built(root, 'cold'))
-		published := module_objects(root)
-		for name in ['cachelate', 'cacheinit', 'cachevoid'] {
-			assert published.filter(os.file_name(it).starts_with(name + '_')).len == 1, cold
-		}
-		for i in 0 .. 2 {
-			os.write_file(main_file, program + '\nfn added_${i}() {}\n')!
-			mut warm_flags := flags.clone()
-			if i == 1 { warm_flags << '-no-parallel' }
-			warm := build(root, warm_flags, main_file, 'warm')
-			assert_reused_modules(warm)
-			assert module_objects(root) == published
-			assert_cached_lifecycle_output(run_built(root, 'warm'))
-		}
-	}
 }
 
-fn assert_cached_lifecycle_output(output string) {
+fn assert_cached_lifecycle_output(output string, payload string) {
 	lines := output.split_into_lines()
-	assert lines.len == 9, output
+	assert lines.len == 10, output
 	// Both modules initialize before main, regardless of their order.
 	assert lines[..2].sorted() == ['const initialized', 'module init'], output
 	assert lines[2..] == ['ready', 'ready', 'Permission{.read | .write}', 'user const function',
-		'user defaults function', 'body', 'module cleanup'], output
+		'user defaults function', payload, 'body', 'module cleanup'], output
 }
 
 // capture_cached_program_c intercepts the system compiler's input before cleanup.
@@ -990,12 +944,12 @@ exec ${os.quoted_path(cc)} "$@"
 	return saved
 }
 
-fn test_cached_declarations_keep_required_payload_layouts() {
+fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
 	$if windows {
 		return
 	}
 	for flags in [['-cc', 'cc'], ['-cc', 'tcc']] {
-		root := new_project('module_cache_payload_layouts_${flags[1]}')
+		root := new_project('module_cache_lifecycle_payload_${flags[1]}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('VMODULES')
 		if flags[1] == 'cc' { saved << capture_cached_program_c(root) }
@@ -1004,6 +958,7 @@ fn test_cached_declarations_keep_required_payload_layouts() {
 			for env in saved { env.restore() }
 			os.rmdir_all(root) or {}
 		}
+		write_cached_lifecycle_modules(root)!
 		os.mkdir_all(os.join_path(root, 'modules', 'cachetuple'))!
 		os.write_file(os.join_path(root, 'modules', 'cachetuple', 'cachetuple.v'), 'module cachetuple
 pub struct Child {
@@ -1040,31 +995,43 @@ pub fn value() int { return 42 }
 		main_file := os.join_path(root, 'main.v')
 		prefix := 'import cachetuple
 import cachepayloads
+import cachelate
+import cacheinit
+import cachevoid
+
 fn assert_kept_constants() {
 	assert cachepayloads.kept_option == none
 	kept_result := cachepayloads.kept_result or { panic(err) }
 	assert kept_result.value == 7
 	assert cachepayloads.value() == 42
 }
-'
-		os.write_file(main_file, prefix + 'fn main() {
+
+fn main() {
+	cachelate.marker()
+	println(cachelate.Mode.ready)
+	println(cachelate.Wide.ready)
+	println(cachelate.Permission.read | cachelate.Permission.write)
+	assert cacheinit.answer == 42
+	assert cacheinit.v3_init_consts() == 41
+	assert cacheinit.v3_init_consts_defaults() == 42
+	cachevoid.v3_init_consts()
+	cachevoid.v3_init_consts_defaults()
 	assert_kept_constants()
-	println(cachetuple.marker())
+'
+		suffix := '
+	println("body")
 }
-')!
+'
+		os.write_file(main_file, prefix + '	println(cachetuple.marker())' + suffix)!
 		cold := build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == '1'
+		assert_cached_lifecycle_output(run_built(root, 'cold'), '1')
 		published := module_objects(root)
-		for module_name in ['cachetuple', 'cachepayloads'] {
+		for module_name in ['cachetuple', 'cachepayloads', 'cachelate', 'cacheinit', 'cachevoid'] {
 			assert published.filter(os.file_name(it).starts_with(module_name + '_')).len == 1, cold
 		}
-		program := prefix + 'fn main() {
-	assert_kept_constants()
-	option_box, option_label := cachetuple.optional_pair() or { panic("none") }
+		program := prefix + '	option_box, option_label := cachetuple.optional_pair() or { panic("none") }
 	result_box, result_label := cachetuple.result_pair() or { panic(err) }
-	println("\${option_box.child.value} \${option_label} \${result_box.child.value} \${result_label}")
-}
-'
+	println("\${option_box.child.value} \${option_label} \${result_box.child.value} \${result_label}")' + suffix
 		for i in 0 .. 2 {
 			os.write_file(main_file, program + '\nfn added_${i}() {}\n')!
 			mut warm_flags := flags.clone()
@@ -1073,7 +1040,7 @@ fn assert_kept_constants() {
 			warm := build(root, warm_flags, main_file, 'warm')
 			assert_reused_modules(warm)
 			assert module_objects(root) == published
-			assert run_built(root, 'warm') == '41 option 42 result'
+			assert_cached_lifecycle_output(run_built(root, 'warm'), '41 option 42 result')
 			if flags[1] == 'cc' {
 				output := os.read_file(os.join_path(root, 'program.c'))!
 				child_position := output.index('struct cachetuple__Child {') or { -1 }
