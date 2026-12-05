@@ -853,11 +853,8 @@ vlib/v/tests/builtin_arrays/array_prepend_generic_test.v
 vlib/v/tests/builtin_arrays/array_ptr_compare_test.v
 vlib/v/tests/builtin_arrays/array_slice_assign_test.v
 vlib/v/tests/builtin_arrays/array_slice_test.v
-vlib/v/tests/builtin_arrays/array_sort_lt_overload_test.v
-vlib/v/tests/builtin_arrays/array_sort_with_call_test.v
+vlib/v/tests/builtin_arrays/array_sort_with_compare_lambda_test.v
 vlib/v/tests/builtin_arrays/array_sort_with_compare_sanitize_test.v
-vlib/v/tests/builtin_arrays/array_sort_with_fn_call_test.v
-vlib/v/tests/builtin_arrays/array_sort_with_interface_fn_call_test.v
 vlib/v/tests/builtin_arrays/array_string_ref_compare_test.v
 vlib/v/tests/builtin_arrays/array_string_test.v
 vlib/v/tests/builtin_arrays/array_sumtype_init_test.v
@@ -897,9 +894,6 @@ vlib/v/tests/builtin_arrays/mixed_fixed_array_and_array_init_test.v
 vlib/v/tests/builtin_arrays/multiple_arr_fixed_test.v
 vlib/v/tests/builtin_arrays/multiple_fixed_array_var_init_test.v
 vlib/v/tests/builtin_arrays/slice_rval_test.v
-vlib/v/tests/builtin_arrays/sorting_by_different_criteria_test.v
-vlib/v/tests/builtin_arrays/sorting_by_references_test.v
-vlib/v/tests/builtin_arrays/sorting_compare_fn_with_mut_reference_test.v
 vlib/v/tests/builtin_arrays/static_arrays_using_const_for_size_test.v
 vlib/v/tests/builtin_arrays/swap_array_test.v
 vlib/v/tests/builtin_arrays/unsafe_fixed_array_test.v
