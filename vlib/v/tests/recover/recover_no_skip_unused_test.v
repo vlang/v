@@ -29,6 +29,24 @@ const panic_tail = "
 
 const recover_guard = 'module guard\n\npub fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\npub fn other() int {\n\treturn 2\n}\n'
 
+const own_recover_module = 'module own
+
+pub fn recover() int {
+	return 1
+}
+
+pub fn use() int {
+	return recover()
+}
+'
+const own_uninstantiated_generic = '
+fn keep[T](x T) int {
+	_ = x
+	return recover()
+}
+'
+const own_recover_call = 'fn main() {\n\tprintln(own.use())'
+
 const unused_recover_call = 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn main() {'
 const unused_recover_value = 'fn keep() {\n\tf := recover\n\t_ = f\n}\n\nfn main() {'
 const unused_module_recover = 'fn main() {\n\tprintln(guard.other())'
@@ -37,10 +55,11 @@ const unused_generic_recover = 'fn uninstantiated_recover[T](x T) {\n\trecover()
 // These functions are unreachable with -nocache. Under -no-skip-unused,
 // each still gets its own build so it must enable panic frames on its own.
 const unused_recover_cases = {
-	'function_nothing_calls':            unused_recover_call
-	'function_value_nothing_calls':      unused_recover_value
-	'module_recover_nothing_calls':      unused_module_recover
-	'call_in_an_uninstantiated_generic': unused_generic_recover
+	'function_nothing_calls':                      unused_recover_call
+	'function_value_nothing_calls':                unused_recover_value
+	'module_recover_nothing_calls':                unused_module_recover
+	'call_in_an_uninstantiated_generic':           unused_generic_recover
+	'module_recover_in_an_uninstantiated_generic': own_recover_call
 }
 
 const cases = [
@@ -199,8 +218,8 @@ const cases = [
 	Case{
 		name:         'module_recover_in_an_uninstantiated_generic'
 		files:        {
-			'own/own.v': 'module own\n\npub fn recover() int {\n\treturn 1\n}\n\nfn keep[T](x T) int {\n\t_ = x\n\treturn recover()\n}\n\npub fn use() int {\n\treturn recover()\n}\n'
-			'main.v':    'import own\n\nfn main() {\n\tprintln(own.use())' + panic_tail
+			'own/own.v': own_recover_module + own_uninstantiated_generic
+			'main.v':    'import own\n\n' + own_recover_call + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -216,7 +235,7 @@ const shadowed_recover_cases = {
 	'local_closure_named_recover':                 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\t_ = recover()'
 	'variable_named_recover_in_an_unused_generic': 'fn unused[T](x T) {\n\trecover := 3\n\tprintln(recover)\n\t_ = x\n}\n\nfn main() {'
 	'closure_capturing_a_local_named_recover':     'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\tg := fn [recover] () {\n\t\t_ = recover()\n\t}\n\tg()'
-	'module_with_its_own_recover':                 'fn main() {\n\tprintln(own.use())'
+	'module_with_its_own_recover':                 own_recover_call
 	'module_with_its_own_recover_as_a_value':      'fn main() {\n\tprintln(own.use_as_value())'
 }
 
@@ -320,16 +339,7 @@ ${branches.join('
 	mut files := {
 		'main.v':    functions.join('
 ') + main
-		'own/own.v': 'module own
-
-pub fn recover() int {
-	return 1
-}
-
-pub fn use() int {
-	return recover()
-}
-
+		'own/own.v': own_recover_module + '
 pub fn use_as_value() int {
 	f := recover
 	return f()
@@ -338,6 +348,9 @@ pub fn use_as_value() int {
 	}
 	if with_guard {
 		files['guard/guard.v'] = recover_guard
+	}
+	if 'module_recover_in_an_uninstantiated_generic' in probes {
+		files['own/own.v'] += own_uninstantiated_generic
 	}
 	return Case{
 		name:  'shadowed'
