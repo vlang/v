@@ -319,6 +319,96 @@ fn main() {
 	}
 }
 
+// Grouping parentheses around a call argument change nothing: `conv((.yy))` names a member of the
+// parameter's enum, as `conv(.yy)` does, never of the type the enclosing value is assigned or
+// returned as, and a shorthand in a statement-level call is not left raw.
+fn test_fastc_enum_shorthand_argument_in_grouping_parentheses() {
+	for building_v in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.building_v = building_v
+		c_source := generate('module main
+
+enum Access {
+	zz
+	xx
+	yy
+}
+
+enum Mode {
+	xx
+	yy
+}
+
+struct S {}
+
+fn (s S) m(x Mode) Access {
+	return Access.xx
+}
+
+fn conv(m Mode) Access {
+	return if m == .yy { Access.yy } else { Access.xx }
+}
+
+fn c2(a Mode, m Mode) Access {
+	return conv(m)
+}
+
+fn mk() fn (Mode) Access {
+	return conv
+}
+
+fn ret_group(t bool) Access {
+	return if t { conv((.yy)) } else { .zz }
+}
+
+fn main() {
+	t := true
+	s := S{}
+	mut b := Access.zz
+	b = if t { conv((.yy)) } else { .xx }
+	mut c := Access.zz
+	c = if t { conv(((.yy))) } else { .xx }
+	mut d := Access.zz
+	d = if t { c2(.xx, (.yy)) } else { .xx }
+	mut e := Access.zz
+	e = if t { s.m((.yy)) } else { .xx }
+	mut f := Access.zz
+	f = if t { (conv)((.yy)) } else { .xx }
+	mut g := Access.zz
+	g = if t { mk()((.yy)) } else { .xx }
+	fs := [conv]
+	mut i := Access.zz
+	i = if t { fs[0]((.yy)) } else { .xx }
+	h := conv((.yy))
+	println(b)
+	println(c)
+	println(d)
+	println(e)
+	println(f)
+	println(g)
+	println(h)
+	println(i)
+	println(ret_group(t))
+}
+',
+			'enum_shorthand_grouping_parentheses.v', prefs) or { panic(err) }
+		lines := c_source.split_into_lines().map(it.trim_space())
+		for target in ['b=', 'c=', 'd=', 'e=', 'f=', 'g=', 'i=', 'return ((t) ?'] {
+			values := lines.filter(it.starts_with(target))
+			assert values.len > 0, '${building_v} ${target} ${c_source}'
+			for value in values {
+				assert !value.contains('Access__yy'), '${building_v} ${value}'
+				// A callee written as `(conv)`, `mk()` or `fs[0]` has no parameter type here, as without the
+				// grouping parentheses, so the shorthand stays as written.
+				if target !in ['f=', 'g=', 'i='] {
+					assert value.contains('(Mode__yy)'), '${building_v} ${value}'
+				}
+			}
+		}
+		assert lines.any(it.contains(' h = (main__conv((Mode__yy)))')), '${building_v} ${c_source}'
+	}
+}
+
 // In the compiler's own sources every return and assignment still passes its type on, not only an
 // enum shorthand: an empty `{}` returned as a map and an empty `[]` assigned to an array local are
 // built as that type, and an if declared in a function that returns an option takes its branches'
@@ -479,6 +569,10 @@ fn to_access(m Mode) Access {
 	return if m == .none_ { Access.none_ } else { Access.other }
 }
 
+fn give_group(t bool) Access {
+	return if t { to_access((.none_)) } else { .other }
+}
+
 fn main() {
 	println(is_other(.other))
 	println(is_other(.none_))
@@ -495,6 +589,10 @@ fn main() {
 	mut q := Access.other
 	q = if b == .other { to_access(.none_) } else { .other }
 	println(q)
+	mut q2 := Access.other
+	q2 = if b == .other { to_access((.none_)) } else { .other }
+	println(q2)
+	println(give_group(true))
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
@@ -503,6 +601,6 @@ fn main() {
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
 	expected := ['true', 'false', 'other', 'other', 'none_', 'other', 'other', 'other', 'other',
-		'other', 'none_']
+		'other', 'none_', 'none_', 'none_']
 	assert run.output.trim_space().split_into_lines() == expected, run.output
 }

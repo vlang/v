@@ -1827,8 +1827,10 @@ struct FastcEnumShorthandRewrite {
 	enum_shorthand_type u32
 }
 
-fn (mut g Parser) rewrite_contextual_enum_shorthand(expression_tokens []FastcExpressionToken, expected_struct_field_type_source_id u32, input_piece string, input_enum_shorthand_type_source_id u32) FastcEnumShorthandRewrite {
+fn (mut g Parser) rewrite_contextual_enum_shorthand(input_expression_tokens []FastcExpressionToken, expected_struct_field_type_source_id u32, input_piece string, input_enum_shorthand_type_source_id u32) FastcEnumShorthandRewrite {
 	mut piece := input_piece
+	// `conv((.x))` takes its context from the call as `conv(.x)` does.
+	expression_tokens := fastc_without_argument_grouping_parens(input_expression_tokens)
 	mut enum_shorthand_type := input_enum_shorthand_type_source_id
 
 	// `.member` right after a value would be a field access, but after a binary flag
@@ -3893,6 +3895,29 @@ fn fastc_c_literal_end(source string, start int) int {
 		i++
 	}
 	return source.len
+}
+
+// fastc_without_argument_grouping_parens drops the grouping `(`s just before an enum shorthand's
+// `.` (the last token) when they wrap a whole call argument: `conv((.x` and `c2(a, ((.x` become
+// `conv(.x` and `c2(a, .x`. A `(` after a name, `)` or `]` is a call and stays; any other
+// placement (`[(.x`, `a == (.x`, `-(.x`, an expression that starts with `(`) is returned as is.
+fn fastc_without_argument_grouping_parens(tokens []FastcExpressionToken) []FastcExpressionToken {
+	mut start := tokens.len - 1
+	for start > 0 && tokens[start - 1].tok == .lpar
+		&& (start == 1 || tokens[start - 2].tok !in [.name, .rpar, .rsbr]) {
+		start--
+	}
+	if start == tokens.len - 1 || start == 0 || tokens[start - 1].tok !in [.lpar, .comma] {
+		return tokens
+	}
+	mut kept := tokens[..start].clone()
+	call_open := fastc_innermost_open_index(kept)
+	if call_open <= 0 || kept[call_open].tok != .lpar
+		|| kept[call_open - 1].tok !in [.name, .rpar, .rsbr] {
+		return tokens
+	}
+	kept << tokens[tokens.len - 1]
+	return kept
 }
 
 // fastc_innermost_open_index returns the index of the innermost unclosed `(`, `[` or `{`, or -1.
