@@ -397,7 +397,7 @@ fn test_address_stored_through_dump() {
 	assert holder_depth(saved) == 3
 }
 
-fn test_shared_copy_and_escaping_local_get_separate_storage_in_c() {
+fn test_generated_c_preserves_pointer_storage() {
 	source_path := os.join_path(os.vtmp_dir(), 'heap_storage_cgen_${os.getpid()}.v')
 	defer { os.rm(source_path) or {} }
 	source := [
@@ -442,9 +442,10 @@ fn test_shared_copy_and_escaping_local_get_separate_storage_in_c() {
 		'fn main() {',
 		'\tcheck_shared_copy()',
 		'\tprintln(pick(true))',
+		'\tcheck_interface_smartcasts()',
 		'}',
 	].join_lines()
-	os.write_file(source_path, source) or { panic(err) }
+	os.write_file(source_path, source + '\n' + interface_smartcast_source) or { panic(err) }
 	res := os.exec([@VEXE, '-o', '-', source_path])
 	assert res.exit_code == 0, res.output
 	csrc := res.output
@@ -454,4 +455,50 @@ fn test_shared_copy_and_escaping_local_get_separate_storage_in_c() {
 	// The block local in pick needs storage that survives the branch.
 	x_decls := csrc.split_into_lines().filter(it.contains(' x = ') && it.contains('main__Node'))
 	assert x_decls.len > 0 && x_decls.all(it.contains('main__Node* x = ')), x_decls.str()
+	// The stringifier uses the stored object pointer directly.
+	assert csrc.contains('(main__Record*)(item._object)')
+	assert !csrc.contains('(main__Record**)')
+	assert csrc.contains('(main__CustomRecord*)(item->_object)')
+	assert !csrc.contains('(main__CustomRecord**)')
 }
+
+const interface_smartcast_source = 'interface Named { name() string }
+struct Record { label string }
+fn (r &Record) name() string { return r.label }
+struct CustomRecord { label string }
+fn (r &CustomRecord) name() string { return r.label }
+fn (r &CustomRecord) str() string { return r.label }
+fn render_if(item Named) string {
+	if item is Record { return "\${item}" }
+	return ""
+}
+fn render_explicit(item Named) string {
+	if item is &Record { return "\${item}" }
+	return ""
+}
+fn render_assert(item Named) string {
+	assert item is Record
+	return "\${item}"
+}
+fn render_match(item Named) string {
+	return match item {
+		Record { "\${item}" }
+		else { "" }
+	}
+}
+fn render_custom_str(item &Named) string {
+	return match item {
+		CustomRecord { item.str() }
+		else { "" }
+	}
+}
+fn check_interface_smartcasts() {
+	item := Named(&Record{ label: "record" })
+	println(render_if(item))
+	println(render_explicit(item))
+	println(render_assert(item))
+	println(render_match(item))
+	custom := Named(&CustomRecord{ label: "custom" })
+	println(render_custom_str(&custom))
+}
+'
