@@ -829,7 +829,12 @@ fn (r Rect) area() int {
 fn main() {
 	println(shapes.describe(Rect{2, 5}))')
 	main_file := os.join_path(root, 'main.v')
-	flags := ['-cc', 'cc']
+	// Keep the module-cache probes on the MemorySanitizer shard's no-GC path.
+	flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		['-cc', 'cc', '-gc', 'none']
+	} else {
+		['-cc', 'cc']
+	}
 	os.write_file(main_file, one.replace_once('fn main() {', scalar_map))!
 	cold := build(root, flags, main_file, 'one')
 	assert compiled_a_module(cold), cold
