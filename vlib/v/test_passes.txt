@@ -780,7 +780,6 @@ vlib/v/tests/autofree_if_expr_call_arg_with_struct_init_test.v
 vlib/v/tests/autofree_labeled_continue_scope_test.v
 vlib/v/tests/autofree_net_addr_len_test.v
 vlib/v/tests/autofree_result_method_chain_test.v
-vlib/v/tests/backtrace_addr2line_path_test.v
 vlib/v/tests/backtrace_test.v
 vlib/v/tests/blank_ident_test.v
 vlib/v/tests/bool_cast_int_test.v
