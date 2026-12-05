@@ -472,30 +472,6 @@ fn test_fastc_function_pointer_calls_use_the_prototype() {
 	assert run.output.trim_space() == '6000000000'
 }
 
-fn test_fastc_generic_in_top_level_constant_does_not_inherit_parameter_shadowing() {
-	$if !macos && !linux {
-		return
-	}
-	root := fastc_generic_fixture('constant_scope', 'module main
-fn transform[T](value T) T { return value }
-fn hold(transform fn (int) int) {}
-const answer = transform(7)
-fn main() { println(answer) }
-')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache',
-			'-o', program, root], '', generic_mut_argument_compiler_env)
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '7', run.output
-	}
-}
-
 const fastc_generic_pointer_bracketed_source = 'module main
 
 struct Box[T] {
@@ -568,44 +544,4 @@ fn test_fastc_function_pointer_prototype_reads_type_only_bracketed_parameters() 
 	run := run_fastc_generic_case('pointer_bracketed')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '3\n-7\n-7\n11'
-}
-
-fn test_fastc_function_pointer_prototypes_allow_mixed_parameter_names() {
-	$if !macos && !linux {
-		return
-	}
-	root := fastc_generic_fixture('mixed_callback_parameters', 'module main
-
-fn add_float(left f32, right f32) f32 { return left + right }
-fn add_int(left int, right int) int { return left + right }
-fn unnamed_first(cb fn (f32, right f32) f32) f32 { return cb(3.0, 4.0) }
-fn named_first(cb fn (left f32, f32) f32) f32 { return cb(3.0, 4.0) }
-
-struct Ops {
-	op fn (int, right int) int = unsafe { nil }
-	reverse fn (left int, int) int = unsafe { nil }
-}
-
-fn main() {
-	println(int(unnamed_first(add_float) * 10))
-	println(int(named_first(add_float) * 10))
-	ops := Ops{op: add_int, reverse: add_int}
-	left_result := ops.op(3, 4)
-	right_result := ops.reverse(3, 4)
-	println(left_result)
-	println(right_result)
-}
-')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_' + backend)
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-gc', 'none', '-nocache',
-			'-o', program, root], '', generic_mut_argument_compiler_env)
-		assert build.exit_code == 0, '${backend}: ${build.output}'
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '70\n70\n7\n7', '${backend}: ${run.output}'
-	}
 }

@@ -5,25 +5,47 @@ import v.cmdexec
 const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 	'backend_value_lifetime_${os.getpid()}_${time.now().unix_nano()}')
 
+enum BackendValueLifetimeGc {
+	default_gc
+	no_gc
+}
+
 fn testsuite_end() {
 	os.rmdir_all(backend_value_lifetime_root) or {}
 }
 
-fn write_backend_value_lifetime_sources(root string) ! {
+fn write_backend_value_lifetime_sources(root string, gc BackendValueLifetimeGc) ! {
 	main_file := os.join_path(root, 'main.v')
 	if os.is_file(main_file) {
 		return
 	}
-	os.mkdir_all(os.join_path(root, 'values'))!
+	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'backend_value_lifetime' }")!
-	os.write_file(os.join_path(root, 'values', 'values.v'), backend_value_lifetime_values)!
-	cases := {
-		'callback_signature_key':    backend_value_lifetime_callback_signature_key
-		'fn_array_field_assignment': backend_value_lifetime_fn_array_field_assignment
-		'if_guard_option_branch':    backend_value_lifetime_if_guard_option_branch
-		'option_control_flow':       backend_value_lifetime_option_control_flow
-		'or_block_wrapper_value':    backend_value_lifetime_or_block_wrapper_value
-		'sum_conversion_reference':  backend_value_lifetime_sum_conversion_reference
+	cases := match gc {
+		.default_gc {
+			os.mkdir_all(os.join_path(root, 'values'))!
+			os.write_file(os.join_path(root, 'values', 'values.v'), backend_value_lifetime_values)!
+			os.write_file(os.join_path(root, 'external.v'), backend_value_lifetime_external)!
+			os.write_file(os.join_path(root, 'forward.v'), backend_value_lifetime_forward)!
+			{
+				'callback_signature_key':    backend_value_lifetime_callback_signature_key
+				'fn_array_field_assignment': backend_value_lifetime_fn_array_field_assignment
+				'if_guard_option_branch':    backend_value_lifetime_if_guard_option_branch
+				'option_control_flow':       backend_value_lifetime_option_control_flow
+				'or_block_wrapper_value':    backend_value_lifetime_or_block_wrapper_value
+				'sum_conversion_reference':  backend_value_lifetime_sum_conversion_reference
+				'seed_defaults':             backend_value_lifetime_seed_defaults
+				'embedded_channel_property': backend_value_lifetime_embedded_channel_property
+				'interface_method_index':    backend_value_lifetime_interface_method_index
+			}
+		}
+		.no_gc {
+			{
+				'call_rewrite':              backend_value_lifetime_call_rewrite
+				'generic_constant':          backend_value_lifetime_generic_constant
+				'mixed_callback_parameters': backend_value_lifetime_mixed_callback_parameters
+			}
+		}
 	}
 	mut dispatch := 'module main
 fn C.getenv(&char) &char
@@ -40,14 +62,19 @@ fn main() {
 	os.write_file(main_file, dispatch)!
 }
 
-fn backend_value_lifetime_program(backend string) !string {
-	root := backend_value_lifetime_root
+fn backend_value_lifetime_program(backend string, gc BackendValueLifetimeGc) !string {
+	root := os.join_path(backend_value_lifetime_root, gc.str())
 	program := os.join_path(root, 'program_${backend}')
 	if os.is_executable(program) {
 		return program
 	}
-	write_backend_value_lifetime_sources(root)!
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-nocache', '-o', program, root], '', {
+	write_backend_value_lifetime_sources(root, gc)!
+	mut args := ['-b', backend, '-nocache']
+	if gc == .no_gc {
+		args << ['-gc', 'none']
+	}
+	args << ['-o', program, root]
+	build := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
 		'VFLAGS':  ''
 		'VOSARGS': ''
 	})
@@ -55,8 +82,8 @@ fn backend_value_lifetime_program(backend string) !string {
 	return program
 }
 
-fn run_backend_value_lifetime_case(backend string, name string) !os.Result {
-	program := backend_value_lifetime_program(backend)!
+fn run_backend_value_lifetime_case(backend string, name string, gc BackendValueLifetimeGc) !os.Result {
+	program := backend_value_lifetime_program(backend, gc)!
 	// Keep each probe's process state and output independent.
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'BACKEND_VALUE_LIFETIME_CASE': name
@@ -100,7 +127,7 @@ fn check_callback_signature_key() {
 fn test_callback_aliases_do_not_retype_option_values_in_other_functions() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'callback_signature_key')!
+			run_backend_value_lifetime_case(backend, 'callback_signature_key', .default_gc)!
 		}
 	}
 }
@@ -131,7 +158,7 @@ fn check_fn_array_field_assignment() {
 fn test_empty_function_array_assignment_to_field() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'fn_array_field_assignment')!
+			run := run_backend_value_lifetime_case(backend, 'fn_array_field_assignment', .default_gc)!
 			assert run.output.trim_space() == 'cleanup\n0 0', '${backend}: ${run.output}'
 		}
 	}
@@ -167,7 +194,7 @@ fn check_if_guard_option_branch() {
 fn test_if_guard_expression_keeps_option_branch_payload() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'if_guard_option_branch')!
+			run := run_backend_value_lifetime_case(backend, 'if_guard_option_branch', .default_gc)!
 			assert run.output.trim_space() == 'next.html 1\nnone', '${backend}: ${run.output}'
 		}
 	}
@@ -196,7 +223,7 @@ fn check_option_control_flow() {
 fn test_explicit_unwrap_after_terminal_none_guard_retains_option_storage() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'option_control_flow')!
+			run_backend_value_lifetime_case(backend, 'option_control_flow', .default_gc)!
 		}
 	}
 }
@@ -450,7 +477,7 @@ fn check_or_block_wrapper_value() {
 fn test_fastc_final_or_block_wrappers_preserve_values_and_nested_statements() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'or_block_wrapper_value')!
+			run := run_backend_value_lifetime_case(backend, 'or_block_wrapper_value', .default_gc)!
 			assert run.output.trim_space() == 'or block wrapper values work', '${backend}: ${run.output}'
 		}
 	}
@@ -494,7 +521,190 @@ fn check_sum_conversion_reference() {
 fn test_references_to_sum_conversions_keep_the_carrier_and_variant_alive() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run_backend_value_lifetime_case(backend, 'sum_conversion_reference')!
+			run_backend_value_lifetime_case(backend, 'sum_conversion_reference', .default_gc)!
+		}
+	}
+}
+
+const backend_value_lifetime_external = 'module main
+
+const external = 2
+'
+
+const backend_value_lifetime_forward = 'module main
+
+const uses_other = external + 1
+const copied = later
+const later = make_f64()
+
+fn make_f64() f64 {
+	return 3.5
+}
+'
+
+const backend_value_lifetime_seed_defaults = "module main
+
+struct Config {
+	scale int = external
+}
+
+fn check_seed_defaults() {
+	config := Config{}
+	println('\${copied} \${later} \${uses_other} \${config.scale}')
+}
+"
+
+// A struct default that reads a constant makes the constants phase seed their types in
+// order first. A file that reads another file's constant and also reads one of its own
+// constants before declaring it (`copied` above `later`) must keep the declared type of
+// that constant, as the in-order parse of the file gives it.
+fn test_seeded_constant_file_keeps_types_of_its_forward_references() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'seed_defaults', .default_gc)!
+			assert run.output.trim_space() == '3.5 3.5 3 2', '${backend}: ${run.output}'
+		}
+	}
+}
+
+const backend_value_lifetime_embedded_channel_property = "module main
+struct Result {
+	n int
+}
+struct Navigation {
+mut:
+	results chan Result
+}
+struct App {
+	Navigation
+mut:
+	frames int
+}
+fn check_embedded_channel_property() {
+	mut app := &App{
+		Navigation: Navigation{
+			results: chan Result{cap: 4}
+		}
+	}
+	app.results <- Result{3}
+	if app.results.len == 0 {
+		println('empty')
+		return
+	}
+	queued := app.results.len
+	capacity := app.results.cap
+	direct := app.Navigation.results.len
+	println('\${queued} \${capacity} \${direct}')
+}
+"
+
+// `app.results.len` reads a channel promoted from an embedded struct through its
+// embedded path.
+fn test_promoted_channel_properties() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'embedded_channel_property', .default_gc)!
+			assert run.output.trim_space() == '1 4 1', '${backend}: ${run.output}'
+		}
+	}
+}
+
+const backend_value_lifetime_interface_method_index = r'module main
+interface Reader { read() int }
+struct Present {}
+fn (p Present) read() int { return 42 }
+struct Missing {}
+fn query[T](value T) int {
+    _ = value
+    mut score := 0
+    $if T is Reader { score += 1 }
+    $if T is Reader { score += 2 }
+    return score
+}
+fn check_interface_method_index() {
+    assert query(Present{}) == 3
+    assert query(Missing{}) == 0
+    assert query(42) == 0
+    assert query(&Present{}) == 3
+    assert query("text") == 0
+}
+'
+
+fn test_indexed_interface_queries_keep_positive_and_negative_types_separate() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run_backend_value_lifetime_case(backend, 'interface_method_index', .default_gc)!
+		}
+	}
+}
+
+const backend_value_lifetime_call_rewrite = r'module main
+struct Mapper {
+	get fn (int) int
+}
+fn (m Mapper) id(x int) int {
+	return x + 1
+}
+fn check_call_rewrite() {
+	m := Mapper{get: fn (x int) int { return x * 2 }}
+	println("m.get(2) ${m.get(2)}")
+	println("m.get(m.id(2)) ${m.get(m.id(2))}")
+}
+'
+
+fn test_fastc_callback_call_rewriting_preserves_matching_string_text() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'call_rewrite', .no_gc)!
+			assert run.output.trim_space() == 'm.get(2) 4\nm.get(m.id(2)) 6', '${backend}: ${run.output}'
+		}
+	}
+}
+
+const backend_value_lifetime_generic_constant = 'module main
+fn transform[T](value T) T { return value }
+fn hold(transform fn (int) int) {}
+const answer = transform(7)
+fn check_generic_constant() { println(answer) }
+'
+
+fn test_fastc_generic_in_top_level_constant_does_not_inherit_parameter_shadowing() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'generic_constant', .no_gc)!
+			assert run.output.trim_space() == '7', '${backend}: ${run.output}'
+		}
+	}
+}
+
+const backend_value_lifetime_mixed_callback_parameters = 'module main
+
+fn add_float(left f32, right f32) f32 { return left + right }
+fn add_int(left int, right int) int { return left + right }
+fn unnamed_first(cb fn (f32, right f32) f32) f32 { return cb(3.0, 4.0) }
+fn named_first(cb fn (left f32, f32) f32) f32 { return cb(3.0, 4.0) }
+
+struct Ops {
+	op fn (int, right int) int = unsafe { nil }
+	reverse fn (left int, int) int = unsafe { nil }
+}
+
+fn check_mixed_callback_parameters() {
+	println(int(unnamed_first(add_float) * 10))
+	println(int(named_first(add_float) * 10))
+	ops := Ops{op: add_int, reverse: add_int}
+	left_result := ops.op(3, 4)
+	right_result := ops.reverse(3, 4)
+	println(left_result)
+	println(right_result)
+}
+'
+
+fn test_fastc_function_pointer_prototypes_allow_mixed_parameter_names() {
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run := run_backend_value_lifetime_case(backend, 'mixed_callback_parameters', .no_gc)!
+			assert run.output.trim_space() == '70\n70\n7\n7', '${backend}: ${run.output}'
 		}
 	}
 }
