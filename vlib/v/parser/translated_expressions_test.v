@@ -297,7 +297,7 @@ $if feature ? {
 
 fn test_translated_sizeof_ignores_unparsed_siblings() ! {
 	for flags in [[]string{}, ['-no-parallel']] {
-		run_translated_sizeof_case('check_unparsed_sibling', flags)!
+		run_translated_sizeof_cases(flags, 'check_unparsed_sibling')!
 	}
 }
 
@@ -330,26 +330,28 @@ fn check_unparsed_sibling() { assert sizeof(UnparsedItem) == sizeof(int) }
 	if include_deferred {
 		source += translated_sizeof_selected_kind_source() + translated_sizeof_compound_source
 		deferred_dispatch = '
-		"check_selected_kind" { check_selected_kind() }
-		"check_compound" { check_compound() }'
+			"check_selected_kind" { check_selected_kind() }
+			"check_compound" { check_compound() }'
 	}
 	source += 'fn main() {
-	match os.args[1] {
-		"check_active" { check_active() }
-		"check_attributes" { check_attributes() }
-		"check_metadata_0" { check_metadata_0() }
-		"check_metadata_1" { check_metadata_1() }
-		"check_metadata_else" { check_metadata_else() }
-		"check_local" { check_local() }
-		"check_unparsed_sibling" { check_unparsed_sibling() }${deferred_dispatch}
-		else { panic("unknown translated sizeof case") }
+	for name in os.args[1..] {
+		match name {
+			"check_active" { check_active() }
+			"check_attributes" { check_attributes() }
+			"check_metadata_0" { check_metadata_0() }
+			"check_metadata_1" { check_metadata_1() }
+			"check_metadata_else" { check_metadata_else() }
+			"check_local" { check_local() }
+			"check_unparsed_sibling" { check_unparsed_sibling() }${deferred_dispatch}
+			else { panic("unknown translated sizeof case") }
+		}
 	}
 }
 '
 	os.write_file(path, source)!
 }
 
-fn run_translated_sizeof_case(name string, flags []string) ! {
+fn run_translated_sizeof_cases(flags []string, names ...string) ! {
 	with_feature := 'feature' in flags
 	root := os.join_path(translated_sizeof_batch_root, if with_feature {
 		'feature'
@@ -370,8 +372,8 @@ fn run_translated_sizeof_case(name string, flags []string) ! {
 		assert build.exit_code == 0, build.output
 		os.mv(pending, program)!
 	}
-	result := os.exec([program, name])
-	assert result.exit_code == 0, '${name} ${flags}: ${result.output}'
+	result := os.exec([program, ...names])
+	assert result.exit_code == 0, '${names} ${flags}: ${result.output}'
 }
 
 const translated_sizeof_active_source = 'type Item = int
@@ -397,9 +399,9 @@ $if feature ? {
 }
 '
 
-fn test_translated_sizeof_later_active_comptime_constants() ! {
+fn test_translated_sizeof_respects_comptime_branches_and_attributes() ! {
 	for flags in translated_sizeof_feature_modes {
-		run_translated_sizeof_case('check_active', flags)!
+		run_translated_sizeof_cases(flags, 'check_active', 'check_attributes')!
 	}
 }
 
@@ -588,7 +590,7 @@ fn test_translated_sizeof_function_local_types_keep_their_scope() ! {
 	assert sizes[2].value_text().contains('c_union@local@')
 	assert sizes[3].children_count == 1
 	assert sizes[5].children_count == 1
-	run_translated_sizeof_case('check_local', []string{})!
+	run_translated_sizeof_cases([]string{}, 'check_local')!
 }
 
 fn test_translated_sizeof_declaration_cache_is_scoped_and_refreshed() {
@@ -637,12 +639,6 @@ const AttributedItem = [1, 2]!
 type AttributedItem = int
 '
 
-fn test_translated_sizeof_filters_conditional_declaration_attributes() ! {
-	for flags in translated_sizeof_feature_modes {
-		run_translated_sizeof_case('check_attributes', flags)!
-	}
-}
-
 fn translated_sizeof_metadata_source(index int, condition string) string {
 	return 'fn check_metadata_${index}() {
  assert sizeof(MetadataRegs${index}) == sizeof([2]int)
@@ -669,13 +665,15 @@ $if sizeof(int) == 0 {
 }
 '
 
-fn test_translated_sizeof_indexes_constants_in_deferred_metadata_branches() ! {
-	for name in ['check_metadata_0', 'check_metadata_1'] {
-		for flags in [[]string{}, ['-no-parallel']] {
-			run_translated_sizeof_case(name, flags)!
-		}
+fn test_translated_sizeof_resolves_deferred_constants_and_types() ! {
+	for flags in [[]string{}, ['-no-parallel']] {
+		run_translated_sizeof_cases(flags, 'check_metadata_0', 'check_metadata_1',
+			'check_selected_kind', 'check_compound')!
 	}
-	run_translated_sizeof_case('check_metadata_else', []string{})!
+}
+
+fn test_translated_sizeof_indexes_constants_in_the_deferred_else_branch() ! {
+	run_translated_sizeof_cases([]string{}, 'check_metadata_else')!
 }
 
 fn write_translated_sizeof_enum_cases(root string, declared_in_sibling bool) ! {
@@ -808,12 +806,6 @@ fn translated_sizeof_selected_kind_source() string {
 	return source + 'fn check_selected_kind() { ${calls.join('; ')} }\n'
 }
 
-fn test_translated_sizeof_selects_deferred_constant_or_type() ! {
-	for flags in [[]string{}, ['-no-parallel']] {
-		run_translated_sizeof_case('check_selected_kind', flags)!
-	}
-}
-
 fn write_translated_sizeof_typed_only_case(root string) ! {
 	os.write_file(os.join_path(root, 'typed_only.h'), '#include <stdint.h>
 #define Earlier ((uint16_t)0)
@@ -938,12 +930,6 @@ const translated_sizeof_compound_source = 'fn check_compound() {
 $if int is $int { const ItemThen = i64(1) } $else { type ItemThen = u8 }
 $if int is $float { type ItemElse = u8 } $else { const ItemElse = i64(1) }
 '
-
-fn test_translated_sizeof_deferred_constant_compound_operands() ! {
-	for flags in [[]string{}, ['-no-parallel']] {
-		run_translated_sizeof_case('check_compound', flags)!
-	}
-}
 
 fn test_translated_sizeof_selects_deferred_global_or_type() {
 	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_global_kind_${os.getpid()}')
