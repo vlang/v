@@ -1,6 +1,6 @@
 // Regressions for the native inline-asm lowering (secondary outputs, the unsuffixed
-// `div`, wide immediates), the -syscalls path, ioctl, newline reads and wait4, and the
-// aligned allocation of the freestanding runtime, and the macOS arm64 freestanding build. Each program is compiled and run, so the checks are what the binaries do.
+// `div`, wide immediates), hosted wait4 and fork/execve, the aligned allocation
+// of the freestanding runtime, and the macOS arm64 freestanding build.
 import os
 import v.cmdexec
 
@@ -102,73 +102,9 @@ const native_asm_imm_too_wide_program = 'fn main() {
 }
 '
 
-const syscalls_file_source = "
-fn check_path(path string) {
-	os.chdir(path) or { panic(err) }
-	_ = os.fd_is_pending(0)
-	println(os.real_path('..') == os.dir(os.getwd()))
-}
-
-fn check_newline(path string) ! {
-	os.write_file(path, 'ab\\ncd')!
-	f := os.open(path)!
-	mut buf := []u8{len: 16}
-	n1 := f.read_bytes_with_newline(mut buf)!
-	first := buf[..n1].bytestr()
-	n2 := f.read_bytes_with_newline(mut buf)!
-	println('\${n1} \${first.trim_space()} \${n2} \${buf[..n2].bytestr()}')
-}
-"
-
-const wait4_rusage_source = "
-fn check_wait4_rusage() {
-	pid := os.fork()
-	if pid == 0 {
-		exit(3)
-	}
-	mut status := 0
-	mut usage := []u8{len: 256, init: 0xaa}
-	got := os.wait4(pid, &status, 0, usage.data)
-	println('\${got == pid} \${(status >> 8) & 0xff} \${usage.any(it != 0xaa)}')
-}
-"
-
-const fork_execve_source = "
-fn check_fork_execve() {
-	pid := os.fork()
-	if pid == 0 {
-		os.execve('/bin/sh', ['-c', 'exit 7'], []) or { exit(99) }
-	}
-	mut status := 0
-	got := os.wait4(pid, &status, 0, unsafe { nil })
-	println('reaped=\${got == pid} exit=\${(status >> 8) & 0xff}')
-	pid2 := os.fork()
-	if pid2 == 0 {
-		os.execve('/nonexistent/x', [], []) or {
-			println('child: \${err.code()}')
-			exit(3)
-		}
-	}
-	os.wait4(pid2, &status, 0, unsafe { nil })
-	println('exit2=\${(status >> 8) & 0xff}')
-}
-"
-
-const syscalls_program = "import os
-${syscalls_file_source}${wait4_rusage_source}${fork_execve_source}
-fn main() {
-	match os.args[1] {
-		'path' { check_path(os.args[2]) }
-		'newline' { check_newline(os.args[2])! }
-		'wait4' { \$if amd64 { check_wait4_rusage() } }
-		'fork_execve' { \$if amd64 { check_fork_execve() } }
-		else { panic('unexpected syscall case') }
-	}
-}
-"
+const linux_process_probes = $embed_file('testdata/linux_process_probes.vv')
 
 const hosted_process_program = "import os
-${wait4_rusage_source}${fork_execve_source}
 fn main() {
 	match os.args[1] {
 		'wait4' { check_wait4_rusage() }
@@ -188,7 +124,7 @@ fn check_file_close(path string) ! {
 "
 
 const freestanding_runtime_program = "import os
-${posix_memalign_source}${fork_execve_source}${file_close_source}
+${posix_memalign_source}${file_close_source}
 fn main() {
 	match os.args[1] {
 		'posix_memalign' { check_posix_memalign() }
@@ -233,7 +169,7 @@ fn test_linux_amd64_freestanding_runtime() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, freestanding_runtime_program)!
+	os.write_file(source, freestanding_runtime_program + linux_process_probes.to_string())!
 	exe := os.join_path(root, 'main')
 	build := os.exec([vexe, '-nocache', '-freestanding', '-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
@@ -260,31 +196,6 @@ fn test_native_asm_rejects_out_of_range_immediates() {
 	assert wide.output.contains('does not fit a sign-extended 32-bit immediate'), wide.output
 }
 
-// test_linux_syscalls checks path resolution, ioctl, newline reads and, on amd64,
-// wait4 and fork/execve. Each case runs in its own process from one -syscalls build.
-fn test_linux_syscalls() {
-	$if !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'syscalls_regressions_${os.getpid()}')
-	nested := os.join_path(root, 'a', 'b')
-	os.mkdir_all(nested)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	exe := os.join_path(root, 'syscalls')
-	os.write_file(source, syscalls_program)!
-	build := os.exec([vexe, '-nocache', '-syscalls', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	assert_probe_output([exe, 'path', nested], 'true\n')
-	assert_probe_output([exe, 'newline', os.join_path(root, 'data.txt')], '3 ab 2 cd\n')
-	$if amd64 {
-		assert_probe_output([exe, 'wait4'], 'true 3 true\n')
-		assert_probe_output([exe, 'fork_execve'], fork_execve_output)
-	}
-}
-
 // test_linux_process_syscalls checks the hosted versions of wait4 and fork/execve.
 fn test_linux_process_syscalls() {
 	$if !linux || !amd64 {
@@ -297,7 +208,7 @@ fn test_linux_process_syscalls() {
 	}
 	source := os.join_path(root, 'main.v')
 	hosted := os.join_path(root, 'hosted')
-	os.write_file(source, hosted_process_program)!
+	os.write_file(source, hosted_process_program + linux_process_probes.to_string())!
 	hosted_build := os.exec([vexe, '-nocache', '-o', hosted, source])
 	assert hosted_build.exit_code == 0, hosted_build.output
 	assert_probe_output([hosted, 'wait4'], 'true 3 true\n')

@@ -1,0 +1,29 @@
+fn check_wait4_rusage() {
+	pid := os.fork()
+	if pid == 0 {
+		exit(3)
+	}
+	mut status := 0
+	mut usage := []u8{len: 256, init: 0xaa}
+	got := os.wait4(pid, &status, 0, usage.data)
+	println('${got == pid} ${(status >> 8) & 0xff} ${usage.any(it != 0xaa)}')
+}
+
+fn check_fork_execve() {
+	pid := os.fork()
+	if pid == 0 {
+		os.execve('/bin/sh', ['-c', 'exit 7'], []) or { exit(99) }
+	}
+	mut status := 0
+	got := os.wait4(pid, &status, 0, unsafe { nil })
+	println('reaped=${got == pid} exit=${(status >> 8) & 0xff}')
+	pid2 := os.fork()
+	if pid2 == 0 {
+		os.execve('/nonexistent/x', [], []) or {
+			println('child: ${err.code()}')
+			exit(3)
+		}
+	}
+	os.wait4(pid2, &status, 0, unsafe { nil })
+	println('exit2=${(status >> 8) & 0xff}')
+}

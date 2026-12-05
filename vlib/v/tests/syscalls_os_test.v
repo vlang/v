@@ -26,10 +26,40 @@ fn write_files(dir string, writers []string) ! {
 }
 "
 
+const linux_process_probes = $embed_file('testdata/linux_process_probes.vv')
+
+const syscall_file_probes = "
+fn check_path(path string) {
+	os.chdir(path) or { panic(err) }
+	_ = os.fd_is_pending(0)
+	println(os.real_path('..') == os.dir(os.getwd()))
+}
+
+fn check_newline(path string) ! {
+	os.write_file(path, 'ab\\ncd')!
+	f := os.open(path)!
+	mut buf := []u8{len: 16}
+	n1 := f.read_bytes_with_newline(mut buf)!
+	first := buf[..n1].bytestr()
+	n2 := f.read_bytes_with_newline(mut buf)!
+	println('\${n1} \${first.trim_space()} \${n2} \${buf[..n2].bytestr()}')
+}
+"
+
 const syscalls_program = "import os
 
-${permission_writers}
+${permission_writers}${syscall_file_probes}
 fn main() {
+	if os.args[1] == '--probe' {
+		match os.args[2] {
+			'path' { check_path(os.args[3]) }
+			'newline' { check_newline(os.args[3])! }
+			'wait4' { \$if amd64 { check_wait4_rusage() } }
+			'fork_execve' { \$if amd64 { check_fork_execve() } }
+			else { panic('unexpected syscall probe') }
+		}
+		return
+	}
 	if os.args.len > 2 {
 		write_files(os.args[1], os.args[2..])!
 		return
@@ -55,7 +85,8 @@ fn main() {
 
 // test_syscalls_program_runs_os_on_raw_syscalls builds the program with the
 // default C compiler and with each of gcc and clang that is installed, then runs it.
-// The default build also checks stdin buffering and syscall file permissions.
+// The default build also checks stdin buffering, file permissions, and the
+// regression probes for path resolution, ioctl, newline reads, and process syscalls.
 fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	$if !linux {
 		return
@@ -66,7 +97,7 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, syscalls_program)!
+	os.write_file(source, syscalls_program + linux_process_probes.to_string())!
 	mut compilers := ['']
 	for cc in ['gcc', 'clang'] {
 		if _ := os.find_abs_path_of_executable(cc) {
@@ -94,11 +125,30 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 				'sh', exe, '--stdin'], '', environment)
 			assert stdin_run.exit_code == 0, stdin_run.output
 			assert stdin_run.output == '97\nbc\nde\n', stdin_run.output
+			assert_syscall_probes(root, exe)!
 			$if amd64 || arm64 {
 				assert_file_writes_respect_permissions(root, exe, 'syscalls')!
 			}
 		}
 	}
+}
+
+fn assert_syscall_probes(root string, exe string) ! {
+	nested := os.join_path(root, 'a', 'b')
+	os.mkdir_all(nested)!
+	probe_file := os.join_path(root, 'newline.txt')
+	assert_syscall_probe([exe, '--probe', 'path', nested], 'true\n')
+	assert_syscall_probe([exe, '--probe', 'newline', probe_file], '3 ab 2 cd\n')
+	$if amd64 {
+		assert_syscall_probe([exe, '--probe', 'wait4'], 'true 3 true\n')
+		assert_syscall_probe([exe, '--probe', 'fork_execve'], 'reaped=true exit=7\nchild: 2\nexit2=3\n')
+	}
+}
+
+fn assert_syscall_probe(args []string, expected string) {
+	run := os.exec(args)
+	assert run.exit_code == 0, '${args}: ${run.output}'
+	assert run.output == expected, '${args}: ${run.output}'
 }
 
 fn test_file_writes_respect_umask_and_preserve_existing_permissions() {
