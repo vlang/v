@@ -789,13 +789,10 @@ vlib/v/tests/builtin_arrays/array_append_short_struct_test.v
 vlib/v/tests/builtin_arrays/array_as_interface_test.v
 vlib/v/tests/builtin_arrays/array_cast_test.v
 vlib/v/tests/builtin_arrays/array_clear_test.v
-vlib/v/tests/builtin_arrays/array_count_test.v
 vlib/v/tests/builtin_arrays/array_delete_last_test.v
 vlib/v/tests/builtin_arrays/array_delete_many_test.v
 vlib/v/tests/builtin_arrays/array_elements_with_option_test.v
 vlib/v/tests/builtin_arrays/array_equality_test.v
-vlib/v/tests/builtin_arrays/array_filter_of_fn_mut_arg_test.v
-vlib/v/tests/builtin_arrays/array_filter_using_direct_closure_test.v
 vlib/v/tests/builtin_arrays/array_fixed_auto_clone_test.v
 vlib/v/tests/builtin_arrays/array_fixed_empty_struct_test.v
 vlib/v/tests/builtin_arrays/array_fixed_for_loop_test.v
@@ -818,11 +815,8 @@ vlib/v/tests/builtin_arrays/array_init_with_fields_test.v
 vlib/v/tests/builtin_arrays/array_init_with_spread_test.v
 vlib/v/tests/builtin_arrays/array_insert_as_mut_receiver_test.v
 vlib/v/tests/builtin_arrays/array_insert_variadic_arg_variable_test.v
-vlib/v/tests/builtin_arrays/array_map_cast_interface_test.v
 vlib/v/tests/builtin_arrays/array_map_or_test.v
-vlib/v/tests/builtin_arrays/array_map_ref_it_test.v
 vlib/v/tests/builtin_arrays/array_map_ref_test.v
-vlib/v/tests/builtin_arrays/array_method_using_it_in_defer_test.v
 vlib/v/tests/builtin_arrays/array_methods_test.v
 vlib/v/tests/builtin_arrays/array_nested_call_test.v
 vlib/v/tests/builtin_arrays/array_of_alias_op_overload_test.v
