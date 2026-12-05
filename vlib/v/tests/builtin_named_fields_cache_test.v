@@ -17,6 +17,7 @@ fn test_json_builtin_named_fields_from_cached_import() ! {
 		'VFLAGS':                              ''
 		'VOSARGS':                             ''
 		'V3_CACHE_FORCE_SOURCE':               ''
+		'V3_CACHE_TRACE':                      '1'
 		'V3CACHE':                             cache
 		'VTMP':                                cache
 		'VMODULES':                            modules
@@ -40,36 +41,40 @@ pub:
 	source := os.join_path(root, 'main.v')
 	program := 'import json2
 import namedfields
+import os
 fn main() {
+	assert os.getpid() > 0
 	value := namedfields.value()
 	println(json2.encode(value))
 	println(json2.encode(namedfields.Embedded{ Fields: value, extra: "more" }))
 	\$for field in namedfields.Fields.fields { assert !field.is_embed }
 }
 '
+	// The warm build also checks os's implicit closure runtime after an entry edit.
+	warm_program := program.replace('os.getpid() > 0', 'positive(os.getpid())') +
+		'\nfn positive(n int) bool { return n > 0 }\n'
 	expected := '{"number":42,"string":"text","bool":true}\n' +
 		'{"number":42,"string":"text","bool":true,"extra":"more"}'
 	output := os.join_path(root, 'program')
 	for mode in ['uncached', 'cold', 'warm'] {
-		// Changing the entry forces a new program build while imported modules stay valid.
-		os.write_file(source, program + '\n// ' + mode + '\n')!
+		os.write_file(source, if mode == 'warm' { warm_program } else { program })!
 		mut args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
 		if mode == 'uncached' { args << '-nocache' }
 		args << ['-o', output, source]
 		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 		assert build.exit_code == 0, '${mode}: ${build.output}'
+		parsed := build.output.all_after_last('parsed .v files').trim_space().all_before(' ').int()
 		if mode == 'cold' {
+			assert parsed > 1, build.output
 			assert build.output.contains('Caching module namedfields...'), build.output
 			assert os.walk_ext(cache, '.vh').any(os.file_name(it).starts_with('namedfields_'))
 		} else if mode == 'warm' {
 			assert !build.output.contains('Caching module '), build.output
+			assert !build.output.contains('V3 module cache miss'), build.output
+			assert !build.output.contains('V3 module cache object miss'), build.output
+			assert !build.output.contains('V3 module cache dependency miss'), build.output
+			assert !build.output.contains('V3 module cache fallback'), build.output
 			// Only the entry should be parsed from source; imports must use cached headers.
-			mut parsed := -1
-			for line in build.output.split_into_lines() {
-				if line.contains('parsed .v files') {
-					parsed = line.all_after('parsed .v files').trim_space().all_before(' ').int()
-				}
-			}
 			assert parsed == 1, build.output
 		}
 		run := cmdexec.run_in_merged_with_env(output, [], '', environment)

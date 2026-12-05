@@ -556,35 +556,6 @@ fn test_incremental_program_reuses_shared_literals_and_keeps_new_literals() {
 	assert repeated.contains('shared\nsecond\n'), repeated
 }
 
-fn test_cached_os_preserves_implicit_closure_runtime_dependency() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	root := new_project('module_cache_reuse_os_closure')
-	saved := pin_module_cache(os.join_path(root, 'cache'))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-		os.rmdir_all(root) or {}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, 'import os
-fn main() { println(os.getpid() > 0) }
-') or { panic(err) }
-	cold := build(root, ['-cc', 'cc', '-gc', 'none'], main_file, 'first')
-	assert parsed_source_files(cold) > 1, cold
-	assert run_built(root, 'first') == 'true'
-	os.write_file(main_file, 'import os
-fn positive(n int) bool { return n > 0 }
-fn main() { println(positive(os.getpid())) }
-') or { panic(err) }
-	warm := build(root, ['-cc', 'cc', '-gc', 'none'], main_file, 'second')
-	assert_reused_modules(warm)
-	assert run_built(root, 'second') == 'true'
-}
-
 fn test_cached_reflection_retry_preserves_source_locations_and_caller_environment() {
 	$if windows {
 		return
