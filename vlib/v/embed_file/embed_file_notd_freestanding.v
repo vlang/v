@@ -2,8 +2,11 @@ module embed_file
 
 import os
 
+@[manualfree]
 fn reload_from_file_at_runtime(mut ed EmbedFileData) {
-	mut path := os.resource_abs_path(ed.path)
+	resource_path := os.resource_abs_path(ed.path)
+	defer { unsafe { resource_path.free() } }
+	mut path := resource_path
 	if !os.is_file(path) {
 		path = ed.apath
 		if !os.is_file(path) {
@@ -13,7 +16,10 @@ fn reload_from_file_at_runtime(mut ed EmbedFileData) {
 	bytes := os.read_bytes(path) or {
 		panic('EmbedFileData error: "${path}" could not be read: ${err}')
 	}
-	ed.uncompressed = bytes.data
+	// read_bytes returns an array-managed buffer, not a raw allocation.
+	// EmbedFileData.free releases its owned payload as a raw pointer.
+	defer { unsafe { bytes.free() } }
+	ed.uncompressed = unsafe { &u8(memdup(bytes.data, bytes.len)) }
 	ed.free_uncompressed = true
 	// The file can differ from the one that was there when the program was compiled.
 	// Callers copy `len` bytes from `uncompressed`, so a stale size would cut a file
