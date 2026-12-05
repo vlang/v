@@ -169,8 +169,16 @@ fn test_vlibc_freestanding() {
 	os.symlink('fixture.txt', os.join_path(root, 'file_link'))!
 	os.symlink('.', os.join_path(root, 'dir_link'))!
 	os.symlink('missing.txt', os.join_path(root, 'dangling_link'))!
+	// The inherited builds already cover a leading, unambiguous -cc in VFLAGS.
+	vflags := os.split_args(os.getenv('VFLAGS')) or { []string{} }
+	inherited_cc := if vflags.len >= 2 && vflags[0] == '-cc'
+		&& !vflags[2..].any(it == '-cc' || it.starts_with('-cc=')) {
+		vflags[1]
+	} else {
+		''
+	}
 	mut compilers := ['']
-	for cc in ['gcc', 'clang'] {
+	for cc in ['gcc', 'clang'].filter(it != inherited_cc) {
 		if _ := os.find_abs_path_of_executable(cc) { compilers << cc }
 	}
 	for cc in compilers {
