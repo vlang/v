@@ -23,6 +23,11 @@ fn (mut batch CheckerDiagnosticBatch) add(name string, source string, entry stri
 	}
 }
 
+fn (batch &CheckerDiagnosticBatch) write_entrypoint() ! {
+	os.write_file(os.join_path(batch.root, 'main.v'), 'fn main() {\n' +
+		batch.entries.map('\t${it}()').join('\n') + '\n}\n')!
+}
+
 fn (mut batch CheckerDiagnosticBatch) expect_line(name string, line int, messages ...string) {
 	batch.expected << CheckerDiagnostic{
 		file:       name
@@ -73,8 +78,7 @@ fn test_checker_diagnostics_for_independent_fixtures() ! {
 	add_pointer_return_rejections(mut batch)!
 	add_translated_assert_rejections(mut batch)!
 	add_iife_rejections(mut batch)!
-	os.write_file(os.join_path(root, 'main.v'), 'fn main() {\n' +
-		batch.entries.map('\t${it}()').join('\n') + '\n}\n')!
+	batch.write_entrypoint()!
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
 	// Match every error to the source that triggered it, including separate errors with the same text.
 	result := os.exec([@VEXE, '-b', 'c', '-path', module_path, '-message-limit', '1000',
@@ -84,6 +88,107 @@ fn test_checker_diagnostics_for_independent_fixtures() ! {
 	forwarded := result.output.split_into_lines().filter(it.contains('forwarded_pointer_errors.v:')
 		&& it.contains(': error: '))
 	assert forwarded.len == 4, result.output
+}
+
+fn test_c_output_reports_checker_diagnostics() ! {
+	root := os.join_path(os.vtmp_dir(), 'c_output_diagnostics_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut batch := CheckerDiagnosticBatch{ root: root }
+	add_inherited_return_rejection(mut batch)!
+	add_recursive_interface_rejections(mut batch)!
+	batch.write_entrypoint()!
+	result := os.exec([@VEXE, '-no-retry-compilation', '-o', os.join_path(root, 'main.c'), root])
+	assert result.exit_code != 0, result.output
+	batch.check_output(result.output)
+}
+
+fn add_inherited_return_rejection(mut batch CheckerDiagnosticBatch) ! {
+	source := "module main
+
+type Value = int | string
+
+fn rows() bool { return false }
+
+interface Base {
+mut:
+    rows() ![][]Value
+}
+interface Child { Base }
+interface Leaf { Child }
+
+struct Backend {}
+fn (mut backend Backend) rows() ![][]Value {
+    return [[Value(42), Value('row')]]
+}
+
+struct Holder {
+mut:
+    conn Leaf
+}
+
+fn (mut holder Holder) forward() ![][]bool {
+    return holder.conn.rows()
+}
+fn check_inherited_return_mismatch() {
+    mut holder := Holder{conn: Backend{}}
+    _ := holder.forward() or { panic(err) }
+}
+"
+	batch.add('inherited_interface_return.v', source, 'check_inherited_return_mismatch')!
+	batch.expect_line('inherited_interface_return.v', 0,
+		'cannot use `![][]Value` as type `![][]bool` in return argument')
+}
+
+fn add_recursive_interface_rejections(mut batch CheckerDiagnosticBatch) ! {
+	source := "interface Incomplete {
+	clone() Incomplete
+	tag() string
+}
+
+struct Complete {}
+
+fn (c Complete) clone() Incomplete {
+	return Complete{}
+}
+
+fn (c Complete) tag() string {
+	return 'complete'
+}
+
+struct Partial {}
+
+fn (p Partial) clone() Incomplete {
+	return Complete{}
+}
+
+interface Cloner {
+	clone() Cloner
+}
+
+interface OtherCloner {
+	clone() OtherCloner
+}
+
+struct Leaf {}
+
+fn (l Leaf) clone() Cloner {
+	return Leaf{}
+}
+
+fn check_recursive_interface_conversions() {
+	println(Incomplete(Partial{}))
+	c := Cloner(Leaf{})
+	println(OtherCloner(c))
+	println(Cloner('abc'))
+}
+"
+	batch.add('recursive_interfaces.v', source, 'check_recursive_interface_conversions')!
+	// A recursive match must check the remaining methods and preserve each interface's type.
+	batch.expect_line('recursive_interfaces.v', 0, '`Partial`', "doesn't implement method `tag`")
+	batch.expect_line('recursive_interfaces.v', 0, '`Cloner`', '`OtherCloner`')
+	batch.expect_line('recursive_interfaces.v', 0, '`string`',
+		'incorrectly implements method `clone` of interface `Cloner`')
 }
 
 fn add_alias_rejection(mut batch CheckerDiagnosticBatch) ! {
