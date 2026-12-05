@@ -283,7 +283,21 @@ int close_stdout(void) { return close(1); }
 int leave_app_group(void) { return setpgid(0, getpgid(getppid())); }
 """)
     output_source = Path(root) / "output.c.v"
-    output_source.write_text("import os\nimport time\n#flag " + str(reader) + "\n#flag " + str(extra) + "\n"
+    if sys.platform.startswith("linux"):
+        # Compile the helpers once and let V cache the executable with those link inputs.
+        subprocess.run(["cc", "-fPIC", "-c", str(reader), str(extra)],
+                       cwd=root, check=True, timeout=20)
+        reader_object = reader.with_suffix(".o")
+        extra_object = extra.with_suffix(".o")
+        native_flags = ""
+        run_output = ["env", f"V3CACHE={Path(root) / 'cache'}", vexe, "-gc", "none",
+                      "-ldflags", shlex.quote(str(reader_object)),
+                      "-ldflags", shlex.quote(str(extra_object))]
+    else:
+        # Use the standalone executable path on platforms with a separate run cache.
+        native_flags = f"#flag {reader}\n#flag {extra}\n"
+        run_output = [vexe, "-nocache", "-gc", "none"]
+    output_source.write_text("import os\nimport time\n" + native_flags +
         "fn C.read_terminal_line(&u8, i32) i32\nfn C.install_interrupt(i32) i32\n"
         "fn C.ignore_interrupt(i32) i32\nfn C.interrupt_calls() i32\nfn C.close_stdout() i32\nfn C.leave_app_group() i32\n"
         "fn main() { mode := os.args[1]; if mode in ['catch', 'parent', 'stop'] { assert C.install_interrupt(i32(os.args[4].int())) == 0 }; "
@@ -291,13 +305,13 @@ int leave_app_group(void) { return setpgid(0, getpgid(getppid())); }
         "if mode != 'movestop' { mut bytes := []u8{len:4096}; _ = C.read_terminal_line(bytes.data, i32(bytes.len)) }; "
         "if mode == 'parent' { for C.interrupt_calls() == 0 { time.sleep(time.millisecond) } }; "
         "os.write_file(os.args[3], C.interrupt_calls().str())! }\n")
+    run_output += ["run", str(output_source)]
     for mode, signo in [("default", signal.SIGINT), ("catch", signal.SIGINT),
                          ("catch", signal.SIGQUIT), ("stop", signal.SIGTSTP), ("ignorestop", signal.SIGTSTP), ("movestop", signal.SIGTSTP), ("parent", signal.SIGINT), ("close", signal.SIGINT), ("move", signal.SIGINT)]:
         signo = int(signo)
         ready = Path(root) / (mode + str(signo) + ".ready")
         counts = Path(root) / (mode + str(signo) + ".counts")
-        command = shlex.join([vexe, "-nocache", "-gc", "none", "run", str(output_source),
-                              mode, str(ready), str(counts), str(signo)])
+        command = shlex.join([*run_output, mode, str(ready), str(counts), str(signo)])
         peer_command = "cat >/dev/null" if mode in ["close", "move"] else "sleep 60"
         send((command + " | " + peer_command + " & peer=$!; echo PEER:$peer; fg\n").encode())
         read_until(b"\r\nPEER:")
