@@ -90,6 +90,7 @@ fn main() {
 		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
 		variations << ['-cflags', '-D_Bool=char']
 	}
+	mut scalar_checked_program := []u8{}
 	for flags in variations {
 		built := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
 			'-o', program, source])
@@ -101,11 +102,17 @@ fn main() {
 		if '-D_Bool=char' in flags {
 			continue
 		}
-		for condition in ['if', 'integer', 'float', 'enum', 'pointer', 'callback', 'pointer_if',
-			'callback_if', 'pointer_match', 'callback_match'] {
-			result := os.exec([program, condition])
-			assert result.exit_code != 0, '${condition}: ${result.output}'
-			assert result.output.contains('translated condition failed'), '${condition}: ${result.output}'
+		// Both worker modes build a native executable. The scalar failures only
+		// need one pass when the executable is byte-for-byte identical.
+		program_bytes := os.read_bytes(program)!
+		if program_bytes != scalar_checked_program {
+			for condition in ['if', 'integer', 'float', 'enum', 'pointer', 'callback', 'pointer_if',
+				'callback_if', 'pointer_match', 'callback_match'] {
+				result := os.exec([program, condition])
+				assert result.exit_code != 0, '${condition}: ${result.output}'
+				assert result.output.contains('translated condition failed'), '${condition}: ${result.output}'
+			}
+			scalar_checked_program = program_bytes.clone()
 		}
 		for condition in ['unsigned_zero', 'signed_zero', 'if_zero'] {
 			result := os.exec([program, condition])
