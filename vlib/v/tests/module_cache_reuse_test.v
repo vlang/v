@@ -1098,12 +1098,29 @@ fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_mod
 	}
 	for flags in [['-cc', 'cc', '-enable-globals'], ['-cc', 'tcc', '-enable-globals']] {
 		root := new_project('module_cache_owned_consts_${flags[1]}')
-		mut saved := pin_module_cache(os.join_path(root, 'cache'))
+		cache := os.join_path(root, 'cache')
+		mut saved := pin_module_cache(cache)
 		saved << save_env('VMODULES')
 		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
 		defer {
 			for env in saved { env.restore() }
 			os.rmdir_all(root) or {}
+		}
+		project_local := flags[1] == 'cc'
+		app := if project_local { cache } else { root }
+		if project_local {
+			// Warm the installed dependency as part of the cold build beside its cache.
+			os.mkdir_all(app)!
+			os.write_file(os.join_path(app, 'v.mod'), "Module {\n\tname: 'app'\n}\n")!
+			dependency := os.join_path(root, 'modules', 'mydep')
+			os.mkdir_all(dependency)!
+			os.write_file(os.join_path(dependency, 'mydep.v'), 'module mydep
+
+pub fn pick[T](items []T) T {
+	x := items[0]
+	return x
+}
+')!
 		}
 		os.mkdir_all(os.join_path(root, 'modules', 'zbase'))!
 		os.write_file(os.join_path(root, 'modules', 'zbase', 'zbase.v'), 'module zbase
@@ -1162,8 +1179,8 @@ pub fn result() int { return total }
 pub struct Unused { data [128]int }
 pub fn unused(value Unused) int { return value.data[0] }
 ')!
-		main_file := os.join_path(root, 'main.v')
-		program := 'import auser
+		main_file := os.join_path(app, 'main.v')
+		mut program := 'import auser
 import zbase
 import cachebase
 import cacheowned
@@ -1182,6 +1199,10 @@ fn main() {
 	println(cacheowned.result())
 }
 '
+		if project_local {
+			program = 'import mydep\n' + program.replace_once('fn main() {',
+				'fn main() {\n\tassert mydep.pick(["a"]) == "a"')
+		}
 		os.write_file(main_file, program)!
 		build(root, flags, main_file, 'cold')
 		assert_cached_initializer_output(run_built(root, 'cold'), 42)
@@ -1200,7 +1221,28 @@ fn main() {
 			assert module_objects(root) == published
 			assert_cached_initializer_output(run_built(root, 'warm'), 43 + i)
 		}
+		if project_local {
+			assert_script_uses_project_local_cache(app, flags)!
+		}
 	}
+}
+
+fn assert_script_uses_project_local_cache(app string, flags []string) ! {
+	// A variable keeps the script on the module cache path.
+	script := "message := 'after warm cache'\nprintln(message)\n"
+	source := os.join_path(app, 'script.v')
+	has_cached_dep := os.walk_ext(app, '.vh').any(os.file_name(it).starts_with('mydep_'))
+	if has_cached_dep {
+		// The cached generic's local x belongs to the dependency.
+		os.write_file(source, 'import mydep\n\n__global x = 7\n\n' + script +
+			'println(mydep.pick([3, 4]) + x)\n')!
+	} else {
+		os.write_file(source, script)!
+		eprintln('> skipping: this platform did not cache the `mydep` header')
+	}
+	build(app, flags, source, 'script.exe')
+	expected := 'after warm cache' + if has_cached_dep { '\n10' } else { '' }
+	assert run_built(app, 'script.exe') == expected
 }
 
 // Each initializer chain follows its own dependencies, regardless of how the
