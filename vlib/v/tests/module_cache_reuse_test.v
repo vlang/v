@@ -383,6 +383,7 @@ fn test_cached_reflection_preserves_caller_environment() {
 		os.join_path(listed, 'listed.v'))!
 	os.setenv('VMODULES', modules, true)
 	main_file := os.join_path(root, 'main.v')
+	uncached_exe := os.join_path(root, 'uncached')
 	trace_file := os.join_path(root, 'reflection.trace')
 	program := 'import listed
 import os
@@ -419,10 +420,14 @@ fn main() {
 			} else {
 				'unset'
 			}
-			// The uncached reference does not touch the module cache, so one C
-			// compiler is enough to confirm `expected` for each environment.
+			// The unset and explicitly empty cases have the same compile-time
+			// value. Run their shared reference under both environments.
 			if i == 0 {
-				uncached := os.exec([@VEXE, '-nocache', 'run', main_file, 'program-argument'])
+				if ci == 0 || caller.value != '' {
+					compiled := os.exec([@VEXE, '-nocache', '-o', uncached_exe, main_file])
+					assert compiled.exit_code == 0, compiled.output
+				}
+				uncached := os.exec([uncached_exe, 'program-argument'])
 				assert uncached.exit_code == 0, uncached.output
 				assert uncached.output.trim_space() == expected, uncached.output
 			}
