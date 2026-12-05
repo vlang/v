@@ -270,7 +270,16 @@ fn build_and_run(dir string, c Case, flags []string) !os.Result {
 // check_cases builds and runs each case with `flags`, and returns what did not match.
 fn check_cases(dir string, part []Case, flags []string) []string {
 	// On Linux x64, omit backtrace symbolization from the panic-frame matrix.
-	build_flags := $if linux && amd64 { [...flags, '-d', 'no_backtrace'] } $else { flags }
+	mut build_flags := flags.clone()
+	$if linux && amd64 {
+		build_flags << ['-d', 'no_backtrace']
+	}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu runner uses glibc. Reuse that choice for every fixture build.
+			build_flags << ['-d', 'glibc']
+		}
+	}
 	mut failures := []string{}
 	for c in part {
 		want := if flags == ['-no-skip-unused'] { c.kept_cleanup } else { c.cleanup }
