@@ -8,6 +8,7 @@ import os
 import os.filelock
 import time
 import v.util
+import v.util.vprocessguard
 import v.vmod
 
 // The external `cmd/tools/*` programs are compiled once and then cached, so that
@@ -1431,6 +1432,14 @@ fn exec_cached_tool(executable string, tool_args []string) {
 	exit(1)
 }
 
+// rebuild_marker_path is the deferred wipe's rebuild request file. It lives in
+// the system temp folder, outside every wipe target (vtmp_dir, the module
+// caches, and the tool caches), so the deferred wipe cannot delete the request
+// before it is read.
+fn rebuild_marker_path() string {
+	return os.join_path(os.temp_dir(), 'v-mcp-rebuild-${os.getpid()}')
+}
+
 // run_windows_cached_tool waits for the child before wiping caches, so a cached vup.exe
 // has released its image lock. Only a successful updater requests the private exit code.
 fn run_windows_cached_tool(executable string, tool_args []string) int {
@@ -1440,8 +1449,13 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	mut process := os.new_process(executable)
 	process.set_args(tool_args)
 	if is_updater {
+		// The marker is kept in this process too: pending_rebuild reads the
+		// launcher's own environment, not only the child's.
+		marker := rebuild_marker_path()
+		os.setenv(vprocessguard.rebuild_marker_env, marker, true)
 		mut environment := os.environ()
 		environment['VUP_DEFER_CACHE_WIPE'] = '1'
+		environment[vprocessguard.rebuild_marker_env] = marker
 		process.set_environment(environment)
 	}
 	process.wait()
@@ -1450,6 +1464,9 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	if !is_updater || code != deferred_wipe_exit_code {
 		return code
 	}
+	// Capture the rebuild request before wiping: the wipe recreates its targets,
+	// so a marker inside one of them would not survive for a later check.
+	want_rebuild := vprocessguard.pending_rebuild()
 	// This process retains the caller's working directory and cache environment.
 	opts := parse_wipe_cache_options([], []) or {
 		eprintln(err.msg())
@@ -1461,6 +1478,11 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	}
 	for line in lines {
 		println(line)
+	}
+	if want_rebuild {
+		vprocessguard.clear_rebuild()
+		vprocessguard.rebuild_mcp_tool(os.executable())
+		vprocessguard.reconnect_hint()
 	}
 	return 0
 }
@@ -1490,6 +1512,8 @@ Options:
       --vcache    Wipe only the V module/object cache (VCACHE or ~/.vmodules/.cache).
       --vtmp      Wipe only the V temporary folder (VTMP).
       --v3cache   Wipe only the V3 module and object caches (V3CACHE).
+      --no-mcp    Do not stop running V processes before wiping caches.
+      --kill-mcp  Stop them without asking. The default answer is no.
   -h, --help      Display this help message.'
 
 fn parse_wipe_cache_options(prefix_args []string, command_args []string) !WipeCacheOptions {
@@ -1803,6 +1827,24 @@ fn wipe_caches(opts WipeCacheOptions) ![]string {
 	return lines
 }
 
+// split_guard_options strips the process guard flags from both wipe-cache
+// argument slices and merges them into one Options value. The two slices are
+// parsed separately so a `--` delimiter keeps its meaning in each position;
+// the combined answer still rejects both flags at once.
+fn split_guard_options(prefix_args []string, command_args []string) !(vprocessguard.Options, []string, []string) {
+	parsed_prefix := vprocessguard.parse_options(prefix_args)!
+	parsed_command := vprocessguard.parse_options(command_args)!
+	skip := parsed_prefix.opts.skip_check || parsed_command.opts.skip_check
+	kill := parsed_prefix.opts.auto_kill || parsed_command.opts.auto_kill
+	if skip && kill {
+		return error('${vprocessguard.no_mcp_flag} and ${vprocessguard.kill_mcp_flag} cannot be used together')
+	}
+	return vprocessguard.Options{
+		skip_check: skip
+		auto_kill:  kill
+	}, parsed_prefix.rest, parsed_command.rest
+}
+
 fn run_wipe_cache(args []string, command_index int) {
 	prefix_args := if command_index > 0 { args[..command_index] } else { []string{} }
 	command_args := if command_index >= 0 && command_index + 1 < args.len {
@@ -1810,7 +1852,12 @@ fn run_wipe_cache(args []string, command_index int) {
 	} else {
 		[]string{}
 	}
-	opts := parse_wipe_cache_options(prefix_args, command_args) or {
+	guard, prefix_rest, command_rest := split_guard_options(prefix_args, command_args) or {
+		eprintln(err.msg())
+		eprintln(wipe_cache_help_text)
+		exit(1)
+	}
+	opts := parse_wipe_cache_options(prefix_rest, command_rest) or {
 		eprintln(err.msg())
 		eprintln(wipe_cache_help_text)
 		exit(1)
@@ -1818,6 +1865,10 @@ fn run_wipe_cache(args []string, command_index int) {
 	if opts.show_help {
 		println(wipe_cache_help_text)
 		return
+	}
+	if os.user_os() == 'windows' && opts.tools && !opts.dry_run {
+		vprocessguard.stop_managed(vprocessguard.discover([]), guard, os.is_atty(0) == 1,
+			vprocessguard.ask_default, vprocessguard.kill_default)
 	}
 	lines := wipe_caches(opts) or {
 		eprintln(err.msg())
