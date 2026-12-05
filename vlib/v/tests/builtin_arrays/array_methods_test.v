@@ -88,7 +88,7 @@ fn test_alias_as_receiver_deref() {
 	assert arr.alias_as_receiver_deref() == [3, 2, 1]
 }
 
-fn test_count_divisible_by_two() {
+fn test_count_with_remainder_predicate() {
 	a := []int{len: 10, init: index}
 	assert a.count(it % 2) == 5
 
