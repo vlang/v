@@ -1,0 +1,31 @@
+import crypto.subtle
+
+fn test_secure_zero_wipes_every_byte() {
+	mut key := []u8{len: 64, init: u8(index + 1)}
+	subtle.secure_zero(mut key)
+	assert key.len == 64
+	assert key.all(it == 0)
+}
+
+fn test_secure_zero_empty_slice() {
+	mut empty := []u8{}
+	subtle.secure_zero(mut empty)
+	assert empty.len == 0
+}
+
+fn test_secure_zero_only_touches_the_slice() {
+	mut buf := []u8{len: 16, init: 0xaa}
+	mut middle := buf[4..12]
+	subtle.secure_zero(mut middle)
+	assert buf[..4].all(it == 0xaa)
+	assert buf[4..12].all(it == 0)
+	assert buf[12..].all(it == 0xaa)
+}
+
+fn test_secure_zero_fixed_array_slice() {
+	mut nonce := [12]u8{init: 0xff}
+	subtle.secure_zero(mut nonce[..])
+	for b in nonce {
+		assert b == 0
+	}
+}

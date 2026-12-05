@@ -82,6 +82,19 @@ fn main() {
 }
 ```
 
+Use `subtle.secure_zero` to wipe a secret once you are done with it.
+The C compiler cannot optimize these writes away:
+
+```v
+import crypto.subtle
+
+fn main() {
+	mut key := [u8(1), 2, 3]
+	subtle.secure_zero(mut key)
+	assert key == [u8(0), 0, 0]
+}
+```
+
 ### AES
 
 ```v
