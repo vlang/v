@@ -307,7 +307,7 @@ fn main() {
 	}
 }
 
-fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
+fn test_tcc_keeps_native_headers_and_macro_expansion() {
 	$if windows {
 		return
 	}
@@ -332,6 +332,9 @@ fn test_tcc_keeps_native_headers_out_of_preprocessed_cache() {
 	os.write_file(os.join_path(later, 'v_prelude_choice_test.h'), 'static inline int review_choice(void) { return 1; }\n')!
 	os.write_file(os.join_path(nested_dir, 'v_prelude_outer_test.h'), '#include "v_prelude_inner_test.h"\n')!
 	os.write_file(os.join_path(later, 'v_prelude_inner_test.h'), 'static inline int review_nested_choice(void) { return 1; }\n')!
+	macro_header := os.join_path(first, 'v_prelude_macro_test.h')
+	variadic_header := os.join_path(first, 'v_prelude_lossy_test.h')
+	write_tcc_macro_headers(macro_header, variadic_header)!
 	saved_cpath := cpath_headers([first, later])
 	defer {
 		restore_cpath(saved_cpath)
@@ -347,17 +350,35 @@ struct Point {').replace('fn main() {', 'fn main() {
 	assert C.review_cached_headers_value() == 37
 	println(C.review_choice())
 	println(C.review_nested_choice())')
+	combined_program := '#include <v_prelude_macro_test.h>
+#include <v_prelude_lossy_test.h>
+' + header_program.replace_once('struct Point {', 'fn C.review_value() int
+fn C.review_next(n int) int
+fn C.REVIEW_SUM(a int, b int, c int) int
+fn C.REVIEW_NAMED(a int, b int, c int) int
+fn C.REVIEW_LINE() int
+
+struct Point {').replace_once('println(C.review_nested_choice())', 'println(C.review_nested_choice())
+	println(C.review_value())
+	println(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))
+	println(C.review_value() + C.review_next(10))
+	println(C.REVIEW_LINE())')
+	// The generated C line number may vary between toolchains.
+	expected_prefix := '1\n1\n2\n66\n13\n'
+	expected_suffix := '\n' + program_output
 	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, header_program)!
+	os.write_file(main_file, combined_program)!
 	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold') == '1\n1\n' + program_output
+	cold_output := run_built(root, 'cold')
+	assert cold_output.starts_with(expected_prefix) && cold_output.ends_with(expected_suffix), cold_output
 	mut reference := []u8{}
 	for i in 0 .. 3 {
-		os.write_file(main_file, header_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
+		os.write_file(main_file, combined_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
 		// The object of the unit is the one that its headers give.
 		warm := build(root, flags, main_file, 'warm')
 		assert !warm.contains('V3 TinyCC prelude'), warm
-		assert run_built(root, 'warm') == '1\n1\n' + program_output
+		warm_output := run_built(root, 'warm')
+		assert warm_output.starts_with(expected_prefix) && warm_output.ends_with(expected_suffix), warm_output
 		// Only the unused function changes across these warm builds.
 		binary_path := os.join_path(root, 'warm')
 		if i == 0 {
@@ -388,6 +409,7 @@ struct Point {').replace('fn main() {', 'fn main() {
 	nested_shadowed := build(root, flags, main_file, 'nested_shadowed')
 	assert !nested_shadowed.contains('V3 TinyCC prelude'), nested_shadowed
 	assert run_built(root, 'nested_shadowed') == '2\n2\n' + program_output
+	assert_tcc_native_header_macro_changes(root, flags, main_file, macro_header, variadic_header)!
 }
 
 // cpath_headers makes TinyCC and the system compiler search `dirs` for headers, and
@@ -406,82 +428,25 @@ fn restore_cpath(saved ?string) {
 	}
 }
 
-fn test_tcc_native_header_macros_keep_their_original_expansion() {
-	$if windows {
-		return
-	}
-	if !default_cache_builds_with_tcc() {
-		return
-	}
-	flags := []string{}
-	root := new_project('prelude_macros')
-	saved := pin_module_cache(cache_dir(flags))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-	headers := os.join_path(root, 'headers')
-	os.mkdir_all(headers)!
-	saved_cpath := cpath_headers([headers])
-	defer {
-		restore_cpath(saved_cpath)
-	}
+fn write_tcc_macro_headers(macro_header string, variadic_header string) ! {
 	// A macro that names itself in what it expands to is expanded once: the C that
 	// it left is not to be read with the macro defined.
-	header := os.join_path(headers, 'v_prelude_macro_test.h')
-	os.write_file(header, 'static int review_next(int n) { return n; }
+	os.write_file(macro_header, 'static int review_next(int n) { return n; }
 #define review_next(n) review_next((n) + 1)
 static inline int review_value(void) { return review_next(1); }
 ')!
 	// Variadic macros and source line macros remain entirely under TinyCC.
-	variadic_header := os.join_path(headers, 'v_prelude_lossy_test.h')
 	os.write_file(variadic_header, 'static inline int review_sum3(int a, int b, int c) { return a + b + c; }
 #define REVIEW_SUM(first, ...) review_sum3(first, __VA_ARGS__)
 #define REVIEW_NAMED(first, rest...) review_sum3(first, rest)
 #define REVIEW_LINE() __LINE__
 ')!
-	// Calling review_next directly also checks that the macro remains defined
-	// for the rest of the translation unit.
-	combined_source := '#include <v_prelude_macro_test.h>
-#include <v_prelude_lossy_test.h>
-
-fn C.review_value() int
-fn C.review_next(n int) int
-fn C.REVIEW_SUM(a int, b int, c int) int
-fn C.REVIEW_NAMED(a int, b int, c int) int
-fn C.REVIEW_LINE() int
-
-fn main() {
-	println(C.review_value())
-	println(C.REVIEW_SUM(1, 2, 3) + C.REVIEW_NAMED(10, 20, 30))
-	println(C.review_value() + C.review_next(10))
-	println(C.REVIEW_LINE())
 }
-'
-	expected_prefix := '2\n66\n13\n'
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, combined_source)!
-	build(root, flags, main_file, 'cold')
-	assert run_built(root, 'cold').starts_with(expected_prefix)
-	mut reference := ''
-	for i in 0 .. 2 {
-		os.write_file(main_file, combined_source + '\nfn added_${i}() {}\n')!
-		warm := build(root, flags, main_file, 'warm')
-		assert !warm.contains('V3 TinyCC prelude'), warm
-		output := run_built(root, 'warm')
-		assert output.starts_with(expected_prefix)
-		if i == 0 {
-			reference = output
-		} else {
-			assert output == reference
-		}
-	}
-	assert os.walk_ext(cache_dir(flags), '.i').len == 0
 
+fn assert_tcc_native_header_macro_changes(root string, flags []string, main_file string, macro_header string, variadic_header string) ! {
 	// A header can replace a compiler macro with a function. Its source is
 	// compiled directly, preserving the undefinition.
-	os.write_file(header, '#undef __STDC_HOSTED__
+	os.write_file(macro_header, '#undef __STDC_HOSTED__
 static inline int __STDC_HOSTED__(void) { return 7; }
 static inline int review_value(void) { return __STDC_HOSTED__(); }
 ')!
