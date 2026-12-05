@@ -373,7 +373,11 @@ fn (mut tf TTF_File) read_simple_glyph(mut in_glyph Glyph) {
 	num_points++
 
 	mut i := 0
-	mut flags := []u8{}
+	mut flags := []u8{cap: num_points}
+	defer {
+		// The flags are scratch data; the glyph owns only the decoded points.
+		unsafe { flags.free() }
+	}
 	for i < num_points {
 		flag := tf.get_u8()
 		flags << flag

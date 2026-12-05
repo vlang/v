@@ -45,7 +45,7 @@ jobs:
         with:
           symlink: 'false'
       - name: Verify focused test formatting
-        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v
+        run: ./v fmt -verify vlib/x/ttf/ttf.v vlib/x/ttf/ttf_name_table_ownership_test.v vlib/x/ttf/ttf_replaced_name_ownership_test.v vlib/x/ttf/ttf_simple_glyph_ownership_test.v
       - name: Require original ignored-name leak then run corrected fixture
         env:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
@@ -94,3 +94,27 @@ jobs:
           git show HEAD:"$source" > "$source"
           git diff --exit-code -- "$source"
           ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture"
+
+      - name: Require temporary glyph flags leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_simple_glyph_ownership_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin a00600ffd5d9f9301a4399fd0f76ddf366eb4b7f
+          git show a00600ffd5d9f9301a4399fd0f76ddf366eb4b7f:"$source" > "$source"
+          test "$(git hash-object "$source")" = c49a9a38c569517b2c35a973b2a7065e0a588997
+          set +e
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-glyph.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-glyph.log
+          test "$rc" -ne 0
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-glyph.log
+          grep -q 'TTF_File__read_simple_glyph' baseline-glyph.log
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
