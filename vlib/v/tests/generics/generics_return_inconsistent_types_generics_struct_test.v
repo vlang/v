@@ -95,3 +95,83 @@ fn test_inconsistent_types_generics_method_return_generics_struct() {
 	println(foo.get_typ[int](o))
 	assert foo.get_typ[int](o) == 'string'
 }
+
+struct Pair[A, B] {
+mut:
+	a A
+	b B
+}
+
+fn new_pair[A, B](a A, b B) Pair[A, B] {
+	return Pair[A, B]{
+		a: a
+		b: b
+	}
+}
+
+fn get_a[A, B](opt Pair[A, B]) A {
+	return opt.a
+}
+
+fn get_b[A, B](opt Pair[A, B]) B {
+	return opt.b
+}
+
+fn set_pair[A, B](mut opt Pair[A, B], a A, b B) {
+	opt.a = a
+	opt.b = b
+}
+
+fn test_generics_return_multiple_generics_struct() {
+	mut o1 := new_pair[int, string](23, 'aaa')
+	println(get_a[int, string](o1))
+	assert get_a[int, string](o1) == 23
+	println(get_b[int, string](o1))
+	assert get_b[int, string](o1) == 'aaa'
+	set_pair[int, string](mut o1, 42, 'bbb')
+	println(get_a[int, string](o1))
+	assert get_a[int, string](o1) == 42
+	println(get_b[int, string](o1))
+	assert get_b[int, string](o1) == 'bbb'
+
+	mut o2 := new_pair[string, int]('bbb', 22)
+	println(get_a[string, int](o2))
+	assert get_a[string, int](o2) == 'bbb'
+	println(get_b[string, int](o2))
+	assert get_b[string, int](o2) == 22
+	set_pair[string, int](mut o2, 'bbb', 42)
+	println(get_a[string, int](o2))
+	assert get_a[string, int](o2) == 'bbb'
+	println(get_b[string, int](o2))
+	assert get_b[string, int](o2) == 42
+
+	mut o3 := new_pair[int, bool](23, true)
+	println(get_a[int, bool](o3))
+	assert get_a[int, bool](o3) == 23
+	println(get_b[int, bool](o3))
+	assert get_b[int, bool](o3) == true
+	set_pair[int, bool](mut o3, 42, false)
+	println(get_a[int, bool](o3))
+	assert get_a[int, bool](o3) == 42
+	println(get_b[int, bool](o3))
+	assert get_b[int, bool](o3) == false
+}
+
+fn init_type[T]() T {
+	return T{}
+}
+
+fn test_generics_return_fixed_array() {
+	r1 := init_type[[3]int]()
+	println(r1)
+	assert '${r1}' == '[0, 0, 0]'
+}
+
+fn init_local_array[T]() {
+	_ := T{}
+}
+
+fn test_generic_fixed_array_initialization_in_local() {
+	init_local_array[[3]int]()
+	assert true
+}
