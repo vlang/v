@@ -4496,8 +4496,10 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		receiver_arg = '${g.cname(clone_receiver_fn)}(&ctx->receiver)'
 	}
 	mut call_args := [receiver_arg]
+	mut wparam_types := []string{cap: params.len}
 	for i in 1 .. params.len {
 		pt := g.parameter_c_type(params[i])
+		wparam_types << pt
 		wparams << '${pt} a${i}'
 		call_args << 'a${i}'
 	}
@@ -4521,12 +4523,19 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	} else {
 		'void*'
 	}
-	create_fn := if ctx_receiver_needs_drop {
-		'closure__closure_create_with_data_and_drop'
+	wasm_pool := if g.closure_wasm_target() {
+		g.closure_wasm_pool(ret_ct, wparam_types)
 	} else {
-		'closure__closure_create_with_data'
+		''
 	}
-	g.write('(${fnptr_ct})${create_fn}((void*)${wrap_name}, (void*)memdup(&(${ctx_name}){.receiver = ')
+	create_fn := if wasm_pool.len > 0 {
+		'closure__closure_create_in_pool(&${wasm_pool}, '
+	} else if ctx_receiver_needs_drop {
+		'closure__closure_create_with_data_and_drop('
+	} else {
+		'closure__closure_create_with_data('
+	}
+	g.write('(${fnptr_ct})${create_fn}(void*)${wrap_name}, (void*)memdup(&(${ctx_name}){.receiver = ')
 	if clone_receiver_fn.len > 0 {
 		clone_fn_cname := g.cname(clone_receiver_fn)
 		if g.expr_is_addressable(base_id) {
@@ -4575,6 +4584,8 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	g.write('}, sizeof(${ctx_name})), true')
 	if ctx_receiver_needs_drop {
 		g.write(', (void*)${drop_name}')
+	} else if wasm_pool.len > 0 {
+		g.write(', NULL')
 	}
 	g.write(')')
 	return true
@@ -7699,6 +7710,9 @@ fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.No
 	drop_name := '_flctxdrop_${int(id)}'
 	drop_body := g.ownership_drop_value_to_string(context_type, '*ctx')
 	g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${context_ct}* ctx = (${context_ct}*)data;\n${drop_body}}')
+	if g.gen_closure_wasm_create(id, node, drop_name) {
+		return true
+	}
 	g.write('closure__closure_create_with_data_and_drop(')
 	for i in 1 .. node.children_count {
 		if i > 1 {
@@ -8436,6 +8450,9 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 		}
 	}
 	if g.gen_owned_capture_closure_create(id, node, fn_name, target_name, resolved_target_name) {
+		return
+	}
+	if g.closure_wasm_pool_calls.len > 0 && g.gen_closure_wasm_create(id, node, '') {
 		return
 	}
 	// Generic templates are transformed before their concrete type arguments are
