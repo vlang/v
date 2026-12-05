@@ -125,6 +125,7 @@ fn main() {
 		"channels" { check_channels() }
 		"workers" { check_workers() }
 		"fixed_arrays" { check_fixed_arrays() }
+		"thread_arrays" { check_thread_arrays() }
 		else { panic("unknown test case") }
 	}
 }
@@ -143,6 +144,7 @@ fn fastc_run_channel_case(name string) string {
 	if !os.is_executable(program) {
 		os.mkdir_all(root) or { panic(err) }
 		os.write_file(os.join_path(root, 'main.v'), fastc_channel_batch_source) or { panic(err) }
+		os.write_file(os.join_path(root, 'thread_arrays.v'), fastc_thread_arrays_source) or { panic(err) }
 		fastc_build_channel_program(root, program)
 	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
@@ -222,4 +224,43 @@ fn fastc_build_channel_program(root string, program string, flags ...string) {
 		'VFLAGS': ''
 	})
 	assert build.exit_code == 0, '${root}: ${build.output}'
+}
+
+const fastc_thread_arrays_source = r'module main
+struct Item { value int }
+fn integer(value int) int { return value }
+fn item(value int) Item { return Item{value: value} }
+fn mark(value int, mut values []int) { values[value] = value + 1 }
+fn check_thread_arrays() {
+	large := int(1) << 40
+	mut integers := []thread int{}
+	mut items := []thread Item{}
+	mut completed := []thread{}
+	mut marks := []int{len: 8}
+	for i in 0 .. 8 {
+		integers << spawn integer(large + i + 100)
+		items << spawn item(i + 200)
+		completed << spawn mark(i, mut marks)
+	}
+	values := integers.wait()
+	records := items.wait()
+	completed.wait()
+	for i in 0 .. 8 {
+		assert values[i] == large + i + 100
+		assert records[i].value == i + 200
+		assert marks[i] == i + 1
+	}
+	mut direct := []thread{}
+	direct << spawn mark(0, mut marks)
+	for handle in direct { handle.wait() }
+	wide := spawn integer(large)
+	assert wide.wait() == large
+	println("thread arrays work")
+}
+'
+
+fn test_fastc_spawned_thread_arrays_keep_handles_and_typed_results() {
+	$if macos || linux {
+		assert fastc_run_channel_case('thread_arrays').trim_space() == 'thread arrays work'
+	}
 }

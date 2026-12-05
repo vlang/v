@@ -71,9 +71,10 @@ fn write_backend_value_lifetime_sources(root string, mode BackendValueLifetimeBu
 		}
 		.cached {
 			{
-				'or_conditional_return_struct': backend_value_lifetime_or_conditional_return_struct
-				'parallel_option_fields':       backend_value_lifetime_parallel_option_fields
-				'promoted_pointer_method':      backend_value_lifetime_promoted_pointer_method
+				'or_conditional_return_struct':  backend_value_lifetime_or_conditional_return_struct
+				'parallel_option_fields':        backend_value_lifetime_parallel_option_fields
+				'promoted_pointer_method':       backend_value_lifetime_promoted_pointer_method
+				'typed_pointer_nil_comparisons': backend_value_lifetime_typed_pointer_nil_comparisons
 			}
 		}
 		.no_prealloc {
@@ -2100,4 +2101,28 @@ fn write_fastc_dependency_probes(root string) ![]string {
 	os.write_file(os.join_path(root, 'helper_nix.c.v'), backend_value_native_bridge)!
 	os.write_file(os.join_path(root, 'native_input.v'), backend_value_native_input)!
 	return ['constant_dependency', 'native_input']
+}
+
+const backend_value_lifetime_typed_pointer_nil_comparisons = r'module main
+import os
+type Handle = &int
+fn check_typed_pointer_nil_comparisons() {
+    _ = os.args
+    value := 42
+    pointer := &value
+    missing := unsafe { &int(nil) }
+    alias := Handle(pointer)
+    assert pointer != nil && nil != pointer
+    assert missing == nil && nil == missing
+    assert alias != nil && nil != alias
+    assert (unsafe { C.getenv(c"PATH") } != nil) == true
+    println("pointer comparisons work")
+}
+'
+
+fn test_fastc_typed_pointer_nil_comparisons_match_the_c_backend() ! {
+	for backend in ['c', 'fastc'] {
+		run := run_backend_value_lifetime_case(backend, 'typed_pointer_nil_comparisons', .cached)!
+		assert run.output.trim_space() == 'pointer comparisons work', run.output
+	}
 }

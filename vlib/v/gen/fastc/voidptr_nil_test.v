@@ -1,71 +1,15 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.pref
 
-const voidptr_nil_source = r'module main
+const voidptr_nil_source = $embed_file('testdata/voidptr_reset.vv').to_string()
 
-struct Handles {
-mut:
-	mapping voidptr
-	file_handle voidptr
-	typed &int = unsafe { nil }
-}
-
-fn (mut handles Handles) close() {
-	handles.mapping = nil
-	handles.file_handle = nil
-	unsafe {
-		handles.typed = nil
-	}
-}
-
-fn main() {
-	value := 42
-	mut handles := Handles{
-		mapping: voidptr(&value)
-		file_handle: voidptr(&value)
-		typed: &value
-	}
-	assert !isnil(handles.mapping)
-	assert !isnil(handles.file_handle)
-	assert *handles.typed == 42
-	handles.close()
-	assert isnil(handles.mapping)
-	assert isnil(handles.file_handle)
-	assert isnil(handles.typed)
-	mut local := voidptr(&value)
-	local = nil
-	assert isnil(local)
-	println("voidptr resets work")
-}
-'
-
-fn test_fastc_voidptr_fields_and_locals_can_be_reset_to_nil() {
+fn test_fastc_voidptr_assignments_emit_null() {
 	mut prefs := pref.new_preferences()
 	prefs.building_v = true
 	c_source := generate(voidptr_nil_source, 'voidptr_nil.v', prefs) or { panic(err) }
 	assert c_source.contains('->mapping=NULL'), c_source
 	assert c_source.contains('->file_handle=NULL'), c_source
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_voidptr_nil_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), voidptr_nil_source) or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o',
-		program, root], os.real_path(os.join_path(@DIR, '../../../..')), {
-		'VEXE':    @VEXE
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'voidptr resets work', run.output
 }
 
 fn test_fastc_typed_pointer_nil_still_requires_unsafe() {
@@ -81,39 +25,5 @@ fn test_fastc_typed_pointer_nil_still_requires_unsafe() {
 			''
 		}
 		assert message.contains('`nil` outside an `unsafe` block'), message
-	}
-}
-
-fn test_fastc_typed_pointer_nil_comparisons_match_the_c_backend() ! {
-	root := os.join_path(os.vtmp_dir(), 'fastc_nil_comparisons_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, r'module main
-import os
-type Handle = &int
-fn main() {
-    _ = os.args
-    value := 42
-    pointer := &value
-    missing := unsafe { &int(nil) }
-    alias := Handle(pointer)
-    assert pointer != nil && nil != pointer
-    assert missing == nil && nil == missing
-    assert alias != nil && nil != alias
-    assert (unsafe { C.getenv(c"PATH") } != nil) == true
-    println("pointer comparisons work")
-}
-')!
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, backend)
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-o', program, root], '', {
-			'VFLAGS':  ''
-			'VOSARGS': ''
-		})
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'pointer comparisons work', run.output
 	}
 }

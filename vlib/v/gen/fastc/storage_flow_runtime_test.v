@@ -11,24 +11,32 @@ fn testsuite_end() {
 
 fn fastc_storage_flow_program() !string {
 	root := fastc_storage_flow_root
-	program := os.join_path(root, 'program')
+	suffix := $if windows { '.exe' } $else { '' }
+	program := os.join_path(root, 'program${suffix}')
 	if os.is_executable(program) {
 		return program
 	}
 	os.mkdir_all(root)!
-	cases := {
-		'aggregate_temporary':          fastc_storage_flow_aggregate_temporary
-		'fixed_array_argument':         fastc_storage_flow_fixed_array_argument
-		'lock_field_initializer':       fastc_storage_flow_lock_field_initializer
-		'memory_identifier':            fastc_storage_flow_memory_identifier
-		'method_result_chain':          fastc_storage_flow_method_result_chain
-		'missing_map_array':            fastc_storage_flow_missing_map_array
-		'nested_or_fallback':           fastc_storage_flow_nested_or_fallback
-		'integer_capture_and_offsetof': fastc_storage_flow_integer_capture_and_offsetof
-		'option_control_flow':          fastc_storage_flow_option_control_flow
-		'append_precedence':            fastc_storage_flow_append_precedence
-		'c_native_array':               fastc_storage_flow_c_native_array
+	mut cases := $if macos || linux {
+		{
+			'aggregate_temporary':          fastc_storage_flow_aggregate_temporary
+			'fixed_array_argument':         fastc_storage_flow_fixed_array_argument
+			'lock_field_initializer':       fastc_storage_flow_lock_field_initializer
+			'memory_identifier':            fastc_storage_flow_memory_identifier
+			'method_result_chain':          fastc_storage_flow_method_result_chain
+			'missing_map_array':            fastc_storage_flow_missing_map_array
+			'nested_or_fallback':           fastc_storage_flow_nested_or_fallback
+			'integer_capture_and_offsetof': fastc_storage_flow_integer_capture_and_offsetof
+			'option_control_flow':          fastc_storage_flow_option_control_flow
+			'append_precedence':            fastc_storage_flow_append_precedence
+			'c_native_array':               fastc_storage_flow_c_native_array
+			'dormant_thread_handles':       fastc_dormant_thread_handles_source
+			'voidptr_reset':                fastc_voidptr_reset_source
+		}
+	} $else {
+		map[string]string{}
 	}
+	cases['integer_field_offsets'] = fastc_integer_field_offsets_source
 	mut dispatch := 'module main
 fn C.getenv(&char) &char
 fn main() {
@@ -40,6 +48,12 @@ fn main() {
 		filename := if name == 'c_native_array' { 'c_native_array.c.v' } else { '${name}.v' }
 		os.write_file(os.join_path(root, filename), source)!
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
+	}
+	$if macos || linux {
+		os.write_file(os.join_path(root, 'pointer_member.v'), fastc_pointer_member_source)!
+		for name in ['pointer_param', 'pointer_local', 'value_local', 'unsafe_deref', 'receiver_shapes'] {
+			dispatch += '\t\t"${name}" { check_${name}() }\n'
+		}
 	}
 	dispatch += '\t\telse { panic("unknown FastC storage flow case") }\n\t}\n}\n'
 	os.write_file(os.join_path(root, 'main.v'), dispatch)!
@@ -663,4 +677,169 @@ fn test_fastc_tagged_c_array_element_types_runtime() {
 		run := run_fastc_storage_flow_case('c_native_array')!
 		assert run.output.trim_space() == 'native arrays work', run.output
 	}
+}
+
+const fastc_dormant_thread_handles_source = r'module main
+struct DormantThreadItem { value int }
+fn item(value int) DormantThreadItem { return DormantThreadItem{value: value} }
+fn integer(value int) int { return value }
+fn nothing() {}
+fn check_dormant_thread_handles() {
+	mut items := []thread DormantThreadItem{}
+	mut integers := []thread int{}
+	mut completed := []thread{}
+	$if fastc_thread_never ? {
+		items << spawn item(1)
+		integers << spawn integer(2)
+		completed << spawn nothing()
+	}
+	if items.len > 0 {
+		assert items[0].wait().value == 1
+	}
+	values := integers.wait()
+	completed.wait()
+	println("waited ${items.len} ${values.len} ${completed.len}")
+}
+'
+
+fn test_fastc_waits_on_thread_handles_whose_spawn_is_compiled_out() {
+	$if macos || linux {
+		// This project has no active spawn expressions, so waiting must provide its own support.
+		run := run_fastc_storage_flow_case('dormant_thread_handles')!
+		assert run.output.trim_space() == 'waited 0 0 0', run.output
+	}
+}
+
+const fastc_integer_field_offsets_source = r'module main
+
+struct Layout {
+	prefix u8
+	usize u64
+	isize u32
+}
+
+struct Control {
+	prefix u8
+	unsigned_field u64
+	signed_field u32
+}
+
+fn identity(value int) int { return value }
+fn equal(left int, right int) bool { return left == right }
+
+fn check_integer_field_offsets() {
+	usize := 31
+	isize := -17
+	assert equal(identity(int(__offsetof(Layout, usize))), int(__offsetof(Control, unsigned_field)))
+	assert equal(identity(int(__offsetof(Layout, isize))), int(__offsetof(Control, signed_field)))
+	offsets := [int(__offsetof(Layout, usize)), int(__offsetof(Layout, isize))]
+	assert offsets[0] == int(__offsetof(Control, unsigned_field))
+	assert offsets[1] == int(__offsetof(Control, signed_field))
+	assert equal(usize, 31)
+	assert equal(isize, -17)
+}
+'
+
+fn test_fastc_nested_offsetof_preserves_integer_field_names() {
+	run_fastc_storage_flow_case('integer_field_offsets')!
+}
+
+const fastc_voidptr_reset_source = $embed_file('testdata/voidptr_reset.vv').to_string().replace_once('fn main()', 'fn check_voidptr_reset()')
+
+fn test_fastc_voidptr_fields_and_locals_can_be_reset_to_nil() {
+	$if macos || linux {
+		run := run_fastc_storage_flow_case('voidptr_reset')!
+		assert run.output.trim_space() == 'voidptr resets work', run.output
+	}
+}
+
+const fastc_pointer_member_source = 'module main
+
+struct Foo {
+	a int = 7
+}
+
+fn show(p &Foo) int {
+	return p.a
+}
+
+fn check_pointer_param() {
+	x := &Foo{}
+	println(show(x))
+}
+
+fn check_pointer_local() {
+	x := &Foo{}
+	v := x.a
+	println(v)
+}
+
+fn check_value_local() {
+	mut z := Foo{}
+	println(z.a)
+}
+
+fn check_unsafe_deref() {
+	x := &Foo{}
+	y := x
+	v := unsafe { *y }.a
+	println(v)
+}
+
+fn make_foo() &Foo {
+	return &Foo{}
+}
+
+fn read_mut(mut p Foo) int {
+	return p.a
+}
+
+fn check_receiver_shapes() {
+	x := &Foo{}
+	println(unsafe { x }.a)
+	println(make_foo().a)
+	mut z := Foo{}
+	println(read_mut(mut z))
+}
+
+'
+
+fn test_fastc_pointer_param_member_access_emits_arrow() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_storage_flow_case('pointer_param')!
+	assert run.output.trim_space() == '7'
+}
+
+fn test_fastc_pointer_local_member_access_emits_arrow() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_storage_flow_case('pointer_local')!
+	assert run.output.trim_space() == '7'
+}
+
+fn test_fastc_unsafe_deref_member_access_groups_the_deref() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_storage_flow_case('unsafe_deref')!
+	assert run.output.trim_space() == '7'
+}
+
+fn test_fastc_pointer_receiver_shapes_emit_arrow() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_storage_flow_case('receiver_shapes')!
+	assert run.output.split_into_lines() == ['7', '7', '7']
+}
+
+fn test_fastc_value_struct_member_access_keeps_dot() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_storage_flow_case('value_local')!
+	assert run.output.trim_space() == '7'
 }
