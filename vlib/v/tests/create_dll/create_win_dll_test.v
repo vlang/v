@@ -1,3 +1,5 @@
+// vtest build: windows
+
 import dl
 import os
 
