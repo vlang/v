@@ -79,3 +79,20 @@ fn main() {
 		}
 	}
 }
+
+fn test_fastc_generator_rejects_invalid_nil_in_assignments_and_initializers() {
+	$if macos || linux {
+		mut prefs := pref.new_preferences()
+		prefs.backend = 'fastc'
+		prefs.building_v = true
+		prefs.user_defines = ['gc_none', 'v3_backend']
+		for name, source in {
+			'tuple_return.v':    $embed_file('testdata/nil_rejections/tuple_return.vv').to_string()
+			'function_value.v':  $embed_file('testdata/nil_rejections/function_value.vv').to_string()
+			'struct_argument.v': $embed_file('testdata/nil_rejections/struct_argument.vv').to_string()
+		} {
+			_ := generate(source, name, prefs) or { continue }
+			assert false, '${name}: FastC accepted nil'
+		}
+	}
+}

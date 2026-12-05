@@ -79,32 +79,19 @@ fn test_fastc_unknown_compound_generic_argument_requires_explicit_types() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_unknown_generic_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+	source := 'module main
 fn first[T, H](value T, hint H) T { return value }
 fn number() f64 { return 0.5 }
 fn main() { println(first(1 + number(), 2)) }
-') or { panic(err) }
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
-		os.join_path(root, 'program'), root], '', {
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert build.exit_code != 0, build.output
-	assert build.output.contains('cannot infer generic type arguments for `first`'), build.output
-	assert build.output.contains('use explicit type arguments'), build.output
+'
+	check_fastc_unknown_generic_arguments(source, true)
 }
 
 fn test_fastc_unknown_arguments_outside_generic_declarations_are_rejected() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_generic_context_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	for index, source in [
+	for source in [
 		'module main
 struct T { value int }
 fn unused[T](value T) T { return value }
@@ -120,13 +107,21 @@ const answer = first(1 + number(), 2)
 fn main() { println(answer) }
 ',
 	] {
-		os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
-			'-o', os.join_path(root, 'program_${index}'), root], '', {
-			'VFLAGS':  ''
-			'VOSARGS': ''
-		})
-		assert build.exit_code != 0, build.output
-		assert build.output.contains('cannot infer generic type arguments for `first`'), build.output
+		check_fastc_unknown_generic_arguments(source, false)
+	}
+}
+
+fn check_fastc_unknown_generic_arguments(source string, requires_explicit bool) {
+	mut prefs := pref.new_preferences()
+	prefs.backend = 'fastc'
+	prefs.building_v = true
+	prefs.user_defines = ['gc_none', 'v3_backend']
+	if _ := generate(source, 'generic_arguments.v', prefs) {
+		assert false, 'FastC accepted a call without inferable type arguments'
+	} else {
+		assert err.msg().contains('cannot infer generic type arguments for `first`'), err.msg()
+		if requires_explicit {
+			assert err.msg().contains('use explicit type arguments'), err.msg()
+		}
 	}
 }

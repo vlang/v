@@ -7,16 +7,6 @@ const generic_mut_argument_compiler_env = {
 	'VOSARGS': ''
 }
 
-fn fastc_generic_fixture(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'fastc_generic_${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'fastc_generic' }") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-	return root
-}
-
 const fastc_generic_batch_root = os.join_path(os.vtmp_dir(),
 	'fastc_generic_batch_${os.getpid()}_${time.now().unix_nano()}')
 
@@ -43,6 +33,7 @@ fn fastc_generic_batch_program() string {
 		'literal_shadow':    fastc_generic_literal_shadow_source
 		'pointer_prototype': fastc_generic_pointer_prototype_source
 		'pointer_field':     fastc_generic_pointer_field_source
+		'uninferred':        fastc_generic_uninferred_source
 	}
 	// Keep the bracketed prototype and top-level constant in their original entry module.
 	entry_cases := {
@@ -154,18 +145,15 @@ fn test_fastc_generic_called_with_a_mut_field_argument_is_instantiated() {
 	assert run.output.trim_space() == '3', run.output
 }
 
+const fastc_generic_uninferred_source = fastc_generic_sink + '\nfn invoke(callback fn (mut Sink, int), mut sink Sink) { callback(mut sink, 3) }\nfn main() { mut sink := Sink{}; invoke(pass, mut sink); println(sink.n) }\n'
+
 // A generic callback passed without a concrete instance must report that missing
 // instance instead of running a fake body.
 fn test_fastc_generic_called_without_an_instance_reports_the_call() {
 	$if !macos && !linux {
 		return
 	}
-	root := fastc_generic_fixture('uninferred', fastc_generic_sink + '\nfn invoke(callback fn (mut Sink, int), mut sink Sink) { callback(mut sink, 3) }\nfn main() { mut sink := Sink{}; invoke(pass, mut sink); println(sink.n) }\n')
-	defer { os.rmdir_all(root) or {} }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', generic_mut_argument_compiler_env)
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
+	run := run_fastc_generic_case('uninferred')
 	assert run.exit_code != 0, run.output
 	assert run.output.contains('generic function `pass` was called without a concrete instance'), run.output
 }

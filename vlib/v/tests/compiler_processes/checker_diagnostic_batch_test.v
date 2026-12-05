@@ -97,10 +97,20 @@ fn test_c_output_reports_checker_diagnostics() ! {
 	mut batch := CheckerDiagnosticBatch{ root: root }
 	add_inherited_return_rejection(mut batch)!
 	add_recursive_interface_rejections(mut batch)!
+	add_parallel_immutable_assignment(mut batch)!
 	batch.write_entrypoint()!
 	result := os.exec([@VEXE, '-no-retry-compilation', '-o', os.join_path(root, 'main.c'), root])
 	assert result.exit_code != 0, result.output
 	batch.check_output(result.output)
+}
+
+fn add_parallel_immutable_assignment(mut batch CheckerDiagnosticBatch) ! {
+	$if macos || linux {
+		source := $embed_file('../../gen/fastc/testdata/parallel_immutable_assignment.vv').to_string()
+			.replace_once('fn main()', 'fn check_parallel_immutable_assignment()')
+		batch.add('parallel_assignment.v', source, 'check_parallel_immutable_assignment')!
+		batch.expect_line('parallel_assignment.v', 4, 'third', 'immutable')
+	}
 }
 
 fn add_inherited_return_rejection(mut batch CheckerDiagnosticBatch) ! {
