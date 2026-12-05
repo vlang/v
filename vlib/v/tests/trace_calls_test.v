@@ -21,7 +21,10 @@ fn test_trace_fns() {
 		'main main.main/0']
 	assert run_trace_fns(fpath, 'builtin').len > 3
 	assert run_trace_fns(fpath, 'main.*') == ['main main.main/0']
-	assert run_trace_fns(fpath, 'missing_function').len == 0
+	unmatched := run(fpath, '-trace-fns missing_function', 'trace_fns').output
+	lines := unmatched.split_into_lines()
+	assert 'hi' in lines, unmatched
+	assert !lines.any(it.starts_with('> trace ')), unmatched
 	eprintln('> `-trace-calls -trace-fns PATTERNS` works')
 	separator()
 }
@@ -36,7 +39,10 @@ fn test_tracing() {
 			eprintln('> skipping ${fpath}, because ${should_match_fpath} does not exist.')
 			continue
 		}
-		run_single_program(fpath, should_match_fpath, '', '64bit')
+		// test_trace_fns already checks the output of single_println on the host.
+		if os.file_name(fpath) != 'single_println.vv' {
+			run_single_program(fpath, should_match_fpath, '', '64bit')
+		}
 		if cdefs_h_32bit_exists && gcc_path != '' {
 			// try running the same programs, compiled in 32bit mode too, if gcc is available:
 			run_single_program(fpath, should_match_fpath, '-cc gcc -m32 -gc none', '32bit')
