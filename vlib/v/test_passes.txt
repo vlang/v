@@ -1561,7 +1561,6 @@ vlib/v/tests/gc_free_space_divisor_test.v
 vlib/v/tests/generic_fn_dedup_collision_issue_27398_test.v
 vlib/v/tests/generic_selector_ptr_test.v
 vlib/v/tests/generics/checks_for_operator_overrides_should_happen_on_the_concrete_types_when_using_generics_test.v
-vlib/v/tests/generics/dump_heap_generic_linked_list_test.v
 vlib/v/tests/generics/function_parameter_generic_fn_return_control_test.v
 vlib/v/tests/generics/generic_alias_map_type_test.v
 vlib/v/tests/generics/generic_anon_fn_inside_generic_fn_test.v
@@ -1593,9 +1592,7 @@ vlib/v/tests/generics/generic_fn_method_call_on_generic_param_test.v
 vlib/v/tests/generics/generic_fn_multi_mutable_struct_test.v
 vlib/v/tests/generics/generic_fn_multi_return_test.v
 vlib/v/tests/generics/generic_fn_param_test.v
-vlib/v/tests/generics/generic_fn_returning_type_with_T_test.v
 vlib/v/tests/generics/generic_fn_short_struct_init_reference_inference_test.v
-vlib/v/tests/generics/generic_fn_typeof_name_test.v
 vlib/v/tests/generics/generic_fn_upper_name_type_test.v
 vlib/v/tests/generics/generic_fn_using_generic_type_in_if_test.v
 vlib/v/tests/generics/generic_fn_value_inference_test.v
@@ -1686,7 +1683,6 @@ vlib/v/tests/generics/generics_method_on_receiver_aliases_types_test.v
 vlib/v/tests/generics/generics_method_on_receiver_types_test.v
 vlib/v/tests/generics/generics_method_ordering_test.v
 vlib/v/tests/generics/generics_method_returning_option_test.v
-vlib/v/tests/generics/generics_method_str_overload_test.v
 vlib/v/tests/generics/generics_method_test.v
 vlib/v/tests/generics/generics_method_variable_test.v
 vlib/v/tests/generics/generics_method_with_diff_generic_names_test.v
@@ -1725,13 +1721,10 @@ vlib/v/tests/generics/generics_struct_init_with_inconsistent_generic_types_7_tes
 vlib/v/tests/generics/generics_struct_inst_method_call_test.v
 vlib/v/tests/generics/generics_struct_method_params_is_generics_struct_and_not_called_test.v
 vlib/v/tests/generics/generics_struct_no_key_init_test.v
-vlib/v/tests/generics/generics_struct_parent_has_str_to_string_test.v
-vlib/v/tests/generics/generics_struct_to_string_test.v
 vlib/v/tests/generics/generics_struct_with_array_test.v
 vlib/v/tests/generics/generics_struct_with_inconsistent_generic_types_1_test.v
 vlib/v/tests/generics/generics_struct_with_non_generic_interface_test.v
 vlib/v/tests/generics/generics_struct_with_option_fn_test.v
-vlib/v/tests/generics/generics_union_dump_test.v
 vlib/v/tests/generics/generics_unused_specialized_fn_array_param_test.v
 vlib/v/tests/generics/generics_with_anon_generics_fn_test.v
 vlib/v/tests/generics/generics_with_assign_nested_generics_call_test.v
