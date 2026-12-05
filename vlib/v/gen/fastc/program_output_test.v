@@ -71,6 +71,7 @@ fn fastc_output_batch_program() string {
 		// The explicit main.Payload reference must stay in the entry module.
 		'pointer_embed_defaults':   $embed_file('testdata/hosted_runtime/pointer_embed_defaults.vv').to_string()
 		'spawn_append':             $embed_file('testdata/hosted_runtime/spawn_append.vv').to_string()
+		'main_libc_names':          $embed_file('testdata/shared_hosted/main_libc_names.vv').to_string()
 		'spawn_detach':             $embed_file('testdata/hosted_runtime/spawn_detach.vv').to_string()
 	}
 	mut files := map[string]string{}
@@ -829,4 +830,18 @@ fn test_fastc_spawn_statement_detaches_the_thread() {
 	detach := c_source.all_after('check_detach(void) {').all_before('\n}')
 	assert detach.count('pthread_detach(') >= 3, detach
 	assert output.trim_space() == 'ok', output
+}
+
+// A main-module function can have the name of any libc function that FastC's
+// prelude headers declare (`sleep`, `time`, `remove`; on macOS also `bind` and
+// `accept`), not only one of naming.c_name's libc collisions. Main-module
+// functions are named `main__<name>`, so none of them redeclares a libc
+// function. A constant of the same name as a function keeps its value, and calls,
+// function values, generic instances, spawned calls and module init still reach
+// the function.
+fn test_fastc_main_module_functions_named_like_libc_functions() {
+	$if macos || linux {
+		output := fastc_shared_program_output('main_libc_names')
+		assert output == 'init\n42\n8\n101\nnow\nx!\n2\n42\n40\n42\n10\n102\n', output
+	}
 }

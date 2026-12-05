@@ -24,6 +24,19 @@ fn fastc_value_lowering_program() !string {
 		'multi_return_component_type':    fastc_value_lowering_multi_return_component_type_source
 		'operator_method_name_collision': fastc_value_lowering_operator_method_name_collision_source
 		'slice_call_receiver':            fastc_value_lowering_slice_call_receiver_source
+		'map_alias':                      $embed_file('testdata/shared_hosted/map_alias.vv').to_string()
+		'map_compound_assignment':        $embed_file('testdata/shared_hosted/map_compound_assignment.vv').to_string()
+		'mut_reference_index':            $embed_file('testdata/shared_hosted/mut_reference_index.vv').to_string()
+		'pointer_index_method':           $embed_file('testdata/shared_hosted/pointer_index_method.vv').to_string()
+		'struct_array_defaults':          $embed_file('testdata/shared_hosted/struct_array_defaults.vv').to_string()
+		'unsafe_block_value':             $embed_file('testdata/shared_hosted/unsafe_block_value.vv').to_string()
+		'enum_smartcast_comparison':      $embed_file('testdata/shared_hosted/enum_smartcast_comparison.vv').to_string()
+		'guard_copy':                     $embed_file('testdata/shared_hosted/guard_copy.vv').to_string()
+		'member_smartcast_assignment':    $embed_file('testdata/shared_hosted/member_smartcast_assignment.vv').to_string()
+		'member_smartcast_value':         $embed_file('testdata/shared_hosted/member_smartcast_value.vv').to_string()
+		'negated_propagation':            $embed_file('testdata/shared_hosted/negated_propagation.vv').to_string()
+		'option_payload_type':            $embed_file('testdata/shared_hosted/option_payload_type.vv').to_string()
+		'embed_member_chain':             $embed_file('testdata/shared_hosted/embed_member_chain.vv').to_string()
 	}
 	mut imports := []string{cap: cases.len}
 	// Keep the printing probe in main, which determines its displayed type names.
@@ -39,6 +52,9 @@ fn fastc_value_lowering_program() !string {
 		probe := 'probe_${name}'
 		probe_dir := os.join_path(root, probe)
 		os.mkdir_all(probe_dir)!
+		if name == 'embed_member_chain' {
+			os.write_file(os.join_path(probe_dir, 'payload.txt'), 'alpha beta\ngamma\n')!
+		}
 		assert fixture.starts_with('module main\n') && fixture.contains('\nfn main() {'), name
 		source := fixture.replace_once('module main\n', 'module ${probe}\n').replace_once('\nfn main() {',
 			'\npub fn exercise() {')
@@ -632,4 +648,139 @@ fn test_fastc_println_of_sum_type_and_other_values_without_str_method() {
 		'',
 	].join('\n')
 	assert run.output == expected, run.output
+}
+
+fn test_fastc_map_operations_through_a_type_alias() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('map_alias')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_compound_assignment_on_map_entries() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('map_compound_assignment')
+	c_source := os.read_file(os.join_path(fastc_value_lowering_root, 'main.c'))!
+	for rvalue_target in ['})+=', '})-=', '})*=', '})|=', '})<<=', '})=builtin__string_plus', '}).x+=',
+		'}).x-=', '}).x*=', '}).y-=', '}).y=({', '}).name=builtin__string_plus'] {
+		assert !c_source.contains(rvalue_target), rvalue_target
+	}
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_index_of_mut_reference_locals() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('mut_reference_index')
+	c_source := os.read_file(os.join_path(fastc_value_lowering_root, 'main.c'))!
+	for pointer_index in ['((word)[', '((v)[', '((name)[', '((uses)['] {
+		assert !c_source.contains(pointer_index), pointer_index
+	}
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_method_calls_on_indexed_pointer_elements() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('pointer_index_method')
+	c_source := os.read_file(os.join_path(fastc_value_lowering_root, 'main.c'))!
+	for member_call in ['.plus_two(', '.sum(', '.psum(', '.replace(', '.to_upper(', '.repeat('] {
+		assert !c_source.contains(member_call), member_call
+	}
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_struct_array_elements_get_struct_defaults() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('struct_array_defaults')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_unsafe_block_with_statements_as_a_value() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('unsafe_block_value')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_narrowed_enum_variant_compares_its_value() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('enum_smartcast_comparison')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_copies_after_terminal_guards_keep_the_boxed_type() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('guard_copy')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'guard copies work', run.output
+}
+
+fn test_fastc_assignments_to_narrowed_members_store_in_the_member() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('member_smartcast_assignment')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['int -1 Foo 11 w 6', 'int 3 Foo 1 w 6',
+		'string x Foo 11 w 6', 'int 1 Foo 11 w 6', 'int 10 Foo 11 w 6', '1', 'int 42 Foo 11 w 6',
+		'4', 'int 5 Foo 11 w 6'], run.output
+}
+
+fn test_fastc_scalar_member_smartcasts_read_values() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('member_smartcast_value')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['7', '6', 'true', '2', '103', '1003',
+		'9', 'v=4', '7', '1.75', '3', '57', '8', '2', '4'], run.output
+}
+
+fn test_fastc_negated_group_lowers_propagation() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('negated_propagation')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+fn test_fastc_option_payload_is_boxed_as_the_declared_type() {
+	$if !macos && !linux {
+		return
+	}
+	run := run_fastc_value_lowering_case('option_payload_type')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
+
+// A declaration whose `$embed_file(...).to_string()` value is continued on the next
+// lines by leading `.replace(...)` calls (as in vlib/v/gen/c/bootstrap_windows_helpers.v)
+// keeps the whole chain as its value.
+fn test_fastc_embed_file_declaration_continued_by_member_chain() {
+	$if macos || linux {
+		run := run_fastc_value_lowering_case('embed_member_chain')
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'ok', run.output
+	}
 }

@@ -26,10 +26,16 @@ fn fastc_header_probe_program(target_headers bool) !string {
 	// The expression probe originally used the default header mode.
 	if !target_headers {
 		cases['expression_dispatch'] = fastc_header_expression_dispatch_source
+		cases['volatile_local'] = $embed_file('testdata/shared_hosted/volatile_local.vv').to_string()
+		cases['pre_rendered_fallback'] = $embed_file('testdata/shared_hosted/pre_rendered_fallback.vv').to_string()
 	}
 	headers := {
 		'pointer_array_search': fastc_header_pointer_array_search_header
 		'pointer_cast_bits':    fastc_header_pointer_cast_bits_header
+		'volatile_local':       FastcProbeHeader{
+			name:   'volatile_qualifiers.h'
+			source: $embed_file('testdata/shared_hosted/volatile_qualifiers.h').to_string()
+		}
 		'string_append_clone':  fastc_header_string_append_clone_header
 	}
 	mut imports := []string{cap: cases.len}
@@ -73,7 +79,11 @@ fn main() {
 	c_source := generate_files([root], prefs)!
 	c_path := os.join_path(root, 'main.c')
 	os.write_file(c_path, c_source)!
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-o', program, c_path])
+	mut flags := ['-std=gnu11', '-pthread', '-O2']
+	if !target_headers {
+		flags << '-Werror=incompatible-pointer-types'
+	}
+	build := cmdexec.run('cc', [...flags, '-o', program, c_path])
 	assert build.exit_code == 0, 'target headers ${target_headers}: ${build.output}'
 	return program
 }
@@ -458,5 +468,19 @@ fn test_fastc_string_appends_share_storage_and_preserve_bulk_semantics() {
 	for target_headers in [false, true] {
 		run := run_fastc_header_probe('string_append_clone', target_headers)
 		assert run.exit_code == 0, 'target headers ${target_headers}: ${run.output}'
+	}
+}
+
+fn test_fastc_volatile_locals_preserve_scalar_and_mmio_pointer_qualifiers() {
+	$if macos || linux {
+		run := run_fastc_header_probe('volatile_local', false)
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_pre_rendered_fallbacks_borrow_values_with_stable_storage() {
+	$if macos || linux {
+		run := run_fastc_header_probe('pre_rendered_fallback', false)
+		assert run.exit_code == 0, run.output
 	}
 }
