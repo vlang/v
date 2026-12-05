@@ -1263,13 +1263,20 @@ fn (mut tc TypeChecker) ownership_run_scope_defers() {
 }
 
 fn (mut tc TypeChecker) ownership_check_return_defers() {
+	_ := tc.ownership_live_drop_entries_after_return_defers()
+}
+
+// ownership_live_drop_entries_after_return_defers checks the defers that run at a return
+// and returns the drops that are still live after them. The defers run before those
+// drops, so a local that a defer moves (`conn.s = saved`) is not dropped there too.
+fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []OwnershipDropEntry {
 	if tc.ownership_checks_suppressed() {
-		return
+		return tc.ownership_live_drop_entries()
 	}
 	st := tc.ownership_state()
 	cur_fn := st.cur_fn
 	if cur_fn.len == 0 {
-		return
+		return tc.ownership_live_drop_entries()
 	}
 	mut defer_stmts := []flat.NodeId{}
 	for scope_idx := st.scope_frames.len; scope_idx > 0; scope_idx-- {
@@ -1282,7 +1289,7 @@ fn (mut tc TypeChecker) ownership_check_return_defers() {
 		}
 	}
 	if defer_stmts.len == 0 {
-		return
+		return tc.ownership_live_drop_entries()
 	}
 	frame := tc.ownership_snapshot_frame()
 	for defer_id in defer_stmts {
@@ -1292,7 +1299,9 @@ fn (mut tc TypeChecker) ownership_check_return_defers() {
 		defer_node := tc.a.nodes[int(defer_id)]
 		tc.check_defer_body_at_lexical_unsafe_context(defer_id, defer_node)
 	}
+	entries := tc.ownership_live_drop_entries()
 	tc.ownership_restore_frame(frame)
+	return entries
 }
 
 fn (mut tc TypeChecker) ownership_pop_scope() {
@@ -10891,7 +10900,8 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			}
 		}
 	}
-	entries := tc.ownership_live_drop_entries()
+	entries := tc.ownership_live_drop_entries_after_return_defers()
+	st = tc.ownership_state()
 	return_index := st.drop_return_counts[st.cur_fn] or { 0 }
 	st.drop_return_counts[st.cur_fn] = return_index + 1
 	// Record every return, empty or not: presence is what lets cgen tell "no drops here"
@@ -10901,7 +10911,6 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		st.drop_at_returns['${st.cur_fn}\x01${return_index}'] = entries
 		tc.ownership_note_drop_types(st.cur_fn, entries)
 	}
-	tc.ownership_check_return_defers()
 	tc.ownership_state().path_active = false
 }
 
@@ -10913,18 +10922,20 @@ fn (mut tc TypeChecker) ownership_record_propagation_drops() {
 	if st.cur_fn.len == 0 {
 		return
 	}
-	entries := tc.ownership_live_drop_entries()
+	return_type := unalias_type(tc.fn_context.return_type)
+	// The generated failure return runs defers before subsequent lexical scopes.
+	// Record their nested scopes in the same order as an explicit return does.
+	entries := if return_type is OptionType || return_type is ResultType {
+		tc.ownership_live_drop_entries_after_return_defers()
+	} else {
+		tc.ownership_live_drop_entries()
+	}
+	st = tc.ownership_state()
 	index := st.drop_propagation_counts[st.cur_fn] or { 0 }
 	st.drop_propagation_counts[st.cur_fn] = index + 1
 	if entries.len > 0 {
 		st.drop_at_propagations['${st.cur_fn}\x01${index}'] = entries
 		tc.ownership_note_drop_types(st.cur_fn, entries)
-	}
-	return_type := unalias_type(tc.fn_context.return_type)
-	if return_type is OptionType || return_type is ResultType {
-		// The generated failure return runs defers before subsequent lexical scopes.
-		// Record their nested scopes in the same order as an explicit return does.
-		tc.ownership_check_return_defers()
 	}
 }
 
