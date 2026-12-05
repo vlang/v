@@ -199,3 +199,32 @@ jobs:
           test "$(git hash-object "$source")" = 76d15faf9bbf8757d5a77ee3d3286a9a66b5e8a0
           git diff --exit-code -- "$source"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+
+      - name: Require original glyph output-buffer growth leak then run corrected fixture
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/x/ttf/ttf.v
+          fixture=vlib/x/ttf/ttf_glyph_buffer_ownership_test.v
+          ./v fmt -verify "$fixture"
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin 6a06cec628f961d3f3875e6424ab8f7ae56ccfeb
+          git show 6a06cec628f961d3f3875e6424ab8f7ae56ccfeb:"$source" > "$source"
+          test "$(git hash-object "$source")" = 76d15faf9bbf8757d5a77ee3d3286a9a66b5e8a0
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-glyph-buffers.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-glyph-buffers.log
+          test "$rc" -ne 0
+          grep -q '13 asserts' baseline-glyph-buffers.log
+          grep -q '1 passed, 1 total' baseline-glyph-buffers.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-glyph-buffers.log
+          grep -q 'TTF_File__read_simple_glyph' baseline-glyph-buffers.log
+          grep -q 'array__ensure_cap' baseline-glyph-buffers.log
+          git show HEAD:"$source" > "$source"
+          test "$(git hash-object "$source")" = e29df836f6386d0d01372d2a8319b5f56fb80425
+          git diff --exit-code -- "$source"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"

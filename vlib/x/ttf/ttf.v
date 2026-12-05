@@ -357,6 +357,8 @@ fn (mut tf TTF_File) read_simple_glyph(mut in_glyph Glyph) {
 		return
 	}
 
+	// Reserve the known contour and point counts before filling their arrays.
+	in_glyph.contour_ends.ensure_cap(in_glyph.contour_ends.len + int(in_glyph.number_of_contours))
 	for _ in 0 .. in_glyph.number_of_contours {
 		in_glyph.contour_ends << tf.get_u16()
 	}
@@ -371,6 +373,7 @@ fn (mut tf TTF_File) read_simple_glyph(mut in_glyph Glyph) {
 		}
 	}
 	num_points++
+	in_glyph.points.ensure_cap(in_glyph.points.len + num_points)
 
 	mut i := 0
 	mut flags := []u8{cap: num_points}
