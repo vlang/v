@@ -1,3 +1,5 @@
+import maps
+
 fn f[T](src map[string]T) T {
 	return src['a']
 }
@@ -158,4 +160,145 @@ fn test_generic_fn_infer_variadic() {
 	ret3 := generic(1.1, 2.2, 3.3)
 	println(ret3)
 	assert ret3 == '[1.1, 2.2, 3.3]'
+}
+
+fn check_map_keys_and_values[T](a T) {
+	assert a.keys() == ['aa', 'bb']
+	assert a.values() == [11, 22]
+}
+
+fn test_generic_fn_call_map_keys_values() {
+	a := {
+		'aa': 11
+		'bb': 22
+	}
+	check_map_keys_and_values(a)
+}
+
+fn check_generic_map_cast[A](a A) {
+	expect_map_2_args(a, 1)
+	print_inferred_map(A(a))
+}
+
+fn print_inferred_map[K, V](a map[K]V) {
+	println(a)
+}
+
+fn expect_map_2_args[K, V](a map[K]V, b int) {
+	assert b == 1
+	println(b)
+}
+
+fn test_generic_map_inference_through_cast() {
+	a := {
+		'a': 1
+	}
+	b := {
+		1: 'a'
+	}
+	check_generic_map_cast(a)
+	check_generic_map_cast(b)
+	assert true
+}
+
+fn generic1[K, V](a map[K]V) string {
+	t := expect_map[K, V](a)
+	dump(t)
+	return '${t}'
+}
+
+fn generic2[K, V](a map[K]V) string {
+	t := expect_map(a)
+	dump(t)
+	return '${t}'
+}
+
+fn expect_map[K, V](a map[K]V) map[K]V {
+	return a
+}
+
+fn test_generics_with_generics_fn_return_map_type() {
+	a := {
+		'a': 1
+	}
+	b := {
+		1: 'a'
+	}
+	assert generic1(a) == "{'a': 1}"
+	assert generic1(b) == "{1: 'a'}"
+	assert generic2(a) == "{'a': 1}"
+	assert generic2(b) == "{1: 'a'}"
+}
+
+fn counts[T](variables []T) map[T]int {
+	mut tally := map[T]int{}
+	for var in variables {
+		tally[var]++
+	}
+	return tally
+}
+
+fn str_fn() {
+	a2 := ['1', '2', '3', '4', '5', '3', '1']
+	ret := counts(a2)
+	println(ret)
+	assert ret.len == 5
+}
+
+fn int_fn() {
+	a1 := [1, 2, 3, 4, 5, 2, 3]
+	ret := counts(a1)
+	println(ret)
+	assert ret.len == 5
+}
+
+fn float_fn() {
+	a3 := [0.1, 0.02, 0.3, 4.0, 0.3]
+	ret := counts(a3)
+	println(ret)
+	assert ret.len == 4
+}
+
+fn test_generic_map_with_generic_type_key() {
+	str_fn()
+	float_fn()
+	int_fn()
+}
+
+interface MappedValue {
+	text() string
+}
+
+struct MapItem {
+	value string
+}
+
+fn (item MapItem) text() string {
+	return item.value
+}
+
+fn map_item_text(key string, value MappedValue) (string, string) {
+	return key, value.text()
+}
+
+fn keep_map_item(key string, value MappedValue) (string, MappedValue) {
+	return key, value
+}
+
+fn consume_string_map(input map[string]string) string {
+	return input['key']
+}
+
+fn consume_interface_map(input map[string]MappedValue) string {
+	return input['key'].text()
+}
+
+fn test_generic_interface_map_callback_inference() {
+	mut input := map[string]MappedValue{}
+	input['key'] = MapItem{ value: 'value' }
+	assert consume_string_map(maps.to_map(input, map_item_text)) == 'value'
+	result := maps.to_map(input, map_item_text)
+	assert typeof(result).name == 'map[string]string'
+	assert result['key'] == 'value'
+	assert consume_interface_map(maps.to_map(input, keep_map_item)) == 'value'
 }
