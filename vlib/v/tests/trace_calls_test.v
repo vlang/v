@@ -130,7 +130,13 @@ fn main() {
 	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
 	// Exercise implicit embed imports in both development builds.
 	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
-	for flags in ['', '-no-parallel', '-prod', '-profile ${os.quoted_path(profile_file)}'] {
+	production_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// The compiler shard checks optimized stack frames without rebuilding Boehm GC.
+		'-prod -gc none'
+	} else {
+		'-prod'
+	}
+	for flags in ['', '-no-parallel', production_flags, '-profile ${os.quoted_path(profile_file)}'] {
 		with_embed := flags in ['', '-no-parallel']
 		build_source := if with_embed { embed_source } else { source }
 		expected := if with_embed { 'traced output\nembedded output' } else { 'traced output' }
