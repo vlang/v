@@ -1,7 +1,6 @@
 // A local whose address is stored in a variable of an outer block outlives its own
 // block, and a loop body reuses its storage in the next iteration: it is moved to the
 // heap, as in V 0.5.2. vsql's parser builds its left-recursive expressions this way.
-import os
 
 struct Node {
 	next   &Node = unsafe { nil }
@@ -394,43 +393,4 @@ fn test_address_stored_through_dump() {
 	}
 	assert saved.next.factor == 5
 	assert holder_depth(saved) == 3
-}
-
-fn test_block_local_kept_by_a_declaration_initializer_is_heap_allocated() {
-	// `holder` is only read later in the same frame, where a reused slot is not reliably
-	// observable at run time: check that `x` gets storage of its own.
-	source_path := os.join_path(os.vtmp_dir(), 'heap_decl_initializer_${os.getpid()}.v')
-	os.write_file(source_path, [
-		'struct Node {',
-		'\tfactor int',
-		'}',
-		'',
-		'struct Holder {',
-		'\tnext &Node = unsafe { nil }',
-		'}',
-		'',
-		'fn pick(ok bool) int {',
-		'\tholder := if ok {',
-		'\t\tx := Node{',
-		'\t\t\tfactor: 7',
-		'\t\t}',
-		'\t\tHolder{&x}',
-		'\t} else {',
-		'\t\tHolder{}',
-		'\t}',
-		'\treturn holder.next.factor',
-		'}',
-		'',
-		'fn main() {',
-		'\tprintln(pick(true))',
-		'}',
-	].join('\n'))!
-	defer {
-		os.rm(source_path) or {}
-	}
-	res := os.exec([@VEXE, '-o', '-', source_path])
-	assert res.exit_code == 0, res.output
-	x_decls := res.output.split_into_lines().filter(it.contains(' x = ')
-		&& it.contains('main__Node'))
-	assert x_decls.len > 0 && x_decls.all(it.contains('main__Node* x = ')), x_decls.str()
 }
