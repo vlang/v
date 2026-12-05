@@ -4030,13 +4030,53 @@ fn assert_linux_arm64_object(path string) {
 	os.rm(path) or { panic(err) }
 }
 
-fn test_v3_eval_backend_cli() {
-	v3_bin := os.join_path(os.temp_dir(), 'v3_eval_backend_test')
-	build :=
-		os.exec([vexe, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
-			'${vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin, '${v3_src}'])
+struct EvalCliProbe {
+	fallback string
+mut:
+	compiler string = vexe
+}
+
+fn (mut probe EvalCliProbe) run(args []string) os.Result {
+	result := os.exec([probe.compiler, ...args])
+	if result.exit_code == 0 || probe.compiler == probe.fallback {
+		return result
+	}
+	// The command-line launcher can supply optional backends itself. An older
+	// standalone compiler may require an explicit build of the missing backends.
+	missing := result.output.split_into_lines().any(it in [
+		'eval support is not compiled into this executable',
+		'WebAssembly support is not compiled into this executable',
+		'ARM64 support is not compiled into this executable',
+	])
+	if !missing {
+		return result
+	}
+	probe.use_fallback()
+	return os.exec([probe.compiler, ...args])
+}
+
+fn (mut probe EvalCliProbe) use_fallback() {
+	build := os.exec([vexe, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
+		'${vlib_dir}|@vlib|@vmodules', '-o', probe.fallback, v3_src])
 	assert build.exit_code == 0, build.output
-	src := os.join_path(os.temp_dir(), 'v3_eval_backend_sample.v')
+	assert os.is_executable(probe.fallback), 'missing eval fixture compiler ${probe.fallback}'
+	probe.compiler = probe.fallback
+}
+
+fn test_v3_eval_backend_cli() {
+	root := os.join_path(os.vtmp_dir(), 'v3_eval_backend_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	fallback_name := $if windows { 'v3_eval_backend_test.exe' } $else { 'v3_eval_backend_test' }
+	mut probe := EvalCliProbe{
+		fallback: os.join_path(root, fallback_name)
+	}
+	// An uncached launcher would otherwise rebuild its optional compiler on
+	// every invocation in this matrix.
+	if os.getenv('VTOOLS_NO_CACHE').trim_space().to_lower() in ['1', 'true', 'yes', 'on'] {
+		probe.use_fallback()
+	}
+	src := os.join_path(root, 'v3_eval_backend_sample.v')
 	os.write_file(src, '
 fn main() {
 	mut total := 0
@@ -4052,8 +4092,8 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	result := os.exec([v3_bin, '-b', 'eval', src])
-	assert result.exit_code == 0
+	result := probe.run(['-b', 'eval', src])
+	assert result.exit_code == 0, result.output
 	assert result.output.contains('21\n8\n512\n')
 
 	for backend in ['wasm', 'arm64'] {
@@ -4064,7 +4104,7 @@ fn main() {
 		} else {
 			''
 		}
-		output := os.join_path(os.temp_dir(),
+		output := os.join_path(root,
 			'v3_${backend}_power' + extension)
 		defer { os.rm(output) or {} }
 		backend_args := ['-b', backend, '-o', output]
@@ -4072,22 +4112,22 @@ fn main() {
 			'**':  'println(2 ** 3)'
 			'**=': 'mut value := 2\n\tvalue **= 3'
 		} {
-			unsupported_src := os.join_path(os.temp_dir(),
+			unsupported_src := os.join_path(root,
 				'v3_${backend}_unsupported_power_${operator.len}.v')
 			os.write_file(unsupported_src, 'fn main() {\n\t${expression}\n}\n') or { panic(err) }
-			unsupported := os.exec([v3_bin, ...backend_args, '${unsupported_src}'])
+			unsupported := probe.run([...backend_args, '${unsupported_src}'])
 			assert unsupported.exit_code != 0
 			assert unsupported.output.contains('operator `${operator}` is not supported by the V3 ${backend} backend'), unsupported.output
 		}
-		enum_src := os.join_path(os.temp_dir(), 'v3_${backend}_enum_power.v')
+		enum_src := os.join_path(root, 'v3_${backend}_enum_power.v')
 		os.write_file(enum_src,
 			'enum Powered {\n\ta = 2 ** 3\n}\n\nfn main() {\n\tprintln(Powered.a)\n}\n') or {
 			panic(err)
 		}
-		enum_result := os.exec([v3_bin, ...backend_args, '${enum_src}'])
+		enum_result := probe.run([...backend_args, '${enum_src}'])
 		assert enum_result.exit_code != 0, enum_result.output
 		assert enum_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), enum_result.output
-		inactive_src := os.join_path(os.temp_dir(), 'v3_${backend}_inactive_generic_power.v')
+		inactive_src := os.join_path(root, 'v3_${backend}_inactive_generic_power.v')
 		inactive_code := 'fn only_for_int[T](value int) int {
 	$if T is int {
 		return value ** 2
@@ -4101,7 +4141,7 @@ fn main() {
 }
 '
 		os.write_file(inactive_src, inactive_code) or { panic(err) }
-		mut inactive_args := [v3_bin, '-b', backend]
+		mut inactive_args := ['-b', backend]
 		object_path := inactive_src + '.o'
 		if backend == 'arm64' {
 			// Linux ARM64 supports relocatable objects, independently of the host.
@@ -4110,22 +4150,22 @@ fn main() {
 			inactive_args << ['-o', output]
 		}
 		inactive_args << inactive_src
-		inactive := os.exec(inactive_args)
+		inactive := probe.run(inactive_args)
 		assert inactive.exit_code == 0, inactive.output
 		assert !inactive.output.contains('operator `**` is not supported by the V3 ${backend} backend'), inactive.output
 		if backend == 'arm64' {
 			assert_linux_arm64_object(object_path)
 		}
-		active_src := os.join_path(os.temp_dir(), 'v3_${backend}_active_generic_power.v')
+		active_src := os.join_path(root, 'v3_${backend}_active_generic_power.v')
 		os.write_file(active_src, inactive_code.replace('[string]', '[int]')) or { panic(err) }
-		active := os.exec([v3_bin, ...backend_args, '${active_src}'])
+		active := probe.run([...backend_args, '${active_src}'])
 		assert active.exit_code != 0, active.output
 		assert active.output.contains('operator `**` is not supported by the V3 ${backend} backend'), active.output
 		for name, consts in {
 			'direct':   'const n = 2 ** 3'
 			'indirect': 'const base = 2 ** 3\nconst n = base'
 		} {
-			const_src := os.join_path(os.temp_dir(),
+			const_src := os.join_path(root,
 				'v3_${backend}_reachable_${name}_const_power.v')
 			const_use := if backend == 'wasm' {
 				'mut value := n\n\tvalue += 1'
@@ -4135,7 +4175,7 @@ fn main() {
 			os.write_file(const_src, '${consts}\n\nfn main() {\n\t${const_use}\n}\n') or {
 				panic(err)
 			}
-			const_result := os.exec([v3_bin, ...backend_args, '${const_src}'])
+			const_result := probe.run([...backend_args, '${const_src}'])
 			assert const_result.exit_code != 0, const_result.output
 			assert const_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), const_result.output
 		}
@@ -4144,7 +4184,7 @@ fn main() {
 			'const':          'const v3_power_const = 2 ** 3\n\n__global v3_power_global int = v3_power_const'
 			'chained_consts': 'const v3_power_base = 2 ** 3\nconst v3_power_const = v3_power_base\n\n__global v3_power_global int = v3_power_const'
 		} {
-			global_src := os.join_path(os.temp_dir(), 'v3_${backend}_${name}_global_power.v')
+			global_src := os.join_path(root, 'v3_${backend}_${name}_global_power.v')
 			global_use := if backend == 'wasm' {
 				'mut value := v3_power_global\n\tvalue += 1'
 			} else {
@@ -4153,23 +4193,23 @@ fn main() {
 			os.write_file(global_src, '${declarations}\n\nfn main() {\n\t${global_use}\n}\n') or {
 				panic(err)
 			}
-			global_result := os.exec([v3_bin, '-enable-globals', ...backend_args, '${global_src}'])
+			global_result := probe.run(['-enable-globals', ...backend_args, '${global_src}'])
 			assert global_result.exit_code != 0, global_result.output
 			assert global_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), global_result.output
 		}
-		shadowed_src := os.join_path(os.temp_dir(), 'v3_${backend}_shadowed_const_power.v')
+		shadowed_src := os.join_path(root, 'v3_${backend}_shadowed_const_power.v')
 		os.write_file(shadowed_src,
 			'const v3_unreachable_power_const_27908 = 2 ** 3\n\nfn main() {\n\tv3_unreachable_power_const_27908 := 1\n\tprintln(v3_unreachable_power_const_27908)\n}\n') or {
 			panic(err)
 		}
-		mut shadowed_args := [v3_bin, '-b', backend]
+		mut shadowed_args := ['-b', backend]
 		if backend == 'arm64' {
 			shadowed_args << ['-os', 'linux', '-arch', 'arm64', '-o', shadowed_src + '.o']
 		} else {
 			shadowed_args << ['-o', output]
 		}
 		shadowed_args << shadowed_src
-		shadowed := os.exec(shadowed_args)
+		shadowed := probe.run(shadowed_args)
 		assert shadowed.exit_code == 0, shadowed.output
 		assert !shadowed.output.contains('operator `**` is not supported by the V3 ${backend} backend'), shadowed.output
 		if backend == 'arm64' {

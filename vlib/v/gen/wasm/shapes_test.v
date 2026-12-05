@@ -107,32 +107,62 @@ fn shape_module(tag string, source string, production bool) ![]u8 {
 	return g.mod.compile()
 }
 
-// shape_native compiles source with the same compiler, without -b wasm, and
-// returns what the program printed. `main_tail` appends an entry point that
-// prints the shapes source itself cannot: the SSA builder panics on `f64.str`
-// (`ssa: unknown function f64.str`), so a program that prints a float never
-// reaches any backend. The declarations are compiled byte for byte either way;
-// the only difference is the entry point the normal backend adds on its own.
-fn shape_native(tag string, source string, main_tail string) string {
-	dir := os.join_path(shape_scratch(), tag, 'native')
-	os.mkdir_all(dir) or { panic(err) }
-	path := os.join_path(dir, '${tag}.v')
-	native_source := source + main_tail
-	stdout_path := os.join_path(dir, 'stdout')
-	// Optimized and unoptimized Wasm cases can share a native result within one run.
-	reuse := os.getenv('SHAPE_SCRATCH') == ''
-	if reuse && os.is_file(stdout_path) {
-		if (os.read_file(path) or { '' }) == native_source {
-			return os.read_file(stdout_path) or { panic(err) }
-		}
-		os.rm(stdout_path) or { panic(err) }
+// Keep the reference declarations in separate modules so unrelated fixtures can
+// share one compiler invocation without putting their names in the same scope.
+fn shape_reference_binary() string {
+	root := os.join_path(shape_scratch(), os.file_name(shape_default_scratch) + '_native')
+	name := $if windows { 'reference.exe' } $else { 'reference' }
+	executable := os.join_path(root, name)
+	if os.is_executable(executable) {
+		return executable
 	}
-	os.write_file(path, native_source) or { panic(err) }
-	res := os.exec([shape_vexe(), '-silent', 'run', path])
-	assert res.exit_code == 0, '${tag}: native reference build failed: ${res.output}'
-	if reuse {
-		os.write_file(stdout_path, res.output) or { panic(err) }
+	sources := {
+		'f64_arith':       shape_source_f64_arith + shape_main_tail_f64_arith
+		'float_precision': shape_source_float_precision + shape_main_tail_float_precision
+		'string_compare':  shape_source_string_compare
+		'string_concat':   shape_source_string_concat
+		'match_value':     shape_source_match_value
+		'match_enum':      shape_source_match_enum
+		'loops':           shape_source_loops
+		'while_style':     shape_source_while_style
+		'signed_div_mod':  shape_source_signed_div_mod
 	}
+	mut imports := ['import os']
+	mut branches := []string{cap: sources.len}
+	for tag, source in sources {
+		mod := 'shape_${tag}'
+		dir := os.join_path(root, mod)
+		os.mkdir_all(dir) or { panic(err) }
+		fixture := source.replace_once('
+fn main() {', '
+pub fn run() {')
+		assert fixture != source, '${tag}: missing native fixture entry point'
+		os.write_file(os.join_path(dir, 'fixture.v'), 'module ${mod}
+' + fixture) or { panic(err) }
+		imports << 'import ${mod}'
+		branches << '		"${tag}" { ${mod}.run() }'
+	}
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, '${imports.join('
+')}
+
+fn main() {
+	match os.args[1] {
+${branches.join('
+')}
+		else { panic("unknown native shape fixture") }
+	}
+}
+') or { panic(err) }
+	res := os.exec([shape_vexe(), '-silent', '-path', '${root}|@vlib|@vmodules', '-o', executable,
+		path])
+	assert res.exit_code == 0, 'native reference build failed: ${res.output}'
+	return executable
+}
+
+fn shape_native(tag string) string {
+	res := os.exec([shape_reference_binary(), tag])
+	assert res.exit_code == 0, '${tag}: native reference failed: ${res.output}'
 	return res.output
 }
 
@@ -433,12 +463,12 @@ fn shape_values(out string) map[string]string {
 }
 
 // shape_case compares the native and wasm runs and returns the emitted module
-// for checks of its binary sections. `main_tail` gives shapes that print
-// nothing themselves a native entry point for comparing their values.
-fn shape_case(tag string, source string, native string, main_tail string, production bool,
+// for checks of its binary sections. Some shapes can expose their values only
+// through Wasm exports, so their reference programs supply their own printing.
+fn shape_case(tag string, source string, native string, compare_stdout bool, production bool,
 	runs []ShapeRun) []u8 {
 	shape_enter_workspace()
-	wasm_native := shape_native(tag, source, main_tail)
+	wasm_native := shape_native(tag)
 	assert wasm_native == native, '${tag}: native reference is `${wasm_native}`, expected `${native}`'
 	wasm := shape_module(tag, source, production) or {
 		assert false, '${tag}: the wasm backend refused this program: ${err.msg()}'
@@ -447,7 +477,7 @@ fn shape_case(tag string, source string, native string, main_tail string, produc
 	out := shape_node(tag, wasm, shape_checks(runs))
 	assert out.contains('SHAPE_OK'), '${tag}: node run did not finish: ${out}'
 	mut wrong := []string{}
-	if main_tail.len == 0 {
+	if compare_stdout {
 		if module_stdout := shape_module_stdout(out) {
 			if module_stdout != wasm_native {
 				wrong << 'module stdout is `${module_stdout}`, native is `${wasm_native}`'
@@ -514,7 +544,7 @@ fn main() {
 
 fn test_shape_f64_arithmetic() {
 	wasm := shape_case('f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
-		shape_main_tail_f64_arith, false, [
+		false, false, [
 			ShapeRun{
 				name:     'f_add'
 				expected: '3.75'
@@ -559,7 +589,7 @@ fn main() {
 fn test_shape_float32_precision_and_width() {
 	wasm := shape_case('float_precision', shape_source_float_precision,
 		'0.30000001192092896\n0.30000000000000004\n1.6777216e+07\n1.6777217e+07\n',
-		shape_main_tail_float_precision, false, [
+		false, false, [
 			ShapeRun{
 				name:     'f32_pair'
 				expected: '0.30000001192092896'
@@ -687,7 +717,7 @@ fn main() {
 // test for it.
 fn test_shape_string_comparisons() {
 	shape_case('string_compare', shape_source_string_compare,
-		'true\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\n', '', false, [
+		'true\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\n', true, false, [
 			ShapeRun{
 				name:     'mid_eq'
 				expected: '1'
@@ -761,7 +791,7 @@ fn main() {
 '
 
 fn test_shape_string_concatenation() {
-	wasm := shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', '',
+	wasm := shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', true,
 		false, [
 			ShapeRun{
 				name:     'cat2_len'
@@ -804,7 +834,7 @@ fn main() {
 '
 
 fn test_shape_match_returns_value() {
-	shape_case('match_value', shape_source_match_value, '10\n20\n50\n99\n99\n', '', false, [
+	shape_case('match_value', shape_source_match_value, '10\n20\n50\n99\n99\n', true, false, [
 		ShapeRun{
 			name:     'pick'
 			js_args:  ['1']
@@ -876,7 +906,7 @@ fn main() {
 '
 
 fn test_shape_match_enum_returns_value() {
-	wasm := shape_case('match_enum', shape_source_match_enum, '3\n5\n7\n3\n5\n7\n', '', false, [
+	wasm := shape_case('match_enum', shape_source_match_enum, '3\n5\n7\n3\n5\n7\n', true, false, [
 		ShapeRun{
 			name:     'score_at'
 			js_args:  ['0']
@@ -929,7 +959,7 @@ fn main() {
 '
 
 fn test_shape_for_ranges_and_nesting() {
-	shape_case('loops', shape_source_loops, '10\n4950\n144\n945\n', '', false, [
+	shape_case('loops', shape_source_loops, '10\n4950\n144\n945\n', true, false, [
 		ShapeRun{
 			name:     'sum_range'
 			js_args:  ['5']
@@ -976,7 +1006,7 @@ fn main() {
 '
 
 fn test_shape_while_style_loop() {
-	shape_case('while_style', shape_source_while_style, '22\n12\n2\n5\n0\n', '', false, [
+	shape_case('while_style', shape_source_while_style, '22\n12\n2\n5\n0\n', true, false, [
 		ShapeRun{
 			name:     'ticks'
 			js_args:  ['10']
@@ -1030,7 +1060,7 @@ fn main() {
 
 fn test_shape_signed_division_and_modulo() {
 	shape_case('signed_div_mod', shape_source_signed_div_mod,
-		'-3\n-1\n-3\n1\n-2\n-2\n-3\n-1\n', '', false, [
+		'-3\n-1\n-3\n1\n-2\n-2\n-3\n-1\n', true, false, [
 			ShapeRun{
 				name:     'sig_div'
 				js_args:  ['-7', '2']
@@ -1078,7 +1108,7 @@ fn test_shape_signed_division_and_modulo() {
 
 fn test_shape_optimized_module_agrees() {
 	shape_case('f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
-		shape_main_tail_f64_arith, true, [
+		false, true, [
 			ShapeRun{
 				name:     'f_add'
 				expected: '3.75'
@@ -1096,7 +1126,7 @@ fn test_shape_optimized_module_agrees() {
 				expected: '4.5'
 			},
 		])
-	shape_case('loops', shape_source_loops, '10\n4950\n144\n945\n', '', true, [
+	shape_case('loops', shape_source_loops, '10\n4950\n144\n945\n', true, true, [
 		ShapeRun{
 			name:     'sum_range'
 			js_args:  ['100']
@@ -1111,7 +1141,7 @@ fn test_shape_optimized_module_agrees() {
 	// The reference for the same program without -prod (test 4) ends in 97098:
 	// the optimizer changes nothing about which lines the program prints, so the
 	// earlier expectation that stopped at 3 was missing a line, not finding one.
-	shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', '',
+	shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', true,
 		true, [
 			ShapeRun{
 				name:     'cat2_len'

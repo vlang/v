@@ -1,6 +1,7 @@
 module wasm
 
 import os
+import time
 
 // This suite proves the driver path, not just the code generator. Every other
 // file here drives SSAGen directly, which cannot catch a regression in file
@@ -143,6 +144,17 @@ fn tour_compile(tag string, source string) ![]u8 {
 	return os.read_bytes(out)!
 }
 
+// The runtime and import checks use exactly the same source and compiler flags.
+const tour_shared_tag = 'tour_${os.getpid()}_${time.now().unix_nano()}'
+
+fn tour_compile_shared_program() ![]u8 {
+	path := os.join_path(tour_workspace(), tour_shared_tag, '${tour_shared_tag}.c')
+	if os.is_file(path) {
+		return os.read_bytes(path)!
+	}
+	return tour_compile(tour_shared_tag, tour_program)
+}
+
 fn tour_run(tag string, module []u8) (string, int) {
 	node := tour_node_bin() or { return '', -1 }
 	dir := os.join_path(tour_workspace(), tag, 'node')
@@ -160,7 +172,7 @@ fn tour_run(tag string, module []u8) (string, int) {
 // an array with for-in, recursion, a range loop and a struct literal of
 // primitives, each interpolated into a line of stdout.
 fn test_tour_driver_path_emits_a_runnable_module() {
-	module := tour_compile('tour', tour_program) or {
+	module := tour_compile_shared_program() or {
 		assert false, 'the wasm build refused a program the gates should admit: ${err.msg()}'
 		return
 	}
@@ -192,7 +204,7 @@ fn test_tour_driver_path_emits_a_runnable_module() {
 // missing fd_write. The string is present only if the compiler synthesised the
 // print path rather than leaving an unresolved external.
 fn test_tour_module_declares_the_wasi_import_it_prints_through() {
-	module := tour_compile('imports', tour_program) or {
+	module := tour_compile_shared_program() or {
 		assert false, 'the wasm build refused the import probe: ${err.msg()}'
 		return
 	}
