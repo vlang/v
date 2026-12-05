@@ -67,30 +67,58 @@ fn test_assert_failure_runs_scoped_cleanup_and_flushes_files() {
 	assert content == deferred_file_flush_expected()
 }
 
+fn lazy_assert_failure_source(entry string) string {
+	return 'fn failure_message(mut calls []int) string {
+	calls[0]++
+	println("message calls: " + calls[0].str())
+	return "message payload"
+}
+
+fn ${entry}() {
+	mut calls := [0]
+	assert false, "failure: \${failure_message(mut calls)}"
+}
+'
+}
+
+fn assert_lazy_message(output string) {
+	assert output.split_into_lines().filter(it.starts_with('message calls: ')) == ['message calls: 1'], output
+	assert output.contains('failure: message payload'), output
+}
+
+fn test_failing_assert_evaluates_and_prints_message_once() {
+	source := os.join_path(os.vtmp_dir(), 'assert_lazy_failure_${os.getpid()}.v')
+	defer {
+		os.rm(source) or {}
+	}
+	os.write_file(source, lazy_assert_failure_source('main'))!
+	result := os.exec([@VEXE, '-nocache', '-gc', 'none', '-cc', @CCOMPILER, 'run', source])
+	assert result.exit_code != 0, result.output
+	assert_lazy_message(result.output)
+}
+
 fn test_run_only_reports_filtered_failures() {
 	test_path := os.join_path(os.vtmp_dir(), 'issue_22778_run_only_${os.getpid()}_test.v')
 	defer {
 		os.rm(test_path) or {}
 	}
-	test_source := [
-		'fn test_ok() {',
-		'	assert true',
-		'}',
-		'',
-		'fn test_fail() {',
-		"	assert false, 'expected to fail'",
-		'}',
-	].join_lines()
+	test_source := 'fn test_ok() {
+	println("unselected test ran")
+	assert true
+}
+
+' + lazy_assert_failure_source('test_fail')
 	os.write_file(test_path, test_source)!
 	res :=
-		cmdexec.run_in_merged_with_env(@VEXE, ['-test-runner', 'normal', '-run-only', 'test_fail',
-			test_path], '', {
+		cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-cc', @CCOMPILER,
+			'-test-runner', 'normal', '-run-only', 'test_fail', 'run', test_path], '', {
 			'VCOLORS': 'never'
 		})
-	assert res.exit_code == 1
+	assert res.exit_code == 1, res.output
 	assert res.output.contains('fn test_fail'), res.output
-	assert res.output.contains('expected to fail'), res.output
 	assert !res.output.contains('fn test_ok'), res.output
+	assert !res.output.contains('unselected test ran'), res.output
+	assert_lazy_message(res.output)
 }
 
 fn test_before_each_and_after_each_run_around_each_test() {
