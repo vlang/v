@@ -78,6 +78,44 @@ jobs:
           done
           ./v -cc clang -silent cmd/tools/testing/common_test.v
           ./v -cc clang -silent test vlib/v/cmdexec/
+      - name: Replay original macOS ARM64 tools shard on historical baseline
+        if: matrix.runner == 'macos-15'
+        shell: bash
+        env:
+          VTEST_FAIL_FAST: '1'
+          VFLAGS: -cc clang
+          VTEST_SELF_SHARD_INDEX: '1'
+          VTEST_SELF_SHARD_COUNT: '2'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cmdexec-baseline"
+          set +e
+          ./v -silent test-self cmd > "$RUNNER_TEMP/original-tools-shard.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/original-tools-shard.log"
+          if [ "$rc" -ne 0 ]; then
+            grep -F "test_run_timeout_kills_a_test_program_that_does_not_finish" "$RUNNER_TEMP/original-tools-shard.log"
+            grep -F "assert !result.output.contains('finished')" "$RUNNER_TEMP/original-tools-shard.log"
+            grep -F "did not finish within 1000ms" "$RUNNER_TEMP/original-tools-shard.log"
+          else
+            echo "Original shard passed on baseline: non-reproduction"
+          fi
+      - name: Replay original macOS ARM64 tools shard on candidate
+        if: matrix.runner == 'macos-15'
+        shell: bash
+        env:
+          VTEST_FAIL_FAST: '1'
+          VFLAGS: -cc clang
+          VTEST_SELF_SHARD_INDEX: '1'
+          VTEST_SELF_SHARD_COUNT: '2'
+        run: ./v -silent test-self cmd
+      - name: Install Objective-C compiler and GUI libraries
+        if: runner.os == 'Linux'
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
       - name: Full compiler and C backend regression gates
         if: runner.os == 'Linux'
         shell: bash
