@@ -1,19 +1,62 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.pref
 
-const call_result_member_compiler_env = {
-	'VFLAGS':  ''
-	'VOSARGS': ''
+const fastc_call_result_root = os.join_path(os.vtmp_dir(),
+	'fastc_call_result_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_call_result_root) or {}
 }
 
-fn test_fastc_map_field_of_pointer_call_result_is_evaluated_once() ! {
-	root := os.join_path(os.vtmp_dir(), 'fastc_pointer_call_map_${os.getpid()}')
+fn fastc_call_result_program(backend string) !string {
+	root := os.join_path(fastc_call_result_root, backend)
+	suffix := $if windows { '.exe' } $else { '' }
+	program := os.join_path(root, 'program${suffix}')
+	if os.is_executable(program) {
+		return program
+	}
 	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
+	os.write_file(os.join_path(root, 'call_result.v'), fastc_call_result_source)!
+	mut integer_case := ''
+	if backend == 'fastc' {
+		os.write_file(os.join_path(root, 'integer_storage.v'), fastc_integer_storage_source)!
+		integer_case = '"integer_storage" { check_integer_storage() }'
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+fn C.getenv(&char) &char
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_CALL_RESULT_CASE") }
+	if selected == unsafe { nil } { panic("missing test case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"call_result" { check_call_result() }
+		${integer_case}
+		else { panic("unknown test case") }
+	}
+}
+')!
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-enable-globals', '-o', program,
+		root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert build.exit_code == 0, '${backend}: ${build.output}'
+	return program
+}
+
+fn run_fastc_call_result_case(backend string, name string) !os.Result {
+	program := fastc_call_result_program(backend)!
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_CALL_RESULT_CASE': name
+	})
+	assert run.exit_code == 0, '${backend}: ${run.output}'
+	return run
+}
+
+const fastc_call_result_source = r'module main
 __global calls int
 struct Values { items map[u64]u8 }
 fn values(keys []u64) &Values {
@@ -21,23 +64,34 @@ fn values(keys []u64) &Values {
     return &Values{items: {keys[0]: u8(7)}}
 }
 fn key() u64 { return 41 }
-fn main() {
+fn check_call_result() {
     assert values([key()]).items[key()] == 7
     assert calls == 1
     assert values([key()]).items[99] == 0
     assert calls == 2
     println("pointer call map fields work")
 }
-')!
+'
+
+fn test_fastc_map_field_of_pointer_call_result_is_evaluated_once() ! {
 	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, backend)
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-enable-globals', '-o',
-			program, root], '', call_result_member_compiler_env)
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
+		run := run_fastc_call_result_case(backend, 'call_result')!
 		assert run.output.trim_space() == 'pointer call map fields work', run.output
 	}
+}
+
+const fastc_integer_storage_source = r'module main
+__global configured = uint(7)
+const initial_value = read_configured()
+fn read_configured() uint { return configured }
+fn check_integer_storage() {
+ assert initial_value == 7
+ assert configured == 7
+}
+'
+
+fn test_fastc_uint_global_is_initialized_before_runtime_constants() {
+	run_fastc_call_result_case('fastc', 'integer_storage')!
 }
 
 fn test_fastc_generated_call_result_fields_lower_array_literal_arguments() {
