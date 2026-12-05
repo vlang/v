@@ -91,6 +91,17 @@ fn test_project_with_same_module_subdirs_can_find_templates_next_to_vmod() {
 	os.mkdir_all(os.join_path(root, 'user'))!
 	os.mkdir_all(os.join_path(root, 'ci'))!
 	os.mkdir_all(os.join_path(root, 'templates'))!
+	// Template paths are resolved by the parser. Use local veb declarations so
+	// the syntax check can skip the server and its dependencies.
+	veb_dir := os.join_path(root, 'veb')
+	os.mkdir(veb_dir)!
+	os.write_file(os.join_path(veb_dir, 'veb.v'), 'module veb
+
+pub struct Context {}
+
+@[noinit]
+pub struct Result {}
+')!
 	os.write_file(os.join_path(root, 'v.mod'),
 		"Module {\n\tname: 'vebsubdirs'\n\tsubdirs: ['user', 'ci']\n}\n")!
 	os.write_file(os.join_path(root, 'main.v'), 'import veb
@@ -133,7 +144,9 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 	os.write_file(os.join_path(root, 'templates', 'settings.html'),
 		'<html><body><p>Settings</p></body></html>\n')!
 	// Parsing expands the templates and reports missing files.
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-check-syntax', '.'], root, project_probe_env)
+	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-path', module_path, '-check-syntax', '.'], root,
+		project_probe_env)
 	assert res.exit_code == 0, res.output
 }
 
