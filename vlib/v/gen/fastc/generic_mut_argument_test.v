@@ -21,6 +21,7 @@ const fastc_generic_batch_root = os.join_path(os.vtmp_dir(),
 	'fastc_generic_batch_${os.getpid()}_${time.now().unix_nano()}')
 
 fn testsuite_end() {
+	os.rmdir_all(fastc_single_file_cases_root) or {}
 	os.rmdir_all(fastc_generic_batch_root) or {}
 }
 
@@ -311,43 +312,7 @@ fn test_fastc_single_file_calls_callback_parameters() {
 	$if !macos && !linux {
 		return
 	}
-	root := fastc_generic_fixture('single_file_callback', 'module main
-
-fn transform[T](x T) T {
-	return x
-}
-
-fn hold(transform fn (int) int) int {
-	return transform(2)
-}
-
-fn apply(cb fn (int) int) int {
-	return cb(3)
-}
-
-fn double(x int) int {
-	return x * 2
-}
-
-fn main() {
-	println(transform(1))
-	println(hold(double))
-	println(apply(double))
-}
-')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'program')
-	for defines in [[]string{}, ['-d', 'fastc_real_builtin']] {
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', ...defines, '-o', program,
-			source], '', generic_mut_argument_compiler_env)
-		assert build.exit_code == 0, '${defines}: ${build.output}'
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '1\n4\n6', defines.str()
-	}
+	check_fastc_single_file_callbacks()!
 }
 
 const fastc_generic_literal_shadow_source = 'module main
@@ -454,19 +419,7 @@ fn test_fastc_function_pointer_calls_use_the_prototype() {
 	directory_run := run_fastc_generic_case('pointer_prototype')
 	assert directory_run.exit_code == 0, directory_run.output
 	assert directory_run.output.trim_space() == '-4\n15\n3000000000', directory_run.output
-	root := fastc_generic_fixture('function_pointer_prototype', fastc_generic_pointer_prototype_source)
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'program')
-	for arguments in [[source], ['-d', 'fastc_real_builtin', source]] {
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, ...arguments], '', generic_mut_argument_compiler_env)
-		assert build.exit_code == 0, '${arguments}: ${build.output}'
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '-4\n15\n3000000000', arguments.str()
-	}
+	check_fastc_single_file_callbacks()!
 	run := run_fastc_generic_case('pointer_field')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '6000000000'
@@ -545,3 +498,92 @@ fn test_fastc_function_pointer_prototype_reads_type_only_bracketed_parameters() 
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '3\n-7\n-7\n11'
 }
+
+const fastc_single_file_cases_root = os.join_path(os.vtmp_dir(),
+	'fastc_single_file_cases_${os.getpid()}_${time.now().unix_nano()}')
+
+fn fastc_single_file_case_program(real_builtin bool) !string {
+	root := fastc_single_file_cases_root
+	program := os.join_path(root, if real_builtin { 'program_real' } else { 'program_default' })
+	if os.is_executable(program) {
+		return program
+	}
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'fastc_generic' }")!
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, fastc_single_file_callback_source + fastc_single_file_prototype_source +
+		r'
+fn main() {
+	check_callback_parameter()
+	check_pointer_prototype()
+}
+')!
+	mut args := ['-b', 'fastc', '-o', program]
+	if real_builtin {
+		args << ['-d', 'fastc_real_builtin']
+	}
+	args << source
+	build := cmdexec.run_in_merged_with_env(@VEXE, args, '', generic_mut_argument_compiler_env)
+	assert build.exit_code == 0, 'real_builtin=${real_builtin}: ${build.output}'
+	return program
+}
+
+fn check_fastc_single_file_callbacks() ! {
+	for real_builtin in [false, true] {
+		program := fastc_single_file_case_program(real_builtin)!
+		run := cmdexec.run(program, [])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n4\n6\n-4\n15\n3000000000', 'real_builtin=${real_builtin}: ${run.output}'
+	}
+}
+
+const fastc_single_file_callback_source = 'module main
+
+fn transform[T](x T) T {
+	return x
+}
+
+fn hold(transform fn (int) int) int {
+	return transform(2)
+}
+
+fn apply(cb fn (int) int) int {
+	return cb(3)
+}
+
+fn double(x int) int {
+	return x * 2
+}
+
+fn check_callback_parameter() {
+	println(transform(1))
+	println(hold(double))
+	println(apply(double))
+}
+'
+
+const fastc_single_file_prototype_source = '
+type Scale = fn (int) int
+
+fn hold_negative(cb fn (int) int) int {
+	return cb(-2)
+}
+
+fn halve(cb fn (f32) f32) f32 {
+	return cb(3.0)
+}
+
+fn scale(cb Scale) int {
+	return cb(1500000000)
+}
+
+fn half(x f32) f32 {
+	return x * 0.5
+}
+
+fn check_pointer_prototype() {
+	println(hold_negative(double))
+	println(int(halve(half) * 10))
+	println(scale(double))
+}
+'

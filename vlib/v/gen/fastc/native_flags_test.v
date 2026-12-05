@@ -191,90 +191,6 @@ fn main() {
 	assert run.output.trim_space() == 'separate arenas', run.output
 }
 
-fn test_fastc_struct_array_initializers_evaluate_each_field_once() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_native_struct_array_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-struct Range {
-	lo u16
-	hi u16
-	stride u16
-}
-struct Table {
-	ranges []Range
-}
-const literals = Table{ranges: [Range{1, 2, 3}, Range{4, 5, 6}]}
-__global calls int
-fn next() u16 {
-	calls += 1
-	return u16(calls)
-}
-fn make_range() Range {
-	return Range{next(), next(), next()}
-}
-fn make_table() Table {
-	return Table{ranges: [make_range(), make_range()]}
-}
-fn main() {
-	table := Table{ranges: [Range{next(), next(), next()}, Range{next(), next(), next()}]}
-	assert calls == 6
-	assert "ranges ${table.ranges.len}" == "ranges 2"
-	for i in 0 .. 2 {
-		assert table.ranges[i].lo == literals.ranges[i].lo
-		assert table.ranges[i].hi == literals.ranges[i].hi
-		assert table.ranges[i].stride == literals.ranges[i].stride
-	}
-	returned := make_table()
-	assert calls == 12
-	assert returned.ranges[0].lo == 7
-	assert returned.ranges[1].stride == 12
-	println("initialized")
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-o', program,
-		root], '', native_flags_compiler_env)
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'initialized', run.output
-}
-
-fn test_fastc_linux_backtrace_accepts_erased_pointer_arguments() {
-	$if !linux || !glibc {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_native_backtrace_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'main.c.v'), r'module main
-fn main() {
-	mut frames := [8]voidptr{}
-	count := C.backtrace(&frames[0], 8)
-	assert count > 0
-	symbols := C.backtrace_symbols(voidptr(&frames[0]), count)
-	assert symbols != unsafe { nil }
-	C.free(symbols)
-	println("backtrace")
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-o', program,
-		root], '', native_flags_compiler_env)
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'backtrace', run.output
-}
-
 fn test_fastc_native_helpers_link_before_static_archives() {
 	$if !macos && !linux {
 		return
@@ -408,31 +324,6 @@ fn main() {
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'backtrace preserved'
-}
-
-fn test_fastc_glibc_gettid_uses_the_system_call() {
-	$if !(linux && glibc) {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_glibc_gettid_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-fn main() {
-	assert v_gettid() == v_getpid()
-	println("main thread id")
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
-		program, root], '', native_flags_compiler_env)
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'main thread id'
-	// glibc exports `gettid` only from 2.30 on, so the program must not import it.
-	binary := os.read_file(program) or { panic(err) }
-	assert !binary.contains('\x00gettid\x00')
 }
 
 // The gettid helper declares `syscall` itself: a strict feature mode such as

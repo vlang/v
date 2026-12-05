@@ -21,10 +21,18 @@ fn fastc_call_result_program(backend string) !string {
 	}
 	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'call_result.v'), fastc_call_result_source)!
-	mut integer_case := ''
+	mut fastc_cases := []string{}
 	if backend == 'fastc' {
 		os.write_file(os.join_path(root, 'integer_storage.v'), fastc_integer_storage_source)!
-		integer_case = '"integer_storage" { check_integer_storage() }'
+		fastc_cases << '"integer_storage" { check_integer_storage() }'
+		$if macos || linux {
+			os.write_file(os.join_path(root, 'struct_array.v'), fastc_struct_array_source)!
+			fastc_cases << '"struct_array" { check_struct_array() }'
+		}
+		$if linux && glibc {
+			os.write_file(os.join_path(root, 'backtrace.c.v'), fastc_cached_backtrace_source)!
+			fastc_cases << '"backtrace" { check_backtrace() }'
+		}
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 fn C.getenv(&char) &char
@@ -33,7 +41,7 @@ fn main() {
 	if selected == unsafe { nil } { panic("missing test case") }
 	match unsafe { cstring_to_vstring(selected) } {
 		"call_result" { check_call_result() }
-		${integer_case}
+		${fastc_cases.join('\n\t\t')}
 		else { panic("unknown test case") }
 	}
 }
@@ -123,4 +131,68 @@ fn main() {
 	assert !c_source.contains('((array)0)'), c_source
 	assert c_source.contains('sizeof(CachedName*)'), c_source
 	assert !c_source.contains('sizeof(&CachedName)'), c_source
+}
+
+const fastc_struct_array_source = r'module main
+struct Range {
+	lo u16
+	hi u16
+	stride u16
+}
+struct Table {
+	ranges []Range
+}
+const literals = Table{ranges: [Range{1, 2, 3}, Range{4, 5, 6}]}
+__global initializer_calls int
+fn next() u16 {
+	initializer_calls += 1
+	return u16(initializer_calls)
+}
+fn make_range() Range {
+	return Range{next(), next(), next()}
+}
+fn make_table() Table {
+	return Table{ranges: [make_range(), make_range()]}
+}
+fn check_struct_array() {
+	table := Table{ranges: [Range{next(), next(), next()}, Range{next(), next(), next()}]}
+	assert initializer_calls == 6
+	assert "ranges ${table.ranges.len}" == "ranges 2"
+	for i in 0 .. 2 {
+		assert table.ranges[i].lo == literals.ranges[i].lo
+		assert table.ranges[i].hi == literals.ranges[i].hi
+		assert table.ranges[i].stride == literals.ranges[i].stride
+	}
+	returned := make_table()
+	assert initializer_calls == 12
+	assert returned.ranges[0].lo == 7
+	assert returned.ranges[1].stride == 12
+	println("initialized")
+}
+'
+
+fn test_fastc_struct_array_initializers_evaluate_each_field_once() {
+	$if macos || linux {
+		run := run_fastc_call_result_case('fastc', 'struct_array')!
+		assert run.output.trim_space() == 'initialized', run.output
+	}
+}
+
+const fastc_cached_backtrace_source = r'module main
+fn check_backtrace() {
+	mut frames := [8]voidptr{}
+	count := C.backtrace(&frames[0], 8)
+	assert count > 0
+	symbols := C.backtrace_symbols(voidptr(&frames[0]), count)
+	assert symbols != unsafe { nil }
+	C.free(symbols)
+	println("backtrace")
+}
+'
+
+fn test_fastc_linux_backtrace_accepts_erased_pointer_arguments() {
+	$if linux && glibc {
+		run := run_fastc_call_result_case('fastc', 'backtrace')!
+		assert run.output.trim_space() == 'backtrace', run.output
+	}
 }

@@ -10,12 +10,12 @@ fn testsuite_end() {
 }
 
 fn fastc_runtime_values_program(compiler string) !string {
-	root := fastc_runtime_values_root
-	program := os.join_path(root, if compiler == '' {
-		'program_default'
+	root := os.join_path(fastc_runtime_values_root, if compiler == '' {
+		'default'
 	} else {
-		'program_${compiler}'
+		compiler
 	})
+	program := os.join_path(root, 'program')
 	if os.is_executable(program) {
 		return program
 	}
@@ -24,7 +24,15 @@ fn fastc_runtime_values_program(compiler string) !string {
 	os.write_file(os.join_path(root, 'runtime_values.v'), fastc_runtime_values_source)!
 	os.write_file(os.join_path(root, 'project_values.v'), fastc_project_values_source)!
 	os.write_file(os.join_path(root, 'blank_result.v'), fastc_blank_result_source)!
-	os.write_file(os.join_path(root, 'main.v'), r'module main
+	mut embed_case := ''
+	if compiler == '' {
+		payload := []u8{len: 256, init: u8(index)}
+		os.write_file_array(os.join_path(root, 'payload.bin'), payload)!
+		os.write_file(os.join_path(root, 'empty.bin'), '')!
+		os.write_file(os.join_path(root, 'embed_descriptor.v'), fastc_embed_descriptor_source)!
+		embed_case = '"embed_descriptor" { check_embed_descriptor() }'
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
 fn C.getenv(&char) &char
 fn main() {
 	selected := unsafe { C.getenv(c"FASTC_RUNTIME_VALUES_CASE") }
@@ -33,6 +41,7 @@ fn main() {
 		"runtime_values" { check_runtime_values() }
 		"project_values" { check_project_values() }
 		"blank_result" { check_blank_result() }
+		${embed_case}
 		else { panic("unknown FastC runtime value case") }
 	}
 }
@@ -47,6 +56,11 @@ fn main() {
 		'VOSARGS': ''
 	})
 	assert build.exit_code == 0, build.output
+	if compiler == '' {
+		// The executable must use embedded data after both input files are removed.
+		os.rm(os.join_path(root, 'payload.bin'))!
+		os.rm(os.join_path(root, 'empty.bin'))!
+	}
 	return program
 }
 
@@ -294,3 +308,38 @@ fn check_blank_result() {
 	println(total)
 }
 '
+
+const fastc_embed_descriptor_source = r'module main
+
+const resource = $embed_file("payload.bin")
+const empty = $embed_file("empty.bin")
+
+fn check_embed_descriptor() {
+	assert resource.len == 256
+	assert resource.path == "payload.bin"
+	mut bytes := resource.to_bytes()
+	assert bytes.len == 256
+	for i, value in bytes {
+		assert value == u8(i)
+	}
+	text := resource.to_string()
+	assert text.len == 256
+	assert text.bytes() == bytes
+	assert $embed_file("payload.bin").to_string() == text
+	assert $embed_file("payload.bin").to_bytes() == bytes
+	local := $embed_file("payload.bin")
+	assert local.to_bytes() == bytes
+	unsafe { assert local.data()[0] == 0 }
+	bytes[0] = 99
+	assert resource.to_bytes()[0] == 0
+	assert empty.len == 0
+	assert empty.to_string() == ""
+	assert empty.to_bytes().len == 0
+}
+'
+
+fn test_fastc_embed_file_descriptors_preserve_binary_payloads() {
+	$if macos || linux {
+		run_fastc_runtime_values_case('embed_descriptor', '')!
+	}
+}

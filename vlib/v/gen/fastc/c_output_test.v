@@ -1,6 +1,7 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 
 const c_output_compiler_env = {
@@ -107,23 +108,84 @@ fn test_fastc_c_output_does_not_compile_or_link_native_inputs() {
 	}
 }
 
-fn test_fastc_nested_table_initializers_preserve_enum_and_alias_map_keys() {
-	$if !macos && !linux {
-		return
+const fastc_clang_runtime_root = os.join_path(os.vtmp_dir(),
+	'fastc_clang_runtime_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_clang_runtime_root) or {}
+}
+
+fn fastc_clang_runtime_program() !string {
+	root := fastc_clang_runtime_root
+	program := os.join_path(root, 'program')
+	if os.is_executable(program) {
+		return program
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_nested_table_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(os.join_path(root, 'setup'))!
+	os.write_file(os.join_path(root, 'setup', 'setup.v'), fastc_clang_runtime_setup)!
+	os.write_file(os.join_path(root, 'imported_generic.v'), fastc_clang_runtime_imported_generic)!
 	mut entries := []string{}
 	for index in 0 .. 256 {
 		entries << 'Entry{short: {Key.left: ${index}}, long: {Key_Long.right: ${index + 1}}, alias: {Key_Alias(Key.left): ${index + 2}}, numbers: [${index}, ${index + 1}]!}'
 	}
-	source := 'module main\nenum Key { left }\nenum Key_Long { right }\ntype Key_Alias = Key\nstruct Entry { short map[Key]int long map[Key_Long]int alias map[Key_Alias]int numbers [2]int }\nconst entries = [${entries.join(',\n')}]\nfn main() { for index, entry in entries { assert entry.short[.left] == index; assert entry.long[.right] == index + 1; assert entry.alias[Key_Alias(Key.left)] == index + 2; assert entry.numbers == [index, index + 1]! } }\n'
-	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-	program := os.join_path(root, 'program')
+	os.write_file(os.join_path(root, 'nested_table.v'), 'module main\nenum Key { left }\nenum Key_Long { right }\ntype Key_Alias = Key\nstruct Entry { short map[Key]int long map[Key_Long]int alias map[Key_Alias]int numbers [2]int }\nconst entries = [${entries.join(',\n')}]\nfn check_nested_table() { for index, entry in entries { assert entry.short[.left] == index; assert entry.long[.right] == index + 1; assert entry.alias[Key_Alias(Key.left)] == index + 2; assert entry.numbers == [index, index + 1]! } }\n')!
+	os.write_file(os.join_path(root, 'main.v'), r'module main
+fn C.getenv(&char) &char
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_CLANG_RUNTIME_CASE") }
+	if selected == unsafe { nil } { panic("missing test case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"nested_table" { check_nested_table() }
+		"imported_generic" { check_imported_generic() }
+		else { panic("unknown test case") }
+	}
+}
+')!
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-o', program,
 		root], '', c_output_compiler_env)
 	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
+	return program
 }
+
+fn run_fastc_clang_runtime_case(name string) !os.Result {
+	program := fastc_clang_runtime_program()!
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_CLANG_RUNTIME_CASE': name
+	})
+	assert run.exit_code == 0, run.output
+	return run
+}
+
+fn test_fastc_nested_table_initializers_preserve_enum_and_alias_map_keys() {
+	$if macos || linux {
+		run_fastc_clang_runtime_case('nested_table')!
+	}
+}
+
+fn test_fastc_imported_generic_specializes_nested_call_statements() ! {
+	$if macos || linux {
+		run := run_fastc_clang_runtime_case('imported_generic')!
+		assert run.output.trim_space() == '2\n4', run.output
+	}
+}
+
+const fastc_clang_runtime_setup = r'module setup
+
+pub fn prepare[T]() {
+	announce[T]()
+}
+
+fn announce[T]() {
+	println(sizeof(T))
+}
+'
+
+const fastc_clang_runtime_imported_generic = r'module main
+
+import setup
+
+fn check_imported_generic() {
+	setup.prepare[u16]()
+	setup.prepare[u32]()
+}
+'

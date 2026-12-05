@@ -37,6 +37,9 @@ fn fastc_storage_flow_program() !string {
 		map[string]string{}
 	}
 	cases['integer_field_offsets'] = fastc_integer_field_offsets_source
+	$if linux && glibc {
+		cases['glibc_gettid'] = fastc_glibc_gettid_source
+	}
 	mut dispatch := 'module main
 fn C.getenv(&char) &char
 fn main() {
@@ -842,4 +845,21 @@ fn test_fastc_value_struct_member_access_keeps_dot() {
 	}
 	run := run_fastc_storage_flow_case('value_local')!
 	assert run.output.trim_space() == '7'
+}
+
+const fastc_glibc_gettid_source = 'module main
+fn check_glibc_gettid() {
+	assert v_gettid() == v_getpid()
+	println("main thread id")
+}
+'
+
+fn test_fastc_glibc_gettid_uses_the_system_call() {
+	$if linux && glibc {
+		run := run_fastc_storage_flow_case('glibc_gettid')!
+		assert run.output.trim_space() == 'main thread id', run.output
+		// glibc exports gettid only from 2.30 on, so the program must not import it.
+		binary := os.read_file(fastc_storage_flow_program()!)!
+		assert !binary.contains('\x00gettid\x00')
+	}
 }
