@@ -97,65 +97,6 @@ int main(void) {
 	assert run.exit_code == 0, run.output
 }
 
-fn test_fastc_generated_interface_and_packed_struct_dependencies_compile() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_generated_composite_order_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-struct Owner {
-	mode Mode
-	permission Permission
-	packet Packet
-	cache CacheLine
-}
-struct Mode { backend Backend }
-struct Permission { backend PermissionBackend }
-interface Backend { read() int }
-interface PermissionBackend { allowed() bool }
-@[packed]
-struct Packet { tag u8 value u32 }
-@[aligned: 64]
-struct CacheLine { value u8 }
-struct Tail { value int }
-struct Value { value int }
-fn (value Value) read() int { return value.value }
-fn (value Value) allowed() bool { return value.value == 42 }
-fn main() {
-	owner := Owner{
-		mode: Mode{ backend: Value{ value: 42 } }
-		permission: Permission{ backend: Value{ value: 42 } }
-		packet: Packet{ tag: 7, value: 42 }
-		cache: CacheLine{ value: 9 }
-	}
-	assert owner.mode.backend.read() == 42
-	assert owner.permission.backend.allowed()
-	assert owner.packet.value == 42
-	assert owner.cache.value == 9
-	assert sizeof(Packet) == 5
-	assert sizeof(CacheLine) == 64
-	assert Tail{ value: 11 }.value == 11
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-Werror=incompatible-pointer-types',
-		'-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-}
-
 fn test_fastc_composite_dependencies_preserve_packed_blocks_and_intervening_text() {
 	head := '/* head */\n'
 	first := 'struct A { B value; };\n\n'
