@@ -24,11 +24,32 @@ fn test_veb_metadata_names_are_known_and_case_sensitive() {
 	os.write_file(path, source) or { panic(err) }
 	accepted := os.exec([@VEXE, '-W', '-check', path])
 	assert accepted.exit_code == 0, accepted.output
+	for name, fixture in {
+		'description': 'struct DescriptionPayload {
+	name string @[Description: \'A name\'; example: \'"V"\']
+}
+'
+		'example':     'struct ExamplePayload {
+	name string @[description: \'A name\'; Example: \'"V"\']
+}
+'
+		'connect':     '@[Connect]\nfn connect_route() {}\n'
+		'trace':       '@[Trace]\nfn trace_route() {}\n'
+	} {
+		os.write_file(os.join_path(root, '${name}.v'), 'module main\n' + fixture)!
+	}
+	os.write_file(path, 'fn main() {
+	println(DescriptionPayload{})
+	println(ExamplePayload{})
+	connect_route()
+	trace_route()
+}
+')!
+	rejected := os.exec([@VEXE, '-nocolor', '-W', '-check', root])
+	assert rejected.exit_code != 0, rejected.output
+	errors := rejected.output.split_into_lines().filter(it.contains(': error: '))
 	for name in ['description', 'example', 'connect', 'trace'] {
-		unknown := name.capitalize()
-		os.write_file(path, source.replace(name, unknown)) or { panic(err) }
-		rejected := os.exec([@VEXE, '-W', '-check', path])
-		assert rejected.exit_code != 0, rejected.output
-		assert rejected.output.contains('unknown attribute `${unknown}`'), rejected.output
+		assert errors.any(it.contains('${name}.v:')
+			&& it.contains('unknown attribute `${name.capitalize()}`')), rejected.output
 	}
 }
