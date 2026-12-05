@@ -138,27 +138,28 @@ fn test_private_return_type_still_hides_private_fields_and_its_name() {
 		&& it.contains('fields.opaque.PrivateFieldRecord` is private')), diagnostics.join('\n')
 }
 
-fn test_private_return_type_requires_explicit_str() {
+fn test_private_return_type_and_embedded_str_visibility() {
 	assert_private_return_diagnostic('missing_str', 'cannot stringify private type')!
 	assert_private_return_diagnostic('private_str', 'str` is private')!
 	root := os.join_path(os.vtmp_dir(), 'v3_private_return_str_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'opaque'))!
 	defer { os.rmdir_all(root) or {} }
-	module_path := os.join_path(root, 'opaque', 'opaque.v')
-	os.write_file(module_path, 'module opaque\nstruct Record { secret int }\npub fn make_record() Record { return Record{secret: 7} }\npub fn (r Record) str() string { return "record" }\n')!
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'import opaque\nfn main() { println(opaque.make_record().str()) }\n')!
-	result_with_method := os.exec([@VEXE, '-check', path])
-	assert result_with_method.exit_code == 0, result_with_method.output
-}
+	os.write_file(os.join_path(root, 'opaque', 'opaque.v'), 'module opaque
+struct Record { secret int }
+pub fn make_record() Record { return Record{secret: 7} }
+pub fn (r Record) str() string { return "record" }
 
-fn test_public_outer_implicit_str_over_embedded_private_str() {
-	root := os.join_path(os.vtmp_dir(), 'v3_embedded_private_str_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'opaque'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'opaque', 'opaque.v'), 'module opaque\nstruct Inner {}\nfn (i Inner) str() string { return "inner" }\npub struct Outer { Inner }\n')!
+struct Inner {}
+fn (i Inner) str() string { return "inner" }
+pub struct Outer { Inner }
+')!
 	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'import opaque\nfn main() { println(opaque.Outer{}.str()) }\n')!
+	os.write_file(path, 'import opaque
+fn main() {
+ println(opaque.make_record().str())
+ println(opaque.Outer{}.str())
+}
+')!
 	result := os.exec([@VEXE, '-check', path])
 	assert result.exit_code == 0, result.output
 }

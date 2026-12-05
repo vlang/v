@@ -107,7 +107,18 @@ fn check_case_${index}() {
 }
 ')!
 	}
-	diagnostics := check_c_alias_visibility_cases(root, fields.len + type_names.len)!
+	targets := ['bridge.PrivateValue', 'C.NativeValue']
+	for i, target in targets {
+		index := fields.len + type_names.len + i
+		os.write_file(os.join_path(root, 'case_${index}.v'), 'import bridge
+type LocalValue${i} = ${target}
+fn check_case_${index}() {
+	_ = bridge.Value{}
+	_ = LocalValue${i}{value: 1}
+}
+')!
+	}
+	diagnostics := check_c_alias_visibility_cases(root, fields.len + type_names.len + targets.len)!
 	for i, body in fields {
 		assert diagnostics.any(it.contains('case_${i}.v:') && it.contains('secret')
 			&& (it.contains('private') || it.contains('not public'))), '${body}: ${diagnostics}'
@@ -118,24 +129,9 @@ fn check_case_${index}() {
 		assert diagnostics.any(it.contains('case_${index}.v:')
 			&& it.contains('type `${private_name}` is private')), '${type_name}: ${diagnostics}'
 	}
-}
-
-fn test_local_aliases_cannot_expose_foreign_private_c_types() {
-	root := c_alias_visibility_fixture('local')
-	defer { os.rmdir_all(root) or {} }
-	targets := ['bridge.PrivateValue', 'C.NativeValue']
 	for i, target in targets {
-		os.write_file(os.join_path(root, 'case_${i}.v'), 'import bridge
-type LocalValue${i} = ${target}
-fn check_case_${i}() {
-	_ = bridge.Value{}
-	_ = LocalValue${i}{value: 1}
-}
-')!
-	}
-	diagnostics := check_c_alias_visibility_cases(root, targets.len)!
-	for i, target in targets {
-		assert diagnostics.any(it.contains('case_${i}.v:')
+		index := fields.len + type_names.len + i
+		assert diagnostics.any(it.contains('case_${index}.v:')
 			&& it.contains('type `${target}` is private')), '${target}: ${diagnostics}'
 	}
 }

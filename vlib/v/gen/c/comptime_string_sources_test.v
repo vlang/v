@@ -383,58 +383,50 @@ fn test_static_string_conditions_restore_constant_after_runtime_shadow() {
 
 fn test_scalar_import_guards_resolve_between_import_waves() {
 	root := os.join_path(os.vtmp_dir(), 'comptime_string_import_waves_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'config'))!
-	os.mkdir_all(os.join_path(root, 'broken'))!
-	os.mkdir_all(os.join_path(root, 'route_data'))!
+	accepted := os.join_path(root, 'accepted')
+	os.mkdir_all(accepted)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "import_waves" }')!
-	data_source := 'module route_data\npub const yes = true\npub const value = 3\n'
-	broken_path := os.join_path(root, 'broken/broken.v')
 	invalid_function := 'fn unused() { missing() }\n'
 	invalid_syntax := 'fn unused( { }\n'
-	// Distinct imports let the direct and nested guards exercise separate modules.
+	// Independent modules make the disabled and enabled guards share a build
+	// without giving either guard access to the other's constant.
 	for name, body in {
+		'config':               'pub const enabled = true\n'
+		'disabled_config':      'pub const enabled = false\n'
 		'broken_syntax':        invalid_syntax
 		'nested_broken':        invalid_function
 		'nested_broken_syntax': invalid_syntax
+		'route_data':           'pub const yes = true\npub const value = 3\n'
 		'nested_data':          'pub const yes = true\npub const value = 2\n'
+		'guarded_data':         r'import disabled_config as cfg
+$if cfg.enabled {
+ import broken
+}
+pub const yes = true
+pub const value = 3
+'
 	} {
 		module_dir := os.join_path(root, name)
 		os.mkdir_all(module_dir)!
 		os.write_file(os.join_path(module_dir, '${name}.v'), 'module ${name}\n${body}')!
 	}
-	path := os.join_path(root, 'main.v')
-	executable := os.join_path(root, 'selected${exe_suffix}')
-	saved_no_file_index := os.getenv('V3_NO_FILE_IDX')
-	defer { os.setenv('V3_NO_FILE_IDX', saved_no_file_index, true) }
-	for mode in ['parallel', 'serial', 'full_scan'] {
-		os.setenv('V3_NO_FILE_IDX', if mode == 'full_scan' { '1' } else { '' }, true)
-		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none']
-		if mode == 'serial' { args << '-no-parallel' }
-		args << ['-o', executable, path]
-		os.write_file(os.join_path(root, 'route_data/route_data.v'), data_source)!
-		os.write_file(os.join_path(root, 'config/config.v'), 'module config\npub const enabled = false\n')!
-		os.write_file(broken_path, 'module broken\n' + invalid_function)!
-		os.write_file(path, r"import config as cfg
-$if cfg.enabled {
+	os.mkdir_all(os.join_path(root, 'broken'))!
+	broken_path := os.join_path(root, 'broken', 'broken.v')
+	os.write_file(os.join_path(accepted, 'disabled.v'), r"import disabled_config as off
+$if off.enabled {
  import broken
  import broken_syntax
 }
 $if string is string {
- $if cfg.enabled {
+ $if off.enabled {
   import nested_broken
   import nested_broken_syntax
  }
 }
-fn main() { println('ok') }
+fn check_disabled() { println('ok') }
 ")!
-		disabled := os.exec(args)
-		assert disabled.exit_code == 0, '${mode}: ${disabled.output}'
-		disabled_run := os.exec([executable])
-		assert disabled_run.exit_code == 0 && disabled_run.output.trim_space() == 'ok', disabled_run.output
-
-		os.write_file(os.join_path(root, 'config/config.v'), 'module config\npub const enabled = true\n')!
-		os.write_file(path, r'import config as cfg
+	os.write_file(os.join_path(accepted, 'enabled.v'), r'import config as cfg
 $if cfg.enabled {
  import route_data as rd
 }
@@ -453,30 +445,53 @@ $if rd.yes {
 } $else {
  fn chosen() Unavailable { return missing() }
 }
-fn main() {
+fn check_enabled() {
  assert chosen() == 1
  assert chosen_nested() == 2
 }
 ')!
-		enabled := os.exec(args)
-		assert enabled.exit_code == 0, '${mode}: ${enabled.output}'
-		enabled_run := os.exec([executable])
-		assert enabled_run.exit_code == 0, enabled_run.output
+	os.write_file(os.join_path(accepted, 'later_guard.v'), r"$if selected.starts_with('y') {
+ import guarded_data
+}
+$if int is int { const selected = 'yes' }
+fn check_later_guard() { assert guarded_data.value == 3 }
+")!
+	os.write_file(os.join_path(accepted, 'main.v'), 'fn main() {
+ check_disabled()
+ check_enabled()
+ check_later_guard()
+}
+')!
+	rejected := os.join_path(root, 'rejected.v')
+	os.write_file(rejected, r'import config as cfg
+$if string is string {
+ $if cfg.enabled {
+  import broken
+ }
+}
+fn main() {}
+')!
+	executable := os.join_path(root, 'selected${exe_suffix}')
+	saved_no_file_index := os.getenv('V3_NO_FILE_IDX')
+	defer { os.setenv('V3_NO_FILE_IDX', saved_no_file_index, true) }
+	for mode in ['parallel', 'serial', 'full_scan'] {
+		os.setenv('V3_NO_FILE_IDX', if mode == 'full_scan' { '1' } else { '' }, true)
+		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none']
+		if mode == 'serial' { args << '-no-parallel' }
+		args << ['-o', executable]
+		os.write_file(broken_path, 'module broken\n' + invalid_function)!
+		built := os.exec([...args, accepted])
+		assert built.exit_code == 0, '${mode}: ${built.output}'
+		run := os.exec([executable])
+		assert run.exit_code == 0 && run.output.trim_space() == 'ok', run.output
 
-		os.write_file(path, 'import config as cfg\n\$if string is string {\n \$if cfg.enabled {\n  import broken\n }\n}\nfn main() {}\n')!
+		// A syntax error stops the build before the checker can reject a call.
 		for body in [invalid_function, invalid_syntax] {
 			os.write_file(broken_path, 'module broken\n' + body)!
-			result := os.exec(args)
+			result := os.exec([...args, rejected])
 			assert result.exit_code != 0, '${mode}: ${result.output}'
 			assert result.output.contains('broken.v'), result.output
 		}
-		os.write_file(os.join_path(root, 'config/config.v'), 'module config\npub const enabled = false\n')!
-		os.write_file(os.join_path(root, 'route_data/route_data.v'), data_source.replace('module route_data\n', 'module route_data\nimport config as cfg\n\$if cfg.enabled {\n import broken\n}\n'))!
-		os.write_file(path, "\$if selected.starts_with('y') {\n import route_data\n}\n\$if int is int { const selected = 'yes' }\nfn main() { assert route_data.value == 3 }\n")!
-		result := os.exec(args)
-		assert result.exit_code == 0, '${mode}: ${result.output}'
-		run := os.exec([executable])
-		assert run.exit_code == 0, run.output
 	}
 }
 
