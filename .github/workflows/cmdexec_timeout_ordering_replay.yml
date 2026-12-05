@@ -1,0 +1,88 @@
+name: cmdexec Unix timeout ordering replay
+on:
+  pull_request:
+    paths:
+      - 'vlib/v/cmdexec/**'
+      - '.github/workflows/cmdexec_timeout_ordering_replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pin historical baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin c52da7ce6928222ecab68be3ff617f692aaa33ac
+          git worktree add --detach "$RUNNER_TEMP/cmdexec-baseline" FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/cmdexec-baseline" rev-parse HEAD)" = c52da7ce6928222ecab68be3ff617f692aaa33ac
+          test "$(git -C "$RUNNER_TEMP/cmdexec-baseline" hash-object vlib/v/cmdexec/cmdexec.v)" = 674b945f4a69af481aec2fec7979cb945ea147fb
+          test "$(git -C "$RUNNER_TEMP/cmdexec-baseline" hash-object cmd/tools/testing/common_test.v)" = f3efc52e8ac770343729daf8eaa697484e52d363
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = 7d8f7816bcbd72557a38d7f89b7068a364a03e10
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = f416e34cf74d928400d4c0865f265c26304d3dad
+          test "$(git hash-object cmd/tools/testing/common_test.v)" = f3efc52e8ac770343729daf8eaa697484e52d363
+      - uses: ./.github/actions/setup-v
+        with:
+          working-directory: ${{ runner.temp }}/cmdexec-baseline
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Replay original and added regression on the historical baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/cmdexec-baseline"
+          cp vlib/v/cmdexec/cmdexec_timeout_test.v "$baseline/vlib/v/cmdexec/cmdexec_timeout_test.v"
+          cd "$baseline"
+          failures=0
+          for round in 1 2 3 4 5; do
+            set +e
+            ./v -cc clang -stats -run-only test_run_timeout_kills_a_test_program_that_does_not_finish cmd/tools/testing/common_test.v > "$RUNNER_TEMP/original-$round.log" 2>&1
+            rc=$?
+            set -e
+            cat "$RUNNER_TEMP/original-$round.log"
+            if [ "$rc" -ne 0 ]; then
+              grep -F "assert !result.output.contains('finished')" "$RUNNER_TEMP/original-$round.log"
+              grep -F "did not finish within 1000ms" "$RUNNER_TEMP/original-$round.log"
+              failures=$((failures + 1))
+            fi
+            set +e
+            ./v -cc clang -stats -run-only test_run_with_timeout_does_not_resume_a_shell_after_killing_its_child vlib/v/cmdexec/cmdexec_timeout_test.v > "$RUNNER_TEMP/added-$round.log" 2>&1
+            rc=$?
+            set -e
+            cat "$RUNNER_TEMP/added-$round.log"
+            if [ "$rc" -ne 0 ]; then
+              grep -E "assert !result.output.contains\('finished'\)|a timed out shell resumed execution" "$RUNNER_TEMP/added-$round.log"
+              failures=$((failures + 1))
+            fi
+          done
+          echo "Matching historical failure count: $failures (zero is non-reproduction, not proof fixed)"
+      - name: Candidate exact tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v fmt -verify vlib/v/cmdexec/cmdexec.v vlib/v/cmdexec/cmdexec_timeout_test.v
+          for round in 1 2 3 4 5; do
+            ./v -cc clang -stats -run-only test_run_timeout_kills_a_test_program_that_does_not_finish cmd/tools/testing/common_test.v
+            ./v -cc clang -stats -run-only test_run_with_timeout_does_not_resume_a_shell_after_killing_its_child vlib/v/cmdexec/cmdexec_timeout_test.v
+          done
+          ./v -cc clang -silent cmd/tools/testing/common_test.v
+          ./v -cc clang -silent test vlib/v/cmdexec/
+      - name: Full compiler and C backend regression gates
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v -silent vlib/v/compiler_errors_test.v
+          ./v -silent test vlib/v/
+          ./v -silent test vlib/v/gen/c/
