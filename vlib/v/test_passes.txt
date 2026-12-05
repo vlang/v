@@ -1260,7 +1260,6 @@ vlib/v/tests/consts/const_array_struct_test.v
 vlib/v/tests/consts/const_array_test.v
 vlib/v/tests/consts/const_as_enum_value_test.v
 vlib/v/tests/consts/const_c_string_test.v
-vlib/v/tests/consts/const_call_expr_order_test.v
 vlib/v/tests/consts/const_call_result_struct_dep_order_test.v
 vlib/v/tests/consts/const_can_use_options_results_test.v
 vlib/v/tests/consts/const_comptime_eval_before_vinit_test.v
@@ -1268,6 +1267,7 @@ vlib/v/tests/consts/const_cstr_test.v
 vlib/v/tests/consts/const_depend_update_expr_test.v
 vlib/v/tests/consts/const_embed_test.v
 vlib/v/tests/consts/const_eval_simple_int_expressions_at_comptime_test.v
+vlib/v/tests/consts/const_executable_init_order_test.v
 vlib/v/tests/consts/const_fixed_array_containing_references_to_itself_test.v
 vlib/v/tests/consts/const_fixed_array_of_reference_value_test.v
 vlib/v/tests/consts/const_fixed_array_of_string_value_msvc_test.v
@@ -1278,7 +1278,6 @@ vlib/v/tests/consts/const_fixed_array_with_var_item_test.v
 vlib/v/tests/consts/const_from_bytes_test.v
 vlib/v/tests/consts/const_from_comptime_if_expr_test.v
 vlib/v/tests/consts/const_from_multi_branchs_of_if_expr_test.v
-vlib/v/tests/consts/const_function_call_init_order_test.v
 vlib/v/tests/consts/const_global_arr_test.v
 vlib/v/tests/consts/const_if_fixed_array_test.v
 vlib/v/tests/consts/const_indexexpr_dep_test.v
@@ -1288,7 +1287,6 @@ vlib/v/tests/consts/const_many_pluses_with_raw_string_literal_test.v
 vlib/v/tests/consts/const_map_init_order_test.v
 vlib/v/tests/consts/const_markused_test.v
 vlib/v/tests/consts/const_name_equals_fn_name_test.v
-vlib/v/tests/consts/const_order_with_str_interp_test.v
 vlib/v/tests/consts/const_propagate_result_test.v
 vlib/v/tests/consts/const_reference_argument_test.v
 vlib/v/tests/consts/const_referencing_each_other_inside_anon_fns_test.v
