@@ -10,7 +10,7 @@ import v.help
 import v.pref
 import v.util
 
-const v_version = '0.5.2'
+const v_version = '0.5.3'
 const external_commands = [
 	'ast',
 	'bin2v',
