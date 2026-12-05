@@ -2,8 +2,10 @@ module driver
 
 import os
 import v.flat
+import v.markused
 import v.parser
 import v.pref
+import v.transform
 import v.types
 
 // The wasm backend lowers dynamic arrays of primitive and string elements, so the
@@ -93,4 +95,47 @@ fn test_wasm_supported_array_elem() {
 
 fn test_wasm_gate_admits_pointer_to_primitive_field() {
 	assert wasm_gate_check('module main\nstruct P {\n\tvalue &int\n}\nfn main() {\n\tvalue := 42\n\tp := P{value: &value}\n\tprintln(*p.value)\n}\n') == ''
+}
+
+fn test_backend_gate_rejects_power_in_reachable_initializers_and_assignments() {
+	for backend in ['wasm', 'arm64'] {
+		const_use := if backend == 'wasm' { 'mut value := n\n\tvalue += 1' } else { 'println(n)' }
+		global_use := if backend == 'wasm' {
+			'mut value := v3_power_global\n\tvalue += 1'
+		} else {
+			'println(v3_power_global)'
+		}
+		for fixture, source in {
+			'assignment':          'fn main() {\n\tmut value := 2\n\tvalue **= 3\n}\n'
+			'enum':                'enum Powered {\n\ta = 2 ** 3\n}\n\nfn main() {\n\tprintln(Powered.a)\n}\n'
+			'constant':            'const n = 2 ** 3\n\nfn main() {\n\t${const_use}\n}\n'
+			'constant_dependency': 'const base = 2 ** 3\nconst n = base\n\nfn main() {\n\t${const_use}\n}\n'
+			'global_dependency':   'const v3_power_base = 2 ** 3\nconst v3_power_const = v3_power_base\n__global v3_power_global int = v3_power_const\n\nfn main() {\n\t${global_use}\n}\n'
+		} {
+			path := '${fixture}.v'
+			mut preferences := pref.new_preferences()
+			preferences.backend = backend
+			preferences.enable_globals = fixture == 'global_dependency'
+			mut p := parser.Parser.new(preferences)
+			mut a := p.parse_text(path, source)
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			mut tc := types.TypeChecker.new(a)
+			tc.enable_globals = preferences.enable_globals
+			tc.collect(a)
+			_ = tc.check_semantics_opt(false)
+			assert tc.errors.len == 0, tc.errors.str()
+			tc.annotate_types()
+			mut used_fns := markused.mark_used(a, &tc)
+			// The driver checks source-level wasm operations before transforming them.
+			if backend == 'arm64' {
+				used_fns = transform.transform_with_used(mut a, &tc, used_fns)
+			}
+			operator := if fixture == 'assignment' { '**=' } else { '**' }
+			diagnostic := unsupported_backend_error(a, &tc, used_fns, backend) or {
+				panic('missing ${backend} diagnostic for ${path}')
+			}
+			assert diagnostic.contains('${path}:'), diagnostic
+			assert diagnostic.contains('operator `${operator}` is not supported by the V3 ${backend} backend'), diagnostic
+		}
+	}
 }

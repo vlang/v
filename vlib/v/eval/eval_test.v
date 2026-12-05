@@ -4108,25 +4108,11 @@ fn main() {
 			'v3_${backend}_power' + extension)
 		defer { os.rm(output) or {} }
 		backend_args := ['-b', backend, '-o', output]
-		for operator, expression in {
-			'**':  'println(2 ** 3)'
-			'**=': 'mut value := 2\n\tvalue **= 3'
-		} {
-			unsupported_src := os.join_path(root,
-				'v3_${backend}_unsupported_power_${operator.len}.v')
-			os.write_file(unsupported_src, 'fn main() {\n\t${expression}\n}\n') or { panic(err) }
-			unsupported := probe.run([...backend_args, '${unsupported_src}'])
-			assert unsupported.exit_code != 0
-			assert unsupported.output.contains('operator `${operator}` is not supported by the V3 ${backend} backend'), unsupported.output
-		}
-		enum_src := os.join_path(root, 'v3_${backend}_enum_power.v')
-		os.write_file(enum_src,
-			'enum Powered {\n\ta = 2 ** 3\n}\n\nfn main() {\n\tprintln(Powered.a)\n}\n') or {
-			panic(err)
-		}
-		enum_result := probe.run([...backend_args, '${enum_src}'])
-		assert enum_result.exit_code != 0, enum_result.output
-		assert enum_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), enum_result.output
+		unsupported_src := os.join_path(root, 'v3_${backend}_unsupported_power.v')
+		os.write_file(unsupported_src, 'fn main() {\n\tprintln(2 ** 3)\n}\n')!
+		unsupported := probe.run([...backend_args, unsupported_src])
+		assert unsupported.exit_code != 0
+		assert unsupported.output.contains('operator `**` is not supported by the V3 ${backend} backend'), unsupported.output
 		inactive_src := os.join_path(root, 'v3_${backend}_inactive_generic_power.v')
 		inactive_code := 'fn only_for_int[T](value int) int {
 	$if T is int {
@@ -4161,28 +4147,9 @@ fn main() {
 		active := probe.run([...backend_args, '${active_src}'])
 		assert active.exit_code != 0, active.output
 		assert active.output.contains('operator `**` is not supported by the V3 ${backend} backend'), active.output
-		for name, consts in {
-			'direct':   'const n = 2 ** 3'
-			'indirect': 'const base = 2 ** 3\nconst n = base'
-		} {
-			const_src := os.join_path(root,
-				'v3_${backend}_reachable_${name}_const_power.v')
-			const_use := if backend == 'wasm' {
-				'mut value := n\n\tvalue += 1'
-			} else {
-				'println(n)'
-			}
-			os.write_file(const_src, '${consts}\n\nfn main() {\n\t${const_use}\n}\n') or {
-				panic(err)
-			}
-			const_result := probe.run([...backend_args, '${const_src}'])
-			assert const_result.exit_code != 0, const_result.output
-			assert const_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), const_result.output
-		}
 		for name, declarations in {
-			'direct':         '__global v3_power_global int = 2 ** 3'
-			'const':          'const v3_power_const = 2 ** 3\n\n__global v3_power_global int = v3_power_const'
-			'chained_consts': 'const v3_power_base = 2 ** 3\nconst v3_power_const = v3_power_base\n\n__global v3_power_global int = v3_power_const'
+			'direct': '__global v3_power_global int = 2 ** 3'
+			'const':  'const v3_power_const = 2 ** 3\n\n__global v3_power_global int = v3_power_const'
 		} {
 			global_src := os.join_path(root, 'v3_${backend}_${name}_global_power.v')
 			global_use := if backend == 'wasm' {
