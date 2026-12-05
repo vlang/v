@@ -510,12 +510,8 @@ fn boehm_leak_no_interior_pointers_source(header_path string) string {
 	].join('\n')
 }
 
-fn gc_none_lifetime_reclaim_memory_source() string {
+fn gc_none_lifetime_reclaim_memory_functions() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'import runtime',
-		'',
 		'fn used_mb() u64 {',
 		'\tused := runtime.used_memory() or { return 0 }',
 		'\treturn used / 1024 / 1024',
@@ -555,14 +551,6 @@ fn gc_none_lifetime_reclaim_memory_source() string {
 		"\t\tpanic('closure frame callback memory grew too much')",
 		'\t}',
 		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn run() ! {',
-		'\tframe_callback_context_is_reclaimed()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
 		'}',
 	].join('\n')
 }
@@ -670,7 +658,7 @@ fn test_lifetime_public_api_without_captured_closure() {
 	assert !generated.contains('_V_closure_main__')
 }
 
-fn test_closure_lifetime_runtime_api_and_concurrent_init() {
+fn test_closure_lifetime_runtime_api_concurrent_init_and_memory_reclaim() {
 	$if gcboehm_leak ? {
 		return
 	}
@@ -679,27 +667,35 @@ fn test_closure_lifetime_runtime_api_and_concurrent_init() {
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	// Run each case in a fresh process so the concurrent workers still reach the runtime first.
-	source := 'module main\nimport builtin.closure\n\n' + closure_lifetime_runtime_source() +
-		'\n\n' + lazy_concurrent_lifetime_init_source() + '
+	// Separate processes keep the memory check isolated and let the concurrent
+	// workers exercise initialization before any other closure case runs.
+	functions := closure_lifetime_runtime_source() + '\n\n' + lazy_concurrent_lifetime_init_source()
+	for mode in ['boehm', 'none'] {
+		mut names := ['api', 'concurrent_init']
+		mut imports := 'module main\nimport builtin.closure\n'
+		mut memory_functions := ''
+		mut memory_case := ''
+		if mode == 'none' {
+			names << 'reclaim_memory'
+			imports += 'import runtime\n'
+			memory_functions = '\n\n' + gc_none_lifetime_reclaim_memory_functions()
+			memory_case = '\t\t"reclaim_memory" { frame_callback_context_is_reclaimed() or { panic(err) } }\n'
+		}
+		source := imports + '\n' + functions + memory_functions + '
 
 fn main() {
 	match arguments()[1] {
 		"api" { check_lifetime_api() or { panic(err) } }
 		"concurrent_init" { check_concurrent_init() or { panic(err) } }
-		else { panic("unknown closure lifetime case") }
+${memory_case}		else { panic("unknown closure lifetime case") }
 	}
 }
 '
-	source_path := write_program(tmp_dir, 'closure_lifetime_runtime', source)
-	extension := $if windows { '.exe' } $else { '' }
-	for mode in ['boehm', 'none'] {
-		binary := os.join_path(tmp_dir, 'closure_lifetime_runtime_${mode}${extension}')
-		build := os.exec([vexe, '-gc', mode, '-o', binary, source_path])
+		build, binary := compile_program_with_gc(tmp_dir, 'closure_lifetime_runtime', source, mode)
 		if !assert_success_or_skip_missing_boehm(build, 'closure_lifetime_runtime', mode) {
 			continue
 		}
-		for name in ['api', 'concurrent_init'] {
+		for name in names {
 			run := os.exec([binary, name])
 			assert_success_or_skip_missing_boehm(run, name, mode)
 		}
@@ -755,19 +751,6 @@ fn test_closure_lifetime_boehm_leak_runtime_without_interior_pointers() {
 		assert !res.output.contains(gc_error), res.output
 	}
 	assert res.output.contains('lifetime done'), res.output
-}
-
-fn test_closure_lifetime_gc_none_does_not_leak_frame_callback_or_bookkeeping() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_gc_none_memory_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	res := run_program_with_gc(tmp_dir, 'closure_lifetime_gc_none_memory', gc_none_lifetime_reclaim_memory_source(), 'none')
-	assert res.exit_code == 0, res.output
 }
 
 fn test_closure_lifetime_gc_none_reuses_disposed_state_bookkeeping() {
