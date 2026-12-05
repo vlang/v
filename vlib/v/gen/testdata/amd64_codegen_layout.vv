@@ -64,3 +64,32 @@ fn check_parse_uint() {
     boundary, boundary_error := strconv.common_parse_uint2("9223372036854775808", 10, 64)
     if boundary != u64(1) << 63 || boundary_error != 0 { C.exit(8) }
 }
+
+fn check_wide_integer_arithmetic() {
+    u_low_one := (u128(1) << 64) | u128(1)
+    u_low_two := (u128(1) << 64) | u128(2)
+    u_high := (u128(2) << 64) | u128(1)
+    u_top := (u128(1) << 127) | u128(1)
+    if u_low_one == u_low_two || !(u_low_one < u_low_two) || !(u_low_one <= u_low_two) { C.exit(30) }
+    if u_low_two <= u_low_one || !(u_low_two >= u_low_one) || u_low_one != u_low_one { C.exit(31) }
+    if !(u_high > u_low_one) || !(u_high >= u_low_one) || !(u_top > u_high) { C.exit(32) }
+
+    i_negative_two := i128(-2)
+    i_negative_one := i128(-1)
+    i_zero := i128(0)
+    i_positive := i128(1) << 64
+    i_minimum := i128(1) << 127
+    if !(i_negative_two < i_negative_one) || !(i_negative_one < i_zero) { C.exit(33) }
+    if !(i_positive > i_negative_one) || !(i_minimum < i_negative_one) { C.exit(34) }
+    if i_negative_one == i_zero || i_negative_one <= i_minimum { C.exit(35) }
+
+    if (u128(1) << 64 | u128(3)) / u128(3) != u128(0x5555555555555556) { C.exit(36) }
+    if (u128(1) << 64 | u128(3)) % u128(3) != u128(1) { C.exit(37) }
+    if u8(((u128(1) << 64) | u128(3)) % u128(10)) != u8(9) { C.exit(38) }
+    wide := (u128(1) << 127) + (u128(1) << 63) + u128(9)
+    divisor := (u128(1) << 65) + u128(5)
+    if wide / divisor != u128(0x3fffffffffffffff) { C.exit(39) }
+    if wide % divisor != (u128(1) << 64) | u128(4611686018427387918) { C.exit(40) }
+    if (~u128(0)) / u128(3) != (u128(0x5555555555555555) << 64) | u128(0x5555555555555555) { C.exit(41) }
+    if (~u128(0)) % u128(3) != u128(0) { C.exit(42) }
+}

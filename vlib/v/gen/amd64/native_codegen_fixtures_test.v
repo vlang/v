@@ -52,7 +52,8 @@ fn test_native_amd64_preferences_lowered_fixtures() {
 			atoi.all_after('pub fn common_parse_uint2').all_before('// parse_uint is like')
 		mut preferences := pref.new_preferences()
 		preferences.backend = 'amd64'
-		cases := ['integer_limits', 'large_struct', 'parse_uint', 'string_branches', 'pointer_staging']
+		cases := ['integer_limits', 'large_struct', 'parse_uint', 'wide_integer_arithmetic',
+			'string_branches', 'pointer_staging']
 		m := build_native_codegen_fixtures(dir, source, [builtin_source, strconv_source], cases,
 			preferences, true)!
 		constructors := m.funcs.filter(it.name == 'create')
