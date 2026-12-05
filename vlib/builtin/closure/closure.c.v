@@ -608,6 +608,11 @@ fn closure_ensure_initialized() {
 
 // new_lifetime creates a lifetime object for tracking closure callbacks created inside frames.
 pub fn new_lifetime() Lifetime {
+	// The bookkeeping outlives any arena that's active (see closure_arena_pause).
+	arena_h := closure_arena_pause()
+	defer {
+		closure_arena_resume(arena_h)
+	}
 	closure_ensure_initialized()
 	state := new_closure_lifetime_state()
 	return Lifetime{
@@ -628,6 +633,11 @@ pub fn lifetime_state_allocs(out &u64) {
 }
 
 fn (mut lifetime Lifetime) begin_frame() !FrameToken {
+	// The bookkeeping outlives any arena that's active (see closure_arena_pause).
+	arena_h := closure_arena_pause()
+	defer {
+		closure_arena_resume(arena_h)
+	}
 	mut state := lifetime.ensure_state()!
 	thread_id := closure_current_thread_id_platform()
 	closure_mtx_lock_platform()
@@ -663,6 +673,11 @@ fn (mut lifetime Lifetime) begin_frame() !FrameToken {
 }
 
 fn (mut lifetime Lifetime) end_frame(token FrameToken) ! {
+	// The bookkeeping outlives any arena that's active (see closure_arena_pause).
+	arena_h := closure_arena_pause()
+	defer {
+		closure_arena_resume(arena_h)
+	}
 	if isnil(token.state) {
 		return error('invalid closure lifetime frame token')
 	}
@@ -708,6 +723,11 @@ pub fn (mut lifetime Lifetime) frame(work fn ()) ! {
 
 // reclaim releases tracked closure callbacks from old frames while retaining the newest retain frames.
 pub fn (mut lifetime Lifetime) reclaim(retain int) ! {
+	// The bookkeeping outlives any arena that's active (see closure_arena_pause).
+	arena_h := closure_arena_pause()
+	defer {
+		closure_arena_resume(arena_h)
+	}
 	mut state := lifetime.ensure_state()!
 	thread_id := closure_current_thread_id_platform()
 	closure_mtx_lock_platform()
@@ -731,6 +751,11 @@ pub fn (mut lifetime Lifetime) reclaim_all() ! {
 
 // dispose releases all tracked closure callbacks and invalidates this lifetime.
 pub fn (mut lifetime Lifetime) dispose() ! {
+	// The bookkeeping outlives any arena that's active (see closure_arena_pause).
+	arena_h := closure_arena_pause()
+	defer {
+		closure_arena_resume(arena_h)
+	}
 	mut state := lifetime.ensure_state()!
 	thread_id := closure_current_thread_id_platform()
 	closure_mtx_lock_platform()
@@ -872,6 +897,11 @@ fn closure_create_with_data(func voidptr, data voidptr, owns_data bool) voidptr 
 // closure_create_with_data_and_drop creates an owned closure context with type-aware cleanup(INTERNAL COMPILER USE ONLY).
 @[direct_array_access]
 fn closure_create_with_data_and_drop(func voidptr, data voidptr, owns_data bool, drop_data voidptr) voidptr {
+	// The bookkeeping outlives any arena that's active (see closure_arena_pause).
+	arena_h := closure_arena_pause()
+	defer {
+		closure_arena_resume(arena_h)
+	}
 	closure_ensure_initialized()
 	closure_mtx_lock_platform()
 
@@ -937,6 +967,11 @@ fn closure_data(closure voidptr) voidptr {
 // Legacy compiler hook for one-shot local cleanup. Scoped lifetime reclaim uses generation checks.
 @[direct_array_access]
 fn closure_try_destroy(closure voidptr) {
+	// The bookkeeping outlives any arena that's active (see closure_arena_pause).
+	arena_h := closure_arena_pause()
+	defer {
+		closure_arena_resume(arena_h)
+	}
 	if isnil(closure) {
 		return
 	}
@@ -945,4 +980,63 @@ fn closure_try_destroy(closure voidptr) {
 	closure_mtx_lock_platform()
 	closure_release_no_lock(exec_ptr, 0)
 	closure_mtx_unlock_platform()
+}
+
+// ClosureArenaPause holds the arenas that closure_arena_pause popped,
+// innermost first. Arenas nest without a limit, so the list grows as needed.
+struct ClosureArenaPause {
+mut:
+	handles &voidptr = unsafe { nil }
+	len     int
+	cap     int
+}
+
+// closure_arena_pause pops every arena that's pushed on the thread (if any),
+// so that the closure bookkeeping (which outlives them) isn't allocated in
+// any of them. Popping only the innermost one would allocate in the one under
+// it. The list is allocated with C.calloc and C.realloc, which no arena
+// serves.
+fn closure_arena_pause() voidptr {
+	$if builtin_arena ? {
+		if isnil(v_arena_current()) {
+			return unsafe { nil }
+		}
+		mut paused := unsafe { &ClosureArenaPause(C.calloc(1, sizeof(ClosureArenaPause))) }
+		for {
+			h := v_arena_current()
+			if isnil(h) {
+				break
+			}
+			if paused.len == paused.cap {
+				paused.cap = if paused.cap == 0 { 8 } else { paused.cap * 2 }
+				paused.handles = unsafe { &voidptr(C.realloc(paused.handles, u64(paused.cap) * sizeof(voidptr))) }
+				if isnil(paused.handles) {
+					panic('closure: out of memory pausing arenas')
+				}
+			}
+			unsafe { v_arena_pop(h) }
+			unsafe {
+				paused.handles[paused.len] = h
+			}
+			paused.len++
+		}
+		return paused
+	}
+	return unsafe { nil }
+}
+
+// closure_arena_resume pushes the arenas that closure_arena_pause popped.
+fn closure_arena_resume(h voidptr) {
+	$if builtin_arena ? {
+		if !isnil(h) {
+			mut paused := unsafe { &ClosureArenaPause(h) }
+			for i := paused.len - 1; i >= 0; i-- {
+				unsafe { v_arena_push(paused.handles[i]) }
+			}
+			unsafe {
+				C.free(paused.handles)
+				C.free(paused)
+			}
+		}
+	}
 }
