@@ -281,21 +281,14 @@ fn issue_27281_write_boundary_project(case_name string, marker string, marker_is
 	return workspace
 }
 
-fn issue_27281_assert_boundary_marker_stops_parent_vmod(case_name string, marker string, marker_is_dir bool) {
-	workspace := issue_27281_write_boundary_project(case_name, marker, marker_is_dir)
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	main_file := os.real_path(os.join_path(workspace, 'parent', 'repo', 'main.v'))
+fn issue_27281_assert_boundary_project_commands(repo_dir string) {
+	main_file := os.join_path(repo_dir, 'main.v')
 	res := issue_20147_run(['run', main_file], '', '')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'boundary-ok', res.output
-	repo_dir := os.real_path(os.join_path(workspace, 'parent', 'repo'))
 	dir_res := issue_20147_run(['run', repo_dir], '', '')
 	assert dir_res.exit_code == 0, dir_res.output
 	assert dir_res.output.trim_space() == 'boundary-ok', dir_res.output
-	test_res := issue_20147_run(['test', repo_dir], '', '')
-	assert test_res.exit_code == 0, test_res.output
 	dot_run_res := issue_20147_run(['run', '.'], repo_dir, '')
 	dot_test_res := issue_20147_run(['test', '.'], repo_dir, '')
 	assert dot_run_res.exit_code == 0, dot_run_res.output
@@ -303,21 +296,35 @@ fn issue_27281_assert_boundary_marker_stops_parent_vmod(case_name string, marker
 	assert dot_test_res.exit_code == 0, dot_test_res.output
 }
 
-fn test_issue_27281_git_file_marker_stops_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('git_file', '.git', false)
+struct Issue27281BoundaryMarker {
+	case_name string
+	filename  string
+	is_dir    bool
 }
 
-fn test_issue_27281_git_dir_marker_stops_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('git_dir', '.git', true)
-}
-
-fn test_issue_27281_other_vcs_dir_markers_stop_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('hg_dir', '.hg', true)
-	issue_27281_assert_boundary_marker_stops_parent_vmod('svn_dir', '.svn', true)
-}
-
-fn test_issue_27281_vmod_stop_marker_stops_fallback_parent_vmod_scan() {
-	issue_27281_assert_boundary_marker_stops_parent_vmod('vmod_stop', '.v.mod.stop', false)
+fn test_issue_27281_boundary_markers_stop_fallback_parent_vmod_scan() {
+	markers := [
+		Issue27281BoundaryMarker{'git_file', '.git', false},
+		Issue27281BoundaryMarker{'git_dir', '.git', true},
+		Issue27281BoundaryMarker{'hg_dir', '.hg', true},
+		Issue27281BoundaryMarker{'svn_dir', '.svn', true},
+		Issue27281BoundaryMarker{'vmod_stop', '.v.mod.stop', false},
+	]
+	defer {
+		for marker in markers {
+			os.rmdir_all(issue_27281_boundary_workspace(marker.case_name)) or {}
+		}
+	}
+	mut test_args := ['test']
+	for marker in markers {
+		workspace := issue_27281_write_boundary_project(marker.case_name, marker.filename,
+			marker.is_dir)
+		repo_dir := os.real_path(os.join_path(workspace, 'parent', 'repo'))
+		issue_27281_assert_boundary_project_commands(repo_dir)
+		test_args << repo_dir
+	}
+	res := issue_20147_run(test_args, '', '')
+	assert res.exit_code == 0, res.output
 }
 
 fn test_issue_27281_boundary_rejects_unrelated_parent_module() {
