@@ -505,7 +505,8 @@ fn main() {
 	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
 	assert run_built(root, 'forwarded_replaced') == '52\n72'
 	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
-	make_answer_library(os.join_path(earlier, 'libanswer.a'), 53, false)
+	earlier_archive := os.join_path(earlier, 'libanswer.a')
+	make_answer_library(earlier_archive, 53, false)
 	shadowed := build(root, with_search, searched_file, 'shadowed')
 	assert !restored(shadowed), shadowed
 	assert native_headers_prevent_reuse(shadowed) || shadowed.contains('V3 program executable miss: a file appeared where the compiler or the linker looks'), shadowed
@@ -546,6 +547,30 @@ fn main() {
 	assert !restored(env_changed), env_changed
 	assert run_built(root, 'env_second') == '53'
 
+	// The same relative linker path resolves against each output directory.
+	// Copy existing archives so each place has an independent link input.
+	place_a_archive := os.join_path(root, 'place_a', 'libs', 'libanswer.a')
+	place_b_archive := os.join_path(root, 'place_b', 'libs', 'libanswer.a')
+	os.mkdir_all(os.dir(place_a_archive))!
+	os.mkdir_all(os.dir(place_b_archive))!
+	os.cp(direct, place_a_archive)!
+	os.cp(earlier_archive, place_b_archive)!
+	mut with_relative := answer_flags.clone()
+	with_relative << ['-ldflags', '-L../libs -lanswer']
+	assert_rebuilt(build(root, with_relative, main_file, 'place_a/out'))
+	assert run_built(root, 'place_a/out') == '42'
+	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_a/out'))
+	other_place := build(root, with_relative, main_file, 'place_b/out')
+	assert !restored(other_place), other_place
+	assert run_built(root, 'place_b/out') == '53'
+	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
+	replacement := place_b_archive + '.next'
+	os.cp(searched_archive, replacement)!
+	os.mv(replacement, place_b_archive)!
+	relative_replaced := build(root, with_relative, main_file, 'place_b/out')
+	assert !restored(relative_replaced), relative_replaced
+	assert run_built(root, 'place_b/out') == '52'
+
 	// A linker script names the archive that is read: its name says nothing of it.
 	if linker_reads_scripts() {
 		script := os.join_path(root, 'answer.ld')
@@ -561,25 +586,6 @@ fn main() {
 		assert run_built(root, 'scripted_replaced') == '92'
 		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
 	}
-
-	// A relative path of the link names a file by where the output goes: the C
-	// compiler runs in a directory beside the output. The same command with another
-	// output links another library.
-	make_answer_library(os.join_path(root, 'place_a', 'libs', 'libanswer.a'), 101, false)
-	make_answer_library(os.join_path(root, 'place_b', 'libs', 'libanswer.a'), 102, false)
-	mut with_relative := answer_flags.clone()
-	with_relative << ['-ldflags', '-L../libs -lanswer']
-	assert_rebuilt(build(root, with_relative, main_file, 'place_a/out'))
-	assert run_built(root, 'place_a/out') == '101'
-	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_a/out'))
-	other_place := build(root, with_relative, main_file, 'place_b/out')
-	assert !restored(other_place), other_place
-	assert run_built(root, 'place_b/out') == '102'
-	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
-	make_answer_library(os.join_path(root, 'place_b', 'libs', 'libanswer.a'), 103, false)
-	relative_replaced := build(root, with_relative, main_file, 'place_b/out')
-	assert !restored(relative_replaced), relative_replaced
-	assert run_built(root, 'place_b/out') == '103'
 
 	// A command that asks its linker for a file of its own gets it from every
 	// build: one that took a kept executable would link nothing and write none.
