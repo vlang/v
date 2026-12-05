@@ -2,6 +2,8 @@
 // block, and a loop body reuses its storage in the next iteration: it is moved to the
 // heap, as in V 0.5.2. vsql's parser builds its left-recursive expressions this way.
 
+import os
+
 struct Node {
 	next   &Node = unsafe { nil }
 	factor int
@@ -393,4 +395,63 @@ fn test_address_stored_through_dump() {
 	}
 	assert saved.next.factor == 5
 	assert holder_depth(saved) == 3
+}
+
+fn test_shared_copy_and_escaping_local_get_separate_storage_in_c() {
+	source_path := os.join_path(os.vtmp_dir(), 'heap_storage_cgen_${os.getpid()}.v')
+	defer { os.rm(source_path) or {} }
+	source := [
+		'module main',
+		'',
+		'struct StructA {',
+		'\tcommands []string',
+		'}',
+		'',
+		'struct StructB {',
+		'\ts StructA',
+		'}',
+		'',
+		'fn check_shared_copy() {',
+		'\tmut src := &StructB{}',
+		'\tshared copy := src',
+		'\trlock copy {',
+		'\t\tprintln(copy.s)',
+		'\t}',
+		'}',
+		'',
+		'struct Node {',
+		'\tfactor int',
+		'}',
+		'',
+		'struct Holder {',
+		'\tnext &Node = unsafe { nil }',
+		'}',
+		'',
+		'fn pick(ok bool) int {',
+		'\tholder := if ok {',
+		'\t\tx := Node{',
+		'\t\t\tfactor: 7',
+		'\t\t}',
+		'\t\tHolder{&x}',
+		'\t} else {',
+		'\t\tHolder{}',
+		'\t}',
+		'\treturn holder.next.factor',
+		'}',
+		'',
+		'fn main() {',
+		'\tcheck_shared_copy()',
+		'\tprintln(pick(true))',
+		'}',
+	].join_lines()
+	os.write_file(source_path, source) or { panic(err) }
+	res := os.exec([@VEXE, '-o', '-', source_path])
+	assert res.exit_code == 0, res.output
+	csrc := res.output
+	assert csrc.contains('__shared__main__StructB* copy = (__shared__main__StructB*)__dup__shared__main__StructB')
+	assert csrc.contains('*src}, sizeof(__shared__main__StructB))')
+	assert !csrc.contains('__shared__main__StructB* copy = src;')
+	// The block local in pick needs storage that survives the branch.
+	x_decls := csrc.split_into_lines().filter(it.contains(' x = ') && it.contains('main__Node'))
+	assert x_decls.len > 0 && x_decls.all(it.contains('main__Node* x = ')), x_decls.str()
 }

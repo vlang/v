@@ -1,8 +1,3 @@
-import os
-import rand
-
-const vexe = @VEXE
-
 struct Foo {
 mut:
 	a int
@@ -129,67 +124,4 @@ fn test_assign_from_pointer_ident_with_nested_struct() {
 		assert shared_copy.s.commands == []string{}
 		assert spread_copy.s.commands == []string{}
 	}
-}
-
-fn test_shared_copy_and_escaping_local_get_separate_storage_in_c() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'shared_assign_cgen_${rand.ulid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'main.v')
-	source := [
-		'module main',
-		'',
-		'struct StructA {',
-		'\tcommands []string',
-		'}',
-		'',
-		'struct StructB {',
-		'\ts StructA',
-		'}',
-		'',
-		'fn check_shared_copy() {',
-		'\tmut src := &StructB{}',
-		'\tshared copy := src',
-		'\trlock copy {',
-		'\t\tprintln(copy.s)',
-		'\t}',
-		'}',
-		'',
-		'struct Node {',
-		'\tfactor int',
-		'}',
-		'',
-		'struct Holder {',
-		'\tnext &Node = unsafe { nil }',
-		'}',
-		'',
-		'fn pick(ok bool) int {',
-		'\tholder := if ok {',
-		'\t\tx := Node{',
-		'\t\t\tfactor: 7',
-		'\t\t}',
-		'\t\tHolder{&x}',
-		'\t} else {',
-		'\t\tHolder{}',
-		'\t}',
-		'\treturn holder.next.factor',
-		'}',
-		'',
-		'fn main() {',
-		'\tcheck_shared_copy()',
-		'\tprintln(pick(true))',
-		'}',
-	].join_lines()
-	os.write_file(source_path, source) or { panic(err) }
-	res := os.exec([vexe, '-o', '-', source_path])
-	assert res.exit_code == 0, res.output
-	csrc := res.output
-	assert csrc.contains('__shared__main__StructB* copy = (__shared__main__StructB*)__dup__shared__main__StructB')
-	assert csrc.contains('*src}, sizeof(__shared__main__StructB))')
-	assert !csrc.contains('__shared__main__StructB* copy = src;')
-	// The block local in pick needs storage that survives the branch.
-	x_decls := csrc.split_into_lines().filter(it.contains(' x = ') && it.contains('main__Node'))
-	assert x_decls.len > 0 && x_decls.all(it.contains('main__Node* x = ')), x_decls.str()
 }
