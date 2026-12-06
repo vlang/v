@@ -66,7 +66,7 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 	narrow_decl := 'typedef enum {
 	Narrow__a = 0,
 	Narrow__b = 5,
-	Narrow__c = 6,
+	Narrow__c = 6
 } main__Narrow;
 '
 	assert msvc_c.contains(wide_decl)
@@ -77,7 +77,7 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 	assert native.exit_code == 0, native.output
 	native_c := os.read_file(native_file) or { panic(err) }
 	assert native_c.contains('\tWide__big = 1099511627776,\n')
-	assert native_c.contains('\tSymbolic__wide = ((i64)(((i64)(probe_one)) + (1099511627776))),\n')
+	assert native_c.contains('\tSymbolic__wide = ((i64)(((i64)(probe_one)) + (1099511627776)))\n')
 	assert native_c.contains(narrow_decl)
 	// Clang's MSVC mode applies MSVC's enumerator rules; check the values it computes.
 	clang := os.find_abs_path_of_executable('clang') or { return }
