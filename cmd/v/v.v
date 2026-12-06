@@ -647,10 +647,12 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	}
 	mut tool := os.new_process(binary)
 	tool.set_args(tool_args)
-	tool.wait()
-	code := tool.code
-	tool.close()
-	return code
+	defer { tool.close() }
+	// The launcher must stay alive to delete the staged tool, including after cancellation.
+	return driver.wait_for_run(mut tool) or {
+		eprintln('cannot run `${tool_name}`: ${err.msg()}')
+		return 1
+	}
 }
 
 // install_external_tool_modules installs the modules from outside vlib that a tool imports,

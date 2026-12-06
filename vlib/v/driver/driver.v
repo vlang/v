@@ -3028,18 +3028,23 @@ fn run_binary_with_environment(bin_file string, args []string, remove_after_run 
 		}
 		process.close()
 	}
-	termination_signal := wait_run_process(mut process) or {
+	return wait_for_run(mut process) or {
 		eprintln('v3: ${err}')
 		return 1
 	}
-	exit_code := if termination_signal > 0 {
+}
+
+// wait_for_run runs a subprocess with the caller's streams and forwards signals on POSIX.
+// It returns the subprocess exit status, using 128 plus the signal number on cancellation.
+pub fn wait_for_run(mut process os.Process) !int {
+	termination_signal := wait_run_process(mut process)!
+	return if termination_signal > 0 {
 		128 + termination_signal
 	} else if process.code >= 0 {
 		process.code
 	} else {
 		1
 	}
-	return exit_code
 }
 
 // is_generated_source reports whether `path` is the temporary source that the compiler writes
