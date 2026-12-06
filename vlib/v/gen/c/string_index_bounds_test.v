@@ -26,8 +26,15 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
-	compiled := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-no-retry-compilation', '-o', binary,
-		source])
+	mut panic_args := [@VEXE, '-cc', cc, '-gc', 'none', '-no-retry-compilation']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// These cases assert the panic message and exit status.
+			panic_args << ['-d', 'no_backtrace']
+		}
+	}
+	panic_args << ['-o', binary, source]
+	compiled := os.exec(panic_args)
 	assert compiled.exit_code == 0, compiled.output
 	for case_name in ['past_end', 'negative', 'wide_signed', 'wide_unsigned'] {
 		result := os.exec([binary, case_name])

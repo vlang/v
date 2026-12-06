@@ -53,9 +53,14 @@ fn test_int128_zero_divisors_panic() ! {
 	// Keep the child on the same representation as the test.
 	mut flags := $if v3_no_native_int128 ? { ['-d', 'v3_no_native_int128'] } $else { []string{} }
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc, and these probes only need the panic message.
-			flags << ['-d', 'glibc', '-d', 'no_backtrace']
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			// The Ubuntu shard already selected glibc.
+			flags << ['-d', 'glibc']
+		}
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// These cases assert the panic message and exit status.
+			flags << ['-d', 'no_backtrace']
 		}
 	}
 	build := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
