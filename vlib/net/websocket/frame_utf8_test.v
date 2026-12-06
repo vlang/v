@@ -44,7 +44,8 @@ fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 	mut random := u32(19378541)
 	for iteration in 0 .. 20000 {
 		length := iteration % 513
-		mask := if iteration % 2 == 0 { u8(0xff) } else { u8(0x7f) }
+		ascii := iteration % 2 != 0
+		mask := if ascii { u8(0x7f) } else { u8(0xff) }
 		mut payload := []u8{len: length}
 		for i in 0 .. length {
 			random ^= random << 13
@@ -52,7 +53,8 @@ fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 			random ^= random << 5
 			payload[i] = u8(random) & mask
 		}
-		assert frame_text_valid(payload) == utf8.validate(payload.data, payload.len)
+		expected := ascii || utf8.validate(payload.data, payload.len)
+		assert frame_text_valid(payload) == expected
 	}
 }
 
