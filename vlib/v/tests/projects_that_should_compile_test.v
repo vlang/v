@@ -495,9 +495,15 @@ fn main() {
 		'VCOLORS': 'never'
 		'V3CACHE': os.join_path(root, '.cache')
 	}
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
+	args := project_compiler_args([...flags, 'run', source])
 	for _ in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, project_compiler_args(['run', source]), root,
-			environment)
+		result := cmdexec.run_in_merged_with_env(@VEXE, args, root, environment)
 		assert result.exit_code == 0, result.output
 	}
 }
