@@ -915,8 +915,8 @@ fn (mut state EncoderFieldInfoInitialization) begin() bool {
 // TODO: fix compilation with -autofree, and remove the tag @[manualfree] here:
 @[manualfree; unsafe]
 fn (mut encoder Encoder) cached_field_infos[T]() &EncoderFieldInfoCache {
-	static cache := &EncoderFieldInfoCache(nil)
-	static state := EncoderFieldInfoInitialization{}
+	mut static cache := &EncoderFieldInfoCache(nil)
+	mut static state := EncoderFieldInfoInitialization{}
 	// Warm encodes still need only the existing atomic load and branch.
 	if stdatomic.load_u64(&state.initialized) == 0 && state.begin() {
 		cache = &EncoderFieldInfoCache{}
