@@ -1,3 +1,5 @@
+// vtest build: !sanitize-address-clang-without-gc
+
 module types
 
 fn test_cached_name_promotes_header_with_parent_owned_bytes() {

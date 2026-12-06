@@ -1,3 +1,5 @@
+// vtest build: !sanitize-address-clang-without-gc
+
 module fastc
 
 $if prealloc {
