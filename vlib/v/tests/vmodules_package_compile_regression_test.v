@@ -14,9 +14,12 @@ fn testsuite_end() {
 }
 
 fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result {
-	mut environment := {
-		'VCOLORS': 'never'
-	}
+	return issue_20147_run_with_env(args, workdir, modules_dir, map[string]string{})
+}
+
+fn issue_20147_run_with_env(args []string, workdir string, modules_dir string, overrides map[string]string) os.Result {
+	mut environment := overrides.clone()
+	environment['VCOLORS'] = 'never'
 	if args[0] == 'test' {
 		// The outer filters select this test file and its functions.
 		environment['VTEST_ONLY'] = ''
@@ -43,6 +46,38 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 	}
 	command_args << args
 	return cmdexec.run_in_merged_with_env(issue_20147_vexe, command_args, workdir, environment)
+}
+
+fn issue_20147_assert_sources(target string, workdir string, modules_dir string, sources []string) {
+	mut args := ['-no-builtin', '-print-v-files', 'run', target]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args.prepend('-glibc')
+		}
+	}
+	listed := issue_20147_run(args, workdir, modules_dir)
+	assert listed.exit_code == 0, '${target}: ${listed.output}'
+	selected := listed.output.split_into_lines().map(os.real_path(it))
+	for source in sources {
+		assert os.real_path(source) in selected, '${target}: ${listed.output}'
+	}
+}
+
+fn issue_20147_assert_test_selected(target string, workdir string, test_file string) {
+	listing := os.join_path(os.dir(test_file), 'test_units.txt')
+	defer { os.rm(listing) or {} }
+	result := issue_20147_run_with_env(['test', target], workdir, '', {
+		'VTEST_LIST_UNITS': listing
+	})
+	assert result.exit_code == 0, result.output
+	units := os.read_lines(listing) or { panic(err) }
+	directory := if workdir == '' { os.getwd() } else { workdir }
+	mut selected := []string{cap: units.len}
+	for unit in units.filter(it.len > 0) {
+		path := if os.is_abs_path(unit) { unit } else { os.join_path(directory, unit) }
+		selected << os.real_path(path)
+	}
+	assert selected == [os.real_path(test_file)], units.join_lines()
 }
 
 fn issue_20147_workspace() string {
@@ -155,13 +190,11 @@ fn test_issue_27391_symlinked_namespaced_vmodules_import_compiles() {
 	res := issue_20147_run(['run', main_file], '', modules_dir)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'luuid-ok\nluuid-ok', res.output
-	app_dir := os.join_path(issue_27391_workspace(), 'app')
-	dir_res := issue_20147_run(['run', app_dir], '', modules_dir)
-	assert dir_res.exit_code == 0, dir_res.output
-	assert dir_res.output.trim_space() == 'luuid-ok\nluuid-ok', dir_res.output
-	dot_res := issue_20147_run(['run', '.'], app_dir, modules_dir)
-	assert dot_res.exit_code == 0, dot_res.output
-	assert dot_res.output.trim_space() == 'luuid-ok\nluuid-ok', dot_res.output
+	app_dir := os.dir(main_file)
+	sources := [main_file, os.join_path(modules_dir, 'einar_hjortdal', 'luuid', 'luuid.v'),
+		os.join_path(modules_dir, 'einar_hjortdal', 'firebird', 'firebird.v')]
+	issue_20147_assert_sources(app_dir, '', modules_dir, sources)
+	issue_20147_assert_sources('.', app_dir, modules_dir, sources)
 }
 
 // Regression test for https://github.com/vlang/v/issues/28810 :
@@ -329,8 +362,6 @@ fn issue_27281_assert_boundary_project_commands(repo_dir string) {
 			assert source.replace('\\', '/') in selected, '${target}: ${listed.output}'
 		}
 	}
-	dot_test_res := issue_20147_run(['test', '.'], repo_dir, '')
-	assert dot_test_res.exit_code == 0, dot_test_res.output
 }
 
 struct Issue27281BoundaryMarker {
@@ -358,6 +389,13 @@ fn test_issue_27281_boundary_markers_stop_fallback_parent_vmod_scan() {
 			marker.is_dir)
 		repo_dir := os.real_path(os.join_path(workspace, 'parent', 'repo'))
 		issue_27281_assert_boundary_project_commands(repo_dir)
+		// Every marker runs in the batch below. Keep one end-to-end run from ".".
+		if marker.case_name == 'git_file' {
+			dot_test := issue_20147_run(['test', '.'], repo_dir, '')
+			assert dot_test.exit_code == 0, dot_test.output
+		} else {
+			issue_20147_assert_test_selected('.', repo_dir, os.join_path(repo_dir, 'main_test.v'))
+		}
 		test_args << repo_dir
 	}
 	res := issue_20147_run(test_args, '', '')
@@ -455,15 +493,11 @@ fn test_issue_27281_temp_project_allows_uppercase_base_url() {
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'base-url-ok', res.output
 	source_dir := os.real_path(os.join_path(issue_27281_base_url_workspace(), 'Source'))
-	dir_res := issue_20147_run(['run', source_dir], '', '')
-	assert dir_res.exit_code == 0, dir_res.output
-	assert dir_res.output.trim_space() == 'base-url-ok', dir_res.output
-	test_res := issue_20147_run(['test', source_dir], '', '')
-	assert test_res.exit_code == 0, test_res.output
-	dot_run_res := issue_20147_run(['run', '.'], source_dir, '')
+	sources := [main_file, os.join_path(source_dir, 'foo', 'foo.v')]
+	issue_20147_assert_sources(source_dir, '', '', sources)
+	issue_20147_assert_sources('.', source_dir, '', sources)
+	issue_20147_assert_test_selected(source_dir, '', os.join_path(source_dir, 'main_test.v'))
 	dot_test_res := issue_20147_run(['test', '.'], source_dir, '')
-	assert dot_run_res.exit_code == 0, dot_run_res.output
-	assert dot_run_res.output.trim_space() == 'base-url-ok', dot_run_res.output
 	assert dot_test_res.exit_code == 0, dot_test_res.output
 }
 

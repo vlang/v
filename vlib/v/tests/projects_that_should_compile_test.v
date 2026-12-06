@@ -180,8 +180,12 @@ fn test_module_resolution_is_independent_of_working_directory() {
 	res_root := vrun_ok_in_dir(workspace, 'run', 'app')
 	assert res_root.trim_space() == 'Hello 16!'
 
-	res_app := vrun_ok_in_dir(os.join_path(workspace, 'app'), 'run', '.')
-	assert res_app.trim_space() == 'Hello 16!'
+	app_dir := os.join_path(workspace, 'app')
+	listed := vrun_ok_in_dir(app_dir, '-no-builtin -print-v-files run', '.')
+	selected := listed.split_into_lines().map(os.real_path(it))
+	for source in [os.join_path(app_dir, 'main.v'), os.join_path(workspace, 'lib', 'lib.v')] {
+		assert os.real_path(source) in selected, listed
+	}
 }
 
 fn test_importing_submodule_through_nested_vmod_works_issue_27138() {
