@@ -54,6 +54,15 @@ fn sum_fixed_pointer_libc_flags() []string {
 	return []
 }
 
+fn sum_fixed_pointer_signal_flags() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			return ['-d', 'no_segfault_handler']
+		}
+	}
+	return []
+}
+
 fn test_raw_recursive_fixed_array_pointer_variants_preserve_shared_mutation() {
 	dir := os.join_path(os.vtmp_dir(), 'sum_fixed_pointer_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'model'))!
@@ -164,7 +173,7 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
-	mut native_flags := sum_fixed_pointer_libc_flags()
+	mut native_flags := [...sum_fixed_pointer_libc_flags(), ...sum_fixed_pointer_signal_flags()]
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
 			// Clang uses strict aliasing at -O2 without link-time optimization.
@@ -238,6 +247,7 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
 	program := os.join_path(dir, 'probes' + $if windows { '.exe' } $else { '' })
 	libc_flags := sum_fixed_pointer_libc_flags()
+	signal_flags := sum_fixed_pointer_signal_flags()
 	for mode in ['autofree', 'ownership'] {
 		autofree := mode == 'autofree'
 		source := write_fixed_array_pointer_probes(os.join_path(dir, mode), source_dir, autofree)!
@@ -249,7 +259,7 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 		for prealloc in [false, true] {
 			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}', ...libc_flags]
 			if prealloc { args << '-prealloc' }
-			built := os.exec([compiler, ...args, '-cc', cc, '-o', program, source])
+			built := os.exec([compiler, ...args, ...signal_flags, '-cc', cc, '-o', program, source])
 			assert built.exit_code == 0, '${mode}, prealloc=${prealloc}: ${built.output}'
 			// Each probe starts with fresh drop counters even though they share the build.
 			for probe in probes {
