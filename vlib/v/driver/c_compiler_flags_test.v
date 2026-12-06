@@ -2486,7 +2486,7 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	os.write_file(source, "module object_probe\n\n@[export: 'v3_object_probe']\n@[markused]\nfn add(a i32, b i32) i32 { return a + b }\n")!
 	mut flags := ['-prod', '-cc', clang, '-gc', 'none']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// The probe checks the object format and linking with C, independent of optimization.
 			flags << ['-cflags', '-O0']
 		}
