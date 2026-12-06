@@ -86,13 +86,12 @@ fn write_program(tmp_dir string, name string, source string) string {
 fn closure_compiler_args() []string {
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
-		// The Ubuntu sanitizer shards use glibc for the hosted closure probes.
+		// Keep the inferred define order to share the module cache.
 		if job == 'sanitize-memory-clang' {
-			return [vexe, '-d', 'glibc']
+			return [vexe, '-glibc']
 		}
 		$if glibc ? {
 			if job == 'sanitize-address-clang-without-gc' {
-				// Keep the inferred define order to share the module cache.
 				return [vexe, '-glibc']
 			}
 		}
