@@ -973,7 +973,11 @@ fn stub_child_refusal(child string) string {
 
 fn stub_build_audit_case(c StubCase, reference string, native_int_size string, mut wrong []string) bool {
 	native := stub_native(reference, c.tag)
-	expected_native := if native_int_size == '8' && c.native_64.len > 0 { c.native_64 } else { c.native }
+	expected_native := if native_int_size == '8' && c.native_64.len > 0 {
+		c.native_64
+	} else {
+		c.native
+	}
 	if native != expected_native {
 		wrong << '${c.tag}: native printed `${stub_show(native)}`, expected `${stub_show(expected_native)}`'
 		return false

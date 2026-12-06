@@ -4108,7 +4108,7 @@ fn main() {
 	}
 	os_vsh_res := probe.run(['-b', 'eval', os_vsh])
 	assert os_vsh_res.exit_code == 0, os_vsh_res.output
-	assert os_vsh_res.output == "${os.join_path('alpha', 'beta')}\n${os.join_path('gamma', 'delta')}\ntrue\n", os_vsh_res.output
+	assert os_vsh_res.output == '${os.join_path('alpha', 'beta')}\n${os.join_path('gamma', 'delta')}\ntrue\n', os_vsh_res.output
 
 	c_enum_src := os.join_path(root, 'v3_eval_c_enum_${os.getpid()}.v')
 	os.write_file(c_enum_src, 'import os\nfn main() {\n\tprintln(int(os.FileBufferMode.fully_buffered))\n}\n') or {

@@ -203,7 +203,7 @@ fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, 
 	}
 	if tinycc && uses_web_interfaces
 		&& !v3_pinned_web_native_interfaces_digests_cached(prefs.vroot, mut result.digests,
-		digest_cache_dir) {
+			digest_cache_dir) {
 		return result
 	}
 	if tinycc && uses_compiler_interfaces

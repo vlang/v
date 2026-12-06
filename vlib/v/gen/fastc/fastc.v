@@ -3075,7 +3075,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	gc_thread_redirects := fastc_gc_thread_redirects(prefs)
 	if gc_thread_redirects != '' {
 		pieces << gc_thread_redirects
-}
+	}
 
 	// Header declarations in an imported module can supply types or macros
 	// to an importer's native includes. Keep that order independently of
