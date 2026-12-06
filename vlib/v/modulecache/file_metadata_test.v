@@ -25,14 +25,22 @@ fn test_file_metadata_signature_sees_an_edit_behind_a_restored_mtime() {
 	os.utime(path, old, old)!
 	before := file_metadata_signature(path)
 	assert before.len > 0
-	// Step past the timestamp clock granularity (a scheduler tick on Windows, a
-	// jiffy on Linux) so the edit cannot share the recorded change time.
-	time.sleep(100 * time.millisecond)
-	os.write_file(path, 'Other')!
-	os.utime(path, old, old)!
+	// Retry only if the edit and the original change share a timestamp tick.
+	watch := time.new_stopwatch()
+	mut after := before
+	for {
+		os.write_file(path, 'Other')!
+		os.utime(path, old, old)!
+		after = file_metadata_signature(path)
+		if after != before || watch.elapsed() >= 100 * time.millisecond {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
 	assert os.file_size(path) == 5
 	assert os.file_last_mod_unix(path) == old
-	assert file_metadata_signature(path) != before
+	assert after.len > 0
+	assert after != before
 }
 
 // The metadata of a file that changed moments ago can stay the same through another change, within
