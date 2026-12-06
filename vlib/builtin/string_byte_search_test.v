@@ -187,10 +187,12 @@ fn test_pair_search_rejects_adjacent_mask_borrows() {
 			needle := unsafe { tos(&needle_bytes[0], 2) }
 			mut bytes := []u8{len: 32, init: if index & 1 == 0 { u8(first) } else { u8(second) ^ 1 }}
 			view := unsafe { tos(&bytes[0], bytes.len) }
-			assert view.index_(needle) == byte_search_reference_index(view, needle)
+			// At even offsets the second byte is second ^ 1. An odd match
+			// would require first to equal both second and second ^ 1.
+			assert view.index_(needle) == -1
 			bytes[30] = u8(first)
 			bytes[31] = u8(second)
-			assert view.index_(needle) == byte_search_reference_index(view, needle)
+			assert view.index_(needle) == 30
 		}
 	}
 }
