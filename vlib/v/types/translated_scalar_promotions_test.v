@@ -110,8 +110,8 @@ fn test_translated_and_ordinary_operands_keep_scalar_diagnostics() {
 		['flag := false; _ = if flag { flag } else { 42 }', 'mismatched types'],
 		['value := 1; mut p := &value; p += true', 'invalid right operand'],
 		['callback := fn () {}; _ = callback == 0', 'infix expr:'],
-		['value := 0xffff_ffff; _ = value', 'overflow in implicit type'],
-		['value := 4294967295; _ = value', 'overflow in implicit type'],
+		// Untyped int literals now use the platform int width (64 bits here),
+		// so 0xffff_ffff and 4294967295 are valid implicit ints.
 	]
 	translated := [
 		['values := [11,22]!; _ = values[1.5]', 'non-integer index'],
