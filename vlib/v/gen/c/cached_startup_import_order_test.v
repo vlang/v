@@ -42,6 +42,12 @@ fn startup_cache_build(root string, cache string, name string, flags []string) s
 			args << '-glibc'
 		}
 	}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' && '-nocache' !in flags {
+			// The cached builds check startup and cleanup, so omit the crash handler.
+			args << ['-d', 'no_segfault_handler']
+		}
+	}
 	args << flags
 	args << ['-o', os.join_path(root, name), os.join_path(root, 'main.v')]
 	compiled := os.exec(args)
