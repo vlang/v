@@ -19,8 +19,11 @@ pub fn value() int {
 ')!
 	os.write_file(os.join_path(module_dir, 'some_test.v'), 'module somemodule
 
+import os
+
 fn test_value() {
 	assert value() == 3
+	os.write_file(os.join_path(@DIR, "test_value.ran"), "")!
 }
 ')!
 	module_path := os.join_path('some-dir', 'somemodule')
@@ -31,11 +34,14 @@ fn test_value() {
 		}
 	}
 	args << ['test', module_path]
-	res := cmdexec.run_in_merged(vexe, args, test_root)
+	res := cmdexec.run_in_merged_with_env(vexe, args, test_root, {
+		'VTEST_ONLY_FN': ''
+	})
 	if res.exit_code != 0 {
 		cmd := [vexe, ...args].map(os.quoted_path(it)).join(' ')
 		eprintln('> failing test cmd: ${cmd}')
 		eprintln('> output:\n${res.output}')
 	}
 	assert res.exit_code == 0
+	assert os.is_file(os.join_path(module_dir, 'test_value.ran')), res.output
 }
