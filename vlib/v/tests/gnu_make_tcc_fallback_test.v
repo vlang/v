@@ -730,6 +730,8 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	assert_clean_checkout(fixture.tcc_dir)
 	assert os.ls(fixture.tmp_dir)! == []
 
+	check_tcc_branch_refresh(fixture, compatible_head_sha)!
+
 	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.name "V Test"')
 	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.email "v-test@example.invalid"')
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
@@ -747,19 +749,7 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	assert_clean_checkout(fixture.tcc_dir)
 }
 
-fn test_linux_tcc_leaves_an_unchanged_branch_alone() {
-	if os.user_os() != 'linux' {
-		return
-	}
-	mut fixture := new_tcc_history_fixture(true)
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	head_sha := push_compatible_head(mut fixture)
-	run_checked('${fixture.fresh_cmd} 2>&1')
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == head_sha
-
+fn check_tcc_branch_refresh(fixture TccHistoryFixture, head_sha string) ! {
 	// Learning that upstream did not move takes one ref lookup: no fetch, and no
 	// checkout that would rewrite the native inputs of cached modules.
 	inputs := ['tcc.exe', 'lib/libgc.a', 'lib/tcc/include/stddef.h'].map(os.join_path(fixture.tcc_dir,
