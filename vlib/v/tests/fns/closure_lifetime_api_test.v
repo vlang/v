@@ -83,17 +83,28 @@ fn write_program(tmp_dir string, name string, source string) string {
 	return source_path
 }
 
+fn closure_compiler_args() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the hosted closure probes.
+			return [vexe, '-d', 'glibc']
+		}
+	}
+	return [vexe]
+}
+
 fn run_program_with_gc(tmp_dir string, name string, source string, mode string) os.Result {
 	source_path := write_program(tmp_dir, '${name}_${mode}', source)
-	return os.exec([vexe, '-gc', ...(os.split_args(mode) or { panic(err) }), 'run', source_path])
+	return os.exec([...closure_compiler_args(), '-gc', ...(os.split_args(mode) or { panic(err) }),
+		'run', source_path])
 }
 
 fn compile_program_with_gc(tmp_dir string, name string, source string, mode string) (os.Result, string) {
 	source_path := write_program(tmp_dir, '${name}_${mode}', source)
 	binary_name := '${name}_${mode}' + $if windows { '.exe' } $else { '' }
 	binary_path := os.join_path(tmp_dir, binary_name)
-	result := os.exec([vexe, '-gc', ...(os.split_args(mode) or { panic(err) }), '-o', binary_path,
-		source_path])
+	result := os.exec([...closure_compiler_args(), '-gc', ...(os.split_args(mode) or { panic(err) }),
+		'-o', binary_path, source_path])
 	return result, binary_path
 }
 
@@ -106,7 +117,7 @@ fn compile_freestanding_object(tmp_dir string, name string, source string) os.Re
 
 fn run_program_with_track_heap(tmp_dir string, name string, source string) os.Result {
 	source_path := write_program(tmp_dir, name, source)
-	return os.exec([vexe, '-gc', 'none', '-d', 'track_heap', 'run', source_path])
+	return os.exec([...closure_compiler_args(), '-gc', 'none', '-d', 'track_heap', 'run', source_path])
 }
 
 fn assert_boehm_leak_compile_or_missing_lib(tmp_dir string, name string, source string) {
@@ -651,7 +662,8 @@ fn test_lifetime_public_api_without_captured_closure() {
 	source_path := write_program(tmp_dir, 'no_captured_lifetime_nocache', source)
 	binary := os.join_path(tmp_dir, 'no_captured_lifetime_nocache')
 	// The explicit C backend retains the source used for this executable.
-	res := os.exec([vexe, '-gc', 'none', '-nocache', '-b', 'c', '-o', binary, 'run', source_path])
+	res := os.exec([...closure_compiler_args(), '-gc', 'none', '-nocache', '-b', 'c', '-o', binary,
+		'run', source_path])
 	assert res.exit_code == 0, res.output
 	generated := os.read_file('${binary}.c')!
 	assert !generated.contains('builtin__closure__closure_create')
@@ -1049,7 +1061,7 @@ fn main() {
 	source_path := write_program(tmp_dir, 'closure_cleanup', source)
 	binary := os.join_path(tmp_dir, 'closure_cleanup' + $if windows { '.exe' } $else { '' })
 	// The explicit C backend keeps the source used for the executable.
-	build := os.exec([vexe, '-gc', 'none', '-b', 'c', '-o', binary, source_path])
+	build := os.exec([...closure_compiler_args(), '-gc', 'none', '-b', 'c', '-o', binary, source_path])
 	assert build.exit_code == 0, build.output
 	generated := os.read_file('${binary}.c')!
 	borrowed := c_function_body(generated, 'borrowed_callback(void) {') or { panic(generated) }
