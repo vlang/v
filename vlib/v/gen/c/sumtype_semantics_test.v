@@ -5,7 +5,7 @@ import os
 fn sumtype_runtime_compiler() []string {
 	mut args := [@VEXE]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << '-glibc'
