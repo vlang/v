@@ -11,8 +11,10 @@ fn test_compatible_c_function_returns_follow_each_calling_module() {
 	executable := os.join_path(root, $if windows { 'probe.exe' } $else { 'probe' })
 	mut compiler := [@VEXE, '-gc', 'none', '-cc', @CCOMPILER]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for all four builds.
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
 			compiler << ['-d', 'glibc']
 		}
 	}

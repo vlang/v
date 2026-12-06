@@ -9,15 +9,15 @@ fn compile_debugger_probe(name string, source string) ! {
 		os.rm(exe_path) or {}
 	}
 	os.write_file(source_path, source)!
-	probe_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		$if linux {
-			// The Ubuntu runner uses glibc. Reuse that choice for each probe.
-			['-gc', 'none', '-d', 'glibc']
-		} $else {
-			['-gc', 'none']
+	job := os.getenv('GITHUB_JOB')
+	msan_job := job == 'sanitize-memory-clang'
+	mut probe_flags := if msan_job { ['-gc', 'none'] } else { []string{} }
+	$if linux {
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if msan_job || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
+			probe_flags << ['-d', 'glibc']
 		}
-	} else {
-		[]string{}
 	}
 	args := [@VEXE, ...probe_flags, '-o', exe_path, source_path]
 	res := os.exec(args)
