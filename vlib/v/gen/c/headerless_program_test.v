@@ -23,6 +23,16 @@ fn run_headerless_target_v(args []string) os.Result {
 	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
+fn run_headerless_host_v(args []string) os.Result {
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The Ubuntu shard already selected glibc for these host builds.
+			return run_headerless_target_v(['-d', 'glibc', ...args])
+		}
+	}
+	return run_headerless_target_v(args)
+}
+
 fn headerless_linux_bootstrap_path() string {
 	return os.join_path(os.vtmp_dir(), 'headerless_linux_bootstrap_${os.getpid()}.c')
 }
@@ -225,7 +235,7 @@ fn main() {
 	println("OK")
 }
 ')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'boehm', 'run', source])
+	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -241,8 +251,8 @@ fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
 	// Different bodies reuse builtin interfaces while rebuilding the program prefix.
 	for message in ['first', 'second'] {
 		os.write_file(source, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
-		run := run_headerless_target_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
-			'run', source])
+		run := run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run',
+			source])
 		assert run.exit_code == 0, run.output
 		assert run.output == '${message}\ncleanup\n', run.output
 	}
@@ -268,8 +278,7 @@ fn main() {
  println("OK")
 }
 ')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run',
-		source])
+	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -495,8 +504,8 @@ fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
 	for gc in ['none', 'boehm'] {
 		for message in ['first', 'second', 'second'] {
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
-			run := run_headerless_target_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation',
-				'run', source])
+			run := run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation', 'run',
+				source])
 			assert run.exit_code == 0, run.output
 			assert run.output == '42\n${message}\n', run.output
 		}
