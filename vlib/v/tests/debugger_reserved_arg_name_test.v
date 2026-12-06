@@ -1,9 +1,25 @@
 import os
 
+fn compile_debugger_probe(name string, source string, flags []string) ! {
+	probe_path := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
+	source_path := probe_path + '.v'
+	exe_path := probe_path + '.exe'
+	defer {
+		os.rm(source_path) or {}
+		os.rm(exe_path) or {}
+	}
+	os.write_file(source_path, source)!
+	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		['-gc', 'none']
+	} else {
+		[]string{}
+	}
+	args := [@VEXE, ...gc_flags, ...flags, '-o', exe_path, source_path]
+	res := os.exec(args)
+	assert res.exit_code == 0, '${args.map(os.quoted_path(it)).join(' ')}\n${res.output}'
+}
+
 fn test_dbg_compiles_with_reserved_argument_and_global_anon_fn() {
-	pid := os.getpid()
-	source_path := os.join_path(os.vtmp_dir(), 'v_issue_26746_debugger_reserved_arg_name_${pid}.v')
-	exe_path := os.join_path(os.vtmp_dir(), 'v_issue_26746_debugger_reserved_arg_name_${pid}.exe')
 	source := [
 		'pub fn bad_function(array []u8) u8 {',
 		r'	$dbg',
@@ -19,70 +35,28 @@ fn test_dbg_compiles_with_reserved_argument_and_global_anon_fn() {
 		'	cb()',
 		'}',
 	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-		os.rm(exe_path) or {}
-	}
-	cmd := '${os.quoted_path(@VEXE)} -enable-globals -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
-	res := os.exec([@VEXE, '-enable-globals', '-o', exe_path, source_path])
-	if res.exit_code != 0 {
-		eprintln('> failed command: ${cmd}')
-		eprintln(res.output)
-	}
-	assert res.exit_code == 0
+	compile_debugger_probe('v_issue_26746_debugger_reserved_arg_name', source, ['-enable-globals'])!
 }
 
 fn test_dbg_compiles_as_first_script_statement() {
-	pid := os.getpid()
-	source_path := os.join_path(os.vtmp_dir(), 'v_dbg_first_script_statement_${pid}.v')
-	exe_path := os.join_path(os.vtmp_dir(), 'v_dbg_first_script_statement_${pid}.exe')
 	source := [
 		r'$dbg;',
 		"println('after dbg')",
 	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-		os.rm(exe_path) or {}
-	}
-	cmd := '${os.quoted_path(@VEXE)} -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
-	res := os.exec([@VEXE, '-o', exe_path, source_path])
-	if res.exit_code != 0 {
-		eprintln('> failed command: ${cmd}')
-		eprintln(res.output)
-	}
-	assert res.exit_code == 0
+	compile_debugger_probe('v_dbg_first_script_statement', source, [])!
 }
 
 fn test_dbg_compiles_in_first_script_comptime_if_branch() {
-	pid := os.getpid()
-	source_path := os.join_path(os.vtmp_dir(), 'v_dbg_first_script_comptime_if_branch_${pid}.v')
-	exe_path := os.join_path(os.vtmp_dir(), 'v_dbg_first_script_comptime_if_branch_${pid}.exe')
 	source := [
 		r'$if linux {',
 		r'	$dbg;',
 		r'}',
 		"println('after dbg')",
 	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-		os.rm(exe_path) or {}
-	}
-	cmd := '${os.quoted_path(@VEXE)} -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
-	res := os.exec([@VEXE, '-o', exe_path, source_path])
-	if res.exit_code != 0 {
-		eprintln('> failed command: ${cmd}')
-		eprintln(res.output)
-	}
-	assert res.exit_code == 0
+	compile_debugger_probe('v_dbg_first_script_comptime_if_branch', source, [])!
 }
 
 fn test_dbg_compiles_in_first_script_comptime_match_branch() {
-	pid := os.getpid()
-	source_path := os.join_path(os.vtmp_dir(), 'v_dbg_first_script_comptime_match_branch_${pid}.v')
-	exe_path := os.join_path(os.vtmp_dir(), 'v_dbg_first_script_comptime_match_branch_${pid}.exe')
 	source := [
 		r'$match @OS {',
 		r"	'linux' { $dbg; }",
@@ -92,22 +66,10 @@ fn test_dbg_compiles_in_first_script_comptime_match_branch() {
 		r'}',
 		"println('after dbg')",
 	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-		os.rm(exe_path) or {}
-	}
-	cmd := '${os.quoted_path(@VEXE)} -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
-	res := os.exec([@VEXE, '-o', exe_path, source_path])
-	if res.exit_code != 0 {
-		eprintln('> failed command: ${cmd}')
-		eprintln(res.output)
-	}
-	assert res.exit_code == 0
+	compile_debugger_probe('v_dbg_first_script_comptime_match_branch', source, [])!
 }
 
 fn test_dbg_compiles_after_hash_in_first_script_comptime_branches() {
-	pid := os.getpid()
 	sources := {
 		'if':    [
 			r'$if linux {',
@@ -134,21 +96,6 @@ fn test_dbg_compiles_after_hash_in_first_script_comptime_branches() {
 		].join_lines()
 	}
 	for name, source in sources {
-		source_path := os.join_path(os.vtmp_dir(),
-			'v_dbg_first_script_comptime_hash_${name}_${pid}.v')
-		exe_path := os.join_path(os.vtmp_dir(),
-			'v_dbg_first_script_comptime_hash_${name}_${pid}.exe')
-		os.write_file(source_path, source)!
-		defer {
-			os.rm(source_path) or {}
-			os.rm(exe_path) or {}
-		}
-		cmd := '${os.quoted_path(@VEXE)} -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
-		res := os.exec([@VEXE, '-o', exe_path, source_path])
-		if res.exit_code != 0 {
-			eprintln('> failed command: ${cmd}')
-			eprintln(res.output)
-		}
-		assert res.exit_code == 0
+		compile_debugger_probe('v_dbg_first_script_comptime_hash_${name}', source, [])!
 	}
 }
