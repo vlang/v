@@ -17,7 +17,7 @@ fn test_production_module_cache_contains_native_objects() ! {
 		environment['V3CACHE'] = cache
 		mut args := ['-showcc', '-prod', '-cc', cc, '-gc', 'none']
 		$if glibc ? {
-			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 				args << ['-d', 'glibc']
 			}
 		}

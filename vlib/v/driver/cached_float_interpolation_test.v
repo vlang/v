@@ -30,7 +30,7 @@ fn main() {
 }'
 	mut flags := ['-prod', '-cc', 'clang', '-gc', 'boehm', '-d', 'use_bundled_libgc', '-show-timings']
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			flags << ['-d', 'glibc']
 		}
 	}
