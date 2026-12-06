@@ -7,9 +7,10 @@ const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 
 const no_gc_probe_groups = {
 	'no_gc_pointer_batch':  ['pointer_array', 'pointer_interface', 'pointer_interface_body',
-		'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy']
+		'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy', 'numeric_alias_sum']
 	'no_gc_call_batch':     ['call_rewrite', 'generic_constant', 'mixed_callback_parameters',
-		'generic_implicit', 'generic_explicit', 'generic_deferred']
+		'generic_implicit', 'generic_explicit', 'generic_deferred', 'conditional_constant',
+		'interleaved', 'selected', 'nil_callback']
 	'no_gc_c_oracle_batch': ['oracle_interface_receiver', 'oracle_assert_fallback',
 		'oracle_translated_division', 'oracle_generic_interface_fields', 'oracle_smartcast_pointer']
 }
@@ -1319,23 +1320,14 @@ pub struct Position { pub: value int }
 }
 
 fn test_fastc_import_after_constant_resolves_qualified_return_type() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		run := run_backend_value_lifetime_case(backend, 'interleaved', .no_gc)!
-		assert run.exit_code == 0, '${backend}: ${run.output}'
-		assert run.output.trim_space() == 'interleaved imports work', '${backend}: ${run.output}'
-	}
+	check_no_gc_value_case('interleaved', 'interleaved imports work')!
 }
 
 fn test_fastc_selected_functions_keep_each_files_import_context() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		run := run_backend_value_lifetime_case(backend, 'selected', .no_gc)!
-		assert run.exit_code == 0, '${backend}: ${run.output}'
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			no_gc_value_case_output(backend, 'selected')!
+		}
 	}
 }
 
@@ -1345,12 +1337,7 @@ fn check_nil_callback() { println(accept_callback(nil)) }
 '
 
 fn test_fastc_callback_nil_arguments_match_the_c_backend() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'nil_callback', .no_gc)!
-			assert run.output.trim_space() == 'true', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('nil_callback', 'true')!
 }
 
 fn write_fastc_cached_runtime_probes(root string) ![]string {
