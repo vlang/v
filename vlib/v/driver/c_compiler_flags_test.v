@@ -1456,9 +1456,15 @@ fn test_v3_implicit_tcc_cpp_native_object_uses_platform_headers() {
 		// without the platform compiler's search paths.
 		runtime := $if macos { 'c++' } $else { 'stdc++' }
 		missing_runtime := [runtime, 'libgcc.so', 'gcc_s'].any(no_retry.output.contains("tcc: error: library '${it}' not found"))
+		// The platform C++ compiler can emit relocations that ARM64 TinyCC cannot link.
+		unsupported_relocation := $if linux && arm64 {
+			no_retry.output.contains('tcc: error: Unknown relocation type for got:')
+		} $else {
+			false
+		}
 		assert no_retry.output.contains('C compilation error: implicit tcc could not be used for this build')
 			|| (no_retry.output.contains('C compilation error (from ')
-				&& missing_runtime), no_retry.output
+				&& (missing_runtime || unsupported_relocation)), no_retry.output
 		assert !no_retry.output.contains('regenerating it with'), no_retry.output
 	}
 	// The normal implicit-TinyCC policy must still compile and run the native helper.
