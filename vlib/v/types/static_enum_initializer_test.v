@@ -2,6 +2,16 @@ module main
 
 import os
 
+fn static_enum_fixture_compiler_args() []string {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn test_static_enum_initializers_keep_values_and_storage() {
 	root := os.join_path(os.vtmp_dir(), 'static_enum_initializers_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'values'))!
@@ -11,6 +21,7 @@ fn test_static_enum_initializers_keep_values_and_storage() {
 pub enum State { waiting ready }
 pub type StateAlias = State
 ')!
+	compiler := static_enum_fixture_compiler_args()
 	for translated in [false, true] {
 		file_attribute := if translated { '@[translated]\n' } else { '' }
 		fn_attribute := if translated { '' } else { '@[unsafe]\n' }
@@ -52,7 +63,7 @@ fn main() {
 	}
 }
 ')!
-		result := os.exec([@VEXE, '-gc', 'none', 'run', root])
+		result := os.exec([...compiler, '-gc', 'none', 'run', root])
 		assert result.exit_code == 0, 'translated=${translated}: ${result.output}'
 	}
 }
@@ -62,6 +73,7 @@ fn test_static_enum_initializers_reject_runtime_selectors_and_missing_members() 
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	expressions := ['holder.phase', 'get_holder().phase', 'Phase.missing']
+	compiler := static_enum_fixture_compiler_args()
 	for translated in [false, true] {
 		file_attribute := if translated { '@[translated]\n' } else { '' }
 		fn_attribute := if translated { '' } else { '@[unsafe]\n' }
@@ -83,7 +95,7 @@ struct Holder { phase Phase }
 fn get_holder() Holder { return Holder{phase: .ready} }
 fn main() { unsafe { ${calls.join('; ')} } }
 ')!
-		result := os.exec([@VEXE, '-check', root])
+		result := os.exec([...compiler, '-check', root])
 		assert result.exit_code != 0, 'translated=${translated}: ${result.output}'
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		for i, expression in expressions {
