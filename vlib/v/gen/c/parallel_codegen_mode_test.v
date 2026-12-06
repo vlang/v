@@ -365,6 +365,11 @@ fn test_parallel_codegen_preserves_c_function_names_shadowed_by_locals() ! {
 	} $else $if linux && musl ? {
 		args << '-musl'
 	}
+	// vtest-self removes VFLAGS before executing tests. Keep the Ubuntu musl
+	// toolchain and GC mode explicit for these nested native builds.
+	if os.getenv('V_CI_UBUNTU_MUSL') != '' {
+		args << ['-cc', 'musl-gcc', '-gc', 'none', '-d', 'use_bundled_libgc']
+	}
 	args << '-o'
 	mut checked_sources := map[string]bool{}
 	for jobs in ['1', '2', '4'] {
