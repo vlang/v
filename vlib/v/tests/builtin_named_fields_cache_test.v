@@ -56,9 +56,16 @@ fn main() {
 	expected := '{"number":42,"string":"text","bool":true}\n' +
 		'{"number":42,"string":"text","bool":true,"extra":"more"}'
 	output := os.join_path(root, 'program')
+	mut compiler_args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for all three builds.
+			compiler_args << ['-d', 'glibc']
+		}
+	}
 	for mode in ['uncached', 'cold', 'warm'] {
 		os.write_file(source, if mode == 'warm' { warm_program } else { program })!
-		mut args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
+		mut args := compiler_args.clone()
 		if mode == 'uncached' { args << '-nocache' }
 		args << ['-o', output, source]
 		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
