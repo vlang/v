@@ -21052,6 +21052,21 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define V_ALIGNOF(x) __alignof__(x)')
 	g.writeln('#endif')
 	g.writeln('#endif')
+	// Weak symbols and noinline are compiler hints, never language features.
+	g.writeln('#if !defined(V_WEAK)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_WEAK __attribute__((weak))')
+	g.writeln('#else')
+	g.writeln('#define V_WEAK')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#if !defined(V_NOINLINE)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_NOINLINE __attribute__((noinline))')
+	g.writeln('#else')
+	g.writeln('#define V_NOINLINE')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	// ISO C89 predates `inline`; GNU C89 accepts it as an extension.
 	g.writeln('#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L')
 	g.writeln('#ifndef inline')
@@ -24522,8 +24537,10 @@ fn (mut g FlatGen) atomic_builtin_compat_decls() {
 	// ordering in those loops comes from the atomic ops, so a no-op is safe under tcc.
 	g.writeln('#ifdef __TINYC__')
 	g.writeln('static inline void cpu_relax(void) { }')
-	g.writeln('#else')
+	g.writeln('#elif defined(__GNUC__) || defined(__clang__)')
 	g.writeln('static inline void cpu_relax(void) { __asm__ __volatile__("" ::: "memory"); }')
+	g.writeln('#else')
+	g.writeln('static inline void cpu_relax(void) { }')
 	g.writeln('#endif')
 	if guard_windows_tcc || windows_msvc {
 		g.writeln('#endif')
@@ -24580,8 +24597,8 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 		g.writeln('static void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
 	} else {
-		g.writeln('__attribute__((weak)) void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
-		g.writeln('__attribute__((weak)) void vheap_free(void* p) { (void)p; }')
+		g.writeln('V_WEAK void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		g.writeln('V_WEAK void vheap_free(void* p) { (void)p; }')
 	}
 }
 
@@ -24606,7 +24623,7 @@ fn (mut g FlatGen) float_exponent_helpers() {
 // links on both: glibc keeps writer-preferring rwlocks, musl skips the call.
 fn (mut g FlatGen) headerless_linux_rwlockattr_setkind_np() {
 	g.writeln('#elif defined(__linux__) && !defined(__ANDROID__) && !defined(CUSTOM_DEFINE_glibc)')
-	g.writeln(g.cpp_c_linkage('int pthread_rwlockattr_setkind_np(void* attr, int kind) __attribute__((weak));'))
+	g.writeln(g.cpp_c_linkage('V_WEAK int pthread_rwlockattr_setkind_np(void* attr, int kind);'))
 	g.writeln('static inline int v3_pthread_rwlockattr_setkind_np(void* attr, int kind) { int (*setkind)(void*, int) = pthread_rwlockattr_setkind_np; return setkind != 0 ? setkind(attr, kind) : 0; }')
 	g.writeln('#define pthread_rwlockattr_setkind_np(attr, kind) v3_pthread_rwlockattr_setkind_np((attr), (kind))')
 }

@@ -60,6 +60,15 @@ CI can enforce that no downgrade happens silently or accidentally.
 
 ## Status
 
-The inventory above is complete as a list of constructs; per-file ISO fallbacks
-are being added incrementally. Until a construct has a fallback, a strict-ISO
-build that needs it fails loudly rather than silently switching dialect.
+Per-file ISO fallbacks are being added incrementally:
+
+- `__attribute__((weak))` and `__attribute__((noinline))` are now emitted as
+  `V_WEAK` / `V_NOINLINE`, which are compiler hints guarded by
+  `__GNUC__`/`__clang__` and empty elsewhere.
+- `cpu_relax`'s inline asm is guarded the same way and degrades to a no-op.
+- Statement expressions (`({ ... })`) are still emitted throughout generated
+  C. They are the current blocker for strict C89/C90 builds; V reports them by
+  name with the file path and the `-c-extensions=gnu` escape hatch.
+
+Until a construct has a fallback, a strict-ISO build that needs it fails loudly
+rather than silently switching dialect.

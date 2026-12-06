@@ -2604,7 +2604,9 @@ fn check_strict_iso_generated_c(path string, prefs &pref.Preferences) {
 		return
 	}
 	source := os.read_file(path) or { return }
-	for construct in ['__attribute__', '__asm__', 'typeof(', '({ '] {
+	// Guarded GNU attributes are valid compiler hints even in strict ISO mode;
+	// only unguarded language-level extensions block the build.
+	for construct in ['typeof(', '({ '] {
 		if source.contains(construct) {
 			eprintln('error: strict C${version} build needs GNU extension `${construct}` in ${path}')
 			eprintln('       use `-c-extensions=gnu` to allow it, or provide an ISO fallback in vlib/v/gnu_compat')

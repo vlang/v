@@ -858,7 +858,7 @@ fn test_map_equality_fallback_does_not_infer_value_type_from_size() {
 fn test_builtin_heap_tracking_fallbacks_do_not_redefine_user_hooks() {
 	mut fallback := FlatGen.new()
 	fallback.heap_tracking_fallback_decls()
-	assert fallback.sb.str().contains('__attribute__((weak)) void vheap_alloc')
+	assert fallback.sb.str().contains('V_WEAK void vheap_alloc')
 
 	mut tracked := FlatGen.new()
 	tracked.set_track_heap(true)
@@ -1039,4 +1039,7 @@ fn test_preamble_defines_version_keyed_compat_macros() {
 	assert c_code.contains('#define V_ALIGNOF(x) __alignof__(x)'), c_code
 	assert c_code.contains('__STDC_VERSION__ >= 201112L'), c_code
 	assert c_code.contains('#define inline'), c_code
+	assert c_code.contains('#define V_WEAK __attribute__((weak))'), c_code
+	assert c_code.contains('#define V_NOINLINE __attribute__((noinline))'), c_code
+	assert c_code.contains('#define V_WEAK') && c_code.contains('#define V_NOINLINE'), c_code
 }

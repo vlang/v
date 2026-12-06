@@ -2703,7 +2703,7 @@ fn (g &FlatGen) fn_decl_inlining_prefix(node_id flat.NodeId) string {
 			return if g.ccompiler == 'msvc' {
 				'__declspec(noinline) '
 			} else {
-				'__attribute__((noinline)) '
+				'V_NOINLINE '
 			}
 		}
 		inline_hint = inline_hint || attr == 'inline'

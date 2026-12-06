@@ -22,7 +22,7 @@ fn main() { assert sum_pair(12, 30) == 42 }'
 	result := os.exec([@VEXE, '-cc', 'gcc', '-o', output, path])
 	assert result.exit_code == 0, result.output
 	generated := os.read_file(output)!
-	body := generated.all_after('__attribute__((noinline)) i64 sum_pair(')
+	body := generated.all_after('V_NOINLINE i64 sum_pair(')
 		.all_before('\n}')
 	assert body.contains('first') && body.contains('second')
 	assert !body.contains('new_array')
