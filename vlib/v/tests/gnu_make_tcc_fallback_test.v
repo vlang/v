@@ -1672,9 +1672,12 @@ fn check_linux_tcc_shallow_history_legacy_git(cached bool, legacy_protocol bool)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	git_checked(fixture.remote, 'config', 'uploadpack.allowFilter', 'true')
 	// Older Git transports require permission to lazily fetch reachable blobs.
-	git_checked(fixture.remote, 'config', 'uploadpack.allowReachableSHA1InWant', 'true')
+	mut remote_config := os.open_append(os.join_path(fixture.remote, 'config')) or { panic(err) }
+	remote_config.write_string('\n[uploadpack]\n\tallowFilter = true\n\tallowReachableSHA1InWant = true\n') or {
+		panic(err)
+	}
+	remote_config.close()
 	if cached {
 		run_checked(['git', 'clone', '--quiet', '--depth=1', '--single-branch', '--branch',
 			fixture.branch, 'file://${fixture.remote}', fixture.tcc_dir])
