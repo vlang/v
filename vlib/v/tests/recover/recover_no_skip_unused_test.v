@@ -374,6 +374,18 @@ pub fn use_as_value() int {
 	}
 }
 
+// recover_diagnostic_build_flags configures the probes that assert the panic message and cleanup.
+fn recover_diagnostic_build_flags(flags []string) []string {
+	mut build_flags := flags.clone()
+	$if linux {
+		build_flags << ['-d', 'no_backtrace']
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			build_flags << ['-gc', 'none', '-glibc']
+		}
+	}
+	return build_flags
+}
+
 fn test_shadowed_recover_does_not_run_panic_defer() {
 	dir := os.join_path(os.vtmp_dir(), 'recover_shadowed_${os.getpid()}')
 	os.mkdir_all(dir)!
@@ -386,11 +398,7 @@ fn test_shadowed_recover_does_not_run_panic_defer() {
 				probes[name] = source
 			}
 		}
-		mut build_flags := flags.clone()
-		$if linux {
-			// These probes check the panic message and cleanup without symbolizing frames.
-			build_flags << ['-d', 'no_backtrace']
-		}
+		build_flags := recover_diagnostic_build_flags(flags)
 		exe := build_case(dir, shadowed_recover_case(probes), build_flags)!
 		for name, _ in probes {
 			run := os.exec([exe, name])
@@ -407,11 +415,7 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	mut build_flags := ['-no-skip-unused']
-	$if linux {
-		// These checks only need the panic message and deferred cleanup.
-		build_flags << ['-d', 'no_backtrace']
-	}
+	build_flags := recover_diagnostic_build_flags(['-no-skip-unused'])
 	// Plain files use the compiler's single-file test path. The value case
 	// also exercises `v test` with coverage, alongside the directory run.
 	sources := {
