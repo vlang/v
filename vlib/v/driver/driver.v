@@ -25,6 +25,7 @@ import v.tempname
 import v.token as compiler_token
 import v.transform
 import v.types
+
 import v.util
 import v.util.cache_refresh
 import v.util.machosign
@@ -729,7 +730,7 @@ fn c_link_object_jobs(flags []string, start int, language string) []CLinkObjectJ
 // instead of waiting for each other. It returns what it made of each object, by its index in
 // `flags`, which the link loop uses as it is (an object that changed while it was compiled is
 // not cached, and compiling it again would see other inputs); the loop waits for the others.
-fn prebuild_c_link_objects(flags []string, start int, language string, plan &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) map[int]CPrebuiltObject {
+fn prebuild_c_link_objects(flags []string, start int, language string, plan &CObjectFlagPlan, c_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) map[int]CPrebuiltObject {
 	mut prebuilt := map[int]CPrebuiltObject{}
 	jobs := c_link_object_jobs(flags, start, language)
 	if jobs.len == 0 {
@@ -742,14 +743,14 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 	worker_count := int_max(1, int_min(runtime.nr_jobs(), jobs.len))
 	mut results := []CPrebuildWorkerResult{}
 	if worker_count == 1 {
-		results << prebuild_c_link_object_worker(jobs, 0, 1, defer_plan, c99, no_std, pic_flag,
+		results << prebuild_c_link_object_worker(jobs, 0, 1, defer_plan, c_std, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, uncached_dir,
 			stats)
 	} else {
 		mut threads := []thread CPrebuildWorkerResult{cap: worker_count}
 		for worker in 0 .. worker_count {
 			threads << spawn prebuild_c_link_object_worker(jobs, worker, worker_count, defer_plan,
-				c99, no_std, pic_flag, target_args, target, c_compiler,
+				c_std, no_std, pic_flag, target_args, target, c_compiler,
 				use_platform_non_c_compiler, uncached_dir, stats)
 		}
 		results = threads.wait()
@@ -786,7 +787,7 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 
 // prebuild_c_link_object_worker builds every `step`th of `jobs` from `first` on, leaving the
 // objects that someone else builds.
-fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, known &CObjectCacheStats) CPrebuildWorkerResult {
+fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, known &CObjectCacheStats) CPrebuildWorkerResult {
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
 			compiler_versions: known.compiler_versions.clone()
@@ -799,7 +800,7 @@ fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, pla
 	}
 	for j := first; j < jobs.len; j += step {
 		job := jobs[j]
-		path := ensure_c_object_file(job.path, job.language, plan, c99, no_std, pic_flag,
+		path := ensure_c_object_file(job.path, job.language, plan, c_std, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, uncached_dir, mut
 			result.stats) or {
 			if err.msg() != c_object_cache_busy {
@@ -818,7 +819,7 @@ fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, pla
 	return result
 }
 
-fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primary_compiler_flags []string, optimization_flags []string, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) ![]string {
+fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primary_compiler_flags []string, optimization_flags []string, c_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) ![]string {
 	// Nothing to cache: without object-file or native-source flags the link
 	// plan adds no value, and preparing it costs a compiler-identity probe
 	// (subprocess) plus plan-file signatures on every build.
@@ -850,7 +851,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
 	ensure_native_object_cache_dir(cache_dir)!
-	plan_path := c_link_plan_path(cache_dir, flags, &object_flag_plan, c99, no_std, pic_flag,
+	plan_path := c_link_plan_path(cache_dir, flags, &object_flag_plan, c_std, no_std, pic_flag,
 		target_args, target, c_compiler, use_platform_non_c_compiler, mut stats)
 	// Tracing intentionally walks the object manifests so every requested
 	// object's cache decision remains visible.
@@ -930,7 +931,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 				}
 				object.path
 			} else {
-				ensure_c_object_file(clean, active_language, &compile_plan, c99, no_std,
+				ensure_c_object_file(clean, active_language, &compile_plan, c_std, no_std,
 					pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
 					uncached_dir, mut stats)!
 			}
@@ -940,7 +941,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 				// build the other objects now, several at a time.
 				prebuilt = true
 				prebuilt_objects = prebuild_c_link_objects(flags, i + 1, active_language,
-					&compile_plan, c99, no_std, pic_flag, target_args, target, c_compiler,
+					&compile_plan, c_std, no_std, pic_flag, target_args, target, c_compiler,
 					use_platform_non_c_compiler, uncached_dir, mut stats)
 			}
 			append_c_link_object(mut prepared, object_path, active_language)
@@ -948,7 +949,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 		} else if !clean.starts_with('-') && clean.ends_with('.mm') {
 			stats.requests++
 			language := c_source_language(clean, active_language)
-			object_path := ensure_c_source_object(clean, active_language, &compile_plan, c99,
+			object_path := ensure_c_source_object(clean, active_language, &compile_plan, c_std,
 				no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
 				uncached_dir, mut stats)!
 			append_c_link_object(mut prepared, object_path, active_language)
@@ -976,13 +977,13 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	return c_source_language_flags(prepared)
 }
 
-fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
+fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, c_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
 	compiler_path, compiler_version := c_object_compiler_identity(compiler, mut stats)
 	mut hash := u64(1469598103934665603)
 	for identity in ['v3-c-link-plan-key-v6', os.getwd(), flags.join('\x00'),
 		object_flags.environment_flags.join('\x00'), object_flags.primary_compiler,
 		object_flags.primary_compiler_flags.join('\x00'), object_flags.common_flags.join('\x00'),
-		c99.str(), no_std.str(), pic_flag, target_args.join('\x00'), compiler_path, compiler_version,
+		c_std, no_std.str(), pic_flag, target_args.join('\x00'), compiler_path, compiler_version,
 		target.os, target.arch, target.abi, target.endian, target.pointer_bits.str(),
 		target.object_format, use_platform_non_c_compiler.str()] {
 		hash = c_hash_bytes(hash, identity.bytes())
@@ -1914,7 +1915,7 @@ fn c_flags_need_objective_c(flags []string) bool {
 	return false
 }
 
-fn ensure_c_object_file(obj_path string, source_language string, object_flags &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) !string {
+fn ensure_c_object_file(obj_path string, source_language string, object_flags &CObjectFlagPlan, c_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) !string {
 	if os.exists(obj_path) {
 		stats.direct_objects++
 		return obj_path
@@ -1923,16 +1924,16 @@ fn ensure_c_object_file(obj_path string, source_language string, object_flags &C
 		return error('missing C object ${obj_path}, and no adjacent .c/.cc/.cpp/.m/.mm/.S source was found')
 	}
 	return compile_cached_c_source_object(obj_path, source_file, source_language, object_flags,
-		c99, no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
+		c_std, no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
 		uncached_dir, mut stats)
 }
 
-fn ensure_c_source_object(source_file string, source_language string, object_flags &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) !string {
+fn ensure_c_source_object(source_file string, source_language string, object_flags &CObjectFlagPlan, c_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) !string {
 	if !os.exists(source_file) {
 		return error('missing C source ${source_file}')
 	}
 	return compile_cached_c_source_object('${source_file}.o', source_file, source_language,
-		object_flags, c99, no_std, pic_flag, target_args, target, c_compiler,
+		object_flags, c_std, no_std, pic_flag, target_args, target, c_compiler,
 		use_platform_non_c_compiler, uncached_dir, mut stats)
 }
 
@@ -2009,7 +2010,7 @@ fn acquire_native_object_cache_lock(manifest_path string) (filelock.FileLock, bo
 	return file_lock, true
 }
 
-fn compile_cached_c_source_object(obj_path string, source_file string, source_language string, object_flags &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) !string {
+fn compile_cached_c_source_object(obj_path string, source_file string, source_language string, object_flags &CObjectFlagPlan, c_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, mut stats CObjectCacheStats) !string {
 	cache_dir := if object_flags.cache_dir != '' {
 		object_flags.cache_dir
 	} else {
@@ -2020,9 +2021,9 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	language := c_source_language(source_file, source_language)
 	is_cpp := language in ['c++', 'objective-c++']
 	std_flag := if is_cpp {
-		cxx_standard_flag(c99, no_std)
+		cxx_standard_flag(c_std == 'c99', no_std)
 	} else {
-		c_standard_flag(c99, no_std)
+		c_standard_flag(c_std, no_std)
 	}
 	mut compiler := c_source_object_compiler(language, c_compiler, use_platform_non_c_compiler, target.os)
 	mut platform_gc := false
@@ -2052,7 +2053,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	args << '-w'
 	// A C helper does not inherit a standard intended for the C++ main unit.
 	args << object_flags.flags_for_compiler(compiler).filter(is_cpp
-		|| !(it.starts_with('-std=c++') || it.starts_with('-std=gnu++')))
+		|| !(it.starts_with('-std=') || it.starts_with('--std=')))
 	if platform_gc && target.arch == 'arm64' {
 		// TinyCC's linker does not provide GCC's outlined atomic helpers.
 		args << '-mno-outline-atomics'
@@ -2563,11 +2564,32 @@ fn c_flag_is_c_source_file(flag string) bool {
 		|| flag.ends_with('.cpp') || flag.ends_with('.m') || flag.ends_with('.mm'))
 }
 
-fn c_standard_flag(c99 bool, no_std bool) string {
+fn validate_c_standard_value(option string, value string) string {
+	standard := value.trim_space().to_lower()
+	if !pref.c_std_is_valid(standard) {
+		eprintln('invalid value for `${option}`: `${value}`. Valid values: ${pref.c_standard_values().join(', ')}')
+		exit(1)
+	}
+	return standard
+}
+
+fn validate_c_extensions_value(option string, value string) string {
+	extensions := value.trim_space().to_lower()
+	if !pref.c_extensions_is_valid(extensions) {
+		eprintln('invalid value for `${option}`: `${value}`. Valid values: ${pref.c_extension_values().join(', ')}')
+		exit(1)
+	}
+	return extensions
+}
+
+// c_standard_flag spells the selected standard for the C compiler. The caller
+// passes the effective (std, extensions) spelling. Per-compiler spellings and
+// downgrades arrive in PR-G.
+fn c_standard_flag(c_std string, no_std bool) string {
 	if no_std {
 		return ''
 	}
-	return if c99 { '-std=c99' } else { '-std=gnu11' }
+	return '-std=${if c_std == '' { 'gnu11' } else { c_std }}'
 }
 
 fn cxx_standard_flag(c99 bool, no_std bool) string {
@@ -4965,7 +4987,7 @@ fn v3_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, us
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls                    libc-linked build with os on raw syscalls (C backend)\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls                    libc-linked build with os on raw syscalls (C backend)\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -9771,7 +9793,7 @@ $if !skip_fastc ? {
 		mut optimization_flags := [if prefs.is_prod { '-O2' } else { '-O0' }]
 		if wrapv_flag != '' { optimization_flags << wrapv_flag }
 		flags = prepare_c_flags_for_link(flags, environment_flags, []string{},
-			optimization_flags, true, false, '', native_target_args,
+			optimization_flags, pref.c_effective_standard(prefs.c_std, prefs.c_extensions), false, '', native_target_args,
 			prefs.target, compiler, true, build_dir, mut object_stats) or {
 			return V3FastCCompileResult{ command: compiler, output: err.msg() }
 		}
@@ -10370,7 +10392,8 @@ pub fn run(args []string) {
 	mut skip_running := false
 	mut is_debug := false
 	mut is_c_debug := false
-	mut c99 := false
+	mut c_std := ''
+	mut c_extensions := ''
 	mut c99_explicit := false
 	mut thread_stack_size := 0
 	mut thread_stack_size_set := false
@@ -10570,13 +10593,24 @@ pub fn run(args []string) {
 			building_v = true
 			i++
 		} else if args[i] in ['-c99', '--c99', macos_v3_compat_c99_flag] {
-			c99 = true
-			if args[i] != macos_v3_compat_c99_flag {
-				c99_explicit = true
-				if 'c99' !in user_defines {
-					user_defines << 'c99'
-				}
+			// -c99 is a compatibility alias for `-std c99`. Deprecation lands in PR-F.
+			c_std = 'c99'
+			c99_explicit = true
+			if args[i] != macos_v3_compat_c99_flag && 'c99' !in user_defines {
+				user_defines << 'c99'
 			}
+			i++
+		} else if args[i] == '-std' && i + 1 < args.len {
+			c_std = validate_c_standard_value('-std', args[i + 1])
+			i += 2
+		} else if args[i].starts_with('-std=') {
+			c_std = validate_c_standard_value('-std', args[i]['-std='.len..])
+			i++
+		} else if args[i] == '-c-extensions' && i + 1 < args.len {
+			c_extensions = validate_c_extensions_value('-c-extensions', args[i + 1])
+			i += 2
+		} else if args[i].starts_with('-c-extensions=') {
+			c_extensions = validate_c_extensions_value('-c-extensions', args[i]['-c-extensions='.len..])
 			i++
 		} else if args[i] in ['-no-std', '--no-std'] {
 			no_std = true
@@ -11791,7 +11825,9 @@ pub fn run(args []string) {
 	}
 	prefs.ccompiler = if tcc_dylib { 'tinyc' } else { effective_c_compiler }
 	prefs.no_parallel = current_no_parallel
-	prefs.c99 = c99
+	prefs.c_std = c_std.trim_space().to_lower()
+	prefs.c_extensions = c_extensions.trim_space().to_lower()
+	prefs.c99 = c99_explicit
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
@@ -12259,7 +12295,7 @@ pub fn run(args []string) {
 		// A build of the compiler embeds the bytes of its `$embed_file`s, so its
 		// modules are not the ones that an ordinary program parses and links.
 		'building_v=${prefs.building_v}',
-		'c99=${c99}',
+		'c_std=${c_std}',
 		'target_libc_headers=${prefs.target_libc_headers}',
 		'thread_stack_size=${prefs.thread_stack_size}',
 		'module_search_paths=${prefs.module_search_paths.join(',')}',
@@ -15239,7 +15275,7 @@ pub fn run(args []string) {
 				}
 				mut native_object_stats := CObjectCacheStats{ vroot: prefs.vroot }
 				native_link_flags = prepare_c_flags_for_link(native_link_flags,
-					environment_c_flags, []string{}, amd64_object_optimization_flags, c99, no_std,
+					environment_c_flags, []string{}, amd64_object_optimization_flags, c_std, no_std,
 					'', target_args, prefs.target, linker, false, os.vtmp_dir(),
 					mut native_object_stats) or {
 					eprintln(err.msg())
@@ -15311,7 +15347,7 @@ pub fn run(args []string) {
 			optimization_flags: v3_prod_c_object_optimization_flags(is_prod, no_prod_options, false,
 				parallel_cc, false)
 			target:             prefs.target
-			c99:                c99
+			c_std:       c_std
 			no_std:             no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
@@ -15574,7 +15610,7 @@ pub fn run(args []string) {
 		c_standard := if effective_c_compiler == 'cplusplus' {
 			cxx_standard_flag(prefs.c99, no_std)
 		} else {
-			c_standard_flag(prefs.c99, no_std)
+			c_standard_flag(pref.c_effective_standard(prefs.c_std, prefs.c_extensions), no_std)
 		}
 		// Long `$embed_file` payloads go into objects assembled from the bytes with
 		// `.incbin` when the link allows it and an assembler is at hand; cgen then
@@ -15715,9 +15751,12 @@ pub fn run(args []string) {
 			mut scoped_generated_c_flags := []string{}
 			generated_path := if cache_state.manager.enabled { cache_plan_file } else { cc_src }
 			mut g := cgen.FlatGen.new()
-			g.set_initial_c_flags(user_c_flags)
+			mut gen_initial_c_flags := user_c_flags.clone()
+			if prefs.c_std != '' || prefs.c_extensions != '' {
+				gen_initial_c_flags << '-std=${pref.c_effective_standard(prefs.c_std, prefs.c_extensions)}'
+			}
+			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
-			g.set_c99_mode(prefs.c99)
 			g.set_ccompiler(if tcc_dylib { effective_c_compiler } else { prefs.ccompiler })
 			if tcc_dylib {
 				g.set_tcc_program_unit(true)
@@ -15833,9 +15872,12 @@ pub fn run(args []string) {
 		} else if !cgen_cache_hit {
 			generated_path := if cache_state.manager.enabled { cache_plan_file } else { cc_src }
 			mut g := cgen.FlatGen.new()
-			g.set_initial_c_flags(user_c_flags)
+			mut gen_initial_c_flags := user_c_flags.clone()
+			if prefs.c_std != '' || prefs.c_extensions != '' {
+				gen_initial_c_flags << '-std=${pref.c_effective_standard(prefs.c_std, prefs.c_extensions)}'
+			}
+			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
-			g.set_c99_mode(prefs.c99)
 			g.set_ccompiler(if tcc_dylib { effective_c_compiler } else { prefs.ccompiler })
 			if tcc_dylib {
 				g.set_tcc_program_unit(true)
@@ -16102,7 +16144,7 @@ pub fn run(args []string) {
 			}
 			c_object_cache_stats.vroot = prefs.vroot
 			resolved_c_flags = prepare_c_flags_for_link(generated_c_flags, environment_c_flags,
-				primary_object_compiler_flags, object_optimization_flags, prefs.c99, no_std,
+				primary_object_compiler_flags, object_optimization_flags, prefs.c_std, no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,
 				mut c_object_cache_stats) or {
 				message := err.msg()
@@ -24911,7 +24953,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 // type_checker_config_key tells apart the configurations under which a
 // prepared collection of declarations would not be the one of the check.
 fn type_checker_config_key(prefs &pref.Preferences, cfg TypeCheckerConfig) string {
-	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}'
+	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}'
 }
 
 // incremental_completion_step is how many of the bodies an incremental check

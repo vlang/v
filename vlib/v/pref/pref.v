@@ -45,7 +45,14 @@ pub mut:
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge   bool
 	ccompiler             string = 'gcc'
-	c99                   bool
+	// c99 is kept for backwards compatibility; PR-F deprecates it.
+	c99 bool
+	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
+	// Empty keeps the historical gnu11 default.
+	c_std string
+	// c_extensions overrides the extension mode of c_std: "iso" or "gnu".
+	// Empty means the extension mode is taken from c_std itself.
+	c_extensions          string
 	force_bounds_checking bool
 	enable_globals        bool
 	vroot                 string = detect_vroot()
@@ -269,6 +276,68 @@ pub fn new_preferences() &Preferences {
 	}
 }
 
+// valid_c_standards is the complete set of accepted -std values. ISO spellings
+// select strict C; GNU spellings select the same standard with GNU extensions.
+pub fn c_standard_values() []string {
+	return ['c89', 'c90', 'c99', 'c11', 'c17', 'c23', 'gnu89', 'gnu99', 'gnu11', 'gnu17', 'gnu23']
+}
+
+// c_extension_values is the complete set of accepted -c-extensions values.
+pub fn c_extension_values() []string {
+	return ['iso', 'gnu']
+}
+
+// c_std_is_valid reports whether a -std value is accepted.
+pub fn c_std_is_valid(c_std string) bool {
+	return c_std.to_lower() in c_standard_values()
+}
+
+// c_extensions_is_valid reports whether a -c-extensions value is accepted.
+pub fn c_extensions_is_valid(c_extensions string) bool {
+	return c_extensions.to_lower() in c_extension_values()
+}
+
+// c_std_is_strict reports whether extensions are disabled for the selection.
+// An empty selection keeps the historical gnu11 default.
+pub fn c_std_is_strict(c_std string, c_extensions string) bool {
+	if c_extensions == 'iso' {
+		return true
+	}
+	if c_extensions == 'gnu' {
+		return false
+	}
+	return c_std != '' && !c_std.to_lower().starts_with('gnu')
+}
+
+// c_std_version returns the numeric year of a C standard. Both "c89" and
+// "gnu89" report 89. An empty or unknown selection reports 0.
+pub fn c_std_version(c_std string) int {
+	mut text := c_std.trim_space().to_lower()
+	if text.starts_with('gnu') {
+		text = text[3..]
+	} else if text.starts_with('c') {
+		text = text[1..]
+	}
+	return if text.is_int() { text.int() } else { 0 }
+}
+
+// c_effective_standard combines the selected standard and extension mode into
+// the spelling passed to the C compiler. An empty selection keeps gnu11.
+pub fn c_effective_standard(c_std string, c_extensions string) string {
+	if c_std == '' {
+		return 'gnu11'
+	}
+	version := c_std_version(c_std)
+	mut gnu := c_std.to_lower().starts_with('gnu')
+	if c_extensions == 'gnu' {
+		gnu = true
+	} else if c_extensions == 'iso' {
+		gnu = false
+	}
+	prefix := if gnu { 'gnu' } else { 'c' }
+	return '${prefix}${version}'
+}
+
 // option_may_consume_value reports whether an option can consume the following argument.
 pub fn option_may_consume_value(option string) bool {
 	return option in ['-wasm-stack-top', '-arch', '-assert', '-e', '-subsystem', '-icon', '--icon',
@@ -276,7 +345,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
+		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std', '-c-extensions',
 		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
 		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
 		'-cmain', '-line-info', '-memory-limit', '--memory-limit']

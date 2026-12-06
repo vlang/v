@@ -367,12 +367,45 @@ fn test_v3_msvc_alias_selects_cl_on_windows() {
 }
 
 fn test_v3_no_std_omits_default_c_and_cpp_standards() {
-	assert c_standard_flag(false, false) == '-std=gnu11'
-	assert c_standard_flag(true, false) == '-std=c99'
-	assert c_standard_flag(false, true) == ''
+	assert c_standard_flag('', false) == '-std=gnu11'
+	assert c_standard_flag('', true) == ''
+	assert c_standard_flag('c99', false) == '-std=c99'
+	assert c_standard_flag('c11', false) == '-std=c11'
+	assert c_standard_flag('c23', false) == '-std=c23'
 	assert cxx_standard_flag(false, false) == '-std=gnu++17'
 	assert cxx_standard_flag(true, false) == '-std=c++17'
 	assert cxx_standard_flag(false, true) == ''
+}
+
+fn test_v3_c_standard_values_are_validated() {
+	for value in pref.c_standard_values() {
+		assert pref.c_std_is_valid(value)
+		assert validate_c_standard_value('-std', value) == value
+	}
+	assert !pref.c_std_is_valid('c17x')
+	assert !pref.c_std_is_valid('gnu++11')
+	assert !pref.c_std_is_valid('')
+}
+
+fn test_v3_c_extension_values_are_validated() {
+	for value in pref.c_extension_values() {
+		assert pref.c_extensions_is_valid(value)
+		assert validate_c_extensions_value('-c-extensions', value) == value
+	}
+	assert !pref.c_extensions_is_valid('gnustrict')
+	assert !pref.c_extensions_is_valid('')
+}
+
+fn test_v3_effective_standard_combines_std_and_extensions() {
+	assert pref.c_effective_standard('', '') == 'gnu11'
+	assert pref.c_effective_standard('c89', '') == 'c89'
+	assert pref.c_effective_standard('c89', 'gnu') == 'gnu89'
+	assert pref.c_effective_standard('gnu11', 'iso') == 'c11'
+	assert pref.c_effective_standard('gnu23', 'gnu') == 'gnu23'
+	assert pref.c_std_is_strict('c11', '') == true
+	assert pref.c_std_is_strict('gnu11', '') == false
+	assert pref.c_std_is_strict('gnu11', 'iso') == true
+	assert pref.c_std_is_strict('c11', 'gnu') == false
 }
 
 fn test_v3_no_std_command_keeps_the_user_standard_only() {

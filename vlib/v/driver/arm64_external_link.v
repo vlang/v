@@ -575,7 +575,7 @@ struct Arm64LinkInputs {
 	environment_cflags []string
 	optimization_flags []string
 	target             pref.Target
-	c99                bool
+	c_std              string
 	no_std             bool
 }
 
@@ -599,7 +599,7 @@ fn arm64_prepare_link_inputs(side Arm64CSide, inputs Arm64LinkInputs) Arm64Prepa
 	// sources with the program's compile flags.
 	mut stats := CObjectCacheStats{}
 	link_flags = prepare_c_flags_for_link(link_flags, inputs.environment_cflags, []string{},
-		inputs.optimization_flags, inputs.c99, inputs.no_std, '', side.target_args, inputs.target,
+		inputs.optimization_flags, inputs.c_std, inputs.no_std, '', side.target_args, inputs.target,
 		side.compiler, false, os.vtmp_dir(), mut stats) or {
 		return Arm64PreparedLink{
 			error: err.msg()
