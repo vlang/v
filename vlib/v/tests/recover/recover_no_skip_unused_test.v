@@ -1,5 +1,6 @@
 import arrays
 import os
+import v.cmdexec
 
 const vexe = os.getenv_opt('VEXE') or { @VEXE }
 
@@ -443,13 +444,21 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
 		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
-	directory := os.exec([...recover_compiler_args(), '-no-skip-unused', '-coverage',
+	directory := run_recover_test([...recover_compiler_args(), '-no-skip-unused', '-coverage',
 		test_coverage_dir, 'test', test_dir])
 	assert directory.exit_code == 1, directory.output
 	assert directory.output.contains('V panic: plain boom'), directory.output
 	assert directory.output.contains('V panic: guarded boom'), directory.output
 	assert directory.output.contains('guarded cleanup'), directory.output
 	assert !directory.output.contains('plain cleanup'), directory.output
+}
+
+fn run_recover_test(args []string) os.Result {
+	// The generated fixtures have their own file and function names.
+	return cmdexec.run_in_merged_with_env(args[0], args[1..], '', {
+		'VTEST_ONLY':    ''
+		'VTEST_ONLY_FN': ''
+	})
 }
 
 // check_test_file runs a test file that panics, and returns what did not match.
@@ -459,7 +468,7 @@ fn check_test_file(test_file string, coverage_dir string, cleanup bool) string {
 		args << ['-coverage', coverage_dir, 'test']
 	}
 	args << test_file
-	run := os.exec(args)
+	run := run_recover_test(args)
 	if run.exit_code != 1 || !run.output.contains('V panic: boom')
 		|| run.output.contains('cleanup') != cleanup {
 		return '${args}: exit ${run.exit_code}: ${run.output}'
