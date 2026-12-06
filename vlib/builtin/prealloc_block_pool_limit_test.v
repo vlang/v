@@ -10,7 +10,7 @@ fn test_prealloc_block_pool_limit_bounds_and_releases_kept_blocks() {
 			scope := unsafe { prealloc_scope_begin() }
 			mut total := 0
 			for _ in 0 .. 8 {
-				chunk := []u8{len: 2 * 1024 * 1024, init: 1}
+				chunk := []u8{len: 2 * 1024 * 1024}
 				total += chunk.len
 			}
 			unsafe { prealloc_scope_leave(scope) }
@@ -23,7 +23,7 @@ fn test_prealloc_block_pool_limit_bounds_and_releases_kept_blocks() {
 			assert prealloc_block_pool_idle_bytes() <= i64(4) * 1024 * 1024
 			// And a block that does not fit under it is not kept.
 			scope2 := unsafe { prealloc_scope_begin() }
-			big := []u8{len: 8 * 1024 * 1024, init: 2}
+			big := []u8{len: 8 * 1024 * 1024}
 			assert big.len == 8 * 1024 * 1024
 			unsafe { prealloc_scope_leave(scope2) }
 			unsafe { prealloc_scope_free_after(scope2) }
