@@ -1551,7 +1551,7 @@ fn test_linux_tcc_retries_an_initially_missing_native_branch() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	git_checked(fixture.source, 'push', '--quiet', fixture.remote, ':refs/heads/thirdparty-linux-amd64')
+	git_checked(fixture.remote, 'update-ref', '-d', 'refs/heads/${fixture.branch}', fixture.incompatible_sha)
 
 	fresh_result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert fresh_result.exit_code == 0, fresh_result.output
