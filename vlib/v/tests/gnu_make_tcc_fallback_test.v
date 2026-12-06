@@ -117,7 +117,6 @@ fn prepare_tcc_source_workspace(root string) {
 
 fn prepare_tcc_source_fixture(tcc_dir string, tinycc_source string) string {
 	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
-	source_workflow := os.join_path(tinycc_source, '.github', 'workflows', 'preserve.yml')
 	os.mkdir_all(os.join_path(tcc_dir, 'lib')) or { panic(err) }
 	os.mkdir_all(os.dir(bundle_workflow)) or { panic(err) }
 
@@ -149,8 +148,17 @@ fn prepare_tcc_source_fixture(tcc_dir string, tinycc_source string) string {
 	commit_fixture(tcc_dir, 'initial-bundle')
 
 	init_source_repo(tinycc_source)
+	install_tree := os.join_path(tinycc_source, 'install-tree')
+	source_workflow := os.join_path(install_tree, '.github', 'workflows', 'preserve.yml')
+	include_dir := os.join_path(install_tree, 'lib', 'tcc', 'include')
 	os.mkdir_all(os.dir(source_workflow)) or { panic(err) }
+	os.mkdir_all(include_dir) or { panic(err) }
 	os.write_file(source_workflow, source_workflow_contents) or { panic(err) }
+	os.write_file(os.join_path(install_tree, '.gitignore'), 'source ignore rules\n') or { panic(err) }
+	os.write_file(os.join_path(install_tree, '.gitattributes'), 'source attributes\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(include_dir, 'stddef.h'), '/* source test */\n') or { panic(err) }
 	write_executable(os.join_path(tinycc_source, 'configure'), '#!/bin/sh
 set -eu
 prefix=
@@ -166,7 +174,7 @@ test -n "\$sysinclude_paths"
 printf "%s\\n" "\$prefix" > .test-prefix
 printf "%s\\n" "\$sysinclude_paths" > .test-sysincludepaths
 ')
-	write_executable(os.join_path(tinycc_source, 'fake-tcc'), '#!/bin/sh
+	write_executable(os.join_path(install_tree, 'tcc'), '#!/bin/sh
 if [ "\${1:-}" = "--version" ]; then
 	echo source-test-tcc
 fi
@@ -175,13 +183,7 @@ exit 0
 	os.write_file(os.join_path(tinycc_source, 'Makefile'), 'all:
 	@:
 install:
-	@IFS= read -r prefix < .test-prefix && \\
-		mkdir -p "\$\$prefix/lib/tcc/include" "\$\$prefix/.github/workflows" && \\
-		cp fake-tcc "\$\$prefix/tcc" && \\
-		cp .github/workflows/preserve.yml "\$\$prefix/.github/workflows/preserve.yml" && \\
-		printf "source ignore rules\\n" > "\$\$prefix/.gitignore" && \\
-		printf "source attributes\\n" > "\$\$prefix/.gitattributes" && \\
-		printf "/* source test */\\n" > "\$\$prefix/lib/tcc/include/stddef.h"
+	@IFS= read -r prefix < .test-prefix && mkdir -p "\$\$prefix" && cp -R install-tree/. "\$\$prefix"
 ') or {
 		panic(err)
 	}
