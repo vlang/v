@@ -1,11 +1,13 @@
 module main
+
 #include "@DIR/deny.h"
+
 fn C.set_refuse_zero_storage(int)
 
 struct Probe {
 mut:
 	message string
-	ptr voidptr
+	ptr     voidptr
 }
 
 fn checked_zero(no_scan bool, mut result Probe) {
