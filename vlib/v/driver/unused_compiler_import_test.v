@@ -13,11 +13,20 @@ fn test_unused_compiler_entry_and_worker_helpers_leave_generated_c() ! {
 	environment := {
 		'VFLAGS': ''
 	}
+	mut args := ['-no-retry-compilation', '-nocache', '-keepc']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
 	os.write_file(source, 'import v.driver\nfn main() { println(driver.project_backend_flag) }\n')!
 	tmp := os.vtmp_dir()
 	existing := os.ls(tmp)!.filter(it.starts_with('${program}.') && it.ends_with('.tmp.c'))
-	built := cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-nocache', '-keepc',
-		'-o', binary, source], @VEXEROOT, environment)
+	built := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', binary, source], @VEXEROOT,
+		environment)
 	kept := os.ls(tmp)!.filter(it.starts_with('${program}.') && it.ends_with('.tmp.c')
 		&& it !in existing)
 	defer {

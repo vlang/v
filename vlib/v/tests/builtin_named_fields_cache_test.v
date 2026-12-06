@@ -62,6 +62,11 @@ fn main() {
 			// The Ubuntu shard uses glibc for all three builds.
 			compiler_args << ['-d', 'glibc']
 		}
+		$if glibc ? {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				compiler_args << ['-d', 'glibc']
+			}
+		}
 	}
 	for mode in ['uncached', 'cold', 'warm'] {
 		os.write_file(source, if mode == 'warm' { warm_program } else { program })!

@@ -20,14 +20,23 @@ fn test_cached_dependencies_keep_source_module_functions() ! {
 		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
 		'V3_DISABLE_UNCHANGED_BUILD_CACHE':    '1'
 	}
+	mut args := ['-no-retry-compilation', '-cc', 'cc', '-show-timings', '-skip-running', '-run-only',
+		'test_waitgroup_reuse']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
 	mut time_header := ''
 	for phase in ['cold', 'warm'] {
 		program := os.join_path(root, phase)
 		// sync stays in the program unit while the cached time object calls its
 		// mutex helpers. Those calls are absent from time's declaration header.
-		compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-cc', 'cc',
-			'-show-timings', '-skip-running', '-run-only', 'test_waitgroup_reuse', '-o', program,
-			source], vroot, environment)
+		compiled := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', program, source], vroot,
+			environment)
 		assert compiled.exit_code == 0, '${phase}: ${compiled.output}'
 		if phase == 'cold' {
 			headers := os.walk_ext(cache, '.vh').filter(os.file_name(it).starts_with('time_'))
