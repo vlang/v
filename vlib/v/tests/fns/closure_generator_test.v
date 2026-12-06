@@ -197,8 +197,8 @@ fn test_closure_return_${styp}_${i}() ! {
 	mut args := ['-showcc']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Keep the inferred define order to share the module cache.
-			args << '-glibc'
+			// Match the Ubuntu shard's GC mode and libc.
+			args << ['-gc', 'none', '-glibc']
 		}
 	}
 	args << full_path_to_target
