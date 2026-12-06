@@ -178,8 +178,15 @@ fn compile_generic_panic_fixture(root string, environment map[string]string, com
 	source_path := os.join_path(root, '${name}.v')
 	exe_path := os.join_path(root, '${name}${exe_suffix()}')
 	os.write_file(source_path, source) or { panic(err) }
-	compilation := cmdexec.run_in_merged_with_env(vexe, [...compiler_flags, '-o', exe_path,
-		source_path], '', environment)
+	mut args := compiler_flags.clone()
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// These fixtures check the panic site reported before the backtrace.
+			args << ['-d', 'no_backtrace']
+		}
+	}
+	args << ['-o', exe_path, source_path]
+	compilation := cmdexec.run_in_merged_with_env(vexe, args, '', environment)
 	assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
 	return exe_path
 }
