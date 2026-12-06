@@ -153,14 +153,15 @@ fn test_parse_nesting_limit_and_atomic_fallbacks() {
 }
 
 fn test_parse_normalized_content_budget_preflights_expansion() {
-	large_nested := nested_markup(256, 'x'.repeat(512 * 1024))
+	nested_payload := strings.repeat(`x`, 512 * 1024)
+	large_nested := nested_markup(256, nested_payload)
 	assert large_nested.len < 1024 * 1024
 	if _ := parse_checked(large_nested) {
 		assert false, 'nested content expansion must be rejected'
 	} else {
 		assert err.msg().contains('normalized content')
 	}
-	large_text_nested := nested_element_markup('text', 256, 'x'.repeat(512 * 1024))
+	large_text_nested := nested_element_markup('text', 256, nested_payload)
 	if _ := parse_checked(large_text_nested) {
 		assert false, 'nested text elements must be included in the content budget'
 	} else {
@@ -170,7 +171,7 @@ fn test_parse_normalized_content_budget_preflights_expansion() {
 	assert legacy.parse_error() != none
 	assert legacy.get_tags().len == 0
 
-	flat_payload := 'x'.repeat(1024 * 1024)
+	flat_payload := strings.repeat(`x`, 1024 * 1024)
 	flat := parse_checked('<div>${flat_payload}</div>') or { panic(err) }
 	assert flat.parse_error() == none
 	assert flat.get_root().content.len == flat_payload.len
