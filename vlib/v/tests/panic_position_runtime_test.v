@@ -96,9 +96,7 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 		// The module cache needs a C compiler other than the bundled TinyCC.
 		return
 	}
-	if os.exec(['cc', '--version']).exit_code != 0 {
-		return
-	}
+	os.find_abs_path_of_executable('cc') or { return }
 	mut compiler_flags := ['-cc', 'cc']
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
