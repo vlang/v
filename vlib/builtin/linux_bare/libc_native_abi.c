@@ -264,6 +264,8 @@ extern __typeof__(truncate64) truncate64 __attribute__((alias("truncate")));
 int tcgetattr(int fd, struct termios *settings) { return v_native_tcgetattr(fd, (uintptr_t)settings); }
 int tcsetattr(int fd, int action, const struct termios *settings) { return v_native_tcsetattr(fd, action, (uintptr_t)settings); }
 unsigned long getauxval(unsigned long type) { return v_native_getauxval(type); }
+/* GCC's AArch64 runtime probes kernel capabilities through this ABI name. */
+extern __typeof__(getauxval) __getauxval __attribute__((alias("getauxval")));
 char *secure_getenv(const char *name) { return (char *)v_native_secure_getenv((uintptr_t)name); }
 void sync(void) { v_native_sync(); }
 int get_nprocs(void) { return v_native_processors(0); }

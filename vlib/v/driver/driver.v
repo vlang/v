@@ -17635,8 +17635,12 @@ pub fn run(args []string) {
 			mut object_optimization_flags := v3_shared_object_compile_flags(v3_prod_c_object_optimization_flags(is_prod,
 				no_prod_options, is_shared, parallel_cc, effective_tcc, c_opt_level), prefs.normalized_target_os(),
 				is_shared, is_liveshared)
-			if 'freestanding' in prefs.user_defines {
+			is_freestanding := 'freestanding' in prefs.user_defines
+			if is_freestanding || v3_needs_vlibc_shim(prefs.user_defines) {
+				// A standalone shim also links the program's native objects without libc.
 				object_optimization_flags << v3_freestanding_c_compile_flags(prefs.normalized_target_os(), target.arch, effective_tcc)
+			}
+			if is_freestanding {
 				// Native helpers share the generated unit's runtime capabilities.
 				// These flags participate in the existing object/cache manifest key.
 				object_optimization_flags << '-DCUSTOM_DEFINE_freestanding'
