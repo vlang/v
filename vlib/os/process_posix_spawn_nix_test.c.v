@@ -62,20 +62,54 @@ fn posix_spawn_fifo(name string) string {
 // posix_spawn runs the open of stdin as a file action, and on Linux its caller waits until
 // the actions are done. The open of a FIFO waits for a writer: with posix_spawn the call
 // would not return before one came, and the writer may be the caller itself, after run().
-fn test_posix_spawn_leaves_a_stdin_that_is_not_a_regular_file_to_fork() {
+fn test_posix_spawn_leaves_a_stdin_whose_open_can_wait_to_fork() {
 	$if !linux {
 		return
 	}
-	cat := find_abs_path_of_executable('cat')!
+	// The child reads nothing: one that is started here by mistake ends at once, instead of
+	// copying /dev/zero to the output of this test for ever.
+	program := find_abs_path_of_executable('true')!
 	fifo := posix_spawn_fifo('selector')
 	defer {
 		rm(fifo) or {}
 	}
-	for path in [fifo, '/dev/null', join_path(vtmp_dir(), 'posix_spawn_no_such_stdin_5f3a')] {
-		mut p := new_process(cat)
+	// /dev/zero is a memory device like the null device, and not the null device
+	for path in [fifo, '/dev/zero', join_path(vtmp_dir(), 'posix_spawn_no_such_stdin_5f3a')] {
+		mut p := new_process(program)
 		p.set_stdin_path(path)
-		assert p.unix_try_posix_spawn(p.unix_prepare_spawn(), [6]i32{}) == -1, path
+		pid := p.unix_try_posix_spawn(p.unix_prepare_spawn(), [6]i32{})
+		if pid > 0 {
+			mut status := 0
+			C.waitpid(pid, &status, 0)
+		}
+		assert pid == -1, path
 	}
+}
+
+// The null device is what a child that is to read nothing is given, and its open cannot
+// wait. The compiler gives it to every C compiler it runs: left to fork, each of those runs
+// copied the page tables of the compiler.
+fn test_posix_spawn_runs_a_child_whose_stdin_is_the_null_device() {
+	$if !linux {
+		return
+	}
+	mut p := new_process(find_abs_path_of_executable('sh')!)
+	p.set_args(['-c', 'cat; echo end of input'])
+	p.set_redirect_stdio_merged()
+	p.set_stdin_path('/dev/null')
+	plan := p.unix_prepare_spawn()
+	mut pipeset := posix_spawn_pipes()
+	pid := p.unix_try_posix_spawn(plan, pipeset)
+	assert pid > 0
+	fd_close(pipeset[3])
+	text := fd_slurp(pipeset[2]).join('\n')
+	mut status := 0
+	C.waitpid(pid, &status, 0)
+	fd_close(pipeset[2])
+	fd_close(pipeset[0])
+	fd_close(pipeset[1])
+	// cat read nothing and ended, so the stdin of the child was at its end from the start
+	assert text.trim_space() == 'end of input', text
 }
 
 fn test_run_returns_before_a_fifo_stdin_has_a_writer() {
