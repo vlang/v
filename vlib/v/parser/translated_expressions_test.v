@@ -12,7 +12,11 @@ fn translated_sizeof_compiler(compares_c_output bool) []string {
 	} $else {
 		false
 	}
-	if no_gc_job {
+	// vtest-self removes VFLAGS before running tests. Keep the nested Ubuntu musl
+	// compiler and GC settings consistent with the outer test invocation.
+	if os.getenv('V_CI_UBUNTU_MUSL') != '' {
+		args << ['-cc', 'musl-gcc', '-gc', 'none', '-d', 'use_bundled_libgc']
+	} else if no_gc_job {
 		args << ['-gc', 'none']
 		if compares_c_output {
 			args << ['-cc', @CCOMPILER]
