@@ -11,10 +11,16 @@ struct MissingTestFunctionInput {
 fn signature_fixture_build_flags() []string {
 	mut flags := ['-nocache', '-no-retry-compilation', '-nocolor']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			flags << ['-gc', 'none']
-			$if glibc ? {
+		}
+		$if glibc ? {
+			if job == 'sanitize-memory-clang' {
 				flags << ['-d', 'glibc']
+			} else if job == 'sanitize-address-clang-without-gc' {
+				// Reuse the test wrapper's libc selection for its child compilers.
+				flags << '-glibc'
 			}
 		}
 	}
