@@ -23,6 +23,12 @@ fn load_font() ttf.TTF_File {
 	return tf
 }
 
+// free_test_font is registered before bitmap defers, so all bitmap borrows end first.
+// The fixed fixture owns its metadata; the embedded backing bytes are not freed here.
+fn free_test_font(tf &ttf.TTF_File) {
+	unsafe { tf.release_fixed_renderer_font_for_test() }
+}
+
 // new_bmp allocates a buffer owned by the calling test; the font is borrowed.
 fn new_bmp(tf &ttf.TTF_File, w int, h int) ttf.BitMap {
 	font_size := 20
@@ -139,6 +145,9 @@ fn test_bit_map_defaults() {
 
 fn test_new_bitmap_starts_with_zero_coverage() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -150,6 +159,9 @@ fn test_new_bitmap_starts_with_zero_coverage() {
 
 fn test_clear_zeroes_the_whole_buffer() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -164,6 +176,9 @@ fn test_clear_zeroes_the_whole_buffer() {
 
 fn test_plot_writes_only_the_alpha_byte() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -177,6 +192,9 @@ fn test_plot_writes_only_the_alpha_byte() {
 
 fn test_plot_rejects_coordinates_outside_the_buffer() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -195,6 +213,9 @@ fn test_plot_rejects_coordinates_outside_the_buffer() {
 
 fn test_trf_txt_and_trf_ch_are_the_identity_by_default() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -213,6 +234,9 @@ fn test_trf_txt_and_trf_ch_are_the_identity_by_default() {
 
 fn test_set_pos_translates_the_text_transform() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -231,6 +255,9 @@ fn test_set_pos_translates_the_text_transform() {
 
 fn test_set_rotation_writes_the_rotation_block() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -255,6 +282,9 @@ fn test_set_rotation_writes_the_rotation_block() {
 
 fn test_init_filler_grows_to_the_bitmap_height() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -276,6 +306,9 @@ fn test_init_filler_grows_to_the_bitmap_height() {
 
 fn test_fline_records_a_horizontal_span() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -291,6 +324,9 @@ fn test_fline_records_a_horizontal_span() {
 
 fn test_fline_ignores_a_span_beyond_the_right_edge() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -304,6 +340,9 @@ fn test_fline_ignores_a_span_beyond_the_right_edge() {
 
 fn test_fline_keeps_a_span_that_starts_off_screen() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -318,6 +357,9 @@ fn test_fline_keeps_a_span_that_starts_off_screen() {
 
 fn test_exec_filler_fills_from_start_plus_one_to_end() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -341,6 +383,9 @@ fn test_exec_filler_fills_from_start_plus_one_to_end() {
 
 fn test_exec_filler_sorts_the_span_before_filling() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -360,6 +405,9 @@ fn test_exec_filler_sorts_the_span_before_filling() {
 
 fn test_exec_filler_skips_a_row_with_an_odd_number_of_edges() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -373,6 +421,9 @@ fn test_exec_filler_skips_a_row_with_an_odd_number_of_edges() {
 
 fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -392,6 +443,9 @@ fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
 
 fn test_line_outline_writes_the_colour_byte_verbatim() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -411,6 +465,9 @@ fn test_line_outline_writes_the_colour_byte_verbatim() {
 
 fn test_line_outline_is_symmetric_in_its_endpoints() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut fwd := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&fwd)
@@ -434,6 +491,9 @@ fn test_line_outline_is_symmetric_in_its_endpoints() {
 
 fn test_line_filled_antialiases_the_same_segment() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -450,6 +510,9 @@ fn test_line_filled_antialiases_the_same_segment() {
 
 fn test_line_raw_only_records_the_filler_span() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -467,6 +530,9 @@ fn test_line_raw_only_records_the_filler_span() {
 
 fn test_box_draws_four_edges() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -485,6 +551,9 @@ fn test_box_draws_four_edges() {
 
 fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -501,6 +570,9 @@ fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
 
 fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -536,6 +608,9 @@ fn test_color_multiply_scales_every_channel_and_clamps() {
 
 fn test_format_texture_expands_coverage_into_rgba() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -558,6 +633,9 @@ fn test_format_texture_expands_coverage_into_rgba() {
 
 fn test_get_raw_bytes_takes_one_byte_per_pixel() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -573,6 +651,9 @@ fn test_get_raw_bytes_takes_one_byte_per_pixel() {
 @[manualfree]
 fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -622,6 +703,9 @@ fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 
 fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
 	defer {
 		free_test_bitmap(&bmp)
@@ -642,6 +726,9 @@ fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
 
 fn test_get_bbox_of_an_empty_string_is_only_the_line_height() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
 	defer {
 		free_test_bitmap(&bmp)
@@ -654,6 +741,9 @@ fn test_get_bbox_of_an_empty_string_is_only_the_line_height() {
 
 fn test_get_bbox_advances_by_the_glyph_width() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
 	defer {
 		free_test_bitmap(&bmp)
@@ -669,6 +759,9 @@ fn test_get_bbox_advances_by_the_glyph_width() {
 
 fn test_get_bbox_charges_a_space_for_a_missing_glyph() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
 	defer {
 		free_test_bitmap(&bmp)
@@ -684,6 +777,9 @@ fn test_get_bbox_charges_a_space_for_a_missing_glyph() {
 
 fn test_get_chars_bbox_returns_width_and_height_per_character() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
 	defer {
 		free_test_bitmap(&bmp)
@@ -695,6 +791,9 @@ fn test_get_chars_bbox_returns_width_and_height_per_character() {
 
 fn test_draw_text_returns_the_same_box_as_get_bbox() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
 	defer {
 		free_test_bitmap(&bmp)
@@ -709,6 +808,9 @@ fn test_draw_text_returns_the_same_box_as_get_bbox() {
 
 fn test_draw_text_of_an_empty_string_draws_nothing() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
 	defer {
 		free_test_bitmap(&bmp)
@@ -722,6 +824,9 @@ fn test_draw_text_of_an_empty_string_draws_nothing() {
 
 fn test_draw_glyph_returns_the_glyph_box() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)
@@ -736,6 +841,9 @@ fn test_draw_glyph_returns_the_glyph_box() {
 
 fn test_draw_glyph_returns_zero_for_an_invalid_glyph() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)
@@ -755,6 +863,9 @@ fn test_draw_glyph_returns_zero_for_an_invalid_glyph() {
 
 fn test_get_justify_space_cw_spreads_the_shortfall() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
 	defer {
 		free_test_bitmap(&bmp)
@@ -769,6 +880,9 @@ fn test_get_justify_space_cw_spreads_the_shortfall() {
 
 fn test_draw_text_block_restores_the_space_width() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)
@@ -787,6 +901,9 @@ fn test_draw_text_block_restores_the_space_width() {
 
 fn test_draw_text_block_left_is_drawn_from_the_left_edge() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)
@@ -808,6 +925,9 @@ fn test_draw_text_block_left_is_drawn_from_the_left_edge() {
 
 fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut left := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&left)
@@ -865,6 +985,9 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 
 fn test_draw_text_block_justify_aligns_from_the_left() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)
@@ -887,6 +1010,9 @@ fn test_draw_text_block_justify_aligns_from_the_left() {
 
 fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut plain := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&plain)
@@ -925,6 +1051,9 @@ fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 
 fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	line := 'AA AA AA AA AA AA AA AA AA AA AA AA AA AA'
 	mut cutting := new_bmp(&tf, 200, 60)
 	defer {
@@ -959,6 +1088,9 @@ fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 
 fn test_draw_text_block_splits_on_newlines() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)
@@ -977,6 +1109,9 @@ fn test_draw_text_block_splits_on_newlines() {
 
 fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)
@@ -993,6 +1128,9 @@ fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 
 fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
 	defer {
 		free_test_bitmap(&bmp)

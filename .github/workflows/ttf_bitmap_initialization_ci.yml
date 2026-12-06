@@ -336,3 +336,42 @@ jobs:
           git diff --exit-code -- "$source"
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
           ./v -cc gcc -silent "$fixture"
+
+      - name: Require exclusive renderer font leak then run external owner regression
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          support=vlib/x/ttf/renderer_test_support.v
+          fixture=vlib/x/ttf/ttf_renderer_font_ownership_test.v
+          renderer=vlib/x/ttf/ttf_bitmap_render_test.v
+          ./v fmt -verify "$support" "$fixture" "$renderer"
+          test "$(git hash-object "$support")" = 265a1507ebad305fdc3a779cd2fc83f0b841cbfa
+          test "$(git hash-object "$fixture")" = 15f6d7d5b687eadb60584b03cc7968a86bfbfbfe
+          test "$(git hash-object "$renderer")" = 2f9900f42f281f99acabcdb9d7996eb7e3ca5735
+          trap 'git show HEAD:"$fixture" > "$fixture"' EXIT
+          python3 - "$fixture" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+          cleanup = '\tdefer {\n\t\tunsafe { tf.release_fixed_renderer_font_for_test() }\n\t}\n'
+          assert source.count(cleanup) == 1
+          path.write_text(source.replace(cleanup, ''))
+          PY
+          test "$(git hash-object "$fixture")" = 4ca8ff77ff48851ab6016a6db38bd61712b90e92
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-renderer-owner.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-renderer-owner.log
+          test "$rc" -ne 0
+          grep -q '1 passed, 1 total' baseline-renderer-owner.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-renderer-owner.log
+          grep -q 'TTF_File__read_cmap' baseline-renderer-owner.log
+          git show HEAD:"$fixture" > "$fixture"
+          test "$(git hash-object "$fixture")" = 15f6d7d5b687eadb60584b03cc7968a86bfbfbfe
+          git diff --exit-code -- "$fixture"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+          ./v -cc gcc -silent "$fixture"
+          ./v -cc gcc -autofree -silent "$renderer"
