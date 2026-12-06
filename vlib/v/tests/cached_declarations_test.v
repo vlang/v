@@ -146,7 +146,13 @@ fn default_cache_builds_with_tcc() bool {
 fn cache_modes(try_default bool) [][]string {
 	mut modes := [][]string{}
 	if _ := os.find_abs_path_of_executable('cc') {
-		modes << ['-cc', 'cc']
+		mut flags := ['-cc', 'cc']
+		$if linux && glibc ? {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				flags << ['-gc', 'none', '-glibc']
+			}
+		}
+		modes << flags
 	}
 	if try_default || default_cache_builds_with_tcc() {
 		modes << []string{}
