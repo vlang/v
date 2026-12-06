@@ -91,9 +91,11 @@ fn main() {
 		variations << ['-cflags', '-D_Bool=char']
 	}
 	mut compiler := [@VEXE]
-	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			// The Ubuntu shard already selected glibc.
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
 			compiler << ['-d', 'glibc']
 		}
 	}
