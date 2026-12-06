@@ -59,9 +59,12 @@ fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 }
 
 fn test_frame_utf8_word_boundaries_with_no_trailing_allocation() {
-	for alignment in 0 .. 16 {
-		for length in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512,
-			513, 1023, 1024, 1025, 16383, 16384, 16385] {
+	alignment_count := 16
+	lengths := [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512, 513,
+		1023, 1024, 1025, 16383, 16384, 16385]
+	zeros := []u8{len: alignment_count - 1 + lengths.last()}
+	for alignment in 0 .. alignment_count {
+		for length in lengths {
 			// No readable suffix after the slice: ASan catches reads beyond its end.
 			mut storage := []u8{len: alignment + length, cap: alignment + length}
 			mut payload := unsafe { storage[alignment..] }
@@ -73,7 +76,7 @@ fn test_frame_utf8_word_boundaries_with_no_trailing_allocation() {
 				assert !frame_text_valid(payload)
 				payload[length - 1] = 0
 			}
-			assert storage.all(it == 0)
+			assert storage == zeros[..storage.len]
 		}
 	}
 }
