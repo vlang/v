@@ -30,6 +30,11 @@ struct TccHistoryFixtureOptions {
 	copy_source bool
 }
 
+@[params]
+struct TccBundleCommitOptions {
+	initial bool
+}
+
 fn run_checked(args []string) string {
 	result := os.exec(args)
 	assert result.exit_code == 0, 'command failed (${result.exit_code}):\n${args}\n${result.output}'
@@ -512,12 +517,12 @@ fn init_source_repo(path string) {
 	run_checked(['git', 'init', '--quiet', '--template=', path])
 }
 
-fn commit_fixture(path string, message string) {
-	git_checked(path, '-c', 'user.name=V Test', '-c', 'user.email=v-test@example.invalid',
-		'commit', '--quiet', '-m', message)
+fn commit_fixture(path string, message string, flags ...string) {
+	run_checked(['git', '-C', path, '-c', 'user.name=V Test', '-c', 'user.email=v-test@example.invalid',
+		'commit', '--quiet', ...flags, '-m', message])
 }
 
-fn commit_bundle_state(source string, message string, tcc_script string, libgc string) {
+fn commit_bundle_state(source string, message string, tcc_script string, libgc string, options TccBundleCommitOptions) {
 	os.mkdir_all(os.join_path(source, 'lib')) or { panic(err) }
 	os.mkdir_all(os.join_path(source, 'lib', 'tcc', 'include')) or { panic(err) }
 	write_executable(os.join_path(source, 'tcc.exe'), tcc_script)
@@ -525,8 +530,13 @@ fn commit_bundle_state(source string, message string, tcc_script string, libgc s
 	os.write_file(os.join_path(source, 'lib', 'tcc', 'include', 'stddef.h'),
 		'/* bundle-relative TCC include contract */\n') or { panic(err) }
 	os.write_file(os.join_path(source, 'lib', 'bundle-state.txt'), '${message}\n') or { panic(err) }
-	git_checked(source, 'add', '.')
-	commit_fixture(source, message)
+	if options.initial {
+		git_checked(source, 'add', '.')
+		commit_fixture(source, message)
+	} else {
+		// Later revisions rewrite only tracked bundle files.
+		commit_fixture(source, message, '--all')
+	}
 }
 
 fn create_unknown_branch(root string, remote string) {
@@ -542,7 +552,9 @@ fn create_unknown_branch(root string, remote string) {
 fn create_musl_branch(root string, remote string) {
 	source := os.join_path(root, 'musl')
 	init_source_repo(source)
-	commit_bundle_state(source, 'musl-bundle', compatible_tcc_script('musl-tcc'), 'musl-libgc\n')
+	commit_bundle_state(source, 'musl-bundle', compatible_tcc_script('musl-tcc'), 'musl-libgc\n',
+		initial: true
+	)
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-linuxmusl-amd64')
 }
 
@@ -571,7 +583,9 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	mut compatible_sha := ''
 	if with_compatible_ancestor {
 		commit_bundle_state(source, 'compatible-v0', compatible_tcc_script('compatible-tcc-v0'),
-			'compatible-libgc-v0\n')
+			'compatible-libgc-v0\n',
+			initial: true
+		)
 		commit_bundle_state(source, 'compatible-v1',
 			compatible_tcc_script('compatible-tcc-v1'), 'compatible-libgc-v1\n')
 		compatible_sha = git_head(source)
@@ -581,7 +595,9 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	}
 	commit_bundle_state(source, 'include-environment-dependent',
 		include_environment_dependent_tcc_script('include-environment-dependent-tcc'),
-		'include-environment-dependent-libgc\n')
+		'include-environment-dependent-libgc\n',
+		initial: !with_compatible_ancestor
+	)
 	incompatible_sha := git_head(source)
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
 	branch_sources := os.join_path(root, 'branch-sources')
@@ -865,7 +881,9 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	run_checked(['git', 'init', '--quiet', '--bare', '--template=', remote])
 	init_source_repo(source)
 	commit_bundle_state(source, 'macos-v1', compatible_tcc_script('macos-tcc-v1'),
-		'macos-libgc-v1\n')
+		'macos-libgc-v1\n',
+		initial: true
+	)
 	head_sha := git_head(source)
 	push := ['git', '-C', source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-macos-arm64']
 	run_checked(push)
