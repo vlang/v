@@ -1,6 +1,7 @@
 module main
 
 import os
+import v.util.vprocessguard
 
 struct WipeCacheOptions {
 	dry_run           bool
@@ -27,10 +28,16 @@ Options:
       --vcache    Wipe only the V module/object cache (VCACHE or ~/.vmodules/.cache).
       --vtmp      Wipe only the V temporary folder (VTMP).
       --v3cache   Wipe only the V3 module and object caches (V3CACHE).
+      --no-mcp    Do not stop running V processes before wiping caches.
+      --kill-mcp  Stop them without asking. The default answer is no.
   -h, --help      Display this help message.'
 
 fn main() {
-	passed := os.args[1..]
+	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	passed := parsed_guard.rest
 	command_args := if passed.len > 0 && passed[0] == 'wipe-cache' {
 		passed[1..]
 	} else {
@@ -44,6 +51,10 @@ fn main() {
 	if opts.show_help {
 		println(wipe_cache_help_text)
 		return
+	}
+	if os.user_os() == 'windows' && opts.tools && !opts.dry_run {
+		vprocessguard.stop_managed(vprocessguard.discover([]), parsed_guard.opts,
+			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
 	}
 	lines := wipe_caches(opts) or {
 		eprintln(err.msg())

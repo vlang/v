@@ -4,6 +4,7 @@ import os
 import v.skills
 import v.util.version
 import v.util.recompilation
+import v.util.vprocessguard
 
 const vexe = os.real_path(os.getenv_opt('VEXE') or { @VEXE })
 
@@ -41,13 +42,23 @@ const usage = 'Usage: v up [options]\n' +
 	'                     Windows ARM64 uses the native PowerShell bootstrap script.\n' +
 	'  -skip_current      Recompile even when the checkout is already at the\n' +
 	'                     revision.\n' +
+	'  --no-mcp           Do not stop running V processes before clearing caches.\n' +
+	'  --kill-mcp         Stop them without asking, for unattended updates.\n' +
 	'  -h, -help, --help  Show this help and exit.\n' +
 	'\n' +
 	'See `v help up` for what an update does.\n'
 
 // known_options are the options `v up` acts on. Anything else stops it before
 // the update starts, so a mistyped flag cannot pull and rebuild the compiler.
-const known_options = ['-v', '-prod', '-skills', '-skip_v_self', '-skip_current']
+const known_options = [
+	'-v',
+	'-prod',
+	'-skills',
+	'-skip_v_self',
+	'-skip_current',
+	vprocessguard.no_mcp_flag,
+	vprocessguard.kill_mcp_flag,
+]
 
 const help_options = ['-h', '-help', '--help', 'help']
 
@@ -84,6 +95,10 @@ fn main() {
 	if unknown.len > 0 {
 		eprintln('v up: unknown option: ${unknown.join(' ')}')
 		eprintln(usage.trim_space())
+		exit(1)
+	}
+	guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
 		exit(1)
 	}
 	app := new_app()
@@ -133,7 +148,7 @@ fn main() {
 				exit(1)
 			}
 		}
-		app.finish_update(needs_cache_wipe || missing_compiler)
+		app.finish_update(needs_cache_wipe || missing_compiler, guard.opts)
 		return
 	}
 	if os.user_os() == 'windows' {
@@ -156,12 +171,14 @@ fn main() {
 		eprintln('`v up` failed. Run `cd ${os.quoted_path(app.vroot)} && ${v_upstream_pull_command()} && ${get_make_cmd_name()}` to finish updating V.')
 		exit(1)
 	}
-	app.finish_update(needs_cache_wipe)
+	app.finish_update(needs_cache_wipe, guard.opts)
 }
 
 // finish_update reports the result and clears caches only when the update requires it.
-// On Windows, the launcher cleans caches after this executable exits.
-fn (app App) finish_update(needs_cache_wipe bool) {
+// On Windows, the launcher cleans caches after this executable exits. Running V
+// processes are stopped before that wipe, and the cached MCP server is rebuilt
+// once the caches are gone.
+fn (app App) finish_update(needs_cache_wipe bool, guard vprocessguard.Options) {
 	// Private handshake; keep in sync with cmd/v/toolcache.v.
 	deferred_wipe_exit_code := 80
 	app.show_current_v_version()
@@ -170,12 +187,25 @@ fn (app App) finish_update(needs_cache_wipe bool) {
 	} $else {
 		false
 	}
+	mut stopped_any := false
+	if needs_cache_wipe && os.user_os() == 'windows' {
+		result := vprocessguard.stop_managed(vprocessguard.discover([]), guard, os.is_atty(0) == 1,
+			vprocessguard.ask_default, vprocessguard.kill_default)
+		stopped_any = result.stopped.len > 0
+	}
 	if needs_cache_wipe && !defer_cleanup {
 		app.wipe_cache()
+		if stopped_any {
+			vprocessguard.rebuild_mcp_tool(app.vexe)
+			vprocessguard.reconnect_hint()
+		}
 	}
 	app.report_skills()
 	app.report_fmt_hook()
 	if needs_cache_wipe && defer_cleanup {
+		if stopped_any {
+			vprocessguard.request_rebuild()
+		}
 		exit(deferred_wipe_exit_code)
 	}
 }
