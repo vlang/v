@@ -11,6 +11,8 @@ import v.flat
 const fastc_miscompile_root = os.join_path(os.vtmp_dir(),
 	'fastc_miscompile_${os.getpid()}_${time.now().unix_nano()}')
 
+const fastc_miscompile_marker = '__fastc_miscompile_case__:'
+
 fn testsuite_end() {
 	os.rmdir_all(fastc_miscompile_root) or {}
 }
@@ -24,6 +26,7 @@ fn fastc_miscompile_program() string {
 	tmp := os.join_path(fastc_miscompile_root, 'tmp')
 	os.mkdir_all(source_dir) or { panic(err) }
 	os.mkdir_all(tmp) or { panic(err) }
+	// Every case in this executable uses only local state at runtime.
 	cases := {
 		'mut_section_interface':    mut_section_interface_source
 		'custom_error':             custom_error_source
@@ -41,6 +44,11 @@ fn fastc_miscompile_program() string {
 		os.write_file(os.join_path(source_dir, '${name}.v'), probe) or { panic(err) }
 		dispatch += '"${name}" { probe_${name}() }\n'
 	}
+	dispatch += '"all_local_cases" {\n'
+	for name in cases.keys() {
+		dispatch += 'println("${fastc_miscompile_marker}${name}")\nprobe_${name}()\n'
+	}
+	dispatch += 'println("${fastc_miscompile_marker}end")\n}\n'
 	dispatch += 'else { panic("unknown FastC miscompile case") }\n}\n}\n'
 	os.write_file(os.join_path(source_dir, 'main.v'), dispatch) or { panic(err) }
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-keepc', '-o',
@@ -54,10 +62,35 @@ fn fastc_miscompile_program() string {
 	return program
 }
 
-fn run_fastc_miscompile_case(name string) os.Result {
-	return cmdexec.run_in_merged_with_env(fastc_miscompile_program(), [], '', {
+fn run_fastc_miscompile_case(name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		return run_fastc_miscompile_program(name)
+	}
+	output_path := os.join_path(fastc_miscompile_root, 'local_cases.out')
+	if !os.is_file(output_path) {
+		output := run_fastc_miscompile_program('all_local_cases')!
+		assert output.starts_with(fastc_miscompile_marker), output
+		assert output.ends_with('${fastc_miscompile_marker}end\n'), output
+		os.write_file(output_path, output)!
+	}
+	output := os.read_file(output_path)!
+	marker := '${fastc_miscompile_marker}${name}\n'
+	begin := output.index(marker) or { return error('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	end := output.index_after(fastc_miscompile_marker, start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
+}
+
+fn run_fastc_miscompile_program(name string) !string {
+	result := cmdexec.run_in_merged_with_env(fastc_miscompile_program(), [], '', {
 		'FASTC_MISCOMPILE_CASE': name
 	})
+	if result.exit_code != 0 {
+		return error('${name}: ${result.output}')
+	}
+	return result.output
 }
 
 // An interface method in a `mut:` section may be implemented with an immutable receiver
@@ -103,9 +136,8 @@ fn test_fastc_mut_section_interface_dispatch_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_miscompile_case('mut_section_interface')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'mut section interfaces work', run.output
+	output := run_fastc_miscompile_case('mut_section_interface')!
+	assert output.trim_space() == 'mut section interfaces work', output
 }
 
 // An interface method call that matches no implementation must stop the program,
@@ -185,9 +217,8 @@ fn test_fastc_custom_error_returns_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_miscompile_case('custom_error')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'custom errors work', run.output
+	output := run_fastc_miscompile_case('custom_error')!
+	assert output.trim_space() == 'custom errors work', output
 }
 
 // An IError implementer can also be a successful interface payload. Check every
@@ -277,9 +308,8 @@ fn test_fastc_result_interface_payload_returns_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_miscompile_case('result_interface_payload')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'result interface payloads work', run.output
+	output := run_fastc_miscompile_case('result_interface_payload')!
+	assert output.trim_space() == 'result interface payloads work', output
 }
 
 fn test_fastc_result_pointer_payload_returns_runtime() {
@@ -368,9 +398,8 @@ fn test_fastc_integer_operator_grouping_and_literal_width_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_miscompile_case('integer_operators')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'integer operators work', run.output
+	output := run_fastc_miscompile_case('integer_operators')!
+	assert output.trim_space() == 'integer operators work', output
 }
 
 // A fixed array passed to a `mut []T` parameter (`copy(mut fixed, src)`) is a view of its own
@@ -408,9 +437,8 @@ fn test_fastc_fixed_array_mut_argument_is_its_storage_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_miscompile_case('fixed_array_mut')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'fixed arrays work', run.output
+	output := run_fastc_miscompile_case('fixed_array_mut')!
+	assert output.trim_space() == 'fixed arrays work', output
 }
 
 // A fixed-array view passed to a mut parameter must remain alive during the call.
@@ -507,9 +535,8 @@ fn test_fastc_packed_struct_layout_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_miscompile_case('packed_struct')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'packed structs work', run.output
+	output := run_fastc_miscompile_case('packed_struct')!
+	assert output.trim_space() == 'packed structs work', output
 }
 
 // Reordering definitions moves a packed definition together with its `#pragma pack` lines,

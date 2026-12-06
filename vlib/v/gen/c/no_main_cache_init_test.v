@@ -90,9 +90,9 @@ fn test_cached_initializer_waits_for_arguments_only_in_executables() {
 	modes := ['executable', 'object', 'suppressed', 'shared', 'no_main', 'postinclude']
 	// Each fixture's generated implementation uses the same runtime symbols.
 	names := ['g_main_argv', 'init_calls', '_vinit', '_vno_main_init_caller', '_v3_no_main_initialized']
-	mut sources := ['#include <stdbool.h>']
-	mut cases := []string{cap: modes.len}
-	for i, mode in modes {
+	mut sources := ['#include <stdbool.h>', '#include <stdio.h>']
+	mut checks := []string{cap: modes.len}
+	for mode in modes {
 		mut a := flat.FlatAst.new()
 		if mode == 'no_main' {
 			a.add_node(flat.Node{
@@ -123,6 +123,7 @@ static int init_calls;
 static void _vinit(${params}) { init_calls++; }
 ' + g.sb.str() + '
 static int check_${mode}(void) {
+	if (g_main_argv != NULL || init_calls != 0) { return 3; }
 	_vno_main_init_caller();
 	if (init_calls != ${before_main}) { return 1; }
 	char* argv[] = {"probe", 0};
@@ -133,14 +134,17 @@ static int check_${mode}(void) {
 }
 '
 		sources << names.map('#undef ${it}')
-		cases << "		case '${i}': return check_${mode}();"
+		checks << '	status = check_${mode}();
+	if (status != 0) {
+		fprintf(stderr, "${mode}: %d\\n", status);
+		return status;
+	}'
 	}
-	sources << 'int main(int argc, char** argv) {
-	if (argc != 2) return 3;
-	switch (argv[1][0]) {
-${cases.join('\n')}
-		default: return 3;
-	}
+	// The renamed symbols give each mode its own zero-initialized state.
+	sources << 'int main(void) {
+	int status;
+${checks.join('\n')}
+	return 0;
 }
 '
 	c_file := os.join_path(root, 'readiness.c')
@@ -148,9 +152,6 @@ ${cases.join('\n')}
 	os.write_file(c_file, sources.join('\n'))!
 	compiled := os.exec(['cc', '-o', executable, c_file])
 	assert compiled.exit_code == 0, compiled.output
-	// Run each mode in a fresh process so it sees the original initialization state.
-	for i, mode in modes {
-		run := os.exec([executable, i.str()])
-		assert run.exit_code == 0, '${mode}: ${run.output}'
-	}
+	run := os.exec([executable])
+	assert run.exit_code == 0, run.output
 }
