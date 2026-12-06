@@ -65,6 +65,14 @@ fn module_cache_asan_runtime_flags() []string {
 	return []
 }
 
+fn module_cache_no_gc_flags() []string {
+	flags := module_cache_asan_runtime_flags()
+	if flags.len > 0 {
+		return flags
+	}
+	return ['-gc', 'none']
+}
+
 fn new_project(name string) string {
 	root := os.join_path(os.vtmp_dir(), 'v_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -90,8 +98,8 @@ fn run_built(root string, name string) string {
 }
 
 fn run_cached_program(main_file string) string {
-	res := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-show-timings', '-no-retry-compilation',
-		'run', main_file])
+	res := os.exec([@VEXE, '-cc', 'clang', ...module_cache_no_gc_flags(), '-show-timings',
+		'-no-retry-compilation', 'run', main_file])
 	assert res.exit_code == 0, res.output
 	return res.output
 }
@@ -333,7 +341,7 @@ pub fn third[T]() fn (T) int { return fn [T](c T) int { return c.value * 3 } }
 	println(x(Context{value: 1}))
 }
 ')!
-		flags := ['-cc', compiler, '-gc', 'none', '-no-retry-compilation']
+		flags := ['-cc', compiler, ...module_cache_no_gc_flags(), '-no-retry-compilation']
 		build(root, flags, main_file, 'cold')
 		assert run_built(root, 'cold') == '1'
 		published := module_objects(root)
