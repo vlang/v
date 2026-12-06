@@ -162,7 +162,7 @@ fn (mut g FlatGen) array_allocation_expr(elem_type &types.Type, length string, c
 	ct := g.value_sizeof_target(elem_type)
 	layout := g.tc.allocation_layout(elem_type)
 	if layout.has(.aligned) {
-		return '__new_array_aligned(${length}, ${capacity}, sizeof(${ct}), __alignof__(${ct}))'
+		return '__new_array_aligned(${length}, ${capacity}, sizeof(${ct}), V_ALIGNOF(${ct}))'
 	}
 	if !layout.has(.scanned) {
 		return '__new_array_noscan(${length}, ${capacity}, sizeof(${ct}))'
@@ -220,7 +220,7 @@ fn (mut g FlatGen) gen_array_literal_value(node flat.Node, elem_type types.Type)
 		g.write(')')
 	}
 	if aligned {
-		g.write(', __alignof__(${sizeof_elem})')
+		g.write(', V_ALIGNOF(${sizeof_elem})')
 	}
 	g.write(')')
 }
@@ -737,7 +737,7 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		} else {
 			'new_array_from_c_array'
 		}
-		alignment_arg := if aligned { ', __alignof__(${c_elem})' } else { '' }
+		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { '' }
 		len_val := g.fixed_array_len_value(fixed)
 		copy_expr := '${allocator}(${len_val}, ${len_val}, sizeof(${c_elem}), &(${data_str})[0]${alignment_arg})'
 		if gated {

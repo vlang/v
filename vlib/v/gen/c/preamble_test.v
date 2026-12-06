@@ -1017,3 +1017,26 @@ fn test_arm32_output_undefines_tinycc_identifier_macros() {
 		'-Wno-everything', '-Darm=1', '-Darm_elf=1', c_file])
 	assert checked.exit_code == 0, checked.output
 }
+
+fn test_preamble_defines_c23_null_pointer_macro() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains("#define V_NULL nullptr"), c_code
+	assert c_code.contains('#define V_NULL ((void*)0)'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 202311L'), c_code
+}
+
+fn test_preamble_defines_version_keyed_compat_macros() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_ALIGNOF(x) _Alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) __alignof__(x)'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 201112L'), c_code
+	assert c_code.contains('#define inline'), c_code
+}

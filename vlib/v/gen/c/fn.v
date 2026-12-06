@@ -8338,7 +8338,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if fn_node.kind == .ident && fn_name == '__alignof__' && node.children_count == 2 {
 		arg := g.a.child_node(node, 1)
 		if arg.kind == .sizeof_expr && arg.children_count == 0 {
-			g.write('__alignof__(${g.sizeof_target(arg.source_value_id())})')
+			g.write('V_ALIGNOF(${g.sizeof_target(arg.source_value_id())})')
 			return
 		}
 	}
@@ -9891,7 +9891,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					pt := param_types[arg_idx]
 					ct := g.tc.c_type(types.unwrap_pointer(pt))
 					if g.c_typedef_nil_call(arg_id) {
-						g.write('NULL')
+						g.write('V_NULL')
 					} else {
 						g.write('&((${ct}[]){')
 						g.gen_expr_with_expected_type(arg_id, types.unwrap_pointer(pt))
@@ -17186,7 +17186,7 @@ fn (mut g FlatGen) gen_addressed_rvalue_arg(child_id flat.NodeId, pt types.Type)
 		return false
 	}
 	if g.c_typedef_nil_call(child_id) {
-		g.write('NULL')
+		g.write('V_NULL')
 		return true
 	}
 	ct := g.tc.c_type(types.unwrap_pointer(pt))

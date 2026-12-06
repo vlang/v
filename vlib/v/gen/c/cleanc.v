@@ -19607,7 +19607,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			g.write('}')
 		}
 		.nil_literal {
-			g.write('NULL')
+			g.write('V_NULL')
 		}
 		.none_expr {
 			if g.is_ierror_type_name(g.expected_expr_type.source_type_id()) {
@@ -20882,6 +20882,30 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 }
 
 fn (mut g FlatGen) preamble() {
+	// Compatibility macros are emitted once and their bodies are chosen by the
+	// preprocessor, so the same generated C compiles under any C standard.
+	// C23 has a first-class null pointer constant; older standards use NULL.
+	g.writeln('#if !defined(V_NULL)')
+	g.writeln('#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L')
+	g.writeln('#define V_NULL nullptr')
+	g.writeln('#else')
+	g.writeln('#define V_NULL ((void*)0)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// C11 introduced _Alignof; older standards keep the GNU/MSVC spelling.
+	g.writeln('#if !defined(V_ALIGNOF)')
+	g.writeln('#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L')
+	g.writeln('#define V_ALIGNOF(x) _Alignof(x)')
+	g.writeln('#else')
+	g.writeln('#define V_ALIGNOF(x) __alignof__(x)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// ISO C89 predates `inline`; GNU C89 accepts it as an extension.
+	g.writeln('#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L')
+	g.writeln('#ifndef inline')
+	g.writeln('#define inline')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	use_system_libc := g.c_directives_use_system_libc()
 	if g.target_libc_headers || use_system_libc {
 		// The active system headers spell the fixed-width types, and every `fn C.xxx`
@@ -26679,12 +26703,12 @@ fn (g &FlatGen) global_fixed_array_pointer_alignment(fixed types.ArrayFixed) ?st
 	}
 	if elem is types.Struct {
 		ct := g.struct_decl_alignment_c_type(elem.source_type_id(), g.value_c_type(elem))
-		return '__alignof__(${ct})'
+		return 'V_ALIGNOF(${ct})'
 	}
 	if elem is types.OptionType || elem is types.ResultType {
-		return '__alignof__(${g.value_c_type(elem)})'
+		return 'V_ALIGNOF(${g.value_c_type(elem)})'
 	}
-	return '__alignof__(${g.value_c_type(fixed.elem_type)})'
+	return 'V_ALIGNOF(${g.value_c_type(fixed.elem_type)})'
 }
 
 fn (mut g FlatGen) global_fixed_array_fill_stmt(dst string, val_id flat.NodeId, fixed types.ArrayFixed) string {

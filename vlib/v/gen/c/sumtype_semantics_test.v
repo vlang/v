@@ -159,7 +159,7 @@ fn main() {
 	generated := os.read_file('${binary}.c')!
 	local := sumtype_test_function_body(generated, 'from_local')
 	assert local.contains('v3_aligned_memdup('), local
-	assert local.contains(', 64)') || local.contains('__alignof__('), local
+	assert local.contains(', 64)') || local.contains('V_ALIGNOF('), local
 	for name in ['from_mut', 'from_borrowed'] {
 		body := sumtype_test_function_body(generated, name)
 		assert !body.contains('memdup'), body

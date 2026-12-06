@@ -1253,7 +1253,7 @@ fn (mut g FlatGen) gen_zeroed_union_init(node flat.Node, name string, lookup_nam
 		} else {
 			mut seen := map[u32]bool{}
 			if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name_id)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name_id), mut seen) {
-				g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), __alignof__(${name})); })')
+				g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name})); })')
 			} else {
 				g.write(' memdup(&${tmp}, sizeof(${name})); })')
 			}
@@ -1725,7 +1725,7 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 			align_arg := struct_decl_alignment_memdup_arg(align, name)
 			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg});})')
 		} else if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name), mut seen) {
-			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), __alignof__(${name}));})')
+			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name}));})')
 		} else {
 			g.write(' memdup(&${tmp}, sizeof(${name}));})')
 		}
@@ -1953,7 +1953,7 @@ fn (mut g FlatGen) gen_pointer_struct_init(node flat.Node, init_value u32) {
 		// The default value of a pointer to a scalar is nil. Pointer-to-struct
 		// defaults retain V's heap-initialized `T{}` behavior below.
 		if base_type is types.Primitive || base_type is types.String || base_type is types.Enum {
-			g.write('NULL')
+			g.write('V_NULL')
 			return
 		}
 	}
@@ -2070,7 +2070,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 			g.write('(${name}*)v3_aligned_memdup(&(${name}){')
 		}
 	} else if g.tc.requires_aligned_allocation(clean_init_type) || g.global_fixed_array_type_has_aligned_struct(clean_init_type, mut seen_aligned) {
-		align_arg = '__alignof__(${name})'
+		align_arg = 'V_ALIGNOF(${name})'
 		if interface_fixed_fields.len == 0 {
 			g.write('(${name}*)v3_aligned_memdup(&(${name}){')
 		}
@@ -2795,7 +2795,7 @@ fn (mut g FlatGen) gen_default_value_for_type(typ types.Type) {
 		key := clean_typ.source_type_id()
 		if g.default_value_stack[key] {
 			if clean_typ is types.Pointer {
-				g.write('NULL')
+				g.write('V_NULL')
 			} else if clean_typ is types.SumType && g.shallow_default_value_depth == 0 {
 				mut recursive_sums := map[u32]bool{}
 				g.gen_recursive_default_sum_value(clean_typ, mut recursive_sums)
@@ -2865,7 +2865,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 			variant_field := string(sum_field_name(flat.source_type_name(variant)))
 			g.write(g.sum_initializer_prefix(sum_name_id, ct, g.sum_type_index(sum_name_id, variant), variant_field, false))
 			if variant_type is types.Pointer {
-				g.write('NULL')
+				g.write('V_NULL')
 				g.write(g.sum_initializer_suffix(false))
 				return
 			}
@@ -5511,7 +5511,7 @@ fn struct_decl_alignment_memdup_arg(align StructDeclAlignment, c_type string) st
 	if align.value.len > 0 {
 		return align.value
 	}
-	return '__alignof__(${c_type})'
+	return 'V_ALIGNOF(${c_type})'
 }
 
 fn (g &FlatGen) struct_decl_alignment_c_type(type_name_id u32, fallback string) string {
@@ -6403,7 +6403,7 @@ fn (mut g FlatGen) gen_heap_assoc_expr(node flat.Node) {
 		align_arg := struct_decl_alignment_memdup_arg(align, align_ct)
 		g.write(' (${ct}*)v3_aligned_memdup(&${tmp}, sizeof(${ct}), ${align_arg});})')
 	} else if g.tc.requires_aligned_allocation(types.unwrap_pointer(target_type)) || g.global_fixed_array_type_has_aligned_struct(types.unwrap_pointer(target_type), mut seen_aligned) {
-		g.write(' (${ct}*)v3_aligned_memdup(&${tmp}, sizeof(${ct}), __alignof__(${ct}));})')
+		g.write(' (${ct}*)v3_aligned_memdup(&${tmp}, sizeof(${ct}), V_ALIGNOF(${ct}));})')
 	} else {
 		g.write(' (${ct}*)memdup(&${tmp}, sizeof(${ct}));})')
 	}
@@ -6681,7 +6681,7 @@ fn (mut g FlatGen) write_new_map(key_type types.Type, value_type types.Type) {
 	hash_fn, eq_fn, clone_fn, free_fn := g.map_callback_names(key_type)
 	args := 'sizeof(${c_key}), sizeof(${c_val}), ${hash_fn}, ${eq_fn}, ${clone_fn}, ${free_fn}'
 	if g.tc.requires_aligned_allocation(key_type) || g.tc.requires_aligned_allocation(value_type) {
-		g.write('new_map_aligned(${args}, __alignof__(${c_key}), __alignof__(${c_val}))')
+		g.write('new_map_aligned(${args}, V_ALIGNOF(${c_key}), V_ALIGNOF(${c_val}))')
 		return
 	}
 	g.write('new_map(${args})')
