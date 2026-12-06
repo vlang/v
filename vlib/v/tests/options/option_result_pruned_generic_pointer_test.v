@@ -57,7 +57,12 @@ fn check_${scope}() {
 	binary := os.join_path(root, 'optional_pointers')
 	c_file := '${binary}.c'
 	mut args := ['-b', 'c', '-cc', @CCOMPILER, '-cstrict', '-nocache', '-no-retry-compilation']
-	// C-only and native builds must use the same libc settings.
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-gc', 'none']
+		}
+	}
+	// C-only and native builds must use the same libc and GC settings.
 	$if linux && glibc ? {
 		args << '-glibc'
 	} $else $if linux && musl ? {
