@@ -634,16 +634,7 @@ fn prepare_tcc_source_history(with_compatible_ancestor bool) string {
 	return root
 }
 
-fn prepare_tcc_history_workspace() string {
-	template := os.join_path(tcc_history_templates, 'workspace')
-	if os.is_dir(template) {
-		return template
-	}
-	staging := '${template}.tmp'
-	os.rmdir_all(staging) or {}
-	defer { os.rmdir_all(staging) or {} }
-	vroot := os.join_path(staging, 'vroot')
-	tmp_dir := os.join_path(staging, 'tmp')
+fn write_tcc_history_workspace(vroot string, tmp_dir string) {
 	os.mkdir_all(os.join_path(vroot, 'thirdparty', 'libgc', 'include')) or { panic(err) }
 	os.mkdir_all(os.join_path(vroot, 'cmd', 'tools')) or { panic(err) }
 	os.mkdir_all(tmp_dir) or { panic(err) }
@@ -654,8 +645,6 @@ fn prepare_tcc_history_workspace() string {
 		panic(err)
 	}
 	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
-	os.rename_dir(staging, template) or { panic(err) }
-	return template
 }
 
 fn write_tcc_history_template(root string, branch string, history string) {
@@ -683,23 +672,21 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, 
 	// Exercise Git traces with a subcommand name in the fixture path.
 	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${rand.ulid()}')
 	os.mkdir(root) or { panic(err) }
-	// Copy the shared layout so a test can change its own V root and scratch directory.
-	workspace := prepare_tcc_history_workspace()
-	mut entries := [os.join_path(template, 'tccbin.git'), os.join_path(workspace, 'vroot'),
-		os.join_path(workspace, 'tmp')]
-	// Only tests that push changes need the source checkout.
-	if options.copy_source {
-		entries << os.join_path(history, 'linux-source')
-	}
-	run_checked(['cp', '-a', '--', ...entries, root])
-	revisions := os.read_file(template_revisions) or { panic(err) }
-	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
-		panic('missing TCC fixture revisions in ${template}')
-	}
 	remote := os.join_path(root, 'tccbin.git')
 	source := os.join_path(root, 'linux-source')
 	vroot := os.join_path(root, 'vroot')
 	tmp_dir := os.join_path(root, 'tmp')
+	os.cp_all(os.join_path(template, 'tccbin.git'), remote, false) or { panic(err) }
+	// Only tests that push changes need an independent source checkout.
+	if options.copy_source {
+		os.cp_all(os.join_path(history, 'linux-source'), source, false) or { panic(err) }
+	}
+	// Create the workspace links explicitly because os.cp_all follows them.
+	write_tcc_history_workspace(vroot, tmp_dir)
+	revisions := os.read_file(template_revisions) or { panic(err) }
+	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
+		panic('missing TCC fixture revisions in ${template}')
+	}
 	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 
 	// Keep fixture intent independent from the compiler flags of the outer test lane.
