@@ -30,8 +30,8 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 		'test',
 	] {
 		$if linux {
-			// The Ubuntu compiler shard uses glibc for these native probes.
-			['-gc', 'none', '-d', 'glibc', ...args]
+			// Keep the inferred define order to share the module cache.
+			['-gc', 'none', '-glibc', ...args]
 		} $else {
 			['-gc', 'none', ...args]
 		}
