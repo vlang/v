@@ -86,6 +86,8 @@ mut:
 	free_lifetime_states     &ClosureLifetimeState = unsafe { nil }
 	next_lifetime_generation u64
 	lifetime_state_allocs    u64
+	// wasm32: the slot of each live closure, by trampoline (see closure_wasm32.c.v)
+	wasm_slots map[voidptr]voidptr
 }
 
 __global g_closure = Closure{}
@@ -342,6 +344,9 @@ fn closure_return_ptr(exec_ptr voidptr) voidptr {
 
 @[inline]
 fn closure_slot_meta(exec_ptr voidptr) &voidptr {
+	$if wasm32 {
+		return unsafe { &voidptr(g_closure.wasm_slots[exec_ptr] or { nil }) }
+	}
 	return unsafe { &voidptr(&u8(exec_ptr) - assumed_page_size) }
 }
 
@@ -359,6 +364,9 @@ fn closure_register_page(exec_page_start voidptr) {
 fn closure_is_managed(exec_ptr voidptr) bool {
 	if isnil(exec_ptr) {
 		return false
+	}
+	$if wasm32 {
+		return exec_ptr in g_closure.wasm_slots
 	}
 	exec_addr := unsafe { uint(exec_ptr) }
 	mut page := g_closure.pages
@@ -514,6 +522,11 @@ fn closure_lifetime_track_no_lock(exec_ptr voidptr) {
 fn closure_slot_data(exec_ptr voidptr) voidptr {
 	unsafe {
 		mut p := closure_slot_meta(exec_ptr)
+		$if wasm32 {
+			if isnil(p) {
+				return nil
+			}
+		}
 		if is_ppc64() {
 			return p[2]
 		}
@@ -542,6 +555,10 @@ fn closure_release_no_lock(exec_ptr voidptr, generation u64) bool {
 			closure_mtx_lock_platform()
 		}
 		unsafe { free(data) }
+	}
+	$if wasm32 {
+		closure_wasm_release_slot(exec_ptr)
+		return true
 	}
 	unsafe {
 		mut p := closure_slot_meta(exec_ptr)
@@ -827,6 +844,13 @@ fn closure_init_body() {
 	// Initialize thread-safety lock
 	closure_mtx_lock_init_platform()
 
+	$if wasm32 {
+		// No executable pages: closures are trampolines of the pools the C backend
+		// emits (closure_wasm32.c.v).
+		g_closure.closure_get_data = closure_wasm_get_data
+		return
+	}
+
 	// Initial memory allocation
 	closure_alloc()
 
@@ -872,6 +896,10 @@ fn closure_create_with_data(func voidptr, data voidptr, owns_data bool) voidptr 
 // closure_create_with_data_and_drop creates an owned closure context with type-aware cleanup(INTERNAL COMPILER USE ONLY).
 @[direct_array_access]
 fn closure_create_with_data_and_drop(func voidptr, data voidptr, owns_data bool, drop_data voidptr) voidptr {
+	$if wasm32 {
+		// The C backend creates wasm32 closures with closure_create_in_pool.
+		panic('closure: a closure was created without a trampoline pool on wasm32')
+	}
 	closure_ensure_initialized()
 	closure_mtx_lock_platform()
 
