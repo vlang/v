@@ -701,13 +701,8 @@ fn assert_cached_modules_survive_program_edits(root string, flags []string, plai
 	assert_reused_modules(second)
 	assert run_built(root, 'with_error') == 'more than 40\n39'
 
-	// And the first program still finds the objects under its own implementers.
-	os.write_file(plain, program_with_another_function) or { panic(err) }
-	again := build(root, flags, plain, 'plain')
-	assert_reused_modules(again)
-	assert run_built(root, 'plain') == '84'
-
-	// Interfaces declared in the program leave the imported module objects reusable.
+	// The first program still finds its module objects after adding an interface
+	// whose implementers belong to the program.
 	shapes := 'interface Shape {
 	area() int
 }
@@ -737,11 +732,13 @@ fn total(shapes []Shape) int {
 	return sum
 }
 '
-	os.write_file(plain, program_with_imports.replace('println(n + 1)', 'println(n + 1 + total([Shape(Square{2}), Rect{3, 4}]))') +
+	os.write_file(plain, program_with_another_function.replace('println(doubled(n + 1))',
+		'println(doubled(n + 1))\n\tprintln(n + 1 + total([Shape(Square{2}), Rect{3, 4}]))') +
 		shapes) or { panic(err) }
 	warm := build(root, flags, plain, 'with_shapes')
 	assert_reused_modules(warm)
-	assert run_built(root, 'with_shapes') == '58'
+	assert module_objects(root) == objects
+	assert run_built(root, 'with_shapes') == '84\n58'
 }
 
 // Interface implementer changes can require a new object. An installed module
