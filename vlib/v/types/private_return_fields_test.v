@@ -3,6 +3,16 @@ module main
 import os
 import time
 
+fn private_return_check_args() []string {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 struct PrivateReturnCase {
 	name     string
 	provider string
@@ -117,7 +127,8 @@ fn private_return_diagnostics() ![]string {
 			calls << '${name}()'
 		}
 		os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
-		result := os.exec([@VEXE, '-message-limit', '10000', '-check', root])
+		result := os.exec([...private_return_check_args(), '-message-limit', '10000', '-check',
+			root])
 		assert result.exit_code != 0, result.output
 		os.write_file(diagnostics, result.output)!
 	}
@@ -160,7 +171,7 @@ fn main() {
  println(opaque.Outer{}.str())
 }
 ')!
-	result := os.exec([@VEXE, '-check', path])
+	result := os.exec([...private_return_check_args(), '-check', path])
 	assert result.exit_code == 0, result.output
 }
 

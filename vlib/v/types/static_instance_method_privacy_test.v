@@ -2,6 +2,16 @@ module main
 
 import os
 
+fn static_method_compiler_args() []string {
+	mut args := [@VEXE, '-no-retry-compilation']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn static_instance_method_project(name string) !string {
 	root := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -77,7 +87,7 @@ fn ${case_name}() {
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { ${calls.join('; ')} }\n')!
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-no-retry-compilation', ...run_flags, ...flags, 'run', root])
+		result := os.exec([...static_method_compiler_args(), ...run_flags, ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -111,7 +121,7 @@ fn check_${case}() {
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-no-retry-compilation', ...flags, '-check', root])
+		result := os.exec([...static_method_compiler_args(), ...flags, '-check', root])
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		for case, kind in expected {
