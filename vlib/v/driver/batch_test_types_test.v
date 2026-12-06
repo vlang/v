@@ -1,5 +1,6 @@
 module driver
 
+import os
 import v.pref
 
 fn test_batch_test_declarations_are_top_level_types_functions_and_globals() {
@@ -31,4 +32,28 @@ fn test_batch_test_renamed_source_keeps_fields_methods_and_defines() {
 	source := template.replace('RENAMED', 'helper')
 	assert batch_test_renamed_source(source, renames, pref.new_preferences()) == template.replace('RENAMED',
 		renamed)
+}
+
+fn test_only_distinct_test_files_of_one_directory_share_a_compilation() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_test_batch_input_selection_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	other := os.join_path(root, 'other')
+	os.mkdir_all(other)!
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	elsewhere := os.join_path(other, 'third_test.v')
+	plain := os.join_path(root, 'util.v')
+	for path in [first, second, elsewhere, plain] {
+		os.write_file(path, 'module util\n')!
+	}
+	assert v_test_batch_input_allowed(first, [], second)
+	assert !v_test_batch_input_allowed(first, [second], second)
+	assert !v_test_batch_input_allowed(first, [], first)
+	assert !v_test_batch_input_allowed(first, [], elsewhere)
+	assert !v_test_batch_input_allowed(first, [], plain)
+	assert !v_test_batch_input_allowed(plain, [], first)
+	assert !v_test_batch_input_allowed(first, [], os.join_path(root, 'missing_test.v'))
 }

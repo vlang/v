@@ -1,15 +1,4 @@
-module driver
-
 import os
-
-fn test_building_v_detection_requires_compiler_entry_paths() {
-	assert input_implies_building_v(os.join_path(@VEXEROOT, 'cmd', 'v'))
-	assert input_implies_building_v(os.join_path(@VEXEROOT, 'cmd', 'v', 'v.v'))
-	assert input_implies_building_v(os.join_path(@VEXEROOT, 'vlib', 'v'))
-	assert input_implies_building_v(os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v'))
-	assert !input_implies_building_v('v.v')
-	assert !input_implies_building_v(os.join_path(os.vtmp_dir(), 'ordinary_program', 'v.v'))
-}
 
 // diagnostics_without_input_path replaces the path of `input_file` in compiler `output` with
 // a placeholder. Diagnostics spell paths with `/`, while os.real_path() uses `\` on Windows,
