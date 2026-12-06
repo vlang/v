@@ -5,10 +5,14 @@ import v.cmdexec
 const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 	'backend_value_lifetime_${os.getpid()}_${time.now().unix_nano()}')
 
-const no_gc_pointer_probes = ['pointer_array', 'pointer_interface', 'pointer_interface_body',
-	'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy']
+const no_gc_probe_groups = {
+	'no_gc_pointer_batch': ['pointer_array', 'pointer_interface', 'pointer_interface_body',
+		'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy']
+	'no_gc_call_batch':    ['call_rewrite', 'generic_constant', 'mixed_callback_parameters',
+		'generic_implicit', 'generic_explicit', 'generic_deferred']
+}
 
-const no_gc_pointer_marker = '__value_lifetime_probe__:'
+const no_gc_probe_marker = '__value_lifetime_probe__:'
 
 enum BackendValueLifetimeBuild {
 	default_gc
@@ -143,11 +147,13 @@ fn main() {
 			check_parallel_declaration()
 		}\n'
 	} else if mode == .no_gc {
-		dispatch += '\t\t"no_gc_pointer_batch" {\n'
-		for name in no_gc_pointer_probes {
-			dispatch += '\t\t\tprintln("${no_gc_pointer_marker}${name}")\n\t\t\tcheck_${name}()\n'
+		for batch, probes in no_gc_probe_groups {
+			dispatch += '\t\t"${batch}" {\n'
+			for name in probes {
+				dispatch += '\t\t\tprintln("${no_gc_probe_marker}${name}")\n\t\t\tcheck_${name}()\n'
+			}
+			dispatch += '\t\t\tprintln("${no_gc_probe_marker}end")\n\t\t}\n'
 		}
-		dispatch += '\t\t\tprintln("${no_gc_pointer_marker}end")\n\t\t}\n'
 	}
 	dispatch += '\t\telse { panic("unknown value lifetime case") }\n\t}\n}\n'
 	os.write_file(main_file, dispatch)!
@@ -775,12 +781,7 @@ fn check_call_rewrite() {
 '
 
 fn test_fastc_callback_call_rewriting_preserves_matching_string_text() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'call_rewrite', .no_gc)!
-			assert run.output.trim_space() == 'm.get(2) 4\nm.get(m.id(2)) 6', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('call_rewrite', 'm.get(2) 4\nm.get(m.id(2)) 6')!
 }
 
 const backend_value_lifetime_generic_constant = 'module main
@@ -791,12 +792,7 @@ fn check_generic_constant() { println(answer) }
 '
 
 fn test_fastc_generic_in_top_level_constant_does_not_inherit_parameter_shadowing() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'generic_constant', .no_gc)!
-			assert run.output.trim_space() == '7', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('generic_constant', '7')!
 }
 
 const backend_value_lifetime_mixed_callback_parameters = 'module main
@@ -823,12 +819,7 @@ fn check_mixed_callback_parameters() {
 '
 
 fn test_fastc_function_pointer_prototypes_allow_mixed_parameter_names() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'mixed_callback_parameters', .no_gc)!
-			assert run.output.trim_space() == '70\n70\n7\n7', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('mixed_callback_parameters', '70\n70\n7\n7')!
 }
 
 const backend_value_lifetime_or_conditional_return_struct = r'module main
@@ -1006,20 +997,29 @@ fn check_pointer_interface_body() {
 '
 
 fn no_gc_value_case_output(backend string, name string) !string {
-	index := no_gc_pointer_probes.index(name)
-	if index < 0 || os.getenv('VTEST_ONLY_FN') != '' {
-		return run_backend_value_lifetime_case(backend, name, .no_gc)!.output
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		for batch, probes in no_gc_probe_groups {
+			index := probes.index(name)
+			if index >= 0 {
+				output := backend_value_lifetime_batch_output(backend, batch, .no_gc)!
+				return no_gc_probe_output(output, probes, index)
+			}
+		}
 	}
-	output := backend_value_lifetime_batch_output(backend, 'no_gc_pointer_batch', .no_gc)!
-	assert output.starts_with('${no_gc_pointer_marker}${no_gc_pointer_probes[0]}\n'), output
-	assert output.ends_with('${no_gc_pointer_marker}end\n'), output
-	begin_marker := '${no_gc_pointer_marker}${name}\n'
+	return run_backend_value_lifetime_case(backend, name, .no_gc)!.output
+}
+
+fn no_gc_probe_output(output string, probes []string, index int) !string {
+	assert output.starts_with('${no_gc_probe_marker}${probes[0]}\n'), output
+	assert output.ends_with('${no_gc_probe_marker}end\n'), output
+	name := probes[index]
+	begin_marker := '${no_gc_probe_marker}${name}\n'
 	begin := output.index(begin_marker) or {
 		return error('missing output for ${name}: ${output}')
 	}
-	next := no_gc_pointer_probes[index + 1] or { 'end' }
+	next := probes[index + 1] or { 'end' }
 	start := begin + begin_marker.len
-	end := output.index_after('${no_gc_pointer_marker}${next}\n', start) or {
+	end := output.index_after('${no_gc_probe_marker}${next}\n', start) or {
 		return error('missing end of output for ${name}: ${output}')
 	}
 	return output[start..end]
@@ -1167,27 +1167,12 @@ fn check_generic_deferred() { println(outer(7)) }
 '
 
 fn test_fastc_compound_generic_arguments_preserve_float_arithmetic() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		for name in ['generic_implicit', 'generic_explicit'] {
-			run := run_backend_value_lifetime_case(backend, name, .no_gc)!
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == '1.5', run.output
-		}
-	}
+	check_no_gc_value_case('generic_implicit', '1.5')!
+	check_no_gc_value_case('generic_explicit', '1.5')!
 }
 
 fn test_fastc_generic_body_calls_are_deferred_until_specialization() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		run := run_backend_value_lifetime_case(backend, 'generic_deferred', .no_gc)!
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '7', run.output
-	}
+	check_no_gc_value_case('generic_deferred', '7')!
 }
 
 const backend_value_parallel_declaration = r'module main
