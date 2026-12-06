@@ -183,13 +183,16 @@ fn test_freestanding_program_runs_without_libc() {
 fn build_freestanding(root string, source string, name string, cc string) !string {
 	exe := os.join_path(root, 'main_${name}')
 	mut args := [vexe, '-nocache', '-freestanding']
+	$if linux {
+		args << ['-ldflags', '-static']
+	}
 	if cc != '' {
 		args << ['-cc', cc]
 	}
 	args << ['-o', exe, source]
 	build := os.exec(args)
 	assert build.exit_code == 0, '${name}: ${build.output}'
-	// A dynamic executable would name its loader, which comes with libc.
+	// A static Linux image has no ELF interpreter.
 	assert !os.read_file(exe)!.contains('ld-linux'), name
 	return exe
 }

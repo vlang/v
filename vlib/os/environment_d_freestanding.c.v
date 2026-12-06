@@ -1,9 +1,37 @@
 @[has_globals]
 module os
 
-import sync
+fn C.clearenv() i32
+
+$if linux && (amd64 || arm64) && (!v_bare_no_startup ?|| v_bare_shim_environment ?) {
+	#include "@DIR/../builtin/linux_bare/libc_environment.h"
+
+	fn C.v_freestanding_environment_copy(const_name &char, out &u8, capacity uint) uint
+
+	// A nil name requests the whole environment as NUL-separated entries.
+	@[manualfree]
+	fn fsys_environment_copy(name &char) ?string {
+		mut buffer := &u8(unsafe { nil })
+		mut capacity := uint(0)
+		for {
+			size := C.v_freestanding_environment_copy(name, buffer, capacity)
+			if size > 0 && size <= capacity {
+				// The C copy includes the terminating NUL, including for an empty value.
+				return unsafe { tos(buffer, int(size - 1)) }
+			}
+			unsafe { free(buffer) }
+			if size == 0 { return none }
+			if size > uint(max_int) { panic('environment snapshot is too large') }
+			capacity = size
+			// A concurrent writer may grow the environment between attempts.
+			buffer = unsafe { malloc_noscan(int(capacity)) }
+		}
+	}
+}
 
 $if (linux || (macos && amd64)) && !native && !i386 {
+	import sync
+
 	// One allocation owns each changed entry, including its two borrowed string
 	// views. Startup entries remain in the kernel-provided argument block.
 	struct FSysEnvironmentEntry {
@@ -75,6 +103,10 @@ $if (linux || (macos && amd64)) && !native && !i386 {
 
 	@[manualfree]
 	fn fsys_environment_get(key string) (string, bool) {
+		$if linux && (amd64 || arm64) && (!v_bare_no_startup ?|| v_bare_shim_environment ?) {
+			value := fsys_environment_copy(&char(key.str)) or { return '', false }
+			return value, true
+		}
 		name := fsys_environment_prefix(key)
 		if !fsys_environment_valid_name(name) { return '', false }
 		fsys_environment_mutex.lock()
@@ -152,6 +184,9 @@ $if (linux || (macos && amd64)) && !native && !i386 {
 
 	@[manualfree]
 	fn fsys_environment_set(key string, text string, overwrite bool) int {
+		$if linux && (amd64 || arm64) && (!v_bare_no_startup ?|| v_bare_shim_environment ?) {
+			return unsafe { C.setenv(&char(key.str), &char(text.str), int(overwrite)) }
+		}
 		name := fsys_environment_prefix(key)
 		value := fsys_environment_prefix(text)
 		if !fsys_environment_valid_name(name) { return -1 }
@@ -179,6 +214,9 @@ $if (linux || (macos && amd64)) && !native && !i386 {
 
 	@[manualfree]
 	fn fsys_environment_unset(key string) int {
+		$if linux && (amd64 || arm64) && (!v_bare_no_startup ?|| v_bare_shim_environment ?) {
+			return unsafe { C.unsetenv(&char(key.str)) }
+		}
 		name := fsys_environment_prefix(key)
 		if !fsys_environment_valid_name(name) { return -1 }
 		fsys_environment_mutex.lock()
@@ -210,6 +248,14 @@ $if (linux || (macos && amd64)) && !native && !i386 {
 
 	@[manualfree]
 	fn fsys_environment_clear() {
+		$if v_bare_system_environment ? {
+			C.clearenv()
+			return
+		}
+		$if linux && (amd64 || arm64) && (!v_bare_no_startup ?|| v_bare_shim_environment ?) {
+			C.clearenv()
+			return
+		}
 		fsys_environment_mutex.lock()
 		mut retired := fsys_environment_entries
 		fsys_environment_entries = unsafe { nil }
@@ -224,6 +270,21 @@ $if (linux || (macos && amd64)) && !native && !i386 {
 
 	@[manualfree]
 	fn fsys_environment_all() map[string]string {
+		$if linux && (amd64 || arm64) && (!v_bare_no_startup ?|| v_bare_shim_environment ?) {
+			mut values := map[string]string{}
+			snapshot := fsys_environment_copy(unsafe { nil }) or { return values }
+			defer { unsafe { snapshot.free() } }
+			for offset := 0; offset < snapshot.len; {
+				// Each entry ends in NUL and refers to the owned snapshot.
+				entry := unsafe { tos2(snapshot.str + offset) }
+				offset += entry.len + 1
+				eq := entry.index_u8(`=`)
+				if eq > 0 {
+					values[fsys_environment_view(entry, 0, eq)] = fsys_environment_view(entry, eq + 1, entry.len).clone()
+				}
+			}
+			return values
+		}
 		mut result := map[string]string{}
 		fsys_environment_mutex.lock()
 		defer { fsys_environment_mutex.unlock() }

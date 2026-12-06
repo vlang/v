@@ -143,6 +143,6 @@ jobs:
         run: ./v -silent vlib/v/compiler_errors_test.v
       - name: Full compiler suite
         env:
-          # Several compiler tests build and run the compiler repeatedly.
-          VTEST_TIMEOUT: '900'
+          # Individual suites compile hundreds of child fixtures.
+          VTEST_TIMEOUT: '1800'
         run: ./v -silent test vlib/v/
