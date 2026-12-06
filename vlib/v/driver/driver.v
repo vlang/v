@@ -10379,7 +10379,8 @@ fn is_minimal_literal_output_builtin_file(path string) bool {
 		'map_notd_gcboehm_opt.v',
 		'string.v',
 		'allocation.c.v',
-		// The allocation entry points check the hooks of scoped arenas in there.
+		// The allocation entry points use the scoped arena types and hooks.
+		'arena_budget_notd_no_builtin_arena.c.v',
 		'arena_notd_no_builtin_arena.c.v',
 		'backtraces.c.v',
 		'backtraces_nix.c.v',
