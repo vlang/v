@@ -209,23 +209,17 @@ fn test_native_system_runtime_fixtures() {
 		defer { os.rmdir_all(dir) or {} }
 		path := os.join_path(dir, 'main.v')
 		output := os.join_path(dir, 'program')
-		cases := {
-			'filelock':                   0
-			'payload_pointer':            0
-			'string_ordering':            0
-			'backtrace':                  0
-			'map_get_and_set':            0
-			'map_equality':               0
-			'external_double_underscore': 0
-			'uname':                      0
-			'process_capture':            0
-			'aggregate':                  0
-			'detached':                   0
-			'callback':                   0
-			'alternate':                  77
-			'preserve':                   78
-			'panic':                      1
+		// Finish the fork-based checks before any threads are started.
+		shared_cases := ['filelock', 'process_capture', 'payload_pointer', 'string_ordering',
+			'backtrace', 'map_get_and_set', 'map_equality', 'external_double_underscore', 'uname',
+			'aggregate', 'callback']
+		isolated_cases := {
+			'detached':  0
+			'alternate': 77
+			'preserve':  78
+			'panic':     1
 		}
+		marker := 'native runtime passed '
 		base := native_runtime_source('native_runtime.vv').all_before('\nfn main() {')
 		mut source := base + '\n'
 		// Keep the shared ARM64 fixtures intact and use one copy of each declaration.
@@ -245,7 +239,16 @@ fn main() {
 	if args.len == 1 { check_arguments() return }
 	if args.len != 2 { C.exit(100) }
 '
-		for name in cases.keys() {
+		source += '\tif args[1] == "shared" {\n'
+		for name in shared_cases {
+			// Write the marker without buffering so it survives a later failure.
+			line := marker + name
+			length := line.len + 1
+			source += '\t\tcheck_${name}()\n'
+			source += '\t\tif C.write(1, c"${line}\\n", ${length}) != ${length} { C.exit(102) }\n'
+		}
+		source += '\t\treturn\n\t}\n'
+		for name in isolated_cases.keys() {
 			source += '\tif args[1] == "${name}" { check_${name}() return }\n'
 		}
 		source += '\tC.exit(101)\n}\n'
@@ -253,7 +256,11 @@ fn main() {
 		build_native_runtime_fixture([path], output, true)
 		arguments_result := os.exec([output])
 		assert arguments_result.exit_code == 0, arguments_result.output
-		for name, expected in cases {
+		shared_result := os.exec([output, 'shared'])
+		assert shared_result.exit_code == 0, shared_result.output
+		completed := shared_result.output.split_into_lines().filter(it.starts_with(marker)).map(it.all_after(marker))
+		assert completed == shared_cases, shared_result.output
+		for name, expected in isolated_cases {
 			result := os.exec([output, name])
 			assert result.exit_code == expected, 'fixture ${name}: ${result.exit_code}: ${result.output}'
 			if name == 'panic' {
