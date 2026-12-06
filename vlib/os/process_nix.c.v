@@ -174,13 +174,17 @@ fn unix_child_report_code(prefix string, code int) {
 	unix_child_write_bytes(&buf[0], n)
 }
 
+// unix_null_device_rdev is the device number of Linux's null device: the memory devices are
+// major 1, and `null` is minor 3 (Documentation/admin-guide/devices.txt).
+const unix_null_device_rdev = u64(0x103)
+
 // unix_try_posix_spawn starts the child with posix_spawn and returns its pid, or -1 when the
 // spawn has to be done by fork() instead. fork() copies the page tables of the parent, which
 // costs about 30 ms per spawn in a compiler process of 1 GB; posix_spawn shares the address
 // space until the child has called execve. A spawn that needs a work folder, or whose
-// executable cannot be resolved, or whose stdin is not a regular file, or that posix_spawn
-// refuses for any reason, is left to the fork path, which has the established way of
-// reporting those errors from the child.
+// executable cannot be resolved, or whose stdin is neither a regular file nor the null
+// device, or that posix_spawn refuses for any reason, is left to the fork path, which has
+// the established way of reporting those errors from the child.
 fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 	if p.work_folder != '' || plan.resolve_error.len > 0 {
 		return -1
@@ -189,10 +193,16 @@ fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 		// posix_spawn opens stdin as a file action, and its caller waits until the actions are
 		// done. The open of a FIFO waits for a writer, which may be this process after run()
 		// has returned, and the open of a device can wait as well. After fork() it is the child
-		// alone that waits. Only the open of a regular file, which cannot wait, is done here; a
-		// path that is replaced by a FIFO between this check and the spawn would wait again.
+		// alone that waits. Only an open that cannot wait is done here: of a regular file, and
+		// of the null device, which is what a caller gives a child that is to read nothing (the
+		// compiler gives it to every C compiler it runs). The null device is known by its device
+		// number, not by its name. A path that is replaced by a FIFO between this check and the
+		// spawn would wait again.
 		stdin_stat := stat(p.stdin_path) or { return -1 }
-		if stdin_stat.get_filetype() != .regular {
+		stdin_type := stdin_stat.get_filetype()
+		is_null_device := stdin_type == .character_device
+			&& stdin_stat.rdev == unix_null_device_rdev
+		if stdin_type != .regular && !is_null_device {
 			return -1
 		}
 	}
