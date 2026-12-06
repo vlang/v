@@ -46,7 +46,7 @@ fn test_lock_on_a_shared_parameter_in_a_spawned_fn_with_cached_module_objects() 
 	}
 	mut args := []string{}
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-d', 'glibc']
 		}
 	}
