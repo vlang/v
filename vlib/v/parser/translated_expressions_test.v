@@ -7,18 +7,18 @@ import v.pref
 
 fn translated_sizeof_compiler(compares_c_output bool) []string {
 	mut args := [@VEXE]
-	asan := $if linux {
-		os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc'
+	no_gc_job := $if linux {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
 	} $else {
 		false
 	}
-	if asan {
+	if no_gc_job {
 		args << ['-gc', 'none']
 		if compares_c_output {
 			args << ['-cc', @CCOMPILER]
 		}
 	}
-	if asan || compares_c_output {
+	if no_gc_job || compares_c_output {
 		$if linux && glibc ? {
 			args << '-glibc'
 		} $else $if linux && musl ? {
