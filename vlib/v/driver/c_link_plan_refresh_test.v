@@ -15,7 +15,9 @@ fn test_valid_c_link_plan_refreshes_stale_dependency_metadata() {
 		os.rmdir_all(root) or {}
 	}
 	dependency := os.join_path(root, 'dependency.h')
+	original_mtime := time.utc().unix() - 600
 	os.write_file(dependency, '#define X 1\n')!
+	os.utime(dependency, original_mtime, original_mtime)!
 	object := os.join_path(root, 'input.o')
 	os.write_file(object, 'object')!
 	mut signatures := CObjectCacheStats{}
@@ -35,12 +37,13 @@ fn test_valid_c_link_plan_refreshes_stale_dependency_metadata() {
 		assert refreshed.flags == [object]
 		assert second.dependency_file_reads == 0
 	}
-	// Changed contents still invalidate the plan.
-	// Step past the filesystem timestamp granularity before a same-size rewrite.
-	time.sleep(100 * time.millisecond)
+	// Explicit past modification times distinguish both versions on coarse filesystems.
 	os.write_file(dependency, '#define X 2\n')!
+	changed_mtime := original_mtime + 10
+	os.utime(dependency, changed_mtime, changed_mtime)!
 	mut third := CObjectCacheStats{}
 	if _ := valid_c_link_plan(plan_path, mut third) {
 		assert false, 'a changed dependency validated'
 	}
+	assert third.dependency_file_reads == 1
 }
