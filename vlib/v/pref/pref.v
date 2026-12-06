@@ -46,6 +46,9 @@ pub mut:
 	fastc_native_bridge   bool
 	ccompiler             string = 'gcc'
 	c99                   bool
+	// c_std is the C standard selected for generated C output and builds (e.g.
+	// "c99", "gnu11", "c11", "c23"). Empty means the default derived from c99.
+	c_std                 string
 	force_bounds_checking bool
 	enable_globals        bool
 	vroot                 string = detect_vroot()
@@ -276,7 +279,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
+		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-c-std',
 		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
 		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
 		'-cmain', '-line-info', '-memory-limit', '--memory-limit']
