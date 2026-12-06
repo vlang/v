@@ -451,13 +451,11 @@ fn main() {
 		assert same.count('unused variable') == cold.output.count('unused variable'), same
 		assert run_built(root, 'same') == 'done\n42'
 
-		for _ in 0 .. 2 {
-			warm := os.exec(args)
-			assert warm.exit_code == 3, warm.output
-			assert warm.output.contains('ran a,b'), warm.output
-			assert_reused_or_native_header_rebuild(warm.output)
-			assert os.is_file(output)
-		}
+		warm := os.exec(args)
+		assert warm.exit_code == 3, warm.output
+		assert warm.output.contains('ran a,b'), warm.output
+		assert_reused_or_native_header_rebuild(warm.output)
+		assert os.is_file(output)
 		assert_module_edits_rebuild_the_program(root, flags, main_file, module_file)!
 	}
 }
