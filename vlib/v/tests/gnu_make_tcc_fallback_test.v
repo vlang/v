@@ -601,15 +601,14 @@ fn prepare_tcc_source_history(with_compatible_ancestor bool) string {
 	os.rmdir_all(root) or {}
 	source := os.join_path(root, 'linux-source')
 	init_source_repo(source)
-	mut compatible_sha := ''
+	compatible_message := 'compatible-v1'
 	if with_compatible_ancestor {
 		commit_bundle_state(source, 'compatible-v0', compatible_tcc_script('compatible-tcc-v0'),
 			'compatible-libgc-v0\n',
 			initial: true
 		)
-		commit_bundle_state(source, 'compatible-v1',
+		commit_bundle_state(source, compatible_message,
 			compatible_tcc_script('compatible-tcc-v1'), 'compatible-libgc-v1\n')
-		compatible_sha = git_head(source)
 		commit_bundle_state(source, 'runtime-incompatible',
 			runtime_incompatible_tcc_script('runtime-incompatible-tcc'),
 			'runtime-incompatible-libgc\n')
@@ -619,8 +618,13 @@ fn prepare_tcc_source_history(with_compatible_ancestor bool) string {
 		'include-environment-dependent-libgc\n',
 		initial: !with_compatible_ancestor
 	)
-	incompatible_sha := git_head(source)
-	os.write_file(revisions, '${incompatible_sha}\n${compatible_sha}') or { panic(err) }
+	revision_contents := if with_compatible_ancestor {
+		// Git's revision search matches the full commit message, including its newline.
+		git_checked(source, 'rev-parse', 'HEAD', 'HEAD^{/^${compatible_message}[[:space:]]*\$}').trim_space()
+	} else {
+		'${git_head(source)}\n'
+	}
+	os.write_file(revisions, revision_contents) or { panic(err) }
 	return root
 }
 
@@ -650,7 +654,8 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, 
 	history := prepare_tcc_source_history(with_compatible_ancestor)
 	branch := 'thirdparty-linux-${arch}'
 	template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
-	if !os.is_file(os.join_path(template, 'revisions')) {
+	template_revisions := os.join_path(template, 'revisions')
+	if !os.is_file(template_revisions) {
 		os.rmdir_all(template) or {}
 		write_tcc_history_template(template, branch, history)
 	}
@@ -658,14 +663,14 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, 
 	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${rand.ulid()}')
 	os.mkdir(root) or { panic(err) }
 	// Each fixture gets its own remote. Only tests that push changes need the source checkout.
-	mut entries := ['tccbin.git', 'vroot', 'tmp', 'revisions'].map(os.join_path(template, it))
+	mut entries := ['tccbin.git', 'vroot', 'tmp'].map(os.join_path(template, it))
 	if options.copy_source {
 		entries << os.join_path(history, 'linux-source')
 	}
 	run_checked(['cp', '-a', '--', ...entries, root])
-	revisions := os.read_file(os.join_path(root, 'revisions')) or { panic(err) }
+	revisions := os.read_file(template_revisions) or { panic(err) }
 	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
-		panic('missing TCC fixture revisions in ${root}')
+		panic('missing TCC fixture revisions in ${template}')
 	}
 	remote := os.join_path(root, 'tccbin.git')
 	source := os.join_path(root, 'linux-source')
