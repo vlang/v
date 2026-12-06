@@ -10,7 +10,8 @@ const no_gc_probe_groups = {
 		'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy', 'numeric_alias_sum']
 	'no_gc_call_batch':     ['call_rewrite', 'generic_constant', 'mixed_callback_parameters',
 		'generic_implicit', 'generic_explicit', 'generic_deferred', 'conditional_constant',
-		'interleaved', 'selected', 'nil_callback']
+		'interleaved', 'selected', 'nil_callback', 'nil_context_modules', 'remaining_modules',
+		'tab_channel']
 	'no_gc_c_oracle_batch': ['oracle_interface_receiver', 'oracle_assert_fallback',
 		'oracle_translated_division', 'oracle_generic_interface_fields', 'oracle_smartcast_pointer']
 }
@@ -2035,8 +2036,8 @@ fn test_fastc_nil_uses_concrete_expected_types() ! {
 		assert output.split_into_lines() == []string{len: fastc_c_calls.len, init: 'ok'}, output
 		for backend in ['c', 'fastc'] {
 			selected := cases.filter(it.name != 'generic_collision' && (backend == 'c' || !it.c_file))
-			run := run_backend_value_lifetime_case(backend, 'nil_context_modules', .no_gc)!
-			assert run.output.split_into_lines() == []string{len: selected.len, init: 'ok'}, run.output
+			module_output := no_gc_value_case_output(backend, 'nil_context_modules')!
+			assert module_output.split_into_lines() == []string{len: selected.len, init: 'ok'}, module_output
 		}
 	}
 }
@@ -2055,8 +2056,8 @@ fn test_fastc_remaining_pointer_array_and_default_regressions() ! {
 		}
 		for backend in ['c', 'fastc'] {
 			selected := cases.filter(backend == 'c' || !it.bootstrap)
-			run := run_backend_value_lifetime_case(backend, 'remaining_modules', .no_gc)!
-			assert run.output.trim_space() == selected.map(it.expected).join('\n'), run.output
+			output := no_gc_value_case_output(backend, 'remaining_modules')!
+			assert output.trim_space() == selected.map(it.expected).join('\n'), output
 		}
 	}
 }
