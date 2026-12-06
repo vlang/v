@@ -663,7 +663,10 @@ fn write_tcc_history_template(root string, branch string, history string) {
 	source := os.join_path(history, 'linux-source')
 	os.mkdir(root) or { panic(err) }
 	copy_tcc_remote_with_unknown_branch(remote)
-	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
+	// Import just the requested ref into the template.
+	git_checked(remote, 'fetch', '--quiet', '--no-tags', '--no-auto-gc', source,
+		'HEAD:refs/heads/${branch}')
+	os.rm(os.join_path(remote, 'FETCH_HEAD')) or { panic(err) }
 	os.cp(os.join_path(history, 'revisions'), os.join_path(root, 'revisions')) or { panic(err) }
 }
 
