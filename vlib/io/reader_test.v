@@ -26,7 +26,8 @@ fn test_read_all() {
 }
 
 fn test_read_all_huge() {
-	data := '123'.repeat(100000).bytes()
+	block := '123'.repeat(1_000).bytes()
+	data := block.repeat(100)
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()
