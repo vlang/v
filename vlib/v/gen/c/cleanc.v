@@ -21148,6 +21148,23 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define V_NOINLINE')
 	g.writeln('#endif')
 	g.writeln('#endif')
+	// TLS has a different keyword in each dialect. Prefer the ISO spellings,
+	// then the compiler-specific ones. With no usable keyword, expand to nothing:
+	// the generated C still compiles, but the data is shared between threads,
+	// which is the same degradation TinyCC already gets from the profiler.
+	g.writeln('#if !defined(V_THREAD_LOCAL)')
+	g.writeln('#if defined(__cplusplus) && __cplusplus >= 201103L')
+	g.writeln('#define V_THREAD_LOCAL thread_local')
+	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('#define V_THREAD_LOCAL __declspec(thread)')
+	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)')
+	g.writeln('#define V_THREAD_LOCAL _Thread_local')
+	g.writeln('#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define V_THREAD_LOCAL __thread')
+	g.writeln('#else')
+	g.writeln('#define V_THREAD_LOCAL')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	// ISO C89 predates `inline`; GNU C89 accepts it as an extension.
 	g.writeln('#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L')
 	g.writeln('#ifndef inline')

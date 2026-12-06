@@ -16,7 +16,7 @@ Counts are occurrences in `vlib/builtin`, `vlib/v/gen/c` and `thirdparty`.
 | `__builtin_*` | 201 | GC, atomics, math, TLS | Prefer libc or portable helpers; GC/atomic intrinsics have no ISO equivalent and require `-c-extensions=gnu`. |
 | statement expressions `({` | 120 | generated C helpers | Rewrite as `static inline` functions or comma expressions where types allow; remainder is GNU-only. |
 | `typeof(` / `__typeof__` | 53 / 19 | generic helpers | Use C11 `_Generic` or explicit types; `__typeof__` kept only under GNU guard. |
-| `__thread` | 17 | TLS state | C11 `_Thread_local` fallback. |
+| `__thread` | 17 | TLS state | C11 `_Thread_local`; generator now uses `V_THREAD_LOCAL`. |
 | `__restrict` | 10 | allocation helpers | C99 `restrict`. |
 | `__alignof__` | 7 | alignment helpers | Already emitted as `V_ALIGNOF`, which is `_Alignof` in C11+ and `__alignof__` otherwise. |
 | `__extension__` | 6 | pedantic suppression | Drop under ISO; only needed to silence GCC warnings. |
@@ -30,6 +30,10 @@ preprocessor, so the same C source compiles under every standard:
 - `V_NULL` — `nullptr` in C23, `((void*)0)` otherwise.
 - `V_ALIGNOF(x)` — `_Alignof(x)` in C11+, `__alignof__(x)` otherwise.
 - `VNORETURN` — `_Noreturn` in C11+, `__attribute__((noreturn))` on GNU compilers.
+- `V_THREAD_LOCAL` — `thread_local` in C++11+, `__declspec(thread)` on MSVC,
+  `_Thread_local` in C11+, `__thread` on GNU/clang C, empty elsewhere. The empty
+  fallback keeps the C compilable but shares the data between threads, matching
+  the profiler's long-standing TinyCC degradation.
 - `inline` — degrades to empty before C99.
 
 ## Strict-ISO diagnostics
@@ -65,6 +69,8 @@ Per-file ISO fallbacks are being added incrementally:
 - `__attribute__((weak))` and `__attribute__((noinline))` are now emitted as
   `V_WEAK` / `V_NOINLINE`, which are compiler hints guarded by
   `__GNUC__`/`__clang__` and empty elsewhere.
+- The profiler's `__thread` emission is now `V_THREAD_LOCAL`, so generated C
+  prefers ISO/C++ TLS keywords and has a documented empty fallback.
 - `cpu_relax`'s inline asm is guarded the same way and degrades to a no-op.
 - Guarded shifts and safe division/modulo now use `static inline` ISO helpers
   instead of statement expressions.

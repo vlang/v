@@ -1058,3 +1058,31 @@ fn test_preamble_defines_version_keyed_compat_macros() {
 	assert c_code.contains('#define V_NOINLINE __attribute__((noinline))'), c_code
 	assert c_code.contains('#define V_WEAK') && c_code.contains('#define V_NOINLINE'), c_code
 }
+
+fn test_preamble_defines_thread_local_macro_for_each_dialect() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#if !defined(V_THREAD_LOCAL)'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL thread_local'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __declspec(thread)'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL _Thread_local'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __thread'), c_code
+	assert c_code.contains('defined(__GNUC__) || defined(__clang__)'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL\n'), c_code
+}
+
+fn test_profile_support_uses_preamble_thread_local_macro() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.profile_file = 'profile.txt'
+	g.gen_profile_support()
+	c_code := g.sb.str()
+	assert c_code.contains('#define PROF_THREAD_LOCAL V_THREAD_LOCAL'), c_code
+	assert !c_code.contains('PROF_THREAD_LOCAL __thread'), c_code
+	assert c_code.contains('static PROF_THREAD_LOCAL double prof_measured_time = 0.0;'), c_code
+}
