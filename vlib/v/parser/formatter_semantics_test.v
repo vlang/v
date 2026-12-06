@@ -38,12 +38,10 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'@[inline] @[deprecated] fn f() {}':                                                         'multiple attributes should be in the same @[], with ; separators'
 		"struct Holder { value int @[required] @[json: 'value'] }":                                  'multiple attributes should be in the same @[], with ; separators'
 		'fn f[T]() { if T is int { println(1) } }':                                                  'use `$if` instead of `if`'
-		'fn main() { for i := 0; i < 3; j := 1 { println(j) } }':                                    'for loop post statement cannot be a variable declaration'
 		'fn main() {}\n#!/usr/bin/env -S v run':                                                     'a shebang is only valid at the top of the file'
 		'fn f(x int) { match x { 0 .. 3 {} else {} } }':                                             'match only supports inclusive (`...`) ranges, not exclusive (`..`) '
 		'struct Holder { pkg.lower }':                                                               'invalid field name'
 		'struct Example {}\nfn (value Example) Foo.bar() {}':                                        'cannot declare a static function as a receiver method'
-		'fn main() { for i in 0 ... 3 { println(i) } }':                                             'for loop only supports exclusive (`..`) ranges, not inclusive (`...`)'
 		'fn f(value array) {}':                                                                      '`array` is an internal type, it cannot be used directly. Use `[]int`, `[]Foo` etc'
 		'fn f(value map) {}':                                                                        'cannot use the map type without key and value definition'
 		'fn main() { _ := [2]map{} }':                                                               'cannot use the map type without key and value definition'
@@ -53,9 +51,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'struct Holder { value mut int }':                                                           'cannot use `mut` on struct field type'
 		'fn main() { callback := fn [missing] () {}; _ = callback }':                                'undefined ident: `missing`'
 		'interface Reader { read[T](value T) T }':                                                   'non-generic interface `Reader` cannot define a generic method'
-		'fn loops(values []int) { for mut index, _ in values { index++ } }':                         'index of array or key of map cannot be mutated'
-		'fn loops() { for mut index in 0 .. 3 { index++ } }':                                        'variable in range `for` cannot be mut'
-		'fn loops() { for index, value in 0 .. 3 { _ = value } }':                                   'cannot declare index variable with range `for`'
 		'interface Abc { fun(); fun() }':                                                            'duplicate method `fun`'
 		'fn loops(values []int) { val := 1; for val in values { _ = val } }':                        'redefinition of value iteration variable `val`, use `for (val in array) {` if you want to check for a condition instead'
 		'fn closure() { x := 1; callback := fn [x] (x int) {} }':                                    'the parameter name `x` conflicts with the captured value name'
@@ -106,6 +101,31 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		formatter.parse_file(path)
 		assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 	}
+}
+
+fn test_formatter_preserves_loop_headers_without_semantic_diagnostics() {
+	cases := {
+		'fn post_declaration() { for i := 0; i < 3; j := 1 { println(j) } }':              'for loop post statement cannot be a variable declaration'
+		'fn inclusive_range() { for i in 0 ... 3 { println(i) } }':                        'for loop only supports exclusive (`..`) ranges, not inclusive (`...`)'
+		'fn mutable_array_index(values []int) { for mut index, _ in values { index++ } }': 'index of array or key of map cannot be mutated'
+		'fn mutable_range_variable() { for mut index in 0 .. 3 { index++ } }':             'variable in range `for` cannot be mut'
+		'fn range_index() { for index, value in 0 .. 3 { _ = value } }':                   'cannot declare index variable with range `for`'
+	}
+	snippets := cases.keys()
+	source := snippets.join('\n') + '\n'
+	mut compiler := Parser.new(pref.new_preferences())
+	compiler.parse_text('formatter_loop_headers.v', source)
+	for i, snippet in snippets {
+		expected := cases[snippet]
+		assert compiler.diagnostics.any(it.line == i + 1 && it.message == expected), '${snippet}: ${compiler.diagnostics}'
+	}
+
+	mut prefs := pref.new_preferences()
+	prefs.is_fmt = true
+	mut formatter := Parser.new(prefs)
+	a := formatter.parse_text('formatter_loop_headers.v', source)
+	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
+	assert a.nodes.filter(it.kind == .fn_decl).len == snippets.len
 }
 
 fn test_formatter_preserves_interop_declarations_in_other_backend_files() {
