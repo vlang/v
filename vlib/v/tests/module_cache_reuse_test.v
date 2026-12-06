@@ -139,8 +139,9 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	expected := '4c6fa0ffb3e69a54ad16e0efd3d2f40991a38bcc13ade00ca0de3e3055baaf6e' +
 		'fa47cb1735476db83d180cf145e097b6dcf68dcdd131a9aa94b2a3b876921e69'
 	os.write_file(main_file, program)!
+	tcc_flags := ['-cc', 'tcc', ...module_cache_asan_runtime_flags()]
 	// The timed run also populates the module cache for the warm builds.
-	cold := os.exec([@VEXE, '-show-timings', '-cc', 'tcc', 'run', main_file])
+	cold := os.exec([@VEXE, '-show-timings', ...tcc_flags, 'run', main_file])
 	assert cold.exit_code == 0, cold.output
 	assert cold.output.contains('  tcc '), cold.output
 	assert cold.output.contains('Caching module crypto.sha3...'), cold.output
@@ -158,7 +159,7 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 			''
 		}
 		os.write_file(main_file, program.replace('println(', wide_checks + 'println(') + '\nfn added_${i}() {}\n')!
-		warm := build(root, ['-cc', 'tcc'], main_file, 'warm')
+		warm := build(root, tcc_flags, main_file, 'warm')
 		assert_reused_modules(warm)
 		assert module_objects(root).filter(os.file_name(it).starts_with('sha3_')) == sha_objects
 		assert os.read_bytes(sha_objects[0])! == object_bytes
@@ -166,7 +167,7 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	}
 	// Check silent and ordinary output with a fresh cache for each run.
 	os.setenv('V3CACHE', os.join_path(root, 'silent_cache'), true)
-	quiet := os.exec([@VEXE, '-silent', '-cc', 'tcc', 'run', main_file])
+	quiet := os.exec([@VEXE, '-silent', ...tcc_flags, 'run', main_file])
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('Caching module '), quiet.output
 	assert quiet.output.trim_space().ends_with(expected), quiet.output
@@ -245,7 +246,12 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		}
 		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, program_with_imports)!
-		cold := build(root, flags, main_file, 'cold')
+		uses_system_cc := flags == ['-cc', 'cc']
+		mut build_flags := flags.clone()
+		if uses_system_cc {
+			build_flags << module_cache_asan_runtime_flags()
+		}
+		cold := build(root, build_flags, main_file, 'cold')
 		assert run_built(root, 'cold') == '42'
 		uses_bundled_tcc := i == 0 && cold.contains('  tcc ') && cold.contains('C module plan')
 		if uses_bundled_tcc {
@@ -256,7 +262,7 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 			assert cold.contains('C module plan'), cold
 			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
 			option := if flags == tcc_flags { '--no-cache' } else { '-nocache' }
-			assert_cli_cache_opt_out(root, flags, main_file, option)
+			assert_cli_cache_opt_out(root, build_flags, main_file, option)
 			if uses_bundled_tcc {
 				// An explicit TinyCC build can use the already populated cache.
 				assert_cli_cache_opt_out(root, tcc_flags, main_file, '--no-cache')
@@ -270,8 +276,8 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 			assert warm.contains('  tcc '), warm
 			assert run_built(root, 'changed') == '84'
 		}
-		if flags == ['-cc', 'cc'] {
-			assert_cached_modules_survive_program_edits(root, flags, main_file, cold)
+		if uses_system_cc {
+			assert_cached_modules_survive_program_edits(root, build_flags, main_file, cold)
 		}
 	}
 }
