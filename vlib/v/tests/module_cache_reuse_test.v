@@ -42,7 +42,9 @@ fn pin_module_cache(dir string) []SavedEnv {
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	// Keep the shard's GC mode while letting each fixture select its own C compiler.
 	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		os.setenv('VFLAGS', '-gc none', true)
+		// The Ubuntu shard uses glibc, so fixture builds can skip libc detection.
+		flags := $if linux { '-gc none -d glibc' } $else { '-gc none' }
+		os.setenv('VFLAGS', flags, true)
 	} else {
 		os.unsetenv('VFLAGS')
 	}
