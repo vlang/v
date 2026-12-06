@@ -10442,8 +10442,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 						addr
 					}
 					cur := b.emit1(.load, b.deref_type(target_addr), target_addr)
-					mut rhs_val := b.coerce_int_value(b.build_assign_rhs(lhs, rhs_id),
-						b.value_type(cur))
+					mut rhs_val := b.build_compound_assign_rhs(node.op, lhs, rhs_id, b.value_type(cur))
 					rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
 					result := b.build_compound_assign_value(node.op, cur, rhs_val,
 						b.checked_expr_type_name(lhs_id))
@@ -10471,7 +10470,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 			} else {
 				field_type := b.deref_type(addr)
 				cur := b.emit1(.load, field_type, addr)
-				mut rhs_val := b.coerce_int_value(b.build_assign_rhs(lhs, rhs_id), field_type)
+				mut rhs_val := b.build_compound_assign_rhs(node.op, lhs, rhs_id, field_type)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
 				result := b.build_compound_assign_value(node.op, cur, rhs_val,
 					b.checked_expr_type_name(lhs_id))
@@ -13606,7 +13605,7 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			if b.is_int_type(result) {
 				lhs_value_type := b.value_type(lhs)
 				rhs_value_type := b.value_type(rhs)
-				if b.is_int_type(lhs_value_type) {
+				if b.is_int_type(lhs_value_type) && !(node.op == .right_shift_unsigned && lhs_literal) {
 					mut width := b.scalar_type_width(lhs_value_type)
 					if node.op !in [.left_shift, .right_shift, .right_shift_unsigned]
 						&& b.is_int_type(rhs_value_type) {
@@ -19698,6 +19697,17 @@ fn (mut b Builder) emit4(op OpCode, typ TypeID, a ValueID, c ValueID, d ValueID,
 	return b.m.add_instr(op, b.cur_block, typ, ops)
 }
 
+fn (mut b Builder) build_compound_assign_rhs(op flat.Op, lhs flat.Node, rhs_id flat.NodeId, typ TypeID) ValueID {
+	rhs := b.build_assign_rhs(lhs, rhs_id)
+	if op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign, .div_assign,
+		.mod_assign] {
+		// A shift count keeps its original width. Division needs both operands
+		// before the arithmetic conversion, which can widen the left operand.
+		return rhs
+	}
+	return b.coerce_int_value(rhs, typ)
+}
+
 fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_type_source_id u32) ValueID {
 	typ := b.value_type(current)
 	if typ == b.wide_integer_type() || b.value_type(rhs) == b.wide_integer_type() {
@@ -19709,7 +19719,51 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 	if value := b.build_compound_operator_call(lhs_type_source_id, op, current, rhs) {
 		return value
 	}
+	if op == .right_shift_unsigned_assign && b.is_int_type(typ) && !b.is_unsigned_type(typ) {
+		unsigned_type := b.m.type_store.get_uint(b.scalar_type_width(typ))
+		bits := b.coerce_int_value(current, unsigned_type)
+		shifted := b.emit2(.lshr, unsigned_type, bits, rhs)
+		return b.coerce_int_value(shifted, typ)
+	}
+	rhs_type := b.value_type(rhs)
+	if typ != rhs_type && b.is_float_type(typ)
+		&& (b.is_float_type(rhs_type) || b.is_int_type(rhs_type)) {
+		common := if rhs_type == b.f64_type { b.f64_type } else { typ }
+		lhs := b.coerce_numeric_value(current, common)
+		operand := b.coerce_numeric_value(rhs, common)
+		result := b.emit2(b.compound_to_op(op, common), common, lhs, operand)
+		return b.coerce_numeric_value(result, typ)
+	}
+	if op in [.div_assign, .mod_assign] && typ != rhs_type && b.is_int_type(typ)
+		&& b.is_int_type(rhs_type) {
+		lhs_width := b.scalar_type_width(typ)
+		rhs_width := b.scalar_type_width(rhs_type)
+		width := int_max(32, int_max(lhs_width, rhs_width))
+		unsigned := (lhs_width == width && b.is_unsigned_type(typ))
+			|| (rhs_width == width && b.is_unsigned_type(rhs_type))
+		common := if unsigned {
+			b.m.type_store.get_uint(width)
+		} else {
+			b.m.type_store.get_int(width)
+		}
+		lhs := b.coerce_compound_div_operand(current, common)
+		divisor := b.coerce_compound_div_operand(rhs, common)
+		result := b.emit2(b.compound_to_op(op, common), common, lhs, divisor)
+		return b.coerce_int_value(result, typ)
+	}
 	return b.emit2(b.compound_to_op(op, typ), typ, current, rhs)
+}
+
+fn (mut b Builder) coerce_compound_div_operand(value ValueID, common TypeID) ValueID {
+	from := b.value_type(value)
+	width := b.scalar_type_width(common)
+	if width == 32 && b.scalar_type_width(from) < width && !b.is_unsigned_type(from)
+		&& b.is_unsigned_type(common) {
+		// Widen the signed value before reinterpreting its 32-bit pattern.
+		widened := b.coerce_int_value(value, b.m.type_store.get_int(width))
+		return b.coerce_int_value(widened, common)
+	}
+	return b.coerce_int_value(value, common)
 }
 
 // build_compound_operator_call lowers `a += b` on operator-overloaded values
