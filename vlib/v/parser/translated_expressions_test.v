@@ -315,9 +315,9 @@ $if feature ? {
 	for name in ['padding_a.v', 'padding_b.v'] {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
-	for flags in ['', '-d feature', '-no-parallel', '-no-parallel -d feature'] {
-		result := os.exec([...translated_sizeof_compiler(false),
-			...(os.split_args(flags) or { panic(err) }), '-enable-globals', 'run', root])
+	compiler := translated_sizeof_compiler(false)
+	for flags in [[]string{}, ['-d', 'feature'], ['-no-parallel'], ['-no-parallel', '-d', 'feature']] {
+		result := os.exec([...compiler, ...flags, '-enable-globals', 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -567,7 +567,8 @@ $match @FILE {
 	}
 	assert !p.translated_sizeof_const_names[p.translated_sizeof_declaration_key('Item')]
 	assert p.translated_sizeof_const_names[p.translated_sizeof_declaration_key('OtherRegs')]
-	single := os.exec([...translated_sizeof_compiler(false), 'run', main_file])
+	compiler := translated_sizeof_compiler(false)
+	single := os.exec([...compiler, 'run', main_file])
 	assert single.exit_code == 0, single.output
 	write_translated_sizeof_lowercase_case(root)!
 	os.write_file(main_file, source.replace_once('fn main()', 'fn check_matches()'))!
@@ -578,9 +579,8 @@ $match @FILE {
 	for name in ['padding_a.v', 'padding_b.v'] {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([...translated_sizeof_compiler(false),
-			...(os.split_args(flags) or { panic(err) }), 'run', root])
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([...compiler, ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -820,8 +820,9 @@ fn main() { check_enum_same(); check_enum_sibling(); check_qualified() }
 	for name in ['padding_a.v', 'padding_b.v'] {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
+	compiler := translated_sizeof_compiler(false)
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([...translated_sizeof_compiler(false), ...flags, 'run', root])
+		result := os.exec([...compiler, ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -1026,9 +1027,9 @@ fn test_translated_sizeof_selects_deferred_global_or_type() {
 		}
 	}
 	os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
+	compiler := translated_sizeof_compiler(false)
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([...translated_sizeof_compiler(false), ...flags, '-enable-globals', 'run',
-			path])
+		result := os.exec([...compiler, ...flags, '-enable-globals', 'run', path])
 		assert result.exit_code == 0, result.output
 	}
 }
