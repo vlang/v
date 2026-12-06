@@ -37,8 +37,8 @@ pub fn check() {
 	mut compiler_flags := $if windows { []string{} } $else { ['-cc', 'clang'] }
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// This host run uses the Ubuntu shard's glibc.
-			compiler_flags << ['-d', 'glibc']
+			// Keep the inferred define order to share the module cache.
+			compiler_flags << '-glibc'
 		}
 	}
 	result := os.exec([@VEXE, ...compiler_flags, '-gc', 'none', '-no-retry-compilation', 'run',
