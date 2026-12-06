@@ -819,6 +819,10 @@ mut:
 	// The statements that write the options passed to a method's `mut a ?T` parameters
 	// back after the call (transform_call_expr).
 	mut_optional_call_writebacks []flat.NodeId
+	// The `mut a := []T{}` statements of the current function whose outgrown buffers
+	// are freed, and the final `return a` of such an array (collect_grow_owned_arrays).
+	grow_owned_decls   map[int]string
+	grow_owned_returns map[int]string
 	// Keep native live metadata last so ordinary transform fields retain their offsets.
 	live_metadata       &LiveMetadata = unsafe { nil }
 	live_reload_runtime bool
@@ -13897,6 +13901,13 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	}
 	param_replacements, entry_stmts := t.heap_fixed_array_view_params(fn_node, param_types)
 	mut new_body := entry_stmts.clone()
+	outer_grow_owned_decls := t.grow_owned_decls
+	outer_grow_owned_returns := t.grow_owned_returns
+	t.collect_grow_owned_arrays(body_ids)
+	defer {
+		t.grow_owned_decls = outer_grow_owned_decls
+		t.grow_owned_returns = outer_grow_owned_returns
+	}
 	// Structural pre-passes need lexical lookups; statement lowering records locals
 	// in declaration order, so its live scope can resolve callable shadows directly.
 	t.fn_body_locals_in_scope = true
@@ -14406,10 +14417,20 @@ pub fn (mut t Transformer) transform_stmts(ids []flat.NodeId) []flat.NodeId {
 		// their narrowing remains available to subsequent statements.
 		post_if_smartcasts := t.post_if_exit_smartcasts(id)
 		post_assert_smartcasts := t.post_assert_smartcasts(id)
+		if t.grow_owned_returns.len > 0 {
+			if name := t.grow_owned_returns[int(id)] {
+				result << t.make_grow_owned_flag_stmt(name, 'share_grown_buffers')
+			}
+		}
 		expanded := t.transform_stmt(id)
 		t.drain_pending(mut result)
 		for eid in expanded {
 			result << eid
+		}
+		if t.grow_owned_decls.len > 0 {
+			if name := t.grow_owned_decls[int(id)] {
+				result << t.make_grow_owned_flag_stmt(name, 'own_grown_buffers')
+			}
 		}
 		for info in post_if_smartcasts {
 			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
