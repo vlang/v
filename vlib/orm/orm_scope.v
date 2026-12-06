@@ -108,6 +108,153 @@ pub fn apply_data_scope(scope DataScope, table Table, where QueryData, scope_ski
 	return apply_scope_filters(scope, table, where, scope_skip_fields, has_joins)
 }
 
+// apply_data_scope_to_plan incorporates DataScope filters into a full-SQL plan,
+// mirroring apply_scope_filters for the legacy path. Scope filters are always
+// appended as additional AND predicates to prevent bypass.
+pub fn apply_data_scope_to_plan(scope DataScope, table Table, plan &SqlQuery, scope_skip_fields []string) ! {
+	if !scope.enabled || scope.filters.len == 0 {
+		return
+	}
+	if table_ignores_data_scope(table) {
+		return
+	}
+	field_to_column := table_field_to_column_map(table)
+	has_joins := plan.joins.len > 0
+	mut mplan := unsafe { plan }
+	for filter in scope.filters {
+		if filter.mode == .unset {
+			return error('orm.DataScope: QueryFilter.mode must be explicitly set. .static is not yet implemented — use .dynamic. Got .unset for field `${filter.field}`')
+		}
+		if filter.mode != .dynamic {
+			continue
+		}
+		if filter.field == '' {
+			return error('orm.DataScope: dynamic filter field must not be empty')
+		}
+		if filter.field in scope_skip_fields {
+			continue
+		}
+		if table.fields.len > 0 && filter.field !in table.fields {
+			continue
+		}
+		if !filter_value_matches_operator(filter) {
+			return invalid_scope_filter_error(filter)
+		}
+		mut column_name := filter.field
+		if resolved := field_to_column[filter.field] {
+			column_name = resolved
+		}
+		if has_joins && table.name != '' {
+			column_name = table_qualified_field(table.name, column_name)
+		}
+		pred := scope_filter_to_expr(column_name, filter)!
+		if where := mplan.where {
+			mplan.where = sql_and(where, pred)
+		} else {
+			mplan.where = pred
+		}
+	}
+}
+
+fn scope_filter_to_expr(column string, filter QueryFilter) !SqlExpr {
+	if filter.operator.is_unary() {
+		return sql_predicate(column, filter.operator, Null{})
+	}
+	if filter.operator in [.in, .not_in]! {
+		values := primitive_to_values_list(filter.value)!
+		return sql_in_values(column, values)
+	}
+	return sql_predicate(column, filter.operator, filter.value)
+}
+
+fn primitive_to_values_list(value Primitive) ![]Primitive {
+	mut out := []Primitive{}
+	match value {
+		[]Primitive {
+			for v in value {
+				out << v
+			}
+		}
+		[]bool {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]f32 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]f64 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]i8 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]i16 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]int {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]i64 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]u8 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]u16 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]u32 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]u64 {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]string {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]time.Time {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		[]InfixType {
+			for v in value {
+				out << Primitive(v)
+			}
+		}
+		else {
+			return error('orm.DataScope: dynamic filter requires a non-empty array value')
+		}
+	}
+	if out.len == 0 {
+		return error('orm.DataScope: dynamic filter requires a non-empty array value')
+	}
+	return out
+}
+
 // apply_data_scope_insert applies DataScope filters to an INSERT QueryData and returns the scoped query data.
 pub fn apply_data_scope_insert(scope DataScope, table Table, data QueryData, scope_skip_fields []string) !QueryData {
 	return apply_scope_insert_filters(scope, table, data, scope_skip_fields)
@@ -321,6 +468,21 @@ pub fn (mut db DB) select(config SelectConfig, data QueryData, where QueryData) 
 		return db.conn.select(cfg, data, where_scoped)
 	}
 	return db.conn.select(cfg, data, where)
+}
+
+// select_plan executes a full-SQL plan through the wrapped connection,
+// retaining DataScope filters. It requires the underlying connection to
+// support PlanConnection; otherwise it returns an explicit error instead of
+// falling back to an unfiltered legacy query.
+pub fn (mut db DB) select_plan(config SelectConfig, plan &SqlQuery) ![][]Primitive {
+	if !db.skip_all_scopes {
+		apply_data_scope_to_plan(db.scope, config.table, plan, db.skip_fields)!
+	}
+	if db.conn is PlanConnection {
+		mut pc := db.conn as PlanConnection
+		return pc.select_plan(config, plan)
+	}
+	return error('orm: full-SQL plan requires a PlanConnection (underlying connection does not support select_plan)')
 }
 
 // insert inserts rows through the wrapped connection, with DataScope applied.
