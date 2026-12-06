@@ -11,10 +11,16 @@ fn diagnostics_without_input_path(output string, input_file string) string {
 fn building_v_diagnostic_args() []string {
 	mut args := ['-nocache', '-nocolor']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			args << ['-gc', 'none']
-			$if glibc ? {
+		}
+		$if glibc ? {
+			if job == 'sanitize-memory-clang' {
 				args << ['-d', 'glibc']
+			} else if job == 'sanitize-address-clang-without-gc' {
+				// Use the glibc selection already made for this test wrapper.
+				args << '-glibc'
 			}
 		}
 	}
