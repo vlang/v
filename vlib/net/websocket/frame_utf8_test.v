@@ -63,7 +63,7 @@ fn test_frame_utf8_word_boundaries_with_no_trailing_allocation() {
 		for length in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512,
 			513, 1023, 1024, 1025, 16383, 16384, 16385] {
 			// No readable suffix after the slice: ASan catches reads beyond its end.
-			mut storage := []u8{len: alignment + length, cap: alignment + length, init: u8(0)}
+			mut storage := []u8{len: alignment + length, cap: alignment + length}
 			mut payload := unsafe { storage[alignment..] }
 			assert frame_text_valid(payload)
 			if length > 0 {
