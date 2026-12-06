@@ -97,10 +97,11 @@ fn test_runtime_panics_and_backtraces() ! {
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if job == 'sanitize-memory-clang' {
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// Use the shard's no-GC mode for both panic probes.
-			build_flags << ['-gc', 'none', '-glibc']
-		} else if asan_glibc {
+			build_flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			build_flags << '-glibc'
 		}

@@ -102,7 +102,7 @@ fn test_failed_assert_releases_the_locks_of_its_function() {
 	os.write_file(source, child_source)!
 	mut flags := ['-no-retry-compilation']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// Match the Ubuntu shard's GC mode and libc.
 			flags << ['-gc', 'none', '-glibc']
 		}

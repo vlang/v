@@ -87,9 +87,13 @@ fn main() {
 ')!
 	mut args := [@VEXE]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Match the Ubuntu shard's GC mode and libc.
-			args << ['-gc', 'none', '-glibc']
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Match the Ubuntu shard's GC mode.
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			args << '-glibc'
 		}
 	}
 	args << ['run', path]

@@ -95,6 +95,8 @@ fn check_parenthesized_call() {
 		if msan {
 			// Use the cacheable default C backend and find nums beside main.v.
 			run_flags.clear()
+		} else if job == 'sanitize-address-clang-without-gc' {
+			run_flags << ['-gc', 'none']
 		}
 	}
 	checked := os.exec([...compiler, '-b', 'c', '-check', '-path', module_path, main_path])
