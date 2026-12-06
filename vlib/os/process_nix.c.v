@@ -4,7 +4,8 @@ fn C.setpgid(pid i32, pgid i32) i32
 
 // The posix_spawn calls are in a C object of their own: an `#include <spawn.h>` in this file
 // would put V's whole platform header block into every program that imports `os`.
-$if !freestanding && !syscalls {
+// The bundled Linux sysroot used for cross-compilation has no <spawn.h>.
+$if !freestanding && !syscalls && !cross_compile ? {
 	#flag linux @VEXEROOT/vlib/os/posix_spawn_nix.o
 }
 
@@ -254,15 +255,13 @@ fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 	}
 	stdin_path := if p.has_stdin_path { &char(p.stdin_path.str) } else { &char(unsafe { nil }) }
 	err_fd := if p.merge_stdio { pipeset[3] } else { pipeset[5] }
-	// The call exists only where the object with v_os_posix_spawn is linked: hosted Linux,
-	// not a cross-generated C snapshot (the gate of unix_process_pipe). Anywhere else this
-	// function compiles to "leave it to fork", so nothing refers to a function that no
-	// object of that target provides.
+	// Hosted Linux can use the object. Cross-generated C snapshots and builds
+	// against the bundled Linux sysroot use the fork path.
 	mut child := i32(-1)
 	$if linux {
 		$if !freestanding && !syscalls {
 			$if !vlibc ? {
-				$if !cross ? {
+				$if !cross ?&& !cross_compile ? {
 					child = C.v_os_posix_spawn(&char(plan.exe.str), plan.argv.data, plan.envp.data,
 						if p.use_pgroup { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
 							1
