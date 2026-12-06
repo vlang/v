@@ -45,11 +45,21 @@ fn vrun_ok(options string, path string) string {
 	return vrun_ok_in_dir('', options, path)
 }
 
+fn project_runtime_args(args []string) []string {
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' && '-gc' !in args {
+		return ['-gc', 'none', ...args]
+	}
+	return args
+}
+
 fn vrun_ok_in_dir(workdir string, options string, path string) string {
-	cmd := '${os.quoted_path(@VEXE)} ${options} ${os.quoted_path(path)}'
-	args := os.split_args(options) or { panic(err) }
+	mut args := os.split_args(options) or { panic(err) }
+	if 'run' in args || 'crun' in args {
+		args = project_runtime_args(args)
+	}
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...args, path], workdir, project_probe_env)
 	if res.exit_code != 0 {
+		cmd := [@VEXE, ...args, path].map(os.quoted_path(it)).join(' ')
 		eprintln('> failing vrun cmd: ${cmd}')
 		eprintln('> output:\n${res.output}')
 		assert res.exit_code == 0
@@ -77,7 +87,8 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 		'module application\n\npub struct AuthUseCase {}\n')!
 	os.write_file(os.join_path(root, 'hexagonal', 'main.v'),
 		"module main\n\nimport application\n\nfn main() {\n\t_ := application.AuthUseCase{}\n\tprintln('built')\n}\n")!
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['run', 'hexagonal'], root, project_probe_env)
+	res := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', 'hexagonal']), root,
+		project_probe_env)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'built'
 }
@@ -470,7 +481,8 @@ fn main() {
 		'V3CACHE': os.join_path(root, '.cache')
 	}
 	for _ in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['run', source], root, environment)
+		result := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', source]), root,
+			environment)
 		assert result.exit_code == 0, result.output
 	}
 }
