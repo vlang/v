@@ -1,8 +1,17 @@
 module parser
 
 import os
+import strings
 import v.pref
 import v.workers
+
+fn write_comptime_guard_source(path string, source string) ! {
+	// Keep the generated sources large enough for parallel parsing.
+	mut padded := strings.new_builder(40_000)
+	padded.write_string(source)
+	padded.write_repeated_rune(`\n`, 40_000 - source.len)
+	os.write_file_array(path, []u8(padded))!
+}
 
 fn test_comptime_guard_file_index_matches_scan_and_incomplete_index() {
 	root := os.join_path(os.vtmp_dir(), 'comptime_file_index_${os.getpid()}')
@@ -44,7 +53,7 @@ fn test_parallel_unresolved_match_guards_do_not_publish_arm_constants() {
 	for i, content in contents {
 		module_content := 'module main\n' + content
 		path := os.join_path(root, '${i}.v')
-		os.write_file(path, module_content + '\n'.repeat(40000 - module_content.len))!
+		write_comptime_guard_source(path, module_content)!
 		paths << path
 	}
 	for parallel in [false, true] {
@@ -75,7 +84,7 @@ fn test_parallel_computed_constant_guards_preserve_chained_declarations() {
 	for i, content in contents {
 		path := os.join_path(root, '${i}.v')
 		module_content := 'module main\n' + content
-		os.write_file(path, module_content + '\n'.repeat(40000 - module_content.len))!
+		write_comptime_guard_source(path, module_content)!
 		paths << path
 	}
 	for parallel in [false, true] {
@@ -112,7 +121,7 @@ fn test_parallel_unresolved_else_if_guards_preserve_following_declarations() {
 	for i, content in contents {
 		path := os.join_path(root, '${i}.v')
 		module_content := 'module main\n' + content
-		os.write_file(path, module_content + '\n'.repeat(40000 - module_content.len))!
+		write_comptime_guard_source(path, module_content)!
 		paths << path
 	}
 	for parallel in [false, true] {
@@ -150,7 +159,7 @@ fn test_parallel_workers_preserve_unresolved_constant_names_for_later_batches() 
 		}
 		path := os.join_path(root, '${i}.v')
 		module_content := 'module main\n' + content
-		os.write_file(path, module_content + '\n'.repeat(40000 - module_content.len))!
+		write_comptime_guard_source(path, module_content)!
 		paths << path
 	}
 	mut p := Parser.new(pref.new_preferences())
@@ -193,7 +202,7 @@ fn test_parallel_guard_names_survive_prepass_scopes_and_thread_fallback() {
 		path := os.join_path(root, '${i}.v')
 		// Guards also read names in later chunks, before their values are known.
 		content := "module main\nconst flag_${i} = 'GET /users'.starts_with('GET')\n\$if flag_${(i + 1) % 4} { const chosen_${i} = 'yes' } \$else { const chosen_${i} = 'no' }\n"
-		os.write_file(path, content + '\n'.repeat(40000 - content.len))!
+		write_comptime_guard_source(path, content)!
 		paths << path
 	}
 	for fail in ['serial', '', 'parser:all', 'parser:0'] {
