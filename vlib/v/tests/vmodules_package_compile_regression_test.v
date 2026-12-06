@@ -25,20 +25,20 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 	if modules_dir != '' {
 		environment['VMODULES'] = modules_dir
 	}
-	command_args := if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang',
-		'sanitize-address-clang-without-gc'] && args[0] in [
-		'run',
-		'test',
-	] {
-		$if linux {
-			// Keep the inferred define order to share the module cache.
-			['-gc', 'none', '-glibc', ...args]
-		} $else {
-			['-gc', 'none', ...args]
-		}
-	} else {
-		args
+	job := os.getenv('GITHUB_JOB')
+	builds_executable := args[0] in ['run', 'test']
+	mut command_args := []string{}
+	if builds_executable && job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		command_args << ['-gc', 'none']
 	}
+	$if linux {
+		if job == 'sanitize-memory-clang'
+			|| (builds_executable && job == 'sanitize-address-clang-without-gc') {
+			// Reuse the host libc choice for the compiler probes.
+			command_args << '-glibc'
+		}
+	}
+	command_args << args
 	return cmdexec.run_in_merged_with_env(issue_20147_vexe, command_args, workdir, environment)
 }
 
