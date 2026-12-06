@@ -83,9 +83,12 @@ fn test_short_needle_search_handles_repeated_prefixes_and_nuls() {
 					for offset in [-1, 0, view.len / 2, view.len, view.len + 1] {
 						from := if offset < 0 { 0 } else { offset }
 						mut after := -1
-						if from < view.len {
-							found := byte_search_reference_index(view[from..], needle)
-							if found >= 0 { after = from + found }
+						if from < view.len && last >= from {
+							after = if expected >= from {
+								expected
+							} else {
+								from + byte_search_reference_index(view[from..], needle)
+							}
 						}
 						assert view.index_after_(needle, offset) == after
 						assert (view.index_after(needle, offset) or { -1 }) == after
