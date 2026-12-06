@@ -40,7 +40,7 @@ fn tool_check(ws &Workspace, arguments string) string {
 	// because `run_compiler` owns the quoting.
 	mut compiler_args := args.list('flags')
 	compiler_args << ['-check', path]
-	run := run_compiler(ws, compiler_args)
+	run := run_compiler_agent(ws, compiler_args)
 	items := parse_diagnostics(run.output)
 	return check_json(ws, path, run, items, args.int('max_diagnostics', max_diagnostics_default))
 }
@@ -145,7 +145,7 @@ fn tool_test_run(ws &Workspace, arguments string) string {
 	only := args.text('only', '')
 	saved := os.getenv_opt('VTEST_ONLY') or { '' }
 	os.setenv('VTEST_ONLY', only, true)
-	run := run_compiler(ws, compiler_args)
+	run := run_compiler_agent(ws, compiler_args)
 	if saved == '' {
 		os.unsetenv('VTEST_ONLY')
 	} else {
