@@ -99,8 +99,14 @@ fn test_failed_assert_releases_the_locks_of_its_function() {
 	source := os.join_path(root, 'locks_test.v')
 	program := os.join_path(root, 'locks_test' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, child_source)!
-	build := cmdexec.run_with_timeout(@VEXE, ['-no-retry-compilation', '-o', program, source],
-		300_000)
+	mut flags := ['-no-retry-compilation']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Reuse the Ubuntu shard's libc selection.
+			flags << '-glibc'
+		}
+	}
+	build := cmdexec.run_with_timeout(@VEXE, [...flags, '-o', program, source], 300_000)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run_with_timeout(program, []string{}, 30_000)
 	output := run.output.replace('\r\n', '\n')
