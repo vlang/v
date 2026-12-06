@@ -33,7 +33,13 @@ fn test_main() {
 	mut total_errors := 0
 
 	for t in test_data {
-		res := os.exec(os.split_args(t.cmd) or { panic(err) })
+		mut args := os.split_args(t.cmd) or { panic(err) }
+		$if linux {
+			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+				args.insert(1, '-glibc')
+			}
+		}
+		res := os.exec(args)
 		if res.exit_code < 0 {
 			println('fail execute ${t.cmd}')
 			panic(res.output)

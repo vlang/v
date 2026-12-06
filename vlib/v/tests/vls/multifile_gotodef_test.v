@@ -55,8 +55,14 @@ const multifile_cases = [
 fn test_multifile_goto_definition() {
 	queries := multifile_cases.map('${main_file}:${it.line}:gd^${it.col}').join('\t')
 	// Resolve the VLS response paths relative to the fixture directory.
-	result := cmdexec.run_in_merged(@VEXE, ['-w', '-check', '-json-errors', '-nocolor', '-vls-mode',
-		'-line-info', queries, 'multifile_gotodef'], vls_dir)
+	mut args := ['-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info', queries,
+		'multifile_gotodef']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args.insert(0, '-glibc')
+		}
+	}
+	result := cmdexec.run_in_merged(@VEXE, args, vls_dir)
 	assert result.exit_code == 0, result.output
 	answers := result.output.split_into_lines()
 	assert answers.len == multifile_cases.len, result.output
