@@ -3,6 +3,19 @@ module main
 import os
 import v.cmdexec
 
+fn deprecated_integer_runtime_flags() []string {
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-gc', 'none']
+			$if glibc ? {
+				flags << ['-d', 'glibc']
+			}
+		}
+	}
+	return flags
+}
+
 fn deprecated_integer_backend_args(backend string) []string {
 	if backend != 'fastc' {
 		return ['-b', backend]
@@ -62,7 +75,7 @@ fn main() {
 	args := ['-b', 'c', '-o', output, root]
 	program := os.join_path(root, 'program')
 	built := $if macos || linux {
-		cmdexec.run(@VEXE, ['-b', 'c', '-o', program, root])
+		cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-b', 'c', '-o', program, root])
 	} $else {
 		cmdexec.run(@VEXE, args)
 	}
@@ -127,7 +140,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-o', program, root])
+	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-o', program, root])
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -150,7 +163,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-nocache', '-o', program, root])
+	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-nocache', '-o', program,
+		root])
 	assert built.exit_code == 0, built.output
 	assert !built.output.contains('is deprecated; use'), built.output
 	ran := cmdexec.run(program, [])
