@@ -4107,7 +4107,44 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 	if node.kind != .call {
 		return
 	}
+	// An interface method can return storage of the receiver in any implementation.
+	impl_infos := tc.ownership_prescan_interface_call_infos(node, local_types)
+	if impl_infos.len > 0 {
+		for impl_info in impl_infos {
+			tc.ownership_prescan_return_sources_from_callee(fn_name, expr_id, node, impl_info, slot_idx, param_names)
+		}
+		return
+	}
 	info := tc.ownership_prescan_call_info(node, local_types) or { return }
+	tc.ownership_prescan_return_sources_from_callee(fn_name, expr_id, node, info, slot_idx, param_names)
+}
+
+// ownership_prescan_interface_call_infos returns the methods that a call of an interface
+// method can run: the method of each implementation of the interface.
+fn (mut tc TypeChecker) ownership_prescan_interface_call_infos(node flat.Node, local_types map[string]Type) []CallInfo {
+	mut infos := []CallInfo{}
+	if node.children_count == 0 {
+		return infos
+	}
+	fn_node := tc.a.child_node(&node, 0)
+	if fn_node.kind != .selector || fn_node.children_count == 0 {
+		return infos
+	}
+	recv_type := unalias_type(unwrap_all_pointers(tc.ownership_prescan_storage_type(tc.a.child(fn_node, 0), local_types) or {
+		return infos
+	}))
+	if recv_type !is Interface {
+		return infos
+	}
+	for impl_id in tc.interface_impl_names(recv_type.source_type_id()) {
+		if info := tc.ownership_prescan_method_call_info(tc.parse_type(impl_id), fn_node.value) {
+			infos << info
+		}
+	}
+	return infos
+}
+
+fn (mut tc TypeChecker) ownership_prescan_return_sources_from_callee(fn_name string, expr_id flat.NodeId, node flat.Node, info CallInfo, slot_idx int, param_names []string) {
 	param_slots := tc.ownership_state().ownership_fn_return_params[info.name] or {
 		[]OwnershipReturnParamSlot{}
 	}
@@ -5474,7 +5511,11 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 			}
 			base_node := tc.a.child_node(fn_node, 0)
 			if base_node.kind != .ident {
-				return none
+				// A method of a field or element, as in `p.op.columns()`.
+				recv_type := tc.ownership_prescan_storage_type(tc.a.child(fn_node, 0), local_types) or {
+					return none
+				}
+				return tc.ownership_prescan_method_call_info(recv_type, fn_node.value)
 			}
 			if resolved_mod := tc.resolve_import_alias(base_node.value) {
 				mod_name := '${resolved_mod}.${fn_node.value}'
@@ -5502,23 +5543,68 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 				return info
 			}
 			if recv_type := local_types[base_node.value] {
-				for mname in receiver_method_name_candidates(unwrap_pointer(recv_type), fn_node.value, tc.cur_module) {
-					if mname !in tc.fn_ret_types {
-						continue
-					}
-					if !tc.method_can_be_called_on_receiver(recv_type, fn_node.value, mname) {
-						continue
-					}
-					info := tc.call_info(mname, true)
-					tc.ownership_record_return_dependency(info.name)
-					return info
-				}
+				return tc.ownership_prescan_method_call_info(recv_type, fn_node.value)
 			}
 		}
 		else {}
 	}
 
 	return none
+}
+
+fn (mut tc TypeChecker) ownership_prescan_method_call_info(recv_type Type, method string) ?CallInfo {
+	for mname in receiver_method_name_candidates(unwrap_pointer(recv_type), method, tc.cur_module) {
+		if mname !in tc.fn_ret_types {
+			continue
+		}
+		if !tc.method_can_be_called_on_receiver(recv_type, method, mname) {
+			continue
+		}
+		info := tc.call_info(mname, true)
+		tc.ownership_record_return_dependency(info.name)
+		return info
+	}
+	return none
+}
+
+// ownership_prescan_storage_type returns the type of a local, or of a field or element
+// of one, from the local types that the return prescan knows.
+fn (tc &TypeChecker) ownership_prescan_storage_type(id flat.NodeId, local_types map[string]Type) ?Type {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return none
+	}
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.ident {
+			return local_types[node.value] or { return none }
+		}
+		.selector {
+			if node.children_count == 0 {
+				return none
+			}
+			base := unalias_type(unwrap_all_pointers(tc.ownership_prescan_storage_type(tc.a.child(node, 0), local_types)?))
+			if base !is Struct {
+				return none
+			}
+			return tc.struct_field_type(base.source_type_id(), node.value)
+		}
+		.index {
+			if node.children_count == 0 || node.value == 'range' {
+				return none
+			}
+			base := unalias_type(unwrap_all_pointers(tc.ownership_prescan_storage_type(tc.a.child(node, 0), local_types)?))
+			match base {
+				Array { return base.elem_type }
+				ArrayFixed { return base.elem_type }
+				Map { return base.value_type }
+				else { return none }
+			}
+		}
+		else {
+			return none
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_record_return_dependency(callee_name string) {
@@ -8020,6 +8106,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		st.owned_var_types.delete(lhs_name)
 		return
 	}
+	tc.ownership_clone_elem_of_borrowing_call(rhs_id)
 	// A pointer-backed indexed alias is cloned before it overwrites possibly overlapping
 	// storage. Keep the source owned and record the independent replacement owner.
 	if tc.ownership_expr_clones_borrowed_storage(rhs_id) {
@@ -9285,6 +9372,7 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	if tc.ownership_mark_sum_borrow(target_name, id, target_type, pos) {
 		return tc.ownership_sum_name_has_owner(target_name)
 	}
+	tc.ownership_clone_elem_of_borrowing_call(expr_id)
 	tc.ownership_clone_escaping_string_view(expr_id)
 	match tc.ownership_borrowed_projection_action(expr_id, pos) {
 		.string_view {
@@ -12280,6 +12368,44 @@ pub fn (tc &TypeChecker) ownership_fn_value_returns_owned(id flat.NodeId, enclos
 	return false
 }
 
+// ownership_clone_elem_of_borrowing_call makes an element of a call result that holds
+// storage of an argument (`t.cols()[0]`, where `cols()` returns `t.columns`) a copy under
+// -autofree when its type is dropped field by field, as a struct with an option field or
+// its own `free()` is. The element still belongs to the argument, which frees it.
+fn (mut tc TypeChecker) ownership_clone_elem_of_borrowing_call(expr_id flat.NodeId) {
+	if !tc.autofree_mode {
+		return
+	}
+	id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(id) {
+		return
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind != .index || node.value == 'range' || node.children_count == 0 {
+		return
+	}
+	container_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
+	if !tc.valid_node_id(container_id) || tc.a.nodes[int(container_id)].kind != .call
+		|| tc.ownership_call_result_source_args(container_id).len == 0 {
+		return
+	}
+	typ := tc.resolve_type(id)
+	if _ := tc.ownership_owned_storage_drop_target_for_type_name(typ.source_type_id()) {
+	} else {
+		return
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+		return
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		return
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(expr_id)] = .clone_value
+	st.borrowed_projection_actions[int(id)] = .clone_value
+}
+
 // ownership_call_result_source_args returns call arguments that the ownership return analysis
 // found may flow into the call result, either directly or into one of its descendants.
 pub fn (mut tc TypeChecker) ownership_call_result_source_args(id flat.NodeId) []flat.NodeId {
@@ -12307,29 +12433,31 @@ fn (mut tc TypeChecker) ownership_call_result_source_args_with_info(projection O
 	}
 	mut param_indices := []int{}
 	mut direct_param_indices := map[int]bool{}
-	for param_idx in tc.ownership_state().ownership_fn_returns_param[call_name] {
-		direct_param_indices[param_idx] = true
-		if param_idx !in param_indices {
-			param_indices << param_idx
+	for callee_name in tc.ownership_call_callee_names(node, call_name) {
+		for param_idx in tc.ownership_state().ownership_fn_returns_param[callee_name] {
+			direct_param_indices[param_idx] = true
+			if param_idx !in param_indices {
+				param_indices << param_idx
+			}
 		}
-	}
-	for slot in tc.ownership_state().ownership_fn_return_params[call_name] {
-		if projection.suffix.len > 0 && slot.slot_idx != 0 {
-			continue
+		for slot in tc.ownership_state().ownership_fn_return_params[callee_name] {
+			if projection.suffix.len > 0 && slot.slot_idx != 0 {
+				continue
+			}
+			direct_param_indices[slot.param_idx] = true
+			if slot.param_idx !in param_indices {
+				param_indices << slot.param_idx
+			}
 		}
-		direct_param_indices[slot.param_idx] = true
-		if slot.param_idx !in param_indices {
-			param_indices << slot.param_idx
-		}
-	}
-	for desc in tc.ownership_state().ownership_fn_return_param_descs[call_name] {
-		if projection.suffix.len > 0 && (desc.slot_idx != 0
-			|| (desc.target_suffix.len > 0
-				&& !ownership_storage_keys_overlap(desc.target_suffix, projection.suffix))) {
-			continue
-		}
-		if desc.param_idx !in param_indices {
-			param_indices << desc.param_idx
+		for desc in tc.ownership_state().ownership_fn_return_param_descs[callee_name] {
+			if projection.suffix.len > 0 && (desc.slot_idx != 0
+				|| (desc.target_suffix.len > 0
+					&& !ownership_storage_keys_overlap(desc.target_suffix, projection.suffix))) {
+				continue
+			}
+			if desc.param_idx !in param_indices {
+				param_indices << desc.param_idx
+			}
 		}
 	}
 	mut args := []flat.NodeId{cap: param_indices.len}
@@ -12345,6 +12473,32 @@ fn (mut tc TypeChecker) ownership_call_result_source_args_with_info(projection O
 		}
 	}
 	return args
+}
+
+// ownership_call_callee_names returns the functions that a call can run. A call of an
+// interface method runs the method of one of the implementations of the interface.
+fn (mut tc TypeChecker) ownership_call_callee_names(node flat.Node, call_name string) []string {
+	mut names := [call_name]
+	if node.children_count == 0 {
+		return names
+	}
+	fn_node := tc.a.child_node(&node, 0)
+	if fn_node.kind != .selector || fn_node.children_count == 0 {
+		return names
+	}
+	recv_type := unalias_type(unwrap_all_pointers(tc.resolve_type(tc.a.child(fn_node, 0))))
+	if recv_type !is Interface {
+		return names
+	}
+	for impl_id in tc.interface_impl_names(recv_type.source_type_id()) {
+		for mname in receiver_method_name_candidates(tc.parse_type(impl_id), fn_node.value, tc.cur_module) {
+			if mname in tc.fn_ret_types {
+				names << mname
+				break
+			}
+		}
+	}
+	return names
 }
 
 // ownership_call_result_sources returns the argument-to-result projection mappings found by
