@@ -25,7 +25,6 @@ import v.tempname
 import v.token as compiler_token
 import v.transform
 import v.types
-
 import v.util
 import v.util.cache_refresh
 import v.util.machosign
@@ -15434,7 +15433,7 @@ pub fn run(args []string) {
 			optimization_flags: v3_prod_c_object_optimization_flags(is_prod, no_prod_options, false,
 				parallel_cc, false)
 			target:             prefs.target
-			c_std:       c_std
+			c_std:              c_std
 			no_std:             no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
@@ -15918,7 +15917,20 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			if generated_path == cc_src {
-				cgen.c89_compat_file(cc_src, pref.c_effective_standard(prefs.c_std, prefs.c_extensions))
+				effective_std := pref.c_effective_standard(prefs.c_std, prefs.c_extensions)
+				cgen.c89_compat_file(cc_src, effective_std)
+				version := pref.c_std_version(effective_std)
+				if pref.c_std_is_strict(prefs.c_std, prefs.c_extensions) && (version == 89 || version == 90) {
+					// V already lowers GNU statement expressions (and related
+					// constructs) to ISO C for MSVC. Reuse that pass for strict
+					// C89/C90 instead of emitting GNU extensions in the first place.
+					iso_source := os.read_file(cc_src) or { '' }
+					if iso_source.len > 0 {
+						lowered := cgen.msvc_compat_c_source(iso_source)
+						os.write_file(cc_src, cgen.c89_convert_line_comments(lowered)) or {}
+					}
+					b.step('ISO C89 compatibility')
+				}
 				check_strict_iso_generated_c(cc_src, prefs)
 			}
 			cgen_was_parallel = g.was_parallel()
@@ -16042,7 +16054,20 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			if generated_path == cc_src {
-				cgen.c89_compat_file(cc_src, pref.c_effective_standard(prefs.c_std, prefs.c_extensions))
+				effective_std := pref.c_effective_standard(prefs.c_std, prefs.c_extensions)
+				cgen.c89_compat_file(cc_src, effective_std)
+				version := pref.c_std_version(effective_std)
+				if pref.c_std_is_strict(prefs.c_std, prefs.c_extensions) && (version == 89 || version == 90) {
+					// V already lowers GNU statement expressions (and related
+					// constructs) to ISO C for MSVC. Reuse that pass for strict
+					// C89/C90 instead of emitting GNU extensions in the first place.
+					iso_source := os.read_file(cc_src) or { '' }
+					if iso_source.len > 0 {
+						lowered := cgen.msvc_compat_c_source(iso_source)
+						os.write_file(cc_src, cgen.c89_convert_line_comments(lowered)) or {}
+					}
+					b.step('ISO C89 compatibility')
+				}
 				check_strict_iso_generated_c(cc_src, prefs)
 			}
 			cgen_was_parallel = g.was_parallel()

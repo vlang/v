@@ -1018,13 +1018,28 @@ fn test_arm32_output_undefines_tinycc_identifier_macros() {
 	assert checked.exit_code == 0, checked.output
 }
 
+fn test_iso_shift_and_division_helpers_are_emitted() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.gen_iso_shift_helpers()
+	g.gen_iso_division_helpers()
+	c_code := g.sb.str()
+	assert c_code.contains('v3_shl_checked_u32(u32 lhs, u64 count)'), c_code
+	assert c_code.contains('count >= 32 ? (u32)0 : (u32)(lhs << count)'), c_code
+	assert c_code.contains('v3_shr_checked_i64(i64 lhs, u64 count)'), c_code
+	assert c_code.contains('v3_div_checked_i64(i64 lhs, i64 rhs)'), c_code
+	assert c_code.contains('v3_mod_checked_u64(u64 lhs, u64 rhs)'), c_code
+	assert !c_code.contains('({ '), c_code
+}
+
 fn test_preamble_defines_c23_null_pointer_macro() {
 	mut g := FlatGen.new()
 	g.a = &flat.FlatAst{}
 	g.target = pref.host_target()
 	g.preamble()
 	c_code := g.sb.str()
-	assert c_code.contains("#define V_NULL nullptr"), c_code
+	assert c_code.contains('#define V_NULL nullptr'), c_code
 	assert c_code.contains('#define V_NULL ((void*)0)'), c_code
 	assert c_code.contains('__STDC_VERSION__ >= 202311L'), c_code
 }

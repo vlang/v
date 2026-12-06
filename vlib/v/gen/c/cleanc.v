@@ -2349,10 +2349,10 @@ fn (mut g FlatGen) comptime_definitions() {
 		return
 	}
 	joined := g.compile_defines.join(',')
-	g.writeln('// V comptime_definitions:')
-	g.writeln('// V compile time defines by -d or -define flags:')
-	g.writeln('//     All custom defines      : ${joined}')
-	g.writeln('//     Turned ON custom defines: ${joined}')
+	g.writeln('/* V comptime_definitions: */')
+	g.writeln('/* V compile time defines by -d or -define flags: */')
+	g.writeln('/*     All custom defines      : ${joined} */')
+	g.writeln('/*     Turned ON custom defines: ${joined} */')
 	for name in g.compile_defines {
 		g.writeln('#define CUSTOM_DEFINE_${name}')
 	}
@@ -4591,7 +4591,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.sb = strings.new_builder(4096)
 	g.line_start = true
 	g.gen_fns_dispatch(effective_no_parallel)
-	g.writeln('// THE END.')
+	g.writeln('/* THE END. */')
 	g.timing_profile('  [ttime] cg fns dispatch    ${f64(cgsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	cgsw.restart()
 	if defer_parallel_support {
@@ -5062,6 +5062,59 @@ fn c89_hoist_for_declarations(code string) string {
 	return out.str()
 }
 
+// c89_convert_line_comments turns `//` comments into block comments, which
+// ISO C89 accepts. String and character literals, and existing block comments,
+// are copied verbatim.
+pub fn c89_convert_line_comments(code string) string {
+	mut out := strings.new_builder(code.len + 1024)
+	mut i := 0
+	for i < code.len {
+		c := code[i]
+		if c == `"` || c == `\'` {
+			quote := c
+			mut j := i + 1
+			for j < code.len {
+				if code[j] == `\\` {
+					j += 2
+					continue
+				}
+				if code[j] == quote {
+					j++
+					break
+				}
+				j++
+			}
+			out.write_string(code[i..j])
+			i = j
+			continue
+		}
+		if c == `/` && i + 1 < code.len && code[i + 1] == `*` {
+			mut j := i + 2
+			for j + 1 < code.len && !(code[j] == `*` && code[j + 1] == `/`) {
+				j++
+			}
+			j += 2
+			out.write_string(code[i..j])
+			i = j
+			continue
+		}
+		if c == `/` && i + 1 < code.len && code[i + 1] == `/` {
+			mut j := i + 2
+			for j < code.len && code[j] != `\n` {
+				j++
+			}
+			out.write_string('/* ')
+			out.write_string(code[i + 2..j].trim_space())
+			out.write_string(' */')
+			i = j
+			continue
+		}
+		out.write_byte(c)
+		i++
+	}
+	return out.str()
+}
+
 // c89_compat_file applies the C89/C90 source rewrites to one generated unit.
 // Wiring it into the build is PR-D's job; this PR only provides the pass.
 pub fn c89_compat_file(path string, c_std string) {
@@ -5082,7 +5135,22 @@ fn (mut g FlatGen) write_parallel_cc_unit_marker() {
 	}
 }
 
+// gen_iso_division_helpers emits ISO C replacements for safe integer division
+// and modulo. They are emitted after v_panic is declared.
+fn (mut g FlatGen) gen_iso_division_helpers() {
+	for suffix in ['i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'i64', 'u64'] {
+		for op in ['div', 'mod'] {
+			op_text := if op == 'div' { '/' } else { '%' }
+			message := if op == 'div' { 'division by zero' } else { 'modulo by zero' }
+			g.writeln('static inline ${suffix} v3_${op}_checked_${suffix}(${suffix} lhs, ${suffix} rhs) {')
+			g.writeln(' if (rhs == 0) v_panic(_S("${message}")); return lhs ${op_text} rhs; }')
+		}
+	}
+}
+
 fn (mut g FlatGen) gen_pre_body_support_declarations() {
+	g.gen_iso_shift_helpers()
+	g.gen_iso_division_helpers()
 	g.gen_live_declarations()
 	g.fixed_array_map_key_forward_decls()
 	support_start := g.sb.len
@@ -21033,6 +21101,19 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 	return name_id in g.tc.enum_names
 }
 
+// gen_iso_shift_helpers emits ISO C replacements for guarded-shift statement
+// expressions. Each helper evaluates its operands exactly once as arguments.
+fn (mut g FlatGen) gen_iso_shift_helpers() {
+	for suffix in ['i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'i64', 'u64'] {
+		bits := suffix[1..].int()
+		for op in ['shl', 'shr'] {
+			op_text := if op == 'shl' { '<<' } else { '>>' }
+			g.writeln('static inline ${suffix} v3_${op}_checked_${suffix}(${suffix} lhs, u64 count) {')
+			g.writeln(' return count >= ${bits} ? (${suffix})0 : (${suffix})(lhs ${op_text} count); }')
+		}
+	}
+}
+
 fn (mut g FlatGen) preamble() {
 	// Compatibility macros are emitted once and their bodies are chosen by the
 	// preprocessor, so the same generated C compiles under any C standard.
@@ -21070,7 +21151,11 @@ fn (mut g FlatGen) preamble() {
 	// ISO C89 predates `inline`; GNU C89 accepts it as an extension.
 	g.writeln('#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L')
 	g.writeln('#ifndef inline')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define inline __inline__')
+	g.writeln('#else')
 	g.writeln('#define inline')
+	g.writeln('#endif')
 	g.writeln('#endif')
 	g.writeln('#endif')
 	use_system_libc := g.c_directives_use_system_libc()
@@ -29105,24 +29190,36 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 			}
 		}
 	}
-	lhs_tmp := g.tmp_name()
-	rhs_tmp := g.tmp_name()
 	if g.user_overflow_checks_active() && !g.expr_is_in_translated_file(rhs_id) {
 		if kind := g.checked_int_kind(lhs_type) {
-			// `-check-overflow`: a negative count, or one that is not less than the
-			// width, panics instead of giving V's defined result.
+			// -check-overflow: a negative count, or one not less than the width,
+			// panics instead of giving V's defined zero result.
 			suffix := if op == .right_shift_unsigned {
 				'u${kind.bits}'
 			} else {
 				kind.helper_suffix()
 			}
 			helper := if op == .left_shift { 'shl' } else { 'shr' }
-			g.write('({ ${lhs_type_name} ${lhs_tmp} = (${lhs_type_name})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
+			overflow_lhs := g.tmp_name()
+			overflow_rhs := g.tmp_name()
+			g.write('({ ${lhs_type_name} ${overflow_lhs} = (${lhs_type_name})(${lhs_text}); i64 ${overflow_rhs} = (i64)(')
 			g.gen_shift_count_value(rhs_id)
-			g.write('); (${result_type})builtin__overflow__${helper}_${suffix}(${lhs_tmp}, ${rhs_tmp}); })')
+			g.write('); (${result_type})builtin__overflow__${helper}_${suffix}(${overflow_lhs}, ${overflow_rhs}); })')
 			return
 		}
 	}
+	// ISO C has no statement expressions. Passing the operands to a static
+	// inline helper evaluates each once and keeps the guarded shift semantics.
+	if kind := g.checked_int_kind(lhs_type) {
+		helper := if op == .left_shift { 'shl' } else { 'shr' }
+		suffix := if op == .right_shift_unsigned { 'u${kind.bits}' } else { kind.helper_suffix() }
+		g.write('v3_${helper}_checked_${suffix}((${lhs_type_name})(${lhs_text}), ')
+		g.gen_shift_count_value(rhs_id)
+		g.write(')')
+		return
+	}
+	lhs_tmp := g.tmp_name()
+	rhs_tmp := g.tmp_name()
 	g.write('({ ${lhs_type_name} ${lhs_tmp} = (${lhs_type_name})(${lhs_text}); u64 ${rhs_tmp} = ')
 	g.gen_shift_count_value(rhs_id)
 	g.write('; ${rhs_tmp} >= ${bits} ? (${result_type})0 : (${result_type})(${lhs_tmp} ${op_text} ${rhs_tmp}); })')
@@ -29481,6 +29578,17 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 	c_type := g.translated_numeric_c_type(lhs_id, result_type)
 	if c_type.len == 0 {
 		return false
+	}
+	if node.op in [.div, .mod] {
+		if kind := g.checked_int_kind(result_type) {
+			helper := if node.op == .div { 'div' } else { 'mod' }
+			g.write('v3_${helper}_checked_${kind.helper_suffix()}((${c_type})(')
+			g.gen_expr(lhs_id)
+			g.write('), (${c_type})(')
+			g.gen_expr_with_expected_type(rhs_id, result_type)
+			g.write('))')
+			return true
+		}
 	}
 	lhs_tmp := g.tmp_name()
 	rhs_tmp := g.tmp_name()

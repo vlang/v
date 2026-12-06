@@ -62,6 +62,16 @@ fn test_c89_hoist_leaves_existing_declaration_free_loop() {
 	assert out == source, out
 }
 
+fn test_c89_converts_line_comments_without_touching_literals() {
+	source := '// a comment\nchar* s = "// not a comment";\n/* block */ int x; // trailing'
+	out := c89_convert_line_comments(source)
+	assert out.contains('/* a comment */'), out
+	assert out.contains('"// not a comment"'), out
+	assert out.contains('/* block */'), out
+	assert out.contains('/* trailing */'), out
+	assert !out.contains('\n//'), out
+}
+
 fn test_c89_compat_file_only_rewrites_c89_and_c90() {
 	path := os.join_path(os.vtmp_dir(), 'v3_c89_compat_${os.getpid()}.c')
 	source := 'void f(void) { for (int i = 0; i < 3; i++) use(i); }'
