@@ -1,5 +1,6 @@
 import os
 import rand
+import v.cmdexec
 
 const bootstrap_retry_makefile = os.join_path(@VEXEROOT, 'GNUmakefile')
 
@@ -56,13 +57,30 @@ fi
 exec ${os.quoted_path(real_git)} "\$@"
 ') or { panic(err) }
 	os.chmod(wrapper, 0o755) or { panic(err) }
-	return BootstrapRetryFixture{ root: root, remote: remote, git: wrapper, trace: trace }
+	// Log each requested delay alongside the Git attempts.
+	bin_dir := os.join_path(root, 'bin')
+	sleep := os.join_path(bin_dir, 'sleep')
+	os.mkdir(bin_dir) or { panic(err) }
+	os.write_file(sleep, '#!/bin/sh
+set -eu
+test "\$#" -eq 1
+printf "sleep %s\\n" "\$1" >> ${os.quoted_path(trace)}
+') or { panic(err) }
+	os.chmod(sleep, 0o755) or { panic(err) }
+	return BootstrapRetryFixture{
+		root:   root
+		remote: remote
+		git:    wrapper
+		trace:  trace
+	}
 }
 
 fn (f BootstrapRetryFixture) run(target string) os.Result {
-	return os.exec(['make', '-C', f.root, '--no-print-directory', target, 'TCCOS=macos', 'TCCARCH=arm64',
-		'LINUX=0', 'VROOT=.', 'VCREPO=file://${f.remote}', 'TCCREPO=file://${f.remote}',
-		'GIT=${f.git}'])
+	return cmdexec.run_in_merged_with_env('make', ['-C', f.root, '--no-print-directory', target,
+		'TCCOS=macos', 'TCCARCH=arm64', 'LINUX=0', 'VROOT=.', 'VCREPO=file://${f.remote}',
+		'TCCREPO=file://${f.remote}', 'GIT=${f.git}'], '', {
+		'PATH': os.join_path(f.root, 'bin') + os.path_delimiter + os.getenv('PATH')
+	})
 }
 
 fn test_nonlinux_fresh_vc_retries_git_transport_failure() {
@@ -76,7 +94,7 @@ fn test_nonlinux_fresh_vc_retries_git_transport_failure() {
 	result := f.run('fresh_vc')
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('fatal: expected flush after ref listing'), result.output
-	assert os.read_file(f.trace)! == 'clone\nclone\n'
+	assert os.read_file(f.trace)! == 'clone\nsleep 1\nclone\n'
 	assert os.read_file(os.join_path(f.root, 'vc', 'v.c'))! == '/* bootstrap test */\n'
 }
 
@@ -92,7 +110,7 @@ fn test_nonlinux_fresh_tcc_retries_lookup_and_clone() {
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('fatal: expected flush after ref listing'), result.output
 	assert !result.output.contains('Pre-built TCC not available'), result.output
-	assert os.read_file(f.trace)! == 'ls-remote\nls-remote\nclone\nclone\n'
+	assert os.read_file(f.trace)! == 'ls-remote\nsleep 1\nls-remote\nclone\nsleep 1\nclone\n'
 	tcc := os.join_path(f.root, 'thirdparty', 'tcc')
 	assert bootstrap_retry_checked(['git', '-C', tcc, 'branch', '--show-current']) == 'thirdparty-macos-arm64'
 	assert bootstrap_retry_checked([os.join_path(tcc, 'tcc.exe'), '--version']) == 'test-tcc'
@@ -110,7 +128,7 @@ fn test_nonlinux_fresh_tcc_failed_lookup_does_not_select_fallback() {
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('fatal: expected flush after ref listing'), result.output
 	assert !result.output.contains('Pre-built TCC not available'), result.output
-	assert os.read_file(f.trace)! == 'ls-remote\nls-remote\nls-remote\n'
+	assert os.read_file(f.trace)! == 'ls-remote\nsleep 1\nls-remote\nsleep 2\nls-remote\n'
 	assert !os.exists(os.join_path(f.root, 'thirdparty', 'tcc'))
 }
 
@@ -125,7 +143,7 @@ fn test_nonlinux_fresh_tcc_successful_missing_branch_keeps_fallback() {
 	result := f.run('fresh_tcc')
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('Pre-built TCC not available'), result.output
-	assert os.read_file(f.trace)! == 'ls-remote\nls-remote\nclone\n'
+	assert os.read_file(f.trace)! == 'ls-remote\nsleep 1\nls-remote\nclone\n'
 	assert bootstrap_retry_checked(['git', '-C', os.join_path(f.root, 'thirdparty', 'tcc'), 'branch',
 		'--show-current']) == 'thirdparty-unknown-unknown'
 }
@@ -141,7 +159,7 @@ fn test_nonlinux_fresh_vc_permanent_clone_failure_is_bounded() {
 	result := f.run('fresh_vc')
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('fatal: expected flush after ref listing'), result.output
-	assert os.read_file(f.trace)! == 'clone\nclone\nclone\n'
+	assert os.read_file(f.trace)! == 'clone\nsleep 1\nclone\nsleep 2\nclone\n'
 	assert !os.exists(os.join_path(f.root, 'vc'))
 }
 
@@ -157,6 +175,6 @@ fn test_nonlinux_fresh_tcc_failed_partial_refs_are_not_accepted() {
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('fatal: expected flush after ref listing'), result.output
 	assert !result.output.contains('Pre-built TCC not available'), result.output
-	assert os.read_file(f.trace)! == 'ls-remote\nls-remote\nls-remote\n'
+	assert os.read_file(f.trace)! == 'ls-remote\nsleep 1\nls-remote\nsleep 2\nls-remote\n'
 	assert !os.exists(os.join_path(f.root, 'thirdparty', 'tcc'))
 }
