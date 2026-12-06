@@ -21,7 +21,9 @@ fn fastc_vox_review_modules(sources map[string]string) map[string]string {
 	selected := unsafe { C.getenv(c"FASTC_VOX_NATIVE_CASE") }
 	if selected == unsafe { nil } { panic("missing Vox review probe") }
 	probe := unsafe { cstring_to_vstring(selected) }
-	if probe != "plain" {
+	if probe == "all" {
+		check_native_review_case("native_all")
+	} else if probe != "plain" {
 		check_native_review_case(probe)
 		return
 	}
@@ -373,14 +375,10 @@ fn native_box_value() int {
 }
 
 fn test_fastc_vox_review_plain_v_cases() {
-	$if macos || linux {
-		root := fastc_vox_review_root
-		prepare_fastc_vox_review_project(root)
-		run_fastc_vox_review_modes(root, 'plain')
-	}
+	run_fastc_vox_review_case('plain')
 }
 
-fn run_fastc_vox_native_review_case(probe string) {
+fn run_fastc_vox_review_case(probe string) {
 	$if macos || linux {
 		root := fastc_vox_review_root
 		prepare_fastc_vox_review_project(root)
@@ -388,22 +386,22 @@ fn run_fastc_vox_native_review_case(probe string) {
 			run_fastc_vox_review_modes(root, probe)
 			return
 		}
-		completed := os.join_path(root, 'native.ok')
+		completed := os.join_path(root, 'all.ok')
 		if !os.is_file(completed) {
-			run_fastc_vox_review_modes(root, 'native_all')
+			run_fastc_vox_review_modes(root, 'all')
 			os.write_file(completed, '') or { panic(err) }
 		}
 	}
 }
 
 fn test_fastc_vox_review_headers_after_native_includes_define_field_types() {
-	run_fastc_vox_native_review_case('following_header')
+	run_fastc_vox_review_case('following_header')
 }
 
 fn test_fastc_vox_review_header_macro_defaults_survive_relocation() {
-	run_fastc_vox_native_review_case('header_macro_default')
+	run_fastc_vox_review_case('header_macro_default')
 }
 
 fn test_fastc_vox_review_native_includes_keep_macro_context() {
-	run_fastc_vox_native_review_case('native_macros')
+	run_fastc_vox_review_case('native_macros')
 }

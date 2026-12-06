@@ -127,6 +127,8 @@ fn main() {
 		"fixed_arrays" { check_fixed_arrays() }
 		"thread_arrays" { check_thread_arrays() }
 		"local_cases" {
+			println("__fastc_channel_case__workers")
+			check_workers()
 			println("__fastc_channel_case__channels")
 			check_channels()
 			println("__fastc_channel_case__fixed_arrays")
@@ -158,7 +160,7 @@ fn fastc_run_channel_case(name string) string {
 		os.write_file(os.join_path(root, 'thread_arrays.v'), fastc_thread_arrays_source) or { panic(err) }
 		fastc_build_channel_program(root, program)
 	}
-	return fastc_channel_case_output(program, 'FASTC_CHANNEL_CASE', name, name != 'workers') or {
+	return fastc_channel_case_output(program, 'FASTC_CHANNEL_CASE', name) or {
 		panic(err)
 	}
 }
@@ -171,8 +173,8 @@ fn run_fastc_channel_program(program string, selector string, name string) strin
 	return run.output
 }
 
-fn fastc_channel_case_output(program string, selector string, name string, batch bool) !string {
-	if !batch || os.getenv('VTEST_ONLY_FN') != '' {
+fn fastc_channel_case_output(program string, selector string, name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
 		return run_fastc_channel_program(program, selector, name)
 	}
 	output_path := '${program}.cases.out'
@@ -293,9 +295,7 @@ fn main() {
 	}
 	dispatch += '\t\t"local_cases" {\n'
 	for name in probes.keys() {
-		if name != 'global_channels' {
-			dispatch += '\t\t\tprintln("${fastc_channel_case_marker}${name}")\n\t\t\tcheck_${name}()\n'
-		}
+		dispatch += '\t\t\tprintln("${fastc_channel_case_marker}${name}")\n\t\t\tcheck_${name}()\n'
 	}
 	dispatch += '\t\t\tprintln("${fastc_channel_case_marker}end")\n\t\t}\n'
 	dispatch += '\t\telse { panic("unknown test case") }\n\t}\n}\n'
@@ -312,7 +312,7 @@ fn main() {
 
 fn run_fastc_real_builtin_probe(name string) !string {
 	program := fastc_real_builtin_probe_program()!
-	return fastc_channel_case_output(program, 'FASTC_REAL_BUILTIN_CASE', name, name != 'global_channels')
+	return fastc_channel_case_output(program, 'FASTC_REAL_BUILTIN_CASE', name)
 }
 
 const fastc_global_channels_source = r'@[has_globals]
