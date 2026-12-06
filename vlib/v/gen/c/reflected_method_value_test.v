@@ -28,8 +28,15 @@ fn main() {
  println("passed")
 }
 ')!
+	mut compiler := [@VEXE, '-no-retry-compilation', '-nocache']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The Ubuntu shard already selected glibc.
+			compiler << ['-d', 'glibc']
+		}
+	}
 	for flags in [[]string{}, ['-prealloc']] {
-		result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', ...flags, 'run', source_path])
+		result := os.exec([...compiler, ...flags, 'run', source_path])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'passed', result.output
 	}

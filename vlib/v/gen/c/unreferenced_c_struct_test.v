@@ -22,7 +22,14 @@ fn testsuite_end() {
 fn run_c_struct_fixture(source string, flags []string) !string {
 	binary := os.join_path(os.dir(source), 'main')
 	// An explicit C backend keeps the translation unit used for the executable.
-	result := cmdexec.run(@VEXE, ['-nocache', '-b', 'c', ...flags, '-o', binary, 'run', source])
+	mut compiler_flags := ['-nocache', '-b', 'c']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The Ubuntu shard already selected glibc.
+			compiler_flags << ['-d', 'glibc']
+		}
+	}
+	result := cmdexec.run(@VEXE, [...compiler_flags, ...flags, '-o', binary, 'run', source])
 	if result.exit_code != 0 {
 		return error(result.output)
 	}

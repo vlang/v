@@ -146,11 +146,16 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
+	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o',
+		binary]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The Ubuntu shard already selected glibc.
+			compiler_flags << ['-d', 'glibc']
+		}
+	}
 	for mode in modes {
-		mut args := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o', binary]
-		args << mode
-		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		compiled := cmdexec.run(@VEXE, [...compiler_flags, ...mode, source])
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		if '-parallel-cc' in mode {
 			// Opaque header ownership requires the single-unit fallback.
