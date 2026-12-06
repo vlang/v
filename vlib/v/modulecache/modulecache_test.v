@@ -285,15 +285,11 @@ fn test_object_stamp_lines_are_all_checked() {
 	assert !object_stamp_valid(root, stamp, expected)
 }
 
-// Two programs can see different inputs for the object of a module that they share. Each of them
-// has to find its own in the stamp, whichever of them wrote it last.
-fn test_object_stamp_keeps_the_inputs_of_other_programs() {
+// Two programs can share an object only when the object's dependencies cover both builds.
+fn test_object_variants_keep_the_inputs_of_each_program() {
 	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_inputs_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
 	manager := Manager{
 		dir:            root
 		enabled:        true
@@ -321,41 +317,51 @@ fn test_object_stamp_keeps_the_inputs_of_other_programs() {
 		common: inputs[common]
 		second: inputs[second]
 	}
-	entry := manager.object_entry('lib', [source], 'flags')
-	os.write_file(entry.object, 'object')!
-	for _ in 0 .. 2 {
-		manager.write_stamp('lib', [source], first_program, 'flags')!
-		manager.write_stamp('lib', [source], second_program, 'flags')!
+	mut objects := []string{}
+	for program in [first_program, second_program] {
+		entry := manager.object_publish_entry('lib', [source], 'flags', program)
+		os.write_file(entry.object, 'object')!
+		manager.write_stamp('lib', [source], program, 'flags')!
+		objects << entry.object
 	}
-	for program in [first_program, second_program, inputs] {
-		assert manager.reusable_object('lib', [source], 'flags', program) or {
+	assert objects[0] != objects[1]
+	for i, program in [first_program, second_program] {
+		entry := manager.reusable_object('lib', [source], 'flags', program) or {
 			panic('no object for ${program.keys()}')
-		}.object == entry.object
+		}
+		assert entry.object == objects[i]
 	}
-	// An object for other flags has inputs of its own.
-	other := manager.object_entry('lib', [source], 'other flags')
-	os.write_file(other.object, 'object')!
-	manager.write_stamp('lib', [source], second_program, 'other flags')!
-	assert !os.read_file(other.object_stamp)!.contains('first.vh')
-	// An input that changed makes the object stale for all of them, and the next stamp forgets it.
-	os.write_file(first, 'module first\nfn changed()\n')!
-	if _ := manager.reusable_object('lib', [source], 'flags', second_program) {
-		assert false, 'an object with a changed input was reused'
-	}
-	manager.write_stamp('lib', [source], second_program, 'flags')!
-	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
-	assert manager.reusable_object('lib', [source], 'flags', second_program) or {
-		panic('no object')
-	}.object == entry.object
-	// So does the stamp for another version of the module.
-	manager.write_stamp('lib', [source], {
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	// A variant with more dependencies can serve a program without an exact variant.
+	combined := manager.object_publish_entry('lib', [source], 'flags', inputs)
+	os.write_file(combined.object, 'combined object')!
+	manager.write_stamp('lib', [source], inputs, 'flags')!
+	common_only := {
 		common: inputs[common]
-		first:  file_signature(first)
-	}, 'flags')!
-	assert os.read_file(entry.object_stamp)!.contains('first.vh')
+	}
+	reused := manager.reusable_object('lib', [source], 'flags', common_only) or {
+		panic('no object for common dependency')
+	}
+	assert reused.object == combined.object
+	other := manager.object_publish_entry('lib', [source], 'other flags', second_program)
+	os.write_file(other.object, 'other object')!
+	manager.write_stamp('lib', [source], second_program, 'other flags')!
+	assert manager.reusable_object('lib', [source], 'other flags', first_program) == none
+	separate := manager.reusable_object('lib', [source], 'other flags', second_program) or {
+		panic('no object for the other compiler flags')
+	}
+	assert separate.object == other.object
+	assert !os.read_file(other.object_stamp)!.contains('first.vh')
+	// A changed input invalidates the variants that used it and leaves the other variant usable.
+	os.write_file(first, 'module first\nfn changed() {}\n')!
+	assert manager.reusable_object('lib', [source], 'flags', first_program) == none
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	surviving := manager.reusable_object('lib', [source], 'flags', second_program) or {
+		panic('the second variant should still be reusable')
+	}
+	assert surviving.object == objects[1]
 	os.write_file(source, 'module lib\nfn changed() {}\n')!
-	manager.write_stamp('lib', [source], second_program, 'flags')!
-	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
+	assert manager.reusable_object('lib', [source], 'flags', second_program) == none
 }
 
 fn test_native_declaration_api_macro_definition_is_not_localized() {

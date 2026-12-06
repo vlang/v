@@ -109,8 +109,10 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 		}
 	}
 	// The C backend is never passed over, so a run in which nothing was checked cannot pass.
-	assert 'the C backend -showcc' in ran && 'the C backend -v' in ran, ran.str()
-	println('checked: ${ran.join(', ')}')
+	assert ran.contains('the C backend -showcc')
+	assert ran.contains('the C backend -v')
+	checked := ran.join(', ')
+	println('checked: ${checked}')
 	// A path with nothing to quote is shown as it is.
 	plain_root := os.join_path(root, 'plain')
 	os.mkdir_all(plain_root)!
