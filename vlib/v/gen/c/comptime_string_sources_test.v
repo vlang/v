@@ -484,7 +484,7 @@ fn main() {}
 	mut probe := ComptimeGuardRuntime{ binary_base: os.join_path(root, 'selected') }
 	mut rejection_args := ['-no-retry-compilation', '-nocache', '-gc', 'none']
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			rejection_args << ['-d', 'glibc']
 		}
 	}

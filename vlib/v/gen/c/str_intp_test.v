@@ -149,7 +149,7 @@ fn main() {
 	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o',
 		binary]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the inferred define order to share the module cache.
 			compiler_flags << '-glibc'
 		}
