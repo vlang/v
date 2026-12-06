@@ -6,6 +6,7 @@ import crypto.sha256
 import strings
 import v.flat
 import v.pref
+import v.scanner
 import v.tempname
 import v.types
 import v.util
@@ -6969,6 +6970,12 @@ fn cached_embedded_source_paths(source string, vroot string, source_file string,
 				continue
 			}
 		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				continue
+			}
+		}
 		if c in [`'`, `"`] {
 			quote = c
 			raw_string = i > 0 && source[i - 1] == `r` && (i < 2 || (!source[i - 2].is_alnum()
@@ -7542,6 +7549,13 @@ fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?i
 			i += 2
 			continue
 		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				last_code = source[end - 1]
+				continue
+			}
+		}
 		if c in [`'`, `"`, `\``] {
 			quote = c
 			last_code = c
@@ -7634,6 +7648,12 @@ fn source_balanced_declaration_end(source string, start int, open u8, close u8) 
 			block_comment = true
 			i += 2
 			continue
+		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				continue
+			}
 		}
 		if c in [`'`, `"`, `\``] {
 			quote = c
