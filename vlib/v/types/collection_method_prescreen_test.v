@@ -55,7 +55,7 @@ fn test_collection_method_prescreen_matches_full_candidate_order() {
 	})
 	aliased := Type(Alias{
 		name_id:   flat.source_type_id('Ints')
-		base_type: &Type(ints)
+		base_type: unsafe { &Type(ints) }
 	})
 	register_prescreen_signature(mut tc, 'array.first_x')
 	register_prescreen_signature(mut tc, 'map.first_x')
