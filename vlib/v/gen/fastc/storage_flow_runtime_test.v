@@ -5,6 +5,8 @@ import v.cmdexec
 const fastc_storage_flow_root = os.join_path(os.vtmp_dir(),
 	'fastc_storage_flow_${os.getpid()}_${time.now().unix_nano()}')
 
+const fastc_storage_flow_marker = '__fastc_storage_flow_case__'
+
 fn testsuite_end() {
 	os.rmdir_all(fastc_storage_flow_root) or {}
 }
@@ -17,10 +19,9 @@ fn fastc_storage_flow_program() !string {
 		return program
 	}
 	os.mkdir_all(root)!
-	mut cases := $if macos || linux {
+	local_cases := $if macos || linux {
 		{
 			'aggregate_temporary':          fastc_storage_flow_aggregate_temporary
-			'fixed_array_argument':         fastc_storage_flow_fixed_array_argument
 			'lock_field_initializer':       fastc_storage_flow_lock_field_initializer
 			'memory_identifier':            fastc_storage_flow_memory_identifier
 			'method_result_chain':          fastc_storage_flow_method_result_chain
@@ -30,11 +31,16 @@ fn fastc_storage_flow_program() !string {
 			'option_control_flow':          fastc_storage_flow_option_control_flow
 			'append_precedence':            fastc_storage_flow_append_precedence
 			'c_native_array':               fastc_storage_flow_c_native_array
-			'dormant_thread_handles':       fastc_dormant_thread_handles_source
 			'voidptr_reset':                fastc_voidptr_reset_source
 		}
 	} $else {
 		map[string]string{}
+	}
+	mut cases := local_cases.clone()
+	$if macos || linux {
+		// Keep probes for global storage and the thread runtime in their own processes.
+		cases['fixed_array_argument'] = fastc_storage_flow_fixed_array_argument
+		cases['dormant_thread_handles'] = fastc_dormant_thread_handles_source
 	}
 	cases['integer_field_offsets'] = fastc_integer_field_offsets_source
 	$if linux && glibc {
@@ -53,6 +59,11 @@ fn main() {
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
 	$if macos || linux {
+		dispatch += '\t\t"local_cases" {\n'
+		for name in local_cases.keys() {
+			dispatch += '\t\t\tprintln("${fastc_storage_flow_marker}${name}")\n\t\t\tcheck_${name}()\n'
+		}
+		dispatch += '\t\t\tprintln("${fastc_storage_flow_marker}end")\n\t\t}\n'
 		os.write_file(os.join_path(root, 'pointer_member.v'), fastc_pointer_member_source)!
 		for name in ['pointer_param', 'pointer_local', 'value_local', 'unsafe_deref', 'receiver_shapes'] {
 			dispatch += '\t\t"${name}" { check_${name}() }\n'
@@ -73,12 +84,35 @@ fn main() {
 
 fn run_fastc_storage_flow_case(name string) !os.Result {
 	program := fastc_storage_flow_program()!
-	// Run each probe in a fresh process so it sees the original global state.
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_STORAGE_FLOW_CASE': name
 	})
-	assert run.exit_code == 0, run.output
+	assert run.exit_code == 0, '${name}: ${run.output}'
 	return run
+}
+
+fn fastc_storage_flow_case_output(name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		run := run_fastc_storage_flow_case(name)!
+		return run.output
+	}
+	output_path := os.join_path(fastc_storage_flow_root, 'local_cases.out')
+	output := if os.is_file(output_path) {
+		os.read_file(output_path)!
+	} else {
+		run := run_fastc_storage_flow_case('local_cases')!
+		assert run.output.starts_with(fastc_storage_flow_marker), run.output
+		assert run.output.ends_with('${fastc_storage_flow_marker}end\n'), run.output
+		os.write_file(output_path, run.output)!
+		run.output
+	}
+	marker := '${fastc_storage_flow_marker}${name}\n'
+	begin := output.index(marker) or { return error('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	end := output.index_after(fastc_storage_flow_marker, start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
 }
 
 const fastc_storage_flow_aggregate_temporary = 'module main
@@ -163,8 +197,8 @@ fn check_aggregate_temporary() {
 
 fn test_fastc_aggregate_temporaries_have_addressable_storage() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('aggregate_temporary')!
-		assert run.output.trim_space() == 'temporaries work', run.output
+		output := fastc_storage_flow_case_output('aggregate_temporary')!
+		assert output.trim_space() == 'temporaries work', output
 	}
 }
 
@@ -258,8 +292,8 @@ fn check_lock_field_initializer() {
 
 fn test_fastc_lock_named_fields_preserve_explicit_initializers() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('lock_field_initializer')!
-		assert run.output.trim_space() == 'lock fields work', run.output
+		output := fastc_storage_flow_case_output('lock_field_initializer')!
+		assert output.trim_space() == 'lock fields work', output
 	}
 }
 
@@ -285,8 +319,8 @@ fn check_memory_identifier() {
 
 fn test_fastc_locals_do_not_shadow_tinycc_memory_helpers() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('memory_identifier')!
-		assert run.output.trim_space() == 'memory identifiers work', run.output
+		output := fastc_storage_flow_case_output('memory_identifier')!
+		assert output.trim_space() == 'memory identifiers work', output
 	}
 }
 
@@ -330,8 +364,8 @@ fn check_method_result_chain() {
 
 fn test_fastc_negated_receivers_and_enum_result_methods_short_circuit() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('method_result_chain')!
-		assert run.output.trim_space() == 'method chains work', run.output
+		output := fastc_storage_flow_case_output('method_result_chain')!
+		assert output.trim_space() == 'method chains work', output
 	}
 }
 
@@ -376,8 +410,8 @@ fn check_missing_map_array() {
 
 fn test_fastc_missing_map_array_values_keep_element_storage_when_appended_locally() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('missing_map_array')!
-		assert run.output.trim_space() == 'missing map arrays work', run.output
+		output := fastc_storage_flow_case_output('missing_map_array')!
+		assert output.trim_space() == 'missing map arrays work', output
 	}
 }
 
@@ -504,8 +538,8 @@ fn check_nested_or_fallback() {
 
 fn test_fastc_nested_or_preserves_outer_fallback_value() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('nested_or_fallback')!
-		assert run.output.trim_space() == 'nested fallback works', run.output
+		output := fastc_storage_flow_case_output('nested_or_fallback')!
+		assert output.trim_space() == 'nested fallback works', output
 	}
 }
 
@@ -543,7 +577,7 @@ fn check_integer_capture_and_offsetof() {
 
 fn test_fastc_integer_closure_capture_source_types() {
 	$if macos || linux {
-		run_fastc_storage_flow_case('integer_capture_and_offsetof')!
+		fastc_storage_flow_case_output('integer_capture_and_offsetof')!
 	}
 }
 
@@ -580,8 +614,8 @@ fn check_option_control_flow() {
 
 fn test_fastc_nested_option_comparisons_and_narrowed_values() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('option_control_flow')!
-		assert run.output.trim_space() == 'option flow works', run.output
+		output := fastc_storage_flow_case_output('option_control_flow')!
+		assert output.trim_space() == 'option flow works', output
 	}
 }
 
@@ -650,8 +684,8 @@ fn check_append_precedence() {
 
 fn test_fastc_append_precedence_and_sliced_map_keys_runtime() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('append_precedence')!
-		assert run.output.trim_space() == 'append precedence works', run.output
+		output := fastc_storage_flow_case_output('append_precedence')!
+		assert output.trim_space() == 'append precedence works', output
 	}
 }
 
@@ -677,8 +711,8 @@ fn check_c_native_array() {
 
 fn test_fastc_tagged_c_array_element_types_runtime() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('c_native_array')!
-		assert run.output.trim_space() == 'native arrays work', run.output
+		output := fastc_storage_flow_case_output('c_native_array')!
+		assert output.trim_space() == 'native arrays work', output
 	}
 }
 
@@ -751,8 +785,8 @@ const fastc_voidptr_reset_source = $embed_file('testdata/voidptr_reset.vv').to_s
 
 fn test_fastc_voidptr_fields_and_locals_can_be_reset_to_nil() {
 	$if macos || linux {
-		run := run_fastc_storage_flow_case('voidptr_reset')!
-		assert run.output.trim_space() == 'voidptr resets work', run.output
+		output := fastc_storage_flow_case_output('voidptr_reset')!
+		assert output.trim_space() == 'voidptr resets work', output
 	}
 }
 
