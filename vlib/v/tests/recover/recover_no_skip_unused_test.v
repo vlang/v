@@ -253,8 +253,8 @@ fn write_project(dir string, c Case) !string {
 fn recover_compiler_args() []string {
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for all recover probes.
-			return [vexe, '-d', 'glibc']
+			// Use the shard's no-GC mode for the panic and recovery probes.
+			return [vexe, '-d', 'glibc', '-gc', 'none']
 		}
 	}
 	return [vexe]
