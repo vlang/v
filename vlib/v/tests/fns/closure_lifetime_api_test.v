@@ -85,9 +85,15 @@ fn write_program(tmp_dir string, name string, source string) string {
 
 fn closure_compiler_args() []string {
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for the hosted closure probes.
+		job := os.getenv('GITHUB_JOB')
+		// The Ubuntu sanitizer shards use glibc for the hosted closure probes.
+		if job == 'sanitize-memory-clang' {
 			return [vexe, '-d', 'glibc']
+		}
+		$if glibc ? {
+			if job == 'sanitize-address-clang-without-gc' {
+				return [vexe, '-d', 'glibc']
+			}
 		}
 	}
 	return [vexe]
