@@ -280,10 +280,19 @@ fn (upd VlsUpdater) compile_from_source() ! {
 	}
 
 	os.mkdir_all(os.dir(exec_path))!
-	compile_result := os.exec([vexe, '-cc', '${possible_compilers[selected_compiler_idx]}', '-o',
-		exec_path, '${vls_src_folder}'])
+	// A language server runs for the whole editing session, so a production
+	// binary is worth the slower one-time build. When `-prod` fails for the
+	// selected toolchain, fall back to a plain build instead of failing the
+	// install: a working server beats no server.
+	compile_result := os.exec([vexe, '-prod', '-cc', '${possible_compilers[selected_compiler_idx]}',
+		'-o', exec_path, '${vls_src_folder}'])
 	if compile_result.exit_code != 0 {
-		return error('Cannot compile VLS from source: ${compile_result.output}')
+		upd.log('Production build failed, retrying without -prod...')
+		plain_result := os.exec([vexe, '-cc', '${possible_compilers[selected_compiler_idx]}', '-o',
+			exec_path, '${vls_src_folder}'])
+		if plain_result.exit_code != 0 {
+			return error('Cannot compile VLS from source: ${plain_result.output}')
+		}
 	}
 
 	upd.update_manifest(exec_path, true, time.now()) or {
