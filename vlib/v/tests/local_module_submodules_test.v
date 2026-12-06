@@ -3,11 +3,9 @@ import v.cmdexec
 
 const vexe = @VEXE
 
-fn temp_output_path(name string) string {
-	$if windows {
-		return os.join_path(os.vtmp_dir(), '${name}.exe')
-	}
-	return os.join_path(os.vtmp_dir(), name)
+fn temp_output_path(root string, name string) string {
+	suffix := $if windows { '.exe' } $else { '' }
+	return os.join_path(root, name + suffix)
 }
 
 fn project_path() string {
@@ -102,33 +100,22 @@ fn compile_module_submodules(target string, out_name string, cwd string) os.Resu
 }
 
 fn test_local_module_submodules_compile_from_main_file() {
-	out_name := temp_output_path('local_module_submodules_main')
-	os.rm(out_name) or {}
-	defer {
-		os.rm(out_name) or {}
-	}
-	res := compile_module_submodules('main.v', out_name, project_path())
+	basepath := project_path()
+	out_name := temp_output_path(basepath, 'local_module_submodules_main')
+	res := compile_module_submodules('main.v', out_name, basepath)
 	assert res.exit_code == 0, res.output
 }
 
 fn test_issue_24649_submodules_compile_from_main_file() {
 	basepath := issue_24649_project_path()
-	out_name := temp_output_path('issue_24649_local_module_submodules_main')
-	os.rm(out_name) or {}
-	defer {
-		os.rm(out_name) or {}
-	}
+	out_name := temp_output_path(basepath, 'issue_24649_local_module_submodules_main')
 	res := compile_module_submodules('running_my_math.v', out_name, basepath)
 	assert res.exit_code == 0, res.output
 }
 
 fn test_issue_24649_submodules_compile_from_dot_slash_main_file() {
 	basepath := issue_24649_project_path()
-	out_name := temp_output_path('issue_24649_local_module_submodules_dot_main')
-	os.rm(out_name) or {}
-	defer {
-		os.rm(out_name) or {}
-	}
+	out_name := temp_output_path(basepath, 'issue_24649_local_module_submodules_dot_main')
 	res := compile_module_submodules('./running_my_math.v', out_name, basepath)
 	assert res.exit_code == 0, res.output
 }
@@ -136,22 +123,14 @@ fn test_issue_24649_submodules_compile_from_dot_slash_main_file() {
 // The directory entry point compiles both the interface and arithmetic probes.
 fn test_local_submodules_compile_from_project_dir() {
 	basepath := issue_24649_project_path()
-	out_name := temp_output_path('issue_24649_local_module_submodules_dir')
-	os.rm(out_name) or {}
-	defer {
-		os.rm(out_name) or {}
-	}
+	out_name := temp_output_path(basepath, 'issue_24649_local_module_submodules_dir')
 	res := compile_module_submodules('.', out_name, basepath)
 	assert res.exit_code == 0, res.output
 }
 
 fn test_issue_24649_submodules_compile_from_absolute_main_file() {
 	basepath := issue_24649_project_path()
-	out_name := temp_output_path('issue_24649_local_module_submodules_abs_main')
-	os.rm(out_name) or {}
-	defer {
-		os.rm(out_name) or {}
-	}
+	out_name := temp_output_path(basepath, 'issue_24649_local_module_submodules_abs_main')
 	target := os.join_path(basepath, 'running_my_math.v')
 	res := compile_module_submodules(target, out_name, os.dir(basepath))
 	assert res.exit_code == 0, res.output
