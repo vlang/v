@@ -45,15 +45,20 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 	src := os.join_path(dir, 'hook_test.v')
 	os.write_file(src, hook_test_source)!
 	exe := os.join_path(dir, 'hook_test')
+	mut build_flags := ['-b', 'c', '-skip-running']
+	$if linux {
+		// This fixture checks the panic message and deferred cleanup.
+		build_flags << ['-d', 'no_backtrace']
+	}
 	// Build both fixture tests for the explicit run below.
-	compile := cmdexec.run_in_merged_with_env(vexe, ['-b', 'c', '-skip-running', '-o', exe, src], '', {
+	compile := cmdexec.run_in_merged_with_env(vexe, [...build_flags, '-o', exe, src], '', {
 		'VTEST_ONLY_FN': ''
 	})
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([exe])
 	assert run.exit_code == 1, run.output
 	assert run.output.contains('after_each fails'), run.output
-	assert run.output.contains('cleanup'), run.output
+	assert 'cleanup' in run.output.split_into_lines(), run.output
 	assert run.output.contains('V panic: boom'), run.output
 	assert !run.output.contains('after_each cleanup'), run.output
 }
