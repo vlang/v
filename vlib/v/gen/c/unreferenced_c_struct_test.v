@@ -24,7 +24,7 @@ fn run_c_struct_fixture(source string, flags []string) !string {
 	// An explicit C backend keeps the translation unit used for the executable.
 	mut compiler_flags := ['-nocache', '-b', 'c']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			compiler_flags << ['-gc', 'none']
 			$if glibc ? {
 				compiler_flags << '-glibc'
