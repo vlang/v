@@ -381,7 +381,12 @@ fn test_shadowed_recover_does_not_run_panic_defer() {
 				probes[name] = source
 			}
 		}
-		exe := build_case(dir, shadowed_recover_case(probes), flags)!
+		mut build_flags := flags.clone()
+		$if linux {
+			// These probes check the panic message and cleanup without symbolizing frames.
+			build_flags << ['-d', 'no_backtrace']
+		}
+		exe := build_case(dir, shadowed_recover_case(probes), build_flags)!
 		for name, _ in probes {
 			run := os.exec([exe, name])
 			assert run.exit_code == 1, '${name} ${flags}: ${run.output}'
