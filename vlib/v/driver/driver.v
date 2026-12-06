@@ -21853,10 +21853,9 @@ fn unsupported_arm64_c_source_error(a &flat.FlatAst) ?string {
 }
 
 fn unsupported_backend_error(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, backend string) ?string {
-	// Outside wasm the reachable walk below only rejects `**`, `**=` and `$res()`.
-	// Most programs contain neither, so one read of the node array answers without
-	// walking every reachable body and collecting the constants they mention.
-	if backend != 'wasm' && !ast_has_backend_rejected_operator(a) {
+	// Skip the reachable walk when the node array has none of the unsupported
+	// constructs checked by the native backends.
+	if backend != 'wasm' && !ast_has_backend_rejected_node(a, backend) {
 		return none
 	}
 	mut cur_module := ''
@@ -22247,6 +22246,11 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			}
 		}
 	}
+	if node.kind == .param && flat.source_type_shape(node.typ).has(.shared_type)
+		&& is_native_ssa_backend(backend) {
+		location := backend_node_location(a, node)
+		return '${location}error: the V3 ${backend} backend does not support shared function parameters. Use the C backend.'
+	}
 	op := match node.op {
 		.power { '**' }
 		.power_assign { '**=' }
@@ -22277,13 +22281,17 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 	return none
 }
 
-// ast_has_backend_rejected_operator reports whether any node, reachable or not, is one
-// of the operators that unsupported_backend_node_error rejects on every backend.
+// ast_has_backend_rejected_node reports whether an unsupported construct occurs
+// anywhere in the AST. The subsequent walk checks whether that node is reachable.
 @[direct_array_access]
-fn ast_has_backend_rejected_operator(a &flat.FlatAst) bool {
+fn ast_has_backend_rejected_node(a &flat.FlatAst, backend string) bool {
+	native := is_native_ssa_backend(backend)
 	for idx in 0 .. a.nodes.len {
 		node := unsafe { &a.nodes[idx] }
 		if node.op == .power || node.op == .power_assign || node.kind == .defer_result {
+			return true
+		}
+		if native && node.kind == .param && flat.source_type_shape(node.typ).has(.shared_type) {
 			return true
 		}
 	}
