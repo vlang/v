@@ -1,0 +1,14 @@
+vlib/v/checker/tests/var_decl_multi_return_import_sym_conflict.vv:9:2: error: duplicate of an import symbol `os`
+    7 | 
+    8 | fn from_or_block() string {
+    9 |     os, _ := 'a/b'.split_once('/') or { panic('') }
+      |     ~~
+   10 |     return os
+   11 | }
+vlib/v/checker/tests/var_decl_multi_return_import_sym_conflict.vv:14:5: error: duplicate of an import symbol `strings`
+   12 | 
+   13 | fn from_call() string {
+   14 |     _, strings := pair()
+      |        ~~~~~~~
+   15 |     return strings
+   16 | }
