@@ -314,7 +314,7 @@ for source_path in "\$@"; do
 	fi
 	case "\$source_path" in
 		*/)
-			mkdir -p -- "\$destination_path"
+			[ -d "\$destination_path" ] || mkdir -p -- "\$destination_path"
 			if [ "\$exclude_root_github" = 1 ] || [ "\$exclude_root_git" = 1 ] || [ "\$exclude_root_gitignore" = 1 ] || [ "\$exclude_root_gitattributes" = 1 ]; then
 				copy_source_entries "\$source_path" "\$destination_path"
 			else
@@ -331,11 +331,11 @@ for source_path in "\$@"; do
 				esac
 			fi
 			if [ "\$copy_into_directory" = 1 ]; then
-				mkdir -p -- "\$destination_path"
+				[ -d "\$destination_path" ] || mkdir -p -- "\$destination_path"
 				cp -a -- "\$source_path" "\$destination_path/"
 			else
 				destination_parent=\${destination_path%/*}
-				if [ "\$destination_parent" != "\$destination_path" ]; then
+				if [ "\$destination_parent" != "\$destination_path" ] && [ ! -d "\$destination_parent" ]; then
 					mkdir -p -- "\$destination_parent"
 				fi
 				cp -a -- "\$source_path" "\$destination_path"
