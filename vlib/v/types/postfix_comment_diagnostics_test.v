@@ -2,6 +2,16 @@ module main
 
 import os
 
+fn postfix_diagnostic_compiler_args() []string {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn test_postfix_value_diagnostics_skip_complete_nested_comments() {
 	root := os.join_path(os.vtmp_dir(), 'postfix_nested_trivia_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -15,11 +25,11 @@ fn test_postfix_value_diagnostics_skip_complete_nested_comments() {
 	}
 	program += '}\n'
 	os.write_file(source, program)!
-	for flags in ['', '-no-parallel -nocache'] {
-		for mode in ['', '-prod', '-W'] {
-			result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }),
-				...(os.split_args(mode) or { panic(err) }), '-check', source])
-			assert (result.exit_code != 0) == (mode == '-W'), result.output
+	compiler := postfix_diagnostic_compiler_args()
+	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
+		for mode in [[]string{}, ['-prod'], ['-W']] {
+			result := os.exec([...compiler, ...flags, ...mode, '-check', source])
+			assert (result.exit_code != 0) == ('-W' in mode), result.output
 			for op in ['++', '--'] {
 				message := '`${op}` operator can only be used as a statement'
 				assert result.output.count(message) == trivia.len, result.output
@@ -42,9 +52,9 @@ fn main() {
  _ = second
 }
 ')!
-	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-W', '-check',
-			source])
+	compiler := postfix_diagnostic_compiler_args()
+	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
+		result := os.exec([...compiler, ...flags, '-W', '-check', source])
 		assert result.exit_code == 0, result.output
 		assert !result.output.contains('operator can only be used as a statement'), result.output
 	}
