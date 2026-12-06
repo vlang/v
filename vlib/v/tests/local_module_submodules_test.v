@@ -86,9 +86,10 @@ fn main() {
 fn compile_module_submodules(target string, out_name string, cwd string) os.Result {
 	job := os.getenv('GITHUB_JOB')
 	msan := job == 'sanitize-memory-clang'
-	mut probe_flags := if msan { ['-gc', 'none'] } else { []string{} }
+	asan := job == 'sanitize-address-clang-without-gc'
+	mut probe_flags := if msan || asan { ['-gc', 'none'] } else { []string{} }
 	$if linux {
-		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		asan_glibc := $if glibc ? { asan } $else { false }
 		if msan || asan_glibc {
 			// Match host inference's define order so the builds share the module cache.
 			probe_flags << '-glibc'

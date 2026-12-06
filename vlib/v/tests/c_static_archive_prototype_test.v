@@ -22,7 +22,7 @@ fn test_static_archive_supplies_headerless_c_prototype() {
 	assert link.exit_code == 0, link.output
 	mut compiler := [@VEXE, '-cc', cc]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// The Ubuntu shard uses glibc, and these probes only check archive linkage.
 			compiler << ['-d', 'glibc', '-gc', 'none']
 		}

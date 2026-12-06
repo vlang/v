@@ -142,10 +142,10 @@ fn main() {
 	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
 	// Exercise implicit embed imports in both development builds.
 	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
-	msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	job := os.getenv('GITHUB_JOB')
 	compiler := trace_compiler_args([])
-	production_flags := if msan_job {
-		// The compiler shard checks optimized stack frames without rebuilding Boehm GC.
+	production_flags := if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		// These shards check optimized stack frames without rebuilding Boehm GC.
 		'-prod -gc none'
 	} else {
 		'-prod'

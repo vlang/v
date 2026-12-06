@@ -28,7 +28,7 @@ fn test_nested_module_lookup_works_with_relative_paths() {
 	}
 	mut args := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// Keep the inferred define order to share the module cache.
 			args << ['-glibc', '-gc', 'none']
 		}

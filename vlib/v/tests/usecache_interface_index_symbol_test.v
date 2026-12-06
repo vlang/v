@@ -21,7 +21,8 @@ fn build_and_run_with_usecache(name string, source string) string {
 	source_path := os.join_path(tmp_dir, '${name}.v')
 	binary_path := os.join_path(tmp_dir, name)
 	os.write_file(source_path, source) or { panic(err) }
-	probe_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+	probe_flags := if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang',
+		'sanitize-address-clang-without-gc'] {
 		$if linux {
 			// Keep the inferred define order to share the module cache.
 			['-gc', 'none', '-glibc']

@@ -25,7 +25,8 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 	if modules_dir != '' {
 		environment['VMODULES'] = modules_dir
 	}
-	command_args := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' && args[0] in [
+	command_args := if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang',
+		'sanitize-address-clang-without-gc'] && args[0] in [
 		'run',
 		'test',
 	] {

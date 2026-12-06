@@ -5,9 +5,10 @@ const issue_27078_project = os.join_path(os.dir(@FILE), 'project_issue_27078')
 fn test_fixed_array_with_int_cast_enum_const_in_separate_file_runs() {
 	job := os.getenv('GITHUB_JOB')
 	msan := job == 'sanitize-memory-clang'
-	mut probe_flags := if msan { ['-gc', 'none'] } else { []string{} }
+	asan := job == 'sanitize-address-clang-without-gc'
+	mut probe_flags := if msan || asan { ['-gc', 'none'] } else { []string{} }
 	$if linux {
-		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		asan_glibc := $if glibc ? { asan } $else { false }
 		if msan || asan_glibc {
 			// Match host inference's define order so the builds share the module cache.
 			probe_flags << '-glibc'

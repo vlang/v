@@ -36,7 +36,7 @@ fn test_cache_restart_cleans_its_first_build_directory() ! {
 
 fn run_cache_restart_probe(root string, cache string, source string, expected string) ! {
 	mut args := []string{}
-	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+	if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 		// Exercise the cache restarts without building or linking Boehm GC.
 		args << ['-gc', 'none']
 		$if linux {
