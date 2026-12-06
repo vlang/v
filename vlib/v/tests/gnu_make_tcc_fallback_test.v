@@ -608,12 +608,13 @@ fn copy_tcc_remote_with_unknown_branch(remote string) {
 		source := os.join_path(staging, 'source')
 		bare := os.join_path(staging, 'remote.git')
 		init_source_repo(source)
+		git_checked(source, 'symbolic-ref', 'HEAD', 'refs/heads/thirdparty-unknown-unknown')
 		write_executable(os.join_path(source, 'tcc.exe'),
 			'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
 		git_checked(source, 'add', 'tcc.exe')
 		commit_fixture(source, 'unknown')
-		run_checked(['git', 'init', '--quiet', '--bare', '--template=', bare])
-		fetch_tcc_fixture_branch(bare, source, 'thirdparty-unknown-unknown')
+		run_checked(['git', 'clone', '--quiet', '--bare', '--no-hardlinks', '--template=', source,
+			bare])
 		os.rename_dir(bare, template) or { panic(err) }
 	}
 	// Native branch pushes go to an independent copy of the fallback remote.
@@ -988,15 +989,16 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 	os.mkdir_all(os.join_path(vroot, 'thirdparty'))!
 	os.symlink(makefile_path, os.join_path(vroot, 'GNUmakefile'))!
-	run_checked(['git', 'init', '--quiet', '--bare', '--template=', remote])
+	branch := 'thirdparty-macos-arm64'
 	init_source_repo(source)
+	git_checked(source, 'symbolic-ref', 'HEAD', 'refs/heads/${branch}')
 	commit_bundle_state(source, 'macos-v1', compatible_tcc_script('macos-tcc-v1'),
 		'macos-libgc-v1\n',
 		initial: true
 	)
 	head_sha := git_head(source)
-	branch := 'thirdparty-macos-arm64'
-	fetch_tcc_fixture_branch(remote, source, branch)
+	run_checked(['git', 'clone', '--quiet', '--bare', '--no-hardlinks', '--template=', source,
+		remote])
 	run_checked(['git', 'clone', '--quiet', '--branch', branch, 'file://${remote}', tcc_dir])
 	git_wrapper, git_trace := new_git_trace_wrapper(root)
 	// The BSDs and Solaris install GNU make as `gmake`, as `v up` expects there.
