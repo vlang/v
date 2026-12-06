@@ -15,6 +15,16 @@ fn source_language_test_compiles_cpp(compiler string, root string) bool {
 	return cmdexec.run(compiler, ['-fsyntax-only', '-x', 'c++', probe]).exit_code == 0
 }
 
+fn run_source_language_fixture(compiler string, source string) os.Result {
+	mut args := ['-gc', 'none', '-nocache', '-no-retry-compilation', '-cc', compiler]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return cmdexec.run(os.join_path(@VMODROOT, 'v'), [...args, 'run', source])
+}
+
 fn test_joined_cpp_hashflag_selects_language_and_links_runtime() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
@@ -53,8 +63,7 @@ fn main() {
 	assert C.separated_cpp_probe() == 129
 }
 ')!
-		result := cmdexec.run(os.join_path(@VMODROOT, 'v'), ['-gc', 'none', '-nocache',
-			'-no-retry-compilation', '-cc', compiler, 'run', source])
+		result := run_source_language_fixture(compiler, source)
 		assert result.exit_code == 0, '${extension}: ${result.output}'
 	}
 }
@@ -99,8 +108,7 @@ fn test_flag_c_sources_keep_c_language_beside_cpp_sources() {
 	os.write_file(os.join_path(root, 'probe.h'), 'int probe_is_c_mode(void);\nint probe_is_cpp_mode(void);\n')!
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, 'module main\n#flag "@VMODROOT/my_test_cshim.c"\n#flag "@VMODROOT/my_test_cppshim.C"\n#include "@VMODROOT/probe.h"\nfn C.probe_is_c_mode() int\nfn C.probe_is_cpp_mode() int\nfn main() {\n\tassert C.probe_is_c_mode() == 101\n\tassert C.probe_is_cpp_mode() == 202\n}\n')!
-	result := cmdexec.run(os.join_path(@VMODROOT, 'v'), ['-gc', 'none', '-nocache',
-		'-no-retry-compilation', '-cc', compiler, 'run', source])
+	result := run_source_language_fixture(compiler, source)
 	assert result.exit_code == 0, result.output
 	// Simulate a Windows 8.3 alias changing the extension to .C after language
 	// selection. C11's _Generic must still reach the compiler in C mode.
