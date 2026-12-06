@@ -488,6 +488,13 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	os.find_abs_path_of_executable('ar') or { return }
 	// The program declares answer to V, not to the C compiler.
 	answer_flags := ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
+	mut archive_flags := answer_flags.clone()
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Apply glibc in the same order as host detection so module objects can be reused.
+			archive_flags << '-glibc'
+		}
+	}
 	root := new_project('libraries')
 	saved := pin_module_cache(cache_dir(['-cc', 'cc']))
 	defer {
@@ -499,19 +506,12 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	os.write_file(main_file, answer_program)!
 
 	direct := os.join_path(root, 'direct_library', 'libanswer.a')
-	mut with_option := answer_flags.clone()
-	with_option << ['-ldflags', '-Wl,${direct}']
-	assert_direct_archive_replacement(root, main_file, real_cc, direct, with_option)!
+	direct_option := '-Wl,${direct}'
+	with_direct := [...archive_flags, '-ldflags', direct_option]
+	assert_direct_archive_replacement(root, main_file, real_cc, direct, with_direct)!
 
 	// Link libraries found through ordinary and forwarded search flags together.
 	// Replace each archive separately before adding one earlier in the search path.
-	mut search_flags := answer_flags.clone()
-	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			// Apply glibc in the same order as host detection so module objects can be reused.
-			search_flags << '-glibc'
-		}
-	}
 	earlier := os.join_path(root, 'earlier_libraries')
 	searched := os.join_path(root, 'searched_libraries')
 	os.mkdir_all(earlier)!
@@ -528,7 +528,7 @@ fn main() {
 	println(C.forwarded_answer())
 }
 ')!
-	mut with_search := search_flags.clone()
+	mut with_search := archive_flags.clone()
 	with_search << ['-ldflags',
 		'-L${earlier} -L${searched} -lanswer -Wl,-L,${os.dir(forwarded)},-lforwarded']
 	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
@@ -568,7 +568,7 @@ fn main() {
 	}
 
 	// Reuse the search-path archives so changing LIBRARY_PATH leaves both files intact.
-	mut with_environment := search_flags.clone()
+	mut with_environment := archive_flags.clone()
 	with_environment << ['-ldflags', '-lanswer']
 	saved_library_path := os.getenv_opt('LIBRARY_PATH')
 	os.setenv('LIBRARY_PATH', searched, true)
@@ -593,7 +593,7 @@ fn main() {
 	os.mkdir_all(os.dir(place_b_archive))!
 	os.cp(direct, place_a_archive)!
 	os.cp(earlier_archive, place_b_archive)!
-	mut with_relative := answer_flags.clone()
+	mut with_relative := archive_flags.clone()
 	with_relative << ['-ldflags', '-L../libs -lanswer']
 	assert_rebuilt(build(root, with_relative, main_file, 'place_a/out'))
 	assert run_built(root, 'place_a/out') == '42'
@@ -634,8 +634,7 @@ fn main() {
 	direct_object := os.join_path(os.dir(direct), 'answer.o')
 	if os.exec(['cc', own_option, '-o', os.join_path(root, 'own_probe'), direct_object, '-shared']).exit_code == 0 {
 		os.rm(own_report) or {}
-		mut with_report := with_option.clone()
-		with_report[with_report.len - 1] += ' ${own_option}'
+		with_report := [...answer_flags, '-ldflags', '${direct_option} ${own_option}']
 		own_first := build(root, with_report, main_file, 'own_report_build')
 		assert_rebuilt(own_first)
 		assert_rebuilt_with_reason(own_first, 'writes a file besides the executable')
@@ -676,20 +675,21 @@ fn assert_direct_archive_replacement(root string, main_file string, real_cc stri
 	make_answer_library(archive, 41)
 	os.mv(archive, replacement)!
 	make_answer_library(archive, 40)
-	// The wrapper swaps the archive immediately after the first successful link.
+	// Only the race link needs to return to the wrapper to swap the archive.
 	bin := os.join_path(root, 'bin')
 	os.mkdir_all(bin)!
 	wrapper := os.join_path(bin, 'cc')
+	compiler := os.quoted_path(real_cc)
 	os.write_file(wrapper, '#!/bin/sh
-${os.quoted_path(real_cc)} "$@"
-status=$?
 case "$*" in
 *libanswer.a*)
-	if [ $status -eq 0 ] && [ -f "$V_LINK_RACE_REPLACEMENT" ]; then
+	if [ -f "$V_LINK_RACE_REPLACEMENT" ]; then
+		${compiler} "$@" || exit $?
 		mv "$V_LINK_RACE_REPLACEMENT" "$V_LINK_RACE_ARCHIVE"
+		exit 0
 	fi;;
 esac
-exit $status
+exec ${compiler} "$@"
 ')!
 	os.chmod(wrapper, 0o755)!
 	saved := [save_env('PATH'), save_env('V_LINK_RACE_REPLACEMENT'), save_env('V_LINK_RACE_ARCHIVE')]
