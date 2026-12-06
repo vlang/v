@@ -426,6 +426,16 @@ fn main() {
 	}
 }
 '
+	// Keep the ASan shard's allocator and libc for the cached builds.
+	mut runtime_flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			runtime_flags << ['-gc', 'none']
+			$if glibc ? {
+				runtime_flags << '-glibc'
+			}
+		}
+	}
 	for i, flags in [([]string{}), ['-cc', 'cc']] {
 		os.write_file(main_file, program)!
 		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
@@ -462,6 +472,7 @@ fn main() {
 				[@VEXE]
 			}
 			cached_args << flags
+			cached_args << runtime_flags
 			cached_args << ['run', main_file, 'program-argument']
 			// Both compilers keep one cache across the environments: the first one
 			// builds it cold and then warm; each later one builds warm right after
