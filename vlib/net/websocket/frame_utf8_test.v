@@ -10,9 +10,14 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 		byte_value := u8(value)
 		expected[value] = utf8.validate(&byte_value, 1)
 	}
-	for alignment in 0 .. 16 {
-		for length in 0 .. 257 {
-			mut storage := []u8{len: alignment + length + 16, init: u8(0x5a)}
+	alignment_count := 16
+	max_length := 256
+	trailing_bytes := 16
+	pattern := []u8{len: alignment_count - 1 + max_length + trailing_bytes, init: u8(0x5a)}
+	for alignment in 0 .. alignment_count {
+		for length in 0 .. max_length + 1 {
+			original := pattern[..alignment + length + trailing_bytes]
+			mut storage := original.clone()
 			mut payload := unsafe { storage[alignment..alignment + length] }
 			assert frame_text_valid(payload)
 			if length > 0 {
@@ -26,7 +31,7 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 					}
 				}
 			}
-			assert storage.all(it == 0x5a)
+			assert storage == original
 		}
 	}
 }
