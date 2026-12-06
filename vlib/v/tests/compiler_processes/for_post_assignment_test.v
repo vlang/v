@@ -37,6 +37,11 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 			if autofree {
 				// The platform backtrace implementation is outside this cleanup probe.
 				args << ['-autofree', '-nocache', '-b', 'c', '-d', 'no_backtrace']
+				$if linux {
+					if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+						args << ['-d', 'no_segfault_handler']
+					}
+				}
 				// C-only and native builds must use the same libc settings.
 				$if linux && glibc ? {
 					args << '-glibc'
