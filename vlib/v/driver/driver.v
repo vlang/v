@@ -10614,9 +10614,14 @@ pub fn run(args []string) {
 			building_v = true
 			i++
 		} else if args[i] in ['-c99', '--c99', macos_v3_compat_c99_flag] {
-			// -c99 is a compatibility alias for `-std c99`. Deprecation lands in PR-F.
+			// -c99 is deprecated. It maps to -std=c99 -c-extensions=gnu so old
+			// builds keep the GNU runtime semantics they relied on.
 			c_std = 'c99'
+			c_extensions = 'gnu'
 			c99_explicit = true
+			if args[i] != macos_v3_compat_c99_flag {
+				eprintln('warning: `-c99` is deprecated; use `-std=c99 -c-extensions=gnu`')
+			}
 			if args[i] != macos_v3_compat_c99_flag && 'c99' !in user_defines {
 				user_defines << 'c99'
 			}
@@ -11848,7 +11853,6 @@ pub fn run(args []string) {
 	prefs.no_parallel = current_no_parallel
 	prefs.c_std = c_std.trim_space().to_lower()
 	prefs.c_extensions = c_extensions.trim_space().to_lower()
-	prefs.c99 = c99_explicit
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
@@ -13041,7 +13045,7 @@ pub fn run(args []string) {
 		mut bridge_flags := user_c_flags.clone()
 		bridge_flags << cgen.preflight_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 		if v3_implicit_tcc_flags_incompatibility(bridge_flags, target.os, prefs.vroot) != none
-			|| cgen.cache_native_inputs_need_objective_c(a, prefs.vroot, bridge_flags, prefs.c99, prefs.ccompiler, prefs.target) {
+			|| cgen.cache_native_inputs_need_objective_c(a, prefs.vroot, bridge_flags, pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), prefs.ccompiler, prefs.target) {
 			mut bridge_args := args.clone()
 			bridge_args.insert(0, v3_internal_tcc_dylib_flag)
 			if !retry_compilation { bridge_args.insert(0, v3_internal_tcc_no_retry_flag) }
@@ -13065,7 +13069,7 @@ pub fn run(args []string) {
 		native_flags << cgen.preflight_directive_flags(a, prefs.vroot, prefs.target,
 			prefs.compile_values)
 		if cgen.cache_native_inputs_need_objective_c(a, prefs.vroot, native_flags,
-			prefs.c99, prefs.ccompiler, prefs.target) {
+			pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), prefs.ccompiler, prefs.target) {
 			reason := 'Objective-C inputs require the platform C compiler'
 			if explicit_tcc && !silent {
 				eprintln(v3_explicit_tcc_fallback_warning(v3_platform_c_compiler_command(host_os), reason))
@@ -15629,7 +15633,7 @@ pub fn run(args []string) {
 			cache_no_parallel_cgen = true
 		}
 		c_standard := if effective_c_compiler == 'cplusplus' {
-			cxx_standard_flag(prefs.c99, no_std)
+			cxx_standard_flag(pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), no_std)
 		} else {
 			c_standard_flag(pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std)
 		}
@@ -16127,7 +16131,7 @@ pub fn run(args []string) {
 		mut all_compile_c_flags := environment_c_flags.clone()
 		all_compile_c_flags << generated_c_flags
 		needs_objective_c := c_flags_need_objective_c(all_compile_c_flags)
-			|| cgen.generated_c_unit_needs_objective_c(a, prefs.vroot, user_c_flags, prefs.c99, prefs.ccompiler, prefs.target)
+			|| cgen.generated_c_unit_needs_objective_c(a, prefs.vroot, user_c_flags, pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), prefs.ccompiler, prefs.target)
 		a.drop_directive_scan_index()
 		large_prod_c_unit := !use_parallel_c_compilation && os.is_file(published_c_source)
 			&& v3_is_large_prod_c_unit(os.file_size(published_c_source))
@@ -23266,7 +23270,7 @@ fn native_build_input_paths(a &flat.FlatAst, prefs &pref.Preferences, user_c_fla
 			continue
 		}
 		mut args := c_object_compile_flags(flags)
-		language := cache_probe_language(cgen.cache_native_input_language(root, flags, prefs.c99, prefs.target), flags)
+		language := cache_probe_language(cgen.cache_native_input_language(root, flags, pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), prefs.target), flags)
 		args << ['-x', language]
 		dependencies := c_object_dependencies(c_compiler, args, root)
 		for path in dependencies.files {

@@ -417,6 +417,12 @@ fn test_v3_runtime_standard_uses_gnu11_for_explicit_gnu_below_c11() {
 	assert pref.c_runtime_standard('c23', 'gnu') == 'gnu23'
 }
 
+fn test_v3_deprecated_c99_alias_maps_to_gnu_c99() {
+	assert pref.c_effective_standard('c99', 'gnu') == 'gnu99'
+	assert pref.c_runtime_standard('c99', 'gnu') == 'gnu11'
+	assert pref.c_std_is_strict('c99', 'gnu') == false
+}
+
 fn test_v3_cache_key_includes_std_and_extensions() {
 	mut prefs := pref.new_preferences()
 	cfg := TypeCheckerConfig{}

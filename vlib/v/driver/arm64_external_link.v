@@ -344,7 +344,7 @@ fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 	// `-fobjc-arc` and friends in the program's flags (sokol's Metal backend), or
 	// for Objective-C inputs (vlib/macos/objc_bridge.h, AppKit embedders).
 	mut objective_c := c_flags_need_objective_c(flags)
-		|| cgen.generated_c_unit_needs_objective_c(opts.a, prefs.vroot, flags, prefs.c99, prefs.ccompiler, prefs.target)
+		|| cgen.generated_c_unit_needs_objective_c(opts.a, prefs.vroot, flags, pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), prefs.ccompiler, prefs.target)
 	if !objective_c && prefs.target.os == 'macos' {
 		// A header can be Objective-C on its own (vlib/macos/objc_bridge.h uses
 		// `__bridge` casts). Only the compiler can tell: when the unit does not

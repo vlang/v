@@ -45,8 +45,6 @@ pub mut:
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge   bool
 	ccompiler             string = 'gcc'
-	// c99 is kept for backwards compatibility; PR-F deprecates it.
-	c99 bool
 	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
 	// Empty keeps the historical gnu11 default.
 	c_std string

@@ -164,7 +164,7 @@ pub fn uses_manual_stdlib_c_headers(a &flat.FlatAst, tc &types.TypeChecker, pref
 	g.set_compile_defines(prefs.user_defines)
 	g.compiler_vroot = prefs.vroot
 	g.compile_values = prefs.compile_values
-	g.c99_mode = prefs.c99
+	g.c99_mode = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	g.c_flags = cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 	g.c_flags << initial_c_flags
 	if g.output_cross_c {
