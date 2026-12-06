@@ -1011,6 +1011,65 @@ Controller dispatch and nested use of a busy writer slot keep the allocating pat
 Other memory modes, including `-gc none`, `-prealloc`, autofree and ownership mode,
 keep the response-body copying path.
 
+## Request teardown
+
+`before_request` and `teardown_request` bracket a routed request: the first runs before
+the global middleware, the second once, at the end of dispatch, however the request ends -
+a normal return, a response a middleware sent, a 404, a 405, a panicking handler, a
+deferred `Context.after()`. Without it the same cleanup belongs in the after-middleware,
+the halting middleware, `not_found`, `server_error` and the deferred callback.
+
+Use it for what is cheap to hold and must be released anyway: a scratch file or
+directory, a buffer written out once at the end, a handle opened deep in the handler.
+Not for a connection pool or an HTTP client: the teardown runs after the handler, so a
+connection would stay checked out until the response is ready. Acquire those right
+before the queries that need them and release them right after.
+
+It runs after the after-middleware and, unless the handler took the connection over,
+before the response is sent, so headers may still be adjusted; a panic in it is logged,
+not fatal. A deferred callback runs after it, and a taken-over connection outlives it,
+so neither may rely on what it released. A static file registered on the app and an
+unparsable request are answered before routing and run neither hook; count those with
+[request activity hooks](#request-activity-hooks). A controller's static files are served
+inside dispatch, so they run both. Metrics fit: the teardown sees the status of the
+response, except for a deferred response, whose callback answers later; time the request
+from `before_request` if you need the duration.
+
+```v
+module main
+
+import time
+import veb
+
+pub struct Context {
+	veb.Context
+mut:
+	start i64
+}
+
+pub struct App {}
+
+fn (mut ctx Context) before_request() {
+	ctx.start = time.ticks()
+}
+
+// teardown_request runs once, however a routed request ends.
+fn (mut ctx Context) teardown_request() {
+	elapsed := time.ticks() - ctx.start
+	println('${ctx.req.method} ${ctx.req.url} -> ${ctx.res.status_code} in ${elapsed}ms')
+}
+
+@['/']
+fn (mut app App) index(mut ctx Context) veb.Result {
+	return ctx.text('Hello')
+}
+
+fn main() {
+	mut app := &App{}
+	veb.run[App, Context](mut app, 8080)
+}
+```
+
 ## Middleware
 
 Middleware in web development is (loosely defined) a hidden layer that sits between
