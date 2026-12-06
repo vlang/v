@@ -1,0 +1,66 @@
+name: C standard matrix
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c-standard-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-v:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        std: [c99, c11, c17, c23, gnu89, gnu99, gnu11, gnu17, gnu23]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build V with -std=${{ matrix.std }} using ${{ matrix.cc }}
+        run: |
+          ./v -cc ${{ matrix.cc }} -std ${{ matrix.std }} -gc none -o v_${{ matrix.std }}_${{ matrix.cc }} cmd/v
+      - name: Build and run a hello-world with the resulting compiler
+        run: |
+          printf 'module main\nfn main() { println("hi") }\n' > /tmp/v_std_hello.v
+          ./v_${{ matrix.std }}_${{ matrix.cc }} -cc ${{ matrix.cc }} -std ${{ matrix.std }} run /tmp/v_std_hello.v
+
+  strict-c89-diagnostic:
+    # Strict C89/C90 still fails on statement expressions from vlib; verify
+    # the failure is actionable rather than a silent dialect switch.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build V
+        run: ./v -gc none -o v_std_check cmd/v
+      - name: Assert strict C89 reports the blocking construct
+        run: |
+          printf 'module main\nfn main() { println("hi") }\n' > /tmp/v_std_strict.v
+          set +e
+          output=$(./v_std_check -std c89 run /tmp/v_std_strict.v 2>&1)
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "strict C89 unexpectedly succeeded" >&2
+            exit 1
+          fi
+          echo "$output" | grep -q 'strict C89 build needs GNU extension' || {
+            echo "$output"
+            exit 1
+          }
+
+  compiler-downgrade-tests:
+    # MSVC and TinyCC are not available on Linux runners; their spelling and
+    # downgrade paths are covered by unit tests here.
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run compiler standard flag tests
+        run: .\v.exe test vlib/v/driver/c_compiler_flags_test.v
