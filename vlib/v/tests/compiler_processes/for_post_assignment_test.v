@@ -15,6 +15,8 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 	}
 	value_jumps, value_output := value_jump_cases()
 	source := os.join_path(root, 'main.v')
+	binary := os.join_path(root, 'post_assignments')
+	c_file := '${binary}.c'
 	assignment_output := assignments.map('${it} ok').join('\n') + '\n'
 	for autofree in [false, true] {
 		declarations := if autofree { value_jump_declarations } else { '' }
@@ -29,15 +31,35 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 		}
 		jump_output := if autofree { value_output } else { '' }
 		expected := exit_output.repeat(exits.len) + assignment_output + jump_output
+		mut checked_c := ''
 		for serial in [false, true] {
 			mut args := ['-gc', 'none', '-cc', @CCOMPILER]
-			if autofree { args << ['-autofree', '-nocache'] }
+			if autofree {
+				// The platform backtrace implementation is outside this cleanup probe.
+				args << ['-autofree', '-nocache', '-b', 'c', '-d', 'no_backtrace']
+				// C-only and native builds must use the same libc settings.
+				$if linux && glibc ? {
+					args << '-glibc'
+				} $else $if linux && musl ? {
+					args << '-musl'
+				}
+			}
 			if serial { args << '-no-parallel' }
-			args << ['run', source]
-			result := cmdexec.run(@VEXE, args)
 			mode := 'autofree=${autofree}, serial=${serial}'
+			if autofree && serial {
+				generated := cmdexec.run(@VEXE, [...args, '-o', c_file, source])
+				assert generated.exit_code == 0, '${mode}: ${generated.output}'
+				if os.read_file(c_file)! == checked_c {
+					continue
+				}
+			}
+			if autofree { args << ['-o', binary] }
+			result := cmdexec.run(@VEXE, [...args, 'run', source])
 			assert result.exit_code == 0, '${mode}: ${result.output}'
 			assert result.output == expected, '${mode}: ${result.output}'
+			if autofree && !serial {
+				checked_c = os.read_file(c_file)!
+			}
 		}
 	}
 }

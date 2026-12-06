@@ -28,15 +28,13 @@ fn test_script_statements_after_import_semicolons_are_checked() {
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'script_semicolons' }\n")!
 	os.write_file(os.join_path(root, 'values', 'values.v'), 'module values\npub fn answer() f64 { return 1.25 }\n')!
 	script := os.join_path(root, 'main.v')
-	comment_variants := [
+	sources := [
 		'import values; println(values.answer())\n',
 		'import values /* comment ; import values */; println(values.answer())\n',
 		'import values; /* comment ; import values */ println(values.answer())\n',
 		'import values; /* outer /* nested ; import values */ */ println(values.answer())\n',
 		'import values;\n/*\nimport values */ println(values.answer())\n',
 		'import values // comment ; import values\nprintln(values.answer())\n',
-	]
-	other_variants := [
 		'import values as v; println(v.answer())\n',
 		'import values { answer }; println(answer())\n',
 		'import values; value := values.answer(); println(value)\n',
@@ -44,19 +42,13 @@ fn test_script_statements_after_import_semicolons_are_checked() {
 		'import values; marker := r"quoted ; import values"; assert marker.len > 0; println(values.answer())\n',
 	]
 	mut verified_c := map[string]bool{}
-	binary := os.join_path(root, 'serial_import_comments')
-	for i, source in [...comment_variants, ...other_variants] {
+	binary := os.join_path(root, 'serial_imports')
+	for source in sources {
 		os.write_file(script, source)!
-		for flags in [[]string{}, ['-no-parallel', '-nocache']] {
-			if flags.len > 0 && i < comment_variants.len {
-				check_serial_import_comment_script(script, binary, mut verified_c)!
-				continue
-			}
-			result := os.exec([@VEXE, '-no-retry-compilation', ...flags, '-gc', 'none', 'run',
-				script])
-			assert result.exit_code == 0, result.output
-			assert result.output.trim_space() == '1.25', result.output
-		}
+		result := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', 'run', script])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '1.25', result.output
+		check_serial_import_script(script, binary, mut verified_c)!
 	}
 	os.write_file(script, 'import values; value := values.answer(); println(value.missing())\n')!
 	invalid := os.exec([@VEXE, '-no-retry-compilation', '-check', script])
@@ -69,7 +61,7 @@ fn test_script_statements_after_import_semicolons_are_checked() {
 	assert !malformed_import.output.contains('unknown ident'), malformed_import.output
 }
 
-fn check_serial_import_comment_script(script string, binary string, mut verified_c map[string]bool) ! {
+fn check_serial_import_script(script string, binary string, mut verified_c map[string]bool) ! {
 	mut args := [@VEXE, '-no-retry-compilation', '-no-parallel', '-nocache', '-gc', 'none', '-b',
 		'c']
 	// Use the host libc in both native and C-only invocations.
