@@ -85,14 +85,13 @@ fn main() {
 			'\n') or { panic(err) }
 }
 
-fn compile_local_module_submodules(target string, out_name string) os.Result {
-	return cmdexec.run_in_merged_with_env(vexe, ['-o', out_name, target], project_path(), {
-		'VCOLORS': 'never'
-	})
-}
-
-fn compile_issue_24649_project(target string, out_name string, cwd string) os.Result {
-	return cmdexec.run_in_merged_with_env(vexe, ['-o', out_name, target], cwd, {
+fn compile_module_submodules(target string, out_name string, cwd string) os.Result {
+	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		['-gc', 'none']
+	} else {
+		[]string{}
+	}
+	return cmdexec.run_in_merged_with_env(vexe, [...gc_flags, '-o', out_name, target], cwd, {
 		'VCOLORS': 'never'
 	})
 }
@@ -103,7 +102,7 @@ fn test_local_module_submodules_compile_from_main_file() {
 	defer {
 		os.rm(out_name) or {}
 	}
-	res := compile_local_module_submodules('main.v', out_name)
+	res := compile_module_submodules('main.v', out_name, project_path())
 	assert res.exit_code == 0, res.output
 }
 
@@ -114,7 +113,7 @@ fn test_issue_24649_submodules_compile_from_main_file() {
 	defer {
 		os.rm(out_name) or {}
 	}
-	res := compile_issue_24649_project('running_my_math.v', out_name, basepath)
+	res := compile_module_submodules('running_my_math.v', out_name, basepath)
 	assert res.exit_code == 0, res.output
 }
 
@@ -125,7 +124,7 @@ fn test_issue_24649_submodules_compile_from_dot_slash_main_file() {
 	defer {
 		os.rm(out_name) or {}
 	}
-	res := compile_issue_24649_project('./running_my_math.v', out_name, basepath)
+	res := compile_module_submodules('./running_my_math.v', out_name, basepath)
 	assert res.exit_code == 0, res.output
 }
 
@@ -137,7 +136,7 @@ fn test_local_submodules_compile_from_project_dir() {
 	defer {
 		os.rm(out_name) or {}
 	}
-	res := compile_issue_24649_project('.', out_name, basepath)
+	res := compile_module_submodules('.', out_name, basepath)
 	assert res.exit_code == 0, res.output
 }
 
@@ -149,6 +148,6 @@ fn test_issue_24649_submodules_compile_from_absolute_main_file() {
 		os.rm(out_name) or {}
 	}
 	target := os.join_path(basepath, 'running_my_math.v')
-	res := compile_issue_24649_project(target, out_name, os.dir(basepath))
+	res := compile_module_submodules(target, out_name, os.dir(basepath))
 	assert res.exit_code == 0, res.output
 }
