@@ -58,6 +58,23 @@ warning with this document's URL:
 `-error-c-std-downgrade` promotes each downgrade warning to a hard error, so
 CI can enforce that no downgrade happens silently or accidentally.
 
+## Compile-time query
+
+V library authors can branch on the effective standard with a `$if` string
+comparison:
+
+```v ignore
+$if c_std == 'c11' {
+	// Strict ISO C11.
+} $else $if c_std == 'gnu11' {
+	// GNU C11, also the default when -std is not given.
+}
+```
+
+`c_std` reflects the combination of `-std` and `-c-extensions`. The combination
+`-std=gnu11 -c-extensions=iso` reports `c11`, while `-std=c11 -c-extensions=gnu`
+reports `gnu11`. The effective spelling is the one passed to the C compiler.
+
 ## Status
 
 Per-file ISO fallbacks are being added incrementally:

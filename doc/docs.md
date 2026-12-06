@@ -9278,6 +9278,19 @@ projects, portable `-os cross` output, or a foreign target, because another tool
 link those artifacts. Pass `-glibc` or `-musl` when that target libc is known; `-cc
 musl-gcc` also implies `-musl`. The latter enables optional checks such as `$if musl ? {`.
 
+The C standard selected with `-std` and `-c-extensions` is available as a string
+query. `c_std` spells the effective standard: `c11` for `-std=c11` and for
+`-std=gnu11 -c-extensions=iso`, `gnu11` for `-std=gnu11`, and `gnu11` when no
+`-std` flag is given.
+
+```v ignore
+$if c_std == 'c11' {
+	// Strict ISO C11 code.
+} $else $if c_std == 'gnu11' {
+	// GNU C11 code.
+}
+```
+
 #### `$embed_file`
 
 ```v ignore

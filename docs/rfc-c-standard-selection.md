@@ -83,8 +83,9 @@ encodes the extension mode.
 
 - Full `-pedantic-errors` compliance: mixed declarations, `bool`,
   `__int128` and duplicate typedefs still need ISO fallbacks.
-- `$if c_std`, `-strict-c` and `-cxx-std` are follow-ups, not part of this
-  contract.
+- The `$if c_std == 'c11'` query reports the effective standard, including
+  the `-c-extensions` override.
+- `-strict-c` and `-cxx-std` are follow-ups, not part of this contract.
 
 ## Alternatives considered
 
