@@ -12,10 +12,20 @@ fn message_limit_fixture(name string) string {
 	return root
 }
 
+fn check_message_limit_fixture(root string, flags ...string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return os.exec([...args, ...flags, '-check', root])
+}
+
 fn test_errors_are_capped_at_twenty_by_default() {
 	root := message_limit_fixture('message_limit_default')
 	defer { os.rmdir_all(root) or {} }
-	result := os.exec([@VEXE, '-check', root])
+	result := check_message_limit_fixture(root)
 	assert result.exit_code != 0, result.output
 	assert result.output.count(' error: ') == 20, result.output
 	assert result.output.contains('... and 5 more errors'), result.output
@@ -24,7 +34,7 @@ fn test_errors_are_capped_at_twenty_by_default() {
 fn test_message_limit_can_show_more_than_twenty_errors() {
 	root := message_limit_fixture('message_limit_raised')
 	defer { os.rmdir_all(root) or {} }
-	result := os.exec([@VEXE, '-message-limit', '100', '-check', root])
+	result := check_message_limit_fixture(root, '-message-limit', '100')
 	assert result.exit_code != 0, result.output
 	assert result.output.count(' error: ') == 25, result.output
 }
@@ -32,7 +42,7 @@ fn test_message_limit_can_show_more_than_twenty_errors() {
 fn test_message_limit_still_lowers_the_count() {
 	root := message_limit_fixture('message_limit_lowered')
 	defer { os.rmdir_all(root) or {} }
-	result := os.exec([@VEXE, '-message-limit', '3', '-check', root])
+	result := check_message_limit_fixture(root, '-message-limit', '3')
 	assert result.exit_code != 0, result.output
 	assert result.output.count(' error: ') == 3, result.output
 }
