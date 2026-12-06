@@ -44,6 +44,9 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 					command << '-glibc'
 				}
 			}
+			if asan {
+				command << ['-d', 'no_segfault_handler']
+			}
 			// Instrumented SQLite needs the MemorySanitizer runtime at the final link.
 			if msan {
 				command << ['-cflags', '-fsanitize=memory']

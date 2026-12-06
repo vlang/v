@@ -30,10 +30,16 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 	println("\${text.len}:\${bytes.len}")
 }')!
 	mut compiler_flags := ['-cc', cc, '-building-v']
-	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
-			// The compiler build already disables GC.
-			compiler_flags << '-glibc'
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+				// The compiler build already disables GC.
+				compiler_flags << '-glibc'
+			}
+		}
+		if job == 'sanitize-address-clang-without-gc' {
+			compiler_flags << ['-d', 'no_segfault_handler']
 		}
 	}
 	for jobs in ['', '4'] {
