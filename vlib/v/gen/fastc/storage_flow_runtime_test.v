@@ -6,6 +6,8 @@ const fastc_storage_flow_root = os.join_path(os.vtmp_dir(),
 	'fastc_storage_flow_${os.getpid()}_${time.now().unix_nano()}')
 
 const fastc_storage_flow_marker = '__fastc_storage_flow_case__'
+const fastc_storage_flow_pointer_members = ['pointer_param', 'pointer_local', 'value_local',
+	'unsafe_deref', 'receiver_shapes']
 
 fn testsuite_end() {
 	os.rmdir_all(fastc_storage_flow_root) or {}
@@ -59,14 +61,19 @@ fn main() {
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
 	$if macos || linux {
-		dispatch += '\t\t"local_cases" {\n'
-		for name in local_cases.keys() {
-			dispatch += '\t\t\tprintln("${fastc_storage_flow_marker}${name}")\n\t\t\tcheck_${name}()\n'
-		}
-		dispatch += '\t\t\tprintln("${fastc_storage_flow_marker}end")\n\t\t}\n'
 		os.write_file(os.join_path(root, 'pointer_member.v'), fastc_pointer_member_source)!
-		for name in ['pointer_param', 'pointer_local', 'value_local', 'unsafe_deref', 'receiver_shapes'] {
+		for name in fastc_storage_flow_pointer_members {
 			dispatch += '\t\t"${name}" { check_${name}() }\n'
+		}
+		for batch, names in {
+			'local_cases':     local_cases.keys()
+			'pointer_members': fastc_storage_flow_pointer_members
+		} {
+			dispatch += '\t\t"${batch}" {\n'
+			for name in names {
+				dispatch += '\t\t\tprintln("${fastc_storage_flow_marker}${name}")\n\t\t\tcheck_${name}()\n'
+			}
+			dispatch += '\t\t\tprintln("${fastc_storage_flow_marker}end")\n\t\t}\n'
 		}
 	}
 	dispatch += '\t\telse { panic("unknown FastC storage flow case") }\n\t}\n}\n'
@@ -96,11 +103,16 @@ fn fastc_storage_flow_case_output(name string) !string {
 		run := run_fastc_storage_flow_case(name)!
 		return run.output
 	}
-	output_path := os.join_path(fastc_storage_flow_root, 'local_cases.out')
+	batch := if name in fastc_storage_flow_pointer_members {
+		'pointer_members'
+	} else {
+		'local_cases'
+	}
+	output_path := os.join_path(fastc_storage_flow_root, '${batch}.out')
 	output := if os.is_file(output_path) {
 		os.read_file(output_path)!
 	} else {
-		run := run_fastc_storage_flow_case('local_cases')!
+		run := run_fastc_storage_flow_case(batch)!
 		assert run.output.starts_with(fastc_storage_flow_marker), run.output
 		assert run.output.ends_with('${fastc_storage_flow_marker}end\n'), run.output
 		os.write_file(output_path, run.output)!
@@ -845,40 +857,40 @@ fn test_fastc_pointer_param_member_access_emits_arrow() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_storage_flow_case('pointer_param')!
-	assert run.output.trim_space() == '7'
+	output := fastc_storage_flow_case_output('pointer_param')!
+	assert output.trim_space() == '7'
 }
 
 fn test_fastc_pointer_local_member_access_emits_arrow() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_storage_flow_case('pointer_local')!
-	assert run.output.trim_space() == '7'
+	output := fastc_storage_flow_case_output('pointer_local')!
+	assert output.trim_space() == '7'
 }
 
 fn test_fastc_unsafe_deref_member_access_groups_the_deref() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_storage_flow_case('unsafe_deref')!
-	assert run.output.trim_space() == '7'
+	output := fastc_storage_flow_case_output('unsafe_deref')!
+	assert output.trim_space() == '7'
 }
 
 fn test_fastc_pointer_receiver_shapes_emit_arrow() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_storage_flow_case('receiver_shapes')!
-	assert run.output.split_into_lines() == ['7', '7', '7']
+	output := fastc_storage_flow_case_output('receiver_shapes')!
+	assert output.split_into_lines() == ['7', '7', '7']
 }
 
 fn test_fastc_value_struct_member_access_keeps_dot() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_storage_flow_case('value_local')!
-	assert run.output.trim_space() == '7'
+	output := fastc_storage_flow_case_output('value_local')!
+	assert output.trim_space() == '7'
 }
 
 const fastc_glibc_gettid_source = 'module main
