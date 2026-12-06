@@ -1,18 +1,21 @@
 module websocket
 
 fn test_frame_unmask_all_alignments_lengths_and_masks() {
+	alignment_count := 16
+	max_size := 256
+	trailing_bytes := 16
+	pattern := []u8{len: alignment_count - 1 + max_size + trailing_bytes, init: u8(index % 256)}
 	mut seed := u64(47631)
-	for alignment in 0 .. 16 {
-		for size in 0 .. 257 {
-			mut mask := []u8{len: 4}
+	mut mask := []u8{len: 4}
+	for alignment in 0 .. alignment_count {
+		for size in 0 .. max_size + 1 {
 			for i in 0 .. 4 {
 				seed = seed * u64(6364136223846793005) + 1
 				mask[i] = u8(seed >> 32)
 			}
-			mut buffer := []u8{len: alignment + size + 16, init: u8(index % 256)}
-			original := buffer.clone()
-			mut expected := buffer[alignment..alignment + size].clone()
-			for i in 0 .. size { expected[i] ^= mask[i % 4] }
+			original := pattern[..alignment + size + trailing_bytes]
+			mut buffer := original.clone()
+			expected := []u8{len: size, init: pattern[alignment + index] ^ mask[index % 4]}
 			mut payload := unsafe { buffer[alignment..alignment + size] }
 			frame_unmask(mut payload, mask)
 			assert payload == expected
