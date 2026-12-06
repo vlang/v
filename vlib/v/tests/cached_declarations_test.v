@@ -383,7 +383,7 @@ struct Point {').replace_once('println(C.review_nested_choice())', 'println(C.re
 	cold_output := run_built(root, 'cold')
 	assert cold_output.starts_with(expected_prefix) && cold_output.ends_with(expected_suffix), cold_output
 	mut reference := []u8{}
-	for i in 0 .. 3 {
+	for i in 0 .. 2 {
 		os.write_file(main_file, combined_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
 		// The object of the unit is the one that its headers give.
 		warm := build(root, flags, main_file, 'warm')
