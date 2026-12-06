@@ -350,16 +350,22 @@ pub fn rename(src string, dst string) ! {
 	}
 }
 
-// replace_file renames `src` to `dst` in one system call, replacing a file or a link that is
+// replace_file renames `src` to `dst` in one call, replacing a file or a link that is
 // already at `dst`. Unlike `rename`, it never moves `src` into a folder at `dst`: that is an
 // error. It never copies, so `src` and `dst` must be on the same volume. When it fails, `src`
 // and `dst` are left as they were, and the error carries the system's code (`GetLastError` on
 // Windows, `errno` elsewhere).
 // Windows uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`; other systems use `rename(2)`,
-// which replaces `dst` atomically. The two differ where `dst` exists:
+// which replaces `dst` atomically. The tests pin these differences on Windows, Linux and macOS;
+// cases they do not try may differ too:
 // - a link at `dst` is replaced, not followed, but Windows refuses a link to a folder;
 // - Windows refuses a read-only `dst` and a `dst` that another process has open, POSIX replaces both;
-// - a folder `src` replaces a file on Windows, and only an empty folder on POSIX.
+// - a folder `src` replaces a file on Windows, and only an empty folder on POSIX;
+// - when `src` and `dst` are hard links to the same file, Windows removes `src`, while POSIX
+//   does nothing and reports success, so `src` is still there;
+// - a separator at the end of `dst` is dropped on Windows: a file at `dst` is replaced, and a
+//   missing `dst` is created. POSIX refuses it, with `ENOTDIR` when a file is at `dst`; when
+//   nothing is, Linux gives `ENOTDIR` and macOS `ENOENT`.
 pub fn replace_file(src string, dst string) ! {
 	$if windows {
 		w_src := src.replace('/', '\\').to_wide()

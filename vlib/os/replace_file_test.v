@@ -175,7 +175,7 @@ fn test_a_folder_at_dst_is_an_error_and_nothing_moves() {
 	}
 }
 
-// Where the systems differ, each is pinned: Windows refuses a read-only dst, a dst another
+// These differences between the systems are pinned (others may exist): Windows refuses a read-only dst, a dst another
 // process has open and a link to a folder, and lets a folder replace a file; POSIX rename(2)
 // replaces the first three and lets a folder replace only an empty folder.
 fn test_the_platform_differences_are_as_documented() {
@@ -220,6 +220,110 @@ fn test_the_platform_differences_are_as_documented() {
 		assert code in [C.ENOTEMPTY, C.EEXIST], 'dir -> nonempty_dir: code ${code}'
 		assert after_dst == dst_full && after_src == src_dir
 	}
+}
+
+// Two hard links to one file: Windows removes `src`; POSIX rename(2) does nothing and succeeds.
+fn test_hard_links_to_one_file() {
+	base := os.join_path(tfolder, 'hardlink')
+	os.mkdir_all(base)!
+	src := os.join_path(base, 'src')
+	dst := os.join_path(base, 'dst')
+	os.write_file(src, 'SRC')!
+	os.link(src, dst)!
+	os.replace_file(src, dst) or { assert false, 'hard links: ${err.code()} ${err.msg()}' }
+	assert describe(dst) == src_file
+	$if windows {
+		assert describe(src) == 'missing'
+	} $else {
+		assert describe(src) == src_file
+	}
+}
+
+// A separator at the end of `dst`: Windows drops it, replacing a file at `dst` or creating a
+// missing `dst`. POSIX refuses it: `ENOTDIR` over a file; over nothing, `ENOTDIR` on Linux and
+// `ENOENT` on macOS (other systems were not tried, so either code passes there).
+fn test_a_separator_at_the_end_of_dst() {
+	for sep in ['/', os.path_separator] {
+		for dst_exists in [true, false] {
+			base := os.join_path(tfolder, 'trailing_${int(sep[0])}_${dst_exists}')
+			os.mkdir_all(base)!
+			src := os.join_path(base, 'src')
+			dst := os.join_path(base, 'dst')
+			os.write_file(src, 'SRC')!
+			if dst_exists {
+				os.write_file(dst, 'DST')!
+			}
+			mut code := 0
+			os.replace_file(src, dst + sep) or {
+				code = if err.code() == 0 { -1 } else { err.code() }
+			}
+			$if windows {
+				assert code == 0, 'dst${sep} (exists: ${dst_exists}): code ${code}'
+				assert describe(dst) == src_file && describe(src) == 'missing'
+			} $else {
+				mut want := [C.ENOTDIR]
+				if !dst_exists {
+					$if macos {
+						want = [C.ENOENT]
+					} $else $if !linux {
+						want = [C.ENOTDIR, C.ENOENT]
+					}
+				}
+				assert code in want, 'dst${sep} (exists: ${dst_exists}): code ${code}'
+				assert describe(dst) == (if dst_exists { dst_file } else { 'missing' })
+				assert describe(src) == src_file
+			}
+		}
+	}
+}
+
+// other_volume_dir returns a folder on another volume than `tfolder`, or '' when none is found.
+// It tries `VTEST_OTHER_VOLUME_DIR`, then `/dev/shm`, then `os.cache_dir()`.
+fn other_volume_dir() string {
+	for cand in [os.getenv('VTEST_OTHER_VOLUME_DIR'), '/dev/shm', os.cache_dir()] {
+		if cand == '' || !os.is_dir(cand) {
+			continue
+		}
+		$if windows {
+			a := os.real_path(tfolder).to_lower()
+			b := os.real_path(cand).to_lower()
+			if a.len < 2 || b.len < 2 || a[..2] == b[..2] {
+				continue
+			}
+		} $else {
+			sa := os.stat(tfolder) or { continue }
+			sb := os.stat(cand) or { continue }
+			if sa.dev == sb.dev {
+				continue
+			}
+		}
+		dir := os.join_path(cand, 'os_replace_file_xvol_${os.getpid()}')
+		os.mkdir_all(dir) or { continue }
+		return dir
+	}
+	return ''
+}
+
+// It never copies: across volumes it fails, and both files stay as they were.
+fn test_it_never_copies_to_another_volume() {
+	other := other_volume_dir()
+	if other == '' {
+		eprintln('skipped the cross-volume case: no folder on another volume (set VTEST_OTHER_VOLUME_DIR)')
+		return
+	}
+	defer {
+		os.rmdir_all(other) or {}
+	}
+	src := os.join_path(tfolder, 'xvol_src')
+	dst := os.join_path(other, 'xvol_dst')
+	os.write_file(src, 'SRC')!
+	os.write_file(dst, 'DST')!
+	os.replace_file(src, dst) or {
+		assert err.code() != 0
+		assert describe(src) == src_file && describe(dst) == dst_file
+		return
+	}
+	assert false, 'replace_file copied ${src} to another volume (${dst})'
 }
 
 // The error names both paths and the reason, and carries the system's code.
