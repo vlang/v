@@ -39,7 +39,9 @@ fn test_generic_maps_reject_struct_keys_before_codegen() {
 	os.write_file(source, lines.join('\n') + '\n')!
 	mut args := [@VEXE, '-cc', 'clang', '-gc', 'none', '-no-retry-compilation']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// The Ubuntu shard already selected glibc.
 			args << '-glibc'
 		}

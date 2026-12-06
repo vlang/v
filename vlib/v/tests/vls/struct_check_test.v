@@ -35,7 +35,9 @@ fn test_main() {
 	for t in test_data {
 		mut args := os.split_args(t.cmd) or { panic(err) }
 		$if linux {
-			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			job := os.getenv('GITHUB_JOB')
+			asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+			if job == 'sanitize-memory-clang' || asan_glibc {
 				args.insert(1, '-glibc')
 			}
 		}

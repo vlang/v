@@ -78,7 +78,9 @@ fn test_c_checker_rejects_invalid_nil_contexts() {
 		'module main\n\nfn main() {\n${calls.join('\n')}\n}\n')!
 	mut args := ['-b', 'c', '-nocache', '-gc', 'none']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// The Ubuntu shard already selected glibc.
 			args << '-glibc'
 		}

@@ -12,7 +12,9 @@ fn test_checker_fixture_rejects_forwarded_mut_value_for_pointer_storage() {
 	mut args := ['-no-retry-compilation', '-nocolor', '-nocache', '-checker-fixture', '-b', 'c',
 		'-prod']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// This host probe uses the Ubuntu shard's glibc.
 			args << '-glibc'
 		}

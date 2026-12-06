@@ -193,7 +193,9 @@ struct ParameterInformation {
 fn check_vls_fixture(args []string) os.Result {
 	mut command := [@VEXE]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			command << '-glibc'
 		}
 	}
