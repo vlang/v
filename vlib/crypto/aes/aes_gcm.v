@@ -11,6 +11,7 @@
 module aes
 
 import crypto.cipher
+import crypto.subtle
 
 // gcm_tag_size is the size of the GCM authentication tag in bytes.
 pub const gcm_tag_size = 16
@@ -124,7 +125,9 @@ pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	ghash_in << len_block(ad.len, ct.len)
 	s := g.ghash(zero_block, ghash_in)
 	expected := g.gctr(j0, s)
-	if !bytes_equal(expected, tag) {
+	// Test for 0 (mismatch), not `!= 1`: the native backend currently computes
+	// constant_time_compare's u32 shift in 64 bits and returns -1 for a match.
+	if subtle.constant_time_compare(expected, tag) == 0 {
 		return error('AES-GCM authentication failed')
 	}
 	mut ctr := j0.clone()
@@ -273,18 +276,4 @@ fn j0_from_nonce(nonce []u8) []u8 {
 	}
 	j[15] = 1
 	return j
-}
-
-// bytes_equal compares two equal-length byte slices in constant time.
-// similar to `crypto.subtle.constant_time_compare()` ones
-@[direct_array_access]
-fn bytes_equal(a []u8, b []u8) bool {
-	if a.len != b.len {
-		return false
-	}
-	mut diff := u8(0)
-	for i in 0 .. a.len {
-		diff |= a[i] ^ b[i]
-	}
-	return diff == 0
 }
