@@ -10,6 +10,19 @@ fn batched_inputs_root() !string {
 	return root
 }
 
+fn batched_inputs_build_args(binary string) []string {
+	mut args := ['-skip-running', '-o', binary]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
+	return args
+}
+
 fn test_only_distinct_test_files_of_one_directory_share_a_compilation() ! {
 	root := batched_inputs_root()!
 	defer {
@@ -59,8 +72,12 @@ fn test_failing() {
 		'VTEST_ONLY_FN': ''
 	}
 	binary := os.join_path(root, 'batch')
-	built := cmdexec.run_in_merged_with_env(@VEXE, ['-skip-running', '-o', binary, first, second,
-		failing], root, env)
+	built := cmdexec.run_in_merged_with_env(@VEXE, [
+		...batched_inputs_build_args(binary),
+		first,
+		second,
+		failing,
+	], root, env)
 	assert built.exit_code == 0, built.output
 	passed := cmdexec.run_in_merged_with_env(binary, [], root, {
 		'VTEST_BATCH_FAIL': ''
@@ -145,8 +162,12 @@ fn test_second() {
 ')!
 		os.write_file(third, hooks.replace('NAME', 'third') +
 			'fn test_one() { println("third one") }\n')!
-		built := cmdexec.run_in_merged_with_env(@VEXE, ['-skip-running', '-o', binary, first, second,
-			third], root, {
+		built := cmdexec.run_in_merged_with_env(@VEXE, [
+			...batched_inputs_build_args(binary),
+			first,
+			second,
+			third,
+		], root, {
 			'VFLAGS':        ''
 			'VTEST_ONLY_FN': ''
 		})

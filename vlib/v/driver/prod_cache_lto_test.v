@@ -15,9 +15,15 @@ fn test_production_module_cache_contains_native_objects() ! {
 		mut environment := os.environ()
 		environment.delete('VFLAGS')
 		environment['V3CACHE'] = cache
+		mut args := ['-showcc', '-prod', '-cc', cc, '-gc', 'none']
+		$if glibc ? {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				args << ['-d', 'glibc']
+			}
+		}
 		mut process := os.new_process(@VEXE)
 		process.set_environment(environment)
-		process.set_args(['-showcc', '-prod', '-cc', cc, '-gc', 'none', '-o', executable, source])
+		process.set_args([...args, '-o', executable, source])
 		process.set_redirect_stdio()
 		process.wait()
 		output := process.stdout_slurp() + process.stderr_slurp()

@@ -28,6 +28,12 @@ fn main() {
 	println("\${length}:\${after - before}")
 	println(format_values(10.3, 0.123456, 200.25, 7.0))
 }'
+	mut flags := ['-prod', '-cc', 'clang', '-gc', 'boehm', '-d', 'use_bundled_libgc', '-show-timings']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			flags << ['-d', 'glibc']
+		}
+	}
 	for phase in ['cold', 'warm'] {
 		// Change a program symbol so the warm build generates C again while reusing
 		// the same cached module interfaces and their pruned declarations.
@@ -35,8 +41,7 @@ fn main() {
 		compiled := os.exec(['env', '-u', 'VFLAGS', '-u', 'V3_INTERNAL_CACHE_FORCE_SOURCE', '-u',
 			'V3_CACHE_FORCE_SOURCE', '-u', 'V3_CACHE_ALL_DECLARATIONS', 'V3CACHE=' + cache,
 			'V3_CACHE_TRACE=1', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1',
-			'V3_DISABLE_UNCHANGED_BUILD_CACHE=1', @VEXE, '-prod', '-cc', 'clang', '-gc', 'boehm',
-			'-d', 'use_bundled_libgc', '-show-timings', '-o', binary, source])
+			'V3_DISABLE_UNCHANGED_BUILD_CACHE=1', @VEXE, ...flags, '-o', binary, source])
 		assert compiled.exit_code == 0, '${phase}: ${compiled.output}'
 		if phase == 'warm' {
 			assert compiled.output.contains('parsed .vh files'), compiled.output

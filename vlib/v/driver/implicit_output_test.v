@@ -33,6 +33,14 @@ fn implicit_output_compile(args []string) os.Result {
 	// Use the host C compiler, not a bundled TinyCC or a compatibility retry.
 	cc := $if windows { 'gcc' } $else { 'cc' }
 	mut command := ['-no-retry-compilation', '-nocache', '-cc', cc]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			command << ['-gc', 'none']
+			$if glibc ? {
+				command << ['-d', 'glibc']
+			}
+		}
+	}
 	command << args
 	return cmdexec.run_with_timeout(vexe, command, 120_000)
 }
