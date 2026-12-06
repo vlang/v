@@ -355,7 +355,8 @@ fn test_coherence() {
 		}
 		b.write_string('\n')
 	}
-	f.write_string(b.str())!
+	// The synchronous write borrows the builder's bytes.
+	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	f.close()
 
 	// The large file crosses many default read windows. Smaller fixtures
@@ -397,7 +398,8 @@ fn create_csv(file_path string, size int) !i64 {
 	for i in 0 .. size {
 		b.writeln('${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}')
 	}
-	f.write_string(b.str())!
+	// The synchronous write borrows the builder's bytes.
+	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	return i64(size) * (size - 1) / 2
 }
 
