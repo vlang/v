@@ -9,6 +9,13 @@ fn test_compatible_c_function_returns_follow_each_calling_module() {
 	original := os.read_file(source)!
 	assert original.contains('import typed\nimport opaque')
 	executable := os.join_path(root, $if windows { 'probe.exe' } $else { 'probe' })
+	mut compiler := [@VEXE, '-gc', 'none', '-cc', @CCOMPILER]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for all four builds.
+			compiler << ['-d', 'glibc']
+		}
+	}
 	for reverse in [false, true] {
 		os.write_file(source, if reverse {
 			original.replace('import typed\nimport opaque', 'import opaque\nimport typed')
@@ -16,7 +23,7 @@ fn test_compatible_c_function_returns_follow_each_calling_module() {
 			original
 		})!
 		for no_cache in [false, true] {
-			mut args := [@VEXE, '-gc', 'none', '-cc', @CCOMPILER, '-o', executable]
+			mut args := [...compiler, '-o', executable]
 			if no_cache { args << '-nocache' }
 			args << root
 			built := os.exec(args)
