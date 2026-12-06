@@ -1,7 +1,10 @@
 import os
 
 const tfolder = os.join_path(os.real_path(os.vtmp_dir()), 'filepath_tests')
-const original_path = os.getenv('PATH')
+// original_path is PATH with only its absolute entries. find_abs_path_of_executable reads any
+// other entry (empty, `.`, a relative folder) against the current directory, so with one the
+// asserts that expect `none` would find the files of the folder the test is in (#33320).
+const original_path = os.getenv('PATH').split(os.path_delimiter).filter(os.is_abs_path(it)).join(os.path_delimiter)
 
 fn testsuite_begin() {
 	eprintln('testsuite_begin, tfolder = ${tfolder}')
