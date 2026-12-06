@@ -1276,31 +1276,24 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 	$if !macos {
 		return 0
 	} $else {
-		cwd := &u8(C.getcwd(0, 4096))
-		if cwd == unsafe { nil } {
+		// Let libc write into the caller's buffer so no libc allocation crosses
+		// into the freestanding allocator.
+		if C.getcwd(buf, size) == unsafe { nil } {
 			return 0
 		}
-		defer {
-			// getcwd allocated the path for this call.
-			unsafe { C.free(cwd) }
-		}
-		// getcwd returned a NUL-terminated, libc-owned string.
-		cwd_len := int(unsafe { C.strlen(&char(cwd)) })
-		// `cwd` is a C string of cwd_len bytes: reading its first byte needs no bounds
-		// that V could check.
-		if cwd_len == 0 || unsafe { cwd[0] } != `/` || cwd_len + 1 + fpath.len >= size {
+		mut dst := &u8(buf)
+		cwd_len := int(unsafe { C.strlen(&char(dst)) })
+		// getcwd wrote a NUL-terminated string into dst.
+		if cwd_len == 0 || unsafe { dst[0] } != `/` || cwd_len + 1 + fpath.len >= size {
 			return 0
 		}
-		if !working_directory_is(&char(cwd)) {
+		if !working_directory_is(&char(dst)) {
 			return 0
 		}
-		// The copies write through raw pointers. They stay inside `buf`: the length of
-		// both parts, the separator and the terminator was compared with `size` above.
+		// The length check above leaves room for the separator, path and terminator.
 		unsafe {
-			mut dst := &u8(buf)
-			C.memcpy(dst, cwd, uint(cwd_len))
 			mut n := cwd_len
-			if cwd[cwd_len - 1] != `/` {
+			if dst[cwd_len - 1] != `/` {
 				dst[n] = `/`
 				n++
 			}
