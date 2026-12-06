@@ -60,8 +60,8 @@ pub fn unused() string {
 	mut build_args := ['-w', '-d', 'no_backtrace', '-keepc']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for the linked executable.
-			build_args << ['-d', 'glibc']
+			// Use the Ubuntu shard's GC mode and libc for the linked executable.
+			build_args << ['-gc', 'none', '-d', 'glibc']
 		}
 	}
 	build_args << ['-o', binary, source]
