@@ -106,8 +106,11 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 			compiler_flags << ['-gc', 'none']
 		}
 		if job == 'sanitize-memory-clang' || asan_glibc {
-			// Keep the inferred define order to share the module cache.
+			// Use the shard's libc choice throughout the fixture.
 			compiler_flags << '-glibc'
+		}
+		if job == 'sanitize-memory-clang' {
+			compiler_flags << ['-d', 'no_segfault_handler']
 		}
 	}
 	root := os.join_path(vtmp_folder, 'generic_module')
