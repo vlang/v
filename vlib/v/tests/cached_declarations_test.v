@@ -338,6 +338,15 @@ fn test_tcc_keeps_native_headers_and_macro_expansion() {
 			env.restore()
 		}
 	}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			mut vflags := os.getenv('VFLAGS') + ' -gc none'
+			$if glibc ? {
+				vflags += ' -d glibc'
+			}
+			os.setenv('VFLAGS', vflags, true)
+		}
+	}
 	first := os.join_path(root, 'first')
 	later := os.join_path(root, 'later')
 	nested_dir := os.join_path(first, 'nested')
