@@ -505,6 +505,13 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 
 	// Link libraries found through ordinary and forwarded search flags together.
 	// Replace each archive separately before adding one earlier in the search path.
+	mut search_flags := answer_flags.clone()
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Apply glibc in the same order as host detection so module objects can be reused.
+			search_flags << '-glibc'
+		}
+	}
 	earlier := os.join_path(root, 'earlier_libraries')
 	searched := os.join_path(root, 'searched_libraries')
 	os.mkdir_all(earlier)!
@@ -521,7 +528,7 @@ fn main() {
 	println(C.forwarded_answer())
 }
 ')!
-	mut with_search := answer_flags.clone()
+	mut with_search := search_flags.clone()
 	with_search << ['-ldflags',
 		'-L${earlier} -L${searched} -lanswer -Wl,-L,${os.dir(forwarded)},-lforwarded']
 	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
@@ -561,7 +568,7 @@ fn main() {
 	}
 
 	// Reuse the search-path archives so changing LIBRARY_PATH leaves both files intact.
-	mut with_environment := answer_flags.clone()
+	mut with_environment := search_flags.clone()
 	with_environment << ['-ldflags', '-lanswer']
 	saved_library_path := os.getenv_opt('LIBRARY_PATH')
 	os.setenv('LIBRARY_PATH', searched, true)
