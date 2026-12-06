@@ -614,9 +614,9 @@ mut:
 
 @[manualfree; unsafe]
 fn (mut decoder Decoder) cached_struct_field_infos[T]() &StructFieldInfoCache {
-	static cache := &StructFieldInfoCache(nil)
-	static initializing := u64(0)
-	static initialized := u64(0)
+	mut static cache := &StructFieldInfoCache(nil)
+	mut static initializing := u64(0)
+	mut static initialized := u64(0)
 	// Publish immutable field metadata only after its initialization completes.
 	if stdatomic.load_u64(&initialized) == 0 {
 		if stdatomic.fetch_add_u64(&initializing, 1) == 0 {
