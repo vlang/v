@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 const vexe = os.getenv('VEXE')
 
@@ -44,7 +45,10 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 	src := os.join_path(dir, 'hook_test.v')
 	os.write_file(src, hook_test_source)!
 	exe := os.join_path(dir, 'hook_test')
-	compile := os.exec([vexe, '-b', 'c', '-o', exe, '${src}'])
+	// Build both fixture tests for the explicit run below.
+	compile := cmdexec.run_in_merged_with_env(vexe, ['-b', 'c', '-skip-running', '-o', exe, src], '', {
+		'VTEST_ONLY_FN': ''
+	})
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([exe])
 	assert run.exit_code == 1, run.output
