@@ -14,6 +14,8 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 	} $else {
 		false
 	}
+	msan := os.getenv('SANITIZER_GITHUB_JOB') == 'sanitize-memory-clang'
+	share_cache := asan || msan
 	cc := if is_ubuntu_musl { 'musl-gcc' } else { 'clang' }
 	root := os.join_path(os.vtmp_dir(), 'v_cached_dispatch_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -22,9 +24,8 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 	// and sqlite's calls back into the orm module under test.
 	for test_file in ['io/buffered_writer_test.v', 'json2/tests/decode_any_alias_test.v',
 		'orm/row_mapping_conversion_test.v'] {
-		// Each input still builds twice. Share the objects of common dependencies
-		// between inputs in the no-GC ASan job.
-		cache_name := if asan { 'shared' } else { os.base(test_file) }
+		// Each input builds twice. The no-GC sanitizer jobs share dependency objects.
+		cache_name := if share_cache { 'shared' } else { os.base(test_file) }
 		cache := os.join_path(root, cache_name)
 		for phase in ['cold', 'warm'] {
 			binary := os.join_path(root, phase)
@@ -37,17 +38,15 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 			// must keep the matching GC-free toolchain flags explicitly, even in full VLIB.
 			if is_ubuntu_musl {
 				command << ['-gc', 'none', '-d', 'use_bundled_libgc']
-			} else if asan {
+			} else if share_cache {
 				command << ['-gc', 'none']
-				$if glibc ? {
+				$if linux && glibc ? {
 					command << '-glibc'
 				}
 			}
-			// Instrumented SQLite needs the same MemorySanitizer runtime at the final link.
-			// The job's VFLAGS do not reach this build, so also keep its `-gc none`:
-			// MemorySanitizer reports Boehm's partially initialized sigaction at GC_init.
-			if os.getenv('SANITIZER_GITHUB_JOB') == 'sanitize-memory-clang' {
-				command << ['-gc', 'none', '-cflags', '-fsanitize=memory']
+			// Instrumented SQLite needs the MemorySanitizer runtime at the final link.
+			if msan {
+				command << ['-cflags', '-fsanitize=memory']
 			}
 			command << ['-o', binary, os.join_path(@VMODROOT, 'vlib', test_file)]
 			compiled := os.exec(command)
