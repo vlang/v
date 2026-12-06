@@ -25,7 +25,7 @@ mut:
 // integer literal that no cast or operation has typed yet is `literal`; a value cast to a type
 // that is not built in is `aliased`, and only such a type can declare an operator.
 struct ConstIntVal {
-	value    i128
+	value    i64
 	bits     int
 	unsigned bool
 	literal  bool
@@ -34,14 +34,19 @@ struct ConstIntVal {
 
 // const_int_val is `value` at a type, or none when the type is not 8 to 64 bits wide or the
 // value does not fit it: a cast or a narrow operation would have converted it.
-fn const_int_val(value i128, bits int, unsigned bool, literal bool) ?ConstIntVal {
+fn const_int_val(value i64, bits int, unsigned bool, literal bool) ?ConstIntVal {
 	if bits < 8 || bits > 64 {
 		return none
 	}
-	low := if unsigned { i128(0) } else { -(i128(1) << (bits - 1)) }
-	high := if unsigned { i128(1) << bits } else { i128(1) << (bits - 1) }
-	if value < low || value >= high {
-		return none
+	if unsigned {
+		if value < 0 || (bits < 64 && u64(value) >= u64(1) << bits) {
+			return none
+		}
+	} else if bits < 64 {
+		limit := i64(1) << (bits - 1)
+		if value < -limit || value >= limit {
+			return none
+		}
 	}
 	return ConstIntVal{
 		value:    value
@@ -49,6 +54,44 @@ fn const_int_val(value i128, bits int, unsigned bool, literal bool) ?ConstIntVal
 		unsigned: unsigned
 		literal:  literal
 	}
+}
+
+// checked_const_int_op evaluates a signed operation without using a wider integer.
+fn checked_const_int_op(left i64, right i64, op flat.Op) ?i64 {
+	match op {
+		.plus {
+			if (right > 0 && left > max_i64 - right) || (right < 0 && left < min_i64 - right) {
+				return none
+			}
+			return left + right
+		}
+		.minus {
+			if (right > 0 && left < min_i64 + right) || (right < 0 && left > max_i64 + right) {
+				return none
+			}
+			return left - right
+		}
+		.mul {
+			if left > 0 {
+				if right > max_i64 / left || right < min_i64 / left {
+					return none
+				}
+			} else if left < 0 {
+				if (right > 0 && left < min_i64 / right)
+					|| (right < 0 && right < max_i64 / left) {
+					return none
+				}
+			}
+			return left * right
+		}
+		else {
+			return none
+		}
+	}
+}
+
+fn const_int_result(left i64, right i64, op flat.Op, bits int) ?ConstIntVal {
+	return const_int_val(checked_const_int_op(left, right, op)?, bits, false, false)
 }
 
 // check_const_int_overflow notes where `-check-overflow` would panic on constant operands.
@@ -287,7 +330,7 @@ fn (tc &TypeChecker) const_int_sure(id flat.NodeId, names bool, file string, dir
 				return none
 			}
 			return ConstIntVal{
-				value:   i128(v_int_literal_value(node.value)?)
+				value:   i64(v_int_literal_value(node.value)?)
 				bits:    64
 				literal: true
 			}
@@ -330,7 +373,7 @@ fn (tc &TypeChecker) const_int_sure(id flat.NodeId, names bool, file string, dir
 			}
 			inner := tc.const_int_sure(tc.a.child(node, 0), names, file, direct, mut budget)?
 			return ConstIntVal{
-				...const_int_val(-inner.value, inner.bits, inner.unsigned, inner.literal)?
+				...const_int_val(checked_const_int_op(0, inner.value, .minus)?, inner.bits, inner.unsigned, inner.literal)?
 				aliased: inner.aliased
 			}
 		}
@@ -352,12 +395,7 @@ fn (tc &TypeChecker) const_int_sure(id flat.NodeId, names bool, file string, dir
 			bits := if left.literal { platform_int_bits() } else { left.bits }
 			const_int_val(left.value, bits, false, false)?
 			const_int_val(right.value, bits, false, false)?
-			value := match node.op {
-				.plus { left.value + right.value }
-				.minus { left.value - right.value }
-				else { left.value * right.value }
-			}
-			const_int_val(value, bits, false, false) or {
+			result := const_int_result(left.value, right.value, node.op, bits) or {
 				if direct && !budget.found {
 					budget.found = true
 					budget.site = id
@@ -369,7 +407,7 @@ fn (tc &TypeChecker) const_int_sure(id flat.NodeId, names bool, file string, dir
 			// literal; two literals stay a literal.
 			if left.literal && right.literal {
 				return ConstIntVal{
-					value:   value
+					value:   result.value
 					bits:    64
 					literal: true
 				}
@@ -381,7 +419,7 @@ fn (tc &TypeChecker) const_int_sure(id flat.NodeId, names bool, file string, dir
 				right.bits
 			}
 			return ConstIntVal{
-				...const_int_val(value, wider, false, false)?
+				...const_int_val(result.value, wider, false, false)?
 				aliased: left.aliased || right.aliased
 			}
 		}
