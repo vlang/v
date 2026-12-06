@@ -5,6 +5,7 @@
 import os
 import v.cmdexec
 
+// Write the fixture markers to stderr alongside the assertion diagnostics.
 const child_source = '@[has_globals]
 module main
 
@@ -32,7 +33,7 @@ fn test_fail_in_rlock() {
 fn test_fail_in_two_locks_with_defer() {
 	lock a; rlock b {
 		defer {
-			println("deferred in lock")
+			eprintln("deferred in lock")
 		}
 		a.n++
 		assert a.n == 100
@@ -85,7 +86,7 @@ fn test_locks_again() {
 		b.n++
 	}
 	rlock a, b {
-		println("relocked \${a.n} \${b.n}")
+		eprintln("relocked \${a.n} \${b.n}")
 	}
 }
 '
