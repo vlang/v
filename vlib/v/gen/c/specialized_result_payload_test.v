@@ -8,14 +8,14 @@ fn test_return_expr_preserves_checked_selector_with_matching_storage() {
 	entry := ast.add_val(.ident, 'entry')
 	ast.children << entry
 	selector := ast.add_node(flat.Node{
-		kind: .selector
-		value: 'value'
+		kind:           .selector
+		value:          'value'
 		children_start: 0
 		children_count: 1
 	})
 	ast.children << selector
 	return_stmt := flat.Node{
-		kind: .return_stmt
+		kind:           .return_stmt
 		children_start: 1
 		children_count: 1
 	}
@@ -28,11 +28,11 @@ fn test_return_expr_preserves_checked_selector_with_matching_storage() {
 	payload := checker.parse_type(payload_id)
 	checker.structs[stale_entry_id] = [types.StructField{
 		name: 'value'
-		typ: types.Type(types.String{})
+		typ:  types.Type(types.String{})
 	}]
 	checker.structs[actual_entry_id] = [types.StructField{
 		name: 'value'
-		typ: *payload
+		typ:  *payload
 	}]
 	// The checked base retained the other instantiation. The emitted local
 	// and the checked selector both still describe the actual payload.
