@@ -1,6 +1,7 @@
 module main
 
 import os
+import v.cmdexec
 
 fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 	$if !macos && !linux {
@@ -27,32 +28,35 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 		// Each input builds twice. The no-GC sanitizer jobs share dependency objects.
 		cache_name := if share_cache { 'shared' } else { os.base(test_file) }
 		cache := os.join_path(root, cache_name)
+		// Keep warm declaration headers available even when the outer runner forces source mode.
+		environment := {
+			'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
+			'V3_CACHE_FORCE_SOURCE':               ''
+			'V3CACHE':                             cache
+			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
+		}
 		for phase in ['cold', 'warm'] {
 			binary := os.join_path(root, phase)
-			// Compiler test builds can force source mode internally. Exercise the
-			// actual module cache here, including warm declaration headers.
-			mut command := ['env', '-u', 'V3_INTERNAL_CACHE_FORCE_SOURCE', '-u', 'V3_CACHE_FORCE_SOURCE',
-				'V3CACHE=' + cache, 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', @VEXE, '-cc', cc,
-				'-show-timings']
+			mut args := ['-cc', cc, '-show-timings']
 			// vtest-self removes VFLAGS before running each test. Nested musl builds
 			// must keep the matching GC-free toolchain flags explicitly, even in full VLIB.
 			if is_ubuntu_musl {
-				command << ['-gc', 'none', '-d', 'use_bundled_libgc']
+				args << ['-gc', 'none', '-d', 'use_bundled_libgc']
 			} else if share_cache {
-				command << ['-gc', 'none']
+				args << ['-gc', 'none']
 				$if linux && glibc ? {
-					command << '-glibc'
+					args << '-glibc'
 				}
 			}
 			if asan {
-				command << ['-d', 'no_segfault_handler']
+				args << ['-d', 'no_segfault_handler']
 			}
 			// Instrumented SQLite needs the MemorySanitizer runtime at the final link.
 			if msan {
-				command << ['-cflags', '-fsanitize=memory']
+				args << ['-cflags', '-fsanitize=memory']
 			}
-			command << ['-o', binary, os.join_path(@VMODROOT, 'vlib', test_file)]
-			compiled := os.exec(command)
+			args << ['-o', binary, os.join_path(@VMODROOT, 'vlib', test_file)]
+			compiled := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 			assert compiled.exit_code == 0, '${test_file} ${phase}: ${compiled.output}'
 			if phase == 'warm' {
 				assert compiled.output.contains('parsed .vh files'), compiled.output
