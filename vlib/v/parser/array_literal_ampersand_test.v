@@ -72,16 +72,21 @@ fn test_ampersands_after_array_literals_are_binary_operators() {
 	}
 }
 
-fn test_reference_markers_after_array_brackets_are_array_inits() {
+fn test_dynamic_array_initializers_keep_their_types() {
 	expressions := {
 		'[]&Foo{}':                '[]&Foo'
 		'[]&&Foo{}':               '[]&&Foo'
 		'[]&&&Foo{}':              '[]&&&Foo'
 		'[] &Foo{}':               '[]&Foo'
 		'[]&/* separator */Foo{}': '[]&Foo'
+		'[]&Foo{len: n}':          '[]&Foo'
+		'[][]&Foo{}':              '[][]&Foo'
+		'[]&[]int{}':              '[]&[]int'
+		'[]?&Foo{}':               '[]?&Foo'
+		'[]int{}':                 '[]int'
 	}
 	cases := expressions.keys()
-	mut source := 'struct Foo {}\nfn f() {\n'
+	mut source := 'struct Foo {}\nfn f(n int) {\n'
 	mut offsets := [source.len]
 	for expression in cases {
 		source += '\t_ = ${expression}\n'
@@ -92,7 +97,7 @@ fn test_reference_markers_after_array_brackets_are_array_inits() {
 		mut prefs := pref.new_preferences()
 		prefs.is_fmt = is_fmt
 		mut p := Parser.new(prefs)
-		a := p.parse_text('array_init_reference_markers.v', source)
+		a := p.parse_text('array_init_dynamic.v', source)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
 		nodes := a.nodes.filter(it.kind in [.array_init, .array_literal, .infix])
 		assert nodes.len == cases.len, 'is_fmt: ${is_fmt}'
@@ -109,14 +114,9 @@ fn test_reference_element_types_after_array_brackets_are_array_inits() {
 	path := os.join_path(os.vtmp_dir(), 'array_init_reference_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	expressions := {
-		'[]&Foo{len: n}':         'init []&Foo'
-		'[][]&Foo{}':             'init [][]&Foo'
-		'[]&[]int{}':             'init []&[]int'
-		'[]?&Foo{}':              'init []?&Foo'
 		'[3]&Foo{}':              'init [3]&Foo'
 		'[3]&&Foo{}':             'init [3]&&Foo'
 		'[3] &Foo{}':             'init [3]&Foo'
-		'[]int{}':                'init []int'
 		'[]&Foo{} == [] && c':    'init []&Foo, literal, eq, logical_and'
 		'[3]&Foo{} == [3]&Foo{}': 'init [3]&Foo, init [3]&Foo, eq'
 	}
