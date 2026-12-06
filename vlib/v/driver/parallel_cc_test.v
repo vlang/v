@@ -15,11 +15,16 @@ fn v3_parallel_cc_test_compiler() string {
 fn v3_parallel_cc_test_build(source string, output string, extra ...string) os.Result {
 	mut flags := ['-parallel-cc', '-cc', 'cc']
 	$if linux {
-		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			flags << ['-gc', 'none']
 			$if glibc ? {
 				flags << '-glibc'
 			}
+		}
+		if job == 'sanitize-address-clang-without-gc' {
+			// These cold builds check C units and their runtime output.
+			flags << ['-d', 'no_segfault_handler']
 		}
 	}
 	flags << extra
