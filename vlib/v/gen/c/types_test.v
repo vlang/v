@@ -4,6 +4,7 @@ import os
 import v.flat
 import v.parser
 import v.pref
+import v.token
 import v.types { unalias_type }
 
 fn test_codegen_generic_inference_retains_source_ids_and_first_binding() {
@@ -508,6 +509,31 @@ fn test_optional_scan_lanes_preserve_declaration_and_unresolved_call_types() {
 	assert split.optional_types_ready
 	assert split.decl_types_ready
 	assert split.multi_return_types_ready
+}
+
+fn test_unresolved_call_wrappers_use_the_call_site_type_scope() {
+	mut ast := flat.FlatAst.new()
+	mut files := token.FileSet.new()
+	ast.source_files[1] = files.add_file('left.v', 4)
+	ast.source_files[2] = files.add_file('right.v', 4)
+	wrapped := flat.source_type_id('?&Item')
+	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(1, 1) })
+	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(2, 1) })
+	mut tc := types.TypeChecker.new(&ast)
+	tc.file_modules['left.v'] = 'left'
+	tc.file_modules['right.v'] = 'right'
+	tc.structs[flat.source_type_id('left.Item')] = []types.StructField{}
+	tc.structs[flat.source_type_id('right.Item')] = []types.StructField{}
+	tc.cur_file = 'right.v'
+	tc.cur_module = 'right'
+	mut g := FlatGen.new()
+	g.a = &ast
+	g.tc = &tc
+	g.collect_unresolved_call_optional_types()
+	assert g.needed_optional_types.contains('__v_option_left__Itemptr')
+	assert g.needed_optional_types.contains('__v_option_right__Itemptr')
+	assert tc.cur_file == 'right.v'
+	assert tc.cur_module == 'right'
 }
 
 fn test_void_pointer_predicate_preserves_alias_and_named_type_rules() {
