@@ -2,6 +2,19 @@ module main
 
 import os
 
+fn c_scalar_cast_compiler_args() []string {
+	mut args := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
+	return args
+}
+
 fn test_opaque_c_scalar_typedef_casts_to_numbers_and_runes() {
 	root := os.join_path(os.vtmp_dir(), 'opaque_c_scalar_casts_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -21,8 +34,9 @@ fn main() {
 	assert rune(raw) == r
 }
 ')!
-	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', source])
+	compiler := c_scalar_cast_compiler_args()
+	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
+		result := os.exec([...compiler, ...flags, 'run', source])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -42,8 +56,9 @@ fn main() {
 	_ = int(value)
 }
 ')!
-	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', source])
+	compiler := c_scalar_cast_compiler_args()
+	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
+		result := os.exec([...compiler, ...flags, '-check', source])
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('cannot cast struct `C.Record` to `rune`'), result.output
 		assert result.output.contains('cannot cast type `C.Record` to `int`'), result.output
