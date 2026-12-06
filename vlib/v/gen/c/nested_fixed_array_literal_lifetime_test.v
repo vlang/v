@@ -206,7 +206,7 @@ fn test_shared_map_reads_in_range_bounds_and_select_cases_are_locked() {
 	executable := os.join_path(root, 'program${suffix}')
 	mut compiler := [@VEXE]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			compiler << ['-gc', 'none']
 			$if glibc ? {
 				compiler << '-glibc'

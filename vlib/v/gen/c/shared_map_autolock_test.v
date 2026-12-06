@@ -36,7 +36,7 @@ fn main() {
 ')!
 	mut flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			flags << ['-gc', 'none']
 			$if glibc ? {
 				flags << '-glibc'
