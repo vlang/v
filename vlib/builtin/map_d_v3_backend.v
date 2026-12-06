@@ -798,7 +798,8 @@ fn (mut m VMapData) set_general(key voidptr, value voidptr) {
 	m.count++
 }
 
-// Doubles the size of the hashmap
+// expand doubles the hash table. The staged header borrows the keys and values.
+@[manualfree]
 fn (mut m VMapData) expand() {
 	old_cap := m.even_index
 	old_metas := m.metas
@@ -1637,6 +1638,8 @@ fn (m &VMapData) free() {
 
 // Reserve every replacement before removing the key. A denied compaction
 // leaves both lookup and insertion order unchanged and may be retried.
+// The staged header transfers its replacement storage to the map on success.
+@[manualfree]
 fn (mut m VMapData) delete_compacted(index int) {
 	storage := m.key_values.compacted_without(index)
 	mut staged := VMapData{ ...m, key_values: storage, metas: unsafe { nil } }
