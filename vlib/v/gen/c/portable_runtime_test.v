@@ -273,9 +273,14 @@ fn test_directory_test_runner_declares_hidden_string_comparisons() ! {
 			}
 		}
 	}
-	ran := cmdexec.run(@VEXE, [...args, 'test', root])
+	// The generated directory has its own test file and function names.
+	ran := cmdexec.run_in_merged_with_env(@VEXE, [...args, 'test', root], '', {
+		'VTEST_ONLY':    ''
+		'VTEST_ONLY_FN': ''
+	})
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.contains('1 passed'), ran.output
+	assert ran.output.contains('1 assert | main.test_sample()'), ran.output
 }
 
 fn test_portable_gc_helper_preserves_linux_header_linkage() ! {
