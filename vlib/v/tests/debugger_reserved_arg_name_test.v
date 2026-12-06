@@ -14,9 +14,7 @@ fn compile_debugger_probe(name string, source string) ! {
 	mut probe_flags := if msan_job { ['-gc', 'none'] } else { []string{} }
 	$if linux {
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if msan_job {
-			probe_flags << ['-d', 'glibc']
-		} else if asan_glibc {
+		if msan_job || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			probe_flags << '-glibc'
 		}
