@@ -417,6 +417,36 @@ fn test_v3_runtime_standard_uses_gnu11_for_explicit_gnu_below_c11() {
 	assert pref.c_runtime_standard('c23', 'gnu') == 'gnu23'
 }
 
+fn test_v3_cache_key_includes_std_and_extensions() {
+	mut prefs := pref.new_preferences()
+	cfg := TypeCheckerConfig{}
+	base := type_checker_config_key(prefs, cfg)
+	prefs.c_std = 'c11'
+	with_std := type_checker_config_key(prefs, cfg)
+	assert with_std != base, 'changing -std must invalidate the cache'
+	prefs.c_extensions = 'gnu'
+	with_extensions := type_checker_config_key(prefs, cfg)
+	assert with_extensions != with_std, 'changing -c-extensions must invalidate the cache'
+	prefs.c_std = 'c23'
+	with_other_std := type_checker_config_key(prefs, cfg)
+	assert with_other_std != with_extensions
+}
+
+fn test_v3_object_cache_key_tracks_selected_standard() {
+	$if windows {
+		return
+	}
+	cache_dir := os.join_path(os.vtmp_dir(), 'v3_std_object_key_${os.getpid()}')
+	os.mkdir_all(cache_dir) or {}
+	mut stats := CObjectCacheStats{}
+	object_flags := CObjectFlagPlan{}
+	c11_path := c_link_plan_path(cache_dir, ['-std=c11'], &object_flags, 'c11', false, '', [],
+		pref.host_target(), 'cc', false, mut stats)
+	c23_path := c_link_plan_path(cache_dir, ['-std=c23'], &object_flags, 'c23', false, '', [],
+		pref.host_target(), 'cc', false, mut stats)
+	assert c11_path != c23_path, 'different standards must produce different object cache plans'
+}
+
 fn test_v3_no_std_command_keeps_the_user_standard_only() {
 	$if windows {
 		return
