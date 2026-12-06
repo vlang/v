@@ -99,6 +99,13 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 	if os.exec(['cc', '--version']).exit_code != 0 {
 		return
 	}
+	mut compiler_flags := ['-cc', 'cc']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc.
+			compiler_flags << ['-d', 'glibc']
+		}
+	}
 	root := os.join_path(vtmp_folder, 'generic_module')
 	module_dir := os.join_path(root, 'modules', 'probe')
 	os.mkdir_all(module_dir) or { panic(err) }
@@ -122,7 +129,7 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 		"println(probe.length_of[string]('abc'))": 0
 	}
 	calls := cases.keys()
-	cold := compile_generic_panic_fixture(root, environment, 'cold', 'import probe
+	cold := compile_generic_panic_fixture(root, environment, compiler_flags, 'cold', 'import probe
 
 fn main() {
 	println(probe.ok())
@@ -134,7 +141,7 @@ fn main() {
 	for i in 1 .. calls.len {
 		branches << "\t\t'${i}' { ${calls[i]} }"
 	}
-	warm := compile_generic_panic_fixture(root, environment, 'warm', "import probe
+	warm := compile_generic_panic_fixture(root, environment, compiler_flags, 'warm', "import probe
 
 fn main() {
 	println(probe.ok())
@@ -160,18 +167,19 @@ ${branches.join('\n')}
 	os.write_file(source_path, 'import probe\n\nfn main() {\n\tprintln(probe.length_of[int](3))\n}\n') or {
 		panic(err)
 	}
-	compilation := cmdexec.run_in_merged_with_env(vexe, ['-cc', 'cc', '-o',
+	compilation := cmdexec.run_in_merged_with_env(vexe, [...compiler_flags, '-o',
 		os.join_path(root, 'main_error'), source_path], '', environment)
 	assert compilation.exit_code != 0, compilation.output
 	assert compilation.output.contains('has no property `len`'), compilation.output
 	assert !compilation.output.contains('a.v:'), compilation.output
 }
 
-fn compile_generic_panic_fixture(root string, environment map[string]string, name string, source string) string {
+fn compile_generic_panic_fixture(root string, environment map[string]string, compiler_flags []string, name string, source string) string {
 	source_path := os.join_path(root, '${name}.v')
 	exe_path := os.join_path(root, '${name}${exe_suffix()}')
 	os.write_file(source_path, source) or { panic(err) }
-	compilation := cmdexec.run_in_merged_with_env(vexe, ['-cc', 'cc', '-o', exe_path, source_path], '', environment)
+	compilation := cmdexec.run_in_merged_with_env(vexe, [...compiler_flags, '-o', exe_path,
+		source_path], '', environment)
 	assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
 	return exe_path
 }
