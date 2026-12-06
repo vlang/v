@@ -6,8 +6,11 @@ import v.flat
 fn run_attribute_narrowing_check(input string, flags ...string) os.Result {
 	mut compiler := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
 		}
 	}
 	return os.exec([...compiler, ...flags, '-check', input])

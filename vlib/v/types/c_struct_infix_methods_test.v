@@ -33,8 +33,11 @@ pub fn make() C.Counter { return C.Counter{} }
 	write_c_infix_cases(root, 'import left as extension', '')!
 	mut compiler := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
 		}
 	}
 	for flags in [['-W'], ['-W', '-no-parallel']] {
