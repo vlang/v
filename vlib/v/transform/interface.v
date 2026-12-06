@@ -1434,7 +1434,9 @@ fn (mut t Transformer) transform_interface_method_call(id flat.NodeId, node flat
 	return t.make_call_expr_typed(typed_callee, args, transformed.typ)
 }
 
-fn (t &Transformer) specialized_interface_method_call_return_type(_id flat.NodeId, node flat.Node) ?u32 {
+// interface_method_call_decl returns the interface spelling ID of the receiver
+// of the method call `node` and the key of the method's declaration.
+fn (t &Transformer) interface_method_call_decl(node flat.Node) ?(u32, string) {
 	if isnil(t.tc) || node.kind != .call || node.children_count == 0 {
 		return none
 	}
@@ -1453,11 +1455,36 @@ fn (t &Transformer) specialized_interface_method_call_return_type(_id flat.NodeI
 	if t.active_specialization_args.ids.len > 0 {
 		base_type = t.subst_type(base_type, t.active_specialization_args.ids)
 	}
-	iface_name_source_id_2 := t.resolve_interface_type_name(base_type)
-	if iface_name_source_id_2 == 0 {
+	iface_name_id := t.resolve_interface_type_name(base_type)
+	if iface_name_id == 0 {
 		return none
 	}
-	decl_key := t.tc.interface_method_signature_key(iface_name_source_id_2, callee.value) or { return none }
+	decl_key := t.tc.interface_method_signature_key(iface_name_id, callee.value) or { return none }
+	return iface_name_id, decl_key
+}
+
+// specialized_interface_method_call_param_types returns the parameter types,
+// receiver first, of a method called through an interface, with the generic
+// arguments of a generic interface substituted.
+fn (t &Transformer) specialized_interface_method_call_param_types(node flat.Node) ?[]types.Type {
+	iface_name_id, decl_key := t.interface_method_call_decl(node) or { return none }
+	decl_params, _ := t.tc.specialized_interface_method_signature(iface_name_id, decl_key)
+	if decl_params.len == 0 {
+		return none
+	}
+	// The declared receiver is the open interface (`&Gen`); the call's receiver
+	// is the instance (`&Gen[int]`). Copy first: a non-generic interface returns
+	// the checker's own slice.
+	mut params := decl_params.clone()
+	receiver_is_pointer := params[0] is types.Pointer
+	if receiver_is_pointer {
+		params[0] = *t.tc.parse_type(flat.source_type_composition_one(.pointer, iface_name_id))
+	}
+	return params
+}
+
+fn (t &Transformer) specialized_interface_method_call_return_type(_id flat.NodeId, node flat.Node) ?u32 {
+	iface_name_source_id_2, decl_key := t.interface_method_call_decl(node) or { return none }
 	_, ret := t.tc.specialized_interface_method_signature(iface_name_source_id_2, decl_key)
 	if ret is types.Unknown || ret is types.Void {
 		return none
