@@ -417,6 +417,13 @@ fn test_v3_runtime_standard_uses_gnu11_for_explicit_gnu_below_c11() {
 	assert pref.c_runtime_standard('c23', 'gnu') == 'gnu23'
 }
 
+fn test_v3_strict_c_forces_iso_and_downgrade_errors() {
+	extensions, error_downgrade := strict_c_options()
+	assert extensions == 'iso'
+	assert error_downgrade
+	assert pref.c_effective_standard('gnu11', extensions) == 'c11'
+}
+
 fn test_v3_compiler_standard_downgrades_are_explicit() {
 	assert c_standard_flag_for_compiler('c11', false, 'gcc', false) == '-std=c11'
 	assert c_standard_flag_for_compiler('c11', false, 'clang', false) == '-std=c11'

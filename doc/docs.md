@@ -154,6 +154,9 @@ Unknown values are rejected with a diagnostic listing the valid ones.
 `-c-extensions=iso|gnu` overrides the extension mode independently, so
 `-std=c89 -c-extensions=gnu` is equivalent to `-std=gnu89`. This is useful when
 V's runtime needs GNU extensions but the generated C should keep a C89 shape.
+`-strict-c` is a shortcut for `-c-extensions=iso -error-c-std-downgrade`: it
+enforces the selected standard across the generated unit and all C sources and
+refuses compiler downgrades.
 
 Strict ISO C89/C90 builds compile and link with gcc and clang. V lowers the
 remaining GNU-only constructs and fails with an actionable diagnostic if one
