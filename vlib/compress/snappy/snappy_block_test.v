@@ -4,6 +4,15 @@ module snappy
 // Helpers
 // ---------------------------------------------------------------------------
 
+fn block_test_byte_ramp(size int) []u8 {
+	block := []u8{len: 256, init: u8(index)}
+	mut input := []u8{len: size}
+	for offset := 0; offset < size; offset += block.len {
+		copy(mut input[offset..], block)
+	}
+	return input
+}
+
 fn round_trip(label string, input []u8) ! {
 	compressed := compress(input)
 	decompressed := decompress(compressed)!
@@ -57,10 +66,7 @@ fn test_incompressible() {
 fn test_repeated_pattern() {
 	// Short repeating pattern — exercises the copy back-reference paths.
 	pattern := 'abcdefgh'.bytes()
-	mut input := []u8{cap: pattern.len * 200}
-	for _ in 0 .. 200 {
-		input << pattern
-	}
+	input := pattern.repeat(200)
 	compressed := compress(input)
 	decompressed := decompress(compressed) or { panic(err) }
 	assert decompressed == input, 'repeated-pattern round-trip failed'
@@ -75,23 +81,20 @@ fn test_lorem_ipsum() {
 		'reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla ' +
 		'pariatur. Excepteur sint occaecat cupidatat non proident, sunt in ' +
 		'culpa qui officia deserunt mollit anim id est laborum.'
-	mut input := []u8{cap: lorem.len * 50}
-	for _ in 0 .. 50 {
-		input << lorem.bytes()
-	}
+	input := lorem.bytes().repeat(50)
 	round_trip('lorem-ipsum-x50', input) or { panic(err) }
 }
 
 fn test_multi_block() {
 	// Larger than one 64 KiB block to exercise the block-splitting path.
-	mut input := []u8{len: 200_000, init: u8(index & 0xff)}
+	input := block_test_byte_ramp(200_000)
 	round_trip('multi-block', input) or { panic(err) }
 }
 
 fn test_max_compressed_length_bound() {
 	for n in [0, 1, 100, 1000, 65536, 200_000] {
 		bound := max_compressed_length(n)
-		mut input := []u8{len: n, init: u8(index & 0xff)}
+		input := block_test_byte_ramp(n)
 		compressed := compress(input)
 		assert compressed.len <= bound, 'max_compressed_length(${n})=${bound} exceeded by ${compressed.len}'
 	}
