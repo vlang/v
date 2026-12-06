@@ -8,6 +8,16 @@ fn test_sql_clean_tokens_merges_selector_no_arg_call() {
 	assert sql_clean_tokens(['.', 'now', '(', ')']) == ['.now()']
 }
 
+fn test_sql_table_names_have_no_batch_suffix() {
+	// Built at run time: a batch build prints a literal with the suffix without it.
+	suffix := 'Vbatch'
+	assert sql_name_without_batch_suffix('User' + suffix + '16') == 'User'
+	assert sql_name_without_batch_suffix('User') == 'User'
+	assert sql_name_without_batch_suffix('User16') == 'User16'
+	assert sql_name_without_batch_suffix('User' + suffix) == 'User' + suffix
+	assert sql_name_without_batch_suffix('User' + suffix + '2x') == 'User' + suffix + '2x'
+}
+
 fn test_sql_clean_tokens_keeps_keyword_module_names_in_table_types() {
 	for module_name in ['into', 'from', 'where', 'table', 'update', 'select'] {
 		assert sql_clean_tokens(['create', 'table', module_name, '.', 'Product']) == [
@@ -60,6 +70,21 @@ fn test_sql_generic_type_suffix_matches_generic_receiver_specialization() {
 
 fn test_sql_interpolation_replaces_callback_binding_only() {
 	assert sql_replace_interpolation_it('it + other.it + "it"', 'current') == 'current + other.it + "it"'
+}
+
+fn test_mark_sql_db_methods_keeps_mssql_receivers_for_interface_db() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	db_id := a.add_node(flat.Node{
+		kind: .ident
+		typ:  flat.source_type_id('orm.Connection')
+	})
+	t.mark_sql_db_methods(db_id)
+	for method in ['create', 'insert', 'select', 'update', 'delete', 'drop', 'last_id'] {
+		assert t.used_fns['db.mssql.Connection.${method}']
+		assert t.used_fns['mssql.Connection.${method}']
+	}
 }
 
 fn test_sql_dynamic_guard_infers_bound_callback_field_type() {

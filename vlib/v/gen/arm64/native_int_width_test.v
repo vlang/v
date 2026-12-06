@@ -1,3 +1,5 @@
+// vtest build: macos && arm64
+
 module arm64
 
 $if macos && arm64 {
@@ -132,5 +134,92 @@ fn main() {
 		assert compiled.exit_code == 0, compiled.output
 		result := os.exec([output])
 		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_shift_counts_are_checked_at_the_operand_width() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_shift_counts_${os.getpid()}.v')
+		output := path.all_before_last('.')
+		defer {
+			os.rm(path) or {}
+			os.rm(output) or {}
+		}
+		os.write_file(path, 'fn shift(count i64) {
+	a := i8(-8)
+	assert a >> count == 0
+	assert a >>> count == 0
+	assert i16(-8) << count == 0
+	assert i64(-8) >> count == 0
+}
+
+fn narrow(count i64) i8 {
+	return i8(-8) >> count
+}
+
+fn main() {
+	shift(-1)
+	shift(64)
+	shift(65)
+	assert narrow(7) == -1
+	assert narrow(8) == 0
+	assert narrow(31) == 0
+}
+')!
+		for production in [false, true] {
+			mut args := [@VEXE]
+			if production {
+				args << '-prod'
+			}
+			args << ['-b', 'arm64', '-gc', 'none', '-o', output, path]
+			compiled := os.exec(args)
+			assert compiled.exit_code == 0, compiled.output
+			result := os.exec([output])
+			assert result.exit_code == 0, result.output
+		}
+	}
+}
+
+fn test_native_string_int_parses_at_the_width_of_int() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_string_int_${os.getpid()}.v')
+		output := path.all_before_last('.')
+		defer {
+			os.rm(path) or {}
+			os.rm(output) or {}
+			os.rm(output + '_c') or {}
+		}
+		os.write_file(path, 'fn main() {
+	inputs := ["0", "7", "-7", "2147483647", "2147483648", "-2147483648", "-2147483649",
+		"3000000000", "4294967295", "4294967296", "-4294967296", "9223372036854775807",
+		"9223372036854775808", "-9223372036854775808", "-9223372036854775809",
+		"18446744073709551615", "18446744073709551616", "-18446744073709551616",
+		"99999999999999999999", "0x7fffffffffffffff", "0x8000000000000000", "0xffffffffffffffff",
+		"0x10000000000000000", "-0x8000000000000000", "-0x8000000000000001",
+		"0o777777777777777777777", "0o1777777777777777777777", "0o2000000000000000000000",
+		"0b1111111111111111111111111111111111111111111111111111111111111111",
+		"0b10000000000000000000000000000000000000000000000000000000000000000", "4294967296_",
+		"18446744073709551616_", "1_000", "_1", "1__0", "1.5", "12 ", "-", "+", "", "x", "0x",
+		"+_1", "-_1", "+_1_0", "-_18446744073709551616", "+__1", "-1_", "+0_9", "-0_9",
+		"0x_f", "+0x_f", "-0X_F", "+0b_1", "-0O_7", "+0x__f", "-0b1_", "+0b101", "-0O17", "007"]
+	assert sizeof(int) == 8
+	assert i64("3000000000".int()) == 3000000000
+	assert i64("9223372036854775808".int()) == max_i64
+	assert i64("-9223372036854775809".int()) == min_i64
+	for s in inputs {
+		println(s)
+		println(s.int())
+	}
+}
+')!
+		native := os.exec([@VEXE, '-b', 'arm64', '-gc', 'none', '-o', output, path])
+		assert native.exit_code == 0, native.output
+		c := os.exec([@VEXE, '-b', 'c', '-nocache', '-gc', 'none', '-o', output + '_c', path])
+		assert c.exit_code == 0, c.output
+		native_result := os.exec([output])
+		c_result := os.exec([output + '_c'])
+		assert native_result.exit_code == 0, native_result.output
+		assert c_result.exit_code == 0, c_result.output
+		assert native_result.output == c_result.output
 	}
 }

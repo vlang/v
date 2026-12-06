@@ -22,19 +22,20 @@ enum TokenKind {
 
 pub struct Manifest {
 pub mut:
-	name         string
-	base_url     string
-	description  string
-	version      string
-	license      string
-	repo_url     string
-	repo_branch  string = 'master'
-	author       string
-	backend      string
-	dependencies []string
-	unknown      map[string][]string
-	catalog      map[string]string
-	workspaces   []string
+	name          string
+	base_url      string
+	description   string
+	version       string
+	license       string
+	repo_url      string
+	repo_branch   string = 'master'
+	author        string
+	backend       string
+	require_vprod bool
+	dependencies  []string
+	unknown       map[string][]string
+	catalog       map[string]string
+	workspaces    []string
 }
 
 struct Scanner {
@@ -253,6 +254,15 @@ fn (mut p Parser) parse() !Manifest {
 				if i + 1 >= tokens.len {
 					return error('${err_label} missing value for field "${field_name}"')
 				}
+				if field_name == 'require_vprod' {
+					value := tokens[i + 1]
+					if value.typ != .ident || value.val !in ['true', 'false'] {
+						return error('${err_label} value of field "require_vprod" must be a boolean, at line ${tok.line}')
+					}
+					mn.require_vprod = value.val == 'true'
+					i += 2
+					continue
+				}
 				if tokens[i + 1].typ !in [.str, .labr]
 					&& !(field_name == 'catalog' && tokens[i + 1].typ == .lcbr) {
 					return error('${err_label} value of field "${field_name}" must be either string or an array of strings, at line ${tok.line}')
@@ -350,7 +360,8 @@ fn (mut p Parser) parse() !Manifest {
 				continue
 			}
 			.comma {
-				if tokens[i - 1].typ !in [.str, .rabr, .rcbr] || tokens[i + 1].typ != .field_key {
+				if tokens[i - 1].typ !in [.str, .rabr, .rcbr, .ident]
+					|| tokens[i + 1].typ != .field_key {
 					return error('${err_label} invalid comma placement, at line ${tok.line}')
 				}
 				i++

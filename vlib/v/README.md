@@ -52,6 +52,22 @@ the compiler produced by the first build. Native self-builds disable GC and incl
 backend; FastC is omitted by default because native linking does not include libtcc.
 A compiler built without the backend reports that for `-b arm64` and exits with an error.
 The native runtime initializes globals, runtime constants, and module state before `main`.
+Native single-file programs that only print string literals use a reduced builtin set and emit
+libc output calls without the general V runtime. The shared SSA path supports ARM64 on macOS and
+Linux and AMD64 on Linux. It preserves UTF-8, embedded NUL bytes, and stdout/stderr selection.
+Debug, profiling, shared/object, and explicit collector builds keep the ordinary runtime.
+Native channel `try_push` and `try_pop` call the same nonblocking runtime as the C backend,
+including full, empty, and closed states. A successful `try_pop` writes to its `mut` destination.
+Fixed-array channel elements retain their inline size and contents during sends, receives,
+and `select`, including the nonblocking methods.
+Assignments to mutable native function parameters update the caller's storage, including
+generic sum-type parameters whose active variant changes during JSON decoding.
+Map lengths read through references, mutable parameters, and pointer-valued struct fields
+use the map's element count.
+Native field accesses on indexed, returned, and dereferenced values keep their field semantics
+when a global constant has the same name.
+On macOS ARM64, the C compiler probes numeric constants and absolute pointer sentinels such as
+`C.SIG_ERR`. Constants that require a linker relocation are rejected by the raw-value probe.
 Native macOS executables use a 64 MiB main stack, matching the C backend's linker setting
 for recursive compiler passes.
 Native macOS `C.utsname` uses Darwin's five inline `char[256]` fields. Field expressions
@@ -137,31 +153,15 @@ compiled by the default compiler.
 compiler implementation is no longer kept in this repository. External tools are first compiled
 with the default compiler, and `test` is handled by the default compiler directly.
 
-`-new-compiler` remains accepted for command-line compatibility and normally selects the same
-in-process driver. The standard bootstrap does not build the sibling `v1_fallback`
-(`v1_fallback.exe` on Windows). When a compatibility fallback is needed and the sibling is
-missing, V reports that it is running `make v1`. That target reuses or downloads the complete
-0.5.2 release under the user cache; if its release binary cannot be used, `oldv` clones the 0.5.2
-V sources and their matching `vc` snapshot and builds the fallback there. Run `make v1` explicitly
-to prepare it ahead of time. Automatic provisioning keeps its launcher metadata in the user cache,
-so an older read-only sibling installation can remain untouched. The installer exposes
-`crypto.subtle` at its current public path in the fallback vlib, and fallback resolution reruns the
-installer when an older cached tree lacks that path. `-old-compiler` launches the fallback
-explicitly, and ordinary user builds and external tools retry through it after a compiler or C
-compilation failure.
-
-The installer supplements the cached fallback vlib with modules whose public paths moved after
-0.5.2. Fallback roots missing these compatibility modules are not used. If a fallback command exits
-unsuccessfully, V notes where the default compiler stopped and how to show its suppressed
-diagnostics. For a command that may have run user code, the note preserves the child's status
-without mislabeling it as a compiler failure. Re-run the command with `-new-compiler` to see the
-default-compiler diagnostics without a fallback retry.
+`-vls-mode` uses the current compiler's mini-VLS protocol. The file a query asks about may be
+incomplete where it is being written: as V1 did, the compiler parses it with a placeholder name
+after a dot that has none (`os.` at the end of a line, `println(p.)`), and with a call that is left
+open closed before the next statement or the end of its block. An editor may also insert a
+placeholder identifier itself. Completion after a module name lists only modules the file imports:
+their public functions, then types, then consts, in V1's order.
 
 The in-process path supports the split module cache and uses parallel stages while the input
 remains within its scratch-memory safety limit.
-
-Explicit `-new-compiler` builds remain strict default-compiler operations and do not retry with
-V1.
 
 ## Machine-readable diagnostics
 
@@ -174,7 +174,7 @@ as one JSON object per line on stderr, instead of the text with a source excerpt
 
 | Member | Value |
 | --- | --- |
-| `file` | The path the text form shows: relative to the working directory, or absolute with `VERROR_PATHS=absolute`. |
+| `file` | The path the text form shows: relative to the working directory, or absolute with `VERROR_PATHS=absolute`; `\`-separated on Windows. |
 | `line`, `col` | Where the reported span starts. Both start at 1; a column counts bytes. |
 | `end_line`, `end_col` | The position after the last byte of the span. |
 | `severity` | `error`, `warning` or `notice`. |
@@ -185,12 +185,18 @@ as one JSON object per line on stderr, instead of the text with a source excerpt
 
 A diagnostic without a source position has no location members. The same diagnostics are
 reported as without the option, in the same order and with the same exit code, and `-W` and
-`-message-limit` apply as usual. Two things differ: every error is printed, where the text
-form stops after 20 of them, and a failed build is not retried with the compatibility compiler.
-Messages that are not diagnostics of the V source, like the output of a failing C compiler, stay
-text: a line is a diagnostic when it starts with `{`. `-old-compiler`, and `-vls-mode` without
-`-new-compiler`, build with the compatibility compiler, which reads `-json-errors` in its own way
-and does not print this format.
+`-message-limit` apply as usual. Every error is printed, where the text
+form stops after 20 of them. Output from the C toolchain remains text. V source diagnostics
+start with `{`.
+
+### Prepared editor checks
+
+Native compiler builds on Linux and macOS support persistent checks with
+`V_DIAGNOSTICS_SERVER=1 V_DIAGNOSTICS_PREPARE=1 v -no-memory-limit -check .`.
+The server prepares the standard library before accepting checks and editor queries.
+On macOS it uses one compiler worker so the parent can fork safely. Each check forks a
+fresh child from the prepared state. Shared check children and incremental body reuse
+are available on Linux.
 
 ## Profile-guided compiler build
 
@@ -337,8 +343,7 @@ as it is after an edit that only changes function bodies. `V3_FASTC_NO_ZYGOTE=1`
 
 `-selfhost -b fastc -o v4 vlib/v/v.v` builds V3 using only the scanner-to-C path. The generated
 compiler uses the small `v.fastcdriver` entry point and can build further FastC generations without
-the flat AST or conventional C backend. Set `V_MACOS_V3_NO_FALLBACK=1` while validating a chain to
-turn any attempted compatibility fallback into a hard failure.
+the flat AST or conventional C backend.
 
 Set `FASTC_BENCH=1` when running a standalone FastC self-host compiler to print generation time
 and generation-only `loc/s`. `FASTC_BENCH_REPEAT=N` reports the fastest generation of N child
@@ -502,10 +507,11 @@ created by lowering. V1 and V2 do not need a separate step because their checker
 updates the typed AST/table that later stages keep using directly; v3's flat AST
 keeps those per-node caches outside the nodes.
 
-Resolved call and function-value caches use `types.CachedName` pointers, allocating a string
-header only for occupied slots. The existing set bits guard reads. `types.cached_name()` creates
-an immutable entry; `types.promote_cached_name()` preserves both its header and string bytes
-when a worker or transform arena is released. Text interning uses per-pass `flat.TextProbeCache`
+The resolved-call cache holds one `types.SymbolId` per node, like `Info.Uses` in Go's
+types2: the id of the callee's name in the global spelling interner (`flat.source_type_id`).
+The existing set bits guard reads. Symbol ids are shared by every checker, fork and worker
+and their spellings are owned by the process, so worker results merge and arenas are
+released without translating or copying them. Text interning uses per-pass `flat.TextProbeCache`
 scratch on the stack, while canonical text remains owned by the AST.
 Callback validation retains declared variadic modes when matching a lowered array parameter,
 including callbacks nested in parameters and return types.
@@ -533,6 +539,10 @@ Module caching is enabled by default for supported builds, including `-cc clang`
 and builds with bundled TinyCC on macOS and Linux. TinyCC builds and links its own module
 objects. Pass `-nocache` or `--no-cache` to disable caching. A first TinyCC build can be
 faster without the cache, while later builds reuse the cached modules and executable.
+For a large macOS development build that needs the TinyCC native bridge, V uses
+the platform C compiler for the whole program when the bridge lacks a cached
+builtin bundle. This bounds memory spent preparing the initial module cache.
+With `-no-retry-compilation`, the compiler reports an error in this case.
 The former `-usecache` flag is no longer accepted.
 The C backend rejects `-prod` with TinyCC, including compiler aliases and renamed copies.
 Use Clang or GCC for production builds. Help, formatter, and other tool commands remain available
@@ -635,6 +645,11 @@ module object (until one of those headers changes, or one of their includes woul
 file, be it through a symbolic link that points elsewhere now), and that the bundled TinyCC runs
 and links the libraries of the program.
 `CFLAGS` and `LDFLAGS` turn the module cache off for all C compilers: no object records them.
+Native artifacts can be reused when V invokes its bundled TinyCC or a supported
+platform compiler. A custom compiler command can change its compilation options
+without changing its version output, so V builds its objects and executable locally
+for each invocation. The same fallback applies to overrides that delegate to an
+external toolchain. `V3_CACHE_TRACE=1` reports the decision.
 Cache files live under
 the V temporary directory by default; set `V3CACHE` to select another root, or pass
 `-nocache`/`--no-cache` to disable the module cache. C-only `-o file.c` builds do not use the
@@ -728,12 +743,25 @@ full: `-g`, `-cg`, `-keepc`, `-showcc`, `-show-c-output`, shared libraries, obje
 coverage, tests, and an implicit `run` on macOS, which has its own executable cache below.
 `V3_CACHE_TRACE=1` says why an executable was not restored, and
 `V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1` turns the restoring off. Windows targets always link.
-The experimental unchanged-build receipt is disabled by default. Set
-`V3_ENABLE_UNCHANGED_BUILD_CACHE=1` to enable its early executable restore for explicit binary
-outputs. Its key does not yet cover all compile-time environment, module-search, and linker
-inputs, so it can reuse stale output when those inputs change. `-nocache` and
-`V3_DISABLE_UNCHANGED_BUILD_CACHE=1` both disable this shortcut. Missing file metadata also
-prevents publishing or restoring a receipt.
+Set `V3_ENABLE_UNCHANGED_BUILD_CACHE=1` to enable the experimental build receipt. With
+module caching enabled, a build with an explicit output looks for a receipt before parsing.
+It matches the compiler, C compiler identity, command line, output and environment. The
+receipt lists the program's V sources, checked as a whole by their source signature (content
+digests, `$env` reads, `v.mod` hashes, pkg-config probes and the build-time pseudo variables
+when the program uses them), embedded resources, the listings of the source directories, and
+the linker's reported inputs. A C compiler must report a single, headerless translation
+unit for the receipt. A depfile cannot account for unreported header lookups or volatile
+macros inside headers. Builds that compile native sources, use unverified C objects, or
+skip the C compiler's report run through the normal build path. When all recorded inputs
+are unchanged, the build restores the recorded executable before parsing. Use `-nocache`
+or `V3_DISABLE_UNCHANGED_BUILD_CACHE=1` to disable receipts. `V3_CACHE_TRACE=1` reports why
+a receipt was not used or recorded.
+Large programs are not denied the cache because of their size: an existing module or executable
+cache hit is reused regardless of AST size. Only cold module-cache population is bounded.
+Ordinary programs may publish up to 5,000,000 AST nodes and 100 MB of module sources. Compiler
+tests keep the lower 2,000,000 node and 10 MB limits because their test-runner state also
+contributes to peak memory. Larger cold graphs fall back to a no-cache build rather than risk
+exhausting memory.
 The cache resolves the path of each module source once for a build; the table of resolved paths
 is closed when the imports are resolved, before later stages read it from several threads.
 A build that reads every module from its interface gets all the functions of those modules as

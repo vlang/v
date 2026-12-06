@@ -7,6 +7,30 @@ import v.pref
 import v.transform
 import v.types
 
+fn test_qualified_selector_names_require_an_identifier_root() {
+	mut a := flat.FlatAst.new()
+	mut b := Builder{ a: &a }
+	for kind in [flat.NodeKind.ident, .index, .call, .prefix, .paren] {
+		root := a.add_node(flat.Node{ kind: kind, value: 'root' })
+		start := a.children.len
+		a.children << root
+		field := a.add_node(flat.Node{ kind: .selector, value: 'field', children_start: start, children_count: 1 })
+		nested_start := a.children.len
+		a.children << field
+		nested := a.add_node(flat.Node{ kind: .selector, value: 'nested', children_start: nested_start, children_count: 1 })
+		assert b.selector_qualified_name(a.nodes[field]) == if kind == .ident {
+			'root.field'
+		} else {
+			''
+		}
+		assert b.selector_qualified_name(a.nodes[nested]) == if kind == .ident {
+			'root.field.nested'
+		} else {
+			''
+		}
+	}
+}
+
 fn test_native_noreturn_calls_terminate_only_their_control_flow_edges() {
 	m := native_thread_test_module('noreturn', 'module main
 fn C.exit(int)
@@ -146,6 +170,54 @@ fn test_char_literal_value_decodes_unicode_and_escapes() {
 	for value, want in expected {
 		assert char_literal_value(value) == want, value
 	}
+}
+
+fn test_64_bit_integer_constant_casts_use_the_target_type() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_i64_constant_casts_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, 'fn high_bit() u64 { return u64(9223372036854775808) }
+fn signed_high_bit() i64 { return i64(u64(9223372036854775808)) }
+fn unsigned_again() u64 { return u64(i64(u64(0xffff_ffff_ffff_ffff))) }
+fn dynamic_cast(value i64) u64 { return u64(value) }
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
+		target: TargetData{ ptr_size: 8 }
+	})
+
+	names := {
+		'high_bit':        '9223372036854775808'
+		'signed_high_bit': '-9223372036854775808'
+		'unsigned_again':  '18446744073709551615'
+	}
+	mut found := 0
+	for f in m.funcs {
+		if f.name !in names && f.name != 'dynamic_cast' {
+			continue
+		}
+		last := m.blocks[f.blocks[0]].instrs.last()
+		ret := m.instrs[m.values[last].index]
+		assert ret.op == .ret
+		result := m.values[ret.operands[0]]
+		typ := m.type_store.types[result.typ]
+		assert typ.kind == .int_t && typ.width == 64
+		assert typ.is_unsigned == (f.name != 'signed_high_bit')
+		if f.name == 'dynamic_cast' {
+			assert result.kind == .instruction && m.instrs[result.index].op == .bitcast
+		} else {
+			assert result.kind == .constant, f.name
+			assert result.name == names[f.name], f.name
+		}
+		found++
+	}
+	assert found == 4
 }
 
 fn test_rune_literals_use_rune_width() {
@@ -359,7 +431,7 @@ fn test_native_modulecache_metadata_helper_uses_hash_fallback() {
 	for f in m.funcs {
 		if f.name == 'v3_modulecache_file_metadata' {
 			assert !f.is_c_extern
-			assert f.params.len == 8
+			assert f.params.len == 9
 			assert f.blocks.len == 1
 			return
 		}
@@ -759,6 +831,31 @@ fn test_used_function_names_preserve_method_receivers() ! {
 	assert !m.funcs.any(it.name == 'os.CommandArgs.close')
 }
 
+fn test_used_main_function_does_not_retain_same_named_module_function() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('library.v', 'module library\nfn parse() { unreachable_generic_call() }\n')
+	p.parse_text('main.v', 'module main\nfn parse() int { return 17 }\nfn main() { parse() }\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	for library_used in [false, true] {
+		mut used := {
+			'parse': true
+		}
+		if library_used {
+			used['library.parse'] = true
+		}
+		mut b := Builder{ used_fns: used, a: p.a }
+		b.prepare_used_fn_lookups()
+		b.collect_export_fn_shadows()
+		assert b.source_fn_is_used('parse', 'main')
+		assert b.source_fn_is_used('parse', 'library') == library_used
+	}
+	m := build_with_used(p.a, {
+		'parse': true
+	}, unsafe { nil })
+	assert m.funcs.any(it.name == 'parse' && it.blocks.len > 0)
+	assert !m.funcs.any(it.name == 'library.parse')
+}
+
 fn test_enum_lookup_keeps_exact_keyword_members_before_fallback() {
 	b := Builder{
 		enum_values: {
@@ -882,7 +979,7 @@ fn main() { job := spawn stop(); job.wait() }
 	assert 'pthread_create' in native_thread_function_calls(m, main_function)
 	for block_id in main_function.blocks {
 		block := m.blocks[block_id]
-		if block.name.starts_with('thread_failed_') {
+		if block.name.starts_with('thread_failed') {
 			continue
 		}
 		for value_id in block.instrs {
@@ -1209,4 +1306,17 @@ return values[1] }
 		}
 	}
 	assert runtime_call_found
+}
+
+fn test_used_bare_name_does_not_materialize_unlowered_imported_body() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('library.v', 'module library\nfn run() { unreachable_generic_call() }\n')
+	p.parse_text('main.v', 'module main\nfn main() {}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	m := build_with_used(p.a, {
+		'main': true
+		'run':  true
+	}, unsafe { nil })
+	assert m.funcs.any(it.name == 'main' && it.blocks.len > 0)
+	assert !m.funcs.any(it.name == 'library.run')
 }

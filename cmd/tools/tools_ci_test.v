@@ -2,20 +2,38 @@
 // Run with ./v cmd/tools/tools_ci_test.v on a POSIX host.
 // Execute the workflow's shell blocks, replacing external commands and ulimit
 // with isolated fixtures. No BSD VM, package installation, or network is used.
+// The commands that the shell finds through PATH are functions: over a thousand
+// workloads run, and a process for each command took most of the time.
 import os
 import time
 
-const tools_ci_probe = 'label=$1
+const tools_ci_probe = 'ci_label=$1
 shift
-for arg in "$@"; do
-    label="$label $arg"
+for ci_arg in "$@"; do
+    ci_label="$ci_label $ci_arg"
 done
-printf \'%s\\n\' "$label" >> "$CI_TEST_LOG"
-if [ "$label" = "$CI_TEST_FAIL" ]; then
-    exit "$CI_TEST_CODE"
+printf \'%s\\n\' "$ci_label" >> "$CI_TEST_LOG"
+if [ "$ci_label" = "$CI_TEST_FAIL" ]; then
+    return "$CI_TEST_CODE"
 fi
-exit 0
+return 0
 '
+
+const tools_ci_commands = ['pkg', 'pkg_add', 'hostname', 'uname', 'git', 'gmake', 'ulimit', 'install',
+	'rm']!
+
+// The folder in which a job downloads the compiler that another job built.
+const tools_ci_compiler_dir = 'tools-compiler'
+
+// tools_ci_prelude redirects the output of a script (file-backed output cannot
+// block the child on a full pipe), and replaces its commands.
+fn tools_ci_prelude() string {
+	mut prelude := 'exec > "$CI_TEST_OUTPUT" 2>&1\nci_probe() {\n${tools_ci_probe}}\nsudo() { "$@"; }\n'
+	for command in tools_ci_commands {
+		prelude += '${command}() { ci_probe ${command} "$@"; }\n'
+	}
+	return prelude
+}
 
 struct ToolsCiJob {
 	name      string
@@ -119,7 +137,11 @@ fn tools_ci_expected_commands(job string, compiler string, suite string, shard i
 	if job == 'tools-openbsd' {
 		commands << 'ulimit -d 6291456'
 	}
-	commands << ['gmake', 'v self -prod -cc clang -parallel-cc -showcc', 'v symlink', 'v doctor']
+	// The jobs install the compiler that another job built, and never build V.
+	commands << ['gmake latest_vc latest_tcc', 'install -m 755 tools-compiler/v v',
+		'v -gc none run cmd/tools/detect_tcc.v',
+		'v -gc none run .github/problem-matchers/register_all.vsh']
+	commands << ['rm -rf tools-compiler', 'v symlink', 'v doctor']
 	if suite == 'default' && shard == 0 {
 		commands << ['v fmt -verify cmd/', 'v -silent -N -W -check build-tools']
 	}
@@ -142,13 +164,15 @@ fn tools_ci_create_fixtures(root string, sh string) ! {
 	// The probe needs printf even when the shell has no builtin for it.
 	printf := os.find_abs_path_of_executable('printf')!
 	os.symlink(printf, os.join_path(bin_dir, 'printf'))!
-	shebang := '#!${sh}\n'
-	tools_ci_write_executable(os.join_path(root, 'probe'), shebang + tools_ci_probe)!
-	for command in ['pkg', 'pkg_add', 'hostname', 'uname', 'git', 'gmake', 'v'] {
-		path := os.join_path(if command == 'v' { root } else { bin_dir }, command)
-		tools_ci_write_executable(path, shebang + 'exec "$CI_TEST_PROBE" ${command} "$@"\n')!
-	}
-	tools_ci_write_executable(os.join_path(bin_dir, 'sudo'), shebang + 'exec "$@"\n')!
+	tools_ci_write_executable(os.join_path(root, 'v'), '#!${sh}\nci_probe() {\n${tools_ci_probe}}\nci_probe v "$@"\n')!
+}
+
+// tools_ci_set_prebuilt_compiler puts the compiler that another job built in the workspace.
+fn tools_ci_set_prebuilt_compiler(root string) ! {
+	dir := os.join_path(root, tools_ci_compiler_dir)
+	os.rmdir_all(dir) or {}
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'v'), 'compiler')!
 }
 
 fn tools_ci_execute(root string, script string, shell string, errexit bool, compiler string, suite string, shard int, failure string, code int) !(os.Result, []string) {
@@ -156,14 +180,11 @@ fn tools_ci_execute(root string, script string, shell string, errexit bool, comp
 	output_path := os.join_path(root, 'output.log')
 	os.write_file(log, '')!
 	os.write_file(output_path, '')!
-	// File-backed output cannot block the child on a full pipe. Replacing the
-	// ulimit builtin avoids changing real resource limits in the shell fixture.
-	prelude := 'exec > "$CI_TEST_OUTPUT" 2>&1\nulimit() { "$CI_TEST_PROBE" ulimit "$@"; }\n'
 	mut args := []string{}
 	if errexit {
 		args << '-e'
 	}
-	args << ['-c', prelude + script]
+	args << ['-c', tools_ci_prelude() + script]
 	mut process := os.new_process(shell)
 	process.set_args(args)
 	process.set_work_folder(root)
@@ -175,7 +196,6 @@ fn tools_ci_execute(root string, script string, shell string, errexit bool, comp
 		'V_CI_SUITE':             suite
 		'VTEST_SELF_SHARD_INDEX': shard.str()
 		'VTEST_SELF_SHARD_COUNT': '3'
-		'CI_TEST_PROBE':          os.join_path(root, 'probe')
 		'CI_TEST_LOG':            log
 		'CI_TEST_OUTPUT':         output_path
 		'CI_TEST_FAIL':           failure
@@ -254,6 +274,7 @@ fn test_tools_ci_bsd_failure_propagation() {
 					continue
 				}
 				for shard in 0 .. 3 {
+					tools_ci_set_prebuilt_compiler(root)!
 					expected := tools_ci_expected_commands(job.name, compiler, suite, shard)
 					for shell in shells {
 						for errexit in [false, true] {
@@ -277,7 +298,8 @@ fn test_tools_ci_bsd_failure_propagation() {
 			}
 		}
 	}
+	// 24 workloads, of 313 commands in all, for each shell with and without errexit.
 	assert successes == 48 * shells.len
-	assert failures == 482 * shells.len
+	assert failures == 626 * shells.len
 	println('BSD shell contracts: ${successes} successful workloads, ${failures} injected failures')
 }

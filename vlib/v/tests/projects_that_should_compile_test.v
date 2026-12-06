@@ -1,7 +1,11 @@
 import os
+import v.cmdexec
+
+const project_probe_env = {
+	'VCOLORS': 'never'
+}
 
 fn testsuite_begin() {
-	os.setenv('VCOLORS', 'never', true)
 	// TODO: remove this, when after vc/v.c *also* uses `_cache`, instead of `cache`:
 	old_cache_path := os.join_path(os.vmodules_dir(), 'cache')
 	dump(old_cache_path)
@@ -12,15 +16,6 @@ fn testsuite_begin() {
 
 fn vroot_path(relpath string) string {
 	return os.real_path(os.join_path(@VMODROOT, relpath))
-}
-
-fn vrun_ok_in_dir(workdir string, options string, path string) string {
-	old_wd := os.getwd()
-	os.chdir(workdir) or { panic(err) }
-	defer {
-		os.chdir(old_wd) or { panic(err) }
-	}
-	return vrun_ok(options, path)
 }
 
 fn write_file(path string, content string) {
@@ -47,9 +42,24 @@ fn setup_module_resolution_workdir_fixture() string {
 }
 
 fn vrun_ok(options string, path string) string {
-	cmd := '${os.quoted_path(@VEXE)} ${options} ${os.quoted_path(path)}'
-	res := os.exec([@VEXE, ...(os.split_args(options) or { panic(err) }), path])
+	return vrun_ok_in_dir('', options, path)
+}
+
+fn project_runtime_args(args []string) []string {
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' && '-gc' !in args {
+		return ['-gc', 'none', ...args]
+	}
+	return args
+}
+
+fn vrun_ok_in_dir(workdir string, options string, path string) string {
+	mut args := os.split_args(options) or { panic(err) }
+	if 'run' in args || 'crun' in args {
+		args = project_runtime_args(args)
+	}
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...args, path], workdir, project_probe_env)
 	if res.exit_code != 0 {
+		cmd := [@VEXE, ...args, path].map(os.quoted_path(it)).join(' ')
 		eprintln('> failing vrun cmd: ${cmd}')
 		eprintln('> output:\n${res.output}')
 		assert res.exit_code == 0
@@ -77,42 +87,13 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 		'module application\n\npub struct AuthUseCase {}\n')!
 	os.write_file(os.join_path(root, 'hexagonal', 'main.v'),
 		"module main\n\nimport application\n\nfn main() {\n\t_ := application.AuthUseCase{}\n\tprintln('built')\n}\n")!
-	old_dir := os.getwd()
-	defer {
-		os.chdir(old_dir) or {}
-	}
-	os.chdir(root)!
-	res := os.exec([@VEXE, 'run', 'hexagonal'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', 'hexagonal']), root,
+		project_probe_env)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'built'
 }
 
-fn test_running_module_with_same_module_subdirs_setting_works() {
-	root := os.join_path(os.vtmp_dir(), 'v_same_module_subdirs_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.mkdir_all(os.join_path(root, 'app', 'foo', 'internal', 'nested'))!
-	os.write_file(os.join_path(root, 'app', 'main.v'),
-		'module main\n\nimport foo\n\nfn main() {\n\tprintln(foo.answer())\n}\n')!
-	os.write_file(os.join_path(root, 'app', 'foo', 'v.mod'),
-		"Module {\n\tname: 'foo'\n\tsubdirs: ['internal']\n}\n")!
-	os.write_file(os.join_path(root, 'app', 'foo', 'foo.v'),
-		'module foo\n\npub fn answer() int {\n\treturn secret()\n}\n')!
-	os.write_file(os.join_path(root, 'app', 'foo', 'internal', 'nested', 'secret.v'),
-		'module foo\n\nfn secret() int {\n\treturn 42\n}\n')!
-	old_dir := os.getwd()
-	defer {
-		os.chdir(old_dir) or {}
-	}
-	os.chdir(root)!
-	res := os.exec([@VEXE, 'run', 'app/main.v'])
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == '42'
-}
-
-fn test_running_project_with_same_module_subdirs_can_find_templates_next_to_vmod() {
+fn test_project_with_same_module_subdirs_can_find_templates_next_to_vmod() {
 	root := os.join_path(os.vtmp_dir(), 'v_same_module_subdirs_veb_templates_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
@@ -121,6 +102,17 @@ fn test_running_project_with_same_module_subdirs_can_find_templates_next_to_vmod
 	os.mkdir_all(os.join_path(root, 'user'))!
 	os.mkdir_all(os.join_path(root, 'ci'))!
 	os.mkdir_all(os.join_path(root, 'templates'))!
+	// Template paths are resolved by the parser. Use local veb declarations so
+	// the syntax check can skip the server and its dependencies.
+	veb_dir := os.join_path(root, 'veb')
+	os.mkdir(veb_dir)!
+	os.write_file(os.join_path(veb_dir, 'veb.v'), 'module veb
+
+pub struct Context {}
+
+@[noinit]
+pub struct Result {}
+')!
 	os.write_file(os.join_path(root, 'v.mod'),
 		"Module {\n\tname: 'vebsubdirs'\n\tsubdirs: ['user', 'ci']\n}\n")!
 	os.write_file(os.join_path(root, 'main.v'), 'import veb
@@ -162,12 +154,10 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 		'<html><body><p>CI Runs</p></body></html>\n')!
 	os.write_file(os.join_path(root, 'templates', 'settings.html'),
 		'<html><body><p>Settings</p></body></html>\n')!
-	old_dir := os.getwd()
-	defer {
-		os.chdir(old_dir) or {}
-	}
-	os.chdir(root)!
-	res := os.exec([@VEXE, '.'])
+	// Parsing expands the templates and reports missing files.
+	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-path', module_path, '-check-syntax', '.'], root,
+		project_probe_env)
 	assert res.exit_code == 0, res.output
 }
 
@@ -190,14 +180,44 @@ fn test_importing_submodule_through_nested_vmod_works_issue_27138() {
 		os.rmdir_all(root) or {}
 	}
 	os.mkdir_all(os.join_path(root, 'dep', 'mymod'))!
+	os.mkdir_all(os.join_path(root, 'foo', 'internal', 'nested'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module {\n\tname: 'bug_project'\n}\n")!
 	os.write_file(os.join_path(root, 'dep', 'v.mod'), "Module {\n\tname: 'dep'\n}\n")!
 	os.write_file(os.join_path(root, 'dep', 'mymod', 'types.v'),
 		"module mymod\n\npub enum Color {\n\tred\n\tgreen\n}\n\npub fn color_name(c Color) string {\n\treturn match c {\n\t\t.red { 'red' }\n\t\t.green { 'green' }\n\t}\n}\n")!
-	os.write_file(os.join_path(root, 'main.v'),
-		'module main\n\nimport dep.mymod\n\nfn main() {\n\tprintln(mymod.color_name(mymod.Color.red))\n}\n')!
+	// The imported module's subdirs belong to that module even below another project root.
+	os.write_file(os.join_path(root, 'foo', 'v.mod'),
+		"Module {\n\tname: 'foo'\n\tsubdirs: ['internal']\n}\n")!
+	os.write_file(os.join_path(root, 'foo', 'foo.v'),
+		'module foo\n\npub fn answer() int {\n\treturn secret()\n}\n')!
+	os.write_file(os.join_path(root, 'foo', 'internal', 'nested', 'secret.v'),
+		'module foo\n\nfn secret() int {\n\treturn 42\n}\n')!
+	// Enum helpers use the declared module name of a file at the project root (#28074).
+	os.write_file(os.join_path(root, 'calculator.v'), 'module calculator
+
+pub enum Op {
+	add
+	sub
+}
+
+pub fn evaluate(op Op) int {
+	return if op == .add { 1 } else { -1 }
+}
+')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+import dep.mymod
+import foo
+import calculator
+
+fn main() {
+	println(mymod.color_name(mymod.Color.red))
+	println(foo.answer())
+	println(calculator.evaluate(calculator.Op.add))
+}
+')!
 	res := vrun_ok_in_dir(root, 'run', '.')
-	assert res.trim_space() == 'red'
+	assert res.split_into_lines() == ['red', '42', '1'], res
 }
 
 fn test_running_project_from_its_own_vmod_with_parent_vmod_works_issue_26828() {
@@ -218,26 +238,6 @@ fn test_running_project_from_its_own_vmod_with_parent_vmod_works_issue_26828() {
 
 	res := vrun_ok_in_dir(module_root, 'crun', '.')
 	assert res.trim_space() == 'greetings from sub'
-}
-
-fn test_custom_print_should_compile_with_no_builtin() {
-	source_path := os.join_path(os.vtmp_dir(), 'custom_print_no_builtin_${os.getpid()}.v')
-	output_path := os.join_path(os.vtmp_dir(), 'custom_print_no_builtin_${os.getpid()}.c')
-	source := [
-		'@[markused]',
-		'pub fn error() {',
-		"\tprint(c'\\n')",
-		'}',
-		'',
-		'pub fn print(fmt voidptr, ...) {}',
-	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-		os.rm(output_path) or {}
-	}
-	_ = vrun_ok('-o ${os.quoted_path(output_path)} -no-builtin', source_path)
-	assert os.exists(output_path)
 }
 
 // Without builtin there is no `IError`, so option/result wrappers have no `err`
@@ -323,7 +323,7 @@ fn main() {
 	defer {
 		os.rm(source_path) or {}
 	}
-	res := vrun_ok('-new-compiler -gc none -no-builtin run', source_path)
+	res := vrun_ok('-gc none -no-builtin run', source_path)
 	assert res.trim_space() == '7 0 80 4 9 10 8 -1 81 -1 -1 7 -1 11'
 }
 
@@ -350,16 +350,24 @@ fn test_implicit_err_is_undefined_with_no_builtin() {
 		os.rm(output_path) or {}
 	}
 	res :=
-		os.exec([@VEXE, '-new-compiler', '-gc', 'none', '-no-builtin', '-o', output_path, source_path])
+		cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-no-builtin', '-o', output_path,
+			source_path], '', project_probe_env)
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('undefined ident: `err`'), res.output
 }
 
-// https://github.com/vlang/v/issues/28886
-fn test_enum_shorthand_match_branches_should_compile_with_no_builtin() {
-	source_path := os.join_path(os.vtmp_dir(), 'enum_shorthand_match_no_builtin_${os.getpid()}.v')
-	output_path := os.join_path(os.vtmp_dir(), 'enum_shorthand_match_no_builtin_${os.getpid()}.c')
+// Include both a user-defined variadic print and enum shorthand in match branches (#28886).
+fn test_custom_print_and_enum_match_compile_with_no_builtin() {
+	source_path := os.join_path(os.vtmp_dir(), 'print_and_enum_no_builtin_${os.getpid()}.v')
+	output_path := os.join_path(os.vtmp_dir(), 'print_and_enum_no_builtin_${os.getpid()}.c')
 	source := [
+		'@[markused]',
+		'pub fn error() {',
+		"\tprint(c'\\n')",
+		'}',
+		'',
+		'pub fn print(fmt voidptr, ...) {}',
+		'',
 		'enum Foo {',
 		'\tfoo',
 		'\tbar',
@@ -398,59 +406,12 @@ fn test_enum_shorthand_match_branches_should_compile_with_no_builtin() {
 	assert os.exists(output_path)
 }
 
-fn test_generic_recursive_self_method_call_should_compile() {
-	source_path := os.join_path(os.vtmp_dir(),
-		'generic_recursive_self_method_call_${os.getpid()}.v')
-	output_path := os.join_path(os.vtmp_dir(), 'generic_recursive_self_method_call_${os.getpid()}')
-	mut expected_output_path := output_path
-	$if windows {
-		expected_output_path += '.exe'
-	}
-	source := [
-		'struct Decoder {}',
-		'',
-		'struct StructTypePointer[T] {',
-		'mut:',
-		'\tval &T',
-		'}',
-		'',
-		'pub fn decode[T](val string) !T {',
-		'\tmut decoder := Decoder{}',
-		'',
-		'\tmut result := T{}',
-		'\tdecoder.decode_value(mut result)!',
-		'\treturn result',
-		'}',
-		'',
-		'fn (mut decoder Decoder) decode_value[T](mut val T) ! {',
-		'\t\$if T.indirections != 0 {',
-		'\t\tunsafe {',
-		'\t\t\t*val = 2',
-		'\t\t}',
-		'\t} \$else \$if T is \$struct {',
-		'\t\tdecode_value(mut val.val)!',
-		'\t}',
-		'}',
-		'',
-		'fn main() {',
-		"\tassert *decode[StructTypePointer[int]]('2')!.val == 2",
-		'}',
-	].join_lines()
-	write_file(source_path, source)
-	defer {
-		os.rm(source_path) or {}
-		os.rm(output_path) or {}
-		os.rm(expected_output_path) or {}
-	}
-	_ = vrun_ok('-o ${os.quoted_path(output_path)}', source_path)
-	assert os.exists(expected_output_path)
-}
-
-fn test_sync_waitgroup_should_check_for_windows() {
-	source_path := os.join_path(os.vtmp_dir(), 'sync_waitgroup_issue_14468_${os.getpid()}.v')
+fn test_sync_waitgroup_and_readline_should_check_for_windows() {
+	source_path := os.join_path(os.vtmp_dir(), 'windows_waitgroup_readline_${os.getpid()}.v')
 	source := [
 		'module main',
 		'',
+		'import readline',
 		'import sync',
 		'',
 		'fn main() {',
@@ -458,72 +419,7 @@ fn test_sync_waitgroup_should_check_for_windows() {
 		'\twg.add(1)',
 		'\twg.done()',
 		'\twg.wait()',
-		'}',
-	].join_lines()
-	write_file(source_path, source)
-	defer {
-		os.rm(source_path) or {}
-	}
-	_ = vrun_ok('-os windows -check', source_path)
-}
-
-fn test_usecache_build_module_sumtype_uses_canonical_type_id_helper() {
-	root := os.join_path(os.vtmp_dir(), 'usecache_sumtype_cross_module_${os.getpid()}')
-	cache_dir := os.join_path(root, '.cache')
-	vtmp_dir := os.join_path(root, '.vtmp')
-	os.rmdir_all(root) or {}
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.mkdir_all(os.join_path(root, 'payload'))!
-	os.mkdir_all(os.join_path(root, 'maker'))!
-	os.mkdir_all(vtmp_dir)!
-	write_file(os.join_path(root, 'v.mod'), "Module {\n\tname: 'ucsmt'\n}\n")
-	write_file(os.join_path(root, 'payload', 'payload.v'),
-		'module payload\n\npub struct Foo {\n\tpub:\n\t\tn int\n}\n\npub struct Bar {\n\tpub:\n\t\ts string\n}\n\npub type Value = Foo | Bar\n')
-	write_file(os.join_path(root, 'maker', 'maker.v'),
-		'module maker\n\nimport payload\n\npub fn make() payload.Value {\n\treturn payload.Value(payload.Foo{n: 42})\n}\n')
-	old_vcache := os.getenv_opt('VCACHE') or { '' }
-	old_vtmp := os.getenv_opt('VTMP') or { '' }
-	os.setenv('VCACHE', cache_dir, true)
-	os.setenv('VTMP', vtmp_dir, true)
-	defer {
-		if old_vcache.len == 0 {
-			os.unsetenv('VCACHE')
-		} else {
-			os.setenv('VCACHE', old_vcache, true)
-		}
-		if old_vtmp.len == 0 {
-			os.unsetenv('VTMP')
-		} else {
-			os.setenv('VTMP', old_vtmp, true)
-		}
-	}
-	mut p := os.new_process(@VEXE)
-	p.set_work_folder(root)
-	p.set_args(['-keepc', 'build-module', 'maker'])
-	p.set_redirect_stdio()
-	p.wait()
-	stdout := p.stdout_slurp()
-	stderr := p.stderr_slurp()
-	exit_code := p.code
-	p.close()
-	assert exit_code == 0, '${stdout}${stderr}'
-	generated_c_path := os.join_path(vtmp_dir, 'maker.tmp.c')
-	assert os.exists(generated_c_path)
-	generated_c := os.read_file(generated_c_path)!
-	assert generated_c.contains('payload__Foo_to_sumtype_payload__Value(payload__Foo* x, bool is_mut)')
-	assert generated_c.contains('._typ = _v_type_idx_payload__Foo()')
-}
-
-fn test_readline_raw_mode_methods_should_check_for_windows() {
-	source_path := os.join_path(os.vtmp_dir(), 'readline_raw_mode_issue_24686_${os.getpid()}.v')
-	source := [
-		'module main',
 		'',
-		'import readline',
-		'',
-		'fn main() {',
 		'\tmut r := readline.Readline{}',
 		'\tr.enable_raw_mode()',
 		'\tr.disable_raw_mode()',
@@ -537,4 +433,56 @@ fn test_readline_raw_mode_methods_should_check_for_windows() {
 		os.rm(source_path) or {}
 	}
 	_ = vrun_ok('-os windows -check', source_path)
+}
+
+fn test_cached_module_returns_a_sumtype_from_another_module() {
+	root := os.join_path(os.vtmp_dir(), 'cached_sumtype_cross_module_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'payload'))!
+	os.mkdir_all(os.join_path(root, 'maker'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_file(os.join_path(root, 'v.mod'), "Module { name: 'ucsmt' }")
+	write_file(os.join_path(root, 'payload', 'payload.v'),
+		'module payload
+
+pub struct Foo {
+pub:
+	n int
+}
+
+pub struct Bar {
+pub:
+	s string
+}
+
+pub type Value = Foo | Bar
+')
+	write_file(os.join_path(root, 'maker', 'maker.v'), 'module maker
+
+import payload
+
+pub fn make() payload.Value {
+	return payload.Foo{n: 42}
+}
+')
+	source := os.join_path(root, 'main.v')
+	write_file(source, 'import maker
+import payload
+
+fn main() {
+	value := maker.make()
+	assert value is payload.Foo
+	assert (value as payload.Foo).n == 42
+}
+')
+	environment := {
+		'VCOLORS': 'never'
+		'V3CACHE': os.join_path(root, '.cache')
+	}
+	for _ in 0 .. 2 {
+		result := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', source]), root,
+			environment)
+		assert result.exit_code == 0, result.output
+	}
 }

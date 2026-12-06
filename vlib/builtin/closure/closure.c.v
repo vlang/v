@@ -342,10 +342,46 @@ fn closure_return_ptr(exec_ptr voidptr) voidptr {
 
 @[inline]
 fn closure_slot_meta(exec_ptr voidptr) &voidptr {
+	$if freestanding && linux && !native && arm64 {
+		return unsafe { &voidptr(&u8(exec_ptr) - g_closure.v_page_size) }
+	}
 	return unsafe { &voidptr(&u8(exec_ptr) - assumed_page_size) }
 }
 
+@[inline]
+fn closure_has_static_templates() bool {
+	$if freestanding && macos && (amd64 || arm64) {
+		return true
+	}
+	return false
+}
+
+@[inline]
+fn closure_arm64_template_word(page_size int, instruction int) u32 {
+	// PC-relative loads address metadata before the current executable page.
+	// The second instruction is four bytes later and loads the second pointer.
+	offset := u32(-page_size / 4 + instruction) & 0x7ffff
+	opcode := if instruction == 0 { u32(0x5c000011) } else { u32(0x58000010) }
+	return opcode | (offset << 5)
+}
+
+// Only unpublished pages are written; existing callbacks keep executing RX code.
+fn closure_write_template(destination &u8) {
+	unsafe {
+		vmemcpy(destination, &closure_thunk[0], closure_thunk.len)
+		$if freestanding && linux && !native && arm64 {
+			// LDR literal has a signed 19-bit displacement in instruction words.
+			// ARM64 Linux also supports 64 KiB pages, unlike the fixed 16 KiB ABI.
+			mut words := &u32(destination)
+			words[0] = closure_arm64_template_word(g_closure.v_page_size, 0)
+			words[1] = closure_arm64_template_word(g_closure.v_page_size, 1)
+		}
+	}
+}
+
 fn closure_register_page(exec_page_start voidptr) {
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	unsafe {
 		node := &ClosurePage(malloc(int(sizeof(ClosurePage))))
 		*node = ClosurePage{
@@ -374,6 +410,8 @@ fn closure_is_managed(exec_ptr voidptr) bool {
 }
 
 fn closure_live_set(exec_ptr voidptr, data voidptr, owns_data bool, drop_data voidptr) {
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	g_closure.next_generation++
 	g_closure.live[exec_ptr] = ClosureLiveInfo{
 		ctx:        data
@@ -384,6 +422,8 @@ fn closure_live_set(exec_ptr voidptr, data voidptr, owns_data bool, drop_data vo
 }
 
 fn closure_live_delete(exec_ptr voidptr) ClosureLiveInfo {
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	if info := g_closure.live[exec_ptr] {
 		g_closure.live[exec_ptr] = ClosureLiveInfo{}
 		g_closure.live.delete(exec_ptr)
@@ -393,6 +433,8 @@ fn closure_live_delete(exec_ptr voidptr) ClosureLiveInfo {
 }
 
 fn new_closure_lifetime_state_no_lock() &ClosureLifetimeState {
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	mut state := g_closure.free_lifetime_states
 	if !isnil(state) {
 		g_closure.free_lifetime_states = state.next_free
@@ -420,6 +462,8 @@ fn new_closure_lifetime_state() &ClosureLifetimeState {
 }
 
 fn closure_lifetime_recycle_state_no_lock(mut state &ClosureLifetimeState) {
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	state.disposed = true
 	state.active = false
 	state.suspended = 0
@@ -466,9 +510,44 @@ fn (mut lifetime Lifetime) ensure_state() !&ClosureLifetimeState {
 	return state
 }
 
+@[inline]
+fn active_closure_lifetime_no_lock(thread_id u64) &ClosureLifetimeState {
+	$if is_coroutine ? {
+		slot := coroutine_closure_lifetime_slot()
+		if slot != unsafe { nil } {
+			// A suspended frame stays attached to its own coroutine.
+			return unsafe { &ClosureLifetimeState(*slot) }
+		}
+	}
+	return g_closure.active_lifetimes[thread_id] or { unsafe { nil } }
+}
+
+@[inline]
+fn set_active_closure_lifetime_no_lock(thread_id u64, state &ClosureLifetimeState) {
+	$if is_coroutine ? {
+		slot := coroutine_closure_lifetime_slot()
+		if slot != unsafe { nil } {
+			// Only the running coroutine can update its slot.
+			unsafe { *slot = voidptr(state) }
+			return
+		}
+	}
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
+	g_closure.active_lifetimes[thread_id] = state
+	if isnil(state) {
+		g_closure.active_lifetimes.delete(thread_id)
+	}
+}
+
 fn closure_lifetime_track_no_lock(exec_ptr voidptr) {
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	thread_id := closure_current_thread_id_platform()
-	mut state := g_closure.active_lifetimes[thread_id] or { return }
+	mut state := active_closure_lifetime_no_lock(thread_id)
+	if isnil(state) {
+		return
+	}
 	if state.suspended > 0 {
 		return
 	}
@@ -553,6 +632,12 @@ fn closure_lifetime_reclaim_no_lock(mut state ClosureLifetimeState, retain int) 
 		closure_lifetime_release_records_no_lock(state.records, frame.start, frame.end)
 		cutoff = frame.end
 	}
+	closure_lifetime_compact_no_lock(mut state, reclaim_count, cutoff)
+}
+
+fn closure_lifetime_compact_no_lock(mut state ClosureLifetimeState, reclaim_count int, cutoff int) {
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	state.frames.delete_many(0, reclaim_count)
 	if cutoff > 0 {
 		state.records.delete_many(0, cutoff)
@@ -576,6 +661,8 @@ fn closure_ensure_initialized() {
 }
 
 // new_lifetime creates a lifetime object for tracking closure callbacks created inside frames.
+// Its bookkeeping is independent of the current arena. Callback data and captures
+// retain their original allocation lifetimes; reclaim them before their arenas end.
 pub fn new_lifetime() Lifetime {
 	closure_ensure_initialized()
 	state := new_closure_lifetime_state()
@@ -613,7 +700,7 @@ fn (mut lifetime Lifetime) begin_frame() !FrameToken {
 		closure_mtx_unlock_platform()
 		return error('closure lifetime frame while suspended')
 	}
-	if _ := g_closure.active_lifetimes[thread_id] {
+	if !isnil(active_closure_lifetime_no_lock(thread_id)) {
 		closure_mtx_unlock_platform()
 		return error('another closure lifetime is already active on this thread')
 	}
@@ -621,7 +708,7 @@ fn (mut lifetime Lifetime) begin_frame() !FrameToken {
 	state.active = true
 	state.frame_start = state.records.len
 	state.frame_gen = state.frame_generation
-	g_closure.active_lifetimes[thread_id] = state
+	set_active_closure_lifetime_no_lock(thread_id, state)
 	closure_mtx_unlock_platform()
 	return FrameToken{
 		state:            state
@@ -647,6 +734,8 @@ fn (mut lifetime Lifetime) end_frame(token FrameToken) ! {
 		closure_mtx_unlock_platform()
 		return error('invalid closure lifetime frame token')
 	}
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
 	state.frames << ClosureLifetimeFrame{
 		start: state.frame_start
 		end:   state.records.len
@@ -654,8 +743,7 @@ fn (mut lifetime Lifetime) end_frame(token FrameToken) ! {
 	state.active = false
 	state.frame_start = 0
 	state.frame_gen = 0
-	g_closure.active_lifetimes[thread_id] = unsafe { nil }
-	g_closure.active_lifetimes.delete(thread_id)
+	set_active_closure_lifetime_no_lock(thread_id, unsafe { nil })
 	closure_mtx_unlock_platform()
 }
 
@@ -735,11 +823,10 @@ pub fn (mut lifetime Lifetime) suspend(work fn ()) ! {
 		closure_mtx_unlock_platform()
 		return error(err)
 	}
-	if active := g_closure.active_lifetimes[thread_id] {
-		if active != state {
-			closure_mtx_unlock_platform()
-			return error('another closure lifetime is already active on this thread')
-		}
+	active := active_closure_lifetime_no_lock(thread_id)
+	if !isnil(active) && active != state {
+		closure_mtx_unlock_platform()
+		return error('another closure lifetime is already active on this thread')
 	}
 	state.suspended++
 	closure_mtx_unlock_platform()
@@ -770,15 +857,26 @@ fn closure_alloc() {
 	g_closure.closure_ptr = x // Current allocation pointer
 	g_closure.closure_cap = remaining // Remaining slot count
 
-	// Fill page with closure templates
-	for remaining > 0 {
-		unsafe { vmemcpy(x, &closure_thunk[0], closure_thunk.len) } // Copy template
-		remaining--
-		unsafe {
-			x += closure_size // Move to next slot
+	if closure_has_static_templates() {
+		// Every signed table reserves its first slot for the data accessor.
+		g_closure.closure_ptr = unsafe { x + closure_size }
+		g_closure.closure_cap--
+	} else {
+		for remaining > 0 {
+			closure_write_template(x)
+			remaining--
+			unsafe { x += closure_size }
+		}
+		closure_memory_protect_platform(g_closure.closure_ptr, g_closure.v_page_size, .read_exec)
+		$if freestanding && (linux || macos) && !native && (amd64 || arm64) {
+			// Managed-slot validation reserves slot zero on every page. Keep later
+			// pages consistent so lifetime reclamation can reuse all published slots.
+			if g_closure.pages.next != unsafe { nil } {
+				g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
+				g_closure.closure_cap--
+			}
 		}
 	}
-	closure_memory_protect_platform(g_closure.closure_ptr, g_closure.v_page_size, .read_exec)
 }
 
 // closure_init initializes global closure subsystem(INTERNAL COMPILER USE ONLY).
@@ -801,14 +899,20 @@ fn closure_init_body() {
 	// Initial memory allocation
 	closure_alloc()
 
-	// Install closure handler template
-	unsafe {
-		// Temporarily enable write access to executable memory
-		closure_memory_protect_platform(g_closure.closure_ptr, page_size, .read_write)
-		// Copy closure entry stub code
-		vmemcpy(g_closure.closure_ptr, &closure_get_data_bytes[0], closure_get_data_bytes.len)
-		// Re-normalize execution protection
-		closure_memory_protect_platform(g_closure.closure_ptr, page_size, .read_exec)
+	// The signed table already contains the accessor; writable pages install it
+	// before global initialization publishes any executable callback.
+	mut accessor := g_closure.closure_ptr
+	if closure_has_static_templates() {
+		accessor = unsafe { &u8(accessor) - closure_size }
+	} else {
+		unsafe {
+			// Temporarily enable write access to executable memory
+			closure_memory_protect_platform(g_closure.closure_ptr, page_size, .read_write)
+			// Copy closure entry stub code
+			vmemcpy(g_closure.closure_ptr, &closure_get_data_bytes[0], closure_get_data_bytes.len)
+			// Re-normalize execution protection
+			closure_memory_protect_platform(g_closure.closure_ptr, page_size, .read_exec)
+		}
 	}
 	// Setup global closure handler pointer
 	if is_ppc64() {
@@ -819,14 +923,13 @@ fn closure_init_body() {
 		}
 		g_closure.closure_get_data = unsafe { ClosureGetDataFn(desc) }
 	} else {
-		g_closure.closure_get_data = unsafe { ClosureGetDataFn(g_closure.closure_ptr) }
+		g_closure.closure_get_data = unsafe { ClosureGetDataFn(accessor) }
 	}
 
-	// Advance allocation pointer past header
-	unsafe {
-		g_closure.closure_ptr = &u8(g_closure.closure_ptr) + closure_size
+	if !closure_has_static_templates() {
+		unsafe { g_closure.closure_ptr = &u8(g_closure.closure_ptr) + closure_size }
+		g_closure.closure_cap--
 	}
-	g_closure.closure_cap-- // Account for header slot
 }
 
 // closure_create creates closure objects at compile-time(INTERNAL COMPILER USE ONLY).

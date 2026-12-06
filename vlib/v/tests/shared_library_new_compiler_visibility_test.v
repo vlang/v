@@ -6,19 +6,9 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	// The test runner can be the legacy fallback, but the library under test
-	// must be built by the new compiler whose flag handling regressed in #28749.
-	vexe := if os.base(@VEXE) == 'v1_fallback' {
-		os.join_path(os.dir(@VEXE), 'v')
-	} else {
-		@VEXE
-	}
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
+	vexe := @VEXE
+	compiler_env := {
+		'VFLAGS': ''
 	}
 	workdir := os.join_path(os.vtmp_dir(), 'v_new_shared_visibility_${rand.ulid()}')
 	os.mkdir_all(workdir)!
@@ -75,12 +65,17 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		lib_out := os.join_path(workdir, 'libmylib_${mode}')
 		lib_so := '${lib_out}.so'
 		// Exercise the default compiler choice and a directly linked native object.
-		mut args := ['-new-compiler', '-nocache', '-enable-globals', '-shared']
+		mut args := ['-nocache', '-enable-globals', '-shared']
 		if is_prod {
-			args << '-prod'
+			// Exercise visibility with an optimizing C compiler at a lower compile cost.
+			args << ['-prod', '-no-prod-options', '-cflags', '-O1']
+			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+				// The debug build already checks visibility with the default GC.
+				args << ['-gc', 'none']
+			}
 		}
 		args << ['-o', lib_out, lib_src]
-		build := cmdexec.run(vexe, args)
+		build := cmdexec.run_in_merged_with_env(vexe, args, '', compiler_env)
 		assert build.exit_code == 0, build.output
 		assert os.is_file(lib_so)
 		for name in os.ls(workdir)! {
@@ -100,14 +95,26 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		// Hidden implementation symbols must remain callable from the exported
 		// wrappers; checking nm alone would not verify the library's behavior.
 		host_bin := os.join_path(workdir, 'host_${mode}')
-		link := cmdexec.run('cc', [host_src, lib_so, '-Wl,-rpath,${workdir}', '-o', host_bin])
+		// Check both a direct link and lookup by library name.
+		library_args := if is_prod {
+			[lib_so, '-Wl,-rpath,${workdir}']
+		} else {
+			['-L${workdir}', '-lmylib_${mode}']
+		}
+		link := cmdexec.run('cc', [host_src, ...library_args, '-o', host_bin])
 		assert link.exit_code == 0, link.output
-		run := cmdexec.run(host_bin, []string{})
+		run := if is_prod {
+			cmdexec.run(host_bin, [])
+		} else {
+			cmdexec.run_in_merged_with_env(host_bin, [], '', {
+				'LD_LIBRARY_PATH': workdir
+			})
+		}
 		assert run.exit_code == 0, run.output
 	}
 	project_dir := os.join_path(workdir, 'generated')
-	generated := cmdexec.run(vexe, ['-new-compiler', '-nocache', '-enable-globals', '-shared',
-		'-generate-c-project', project_dir, lib_src])
+	generated := cmdexec.run_in_merged_with_env(vexe, ['-nocache', '-enable-globals', '-shared',
+		'-generate-c-project', project_dir, lib_src], '', compiler_env)
 	assert generated.exit_code == 0, generated.output
 	assert os.is_file(os.join_path(project_dir, 'exports.map'))
 	build_command := os.read_file(os.join_path(project_dir, 'build_command.txt'))!
@@ -122,25 +129,19 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 	user_script := os.join_path(workdir, 'user.map')
 	os.write_file(user_script, 'V1 { global: mylib_compute; local: *; };\n')!
 	user_out := os.join_path(workdir, 'libmylib_user')
-	user_build := cmdexec.run(vexe, ['-new-compiler', '-nocache', '-enable-globals', '-shared',
-		'-ldflags', '-Wl,--version-script,${user_script}', '-o', user_out, lib_src])
+	user_build := cmdexec.run_in_merged_with_env(vexe, ['-nocache', '-enable-globals', '-shared',
+		'-ldflags', '-Wl,--version-script,${user_script}', '-o', user_out, lib_src], '', compiler_env)
 	assert user_build.exit_code == 0, user_build.output
 	user_nm := cmdexec.run('nm', ['-D', '--defined-only', '--format=posix', '${user_out}.so'])
 	assert user_nm.exit_code == 0, user_nm.output
 	assert user_nm.output.contains('mylib_compute'), user_nm.output
 	assert !user_nm.output.contains('mylib_counter'), user_nm.output
-	old_cflags := os.getenv_opt('CFLAGS')
-	os.setenv('CFLAGS', '-Wl,--version-script,${user_script}', true)
-	defer {
-		if value := old_cflags {
-			os.setenv('CFLAGS', value, true)
-		} else {
-			os.unsetenv('CFLAGS')
-		}
-	}
 	env_out := os.join_path(workdir, 'libmylib_cflags')
-	env_build := cmdexec.run(vexe, ['-new-compiler', '-nocache', '-enable-globals', '-shared',
-		'-o', env_out, lib_src])
+	env_build := cmdexec.run_in_merged_with_env(vexe, ['-nocache', '-enable-globals', '-shared',
+		'-o', env_out, lib_src], '', {
+		'VFLAGS': ''
+		'CFLAGS': '-Wl,--version-script,${user_script}'
+	})
 	assert env_build.exit_code == 0, env_build.output
 	env_nm := cmdexec.run('nm', ['-D', '--defined-only', '--format=posix', '${env_out}.so'])
 	assert env_nm.exit_code == 0, env_nm.output

@@ -72,6 +72,12 @@ pub fn goready(gp &Goroutine) {
 	}
 	g.status = .runnable
 	g.wait_reason = ''
+	$if is_coroutine ? {
+		if g.local {
+			local_ready_from_any_thread(g)
+			return
+		}
+	}
 
 	// Put it on the current P's local run queue, or global if no P
 	mut pp := get_current_p()

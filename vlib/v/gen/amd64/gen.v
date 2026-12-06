@@ -310,7 +310,8 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 	// Start local variables after callee-saved register save area.
 	// Callee-saved regs are pushed after `mov rbp, rsp`, occupying
 	// [rbp-8], [rbp-16], ... [rbp-N*8], so locals start at rbp-(N+1)*8.
-	mut slot_offset := 8 + g.used_regs.len * 8
+	saved_register_bytes := g.used_regs.len * 8
+	mut slot_offset := 8 + saved_register_bytes
 
 	// Hidden sret pointer slot (SysV: incoming in RDI)
 	if g.cur_func_abi_ret_indirect {
@@ -503,7 +504,8 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 		}
 	}
 
-	g.stack_size = (slot_offset + 16) & ~0xF
+	// Align the full depth from RBP, including the pushed registers, for SysV calls.
+	g.stack_size = ((slot_offset + 15) & ~0xF) - saved_register_bytes
 
 	g.elf.add_symbol(func.name, u64(g.curr_offset), true, 1)
 
@@ -625,8 +627,7 @@ fn (g &Gen) dump_function(func ssa.Function) {
 }
 
 // allocate_scalar_registers keeps the hottest scalar SSA values in
-// callee-saved registers during production builds. Four registers preserve the
-// required 16-byte stack alignment before calls without extra frame padding.
+// callee-saved registers during production builds.
 fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 	if !g.optimize_runtime {
 		return
@@ -1836,7 +1837,13 @@ fn (mut g Gen) gen_integer_shift(op ssa.OpCode, lhs_id int, rhs_id int, result_i
 	g.load_val_to_reg(0, lhs_id)
 	g.load_val_to_reg(1, rhs_id)
 	match op {
-		.shl { asm_shl_rax_cl(mut g) }
+		.shl {
+			asm_shl_rax_cl(mut g)
+			typ := g.m.type_store.types[g.m.values[result_id].typ]
+			if typ.kind == .int_t && typ.width > 0 && typ.width < 64 {
+				g.canonicalize_narrow_int(typ)
+			}
+		}
 		.ashr { asm_sar_rax_cl(mut g) }
 		.lshr { asm_shr_rax_cl(mut g) }
 		else {}
@@ -1845,13 +1852,7 @@ fn (mut g Gen) gen_integer_shift(op ssa.OpCode, lhs_id int, rhs_id int, result_i
 	jmp_disp := g.elf.text_data.len
 	g.emit_u32(0)
 	oversized := g.elf.text_data.len
-	if op == .ashr {
-		g.load_val_to_reg(0, lhs_id)
-		asm_cqo(mut g)
-		asm_mov_rax_rdx(mut g)
-	} else {
-		asm_xor_eax_eax(mut g)
-	}
+	asm_xor_eax_eax(mut g)
 	done := g.elf.text_data.len
 	g.write_u32(jae_disp, u32(oversized - (jae_disp + 4)))
 	g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))

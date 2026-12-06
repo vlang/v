@@ -107,6 +107,7 @@ Ordinary programs support the following constructs:
   global variables enabled with `-enable-globals`.
 - Integer, boolean, and string expressions; string interpolation; `print` and `println` for
   integers, booleans, strings, and enums.
+  Single-file builds support checked string slices and clamped slices using `#`.
 - `if`, `match`, loops, `break`, `continue`, function calls, and selected compile-time conditions.
 - Dynamic array literals such as `[1, 2, 3]` and `['a', 'b']`, with checked element access.
 - Map literals such as `{'a': 1}` with string, integer, or floating point keys, element lookup,
@@ -234,6 +235,10 @@ Escaped keyword fields and locals, and the ESC escape `\e` in runes and strings,
 Multiline values can continue with leading binary operators or a following `else` branch.
 Expression blocks run their scoped defers before yielding their saved value; branch-local
 cleanup stays inside its branch. `defer(fn)` remains active until the function exits.
+Selected `$if` expression branches can begin with local declarations or assignments before
+their final value, including declarations with an `or { return ... }` fallback.
+Branch-local optional values retain their payload type; final nested `$if` and postfix
+expressions retain their values after preceding statements.
 A leading `mut` in a parallel declaration makes every target mutable, matching the C backend.
 References to sum conversions such as `&Sum(variant)` retain both the sum tag and its payload
 after the creating function returns, including within narrowed match branches.

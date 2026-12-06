@@ -1,0 +1,14 @@
+vlib/v/checker/tests/params_struct_after_skipped_option_err.vv:11:21: error: unknown field `nope` in struct literal of type `Params`.
+1 possibility: `key`.
+    9 | 
+   10 | fn main() {
+   11 |     println(call('42', nope: '0'))
+      |                        ~~~~~~~~~
+   12 |     println(call('42', key: 5))
+   13 | }
+vlib/v/checker/tests/params_struct_after_skipped_option_err.vv:12:21: error: cannot assign to field `key`: expected `string`, not `int literal`
+   10 | fn main() {
+   11 |     println(call('42', nope: '0'))
+   12 |     println(call('42', key: 5))
+      |                        ~~~~~~
+   13 | }

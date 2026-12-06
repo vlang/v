@@ -1,6 +1,7 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.pref
 
@@ -12,31 +13,55 @@ fn fastc_self_build_regression_program(name string, main_source string, files ma
 	root := os.join_path(os.vtmp_dir(), 'fastc_self_build_${name}_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
+	fastc_write_self_build_fixture(root, main_source, files)
+	sources := fastc_self_build_c_sources(root)
+	return fastc_run_self_build_programs(fastc_compile_self_build_programs(root, sources), ''), sources
+}
+
+fn fastc_write_self_build_fixture(root string, main_source string, files map[string]string) {
 	os.write_file(os.join_path(root, 'main.v'), main_source) or { panic(err) }
 	for relative_path, file_source in files {
 		path := os.join_path(root, relative_path)
 		os.mkdir_all(os.dir(path)) or { panic(err) }
 		os.write_file(path, file_source) or { panic(err) }
 	}
+}
+
+fn fastc_self_build_c_sources(root string) []string {
 	mut prefs := fastc_self_build_regression_prefs()
-	mut outputs := []string{}
-	mut sources := []string{}
+	mut sources := []string{cap: 2}
 	for target_headers in [false, true] {
 		prefs.target_libc_headers = target_headers
-		source := generate_files([root], prefs) or { panic(err) }
-		c_path := os.join_path(root, 'main.c')
-		program := os.join_path(root, 'program')
+		sources << generate_files([root], prefs) or { panic(err) }
+	}
+	return sources
+}
+
+fn fastc_compile_self_build_programs(root string, sources []string) []string {
+	mut programs := []string{cap: sources.len}
+	for mode, source in sources {
+		c_path := os.join_path(root, 'program_${mode}.c')
+		program := os.join_path(root, 'program_${mode}')
 		os.write_file(c_path, source) or { panic(err) }
-		sources << source
-		build := cmdexec.run('cc', ['-std=gnu11', '-w', '-Werror=incompatible-pointer-types',
+		build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-w', '-Werror=incompatible-pointer-types',
 			'-Werror=int-conversion', '-o', program, c_path])
-		assert build.exit_code == 0, 'target headers ${target_headers}: ${build.output}'
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, 'target headers ${target_headers}: ${run.output}'
+		assert build.exit_code == 0, 'header mode ${mode}: ${build.output}'
+		programs << program
+	}
+	return programs
+}
+
+fn fastc_run_self_build_programs(programs []string, name string) string {
+	mut outputs := []string{cap: programs.len}
+	for mode, program in programs {
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_SELF_BUILD_CASE': name
+		})
+		assert run.exit_code == 0, 'header mode ${mode}: ${run.output}'
 		outputs << run.output
 	}
 	assert outputs[0] == outputs[1]
-	return outputs[0], sources
+	return outputs[0]
 }
 
 fn fastc_self_build_regression_prefs() &pref.Preferences {
@@ -63,6 +88,130 @@ pub fn (p Pair) via_value() int {
 	return f(p.a, p.b)
 }
 '
+
+const fastc_self_build_allocated_name_source = 'module main
+const main__point_compute_score = 10
+const main__point_compute_score_1 = 20
+fn main__point_compute_score() int { return main__point_compute_score + 1 }
+fn main__point_compute_score_1() int { return main__point_compute_score_1 + 2 }
+fn point_compute_score(x int) int { return x + 100 }
+fn check_allocated_name() {
+	println(main__point_compute_score())
+	println(main__point_compute_score_1())
+	println(point_compute_score(5))
+}
+'
+
+const fastc_self_build_c_binding_source = 'module main
+fn C.main__helper(a i64) i64
+fn helper(a i64) i64 { return a + 1 }
+fn check_c_binding() {
+	println(helper(1))
+	println(C.main__helper(2))
+}
+'
+
+const fastc_self_build_untabled_function_source = 'module main
+import mathgeom
+fn __vf_function_mathgeom__Pair_sum() int { return 9 }
+fn check_untabled_function() {
+	println(mathgeom.Pair_sum(0, 7))
+	println(mathgeom.Pair{ a: 1, b: 0 }.via_value())
+	println(__vf_function_mathgeom__Pair_sum())
+}
+'
+
+const fastc_self_build_reference_result_source = 'module main
+struct Box {
+	depth int
+	name  string
+}
+struct Leaf {
+	depth int
+}
+type Shape = Box | Leaf
+struct Holder {
+	shape Shape
+}
+fn (h &Holder) lookup(id u32) &Shape { return &h.shape }
+fn split(s Shape) (int, Shape) {
+	return match s {
+		Box { s.depth }
+		Leaf { s.depth }
+	}, s
+}
+fn depth_of(s Shape) int { d, _ := split(s) return d }
+fn check_reference_result() {
+	h := &Holder{ shape: Shape(Box{ depth: 3, name: "x" }) }
+	println(depth_of(h.lookup(1)))
+	depth, shape := split(h.lookup(u32(2)))
+	println(depth)
+	println(shape is Box)
+	ids := [u32(5), 6]
+	_, other := split(h.lookup(ids[1]))
+	println(depth_of(other))
+}
+'
+
+const fastc_self_build_undotted_source = 'module main
+struct Point {
+	x int
+}
+fn Point_total(x int) int { return x + 1 }
+fn (p Point) total_Point_total() int { return Point_total(p.x) + 10 }
+fn main() {
+	println(Point{ x: 5 }.total_Point_total())
+}
+'
+
+const fastc_self_build_dispatch_source = 'module main
+
+fn C.getenv(const_name &char) &char
+fn C.strcmp(const_left &char, const_right &char) i32
+fn C.exit(i32)
+
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_SELF_BUILD_CASE") }
+	if selected == unsafe { nil } { C.exit(2) }
+	if C.strcmp(selected, c"allocated_name") == 0 { check_allocated_name(); return }
+	if C.strcmp(selected, c"c_binding") == 0 { check_c_binding(); return }
+	if C.strcmp(selected, c"untabled_function") == 0 { check_untabled_function(); return }
+	if C.strcmp(selected, c"undotted_key") == 0 { check_undotted_key(); return }
+	if C.strcmp(selected, c"reference_result") == 0 { check_reference_result(); return }
+	C.exit(2)
+}
+'
+
+const fastc_self_build_batch_root = os.join_path(os.vtmp_dir(),
+	'fastc_self_build_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_self_build_batch_root) or {}
+}
+
+fn fastc_assert_self_build_case(name string, expected []string) {
+	root := fastc_self_build_batch_root
+	programs := [os.join_path(root, 'program_0'), os.join_path(root, 'program_1')]
+	if !programs.all(os.is_executable(it)) {
+		os.mkdir_all(root) or { panic(err) }
+		fastc_write_self_build_fixture(root, fastc_self_build_dispatch_source, {
+			'mathgeom/mathgeom.v': fastc_name_collision_module
+			'types.v':             '@[generated]
+module main
+struct point { n int }
+fn (p point) compute_score() int { return p.n }
+'
+			'allocated_name.v':    fastc_self_build_allocated_name_source
+			'c_binding.v':         fastc_self_build_c_binding_source
+			'untabled_function.v': fastc_self_build_untabled_function_source
+			'undotted_key.v':      fastc_self_build_undotted_source.replace_once('fn main() {', 'fn check_undotted_key() {')
+			'reference_result.v':  fastc_self_build_reference_result_source
+		})
+		fastc_compile_self_build_programs(root, fastc_self_build_c_sources(root))
+	}
+	output := fastc_run_self_build_programs(programs, name)
+	assert output.trim_space().split_into_lines() == expected
+}
 
 // fastc_assert_collision_renamed checks that `source`, the latest generation, moved the
 // `mathgeom` free function, whose parameters are `int`, and left the method's name alone.
@@ -151,25 +300,7 @@ fn test_fastc_renamed_free_function_takes_an_unallocated_c_name() {
 	// With target libc headers, the constant collision pass names both `main__...`
 	// functions in `__vf_function_`, on the spellings a rename of `point_compute_score`
 	// would try first. The method collides only there, so compact names still build.
-	output, _ := fastc_self_build_regression_program('allocated_name', 'module main
-const main__point_compute_score = 10
-const main__point_compute_score_1 = 20
-fn main__point_compute_score() int { return main__point_compute_score + 1 }
-fn main__point_compute_score_1() int { return main__point_compute_score_1 + 2 }
-fn point_compute_score(x int) int { return x + 100 }
-fn main() {
-	println(main__point_compute_score())
-	println(main__point_compute_score_1())
-	println(point_compute_score(5))
-}
-', {
-		'types.v': '@[generated]
-module main
-struct point { n int }
-fn (p point) compute_score() int { return p.n }
-'
-	})
-	assert output.trim_space().split_into_lines() == ['11', '22', '105']
+	fastc_assert_self_build_case('allocated_name', ['11', '22', '105'])
 }
 
 fn test_fastc_renamed_free_function_avoids_names_allocated_in_the_same_pass() {
@@ -209,15 +340,7 @@ fn test_fastc_c_binding_is_not_taken_for_a_method_of_its_module() {
 	}
 	// A `C.` key looks like a method: its prefix `C` is not its module. The binding names
 	// the function it is declared over, which must keep that name for the linker.
-	output, _ := fastc_self_build_regression_program('c_binding', 'module main
-fn C.main__helper(a i64) i64
-fn helper(a i64) i64 { return a + 1 }
-fn main() {
-	println(helper(1))
-	println(C.main__helper(2))
-}
-', map[string]string{})
-	assert output.trim_space().split_into_lines() == ['2', '3']
+	fastc_assert_self_build_case('c_binding', ['2', '3'])
 }
 
 fn test_fastc_renamed_free_function_avoids_a_function_outside_the_name_table() {
@@ -226,18 +349,7 @@ fn test_fastc_renamed_free_function_avoids_a_function_outside_the_name_table() {
 	}
 	// In compact mode a main-module function has no entry in `function_c_names`, and a
 	// `__vf_` name keeps its spelling: the one the rename would try first.
-	output, _ := fastc_self_build_regression_program('untabled_function', 'module main
-import mathgeom
-fn __vf_function_mathgeom__Pair_sum() int { return 9 }
-fn main() {
-	println(mathgeom.Pair_sum(0, 7))
-	println(mathgeom.Pair{ a: 1, b: 0 }.via_value())
-	println(__vf_function_mathgeom__Pair_sum())
-}
-', {
-		'mathgeom/mathgeom.v': fastc_name_collision_module
-	})
-	assert output.trim_space().split_into_lines() == ['7', '10', '9']
+	fastc_assert_self_build_case('untabled_function', ['7', '10', '9'])
 }
 
 fn test_fastc_renamed_free_function_avoids_export_and_global_names() {
@@ -279,17 +391,14 @@ fn test_fastc_main_function_keeps_its_name_when_only_its_key_resembles_a_method(
 	}
 	// The undotted key `Point_total` is the function `main__Point_total`, which no
 	// method spells; the method's own name only looks like the key doubled.
-	output, sources := fastc_self_build_regression_program('undotted_key', 'module main
-struct Point {
-	x int
-}
-fn Point_total(x int) int { return x + 1 }
-fn (p Point) total_Point_total() int { return Point_total(p.x) + 10 }
-fn main() {
-	println(Point{ x: 5 }.total_Point_total())
-}
-', map[string]string{})
-	assert output.trim_space().split_into_lines() == ['16']
+	fastc_assert_self_build_case('undotted_key', ['16'])
+	// The shared program deliberately contains other renamed symbols.
+	// Inspect the unmodified fixture on its own for this name check.
+	root := os.join_path(os.vtmp_dir(), 'fastc_self_build_undotted_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), fastc_self_build_undotted_source) or { panic(err) }
+	sources := fastc_self_build_c_sources(root)
 	for mode, source in sources {
 		assert source.contains(' main__Point_total(${fastc_output_c_type('int')} '), 'mode ${mode}'
 		assert !source.contains('__vf_function_'), 'mode ${mode}'
@@ -303,36 +412,5 @@ fn test_fastc_reference_call_result_dereferences_into_value_parameter() {
 	// A call returning `&Shape` passed where `Shape` is expected is
 	// dereferenced, also for a sum type, when the callee returns multiple values
 	// and when the reference call has an indexed argument (`parse_type(ids[1])`).
-	output, _ := fastc_self_build_regression_program('reference_result', 'module main
-struct Box {
-	depth int
-	name  string
-}
-struct Leaf {
-	depth int
-}
-type Shape = Box | Leaf
-struct Holder {
-	shape Shape
-}
-fn (h &Holder) lookup(id u32) &Shape { return &h.shape }
-fn split(s Shape) (int, Shape) {
-	return match s {
-		Box { s.depth }
-		Leaf { s.depth }
-	}, s
-}
-fn depth_of(s Shape) int { d, _ := split(s) return d }
-fn main() {
-	h := &Holder{ shape: Shape(Box{ depth: 3, name: "x" }) }
-	println(depth_of(h.lookup(1)))
-	depth, shape := split(h.lookup(u32(2)))
-	println(depth)
-	println(shape is Box)
-	ids := [u32(5), 6]
-	_, other := split(h.lookup(ids[1]))
-	println(depth_of(other))
-}
-', map[string]string{})
-	assert output.trim_space().split_into_lines() == ['3', '3', 'true', '3']
+	fastc_assert_self_build_case('reference_result', ['3', '3', 'true', '3'])
 }

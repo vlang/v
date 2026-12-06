@@ -58,6 +58,31 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	return none
 }
 
+// enum_pointer_c_type returns the C type of a pointer to an enum with a non `int`
+// backing type (`&E` for `enum E as u16`). The checker spells every enum as `int`,
+// so such a pointer would otherwise be an `int*`, and a store through it would
+// overwrite the bytes after a narrower field.
+fn (g &FlatGen) enum_pointer_c_type(t &types.Type) ?string {
+	clean := unalias_type(t)
+	if clean !is types.Pointer {
+		return none
+	}
+	mut base := unalias_type(clean)
+	mut stars := ''
+	for base is types.Pointer {
+		stars += '*'
+		base = unalias_type(base.base_type)
+	}
+	if base is types.Enum {
+		if info := g.enum_backing_info(base.source_type_id()) {
+			if info.storage_c_type !in [flat.source_type_int, flat.source_type_i32] {
+				return info.c_name + stars
+			}
+		}
+	}
+	return none
+}
+
 // wide_enum_signature_c_type returns the C type that function parameters and return
 // values need for an enum with a backing type (`enum E as u64`). Those pass other
 // enums as `int`. A narrower value round-trips through `int`, but a 64 bit value
@@ -86,6 +111,67 @@ fn (g &FlatGen) wide_enum_signature_c_type(t &types.Type) ?string {
 	return none
 }
 
+// PlainEnumMember is the C name and value expression of a plain enum member.
+struct PlainEnumMember {
+	cfield     string
+	value_expr string
+}
+
+// msvc_wide_plain_enum_members returns the members of a plain (not backed, not flag)
+// enum when one of them can hold a value outside C `int`, and none otherwise.
+// MSVC gives every enumerator the type `int` and truncates wider values, while GCC,
+// Clang and TinyCC widen the enumeration. V's `int` has 64 bits, so `a = 2 ** 40`
+// must stay a 64 bit constant. A value V cannot fold (`int(C.one) + 2 ** 40`) can be
+// wide as well.
+fn (mut g FlatGen) msvc_wide_plain_enum_members(node_ref &flat.Node, cur_module string, enum_name u32, cn string, field_names map[string]bool, field_exprs map[string]flat.NodeId) ?[]PlainEnumMember {
+	mut members := []PlainEnumMember{cap: int(node_ref.children_count)}
+	mut has_wide := false
+	mut field_values := map[string]i64{}
+	mut next_value := i64(0)
+	mut next_value_known := true
+	mut next_value_expr := '0'
+	for i in 0 .. node_ref.children_count {
+		f := g.a.child_node(node_ref, i)
+		mut value := next_value
+		mut value_known := next_value_known
+		mut value_expr := if next_value_known { value.str() } else { next_value_expr }
+		if f.children_count > 0 {
+			expr_id := g.a.child(f, 0)
+			mut resolving := map[string]bool{}
+			if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_name, mut field_values, field_exprs, mut resolving) {
+				value = enum_val
+				value_known = true
+				value_expr = enum_val.str()
+			} else {
+				value_known = false
+				value_expr = g.enum_field_expr_to_string_with_enum(expr_id, cur_module, enum_name, cn, field_names) or {
+					g.expr_to_string(expr_id)
+				}
+			}
+		}
+		if value_known {
+			field_values[f.value] = value
+			if value < i64(min_i32) || value > i64(max_i32) {
+				has_wide = true
+			}
+			next_value = value + 1
+			next_value_expr = next_value.str()
+		} else {
+			has_wide = true
+			next_value_expr = '(${value_expr}) + 1'
+		}
+		next_value_known = value_known
+		members << PlainEnumMember{
+			cfield:     g.cname(f.value)
+			value_expr: value_expr
+		}
+	}
+	if !has_wide {
+		return none
+	}
+	return members
+}
+
 fn (g &FlatGen) enum_value_c_type(enum_type types.Enum) string {
 	if info := g.enum_backing_info(enum_type.source_type_id()) {
 		return info.c_name
@@ -104,6 +190,9 @@ fn (g &FlatGen) enum_storage_c_type(enum_type types.Enum) string {
 fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	clean_type := unalias_type(t)
 	if clean_type is types.Pointer {
+		if fn_type_from(clean_type.base_type) != none {
+			return g.value_c_type(t)
+		}
 		if clean_type.base_type is types.OptionType || clean_type.base_type is types.ResultType {
 			return g.optional_type_name(clean_type.base_type) + '*'
 		}
@@ -186,17 +275,20 @@ fn (mut g FlatGen) value_c_type(t &types.Type) string {
 		return g.optional_type_name(clean_type)
 	}
 	if clean_type is types.Pointer {
+		if enum_ct := g.enum_pointer_c_type(clean_type) {
+			return enum_ct
+		}
 		if _ := array_fixed_type(types.unwrap_all_pointers(clean_type.base_type)) {
 			return g.value_c_type(clean_type.base_type) + '*'
 		}
 		if clean_type.base_type is types.OptionType || clean_type.base_type is types.ResultType {
 			return g.optional_type_name(clean_type.base_type) + '*'
 		}
-		if fn_type := fn_type_from(clean_type.base_type) {
+		if fn_type_from(clean_type.base_type) != none {
 			// `fn_ptr:void|void*` is ambiguous: it can mean `&fn ()` or
 			// `fn (voidptr)`. Resolve the function itself first, then add the
 			// pointer declarator explicitly.
-			return g.resolve_fn_ptr_type(g.fn_ptr_type_key(fn_type)) + '*'
+			return g.value_c_type(clean_type.base_type) + '*'
 		}
 	}
 	if clean_type is types.MultiReturn {
@@ -1148,7 +1240,7 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 			continue
 		}
 		if idx < g.tc.resolved_call_set.len && g.tc.resolved_call_set[idx] {
-			name := g.tc.resolved_call_names[idx].value
+			name := flat.source_type_name(g.tc.resolved_calls[idx])
 			if name in g.tc.fn_ret_types {
 				// collect_declaration_signature_types() already processed this exact
 				// return entry; only calls without checker return metadata need their
@@ -1260,10 +1352,9 @@ fn (mut g FlatGen) finish_declaration_signature_types() {
 
 fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 	mut seen := &PreseedTypeSeen{}
+	// Most signatures name no option, result or tuple. Rule those out before the
+	// cache demand check, which builds the C names of every checked function.
 	for name, ret in g.tc.fn_ret_types {
-		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
-			continue
-		}
 		// Generic template signatures keep unspecialized placeholder types
 		// (`!&Tls[T]`); their typedefs would reference C types that are never
 		// emitted. Specializations register concrete signatures under their
@@ -1274,16 +1365,20 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 		if name in g.tc.fn_generic_params {
 			continue
 		}
+		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
+			continue
+		}
 		if !seen.insert(ret) {
 			continue
 		}
 		g.collect_declaration_signature_type(ret)
 	}
 	for name, params in g.tc.fn_param_types {
-		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
+		if name in g.tc.fn_generic_params {
 			continue
 		}
-		if name in g.tc.fn_generic_params {
+		if g.cache_decl_demand && (!types_reach_decl_signature_typedef(params)
+			|| !g.cache_function_declaration_needed(name)) {
 			continue
 		}
 		for param in params {
@@ -1418,6 +1513,17 @@ fn type_reaches_decl_signature_typedef(t &types.Type) bool {
 			false
 		}
 	}
+}
+
+// types_reach_decl_signature_typedef reports whether any of `list` can register a
+// declaration typedef.
+fn types_reach_decl_signature_typedef(list []types.Type) bool {
+	for t in list {
+		if type_reaches_decl_signature_typedef(t) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut g FlatGen) collect_selected_declaration_signature_types() {
@@ -2129,7 +2235,6 @@ fn (mut g FlatGen) enum_decls() {
 					g.writeln('')
 					continue
 				}
-				g.writeln('typedef enum {')
 				mut field_values := map[string]i64{}
 				mut field_exprs := map[string]flat.NodeId{}
 				mut field_names := map[string]bool{}
@@ -2140,6 +2245,18 @@ fn (mut g FlatGen) enum_decls() {
 						field_exprs[f.value] = g.a.child(f, 0)
 					}
 				}
+				if !is_flag && g.ccompiler == 'msvc' {
+					if members := g.msvc_wide_plain_enum_members(node_ref, cur_module, enum_name, cn, field_names, field_exprs) {
+						// MSVC keeps these values only outside a C enumeration.
+						g.writeln('typedef i64 ${type_cn};')
+						for member in members {
+							g.writeln('#define ${cn}__${member.cfield} ((${type_cn})(${member.value_expr}))')
+						}
+						g.writeln('')
+						continue
+					}
+				}
+				g.writeln('typedef enum {')
 				if is_flag {
 					mut val := 0
 					for i in 0 .. node.children_count {

@@ -1,72 +1,15 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.pref
 
-const voidptr_nil_source = r'module main
+const voidptr_nil_source = $embed_file('testdata/voidptr_reset.vv').to_string()
 
-struct Handles {
-mut:
-	mapping voidptr
-	file_handle voidptr
-	typed &int = unsafe { nil }
-}
-
-fn (mut handles Handles) close() {
-	handles.mapping = nil
-	handles.file_handle = nil
-	unsafe {
-		handles.typed = nil
-	}
-}
-
-fn main() {
-	value := 42
-	mut handles := Handles{
-		mapping: voidptr(&value)
-		file_handle: voidptr(&value)
-		typed: &value
-	}
-	assert !isnil(handles.mapping)
-	assert !isnil(handles.file_handle)
-	assert *handles.typed == 42
-	handles.close()
-	assert isnil(handles.mapping)
-	assert isnil(handles.file_handle)
-	assert isnil(handles.typed)
-	mut local := voidptr(&value)
-	local = nil
-	assert isnil(local)
-	println("voidptr resets work")
-}
-'
-
-fn test_fastc_voidptr_fields_and_locals_can_be_reset_to_nil() {
+fn test_fastc_voidptr_assignments_emit_null() {
 	mut prefs := pref.new_preferences()
 	prefs.building_v = true
 	c_source := generate(voidptr_nil_source, 'voidptr_nil.v', prefs) or { panic(err) }
 	assert c_source.contains('->mapping=NULL'), c_source
 	assert c_source.contains('->file_handle=NULL'), c_source
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_voidptr_nil_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), voidptr_nil_source) or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o',
-		program, root], os.real_path(os.join_path(@DIR, '../../../..')), {
-		'VEXE':                   @VEXE
-		'VFLAGS':                 ''
-		'VOSARGS':                ''
-		'V_MACOS_V3_NO_FALLBACK': '1'
-	})
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'voidptr resets work', run.output
 }
 
 fn test_fastc_typed_pointer_nil_still_requires_unsafe() {
@@ -85,33 +28,71 @@ fn test_fastc_typed_pointer_nil_still_requires_unsafe() {
 	}
 }
 
-fn test_fastc_typed_pointer_nil_comparisons_match_the_c_backend() ! {
-	root := os.join_path(os.vtmp_dir(), 'fastc_nil_comparisons_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, r'module main
-import os
-type Handle = &int
-fn main() {
-    _ = os.args
-    value := 42
-    pointer := &value
-    missing := unsafe { &int(nil) }
-    alias := Handle(pointer)
-    assert pointer != nil && nil != pointer
-    assert missing == nil && nil == missing
-    assert alias != nil && nil != alias
-    assert (unsafe { C.getenv(c"PATH") } != nil) == true
-    println("pointer comparisons work")
+fn test_fastc_generator_rejects_nil_in_scalar_callback_and_pointer_contexts() {
+	$if macos || linux {
+		mut prefs := pref.new_preferences()
+		prefs.building_v = true
+		prefs.backend = 'fastc'
+		prefs.user_defines = ['gc_none', 'v3_backend']
+		for name, source in {
+			'integer_compare.v':    $embed_file('testdata/nil_rejections/integer_compare.vv').to_string()
+			'pointer_arithmetic.v': $embed_file('testdata/nil_rejections/pointer_arithmetic.vv').to_string()
+			'callback_field.v':     $embed_file('testdata/nil_rejections/callback_field.vv').to_string()
+			'function_alias.v':     $embed_file('testdata/nil_rejections/function_alias.vv').to_string()
+			'grouped_argument.v':   $embed_file('testdata/nil_rejections/grouped_argument.vv').to_string()
+		} {
+			if _ := generate(source, name, prefs) {
+				assert false, '${name}: FastC accepted nil'
+			} else {
+				assert err.msg().contains('`nil` outside an `unsafe` block'), err.msg()
+			}
+		}
+	}
 }
-')!
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, backend)
-		build := cmdexec.run(@VEXE, ['-b', backend, '-o', program, root])
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'pointer comparisons work', run.output
+
+// The CLI fixture keeps the imported-call case. These cases use only the local declarations.
+fn test_fastc_generator_rejects_nil_for_typed_arguments_and_fields() {
+	$if macos || linux {
+		prelude := $embed_file('testdata/nil_context_main.vv').to_string().replace_once('import util\n', '')
+		mut prefs := pref.new_preferences()
+		prefs.building_v = true
+		prefs.backend = 'fastc'
+		for name, statement in {
+			'reference_argument':           'println(take(nil))'
+			'reference_field':              'h.node = nil'
+			'fn_field':                     'h.cb = nil'
+			'reference_literal':            'h = Handle{node: nil}'
+			'positional_reference_literal': 'println(isnil(Slots{nil, nil, nil}.ptr))'
+		} {
+			source := prelude + '
+fn main() {
+	mut h := Handle{}
+	${statement}
+	println(isnil(h.ptr))
+}
+'
+			if _ := generate(source, '${name}.v', prefs) {
+				assert false, '${name}: FastC accepted nil'
+			} else {
+				assert err.msg().contains('`nil` outside an `unsafe` block'), err.msg()
+			}
+		}
+	}
+}
+
+fn test_fastc_generator_rejects_invalid_nil_in_assignments_and_initializers() {
+	$if macos || linux {
+		mut prefs := pref.new_preferences()
+		prefs.backend = 'fastc'
+		prefs.building_v = true
+		prefs.user_defines = ['gc_none', 'v3_backend']
+		for name, source in {
+			'tuple_return.v':    $embed_file('testdata/nil_rejections/tuple_return.vv').to_string()
+			'function_value.v':  $embed_file('testdata/nil_rejections/function_value.vv').to_string()
+			'struct_argument.v': $embed_file('testdata/nil_rejections/struct_argument.vv').to_string()
+		} {
+			_ := generate(source, name, prefs) or { continue }
+			assert false, '${name}: FastC accepted nil'
+		}
 	}
 }

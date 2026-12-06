@@ -1,5 +1,3 @@
-module driver
-
 import os
 
 fn message_limit_fixture(name string) string {

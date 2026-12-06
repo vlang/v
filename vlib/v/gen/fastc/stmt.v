@@ -1246,6 +1246,30 @@ fn (mut g Parser) read_match_type_key() ?string {
 	return none
 }
 
+// value_lead_token returns the first token of the value at the current token after any opening
+// parentheses: `.dot` for `((.member))`, `.key_if` for `(if c { .a } else { .b })`. It reads ahead
+// on a copy of the scanner and leaves the parser where it was.
+fn (g &Parser) value_lead_token() token.Token {
+	if g.tok != .lpar {
+		return g.tok
+	}
+	mut lookahead := g.s
+	for {
+		next := lookahead.scan()
+		if next != .lpar {
+			return next
+		}
+	}
+	return g.tok
+}
+
+// fastc_value_lead_needs_expected_type reports whether a value led by lead (see value_lead_token)
+// reads enum shorthands that only an expected type names: the shorthand itself, or an if or match
+// whose branches may be shorthands.
+fn fastc_value_lead_needs_expected_type(lead token.Token) bool {
+	return lead in [.dot, .key_if, .key_match]
+}
+
 fn (mut g Parser) parse_return() !bool {
 	previous_allows_nil := g.allows_nil_local_assignment
 	g.allows_nil_local_assignment = !g.return_type_is_function && g.nil_type_is_allowed(g.return_type)
@@ -1348,7 +1372,10 @@ fn (mut g Parser) parse_return() !bool {
 	}
 	previous_expected_type_source_id_2 := g.expected_expression_type
 
-	if g.selfhost {
+	// Outside the compiler's own sources the return type is set only for a value that may hold
+	// enum shorthands (`return .member`, `return if c { .a } else { .b }`, a match, each also in
+	// parentheses); other returned values keep reading without one.
+	if g.selfhost || fastc_value_lead_needs_expected_type(g.value_lead_token()) {
 		g.expected_expression_type = (if g.return_type in [fastc_type_option, fastc_type_result] && g.option_return_type !in [
 			u32(0),
 			fastc_type_multi_return,
@@ -1878,8 +1905,13 @@ fn (mut g Parser) parse_simple_statement() ! {
 			}
 			previous_expected_type_source_id_2 := g.expected_expression_type
 
-			if g.selfhost && expected_type != 0 {
-				g.expected_expression_type = if expected_type == fastc_type_option && g.tok == .dot && statement_local.option_value_type != 0 {
+			// Outside the compiler's own sources the target's type is set only for a value that may
+			// hold enum shorthands (`x = .member`, `x = if c { .a } else { .b }`, a match, each also
+			// in parentheses); other assigned values keep reading without one.
+			// For an option local such a value names members of the option's value type.
+			value_may_hold_enum_shorthand := fastc_value_lead_needs_expected_type(g.value_lead_token())
+			if (g.selfhost || value_may_hold_enum_shorthand) && expected_type != 0 {
+				g.expected_expression_type = if expected_type == fastc_type_option && value_may_hold_enum_shorthand && statement_local.option_value_type != 0 {
 					statement_local.option_value_type
 				} else {
 					expected_type
@@ -2166,6 +2198,17 @@ fn (mut g Parser) parse_assert_statement() ! {
 	if condition == '' {
 		return g.unsupported('empty assert condition')
 	}
+	narrowing := if g.selfhost {
+		tokens := fastc_strip_paren_tokens(g.last_expression)
+		if tokens.len >= 3 && tokens[0].tok == .name && tokens[1].tok == .key_is
+			&& tokens[0].lit in g.locals {
+			g.conjunction_narrowing(tokens)
+		} else {
+			none
+		}
+	} else {
+		none
+	}
 	mut message := if g.selfhost { '_S("assertion failed")' } else { '"assertion failed"' }
 	if g.tok == .comma {
 		g.next()
@@ -2176,6 +2219,11 @@ fn (mut g Parser) parse_assert_statement() ! {
 		}
 	}
 	g.consume_statement_end()
+	defer {
+		if cast := narrowing {
+			g.bind_fallthrough_type_test(cast.path, cast.smartcast.value_type)
+		}
+	}
 	if g.selfhost && g.prefs.is_test {
 		// A failed assert in a test build fails the running test and moves on to the next,
 		// running the deferred blocks a return from here would run.
@@ -2413,10 +2461,6 @@ fn (mut g Parser) parse_parallel_assignment(initial_names []string, initial_mut 
 // target, blanking `_` positions. `member_targets` holds the rendered lvalues by
 // target index; the remaining `names` entries are plain names (or `_`).
 fn (mut g Parser) finish_parallel_member_assignment(names []string, member_targets map[int]FastcRenderedExpression) ! {
-	if g.tok != .assign {
-		return g.unsupported('parallel assignment operator `${g.token_source()}`')
-	}
-	g.next()
 	mut targets := []FastcRenderedExpression{cap: names.len}
 	for i, name in names {
 		if member_target := member_targets[i] {
@@ -2426,55 +2470,7 @@ fn (mut g Parser) finish_parallel_member_assignment(names []string, member_targe
 			targets << rendered[0]
 		}
 	}
-	g.last_multi_return_types = flat.TypeTextList{ ids: ([]u32{}).clone() }
-	mut values := []string{}
-	mut value_types := []u32{}
-	previous_expected_type := g.expected_expression_type
-	for {
-		g.expected_expression_type = if values.len < targets.len {
-			targets[values.len].typ
-		} else {
-			u32(0)
-		}
-		value := g.read_expression([token.Token.comma, token.Token.semicolon, token.Token.rcbr])!
-		if value == '' {
-			return g.unsupported('empty parallel assignment')
-		}
-		values << value
-		value_types << g.last_expression_type
-		if g.tok != .comma {
-			break
-		}
-		g.next()
-	}
-	g.expected_expression_type = previous_expected_type
-	g.consume_statement_end()
-	if values.len > 1 {
-		if values.len != targets.len {
-			return g.unsupported('parallel assignment with ${targets.len} targets and ${values.len} values')
-		}
-		mut temporaries := []string{cap: values.len}
-		for i, value in values {
-			temporary := g.temporary_name('parallel')
-			declaration_type := g.declaration_c_type(value_types[i], value)
-			g.write_line('${declaration_type} ${temporary} = (${value});')
-			temporaries << temporary
-		}
-		for i, target in targets {
-			if target.source != '' {
-				g.write_line('${target.source} = ${temporaries[i]};')
-			}
-		}
-		return
-	}
-	temporary := g.temporary_name('multi_return')
-	g.write_line('MultiReturn ${temporary} = (${values[0]});')
-	for i, target in targets {
-		if target.source == '' {
-			continue
-		}
-		g.write_line('memcpy(&${target.source}, V_FASTC_MULTI_SOURCE(${temporary}.values[${i}], sizeof(${target.source})), sizeof(${target.source}));')
-	}
+	return g.emit_parallel_expression_assignment(targets)
 }
 
 // parallel_rhs_is_option_tuple_or reports whether the RHS of a parallel `:=` (the
@@ -2729,6 +2725,10 @@ fn (mut g Parser) parse_parallel_expression_assignment(first_source string, firs
 			written_targets << g.last_expression.clone()
 		}
 	}
+	return g.emit_parallel_expression_assignment(targets)
+}
+
+fn (mut g Parser) emit_parallel_expression_assignment(targets []FastcRenderedExpression) ! {
 	if g.tok != .assign {
 		return g.unsupported('parallel assignment operator `${g.token_source()}`')
 	}
@@ -2738,17 +2738,28 @@ fn (mut g Parser) parse_parallel_expression_assignment(first_source string, firs
 	mut value_types := []u32{}
 	previous_expected_type := g.expected_expression_type
 	for {
-		g.expected_expression_type = if values.len < targets.len {
-			targets[values.len].typ
+		target_type := if values.len < targets.len { targets[values.len].typ } else { u32(0) }
+		option_payload := fastc_typed_option_payload(target_type) or { u32(0) }
+		g.expected_expression_type = if option_payload != 0 {
+			fastc_type_option
 		} else {
-			u32(0)
+			target_type
 		}
-		value := g.read_expression([token.Token.comma, token.Token.semicolon, token.Token.rcbr])!
+		mut value := g.read_expression([token.Token.comma, token.Token.semicolon, token.Token.rcbr])!
 		if value == '' {
 			return g.unsupported('empty parallel assignment')
 		}
+		mut value_type := g.last_expression_type
+		if option_payload != 0 && value_type !in [fastc_type_option, fastc_type_result,
+			fastc_type_multi_return]
+			&& fastc_typed_option_payload(value_type) == none {
+			value = g.render_call_argument_expression(g.last_expression, target_type) or {
+				return g.unsupported('parallel assignment to an optional value')
+			}
+			value_type = fastc_type_option
+		}
 		values << value
-		value_types << g.last_expression_type
+		value_types << value_type
 		if g.tok != .comma {
 			break
 		}
@@ -2797,9 +2808,16 @@ fn (g &Parser) validate_parallel_expression_assignment_target(source string, tok
 		lit: '='
 	}
 	g.validate_expression_mutation_lvalue(mutation_tokens)!
+	mut target_type := typ_source_id
+	if typ_source_id == fastc_type_option {
+		payload := g.option_value_type_for_expression(tokens)
+		if payload != 0 {
+			target_type = flat.source_type_id(fastc_typed_option_type(payload))
+		}
+	}
 	return FastcRenderedExpression{
 		source: source
-		typ:    typ_source_id
+		typ:    target_type
 	}
 }
 

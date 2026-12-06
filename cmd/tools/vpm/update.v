@@ -57,6 +57,8 @@ fn vpm_update(query []string) {
 }
 
 // detached_project_pin finds an exact project ref for the installed checkout.
+// Inside a workspace every member manifest is checked, with `file://` relatives
+// resolved against the manifest that declares them.
 fn detached_project_pin(name string, path string) string {
 	dir := project_lockfile_dir()
 	if dir == '' {
@@ -64,25 +66,38 @@ fn detached_project_pin(name string, path string) string {
 	}
 	origin := normalized_clone_source(checkout_origin_url(path))
 	if manifest := vmod.from_file(os.join_path(dir, 'v.mod')) {
-		mut dependencies := manifest.dependencies.clone()
-		dependencies << manifest.unknown['dev_dependencies']
-		for dependency in dependencies {
-			pin := requirement_version(dependency)
-			if pin == '' || is_version_range(pin) {
-				continue
-			}
-			key := lockfile_module_key(dependency)
-			mut source := key
-			if is_local_repository(key) {
-				local_path := os.expand_tilde_to_home(key.trim_string_left('file://'))
-				source = if os.is_abs_path(local_path) {
-					local_path
-				} else {
-					os.join_path(dir, local_path)
+		mut bases := [dir]
+		mut dep_groups := [project_dependencies(manifest)]
+		if manifest.workspaces.len > 0 {
+			for member_dir in vmod.workspace_member_dirs(dir, manifest) {
+				member_manifest := vmod.from_file(os.join_path(member_dir, 'v.mod')) or {
+					vpm_error('failed to read workspace member `${member_dir}`: ${err.msg()}')
+					exit(1)
 				}
+				bases << member_dir
+				dep_groups << project_dependencies(member_manifest)
 			}
-			if key == name || (origin != '' && normalized_clone_source(source) == origin) {
-				return pin
+		}
+		for gi, dependencies in dep_groups {
+			base := bases[gi]
+			for dependency in dependencies {
+				pin := requirement_version(dependency)
+				if pin == '' || is_version_range(pin) {
+					continue
+				}
+				key := lockfile_module_key(dependency)
+				mut source := key
+				if is_local_repository(key) {
+					local_path := os.expand_tilde_to_home(key.trim_string_left('file://'))
+					source = if os.is_abs_path(local_path) {
+						local_path
+					} else {
+						os.join_path(base, local_path)
+					}
+				}
+				if key == name || (origin != '' && normalized_clone_source(source) == origin) {
+					return pin
+				}
 			}
 		}
 	}
@@ -146,6 +161,10 @@ fn update_module(mut pp pool.PoolProcessor, idx int, _wid int) &UpdateResult {
 		// Exact project refs stay pinned, as do their lockfile entries.
 		request := detached_project_pin(name, install_path)
 		if request != '' {
+			prepare_binary_artifacts(install_path, binary_host_target()) or {
+				vpm_error(err.msg())
+				return &UpdateResult{}
+			}
 			println('Skipping module `${name}` pinned at `${request}`.')
 			return &UpdateResult{
 				success: true
@@ -153,11 +172,25 @@ fn update_module(mut pp pool.PoolProcessor, idx int, _wid int) &UpdateResult {
 		}
 		// A tagged or locked checkout has no branch to pull. FETCH_HEAD records
 		// the fetched default branch even when origin/HEAD is absent.
-		commands = [['fetch', '--depth', '1', 'origin', 'HEAD'], ['checkout', '--quiet', 'FETCH_HEAD']]
+		// Retain the existing shallow boundary so a restored published branch
+		// remains reachable from the fetched remote after a failed update.
+		commands = [['fetch', 'origin', 'HEAD'], ['checkout', '--quiet', 'FETCH_HEAD']]
 	}
 	// `head_revision` is git-only and returns '' elsewhere, so this compares
 	// revisions only where revisions mean something.
 	old_revision := head_revision(install_path)
+	mut update_committed := false
+	defer {
+		// A failed asset download must not leave new bindings paired with the
+		// previous revision's library. The Git work guard ran before updating.
+		if vcs == .git && !update_committed && old_revision != ''
+			&& head_revision(install_path) != old_revision {
+			os.exec_opt(['git', '-C', install_path, 'reset', '--hard', '--recurse-submodules',
+				old_revision]) or {
+				vpm_error('failed to restore `${name}` after its unsuccessful update: ${err.msg()}')
+			}
+		}
+	}
 	for update in commands {
 		vpm_log(@FILE_LINE, @FN, 'update command: ${update}')
 		os.exec_opt([vcs.str(), args.path, install_path, ...update]) or {
@@ -175,6 +208,11 @@ fn update_module(mut pp pool.PoolProcessor, idx int, _wid int) &UpdateResult {
 			return &UpdateResult{}
 		}
 	}
+	prepare_binary_artifacts(install_path, binary_host_target()) or {
+		vpm_error('failed to update binaries for `${name}`: ${err.msg()}')
+		return &UpdateResult{}
+	}
+	update_committed = true
 	if old_revision != '' {
 		if head_revision(install_path) == old_revision {
 			println('Skipped module `${ident}`. Already up to date.')

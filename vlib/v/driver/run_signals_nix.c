@@ -454,8 +454,35 @@ int v3_run_signals_begin(void) {
         v3_run_terminal_fd = -1;
     }
     v3_run_sigprocmask(V3_RUN_SETMASK, &previous_mask, 0);
+#ifdef __OpenBSD__
+    /* A foreground child can start only after the terminal has been handed off. */
+    if (!result && v3_run_handoff_terminal
+        && v3_run_tcgetpgrp(v3_run_terminal_fd) == v3_run_owner_group) {
+        result = 1;
+    }
+#endif
     errno = saved_errno;
     return result;
+}
+
+/* How often the owner tries again to put the child in a group of its own. */
+#ifndef V3_RUN_GROUP_RETRIES
+#ifdef __APPLE__
+#define V3_RUN_GROUP_RETRIES 1000
+#else
+#define V3_RUN_GROUP_RETRIES 1
+#endif
+#endif
+#ifdef __APPLE__
+int v3_run_usleep(unsigned int) __asm__("_usleep");
+#endif
+
+static void v3_run_pause_group_retry(int attempt) {
+#ifdef __APPLE__
+    if (attempt > 0) v3_run_usleep(1000);
+#else
+    (void)attempt;
+#endif
 }
 
 int v3_run_signals_set_pid(int child_pid) {
@@ -467,14 +494,18 @@ int v3_run_signals_set_pid(int child_pid) {
     if (child_pid <= 0) {
         result = -1;
     } else {
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0;; attempt++) {
             if (!v3_run_setpgid(child_pid, child_pid)) break;
             int set_error = errno;
             int group = v3_run_getpgid(child_pid);
             if (group == child_pid || set_error == ESRCH || (group < 0 && errno == ESRCH)) break;
-            /* Darwin can report EPERM while the child creates this same group.
-             * Retry once, still verifying the group before publishing it. */
-            if (set_error == EPERM && attempt == 0) continue;
+            /* Darwin can report EPERM while the child creates this same group, until
+             * a child that was preempted in the middle of that runs again.
+             * Retry, still verifying the group before publishing it. */
+            if (set_error == EPERM && attempt < V3_RUN_GROUP_RETRIES) {
+                v3_run_pause_group_retry(attempt);
+                continue;
+            }
             result = -1;
             break;
         }
@@ -529,6 +560,11 @@ static int v3_run_suspend_owner(int stop_signal, int forwarded_stop) {
     }
     int result = v3_run_foreground_child();
     if (!result) result = v3_run_signal_child(V3_RUN_CONT);
+    /* The mask above covers only this thread. Another compiler thread can run the
+     * handler meanwhile and forward a stop to the still stopped app, which the
+     * SIGCONT then discards. Forward such a stop again, now that the app runs. */
+    int late_stop = v3_run_forwarded_stop;
+    if (!result && late_stop) v3_run_signal_child(late_stop);
     int saved_errno = errno;
     v3_run_sigprocmask(V3_RUN_SETMASK, &previous_mask, 0);
     errno = saved_errno;

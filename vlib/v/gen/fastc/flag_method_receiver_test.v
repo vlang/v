@@ -1,5 +1,3 @@
-module fastc
-
 import os
 import v.cmdexec
 
@@ -79,8 +77,11 @@ fn main() {
 ') or { panic(err) }
 	for backend in ['c', 'fastc'] {
 		executable := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-building-v', '-nocache', '-gc', 'none', '-o',
-			executable, root])
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', backend, '-building-v', '-nocache',
+			'-gc', 'none', '-o', executable, root], '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
 		assert build.exit_code == 0, '${backend}: ${build.output}'
 		run := cmdexec.run(executable, [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'

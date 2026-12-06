@@ -35,6 +35,51 @@ fn test_file_metadata_signature_sees_an_edit_behind_a_restored_mtime() {
 	assert file_metadata_signature(path) != before
 }
 
+// The metadata of a file that changed moments ago can stay the same through another change, within
+// one step of the clock that the file system uses.
+fn test_settled_file_metadata_is_only_there_for_files_that_changed_a_while_ago() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_settled_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'input.h')
+	assert settled_file_metadata(path) == ''
+	os.write_file(path, 'First')!
+	assert settled_file_metadata(path) == ''
+	// An old modification time does not help: setting it was a change.
+	old := time.utc().unix() - 600
+	os.utime(path, old, old)!
+	assert settled_file_metadata(path) == ''
+	settled := settled_file_metadata(@FILE)
+	assert settled in ['', file_metadata_signature(@FILE)]
+	$if macos || linux || windows {
+		assert settled != ''
+	}
+}
+
+fn test_file_unchanged_since_compares_the_last_change() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_unchanged_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'input.h')
+	now := time.utc().unix()
+	assert !file_unchanged_since(path, now)
+	os.write_file(path, 'First')!
+	assert !file_unchanged_since(path, now)
+	assert !file_unchanged_since(path, now - 600)
+	// An old modification time does not help: setting it was a change.
+	os.utime(path, now - 600, now - 600)!
+	assert !file_unchanged_since(path, now)
+	assert !file_unchanged_since(@FILE, 0)
+	$if macos || linux || windows {
+		assert file_unchanged_since(path, now + 60)
+		assert file_unchanged_since(@FILE, now + 60)
+	}
+}
+
 // A whole-second modification time comes from a file system with coarse
 // timestamps (FAT and exFAT keep 2 second steps, HFS+ 1 second steps). While it
 // is that recent, a same-size edit can keep identical metadata, so the metadata
@@ -62,17 +107,19 @@ fn test_file_metadata_helper_uses_generated_u64_abi() {
 	}
 
 	aliases := ['typedef unsigned long long u64;', 'typedef uint64_t u64;']
-	branches := [false, true]
-	for alias_index, alias in aliases {
-		for branch_index, fallback in branches {
-			source_path := os.join_path(temp_dir, 'abi_${alias_index}_${branch_index}.c')
+	dispatch := os.join_path(temp_dir, 'main.c')
+	os.write_file(dispatch, 'int check_0(void);\nint check_1(void);\nint main(void) {\n    int first = check_0();\n    int second = check_1();\n    return first ? 1 : second ? 2 : 0;\n}\n')!
+	for fallback in [false, true] {
+		mut sources := []string{cap: aliases.len}
+		for alias_index, alias in aliases {
+			source_path := os.join_path(temp_dir, 'abi_${alias_index}.c')
 			source := '#include <stdint.h>
 ${alias}
 // Match the bodyless V binding in a separate translation unit.
-extern int v3_modulecache_file_metadata(const char *, u64 *, u64 *, u64 *, u64 *,
+extern int v3_modulecache_file_metadata(const char *, int, u64 *, u64 *, u64 *, u64 *,
     u64 *, u64 *, u64 *);
 
-int main(void) {
+int check_${alias_index}(void) {
 	u64 device = 0;
 	u64 inode = 0;
 	u64 size = 0;
@@ -80,7 +127,7 @@ int main(void) {
 	u64 mtime_nanoseconds = 0;
 	u64 ctime_seconds = 0;
 	u64 ctime_nanoseconds = 0;
-	int found = v3_modulecache_file_metadata(__FILE__, &device, &inode, &size,
+	int found = v3_modulecache_file_metadata(__FILE__, 0, &device, &inode, &size,
         &mtime_seconds, &mtime_nanoseconds, &ctime_seconds, &ctime_nanoseconds);
 #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
     return !(found == 1 && inode > 0 && size > 0);
@@ -90,16 +137,18 @@ int main(void) {
 }
 '
 			os.write_file(source_path, source) or { panic(err) }
-			executable := os.join_path(temp_dir, 'abi_${alias_index}_${branch_index}')
-			mut args := [cc, '-D_DEFAULT_SOURCE', '-std=c99', '-Werror=incompatible-pointer-types',
-				source_path, helper_path, '-o', executable]
-			if fallback {
-				args << ['-U__APPLE__', '-U__linux__']
-			}
-			result := os.exec(args)
-			assert result.exit_code == 0, result.output
-			run := os.exec([executable])
-			assert run.exit_code == 0, run.output
+			sources << source_path
 		}
+		// The two callers keep their own typedefs while sharing the native implementation.
+		executable := os.join_path(temp_dir, 'abi_${fallback}')
+		mut args := [cc, '-D_DEFAULT_SOURCE', '-std=c99', '-Werror=incompatible-pointer-types',
+			...sources, helper_path, dispatch, '-o', executable]
+		if fallback {
+			args << ['-U__APPLE__', '-U__linux__']
+		}
+		result := os.exec(args)
+		assert result.exit_code == 0, result.output
+		run := os.exec([executable])
+		assert run.exit_code == 0, 'fallback=${fallback}: caller ${run.exit_code} failed\n${run.output}'
 	}
 }

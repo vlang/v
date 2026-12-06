@@ -131,7 +131,7 @@ fn test_native_object_file_signature_preserves_content_and_refreshes() ! {
 		assert c_object_file_signature(path, false, mut stats) == signature
 		assert stats.dependency_file_reads == previous_reads + 1
 	}
-	previous := stats.file_signatures[os.real_path(path)]
+	previous := stats.file_signatures[path]
 	// Same-sized edits must be detected by the post-compilation refresh.
 	os.write_file_array(path, []u8{len: 128 * 1024 + 1, init: u8((index + 1) % 251)})!
 	assert c_object_file_signature(path, false, mut stats) == previous
@@ -139,6 +139,80 @@ fn test_native_object_file_signature_preserves_content_and_refreshes() ! {
 	assert refreshed != previous
 	assert refreshed == modulecache.file_signature(path)
 	assert c_object_file_signature(path, false, mut stats) == refreshed
+}
+
+fn test_native_object_file_signature_rereads_only_what_may_have_changed() ! {
+	// A file of the checkout changed long ago. Systems without file metadata read it every time.
+	path := os.join_path(@VEXEROOT, 'LICENSE')
+	settled := modulecache.settled_file_metadata(path)
+	mut stats := CObjectCacheStats{}
+	signature := c_object_file_signature(path, false, mut stats)
+	assert signature == modulecache.file_signature(path)
+	assert c_object_file_signature(path, true, mut stats) == signature
+	assert stats.dependency_file_reads == if settled != '' { 1 } else { 2 }
+	// Other metadata, or none to rely on: the contents decide.
+	stats.settled_metadata[path] = 'other'
+	reads := stats.dependency_file_reads
+	assert c_object_file_signature(path, true, mut stats) == signature
+	assert stats.dependency_file_reads == reads + 1
+	stats.settled_metadata.delete(path)
+	assert c_object_file_signature(path, true, mut stats) == signature
+	assert stats.dependency_file_reads == reads + 2
+
+	// A file that was just written can change again without a trace in its metadata.
+	root := os.join_path(os.vtmp_dir(), 'native_cache_settled_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	fresh := os.join_path(root, 'fresh.h')
+	os.write_file(fresh, 'int a;')!
+	first := c_object_file_signature(fresh, false, mut stats)
+	assert fresh !in stats.settled_metadata
+	os.write_file(fresh, 'int b;')!
+	assert c_object_file_signature(fresh, true, mut stats) != first
+
+	// A name that becomes another file has other contents, and another real path.
+	$if !windows {
+		link := os.join_path(root, 'link.h')
+		os.symlink(path, link)!
+		assert c_object_file_signature(link, false, mut stats) == signature
+		assert stats.real_paths[link] == os.real_path(path)
+		target := pref.host_target()
+		before := c_object_cache_name('/probe.o', 'cc', [], [link], target, true, mut stats)
+		os.rm(link)!
+		readme := os.join_path(@VEXEROOT, 'README.md')
+		os.symlink(readme, link)!
+		after := c_object_cache_name('/probe.o', 'cc', [], [link], target, true, mut stats)
+		assert before != after
+		assert stats.real_paths[link] == os.real_path(readme)
+		assert c_object_file_signature(link, false, mut stats) == modulecache.file_signature(readme)
+	}
+}
+
+fn test_native_object_build_asks_a_compiler_once_whether_it_is_tinycc() ! {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'native_cache_tinycc_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	log := os.join_path(root, 'log')
+	for name, banner in {
+		'plain':   'some compiler 1.0'
+		'renamed': 'tcc version 0.9.28'
+	} {
+		compiler := os.join_path(root, name)
+		os.write_file(compiler, '#!/bin/sh\necho run >> "${log}"\necho "${banner}"\n')!
+		os.chmod(compiler, 0o755)!
+		os.rm(log) or {}
+		mut stats := CObjectCacheStats{}
+		expected := pref.ccompiler_is_tinycc(compiler)
+		assert c_object_compiler_is_tinycc(compiler, mut stats) == expected
+		runs := os.read_lines(log)!.len
+		for _ in 0 .. 3 {
+			assert c_object_compiler_is_tinycc(compiler, mut stats) == expected
+		}
+		assert os.read_lines(log)!.len == runs
+	}
 }
 
 fn native_cache_directory_worker(path string, gate chan bool) bool {

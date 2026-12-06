@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a compiler optimized with -prod without changing the flags of its tests.
+# Prepare a compiler without changing the flags of its tests.
 set -eu
 
 platform() {
@@ -45,6 +45,52 @@ case "${V_CI_SOURCE_BUILD:-0}" in
   0|1) ;;
   *) echo 'V_CI_SOURCE_BUILD must be 0 or 1' >&2; exit 1 ;;
 esac
+case "${V_CI_BOOTSTRAP_FALLBACK:-0}" in
+  0|1) ;;
+  *) echo 'V_CI_BOOTSTRAP_FALLBACK must be 0 or 1' >&2; exit 1 ;;
+esac
+case "${V_CI_VPROD_PARALLEL_CC:-0}" in
+  0|1) ;;
+  *) echo 'V_CI_VPROD_PARALLEL_CC must be 0 or 1' >&2; exit 1 ;;
+esac
+tcc_only=${V_CI_PREBUILT_TCC_ONLY:-0}
+case "$tcc_only" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_TCC_ONLY must be 0 or 1' >&2; exit 1 ;;
+esac
+compiler_only=${V_CI_PREBUILT_COMPILER_ONLY:-0}
+case "$compiler_only" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_COMPILER_ONLY must be 0 or 1' >&2; exit 1 ;;
+esac
+bootstrap_sources=${V_CI_PREBUILT_BOOTSTRAP_SOURCES:-1}
+case "$bootstrap_sources" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_BOOTSTRAP_SOURCES must be 0 or 1' >&2; exit 1 ;;
+esac
+cache_warmup=${V_CI_PREBUILT_CACHE_WARMUP:-1}
+case "$cache_warmup" in
+  0|1) ;;
+  *) echo 'V_CI_PREBUILT_CACHE_WARMUP must be 0 or 1' >&2; exit 1 ;;
+esac
+report_tcc=${V_CI_REPORT_TCC:-1}
+case "$report_tcc" in
+  0|1) ;;
+  *) echo 'V_CI_REPORT_TCC must be 0 or 1' >&2; exit 1 ;;
+esac
+# Emulated jobs split the source build: `generate` writes the optimized compiler's
+# C project to vprod.project, the job's host compiles it with a cross compiler
+# (`make -C vprod.project`), and `install` installs the result.
+stage=${V_CI_VPROD_STAGE:-}
+case "$stage" in
+  ''|generate|install) ;;
+  *) echo 'V_CI_VPROD_STAGE must be generate or install' >&2; exit 1 ;;
+esac
+if [ -n "$stage" ] && [ "${V_CI_SOURCE_BUILD:-0}" != 1 ]; then
+  echo 'V_CI_VPROD_STAGE needs V_CI_SOURCE_BUILD=1' >&2
+  exit 1
+fi
+vprod_project="$PWD/vprod.project"
 
 sha=$(git rev-parse 'HEAD^{commit}')
 host_platform=$(platform)
@@ -59,6 +105,48 @@ fi
 if [ "$#" -eq 0 ]; then
   set -- -j4
 fi
+
+reuse_prebuilt_tcc() (
+  [ "$host_platform" = linux-x64 ] && [ -n "${V_CI_PREBUILT_TCC:-}" ] || exit 1
+  [ ! -e thirdparty/tcc ] && [ ! -L thirdparty/tcc ] || exit 1
+  archive="$V_CI_PREBUILT_TCC/tcc.tar"
+  [ -f "$archive" ] && [ -f "$archive.sha256" ] || exit 1
+  expected=$(awk 'NR == 1 {print $1}' "$archive.sha256") || exit 1
+  actual=$(sha256sum "$archive") || exit 1
+  if [ "${actual%% *}" != "$expected" ]; then
+    echo 'Shared TCC checksum mismatch' >&2
+    exit 1
+  fi
+  staging=$(mktemp -d thirdparty/.v-ci-tcc.XXXXXX) || exit 1
+  trap 'rm -rf -- "$staging"' EXIT
+  mkdir "$staging/thirdparty" || exit 1
+  tar -xf "$archive" -C "$staging/thirdparty" || exit 1
+  bundle="$staging/thirdparty/tcc"
+  [ -x "$bundle/tcc.exe" ] && [ -s "$bundle/lib/libgc.a" ] || exit 1
+  # TCC looks up its bundled resources relative to the checkout.
+  # Invoke it directly so the Boehm probe cannot fall back to the system compiler.
+  gc_include="$PWD/thirdparty/libgc/include"
+  cat > "$staging/check.c" <<'C' || exit 1
+#include <gc/gc.h>
+int main(void) {
+    GC_INIT();
+    return GC_MALLOC(32) == 0;
+}
+C
+  if ! (
+    unset C_INCLUDE_PATH CPATH
+    cd "$staging" || exit 1
+    thirdparty/tcc/tcc.exe -I"$gc_include" \
+      -DGC_THREADS=1 -DTHREAD_LOCAL_ALLOC=1 -DGC_BUILTIN_ATOMIC=1 \
+      -o check check.c thirdparty/tcc/lib/libgc.a -ldl -lpthread &&
+      ./check
+  ); then
+    echo 'Shared TCC did not pass the host compatibility check' >&2
+    exit 1
+  fi
+  mv "$bundle" thirdparty/tcc || exit 1
+  echo 'Using the shared TCC after checking host compatibility'
+)
 
 if [ -n "$prebuilt" ]; then
   asset="$sha-$host_platform"
@@ -82,12 +170,29 @@ if [ -n "$prebuilt" ]; then
     echo 'Prebuilt compiler checksum mismatch' >&2
     exit 1
   fi
-  # A binary alone is insufficient: the tests also need the platform's TCC,
-  # GC library, bootstrap sources and (on older macOS) legacy support files.
-  make "$@" latest_vc latest_tcc latest_legacy
+  if [ "$compiler_only" = 0 ]; then
+    if [ "$tcc_only" = 1 ] || [ "$bootstrap_sources" = 0 ]; then
+      reuse_prebuilt_tcc || make "$@" latest_tcc
+    else
+      # Tests also need the bootstrap sources and (on older macOS) legacy support.
+      make "$@" latest_vc latest_tcc latest_legacy
+    fi
+  fi
   cp "$prebuilt" ./vprod
   chmod 755 ./vprod
   echo "Using optimized compiler $asset"
+elif [ "$stage" = install ]; then
+  if [ ! -f "$vprod_project/v" ]; then
+    echo "No compiled compiler in $vprod_project; run the generate stage and make -C first" >&2
+    exit 1
+  fi
+  cp "$vprod_project/v" ./vprod
+  chmod 755 ./vprod
+  rm -rf "$vprod_project"
+  echo 'Using optimized compiler compiled from vprod.project'
+elif [ -z "$stage" ] && [ "${V_CI_BOOTSTRAP_FALLBACK:-0}" = 1 ]; then
+  VFLAGS= make "$@" BOOTSTRAP_STAGES=2
+  exit 0
 else
   if [ ! -x ./v ]; then
     make "$@"
@@ -105,8 +210,23 @@ else
   case "$compiler" in *tcc*) echo 'A production compiler needs an optimizing C compiler' >&2; exit 1 ;; esac
   # Export the C project before native optimization to keep peak memory down.
   # Clear inherited test/backend flags and recursive make settings only here.
+  if [ "$stage" = generate ]; then
+    (
+      unset VFLAGS VEXE VPROD MAKEFLAGS MFLAGS
+      sh cmd/tools/build_vprod.sh ./v ./vprod "$compiler" "$vprod_project"
+    )
+    echo "Generated the optimized compiler's C project in $vprod_project"
+    exit 0
+  fi
   (
     unset VFLAGS VEXE VPROD MAKEFLAGS MFLAGS
+    if [ "${V_CI_VPROD_PARALLEL_CC:-0}" = 1 ]; then
+      if ./v self -prod -cc "$compiler" -parallel-cc -o ./vprod; then
+        exit 0
+      fi
+      rm -f ./vprod
+      echo 'Parallel C build failed, retrying with the exported C project' >&2
+    fi
     sh cmd/tools/build_vprod.sh ./v ./vprod "$compiler"
   )
 fi
@@ -116,6 +236,18 @@ fi
   ./vprod -version
 )
 mv -f ./vprod ./v
-./v -new-compiler -gc none run cmd/tools/detect_tcc.v
-./v -new-compiler -gc none run .github/problem-matchers/register_all.vsh
-make "$@" cache-basic-modules
+if [ -n "$prebuilt" ] && { [ "$tcc_only" = 1 ] || [ "$compiler_only" = 1 ]; }; then
+  exit 0
+fi
+if [ "$report_tcc" = 1 ]; then
+  ./v -gc none run cmd/tools/detect_tcc.v
+fi
+if [ -n "${GITHUB_JOB:-}" ]; then
+  find "$(pwd -P)/.github/problem-matchers" -type f -name '*.json' -print |
+    LC_ALL=C sort | while IFS= read -r matcher; do
+      printf '::add-matcher::%s\n' "$matcher"
+    done
+fi
+if [ -z "$prebuilt" ] || [ "$cache_warmup" = 1 ]; then
+  make "$@" cache-basic-modules
+fi

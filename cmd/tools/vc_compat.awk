@@ -10,7 +10,7 @@ BEGIN {
 		else if (line ~ /^[ \t]*#[ \t]*endif/) pp_depth--
 		else if (pp_depth == 0 && line ~ /^#include <poll.h>[ \t]*$/) bare_poll_line = snapshot_line
 		# The published vc snapshot calls select() but has no sys/select.h prototype.
-		if (line ~ /select\(fd \+ 1, &read_set,/) snapshot_uses_select = 1
+		if (!snapshot_uses_select && index(line, "select(fd + 1, &read_set,")) snapshot_uses_select = 1
 		if (line ~ /^[ \t]*#[ \t]*include[ \t]+<sys\/select\.h>[ \t]*$/) snapshot_has_select_header = 1
 		if (line ~ /^bool machosign__fastc_hash_code_pages\([^;]*\) \{$/) portable_macho_hash = 1
 		if (line ~ /^__v_result machosign__fastc_sign_macho_adhoc_buffered\(string path\) \{$/) portable_macho_signer = 1
@@ -20,8 +20,11 @@ BEGIN {
 			cache_publish_calls[snapshot_line] = 1
 		}
 		if (line ~ /^\}$/) cache_publish_start = 0
-		if (line ~ /^[ \t]*[A-Za-z_][A-Za-z0-9_* \t]*[ \t*]fastc_hash_code_pages_native\(/) native_macho_hash = 1
-		if (line ~ /^[ \t]*[A-Za-z_][A-Za-z0-9_* \t]*[ \t*]fastc_sign_macho_adhoc_mapped\(/) native_macho_signer = 1
+		# Most lines cannot contain these native declarations.
+		if (!native_macho_hash && index(line, "fastc_hash_code_pages_native(") &&
+		    line ~ /^[ \t]*[A-Za-z_][A-Za-z0-9_* \t]*[ \t*]fastc_hash_code_pages_native\(/) native_macho_hash = 1
+		if (!native_macho_signer && index(line, "fastc_sign_macho_adhoc_mapped(") &&
+		    line ~ /^[ \t]*[A-Za-z_][A-Za-z0-9_* \t]*[ \t*]fastc_sign_macho_adhoc_mapped\(/) native_macho_signer = 1
 		if (previous_line ~ /^[ \t]*\{$/ && before_previous_line ~ /^[ \t]*#if \(defined\(__APPLE__\) && !defined\(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__\)\)$/) {
 			if (line ~ /^[ \t]*fastc_hash_code_pages_native\(data_ptr, hashes_ptr, n_pages, code_limit\);$/) macho_hash_guard[snapshot_line - 2] = 1
 			if (line ~ /^[ \t]*fastc_sign_macho_adhoc_mapped\(path\);$/) macho_signer_guard[snapshot_line - 2] = 1
@@ -106,9 +109,12 @@ legacy_uint && !native_uint {
 	sub(/^[^"]*"/, "", path)
 	sub(/".*/, "", path)
 	gsub(/\\/, "/", path)
-	if (path ~ /^(\/|[A-Za-z]:\/)/ && match(path, /\/(vlib|thirdparty|cmd)\//)) {
-		root = ENVIRON["V_BOOTSTRAP_VROOT"]
-		gsub(/\\/, "/", root)
+	root = ENVIRON["V_BOOTSTRAP_VROOT"]
+	gsub(/\\/, "/", root)
+	if (path ~ /^(vlib|thirdparty|cmd)\//) {
+		quote = index($0, "\"")
+		$0 = substr($0, 1, quote) root "/" path substr($0, quote + length(path) + 1)
+	} else if (path ~ /^(\/|[A-Za-z]:\/)/ && match(path, /\/(vlib|thirdparty|cmd)\//)) {
 		$0 = substr($0, 1, index($0, "\"")) root "/" substr(path, RSTART + 1) "\""
 	}
 }

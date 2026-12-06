@@ -56,7 +56,7 @@ fn consts() string {
 	return '\${routes} \${count} \${counter.n}'
 }
 
-fn main() {
+fn check_addresses() {
 	routes := [1, 2, 3]
 	p := &routes
 	println(p.len)
@@ -73,9 +73,49 @@ fn main() {
 	println(field_routes())
 	println(consts())
 }
+
+const buf = [u16(1), 2, 3]!
+const record = 1
+struct Record {
+	values [4]u16
+}
+struct Pair {
+	head u8
+	text string
+}
+fn measure(buf [8]u8) {
+	println(sizeof(buf))
+	println(sizeof(buf[0]))
+	println(sizeof(buf[0] + int(1)) == sizeof(int))
+}
+fn constant_sizes() {
+	println(sizeof(buf))
+	println(sizeof(buf[0]))
+}
+// These option and result types are used only by sizeof and still need C typedefs.
+fn wrapper_sizes() {
+	println(sizeof(?u64) > sizeof(u64))
+	println(sizeof(!string) > sizeof(string))
+	println(sizeof(![2]Pair) > sizeof([2]Pair))
+}
+fn check_sizes() {
+	buf := [8]u8{}
+	record := Record{}
+	println(sizeof(buf))
+	println(sizeof(buf[0]))
+	println(sizeof(record.values))
+	measure(buf)
+	constant_sizes()
+	wrapper_sizes()
+}
+
+fn main() {
+	check_addresses()
+	check_sizes()
+}
 "
 
-fn test_the_address_of_a_local_that_shadows_a_const() {
+fn test_locals_shadowing_module_consts_keep_addresses_and_sizes() {
 	root := os.join_path(os.vtmp_dir(), 'const_shadowed_by_local_address_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
@@ -86,11 +126,12 @@ fn test_the_address_of_a_local_that_shadows_a_const() {
 	os.write_file(source, shadowed_const_program)!
 	// An ordinary program: the shadowing locals give warnings, and a test file
 	// lowers its consts in its own way.
-	build := cmdexec.run_with_timeout(@VEXE, ['-new-compiler', '-no-retry-compilation', '-nocache',
-		'-gc', 'none', '-o', program, source], 120_000)
+	build := cmdexec.run_with_timeout(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none',
+		'-o', program, source], 120_000)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run_with_timeout(program, []string{}, 10_000)
 	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n').split_into_lines() == ['3', '7', '2', '1', "['a:3', 'b:3']",
-		"['a:2', 'b:1']", '5 10 123'], run.output
+	address_output := ['3', '7', '2', '1', "['a:3', 'b:3']", "['a:2', 'b:1']", '5 10 123']
+	size_output := ['8', '1', '8', '8', '1', 'true', '6', '2', 'true', 'true', 'true']
+	assert run.output.replace('\r\n', '\n').split_into_lines() == [...address_output, ...size_output], run.output
 }

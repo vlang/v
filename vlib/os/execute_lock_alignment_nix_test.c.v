@@ -12,11 +12,11 @@ fn main() {
 	assert result.output == "mutex_probe"
 }
 ')!
-	c_path := os.join_path(root, 'main.c')
-	generated := os.exec([@VEXE, '-new-compiler', '-no-retry-compilation', '-nocache', '-o', c_path,
-		source])
-	assert generated.exit_code == 0, generated.output
-	c_source := os.read_file(c_path)!
+	program := os.join_path(root, 'program')
+	executed := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, '-b', 'c', '-o', program,
+		'run', source])
+	assert executed.exit_code == 0, executed.output
+	c_source := os.read_file('${program}.c')!
 	declarations := c_source.split_into_lines().filter(it.contains(' os__g_v_os_execute_mutex_storage['))
 	assert declarations.len == 1, declarations.str()
 	// Check the declared storage type, not its incidental linker placement.
@@ -46,7 +46,4 @@ int main(void) {
 	assert compiled.exit_code == 0, compiled.output
 	run := os.exec([executable])
 	assert run.exit_code == 0, run.output
-	executed := os.exec([@VEXE, '-new-compiler', '-no-retry-compilation', '-cc', @CCOMPILER, 'run',
-		source])
-	assert executed.exit_code == 0, executed.output
 }

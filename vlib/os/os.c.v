@@ -6,6 +6,13 @@ import strings
 // keeps the macOS branch of executable(), while a top-level `$if macos` is resolved
 // for the host that generates it.
 fn C._dyld_get_image_name(image u32) &char
+fn C._dyld_image_count() u32
+fn C._dyld_get_image_header(image u32) voidptr
+
+// The `filetype` of a Mach-O header (`struct mach_header`, after magic, cputype and
+// cpusubtype) and its value for the main executable.
+const macho_header_filetype_offset = 12
+const macho_filetype_execute = u32(2)
 
 // BSD sysctl identifiers stay in V so executable lookup does not require C headers.
 const sysctl_ctl_kern = i32(1)
@@ -25,7 +32,7 @@ fn C.getline(voidptr, voidptr, voidptr) i32
 
 fn C.sigaction(i32, voidptr, i32) i32
 
-fn C.wait4(pid i32, status &int, options i32, rusage &C.rusage) i32
+fn C.wait4(pid i32, status &i32, options i32, rusage &C.rusage) i32
 
 struct C.rusage {}
 
@@ -266,7 +273,7 @@ pub fn truncate(path string, len u64) ! {
 		fp := $if windows {
 			C._wopen(path.to_wide(), o_wronly | o_trunc, 0)
 		} $else {
-			C.open(&char(path.str), o_wronly | o_trunc, 0)
+			C.open(&char(path.str), o_wronly | o_trunc | C.O_CLOEXEC, 0)
 		}
 		if fp < 0 {
 			return error_posix()
@@ -372,12 +379,12 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		if is_dir(dst) {
 			w_dst = join_path_single(w_dst, file_name(src))
 		}
-		fp_from := C.open(&char(src.str), C.O_RDONLY, 0)
+		fp_from := C.open(&char(src.str), C.O_RDONLY | C.O_CLOEXEC, 0)
 		if fp_from < 0 { // Check if file opened
 			return error_with_code('cp: failed to open ${src} for reading', int(fp_from))
 		}
 		mode_flags := C.S_IWUSR | C.S_IRUSR
-		mut open_flags := C.O_WRONLY | C.O_CREAT | C.O_TRUNC
+		mut open_flags := C.O_WRONLY | C.O_CREAT | C.O_TRUNC | C.O_CLOEXEC
 		if config.fail_if_exists {
 			open_flags |= C.O_EXCL
 		}
@@ -420,6 +427,8 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 // vfopen returns an opened C file, given its path and open mode.
 // Note: os.vfopen is useful for compatibility with C libraries, that expect `FILE *`.
 // If you write pure V code, os.create or os.open are more convenient.
+// On Unix-like systems the file is close-on-exec: programs started later do not
+// inherit it.
 pub fn vfopen(path string, mode string) !&C.FILE {
 	if path == '' {
 		return error('vfopen called with ""')
@@ -443,6 +452,9 @@ pub fn vfopen(path string, mode string) !&C.FILE {
 		if isnil(voidptr(fp)) {
 			return error_posix(msg: 'failed to open file "${path}"')
 		}
+		// fopen cannot ask for O_CLOEXEC portably (macOS ignores mode "e"). Without
+		// it, a program spawned meanwhile by another thread inherits the file.
+		C.fcntl(C.fileno(fp), C.F_SETFD, C.FD_CLOEXEC)
 		return fp
 	}
 }
@@ -1069,7 +1081,20 @@ pub fn executable() string {
 			return res
 		}
 		$if macos {
-			self_path := &char(C._dyld_get_image_name(u32(0)))
+			// The executable is usually image 0, but libraries inserted with
+			// DYLD_INSERT_LIBRARIES (a profiler, a sanitizer runtime) can come first.
+			mut image := u32(0)
+			for i in u32(0) .. C._dyld_image_count() {
+				header := C._dyld_get_image_header(i)
+				// Reads the `filetype` field of the image's Mach-O header.
+				if header != unsafe { nil } && unsafe {
+					*(&u32(&u8(header) + macho_header_filetype_offset))
+				} == macho_filetype_execute {
+					image = i
+					break
+				}
+			}
+			self_path := &char(C._dyld_get_image_name(image))
 			if self_path == unsafe { nil } {
 				return executable_fallback()
 			}
@@ -1292,13 +1317,13 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 // and https://insanecoding.blogspot.com/2007/11/implementing-realpath-in-c.html
 // On Windows, extended-length path prefixes like `\\?\` and `\\?\UNC\` are normalized back
 // to standard DOS and UNC paths.
+// On POSIX, resolution failures return a copy of fpath.
 // Note: this particular rabbit hole is *deep* ...
 @[manualfree]
 pub fn real_path(fpath string) string {
-	$if freestanding || syscalls {
+	$if (freestanding || syscalls) && !(macos && arm64) {
 		return fsys_real_path(fpath)
-	}
-	$if !freestanding && !syscalls {
+	} $else {
 		mut fullpath := [max_path_buffer_size]u8{}
 		mut res := ''
 		$if windows {
@@ -1437,7 +1462,18 @@ pub fn wait4(pid int, status &int, options int, rusage voidptr) int {
 	} $else $if windows {
 		panic('os.wait4 not supported on windows')
 	} $else {
-		return C.wait4(pid, status, options, unsafe { &C.rusage(rusage) })
+		mut kernel_status := i32(0)
+		kernel_pointer := if status == unsafe { nil } {
+			&i32(unsafe { nil })
+		} else {
+			&kernel_status
+		}
+		result := C.wait4(pid, kernel_pointer, options, unsafe { &C.rusage(rusage) })
+		if result > 0 && status != unsafe { nil } {
+			// wait4 writes a C int; preserve the public V int output contract.
+			unsafe { *status = int(kernel_status) }
+		}
+		return result
 	}
 }
 
@@ -1522,6 +1558,9 @@ pub fn open_append(path string) !File {
 		cpath := path.str
 		file = File{
 			cfile: C.fopen(&char(cpath), c'ab')
+		}
+		if !isnil(file.cfile) {
+			C.fcntl(C.fileno(file.cfile), C.F_SETFD, C.FD_CLOEXEC)
 		}
 	}
 	if isnil(file.cfile) {

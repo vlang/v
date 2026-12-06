@@ -17,7 +17,10 @@ fn fastc_uncached_program(name string, files map[string]string, options []string
 	mut args := ['-b', 'fastc', '-nocache', '-enable-globals']
 	args << options
 	args << ['-o', program, root]
-	return cmdexec.run(@VEXE, args), program
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	}), program
 }
 
 fn fastc_remove_uncached_program(program string) {

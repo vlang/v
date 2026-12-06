@@ -1,4 +1,4 @@
-module c
+module main
 
 import os
 
@@ -7,10 +7,13 @@ fn test_returned_pointer_sum_acquires_promoted_local_once() {
 	dir := os.join_path(os.vtmp_dir(), 'sum_local_transfer_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	compiler := os.join_path(dir, 'v-ownership')
 	vlib := os.join_path(@VEXEROOT, 'vlib')
-	build := os.exec([@VEXE, '-new-compiler', '-b', 'c', '-cc', cc, '-gc', 'none', '-d', 'ownership',
-		'-path', vlib, '-o', compiler, os.join_path(vlib, 'v', 'v.v')])
+	// The cases are batched into a few dozen compilations, so a quick build of the driver beats
+	// an optimized one. -prealloc keeps it out of the test runner's shared -prod compiler, so the
+	// driver keeps its assertions.
+	compiler := os.join_path(os.real_path(dir), 'compiler') + $if windows { '.exe' } $else { '' }
+	build := os.exec([@VEXE, '-gc', 'none', '-prealloc', '-d', 'ownership', '-path', vlib, '-o',
+		compiler, os.join_path(vlib, 'v', 'v.v')])
 	assert build.exit_code == 0, build.output
 	header := os.join_path(dir, 'drops.h')
 	os.write_file(header, 'static int transfer_drops[35];
@@ -397,21 +400,40 @@ fn main() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	for jobs in ['1', '3'] {
-		os.setenv('VJOBS', jobs, true)
-		for mode in ['-autofree', '-ownership'] {
-			for prealloc in [false, true] {
-				mut command := [compiler, '-new-compiler', '-nocache', '-no-closures', '-gc', 'none',
-					'-cc', cc, mode]
-				if prealloc { command << '-prealloc' }
-				command << ['run', path]
-				result := os.exec(command)
-				assert result.exit_code == 0, '${mode}, jobs=${jobs}, prealloc=${prealloc}: ${result.output}'
+	program := os.join_path(dir, 'program')
+	c_file := '${program}.c'
+	// Keep the runtime focused on ownership. Backtrace and signal handling
+	// otherwise produce different support code in native and C-only builds.
+	mut build_args := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc, '-b', 'c',
+		'-d', 'no_backtrace', '-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		build_args << '-glibc'
+	} $else $if linux && musl ? {
+		build_args << '-musl'
+	}
+	for mode in ['-autofree', '-ownership'] {
+		for prealloc in [false, true] {
+			mut command := [...build_args, mode]
+			if prealloc { command << '-prealloc' }
+			mut checked_c := ''
+			for jobs in ['1', '3'] {
+				os.setenv('VJOBS', jobs, true)
+				label := '${mode}, jobs=${jobs}, prealloc=${prealloc}'
+				if checked_c != '' {
+					generated := os.exec([...command, '-o', c_file, path])
+					assert generated.exit_code == 0, '${label}: ${generated.output}'
+					if os.read_file(c_file)! == checked_c {
+						continue
+					}
+				}
+				result := os.exec([...command, '-o', program, 'run', path])
+				assert result.exit_code == 0, '${label}: ${result.output}'
+				checked_c = os.read_file(c_file)!
 			}
 		}
 	}
-	invalid := os.join_path(dir, 'ambiguous.v')
-	os.write_file(invalid, 'struct Item { code int }
+	// Rejected programs are checked as modules of one program per mode.
+	mut rejected_sources := ['struct Item { code int }
 type Choice = int | &Item
 fn factory(flag bool, item &Item) Choice {
  mut result := Choice(0)
@@ -422,13 +444,8 @@ fn factory(flag bool, item &Item) Choice {
  }
  return result
 }
-fn main() { item := Item{code: 8}; value := factory(true, &item); assert value is &Item }')!
-	for mode in ['-autofree', '-ownership'] {
-		result := os.exec([compiler, '-new-compiler', '-no-closures', '-gc', 'none', mode, '-check',
-			invalid])
-		assert result.exit_code != 0
-		assert result.output.contains('ambiguous local pointer source outside its scope'), result.output
-	}
+fn main() { item := Item{code: 8}; value := factory(true, &item); assert value is &Item }']
+	mut rejections := [ProgramRejection{0, 'ambiguous local pointer source outside its scope'}]
 	unsupported := {
 		'struct Item { code int }
 type Choice = int | &Item
@@ -580,13 +597,8 @@ fn factory() Holder {
  ${returned}
 }
 fn main() { value := factory(); assert value.value is &Item }'
-		os.write_file(invalid, source)!
-		for mode in ['-autofree', '-ownership'] {
-			result := os.exec([compiler, '-new-compiler', '-no-closures', '-gc', 'none', mode,
-				'-check', invalid])
-			assert result.exit_code != 0
-			assert result.output.contains('cannot return a sum field or element borrowing local storage'), result.output
-		}
+		rejected_sources << source
+		rejections << ProgramRejection{0, 'cannot return a sum field or element borrowing local storage'}
 	}
 	aggregate_stores := [
 		'struct Item { code int }
@@ -676,13 +688,8 @@ fn consume(flag bool) {
 fn main() { consume(true) }',
 	]
 	for source in aggregate_stores {
-		os.write_file(invalid, source)!
-		for mode in ['-autofree', '-ownership'] {
-			result := os.exec([compiler, '-new-compiler', '-no-closures', '-gc', 'none', mode,
-				'-check', invalid])
-			assert result.exit_code != 0
-			assert result.output.contains('shorter lifetime in aggregate storage'), result.output
-		}
+		rejected_sources << source
+		rejections << ProgramRejection{0, 'shorter lifetime in aggregate storage'}
 	}
 	mixed_loan := 'struct Item implements Drop { code int }
 fn (mut item Item) drop() {}
@@ -784,32 +791,7 @@ fn flow_next(mut state FlowState) !bool { if state.ready { return error("absent"
 		flow_sources << source
 		mixed_sources << source
 	}
-	for source in flow_sources {
-		os.write_file(invalid, source.replace(' local = Item{code: 3}\n', ''))!
-		for mode in ['-autofree', '-ownership'] {
-			for prealloc in [false, true] {
-				mut command := [compiler, '-new-compiler', '-no-closures', '-gc', 'none', mode]
-				if prealloc { command << '-prealloc' }
-				command << ['run', invalid]
-				control := os.exec(command)
-				assert control.exit_code == 0, control.output
-			}
-		}
-	}
-	for source in mixed_sources {
-		os.write_file(invalid, source)!
-		for mode in ['-autofree', '-ownership'] {
-			for prealloc in [false, true] {
-				mut command := [compiler, '-new-compiler', '-no-closures', '-gc', 'none', mode]
-				if prealloc { command << '-prealloc' }
-				command << ['-check', invalid]
-				result := os.exec(command)
-				assert result.exit_code != 0
-				assert result.output.contains('borrowed by `alias`'), result.output
-				assert result.output.contains('ambiguous.v:12:'), result.output
-			}
-		}
-	}
+	flow_controls := flow_sources.map(it.replace(' local = Item{code: 3}\n', ''))
 	distinct_loan := 'struct Item implements Drop { code int }
 fn (mut item Item) drop() {}
 type Choice = int | &Item
@@ -822,31 +804,20 @@ fn main() {
  MUTATE
  assert alias is &Item
 }'
+	mut distinct_sources := []string{}
 	for fallback in ['Choice(&right)', 'inner := Choice(&right); inner'] {
 		for root in ['left', 'right'] {
-			source := distinct_loan.replace('FALLBACK', fallback).replace('MUTATE', '${root} = Item{code: 3}')
-			os.write_file(invalid, source)!
-			for mode in ['-autofree', '-ownership'] {
-				for prealloc in [false, true] {
-					mut command := [compiler, '-new-compiler', '-no-closures', '-gc', 'none', mode]
-					if prealloc { command << '-prealloc' }
-					command << ['-check', invalid]
-					result := os.exec(command)
-					assert result.exit_code != 0
-					assert result.output.contains('borrowed by `alias`'), result.output
-					assert result.output.contains('ambiguous.v:10:'), result.output
-				}
-			}
+			distinct_sources << distinct_loan.replace('FALLBACK', fallback).replace('MUTATE', '${root} = Item{code: 3}')
 		}
 	}
+	loan_sources := [...mixed_sources, ...distinct_sources]
+	loan_rejections := [
+		...[]ProgramRejection{len: mixed_sources.len, init: ProgramRejection{12, 'borrowed by `alias`'}},
+		...[]ProgramRejection{len: distinct_sources.len, init: ProgramRejection{10, 'borrowed by `alias`'}},
+	]
 	for source, expected in unsupported {
-		os.write_file(invalid, source)!
-		for mode in ['-autofree', '-ownership'] {
-			result := os.exec([compiler, '-new-compiler', '-no-closures', '-gc', 'none', mode,
-				'-check', invalid])
-			assert result.exit_code != 0
-			assert result.output.contains(expected), result.output
-		}
+		rejected_sources << source
+		rejections << ProgramRejection{0, expected}
 	}
 	moved_source := 'struct Item implements Drop { code int }
 fn (mut item Item) drop() {}
@@ -861,28 +832,8 @@ fn main() {
  assert (destination.value as &Item).code == 1
  assert (source.value as &Item).code == 1
 }'
-	os.write_file(invalid, moved_source.replace(' assert (source.value as &Item).code == 1\n', ''))!
-	control := os.exec([compiler, '-new-compiler', '-no-closures', '-gc', 'none', '-ownership',
-		'run', invalid])
-	assert control.exit_code == 0, control.output
-	os.write_file(invalid, moved_source)!
-	moved := os.exec([compiler, '-new-compiler', '-no-closures', '-gc', 'none', '-ownership', '-check',
-		invalid])
-	assert moved.exit_code != 0
-	assert moved.output.contains('use of moved value: `source.value`'), moved.output
-	assert moved.output.contains('ambiguous.v:12:'), moved.output
-	for source in mixed_sources {
-		os.write_file(invalid, source.replace('mut local :=', 'local :=').replace(' local = Item{code: 3}\n', '').replace(' assert alias is &Item', ' assert alias is &Item\n assert (value as &Item).code == 1'))!
-		for prealloc in [false, true] {
-			mut command := [compiler, '-new-compiler', '-no-closures', '-gc', 'none', '-ownership']
-			if prealloc { command << '-prealloc' }
-			command << ['-check', invalid]
-			mixed_moved := os.exec(command)
-			assert mixed_moved.exit_code != 0
-			assert mixed_moved.output.contains('use of moved value: `value`'), mixed_moved.output
-			assert mixed_moved.output.contains('ambiguous.v:13:'), mixed_moved.output
-		}
-	}
+	mixed_moves := mixed_sources.map(it.replace('mut local :=', 'local :=').replace(' local = Item{code: 3}\n', '').replace(' assert alias is &Item', ' assert alias is &Item\n assert (value as &Item).code == 1'))
+	mixed_move_rejections := []ProgramRejection{len: mixed_moves.len, init: ProgramRejection{13, 'use of moved value: `value`'}}
 	storage_move := 'struct Item implements Drop { code int }
 fn (mut item Item) drop() {}
 type Choice = int | &Item
@@ -898,25 +849,91 @@ fn main() {
  assert (alias as &Item).code == 2
  assert (SOURCE_SLOT as &Item).code == 2
 }'
+	mut move_sources := [moved_source]
+	mut move_controls := [moved_source.replace(' assert (source.value as &Item).code == 1\n', '')]
+	mut move_rejections := [ProgramRejection{12, 'use of moved value: `source.value`'}]
 	for slot, initializer in {
 		'source.value': 'Holder{value: Choice(maybe(true, &local))}'
 		'source[0]':    '[Choice(maybe(true, &local))]'
 	} {
 		source := storage_move.replace('SOURCE_INIT', initializer).replace('SOURCE_SLOT', slot)
-		for prealloc in [false, true] {
-			mut command := [compiler, '-new-compiler', '-no-closures', '-gc', 'none', '-ownership']
+		move_sources << source
+		move_controls << source.replace(' assert (${slot} as &Item).code == 2\n', '')
+		move_rejections << ProgramRejection{14, 'use of moved value: `${slot}`'}
+	}
+	for prealloc in [false, true] {
+		// The reassigned-field case originally ran only without -prealloc.
+		first := if prealloc { 1 } else { 0 }
+		for mode in ['-autofree', '-ownership'] {
+			// Both kinds of accepted ownership cases run with the same flags.
+			mut accepted := flow_controls.clone()
+			if mode == '-ownership' {
+				accepted << move_controls[first..]
+			}
+			controls := write_module_programs(os.join_path(dir, 'controls_${mode}_${prealloc}'),
+				accepted)!
+			mut command := [compiler, '-no-closures', '-gc', 'none', mode]
 			if prealloc { command << '-prealloc' }
-			os.write_file(invalid, source.replace(' assert (${slot} as &Item).code == 2\n', ''))!
-			mut control_command := command.clone()
-			control_command << ['run', invalid]
-			storage_control := os.exec(control_command)
-			assert storage_control.exit_code == 0, storage_control.output
-			os.write_file(invalid, source)!
-			command << ['-check', invalid]
-			storage_moved := os.exec(command)
-			assert storage_moved.exit_code != 0
-			assert storage_moved.output.contains('use of moved value: `${slot}`'), storage_moved.output
-			assert storage_moved.output.contains('ambiguous.v:14:'), storage_moved.output
+			control := os.exec([...command, 'run', controls])
+			assert control.exit_code == 0, '${mode}, prealloc=${prealloc}: ${control.output}'
+			// Keep each rejected program in its own module and check its diagnostic by file.
+			mut sources := loan_sources.clone()
+			mut expected := loan_rejections.clone()
+			if !prealloc {
+				sources << rejected_sources
+				expected << rejections
+			}
+			if mode == '-ownership' {
+				sources << mixed_moves
+				expected << mixed_move_rejections
+				sources << move_sources[first..]
+				expected << move_rejections[first..]
+			}
+			checks := write_module_programs(os.join_path(dir, 'checks_${mode}_${prealloc}'), sources)!
+			mut args := [compiler, '-no-closures', '-gc', 'none', '-message-limit', '100000', mode]
+			if prealloc { args << '-prealloc' }
+			assert_programs_rejected(os.exec([...args, '-check', checks]), expected)
 		}
+	}
+}
+
+// write_module_programs writes every program as module `case_<index>` under `root`, its `main`
+// renamed to `exercise`, and a main.v that calls the cases in order. It returns main.v.
+fn write_module_programs(root string, sources []string) !string {
+	os.rmdir_all(root) or {}
+	mut imports := []string{cap: sources.len}
+	mut calls := []string{cap: sources.len}
+	for i, source in sources {
+		name := 'case_${i}'
+		assert source.contains('\nfn main() {'), source
+		os.mkdir_all(os.join_path(root, name))!
+		os.write_file(os.join_path(root, name, '${name}.v'), 'module ${name}\n' +
+			source.replace_once('\nfn main() {', '\npub fn exercise() {'))!
+		imports << 'import ${name}'
+		calls << '\t${name}.exercise()'
+	}
+	main_path := os.join_path(root, 'main.v')
+	os.write_file(main_path, '${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+	return main_path
+}
+
+struct ProgramRejection {
+	line     int // 1-based line of the program; 0 accepts any line
+	expected string
+}
+
+// assert_programs_rejected checks that a build of write_module_programs reports each program's
+// rejection in that program's file.
+fn assert_programs_rejected(result os.Result, rejections []ProgramRejection) {
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for i, rejection in rejections {
+		// The module clause moves every program line down by one.
+		location := if rejection.line > 0 {
+			'case_${i}.v:${rejection.line + 1}:'
+		} else {
+			'case_${i}.v:'
+		}
+		assert diagnostics.any(it.contains(location) && it.contains(rejection.expected)), 'case ${i}: expected `${rejection.expected}` at ${location}\n${result.output}'
 	}
 }

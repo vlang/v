@@ -31,15 +31,14 @@ fn main() {
 	host_os := self_build_host_os()
 	command_index := os.getenv('VSELF_COMMAND_INDEX').int()
 	os.unsetenv('VSELF_COMMAND_INDEX')
-	repeat_count, mut args := extract_repeat_count(args_[1..], command_index)
+	repeat_count, require_pgo, mut args := extract_self_options(args_[1..], command_index)
 	mut effective_args := effective_self_build_args(args)
 	self_backend := self_build_backend(effective_args)
 	fastc_self_build := self_backend == 'fastc'
 	arm64_self_build := self_backend == 'arm64'
 	c_self_build := self_backend == 'c'
 	if c_self_build && '-prod' in effective_args && self_build_trains_fastc(effective_args) {
-		// A lazy backend is built without optimization. Production compilers must
-		// carry FastC themselves so both Clang optimization and PGO cover it.
+		// Include FastC in the primary compiler so production self-builds can train it for PGO.
 		args << ['-compile-backend', 'fastc']
 		effective_args = effective_self_build_args(args)
 	}
@@ -123,13 +122,21 @@ fn main() {
 		compile_args << '-selfhost'
 	}
 	final_binary := if obinary != '' { obinary } else { 'v2' }
-	// Train Clang production compilers on self-compilation. Ordinary rebuilds and
-	// explicitly parallel C builds keep the single-build path; other C toolchains
-	// retain it until their profile generation and reuse are validated too.
-	pgo_cc_kind := if c_self_build && pgo_compiler_kind(effective_args) == 'clang' {
+	if require_pgo && ('-generate-c-project' in effective_args || obinary == '-'
+		|| obinary.ends_with('.c') || obinary.ends_with('.o')) {
+		eprintln('`v self -pgo` requires an executable output.')
+		exit(1)
+	}
+	// Parallel C builds only train a profile when explicitly requested.
+	pgo_cc_kind := if c_self_build && pgo_compiler_kind(effective_args, require_pgo) == 'clang' {
 		'clang'
 	} else {
 		''
+	}
+	if require_pgo && pgo_cc_kind == '' {
+		eprintln('`v self -pgo` requires a non-Windows C build with `-prod`, Clang, and `llvm-profdata`.')
+		eprintln('Remove `-no-prod-options` and any profile-related `-cflags`.')
+		exit(1)
 	}
 	// Only explicit FastC builds are standalone. Regular replacements must retain
 	// cmd/v so commands such as self, up, fmt, and version remain available.
@@ -141,8 +148,11 @@ fn main() {
 		cmd := compose_v_cmd(vexe, compile_args, compilation_source)
 		mut used_pgo := false
 		if pgo_cc_kind != '' {
-			used_pgo = compile_with_pgo(vroot, vexe, args, final_binary, pgo_cc_kind)
+			used_pgo = compile_with_pgo(vroot, vexe, args, final_binary, pgo_cc_kind, require_pgo)
 			if !used_pgo {
+				if require_pgo {
+					exit(1)
+				}
 				eprintln('PGO self-build failed; falling back to a regular self-build.')
 			}
 		}
@@ -355,14 +365,15 @@ fn repeat_count_arg(arg string) int {
 	return if count > 0 { count } else { 0 }
 }
 
-fn extract_repeat_count(args []string, protected_prefix_count int) (int, []string) {
+fn extract_self_options(args []string, protected_prefix_count int) (int, bool, []string) {
 	mut repeat_count := 1
+	mut require_pgo := false
 	mut filtered := []string{cap: args.len}
 	mut should_skip_repeat_check := false
 	mut removed_self_command := false
 	prefix_count := int_min(int_max(protected_prefix_count, 0), args.len)
 	filtered << args[..prefix_count]
-	for arg in args[prefix_count..] {
+	for i, arg in args[prefix_count..] {
 		if should_skip_repeat_check {
 			filtered << arg
 			should_skip_repeat_check = false
@@ -370,11 +381,17 @@ fn extract_repeat_count(args []string, protected_prefix_count int) (int, []strin
 		}
 		if arg == '-cf' || pref.option_may_consume_value(arg) {
 			filtered << arg
-			should_skip_repeat_check = true
+			next := args[prefix_count + i + 1] or { '' }
+			should_skip_repeat_check = arg !in ['-prof', '-profile'] || next == '-'
+				|| !next.starts_with('-')
 			continue
 		}
 		if !removed_self_command && arg == 'self' {
 			removed_self_command = true
+			continue
+		}
+		if arg == '-pgo' {
+			require_pgo = true
 			continue
 		}
 		if repeat_count == 1 {
@@ -386,7 +403,7 @@ fn extract_repeat_count(args []string, protected_prefix_count int) (int, []strin
 		}
 		filtered << arg
 	}
-	return repeat_count, filtered
+	return repeat_count, require_pgo, filtered
 }
 
 fn has_gc_arg(args []string) bool {
@@ -476,13 +493,13 @@ fn has_profile_cflag(args []string) bool {
 	return false
 }
 
-fn pgo_compiler_kind(args []string) string {
+fn pgo_compiler_kind(args []string, require_pgo bool) string {
 	if '-prod' !in args || '-no-prod-options' in args {
 		return ''
 	}
 	// A parallel self-build trades optimization for build time. PGO adds another
 	// compiler build and training passes, erasing the gain from splitting C compilation.
-	if '-parallel-cc' in args {
+	if '-parallel-cc' in args && !require_pgo {
 		return ''
 	}
 	if os.user_os() == 'windows' {
@@ -494,7 +511,7 @@ fn pgo_compiler_kind(args []string) string {
 	ccompiler := self_build_c_compiler(args)
 	cc_file_name := os.file_name(ccompiler)
 	if cc_file_name.contains('clang') || cc_file_name.contains('gcc')
-		|| cc_file_name.contains('g++') || ccompiler == 'cc' {
+		|| cc_file_name.contains('g++') || cc_file_name == 'cc' {
 		cc_ver := os.exec([ccompiler, '--version']).output
 		if cc_ver.contains('clang') {
 			_ := find_llvm_profdata(ccompiler) or { return '' }
@@ -625,13 +642,48 @@ fn compose_v_cmd(vexe string, args []string, source string) string {
 }
 
 fn run_cmd(cmd string) ! {
-	result := os.exec(os.split_args(cmd) or { panic(err) })
+	result := exec_cmd(cmd)
 	if result.exit_code != 0 {
 		return error(result.output)
 	}
 	if result.output.len > 0 {
 		println(result.output.trim_space())
 	}
+}
+
+fn exec_cmd(cmd string) os.Result {
+	return os.exec(os.split_args(cmd) or { panic(err) })
+}
+
+// run_training runs the instrumented compiler on cmd/v. With `serial`, a second
+// run with VJOBS=1 writes `serial_output` at the same time: it keeps one core
+// busy, so the pair takes little longer than the parallel run alone.
+fn run_training(pgo_binary string, training_args []string, pgo_workspace string, serial_output string, serial bool, backend string) bool {
+	training_cmd := 'env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE ' +
+		compose_v_cmd(pgo_binary, training_args, full_v_cli_source)
+	mut serial_runs := []thread os.Result{}
+	if serial {
+		serial_cmd := 'env VJOBS=1 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE ' +
+			compose_v_cmd(pgo_binary, with_output_arg(training_args, os.join_path(pgo_workspace,
+				serial_output)), full_v_cli_source)
+		serial_runs << spawn exec_cmd(serial_cmd)
+	}
+	mut runs := [exec_cmd(training_cmd)]
+	runs << serial_runs.wait()
+	for i, run in runs {
+		if run.exit_code != 0 {
+			kind := if i == 0 { '' } else { 'serial ' }
+			eprintln('PGO step failed while generating the ${kind}${backend}profiling data.')
+			eprintln(run.output)
+			return false
+		}
+	}
+	for run in runs {
+		if run.output.len > 0 {
+			println(run.output.trim_space())
+		}
+	}
+	return true
 }
 
 fn try_compile(cmd string) bool {
@@ -645,7 +697,7 @@ fn try_compile(cmd string) bool {
 	return true
 }
 
-fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string, cc_kind string) bool {
+fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string, cc_kind string, require_pgo bool) bool {
 	// Separate concurrent self-builds, and only remove a directory this invocation created.
 	pgo_workspace := os.join_path(vroot, '.vself_pgo_${os.getpid()}')
 	os.mkdir(pgo_workspace) or {
@@ -674,10 +726,23 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 		use_profile_flag = '-fprofile-use=${profile_data}'
 	}
 	mut generate_args := with_output_arg(args, pgo_binary)
+	if require_pgo {
+		// Keep the training build quick when the release build uses LTO.
+		generate_args << ['-cflags', '-fno-lto']
+	}
 	// -cflags is parsed again by the compiler, so keep paths with spaces together.
 	generate_args << ['-cflags', os.quoted_path('-fprofile-generate=${profile_dir}')]
 	// Training uses worker threads, so counter increments must not lose updates.
 	generate_args << ['-cflags', '-fprofile-update=atomic']
+	if cc_kind == 'clang' {
+		// Clang inserts the counters before link time optimization, so the profile
+		// still matches the final LTO build. Without LTO the linker does not optimize
+		// the generated unit a second time, which saves a quarter of this build.
+		// The counters also precede the passes that differ between -O1 and -O2:
+		// -O1 records the same profile, saves another eighth of this build, and
+		// trains as fast.
+		generate_args << ['-cflags', '-fno-lto', '-cflags', '-O1']
+	}
 	generate_cmd := compose_v_cmd(vexe, generate_args, full_v_cli_source)
 	run_cmd(generate_cmd) or {
 		eprintln('PGO step failed while building the instrumented compiler.')
@@ -692,22 +757,13 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 	if no_parallel {
 		training_args << '-no-parallel'
 	}
-	// Exercise real V3 compilation, rather than an inherited cache or V1 fallback.
-	training_cmd := 'env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE V_MACOS_V3_NO_FALLBACK=1 ' +
-		compose_v_cmd(pgo_binary, training_args, full_v_cli_source)
-	run_cmd(training_cmd) or {
-		eprintln('PGO step failed while generating the profiling data.')
-		eprintln(err.msg())
+	// Cover both worker dispatch and the serial checker/codegen paths. The serial
+	// run changes only its child's environment, not the final build's.
+	serial_training := !no_parallel && os.getenv('VJOBS') != '1'
+	if !run_training(pgo_binary, training_args, pgo_workspace, 'cmd_v_serial_training.c',
+		serial_training, '')
+	{
 		return false
-	}
-	if !no_parallel && os.getenv('VJOBS') != '1' {
-		// Cover both worker dispatch and the serial checker/codegen paths. The
-		// second run changes only its child's environment, not the final build's.
-		run_cmd('env VJOBS=1 ${training_cmd}') or {
-			eprintln('PGO step failed while generating the serial profiling data.')
-			eprintln(err.msg())
-			return false
-		}
 	}
 	if self_build_trains_fastc(effective_self_build_args(args))
 		&& os.is_executable(os.join_path(vroot, 'thirdparty', 'tcc', 'tcc.exe')) {
@@ -716,19 +772,10 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 		mut fastc_training_args := with_output_arg(training_args, os.join_path(pgo_workspace,
 			'cmd_v_fastc_training.c'))
 		fastc_training_args << ['-b', 'fastc', '-no-memory-limit']
-		fastc_training_cmd := 'env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE V_MACOS_V3_NO_FALLBACK=1 ' +
-			compose_v_cmd(pgo_binary, fastc_training_args, full_v_cli_source)
-		run_cmd(fastc_training_cmd) or {
-			eprintln('PGO step failed while generating the FastC profiling data.')
-			eprintln(err.msg())
+		if !run_training(pgo_binary, fastc_training_args, pgo_workspace,
+			'cmd_v_fastc_serial_training.c', serial_training, 'FastC ')
+		{
 			return false
-		}
-		if !no_parallel && os.getenv('VJOBS') != '1' {
-			run_cmd('env VJOBS=1 ${fastc_training_cmd}') or {
-				eprintln('PGO step failed while generating the serial FastC profiling data.')
-				eprintln(err.msg())
-				return false
-			}
 		}
 	}
 	if cc_kind == 'clang' {
@@ -756,9 +803,6 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 fn self_build_trains_fastc(args []string) bool {
 	mut includes_fastc := '-prod' in args
 	for i, arg in args {
-		if arg == '-old-compiler' {
-			return false
-		}
 		if arg in ['-d', '-define'] && i + 1 < args.len
 			&& args[i + 1].all_before('=').trim_space() == 'skip_fastc' {
 			return false

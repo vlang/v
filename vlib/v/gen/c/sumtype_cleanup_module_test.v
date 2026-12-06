@@ -6,7 +6,7 @@ import os
 import v.cmdexec
 import v.gen.c.naming { sum_field_name }
 
-fn test_direct_packed_sum_cleanup_evaluates_storage_once_and_copies_back() ! {
+fn direct_packed_sum_cleanup_program() (string, string) {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
 	tc.sum_types.set(flat.source_type_id('Choice'), ['int', 'string', '&string'])
@@ -24,16 +24,10 @@ fn test_direct_packed_sum_cleanup_evaluates_storage_once_and_copies_back() ! {
 	wrapped := g.ownership_drop_value_to_string(tc.parse_type(flat.source_type_id('?Choice')), 'wrapped.choice')
 	assert direct.count('next_index()') == 1, direct
 	assert alias_drop.count('next_index()') == 1, alias_drop
-	cc := os.find_abs_path_of_executable('clang') or { return }
 	sum_ct := g.value_c_type(tc.parse_type(sum_id))
 	pointer_field := sum_field_name('&string')
 	pointer_tag := g.sum_type_index(sum_id, flat.source_type_id('&string'))
-	dir := os.join_path(os.vtmp_dir(), 'direct_packed_sum_cleanup_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'main.c')
-	binary := os.join_path(dir, 'main')
-	os.write_file(source, '#include <assert.h>
+	return '#include <assert.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,10 +51,12 @@ static void string__free(string* value) {
 }
 static void release_box(void* value) { box_frees++; free(value); }
 static void v_free(void* value) { release_box(value); }
+// Windows targets release owned pointer variants with the _aligned_malloc counterpart.
+static void v3_aligned_free(void* value) { release_box(value); }
 #define free release_box
 ${helpers}
 #undef free
-int main(void) {
+int check_direct_packed_sum_cleanup(void) {
  Outer outer;
  memset(&outer, 0, sizeof(outer));
  string borrowed = { "borrowed", 8, true };
@@ -116,15 +112,10 @@ int main(void) {
  }
  return 0;
 }
-')!
-	build := cmdexec.run(cc, ['-std=c11', '-fsanitize=alignment', '-fsanitize-trap=alignment',
-		'-o', binary, source])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(binary, []string{})
-	assert run.exit_code == 0, '${run.output}\n${direct}\n${alias_drop}\n${wrapped}'
+', '${direct}\n${alias_drop}\n${wrapped}'
 }
 
-fn test_packed_sum_cleanup_preserves_alignment_and_updates_storage() ! {
+fn packed_sum_cleanup_program() (string, string) {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
 	tc.sum_types.set(flat.source_type_id('Choice'), ['int', 'string'])
@@ -148,15 +139,9 @@ fn test_packed_sum_cleanup_preserves_alignment_and_updates_storage() ! {
 	helpers := g.sb.str()
 	cleanup := g.ownership_drop_value_to_string(tc.parse_type(flat.source_type_id('[2]Packed')), 'items')
 	assert !cleanup.contains('__v3_ownership_drop_Choice(&(((items)'), cleanup
-	cc := os.find_abs_path_of_executable('clang') or { return }
 	packed_ct := g.value_c_type(tc.parse_type(flat.source_type_id('Packed')))
 	sum_ct := g.value_c_type(tc.parse_type(sum_id))
-	dir := os.join_path(os.vtmp_dir(), 'packed_sum_cleanup_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'main.c')
-	binary := os.join_path(dir, 'main')
-	os.write_file(source, '#include <assert.h>
+	return '#include <assert.h>
 #include <stdbool.h>
 #include <string.h>
 typedef int IError;
@@ -167,7 +152,9 @@ typedef struct { unsigned char prefix; ${sum_ct} choice; } ${packed_ct};
 #pragma pack(pop)
 static void string__free(string* value) { value->str = NULL; value->len = 0; }
 ${helpers}
-int main(void) {
+int check_direct_packed_sum_cleanup(void);
+int main(int argc, char **argv) {
+ if (argc > 1) return check_direct_packed_sum_cleanup();
  ${packed_ct} items[2];
  memset(items, 0, sizeof(items));
  items[0].prefix = 1;
@@ -183,12 +170,28 @@ int main(void) {
  assert(items[1].prefix == 2 && items[1].choice._string.len == 0);
  return 0;
 }
-')!
+', cleanup
+}
+
+fn test_packed_sum_cleanup_preserves_alignment_and_updates_storage() ! {
+	direct_program, direct_cleanup := direct_packed_sum_cleanup_program()
+	array_program, array_cleanup := packed_sum_cleanup_program()
+	cc := os.find_abs_path_of_executable('clang') or { return }
+	dir := os.join_path(os.vtmp_dir(), 'packed_sum_cleanup_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	direct_source := os.join_path(dir, 'direct.c')
+	array_source := os.join_path(dir, 'array.c')
+	binary := os.join_path(dir, 'main')
+	os.write_file(direct_source, direct_program)!
+	os.write_file(array_source, array_program)!
 	build := cmdexec.run(cc, ['-std=c11', '-fsanitize=alignment', '-fsanitize-trap=alignment',
-		'-o', binary, source])
+		'-o', binary, direct_source, array_source])
 	assert build.exit_code == 0, build.output
+	direct := cmdexec.run(binary, ['direct'])
+	assert direct.exit_code == 0, '${direct.output}\n${direct_cleanup}'
 	run := cmdexec.run(binary, []string{})
-	assert run.exit_code == 0, '${run.output}\n${cleanup}'
+	assert run.exit_code == 0, '${run.output}\n${array_cleanup}'
 }
 
 fn test_sum_cleanup_helpers_use_declaration_module_for_autofree_methods() {

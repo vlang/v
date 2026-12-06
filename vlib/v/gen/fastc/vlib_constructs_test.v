@@ -1,6 +1,7 @@
-module fastc
+module main
 
 import os
+import time
 import v.cmdexec
 
 // Constructs that vlib's own modules and tests use: `&?T` parameters (json2), `continue`
@@ -93,32 +94,65 @@ static int fastc_undefined_later(void) { return 0; }
 static int fastc_flag_value(void) { return FASTC_FLAG_VALUE; }
 '
 
-// fastc_build_program builds `source` (plus a `check.h` beside it) with FastC into `output`
-// in a fresh directory named after `name`, which the caller removes.
-fn fastc_build_program(name string, source string, output string) (string, string) {
-	root := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
+const vlib_constructs_batch_root = os.join_path(os.vtmp_dir(),
+	'fastc_vlib_constructs_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(vlib_constructs_batch_root) or {}
+}
+
+fn fastc_vlib_constructs_program() string {
+	root := vlib_constructs_batch_root
+	program := os.join_path(root, 'program')
+	if os.is_executable(program) {
+		return program
+	}
 	os.mkdir_all(root) or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-	os.write_file(os.join_path(root, 'check.h'), vlib_constructs_header) or { panic(err) }
-	program := os.join_path(root, output)
+	files := {
+		'main.v':        'module main
+
+fn C.getenv(&char) &char
+
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_VLIB_CASE") }
+	if selected == unsafe { nil } { panic("missing FastC vlib case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"constructs" { check_constructs() }
+		"propagation" { check_propagation() }
+		else { panic("unknown FastC vlib case") }
+	}
+}
+'
+		'constructs.v':  vlib_constructs_source.replace_once('\nfn main() {',
+			'\nfn check_constructs() {')
+		'propagation.v': call_result_propagation_source.replace_once('\nfn main() {',
+			'\nfn check_propagation() {')
+		'check.h':       vlib_constructs_header
+	}
+	for path, content in files {
+		os.write_file(os.join_path(root, path), content) or { panic(err) }
+	}
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root],
 		os.real_path(os.join_path(@DIR, '../../../..')), {
-			'VEXE':                   @VEXE
-			'VFLAGS':                 ''
-			'VOSARGS':                ''
-			'V_MACOS_V3_NO_FALLBACK': '1'
+			'VEXE':    @VEXE
+			'VFLAGS':  ''
+			'VOSARGS': ''
 		})
 	assert build.exit_code == 0, build.output
-	return root, program
+	return program
+}
+
+fn run_fastc_vlib_case(name string) os.Result {
+	return cmdexec.run_in_merged_with_env(fastc_vlib_constructs_program(), [], '', {
+		'FASTC_VLIB_CASE': name
+	})
 }
 
 fn test_fastc_vlib_constructs_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_vlib_constructs', vlib_constructs_source, 'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_vlib_case('constructs')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'vlib constructs work', run.output
 }
@@ -189,10 +223,7 @@ fn test_fastc_propagation_on_a_call_result_member_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	root, program := fastc_build_program('fastc_call_result_propagation', call_result_propagation_source,
-		'program')
-	defer { os.rmdir_all(root) or {} }
-	run := cmdexec.run(program, [])
+	run := run_fastc_vlib_case('propagation')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'call result propagation works', run.output
 }
@@ -210,12 +241,47 @@ fn test_fastc_builds_a_test_file_inside_builtin() {
 	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program,
 		os.join_path(vroot, 'vlib', 'builtin', 'hex_test.v')], vroot, {
-		'VEXE':                   @VEXE
-		'VFLAGS':                 ''
-		'VOSARGS':                ''
-		'V_MACOS_V3_NO_FALLBACK': '1'
+		'VEXE':    @VEXE
+		'VFLAGS':  ''
+		'VOSARGS': ''
 	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
+}
+
+fn test_fastc_single_file_string_slices_use_the_hosted_runtime() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_single_file_string_slice_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "fn text() string {
+	println('receiver')
+	return 'abcdef'
+}
+
+fn main() {
+	value := 'abcdef'
+	println(value[1..3])
+	println(value[..2])
+	println(text()[4..])
+	println(value#[-2..])
+	println(value#[1..99])
+	println(value#[9..])
+}")!
+	output := os.join_path(root, 'program')
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', output, source],
+		os.real_path(os.join_path(@DIR, '../../../..')), {
+			'VEXE':                   @VEXE
+			'VFLAGS':                 ''
+			'VOSARGS':                ''
+			'V_MACOS_V3_NO_FALLBACK': '1'
+		})
+	assert result.exit_code == 0, result.output
+	run := cmdexec.run(output, [])
+	assert run.exit_code == 0, run.output
+	assert run.output == 'bc\nab\nreceiver\nef\nef\nbcdef\n\n', run.output
 }

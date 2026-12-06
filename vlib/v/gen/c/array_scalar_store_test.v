@@ -1,14 +1,23 @@
-module c
+module main
 
 import os
-import v.markused
-import v.parser
-import v.pref
-import v.transform
-import v.types
+import time
+import v.cmdexec
 
-fn scalar_array_program(compile_defines []string) !string {
-	return scalar_array_generate('
+const scalar_array_root = os.join_path(os.vtmp_dir(),
+	'scalar_array_codegen_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(scalar_array_root) or {}
+}
+
+fn scalar_array_program(unchecked bool) !string {
+	name := if unchecked { 'unchecked' } else { 'checked' }
+	output := os.join_path(scalar_array_root, '${name}.c')
+	if !os.is_file(output) {
+		os.mkdir_all(scalar_array_root)!
+		input := os.join_path(scalar_array_root, 'main.v')
+		os.write_file(input, '
 type Scalar = i64
 
 fn checked_store(mut a []i64, i int, value i64) {
@@ -44,119 +53,76 @@ fn main() {
 	append_string(mut []string{}, "a")
 	checked_compound(mut a, 0, 1)
 }
-', compile_defines)!
-}
-
-fn scalar_array_generate(source string, compile_defines []string) !string {
-	path := os.join_path(os.vtmp_dir(), 'scalar_array_store_${os.getpid()}.v')
-	os.write_file(path, source)!
-	defer {
-		os.rm(path) or {}
+')!
+		flags := if unchecked { ['-d', 'no_bounds_checking'] } else { []string{} }
+		scalar_array_generate(input, output, flags)
 	}
-	mut p := parser.Parser.new(pref.new_preferences())
-	mut a := p.parse_file(path)
-	mut tc := types.TypeChecker.new(a)
-	tc.collect(a)
-	tc.check_semantics()
-	assert tc.errors.len == 0, tc.errors.str()
-	transform.transform(mut a, &tc)
-	tc.annotate_types()
-	used, _ := markused.mark_all_used_with_generic_usage(a, tc, [])
-	mut g := FlatGen.new()
-	g.set_target(pref.target_from('linux', 'amd64') or { panic(err) })
-	g.set_compile_defines(compile_defines)
-	return g.gen_with_used_options(a, used, &tc, true)
+	return os.read_file(output)!
 }
 
-fn test_checked_scalar_store_has_a_typed_success_path() {
-	generated := scalar_array_program([])!
-	store := scalar_array_body(generated, 'checked_store')
-	assert store.contains('->data'), store
-	assert store.contains('->len'), store
-	assert store.contains('else { array__set('), store
-	assert !store.contains('&(i64[]){'), store
-	// Composite and compound-assignment lowering keeps its established helpers.
-	assert scalar_array_body(generated, 'checked_string').contains('array__set(')
-	assert scalar_array_body(generated, 'checked_compound').contains('array__set(')
-}
-
-fn test_scalar_append_has_a_typed_spare_capacity_path() {
-	generated := scalar_array_program([])!
-	for name in ['append_scalar', 'append_alias'] {
-		body := scalar_array_body(generated, name)
-		assert body.contains('->data'), body
-		assert body.contains('->len <'), body
-		assert body.contains('->cap'), body
-		assert body.contains('ArrayFlags__is_slice'), body
-		assert body.contains('else { array_push('), body
-		assert !body.contains('[]){'), body
+fn scalar_array_library() !string {
+	root := os.join_path(scalar_array_root, 'library')
+	output := os.join_path(root, 'library.c')
+	if os.is_file(output) {
+		return os.read_file(output)!
 	}
-	assert !scalar_array_body(generated, 'append_string').contains('->data')
-}
-
-fn test_scalar_store_respects_disabled_bounds_checking() {
-	generated := scalar_array_program(['no_bounds_checking'])!
-	store := scalar_array_body(generated, 'checked_store')
-	assert store.contains('->data'), store
-	assert !store.contains('->len'), store
-	assert !store.contains('array__set('), store
-}
-
-fn test_user_array_push_call_keeps_its_qualified_function() {
-	generated := scalar_array_generate('
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "scalar_array_probes" }')!
+	modules := {
+		'scalar_callback': '
 module scalar_callback
 
 fn array_push(mut values []i64, value &i64) {
 	values[0] = *value + 1000
 }
 
-pub fn check() {
+pub fn check_callback() {
 	mut values := []i64{len: 1, cap: 4, init: 1}
 	value := i64(42)
 	array_push(mut values, &value)
 }
-', [])!
-	body := scalar_array_body(generated, 'scalar_callback__check')
-	assert body.contains('scalar_callback__array_push('), body
-	assert !body.contains('scalar_push_base'), body
-}
-
-fn test_scalar_append_outside_main_has_a_typed_spare_capacity_path() {
-	generated := scalar_array_generate('
+'
+		'scalar_library':  '
 module scalar_library
 
 pub fn append(mut values []i64, value i64) {
 	values << value
 }
-', [])!
-	body := scalar_array_body(generated, 'scalar_library__append')
-	assert body.contains('scalar_push_base'), body
-	assert body.contains('->len <'), body
-	assert body.contains('ArrayFlags__is_slice'), body
-	assert body.contains('else { array_push('), body
-	assert !body.contains('[]){'), body
-}
-
-fn test_user_generic_array_push_call_keeps_its_qualified_function() {
-	generated := scalar_array_generate('
+'
+		'scalar_generic':  '
 module scalar_generic
 
 fn array_push[T](mut values []T, value &T) {
 	values[0] = *value
 }
 
-pub fn check() {
+pub fn check_generic_callback() {
 	mut values := []i64{len: 1, cap: 4, init: 1}
 	value := i64(42)
 	array_push(mut values, &value)
 }
-', [])!
-	body := scalar_array_body(generated, 'scalar_generic__check')
-	assert !body.contains('scalar_push_base'), body
+'
+	}
+	mut imports := []string{cap: modules.len}
+	for name, source in modules {
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'probe.v'), source)!
+		imports << 'import ${name}'
+	}
+	// -no-skip-unused keeps the public probes in every module in the shared output.
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n${imports.join('\n')}\n')!
+	scalar_array_generate(root, output, ['-shared'])
+	return os.read_file(output)!
 }
 
-fn test_global_array_push_callback_keeps_its_call() {
-	generated := scalar_array_generate('
+// Keep the global array_push in its own fixture so it cannot shadow the other probes.
+fn scalar_array_global() !string {
+	root := os.join_path(scalar_array_root, 'global')
+	os.mkdir_all(root)!
+	input := os.join_path(root, 'global.v')
+	output := os.join_path(root, 'global.c')
+	os.write_file(input, '
 @[has_globals]
 module scalar_global
 
@@ -173,7 +139,91 @@ pub fn check() {
 pub fn append(mut values []i64, value i64) {
 	values << value
 }
-', [])!
+')!
+	scalar_array_generate(input, output, ['-shared'])
+	return os.read_file(output)!
+}
+
+fn scalar_array_generate(input string, output string, flags []string) {
+	// V1-hosted unit tests get a shared V3 compiler from their runner.
+	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
+	compiler := if shared_v3 != '' { shared_v3 } else { @VEXE }
+	// MSVC cannot generate the Linux C requested by these probes.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
+	compiled := cmdexec.run_in_merged_with_env(compiler, ['-gc', 'none', '-os', 'linux', '-arch',
+		'amd64', '-no-skip-unused', ...flags, '-o', output, input], '', environment)
+	if compiled.exit_code != 0 {
+		os.rm(output) or {}
+	}
+	assert compiled.exit_code == 0, compiled.output
+}
+
+fn test_checked_scalar_store_has_a_typed_success_path() {
+	generated := scalar_array_program(false)!
+	store := scalar_array_body(generated, 'checked_store')
+	assert store.contains('->data'), store
+	assert store.contains('->len'), store
+	assert store.contains('else { array__set('), store
+	assert !store.contains('&(i64[]){'), store
+	// Composite and compound-assignment lowering keeps its established helpers.
+	assert scalar_array_body(generated, 'checked_string').contains('array__set(')
+	assert scalar_array_body(generated, 'checked_compound').contains('array__set(')
+}
+
+fn test_scalar_append_has_a_typed_spare_capacity_path() {
+	generated := scalar_array_program(false)!
+	for name in ['append_scalar', 'append_alias'] {
+		body := scalar_array_body(generated, name)
+		assert body.contains('->data'), body
+		assert body.contains('->len <'), body
+		assert body.contains('->cap'), body
+		assert body.contains('ArrayFlags__is_slice'), body
+		assert body.contains('else { array_push('), body
+		assert !body.contains('[]){'), body
+	}
+	assert !scalar_array_body(generated, 'append_string').contains('->data')
+}
+
+fn test_scalar_store_respects_disabled_bounds_checking() {
+	generated := scalar_array_program(true)!
+	store := scalar_array_body(generated, 'checked_store')
+	assert store.contains('->data'), store
+	assert !store.contains('->len'), store
+	assert !store.contains('array__set('), store
+}
+
+fn test_user_array_push_call_keeps_its_qualified_function() {
+	generated := scalar_array_library()!
+	body := scalar_array_body(generated, 'scalar_callback__check_callback')
+	assert body.contains('scalar_callback__array_push('), body
+	assert !body.contains('scalar_push_base'), body
+}
+
+fn test_scalar_append_outside_main_has_a_typed_spare_capacity_path() {
+	generated := scalar_array_library()!
+	body := scalar_array_body(generated, 'scalar_library__append')
+	assert body.contains('scalar_push_base'), body
+	assert body.contains('->len <'), body
+	assert body.contains('ArrayFlags__is_slice'), body
+	assert body.contains('else { array_push('), body
+	assert !body.contains('[]){'), body
+}
+
+fn test_user_generic_array_push_call_keeps_its_qualified_function() {
+	generated := scalar_array_library()!
+	body := scalar_array_body(generated, 'scalar_generic__check_generic_callback')
+	assert body.contains('scalar_generic__array_push'), body
+	assert !body.contains('scalar_push_base'), body
+}
+
+fn test_global_array_push_callback_keeps_its_call() {
+	generated := scalar_array_global()!
 	body := scalar_array_body(generated, 'scalar_global__check')
 	assert body.contains('scalar_global__array_push('), body
 	assert !body.contains('scalar_push_base'), body

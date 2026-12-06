@@ -1,4 +1,4 @@
-module c
+module main
 
 import os
 
@@ -15,8 +15,8 @@ fn test_profiled_darwin_objects_keep_native_clock_linkage() {
 	// Profiling must supply its native timer dependencies without an explicit
 	// time import. Generate Darwin C on Linux and macOS hosts that have Clang.
 	os.write_file(source, "@[export: 'clock_value']\nfn clock_value() int { return 42 }\n")!
-	generated := os.exec([@VEXE, '-new-compiler', '-no-retry-compilation', '-nocache', '-gc', 'none',
-		'-os', 'macos', '-is_o', '-profile', os.join_path(root, 'profile'), '-o', output, source])
+	generated := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os', 'macos',
+		'-is_o', '-profile', os.join_path(root, 'profile'), '-o', output, source])
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(output)!
 	// Preserve the emitted native declarations and linkage scopes. Compile this
@@ -58,6 +58,7 @@ fn test_clang_objects_keep_static_locals_and_private_storage_separate() {
 	root := os.join_path(os.vtmp_dir(), 'object_static_locals_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut all_objects := []string{cap: 4}
 	for profile in [false, true] {
 		dir := os.join_path(root, 'profile_${profile}')
 		os.mkdir_all(dir)!
@@ -105,8 +106,8 @@ fn next() i32 {
 }
 ")!
 			object := os.join_path(dir, '${name}.o')
-			mut args := [@VEXE, '-new-compiler', '-no-retry-compilation', '-nocache', '-gc', 'none',
-				'-cc', cc, '-o', object]
+			mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-cc', cc,
+				'-o', object]
 			if profile {
 				args << ['-profile', os.join_path(dir, '${name}.profile')]
 			}
@@ -135,18 +136,17 @@ int main(void) {
 		assert linked.exit_code == 0, 'profile=${profile}: ${linked.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, 'profile=${profile}: ${run.output}'
-		for object in objects {
-			symbols := os.exec(['nm', '-g', object])
-			assert symbols.exit_code == 0, symbols.output
-			for line in symbols.output.split_into_lines() {
-				fields := line.fields()
-				if fields.len == 0 {
-					continue
-				}
-				symbol := fields.last().trim_left('_')
-				assert symbol !in ['private_bias', 'private_message', 'private_values',
-					'private_runtime', 'seed', 'bump', 'other_bump', 'lazy_bump', 'next'], symbols.output
-			}
+		all_objects << objects
+	}
+	symbols := os.exec(['nm', '-g', ...all_objects])
+	assert symbols.exit_code == 0, symbols.output
+	for line in symbols.output.split_into_lines() {
+		fields := line.fields()
+		if fields.len == 0 {
+			continue
 		}
+		symbol := fields.last().trim_left('_')
+		assert symbol !in ['private_bias', 'private_message', 'private_values', 'private_runtime',
+			'seed', 'bump', 'other_bump', 'lazy_bump', 'next'], symbols.output
 	}
 }

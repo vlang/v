@@ -209,6 +209,17 @@ fn (t &Transformer) resolve_sum_name(type_id u32) u32 {
 	return result
 }
 
+// bare_sum_name_names_local_type reports whether `name_id`, a key of the sum type
+// table, is only the short name under which a module's sum type is also listed
+// (`Any` for `json2.Any`), while the program declares a struct, interface or enum
+// of that name, which the name then means.
+fn (t &Transformer) bare_sum_name_names_local_type(name_id u32) bool {
+	if isnil(t.tc) || flat.source_type_shape(name_id).has(.dotted) || t.tc.sum_types.contains(name_id) {
+		return false
+	}
+	return name_id in t.tc.structs || t.tc.interface_names[name_id] || name_id in t.tc.enum_names
+}
+
 // resolve_sum_name_uncached resolves resolve sum name uncached information for transform.
 fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 	if sum_name_id == 0 { return 0 }
@@ -219,6 +230,9 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 	}
 	sum_name := sum_name_id
 	if t.sum_types.contains(sum_name) {
+		if t.bare_sum_name_names_local_type(sum_name_id) {
+			return 0
+		}
 		return sum_name_id
 	}
 	// Do not let a short/suffix fallback reinterpret an exact concrete type as an
@@ -801,9 +815,14 @@ fn (mut t Transformer) transform_is_expr(id flat.NodeId, node flat.Node) flat.No
 	clean_type0_source_id := t.trim_pointer_type(expr_type_source_id)
 	clean_type0_source_id_2 := clean_type0_source_id
 	clean_type0 := clean_type0_source_id_2
-	concrete_expr_type_source_id := t.normalize_type_alias(clean_type0_source_id)
-
-	resolved_expr_sum_source_id := t.resolve_sum_name(concrete_expr_type_source_id)
+	mut concrete_expr_type_source_id := t.normalize_type_alias(clean_type0_source_id)
+	mut resolved_expr_sum_source_id := t.resolve_sum_name(concrete_expr_type_source_id)
+	alias_type := t.normalize_type_alias_chain(concrete_expr_type_source_id)
+	alias_sum := t.resolve_sum_name(alias_type)
+	if t.sum_types.contains(alias_sum) {
+		concrete_expr_type_source_id = alias_type
+		resolved_expr_sum_source_id = alias_sum
+	}
 
 	// Inside a `$for v in T.variants` body the pattern is the loop variable;
 	// the unroll substitutes it later, so there is nothing to validate yet.
@@ -811,8 +830,11 @@ fn (mut t Transformer) transform_is_expr(id flat.NodeId, node flat.Node) flat.No
 		&& !t.validate_specialized_is_expr(concrete_expr_type_source_id, resolved_expr_sum_source_id, node.source_value_id()) {
 		return t.make_bool_literal(false)
 	}
+	// Keep a concrete generic sum's arguments instead of its declaration key.
 	clean_type := (if t.sum_types.contains(clean_type0) {
 		clean_type0_source_id_2
+	} else if t.sum_types.contains(resolved_expr_sum_source_id) {
+		concrete_expr_type_source_id
 	} else if _ := t.resolve_sum_variant_pattern_for_subject(clean_type0_source_id, node.source_value_id()) {
 		clean_type0_source_id_2
 	} else {

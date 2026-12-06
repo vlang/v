@@ -1,3 +1,5 @@
+// vtest build: macos
+
 $if macos {
 	#flag -framework Cocoa
 	#include <Cocoa/Cocoa.h>

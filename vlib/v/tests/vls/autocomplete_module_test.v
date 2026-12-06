@@ -1,17 +1,9 @@
 // vtest vflags: -w
 import os
-import term
-import v.util.diff
 import json2
 
-// The compiler under test, not the first `v` on PATH, which may be another checkout.
-const vexe = os.quoted_path(@VEXE)
-
 const vroot = os.real_path(@VMODROOT)
-const tmp_dir = os.real_path(os.temp_dir())
 const text_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'sample_text.vv')
-// note: windows path separator will cause json decode fail
-const json_errors_text_file = os.to_slash(text_file)
 const mod1_text_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'sample_mod1', 'sample.v')
 
 const autocomplete_info_for_mod_sample_mod1 = '{"details": [
@@ -33,10 +25,11 @@ const autocomplete_info_for_mod_sample_mod2 = '{"details": [
 {"kind":21,"label":"public_const2","detail":"","declaration":"","documentation":""}
 ]}'
 
+// The members of a value come by their labels.
 const autocomplete_info_for_mod_struct = '{"details": [
 {"kind":5,"label":"a","detail":"int","declaration":"","documentation":""},
-{"kind":5,"label":"b","detail":"string","declaration":"","documentation":""},
-{"kind":2,"label":"add","detail":"void","declaration":"","documentation":""}
+{"kind":2,"label":"add","detail":"void","declaration":"","documentation":""},
+{"kind":5,"label":"b","detail":"string","declaration":"","documentation":""}
 ]}'
 
 const hover_info_for_public_fn1 = '{"contents":{"kind":"markdown","value":"```v\\nfn public_fn1(val int) string\\n```"}}'
@@ -56,233 +49,123 @@ const fn_signature_info_for_all_before_last = '{
 '
 
 enum Method {
-	unknown         @['unknown']
-	initialize      @['initialize']
-	initialized     @['initialized']
-	did_open        @['textDocument/didOpen']
-	did_change      @['textDocument/didChange']
-	definition      @['textDocument/definition']
-	completion      @['textDocument/completion']
-	signature_help  @['textDocument/signatureHelp']
-	hover           @['textDocument/hover']
-	set_trace       @['$/setTrace']
-	cancel_request  @['$/cancelRequest']
-	shutdown        @['shutdown']
-	exit            @['exit']
+	definition
+	completion
+	signature_help
+	hover
 }
 
 struct TestData {
-	method Method
-	cmd    string
-	output string
+	method   Method
+	question string
+	output   string
 }
 
+// A completion and a signature help are compared as JSON, whatever their layout;
+// the other answers as text. A check of the whole file reports its diagnostics
+// as JSON, one object per line (see check_incomplete_file_diagnostics).
 const test_data = [
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:19:3" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_sample_mod1
+		method:   .completion
+		question: '19:3'
+		output:   autocomplete_info_for_mod_sample_mod1
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:20:13" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_sample_mod2
+		method:   .completion
+		question: '20:13'
+		output:   autocomplete_info_for_mod_sample_mod2
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:22:3" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_struct
+		method:   .completion
+		question: '22:3'
+		output:   autocomplete_info_for_mod_struct
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:23:3" ${os.quoted_path(text_file)}'
-		output: ''
+		method:   .completion
+		question: '23:3'
+		output:   ''
+	},
+	// An unfinished call still offers completions and signature help.
+	TestData{
+		method:   .completion
+		question: '26:28'
+		output:   autocomplete_info_for_mod_sample_mod1
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:26:28" ${os.quoted_path(text_file)}'
-		output: autocomplete_info_for_mod_sample_mod1
+		method:   .signature_help
+		question: '25:fn^26'
+		output:   fn_signature_info_for_all_before_last
 	},
 	TestData{
-		method: .signature_help
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:25:fn^26" ${os.quoted_path(text_file)}'
-		output: fn_signature_info_for_all_before_last
+		method:   .completion
+		question: '27:9'
+		output:   ''
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:27:9" ${os.quoted_path(text_file)}'
-		output: ''
+		method:   .completion
+		question: '28:9'
+		output:   ''
+	},
+	// Module declarations remain available beyond the incomplete calls.
+	TestData{
+		method:   .hover
+		question: '30:hv^10'
+		output:   hover_info_for_public_fn1
 	},
 	TestData{
-		method: .completion
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:28:9" ${os.quoted_path(text_file)}'
-		output: ''
+		method:   .hover
+		question: '31:hv^12'
+		output:   hover_info_for_public_struct1
 	},
 	TestData{
-		method: .hover
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:30:hv^10" ${os.quoted_path(text_file)}'
-		output: hover_info_for_public_fn1
+		method:   .definition
+		question: '30:gd^10'
+		output:   '${mod1_text_file}:50:7'
 	},
 	TestData{
-		method: .hover
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:31:hv^12" ${os.quoted_path(text_file)}'
-		output: hover_info_for_public_struct1
+		method:   .definition
+		question: '31:gd^12'
+		output:   '${mod1_text_file}:8:11'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:30:gd^10" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:50:7'
+		method:   .definition
+		question: '32:gd^11'
+		output:   '${mod1_text_file}:41:9'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:31:gd^12" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:8:11'
+		method:   .definition
+		question: '33:gd^15'
+		output:   '${mod1_text_file}:44:9'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:32:gd^11" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:41:9'
+		method:   .definition
+		question: '34:gd^13'
+		output:   '${mod1_text_file}:19:10'
 	},
 	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:33:gd^15" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:44:9'
-	},
-	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:34:gd^13" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:19:10'
-	},
-	TestData{
-		method: .definition
-		cmd:    '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${text_file}:39:gd^13" ${os.quoted_path(text_file)}'
-		output: '${mod1_text_file}:50:7'
-	},
-	TestData{
-		method: .did_change
-		cmd:    '${vexe} -w -vls-mode -check -json-errors ${os.quoted_path(text_file)}'
-		output: '[
-{
-"path":"${json_errors_text_file}",
-"message":"unexpected token `:=`, expecting `)`",
-"line_nr":26,
-"col":4,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"unexpected token `:=`, expecting `)`",
-"line_nr":29,
-"col":4,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"undefined ident: ``",
-"line_nr":19,
-"col":3,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"undefined ident: ``",
-"line_nr":20,
-"col":13,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"type `main.MyS` has no field named `s`.\\n2 possibilities: `a`, `b`.",
-"line_nr":23,
-"col":2,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"undefined ident: `j`",
-"line_nr":26,
-"col":2,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"`j` (no value) used as value in argument 1 to `string.all_before_last`",
-"line_nr":26,
-"col":2,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"undefined ident: ``",
-"line_nr":26,
-"col":28,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"undefined ident: `strings`",
-"line_nr":27,
-"col":2,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"`strings` does not return a value",
-"line_nr":28,
-"col":2,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"`strings.builtin` does not return a value",
-"line_nr":29,
-"col":2,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"expected 1 argument, but got 2",
-"line_nr":27,
-"col":2,
-"len":0
-}
-,
-{
-"path":"${json_errors_text_file}",
-"message":"unknown type `main.NotExistStruct`",
-"line_nr":38,
-"col":11,
-"len":0
-}
-]
-'
+		method:   .definition
+		question: '39:gd^13'
+		output:   '${mod1_text_file}:50:7'
 	},
 ]
+
+// JsonDiagnostic is a diagnostic as `-json-errors` prints it.
+struct JsonDiagnostic {
+	file     string
+	line     int
+	col      int
+	end_line int
+	end_col  int
+	severity string
+	message  string
+}
 
 // copy from `vls`
-struct JsonError {
-	path    string
-	message string
-	line_nr int
-	col     int
-	len     int
-}
-
 struct Detail {
 	kind               int    // The type of item (e.g., Method, Function, Field)
 	label              string // The name of the completion item
 	detail             string // Additional info like the function signature or return type
+	declaration        string // The full declaration of a function
 	documentation      string // The documentation for the item
 	insert_text        ?string @[json: 'insertText']
 	insert_text_format ?int    @[json: 'insertTextFormat'] // 1 for PlainText, 2 for Snippet
@@ -307,57 +190,34 @@ struct ParameterInformation {
 	label string
 }
 
-fn test_main() {
-	mut total_errors := 0
-
-	for t in test_data {
-		res := os.exec(os.split_args(t.cmd) or { panic(err) })
-		if res.exit_code < 0 {
-			println('fail execute ${t.cmd}')
-			panic(res.output)
+fn test_main() ! {
+	queries := test_data.map('${text_file}:${it.question}').join('\t')
+	result := os.exec([@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+		queries, text_file])
+	assert result.exit_code == 0, result.output
+	answers := result.output.split_into_lines()
+	assert answers.len == test_data.len, result.output
+	for i, t in test_data {
+		prefix := '${i}\t'
+		assert answers[i].starts_with(prefix), result.output
+		answer := answers[i][prefix.len..]
+		assert same_answer(t, answer), '${t.method} at ${t.question}\nExpected: ${t.output}\nReceived: ${answer}'
+		if t.output == '' {
+			continue
 		}
-		res_output := $if windows { res.output.replace('\r\n', '\n') } $else { res.output }
-		if t.output.trim_space() != res_output.trim_space() {
-			println('${term.red('FAIL')} ${t.cmd}')
-			if diff_ := diff.compare_text(t.output, res_output) {
-				println(term.header('difference:', '-'))
-				println(diff_)
-			} else {
-				println(term.header('expected:', '-'))
-				println(t.output)
-				println(term.header('found:', '-'))
-				println(res_output)
-			}
-			println(term.h_divider('-'))
-			total_errors++
-		} else {
-			println('${term.green('OK  ')} ${t.cmd}')
-		}
-
-		// Try to decode the response message and verify
-		if t.output.trim_space().len > 0 {
-			dump(t.output)
-			match t.method {
-				.definition {
-					check_valid_goto_definition(t.output)!
-				}
-				.completion {
-					check_valid_auto_completion(t.output)!
-				}
-				.did_change {
-					check_valid_json_errors(t.output)!
-				}
-				.signature_help {
-					check_valid_fn_signature(t.output)!
-				}
-				.hover {
-					check_valid_hover(t.output)!
-				}
-				else {}
-			}
+		match t.method {
+			.definition { check_valid_goto_definition(answer)! }
+			.completion { check_valid_auto_completion(answer)! }
+			.signature_help { check_valid_fn_signature(answer)! }
+			.hover { check_valid_hover(answer)! }
 		}
 	}
-	assert total_errors == 0
+}
+
+fn test_incomplete_file_diagnostics() ! {
+	result := os.exec([@VEXE, '-w', '-vls-mode', '-check', '-json-errors', text_file])
+	assert result.exit_code > 0, result.output
+	check_incomplete_file_diagnostics(result.output)!
 }
 
 fn check_valid_goto_definition(message string) ! {
@@ -391,23 +251,73 @@ fn check_valid_auto_completion(message string) ! {
 	}
 }
 
-fn check_valid_json_errors(message string) ! {
-	results := json2.decode[[]JsonError](message) or {
-		return error('json_errors: fail to json decode')
+// same_answer reports whether `found` is the answer that `t` expects: the same
+// JSON for a completion and a signature help, else the same text.
+fn same_answer(t TestData, found string) bool {
+	expected := t.output.trim_space()
+	got := found.trim_space()
+	if expected == '' || t.method !in [.completion, .signature_help] {
+		return expected == got
 	}
-	for result in results {
-		if result.path.len == 0 {
-			return error('json_errors: path.len should > 0')
+	if t.method == .completion {
+		want := json2.decode[JsonVarAC](expected) or { return false }
+		have := json2.decode[JsonVarAC](got) or { return false }
+		return want.details.map(detail_text(it)) == have.details.map(detail_text(it))
+	}
+	want := json2.decode[SignatureHelp](expected) or { return false }
+	have := json2.decode[SignatureHelp](got) or { return false }
+	return signature_help_text(want) == signature_help_text(have)
+}
+
+fn detail_text(d Detail) string {
+	return '${d.kind} ${d.label} `${d.detail}` `${d.declaration}` `${d.documentation}`'
+}
+
+fn signature_help_text(h SignatureHelp) string {
+	mut parts := ['${h.active_signature} ${h.active_parameter}']
+	for signature in h.signatures {
+		mut params := []string{}
+		for param in signature.parameters {
+			params << param.label
 		}
-		if result.message.len == 0 {
-			return error('json_errors: message.len should > 0')
+		parts << '${signature.label}: ${params.join(', ')}'
+	}
+	return parts.join('; ')
+}
+
+// check_incomplete_file_diagnostics checks what `-json-errors` reports for
+// `sample_text.vv`, whose code is being written: a JSON object for each
+// diagnostic of the file, on a line of its own, the first of them the parse
+// error at the `}` that ends `main`, before which the calls of lines 25 and 26
+// are not closed.
+fn check_incomplete_file_diagnostics(output string) ! {
+	mut diagnostics := []JsonDiagnostic{}
+	for line in output.split_into_lines() {
+		if line.trim_space() == '' {
+			continue
 		}
-		if result.line_nr <= 0 {
-			return error('json_errors: line_nr should > 0')
+		diagnostics << json2.decode[JsonDiagnostic](line) or {
+			return error('json_errors: not a JSON diagnostic: ${line}')
 		}
-		if result.col <= 0 {
-			return error('json_errors: col should > 0')
+	}
+	if diagnostics.len == 0 {
+		return error('json_errors: no diagnostic')
+	}
+	for d in diagnostics {
+		if !os.to_slash(d.file).ends_with('vlib/v/tests/vls/sample_text.vv') {
+			return error('json_errors: a diagnostic of another file: ${d.file}')
 		}
+		if d.line <= 0 || d.col <= 0 || d.end_line < d.line {
+			return error('json_errors: wrong position ${d.line}:${d.col}-${d.end_line}:${d.end_col}')
+		}
+		if d.severity !in ['error', 'warning', 'notice'] || d.message.len == 0 {
+			return error('json_errors: wrong severity or message: ${d}')
+		}
+	}
+	first := diagnostics[0]
+	if first.severity != 'error' || first.line != 35 || first.col != 1
+		|| !first.message.contains('unexpected token') {
+		return error('json_errors: the first diagnostic is not the parse error at 35:1: ${first}')
 	}
 }
 

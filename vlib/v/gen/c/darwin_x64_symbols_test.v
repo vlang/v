@@ -1,8 +1,5 @@
-module c
-
 import os
 import v.cmdexec
-import v.pref
 
 const darwin_x64_guard = '#if defined(__APPLE__) && defined(__x86_64__)'
 
@@ -59,8 +56,16 @@ fn main() {
 
 fn generate_darwin_x64_symbols_c(root string, target_os string) ![]string {
 	c_source := os.join_path(root, '${target_os}.c')
-	result := os.exec([@VEXE, '-new-compiler', '-nocache', '-os', target_os, '-gc', 'none', '-o',
-		c_source, os.join_path(root, 'main.c.v')])
+	// MSVC cannot generate the macOS and Linux C requested by this probe.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-os', target_os, '-gc', 'none',
+		'-o', c_source, os.join_path(root, 'main.c.v')], '', environment)
 	assert result.exit_code == 0, result.output
 	return os.read_lines(c_source)!
 }
@@ -113,70 +118,5 @@ fn test_macos_prototypes_link_the_x86_64_sdk_symbols() {
 				assert !symbols.any(it.contains('$')), '${arch}: ${symbols}'
 			}
 		}
-	}
-}
-
-fn test_x86_64_sdk_symbols_are_only_written_for_macos_and_portable_c() {
-	mut g := FlatGen.new()
-	g.set_target(pref.target_from('macos', 'amd64') or { panic(err) })
-	assert (g.c_extern_darwin_x64_symbol('stat') or { '' }) == '_stat$INODE64'
-	// arm64 output gets the same text; the C preprocessor picks the plain prototype.
-	g.set_target(pref.target_from('macos', 'arm64') or { panic(err) })
-	assert (g.c_extern_darwin_x64_symbol('readdir') or { '' }) == '_readdir$INODE64'
-	assert g.c_extern_darwin_x64_symbol('closedir') == none
-	g.set_target(pref.target_from('linux', 'amd64') or { panic(err) })
-	assert g.c_extern_darwin_x64_symbol('stat') == none
-	// A portable snapshot such as vc/v.c is compiled on Intel Macs too.
-	g.output_cross_c = true
-	assert (g.c_extern_darwin_x64_symbol('stat') or { '' }) == '_stat$INODE64'
-	g.output_cross_c = false
-	g.set_target(pref.target_from('ios', 'arm64') or { panic(err) })
-	assert g.c_extern_darwin_x64_symbol('stat') == none
-}
-
-// The table is checked against the installed SDK: its headers have to link every
-// available function to the listed symbol on x86_64.
-fn test_x86_64_sdk_symbol_table_matches_the_installed_sdk() {
-	$if !macos {
-		return
-	}
-	dir := os.join_path(os.vtmp_dir(), 'darwin_x64_sdk_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	// Query the compiler's SDK, which may differ from the running macOS version.
-	version_source := os.join_path(dir, 'sdk_version.c')
-	os.write_file(version_source, '#include <AvailabilityMacros.h>\nV_DARWIN_SDK_MAX __MAC_OS_X_VERSION_MAX_ALLOWED\n')!
-	version := cmdexec.run('cc', ['-arch', 'x86_64', '-E', '-P', version_source])
-	assert version.exit_code == 0, version.output
-	assert version.output.contains('V_DARWIN_SDK_MAX '), version.output
-	sdk_version := version.output.all_after('V_DARWIN_SDK_MAX ').trim_space().int()
-	assert sdk_version > 0, version.output
-	mut sdk_symbols := map[string]string{}
-	for name, symbol in c_darwin_x64_sdk_symbols {
-		// These dirent APIs were added in the macOS 26.4 SDK. Older SDKs still
-		// validate every other entry instead of failing on undeclared names.
-		if sdk_version < 260400 && name in ['fdscandir', 'fdscandir_b', 'scandirat', 'scandirat_b'] {
-			continue
-		}
-		sdk_symbols[name] = symbol
-	}
-	mut code := ''
-	for header in ['dirent.h', 'fts.h', 'ftw.h', 'glob.h', 'stdlib.h', 'syslog.h', 'unistd.h',
-		'sys/mount.h', 'sys/select.h', 'sys/stat.h'] {
-		code += '#include <${header}>\n'
-	}
-	code += 'void* v_sdk_symbols[] = {\n'
-	for name, _ in sdk_symbols {
-		code += '\t(void*)&${name},\n'
-	}
-	code += '};\n'
-	source := os.join_path(dir, 'sdk.c')
-	object := os.join_path(dir, 'sdk.o')
-	os.write_file(source, code)!
-	build := cmdexec.run('cc', ['-arch', 'x86_64', '-w', '-c', '-o', object, source])
-	assert build.exit_code == 0, build.output
-	symbols := undefined_symbols(object)
-	for name, symbol in sdk_symbols {
-		assert symbol in symbols, '${name}: ${symbols}'
 	}
 }

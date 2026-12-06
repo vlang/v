@@ -1,0 +1,29 @@
+module main
+
+struct Leaf { count int }
+struct Record {
+	count int
+	short int
+	text string
+	next &Leaf
+	items []int
+}
+fn read_int(value int) int { return value }
+fn read_text(value string) string { return value }
+fn read_items(value []int) int { return value[0] }
+fn read(value Record) int {
+	count := &Leaf{count: 17}
+	assert count.count == 17
+	next := &Leaf{count: 99}
+	assert next.count == 99
+	assert read_text(value.text) == "value"
+	assert value.next.count == 5
+	assert read_items(value.items) == 7
+	return read_int(value.count) + read_int(value.short)
+}
+fn main() {
+	value := Record{count: 2, short: 3, text: "value", next: &Leaf{count: 5}, items: [7]}
+	assert read(value) == 5
+	assert value.count == 2
+	assert value.short == 3
+}

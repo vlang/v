@@ -16,15 +16,21 @@ fn test_immediate_string_slice_consumers() {
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_slice_consumers.vv'), source)!
 	generated := os.join_path(root, 'main.c')
-	codegen := os.exec([@VEXE, '-new-compiler', '-nocache', '-o', generated, source])
+	codegen := os.exec([@VEXE, '-nocache', '-o', generated, source])
 	assert codegen.exit_code == 0, codegen.output
 	c := os.read_file(generated)!
 	for name in ['slice_equal', 'slice_reversed', 'slice_unequal', 'slice_open', 'slice_empty',
-		'slice_unicode', 'emit_range', 'emit_open', 'ordered_equal', 'ordered_write', 'guarded_equal',
-		'guarded_or', 'snapshot_header'] {
+		'slice_unicode', 'emit_range', 'emit_open', 'copy_range', 'discarded_copy', 'ordered_equal',
+		'ordered_write', 'ordered_copy', 'guarded_equal', 'guarded_or', 'snapshot_header'] {
 		body := slice_consumer_function(c, name)
 		assert body.contains('string__substr_borrowed('), '${name}: ${body}'
 		assert !body.contains('string__substr('), '${name}: ${body}'
+	}
+	// Nested copies keep their owning snapshot and original position.
+	for name in ['nested_copy', 'copy_after_read'] {
+		body := slice_consumer_function(c, name)
+		assert body.contains('string__substr('), '${name}: ${body}'
+		assert !body.contains('string__substr_borrowed('), '${name}: ${body}'
 	}
 	assert slice_consumer_function(c, 'emit_range').contains('write_string_borrowed(')
 	// Rewritten propagation expressions lack the source ancestry needed by the
@@ -40,7 +46,7 @@ fn test_immediate_string_slice_consumers() {
 		} else {
 			@CCOMPILER
 		}
-		mut args := [@VEXE, '-new-compiler', '-nocache', '-no-retry-compilation', '-cc', compiler]
+		mut args := [@VEXE, '-nocache', '-no-retry-compilation', '-cc', compiler]
 		if mode != '' { args << mode.split(' ') }
 		args << ['-o', binary, source]
 		built := os.exec(args)
@@ -48,7 +54,7 @@ fn test_immediate_string_slice_consumers() {
 		run_args := if mode == '-autofree' { [binary, 'ownership'] } else { [binary] }
 		ran := os.exec(run_args)
 		assert ran.exit_code == 0 && ran.output.trim_space() == 'ok', '${mode}: ${ran.output}'
-		for consumer in ['equal', 'write'] {
+		for consumer in ['equal', 'write', 'copy'] {
 			for bounds in [['-1', '2'], ['0', '4'], ['2', '1'], ['4', '4'], ['0', '-1']] {
 				invalid := os.exec([binary, consumer, ...bounds])
 				assert invalid.exit_code != 0, '${mode} ${consumer} ${bounds}: ${invalid.output}'
@@ -64,7 +70,7 @@ fn test_immediate_string_slice_consumers() {
 		compiler := if @CCOMPILER in ['tinyc', 'tcc'] { 'cc' } else { @CCOMPILER }
 		binary := os.join_path(root, 'cached')
 		for _ in 0 .. 2 {
-			built := os.exec(['env', 'V3CACHE=${os.join_path(root, 'cache')}', @VEXE, '-new-compiler',
+			built := os.exec(['env', 'V3CACHE=${os.join_path(root, 'cache')}', @VEXE,
 				'-no-retry-compilation', '-cc', compiler, '-o', binary, source])
 			assert built.exit_code == 0, built.output
 			ran := os.exec([binary])

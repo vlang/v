@@ -1,0 +1,33 @@
+name: CI master portability
+
+on:
+  push:
+    branches: [master]
+
+jobs:
+  portability:
+    uses: ./.github/workflows/ci_master.yml
+    concurrency:
+      group: ci-master-portability
+      cancel-in-progress: false
+      queue: max
+    with:
+      portability: true
+    permissions:
+      actions: write
+      contents: write
+      packages: write
+    secrets: inherit
+
+  memory-sanitizer:
+    uses: ./.github/workflows/sanitized_ci.yml
+    concurrency:
+      group: ci-master-memory-sanitizer
+      cancel-in-progress: false
+      queue: max
+    with:
+      platform: linux
+      suite: msan-compiler
+    permissions:
+      actions: read
+      contents: read

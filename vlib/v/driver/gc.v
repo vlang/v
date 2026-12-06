@@ -25,30 +25,58 @@ fn v3_gc_mode_defines(gc_mode string, disable_gc bool) ![]string {
 	return defines
 }
 
+fn v3_compiler_requests_boehm(backend string, gc_mode string, no_prealloc bool) bool {
+	return backend == 'c' && no_prealloc && gc_mode.starts_with('boehm')
+}
+
 // v3_gc_is_disabled reports whether the collector of `gc_mode` must be left out of
 // the build.
 // A build for another OS or architecture has no Boehm collector: the bundled
 // libgc and its headers are the host's, and the target's toolchain may have
-// none. vgc stays in: it is V code and one header (thirdparty/vgc), which picks
+// none. The exception is macOS building Linux amd64 C programs, which compiles
+// the bundled collector source for the target (v3_gc_cross_builds_bundled_boehm).
+// vgc stays in: it is V code and one header (thirdparty/vgc), which picks
 // the target's system calls itself, so it builds for any target that it supports
 // natively.
-// The native backend is in that group for its own reason: it links against
-// libSystem alone and allocates through libc, so no collector is ever compiled
-// in. Selecting the Boehm builtin set anyway would only add source files whose
-// declarations the backend cannot satisfy.
+// The x64 backend is in that group for its own reason: it allocates through
+// libc, so no collector is ever compiled in. The arm64 backend does the same by
+// default; an explicit Boehm `-gc` mode links the prebuilt collector with the
+// system linker on macOS.
 fn v3_gc_is_disabled(building_v bool, cross_output bool, target_os string, target_arch string, backend string, gc_mode string) bool {
 	if building_v || cross_output {
 		return true
 	}
-	if backend in ['arm64', 'amd64', 'x64'] {
+	if backend in ['amd64', 'x64'] {
 		return true
 	}
-	if gc_mode == 'vgc' {
+	if backend == 'arm64' {
+		// arm64 links the collector through the system linker (see
+		// arm64_link_mode), only on macOS and only when asked for explicitly:
+		// the default stays the libc allocator and the built-in linker.
+		if !gc_mode.starts_with('boehm') || pref.normalized_os(target_os.trim_space().to_lower()) != 'macos' {
+			return true
+		}
+	}
+	if gc_mode == 'vgc' || v3_gc_cross_builds_bundled_boehm(target_os, target_arch, backend, gc_mode) {
 		return false
 	}
 	host := pref.host_target()
 	return pref.normalized_os(target_os.trim_space().to_lower()) != host.os
 		|| pref.normalized_arch(target_arch.trim_space().to_lower()) != host.arch
+}
+
+// v3_gc_cross_builds_bundled_boehm reports whether a cross build keeps Boehm
+// by compiling the bundled collector source for its target. macOS builds Linux
+// amd64 C programs with clang against the linuxroot sysroot, and the same
+// target flags compile thirdparty/libgc/gc.c, so the host's prebuilt libgc is
+// never linked.
+fn v3_gc_cross_builds_bundled_boehm(target_os string, target_arch string, backend string, gc_mode string) bool {
+	host := pref.host_target()
+	mode := if gc_mode in ['', 'boehm'] { v3_default_gc_mode } else { gc_mode }
+	arch := pref.normalized_arch(target_arch.trim_space().to_lower())
+	return mode.starts_with('boehm') && backend == 'c' && host.os == 'macos'
+		&& pref.normalized_os(target_os.trim_space().to_lower()) == 'linux'
+		&& arch in ['', 'amd64']
 }
 
 fn apply_v3_gc_mode(gc_mode string, disable_gc bool, mut user_defines []string, mut compile_values map[string]string) ! {

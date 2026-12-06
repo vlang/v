@@ -87,6 +87,13 @@ const shared_piece_batch_cost = 40_000
 const shared_piece_discard_bytes = 8 * 1024 * 1024
 // The lookup caches of the helper a thread is running stay mapped for its next one.
 const shared_piece_cache_keep_bytes = 2 * 1024 * 1024
+// Lowering resolves about one call per twelve source nodes on appended nodes
+// (159 thousand for the 1.93 million nodes of a compiler build); the sparse
+// call-name map is sized for one per ten.
+const shared_sparse_call_names_per_base_nodes = 10
+// The helpers of a compiler build log 710 thousand rewritten base nodes, a bit
+// more than one in three; the master's log is sized for one in two.
+const shared_owned_base_log_per_base_nodes = 2
 const scoped_monomorph_batch_specs = 512
 const scoped_monomorph_node_threshold = 1_000_000
 // Every non-empty batch uses the memory-bounded scoped path; see
@@ -228,6 +235,8 @@ fn index_ranges_overlap(a_start int, a_len int, b_start int, b_len int) bool {
 // their final length first. Returns no moves when the layout breaks that
 // invariant, leaving the copies to merge_worker's serial compaction.
 fn (mut t Transformer) compact_worker_regions_parallel(worker_ptrs []voidptr, node_starts []int, child_starts []int) []RegionCompaction {
+	// The merge renumbers the workers' nodes and rewrites edges of the base.
+	t.a.reset_parents()
 	mut moves := []RegionCompaction{cap: worker_ptrs.len}
 	mut running_nodes := t.a.nodes.len
 	mut running_children := t.a.children.len
@@ -335,6 +344,8 @@ fn transform_clone_storage_free_thread(arg voidptr) voidptr {
 // into its final master slot, in parallel. It records the per-worker shifts
 // for the serial merge that follows and reports how many it prepared.
 fn (mut t Transformer) absorb_worker_regions(worker_ptrs []voidptr, base_nodes int, base_children int) []RegionAbsorbArgs {
+	// The merge renumbers the workers' nodes and rewrites edges of the base.
+	t.a.reset_parents()
 	if worker_ptrs.len == 0 {
 		return []RegionAbsorbArgs{}
 	}
@@ -415,6 +426,55 @@ fn transform_pre_scan_index_thread(arg voidptr) voidptr {
 	t.rebuild_variadic_suffix_index()
 	transform_worker_scope_leave(scope)
 	return scope
+}
+
+// ReceiverSuffixIndexBuild is the receiver-method suffix index a helper thread
+// builds while prepare() goes on.
+@[heap]
+struct ReceiverSuffixIndexBuild {
+	t voidptr // &Transformer, whose signature tables are only read
+mut:
+	index  map[string]string
+	scope  voidptr
+	handle thread
+}
+
+// receiver_suffix_index_thread builds the index in an arena of its own, which is
+// kept with the pre-scan arenas: the index and the names in it are read until
+// the transform has finished.
+fn receiver_suffix_index_thread(mut build ReceiverSuffixIndexBuild) {
+	t := unsafe { &Transformer(build.t) }
+	scope := transform_worker_scope_begin(t.retain_prescan_scopes)
+	build.index = t.receiver_method_suffix_index_of_signatures()
+	transform_worker_scope_leave(scope)
+	build.scope = scope
+}
+
+// start_receiver_suffix_index builds the receiver-method suffix index: at once,
+// or for a compiler build on a helper thread that only reads the signature
+// tables, which the caller must not change before finish_receiver_suffix_index.
+fn (mut t Transformer) start_receiver_suffix_index() &ReceiverSuffixIndexBuild {
+	if !t.receiver_suffix_index_beside_prepare {
+		t.rebuild_receiver_method_suffix_index()
+		return unsafe { nil }
+	}
+	t.ensure_private_signature_maps()
+	mut build := &ReceiverSuffixIndexBuild{
+		t: voidptr(t)
+	}
+	build.handle = spawn receiver_suffix_index_thread(mut build)
+	return build
+}
+
+// finish_receiver_suffix_index installs the index a helper thread built.
+fn (mut t Transformer) finish_receiver_suffix_index(started &ReceiverSuffixIndexBuild) {
+	if isnil(started) {
+		return
+	}
+	mut build := unsafe { started }
+	build.handle.wait()
+	t.receiver_method_suffix_index = build.index.move()
+	t.add_prescan_scope(build.scope)
 }
 
 // transform_const_fixed_scan_thread classifies array-literal constants on a
@@ -515,52 +575,6 @@ fn shared_chunk_thread(arg voidptr) voidptr {
 		a.cost = cost
 		a.elapsed_us = csw.elapsed().microseconds()
 	}
-	return unsafe { nil }
-}
-
-struct CallCanonArgs {
-	master voidptr // &Transformer, whose checker symbol table is only read
-	worker voidptr // &Transformer
-}
-
-// lookup_worker_call_names resolves the canonical spelling of every call name the
-// workers recorded, on the pool. Nothing interns while it runs, so the lookups
-// read the symbol table without its lock; merge_worker then interns only the
-// names that were still missing, in the same order as before.
-fn (mut t Transformer) lookup_worker_call_names(worker_ptrs []voidptr) {
-	if isnil(t.tc) || worker_ptrs.len == 0 || isnil(t.a.worker_pool) {
-		return
-	}
-	mut args := []CallCanonArgs{cap: worker_ptrs.len}
-	for w in worker_ptrs {
-		args << CallCanonArgs{
-			master: voidptr(t)
-			worker: w
-		}
-	}
-	mut tasks := []workers.Task{cap: args.len}
-	for i in 0 .. args.len {
-		tasks << workers.Task{
-			run:        worker_call_canon_thread
-			arg:        unsafe { voidptr(&args[i]) }
-			force_sync: i == 0
-		}
-	}
-	t.a.worker_pool.run(tasks)
-}
-
-fn worker_call_canon_thread(arg voidptr) voidptr {
-	a := unsafe { &CallCanonArgs(arg) }
-	master := unsafe { &Transformer(a.master) }
-	mut w := unsafe { &Transformer(a.worker) }
-	if isnil(w.tc) || isnil(w.tc.fork_overlay) {
-		return unsafe { nil }
-	}
-	mut canon := []string{cap: w.tc.fork_overlay.resolved_call_names.len}
-	for _, name in w.tc.fork_overlay.resolved_call_names {
-		canon << master.tc.lookup_canonical_symbol_unlocked(name) or { '' }
-	}
-	w.merge_call_canon = canon
 	return unsafe { nil }
 }
 
@@ -933,6 +947,70 @@ fn scopes_address_range(scopes []voidptr) (uint, uint) {
 		}
 	}
 	return lo, hi
+}
+
+// A whole-tree text scan streams every node once: it is bound by memory, so a
+// few threads share a large tree.
+const node_text_scan_threads = 4
+const node_text_scan_min_nodes = 262144
+
+// NodeTextScanArgs is one thread's node range of nodes_have_text_in_scopes.
+struct NodeTextScanArgs {
+	a      &flat.FlatAst = unsafe { nil }
+	scopes []voidptr
+	lo     uint
+	hi     uint
+	start  int
+	end    int
+}
+
+// node_text_scan_range reports whether a node of the range has a text or payload
+// in one of the arenas. It only reads the tree and allocates nothing.
+fn node_text_scan_range(args NodeTextScanArgs) bool {
+	for idx in args.start .. args.end {
+		node := unsafe { &args.a.nodes[idx] }
+		if node_has_any_scoped_text(node, args.scopes, args.lo, args.hi) {
+			return true
+		}
+	}
+	return false
+}
+
+// nodes_have_text_in_scopes reports whether any node text or payload lives in
+// one of `scopes`. It only reads the tree, on the calling thread and a few
+// threads of its own, so it can run beside a stage that does not write the tree.
+pub fn nodes_have_text_in_scopes(a &flat.FlatAst, scopes []voidptr) bool {
+	lo, hi := scopes_address_range(scopes)
+	if hi <= lo {
+		return false
+	}
+	n := a.nodes.len
+	jobs := int_max(1, int_min(node_text_scan_threads, n / node_text_scan_min_nodes))
+	mut threads := []thread bool{cap: jobs - 1}
+	for ji in 1 .. jobs {
+		threads << spawn node_text_scan_range(NodeTextScanArgs{
+			a:      a
+			scopes: scopes
+			lo:     lo
+			hi:     hi
+			start:  int(i64(n) * ji / jobs)
+			end:    int(i64(n) * (ji + 1) / jobs)
+		})
+	}
+	mut found := node_text_scan_range(NodeTextScanArgs{
+		a:      a
+		scopes: scopes
+		lo:     lo
+		hi:     hi
+		start:  0
+		end:    n / jobs
+	})
+	for th in threads {
+		if th.wait() {
+			found = true
+		}
+	}
+	return found
 }
 
 // scoped_text_scan_thread flags this worker's node range. Pure reads plus
@@ -1392,17 +1470,13 @@ fn worker_scope_free_thread(arg voidptr) voidptr {
 	return unsafe { nil }
 }
 
-// checker_cache_promote_thread publishes scope-owned resolved-call /
-// fn-value strings and clones generated-range expression types for this
+// checker_cache_promote_thread clones generated-range expression types for this
 // worker's id range. Slot writes are range-disjoint; clones allocate in the
 // worker's persistent arena, which is never released.
 fn checker_cache_promote_thread(arg voidptr) voidptr {
 	a := unsafe { &CheckerCachePromoteArgs(arg) }
 	mut tc := unsafe { &types.TypeChecker(a.tc) }
 	for idx in a.start .. a.end {
-		if idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
-			tc.resolved_call_names[idx] = types.promote_cached_name(tc.resolved_call_names[idx], a.scope)
-		}
 		if idx >= a.generated_start && idx < tc.expr_type_set.len && tc.expr_type_set[idx]
 			&& idx < tc.expr_type_values.len {
 			tc.expr_type_values[idx] = types.new_type_reference(types.Type(types.clone_owned_type(tc.expr_type_values[idx])))
@@ -1455,7 +1529,7 @@ fn free_worker_scopes_parallel(a &flat.FlatAst, scopes []voidptr) bool {
 // checker node-cache promotion over the shared worker pool. Returns false when
 // no pool is available so the caller can run them serially instead.
 pub fn promote_scoped_checker_node_caches_parallel(mut tc types.TypeChecker, a &flat.FlatAst, scope voidptr, generated_start int) bool {
-	n := tc.resolved_call_names.len
+	n := tc.resolved_calls.len
 	if isnil(a.worker_pool) || n < 65536 || os.getenv('V3_NO_PAR_CHECKER_PROMOTE') != '' {
 		return false
 	}
@@ -1924,6 +1998,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		view.specialized_fn_files = map[int]string{}
 		mut wtc := t.tc.fork_for_parallel_transform(view)
 		mut w := t.fork_worker(view, wtc)
+		w.specialization_profile = t.specialization_profile.fork()
 		w.global_temp_counter = node_starts[ci]
 		w.generic_fn_decls_cache = decls.clone()
 		w.generic_fn_decls_ready = true
@@ -2039,6 +2114,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		t.monomorph_profile('mono worker ${ci}: ${args[ci].emitted_specs.len} specs, ${w.a.nodes.len - node_starts[ci]} nodes, ${w.a.children.len - child_starts[ci]} children')
 		mut node_shift := 0
 		if ci > 0 {
+			t.specialization_profile.merge(w.specialization_profile)
 			node_shift = t.a.nodes.len - node_starts[ci]
 			t.merge_worker_used_fns(w)
 			t.merge_worker(w, []FnWorkItem{}, node_starts[ci], child_starts[ci], false)
@@ -2227,6 +2303,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		} else {
 			t.fork_worker_with_state(wast, wtc, false, true)
 		}
+		w.specialization_profile = t.specialization_profile.fork()
 		// Log the worker's writes to the shared nodes below the batch, so that
 		// publication after the batch can skip every node the batch left alone.
 		w.scoped_base_nodes = base_nodes
@@ -2277,6 +2354,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			roots << root
 			emitted_specs << spec
 		}
+		t.specialization_profile.merge(w.specialization_profile)
 		// The emitted specs can carry worker-owned argument strings. Copy key and
 		// arguments while the worker scope is still alive, but with that scope
 		// suspended so the copies land in the arena the merge loops below use:
@@ -2992,18 +3070,12 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 	t.clone_deferred_worker_writes_from(deferred_start)
 	transform_stage_scope_resume(t.merge_scratch_scope, publication_state)
 	if !isnil(batch.tc.fork_overlay) {
-		for idx, name in batch.tc.fork_overlay.resolved_call_names {
-			// Names borrowed from the parent or source tables already outlive this
-			// batch. Only bytes in the retiring arena need promotion.
-			owned_name := if transform_scope_owns(scope, name.str) {
-				t.promote_scoped_result_text(name)
-			} else {
-				name
-			}
+		// Resolved calls are global symbol ids, which outlive the batch's arena.
+		for idx, sym in batch.tc.fork_overlay.resolved_calls {
 			if isnil(t.tc.fork_overlay) {
-				t.set_resolved_call_entry(idx, owned_name)
+				t.set_resolved_call_sym(idx, sym)
 			} else {
-				t.tc.fork_overlay.resolved_call_names[idx] = owned_name
+				t.tc.fork_overlay.resolved_calls[idx] = sym
 			}
 		}
 		for idx, name in batch.tc.fork_overlay.resolved_fn_values {
@@ -3204,12 +3276,16 @@ fn (mut t Transformer) transform_late_candidates_scoped(candidate_index map[stri
 		batch.ignored_comptime_log_active = true
 		new_node_start := t.a.nodes.len
 		batch.scoped_base_nodes = new_node_start
+		batch.specialization_profile = t.specialization_profile.fork()
 		for si, ci in selected {
 			node_starts[si] = t.a.nodes.len
 			batch.cur_file = candidates[ci].file
 			batch.cur_module = candidates[ci].module
+			started := batch.specialization_profile.start()
 			batch.transform_fn_body(candidates[ci].idx)
+			batch.specialization_profile.record(.late_body_lowering, started)
 		}
+		t.specialization_profile.merge(batch.specialization_profile)
 		node_starts[selected.len] = t.a.nodes.len
 		transform_worker_scope_leave(scratch_scope)
 		t.a.promote_transform_texts_from(text_start, scratch_scope)
@@ -3578,9 +3654,11 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 		children.cap = cend
 		children.flags.set(.nogrow)
 	}
-	return &flat.FlatAst{
+	mut view := &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        a.guard_exhaustive_match
+		batch_renamed_types:           a.batch_renamed_types
 		user_code_start:               a.user_code_start
 		parsed_node_count:             a.parsed_node_count
 		disabled_fns:                  a.disabled_fns
@@ -3598,6 +3676,11 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 		specialized_fn_modules:        a.specialized_fn_modules.clone()
 		specialized_fn_files:          a.specialized_fn_files.clone()
 	}
+	unsafe {
+		mut master := a
+		master.fork_parents_to(mut view, nstart)
+	}
+	return view
 }
 
 // bound_shared_expansion keeps the combined map and interpolation lowering
@@ -3653,6 +3736,19 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		return false
 	}
 	t.tc.freeze_type_cache_for_forks()
+	// Worker call resolutions for appended nodes land in the master's sparse
+	// call-name map as each helper is merged, most of them while the pool is
+	// still running. Size it before the first merge: grown through every
+	// doubling, it left several times its final size behind in the stage arena.
+	if t.tc.parallel_check_sparse {
+		t.tc.sparse_resolved_calls.reserve(u32(t.tc.sparse_resolved_calls.len +
+			base_nodes / shared_sparse_call_names_per_base_nodes))
+	}
+	// The same holds for the log of rewritten base nodes that every merge extends.
+	if t.scope_parallel_workers && t.retain_worker_results {
+		t.scoped_owned_base_log.ensure_cap(t.scoped_owned_base_log.len +
+			base_nodes / shared_owned_base_log_per_base_nodes)
+	}
 	// The chunk partition, its cost tables and the helper forks below are
 	// only read until the join; keep them out of the retained stage arena.
 	setup_scope := transform_worker_scope_begin(t.scope_parallel_workers)
@@ -3881,9 +3977,6 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		&& os.getenv('V3_NO_MERGE_RELOC').len == 0 {
 		t.relocate_worker_regions(unmerged_workers, unmerged_node_starts, unmerged_child_starts)
 	}
-	if unmerged_workers.len > 0 {
-		t.lookup_worker_call_names(unmerged_workers)
-	}
 	// Worker call resolutions for appended nodes land in the master's sparse
 	// call-name map. Size it once for every region instead of rehashing through
 	// each doubling while merging (prealloc keeps the outgrown entry arrays).
@@ -3892,11 +3985,11 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		for worker in unmerged_workers {
 			ww := unsafe { &Transformer(worker) }
 			if !isnil(ww.tc.fork_overlay) {
-				worker_calls += ww.tc.fork_overlay.resolved_call_names.len
+				worker_calls += ww.tc.fork_overlay.resolved_calls.len
 			}
 		}
 		if worker_calls > 0 {
-			t.tc.sparse_resolved_call_names.reserve(u32(t.tc.sparse_resolved_call_names.len +
+			t.tc.sparse_resolved_calls.reserve(u32(t.tc.sparse_resolved_calls.len +
 				worker_calls))
 		}
 	}
@@ -3987,10 +4080,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	t.used_fns_helper_snapshot = unsafe { nil }
 	t.flush_deferred_base_writes()
 	if t.ignored_comptime_for_log.len > 0 {
-		if t.ignored_comptime_for_nodes.len < t.a.nodes.len {
-			t.ignored_comptime_for_nodes.ensure_cap(t.a.nodes.cap)
-			t.ignored_comptime_for_nodes << []bool{len: t.a.nodes.len - t.ignored_comptime_for_nodes.len}
-		}
+		t.grow_ignored_comptime_for_nodes()
 		for idx in t.ignored_comptime_for_log {
 			if idx >= 0 && idx < t.ignored_comptime_for_nodes.len {
 				t.ignored_comptime_for_nodes[idx] = true
@@ -4012,34 +4102,64 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 // The borrow-summary body analyses of a compiler-sized program take most of
 // the transform preparation. Below this many candidates a serial pass is cheap.
 const min_borrow_prescan_candidates = 512
-// Preparation overlaps markused, whose workers keep most cores busy.
-const max_borrow_prescan_jobs = 6
+// Each helper forks the checker and the transformer, ~0.5 ms, while a serial
+// pass walks the candidates' declarations at 15-100 ns a node: 0.65 ms for the
+// 44K nodes of regex_test, ~150 ms for the 1.6M of the compiler. Helpers start
+// from this many nodes, and one more for each further share of them.
+const min_borrow_prescan_body_nodes = 131072
+const borrow_prescan_body_nodes_per_job = 65536
+// An appended declaration, which the checker's top-level index does not cover,
+// counts as this many nodes.
+const borrow_prescan_appended_decl_nodes = 64
+// The preparation thread has to finish before markused does, and by the time
+// it gets here the pool phase of markused has ended: the helpers have most of
+// the cores to themselves, and they pull their work from one queue.
+const max_borrow_prescan_jobs = 12
+// The helper threads pull declarations in blocks of this many from one queue, so
+// no thread is left with a long share when the others have finished.
+const borrow_prescan_block_items = 32
 
 // BorrowPrescanArgs is the payload of one borrow-summary prescan thread.
 struct BorrowPrescanArgs {
 	worker     voidptr // &Transformer
 	candidates voidptr // &[]BorrowCandidate
+	items      voidptr // &[]BorrowDeclItem
 	results    voidptr // &[]BorrowBodyResult
-	start      int
-	end        int
+	provenance voidptr // &[][]bool
+	queue      chan int
 mut:
 	scope voidptr
 }
 
-// borrow_prescan_thread analyses one contiguous range of borrow candidates on
-// a private transformer. The results stay in the thread's arena until the
-// fixed point has read them (see BorrowPrescan.free).
+// borrow_prescan_thread summarises queued blocks of declarations on a private
+// transformer: the borrow analysis of every candidate parameter and the
+// call-provenance summary. The results stay in the thread's arena until the
+// fixed point has read them (see BorrowPrescan.release).
 fn borrow_prescan_thread(arg voidptr) voidptr {
 	mut a := unsafe { &BorrowPrescanArgs(arg) }
 	mut w := unsafe { &Transformer(a.worker) }
 	candidates := unsafe { &[]BorrowCandidate(a.candidates) }
+	items := unsafe { &[]BorrowDeclItem(a.items) }
 	mut results := unsafe { &[]BorrowBodyResult(a.results) }
+	mut provenance := unsafe { &[][]bool(a.provenance) }
 	scope := transform_worker_scope_begin(true)
 	w.borrow_param_mentions = &BorrowParamMentions{}
-	for i in a.start .. a.end {
-		result := w.prescan_fixed_array_borrow_body(unsafe { (*candidates)[i] })
-		unsafe {
-			(*results)[i] = result
+	for {
+		block := <-a.queue or { break }
+		start := block * borrow_prescan_block_items
+		end := int_min(items.len, start + borrow_prescan_block_items)
+		for i in start .. end {
+			item := unsafe { &(*items)[i] }
+			for ci in item.cand_start .. item.cand_end {
+				result := w.prescan_fixed_array_borrow_body(unsafe { (*candidates)[ci] })
+				unsafe {
+					(*results)[ci] = result
+				}
+			}
+			summary := w.call_provenance_decl_summary(*item)
+			unsafe {
+				(*provenance)[i] = summary
+			}
 		}
 	}
 	transform_worker_scope_leave(scope)
@@ -4047,52 +4167,75 @@ fn borrow_prescan_thread(arg voidptr) voidptr {
 	return unsafe { nil }
 }
 
-// prescan_fixed_array_borrow_bodies analyses the candidates' bodies on helper
-// threads before the serial fixed point, with no summary proven. While none of
-// the summaries an analysis read is proven, the serial analysis would take the
-// same path, so the fixed point reuses the result (see BorrowBodyResult).
-fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCandidate) BorrowPrescan {
-	n_jobs := int_min(runtime.nr_jobs(), max_borrow_prescan_jobs)
-	if n_jobs < 2 || candidates.len < min_borrow_prescan_candidates || isnil(t.tc)
-		|| !t.parallel_enabled || t.var_types.len > 0 || t.smartcast_stack.len > 0 {
-		return BorrowPrescan{}
-	}
-	// A body costs about the node span of its declaration, and is walked once
-	// per pointer parameter.
-	mut decls := []int{cap: candidates.len}
+// prescan_fixed_array_borrow_bodies summarises the declarations on helper
+// threads before the serial fixed point, with no borrow summary proven: the
+// fixed point reads off each body analysis what the serial one would find (see
+// BorrowBodyResult), and a call-provenance summary reads no other summary.
+// borrow_prescan_body_nodes estimates how many nodes a serial borrow analysis of
+// `candidates` walks: the sizes of their declarations, which own the contiguous
+// node range after the previous top-level node.
+fn (t &Transformer) borrow_prescan_body_nodes(candidates []BorrowCandidate) int {
+	top := t.tc.top_level_idx
+	indexed_end := t.tc.top_level_idx_nodes_len
+	mut nodes := 0
+	mut last_decl := -1
 	for c in candidates {
-		decls << c.decl
-	}
-	decls.sort()
-	mut spans := map[int]i64{}
-	mut previous := 0
-	for decl in decls {
-		if decl in spans {
+		// The candidates of one declaration are listed together.
+		if c.decl == last_decl {
 			continue
 		}
-		spans[decl] = i64(int_max(1, decl - previous))
-		previous = decl
-	}
-	mut total := i64(0)
-	for c in candidates {
-		total += spans[c.decl]
-	}
-	mut bounds := []int{cap: n_jobs + 1}
-	bounds << 0
-	mut acc := i64(0)
-	for i, c in candidates {
-		acc += spans[c.decl]
-		if bounds.len < n_jobs && acc >= total * i64(bounds.len) / i64(n_jobs) {
-			bounds << i + 1
+		last_decl = c.decl
+		if top.len == 0 || c.decl >= indexed_end {
+			nodes += borrow_prescan_appended_decl_nodes
+			continue
 		}
+		mut lo := 0
+		mut hi := top.len
+		for lo < hi {
+			mid := lo + (hi - lo) / 2
+			if int(top[mid]) < c.decl {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		previous := if lo > 0 { int(top[lo - 1]) } else { -1 }
+		nodes += c.decl - previous
 	}
-	for bounds.len < n_jobs + 1 {
-		bounds << candidates.len
+	return nodes
+}
+
+fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCandidate, items []BorrowDeclItem) BorrowPrescan {
+	if candidates.len < min_borrow_prescan_candidates || isnil(t.tc) || !t.parallel_enabled
+		|| t.var_types.len > 0 || t.smartcast_stack.len > 0 {
+		return BorrowPrescan{}
 	}
-	mut results := []BorrowBodyResult{len: candidates.len}
+	mut n_jobs := int_min(runtime.nr_jobs(), max_borrow_prescan_jobs)
+	if !t.force_borrow_prescan {
+		body_nodes := t.borrow_prescan_body_nodes(candidates)
+		if body_nodes < min_borrow_prescan_body_nodes {
+			return BorrowPrescan{}
+		}
+		n_jobs = int_min(n_jobs, body_nodes / borrow_prescan_body_nodes_per_job)
+	}
+	if n_jobs < 2 {
+		return BorrowPrescan{}
+	}
 	t.tc.freeze_type_cache_for_forks()
+	// The result arrays, the queue and the helper forks are read until the fixed
+	// point has finished: they live in an arena that is released with the
+	// helpers' own (see BorrowPrescan.release), not in the caller's.
+	master_scope := transform_worker_scope_begin(true)
+	mut results := []BorrowBodyResult{len: candidates.len}
+	mut provenance := [][]bool{len: items.len}
+	n_blocks := (items.len + borrow_prescan_block_items - 1) / borrow_prescan_block_items
+	queue := chan int{cap: n_blocks}
+	for block in 0 .. n_blocks {
+		queue <- block
+	}
+	queue.close()
 	mut args := []BorrowPrescanArgs{cap: n_jobs}
-	for ci in 0 .. n_jobs {
+	for _ in 0 .. n_jobs {
 		wtc := t.tc.fork_for_parallel_transform(t.a)
 		mut w := t.fork_scan_worker(wtc)
 		// The analysis reads the transformer's current declaration context.
@@ -4114,9 +4257,10 @@ fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCand
 		args << BorrowPrescanArgs{
 			worker:     voidptr(w)
 			candidates: unsafe { voidptr(&candidates) }
+			items:      unsafe { voidptr(&items) }
 			results:    unsafe { voidptr(&results) }
-			start:      bounds[ci]
-			end:        bounds[ci + 1]
+			provenance: unsafe { voidptr(&provenance) }
+			queue:      queue
 		}
 	}
 	// The self-host preparation gives the master the closure-return scan instead
@@ -4128,23 +4272,32 @@ fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCand
 	for ci in first_helper .. n_jobs {
 		threads << spawn borrow_prescan_thread(unsafe { voidptr(&args[ci]) })
 	}
+	// What the caller builds from here on outlives the prescan.
+	transform_worker_scope_leave(master_scope)
 	if scan_closures {
+		sw := time.new_stopwatch()
 		t.exclusive_closure_return_fns = map[string]bool{}
 		t.collect_exclusive_closure_return_fns()
+		t.prepare_times.closure_scans = f64(sw.elapsed().microseconds()) / 1000.0
 	} else {
 		borrow_prescan_thread(unsafe { voidptr(&args[0]) })
 	}
 	threads.wait()
 	t.tc.unfreeze_type_cache_after_forks()
-	mut scopes := []voidptr{cap: n_jobs}
+	mut scopes := []voidptr{cap: n_jobs + 1}
 	for arg in args {
 		if arg.scope != unsafe { nil } {
 			scopes << arg.scope
 		}
 	}
+	// Last: the helpers' arenas are listed in an array of this one.
+	if master_scope != unsafe { nil } {
+		scopes << master_scope
+	}
 	return BorrowPrescan{
-		results: results
-		scopes:  scopes
+		results:    results
+		provenance: provenance
+		scopes:     scopes
 	}
 }
 
@@ -4374,16 +4527,23 @@ fn (mut t Transformer) prepare_with_pre_scans() {
 			tc:                          param_tc
 			prefix_param_scan:           t.prefix_param_scan
 			retain_prescan_scopes:       t.retain_prescan_scopes
+			lists_borrow_decl_items:     true
 			call_param_types_decl_cache: map[int][]types.Type{}
 			call_param_types_decl_index: map[string]FnParamDeclRef{}
 		}
 		param_thread := spawn transform_param_prep_thread(voidptr(param_w))
 		t.defer_pre_scan_indexes = true
 		t.defer_fixed_array_borrow_prep = true
+		t.receiver_suffix_index_beside_prepare = t.building_v
 		index_thread := spawn transform_pre_scan_index_thread(voidptr(t))
+		mut sw := time.new_stopwatch()
 		t.prepare()
+		t.receiver_suffix_index_beside_prepare = false
+		t.prepare_times.indexes = f64(sw.elapsed().microseconds()) / 1000.0
+		sw.restart()
 		t.add_prescan_scope(param_thread.wait())
 		t.add_prescan_scope(index_thread.wait())
+		t.prepare_times.joins = f64(sw.elapsed().microseconds()) / 1000.0
 		t.call_param_types_recent = unsafe { nil }
 		t.clear_fn_return_name_cache()
 		t.call_param_types_decl_cache = param_w.call_param_types_decl_cache.move()
@@ -4391,6 +4551,10 @@ fn (mut t Transformer) prepare_with_pre_scans() {
 		t.call_param_types_decl_index = param_w.call_param_types_decl_index.move()
 		t.call_param_types_index_ready = param_w.call_param_types_index_ready
 		t.call_param_types_prepared = param_w.call_param_types_prepared
+		t.borrow_decl_items_listed = param_w.borrow_decl_items_listed
+		t.listed_borrow_candidates = param_w.listed_borrow_candidates
+		t.listed_borrow_decl_items = param_w.listed_borrow_decl_items
+		t.unresolved_borrow_decls = param_w.unresolved_borrow_decls
 		t.defer_fixed_array_borrow_prep = false
 		t.prepare_fixed_array_borrow_params()
 	} else {

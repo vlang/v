@@ -135,14 +135,20 @@ fn cgen_mode_generate(path string, pool_mode CgenModePool, no_parallel bool) Cge
 	return result
 }
 
-fn test_empty_codegen_pool_preserves_serial_literals_and_scoped_bodies() {
+fn test_codegen_pool_states_match_serial_literals_and_scoped_bodies() {
 	previous_jobs := os.getenv_opt('VJOBS')
 	os.setenv('VJOBS', '4', true)
 	defer { cgen_mode_restore_env('VJOBS', previous_jobs) }
-	path := os.join_path(os.vtmp_dir(), 'cgen_empty_pool_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'cgen_pool_states_${os.getpid()}.v')
 	os.write_file(path, cgen_mode_source()) or { panic(err) }
 	defer { os.rm(path) or {} }
 	serial := cgen_mode_generate(path, .empty, true)
+	check_codegen_with_empty_pool(path, serial)
+	check_codegen_after_pool_launch_failure(path, serial)
+	check_codegen_with_available_workers(path, serial)
+}
+
+fn check_codegen_with_empty_pool(path string, serial CgenModeOutput) {
 	default_mode := cgen_mode_generate(path, .empty, false)
 	assert default_mode.code == serial.code
 	assert default_mode.literals == serial.literals
@@ -177,14 +183,7 @@ fn test_empty_codegen_pool_preserves_serial_literals_and_scoped_bodies() {
 	}
 }
 
-fn test_codegen_pool_launch_failure_uses_the_same_serial_preparation() {
-	previous_jobs := os.getenv_opt('VJOBS')
-	os.setenv('VJOBS', '4', true)
-	defer { cgen_mode_restore_env('VJOBS', previous_jobs) }
-	path := os.join_path(os.vtmp_dir(), 'cgen_failed_pool_${os.getpid()}.v')
-	os.write_file(path, cgen_mode_source()) or { panic(err) }
-	defer { os.rm(path) or {} }
-	serial := cgen_mode_generate(path, .empty, true)
+fn check_codegen_after_pool_launch_failure(path string, serial CgenModeOutput) {
 	failed := cgen_mode_generate(path, .failed, false)
 	assert failed.code == serial.code
 	assert failed.literals == serial.literals
@@ -218,14 +217,7 @@ fn test_one_job_codegen_keeps_a_lazy_pool_and_matches_explicit_serial() {
 	assert default_mode.scoped
 }
 
-fn test_codegen_keeps_parallel_dispatch_when_workers_are_available() {
-	previous_jobs := os.getenv_opt('VJOBS')
-	os.setenv('VJOBS', '4', true)
-	defer { cgen_mode_restore_env('VJOBS', previous_jobs) }
-	path := os.join_path(os.vtmp_dir(), 'cgen_available_pool_${os.getpid()}.v')
-	os.write_file(path, cgen_mode_source()) or { panic(err) }
-	defer { os.rm(path) or {} }
-	serial := cgen_mode_generate(path, .empty, true)
+fn check_codegen_with_available_workers(path string, serial CgenModeOutput) {
 	available := cgen_mode_generate(path, .available, false)
 	assert available.code == serial.code
 	assert available.literals == serial.literals
@@ -354,26 +346,51 @@ fn work_${i}(n i64) string {
 	}
 }
 
-fn test_parallel_codegen_preserves_c_function_names_shadowed_by_locals() {
+fn test_parallel_codegen_preserves_c_function_names_shadowed_by_locals() ! {
 	test_dir := os.join_path(os.vtmp_dir(), 'cgen_c_function_shadow_${os.getpid()}')
-	os.mkdir_all(test_dir) or { panic(err) }
+	os.mkdir_all(test_dir)!
 	defer { os.rmdir_all(test_dir) or {} }
 	os.write_file(os.join_path(test_dir, 'native.h'),
-		'static int backend_probe(int value) { return value + 1; }\n') or { panic(err) }
+		'static int backend_probe(int value) { return value + 1; }\n')!
 	source := os.join_path(test_dir, 'main.c.v')
-	os.write_file(source, '#include "@DIR/native.h"\nfn C.backend_probe(value i32) i32\nfn main() {\n backend_probe := C.backend_probe(41)\n callback := C.backend_probe\n if backend_probe != 42 || callback(7) != 8 { panic("C function was shadowed") }\n println(backend_probe)\n}\n') or { panic(err) }
+	os.write_file(source, '#include "@DIR/native.h"\nfn C.backend_probe(value i32) i32\nfn main() {\n backend_probe := C.backend_probe(41)\n callback := C.backend_probe\n if backend_probe != 42 || callback(7) != 8 { panic("C function was shadowed") }\n println(backend_probe)\n}\n')!
+	program := os.join_path(test_dir, 'program')
+	exe := program + $if windows { '.exe' } $else { '' }
+	c_file := '${program}.c'
+	// The explicit C backend keeps the input used by the native compiler.
+	mut args := ['-nocache', '-no-retry-compilation', '-b', 'c']
+	// Linux native builds infer libc, while C-only builds need it spelled out.
+	$if linux && glibc ? {
+		args << '-glibc'
+	} $else $if linux && musl ? {
+		args << '-musl'
+	}
+	args << '-o'
+	mut checked_sources := map[string]bool{}
 	for jobs in ['1', '2', '4'] {
 		for no_fused_prep in ['', '1'] {
-			exe := os.join_path(test_dir, 'program_${jobs}_${no_fused_prep}')
-			build := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-no-retry-compilation',
-				'-o', exe, source], test_dir, {
+			environment := {
 				'VJOBS':               jobs
 				'V3_NO_PAR_CGEN_PREP': no_fused_prep
-			})
-			assert build.exit_code == 0, 'VJOBS=${jobs}, no fused prep=${no_fused_prep}: ${build.output}'
+			}
+			label := 'VJOBS=${jobs}, no fused prep=${no_fused_prep}'
+			if checked_sources.len > 0 {
+				generated := cmdexec.run_in_merged_with_env(@VEXE, [...args, c_file, source],
+					test_dir, environment)
+				assert generated.exit_code == 0, '${label}: ${generated.output}'
+				code := os.read_file(c_file)!
+				// Every setting exercises code generation. Identical C shares a runtime check.
+				if code in checked_sources {
+					continue
+				}
+			}
+			build := cmdexec.run_in_merged_with_env(@VEXE, [...args, program, source], test_dir,
+				environment)
+			assert build.exit_code == 0, '${label}: ${build.output}'
 			run := cmdexec.run(exe, [])
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == '42', run.output
+			assert run.exit_code == 0, '${label}: ${run.output}'
+			assert run.output.trim_space() == '42', '${label}: ${run.output}'
+			checked_sources[os.read_file(c_file)!] = true
 		}
 	}
 }

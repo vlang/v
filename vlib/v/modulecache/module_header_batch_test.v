@@ -186,3 +186,82 @@ fn test_nominal_declaration_keys_preserve_kind_and_exact_name() {
 	assert nominal_decl_key(flat.Node{ kind: .fn_decl, value: 'Shared' }) == 0
 	assert nominal_decl_key(flat.Node{ kind: .import_decl, value: 'Shared' }) == 0
 }
+
+fn test_headers_keep_the_implicit_imports_of_each_other() {
+	declarations := 'module first\n\npub fn value() int\n\n'
+	mapped := '#line 3 "/first.v"\npub fn mapped() int {\n\treturn 1\n}\n\n'
+	plain := declarations + mapped
+	synced := declarations + 'import sync\n\n' + mapped
+	closure := '\nimport builtin.closure as __v3_builtin_closure_runtime\n'
+	for header in [plain, synced, plain + closure, synced + closure] {
+		rest, _ := split_implicit_imports(header)
+		assert rest == plain, header
+		assert headers_declare_the_same(header, plain)
+	}
+	// The cached text stays when it has all that the build found.
+	assert header_with_implicit_imports_of(synced + closure, plain) == synced + closure
+	assert header_with_implicit_imports_of(synced, synced) == synced
+	assert header_with_implicit_imports_of(synced + closure, synced) == synced + closure
+	// The build found one that the cached header does not have.
+	assert header_with_implicit_imports_of(plain, synced) == synced
+	embedded := declarations + 'import v.embed_file\n\n' + mapped
+	merged := header_with_implicit_imports_of(synced, embedded)
+	assert merged == embedded + '\nimport sync\n'
+	assert headers_declare_the_same(merged, plain)
+	// What it merged is what every other build finds then.
+	for header in [plain, synced, embedded] {
+		assert header_with_implicit_imports_of(merged, header) == merged
+	}
+	assert !headers_declare_the_same(plain, declarations)
+	assert !headers_declare_the_same(plain, plain.replace('value', 'other'))
+}
+
+fn test_header_names_the_types_of_its_module_in_one_way() ! {
+	root := os.join_path(os.vtmp_dir(), 'v3_header_own_types_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'records.v')
+	os.write_file(source, 'module records
+pub struct Pair { left int }
+pub struct Box[T] { value T }
+pub enum Kind { one }
+pub type Any = Pair | int
+pub const pair = Pair{}
+pub const pairs = [Pair{}]!
+pub const list = [Pair{}]
+pub const kinds = {
+	"one": Kind.one
+}
+pub const box = Box[Pair]{}
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	// What the checker looked at last decides how it spells a type.
+	mut headers := []string{}
+	for current in ['records', 'main', ''] {
+		tc.cur_module = current
+		headers << module_header_with_const_order(a, &tc, 'records', root, map[string]string{}, [])
+	}
+	assert headers[0].contains('pub const pair records.Pair\n'), headers[0]
+	assert headers[0].contains('pub const pairs [1]records.Pair\n'), headers[0]
+	assert headers[0].contains('pub const list []records.Pair\n'), headers[0]
+	assert headers[1] == headers[0]
+	assert headers[2] == headers[0]
+	for name, expected in {
+		'Pair':                    'records.Pair'
+		'records.Pair':            'records.Pair'
+		'?&Pair':                  '?&records.Pair'
+		'map[string]Any':          'map[string]records.Any'
+		'Box[Pair, other.Pair]':   'records.Box[records.Pair, other.Pair]'
+		'fn (Kind, IError) !Pair': 'fn (records.Kind, IError) !records.Pair'
+		'[size]Pair':              '[size]records.Pair'
+		'thread Pair':             'thread records.Pair'
+		'XPair':                   'XPair'
+		'C.Pair':                  'C.Pair'
+	} {
+		assert type_name_with_module(&tc, name, 'records') == expected, name
+	}
+}

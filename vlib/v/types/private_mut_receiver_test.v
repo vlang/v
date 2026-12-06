@@ -1,4 +1,4 @@
-module types
+module main
 
 import os
 
@@ -18,102 +18,94 @@ pub fn (c Counter) get() int {
 }
 '
 
-fn check_private_receiver(name string, source string, run bool) os.Result {
-	base := os.join_path(os.vtmp_dir(), 'private_mut_receiver_${name}_${os.getpid()}')
-	os.mkdir_all(os.join_path(base, 'counter')) or { panic(err) }
-	defer {
-		os.rmdir_all(base) or {}
-	}
-	os.write_file(os.join_path(base, 'counter', 'counter.v'), private_receiver_module) or {
-		panic(err)
-	}
-	file := os.join_path(base, 'main.v')
-	os.write_file(file, 'import counter\n' + source) or { panic(err) }
-	mode := if run { 'run' } else { '-check' }
-	return os.exec([@VEXE, '-new-compiler', ...(os.split_args(mode) or { panic(err) }), file])
+fn private_receiver_fixture(name string) !string {
+	root := os.join_path(os.vtmp_dir(), 'private_mut_receiver_${name}_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'counter'))!
+	os.write_file(os.join_path(root, 'counter', 'counter.v'), private_receiver_module)!
+	return root
 }
 
-fn test_private_mut_method_rejects_immutable_local() {
-	result := check_private_receiver('local', 'fn main() {
+fn test_private_mut_methods_reject_immutable_receivers() {
+	root := private_receiver_fixture('immutable')!
+	defer { os.rmdir_all(root) or {} }
+	cases := {
+		'local':      'fn check_local() {
  c := counter.Counter{}
  c.inc()
-}', false)
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('`c` is immutable, declare it with `mut`'), result.output
-}
-
-fn test_private_mut_method_rejects_value_parameter() {
-	result := check_private_receiver('parameter', 'fn start(c counter.Counter) {
+}'
+		'parameter':  'fn start(c counter.Counter) {
  c.inc()
 }
-fn main() {
+fn check_parameter() {
  mut c := counter.Counter{}
  start(c)
-}', false)
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('`c` is immutable, declare it with `mut`'), result.output
-}
-
-fn test_private_mut_method_rejects_immutable_loop_binding() {
-	result := check_private_receiver('loop', 'fn main() {
+}'
+		'loop':       'fn check_loop() {
  values := [counter.Counter{}]
  for c in values {
   c.inc()
  }
-}', false)
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('`c` is immutable, declare it with `mut`'), result.output
-}
-
-fn test_private_mut_method_rejects_immutable_value_receiver() {
-	result := check_private_receiver('receiver', 'fn (c counter.Counter) start() {
+}'
+		'receiver':   'fn (c counter.Counter) start() {
  c.inc()
 }
-fn main() {
+fn check_receiver() {
  mut c := counter.Counter{}
  c.start()
-}', false)
+}'
+		'os_command': 'import os
+
+fn (c os.Command) start_it() {
+ c.start() or { panic(err) }
+}
+fn check_os_command() {
+ mut cmd := os.Command{path: "echo hello"}
+ cmd.start_it()
+}'
+	}
+	mut calls := []string{cap: cases.len}
+	for name, source in cases {
+		os.write_file(os.join_path(root, 'case_${name}.v'), 'import counter\n' + source + '\n')!
+		calls << 'check_${name}()'
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
+	result := os.exec([@VEXE, '-check', root])
 	assert result.exit_code != 0, result.output
-	assert result.output.contains('`c` is immutable, declare it with `mut`'), result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for name in cases.keys() {
+		assert diagnostics.any(it.contains('case_${name}.v:')
+			&& it.contains('`c` is immutable, declare it with `mut`')), result.output
+	}
 }
 
-fn test_private_mut_method_preserves_mutable_parameter_state() {
-	result := check_private_receiver('mutable', 'fn start(mut c counter.Counter) {
+fn test_private_mut_methods_preserve_mutable_receiver_state() {
+	root := private_receiver_fixture('mutable')!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, 'import counter
+fn start(mut c counter.Counter) {
  c.inc()
 }
-fn main() {
+fn check_mutable_parameter() {
  mut c := counter.Counter{}
  start(mut c)
  assert c.get() == 1
  c.inc()
  assert c.get() == 2
  println("ok")
-}', true)
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space() == 'ok', result.output
 }
-
-fn test_private_mut_method_preserves_pointer_receiver_state() {
-	result := check_private_receiver('pointer', 'fn main() {
+fn check_pointer_receiver() {
  c := &counter.Counter{}
  c.inc()
  assert c.get() == 1
  println("ok")
-}', true)
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space() == 'ok', result.output
-}
-
-fn test_os_command_start_rejects_immutable_value_receiver() {
-	result := check_private_receiver('os_command', 'import os
-
-fn (c os.Command) start_it() {
- c.start() or { panic(err) }
 }
 fn main() {
- mut cmd := os.Command{path: "echo hello"}
- cmd.start_it()
-}', false)
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('`c` is immutable, declare it with `mut`'), result.output
+ check_mutable_parameter()
+ check_pointer_receiver()
+}
+')!
+	result := os.exec([@VEXE, 'run', path])
+	assert result.exit_code == 0, result.output
+	assert result.output.split_into_lines() == ['ok', 'ok'], result.output
 }

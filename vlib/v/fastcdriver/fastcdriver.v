@@ -388,6 +388,7 @@ pub fn run(args []string) {
 	}
 	mut prefs := pref.new_preferences()
 	input, output, keep_c, no_cache := parse_arguments(args, mut prefs)
+	pref.check_vprod_requirement(input) or { fail(err.msg()) }
 	real_input := os.real_path(input)
 	if pref.is_test_file_for_backend(real_input, 'fastc') || pref.is_test_file_for_backend(real_input, 'c') {
 		fail('fastc self-host compiler does not support test files')
@@ -422,9 +423,10 @@ pub fn run(args []string) {
 	backtrace_enabled := fastc_tcc_backtrace_enabled(prefs.normalized_target_os(), prefs.target.arch)
 	// Mirror the driver's TinyCC compatibility plan (add_v3_tcc_compat_defines):
 	// TCC's backtrace runtime is incompatible with macOS arm64 and Windows amd64,
-	// so builtin must not reference tcc_backtrace there. Descendant generations compile
+	// so builtin must not reference tcc_backtrace there (on macOS, builtin uses
+	// libSystem's `backtrace()` instead). Descendant generations compile
 	// builtin exactly like the first FastC generation did.
-	if !backtrace_enabled {
+	if !backtrace_enabled && prefs.normalized_target_os() != 'macos' {
 		prefs.user_defines << 'no_backtrace'
 	}
 	if prefs.normalized_target_os() == 'windows' && prefs.target.arch == 'amd64' {

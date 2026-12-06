@@ -1,6 +1,8 @@
 module c
 
 import os
+import time
+import v.cmdexec
 
 // The Windows bootstrap snapshot (`v -o vc/v_win.c -cross -os windows cmd/v`)
 // links nothing external, so every native helper the compiler references has to
@@ -99,22 +101,52 @@ fn test_bootstrap_windows_createfile_matches_os_spelling() {
 	assert builtin.contains('lpSecurityAttributes voidptr'), 'builtin CreateFile spelling drifted from vlib/os'
 }
 
-fn bootstrap_windows_run_c(cc string, name string, code string) ! {
-	dir := os.join_path(os.vtmp_dir(), 'bootstrap_windows_${name}_${os.getpid()}')
+const bootstrap_windows_probe_root = os.join_path(os.vtmp_dir(),
+	'bootstrap_windows_host_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(bootstrap_windows_probe_root) or {}
+}
+
+fn run_bootstrap_windows_probes() ! {
+	cc := os.find_abs_path_of_executable('clang') or { return }
+	dir := bootstrap_windows_probe_root
+	passed := os.join_path(dir, 'passed')
+	if os.is_file(passed) {
+		return
+	}
 	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'probe.c')
+	mut probes := bootstrap_windows_stream_sources()
+	probes['acl'] = bootstrap_windows_acl_source()
+	probes['alloca'] = bootstrap_windows_alloca_source(dir)!
+	mut sources := []string{cap: probes.len + 1}
+	mut declarations := ['#include <stdio.h>']
+	mut calls := ['int main(void) {', ' int failed = 0;']
+	for name, code in probes {
+		source := os.join_path(dir, '${name}.c')
+		os.write_file(source, code)!
+		sources << source
+		declarations << 'int check_${name}(void);'
+		calls << ' if (check_${name}()) { fputs("${name} failed\\n", stderr); failed = 1; }'
+	}
+	calls << [' return failed;', '}']
+	dispatch := os.join_path(dir, 'main.c')
+	os.write_file(dispatch, declarations.join('\n') + '\n' + calls.join('\n') + '\n')!
+	sources << dispatch
 	binary := os.join_path(dir, 'probe.exe')
-	os.write_file(source, code)!
 	compiled := os.exec([cc, '-std=c11', '-Werror=implicit-function-declaration',
-		'-Werror=incompatible-pointer-types', source, '-o', binary])
+		'-Werror=incompatible-pointer-types', ...sources, '-o', binary])
 	assert compiled.exit_code == 0, compiled.output
 	ran := os.exec([binary])
-	assert ran.exit_code == 0, '${name}: ${ran.output}'
+	assert ran.exit_code == 0, ran.output
+	os.write_file(passed, '')!
 }
 
 fn test_bootstrap_windows_acl_values_match_sdk() ! {
-	cc := os.find_abs_path_of_executable('clang') or { return }
+	run_bootstrap_windows_probes()!
+}
+
+fn bootstrap_windows_acl_source() string {
 	code := bootstrap_windows_test_gen().sb.str()
 	acl := code.all_after('#define V_BOOTSTRAP_WIN_ACL\n').all_before('#endif')
 	assert acl.len > 0
@@ -135,12 +167,15 @@ fn test_bootstrap_windows_acl_values_match_sdk() ! {
 	} {
 		assertions += '_Static_assert(${name} == ${value}, "${name} ABI");\n'
 	}
-	bootstrap_windows_run_c(cc, 'acl', 'typedef unsigned int DWORD; typedef unsigned short u16; typedef void* PSID;\n' +
-		acl + assertions + 'int main(void) { return 0; }\n')!
+	return 'typedef unsigned int DWORD; typedef unsigned short u16; typedef void* PSID;\n' +
+		acl + assertions + 'int check_acl(void) { return 0; }\n'
 }
 
 fn test_bootstrap_windows_streams_reuse_crt_owned_file_objects() ! {
-	cc := os.find_abs_path_of_executable('clang') or { return }
+	run_bootstrap_windows_probes()!
+}
+
+fn bootstrap_windows_stream_sources() map[string]string {
 	mut g := FlatGen.new()
 	g.emit_bootstrap_windows_stdio()
 	code := g.sb.str()
@@ -152,8 +187,17 @@ fn test_bootstrap_windows_streams_reuse_crt_owned_file_objects() ! {
 	// No descriptor or FILE allocation functions are linked into these probes.
 	// The mock CRT owns the stream objects; all lookups must return those exact
 	// addresses, including their existing buffers and descriptor associations.
+	mut sources := map[string]string{}
 	for variant in ['ucrt', 'tcc64', 'tcc32_dll', 'tcc32_crt'] {
-		mut defines := '#define __cdecl\n'
+		// The probe links against the C runtime of the host, and on Windows that
+		// runtime defines these names itself (`__acrt_iob_func` in the UCRT), so a
+		// mock with the same name is a duplicate symbol. Give each translation unit
+		// its own mock and stream helper. The 32-bit TinyCC variants must not see
+		// the host's _WIN64.
+		mut defines := '#define __cdecl\n#define __acrt_iob_func mock_${variant}_acrt_iob_func\n#define __iob_func mock_${variant}_iob_func\n#define _iob mock_${variant}_iob\n#define _imp___iob mock_${variant}_imp_iob\n#define v_builtin_windows_stream ${variant}_windows_stream\n'
+		if variant.starts_with('tcc32') {
+			defines += '#undef _WIN64\n'
+		}
 		mut crt := ''
 		mut expected := 'streams'
 		if variant == 'ucrt' {
@@ -171,7 +215,68 @@ fn test_bootstrap_windows_streams_reuse_crt_owned_file_objects() ! {
 				crt = 'static struct v_bootstrap_msvcrt_file streams[3];\nstruct v_bootstrap_msvcrt_file (*_imp___iob)[] = &streams;\n'
 			}
 		}
-		probe := 'int main(void) { for (int n = 0; n < 100000; ++n) { for (unsigned int i = 0; i < 3; ++i) { if (v_builtin_windows_stream(i) != &${expected}[i]) return 1; } } return 0; }\n'
-		bootstrap_windows_run_c(cc, variant, defines + code + stream_helper + crt + probe)!
+		probe := 'int check_${variant}(void) { for (int n = 0; n < 100000; ++n) { for (unsigned int i = 0; i < 3; ++i) { if (v_builtin_windows_stream(i) != &${expected}[i]) return 1; } } return 0; }\n'
+		sources[variant] = defines + code + stream_helper + crt + probe
 	}
+	return sources
+}
+
+fn test_windows_tcc_alloca_cannot_be_shadowed_by_v_locals() ! {
+	run_bootstrap_windows_probes()!
+}
+
+fn bootstrap_windows_alloca_source(root string) !string {
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '@[aligned: 512]
+struct Cell { value int }
+fn ordinary(seed int) int {
+	alloca := seed
+	v_alloca := 8
+	__v3_internal_symbol_libc_alloca := 9
+	cell := Cell{value: alloca}
+	return cell.value + alloca + v_alloca + __v3_internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
+}
+fn staging(seed int) int {
+	alloca := seed
+	v_alloca := 8
+	__v3_internal_symbol_libc_alloca := 9
+	cell := if alloca == 7 { Cell{value: alloca} } else { Cell{value: 0} }
+	return cell.value + alloca + v_alloca + __v3_internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
+}
+fn main() { _ := ordinary(7); _ := staging(7) }
+')!
+	c_source := os.join_path(root, 'generated.c')
+	// Pin the arch: on amd64 hosts the driver replaces `-cc tcc` with MinGW gcc for Windows targets,
+	// which never takes the TinyCC alloca path. No MinGW exists for arm64, so tcc is kept.
+	generated_result := cmdexec.run(@VEXE, ['-nocache', '-no-retry-compilation', '-os', 'windows',
+		'-arch', 'arm64', '-cc', 'tcc', '-gc', 'none', '-o', c_source, source])
+	assert generated_result.exit_code == 0, generated_result.output
+	generated := os.read_file(c_source)!
+	mut bodies := []string{}
+	for name in ['ordinary', 'staging'] {
+		signature := 'i64 ${name}(i64 seed) {'
+		assert generated.contains(signature), signature
+		body := signature + generated.all_after(signature).all_before('\n}') + '\n}\n'
+		assert body.contains('alloca(sizeof(main__Cell)'), body
+		bodies << body
+	}
+	// Run the actual TinyCC-mode bodies without requiring a Windows SDK. The object-like
+	// macro renames both declarations and calls, preserving an alloca-local collision.
+	return '#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#undef alloca
+#define alloca __builtin_alloca
+typedef int64_t i64;
+typedef struct __attribute__((aligned(512))) { i64 value; } main__Cell;
+${bodies.join('\n')}
+int check_alloca(void) {
+	assert(ordinary(7) == 31);
+	assert(staging(7) == 31);
+	assert(staging(5) == 22);
+	return 0;
+}
+'
 }

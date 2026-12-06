@@ -1,5 +1,6 @@
 module types
 
+import os
 import v.flat
 
 // A check and a build check the body of a generic function whose type
@@ -32,7 +33,7 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 			// As the check of its instances, for the program's own functions: a
 			// library function that the program reaches costs it no check here.
 			if tc.diagnostic_files.len == 0 || tc.cur_file in tc.diagnostic_files {
-				tc.check_generic_fn_body_visibility(node, fn_idx)
+				tc.check_generic_fn_body_visibility(node, fn_idx, params)
 			}
 			return
 		}
@@ -66,6 +67,25 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 		}
 		return
 	}
+	// Opt-in diagnostics for constrained branches whose expected witness is absent.
+	// This changes neither the checked instances nor the errors returned to callers.
+	trace_name := os.getenv('V3_GENERIC_BODY_TRACE')
+	trace_body := trace_name != '' && (trace_name == '1' || node.value.contains(trace_name))
+	if trace_body {
+		classes := tc.type_param_branch_classes(node, texts, constraints)
+		for name, options in texts {
+			mut group_texts := []string{}
+			for group in classes[name] {
+				group_texts << group.map(flat.source_type_name(it)).join('|')
+			}
+			name_text := flat.source_type_name(name)
+			option_texts := options.map(flat.source_type_name(it))
+			condition_texts := tc.comptime_conditions_on(node, name, texts.keys())
+			eprintln('generic-body ${node.value} ${name_text}')
+			eprintln('  options: ${option_texts}; groups: ${group_texts}')
+			eprintln('  conditions: ${condition_texts}')
+		}
+	}
 	reported := tc.statements_with_errors(fn_idx)
 	mut independent := map[string]bool{}
 	for err in open.errors {
@@ -75,8 +95,29 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 	// in every check that found it there.
 	mut at_position := map[string]int{}
 	mut found := []GenericBodyError{}
-	for combination in tc.generic_body_combinations(node, texts, constraints) {
+	combinations := tc.generic_body_combinations(node, texts, constraints)
+	if trace_body {
+		eprintln('generic-body ${node.value}: ${combinations.len} selected combinations')
+	}
+	for combination in combinations {
 		instance := tc.check_generic_fn_body_as(node, fn_idx, closed_type_param_texts(combination))
+		if trace_body {
+			mut chosen := []string{}
+			mut all_float := true
+			for name in texts.keys() {
+				actual := flat.source_type_name(combination[name])
+				chosen << '${flat.source_type_name(name)}=${actual}'
+				if actual !in ['f32', 'f64'] {
+					all_float = false
+				}
+			}
+			if all_float {
+				eprintln('generic-body ${node.value}: ${chosen.join(', ')} errors=${instance.errors.len}')
+				for err in instance.errors {
+					eprintln('generic-body diagnostic: ${err.msg}')
+				}
+			}
+		}
 		for err in instance.errors {
 			statement := tc.enclosing_body_statement(err.node, fn_idx) or { continue }
 			if reported[int(statement)] {
@@ -120,10 +161,19 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 // for `s lib.S` is as wrong in `fn f[T](mut s lib.S, x T)` as in a function
 // without type parameters. A member reached through a type parameter has no
 // type in that check, and is left to the instances with the rest of the body.
-fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx int) {
+// An undeclared name is wrong in every instance too, so the check also reports
+// an unknown identifier of a statement that does not depend on the type
+// parameters: `arr` in `new_len := arr.len * n` is undefined whether `T` is
+// `int` or `string`.
+fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx int, params map[u32]bool) {
 	open := tc.check_generic_fn_body_as(node, fn_idx, map[u32]u32{})
+	dependent := tc.type_param_dependent_names(node, params)
+	mut statements := map[int]bool{}
 	for err in open.errors {
-		if is_visibility_error(err.msg) {
+		if is_visibility_error(err.msg)
+			|| (err.kind == .unknown_ident
+				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
+					statements)) {
 			tc.errors << err
 		}
 	}
@@ -280,7 +330,7 @@ fn (tc &TypeChecker) instance_type_text(text_id u32) u32 {
 			return tc.type_param_texts[param] or { text_id }
 		}
 	}
-	if typ := tc.cur_scope.lookup(text) {
+	if typ := tc.cur_scope.lookup_id(flat.source_type_id(text)) {
 		if typ !is Unknown { return typ.source_type_id() }
 	}
 	return text_id
@@ -535,7 +585,14 @@ fn (tc &TypeChecker) type_param_branch_classes(node flat.Node, texts map[u32][]u
 					continue
 				}
 				for i, option_name in option_names {
-					marks[i] += if met.any(it.source_type_id() == option_name) { '1' } else { '0' }
+					mut matches := false
+					for candidate in met {
+						if candidate.source_type_id() == option_name {
+							matches = true
+							break
+						}
+					}
+					marks[i] += if matches { '1' } else { '0' }
 				}
 			}
 		}

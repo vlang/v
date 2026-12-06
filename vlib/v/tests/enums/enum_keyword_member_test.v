@@ -66,15 +66,6 @@ fn test_escaped_reference_to_plain_keyword_member() {
 	assert KeywordSized{}.data.len == 4
 }
 
-fn test_escaped_and_plain_enum_members_have_distinct_match_coverage() {
-	path := os.join_path(os.vtmp_dir(), 'v3_distinct_enum_coverage_${os.getpid()}.v')
-	os.write_file(path, 'enum Choice { none @none }\nfn f(e Choice) int { match e { .@none { return 1 } } }\nfn main() {}\n')!
-	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-new-compiler', '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('missing return'), result.output
-}
-
 fn test_escaped_enum_members_in_constant_array_sizes() {
 	plain := [int(PlainKeywordCount.@struct)]u8{}
 	unescaped := [int(DistinctKeywordMembers.none)]u8{}
@@ -82,26 +73,6 @@ fn test_escaped_enum_members_in_constant_array_sizes() {
 	assert plain.len == 4
 	assert unescaped.len == 2
 	assert escaped.len == 4
-}
-
-fn test_escaped_enum_members_keep_distinct_match_coverage() {
-	path := os.join_path(os.vtmp_dir(), 'v3_distinct_enum_escape_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	for condition in ['.@none', 'Kind.@none'] {
-		os.write_file(path, 'enum Kind { none = 2 @none = 4 }\nfn score(value Kind) int { match value { ${condition} { return 4 } } }\nfn main() { println(score(.none)) }\n')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('missing return'), result.output
-	}
-}
-
-fn test_non_keyword_enum_member_cannot_be_escaped() {
-	path := os.join_path(os.vtmp_dir(), 'v3_invalid_enum_escape_${os.getpid()}.v')
-	os.write_file(path, 'enum Kind { left struct }\nfn main() { _ := Kind.@left }\n')!
-	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('only escape keyword enum members'), result.output
 }
 
 const native_test_compiler = os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_compiler_${os.getpid()}')

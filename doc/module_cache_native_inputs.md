@@ -10,6 +10,9 @@ files use the same conservative fallback. The
 compiler no longer scans bundled mbedTLS or other headers to decide whether their contents can be
 replicated into cached objects. Embedded resources retain their ordinary dependency records.
 
+The `os` polling helper includes its header relative to `fd.c.v`, so copied standard libraries
+do not need a repository `v.mod` for that include.
+
 On macOS, cached development builds with Objective-C sources can compile the application unit
 with TCC and link a native development dylib. Clang compiles the native owner and external V
 modules. Application-directory modules remain in the TCC unit; other modules retain cached
@@ -27,6 +30,10 @@ interface or implementation; V does not inspect either branch. Imported and expl
 functions retain their ordinary symbols when called through a C binding.
 Mixed Objective-C and Objective-C++ source contexts retain the fallback; `-no-retry-compilation`
 rejects unsupported contexts instead of changing compilers.
+
+V remembers when a large cold source graph needs to bypass the module cache. On filesystems
+with coarse timestamps, it checks the contents of recently written V sources to reuse that
+decision on the next build. Source edits invalidate the recorded decision.
 
 The C compiler supplies a fresh dependency manifest before cache reuse. Editing a nested header
 invalidates dependent artifacts. The native compiler rejects date/time macros before publishing
@@ -78,3 +85,10 @@ safety check, and its output is discarded. TinyCC requires the audited bundled i
 snapshot, verified by an opaque SHA-256 inventory. Editing, adding, or removing a bundled
 interface header retains the fallback until its ownership and determinism are reviewed and the
 snapshot is updated. V does not infer contracts by inspecting header contents.
+
+Two compiler headers have the same interface-only contract: `vlib/v/pthread_helper.h`, whose
+inline pthread wrappers `v.workers` also links from the separate `pthread_helper.o` object, and
+`vlib/v/cmdexec/cmdexec_poll.h`, an inline `poll` wrapper. Without it, every program that imports
+`v.workers` or `v.cmdexec`, including the tests of the compiler's own modules, bypassed the module
+cache. The same dependency manifest and date/time checks apply. For TinyCC, each of the two headers
+is pinned by its SHA-256 digest; editing one retains the fallback until the digest is updated.

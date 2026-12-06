@@ -41,7 +41,10 @@ fn main() {
 		mut args := ['-b', 'fastc']
 		args << flags
 		args << ['-o', program, root]
-		build := cmdexec.run(@VEXE, args)
+		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
 		assert build.exit_code == 0, build.output
 		result := cmdexec.run(program, [])
 		assert result.exit_code == 0, result.output

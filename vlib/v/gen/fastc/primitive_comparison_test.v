@@ -1,7 +1,5 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
@@ -196,41 +194,29 @@ fn test_fastc_primitive_comparison_metadata_disables_custom_or_ambiguous_layouts
 	assert !ordinary.plain_primitive_comparison_expression(tokens)
 }
 
-fn test_fastc_plain_primitive_comparisons_runtime_keep_unsigned_and_boolean_values() {
-	$if !macos && !linux {
-		return
+// The comparison and type memos are keyed by the address of a token buffer. Each
+// entry keeps its buffer referenced: otherwise the collector can hand a freed
+// buffer's address to a later expression's tokens, which then read the earlier
+// expression's memoized rendering or type.
+fn test_fastc_expression_memos_keep_their_token_buffers_alive() {
+	fast := fastc_primitive_comparison_parser(true)
+	for _ in 0 .. 3 {
+		for _ in 0 .. 50 {
+			tokens := fastc_primitive_comparison_tokens('a == wide')
+			raw := fast.render_raw_expression_tokens(tokens) or { panic('a == wide') }
+			special := fast.render_special_expression(tokens, raw) or { panic('a == wide') }
+			assert special.source.contains('v_fastc_us_'), special.source
+			sum := fastc_primitive_comparison_tokens('a + b')
+			assert fast.infer_expression_type(sum) or { panic(err) } == flat.source_type_int
+		}
+		gc_collect()
+		for _ in 0 .. 50 {
+			tokens := fastc_primitive_comparison_tokens('f == a')
+			raw := fast.render_raw_expression_tokens(tokens) or { panic('f == a') }
+			assert fast.render_special_expression(tokens, raw) == none
+			sum := fastc_primitive_comparison_tokens('f + g')
+			assert fast.infer_expression_type(sum) or { panic(err) } == flat.source_type_f64
+		}
+		gc_collect()
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_primitive_comparisons_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-fn signed_less(a int, b int) bool { return a < b }
-fn unsigned_less(a u64, b u64) bool { return a < b }
-fn same_bool(a bool, b bool) bool { return a == b }
-fn floating_less(a f64, b f64) bool { return a < b }
-fn mixed_greater(a u64, b int) bool { return a > b }
-fn main() {
-	assert signed_less(-2, 3)
-	assert unsigned_less(3, u64(0xffffffffffffffff))
-	assert same_bool(true, true)
-	assert !same_bool(true, false)
-	assert floating_less(1.25, 1.5)
-	assert mixed_greater(u64(0xffffffffffffffff), -1)
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-O2', '-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
 }

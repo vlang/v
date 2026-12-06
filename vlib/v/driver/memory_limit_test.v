@@ -23,6 +23,8 @@ fn test_memory_limit_units_and_range() {
 	for unit in ['G', 'g'] {
 		assert parse_memory_limit('128' + unit)! == 128 * 1024 * 1024
 	}
+	assert parse_memory_limit('1')! == 1024
+	assert parse_memory_limit('1M')! == 1024
 	assert parse_memory_limit('0')! == 0
 	assert parse_memory_limit('0G')! == 0
 	assert parse_memory_limit('9223372036854775807K')! == max_i64
@@ -43,29 +45,37 @@ fn test_memory_limit_cli_validation_and_guard() {
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'main.c')
 	os.write_file(source, 'fn main() {}\n')!
-	for option in ['-memory-limit', '--memory-limit'] {
-		missing := cmdexec.run(@VEXE, ['-new-compiler', option])
+	// The spellings use the same value parser. Exercise each bad value once at
+	// the CLI, with a missing operand, invalid operand and overflow for each alias.
+	for option, invalid_values in {
+		'-memory-limit':  {
+			'':                'expected a nonnegative integer'
+			'-1':              'requires a value'
+			'17592186044416G': 'memory limit is too large'
+		}
+		'--memory-limit': {
+			'nonsense':             'expected a nonnegative integer'
+			'9223372036854775807G': 'memory limit is too large'
+		}
+	} {
+		missing := cmdexec.run(@VEXE, [option])
 		assert missing.exit_code != 0, missing.output
 		assert missing.output.contains('requires a value'), missing.output
-		for value in ['', 'nonsense', '-1', '17592186044416G', '9223372036854775807G'] {
-			invalid := cmdexec.run(@VEXE, ['-new-compiler', option, value, '-o', output, source])
+		for value, diagnostic in invalid_values {
+			invalid := cmdexec.run(@VEXE, [option, value, '-o', output, source])
 			assert invalid.exit_code != 0, invalid.output
 			assert !invalid.output.contains('V panic'), invalid.output
-			assert invalid.output.contains('requires a value')
-				|| invalid.output.contains('invalid value'), invalid.output
+			assert invalid.output.contains(diagnostic), invalid.output
 		}
-		for value in ['1', '1M'] {
-			limited := cmdexec.run(@VEXE, ['-new-compiler', '-silent', option, value, '-o', output,
-				source])
-			assert limited.exit_code != 0, limited.output
-			assert limited.output.contains('limit: 1 MiB'), limited.output
-		}
+		limit := if option == '-memory-limit' { '1' } else { '1M' }
+		limited := cmdexec.run(@VEXE, ['-silent', option, limit, '-o', output, source])
+		assert limited.exit_code != 0, limited.output
+		assert limited.output.contains('limit: 1 MiB'), limited.output
 		for value in ['0', '0K'] {
-			unlimited := cmdexec.run(@VEXE, ['-new-compiler', '-silent', option, value, '-o', output,
-				source])
+			unlimited := cmdexec.run(@VEXE, ['-silent', option, value, '-o', output, source])
 			assert unlimited.exit_code == 0, unlimited.output
 		}
-		formatted := cmdexec.run(@VEXE, ['-new-compiler', option, '1G', 'fmt', '-verify', source])
+		formatted := cmdexec.run(@VEXE, [option, '1G', 'fmt', '-verify', source])
 		assert formatted.exit_code == 0, formatted.output
 	}
 }

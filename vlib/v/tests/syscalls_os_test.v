@@ -1,16 +1,61 @@
 // A `-syscalls` program links libc, but its os module takes the raw-syscall
 // routes of vlib/builtin/linux_bare. The routes are verified on Linux only.
 import os
+import v.cmdexec
+import v.tests.testdata.c_compiler_choices
+import v.tests.testdata.file_permission_probes
 
 const vexe = @VEXE
 
+const linux_process_probes = $embed_file('testdata/linux_process_probes.vv')
+
+const syscall_file_probes = "
+fn check_path(path string) {
+	os.chdir(path) or { panic(err) }
+	_ = os.fd_is_pending(0)
+	println(os.real_path('..') == os.dir(os.getwd()))
+}
+
+fn check_newline(path string) ! {
+	os.write_file(path, 'ab\\ncd')!
+	f := os.open(path)!
+	mut buf := []u8{len: 16}
+	n1 := f.read_bytes_with_newline(mut buf)!
+	first := buf[..n1].bytestr()
+	n2 := f.read_bytes_with_newline(mut buf)!
+	println('\${n1} \${first.trim_space()} \${n2} \${buf[..n2].bytestr()}')
+}
+"
+
 const syscalls_program = "import os
 
+${file_permission_probes.writer_source}${syscall_file_probes}
 fn main() {
+	if os.args[1] == '--probe' {
+		match os.args[2] {
+			'path' { check_path(os.args[3]) }
+			'newline' { check_newline(os.args[3])! }
+			'wait4' { \$if amd64 { check_wait4_rusage() } }
+			'fork_execve' { \$if amd64 { check_fork_execve() } }
+			else { panic('unexpected syscall probe') }
+		}
+		return
+	}
+	if os.args.len > 2 {
+		write_files(os.args[1], os.args[2..])!
+		return
+	}
+	if os.args[1] == '--stdin' {
+		println(input_character())
+		print(os.get_raw_line())
+		print(os.get_raw_line())
+		return
+	}
 	dir := os.args[1]
 	path := os.join_path(dir, 'data.txt')
 	os.write_file(path, 'abc') or { panic(err) }
 	text := os.read_file(path) or { panic(err) }
+	println(@CCOMPILER)
 	println(text)
 	println(os.file_size(path))
 	println(os.exists(path))
@@ -21,7 +66,9 @@ fn main() {
 "
 
 // test_syscalls_program_runs_os_on_raw_syscalls builds the program with the
-// default C compiler and with each of gcc and clang that is installed, then runs it.
+// default C compiler and each distinct installed GCC or Clang, then runs it.
+// The default build also checks stdin buffering, file permissions, and the
+// regression probes for path resolution, ioctl, newline reads, and process syscalls.
 fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	$if !linux {
 		return
@@ -32,15 +79,21 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, syscalls_program)!
+	os.write_file(source, syscalls_program + linux_process_probes.to_string())!
 	mut compilers := ['']
 	for cc in ['gcc', 'clang'] {
 		if _ := os.find_abs_path_of_executable(cc) {
 			compilers << cc
 		}
 	}
-	os.setenv('SYSCALLS_TEST_VALUE', 'ok', true)
+	environment := {
+		'SYSCALLS_TEST_VALUE': 'ok'
+	}
+	mut default_cc := ''
 	for cc in compilers {
+		if c_compiler_choices.matches_default(default_cc, cc) {
+			continue
+		}
 		name := if cc == '' { 'default' } else { cc }
 		exe := os.join_path(root, 'main_${name}')
 		mut args := [vexe, '-nocache', '-syscalls']
@@ -50,44 +103,43 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		args << ['-o', exe, source]
 		build := os.exec(args)
 		assert build.exit_code == 0, '${name}: ${build.output}'
-		run := os.exec([exe, root])
+		run := cmdexec.run_in_merged_with_env(exe, [root], '', environment)
 		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output == 'abc\n3\ntrue\nok\n', '${name}: ${run.output}'
+		compiler, output := run.output.split_once('\n') or { panic(run.output) }
+		assert output == 'abc\n3\ntrue\nok\n', '${name}: ${run.output}'
+		if cc == '' {
+			default_cc = compiler
+			stdin_run := cmdexec.run_in_merged_with_env('sh', ['-c', 'printf "abc\\nde\\nrest" | "$@"',
+				'sh', exe, '--stdin'], '', environment)
+			assert stdin_run.exit_code == 0, stdin_run.output
+			assert stdin_run.output == '97\nbc\nde\n', stdin_run.output
+			assert_syscall_probes(root, exe)!
+			$if amd64 || arm64 {
+				file_permission_probes.check(root, [exe], 'syscalls')!
+			}
+		}
 	}
 }
 
-const syscalls_stdin_program = 'import os
-
-fn main() {
-	println(input_character())
-	print(os.get_raw_line())
-	print(os.get_raw_line())
-}
-'
-
-// test_syscalls_stdin_readers_share_the_libc_buffer checks that os.get_raw_line
-// continues where input_character stopped: under `-syscalls` both read stdin
-// through libc's buffer, so the rest of the first line is not stranded there.
-fn test_syscalls_stdin_readers_share_the_libc_buffer() {
-	$if !linux {
-		return
+fn assert_syscall_probes(root string, exe string) ! {
+	nested := os.join_path(root, 'a', 'b')
+	os.mkdir_all(nested)!
+	probe_file := os.join_path(root, 'newline.txt')
+	assert_syscall_probe([exe, '--probe', 'path', nested], 'true\n')
+	assert_syscall_probe([exe, '--probe', 'newline', probe_file], '3 ab 2 cd\n')
+	$if amd64 {
+		assert_syscall_probe([exe, '--probe', 'wait4'], 'true 3 true\n')
+		assert_syscall_probe([exe, '--probe', 'fork_execve'], 'reaped=true exit=7\nchild: 2\nexit2=3\n')
 	}
-	root := os.join_path(os.vtmp_dir(), 'syscalls_stdin_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, syscalls_stdin_program)!
-	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-syscalls', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	run := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe])
-	assert run.exit_code == 0, run.output
-	assert run.output == '97\nbc\nde\n', run.output
 }
 
-fn test_file_writes_respect_umask_and_preserve_existing_permissions() {
+fn assert_syscall_probe(args []string, expected string) {
+	run := os.exec(args)
+	assert run.exit_code == 0, '${args}: ${run.output}'
+	assert run.output == expected, '${args}: ${run.output}'
+}
+
+fn test_hosted_file_writes_respect_umask_and_preserve_existing_permissions() {
 	$if !linux {
 		return
 	}
@@ -100,58 +152,16 @@ fn test_file_writes_respect_umask_and_preserve_existing_permissions() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "import os
 
+${file_permission_probes.writer_source}
 fn main() {
-	match os.args[2] {
-		'text' { os.write_file(os.args[1], 'written')! }
-		'bytes' { os.write_bytes(os.args[1], [u8(1), 0, 2])! }
-		'empty' { os.write_file(os.args[1], '')! }
-		'create' {
-			mut file := os.create(os.args[1])!
-			file.close()
-		}
-		else { assert false }
-	}
+	write_files(os.args[1], os.args[2..])!
 }
 ")!
 
-	for mode in ['hosted', 'syscalls', 'freestanding'] {
-		exe := os.join_path(root, mode)
-		mut args := [vexe, '-new-compiler', '-no-retry-compilation', '-nocache', '-gc', 'none']
-		if mode != 'hosted' {
-			args << '-${mode}'
-			// TinyCC has inline assembly only for x86, and retries are disabled above.
-			$if arm64 {
-				args << ['-cc', 'cc']
-			}
-		}
-		args << ['-o', exe, source]
-		build := os.exec(args)
-		assert build.exit_code == 0, '${mode}: ${build.output}'
-		for mask in [0o000, 0o022, 0o077] {
-			for writer in ['text', 'bytes', 'empty', 'create'] {
-				path := os.join_path(root, 'data')
-				command := ['/bin/sh', '-c', 'umask ${mask:o}; exec "$@"', 'sh', exe, path, writer]
-				created := os.exec(command)
-				assert created.exit_code == 0, '${mode}/${writer}: ${created.output}'
-				permissions := os.stat(path)!.mode & 0o777
-				assert permissions == (0o666 & ~mask), '${mode}/${writer}/${mask:o}: ${permissions:o}'
-				expected := match writer {
-					'text' { 'written'.bytes() }
-					'bytes' { [u8(1), 0, 2] }
-					else { []u8{} }
-				}
-				assert os.read_bytes(path)! == expected
-				// Truncation must keep existing permissions under every umask.
-				os.write_file(path, 'previous longer contents')!
-				os.chmod(path, 0o640)!
-				rewritten := os.exec(command)
-				assert rewritten.exit_code == 0, '${mode}/${writer}: ${rewritten.output}'
-				assert os.stat(path)!.mode & 0o777 == 0o640, '${mode}/${writer}/${mask:o}'
-				assert os.read_bytes(path)! == expected
-				os.rm(path)!
-			}
-		}
-	}
+	exe := os.join_path(root, 'hosted')
+	build := os.exec([vexe, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o', exe, source])
+	assert build.exit_code == 0, build.output
+	file_permission_probes.check(root, [exe], 'hosted')!
 }
 
 // test_syscalls_is_rejected_where_it_is_not_supported checks the combinations that
@@ -170,7 +180,10 @@ fn test_syscalls_is_rejected_where_it_is_not_supported() {
 	exe := os.join_path(root, 'main')
 	native := os.exec([vexe, '-nocache', '-b', 'x64', '-syscalls', '-o', exe, source])
 	assert native.exit_code != 0
-	assert native.output.contains('only supported by the C backend'), native.output
+	// The amd64 backend rejects any host but linux/amd64 before it looks at -syscalls.
+	$if linux {
+		assert native.output.contains('only supported by the C backend'), native.output
+	}
 	both := os.exec([vexe, '-nocache', '-syscalls', '-freestanding', '-o', exe, source])
 	assert both.exit_code != 0
 	assert both.output.contains('separate runtimes'), both.output

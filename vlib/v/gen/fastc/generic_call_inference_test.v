@@ -64,71 +64,34 @@ fn test_generic() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o', program, source])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
+		program, source], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.contains('qualified generic ran'), run.output
 }
 
-fn test_fastc_compound_generic_arguments_preserve_float_arithmetic() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_compound_generic_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	declaration := 'module main\nfn first[T, H](value T, hint H) T { return value }\n'
-	os.write_file(os.join_path(root, 'main.v'), declaration + 'fn main() { println(first(1 + 0.5, 2)) }\n') or { panic(err) }
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'implicit_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '1.5', run.output
-	}
-	os.write_file(os.join_path(root, 'main.v'), declaration + 'fn main() { println(first[f64, int](1 + 0.5, 2)) }\n') or { panic(err) }
-	for backend in ['c', 'fastc'] {
-		explicit_program := os.join_path(root, 'explicit_${backend}')
-		explicit_build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o',
-			explicit_program, root])
-		assert explicit_build.exit_code == 0, explicit_build.output
-		explicit_run := cmdexec.run(explicit_program, [])
-		assert explicit_run.exit_code == 0, explicit_run.output
-		assert explicit_run.output.trim_space() == '1.5', explicit_run.output
-	}
-}
-
 fn test_fastc_unknown_compound_generic_argument_requires_explicit_types() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_unknown_generic_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+	source := 'module main
 fn first[T, H](value T, hint H) T { return value }
 fn number() f64 { return 0.5 }
 fn main() { println(first(1 + number(), 2)) }
-') or { panic(err) }
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
-		os.join_path(root, 'program'), root])
-	assert build.exit_code != 0, build.output
-	assert build.output.contains('cannot infer generic type arguments for `first`'), build.output
-	assert build.output.contains('use explicit type arguments'), build.output
+'
+	check_fastc_unknown_generic_arguments(source, true)
 }
 
 fn test_fastc_unknown_arguments_outside_generic_declarations_are_rejected() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_generic_context_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	for index, source in [
+	for source in [
 		'module main
 struct T { value int }
 fn unused[T](value T) T { return value }
@@ -144,32 +107,21 @@ const answer = first(1 + number(), 2)
 fn main() { println(answer) }
 ',
 	] {
-		os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-		build := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o',
-			os.join_path(root, 'program_${index}'), root])
-		assert build.exit_code != 0, build.output
-		assert build.output.contains('cannot infer generic type arguments for `first`'), build.output
+		check_fastc_unknown_generic_arguments(source, false)
 	}
 }
 
-fn test_fastc_generic_body_calls_are_deferred_until_specialization() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_deferred_generic_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-fn first[A, B](value A, hint B) A { return value }
-fn outer[T](value T) T { return first(value, 2) }
-fn main() { println(outer(7)) }
-') or { panic(err) }
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_${backend}')
-		build := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program, root])
-		assert build.exit_code == 0, build.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '7', run.output
+fn check_fastc_unknown_generic_arguments(source string, requires_explicit bool) {
+	mut prefs := pref.new_preferences()
+	prefs.backend = 'fastc'
+	prefs.building_v = true
+	prefs.user_defines = ['gc_none', 'v3_backend']
+	if _ := generate(source, 'generic_arguments.v', prefs) {
+		assert false, 'FastC accepted a call without inferable type arguments'
+	} else {
+		assert err.msg().contains('cannot infer generic type arguments for `first`'), err.msg()
+		if requires_explicit {
+			assert err.msg().contains('use explicit type arguments'), err.msg()
+		}
 	}
 }

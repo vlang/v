@@ -121,7 +121,9 @@ pub mut:
 	value T
 }
 
-struct Pool {
+'
+
+const generic_interface_pool_source = 'struct Pool {
 mut:
 	active []&Motion
 	singles []&Animator[f32]
@@ -170,32 +172,39 @@ fn generic_interface_pattern_fixture(name string) string {
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'generic_interface_pattern' }\n") or {
 		panic(err)
 	}
-	os.write_file(os.join_path(root, 'animation', 'animation.v'), generic_interface_pattern_source) or {
+	os.write_file(os.join_path(root, 'animation', 'animation.v'), generic_interface_pattern_source + generic_interface_pool_source) or {
 		panic(err)
 	}
 	return root
 }
 
-fn test_imported_generic_interface_patterns_preserve_pointer_identity() {
-	verify_imported_generic_interface_pattern_pointer_identity('')
-	verify_imported_generic_interface_pattern_pointer_identity('&')
-}
-
-fn verify_imported_generic_interface_pattern_pointer_identity(pointer_prefix string) {
-	root := generic_interface_pattern_fixture('runtime_${pointer_prefix.len}')
+fn test_imported_generic_interface_patterns_preserve_pointers_and_callbacks() {
+	root := generic_interface_pattern_fixture('runtime')
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'animation', 'animation.v'), generic_interface_pattern_source.replace('is Animator[',
-		'is ${pointer_prefix}Animator[')) or { panic(err) }
+	// Keep the two smartcast forms in the declaring module with independent pools.
+	pointer_pool := generic_interface_pool_source.replace('Pool', 'PointerPool')
+		.replace('verify_pool', 'verify_pointer_pool').replace('is Animator[', 'is &Animator[')
+	os.write_file(os.join_path(root, 'animation', 'pointer_pool.v'), 'module animation\n' +
+		pointer_pool)!
+	write_generic_interface_tuple_callbacks(root)!
+	write_generic_interface_variadic_callbacks(root)!
 	os.write_file(os.join_path(root, 'main.v'), 'import animation
-fn main() { animation.verify_pool() }
-') or { panic(err) }
+fn main() {
+	animation.verify_pool()
+	animation.verify_pointer_pool()
+	animation.verify_tuple_callbacks()
+	animation.verify_variadic_callbacks()
+}
+')!
 	mut compilers := [[]string{}]
-	if _ := os.find_abs_path_of_executable('clang') {
-		compilers << ['-cc', 'clang']
+	$if !windows {
+		if _ := os.find_abs_path_of_executable('clang') {
+			compilers << ['-cc', 'clang']
+		}
 	}
 	binary := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
 	for flags in compilers {
-		mut args := [@VEXE, '-new-compiler', '-no-retry-compilation']
+		mut args := [@VEXE, '-no-retry-compilation']
 		args << flags
 		args << ['-o', binary, root]
 		built := os.exec(args)
@@ -205,10 +214,8 @@ fn main() { animation.verify_pool() }
 	}
 }
 
-fn test_imported_generic_interface_patterns_accept_multi_return_callbacks() {
-	root := generic_interface_pattern_fixture('multi_return')
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'animation', 'callbacks.v'), 'module animation
+fn write_generic_interface_tuple_callbacks(root string) ! {
+	os.write_file(os.join_path(root, 'animation', 'tuple_callbacks.v'), 'module animation
 fn pair() (int, string) {
 	return 7, "seven"
 }
@@ -217,7 +224,7 @@ fn result_pair() !(int, string) {
 	return 11, "eleven"
 }
 
-pub fn verify_callbacks() {
+pub fn verify_tuple_callbacks() {
 	value := Motion(&Animator[fn () (int, string)]{running: true, value: pair})
 	if value is Animator[fn () (int, string)] {
 		number, word := value.value()
@@ -243,21 +250,11 @@ pub fn verify_callbacks() {
 		panic("result tuple callback specialization did not match")
 	}
 }
-') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'import animation
-fn main() { animation.verify_callbacks() }
-') or { panic(err) }
-	binary := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-	built := os.exec([@VEXE, '-new-compiler', '-no-retry-compilation', '-o', binary, root])
-	assert built.exit_code == 0, built.output
-	ran := os.exec([binary])
-	assert ran.exit_code == 0, ran.output
+')!
 }
 
-fn test_imported_generic_interface_patterns_accept_variadic_and_void_callbacks() {
-	root := generic_interface_pattern_fixture('variadic_void')
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'animation', 'callbacks.v'), 'module animation
+fn write_generic_interface_variadic_callbacks(root string) ! {
+	os.write_file(os.join_path(root, 'animation', 'variadic_callbacks.v'), 'module animation
 fn total(start int, words ...string) int {
 	mut size := start
 	for word in words {
@@ -274,7 +271,7 @@ fn option_action() ? {
 	return none
 }
 
-pub fn verify_callbacks() {
+pub fn verify_variadic_callbacks() {
 	variadic := Motion(&Animator[fn (int, ...string) int]{running: true, value: total})
 	if variadic is Animator[fn (int, ...string) int] {
 		assert variadic.value(3, "one", "two") == 9
@@ -316,21 +313,13 @@ pub fn verify_callbacks() {
 		}
 	}
 }
-') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'import animation
-fn main() { animation.verify_callbacks() }
-') or { panic(err) }
-	binary := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-	built := os.exec([@VEXE, '-new-compiler', '-no-retry-compilation', '-o', binary, root])
-	assert built.exit_code == 0, built.output
-	ran := os.exec([binary])
-	assert ran.exit_code == 0, ran.output
+')!
 }
 
 fn test_interface_generic_patterns_still_require_known_compatible_types() {
 	root := generic_interface_pattern_fixture('invalid')
 	defer { os.rmdir_all(root) or {} }
-	for pattern in [
+	patterns := [
 		'Missing[f32]',
 		'&Missing[f32]',
 		'Animator[Missing]',
@@ -357,20 +346,29 @@ fn test_interface_generic_patterns_still_require_known_compatible_types() {
 		'Plain[f32]',
 		'Wrong[f32]',
 		'&Wrong[f32]',
-	] {
-		os.write_file(os.join_path(root, 'animation', 'invalid.v'), 'module animation
-pub fn invalid(mut value Motion) {
-	if mut value is ${pattern} { println(value) }
-}
-') or { panic(err) }
-		os.write_file(os.join_path(root, 'main.v'), 'import animation
+	]
+	// Every pattern gets a function of its own in one file, so one check covers all of them.
+	mut functions := []string{cap: patterns.len}
+	mut calls := []string{cap: patterns.len}
+	for i, pattern in patterns {
+		functions << 'pub fn invalid_${i}(mut value Motion) { if mut value is ${pattern} { println(value) } }'
+		calls << '\tanimation.invalid_${i}(mut value)'
+	}
+	header := 'module animation\n'
+	os.write_file(os.join_path(root, 'animation', 'invalid.v'), header + functions.join('\n') + '\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'import animation
 fn main() {
 	mut value := animation.Motion(animation.Plain{})
-	animation.invalid(mut value)
+${calls.join('\n')}
 }
 ') or { panic(err) }
-		checked := os.exec([@VEXE, '-new-compiler', '-no-retry-compilation', '-check', root])
-		assert checked.exit_code != 0, '${pattern}: ${checked.output}'
-		assert checked.output.contains('unknown type') || checked.output.contains("doesn\'t implement interface"), '${pattern}: ${checked.output}'
+	checked := os.exec([@VEXE, '-no-retry-compilation', '-message-limit', '10000', '-check', root])
+	assert checked.exit_code != 0, checked.output
+	errors := checked.output.split_into_lines().filter(it.contains(': error: ')
+		&& (it.contains('unknown type') || it.contains("doesn\'t implement interface")))
+	for i, pattern in patterns {
+		assert errors.any(it.contains('invalid.v:${i + 2}:')), '${pattern}: ${checked.output}'
 	}
 }

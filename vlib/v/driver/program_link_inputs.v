@@ -21,6 +21,8 @@ mut:
 	// The paths where a file that is not there would be read instead of, or along
 	// with, one of the files.
 	missing []string
+	// The libraries of `-l` that no directory of the search holds.
+	unresolved []string
 	// Why the inputs of the command cannot all be told, or '' when they can.
 	unknown string
 	// An option of the linker that is not known, or '': what it makes the linker
@@ -786,6 +788,7 @@ fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs
 	mut missing := map[string]bool{}
 	mut expanded := map[string]bool{}
 	mut resolved_libraries := map[string]bool{}
+	mut library_files := map[string][]string{}
 	if linker_dir.len > 0 {
 		for name in os.ls(linker_dir) or { []string{} } {
 			if name.ends_with('.a') || name.ends_with('.o') {
@@ -836,7 +839,9 @@ fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs
 					continue
 				}
 				for name in v3_link_library_names(library) {
-					command.files << os.join_path_single(dir, name)
+					path := os.join_path_single(dir, name)
+					command.files << path
+					library_files[library] << path
 				}
 			}
 		}
@@ -872,6 +877,11 @@ fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs
 	}
 	inputs.files.sort()
 	inputs.missing.sort()
+	for library in command.libraries {
+		if !library_files[library].any(files[it]) && library !in inputs.unresolved {
+			inputs.unresolved << library
+		}
+	}
 	for name in v3_output_environment_names {
 		if os.getenv(name).len > 0 && inputs.unknown.len == 0 {
 			inputs.unknown = 'the variable `${name}` makes the compiler write a file besides the executable'
@@ -1012,6 +1022,10 @@ fn v3_link_environment_signature() string {
 		if value := os.getenv_opt(name) {
 			parts << '${name}=${value}'
 		}
+	}
+	$if macos {
+		// Apple's system compiler driver selects Xcode through this symlink.
+		parts << os.real_path('/var/db/xcode_select_link')
 	}
 	return parts.join('\x00')
 }
@@ -1286,7 +1300,7 @@ fn (mut inputs V3ProgramLinkInputs) add_linker_report(report V3LinkerReport, pat
 	}
 	for name in not_found {
 		file := inputs.reported_path(name, cc_dir) or { continue }
-		if absent[file] || file.contains_any('\n') || system_roots.any(file.starts_with(it + '/')) {
+		if absent[file] || file.contains_any('\n') || system_roots.any(v3_path_is_below(file, it)) {
 			continue
 		}
 		absent[file] = true
@@ -1305,7 +1319,7 @@ fn (mut inputs V3ProgramLinkInputs) reported_path(name string, cc_dir string) ?s
 		return none
 	}
 	if os.is_abs_path(name) {
-		return if name.starts_with(cc_dir + '/') { none } else { name }
+		return if v3_path_is_below(name, cc_dir) { none } else { name }
 	}
 	if !v3_relative_path_leaves_its_directory(name) {
 		return none
@@ -1319,9 +1333,24 @@ fn (mut inputs V3ProgramLinkInputs) reported_path(name string, cc_dir string) ?s
 // `usr/lib/system`, which the library of the system is made of.
 fn v3_is_deep_in_a_system_root(path string, system_roots []string) bool {
 	for root in system_roots {
-		if path.starts_with(os.join_path(root, 'usr', 'lib', 'system') + '/') {
+		if v3_path_is_below(path, os.join_path(root, 'usr', 'lib', 'system')) {
 			return true
 		}
 	}
 	return false
+}
+
+// v3_path_is_below reports whether `path` names a file below the directory `dir`.
+// The parts of a Windows path can be separated by `\` as well as by `/`.
+fn v3_path_is_below(path string, dir string) bool {
+	$if windows {
+		normalized_dir := dir.replace('\\', '/')
+		normalized_path := path.replace('\\', '/')
+		return normalized_path.len > normalized_dir.len
+			&& normalized_path.starts_with(normalized_dir)
+			&& (normalized_path[normalized_dir.len] == `/` || normalized_dir.ends_with('/'))
+	} $else {
+		return path.len > dir.len && path.starts_with(dir)
+			&& (path[dir.len] == `/` || dir.ends_with('/'))
+	}
 }

@@ -1,7 +1,9 @@
 module main
 
 import nostr
+import toml
 import withstr
+import x.json2
 
 // A `str` method declared for `withstr.Any`, `[]withstr.Any` or
 // `map[string]withstr.Any` must not be used to stringify the same-named types
@@ -58,4 +60,17 @@ fn test_struct_and_enum_str_do_not_use_same_named_type_methods() {
 	}
 	assert withstr.Point{}.str() == 'withstr-point'
 	assert withstr.Color.red.str() == 'withstr-color'
+}
+
+struct TomlJson2Config {
+	key string
+}
+
+// `toml.Any` has no `str` for its `[]Any` variant while `json2.Any` does; using
+// both modules in one program must not route `toml.Any` through `json2.[]Any.str`.
+fn test_toml_decode_and_json2_encode_in_one_program() {
+	t := toml.decode[TomlJson2Config]('key = "val"')!
+	assert t.key == 'val'
+	assert t.str().contains("key: 'val'")
+	assert json2.encode[TomlJson2Config](t) == '{"key":"val"}'
 }

@@ -1,18 +1,77 @@
-module fastc
-
 import os
+import time
 import v.cmdexec
-import v.pref
 
-fn test_fastc_global_assignment_resolves_modules_and_preserves_mutable_reference_identity() {
-	$if !macos && !linux {
-		return
+// Each probe runs in a fresh process so its globals start in their initial state.
+const fastc_storage_probe_root = os.join_path(os.vtmp_dir(),
+	'fastc_storage_probe_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_storage_probe_root) or {}
+}
+
+fn generate_fastc_storage_probe_c(root string, c_path string) ! {
+	os.mkdir_all(os.join_path(root, 'registry'))!
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'global_assignment' }")!
+	os.write_file(os.join_path(root, 'registry', 'registry.v'), fastc_storage_registry)!
+	probes := {
+		'global_assignment':    fastc_storage_global_assignment
+		'map_mutation':         fastc_storage_map_mutation
+		'fixed_arrays':         fastc_storage_fixed_arrays
+		'postfix':              fastc_storage_postfix
+		'option_void_callback': fastc_storage_option_void_callback
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_global_assignment_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'registry')) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'global_assignment' }") or { panic(err) }
-	os.write_file(os.join_path(root, 'registry', 'registry.v'), r'module registry
+	mut dispatch := 'module main
+fn C.getenv(&char) &char
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_STORAGE_CASE") }
+	if selected == unsafe { nil } { panic("missing FastC storage case") }
+	match unsafe { cstring_to_vstring(selected) } {
+'
+	for name, source in probes {
+		os.write_file(os.join_path(root, '${name}.v'), source)!
+		dispatch += '		"${name}" { check_${name}() }\n'
+	}
+	dispatch += '		else { panic("unknown FastC storage case") }\n	}\n}\n'
+	os.write_file(os.join_path(root, 'main.v'), dispatch)!
+	generated := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
+		'-no-prealloc', '-no-parallel', '-d', 'no_backtrace', '-cc', 'clang', '-enable-globals',
+		'-o', c_path, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	assert generated.exit_code == 0, generated.output
+}
+
+fn fastc_storage_probe_program(optimized bool) !string {
+	root := fastc_storage_probe_root
+	program := os.join_path(root, if optimized { 'program_optimized' } else { 'program' })
+	if os.is_executable(program) {
+		return program
+	}
+	c_path := os.join_path(root, 'main.c')
+	if !os.is_file(c_path) {
+		generate_fastc_storage_probe_c(root, c_path)!
+	}
+	mut args := ['-std=gnu11', '-pthread', '-Werror=incompatible-pointer-types']
+	if optimized {
+		args << '-O2'
+	}
+	args << ['-o', program, c_path]
+	build := cmdexec.run('cc', args)
+	assert build.exit_code == 0, build.output
+	return program
+}
+
+fn run_fastc_storage_probe(name string) ! {
+	program := fastc_storage_probe_program(name != 'option_void_callback')!
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_STORAGE_CASE': name
+	})
+	assert run.exit_code == 0, '${name}: ${run.output}'
+}
+
+const fastc_storage_registry = r'module registry
 pub struct Node {
 pub mut:
 	value u64
@@ -28,8 +87,9 @@ pub fn install(mut node Node) { root = node }
 pub fn at() &Node { return root }
 pub fn state() bool { return enabled }
 pub fn number() int { return count }
-') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
+'
+
+const fastc_storage_global_assignment = r'module main
 import registry
 struct Values {
 mut:
@@ -37,7 +97,7 @@ mut:
 }
 fn C.memcpy(voidptr, voidptr, uint) voidptr
 fn C.memset(voidptr, int, uint) voidptr
-fn main() {
+fn check_global_assignment() {
 	enabled = true
 	count = int(1) << 40
 	assert registry.state() && registry.number() == int(1) << 40
@@ -66,21 +126,232 @@ fn main() {
 	count, enabled = 42, true
 	assert registry.number() == 42 && enabled && registry.state()
 }
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.enable_globals = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-Werror=incompatible-pointer-types', '-O2', '-o',
-		program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, '${run.output}\n${c_path}'
+'
+
+fn test_fastc_global_assignment_resolves_modules_and_preserves_mutable_reference_identity() {
+	$if macos || linux {
+		run_fastc_storage_probe('global_assignment')!
+	}
+}
+
+const fastc_storage_map_mutation = r'module main
+struct Point {
+mut:
+	x int
+}
+fn bump_all(mut values map[int]int) {
+	for key, mut value in values {
+		if key == 2 {
+			continue
+		}
+		value += key
+	}
+}
+fn check_map_mutation() {
+	mut names := map[string]string{}
+	names["a"] = "x"
+	names["b"] = "y"
+	for _, mut value in names {
+		value = value + "!"
+	}
+	assert names["a"] == "x!" && names["b"] == "y!"
+	mut ids := map[int]int{}
+	ids[1] = 10
+	ids[2] = 20
+	ids[3] = 30
+	bump_all(mut ids)
+	assert ids[1] == 11 && ids[2] == 20 && ids[3] == 33
+	mut points := map[string]Point{}
+	points["p"] = Point{ x: 1 }
+	for _, mut point in points {
+		point.x = 7
+	}
+	assert points["p"].x == 7
+	mut total := 0
+	for key, value in ids {
+		total += key + value
+	}
+	assert total == 70
+	// Like cgen, a deleted entry is still visited, through its snapshot value.
+	mut pending := map[int]int{}
+	pending[1] = 1
+	pending[2] = 2
+	pending[3] = 3
+	mut visited := 0
+	for key, mut value in pending {
+		if key == 1 {
+			pending.delete(2)
+		}
+		visited++
+		value *= 10
+	}
+	assert visited == 3 && pending.len == 2 && 2 !in pending
+	assert pending[1] == 10 && pending[3] == 30
+}
+'
+
+// `for k, mut v in m` binds `v` to the map's own value slot. FastC iterated a
+// copy from `map.values()`, so assigning to `v` was lost; the compiler's map
+// clone helpers re-own their values that way, and a FastC-built compiler then
+// read names from a released arena.
+fn test_fastc_mutable_map_values_write_to_the_map() {
+	$if macos || linux {
+		run_fastc_storage_probe('map_mutation')!
+	}
+}
+
+const fastc_storage_fixed_arrays = r'module main
+struct FixedValues {
+mut:
+	items [2]int
+}
+__global items [2]int
+fn update(mut values [2]int, amount int) {
+	assert values.len == 2 && values.cap == 2
+	values[1] += amount
+}
+fn first(values &[2]int) int {
+	assert values.len == 2 && values.cap == 2
+	return values[0]
+}
+fn change_first(values &[2]int, amount int) {
+	unsafe { values[0] += amount }
+}
+fn check_fixed_arrays() {
+	mut matches := 0
+	for value in ["console", "pointer", "mouse"]! {
+		if value == "pointer" { matches++ }
+	}
+	assert matches == 1
+	large := int(1) << 40
+	mut fixed := [large, large + 7]!
+	mut total := int(0)
+	for value in fixed { total += value }
+	assert total == large * 2 + 7
+	pointer := &fixed[0]
+	unsafe { *pointer += 3 }
+	assert fixed[0] == large + 3
+	mut state := FixedValues{}
+	state.items[0] = large
+	state.items[1] = large + 1
+	for mut value in state.items { value += 2 }
+	assert state.items[0] == large + 2 && state.items[1] == large + 3
+	update(mut state.items, large)
+	assert state.items[1] == large * 2 + 3
+	assert first(&state.items) == large + 2
+	change_first(&state.items, 5)
+	assert state.items[0] == large + 7
+	mut parenthesized := int(0)
+	for value in (state.items) { parenthesized += value }
+	assert parenthesized == large * 3 + 10
+	items[0] = large
+	items[1] = large + 4
+	mut copied := items
+	for mut value in copied { value += 1 }
+	assert copied[0] == large + 1 && items[0] == large
+	mut dynamic := [large, large + 9]
+	for mut value in dynamic { value += 1 }
+	assert dynamic[0] == large + 1 && dynamic[1] == large + 10
+	counts := {large: large + 11, large + 1: large + 12}
+	assert counts[large] == large + 11 && counts[large + 1] == large + 12
+	mut map_total := int(0)
+	for key, value in counts { map_total += key + value }
+	assert map_total == large * 4 + 24
+	mut initialized := []int{len: 2, init: large}
+	initialized[1] += 3
+	assert initialized[0] == large && initialized[1] == large + 3
+	assert sizeof(state.items) == 16 && sizeof(fixed) == 16
+}
+'
+
+fn test_fastc_fixed_array_literals_and_integer_storage_keep_v_width() {
+	$if macos || linux {
+		run_fastc_storage_probe('fixed_arrays')!
+	}
+}
+
+const fastc_storage_postfix = r'module main
+__global (inode_counter u64 = 9)
+struct Stat {
+mut:
+	ino u64
+}
+struct Resource {
+mut:
+	stat Stat
+}
+fn check_postfix() {
+	mut resource := Resource{}
+	resource.stat.ino = inode_counter++
+	assert resource.stat.ino == 9 && inode_counter == 10
+	mut previous := u64(0)
+	previous = inode_counter--
+	assert previous == 10 && inode_counter == 9
+	mut values := [u64(0), u64(0)]
+	mut index := 0
+	values[index++] = inode_counter++
+	assert index == 1 && inode_counter == 10 && values[0] == 9 && values[1] == 0
+}
+'
+
+fn test_fastc_assignment_uses_old_postfix_value_and_mutates_storage_once() {
+	$if macos || linux {
+		run_fastc_storage_probe('postfix')!
+	}
+}
+
+const fastc_storage_option_void_callback = r'module main
+struct FramebufferInfo { id int }
+struct FramebufferDriver {
+mut:
+	init fn () = unsafe { nil }
+	register_device fn (FramebufferInfo) ? = unsafe { nil }
+	reset fn (bool) ! = unsafe { nil }
+}
+type RegisterDevice = fn (FramebufferInfo) ?
+__global (global_register fn (FramebufferInfo) ? = unsafe { nil })
+fn register(info FramebufferInfo) ? {
+	if info.id < 0 { return none }
+}
+fn reset(fail bool) ! {
+	if fail { return error("reset failed") }
+}
+fn invoke_alias(callback RegisterDevice, info FramebufferInfo) bool {
+	callback(info) or { return false }
+	return true
+}
+fn check_option_void_callback() {
+	mut driver := FramebufferDriver{}
+	assert driver.init == unsafe { nil }
+	assert driver.register_device == unsafe { nil }
+	assert driver.reset == unsafe { nil }
+	assert global_register == unsafe { nil }
+	driver.register_device = register
+	mut failures := 0
+	driver.register_device(FramebufferInfo{ id: 7 }) or { failures++ }
+	assert failures == 0
+	driver.register_device(FramebufferInfo{ id: -1 }) or { failures++ }
+	assert failures == 1
+	assert invoke_alias(RegisterDevice(register), FramebufferInfo{ id: 9 })
+	assert !invoke_alias(RegisterDevice(register), FramebufferInfo{ id: -2 })
+	global_register = register
+	global_register(FramebufferInfo{ id: 11 }) or { failures++ }
+	assert failures == 1
+	global_register(FramebufferInfo{ id: -3 }) or { failures++ }
+	assert failures == 2
+	driver.reset = reset
+	driver.reset(false) or { failures++ }
+	assert failures == 2
+	driver.reset(true) or {
+		assert err.msg() == "reset failed"
+		failures++
+	}
+	assert failures == 3
+}
+'
+
+fn test_fastc_option_void_callback_fields_aliases_and_globals() {
+	$if macos || linux {
+		run_fastc_storage_probe('option_void_callback')!
+	}
 }

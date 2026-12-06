@@ -1,6 +1,61 @@
 module cache_refresh
 
 import os
+import time
+
+const refresh_probe_root = os.join_path(os.vtmp_dir(),
+	'vup_refresh_probe_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(refresh_probe_root) or {}
+}
+
+fn cache_refresh_probe() !string {
+	binary := os.join_path(refresh_probe_root, 'refresh')
+	if os.is_executable(binary) {
+		return binary
+	}
+	os.mkdir_all(refresh_probe_root)!
+	source := os.join_path(refresh_probe_root, 'refresh.v')
+	os.write_file(source, 'import os
+import v.util.cache_refresh
+
+fn main() {
+	mode := os.args[1]
+	match mode {
+		"disk_full" {
+			cache_refresh.refresh(os.args[2], [
+				cache_refresh.Request{module: "first"},
+				cache_refresh.Request{module: "second"},
+			])!
+		}
+		"tinycc_failure" {
+			cache_refresh.refresh(@VEXE, [
+				cache_refresh.Request{module: os.args[2], args: ["-cc", "tcc"]},
+			])!
+		}
+		"repeated" {
+			for _ in 0 .. 3 {
+				requests := cache_refresh.collect(os.dir(@VEXE), @VEXE)!
+				assert requests.len > 0
+				println(requests.len)
+				cache_refresh.refresh(@VEXE, requests, verbose: true)!
+			}
+		}
+		"quiet", "mixed", "stderr", "verbose", "fail" {
+			kind := if mode == "mixed" { "noisy" } else if mode in ["stderr", "fail"] { mode } else { "quiet" }
+			first := cache_refresh.Request{module: "first", args: ["-d", "quiet"]}
+			second := cache_refresh.Request{module: "second", args: ["-d", kind]}
+			cache_refresh.refresh(os.args[2], [first, first, second], verbose: mode == "verbose")!
+		}
+		else { panic("unknown refresh probe: " + mode) }
+	}
+}
+')!
+	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', binary, source])
+	assert build.exit_code == 0, build.output
+	return binary
+}
 
 fn test_compiler_updates_reuse_unchanged_generated_module_objects() ! {
 	$if windows {
@@ -23,7 +78,6 @@ fn test_compiler_updates_reuse_unchanged_generated_module_objects() ! {
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 	environment['V3_CACHE_REFRESH'] = '1'
 	environment['V_SKIP_VVMRC'] = '1'
-	environment['V_MACOS_V3_NO_FALLBACK'] = '1'
 	for index in 0 .. 2 {
 		// Different executable identities force fresh compiler-specific interfaces
 		// even though these compilers generate the same module C.
@@ -64,16 +118,11 @@ fn test_refresh_stops_on_disk_full_and_streams_large_child_output() ! {
 		'printf "%s" "No space left " >&2\nsleep 0.02\n' +
 		'printf "%s\\n" "on device" >&2\nexit 7\n')!
 	os.chmod(vexe, 0o755)!
-	source := os.join_path(root, 'helper.v')
-	os.write_file(source, 'import v.util.cache_refresh\nfn main() {\n' +
-		'cache_refresh.refresh("${vexe}", [cache_refresh.Request{module:"first"}, cache_refresh.Request{module:"second"}])!\n}\n')!
-	helper := os.join_path(root, 'helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	stdout := os.join_path(root, 'stdout')
 	stderr := os.join_path(root, 'stderr')
 	result := os.exec(['sh', '-c',
-		'${os.quoted_path(helper)} > ${os.quoted_path(stdout)} 2> ${os.quoted_path(stderr)}'])
+		'${os.quoted_path(helper)} disk_full ${os.quoted_path(vexe)} > ${os.quoted_path(stdout)} 2> ${os.quoted_path(stderr)}'])
 	output := os.read_file(stdout)! + os.read_file(stderr)!
 	assert result.exit_code != 0, output
 	assert output.count('cache output') == 20000
@@ -103,20 +152,15 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	// whole-program fallback would prune it and hide the missing C definition.
 	os.write_file(os.join_path(module_root, 'value.c.v'), 'module ${name}\n' +
 		'pub fn value() int { return int(C.VUP_REFRESH_MISSING_DEFINE) }\n')!
-	source := os.join_path(root, 'helper.v')
-	os.write_file(source, 'import v.util.cache_refresh\nfn main() {\n' +
-		'cache_refresh.refresh(@VEXE, [cache_refresh.Request{module: "${name}", args: ["-cc", "tcc"]}])!\n}\n')!
-	helper := os.join_path(root, 'helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	mut environment := os.environ()
 	for variable in ['VFLAGS', 'CFLAGS', 'LDFLAGS', 'V3_CACHE_REFRESH', 'V3_CACHE_FORCE_SOURCE'] {
 		environment.delete(variable)
 	}
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 	environment['VEXE'] = @VEXE
-	environment['V_MACOS_V3_NO_FALLBACK'] = '1'
 	mut process := os.new_process(helper)
+	process.set_args(['tinycc_failure', name])
 	process.set_environment(environment)
 	process.set_redirect_stdio()
 	process.wait()
@@ -148,13 +192,14 @@ fn test_synthetic_refresh_only_compiles_module_objects_on_cold_and_warm_caches()
 	$if windows {
 		return
 	}
-	cc := os.find_abs_path_of_executable('cc') or { return }
+	compiler := '/usr/bin/cc'
+	if !os.is_executable(compiler) { return }
 	root := os.join_path(os.vtmp_dir(), 'vup_objects_only_${os.getpid()}')
 	os.mkdir_all(root)!
 	saved := os.environ()
 	variables := ['V3CACHE', 'VEXE', 'VFLAGS', 'CFLAGS', 'LDFLAGS', 'V3_CACHE_REFRESH',
 		'V3_CACHE_REFRESH_ENTRY', 'V3_CACHE_REFRESH_PROJECT_FLAGS', 'V3_CACHE_FORCE_SOURCE',
-		'V_SKIP_VVMRC', 'V_MACOS_V3_NO_FALLBACK']
+		'V3_CACHE_TRACE', 'V_SKIP_VVMRC']
 	defer {
 		for variable in variables {
 			if variable in saved {
@@ -166,59 +211,54 @@ fn test_synthetic_refresh_only_compiles_module_objects_on_cold_and_warm_caches()
 		os.rmdir_all(root) or {}
 	}
 	for variable in variables { os.unsetenv(variable) }
-	os.setenv('V3CACHE', os.join_path(root, 'cache'), true)
+	cache := os.join_path(root, 'cache')
+	os.setenv('V3CACHE', cache, true)
 	os.setenv('VEXE', @VEXE, true)
 	os.setenv('V_SKIP_VVMRC', '1', true)
-	os.setenv('V_MACOS_V3_NO_FALLBACK', '1', true)
-	log := os.join_path(root, 'calls')
-	dependency_log := os.join_path(root, 'dependency_calls')
-	compiler := os.join_path(root, 'cc')
-	// Module compilation is allowed. Compiling a program unit or linking the
-	// synthetic importer must fail, even if the ordinary compiler could do it.
-	// Record native helper dependency scans separately so warm refresh still
-	// forbids every new object while allowing dependency validation.
-	os.write_file(compiler, '#!/bin/sh\n' +
-		'case "\$*" in --version) exec ' + os.quoted_path(cc) + ' "\$@";; esac\n' +
-		'case "\$*" in *program_main_*|*program_prefix_*) echo "unexpected program object" >&2; exit 97;; esac\n' +
-		'for arg; do\n  if [ "\$arg" = -M ]; then printf "%s\\n" "\$*" >> ' +
-		os.quoted_path(dependency_log) + '; exec ' + os.quoted_path(cc) + ' "\$@"; fi\ndone\n' +
-		'printf "%s\\n" "\$*" >> ' + os.quoted_path(log) + '\n' +
-		'for arg; do\n  if [ "\$arg" = -c ]; then exec ' + os.quoted_path(cc) + ' "\$@"; fi\ndone\n' +
-		'echo "unexpected program link" >&2\nexit 98\n')!
-	os.chmod(compiler, 0o755)!
+	// The system driver is required for reusable native objects. The linker flag
+	// fails any attempt to link the synthetic importer.
+	flags := ['-cc', compiler, '-ldflags', '-Wl,--v-test-refresh-must-not-link']
 	for is_test in [false, true] {
 		// Overlapping import sets share compiler flags but can select different
 		// interface implementations. Every variant must survive a complete pass.
 		// Keep the crypto imports free of opaque native headers so they can be cached.
 		// math.big and crypto.ed25519 import crypto.rand.internal, which cannot.
 		requests := [Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'crypto.sha3'
 			imports: ['crypto.sha512', 'crypto.sha3']
 			is_test: is_test
 		}, Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'os'
 			imports: ['os', 'flag', 'time']
 			is_test: is_test
 		}, Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'term'
 			imports: ['term', 'time']
 			is_test: is_test
 		}, Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'runtime'
 			imports: ['runtime', 'sync', 'time']
 			is_test: is_test
 		}]
 		refresh(@VEXE, requests)!
-		cold_calls := os.read_file(log)!
-		assert cold_calls.len > 0
-		assert !cold_calls.contains('program_main_') && !cold_calls.contains('program_prefix_'), cold_calls
-		assert collect(os.dir(@VEXE), @VEXE)!.any(it.module == 'crypto.sha3' && it.is_test == is_test)
+		inventory := collect(os.dir(@VEXE), @VEXE)!
+		for request in requests {
+			assert inventory.any(it.module == request.module && it.is_test == is_test), '${request.module} must have a reusable module object'
+		}
+		objects := os.walk_ext(cache, '.o').sorted()
+		assert objects.len > 0
+		assert objects.all(!os.base(it).starts_with('program_')), objects.str()
+		mut inodes := []u64{cap: objects.len}
+		for object in objects { inodes << (os.stat(object)!).inode }
 		refresh(@VEXE, requests)!
-		assert os.read_file(log)! == cold_calls, 'warm refresh must reuse its validated module objects'
+		assert os.walk_ext(cache, '.o').sorted() == objects
+		for i, object in objects {
+			assert (os.stat(object)!).inode == inodes[i], object
+		}
 	}
 }
 
@@ -402,16 +442,9 @@ fn test_repeated_refresh_keeps_the_inventory_and_module_objects_warm() ! {
 	compiler.wait()
 	assert compiler.code == 0, compiler.stdout_slurp() + compiler.stderr_slurp()
 	compiler.close()
-	helper_source := os.join_path(root, 'refresh_helper.v')
-	os.write_file(helper_source, 'import os\nimport v.util.cache_refresh\nfn main() {\n' +
-		'for _ in 0 .. 3 {\n' +
-		'requests := cache_refresh.collect(os.dir(@VEXE), @VEXE)!\n' +
-		'assert requests.len > 0\nprintln(requests.len)\n' +
-		'cache_refresh.refresh(@VEXE, requests, verbose: true)!\n}\n}\n')!
-	helper := os.join_path(root, 'refresh_helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, helper_source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	mut process := os.new_process(helper)
+	process.set_args(['repeated'])
 	process.set_environment(environment)
 	process.set_redirect_stdio()
 	process.wait()
@@ -451,19 +484,10 @@ fn test_refresh_reports_only_children_producing_output_unless_verbose() ! {
 		'  *"-d fail"*) exit 7;;\n' +
 		'esac\nexit 0\n')!
 	os.chmod(vexe, 0o755)!
-	source := os.join_path(root, 'helper.v')
-	os.write_file(source, 'import os\nimport v.util.cache_refresh\nfn main() {\n' +
-		'mode := os.args[1]\n' +
-		'kind := if mode == "mixed" { "noisy" } else if mode in ["stderr", "fail"] { mode } else { "quiet" }\n' +
-		'first := cache_refresh.Request{module: "first", args: ["-d", "quiet"]}\n' +
-		'second := cache_refresh.Request{module: "second", args: ["-d", kind]}\n' +
-		'cache_refresh.refresh("${vexe}", [first, first, second], verbose: mode == "verbose")!\n}\n')!
-	helper := os.join_path(root, 'helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	for mode in ['quiet', 'mixed', 'stderr', 'verbose', 'fail'] {
 		os.write_file(log, '')!
-		result := os.exec([helper, mode])
+		result := os.exec([helper, mode, vexe])
 		output := result.output
 		// Quiet checks and duplicate elimination must still validate both configurations.
 		assert os.read_file(log)!.split_into_lines().len == 2, output

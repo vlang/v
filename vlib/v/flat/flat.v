@@ -22,7 +22,7 @@ pub const attribute_kind_mask = 7
 pub const attribute_kind_no_arg = 8
 pub const attribute_kind_raw_string = 16
 
-const static_type_method_name_marker = '@static@'
+pub const static_type_method_name_marker = '@static@'
 
 // empty_node_ids returns `len` ids that are all empty_node. A single memset
 // fills them: empty_node is -1, every byte of which is 0xff. An `init:` value
@@ -139,7 +139,8 @@ pub enum NodeKind as u8 {
 	sql_expr
 	// A `$veb.html(...)` / `$tmpl(...)` comptime-template placeholder. It is produced
 	// by parse_comptime_expr and fully expanded (into builder statements) by
-	// parse_block_body at parse time, so it never reaches later phases.
+	// parse_block_body at parse time, so it never reaches later phases. A node of this
+	// kind outside the tree records a file that a template read (see is_veb_template_input).
 	veb_template
 	// A `$res()` / `$res(index)` expression. This must remain distinct from
 	// `.ident` so user-spellable names cannot be reinterpreted as defer results.
@@ -401,12 +402,19 @@ pub const node_flag_borrowed_map_key = u8(8)
 // node_flag_in_range_index marks an `.index` read the transform proved in range
 // (see Node.is_in_range_index()). The bit is shared with the flags above.
 pub const node_flag_in_range_index = u8(8)
+// node_flag_retained_reference marks an implicit `&temporary` retained by a field.
+// It uses the same bit on prefix nodes; the C backend must copy its backing value.
+pub const node_flag_retained_reference = u8(8)
 // node_flag_mut_builtin_pointer_param marks a source `mut p voidptr`/`byteptr`/`charptr`
 // parameter before the parser folds its mutable caller slot into the type text.
 pub const node_flag_mut_builtin_pointer_param = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
+// node_flag_implicit_result_error_decl marks a synthesized Result error declaration.
+pub const node_flag_implicit_result_error_decl = u8(32)
+// node_flag_result_error_message marks a generated call that reads a panic message from a Result.
+pub const node_flag_result_error_message = u8(32)
 // node_flag_detached_spawn marks a `spawn` whose thread handle is discarded, so the
 // backend starts its thread detached (see Node.is_detached_spawn()).
 pub const node_flag_detached_spawn = u8(64)
@@ -495,6 +503,13 @@ pub const source_value_kinds = u64(1) << u8(NodeKind.struct_init) | u64(1) << u8
 	u64(1) << u8(NodeKind.sizeof_expr) | u64(1) << u8(NodeKind.typeof_expr) |
 	u64(1) << u8(NodeKind.offsetof_expr)
 
+// name_id returns the interned id (see source_type_id) of the text the node
+// spells, or 0 for an empty one. Scopes and the symbol registry key names by it.
+@[inline]
+pub fn (n &Node) name_id() u32 {
+	return source_type_id(n.value)
+}
+
 @[inline]
 fn (n Node) has_source_value_kind() bool {
 	return u8(n.kind) < 64 && (source_value_kinds >> u8(n.kind)) & 1 != 0
@@ -580,6 +595,27 @@ pub fn (n &Node) is_static_type_method() bool {
 @[inline]
 pub fn (n &Node) is_embed_payload() bool {
 	return (n.flags & node_flag_embed_payload) != 0
+}
+
+const veb_template_input_type = 'template_input'
+
+// veb_template_input_node records that a template read the file at `path`. A template
+// is expanded into statements at parse time, and they do not say which files they came
+// from. This node stays out of the tree, among the nodes of the file that owns the
+// template, where the caches look for the non-V inputs of each module.
+pub fn veb_template_input_node(path string) Node {
+	return Node{
+		kind:  .veb_template
+		value: path
+		typ:   source_type_id(veb_template_input_type)
+	}
+}
+
+// is_veb_template_input reports whether this node holds, in `value`, the path of a file
+// that a template read, rather than a template to expand.
+@[inline]
+pub fn (n &Node) is_veb_template_input() bool {
+	return n.kind == .veb_template && n.typ_text() == veb_template_input_type
 }
 
 // is_freed_assignment reports whether an assignment has the `@[freed]` attribute.
@@ -872,9 +908,46 @@ pub fn (mut n Node) set_generic_params_and_constraint_ids(params []string, const
 @[heap]
 pub struct FlatAst {
 pub mut:
+	// guard_exhaustive_match makes the transformer stop on a value that no branch
+	// of an exhaustive value `match` names. Set for the native backend.
+	guard_exhaustive_match bool
+	// batch_renamed_types is set when the program is several test files: the types that an
+	// earlier one declares too have the names `FooVbatchN`, which the program must not show.
+	batch_renamed_types bool
+
 	nodes           []Node
 	children        []NodeId
 	user_code_start int
+	// parents maps each node to its parent: the first node, in index order, that
+	// lists it among its children, or empty_node. Edges of the nodes from
+	// parents_indexed on are added when a parent is next looked up (see parent),
+	// and set_child_slot and set_node keep it while edges are rewritten in place.
+	parents         []NodeId
+	parents_indexed int
+	// parents_published is parents_indexed once the index of that many nodes is
+	// complete. Lookups that find another value index the tree under
+	// parents_lock, so lookups that run in parallel never index it at once.
+	parents_published u32
+	parents_lock      u32
+	// parents_rewritten is set once an edge was rewritten in place. A recorded
+	// parent can then have dropped the node, so parent checks that it still
+	// lists it.
+	parents_rewritten bool
+	// parents_version changes whenever parents does. parents_snapshot is a copy
+	// of parents at parents_snapshot_version that the workers forked from this
+	// tree share (see fork_parents_to).
+	parents_version          u32 = 1
+	parents_snapshot         []NodeId
+	parents_snapshot_version u32
+	// Snapshots that forked trees can still copy from (see fork_parents_to).
+	// They are freed when the index is reset, once the forks are merged.
+	parents_retired [][]NodeId
+	// In a worker's tree, parents_fork are the parents of the tree it was forked
+	// from. Its first lookup copies them and indexes its own nodes, from
+	// parents_fork_own on, without those that other workers append in between.
+	parents_fork           []NodeId
+	parents_fork_rewritten bool
+	parents_fork_own       int
 	// parsed_node_count is the number of nodes the parser produced, or 0 when
 	// it was not recorded. Later stages append synthesized nodes past it, in an
 	// order that can depend on how their work was split across threads.
@@ -889,6 +962,10 @@ pub mut:
 	// comptime_skipped_decl_key. A function or constant used only on another
 	// target is not unused.
 	comptime_skipped_decl_names map[string]bool
+	// Every name that qualifies another (`name.`) in such a skipped body, keyed by
+	// comptime_skipped_decl_key. An import used only on another target, as in
+	// `$if prealloc { platform.enter_persistent() }`, is not unused.
+	comptime_skipped_qualifiers map[string]bool
 	// Goto label operands use the same key format, but are not local-name uses.
 	comptime_skipped_goto_labels map[string]bool
 	export_fn_names              map[string]string
@@ -953,6 +1030,11 @@ pub mut:
 	// or file_index_incomplete is set (a source file failed to read).
 	file_node_ids         []i32
 	file_index_incomplete bool
+	// directive_scan_ids lists, in node order, the nodes that the scans for C
+	// directives read (see index_directive_scan_nodes), and directive_scan_nodes
+	// is the node count that it was built for: 0 without an index.
+	directive_scan_ids   []i32
+	directive_scan_nodes int
 	// debugger_stmts counts the `$dbg` statements the parser created, so that
 	// a scan for them can stop once it knows there is none.
 	debugger_stmts int
@@ -1071,6 +1153,7 @@ pub fn FlatAst.new() FlatAst {
 		comptime_skipped_names:        map[string]bool{}
 		comptime_skipped_read_names:   map[string]bool{}
 		comptime_skipped_decl_names:   map[string]bool{}
+		comptime_skipped_qualifiers:   map[string]bool{}
 		comptime_skipped_goto_labels:  map[string]bool{}
 		export_fn_names:               map[string]string{}
 		noreturn_fns:                  map[string]bool{}
@@ -1368,7 +1451,7 @@ pub fn (mut a FlatAst) intern_node_texts_range_cached(start int, end int, mut va
 	value_cache.reset()
 	type_cache.reset()
 	for idx in first .. end {
-		a.intern_node_texts_one(idx, mut value_cache.ptrs, mut value_cache.values, mut type_cache.ptrs, mut type_cache.values, mut type_cache.ids)
+		a.intern_node_texts_one(idx, mut value_cache.ptrs, mut value_cache.values)
 	}
 }
 
@@ -1381,16 +1464,23 @@ pub fn (mut a FlatAst) intern_node_texts_at(indexes []int) {
 		return
 	}
 	mut value_cache := new_text_probe_cache()
-	mut type_cache := new_text_probe_cache()
+	a.intern_node_texts_at_cached(indexes, mut value_cache)
+}
+
+// intern_node_texts_at_cached is intern_node_texts_at with the probe cache of
+// the caller, which is not emptied: a merge passes the lists of all of its
+// chunks through one cache, whose pointer keys stay valid until the chunks'
+// arenas are released, instead of allocating one for every list.
+pub fn (mut a FlatAst) intern_node_texts_at_cached(indexes []int, mut value_cache TextProbeCache) {
 	for idx in indexes {
-		a.intern_node_texts_one(idx, mut value_cache.ptrs, mut value_cache.values, mut type_cache.ptrs, mut type_cache.values, mut type_cache.ids)
+		a.intern_node_texts_one(idx, mut value_cache.ptrs, mut value_cache.values)
 	}
 }
 
 // The callers index live nodes (a parsed range, or recorded merge misses), so
 // the slot needs no bounds check; the param loop is indexed for the same reason.
 @[direct_array_access]
-fn (mut a FlatAst) intern_node_texts_one(idx int, mut cache_ptrs [4096]voidptr, mut cache_vals [4096]string, mut type_cache_ptrs [4096]voidptr, mut type_cache_vals [4096]string, mut type_cache_ids [4096]u16) {
+fn (mut a FlatAst) intern_node_texts_one(idx int, mut cache_ptrs [4096]voidptr, mut cache_vals [4096]string) {
 	// Interning grows the text tables, never the node array, so this slot stays valid.
 	mut node := &a.nodes[idx]
 	node.canonicalize_source_value()
@@ -1665,6 +1755,286 @@ fn (mut a FlatAst) add_canonicalized_node(node Node) NodeId {
 	canonical.canonicalize_source_value()
 	// Canonicalization clears value, so this enters the immutable append path once.
 	return a.add_node(canonical)
+}
+
+// parent returns the parent of `id` (see FlatAst.parents), or empty_node. It
+// indexes the nodes appended since the last lookup first.
+@[direct_array_access; inline]
+pub fn (a &FlatAst) parent(id NodeId) NodeId {
+	if C.atomic_load_u32(&a.parents_published) != u32(a.nodes.len) {
+		a.index_parents_locked()
+	}
+	idx := int(id)
+	if u64(idx) >= u64(a.parents.len) {
+		return empty_node
+	}
+	parent_id := unsafe { a.parents[idx] }
+	if a.parents_rewritten && parent_id != empty_node && !a.lists_child(parent_id, id) {
+		return empty_node
+	}
+	return parent_id
+}
+
+// lists_child reports whether `parent` lists `id` among its children.
+@[direct_array_access]
+pub fn (a &FlatAst) lists_child(parent NodeId, id NodeId) bool {
+	pidx := int(parent)
+	if u64(pidx) >= u64(a.nodes.len) {
+		return false
+	}
+	node := unsafe { &a.nodes[pidx] }
+	end := int(node.children_start) + int(node.children_count)
+	if node.children_start < 0 || end > a.children.len {
+		return false
+	}
+	for slot in int(node.children_start) .. end {
+		if unsafe { a.children[slot] } == id {
+			return true
+		}
+	}
+	return false
+}
+
+// index_parents_locked is index_parents for a lookup, which other threads can
+// make at the same time.
+@[noinline]
+fn (a &FlatAst) index_parents_locked() {
+	mut w := unsafe { a }
+	mut unlocked := u32(0)
+	for !C.atomic_compare_exchange_strong_u32(&w.parents_lock, &unlocked, 1) {
+		unlocked = 0
+		C.cpu_relax()
+	}
+	if C.atomic_load_u32(&w.parents_published) != u32(w.nodes.len) {
+		w.index_parents()
+	}
+	C.atomic_store_u32(&w.parents_lock, 0)
+}
+
+// index_parents adds the edges of the nodes appended since the last call to
+// parents. After an edit that renumbers nodes or moves children blocks, call
+// reset_parents instead.
+pub fn (mut a FlatAst) index_parents() {
+	n := a.nodes.len
+	if a.parents_indexed > n || a.parents.len > n {
+		a.reset_parents()
+	}
+	if a.parents.len < n {
+		a.grow_parents(n)
+	}
+	if a.parents_indexed == 0 && a.parents_fork_own > 0 {
+		a.copy_forked_parents()
+	}
+	if a.parents_indexed < n {
+		a.index_parent_range(a.parents_indexed, n)
+		a.parents_version++
+	}
+	a.parents_indexed = n
+	C.atomic_store_u32(&a.parents_published, u32(n))
+}
+
+// fork_parents_to makes the parent lookups of `worker`, a tree forked from this
+// one whose own nodes start at `own_start`, start from the parents of this
+// tree. Call it before the workers run: they share a copy of the index.
+pub fn (mut a FlatAst) fork_parents_to(mut worker FlatAst, own_start int) {
+	a.index_parents()
+	if a.parents_snapshot_version != a.parents_version {
+		if a.parents_snapshot.cap > 0 {
+			// A worker forked earlier may not have copied it yet.
+			a.parents_retired << a.parents_snapshot
+		}
+		a.parents_snapshot = parent_storage(a.parents.len)
+		unsafe { vmemcpy(a.parents_snapshot.data, a.parents.data, a.parents.len * int(sizeof(NodeId))) }
+		a.parents_snapshot_version = a.parents_version
+	}
+	worker.reset_parents()
+	worker.parents_fork = a.parents_snapshot
+	worker.parents_fork_rewritten = a.parents_rewritten
+	worker.parents_fork_own = own_start
+}
+
+@[direct_array_access]
+fn (mut a FlatAst) copy_forked_parents() {
+	base_len := int_min(int_min(a.parents_fork.len, a.parents_fork_own), a.parents.len)
+	unsafe { vmemcpy(a.parents.data, a.parents_fork.data, base_len * int(sizeof(NodeId))) }
+	a.parents_fork = []NodeId{}
+	a.parents_rewritten = a.parents_fork_rewritten
+	a.parents_indexed = int_min(a.parents_fork_own, a.parents.len)
+	a.parents_fork_own = 0
+}
+
+@[direct_array_access]
+fn (mut a FlatAst) index_parent_range(from int, to int) {
+	n := a.parents.len
+	for parent_idx in from .. to {
+		node := unsafe { &a.nodes[parent_idx] }
+		start := int(node.children_start)
+		end := start + int(node.children_count)
+		if node.children_count <= 0 || start < 0 || end > a.children.len {
+			continue
+		}
+		for slot in start .. end {
+			child := unsafe { a.children[slot] }
+			cidx := int(child)
+			if u64(cidx) >= u64(n) || cidx == parent_idx {
+				continue
+			}
+			a.note_parent(child, NodeId(parent_idx))
+		}
+	}
+}
+
+// The storage of the parent index comes from the C allocator: a worker's
+// scoped arena would release it when the tree outlives the worker, and nothing
+// in it points to managed memory.
+fn parent_storage(n int) []NodeId {
+	mut storage := []NodeId{}
+	if n > 0 {
+		unsafe {
+			storage.data = C.malloc(uint(n) * sizeof(NodeId))
+			storage.cap = n
+			storage.len = n
+			storage.flags.set(.nofree)
+		}
+	}
+	return storage
+}
+
+@[unsafe]
+fn free_parent_storage(mut storage []NodeId) {
+	if storage.cap > 0 {
+		unsafe { C.free(storage.data) }
+	}
+	storage = []NodeId{}
+}
+
+// grow_parents makes room in parents for `n` nodes, the new ones without a parent.
+fn (mut a FlatAst) grow_parents(n int) {
+	old_len := a.parents.len
+	if n > a.parents.cap {
+		new_cap := int_max(n, a.parents.cap + a.parents.cap / 2)
+		mut grown := parent_storage(new_cap)
+		unsafe {
+			if old_len > 0 {
+				vmemcpy(grown.data, a.parents.data, old_len * int(sizeof(NodeId)))
+			}
+			free_parent_storage(mut a.parents)
+		}
+		a.parents = grown
+	}
+	unsafe {
+		a.parents.len = n
+		vmemset(&a.parents[old_len], 0xff, (n - old_len) * int(sizeof(NodeId)))
+	}
+}
+
+// free_parents releases the parent index of a tree that is no longer used.
+pub fn (mut a FlatAst) free_parents() {
+	unsafe {
+		free_parent_storage(mut a.parents)
+		free_parent_storage(mut a.parents_snapshot)
+	}
+	a.free_retired_parent_snapshots()
+	a.parents_indexed = 0
+	a.parents_snapshot_version = 0
+	a.parents_fork = []NodeId{}
+	a.parents_fork_own = 0
+	a.parents_version++
+	C.atomic_store_u32(&a.parents_published, max_u32)
+}
+
+// reset_parents drops the parent index, which the next lookup rebuilds.
+pub fn (mut a FlatAst) reset_parents() {
+	unsafe { a.parents.len = 0 }
+	a.free_retired_parent_snapshots()
+	a.parents_indexed = 0
+	a.parents_rewritten = false
+	a.parents_version++
+	C.atomic_store_u32(&a.parents_published, max_u32)
+}
+
+fn (mut a FlatAst) free_retired_parent_snapshots() {
+	for mut snapshot in a.parents_retired {
+		unsafe { free_parent_storage(mut snapshot) }
+	}
+	a.parents_retired = [][]NodeId{}
+}
+
+// note_parent records that `parent` lists `child`, unless the parent recorded
+// for it still lists it: the first one, in index order, when the tree is indexed.
+@[direct_array_access; inline]
+fn (mut a FlatAst) note_parent(child NodeId, parent NodeId) {
+	cidx := int(child)
+	if u64(cidx) >= u64(a.parents.len) {
+		return
+	}
+	old := unsafe { a.parents[cidx] }
+	if old == empty_node
+		|| (old != parent && a.parents_rewritten && !a.lists_child(old, child)) {
+		unsafe {
+			a.parents[cidx] = parent
+		}
+	}
+}
+
+// rewrite_needs_current_parents reports whether the index must be brought up to
+// date before the edges of node `idx` change: it has nodes appended since it was
+// last built, or it is still the snapshot of the tree that this worker was forked
+// from, whose copy would otherwise bring the old edge of `idx` back.
+@[inline]
+fn (a &FlatAst) rewrite_needs_current_parents(idx int) bool {
+	return (idx < a.parents_indexed && a.parents_indexed != a.nodes.len)
+		|| (a.parents_indexed == 0 && idx < a.parents_fork_own)
+}
+
+// set_child_slot stores `child` in the children slot `slot` of `parent`.
+pub fn (mut a FlatAst) set_child_slot(parent NodeId, slot int, child NodeId) {
+	if a.rewrite_needs_current_parents(int(parent)) {
+		// Index the nodes appended since, which `child` can be one of, first.
+		a.index_parents()
+	}
+	old := a.children[slot]
+	a.children[slot] = child
+	if int(parent) >= a.parents_indexed || old == child {
+		return
+	}
+	a.parents_rewritten = true
+	a.parents_version++
+	a.note_parent(child, parent)
+	if int(old) >= 0 && int(old) < a.parents.len {
+		if a.lists_child(child, old) {
+			// A node that wraps the replaced one becomes its parent, as when `x`
+			// becomes `f(x)`.
+			a.note_parent(old, child)
+		} else if a.parents[int(old)] == parent && !a.lists_child(parent, old) {
+			a.parents[int(old)] = empty_node
+		}
+	}
+}
+
+// set_node replaces node `id`, whose children can differ from the old ones.
+pub fn (mut a FlatAst) set_node(id NodeId, node Node) {
+	idx := int(id)
+	if a.rewrite_needs_current_parents(idx) {
+		a.index_parents()
+	}
+	a.nodes[idx] = node
+	if idx >= a.parents_indexed {
+		return
+	}
+	a.parents_rewritten = true
+	a.parents_version++
+	start := int(node.children_start)
+	end := start + int(node.children_count)
+	if node.children_count <= 0 || start < 0 || end > a.children.len {
+		return
+	}
+	for slot in start .. end {
+		child := a.children[slot]
+		if int(child) != idx {
+			a.note_parent(child, id)
+		}
+	}
 }
 
 // child_count converts a dynamic child count to Node's compact storage type.

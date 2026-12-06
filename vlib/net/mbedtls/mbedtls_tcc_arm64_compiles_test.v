@@ -1,3 +1,5 @@
+// vtest build: macos && arm64
+
 import os
 import rand
 
