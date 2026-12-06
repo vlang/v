@@ -4922,6 +4922,158 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	return result
 }
 
+// c89_for_decl_type_len reports the length of a C integer type at `pos` that is
+// followed by whitespace, so `for (int i = ...)` can be rewritten for C89.
+fn c89_for_decl_type_len(text string, pos int) int {
+	for typ in ['unsigned long long', 'unsigned int', 'unsigned short', 'unsigned char', 'long long',
+		'size_t', 'intptr_t', 'uintptr_t', 'ptrdiff_t', 'int', 'long', 'short', 'char', 'i8', 'i16',
+		'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bool', 'float', 'double'] {
+		if pos + typ.len < text.len && text[pos..pos + typ.len] == typ {
+			next := text[pos + typ.len]
+			if next == ` ` || next == `\t` {
+				return typ.len
+			}
+		}
+	}
+	return 0
+}
+
+fn c89_is_ident_byte(b u8) bool {
+	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`) || b == `_`
+}
+
+// c89_hoist_for_declarations rewrites `for (type i = ...)` into a block with
+// the declaration before the loop. C89/C90 does not allow declarations in a
+// for header. Strings, comments and nested parentheses are skipped so V
+// directives and literal contents are left untouched.
+fn c89_hoist_for_declarations(code string) string {
+	mut out := strings.new_builder(code.len + 4096)
+	mut i := 0
+	for i < code.len {
+		c := code[i]
+		if c == `/` && i + 1 < code.len && code[i + 1] == `/` {
+			mut j := i
+			for j < code.len && code[j] != `\n` {
+				j++
+			}
+			out.write_string(code[i..j])
+			i = j
+			continue
+		}
+		if c == `/` && i + 1 < code.len && code[i + 1] == `*` {
+			mut j := i + 2
+			for j + 1 < code.len && !(code[j] == `*` && code[j + 1] == `/`) {
+				j++
+			}
+			j += 2
+			out.write_string(code[i..j])
+			i = j
+			continue
+		}
+		if c == `"` || c == `\'` {
+			quote := c
+			mut j := i + 1
+			for j < code.len {
+				if code[j] == `\\` {
+					j += 2
+					continue
+				}
+				if code[j] == quote {
+					j++
+					break
+				}
+				j++
+			}
+			out.write_string(code[i..j])
+			i = j
+			continue
+		}
+		if i + 5 <= code.len && code[i..i + 5] == 'for (' {
+			mut depth := 1
+			mut j := i + 5
+			for j < code.len && depth > 0 {
+				ch := code[j]
+				if ch == `(` {
+					depth++
+				} else if ch == `)` {
+					depth--
+				}
+				j++
+			}
+			if depth == 0 {
+				close := j - 1
+				header := code[i + 5..close]
+				mut k := 0
+				for k < header.len && (header[k] == ` ` || header[k] == `\t`) {
+					k++
+				}
+				type_len := c89_for_decl_type_len(header, k)
+				if type_len > 0 {
+					typ := header[k..k + type_len]
+					k += type_len
+					for k < header.len && (header[k] == ` ` || header[k] == `\t`) {
+						k++
+					}
+					var_start := k
+					for k < header.len && c89_is_ident_byte(header[k]) {
+						k++
+					}
+					if k > var_start {
+						var := header[var_start..k]
+						mut body_start := close + 1
+						for body_start < code.len && (code[body_start] == ` ` || code[body_start] == `\t`
+							|| code[body_start] == `\n`) {
+							body_start++
+						}
+						mut end := body_start
+						if body_start < code.len && code[body_start] == `{` {
+							mut body_depth := 1
+							end = body_start + 1
+							for end < code.len && body_depth > 0 {
+								ch := code[end]
+								if ch == `{` {
+									body_depth++
+								} else if ch == `}` {
+									body_depth--
+								}
+								end++
+							}
+						} else {
+							for end < code.len && code[end] != `;` {
+								end++
+							}
+							if end < code.len {
+								end++
+							}
+						}
+						out.write_string('{ ${typ} ${var}; for (${var}${header[k..]})')
+						// Recurse into the body so nested declarations are hoisted too.
+						out.write_string(c89_hoist_for_declarations(code[close + 1..end]))
+						out.write_string(' }')
+						i = end
+						continue
+					}
+				}
+			}
+		}
+		out.write_byte(c)
+		i++
+	}
+	return out.str()
+}
+
+// c89_compat_file applies the C89/C90 source rewrites to one generated unit.
+// Wiring it into the build is PR-D's job; this PR only provides the pass.
+pub fn c89_compat_file(path string, c_std string) {
+	version := pref.c_std_version(c_std)
+	if version != 89 && version != 90 {
+		return
+	}
+	source := os.read_file(path) or { return }
+	compatible := c89_hoist_for_declarations(source)
+	os.write_file(path, compatible) or {}
+}
+
 const parallel_cc_unit_marker = '/* V3PARALLEL_CC_UNIT */'
 
 fn (mut g FlatGen) write_parallel_cc_unit_marker() {
