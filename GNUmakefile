@@ -144,6 +144,19 @@ HAS_GIT := $(shell command -v $(GIT) >/dev/null 2>&1 && echo 1 || echo 0)
 endif
 GITCLEANPULL := $(GIT) clean -xf && $(GIT) pull --rebase --quiet
 GITFASTCLONE := $(GIT) clone --filter=blob:none --quiet
+# Retry transient Git bootstrap failures without treating a failed branch query as empty.
+GIT_BOOTSTRAP_RETRY = git_bootstrap_retry() { \
+	attempt=1; \
+	while :; do \
+		if output="$$("$$@")"; then \
+			printf '%s\n' "$$output"; return 0; \
+		else status=$$?; fi; \
+		if [ -n "$$output" ]; then printf '%s\n' "$$output" >&2; fi; \
+		if [ "$$status" -ne 128 ] || [ "$$attempt" -ge 3 ]; then return "$$status"; fi; \
+		echo "Git bootstrap attempt $$attempt failed (exit $$status); retrying" >&2; \
+		sleep "$$attempt"; attempt=$$((attempt + 1)); \
+	done; \
+};
 
 TCCBUILDSCRIPT = $(VROOT)/thirdparty/build_scripts/thirdparty-$(TCCOS)-$(TCCARCH)_tcc.sh
 
@@ -363,7 +376,7 @@ ifeq ($(TCCOS),linux)
 else
 	rm -rf $(VC)
 ifeq ($(HAS_GIT),1)
-	$(GITFASTCLONE) $(VCREPO) $(VC)
+	@$(GIT_BOOTSTRAP_RETRY) git_bootstrap_retry $(GITFASTCLONE) "$(VCREPO)" "$(VC)"
 else
 	@echo "git is required to clone $(VCREPO) into $(VC)"
 	@exit 1
@@ -460,8 +473,9 @@ ifeq ($(TCCOS),linux)
 		bash '$(LINUX_TCC_SELECTOR)' fresh '$(TMPTCC)' '$(TCCREPO)' '$(TCCARCH)' '$(VROOT)'
 else
 ifeq ($(HAS_GIT),1)
-	@set -e; \
-	branches="$$( $(GIT) ls-remote --heads $(TCCREPO) 2> /dev/null | awk '{sub("refs/heads/","",$$2); print $$2}' || true )"; \
+	@set -e; $(GIT_BOOTSTRAP_RETRY) \
+	refs="$$(git_bootstrap_retry $(GIT) ls-remote --heads "$(TCCREPO)")"; \
+	branches="$$(printf '%s\n' "$$refs" | awk '{sub("refs/heads/","",$$2); print $$2}')"; \
 	preferred_branch='thirdparty-$(TCCOS)-$(TCCARCH)'; \
 	fallback_branch=''; \
 	if [ "$(LINUX)" = "1" ]; then \
@@ -476,9 +490,9 @@ ifeq ($(HAS_GIT),1)
 	fi; \
 	if [ "$$selected_branch" = '' ]; then \
 		echo "Pre-built TCC not available for $$preferred_branch at $(TCCREPO), will use the system compiler: $(CC)"; \
-		$(GITFASTCLONE) --branch thirdparty-unknown-unknown $(TCCREPO) "$(TMPTCC)"; \
+		git_bootstrap_retry $(GITFASTCLONE) --branch thirdparty-unknown-unknown "$(TCCREPO)" "$(TMPTCC)"; \
 	else \
-		$(GITFASTCLONE) --branch "$$selected_branch" $(TCCREPO) "$(TMPTCC)"; \
+		git_bootstrap_retry $(GITFASTCLONE) --branch "$$selected_branch" "$(TCCREPO)" "$(TMPTCC)"; \
 		if [ -f "$(TMPTCC)/lib/advapi32.def" ]; then \
 			for sym in RegEnumKeyExW RegEnumValueW RegQueryInfoKeyW; do \
 				grep -qx "$$sym" "$(TMPTCC)/lib/advapi32.def" || printf '%s\n' "$$sym" >> "$(TMPTCC)/lib/advapi32.def"; \
