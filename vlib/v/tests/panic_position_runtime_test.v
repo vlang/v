@@ -184,7 +184,7 @@ fn compile_generic_panic_fixture(root string, environment map[string]string, com
 	os.write_file(source_path, source) or { panic(err) }
 	mut args := compiler_flags.clone()
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// These fixtures check the panic site reported before the backtrace.
 			args << ['-d', 'no_backtrace']
 		}

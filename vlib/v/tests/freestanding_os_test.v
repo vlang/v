@@ -140,10 +140,7 @@ fn test_freestanding_os_program_runs_without_libc() {
 	} $else {
 		[]string{}
 	}
-	// The shard's leading -cc selects Clang for both the implicit and explicit builds.
-	vflags := os.split_args(os.getenv('VFLAGS')) or { []string{} }
-	inherited_clang := asan_job && vflags.len >= 2 && vflags[0] == '-cc' && vflags[1] == 'clang'
-		&& !vflags[2..].any(it == '-cc' || it.starts_with('-cc='))
+	inherited_clang := c_compiler_choices.inherits_asan_clang()
 	mut default_cc := ''
 	mut default_exe := ''
 	for cc in compilers {

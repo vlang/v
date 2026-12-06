@@ -67,9 +67,15 @@ fn main() {
 
 fn syscall_test_compiler() []string {
 	mut args := [vexe]
-	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		// Both executable fixtures use the Ubuntu shard's glibc.
+	job := os.getenv('GITHUB_JOB')
+	if job == 'sanitize-memory-clang' {
 		args << ['-d', 'glibc']
+	}
+	$if linux && glibc ? {
+		if job == 'sanitize-address-clang-without-gc' {
+			// Keep the same libc define order as host detection.
+			args << '-glibc'
+		}
 	}
 	return args
 }
@@ -102,9 +108,11 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 		compiler_args << ['-gc', 'none']
 	}
+	inherited_clang := c_compiler_choices.inherits_asan_clang()
 	mut default_cc := ''
 	for cc in compilers {
-		if c_compiler_choices.matches_default(default_cc, cc) {
+		if c_compiler_choices.matches_default(default_cc, cc)
+			|| (inherited_clang && default_cc == 'clang' && cc == 'clang') {
 			continue
 		}
 		name := if cc == '' { 'default' } else { cc }

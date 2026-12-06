@@ -196,13 +196,21 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 		}
 	}
 	mut build_flags := ['-nocache']
+	job := os.getenv('GITHUB_JOB')
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			build_flags << '-glibc'
 		}
 	}
-	build_flags << ['-o', exe, source]
-	build := cmdexec.run(vexe, ['-v', ...build_flags])
+	target_args := ['-o', exe, source]
+	mut implicit_flags := build_flags.clone()
+	$if linux {
+		if job == 'sanitize-address-clang-without-gc' {
+			// The fallback probes exercise compiler selection without a collector.
+			implicit_flags << ['-gc', 'none']
+		}
+	}
+	build := cmdexec.run(vexe, ['-v', ...implicit_flags, ...target_args])
 	assert build.exit_code == 0, build.output
 	assert build.output.contains('warning: implicit tcc could not be used for this build (tcc: error: injected for test coverage)'), build.output
 	assert build.output.count('=== V compiler benchmark ===') == 1, build.output
@@ -211,7 +219,7 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok'
 	// -silent builds keep their output clean even for an injected failure.
-	quiet := cmdexec.run(vexe, ['-silent', ...build_flags])
+	quiet := cmdexec.run(vexe, ['-silent', ...implicit_flags, ...target_args])
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('implicit tcc could not be used'), quiet.output
 	// An explicit request bypasses preflight; disabling retries reports TCC's failure.
@@ -224,7 +232,7 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 		os.find_abs_path_of_executable('tcc')!
 	}
 	explicit := cmdexec.run(vexe, ['-no-retry-compilation', '-gc', 'none', '-cc', explicit_tcc,
-		...build_flags])
+		...build_flags, ...target_args])
 	assert explicit.exit_code != 0, explicit.output
 	assert explicit.output.contains('V3ExplicitTccMissingLibrary'), explicit.output
 	assert !explicit.output.contains('implicit tcc could not be used'), explicit.output
