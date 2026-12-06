@@ -92,7 +92,8 @@ fn closure_compiler_args() []string {
 		}
 		$if glibc ? {
 			if job == 'sanitize-address-clang-without-gc' {
-				return [vexe, '-d', 'glibc']
+				// Keep the inferred define order to share the module cache.
+				return [vexe, '-glibc']
 			}
 		}
 	}
