@@ -136,6 +136,7 @@ fn test_receive_all_data_from_cb_in_builder_errors_on_incomplete_chunked_respons
 
 fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 	body := 'x'.repeat(200000)
+	body_bytes := body.bytes()
 	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nContent-Type: text/plain\r\n\r\n'
 	mut body_parts := []string{}
 	for offset := 1024; offset < body.len; offset += 16000 {
@@ -160,7 +161,7 @@ fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 			assert resp.status_code == 200
 			assert (resp.header.get(.content_type) or { '' }) == 'text/plain'
 			assert resp.body == body[..expected_len]
-			assert capture.data.bytestr() == body
+			assert capture.data == body_bytes
 			assert capture.reads.last() == u64(body.len)
 			assert info.reusable
 			assert info.has_truncated_body == (expected_len < body.len)
