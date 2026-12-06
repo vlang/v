@@ -6,6 +6,16 @@ const assert_failed_defer_cleanup_path = os.join_path(os.vtmp_dir(),
 const assert_failed_deferred_file_close_path = os.join_path(os.vtmp_dir(),
 	'v_assert_failed_deferred_file_close_test.txt')
 
+fn failure_fixture_flags() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for these compiler probes.
+			return ['-d', 'glibc']
+		}
+	}
+	return []string{}
+}
+
 fn deferred_file_flush_line(i int) string {
 	return '第${i:03}: {"code":200,"msg":"数据请求成功","word":"possible","meaning":"可能的；合适的","url":"https://dict.example/api?word=possible"}'
 }
@@ -30,7 +40,8 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 	os.rm(assert_failed_deferred_file_close_path) or {}
 	os.rm(hook_log) or {}
 	fixture := os.real_path(os.join_path(@VMODROOT, 'vlib/v/tests/testdata/failure_diagnostics_test.v'))
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-test-runner', 'normal', fixture], '', {
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...failure_fixture_flags(), '-test-runner', 'normal',
+		fixture], '', {
 		'VCOLORS':                        'never'
 		'V_FAILURE_DIAGNOSTICS_HOOK_LOG': hook_log
 	})
@@ -105,7 +116,8 @@ fn test_failing_assert_evaluates_and_prints_message_once() {
 		os.rm(source) or {}
 	}
 	os.write_file(source, lazy_assert_failure_source('main'))!
-	result := os.exec([@VEXE, '-nocache', '-gc', 'none', '-cc', @CCOMPILER, 'run', source])
+	result := os.exec([@VEXE, ...failure_fixture_flags(), '-nocache', '-gc', 'none', '-cc', @CCOMPILER,
+		'run', source])
 	assert result.exit_code != 0, result.output
 	assert_lazy_message(result.output)
 }
@@ -123,8 +135,8 @@ fn test_run_only_reports_filtered_failures() {
 ' + lazy_assert_failure_source('test_fail')
 	os.write_file(test_path, test_source)!
 	res :=
-		cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-cc', @CCOMPILER,
-			'-test-runner', 'normal', '-run-only', 'test_fail', 'run', test_path], '', {
+		cmdexec.run_in_merged_with_env(@VEXE, [...failure_fixture_flags(), '-nocache', '-gc', 'none',
+			'-cc', @CCOMPILER, '-test-runner', 'normal', '-run-only', 'test_fail', 'run', test_path], '', {
 			'VCOLORS': 'never'
 		})
 	assert res.exit_code == 1, res.output
@@ -150,7 +162,7 @@ fn test_windows_c_system_info_is_undefined_on_non_windows() {
 	defer {
 		os.rm(source_path) or {}
 	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, [source_path], '', {
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...failure_fixture_flags(), source_path], '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code != 0, res.output
