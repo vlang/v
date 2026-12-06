@@ -18,6 +18,7 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 	binary := os.join_path(root, 'post_assignments')
 	c_file := '${binary}.c'
 	assignment_output := assignments.map('${it} ok').join('\n') + '\n'
+	job := os.getenv('GITHUB_JOB')
 	for autofree in [false, true] {
 		declarations := if autofree { value_jump_declarations } else { '' }
 		loops := if autofree { value_jumps } else { '' }
@@ -38,7 +39,7 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 				// The platform backtrace implementation is outside this cleanup probe.
 				args << ['-autofree', '-nocache', '-b', 'c', '-d', 'no_backtrace']
 				$if linux {
-					if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+					if job == 'sanitize-memory-clang' {
 						args << ['-d', 'no_segfault_handler']
 					}
 				}
@@ -50,12 +51,16 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 				}
 			} else {
 				$if linux {
-					job := os.getenv('GITHUB_JOB')
 					asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
 					if job == 'sanitize-memory-clang' || asan_glibc {
 						// Keep the host module cache key for both native builds.
 						args << '-glibc'
 					}
+				}
+			}
+			$if linux {
+				if job == 'sanitize-address-clang-without-gc' {
+					args << ['-d', 'no_segfault_handler']
 				}
 			}
 			if serial { args << '-no-parallel' }

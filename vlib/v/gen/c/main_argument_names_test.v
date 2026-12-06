@@ -24,10 +24,16 @@ return "\${argc}:\${argv}"
 }
 '
 	mut compiler := [@VEXE]
-	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
-			// Keep the inferred define order to share the module cache.
-			compiler << '-glibc'
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+				// Keep the inferred define order to share the module cache.
+				compiler << '-glibc'
+			}
+		}
+		if job == 'sanitize-address-clang-without-gc' {
+			compiler << ['-d', 'no_segfault_handler']
 		}
 	}
 	for index, source in [
