@@ -30,6 +30,16 @@ fn test_byte_search_respects_unaligned_string_boundaries() {
 	}
 }
 
+@[inline]
+fn byte_search_reference_matches_at(s string, needle string, start int) bool {
+	for i in 0 .. needle.len {
+		if s[start + i] != needle[i] {
+			return false
+		}
+	}
+	return true
+}
+
 fn byte_search_reference_index(s string, needle string) int {
 	if needle.len == 0 {
 		return 0
@@ -61,18 +71,14 @@ fn test_short_needle_search_handles_repeated_prefixes_and_nuls() {
 					assert view.index_(needle) == expected
 					assert view.contains(needle) == (expected >= 0)
 					assert view.starts_with(needle) == (expected == 0)
-					mut suffix := false
-					if needle.len <= view.len {
-						suffix = byte_search_reference_index(view[view.len - needle.len..], needle) == 0
-					}
-					assert view.ends_with(needle) == suffix
 					mut last := -1
-					for offset in 0 .. view.len + 1 {
-						if offset + needle.len <= view.len
-							&& byte_search_reference_index(view[offset..], needle) == 0 {
+					for offset := view.len - needle.len; offset >= 0; offset-- {
+						if byte_search_reference_matches_at(view, needle, offset) {
 							last = offset
+							break
 						}
 					}
+					assert view.ends_with(needle) == (last >= 0 && last == view.len - needle.len)
 					assert view.index_last_(needle) == last
 					for offset in [-1, 0, view.len / 2, view.len, view.len + 1] {
 						from := if offset < 0 { 0 } else { offset }
