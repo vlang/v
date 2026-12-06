@@ -10,16 +10,16 @@ fn testsuite_end() {
 	os.rmdir_all(startup_shared_cache) or {}
 }
 
-fn use_startup_asan_cache() bool {
+fn use_startup_shared_cache() bool {
 	return $if linux {
-		os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc'
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
 	} $else {
 		false
 	}
 }
 
 fn startup_cache_directory(root string) string {
-	if use_startup_asan_cache() {
+	if use_startup_shared_cache() {
 		// Projects use their own module identities while sharing V library objects.
 		return startup_shared_cache
 	}
@@ -32,7 +32,7 @@ fn startup_cache_source(imports []string, message string) string {
 
 fn startup_cache_build(root string, cache string, name string, flags []string) string {
 	mut args := ['env', 'V3CACHE=' + cache, @VEXE, '-cc', 'cc', '-show-timings']
-	if use_startup_asan_cache() {
+	if use_startup_shared_cache() {
 		// Share one cache configuration, including the globals used by the cleanup fixture.
 		args << ['-gc', 'none']
 		if '-enable-globals' !in flags {
