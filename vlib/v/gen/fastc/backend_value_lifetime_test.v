@@ -6,10 +6,12 @@ const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 	'backend_value_lifetime_${os.getpid()}_${time.now().unix_nano()}')
 
 const no_gc_probe_groups = {
-	'no_gc_pointer_batch': ['pointer_array', 'pointer_interface', 'pointer_interface_body',
+	'no_gc_pointer_batch':  ['pointer_array', 'pointer_interface', 'pointer_interface_body',
 		'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy']
-	'no_gc_call_batch':    ['call_rewrite', 'generic_constant', 'mixed_callback_parameters',
+	'no_gc_call_batch':     ['call_rewrite', 'generic_constant', 'mixed_callback_parameters',
 		'generic_implicit', 'generic_explicit', 'generic_deferred']
+	'no_gc_c_oracle_batch': ['oracle_interface_receiver', 'oracle_assert_fallback',
+		'oracle_translated_division', 'oracle_generic_interface_fields', 'oracle_smartcast_pointer']
 }
 
 const no_gc_probe_marker = '__value_lifetime_probe__:'
@@ -147,7 +149,11 @@ fn main() {
 			check_parallel_declaration()
 		}\n'
 	} else if mode == .no_gc {
+		has_c_oracles := $if macos || linux { backend == 'c' } $else { false }
 		for batch, probes in no_gc_probe_groups {
+			if batch == 'no_gc_c_oracle_batch' && !has_c_oracles {
+				continue
+			}
 			dispatch += '\t\t"${batch}" {\n'
 			for name in probes {
 				dispatch += '\t\t\tprintln("${no_gc_probe_marker}${name}")\n\t\t\tcheck_${name}()\n'
@@ -2467,8 +2473,8 @@ fn test_c_reference_for_fastc_runtime_probes() {
 			'oracle_translated_division':      'translated constant division works\n'
 			'oracle_generic_interface_fields': 'generic interface atomics work\n'
 		} {
-			run := run_backend_value_lifetime_case('c', name, .no_gc)!
-			assert run.output == expected, '${name}: ${run.output}'
+			output := no_gc_value_case_output('c', name)!
+			assert output == expected, '${name}: ${output}'
 		}
 	}
 }
@@ -2502,8 +2508,8 @@ fn test_c_translated_checked_division() {
 
 fn test_c_smartcast_pointer_rebinding_preserves_original_storage() {
 	$if macos || linux {
-		run := run_backend_value_lifetime_case('c', 'oracle_smartcast_pointer', .no_gc)!
-		assert run.output.trim_space() == 'smartcast pointer rebinding preserves original storage', run.output
+		output := no_gc_value_case_output('c', 'oracle_smartcast_pointer')!
+		assert output.trim_space() == 'smartcast pointer rebinding preserves original storage', output
 	}
 }
 
