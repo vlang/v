@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 // An unchanged program can reuse an executable only when all native inputs are
 // certifiable. Opaque headers instead require the C compiler on every build.
@@ -89,13 +90,14 @@ fn fixture_build_flags(flags []string) []string {
 	return flags
 }
 
+fn executable_cache_build_args(root string, flags []string, main_file string, name string) []string {
+	return [...fixture_build_flags(flags), '-show-timings', '-o', os.join_path(root, name), main_file]
+}
+
 // build compiles `main_file` to `root/name` and returns what the compiler printed,
 // with the stage table of `-show-timings`.
 fn build(root string, flags []string, main_file string, name string) string {
-	mut args := [@VEXE]
-	args << fixture_build_flags(flags)
-	args << ['-show-timings', '-o', os.join_path(root, name), main_file]
-	res := os.exec(args)
+	res := os.exec([@VEXE, ...executable_cache_build_args(root, flags, main_file, name)])
 	assert res.exit_code == 0, res.output
 	return res.output
 }
@@ -701,21 +703,17 @@ esac
 exec ${compiler} "$@"
 ')!
 	os.chmod(wrapper, 0o755)!
-	saved := [save_env('PATH'), save_env('V_LINK_RACE_REPLACEMENT'), save_env('V_LINK_RACE_ARCHIVE')]
-	os.setenv('PATH', bin + os.path_delimiter + os.getenv('PATH'), true)
-	os.setenv('V_LINK_RACE_REPLACEMENT', replacement, true)
-	os.setenv('V_LINK_RACE_ARCHIVE', archive, true)
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-
 	cached_before := cached_executables(['-cc', 'cc']).sorted()
-	raced := build(output_dir, flags, main_file, 'direct_race')
+	raced := cmdexec.run_in_merged_with_env(@VEXE, executable_cache_build_args(output_dir, flags,
+		main_file, 'direct_race'), '', {
+		'PATH':                    bin + os.path_delimiter + os.getenv('PATH')
+		'V_LINK_RACE_REPLACEMENT': replacement
+		'V_LINK_RACE_ARCHIVE':     archive
+	})
+	assert raced.exit_code == 0, raced.output
 	assert run_built(output_dir, 'direct_race') == '40'
 	assert !os.exists(replacement)
-	assert_rebuilt_with_reason(raced, 'changed while the program was linked')
+	assert_rebuilt_with_reason(raced.output, 'changed while the program was linked')
 	assert cached_executables(['-cc', 'cc']).sorted() == cached_before
 
 	// Publish and restore the executable with the archive now in place.
