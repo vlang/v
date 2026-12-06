@@ -189,7 +189,7 @@ jobs:
           	trace_spawn_status := process.status
           	mut trace_deadline := i64(0)
           	mut trace_killed := i64(0)
-          	mut output :=""")
+          	mut output :="""[1:])
           s=rep(s,"\t\t\ttimed_out = true\n", "\t\t\ttimed_out = true\n\t\t\tif trace_dir != '' { trace_deadline = time.now().unix_nano() }\n")
           s=rep(s,"\t\t\tprocess.signal_kill()\n", "\t\t\tprocess.signal_kill()\n\t\t\tif trace_dir != '' { trace_killed = time.now().unix_nano() }\n")
           s=rep(s,"\tprocess.close()\n\tmut output_text", """
@@ -200,11 +200,14 @@ jobs:
           		}
           	}
           	process.close()
-          	mut output_text""")
+          	mut output_text"""[1:])
           p.write_text(s, encoding='utf-8', newline='\n')
           PY
-          test "$(git hash-object "$fixture")" = d9aca7f164a42ec94681a302cae01570cb68c6b0
-          test "$(git hash-object "$cmdexec")" = 92963c16dc94917837e58f1b9b87b65c5bea43d5
+          fixture_hash=$(git hash-object "$fixture")
+          cmdexec_hash=$(git hash-object "$cmdexec")
+          echo "Trace source hashes: fixture=$fixture_hash cmdexec=$cmdexec_hash"
+          test "$fixture_hash" = d9aca7f164a42ec94681a302cae01570cb68c6b0
+          test "$cmdexec_hash" = 92963c16dc94917837e58f1b9b87b65c5bea43d5
           ./v.exe fmt -w "$fixture" "$cmdexec"
           ./v.exe fmt -verify "$fixture" "$cmdexec"
           mkdir -p "$RUNNER_TEMP/cmdexec-traces"
