@@ -536,6 +536,48 @@ fn ww_sender(arg voidptr) {
 	chan_send(p.c, voidptr(&val), true)
 }
 
+struct FanTask {
+	c  &Chan
+	id int
+	n  int
+}
+
+fn fan_task_worker(arg voidptr) {
+	t := unsafe { &FanTask(arg) }
+	for i in 0 .. t.n {
+		val := t.id * t.n + i
+		if !chan_send(t.c, voidptr(&val), true) {
+			panic('fan task send failed')
+		}
+	}
+}
+
+fn test_windows_deep_fan_in() {
+	nworkers := 20
+	per_worker := 30
+	c := chan_make(int(sizeof(int)), 8)
+	mut args := []&FanTask{cap: nworkers}
+	for i in 0 .. nworkers {
+		a := &FanTask{
+			c:  c
+			id: i
+			n:  per_worker
+		}
+		args << a
+		goroutine_create(voidptr(fan_task_worker), voidptr(a), 0)
+	}
+	mut seen := []bool{len: nworkers * per_worker, init: false}
+	for _ in 0 .. nworkers * per_worker {
+		mut val := -1
+		received, ok := chan_recv(c, voidptr(&val), true)
+		assert received && ok
+		assert val >= 0 && val < nworkers * per_worker
+		assert !seen[val]
+		seen[val] = true
+	}
+	chan_close(c)
+}
+
 fn test_windows_worker_to_worker() {
 	// Receiver parks first on a worker while the main thread only drives
 	// creation: exercises worker-to-worker handoff across Ms.
