@@ -160,20 +160,20 @@ fn test_pair_search_respects_every_short_window_and_borrowed_boundary() {
 				for size in 0 .. 35 {
 					mut bytes := []u8{len: start + size + 2, init: first ^ 1}
 					view := unsafe { tos(&bytes[start], size) }
-					assert view.index_(needle) == byte_search_reference_index(view, needle)
+					// A match starts at first, which differs from the filler.
+					assert view.index_(needle) == -1
 					for at in 0 .. size - 1 {
 						bytes[start + at] = first
 						bytes[start + at + 1] = second
-						expected := byte_search_reference_index(view, needle)
-						assert view.index_(needle) == expected
-						assert view.contains(needle) == (expected >= 0)
+						assert view.index_(needle) == at
+						assert view.contains(needle)
 						bytes[start + at] = first ^ 1
 						bytes[start + at + 1] = first ^ 1
 					}
 					// A pair straddling the end must not become an in-span match.
 					if size > 0 { bytes[start + size - 1] = first }
 					bytes[start + size] = second
-					assert view.index_(needle) == byte_search_reference_index(view, needle)
+					assert view.index_(needle) == -1
 				}
 			}
 		}
