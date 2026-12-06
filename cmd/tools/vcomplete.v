@@ -272,7 +272,6 @@ const auto_complete_flags = [
 	'-thread-stack-size',
 	'-cc',
 	'-c++',
-	'-c-std',
 	'-std',
 	'-checker-match-exhaustive-cutoff-limit',
 	'-o',

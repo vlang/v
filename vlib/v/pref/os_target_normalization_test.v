@@ -78,7 +78,7 @@ fn test_option_may_consume_value_lists_the_value_taking_options() {
 		'-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-thread-stack-size', '-cc', '-c++', '-c-std', '-std', '-checker-match-exhaustive-cutoff-limit',
+		'-message-limit', '-thread-stack-size', '-cc', '-c++', '-std', '-checker-match-exhaustive-cutoff-limit',
 		'-o', '-output', '-b', '-backend', '-compile-backend', '--compile-backend', '-path',
 		'-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info',
 		'-memory-limit', '--memory-limit'] {
