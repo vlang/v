@@ -5,9 +5,12 @@ import os
 fn private_receiver_compiler_args() []string {
 	mut args := [@VEXE]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			args << ['-gc', 'none']
-			$if glibc ? {
+		}
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 				args << ['-d', 'glibc']
 			}
 		}
