@@ -81,7 +81,10 @@ fn prepare_tcc_source_fixture(root string) string {
 	os.symlink(linux_tcc_build_script_path, os.join_path(root, 'thirdparty', 'build_scripts',
 		'thirdparty-linux-amd64_tcc.sh')) or { panic(err) }
 
-	configure_source_repo(tcc_dir)
+	init_source_repo(tcc_dir)
+	// The source fallback target creates its own commit in the bundle repository.
+	run_checked('git -C ${os.quoted_path(tcc_dir)} config user.name "V Test"')
+	run_checked('git -C ${os.quoted_path(tcc_dir)} config user.email "v-test@example.invalid"')
 	write_executable(os.join_path(tcc_dir, 'tcc.exe'), '#!/bin/sh\necho old-tcc\n')
 	os.write_file(os.join_path(tcc_dir, 'lib', 'libgc.a'), 'preserved-libgc\n') or { panic(err) }
 	os.write_file(os.join_path(tcc_dir, 'lib', 'libgc_extra.a'), 'preserved-extra-libgc\n') or {
@@ -100,9 +103,9 @@ fn prepare_tcc_source_fixture(root string) string {
 		panic(err)
 	}
 	run_checked('git -C ${os.quoted_path(tcc_dir)} add .')
-	run_checked('git -C ${os.quoted_path(tcc_dir)} commit --quiet -m initial-bundle')
+	commit_fixture(tcc_dir, 'initial-bundle')
 
-	configure_source_repo(tinycc_source)
+	init_source_repo(tinycc_source)
 	os.mkdir_all(os.dir(source_workflow)) or { panic(err) }
 	os.write_file(source_workflow, source_workflow_contents) or { panic(err) }
 	write_executable(os.join_path(tinycc_source, 'configure'), '#!/bin/sh
@@ -134,7 +137,7 @@ install:
 		panic(err)
 	}
 	run_checked('git -C ${os.quoted_path(tinycc_source)} add .')
-	run_checked('git -C ${os.quoted_path(tinycc_source)} commit --quiet -m fake-tinycc')
+	commit_fixture(tinycc_source, 'fake-tinycc')
 	return run_checked('git -C ${os.quoted_path(tinycc_source)} rev-parse HEAD').trim_space()
 }
 
@@ -490,11 +493,14 @@ chmod +x "\$out"
 '
 }
 
-fn configure_source_repo(path string) {
+fn init_source_repo(path string) {
 	// Keep fixture repositories independent of the host's init templates.
 	run_checked('git init --quiet --template= ${os.quoted_path(path)}')
-	run_checked('git -C ${os.quoted_path(path)} config user.name "V Test"')
-	run_checked('git -C ${os.quoted_path(path)} config user.email "v-test@example.invalid"')
+}
+
+fn commit_fixture(path string, message string) {
+	git := 'git -C ${os.quoted_path(path)} -c user.name="V Test" -c user.email=v-test@example.invalid'
+	run_checked('${git} commit --quiet -m ${os.quoted_path(message)}')
 }
 
 fn commit_bundle_state(source string, message string, tcc_script string, libgc string) string {
@@ -506,24 +512,24 @@ fn commit_bundle_state(source string, message string, tcc_script string, libgc s
 		'/* bundle-relative TCC include contract */\n') or { panic(err) }
 	os.write_file(os.join_path(source, 'lib', 'bundle-state.txt'), '${message}\n') or { panic(err) }
 	run_checked('git -C ${os.quoted_path(source)} add .')
-	run_checked('git -C ${os.quoted_path(source)} commit --quiet -m ${os.quoted_path(message)}')
+	commit_fixture(source, message)
 	return run_checked('git -C ${os.quoted_path(source)} rev-parse HEAD').trim_space()
 }
 
 fn create_unknown_branch(root string, remote string) {
 	source := os.join_path(root, 'unknown')
-	configure_source_repo(source)
+	init_source_repo(source)
 	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b thirdparty-unknown-unknown')
 	write_executable(os.join_path(source, 'tcc.exe'),
 		'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
 	run_checked('git -C ${os.quoted_path(source)} add tcc.exe')
-	run_checked('git -C ${os.quoted_path(source)} commit --quiet -m unknown')
+	commit_fixture(source, 'unknown')
 	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/thirdparty-unknown-unknown')
 }
 
 fn create_musl_branch(root string, remote string) {
 	source := os.join_path(root, 'musl')
-	configure_source_repo(source)
+	init_source_repo(source)
 	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b thirdparty-linuxmusl-amd64')
 	commit_bundle_state(source, 'musl-bundle', compatible_tcc_script('musl-tcc'), 'musl-libgc\n')
 	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/thirdparty-linuxmusl-amd64')
@@ -550,7 +556,7 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	}
 	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
 	run_checked('git init --quiet --bare --template= ${os.quoted_path(remote)}')
-	configure_source_repo(source)
+	init_source_repo(source)
 	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b ${branch}')
 	mut compatible_sha := ''
 	if with_compatible_ancestor {
@@ -738,12 +744,10 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 
 	check_tcc_branch_refresh(fixture, compatible_head_sha)!
 
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.name "V Test"')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.email "v-test@example.invalid"')
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
 	os.write_file(local_file, 'preserve this branch commit\n') or { panic(err) }
 	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} add user-local.txt')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} commit --quiet -m user-local')
+	commit_fixture(fixture.tcc_dir, 'user-local')
 	local_sha :=
 		run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space()
 	local_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
@@ -832,7 +836,7 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	os.mkdir_all(os.join_path(vroot, 'thirdparty'))!
 	os.symlink(makefile_path, os.join_path(vroot, 'GNUmakefile'))!
 	run_checked('git init --quiet --bare --template= ${os.quoted_path(remote)}')
-	configure_source_repo(source)
+	init_source_repo(source)
 	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b thirdparty-macos-arm64')
 	head_sha := commit_bundle_state(source, 'macos-v1', compatible_tcc_script('macos-tcc-v1'),
 		'macos-libgc-v1\n')
@@ -1183,10 +1187,10 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 	remote := os.join_path(root, 'vc.git')
 	source := os.join_path(root, 'vc-source')
 	run_checked('git init --quiet --bare --template= ${os.quoted_path(remote)}')
-	configure_source_repo(source)
+	init_source_repo(source)
 	os.write_file(os.join_path(source, 'v.c'), '/* cloned vc */\n') or { panic(err) }
 	run_checked('git -C ${os.quoted_path(source)} add v.c')
-	run_checked('git -C ${os.quoted_path(source)} commit --quiet -m vc')
+	commit_fixture(source, 'vc')
 	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/master')
 	run_checked('git -C ${os.quoted_path(remote)} symbolic-ref HEAD refs/heads/master')
 
@@ -1469,12 +1473,10 @@ fn test_latest_tcc_refuses_local_commits_in_system_fallback() {
 		os.rmdir_all(fixture.root) or {}
 	}
 	run_checked('${fixture.fresh_cmd} 2>&1')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.name "V Test"')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.email "v-test@example.invalid"')
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
 	os.write_file(local_file, 'preserve this commit\n') or { panic(err) }
 	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} add user-local.txt')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} commit --quiet -m user-local')
+	commit_fixture(fixture.tcc_dir, 'user-local')
 	local_sha :=
 		run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space()
 
