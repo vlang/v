@@ -22,6 +22,7 @@ mut:
 const words = ['alpha'.repeat(3), 'beta'.repeat(3), 'gamma'.repeat(3), 'delta'.repeat(3)]
 
 // GC_noop1 receives stack addresses, so the buffers behind them stay in memory.
+@[c_extern]
 fn C.GC_noop1(uint)
 
 @[noinline]
@@ -121,7 +122,7 @@ fn misaligned_slot() bool {
 	return true
 }
 
-fn main() {
+fn probe_misaligned_stack() {
 	mut h := new_holder()
 	mut lost_items := 0
 	mut lost_blocks := 0

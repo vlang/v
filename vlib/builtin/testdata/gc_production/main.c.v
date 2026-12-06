@@ -131,6 +131,7 @@ fn main() {
 	match os.args[1] {
 		'fork' { probe_fork() }
 		'unmap' { probe_unmap() }
+		'misaligned-stack' { probe_misaligned_stack() }
 		'parallel-mark' { probe_parallel_mark() }
 		else { panic('unknown GC probe: ${os.args[1]}') }
 	}
