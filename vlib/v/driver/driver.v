@@ -2023,7 +2023,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	std_flag := if is_cpp {
 		cxx_standard_flag(c_std == 'c99', no_std)
 	} else {
-		c_standard_flag(c_std, no_std)
+		c_standard_flag(pref.c_runtime_standard(c_std, ''), no_std)
 	}
 	mut compiler := c_source_object_compiler(language, c_compiler, use_platform_non_c_compiler, target.os)
 	mut platform_gc := false
@@ -2590,6 +2590,27 @@ fn c_standard_flag(c_std string, no_std bool) string {
 		return ''
 	}
 	return '-std=${if c_std == '' { 'gnu11' } else { c_std }}'
+}
+
+// check_strict_iso_generated_c refuses a strict-ISO build when the generated
+// unit still needs a GNU-only construct. It names the file, the construct and
+// the way out, so there is no silent hybrid between ISO code and GNU runtime.
+fn check_strict_iso_generated_c(path string, prefs &pref.Preferences) {
+	if !pref.c_std_is_strict(prefs.c_std, prefs.c_extensions) {
+		return
+	}
+	version := pref.c_std_version(pref.c_effective_standard(prefs.c_std, prefs.c_extensions))
+	if version != 89 && version != 90 {
+		return
+	}
+	source := os.read_file(path) or { return }
+	for construct in ['__attribute__', '__asm__', 'typeof(', '({ '] {
+		if source.contains(construct) {
+			eprintln('error: strict C${version} build needs GNU extension `${construct}` in ${path}')
+			eprintln('       use `-c-extensions=gnu` to allow it, or provide an ISO fallback in vlib/v/gnu_compat')
+			exit(1)
+		}
+	}
 }
 
 fn cxx_standard_flag(c99 bool, no_std bool) string {
@@ -15275,7 +15296,7 @@ pub fn run(args []string) {
 				}
 				mut native_object_stats := CObjectCacheStats{ vroot: prefs.vroot }
 				native_link_flags = prepare_c_flags_for_link(native_link_flags,
-					environment_c_flags, []string{}, amd64_object_optimization_flags, c_std, no_std,
+					environment_c_flags, []string{}, amd64_object_optimization_flags, pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std,
 					'', target_args, prefs.target, linker, false, os.vtmp_dir(),
 					mut native_object_stats) or {
 					eprintln(err.msg())
@@ -15610,7 +15631,7 @@ pub fn run(args []string) {
 		c_standard := if effective_c_compiler == 'cplusplus' {
 			cxx_standard_flag(prefs.c99, no_std)
 		} else {
-			c_standard_flag(pref.c_effective_standard(prefs.c_std, prefs.c_extensions), no_std)
+			c_standard_flag(pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std)
 		}
 		// Long `$embed_file` payloads go into objects assembled from the bytes with
 		// `.incbin` when the link allows it and an assembler is at hand; cgen then
@@ -15753,7 +15774,7 @@ pub fn run(args []string) {
 			mut g := cgen.FlatGen.new()
 			mut gen_initial_c_flags := user_c_flags.clone()
 			if prefs.c_std != '' || prefs.c_extensions != '' {
-				gen_initial_c_flags << '-std=${pref.c_effective_standard(prefs.c_std, prefs.c_extensions)}'
+				gen_initial_c_flags << '-std=${pref.c_runtime_standard(prefs.c_std, prefs.c_extensions)}'
 			}
 			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
@@ -15827,6 +15848,10 @@ pub fn run(args []string) {
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
+			if generated_path == cc_src {
+				cgen.c89_compat_file(cc_src, pref.c_effective_standard(prefs.c_std, prefs.c_extensions))
+				check_strict_iso_generated_c(cc_src, prefs)
+			}
 			cgen_was_parallel = g.was_parallel()
 			generated_literal_output_only = g.generated_literal_output_only()
 			pruned_function_refs, pruned_functions_checked := g.referenced_pruned_cache_functions()
@@ -15874,7 +15899,7 @@ pub fn run(args []string) {
 			mut g := cgen.FlatGen.new()
 			mut gen_initial_c_flags := user_c_flags.clone()
 			if prefs.c_std != '' || prefs.c_extensions != '' {
-				gen_initial_c_flags << '-std=${pref.c_effective_standard(prefs.c_std, prefs.c_extensions)}'
+				gen_initial_c_flags << '-std=${pref.c_runtime_standard(prefs.c_std, prefs.c_extensions)}'
 			}
 			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
@@ -15943,6 +15968,10 @@ pub fn run(args []string) {
 				eprintln('error writing ${generated_path}: ${err}')
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
+			}
+			if generated_path == cc_src {
+				cgen.c89_compat_file(cc_src, pref.c_effective_standard(prefs.c_std, prefs.c_extensions))
+				check_strict_iso_generated_c(cc_src, prefs)
 			}
 			cgen_was_parallel = g.was_parallel()
 			generated_literal_output_only = g.generated_literal_output_only()
@@ -16144,7 +16173,7 @@ pub fn run(args []string) {
 			}
 			c_object_cache_stats.vroot = prefs.vroot
 			resolved_c_flags = prepare_c_flags_for_link(generated_c_flags, environment_c_flags,
-				primary_object_compiler_flags, object_optimization_flags, prefs.c_std, no_std,
+				primary_object_compiler_flags, object_optimization_flags, pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,
 				mut c_object_cache_stats) or {
 				message := err.msg()

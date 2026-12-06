@@ -1,0 +1,51 @@
+# GNU extensions in V's generated C and runtime
+
+`-std=cNN` selects strict ISO C; `-std=gnuNN` or `-c-extensions=gnu` also
+enables GNU extensions. This document inventories the GNU-only constructs V
+currently emits or depends on, and states the fallback plan for each. It is the
+audit trail for removing the old silent "C89 codegen + GNU runtime" hybrid.
+
+## Inventory
+
+Counts are occurrences in `vlib/builtin`, `vlib/v/gen/c` and `thirdparty`.
+
+| Construct | Hits | Where | Fallback plan |
+|-----------|------|-------|---------------|
+| `__asm__` | 302 | runtime/atomics/GC | No ISO equivalent. Isolate in the GNU compat layer, guard with `__GNUC__`/`__clang__`; strict ISO must either provide a builtin-free path or fail with a diagnostic. |
+| `__attribute__` | 237 | generated C, runtime headers | Map to `_Noreturn`, `_Alignas`, `restrict` where C11/C99 equivalents exist; otherwise no-op under ISO via compat macros. |
+| `__builtin_*` | 201 | GC, atomics, math, TLS | Prefer libc or portable helpers; GC/atomic intrinsics have no ISO equivalent and require `-c-extensions=gnu`. |
+| statement expressions `({` | 120 | generated C helpers | Rewrite as `static inline` functions or comma expressions where types allow; remainder is GNU-only. |
+| `typeof(` / `__typeof__` | 53 / 19 | generic helpers | Use C11 `_Generic` or explicit types; `__typeof__` kept only under GNU guard. |
+| `__thread` | 17 | TLS state | C11 `_Thread_local` fallback. |
+| `__restrict` | 10 | allocation helpers | C99 `restrict`. |
+| `__alignof__` | 7 | alignment helpers | Already emitted as `V_ALIGNOF`, which is `_Alignof` in C11+ and `__alignof__` otherwise. |
+| `__extension__` | 6 | pedantic suppression | Drop under ISO; only needed to silence GCC warnings. |
+| `__func__` | 5 | diagnostics | C99 `__func__`; keep a literal fallback before C99. |
+
+## Compatibility macros emitted by the generator
+
+The preamble emits one definition per feature, with the body chosen by the
+preprocessor, so the same C source compiles under every standard:
+
+- `V_NULL` — `nullptr` in C23, `((void*)0)` otherwise.
+- `V_ALIGNOF(x)` — `_Alignof(x)` in C11+, `__alignof__(x)` otherwise.
+- `VNORETURN` — `_Noreturn` in C11+, `__attribute__((noreturn))` on GNU compilers.
+- `inline` — degrades to empty before C99.
+
+## Strict-ISO diagnostics
+
+When `-std=c89`/`c90` is combined with strict extensions, the driver:
+
+1. Applies the C89 for-loop hoisting pass to the generated unit exactly once.
+2. Scans that unit for `__attribute__`, `__asm__`, `typeof(` and statement
+   expressions. If any remain, it fails with a diagnostic naming the file and
+   construct and pointing at `-c-extensions=gnu`.
+
+This replaces the previous behavior, which silently compiled generated C as
+C89 while compiling the runtime and third-party sources as gnu11.
+
+## Status
+
+The inventory above is complete as a list of constructs; per-file ISO fallbacks
+are being added incrementally. Until a construct has a fallback, a strict-ISO
+build that needs it fails loudly rather than silently switching dialect.

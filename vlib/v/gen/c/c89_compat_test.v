@@ -1,5 +1,7 @@
 module c
 
+import os
+
 // The hoisting pass is a source-to-source rewrite; these tests exercise it
 // directly so the pass is covered independently of driver wiring (PR-D).
 
@@ -58,4 +60,20 @@ fn test_c89_hoist_leaves_existing_declaration_free_loop() {
 	source := 'for (i = 0; i < 3; i++) { use(i); }'
 	out := c89_hoist_for_declarations(source)
 	assert out == source, out
+}
+
+fn test_c89_compat_file_only_rewrites_c89_and_c90() {
+	path := os.join_path(os.vtmp_dir(), 'v3_c89_compat_${os.getpid()}.c')
+	source := 'void f(void) { for (int i = 0; i < 3; i++) use(i); }'
+	for c_std in ['c89', 'c90', 'c99'] {
+		os.write_file(path, source)!
+		c89_compat_file(path, c_std)
+		result := os.read_file(path)!
+		if c_std == 'c99' {
+			assert result == source, result
+		} else {
+			assert result.contains('{ int i; for (i = 0;'), result
+		}
+	}
+	os.rm(path) or {}
 }

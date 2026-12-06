@@ -338,6 +338,23 @@ pub fn c_effective_standard(c_std string, c_extensions string) string {
 	return '${prefix}${version}'
 }
 
+// c_runtime_standard returns the standard used for runtime and third-party C.
+// V's static inline helpers need C99 inline semantics to be pruned; when the
+// user explicitly enables GNU extensions below C11 we use gnu11 for those
+// sources. This is an explicit opt-in, never a silent conversion of a strict
+// ISO selection.
+pub fn c_runtime_standard(c_std string, c_extensions string) string {
+	effective := c_effective_standard(c_std, c_extensions)
+	if c_std_is_strict(c_std, c_extensions) {
+		return effective
+	}
+	version := c_std_version(effective)
+	if version == 89 || version == 90 || version == 99 {
+		return 'gnu11'
+	}
+	return effective
+}
+
 // option_may_consume_value reports whether an option can consume the following argument.
 pub fn option_may_consume_value(option string) bool {
 	return option in ['-wasm-stack-top', '-arch', '-assert', '-e', '-subsystem', '-icon', '--icon',

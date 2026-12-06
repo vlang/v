@@ -408,6 +408,15 @@ fn test_v3_effective_standard_combines_std_and_extensions() {
 	assert pref.c_std_is_strict('c11', 'gnu') == false
 }
 
+fn test_v3_runtime_standard_uses_gnu11_for_explicit_gnu_below_c11() {
+	assert pref.c_runtime_standard('c89', '') == 'c89'
+	assert pref.c_runtime_standard('c89', 'gnu') == 'gnu11'
+	assert pref.c_runtime_standard('gnu99', '') == 'gnu11'
+	assert pref.c_runtime_standard('gnu11', '') == 'gnu11'
+	assert pref.c_runtime_standard('c11', 'gnu') == 'gnu11'
+	assert pref.c_runtime_standard('c23', 'gnu') == 'gnu23'
+}
+
 fn test_v3_no_std_command_keeps_the_user_standard_only() {
 	$if windows {
 		return
