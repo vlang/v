@@ -670,6 +670,7 @@ fn test_closure_lifetime_runtime_api_concurrent_init_and_memory_reclaim() {
 	// Separate processes keep the memory check isolated and let the concurrent
 	// workers exercise initialization before any other closure case runs.
 	functions := closure_lifetime_runtime_source() + '\n\n' + lazy_concurrent_lifetime_init_source()
+	misuse_marker := 'completed lifetime misuse '
 	mut run_misuse := true
 	for mode in ['boehm', 'none'] {
 		mut names := ['api', 'concurrent_init']
@@ -686,10 +687,16 @@ fn test_closure_lifetime_runtime_api_concurrent_init_and_memory_reclaim() {
 		mut misuse_branches := ''
 		if run_misuse {
 			// Run the misuse cases with Boehm, or with gc none when Boehm is unavailable.
-			names << lifetime_misuse_cases
+			names << lifetime_misuse_groups.keys()
 			misuse_functions = '\n\n' + lifetime_misuse_source()
-			misuse_branches = lifetime_misuse_cases.map("\t\t'${it}' { ${it}() or { panic(err) } }").join('\n') +
-				'\n'
+			for group, cases in lifetime_misuse_groups {
+				misuse_branches += '\t\t"${group}" {\n'
+				for name in cases {
+					misuse_branches += '\t\t\t${name}() or { panic("${name}: " + err.msg()) }\n'
+					misuse_branches += '\t\t\tprintln("${misuse_marker}${name}")\n'
+				}
+				misuse_branches += '\t\t}\n'
+			}
 		}
 		source := imports + '\n' + functions + memory_functions + misuse_functions + '
 
@@ -710,6 +717,11 @@ ${memory_case}${misuse_branches}		else { panic("unknown closure lifetime case") 
 			run := os.exec([binary, name])
 			if !assert_success_or_skip_missing_boehm(run, name, mode) {
 				missing_boehm = true
+				continue
+			}
+			if cases := lifetime_misuse_groups[name] {
+				completed := run.output.split_into_lines().filter(it.starts_with(misuse_marker)).map(it.all_after(misuse_marker))
+				assert completed == cases, run.output
 			}
 		}
 		run_misuse = missing_boehm
@@ -1053,20 +1065,13 @@ fn main() {
 	assert_frame_cleanup(generated, nested_destroy_count)
 }
 
-const lifetime_misuse_cases = [
-	'wrong_thread_reclaim',
-	'wrong_thread_dispose',
-	'wrong_thread_suspend',
-	'wrong_thread_frame',
-	'nested_same_lifetime_frame',
-	'second_active_lifetime',
-	'second_suspend_inside_first_frame',
-	'reclaim_dispose_while_active',
-	'dispose_while_suspended',
-	'dispose_while_untracked',
-	'frame_while_suspended',
-	'use_after_dispose',
-]
+const lifetime_misuse_groups = {
+	'wrong_thread':   ['wrong_thread_reclaim', 'wrong_thread_dispose', 'wrong_thread_suspend',
+		'wrong_thread_frame']
+	'lifetime_state': ['nested_same_lifetime_frame', 'second_active_lifetime',
+		'second_suspend_inside_first_frame', 'reclaim_dispose_while_active', 'dispose_while_suspended',
+		'dispose_while_untracked', 'frame_while_suspended', 'use_after_dispose']
+}
 
 fn lifetime_misuse_source() string {
 	return "@[heap]
@@ -1081,10 +1086,11 @@ fn reclaim_from_thread(lifetime closure.Lifetime) ! {
 }
 
 fn wrong_thread_reclaim() ! {
-	lifetime := closure.new_lifetime()
+	mut lifetime := closure.new_lifetime()
 	th := spawn reclaim_from_thread(lifetime)
 	th.wait() or {
 		assert err.msg().contains('different thread')
+		lifetime.dispose()!
 		return
 	}
 	assert false
@@ -1096,10 +1102,11 @@ fn dispose_from_thread(lifetime closure.Lifetime) ! {
 }
 
 fn wrong_thread_dispose() ! {
-	lifetime := closure.new_lifetime()
+	mut lifetime := closure.new_lifetime()
 	th := spawn dispose_from_thread(lifetime)
 	th.wait() or {
 		assert err.msg().contains('different thread')
+		lifetime.dispose()!
 		return
 	}
 	assert false
@@ -1111,10 +1118,11 @@ fn suspend_from_thread(lifetime closure.Lifetime) ! {
 }
 
 fn wrong_thread_suspend() ! {
-	lifetime := closure.new_lifetime()
+	mut lifetime := closure.new_lifetime()
 	th := spawn suspend_from_thread(lifetime)
 	th.wait() or {
 		assert err.msg().contains('different thread')
+		lifetime.dispose()!
 		return
 	}
 	assert false
@@ -1126,10 +1134,11 @@ fn frame_from_thread(lifetime closure.Lifetime) ! {
 }
 
 fn wrong_thread_frame() ! {
-	lifetime := closure.new_lifetime()
+	mut lifetime := closure.new_lifetime()
 	th := spawn frame_from_thread(lifetime)
 	th.wait() or {
 		assert err.msg().contains('different thread')
+		lifetime.dispose()!
 		return
 	}
 	assert false
