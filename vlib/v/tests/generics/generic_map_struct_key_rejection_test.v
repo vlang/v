@@ -37,7 +37,15 @@ fn test_generic_maps_reject_struct_keys_before_codegen() {
 	lines << '}'
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run', source])
+	mut args := [@VEXE, '-cc', 'clang', '-gc', 'none', '-no-retry-compilation']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard already selected glibc.
+			args << '-glibc'
+		}
+	}
+	args << ['run', source]
+	result := os.exec(args)
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation error'), result.output
 	for key, case_name in expected {
