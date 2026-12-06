@@ -18,7 +18,7 @@ fn test_details_name_the_source_of_a_cached_declaration() {
 	}
 	mut args := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << ['-d', 'glibc']

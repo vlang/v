@@ -23,7 +23,7 @@ fn test_cached_dependencies_keep_source_module_functions() ! {
 	mut args := ['-no-retry-compilation', '-cc', 'cc', '-show-timings', '-skip-running', '-run-only',
 		'test_waitgroup_reuse']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << ['-d', 'glibc']

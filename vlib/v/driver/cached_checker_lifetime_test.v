@@ -31,7 +31,7 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 }')!
 	mut compiler_flags := ['-cc', cc, '-building-v']
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// The compiler build already disables GC.
 			compiler_flags << '-glibc'
 		}
