@@ -1291,6 +1291,7 @@ mut:
 	generic_method_candidates       map[u32]map[string][]GenericMethodCandidate
 	spawn_wrapper_names             map[string]string
 	spawn_wrapper_defs              []string
+	closure_wasm_pool_calls         map[int]string // wasm32: closure creation call node -> its trampoline pool
 	spawn_wrapper_defs_seen         map[string]bool
 	callback_wrapper_names          map[string]string
 	callback_wrapper_defs           []string
@@ -19480,6 +19481,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			if ct.starts_with('fn_ptr:') {
 				ct = g.resolve_fn_ptr_type(ct)
 			}
+			g.closure_wasm_note_cast(cast_arg_id, ct)
 			cast_arg := g.a.nodes[int(cast_arg_id)]
 			if g.gen_int128_cast(target_type, g.a.child(node, 0)) {
 				return
@@ -25770,6 +25772,13 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 	}
 	return name.contains('__anon_fn_') || g.is_builtin_autostr_addr_state(name)
 		|| g.is_builtin_panic_state(name) || g.is_builtin_arena_top(name)
+		|| g.is_closure_wasm_data(name)
+}
+
+// The data of the wasm32 closure being called is per thread, like the registers
+// that carry it on other targets (see vlib/builtin/closure/closure_wasm32.c.v).
+fn (g &FlatGen) is_closure_wasm_data(name string) bool {
+	return name == 'closure.g_closure_wasm_data'
 }
 
 // Each thread has its own stack of scoped arenas (see
