@@ -3,6 +3,16 @@ import v.cmdexec
 
 const issue_20147_vexe = @VEXE
 
+const vmodules_fixture_root = os.join_path(os.vtmp_dir(), 'vmodules_regression_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(vmodules_fixture_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(vmodules_fixture_root) or {}
+}
+
 fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result {
 	mut environment := {
 		'VCOLORS': 'never'
@@ -32,7 +42,7 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 }
 
 fn issue_20147_workspace() string {
-	return os.join_path(os.vtmp_dir(), 'issue_20147_vmodules_package_compile')
+	return os.join_path(vmodules_fixture_root, 'issue_20147_vmodules_package_compile')
 }
 
 fn issue_20147_module_root() string {
@@ -88,7 +98,7 @@ fn test_issue_20147_vmodules_package_tests_compile() {
 // their real path via os.real_path and then rejected as belonging to a
 // different v.mod project, so `import einar_hjortdal.luuid` could not be found.
 fn issue_27391_workspace() string {
-	return os.join_path(os.vtmp_dir(), 'issue_27391_symlinked_vmodules')
+	return os.join_path(vmodules_fixture_root, 'issue_27391_symlinked_vmodules')
 }
 
 fn issue_27391_write_project() ! {
@@ -157,7 +167,7 @@ fn test_issue_27391_symlinked_namespaced_vmodules_import_compiles() {
 // `mod/api` only, so the same directory was parsed twice, as two modules with
 // incompatible types.
 fn issue_28810_workspace() string {
-	return os.join_path(os.vtmp_dir(), 'issue_28810_namespaced_submodule_collision')
+	return os.join_path(vmodules_fixture_root, 'issue_28810_namespaced_submodule_collision')
 }
 
 fn issue_28810_write_project(api_contents string, app_files map[string]string) {
@@ -238,7 +248,7 @@ fn test_issue_28810_namespaced_module_keeps_one_identity_when_inner_path_is_pars
 }
 
 fn test_issue_28810_symlinked_module_dir_still_checks_module_declarations() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_28810_symlinked_module_alias')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_28810_symlinked_module_alias')
 	vmodules := os.join_path(workspace, '.vmodules')
 	os.rmdir_all(workspace) or {}
 	os.mkdir_all(os.join_path(vmodules, 'foo')) or { panic(err) }
@@ -269,7 +279,7 @@ fn test_issue_28810_symlinked_module_dir_still_checks_module_declarations() {
 }
 
 fn issue_27281_boundary_workspace(case_name string) string {
-	return os.join_path(os.vtmp_dir(), 'issue_27281_boundary_${case_name}')
+	return os.join_path(vmodules_fixture_root, 'issue_27281_boundary_${case_name}')
 }
 
 fn issue_27281_write_boundary_project(case_name string, marker string, marker_is_dir bool) string {
@@ -403,7 +413,7 @@ fn test_issue_27281_test_lookup_rejects_sibling_above_boundary() {
 }
 
 fn issue_27281_base_url_workspace() string {
-	return os.join_path(os.vtmp_dir(), 'issue_27281_uppercase_base_url')
+	return os.join_path(vmodules_fixture_root, 'issue_27281_uppercase_base_url')
 }
 
 fn issue_27281_write_uppercase_base_url_project() {
@@ -449,7 +459,7 @@ fn test_issue_27281_temp_project_allows_uppercase_base_url() {
 }
 
 fn test_issue_27281_temp_project_allows_session_shaped_entry_folder() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_session_entry')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_27281_session_entry')
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
@@ -477,7 +487,7 @@ fn test_issue_27281_temp_project_allows_session_shaped_entry_folder() {
 }
 
 fn test_issue_27281_marker_bounded_module_directory_keeps_prefix() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_module_directory')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_27281_module_directory')
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
@@ -537,7 +547,7 @@ fn issue_27281_write_external_test_project(workspace string, test_filename strin
 
 fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
 	external_only := issue_27281_boundary_workspace('external_only_test')
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_external_test_file')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_27281_external_test_file')
 	defer {
 		os.rmdir_all(external_only) or {}
 		os.rmdir_all(workspace) or {}
@@ -557,7 +567,7 @@ fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
 }
 
 fn test_issue_27281_marker_bounded_directory_ignores_inactive_module_sources() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_inactive_module_source')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_27281_inactive_module_source')
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
@@ -584,7 +594,7 @@ fn test_issue_27281_marker_bounded_directory_ignores_inactive_module_sources() {
 }
 
 fn test_issue_27281_marker_bounded_symlinked_module_root_keeps_logical_name() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_symlinked_module_root')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_27281_symlinked_module_root')
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
@@ -617,7 +627,7 @@ fn test_issue_27281_marker_bounded_symlinked_module_root_keeps_logical_name() {
 }
 
 fn test_issue_27281_marker_bounded_bare_keyword_module_keeps_prefix() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_bare_keyword_module_prefix')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_27281_bare_keyword_module_prefix')
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
@@ -641,7 +651,7 @@ fn test_issue_27281_marker_bounded_bare_keyword_module_keeps_prefix() {
 }
 
 fn test_issue_27281_bare_keyword_module_names_resolve() {
-	workspace := os.join_path(os.vtmp_dir(), 'issue_27281_bare_keyword_modules')
+	workspace := os.join_path(vmodules_fixture_root, 'issue_27281_bare_keyword_modules')
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
