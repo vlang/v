@@ -19,7 +19,7 @@ assert os.args[1..] == ['alpha', 'beta']
 println(os.args[1..].join(','))\n")!
 	mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-cc', @CCOMPILER]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << '-glibc'

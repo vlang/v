@@ -25,7 +25,7 @@ return "\${argc}:\${argv}"
 '
 	mut compiler := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the inferred define order to share the module cache.
 			compiler << '-glibc'
 		}
