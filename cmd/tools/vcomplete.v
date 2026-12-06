@@ -273,6 +273,7 @@ const auto_complete_flags = [
 	'-cc',
 	'-c++',
 	'-c-std',
+	'-std',
 	'-checker-match-exhaustive-cutoff-limit',
 	'-o',
 	'-output',

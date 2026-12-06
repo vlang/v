@@ -10585,11 +10585,15 @@ pub fn run(args []string) {
 				}
 			}
 			i++
-		} else if args[i] == '-c-std' && i + 1 < args.len {
+		} else if (args[i] == '-c-std' || args[i] == '-std') && i + 1 < args.len {
 			c_std = args[i + 1]
 			i += 2
-		} else if args[i].starts_with('-c-std=') {
-			c_std = args[i]['-c-std='.len..]
+		} else if args[i].starts_with('-c-std=') || args[i].starts_with('-std=') {
+			if args[i].starts_with('-c-std=') {
+				c_std = args[i]['-c-std='.len..]
+			} else {
+				c_std = args[i]['-std='.len..]
+			}
 			i++
 		} else if args[i] in ['-no-std', '--no-std'] {
 			no_std = true
