@@ -58,8 +58,12 @@ fn check_${scope}() {
 	c_file := '${binary}.c'
 	mut args := ['-b', 'c', '-cc', @CCOMPILER, '-cstrict', '-nocache', '-no-retry-compilation']
 	$if linux {
-		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'no_segfault_handler']
 		}
 	}
 	// C-only and native builds must use the same libc and GC settings.
