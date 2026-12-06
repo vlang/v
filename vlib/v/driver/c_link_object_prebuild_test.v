@@ -45,7 +45,7 @@ fn test_cold_build_links_the_objects_that_it_compiles_ahead() ! {
 	binary := os.join_path(root, 'main')
 	mut flags := ['-cc', 'cc', '-v']
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			flags << '-glibc'
 		}
 	}

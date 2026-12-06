@@ -15,7 +15,7 @@ fn v3_parallel_cc_test_compiler() string {
 fn v3_parallel_cc_test_build(source string, output string, extra ...string) os.Result {
 	mut flags := ['-parallel-cc', '-cc', 'cc']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			flags << ['-gc', 'none']
 			$if glibc ? {
 				flags << '-glibc'
