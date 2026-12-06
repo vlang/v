@@ -542,13 +542,18 @@ fn commit_bundle_state(source string, message string, tcc_script string, libgc s
 	}
 }
 
-fn create_unknown_branch(root string, remote string) {
-	source := os.join_path(root, 'unknown')
-	init_source_repo(source)
-	write_executable(os.join_path(source, 'tcc.exe'),
-		'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
-	git_checked(source, 'add', 'tcc.exe')
-	commit_fixture(source, 'unknown')
+fn push_unknown_branch(remote string) {
+	source := os.join_path(tcc_history_templates, 'unknown-source')
+	if !os.is_dir(source) {
+		staging := '${source}.tmp'
+		os.rmdir_all(staging) or {}
+		init_source_repo(staging)
+		write_executable(os.join_path(staging, 'tcc.exe'),
+			'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
+		git_checked(staging, 'add', 'tcc.exe')
+		commit_fixture(staging, 'unknown')
+		os.rename_dir(staging, source) or { panic(err) }
+	}
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-unknown-unknown')
 }
 
@@ -603,11 +608,7 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	)
 	incompatible_sha := git_head(source)
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
-	branch_sources := os.join_path(root, 'branch-sources')
-	os.mkdir_all(branch_sources) or { panic(err) }
-	create_unknown_branch(branch_sources, remote)
-	// Keep the seed checkout out of fixture copies.
-	os.rmdir_all(branch_sources) or { panic(err) }
+	push_unknown_branch(remote)
 	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
 		panic(err)
 	}
