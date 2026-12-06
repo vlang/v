@@ -277,6 +277,26 @@ if [ "\$delete_destination" = 1 ]; then
 	rm -rf -- "\$destination_path"
 	mkdir -p -- "\$destination_path"
 fi
+copy_source_entries() {
+	source_dir=\$1
+	target_dir=\$2
+	shift 2
+	for source_entry in "\${source_dir}".[!.]* "\${source_dir}"..?* "\${source_dir}"*; do
+		if [ ! -e "\$source_entry" ] && [ ! -L "\$source_entry" ]; then
+			continue
+		fi
+		if { [ "\$exclude_root_github" = 1 ] && [ "\${source_entry##*/}" = ".github" ]; } ||
+			{ [ "\$exclude_root_git" = 1 ] && [ "\${source_entry##*/}" = ".git" ]; } ||
+			{ [ "\$exclude_root_gitignore" = 1 ] && [ "\${source_entry##*/}" = ".gitignore" ]; } ||
+			{ [ "\$exclude_root_gitattributes" = 1 ] && [ "\${source_entry##*/}" = ".gitattributes" ]; }; then
+			continue
+		fi
+		set -- "\$@" "\$source_entry"
+	done
+	if [ "\$#" -ne 0 ]; then
+		cp -a -- "\$@" "\$target_dir/"
+	fi
+}
 source_index=1
 for source_path in "\$@"; do
 	if [ "\$source_index" -gt "\$source_count" ]; then
@@ -286,15 +306,7 @@ for source_path in "\$@"; do
 		*/)
 			mkdir -p -- "\$destination_path"
 			if [ "\$exclude_root_github" = 1 ] || [ "\$exclude_root_git" = 1 ] || [ "\$exclude_root_gitignore" = 1 ] || [ "\$exclude_root_gitattributes" = 1 ]; then
-				for source_entry in "\${source_path}".[!.]* "\${source_path}"..?* "\${source_path}"*; do
-					if [ ! -e "\$source_entry" ] && [ ! -L "\$source_entry" ]; then
-						continue
-					fi
-					if { [ "\$exclude_root_github" = 1 ] && [ "\${source_entry##*/}" = ".github" ]; } || { [ "\$exclude_root_git" = 1 ] && [ "\${source_entry##*/}" = ".git" ]; } || { [ "\$exclude_root_gitignore" = 1 ] && [ "\${source_entry##*/}" = ".gitignore" ]; } || { [ "\$exclude_root_gitattributes" = 1 ] && [ "\${source_entry##*/}" = ".gitattributes" ]; }; then
-						continue
-					fi
-					cp -a -- "\$source_entry" "\$destination_path/"
-				done
+				copy_source_entries "\$source_path" "\$destination_path"
 			else
 				cp -a -- "\${source_path}." "\$destination_path/"
 			fi
