@@ -26,7 +26,15 @@ fn test_nested_module_lookup_works_with_relative_paths() {
 		"module v2\n\nconst version = 'v2'\n\npub fn print_version() {\n\tprintln(v2.version)\n}\n") or {
 		panic(err)
 	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['run', rel_main_path], '', {
+	mut args := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// This host run can reuse the Ubuntu shard's libc and GC settings.
+			args << ['-d', 'glibc', '-gc', 'none']
+		}
+	}
+	args << ['run', rel_main_path]
+	res := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code == 0, res.output
