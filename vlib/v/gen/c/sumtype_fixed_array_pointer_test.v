@@ -164,11 +164,17 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
-	libc_flags := sum_fixed_pointer_libc_flags()
+	mut native_flags := sum_fixed_pointer_libc_flags()
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Clang uses strict aliasing at -O2 without link-time optimization.
+			native_flags << ['-no-prod-options', '-cflags', '-O2']
+		}
+	}
 	for autofree in [false, true] {
 		mut args := [@VEXE, '-nocache', '-prod', '-cc', cc]
 		if autofree { args << ['-gc', 'none', '-autofree'] }
-		args << [...libc_flags, 'run', path]
+		args << [...native_flags, 'run', path]
 		result := os.exec(args)
 		assert result.exit_code == 0, 'autofree=${autofree}: ${result.output}'
 		assert result.output.contains('fixed-array pointer sums ok'), result.output

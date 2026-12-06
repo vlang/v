@@ -422,8 +422,8 @@ fn main() {
 
 		mut run_flags := flags.clone()
 		$if linux && glibc ? {
-			if flags == ['-cc', 'cc'] && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-				// Reuse the detected libc for the system compiler's cold and warm builds.
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				// Apply glibc in the same define order as host detection, preserving module reuse.
 				run_flags << '-glibc'
 			}
 		}
@@ -444,9 +444,10 @@ fn main() {
 		output := os.join_path(root, runner)
 		mut args := [@VEXE]
 		args << fixture_build_flags(run_flags)
-		args << ['-show-timings', '-o', output, 'run', main_file, 'a', 'b']
+		args << ['-show-timings', '-o']
+		run_args := ['run', main_file, 'a', 'b']
 		// A first link, including a link from cached C, must retain its warning.
-		cold := os.exec(args)
+		cold := os.exec([...args, output, ...run_args])
 		assert cold.exit_code == 3, cold.output
 		assert cold.output.contains('ran a,b'), cold.output
 		assert !restored(cold.output), cold.output
@@ -457,17 +458,17 @@ fn main() {
 			assert cold.output.count(warning) == shown_warnings, cold.output
 		}
 
-		same := build(root, run_flags, main_file, 'same')
-		assert_reused_or_native_header_rebuild(same)
-		assert same.contains('main.v:4:2: warning: ${warning}'), same
-		assert same.count('unused variable') == cold.output.count('unused variable'), same
-		assert run_built(root, 'same') == 'done\n42'
-
-		warm := os.exec(args)
+		// Restore to a different output and verify warnings and both ways of running it.
+		warm_runner := '${runner}_warm'
+		warm_output := os.join_path(root, warm_runner)
+		warm := os.exec([...args, warm_output, ...run_args])
 		assert warm.exit_code == 3, warm.output
 		assert warm.output.contains('ran a,b'), warm.output
 		assert_reused_or_native_header_rebuild(warm.output)
-		assert os.is_file(output)
+		assert warm.output.contains('main.v:4:2: warning: ${warning}'), warm.output
+		assert warm.output.count('unused variable') == cold.output.count('unused variable'), warm.output
+		assert os.is_file(warm_output)
+		assert run_built(root, warm_runner) == 'done\n42'
 		assert_module_edits_rebuild_the_program(root, run_flags, main_file, module_file)!
 	}
 }
