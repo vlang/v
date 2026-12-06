@@ -25,7 +25,7 @@ fn run_headerless_target_v(args []string) os.Result {
 
 fn run_headerless_host_v(args []string) os.Result {
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the inferred define order to share the module cache.
 			return run_headerless_target_v(['-glibc', ...args])
 		}
