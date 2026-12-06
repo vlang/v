@@ -262,6 +262,35 @@ fn test_cross_reports_its_custom_defines_in_the_generated_header() {
 	assert c_code.contains('#define CUSTOM_DEFINE_no_backtrace')
 }
 
+fn test_cross_output_keeps_an_explicit_boehm_gc() {
+	// The C is compiled later, on the target, so an explicit `-gc boehm` must
+	// reach it. It was dropped, and the C built without any collector. The flags
+	// of every branch are kept, so OpenBSD's `$first_existing` libgc paths must
+	// not stop the generation either. See #31421.
+	for flags in ['-os cross -gc boehm', '-cross -gc boehm', '-os windows -gc boehm'] {
+		c_code := cross_generate_with(flags, 'gc', runtime_program)
+		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm\n'), '${flags}: ${c_code.all_before('typedef')}'
+		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
+	}
+	// The default still builds without libgc.
+	for flags in ['-os cross', '-cross'] {
+		c_code := cross_generate_with(flags, 'gc_default', runtime_program)
+		assert !c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
+	}
+}
+
+fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
+	// An active `$first_existing` whose path exists only on the target must not stop the
+	// generation or be dropped: it is the module's link input, and a headerless binding of
+	// a module that links a C library gets a prototype from it. Without one, the target C
+	// compiler sees an implicit declaration.
+	source := "module main\n\n#flag \$first_existing('/nonexistent-v3-target/lib/libvfoo.a')\n\nfn C.vfoo_answer() int\n\nfn main() {\n\tprintln(C.vfoo_answer())\n}\n"
+	for flags in ['-os cross', '-cross'] {
+		c_code := cross_generate_with(flags, 'target_link', source)
+		assert c_code.contains('\nint vfoo_answer(void);\n'), flags
+	}
+}
+
 fn test_cross_is_a_modifier_that_keeps_an_explicit_target() {
 	// `v -cross -os windows -cc msvc` builds the Windows snapshot: `-cross` must
 	// not be swallowed by, or swallow, the `-os` that follows it.

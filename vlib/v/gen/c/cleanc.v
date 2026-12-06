@@ -6693,8 +6693,13 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 		}
 		mut flags := []string{}
 		mut at_start := false
+		flag_text := if g.output_cross_c {
+			c_cross_flag_text(node.typ_text(), g.compiler_vroot, cur_file)
+		} else {
+			node.typ_text()
+		}
 		if node.value == 'flag' {
-			flags, at_start = c_flag_args_with_start_marker(node.typ_text(), g.compiler_vroot, cur_file,
+			flags, at_start = c_flag_args_with_start_marker(flag_text, g.compiler_vroot, cur_file,
 				g.target, g.compile_values)
 		} else if node.value == 'pkgconfig' {
 			flags = c_pkgconfig_flags(node.typ_text())
@@ -6706,7 +6711,7 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 			// need linkage metadata even when the current host would not link them.
 			mut linkage_args := flags
 			if g.output_cross_c {
-				linkage_args, _ = c_flag_args_with_start_marker(c_directive_strip_target_prefix(node.typ_text()),
+				linkage_args, _ = c_flag_args_with_start_marker(c_directive_strip_target_prefix(flag_text),
 					g.compiler_vroot, cur_file, g.target, g.compile_values)
 			}
 			mut linkage_flags := []string{cap: linkage_args.len}
@@ -12880,6 +12885,50 @@ fn c_flag_strip_hash_comment(raw string) string {
 		}
 	}
 	return raw.trim_space()
+}
+
+// c_cross_flag_text resolves, for portable C output, each `$first_existing` of a `#flag`
+// whose paths are all missing on this machine to its first path. That output is compiled
+// and linked on the target, and it keeps the `#flag`s of every `$if` branch, so a path can
+// exist only there (e.g. OpenBSD's `/usr/local/lib/libgc.a` under `-gc boehm`). Keeping it
+// instead of stopping the generation, or dropping it, preserves the link input in the
+// metadata that decides, for example, whether headerless C bindings get prototypes.
+// `$when_first_existing` keeps its meaning and drops a flag whose paths are all missing.
+fn c_cross_flag_text(raw string, vroot string, source_file string) string {
+	literal := r'$first_existing('
+	mut result := raw
+	mut from := 0
+	for {
+		idx := result.index_after(literal, from) or { return result }
+		open_idx := idx + literal.len - 1
+		close_idx := c_existing_path_macro_close(result, open_idx)
+		if close_idx < 0 {
+			return result
+		}
+		mut first := ''
+		mut found := false
+		for value in result[open_idx + 1..close_idx].split(',') {
+			path := c_resolve_pseudo_paths(value.trim(' \t\r\n\'"'), vroot, source_file)
+			if path.len == 0 {
+				continue
+			}
+			if first.len == 0 {
+				first = path
+			}
+			if os.exists(path) {
+				found = true
+				break
+			}
+		}
+		if found || first.len == 0 {
+			from = close_idx + 1
+			continue
+		}
+		replacement := os.quoted_path(first)
+		result = result[..idx] + replacement + result[close_idx + 1..]
+		from = idx + replacement.len
+	}
+	return result
 }
 
 fn c_expand_existing_path_macros(raw string, vroot string, source_file string) ?string {
