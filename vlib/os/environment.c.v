@@ -28,6 +28,10 @@ pub fn getenv_opt(key string) ?string {
 		return if found { v } else { none }
 	}
 	$if !freestanding && !syscalls {
+		// Hosted builds keep reading libc's live environment even when `-d vlibc`
+		// is set: vlibc has no mutable environment table yet, and its helpers
+		// read the startup snapshot from /proc/self/environ, which cannot see
+		// os.setenv/os.unsetenv changes. Reads and writes must use the same table.
 		unsafe {
 			$if windows {
 				kw := key.to_wide()
@@ -128,6 +132,8 @@ pub fn environ() map[string]string {
 				C.FreeEnvironmentStringsW(estrings)
 			}
 		} $else {
+			// As in getenv_opt, hosted builds read libc's live table even with
+			// `-d vlibc`, so the map reflects setenv/unsetenv mutations.
 			// if anything belongs to an unsafe block, this abomination absolutely does.
 			start := unsafe { &&char(voidptr(C.environ)) }
 			mut i := 0
