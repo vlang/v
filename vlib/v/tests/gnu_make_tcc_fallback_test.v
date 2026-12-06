@@ -137,6 +137,9 @@ fn prepare_tcc_source_fixture(tcc_dir string, tinycc_source string) string {
 		panic(err)
 	}
 	os.write_file(os.join_path(tcc_dir, 'README.md'), 'preserved readme\n') or { panic(err) }
+	os.write_file(os.join_path(tcc_dir, 'stale-bundle-file'), 'obsolete bundle file\n') or {
+		panic(err)
+	}
 	os.write_file(bundle_workflow, bundle_workflow_contents) or { panic(err) }
 	os.write_file(os.join_path(tcc_dir, '.gitignore'), bundle_gitignore_contents) or { panic(err) }
 	os.write_file(os.join_path(tcc_dir, '.gitattributes'), bundle_gitattributes_contents) or {
@@ -263,36 +266,29 @@ for argument in "\$@"; do
 	destination_path=\$argument
 done
 source_count=\$((\$# - 1))
-move_excluded_entries() {
-	move_source_dir=\$1
-	move_target_dir=\$2
-	shift 2
-	for entry_name in .git .github .gitignore .gitattributes; do
-		preserve_entry=0
-		case "\$entry_name" in
-			.git) preserve_entry=\$exclude_root_git ;;
-			.github) preserve_entry=\$exclude_root_github ;;
-			.gitignore) preserve_entry=\$exclude_root_gitignore ;;
-			.gitattributes) preserve_entry=\$exclude_root_gitattributes ;;
-		esac
-		entry_path="\$move_source_dir/\$entry_name"
-		if [ "\$preserve_entry" = 1 ] && { [ -e "\$entry_path" ] || [ -L "\$entry_path" ]; }; then
-			set -- "\$@" "\$entry_path"
+root_entry_is_excluded() {
+	case "\$1" in
+		.git) [ "\$exclude_root_git" = 1 ] ;;
+		.github) [ "\$exclude_root_github" = 1 ] ;;
+		.gitignore) [ "\$exclude_root_gitignore" = 1 ] ;;
+		.gitattributes) [ "\$exclude_root_gitattributes" = 1 ] ;;
+		*) return 1 ;;
+	esac
+}
+delete_destination_entries() {
+	destination_dir=\${1%/}
+	shift
+	for entry in "\${destination_dir:?}"/.[!.]* "\$destination_dir"/..?* "\$destination_dir"/*; do
+		if { [ -e "\$entry" ] || [ -L "\$entry" ]; } && ! root_entry_is_excluded "\${entry##*/}"; then
+			set -- "\$@" "\$entry"
 		fi
 	done
 	if [ "\$#" -ne 0 ]; then
-		mv -- "\$@" "\$move_target_dir/"
+		rm -rf -- "\$@"
 	fi
 }
-preserved_root_path=
 if [ "\$delete_destination" = 1 ]; then
-	destination_without_slash=\${destination_path%/}
-	preserved_root_path="\${destination_without_slash}.rsync-test-preserved"
-	rm -rf -- "\$preserved_root_path"
-	mkdir -p -- "\$preserved_root_path"
-	move_excluded_entries "\$destination_without_slash" "\$preserved_root_path"
-	rm -rf -- "\$destination_path"
-	mkdir -p -- "\$destination_path"
+	delete_destination_entries "\$destination_path"
 fi
 copy_source_entries() {
 	source_dir=\$1
@@ -302,10 +298,7 @@ copy_source_entries() {
 		if [ ! -e "\$source_entry" ] && [ ! -L "\$source_entry" ]; then
 			continue
 		fi
-		if { [ "\$exclude_root_github" = 1 ] && [ "\${source_entry##*/}" = ".github" ]; } ||
-			{ [ "\$exclude_root_git" = 1 ] && [ "\${source_entry##*/}" = ".git" ]; } ||
-			{ [ "\$exclude_root_gitignore" = 1 ] && [ "\${source_entry##*/}" = ".gitignore" ]; } ||
-			{ [ "\$exclude_root_gitattributes" = 1 ] && [ "\${source_entry##*/}" = ".gitattributes" ]; }; then
+		if root_entry_is_excluded "\${source_entry##*/}"; then
 			continue
 		fi
 		set -- "\$@" "\$source_entry"
@@ -351,10 +344,6 @@ for source_path in "\$@"; do
 	esac
 	source_index=\$((source_index + 1))
 done
-if [ -n "\$preserved_root_path" ]; then
-	move_excluded_entries "\$preserved_root_path" "\${destination_path%/}"
-	rmdir -- "\$preserved_root_path"
-fi
 ')
 	git_options := if with_options { ' -c vlang.source-test=enabled' } else { '' }
 	git_spec := '${git_wrapper}${git_options}'
@@ -393,6 +382,7 @@ fi
 	assert final_bundle_workflow_contents == bundle_workflow_contents
 	assert (os.read_file(os.join_path(tcc_dir, '.gitignore')) or { panic(err) }) == bundle_gitignore_contents
 	assert (os.read_file(os.join_path(tcc_dir, '.gitattributes')) or { panic(err) }) == bundle_gitattributes_contents
+	assert !os.exists(os.join_path(tcc_dir, 'stale-bundle-file'))
 	libgc := os.read_file(os.join_path(tcc_dir, 'lib', 'libgc.a')) or { panic(err) }
 	assert libgc == 'preserved-libgc\n'
 	extra_libgc := os.read_file(os.join_path(tcc_dir, 'lib', 'libgc_extra.a')) or { panic(err) }
