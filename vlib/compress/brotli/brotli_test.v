@@ -1,7 +1,9 @@
 module brotli
 
+const brotli_test_libraries_available = is_available()
+
 fn skip_without_brotli() bool {
-	if is_available() {
+	if brotli_test_libraries_available {
 		return false
 	}
 	eprintln('skipping compress.brotli tests; libbrotli is not available')
