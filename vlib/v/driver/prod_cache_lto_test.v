@@ -16,13 +16,10 @@ fn test_production_module_cache_contains_native_objects() ! {
 		environment.delete('VFLAGS')
 		environment['V3CACHE'] = cache
 		mut args := ['-showcc', '-prod', '-cc', cc, '-gc', 'none']
-		job := os.getenv('GITHUB_JOB')
-		if job == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the production link and its LTO while reducing C optimizer work.
 			args << ['-cflags', '-O0']
-		}
-		$if glibc ? {
-			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			$if glibc ? {
 				args << ['-d', 'glibc']
 			}
 		}
