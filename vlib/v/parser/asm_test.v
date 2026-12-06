@@ -3,15 +3,19 @@ module parser
 import os
 import v.pref
 
+fn new_amd64_asm_parser() &Parser {
+	mut prefs := pref.new_preferences()
+	prefs.target = pref.target_from('linux', 'amd64') or { panic(err) }
+	return Parser.new(prefs)
+}
+
 fn parse_amd64_asm_diagnostics(name string, source string) []Diagnostic {
 	path := os.join_path(os.temp_dir(), 'v3_asm_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
 	}
-	mut prefs := pref.new_preferences()
-	prefs.target = pref.target_from('linux', 'amd64') or { panic(err) }
-	mut p := Parser.new(prefs)
+	mut p := new_amd64_asm_parser()
 	p.parse_file(path)
 	return p.diagnostics
 }
@@ -111,16 +115,25 @@ fn test_inline_asm_prefix_named_labels_keep_mnemonic_position() {
 }
 
 fn test_inline_asm_encoding_prefixes_keep_mnemonic_position() {
+	mut prefixes := []string{}
+	mut source := ''
 	for prefix in ['rex', 'vex', 'xop'] {
 		for encoding_prefix in [prefix, '${prefix}.w'] {
-			diagnostics := parse_amd64_asm_diagnostics('${encoding_prefix}_prefix', 'fn main() {
+			source += 'fn check_${prefixes.len}() {
 	asm amd64 {
 		${encoding_prefix} lock push rax
 	}
 }
-')
-			assert diagnostics.len == 1, '${encoding_prefix}: ${diagnostics.str()}'
-			assert diagnostics[0].message == 'The lock prefix cannot be used on this instruction'
+'
+			prefixes << encoding_prefix
 		}
+	}
+	mut p := new_amd64_asm_parser()
+	p.parse_text('v3_asm_encoding_prefixes.v', source)
+	assert p.diagnostics.len == prefixes.len, p.diagnostics.str()
+	for i, prefix in prefixes {
+		diagnostic := p.diagnostics[i]
+		assert diagnostic.line == 3 + i * 5, '${prefix}: ${diagnostic}'
+		assert diagnostic.message == 'The lock prefix cannot be used on this instruction', '${prefix}: ${diagnostic}'
 	}
 }

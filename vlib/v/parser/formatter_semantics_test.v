@@ -113,16 +113,15 @@ fn test_formatter_preserves_interop_declarations_in_other_backend_files() {
 		'c':  'JS'
 		'js': 'C'
 	} {
-		path := os.join_path(os.vtmp_dir(), 'formatter_interop_${os.getpid()}.${suffix}.v')
-		defer { os.rm(path) or {} }
-		os.write_file(path, 'fn ${prefix}.alert()\n')!
+		name := 'formatter_interop.${suffix}.v'
+		source := 'fn ${prefix}.alert()\n'
 		mut compiler := Parser.new(pref.new_preferences())
-		compiler.parse_file(path)
+		compiler.parse_text(name, source)
 		assert compiler.diagnostics.any(it.message.contains('code is not allowed')), compiler.diagnostics.str()
 		mut prefs := pref.new_preferences()
 		prefs.is_fmt = true
 		mut formatter := Parser.new(prefs)
-		formatter.parse_file(path)
+		formatter.parse_text(name, source)
 		assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 	}
 }
