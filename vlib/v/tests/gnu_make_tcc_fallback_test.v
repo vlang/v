@@ -624,18 +624,17 @@ fn assert_clean_checkout(tcc_dir string) {
 	assert status.trim_space() == '', status
 }
 
-fn assert_clean_tcc_branch_at(fixture TccHistoryFixture, sha string) {
-	status := os.exec(['git', '-C', fixture.tcc_dir, 'status', '--porcelain=v2', '--branch'])
+fn assert_clean_tcc_checkout_at(tcc_dir string, branch string, sha string) {
+	status := os.exec(['git', '-C', tcc_dir, 'status', '--porcelain=v2', '--branch'])
 	assert status.exit_code == 0, status.output
 	lines := status.output.split_into_lines()
-	assert '# branch.head ${fixture.branch}' in lines, status.output
+	assert '# branch.head ${branch}' in lines, status.output
 	assert '# branch.oid ${sha}' in lines, status.output
 	assert lines.all(it.starts_with('# ')), status.output
 }
 
 fn assert_historical_fallback(fixture TccHistoryFixture) {
-	assert git_current_branch(fixture.tcc_dir) == ''
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == fixture.compatible_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, '(detached)', fixture.compatible_sha)
 	libgc := os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a')) or { panic(err) }
 	metadata := os.read_file(os.join_path(compatible_marker_dir(fixture), 'metadata')) or {
 		panic(err)
@@ -646,7 +645,6 @@ fn assert_historical_fallback(fixture TccHistoryFixture) {
 		'branch=thirdparty-linux-amd64\n' + 'remote_head_sha=${fixture.incompatible_sha}\n' +
 		'compatible_sha=${fixture.compatible_sha}\n'
 	assert metadata == expected_metadata, metadata
-	assert_clean_checkout(fixture.tcc_dir)
 	assert tmp_entries == []
 }
 
@@ -731,7 +729,7 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	fixed_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert fixed_result.exit_code == 0, fixed_result.output
-	assert_clean_tcc_branch_at(fixture, compatible_head_sha)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-v2\n'
 	assert os.exec([os.join_path(fixture.tcc_dir, 'tcc.exe'), '--version']).output.trim_space() == 'compatible-tcc-v2'
 	assert !os.exists(compatible_marker_dir(fixture))
@@ -788,7 +786,7 @@ fn check_tcc_branch_refresh(fixture TccHistoryFixture, head_sha string) ! {
 	moved_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert moved_result.exit_code == 0, moved_result.output
 	assert !moved_result.output.contains('already up to date'), moved_result.output
-	assert_clean_tcc_branch_at(fixture, next_head_sha)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, next_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-v3\n'
 }
 
@@ -814,7 +812,7 @@ fn test_linux_tcc_compares_against_the_origin_it_fetches() {
 	result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('already up to date'), result.output
-	assert_clean_tcc_branch_at(fixture, mirror_head_sha)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, mirror_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-mirror\n'
 }
 
@@ -1427,7 +1425,7 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	refresh_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert refresh_result.exit_code == 0, refresh_result.output
-	assert_clean_tcc_branch_at(fixture, compatible_head_sha)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
 }
 
@@ -1457,7 +1455,7 @@ fn test_linux_tcc_retries_an_initially_missing_native_branch() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	repaired_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert repaired_result.exit_code == 0, repaired_result.output
-	assert_clean_tcc_branch_at(fixture, compatible_head_sha)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
 }
 
