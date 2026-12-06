@@ -8,8 +8,12 @@ fn main() {
 	check_generic_returns()
 }
 
+@[manualfree]
 fn check_generic_returns() {
 	values := aliases.values[Item]([Item{ id: 7 }, Item{ id: 9 }])
+	defer {
+		unsafe { values.free() }
+	}
 	assert values[0].id == 7
 	assert values[1].id == 9
 	check_module_generic_struct()
