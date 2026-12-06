@@ -32,11 +32,12 @@ fn test_frame_unmask_large_boundaries_and_known_masks() {
 	for mask in [[u8(0), 0, 0, 0], [u8(255), 255, 255, 255], [u8(0), 255, 0, 255],
 		[u8(0x37), 0xfa, 0x21, 0x3d]] {
 		for alignment in 0 .. alignment_count {
+			// The shorter cases use prefixes of the largest expected payload.
+			expected_bytes := []u8{len: sizes.last(), init: pattern[alignment + index] ^ mask[index % 4]}
 			for size in sizes {
 				original := pattern[..alignment + size + trailing_bytes]
 				mut buffer := original.clone()
-				mut expected := buffer[alignment..alignment + size].clone()
-				for i in 0 .. size { expected[i] ^= mask[i % 4] }
+				expected := expected_bytes[..size]
 				mut payload := unsafe { buffer[alignment..alignment + size] }
 				frame_unmask(mut payload, mask)
 				assert payload == expected
