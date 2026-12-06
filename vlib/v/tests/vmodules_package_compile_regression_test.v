@@ -8,8 +8,9 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 		'VCOLORS': 'never'
 	}
 	if args[0] == 'test' {
-		// The outer filename filter selects this test file, outside the nested project.
+		// The outer filters select this test file and its functions.
 		environment['VTEST_ONLY'] = ''
+		environment['VTEST_ONLY_FN'] = ''
 	}
 	if modules_dir != '' {
 		environment['VMODULES'] = modules_dir
