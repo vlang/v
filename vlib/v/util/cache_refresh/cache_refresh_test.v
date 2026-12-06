@@ -707,8 +707,9 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				mut flags := ['-cc', compiler, '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-file-list', '../shared support.v,../implementers']
 				if prod {
-					// Exercise production mode without repeatedly optimizing the small fixture at -O3.
-					flags << ['-prod', '-cflags', '-O1']
+					// Keep V in production mode for the inventory checks. The native
+					// optimization level is independent of the forced-header behavior.
+					flags << ['-prod', '-cflags', '-O0']
 				}
 				flags << mode
 				if compiler == 'cc' && !prod { flags << ['-ldflags', '-L../libs -lanswer'] }
@@ -761,7 +762,7 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				mut flags := ['-cc', 'cc', '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-cflags', '-I../include']
 				if prod {
-					flags << ['-prod', '-cflags', '-O1']
+					flags << ['-prod', '-cflags', '-O0']
 				}
 				command := if through_vtest {
 					[@VEXE, ...flags, 'test', '-run-only', selector, test_file]
