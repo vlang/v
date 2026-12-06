@@ -574,6 +574,12 @@ fn test_a_host_of_shared_libraries_keeps_the_lookup_of_their_interfaces() {
 	// The host and plugin are separate V runtimes in one process, so they use
 	// no GC while exercising the interface ABI.
 	plain_flags := ['-gc', 'none', '-d', 'no_backtrace']
+	mut direct_flags := plain_flags.clone()
+	$if glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			direct_flags << ['-d', 'glibc']
+		}
+	}
 	plugin_file := os.join_path(root, 'plugin.v')
 	os.write_file(plugin_file, 'module main
 
@@ -592,7 +598,7 @@ pub fn create_plugin() Plugin {
 	return MyPlugin{}
 }
 ')!
-	build(root, [...plain_flags, '-shared'], plugin_file, 'plugin')
+	build(root, [...direct_flags, '-shared'], plugin_file, 'plugin')
 	library := os.join_path(root, 'plugin.so')
 	assert os.is_file(library)
 	source := 'module main
@@ -627,7 +633,7 @@ fn main() {
 	// Start the ordinary build before pinning the cache environment for the
 	// other host. It has its own source, executable, and log.
 	mut ordinary := os.new_process('/bin/sh')
-	ordinary.set_args(['-c', 'exec "$@" > "$0" 2>&1', ordinary_log, @VEXE, ...plain_flags, 'run',
+	ordinary.set_args(['-c', 'exec "$@" > "$0" 2>&1', ordinary_log, @VEXE, ...direct_flags, 'run',
 		ordinary_file])
 	ordinary.set_stdin_path('/dev/null')
 	ordinary.run()
