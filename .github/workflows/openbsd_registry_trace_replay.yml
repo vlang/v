@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          ref: b88d7281e358c8c37170d7f8cd155d2b846875e5
       - name: Start OpenBSD VM
         uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
         with:
@@ -37,7 +38,7 @@ jobs:
           ./v self -prod -cc clang -parallel-cc -showcc
       - name: Stage the optimized compiler
         run: |
-          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^{commit}')" = "b88d7281e358c8c37170d7f8cd155d2b846875e5"
           mkdir "$RUNNER_TEMP/tools-compiler"
           cp v "$RUNNER_TEMP/tools-compiler/v"
           cd "$RUNNER_TEMP/tools-compiler"
@@ -62,7 +63,7 @@ jobs:
         suite: [default]
         shard: [2]
         cc: [clang]
-        mode: [focused, shard]
+        mode: [focused, shard, baseline-shard]
       fail-fast: false
     env:
       VFLAGS: -cc ${{ matrix.cc }}
@@ -76,6 +77,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Pin historical source and select the trace overlay
+        shell: bash
+        run: |
+          set -eu
+          helper=cmd/tools/vpm/test_utils/http_server.v
+          probe=cmd/tools/vpm/test_utils/http_server_trace_test.v
+          test "$(git hash-object "$helper")" = 9930110e7f5b1f2456c78599b147022f6e04eb43
+          test "$(git hash-object "$probe")" = 27df38004202e4a4e1749492849a7c9dc555690b
+          cp "$helper" "$RUNNER_TEMP/registry-trace-helper.v"
+          cp "$probe" "$RUNNER_TEMP/registry-trace-probe.v"
+          git fetch --depth=1 origin b88d7281e358c8c37170d7f8cd155d2b846875e5
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "b88d7281e358c8c37170d7f8cd155d2b846875e5"
+          test "$(git hash-object "$helper")" = ee2afeebec1954e63c0a5c13c7f4f53ac3e9bb72
+          test ! -e "$probe"
+          if [ "$TRACE_MODE" != baseline-shard ]; then
+            cp "$RUNNER_TEMP/registry-trace-helper.v" "$helper"
+            cp "$RUNNER_TEMP/registry-trace-probe.v" "$probe"
+          fi
 
       # The VM gets it with the other files of the workspace.
       - name: Download the optimized compiler
@@ -128,18 +149,26 @@ jobs:
           echo "::group::v doctor"
           ./v doctor
           echo "::endgroup::"
-          # Only this temporary replay has the trace wrapper and additional probe.
+          # The compiler and test inventory come from the exact failing revision.
           echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "b88d7281e358c8c37170d7f8cd155d2b846875e5"
           ./v version
-          test "$(git hash-object cmd/tools/vpm/test_utils/http_server.v)" = 9930110e7f5b1f2456c78599b147022f6e04eb43
-          test "$(git hash-object cmd/tools/vpm/test_utils/http_server_trace_test.v)" = 27df38004202e4a4e1749492849a7c9dc555690b
+          if [ "$TRACE_MODE" = baseline-shard ]; then
+            test "$(git hash-object cmd/tools/vpm/test_utils/http_server.v)" = ee2afeebec1954e63c0a5c13c7f4f53ac3e9bb72
+            test ! -e cmd/tools/vpm/test_utils/http_server_trace_test.v
+          else
+            test "$(git hash-object cmd/tools/vpm/test_utils/http_server.v)" = 9930110e7f5b1f2456c78599b147022f6e04eb43
+            test "$(git hash-object cmd/tools/vpm/test_utils/http_server_trace_test.v)" = 27df38004202e4a4e1749492849a7c9dc555690b
+            ./v fmt -verify cmd/tools/vpm/test_utils/http_server.v cmd/tools/vpm/test_utils/http_server_trace_test.v
+          fi
           test "$(git hash-object cmd/tools/vpm/registry_server_test.v)" = bfcea478b0981910d7226ed4a09286f11bc25a64
           test "$(git hash-object cmd/tools/vpm/registry_install_test.v)" = e022897fe1a5baa41766c48325cc55ee68dab715
           test "$(git hash-object vlib/io/buffered_reader.v)" = 3f37c875645b552b2548b610c67f3b4d13a7be3d
           test "$(git hash-object vlib/net/http/request.v)" = fd3c692853ff7288d898d47028db7898319eadb7
           test "$(git hash-object vlib/net/tcp.c.v)" = 9ebf9a790729094b25d52b9bb28912ca273570dc
-          ./v fmt -verify cmd/tools/vpm/test_utils/http_server.v cmd/tools/vpm/test_utils/http_server_trace_test.v
-          if [ "$TRACE_MODE" = focused ]; then
+          if [ "$TRACE_MODE" = baseline-shard ]; then
+            ./v -silent test-self cmd
+          elif [ "$TRACE_MODE" = focused ]; then
             ./v -cc clang -stats cmd/tools/vpm/test_utils/http_server_trace_test.v
             for round in 1 2 3; do
               echo "Registry replay round $round"
