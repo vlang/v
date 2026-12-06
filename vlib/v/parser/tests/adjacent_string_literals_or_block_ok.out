@@ -1,0 +1,7 @@
+adjacent_string_literals_array_ok.vv:1:24: notice: condition is always true
+    1 | fn test() !string { if true { return error('test error') } return 'test' }
+      |                        ~~~~
+    2 | 
+    3 | fn main() {
+new a
+test error
