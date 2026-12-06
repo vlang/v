@@ -15,13 +15,23 @@ fn parse_if_condition_source(name string, source string) []Diagnostic {
 }
 
 fn test_if_condition_rejects_leading_parenthesized_if() {
+	mut cases := []string{cap: 10}
 	for cond in ['(if a { b } else { c })', '((if a { b } else { c }))', '(if a { 1 } else { 2 }) < 2',
 		'(if a { b } else { c } && b)', '(\n\tif a {\n\t\tb\n\t} else {\n\t\tc\n\t})'] {
 		for header in ['if', 'if b {} else if'] {
-			diagnostics := parse_if_condition_source('rejected', 'fn f(a bool, b bool, c bool) { ${header} ${cond} {} }\n')
-			assert diagnostics.len == 1, '${header} ${cond}: ${diagnostics}'
-			assert diagnostics[0].message == parenthesized_if_condition_error, '${header} ${cond}: ${diagnostics}'
+			cases << 'fn check_${cases.len}(a bool, b bool, c bool) { ${header} ${cond} {} }\n'
 		}
+	}
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('rejected_if_conditions.v', cases.join(''))
+	assert p.diagnostics.len == cases.len, p.diagnostics.str()
+	mut line := 1
+	for i, source in cases {
+		next_line := line + source.count('\n')
+		diagnostic := p.diagnostics[i]
+		assert diagnostic.line >= line && diagnostic.line < next_line, '${source}: ${diagnostic}'
+		assert diagnostic.message == parenthesized_if_condition_error, '${source}: ${diagnostic}'
+		line = next_line
 	}
 }
 
