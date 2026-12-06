@@ -105,8 +105,15 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		'SYSCALLS_TEST_VALUE': 'ok'
 	}
 	mut compiler_args := syscall_test_compiler()
+	mut platform_cc := ''
 	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 		compiler_args << ['-gc', 'none']
+		$if linux && arm64 {
+			if os.getenv('VFLAGS') == '' {
+				// Use the compiler that handles the ARM64 svc instructions directly.
+				platform_cc = os.find_abs_path_of_executable('cc') or { '' }
+			}
+		}
 	}
 	inherited_clang := c_compiler_choices.inherits_asan_clang()
 	mut default_cc := ''
@@ -118,8 +125,9 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		name := if cc == '' { 'default' } else { cc }
 		exe := os.join_path(root, 'main_${name}')
 		mut args := [...compiler_args, '-nocache', '-syscalls']
-		if cc != '' {
-			args << ['-cc', cc]
+		selected_cc := if cc == '' { platform_cc } else { cc }
+		if selected_cc != '' {
+			args << ['-cc', selected_cc]
 		}
 		args << ['-o', exe, source]
 		build := os.exec(args)
