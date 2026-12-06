@@ -41,9 +41,15 @@ fn ordinary_${mode}() int { return 3 }
 		os.write_file(os.join_path(root, '${mode}.v'), header + functions.join('\n') + '\n')!
 	}
 	os.write_file(main_file, 'fn main() { ${unused_calls.join('; ')} }\n')!
-	for flags in [['-o', os.join_path(root, 'output.c')], ['-W', '-check']] {
-		result := os.exec([@VEXE, ...flags, root])
-		assert result.exit_code == if '-W' in flags { 1 } else { 0 }, result.output
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			compiler << ['-d', 'glibc']
+		}
+	}
+	for args in [[@VEXE, '-o', os.join_path(root, 'output.c')], [...compiler, '-W', '-check']] {
+		result := os.exec([...args, root])
+		assert result.exit_code == if '-W' in args { 1 } else { 0 }, result.output
 		assert result.output.count('return value must be used') == bodies.len * headers.len, result.output
 		for mode, header in headers {
 			for i in 0 .. bodies.len {
@@ -60,14 +66,14 @@ fn ordinary_${mode}() int { return 3 }
 		os.write_file(os.join_path(root, '${mode}.v'), source)!
 	}
 	os.write_file(main_file, 'fn main() { use_ordinary(); use_translated() }\n')!
-	used := os.exec([@VEXE, '-W', '-check', root])
+	used := os.exec([...compiler, '-W', '-check', root])
 	assert used.exit_code == 0, used.output
 
 	pure := os.join_path(root, 'pure.v')
 	for translated in [false, true] {
 		prefix := if translated { '@[translated]\n' } else { '' }
 		os.write_file(pure, '${prefix}module main\nfn main() { 1 + 2 }\n')!
-		result := os.exec([@VEXE, '-check', pure])
+		result := os.exec([...compiler, '-check', pure])
 		assert (result.exit_code == 0) == translated, result.output
 		assert result.output.contains('evaluated but not used') == !translated, result.output
 	}

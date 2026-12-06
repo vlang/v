@@ -2,6 +2,16 @@ module main
 
 import os
 
+fn translated_storage_compiler_args() []string {
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			compiler << ['-d', 'glibc']
+		}
+	}
+	return compiler
+}
+
 fn test_regular_v_storage_rules_remain_checked() {
 	root := os.join_path(os.vtmp_dir(), 'v3_translated_storage_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -14,8 +24,9 @@ fn test_regular_v_storage_rules_remain_checked() {
 fn ptr(value &int) &int { return value }
 fn check_pointer_call() { value := 0; unsafe { *ptr(&value) = 42 } }
 ')!
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
+	compiler := translated_storage_compiler_args()
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([...compiler, ...flags, '-check', root])
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		for message in ['enable globals', 'modifying variables via dereferencing'] {
@@ -50,6 +61,7 @@ fn test_translated_shared_mutations_still_require_write_locks() {
 		}
 	}
 	header := '@[translated]\nmodule main\nstruct State { mut: count int }\n'
+	compiler := translated_storage_compiler_args()
 	for accepted in [false, true] {
 		bodies := if accepted { locked } else { rejected }
 		mut functions := []string{cap: bodies.len}
@@ -58,7 +70,7 @@ fn test_translated_shared_mutations_still_require_write_locks() {
 		}
 		path := os.join_path(root, 'main.v')
 		os.write_file(path, header + functions.join('\n') + '\nfn main() {}\n')!
-		result := os.exec([@VEXE, '-message-limit', '1000', '-check', path])
+		result := os.exec([...compiler, '-message-limit', '1000', '-check', path])
 		if accepted {
 			assert result.exit_code == 0, result.output
 			continue
