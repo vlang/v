@@ -48,11 +48,11 @@ import factory
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, main_source + main_body + '}\n') or { panic(err) }
 	mut compiler := [@VEXE]
-	if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+	job := os.getenv('GITHUB_JOB')
+	if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 		compiler << ['-gc', 'none']
 	}
 	$if linux {
-		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
 		if job == 'sanitize-memory-clang' || asan_glibc {
 			// Match host inference's define order so the builds share the module cache.
