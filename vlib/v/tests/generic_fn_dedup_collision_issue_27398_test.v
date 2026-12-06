@@ -59,7 +59,14 @@ pub fn call_api() {
 	main_mod += '\tprintln("ok")\n}\n'
 	write_file(os.join_path(tmp, 'main.v'), main_mod)
 
-	res := cmdexec.run_in_merged(@VEXE, ['run', '.'], tmp)
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Match the Ubuntu shard's GC mode and libc.
+			flags << ['-gc', 'none', '-glibc']
+		}
+	}
+	res := cmdexec.run_in_merged(@VEXE, [...flags, 'run', '.'], tmp)
 
 	assert res.exit_code == 0, 'compilation failed:\n${res.output}'
 	assert res.output.trim_space() == 'ok'
