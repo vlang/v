@@ -49,10 +49,11 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 	$if linux {
 		// This fixture checks the panic message and deferred cleanup.
 		build_flags << ['-d', 'no_backtrace']
-		$if glibc ? {
-			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-				build_flags << ['-d', 'glibc']
-			}
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
+			build_flags << ['-d', 'glibc']
 		}
 	}
 	// Build both fixture tests for the explicit run below.
