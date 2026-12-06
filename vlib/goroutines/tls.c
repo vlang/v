@@ -74,18 +74,6 @@ void goroutines_set_current_m(void *mp) {
 #if defined(_WIN32) || defined(_WIN64)
 // Windows atomic operations using MSVC intrinsics / WinAPI
 
-#if defined(__TINYC__)
-// The bundled TinyCC import library predates ConvertFiberToThread.
-int goroutines_convert_fiber_to_thread(void) {
-    typedef BOOL (WINAPI *convert_fiber_to_thread_fn)(void);
-    HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
-    if (kernel32 == NULL) return 0;
-    convert_fiber_to_thread_fn convert =
-        (convert_fiber_to_thread_fn)GetProcAddress(kernel32, "ConvertFiberToThread");
-    return convert != NULL && convert();
-}
-#endif
-
 uint32_t goroutines_atomic_load_u32(volatile uint32_t *ptr) {
     return InterlockedCompareExchange((volatile LONG *)ptr, 0, 0);
 }

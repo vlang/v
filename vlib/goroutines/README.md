@@ -63,6 +63,14 @@ and completed goroutines reach run queues and free lists only after returning to
 so another worker cannot resume or reuse an active context. Closing a channel wakes blocked
 receivers with `ok == false`; a blocked send fails with `send on closed channel`.
 
+Windows keeps the remaining C dependency small. Fiber switching and Win32 APIs are declared in
+V (`context_windows.c.v`); `ConvertFiberToThread` is resolved through `GetProcAddress` at runtime
+instead of relying on an import library or a native C shim, which also works with the bundled
+TinyCC. TLS and scheduler atomics still use the native `tls.c` helper, and channel element copies
+still use `memcpy`/`memset`; a zero-C Windows build is not possible while fibers are backed by the
+Win32 fiber API. Fiber stacks are not scanned by Boehm GC, so the Windows tests disable GC; keep
+values reachable from the heap or from the main thread when running with GC enabled.
+
 ## References
 
 - [Go Scheduler Design Doc](https://golang.org/s/go11sched)
