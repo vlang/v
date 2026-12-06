@@ -196,6 +196,7 @@ fn build_freestanding(root string, source string, name string, cc string, flags 
 	exe := os.join_path(root, 'main_${name}')
 	mut args := [vexe, '-nocache', '-freestanding', ...flags]
 	$if linux {
+		args << ['-ldflags', '-static']
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			// Use the Ubuntu shard's host libc define for the compiler probes.
 			args << '-glibc'
@@ -207,7 +208,7 @@ fn build_freestanding(root string, source string, name string, cc string, flags 
 	args << ['-o', exe, source]
 	build := os.exec(args)
 	assert build.exit_code == 0, '${name}: ${build.output}'
-	// A dynamic executable would name its loader, which comes with libc.
+	// A static Linux image has no ELF interpreter.
 	assert !os.read_file(exe)!.contains('ld-linux'), name
 	return exe
 }
