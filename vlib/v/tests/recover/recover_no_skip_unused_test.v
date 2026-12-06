@@ -410,6 +410,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 			panic_tail
 		'value':   'fn test_panics() {\n\tf := recover\n\t_ = f' + panic_tail
 	}
+	// Both `v test` invocations can reuse one instrumented test runner.
+	test_coverage_dir := os.join_path(dir, 'test_coverage')
 	mut runs := []thread string{}
 	for name, body in sources {
 		kinds := if name == 'value' { ['plain', 'coverage'] } else { ['plain'] }
@@ -419,7 +421,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 				runs.wait()
 				panic(err)
 			}
-			runs << spawn check_test_file(test_file, kind == 'coverage', name != 'plain')
+			coverage_dir := if kind == 'coverage' { test_coverage_dir } else { '' }
+			runs << spawn check_test_file(test_file, coverage_dir, name != 'plain')
 		}
 	}
 	coverage := build_and_run(dir, cases[0], ['-no-skip-unused', '-coverage',
@@ -436,8 +439,7 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
 		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
-	directory := os.exec([vexe, '-no-skip-unused', '-coverage',
-		os.join_path(dir, 'directory_coverage'), 'test', test_dir])
+	directory := os.exec([vexe, '-no-skip-unused', '-coverage', test_coverage_dir, 'test', test_dir])
 	assert directory.exit_code == 1, directory.output
 	assert directory.output.contains('V panic: plain boom'), directory.output
 	assert directory.output.contains('V panic: guarded boom'), directory.output
@@ -446,10 +448,10 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 }
 
 // check_test_file runs a test file that panics, and returns what did not match.
-fn check_test_file(test_file string, coverage bool, cleanup bool) string {
+fn check_test_file(test_file string, coverage_dir string, cleanup bool) string {
 	mut args := [vexe, '-no-skip-unused']
-	if coverage {
-		args << ['-coverage', test_file + '.coverage', 'test']
+	if coverage_dir != '' {
+		args << ['-coverage', coverage_dir, 'test']
 	}
 	args << test_file
 	run := os.exec(args)
