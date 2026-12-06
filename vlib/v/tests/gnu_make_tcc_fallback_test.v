@@ -256,12 +256,10 @@ for argument in "\$@"; do
 	destination_path=\$argument
 done
 source_count=\$((\$# - 1))
-preserved_root_path=
-if [ "\$delete_destination" = 1 ]; then
-	destination_without_slash=\${destination_path%/}
-	preserved_root_path="\${destination_without_slash}.rsync-test-preserved"
-	rm -rf -- "\$preserved_root_path"
-	mkdir -p -- "\$preserved_root_path"
+move_excluded_entries() {
+	move_source_dir=\$1
+	move_target_dir=\$2
+	shift 2
 	for entry_name in .git .github .gitignore .gitattributes; do
 		preserve_entry=0
 		case "\$entry_name" in
@@ -270,10 +268,22 @@ if [ "\$delete_destination" = 1 ]; then
 			.gitignore) preserve_entry=\$exclude_root_gitignore ;;
 			.gitattributes) preserve_entry=\$exclude_root_gitattributes ;;
 		esac
-		if [ "\$preserve_entry" = 1 ] && { [ -e "\$destination_without_slash/\$entry_name" ] || [ -L "\$destination_without_slash/\$entry_name" ]; }; then
-			mv -- "\$destination_without_slash/\$entry_name" "\$preserved_root_path/"
+		entry_path="\$move_source_dir/\$entry_name"
+		if [ "\$preserve_entry" = 1 ] && { [ -e "\$entry_path" ] || [ -L "\$entry_path" ]; }; then
+			set -- "\$@" "\$entry_path"
 		fi
 	done
+	if [ "\$#" -ne 0 ]; then
+		mv -- "\$@" "\$move_target_dir/"
+	fi
+}
+preserved_root_path=
+if [ "\$delete_destination" = 1 ]; then
+	destination_without_slash=\${destination_path%/}
+	preserved_root_path="\${destination_without_slash}.rsync-test-preserved"
+	rm -rf -- "\$preserved_root_path"
+	mkdir -p -- "\$preserved_root_path"
+	move_excluded_entries "\$destination_without_slash" "\$preserved_root_path"
 	rm -rf -- "\$destination_path"
 	mkdir -p -- "\$destination_path"
 fi
@@ -335,12 +345,7 @@ for source_path in "\$@"; do
 	source_index=\$((source_index + 1))
 done
 if [ -n "\$preserved_root_path" ]; then
-	for preserved_entry in "\$preserved_root_path"/.[!.]* "\$preserved_root_path"/..?*; do
-		if [ ! -e "\$preserved_entry" ] && [ ! -L "\$preserved_entry" ]; then
-			continue
-		fi
-		mv -- "\$preserved_entry" "\${destination_path%/}/"
-	done
+	move_excluded_entries "\$preserved_root_path" "\${destination_path%/}"
 	rmdir -- "\$preserved_root_path"
 fi
 ')
