@@ -47,13 +47,18 @@ import factory
 	os.write_file(os.join_path(root, 'factory', 'factory.v'), factory_source) or { panic(err) }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, main_source + main_body + '}\n') or { panic(err) }
+	mut compiler := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Both host builds use the Ubuntu shard's glibc.
+			compiler << ['-d', 'glibc']
+		}
+	}
+	app := os.join_path(root, 'app')
 	for flags in [['-b', 'c', '-nocache'], []string{}] {
-		mut args := [@VEXE]
-		args << flags
-		args << ['-o', os.join_path(root, 'app'), source]
-		compiled := os.exec(args)
+		compiled := os.exec([...compiler, ...flags, '-o', app, source])
 		assert compiled.exit_code == 0, compiled.output
-		run := os.exec([os.join_path(root, 'app')])
+		run := os.exec([app])
 		assert run.exit_code == 0, run.output
 	}
 }
