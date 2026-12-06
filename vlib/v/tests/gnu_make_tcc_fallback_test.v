@@ -103,21 +103,22 @@ const source_workflow_contents = 'source workflow must not replace the bundle wo
 const bundle_gitignore_contents = 'preserved bundle ignore rules\n'
 const bundle_gitattributes_contents = 'preserved bundle attributes\n'
 
-fn prepare_tcc_source_fixture(root string) string {
-	tcc_dir := os.join_path(root, 'thirdparty', 'tcc')
-	tinycc_source := os.join_path(root, 'tinycc-source')
-	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
-	source_workflow := os.join_path(tinycc_source, '.github', 'workflows', 'preserve.yml')
+fn prepare_tcc_source_workspace(root string) {
 	os.mkdir_all(os.join_path(root, 'vlib', 'v')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'cmd', 'tools')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'thirdparty', 'build_scripts')) or { panic(err) }
-	os.mkdir_all(os.join_path(tcc_dir, 'lib')) or { panic(err) }
-	os.mkdir_all(os.dir(bundle_workflow)) or { panic(err) }
 	os.write_file(os.join_path(root, 'vlib', 'v', 'compiler_errors_test.v'), '') or { panic(err) }
 	os.symlink(makefile_path, os.join_path(root, 'GNUmakefile')) or { panic(err) }
 	os.symlink(git_argv_path, os.join_path(root, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
 	os.symlink(linux_tcc_build_script_path, os.join_path(root, 'thirdparty', 'build_scripts',
 		'thirdparty-linux-amd64_tcc.sh')) or { panic(err) }
+}
+
+fn prepare_tcc_source_fixture(tcc_dir string, tinycc_source string) string {
+	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
+	source_workflow := os.join_path(tinycc_source, '.github', 'workflows', 'preserve.yml')
+	os.mkdir_all(os.join_path(tcc_dir, 'lib')) or { panic(err) }
+	os.mkdir_all(os.dir(bundle_workflow)) or { panic(err) }
 
 	init_source_repo(tcc_dir)
 	// The source fallback target creates its own commit in the bundle repository.
@@ -185,9 +186,8 @@ install:
 	return git_head(tinycc_source)
 }
 
-fn run_linux_tcc_source_git_case(root string, tinycc_sha string, with_options bool) {
+fn run_linux_tcc_source_git_case(root string, tinycc_source string, tinycc_sha string, with_options bool) {
 	tcc_dir := os.join_path(root, 'thirdparty', 'tcc')
-	tinycc_source := os.join_path(root, 'tinycc-source')
 	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
 	poison_bin := os.join_path(root, 'poison-bin')
 	git_wrapper := os.join_path(root, 'custom-git')
@@ -412,11 +412,16 @@ fn test_linux_tcc_source_uses_custom_git_argv_for_every_operation() {
 	}
 	plain := os.join_path(root, 'plain')
 	options := os.join_path(root, 'options')
-	tinycc_sha := prepare_tcc_source_fixture(plain)
-	// Each case gets its own working trees before make changes the staged bundle.
-	run_checked(['cp', '-a', '--', plain, options])
-	run_linux_tcc_source_git_case(plain, tinycc_sha, false)
-	run_linux_tcc_source_git_case(options, tinycc_sha, true)
+	tinycc_source := os.join_path(root, 'tinycc-source')
+	prepare_tcc_source_workspace(plain)
+	prepare_tcc_source_workspace(options)
+	plain_bundle := os.join_path(plain, 'thirdparty', 'tcc')
+	options_bundle := os.join_path(options, 'thirdparty', 'tcc')
+	tinycc_sha := prepare_tcc_source_fixture(plain_bundle, tinycc_source)
+	// Both cases clone the same source and commit to independent bundle repositories.
+	os.cp_all(plain_bundle, options_bundle, false) or { panic(err) }
+	run_linux_tcc_source_git_case(plain, tinycc_source, tinycc_sha, false)
+	run_linux_tcc_source_git_case(options, tinycc_source, tinycc_sha, true)
 }
 
 fn tcc_probe_script_prefix(version string, includes_local bool) string {
