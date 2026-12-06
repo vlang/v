@@ -24,9 +24,16 @@ fn test_value() {
 }
 ')!
 	module_path := os.join_path('some-dir', 'somemodule')
-	cmd := '${os.quoted_path(vexe)} test ${os.quoted_path(module_path)}'
-	res := cmdexec.run_in_merged(vexe, ['test', module_path], test_root)
+	mut args := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-gc', 'none', '-glibc']
+		}
+	}
+	args << ['test', module_path]
+	res := cmdexec.run_in_merged(vexe, args, test_root)
 	if res.exit_code != 0 {
+		cmd := [vexe, ...args].map(os.quoted_path(it)).join(' ')
 		eprintln('> failing test cmd: ${cmd}')
 		eprintln('> output:\n${res.output}')
 	}
