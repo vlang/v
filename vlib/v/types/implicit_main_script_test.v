@@ -1,5 +1,15 @@
 import os
 
+fn script_fixture_host_compiler_args() []string {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn test_implicit_main_script_with_imported_module() {
 	root := os.join_path(os.vtmp_dir(), 'v3_implicit_main_script_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'values'))!
@@ -8,13 +18,14 @@ fn test_implicit_main_script_with_imported_module() {
 	os.write_file(os.join_path(root, 'values', 'values.v'), 'module values\npub fn answer() int { return 42 }\n')!
 	script := os.join_path(root, 'main.v')
 	os.write_file(script, 'import values\nprintln(values.answer())\n')!
-	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', '${script}'])
+	host_compiler := script_fixture_host_compiler_args()
+	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
+		result := os.exec([...host_compiler, ...flags, 'run', script])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space().ends_with('42'), result.output
 	}
 	os.write_file(script, 'module example\nimport values\nfn main() { println(values.answer()) }\n')!
-	non_main := os.exec([@VEXE, '-check', '${script}'])
+	non_main := os.exec([...host_compiler, '-check', script])
 	assert non_main.exit_code != 0, non_main.output
 	assert non_main.output.contains('project must include a `main` module'), non_main.output
 }
@@ -39,13 +50,15 @@ fn test_script_statements_after_import_semicolons_are_checked() {
 		'import values; marker := "quoted ; import values"; assert marker.len > 0; println(values.answer())\n',
 		'import values; marker := r"quoted ; import values"; assert marker.len > 0; println(values.answer())\n',
 	]
+	host_compiler := script_fixture_host_compiler_args()
 	mut verified_c := map[string]bool{}
 	binary := os.join_path(root, 'import_script')
 	for index, source in sources {
 		os.write_file(script, source)!
 		if index == 0 {
 			// Keep the ordinary `v run` path, including normal cache selection.
-			result := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', 'run', script])
+			result := os.exec([...host_compiler, '-no-retry-compilation', '-gc', 'none', 'run',
+				script])
 			assert result.exit_code == 0, result.output
 			assert result.output.trim_space() == '1.25', result.output
 		}
@@ -55,11 +68,11 @@ fn test_script_statements_after_import_semicolons_are_checked() {
 		}
 	}
 	os.write_file(script, 'import values; value := values.answer(); println(value.missing())\n')!
-	invalid := os.exec([@VEXE, '-no-retry-compilation', '-check', script])
+	invalid := os.exec([...host_compiler, '-no-retry-compilation', '-check', script])
 	assert invalid.exit_code != 0, invalid.output
 	assert invalid.output.contains('missing'), invalid.output
 	os.write_file(script, 'import values values\n')!
-	malformed_import := os.exec([@VEXE, '-no-retry-compilation', '-check', script])
+	malformed_import := os.exec([...host_compiler, '-no-retry-compilation', '-check', script])
 	assert malformed_import.exit_code != 0, malformed_import.output
 	assert malformed_import.output.contains('cannot import multiple modules at a time'), malformed_import.output
 	assert !malformed_import.output.contains('unknown ident'), malformed_import.output
@@ -98,17 +111,19 @@ fn test_main_module_requirement_counts_only_the_programs_own_exports() {
 	// With `-d musl`, builtin exports `backtrace` and `data_start`; stbi exports an
 	// allocator. Neither makes a module without `main` a library.
 	os.write_file(script, 'module example\n\npub fn helper() {}\n')!
-	musl := os.exec([@VEXE, '-d', 'musl', '-check', script])
+	musl_compiler := [@VEXE, '-d', 'musl']
+	musl := os.exec([...musl_compiler, '-check', script])
 	assert musl.exit_code != 0, musl.output
 	assert musl.output.contains('project must include a `main` module'), musl.output
 	os.write_file(script, 'module example\n\nimport stbi\n\npub fn helper() stbi.Image {\n\treturn stbi.Image{}\n}\n')!
-	stbi := os.exec([@VEXE, '-check', script])
+	host_compiler := script_fixture_host_compiler_args()
+	stbi := os.exec([...host_compiler, '-check', script])
 	assert stbi.exit_code != 0, stbi.output
 	assert stbi.output.contains('project must include a `main` module'), stbi.output
 	// A module that exports functions itself is a library for C code.
 	os.write_file(script, "module example\n\n@[export: 'example_answer']\nfn answer() int {\n\treturn 42\n}\n")!
-	for flags in [[]string{}, ['-d', 'musl']] {
-		exported := os.exec([@VEXE, ...flags, '-check', script])
+	for compiler in [host_compiler, musl_compiler] {
+		exported := os.exec([...compiler, '-check', script])
 		assert exported.exit_code == 0, exported.output
 	}
 }
