@@ -491,7 +491,8 @@ chmod +x "\$out"
 }
 
 fn configure_source_repo(path string) {
-	run_checked('git init --quiet ${os.quoted_path(path)}')
+	// Keep fixture repositories independent of the host's init templates.
+	run_checked('git init --quiet --template= ${os.quoted_path(path)}')
 	run_checked('git -C ${os.quoted_path(path)} config user.name "V Test"')
 	run_checked('git -C ${os.quoted_path(path)} config user.email "v-test@example.invalid"')
 }
@@ -548,7 +549,7 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 		panic(err)
 	}
 	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
-	run_checked('git init --quiet --bare ${os.quoted_path(remote)}')
+	run_checked('git init --quiet --bare --template= ${os.quoted_path(remote)}')
 	configure_source_repo(source)
 	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b ${branch}')
 	mut compatible_sha := ''
@@ -830,7 +831,7 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 	os.mkdir_all(os.join_path(vroot, 'thirdparty'))!
 	os.symlink(makefile_path, os.join_path(vroot, 'GNUmakefile'))!
-	run_checked('git init --quiet --bare ${os.quoted_path(remote)}')
+	run_checked('git init --quiet --bare --template= ${os.quoted_path(remote)}')
 	configure_source_repo(source)
 	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b thirdparty-macos-arm64')
 	head_sha := commit_bundle_state(source, 'macos-v1', compatible_tcc_script('macos-tcc-v1'),
@@ -1181,7 +1182,7 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 
 	remote := os.join_path(root, 'vc.git')
 	source := os.join_path(root, 'vc-source')
-	run_checked('git init --quiet --bare ${os.quoted_path(remote)}')
+	run_checked('git init --quiet --bare --template= ${os.quoted_path(remote)}')
 	configure_source_repo(source)
 	os.write_file(os.join_path(source, 'v.c'), '/* cloned vc */\n') or { panic(err) }
 	run_checked('git -C ${os.quoted_path(source)} add v.c')
