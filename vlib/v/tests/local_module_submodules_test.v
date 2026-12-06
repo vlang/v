@@ -84,15 +84,17 @@ fn main() {
 }
 
 fn compile_module_submodules(target string, out_name string, cwd string) os.Result {
-	probe_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		$if linux {
-			// The Ubuntu runner uses glibc. Reuse that choice for each probe.
-			['-gc', 'none', '-d', 'glibc']
-		} $else {
-			['-gc', 'none']
+	job := os.getenv('GITHUB_JOB')
+	msan := job == 'sanitize-memory-clang'
+	mut probe_flags := if msan { ['-gc', 'none'] } else { []string{} }
+	$if linux {
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if msan {
+			probe_flags << ['-d', 'glibc']
+		} else if asan_glibc {
+			// Match host inference's define order so the builds share the module cache.
+			probe_flags << '-glibc'
 		}
-	} else {
-		[]string{}
 	}
 	return cmdexec.run_in_merged_with_env(vexe, [...probe_flags, '-o', out_name, target], cwd, {
 		'VCOLORS': 'never'

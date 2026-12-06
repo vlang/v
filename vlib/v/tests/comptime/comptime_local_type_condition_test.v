@@ -84,9 +84,13 @@ fn check_parenthesized_call() {
 	}
 	mut compiler := [@VEXE, '-b', 'c']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard already uses glibc.
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' {
 			compiler << ['-d', 'glibc']
+		} else if asan_glibc {
+			// Match host inference's define order so the builds share the module cache.
+			compiler << '-glibc'
 		}
 	}
 	checked := os.exec([...compiler, '-check', '-path', module_path, main_path])

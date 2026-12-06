@@ -49,9 +49,13 @@ import factory
 	os.write_file(source, main_source + main_body + '}\n') or { panic(err) }
 	mut compiler := [@VEXE]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Both host builds use the Ubuntu shard's glibc.
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' {
 			compiler << ['-d', 'glibc']
+		} else if asan_glibc {
+			// Match host inference's define order so the builds share the module cache.
+			compiler << '-glibc'
 		}
 	}
 	app := os.join_path(root, 'app')
