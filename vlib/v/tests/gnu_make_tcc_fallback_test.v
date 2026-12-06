@@ -25,6 +25,11 @@ struct TccHistoryFixture {
 	incompatible_sha string
 }
 
+@[params]
+struct TccHistoryFixtureOptions {
+	copy_source bool
+}
+
 fn run_checked(args []string) string {
 	result := os.exec(args)
 	assert result.exit_code == 0, 'command failed (${result.exit_code}):\n${args}\n${result.output}'
@@ -541,8 +546,8 @@ fn create_musl_branch(root string, remote string) {
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-linuxmusl-amd64')
 }
 
-fn new_tcc_history_fixture(with_compatible_ancestor bool) TccHistoryFixture {
-	return new_tcc_history_fixture_for_arch(with_compatible_ancestor, 'amd64')
+fn new_tcc_history_fixture(with_compatible_ancestor bool, options TccHistoryFixtureOptions) TccHistoryFixture {
+	return new_tcc_history_fixture_for_arch(with_compatible_ancestor, 'amd64', options)
 }
 
 fn write_tcc_history_template(root string, branch string, with_compatible_ancestor bool) {
@@ -590,7 +595,7 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	}
 }
 
-fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) TccHistoryFixture {
+fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, options TccHistoryFixtureOptions) TccHistoryFixture {
 	branch := 'thirdparty-linux-${arch}'
 	template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
 	if !os.is_file(os.join_path(template, 'revisions')) {
@@ -598,8 +603,13 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) 
 		write_tcc_history_template(template, branch, with_compatible_ancestor)
 	}
 	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_${rand.ulid()}')
-	// Copy the repositories so a fixture can change its history and Git configuration.
-	run_checked(['cp', '-a', '--', template, root])
+	os.mkdir(root) or { panic(err) }
+	// Each fixture gets its own remote. Only tests that push changes need the source checkout.
+	mut entries := ['tccbin.git', 'vroot', 'tmp', 'revisions']
+	if options.copy_source {
+		entries << 'linux-source'
+	}
+	run_checked(['cp', '-a', '--', ...entries.map(os.join_path(template, it)), root])
 	revisions := os.read_file(os.join_path(root, 'revisions')) or { panic(err) }
 	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
 		panic('missing TCC fixture revisions in ${root}')
@@ -705,7 +715,7 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -812,7 +822,7 @@ fn test_linux_tcc_compares_against_the_origin_it_fetches() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -957,7 +967,7 @@ fn test_linux_tcc_accepts_compatible_bundle_without_usr_local_include() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(false)
+	mut fixture := new_tcc_history_fixture(false, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -982,7 +992,7 @@ fn test_linux_arm64_tcc_probe_defines_u128_for_uapi_headers() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture_for_arch(false, 'aarch64')
+	fixture := new_tcc_history_fixture_for_arch(false, 'aarch64', copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -1056,7 +1066,7 @@ fn test_linux_tcc_latest_supports_legacy_git_branch_detection() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -1402,7 +1412,7 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(false)
+	mut fixture := new_tcc_history_fixture(false, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -1457,7 +1467,7 @@ fn test_linux_tcc_retries_an_initially_missing_native_branch() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
