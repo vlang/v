@@ -5,6 +5,29 @@ import time
 import v.flat
 import v.pref
 
+fn translated_sizeof_compiler(compares_c_output bool) []string {
+	mut args := [@VEXE]
+	asan := $if linux {
+		os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc'
+	} $else {
+		false
+	}
+	if asan {
+		args << ['-gc', 'none']
+		if compares_c_output {
+			args << ['-cc', @CCOMPILER]
+		}
+	}
+	if asan || compares_c_output {
+		$if linux && glibc ? {
+			args << '-glibc'
+		} $else $if linux && musl ? {
+			args << '-musl'
+		}
+	}
+	return args
+}
+
 fn test_translated_expressions_and_file_scope() {
 	root := os.join_path(os.vtmp_dir(), 'translated_expressions_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -289,8 +312,8 @@ $if feature ? {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
 	for flags in ['', '-d feature', '-no-parallel', '-no-parallel -d feature'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-enable-globals',
-			'run', root])
+		result := os.exec([...translated_sizeof_compiler(false),
+			...(os.split_args(flags) or { panic(err) }), '-enable-globals', 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -383,7 +406,7 @@ fn run_translated_sizeof_cases(flags []string, names ...string) ! {
 			write_translated_sizeof_batch_source(path, !with_feature)!
 		}
 		pending := os.join_path(root, 'pending' + suffix)
-		build := os.exec([@VEXE, ...flags, '-o', pending, path])
+		build := os.exec([...translated_sizeof_compiler(false), ...flags, '-o', pending, path])
 		assert build.exit_code == 0, build.output
 		os.mv(pending, program)!
 	}
@@ -464,7 +487,7 @@ struct c_box[T] { value T }
 	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
 	assert sizes.len == 8
 	assert sizes.all(it.children_count == 0)
-	result := os.exec([@VEXE, 'run', main_file])
+	result := os.exec([...translated_sizeof_compiler(false), 'run', main_file])
 	assert result.exit_code == 0, result.output
 	os.write_file(main_file, use_types.replace_once('fn main()', 'fn check_lowercase()'))!
 	os.write_file(os.join_path(root, 'z_lowercase.v'), '@[translated]\nmodule main\n' + definitions)!
@@ -540,7 +563,7 @@ $match @FILE {
 	}
 	assert !p.translated_sizeof_const_names[p.translated_sizeof_declaration_key('Item')]
 	assert p.translated_sizeof_const_names[p.translated_sizeof_declaration_key('OtherRegs')]
-	single := os.exec([@VEXE, 'run', main_file])
+	single := os.exec([...translated_sizeof_compiler(false), 'run', main_file])
 	assert single.exit_code == 0, single.output
 	write_translated_sizeof_lowercase_case(root)!
 	os.write_file(main_file, source.replace_once('fn main()', 'fn check_matches()'))!
@@ -552,7 +575,8 @@ $match @FILE {
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
 	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), 'run', root])
+		result := os.exec([...translated_sizeof_compiler(false),
+			...(os.split_args(flags) or { panic(err) }), 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -793,7 +817,7 @@ fn main() { check_enum_same(); check_enum_sibling(); check_qualified() }
 		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
 	}
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, 'run', root])
+		result := os.exec([...translated_sizeof_compiler(false), ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -880,7 +904,7 @@ const Disabled [2]int
 		assert sizes[i].children_count == 1
 	}
 	assert sizes[10].children_count == 0
-	single := os.exec([@VEXE, 'run', main_file])
+	single := os.exec([...translated_sizeof_compiler(false), 'run', main_file])
 	assert single.exit_code == 0, single.output
 	os.write_file(main_file, source.replace_once('fn main()', 'fn check_typed_only()'))!
 	os.write_file(os.join_path(root, 'z_typed_only.c.v'), '@[translated]\nmodule main\n' + declarations)!
@@ -949,12 +973,7 @@ ${assertions}
 	os.write_file(later, '@[translated]\nmodule main\n' + sibling_file)!
 	binary := os.join_path(root, 'sizeof_header')
 	c_file := '${binary}.c'
-	mut args := [@VEXE, '-nocache', '-b', 'c']
-	$if linux && glibc ? {
-		args << '-glibc'
-	} $else $if linux && musl ? {
-		args << '-musl'
-	}
+	args := [...translated_sizeof_compiler(true), '-nocache', '-b', 'c']
 	mut checked_c := ''
 	for flags in [[]string{}, ['-no-parallel']] {
 		if flags.len > 0 {
@@ -1004,7 +1023,8 @@ fn test_translated_sizeof_selects_deferred_global_or_type() {
 	}
 	os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-enable-globals', 'run', path])
+		result := os.exec([...translated_sizeof_compiler(false), ...flags, '-enable-globals', 'run',
+			path])
 		assert result.exit_code == 0, result.output
 	}
 }

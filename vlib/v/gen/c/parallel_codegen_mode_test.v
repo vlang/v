@@ -370,7 +370,8 @@ fn test_parallel_codegen_preserves_c_function_names_shadowed_by_locals() ! {
 	if os.getenv('V_CI_UBUNTU_MUSL') != '' {
 		args << ['-cc', 'musl-gcc', '-gc', 'none', '-d', 'use_bundled_libgc']
 	} else if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-		args << ['-gc', 'none']
+		// C-only output does not select bundled TinyCC the way a native build does.
+		args << ['-cc', @CCOMPILER, '-gc', 'none']
 	}
 	args << '-o'
 	mut checked_sources := map[string]bool{}
