@@ -27,7 +27,8 @@ struct TccHistoryFixture {
 
 @[params]
 struct TccHistoryFixtureOptions {
-	copy_source bool
+	copy_source           bool
+	missing_native_branch bool
 }
 
 @[params]
@@ -694,12 +695,6 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, 
 	// The source commits are the same for every architecture with this history.
 	history := prepare_tcc_source_history(with_compatible_ancestor)
 	branch := 'thirdparty-linux-${arch}'
-	template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
-	template_revisions := os.join_path(template, 'revisions')
-	if !os.is_file(template_revisions) {
-		os.rmdir_all(template) or {}
-		write_tcc_history_template(template, branch, history)
-	}
 	// Exercise Git traces with a subcommand name in the fixture path.
 	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${rand.ulid()}')
 	os.mkdir(root) or { panic(err) }
@@ -707,16 +702,26 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, 
 	source := os.join_path(root, 'linux-source')
 	vroot := os.join_path(root, 'vroot')
 	tmp_dir := os.join_path(root, 'tmp')
-	os.cp_all(os.join_path(template, 'tccbin.git'), remote, false) or { panic(err) }
+	if options.missing_native_branch {
+		copy_tcc_remote_with_unknown_branch(remote)
+	} else {
+		template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
+		template_revisions := os.join_path(template, 'revisions')
+		if !os.is_file(template_revisions) {
+			os.rmdir_all(template) or {}
+			write_tcc_history_template(template, branch, history)
+		}
+		os.cp_all(os.join_path(template, 'tccbin.git'), remote, false) or { panic(err) }
+	}
 	// Only tests that push changes need an independent source checkout.
 	if options.copy_source {
 		os.cp_all(os.join_path(history, 'linux-source'), source, false) or { panic(err) }
 	}
 	// Create the workspace links explicitly because os.cp_all follows them.
 	write_tcc_history_workspace(vroot, tmp_dir)
-	revisions := os.read_file(template_revisions) or { panic(err) }
+	revisions := os.read_file(os.join_path(history, 'revisions')) or { panic(err) }
 	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
-		panic('missing TCC fixture revisions in ${template}')
+		panic('missing TCC fixture revisions in ${history}')
 	}
 	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 
@@ -1560,11 +1565,10 @@ fn test_linux_tcc_retries_an_initially_missing_native_branch() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true, copy_source: true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true, missing_native_branch: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	git_checked(fixture.remote, 'update-ref', '-d', 'refs/heads/${fixture.branch}', fixture.incompatible_sha)
 
 	fresh_result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert fresh_result.exit_code == 0, fresh_result.output
