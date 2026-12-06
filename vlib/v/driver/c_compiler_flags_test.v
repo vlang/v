@@ -367,9 +367,11 @@ fn test_v3_msvc_alias_selects_cl_on_windows() {
 }
 
 fn test_v3_no_std_omits_default_c_and_cpp_standards() {
-	assert c_standard_flag(false, false) == '-std=gnu11'
-	assert c_standard_flag(true, false) == '-std=c99'
-	assert c_standard_flag(false, true) == ''
+	assert c_standard_flag(false, '', false) == '-std=gnu11'
+	assert c_standard_flag(true, '', false) == '-std=c99'
+	assert c_standard_flag(false, '', true) == ''
+	assert c_standard_flag(false, 'c11', false) == '-std=c11'
+	assert c_standard_flag(true, 'c23', false) == '-std=c23'
 	assert cxx_standard_flag(false, false) == '-std=gnu++17'
 	assert cxx_standard_flag(true, false) == '-std=c++17'
 	assert cxx_standard_flag(false, true) == ''

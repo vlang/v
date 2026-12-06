@@ -167,6 +167,11 @@ pub fn uses_manual_stdlib_c_headers(a &flat.FlatAst, tc &types.TypeChecker, pref
 	g.c99_mode = prefs.c99
 	g.c_flags = cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 	g.c_flags << initial_c_flags
+	// A selected C standard drives generated-code decisions just like a strict
+	// `-std=` in the user's C flags (feature-test macros, native source context).
+	if prefs.c_std != '' {
+		g.c_flags << '-std=${prefs.c_std}'
+	}
 	if g.output_cross_c {
 		g.index_cross_directive_guards()
 	}

@@ -2022,7 +2022,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	std_flag := if is_cpp {
 		cxx_standard_flag(c99, no_std)
 	} else {
-		c_standard_flag(c99, no_std)
+		c_standard_flag(c99, '', no_std)
 	}
 	mut compiler := c_source_object_compiler(language, c_compiler, use_platform_non_c_compiler, target.os)
 	mut platform_gc := false
@@ -2563,9 +2563,15 @@ fn c_flag_is_c_source_file(flag string) bool {
 		|| flag.ends_with('.cpp') || flag.ends_with('.m') || flag.ends_with('.mm'))
 }
 
-fn c_standard_flag(c99 bool, no_std bool) string {
+fn c_standard_flag(c99 bool, c_std string, no_std bool) string {
 	if no_std {
 		return ''
+	}
+	// Allow selecting the C standard for generated C output and builds.
+	// `c_std` may be empty (current behaviour: c99 when `-c99`, else gnu11),
+	// or a full standard name such as "c99", "gnu11", "c11", "c23", "gnu99".
+	if c_std != '' {
+		return '-std=${c_std}'
 	}
 	return if c99 { '-std=c99' } else { '-std=gnu11' }
 }
@@ -10379,6 +10385,7 @@ pub fn run(args []string) {
 	mut is_c_debug := false
 	mut c99 := false
 	mut c99_explicit := false
+	mut c_std := ''
 	mut thread_stack_size := 0
 	mut thread_stack_size_set := false
 	mut all_backends := false
@@ -10584,6 +10591,12 @@ pub fn run(args []string) {
 					user_defines << 'c99'
 				}
 			}
+			i++
+		} else if args[i] == '-std' && i + 1 < args.len {
+			c_std = args[i + 1]
+			i += 2
+		} else if args[i].starts_with('-std=') {
+			c_std = args[i]['-std='.len..]
 			i++
 		} else if args[i] in ['-no-std', '--no-std'] {
 			no_std = true
@@ -11824,6 +11837,7 @@ pub fn run(args []string) {
 	prefs.ccompiler = if tcc_dylib { 'tinyc' } else { effective_c_compiler }
 	prefs.no_parallel = current_no_parallel
 	prefs.c99 = c99
+	prefs.c_std = c_std.trim_space()
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
@@ -15607,7 +15621,7 @@ pub fn run(args []string) {
 		c_standard := if effective_c_compiler == 'cplusplus' {
 			cxx_standard_flag(prefs.c99, no_std)
 		} else {
-			c_standard_flag(prefs.c99, no_std)
+			c_standard_flag(prefs.c99, prefs.c_std, no_std)
 		}
 		// Long `$embed_file` payloads go into objects assembled from the bytes with
 		// `.incbin` when the link allows it and an assembler is at hand; cgen then
@@ -15748,7 +15762,11 @@ pub fn run(args []string) {
 			mut scoped_generated_c_flags := []string{}
 			generated_path := if cache_state.manager.enabled { cache_plan_file } else { cc_src }
 			mut g := cgen.FlatGen.new()
-			g.set_initial_c_flags(user_c_flags)
+			mut gen_initial_c_flags := user_c_flags.clone()
+			if prefs.c_std != '' {
+				gen_initial_c_flags << '-std=${prefs.c_std}'
+			}
+			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
 			g.set_c99_mode(prefs.c99)
 			g.set_ccompiler(if tcc_dylib { effective_c_compiler } else { prefs.ccompiler })
@@ -15866,7 +15884,11 @@ pub fn run(args []string) {
 		} else if !cgen_cache_hit {
 			generated_path := if cache_state.manager.enabled { cache_plan_file } else { cc_src }
 			mut g := cgen.FlatGen.new()
-			g.set_initial_c_flags(user_c_flags)
+			mut gen_initial_c_flags := user_c_flags.clone()
+			if prefs.c_std != '' {
+				gen_initial_c_flags << '-std=${prefs.c_std}'
+			}
+			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
 			g.set_c99_mode(prefs.c99)
 			g.set_ccompiler(if tcc_dylib { effective_c_compiler } else { prefs.ccompiler })
@@ -24944,7 +24966,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 // type_checker_config_key tells apart the configurations under which a
 // prepared collection of declarations would not be the one of the check.
 fn type_checker_config_key(prefs &pref.Preferences, cfg TypeCheckerConfig) string {
-	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}'
+	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}'
 }
 
 // incremental_completion_step is how many of the bodies an incremental check
