@@ -16,6 +16,13 @@ import gg as _
 
 fn main() {}
 ') or { panic(err) }
-	res := os.exec([@VEXE, '-os', 'linux', '-check', source_path])
+	mut args := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << '-glibc'
+		}
+	}
+	args << ['-os', 'linux', '-check', source_path]
+	res := os.exec(args)
 	assert res.exit_code == 0, res.output
 }
