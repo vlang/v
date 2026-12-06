@@ -346,7 +346,8 @@ fn test_tcc_keeps_native_headers_and_macro_expansion() {
 	}
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			mut vflags := os.getenv('VFLAGS') + ' -gc none'
+			// These TinyCC probes exercise header and macro changes.
+			mut vflags := os.getenv('VFLAGS') + ' -gc none -d no_segfault_handler'
 			$if glibc ? {
 				vflags += ' -d glibc'
 			}
