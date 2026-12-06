@@ -36,6 +36,12 @@ pub mut:
 	last_completion_offset int
 	completion_list        []string
 	completion_callback    fn (string) []string = unsafe { nil }
+	// highlight_callback, when set, is given the line being edited each time it's
+	// drawn, and returns the text to print in its place, such as the same text with
+	// ANSI color codes added. It must only add codes that take up no columns, and
+	// leave the visible text unchanged, since the cursor is placed using the text
+	// before it's highlighted. It's only used on Unix terminals.
+	highlight_callback fn (string) string = unsafe { nil }
 mut:
 	orig_stdin_mode u32 // Windows
 }

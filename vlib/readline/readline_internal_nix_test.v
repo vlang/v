@@ -67,3 +67,26 @@ fn test_read_line_utf8_leaves_raw_mode_when_reading_fails() {
 	}
 	assert false, 'reading from /dev/null must fail'
 }
+
+fn test_display_text_without_highlight_callback() {
+	r := Readline{
+		current: 'select 1'.runes()
+	}
+	assert r.display_text() == 'select 1'
+}
+
+fn test_display_text_uses_highlight_callback() {
+	r := Readline{
+		current:            'select 1'.runes()
+		highlight_callback: fn (text string) string {
+			return text.replace('select', '\x1b[1mselect\x1b[0m')
+		}
+	}
+	assert r.display_text() == '\x1b[1mselect\x1b[0m 1'
+}
+
+fn test_prompt_width_ignores_ansi_escape_codes() {
+	assert prompt_width('sql> ') == 5
+	assert prompt_width('\x1b[90msql> \x1b[0m') == 5
+	assert prompt_width('\x1b[1;34m数据\x1b[0m> ') == 6
+}
