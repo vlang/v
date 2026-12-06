@@ -130,7 +130,7 @@ fn test_shared_lock_runtime() ! {
 	os.write_file(source_path, shared_lock_program)!
 	mut flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// Share the shard's no-GC module cache for these lock probes.
 			flags << ['-gc', 'none', '-glibc']
 		}

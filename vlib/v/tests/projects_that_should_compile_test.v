@@ -46,7 +46,7 @@ fn vrun_ok(options string, path string) string {
 }
 
 fn project_runtime_args(args []string) []string {
-	if os.getenv('GITHUB_JOB') != 'sanitize-memory-clang' {
+	if os.getenv('GITHUB_JOB') !in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 		return args
 	}
 	mut flags := []string{}

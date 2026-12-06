@@ -52,7 +52,11 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 	$if linux {
 		// This fixture checks the panic message and deferred cleanup.
 		build_flags << ['-d', 'no_backtrace']
-		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		asan := job == 'sanitize-address-clang-without-gc'
+		if asan {
+			build_flags << ['-gc', 'none']
+		}
+		asan_glibc := $if glibc ? { asan } $else { false }
 		if msan || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			build_flags << '-glibc'
