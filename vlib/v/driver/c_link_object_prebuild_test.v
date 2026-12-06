@@ -43,7 +43,13 @@ fn test_cold_build_links_the_objects_that_it_compiles_ahead() ! {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, program)!
 	binary := os.join_path(root, 'main')
-	built := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', 'cc', '-v', '-o', binary, source], root, {
+	mut flags := ['-cc', 'cc', '-v']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			flags << '-glibc'
+		}
+	}
+	built := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-o', binary, source], root, {
 		'VFLAGS':  ''
 		'VJOBS':   '2'
 		'VTMP':    os.join_path(root, 'tmp')
