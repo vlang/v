@@ -1,0 +1,13 @@
+module main
+
+import os
+
+fn main() {
+	println((os).args.len)
+	println(os.args.len)
+	_ = os
+}
+
+fn g() {
+	_ = (os)
+}
