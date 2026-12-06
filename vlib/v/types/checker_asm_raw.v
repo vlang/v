@@ -802,7 +802,7 @@ fn (tc &TypeChecker) inline_asm_att_operand_width(operand InlineAsmRawOperand, t
 // shadows the constant, as the checker resolves identifiers.
 fn (tc &TypeChecker) inline_asm_ident_is_const(name string) bool {
 	if tc.cur_scope != unsafe { nil } {
-		if owner := tc.cur_scope.lookup_owner(name) {
+		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
 			if !owner.belongs_to_scope(tc.file_scope) {
 				return false
 			}
