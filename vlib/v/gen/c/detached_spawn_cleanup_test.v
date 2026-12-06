@@ -72,6 +72,14 @@ fn main() {
 		if mode == 'uncached' {
 			args << '-nocache'
 		}
+		$if linux {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				args << ['-gc', 'none']
+				$if glibc ? {
+					args << '-glibc'
+				}
+			}
+		}
 		args << source
 		result := cmdexec.run_in_merged_with_env(@VEXE, args, dir, {
 			'V3CACHE': os.join_path(dir, 'cache')

@@ -9,6 +9,11 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 	// The Ubuntu musl image links SQLite with musl-gcc. Nested cached V builds
 	// must use the same C runtime; other hosts retain Clang.
 	is_ubuntu_musl := os.getenv('V_CI_UBUNTU_MUSL') != ''
+	asan := $if linux {
+		!is_ubuntu_musl && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc'
+	} $else {
+		false
+	}
 	cc := if is_ubuntu_musl { 'musl-gcc' } else { 'clang' }
 	root := os.join_path(os.vtmp_dir(), 'v_cached_dispatch_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -17,7 +22,10 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 	// and sqlite's calls back into the orm module under test.
 	for test_file in ['io/buffered_writer_test.v', 'json2/tests/decode_any_alias_test.v',
 		'orm/row_mapping_conversion_test.v'] {
-		cache := os.join_path(root, os.base(test_file))
+		// Each input still builds twice. Share the objects of common dependencies
+		// between inputs in the no-GC ASan job.
+		cache_name := if asan { 'shared' } else { os.base(test_file) }
+		cache := os.join_path(root, cache_name)
 		for phase in ['cold', 'warm'] {
 			binary := os.join_path(root, phase)
 			// Compiler test builds can force source mode internally. Exercise the
@@ -29,6 +37,11 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 			// must keep the matching GC-free toolchain flags explicitly, even in full VLIB.
 			if is_ubuntu_musl {
 				command << ['-gc', 'none', '-d', 'use_bundled_libgc']
+			} else if asan {
+				command << ['-gc', 'none']
+				$if glibc ? {
+					command << '-glibc'
+				}
 			}
 			// Instrumented SQLite needs the same MemorySanitizer runtime at the final link.
 			// The job's VFLAGS do not reach this build, so also keep its `-gc none`:
