@@ -170,7 +170,13 @@ exit 0
 	os.write_file(os.join_path(tinycc_source, 'Makefile'), 'all:
 	@:
 install:
-	@prefix="\$\$(cat .test-prefix)"; mkdir -p "\$\$prefix/lib/tcc/include" "\$\$prefix/.github/workflows"; cp fake-tcc "\$\$prefix/tcc"; cp .github/workflows/preserve.yml "\$\$prefix/.github/workflows/preserve.yml"; printf "source ignore rules\\n" > "\$\$prefix/.gitignore"; printf "source attributes\\n" > "\$\$prefix/.gitattributes"; printf "/* source test */\\n" > "\$\$prefix/lib/tcc/include/stddef.h"
+	@IFS= read -r prefix < .test-prefix && \\
+		mkdir -p "\$\$prefix/lib/tcc/include" "\$\$prefix/.github/workflows" && \\
+		cp fake-tcc "\$\$prefix/tcc" && \\
+		cp .github/workflows/preserve.yml "\$\$prefix/.github/workflows/preserve.yml" && \\
+		printf "source ignore rules\\n" > "\$\$prefix/.gitignore" && \\
+		printf "source attributes\\n" > "\$\$prefix/.gitattributes" && \\
+		printf "/* source test */\\n" > "\$\$prefix/lib/tcc/include/stddef.h"
 ') or {
 		panic(err)
 	}
