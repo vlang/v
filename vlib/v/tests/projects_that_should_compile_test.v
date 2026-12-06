@@ -45,26 +45,28 @@ fn vrun_ok(options string, path string) string {
 	return vrun_ok_in_dir('', options, path)
 }
 
-fn project_runtime_args(args []string) []string {
-	if os.getenv('GITHUB_JOB') !in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+fn project_compiler_args(args []string) []string {
+	job := os.getenv('GITHUB_JOB')
+	if job !in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 		return args
 	}
+	runs_project := 'run' in args || 'crun' in args
 	mut flags := []string{}
-	if '-gc' !in args {
+	if runs_project && '-gc' !in args {
 		flags << ['-gc', 'none']
 	}
 	$if linux {
-		// Keep the inferred define order to share the host module cache.
-		flags << '-glibc'
+		checks_host := '-os' !in args && ('-check' in args || '-check-syntax' in args)
+		if runs_project || (job == 'sanitize-memory-clang' && checks_host) {
+			// Reuse the shard's libc choice for host checks and cached runtime builds.
+			flags << '-glibc'
+		}
 	}
-	return [...flags, ...args]
+	return if flags.len > 0 { [...flags, ...args] } else { args }
 }
 
 fn vrun_ok_in_dir(workdir string, options string, path string) string {
-	mut args := os.split_args(options) or { panic(err) }
-	if 'run' in args || 'crun' in args {
-		args = project_runtime_args(args)
-	}
+	args := project_compiler_args(os.split_args(options) or { panic(err) })
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...args, path], workdir, project_probe_env)
 	if res.exit_code != 0 {
 		cmd := [@VEXE, ...args, path].map(os.quoted_path(it)).join(' ')
@@ -95,7 +97,7 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 		'module application\n\npub struct AuthUseCase {}\n')!
 	os.write_file(os.join_path(root, 'hexagonal', 'main.v'),
 		"module main\n\nimport application\n\nfn main() {\n\t_ := application.AuthUseCase{}\n\tprintln('built')\n}\n")!
-	res := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', 'hexagonal']), root,
+	res := cmdexec.run_in_merged_with_env(@VEXE, project_compiler_args(['run', 'hexagonal']), root,
 		project_probe_env)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'built'
@@ -164,8 +166,8 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 		'<html><body><p>Settings</p></body></html>\n')!
 	// Parsing expands the templates and reports missing files.
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-path', module_path, '-check-syntax', '.'], root,
-		project_probe_env)
+	args := project_compiler_args(['-path', module_path, '-check-syntax', '.'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, args, root, project_probe_env)
 	assert res.exit_code == 0, res.output
 }
 
@@ -489,7 +491,7 @@ fn main() {
 		'V3CACHE': os.join_path(root, '.cache')
 	}
 	for _ in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', source]), root,
+		result := cmdexec.run_in_merged_with_env(@VEXE, project_compiler_args(['run', source]), root,
 			environment)
 		assert result.exit_code == 0, result.output
 	}
