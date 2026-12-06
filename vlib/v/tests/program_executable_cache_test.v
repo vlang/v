@@ -419,9 +419,17 @@ fn main() {
 }
 ')!
 		warning := 'unused variable: `unused`'
+
+		mut run_flags := flags.clone()
+		$if linux && glibc ? {
+			if flags == ['-cc', 'cc'] && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				// Reuse the detected libc for the system compiler's cold and warm builds.
+				run_flags << '-glibc'
+			}
+		}
 		shown_warnings := if flags == ['-cc', 'cc'] {
 			// Showing the C compiler leaves its C in the cache without keeping the executable.
-			mut showing := flags.clone()
+			mut showing := run_flags.clone()
 			showing << '-showcc'
 			shown := build(root, showing, main_file, 'shown')
 			assert !restored(shown), shown
@@ -435,7 +443,7 @@ fn main() {
 		runner := 'runner${flags.join('')}'
 		output := os.join_path(root, runner)
 		mut args := [@VEXE]
-		args << fixture_build_flags(flags)
+		args << fixture_build_flags(run_flags)
 		args << ['-show-timings', '-o', output, 'run', main_file, 'a', 'b']
 		// A first link, including a link from cached C, must retain its warning.
 		cold := os.exec(args)
@@ -449,7 +457,7 @@ fn main() {
 			assert cold.output.count(warning) == shown_warnings, cold.output
 		}
 
-		same := build(root, flags, main_file, 'same')
+		same := build(root, run_flags, main_file, 'same')
 		assert_reused_or_native_header_rebuild(same)
 		assert same.contains('main.v:4:2: warning: ${warning}'), same
 		assert same.count('unused variable') == cold.output.count('unused variable'), same
@@ -460,7 +468,7 @@ fn main() {
 		assert warm.output.contains('ran a,b'), warm.output
 		assert_reused_or_native_header_rebuild(warm.output)
 		assert os.is_file(output)
-		assert_module_edits_rebuild_the_program(root, flags, main_file, module_file)!
+		assert_module_edits_rebuild_the_program(root, run_flags, main_file, module_file)!
 	}
 }
 

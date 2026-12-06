@@ -34,6 +34,12 @@ fn main() {
 			flags << ['-d', 'glibc']
 		}
 	}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Keep V's production cache path and measure allocations before C optimization.
+			flags << ['-cflags', '-O0']
+		}
+	}
 	for phase in ['cold', 'warm'] {
 		// Change a program symbol so the warm build generates C again while reusing
 		// the same cached module interfaces and their pruned declarations.
