@@ -67,9 +67,12 @@ fn serve_mock_http_request(mut conn net.TcpConn, mut handler http.Handler) {
 	defer { conn.close() or {} }
 	conn.set_read_timeout(2 * time.second)
 	conn.set_write_timeout(2 * time.second)
-	mut reader := io.new_buffered_reader(reader: conn)
+	mut trace := &MockHttpReadTrace{ source: conn }
+	mut reader := io.new_buffered_reader(reader: trace)
 	defer { unsafe { reader.free() } }
-	request := http.parse_request(mut reader) or { panic(err) }
+	request := http.parse_request(mut reader) or {
+		panic('mock HTTP parse failed: parser_eof=${err is io.Eof} parser_code=${err.code()} parser_msg=${err.msg()} consumed=${reader.total_read} read_calls=${trace.calls} socket_bytes=${trace.bytes} socket_error=${trace.failed} socket_eof=${trace.eof} socket_code=${trace.code} socket_msg=${trace.message}')
+	}
 	mut response := handler.handle(request)
 	if response.status_code == 0 {
 		response.set_status(.ok)
@@ -81,4 +84,30 @@ fn serve_mock_http_request(mut conn net.TcpConn, mut handler http.Handler) {
 	response.header.set(.content_length, response.body.len.str())
 	response.header.set(.connection, 'close')
 	conn.write(response.bytes()) or { panic(err) }
+}
+
+// MockHttpReadTrace retains the original socket result before BufferedReader
+// converts read errors to end-of-stream. It does not retry or change the result.
+struct MockHttpReadTrace {
+mut:
+	source  io.Reader
+	calls   int
+	bytes   int
+	failed  bool
+	eof     bool
+	code    int
+	message string
+}
+
+fn (mut trace MockHttpReadTrace) read(mut buf []u8) !int {
+	trace.calls++
+	n := trace.source.read(mut buf) or {
+		trace.failed = true
+		trace.eof = err is io.Eof
+		trace.code = err.code()
+		trace.message = err.msg()
+		return err
+	}
+	trace.bytes += n
+	return n
 }
