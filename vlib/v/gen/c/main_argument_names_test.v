@@ -23,6 +23,13 @@ assert argument_names(argc, argv) == "8:local-value"
 return "\${argc}:\${argv}"
 }
 '
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The Ubuntu shard already selected glibc.
+			compiler << ['-d', 'glibc']
+		}
+	}
 	for index, source in [
 		'module main\nimport os\nfn main() {\n${body}}\n${helper}',
 		'import os\n${helper}\n${body}',
@@ -32,8 +39,8 @@ return "\${argc}:\${argv}"
 		os.write_file(path, source)!
 		for flags in ['', '-no-parallel -nocache'] {
 			executable := os.join_path(root, 'program_${index}${exe_suffix}')
-			build := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-gc', 'none',
-				'-o', executable, path])
+			build := os.exec([...compiler, ...(os.split_args(flags) or { panic(err) }), '-gc',
+				'none', '-o', executable, path])
 			assert build.exit_code == 0, build.output
 			run := os.exec([executable, 'first', 'second'])
 			assert run.exit_code == 0, run.output
