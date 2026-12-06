@@ -7011,6 +7011,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 					'dragonfly', 'ios']
 					&& normalized_c_include_arg_path(include_arg) == root + '/vlib/v/cmdexec/cmdexec_poll.h')
 		}
+		'os/os_structs_dirent_default.c.v' { return include_arg == '<dirent.h>' }
 		'time/time_windows.c.v' {
 			return include_arg == '<time.h>'
 				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/time/ticks_windows_api.h'

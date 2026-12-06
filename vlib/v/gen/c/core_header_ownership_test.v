@@ -28,6 +28,8 @@ fn test_core_header_ownership_preserves_application_and_thirdparty_headers() {
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/vroot/vlib/v/pthread_helper.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/project/vlib/v/pthread_helper.h"')
 	assert !g.core_native_header_is_redeclared('/project/v/workers/thread_nix.c.v', '"/vroot/vlib/v/pthread_helper.h"')
+	assert g.core_native_header_is_redeclared('/vroot/vlib/os/os_structs_dirent_default.c.v', '<dirent.h>')
+	assert !g.core_native_header_is_redeclared('/project/os/os_structs_dirent_default.c.v', '<dirent.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/cmdexec/cmdexec_pipe.c.v', '"/vroot/vlib/v/cmdexec/cmdexec_poll.h"')
 	assert !g.core_native_header_is_redeclared('/project/v/cmdexec/cmdexec_pipe.c.v', '"/vroot/vlib/v/cmdexec/cmdexec_poll.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/v/cmdexec/cmdexec_pipe.c.v', '"/project/vlib/v/cmdexec/cmdexec_poll.h"')
