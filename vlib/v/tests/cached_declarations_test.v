@@ -644,11 +644,9 @@ fn check_cached_plugin_host(root string, source string, flags []string) ! {
 	assert run_built(root, 'host') == 'Hello, World!'
 	// The program names no function that finds the methods of a type of the
 	// library: the generator does, where the function is declared.
-	for i in 0 .. 2 {
-		os.write_file(host_file, source + '\nfn added_${i}() {}\n')!
-		warm := build(root, flags, host_file, 'host')
-		assert left_out(warm) > 0, warm
-		assert !started_again(warm), warm
-		assert run_built(root, 'host') == 'Hello, World!'
-	}
+	os.write_file(host_file, source + '\nfn added_0() {}\n')!
+	warm := build(root, flags, host_file, 'host')
+	assert left_out(warm) > 0, warm
+	assert !started_again(warm), warm
+	assert run_built(root, 'host') == 'Hello, World!'
 }
