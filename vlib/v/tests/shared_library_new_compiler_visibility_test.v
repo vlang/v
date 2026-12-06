@@ -7,13 +7,13 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		return
 	}
 	vexe := @VEXE
-	compiler_env := {
-		'VFLAGS': ''
+	job := os.getenv('GITHUB_JOB')
+	// The debug build checks the default GC and can reuse the shard's libc choice.
+	debug_env := {
+		'VFLAGS': if job == 'sanitize-memory-clang' { '-d glibc' } else { '' }
 	}
-	// The debug build checks the default GC. Native optimizer and version-script
-	// probes can reuse the Ubuntu shard's GC and libc settings.
-	no_gc_job := os.getenv('GITHUB_JOB') in ['sanitize-memory-clang',
-		'sanitize-address-clang-without-gc']
+	// Native optimizer and version-script probes can also use the no-GC mode.
+	no_gc_job := job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc']
 	visibility_vflags := if no_gc_job {
 		'-gc none -d glibc'
 	} else {
@@ -86,7 +86,7 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		build := cmdexec.run_in_merged_with_env(vexe, args, '', if is_prod {
 			visibility_env
 		} else {
-			compiler_env
+			debug_env
 		})
 		assert build.exit_code == 0, build.output
 		assert os.is_file(lib_so)
