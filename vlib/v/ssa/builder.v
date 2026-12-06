@@ -6325,23 +6325,22 @@ fn (mut b Builder) generate_libc_realloc_body(func_id int) {
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
 
-// register_prealloc_atomic_stubs defines the allocator's atomics, which work on
-// `int` fields and return what the C helpers of the same names return.
+// register_prealloc_atomic_stubs binds C calls to the allocator's native atomics.
 fn (mut b Builder) register_prealloc_atomic_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	if load_id := b.register_runtime_function('v_prealloc_atomic_load_i32', b.i32_type, [
+	if load_id := b.register_runtime_c_function('v_prealloc_atomic_load_i32', b.i32_type, [
 		ptr_i8,
 	]) {
 		b.generate_atomic_load_body(load_id, b.i32_type)
 	}
 	p2 := [ptr_i8, b.i32_type]
-	if add_id := b.register_runtime_function('v_prealloc_atomic_add_i32', b.i32_type, p2) {
+	if add_id := b.register_runtime_c_function('v_prealloc_atomic_add_i32', b.i32_type, p2) {
 		b.generate_prealloc_atomic_add_body(add_id)
 	}
-	if store_id := b.register_runtime_function('v_prealloc_atomic_store_i32', b.i32_type, p2) {
+	if store_id := b.register_runtime_c_function('v_prealloc_atomic_store_i32', b.i32_type, p2) {
 		b.generate_atomic_exchange_body(store_id, b.i32_type)
 	}
-	if cas_id := b.register_runtime_function('v_prealloc_atomic_cas_i32', b.i32_type, [
+	if cas_id := b.register_runtime_c_function('v_prealloc_atomic_cas_i32', b.i32_type, [
 		ptr_i8,
 		b.i32_type,
 		b.i32_type,
