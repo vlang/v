@@ -8,9 +8,7 @@ fn test_fixed_array_with_int_cast_enum_const_in_separate_file_runs() {
 	mut probe_flags := if msan { ['-gc', 'none'] } else { []string{} }
 	$if linux {
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if msan {
-			probe_flags << ['-d', 'glibc']
-		} else if asan_glibc {
+		if msan || asan_glibc {
 			// Match host inference's define order so the builds share the module cache.
 			probe_flags << '-glibc'
 		}
