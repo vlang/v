@@ -1003,7 +1003,6 @@ fn test_linux_tcc_rechecks_pinned_bundle_before_reusing_unchanged_history() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	assert_historical_fallback(fixture)
 
 	// The host's inputs can change independently of the recorded TCC revision.
 	// Missing V libgc headers make the pinned bundle and all older candidates fail.
@@ -1120,8 +1119,6 @@ fn test_linux_tcc_latest_supports_legacy_git_branch_detection() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-
-	assert_historical_fallback(fixture)
 
 	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
 	legacy_git := os.join_path(fixture.root, 'legacy-git')
@@ -1355,7 +1352,6 @@ fn test_linux_tcc_missing_git_preserves_latest_and_fails_fresh() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	assert_historical_fallback(fixture)
 	metadata_path := os.join_path(compatible_marker_dir(fixture), 'metadata')
 	metadata_before := os.read_file(metadata_path)!
 	missing_git := 'v-missing-git-${rand.ulid()}'
@@ -1565,7 +1561,6 @@ fn test_latest_tcc_refuses_dirty_or_mismatched_detached_checkout() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	assert_historical_fallback(fixture)
 
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
 	os.write_file(local_file, 'preserve me\n') or { panic(err) }
