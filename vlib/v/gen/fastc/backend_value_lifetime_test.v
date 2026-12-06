@@ -20,6 +20,11 @@ const cached_fastc_probes = ['or_conditional_return_struct', 'parallel_option_fi
 	'signed_interpolation', 'mut_interface_argument', 'string_literal_names',
 	'composite_integer_callbacks', 'integer_argument_contexts']
 
+const default_gc_output_probes = ['or_block_wrapper_value', 'seed_defaults', 'embedded_channel_property']
+const no_prealloc_output_probes = ['array_call_result', 'nested_collection', 'array_literal_names',
+	'pointer_sizeof', 'embed_method', 'range_membership', 'index_mutation']
+
+const value_lifetime_output_batch = 'output_probes'
 const value_lifetime_probe_marker = '__value_lifetime_probe__:'
 
 enum BackendValueLifetimeBuild {
@@ -162,13 +167,29 @@ fn main() {
 			}
 			dispatch += backend_value_lifetime_marked_batch(batch, probes)
 		}
-	} else if mode == .cached && backend == 'fastc' {
-		$if macos || linux {
-			dispatch += backend_value_lifetime_marked_batch('cached_fastc_batch', cached_fastc_probes)
-		}
+	}
+	output_probes := backend_value_lifetime_output_probes(backend, mode)
+	if output_probes.len > 0 {
+		dispatch += backend_value_lifetime_marked_batch(value_lifetime_output_batch, output_probes)
 	}
 	dispatch += '\t\telse { panic("unknown value lifetime case") }\n\t}\n}\n'
 	os.write_file(main_file, dispatch)!
+}
+
+fn backend_value_lifetime_output_probes(backend string, mode BackendValueLifetimeBuild) []string {
+	$if macos || linux {
+		if mode == .default_gc {
+			return default_gc_output_probes
+		}
+		if backend == 'fastc' {
+			return match mode {
+				.cached { cached_fastc_probes }
+				.no_prealloc { no_prealloc_output_probes }
+				else { []string{} }
+			}
+		}
+	}
+	return []
 }
 
 fn backend_value_lifetime_marked_batch(batch string, probes []string) string {
@@ -212,14 +233,13 @@ fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild
 }
 
 fn run_backend_value_lifetime_case(backend string, name string, mode BackendValueLifetimeBuild) !os.Result {
-	$if macos || linux {
-		if mode == .cached && backend == 'fastc' && os.getenv('VTEST_ONLY_FN') == '' {
-			index := cached_fastc_probes.index(name)
-			if index >= 0 {
-				output := backend_value_lifetime_batch_output(backend, 'cached_fastc_batch', mode)!
-				return os.Result{
-					output: backend_value_lifetime_probe_output(output, cached_fastc_probes, index)!
-				}
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		probes := backend_value_lifetime_output_probes(backend, mode)
+		index := probes.index(name)
+		if index >= 0 {
+			output := backend_value_lifetime_batch_output(backend, value_lifetime_output_batch, mode)!
+			return os.Result{
+				output: backend_value_lifetime_probe_output(output, probes, index)!
 			}
 		}
 	}
@@ -245,7 +265,7 @@ fn run_backend_value_lifetime_batch(backend string, name string) !string {
 }
 
 fn backend_value_lifetime_batch_output(backend string, batch string, mode BackendValueLifetimeBuild) !string {
-	result_file := os.join_path(backend_value_lifetime_root, '${batch}_${backend}.out')
+	result_file := os.join_path(backend_value_lifetime_root, '${mode}_${batch}_${backend}.out')
 	if os.is_file(result_file) {
 		return os.read_file(result_file)
 	}
