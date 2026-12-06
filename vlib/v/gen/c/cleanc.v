@@ -988,6 +988,7 @@ mut:
 	defer_capture_names            []string
 	defer_capture_types            map[string]types.Type
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
+	uses_scoped_arena              bool // scoped allocators share OS-thread TLS across coroutine stacks
 	program_recover_known          bool // the driver said whether the program calls `recover()`, see set_program_uses_recover
 	program_recover                bool
 	cur_fn_panic_owner             bool        // the current function declared the `_v_unwind_owner` of its frames
@@ -4165,6 +4166,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// at the cgen memory peak.
 	g.used_fns = &used_fns
 	g.uses_recover = g.program_uses_recover()
+	g.uses_scoped_arena = 'is_coroutine' in g.compile_defines
+		&& ('arena' in a.resolved_module_dirs || a.nodes.any(it.kind == .ident
+			&& it.value in ['v_arena_push', 'v_arena_scope_enter']))
 	g.used_fn_names = []string{}
 	g.fn_gen_items = []FlatFnGenItem{}
 	g.specialized_method_c_names.clear()
@@ -20979,7 +20983,8 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 @[inline]
 fn (g &FlatGen) allows_coroutine_spawns() bool {
 	return !g.uses_recover && 'is_coroutine' in g.compile_defines
-		&& 'builtin_arena' !in g.compile_defines && 'prealloc' !in g.compile_defines
+		&& !g.uses_scoped_arena && 'builtin_arena' !in g.compile_defines
+		&& 'prealloc' !in g.compile_defines
 }
 
 fn (mut g FlatGen) preamble() {
