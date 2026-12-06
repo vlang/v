@@ -56,6 +56,12 @@ jobs:
       contents: read
       actions: read
 
+  c-standard-matrix:
+    if: ${{ !inputs.portability }}
+    uses: ./.github/workflows/c_standard_matrix_ci.yml
+    permissions:
+      contents: read
+
   # The Linux jobs of the portability lane use this compiler, as those of CI master use the
   # one of bootstrap-linux, which only that workflow runs. Jobs never build their own: if this
   # job fails, the Linux jobs of the lane fail in their setup.
