@@ -167,7 +167,14 @@ fn test_windows_c_system_info_is_undefined_on_non_windows() {
 	defer {
 		os.rm(source_path) or {}
 	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, [...failure_fixture_flags(), source_path], '', {
+	mut flags := failure_fixture_flags()
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The checker diagnostic does not need the default GC runtime.
+			flags << ['-gc', 'none']
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, source_path], '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code != 0, res.output
