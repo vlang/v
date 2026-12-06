@@ -1,18 +1,12 @@
 module parser
 
-import os
 import v.pref
 
-fn parse_diagnostics(name string, src string, is_fmt bool) []Diagnostic {
-	path := os.join_path(os.vtmp_dir(), 'v3_fn_decl_inside_fn_${name}_${os.getpid()}.v')
-	os.write_file(path, src) or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
+fn parse_function_body_diagnostics(name string, src string, is_fmt bool) []Diagnostic {
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = is_fmt
 	mut p := Parser.new(prefs)
-	p.parse_file(path)
+	p.parse_text('v3_fn_decl_inside_fn_${name}.v', src)
 	return p.diagnostics
 }
 
@@ -45,7 +39,7 @@ fn main() {
 }
 '
 	for is_fmt in [false, true] {
-		diagnostics := parse_diagnostics('anon_${is_fmt}', src, is_fmt)
+		diagnostics := parse_function_body_diagnostics('anon_${is_fmt}', src, is_fmt)
 		assert diagnostics.len == 0, 'is_fmt: ${is_fmt}, ${diagnostics}'
 	}
 }
@@ -68,7 +62,7 @@ pub fn third() int {
 }
 '
 	for is_fmt in [false, true] {
-		diagnostics := parse_diagnostics('decl_${is_fmt}', src, is_fmt)
+		diagnostics := parse_function_body_diagnostics('decl_${is_fmt}', src, is_fmt)
 		assert diagnostics.len == 1, 'is_fmt: ${is_fmt}, ${diagnostics}'
 		assert diagnostics[0].message == 'unexpected function declaration, expecting `}` to close function `Foo.helper`'
 		assert diagnostics[0].line == 9
@@ -95,7 +89,7 @@ fn main() {
 }
 '
 	for is_fmt in [false, true] {
-		diagnostics := parse_diagnostics('op_${is_fmt}', src, is_fmt)
+		diagnostics := parse_function_body_diagnostics('op_${is_fmt}', src, is_fmt)
 		assert diagnostics.len == 1, 'is_fmt: ${is_fmt}, ${diagnostics}'
 		assert diagnostics[0].message == 'unexpected function declaration, expecting `}` to close function `helper`'
 		assert diagnostics[0].line == 11

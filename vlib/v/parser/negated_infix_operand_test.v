@@ -30,8 +30,17 @@ fn test_postfix_decrement_still_parses() {
 }
 
 fn test_literal_negated_twice_is_rejected() {
-	for expr in ['5 - - -5', '5 - -(3)', '5 - - (((-5)))', '5.0 - -(1.2)'] {
-		diagnostics := parse_diagnostics('rejected', '_ = ${expr}')
-		assert diagnostics == ['invalid expression: unexpected token `-`'], '`${expr}`: ${diagnostics}'
+	expressions := ['5 - - -5', '5 - -(3)', '5 - - (((-5)))', '5.0 - -(1.2)']
+	mut source := 'module main\n'
+	for i, expr in expressions {
+		source += 'fn check_${i}() {\n_ = ${expr}\n}\n'
+	}
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('negated_infix_operand_rejected.v', source)
+	assert p.diagnostics.len == expressions.len, p.diagnostics.str()
+	for i, expr in expressions {
+		diagnostic := p.diagnostics[i]
+		assert diagnostic.line == 3 + i * 3, '`${expr}`: ${diagnostic}'
+		assert diagnostic.message == 'invalid expression: unexpected token `-`', '`${expr}`: ${diagnostic}'
 	}
 }
