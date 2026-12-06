@@ -3,6 +3,16 @@ module types
 import os
 import v.flat
 
+fn check_returned_array_alias_smartcast(input string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return os.exec([...args, '-check', input])
+}
+
 fn test_return_alias_assertion_smartcast_stays_in_its_block() {
 	mut a := flat.FlatAst.new()
 	helper := a.add_val(.ident, 'helper')
@@ -83,7 +93,7 @@ fn helper(values []int) []int { return values.clone() }
 fn passthrough(values []int) []int { return values }
 fn main() { ${calls.join("; ")} }
 ')!
-	result := os.exec([@VEXE, '-check', root])
+	result := check_returned_array_alias_smartcast(root)
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
 		&& it.all_after(': error: ').contains('immutable'))
@@ -107,6 +117,6 @@ fn nested(values []int) []int {
 fn main() { original := [1, 2]; mut fresh := nested(original); fresh[0] = 9 }
 ')!
 	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-check', path])
+	result := check_returned_array_alias_smartcast(path)
 	assert result.exit_code == 0, result.output
 }

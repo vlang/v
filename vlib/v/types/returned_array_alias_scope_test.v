@@ -4,6 +4,16 @@ import os
 import time
 import v.flat
 
+fn check_returned_array_alias_scope(input string, flags ...string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return os.exec([...args, ...flags, '-check', input])
+}
+
 const returned_array_alias_support = '
 type Mapper = fn ([]int) []int
 type MapperOrInt = Mapper | int
@@ -74,7 +84,7 @@ fn assert_returned_array_alias_error(name string) ! {
 		os.write_file(os.join_path(root, 'main.v'), '${returned_array_alias_support}
 fn main() { ${calls.join('; ')} }
 ')!
-		result := os.exec([@VEXE, '-message-limit', '10000', '-check', root])
+		result := check_returned_array_alias_scope(root, '-message-limit', '10000')
 		assert result.exit_code != 0, result.output
 		os.write_file(diagnostics_path, result.output)!
 	}
@@ -159,7 +169,7 @@ fn nested_function(values []int) []int {
 	}
 	source += 'fn main() { ${calls.join('; ')} }\n'
 	os.write_file(path, source)!
-	result := os.exec([@VEXE, '-check', path])
+	result := check_returned_array_alias_scope(path)
 	assert result.exit_code == 0, result.output
 }
 
