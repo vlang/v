@@ -12,6 +12,10 @@ fn emit_probe_output(mode string) {
 			mut out := os.stdout()
 			out.write('start\x00MIDDLE\x00finish\nxx'.bytes()) or { panic(err) }
 		}
+		'nul_delimited' {
+			mut out := os.stdout()
+			out.write('0\t0\t\x00id\x00ids\x000\t0\t\x00go\x00run\x00'.bytes()) or { panic(err) }
+		}
 		'streams' {
 			println('stdout')
 			eprintln('stderr')
@@ -59,6 +63,15 @@ fn test_execute() {
 	assert result.exit_code == 0
 	assert hexresult.contains('7374617274004d4944444c450066696e697368')
 	assert hexresult.ends_with('0a7878')
+}
+
+fn test_execute_preserves_nul_delimited_output() {
+	// A quarter of this payload is NUL, which used to trigger the Windows
+	// UTF-16 recovery heuristic and silently drop the delimiters.
+	expected := '0\t0\t\x00id\x00ids\x000\t0\t\x00go\x00run\x00'
+	result := os.execute(output_probe_command('nul_delimited'))
+	assert result.exit_code == 0, result.output
+	assert result.output == expected, result.output.hex()
 }
 
 fn test_execute_with_stderr_redirection() {
