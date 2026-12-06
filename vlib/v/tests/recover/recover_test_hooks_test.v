@@ -49,6 +49,11 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 	$if linux {
 		// This fixture checks the panic message and deferred cleanup.
 		build_flags << ['-d', 'no_backtrace']
+		$if glibc ? {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				build_flags << ['-d', 'glibc']
+			}
+		}
 	}
 	// Build both fixture tests for the explicit run below.
 	compile := cmdexec.run_in_merged_with_env(vexe, [...build_flags, '-o', exe, src], '', {

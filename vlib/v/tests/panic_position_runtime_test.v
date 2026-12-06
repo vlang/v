@@ -101,8 +101,10 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 	}
 	mut compiler_flags := ['-cc', 'cc']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc.
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
 			compiler_flags << ['-d', 'glibc']
 		}
 	}

@@ -3,8 +3,10 @@ import v.cmdexec
 
 fn failure_fixture_flags() []string {
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for these compiler probes.
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
 			return ['-d', 'glibc']
 		}
 	}

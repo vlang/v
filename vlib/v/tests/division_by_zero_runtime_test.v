@@ -95,8 +95,10 @@ fn test_runtime_panics_and_backtraces() ! {
 	suffix := $if windows { '.exe' } $else { '' }
 	mut libc_flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for both executables.
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
 			libc_flags << ['-d', 'glibc']
 		}
 	}
