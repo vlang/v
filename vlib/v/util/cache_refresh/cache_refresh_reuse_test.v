@@ -140,7 +140,8 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	vroot := os.dir(@VEXE)
 	if !os.is_executable(os.join_path(vroot, 'thirdparty', 'tcc', 'tcc.exe')) { return }
 	root := os.join_path(os.vtmp_dir(), 'vup_failed_tcc_object_${os.getpid()}')
-	name := 'vup_failed_tcc_object_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_vup_failed_tcc_object_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
@@ -367,7 +368,8 @@ fn test_opaque_headers_preserve_ordered_include_paths_without_refresh() ! {
 	os.find_abs_path_of_executable('clang') or { return }
 	vroot := os.dir(@VEXE)
 	root := os.join_path(os.vtmp_dir(), 'vup_ordered_flags_${os.getpid()}')
-	name := 'vup_ordered_flags_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_vup_ordered_flags_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(root)!
 	saved := os.environ()

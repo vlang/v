@@ -39,7 +39,8 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	// The isolated cache adds two directory hashes and temporary object names.
 	// Use the system temp folder to keep those paths outside the nested test session.
 	root := os.join_path(os.temp_dir(), 'v3own_${os.getpid()}')
-	name := 'vup_own_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'tests_o_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
