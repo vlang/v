@@ -43,6 +43,13 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 				} $else $if linux && musl ? {
 					args << '-musl'
 				}
+			} else {
+				$if linux {
+					if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+						// Keep the host module cache key for both native builds.
+						args << '-glibc'
+					}
+				}
 			}
 			if serial { args << '-no-parallel' }
 			mode := 'autofree=${autofree}, serial=${serial}'
