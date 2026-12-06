@@ -6,7 +6,7 @@ fn compile_variant_review(input string, binary string, check_only bool) os.Resul
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if job == 'sanitize-address-clang-without-gc' && !check_only {
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] && !check_only {
 			args << ['-gc', 'none']
 		}
 		if job == 'sanitize-memory-clang' || asan_glibc {
