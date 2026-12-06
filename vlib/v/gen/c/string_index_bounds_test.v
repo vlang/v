@@ -26,15 +26,21 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
-	mut panic_args := [@VEXE, '-cc', cc, '-gc', 'none', '-no-retry-compilation']
+	mut compiler := [@VEXE, '-cc', cc, '-gc', 'none', '-no-retry-compilation']
+	mut panic_flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// These cases assert the panic message and exit status.
-			panic_args << ['-d', 'no_backtrace']
+			panic_flags << ['-d', 'no_backtrace']
+		}
+		$if glibc ? {
+			if job == 'sanitize-memory-clang' {
+				compiler << '-glibc'
+			}
 		}
 	}
-	panic_args << ['-o', binary, source]
-	compiled := os.exec(panic_args)
+	compiled := os.exec([...compiler, ...panic_flags, '-o', binary, source])
 	assert compiled.exit_code == 0, compiled.output
 	for case_name in ['past_end', 'negative', 'wide_signed', 'wide_unsigned'] {
 		result := os.exec([binary, case_name])
@@ -44,7 +50,6 @@ fn main() {
 	}
 
 	os.write_file(source, 'fn main() { s := "abc"; i := 3; assert s[i] == 0 }')!
-	result := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-no-bounds-checking', '-no-retry-compilation',
-		'run', source])
+	result := os.exec([...compiler, '-no-bounds-checking', 'run', source])
 	assert result.exit_code == 0, result.output
 }

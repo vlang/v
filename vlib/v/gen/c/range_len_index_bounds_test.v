@@ -239,7 +239,7 @@ fn main() {
 ")!
 	mut flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// The probes check the bounds error and exit status.
 			flags << ['-d', 'no_backtrace']
 			$if glibc ? {
