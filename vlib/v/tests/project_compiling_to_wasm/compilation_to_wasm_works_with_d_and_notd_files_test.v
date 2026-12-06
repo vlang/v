@@ -22,7 +22,15 @@ fn test_normal() {
 	}
 	defer { println('done ${@FN}') }
 	dump(vexe)
-	res := os.system_args([@VEXE, '-o', 'normal.exe', '${project_folder}'])
+	mut args := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The hosted file-selection check can use the shard's GC mode and libc.
+			args << ['-gc', 'none', '-glibc']
+		}
+	}
+	args << ['-o', 'normal.exe', project_folder]
+	res := os.system_args(args)
 	assert res == 0
 	dump(res)
 	assert os.exists('normal.exe')
