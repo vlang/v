@@ -131,8 +131,8 @@ fn test_shared_lock_runtime() ! {
 	mut flags := []string{}
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Keep the inferred define order to share the module cache.
-			flags << '-glibc'
+			// Share the shard's no-GC module cache for these lock probes.
+			flags << ['-gc', 'none', '-glibc']
 		}
 	}
 	// Compile before starting the watchdog for either child.
