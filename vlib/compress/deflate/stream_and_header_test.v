@@ -449,7 +449,7 @@ fn test_roundtrip_varied_input_sizes() {
 		[]u8{},
 		[u8(0x41)],
 		[]u8{len: 256, init: u8(index)},
-		'A'.repeat(100_000).bytes(),
+		'A'.repeat(1_000).bytes().repeat(100),
 	]
 	for data in inputs {
 		assert_zlib_roundtrip(data)!
@@ -495,7 +495,7 @@ fn test_roundtrip_incompressible_data() {
 }
 
 fn test_roundtrip_highly_compressible_data() {
-	data := 'abcabc'.repeat(20_000).bytes()
+	data := 'abcabc'.repeat(200).bytes().repeat(100)
 	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
 		c := compress(data, format: fmt)!
 		assert c.len < data.len
@@ -522,7 +522,7 @@ fn test_decompress_rejects_two_byte_gzip_magic() {
 	assert false
 }
 
-const callback_test_data = '321323'.repeat(10_000).bytes()
+const callback_test_data = '321323'.repeat(100).bytes().repeat(100)
 const callback_test_gzip = compress_gzip(callback_test_data) or { panic(err) }
 const callback_test_streams = [
 	compress_zlib(callback_test_data) or { panic(err) },
