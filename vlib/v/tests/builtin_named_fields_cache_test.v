@@ -59,8 +59,8 @@ fn main() {
 	mut compiler_args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for all three builds.
-			compiler_args << ['-d', 'glibc']
+			// Reuse Ubuntu's libc selection and omit the signal handler from the JSON probe.
+			compiler_args << ['-d', 'glibc', '-d', 'no_segfault_handler']
 		}
 		$if glibc ? {
 			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
