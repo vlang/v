@@ -352,7 +352,6 @@ fn test_tcc_uses_cached_declarations_for_anonymous_and_fixed_arrays() {
 		}
 		os.rmdir_all(root) or {}
 	}
-	main_file := os.join_path(root, 'main_test.v')
 	fixtures := ['inferred_anonymous_array_storage_test.v',
 		'options/option_struct_init_fixed_array_alias_test.v']
 	// Run both sets of assertions against the same cold and warm module caches.
@@ -360,14 +359,24 @@ fn test_tcc_uses_cached_declarations_for_anonymous_and_fixed_arrays() {
 	for fixture in fixtures {
 		sources << os.read_file(os.join_path(@VEXEROOT, 'vlib/v/tests', fixture))!
 	}
-	os.write_file(main_file, sources.join('\n'))!
+	mut default_uses_tcc := false
 	for i, flags in [['-skip-running'], ['-cc', 'tcc', '-skip-running']] {
-		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
-		for iteration in 0 .. 2 {
+		explicit_tcc := i == 1
+		shared_cache := explicit_tcc && default_uses_tcc
+		if !shared_cache {
+			os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
+		}
+		// A separate source path keeps the explicit build's program cache independent.
+		main_file := os.join_path(root, if explicit_tcc { 'explicit_test.v' } else { 'main_test.v' })
+		os.write_file(main_file, sources.join('\n'))!
+		for iteration in 0 .. (if shared_cache { 1 } else { 2 }) {
 			output := build(root, flags, main_file, 'program')
 			assert !output.contains('the bundled TinyCC could not compile or link the cached program'), output
 			assert !output.contains('implicit tcc could not be used'), output
-			if iteration == 1 {
+			if !explicit_tcc && iteration == 0 {
+				default_uses_tcc = output.contains('  tcc ') && output.contains('C module plan')
+			}
+			if shared_cache || iteration == 1 {
 				assert_reused_modules(output)
 			}
 			_ := run_built(root, 'program')
