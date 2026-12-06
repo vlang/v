@@ -194,10 +194,18 @@ fn test_closure_return_${styp}_${i}() ! {
 	full_path_to_target := os.join_path(work_dir, 'closure_return_test.v')
 	os.write_file(full_path_to_target, code)!
 	vexe := os.getenv('VEXE')
-	cmd := '${os.quoted_path(vexe)} -showcc ${os.quoted_path(full_path_to_target)}'
+	mut args := ['-showcc']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the generated test executable.
+			args << ['-d', 'glibc']
+		}
+	}
+	args << full_path_to_target
 	// The generated cases have their own function names.
-	res := cmdexec.run_in_merged_with_env(vexe, ['-showcc', full_path_to_target], work_dir, {
+	res := cmdexec.run_in_merged_with_env(vexe, args, work_dir, {
 		'VTEST_ONLY_FN': ''
 	})
+	cmd := [vexe, ...args].map(os.quoted_path(it)).join(' ')
 	assert res.exit_code == 0, '${cmd}\n${res.output}'
 }
