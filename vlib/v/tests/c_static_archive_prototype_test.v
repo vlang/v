@@ -20,10 +20,17 @@ fn test_static_archive_supplies_headerless_c_prototype() {
 	assert compile.exit_code == 0, compile.output
 	link := os.exec([ar, 'rcs', archive, object])
 	assert link.exit_code == 0, link.output
+	mut compiler := [@VEXE, '-cc', cc]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc, and these probes only check archive linkage.
+			compiler << ['-d', 'glibc', '-gc', 'none']
+		}
+	}
 	for module_decl in ['', 'module main\n'] {
 		os.write_file(main, module_decl + '#flag @DIR/libext.a\nfn C.v_archive_value() voidptr\n' +
 			'fn main() { println(u64(C.v_archive_value())) }\n')!
-		result := os.exec([@VEXE, '-cc', cc, 'run', main])
+		result := os.exec([...compiler, 'run', main])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '42', result.output
 	}
