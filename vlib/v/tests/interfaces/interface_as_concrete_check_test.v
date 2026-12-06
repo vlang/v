@@ -301,6 +301,9 @@ fn main() {
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		msan_job := job == 'sanitize-memory-clang'
+		if msan_job {
+			flags << ['-gc', 'none']
+		}
 		if msan_job || job == 'sanitize-address-clang-without-gc' {
 			// The panic probes check the message and exit status.
 			flags << ['-d', 'no_backtrace']
