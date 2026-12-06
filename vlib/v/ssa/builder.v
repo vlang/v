@@ -909,11 +909,11 @@ fn (mut b Builder) ssa_type_from_checker_type(typ types.Type) TypeID {
 			ret_type: b.ssa_type_from_checker_type(typ.return_type)
 		})
 	}
-	if typ is types.ISize || typ is types.USize {
-		if b.m.target.ptr_size == 4 {
-			return if typ is types.USize { b.u32_type } else { b.i32_type }
-		}
-		return b.i64_type
+	if typ is types.ISize {
+		return if b.m.target.ptr_size == 4 { b.i32_type } else { b.i64_type }
+	}
+	if typ is types.USize {
+		return if b.m.target.ptr_size == 4 { b.u32_type } else { b.u64_type }
 	}
 	if typ is types.Primitive {
 		return b.resolve_type(primitive_type_name(typ))

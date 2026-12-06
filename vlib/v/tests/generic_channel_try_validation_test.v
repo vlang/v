@@ -9,23 +9,21 @@ struct ChannelTryCase {
 
 fn check_channel_try_cases(directory string, cases []ChannelTryCase) ! {
 	source := os.join_path(directory, 'main.v')
-	mut lines := []string{}
-	mut calls := []string{}
-	mut expected_counts := map[string]int{}
-	for i, case in cases {
-		name := 'invalid_${i}'
-		lines << [case.decl, 'fn ${name}[T](ch chan T) {', case.body, '}']
-		calls << '\t${name}[${case.typ}](chan ${case.typ}{cap: 1})'
-		expected_counts[case.message]++
-	}
-	lines << 'fn main() {'
-	lines << calls
-	lines << '}'
-	os.write_file(source, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-o', os.join_path(directory, 'out.c'), source])
-	assert result.exit_code != 0, result.output
-	for message, count in expected_counts {
-		assert result.output.count(message) == count, result.output
+	// Check each invalid specialization in isolation, since an earlier semantic error
+	// can stop compilation before the other cases are specialized.
+	for case in cases {
+		os.write_file(source, '${case.decl}
+fn invalid[T](ch chan T) {
+	${case.body}
+}
+
+fn main() {
+	invalid[${case.typ}](chan ${case.typ}{cap: 1})
+}
+')!
+		result := os.exec([@VEXE, '-o', os.join_path(directory, 'out.c'), source])
+		assert result.exit_code != 0, case.body
+		assert result.output.contains(case.message), '${case.body}: expected ${case.message}\n${result.output}'
 	}
 }
 
@@ -46,8 +44,6 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: 'cannot use `int`'
 		},
 	])!
-	// Specialization diagnostics carry no source location. Match the types and
-	// methods in each message and require both occurrences of the repeated error.
 	check_channel_try_cases(directory, [
 		ChannelTryCase{
 			decl:    'type Value = int | string'

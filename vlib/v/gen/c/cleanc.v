@@ -988,6 +988,7 @@ mut:
 	defer_capture_names            []string
 	defer_capture_types            map[string]types.Type
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
+	uses_scoped_arena              bool // scoped allocators share OS-thread TLS across coroutine stacks
 	program_recover_known          bool // the driver said whether the program calls `recover()`, see set_program_uses_recover
 	program_recover                bool
 	cur_fn_panic_owner             bool        // the current function declared the `_v_unwind_owner` of its frames
@@ -1502,6 +1503,21 @@ fn (g &FlatGen) parse_annotation_type_reference(type_id u32) &types.Type {
 		return g.tc.parse_canonical_type_cached(type_id)
 	}
 	return g.tc.parse_type_ref(type_id)
+}
+
+// c_abi_export_names returns C ABI names declared by V functions and globals.
+// Object packaging uses this compiler-owned manifest to isolate private V symbols.
+pub fn (g &FlatGen) c_abi_export_names() []string {
+	mut names := map[string]bool{}
+	for _, name in g.a.export_fn_names {
+		if name.len > 0 { names[name] = true }
+	}
+	for _, name in g.export_global_names {
+		if name.len > 0 { names[name] = true }
+	}
+	mut result := names.keys()
+	result.sort()
+	return result
 }
 
 pub fn (g &FlatGen) c_flags() []string {
@@ -4165,6 +4181,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// at the cgen memory peak.
 	g.used_fns = &used_fns
 	g.uses_recover = g.program_uses_recover()
+	g.uses_scoped_arena = 'is_coroutine' in g.compile_defines
+		&& ('arena' in a.resolved_module_dirs || a.nodes.any(it.kind == .ident
+			&& it.value in ['v_arena_push', 'v_arena_scope_enter']))
 	g.used_fn_names = []string{}
 	g.fn_gen_items = []FlatFnGenItem{}
 	g.specialized_method_c_names.clear()
@@ -6786,7 +6805,7 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 			flags, at_start = c_flag_args_with_start_marker(node.typ_text(), g.compiler_vroot, cur_file,
 				g.target, g.compile_values)
 		} else if node.value == 'pkgconfig' {
-			flags = c_pkgconfig_flags(node.typ_text())
+			flags = c_pkgconfig_flags(node.typ_text(), 'v_bare_static' in g.compile_defines)
 		} else {
 			continue
 		}
@@ -6958,7 +6977,7 @@ fn cache_directive_flag_groups(a &flat.FlatAst, vroot string, target pref.Target
 			flags, at_start = c_flag_args_with_start_marker(flat.source_type_name(node.typ), vroot, cur_file, target,
 				compile_values)
 		} else if node.value == 'pkgconfig' {
-			flags = c_pkgconfig_flags(flat.source_type_name(node.typ))
+			flags = c_pkgconfig_flags(flat.source_type_name(node.typ), 'v_bare_static' in compile_values)
 		} else {
 			continue
 		}
@@ -13161,8 +13180,8 @@ fn c_vmod_root_for_file(source_file string) string {
 	return util.nearest_vmod_root(source_file) or { os.real_path(dir) }
 }
 
-fn c_pkgconfig_flags(raw string) []string {
-	args := pref.pkgconfig_flags_args(trimmed_space(raw)) or { return []string{} }
+fn c_pkgconfig_flags(raw string, static_link bool) []string {
+	args := pref.pkgconfig_link_flags_args(trimmed_space(raw), static_link) or { return []string{} }
 	if args.len == 0 {
 		return []string{}
 	}
@@ -20979,7 +20998,8 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 @[inline]
 fn (g &FlatGen) allows_coroutine_spawns() bool {
 	return !g.uses_recover && 'is_coroutine' in g.compile_defines
-		&& 'builtin_arena' !in g.compile_defines && 'prealloc' !in g.compile_defines
+		&& !g.uses_scoped_arena && 'builtin_arena' !in g.compile_defines
+		&& 'prealloc' !in g.compile_defines
 }
 
 fn (mut g FlatGen) preamble() {
@@ -21568,13 +21588,13 @@ fn (mut g FlatGen) system_libc_preamble() {
 		g.bare_thread_runtime()
 		return
 	}
+	g.writeln('#ifndef _WIN32')
+	g.writeln('extern char** environ;')
+	g.writeln('#endif')
 	if g.unsupported_freestanding_threads() {
 		g.unsupported_freestanding_thread_runtime()
 		return
 	}
-	g.writeln('#ifndef _WIN32')
-	g.writeln('extern char** environ;')
-	g.writeln('#endif')
 	g.collect_preserved_c_fns(c_headerless_libc_declared_fns)
 	if g.target.os in ['freebsd', 'openbsd'] || g.output_cross_c {
 		g.collect_preserved_c_fns(['sysctl'])
@@ -22162,6 +22182,10 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	// This callback alias belongs to V, including when the target supplies libc headers.
 	g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
 	if g.target_libc_headers {
+		if 'v_bare_system_environment' in g.compile_defines {
+			// POSIX exposes environ to applications, but the target headers may omit its declaration.
+			g.writeln('extern char** environ;')
+		}
 		// Everything below declares a hosted libc: FILE, the POSIX structs, and the
 		// prototypes that go with them. A kernel defines those itself, in its own
 		// headers, and a second declaration of `struct stat` or `strlen` conflicts

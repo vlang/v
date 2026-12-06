@@ -3934,6 +3934,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		line_directives:                    g.line_directives
 		vlines:                             g.vlines
 		uses_recover:                       g.uses_recover
+		uses_scoped_arena:                  g.uses_scoped_arena
 		check_overflow:                     g.check_overflow
 		check_casts:                        g.check_casts
 		check_scope_vlib_prefixes:          g.check_scope_vlib_prefixes

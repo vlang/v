@@ -127,6 +127,7 @@ fn shape_reference_binary() string {
 		'loops':           shape_source_loops
 		'while_style':     shape_source_while_style
 		'signed_div_mod':  shape_source_signed_div_mod
+		'narrow_shift':    shape_source_narrow_shift
 	}
 	mut imports := ['import os']
 	mut branches := []string{cap: sources.len}
@@ -1241,8 +1242,10 @@ fn main() {
 '
 
 fn test_shape_narrow_shift_declared_width() {
-	shape_case('narrow_shift', shape_source_narrow_shift, '0\n-1\n0\n0\n-1\n0\n0\n', '',
-		false, [
+	shape_enter_workspace()
+	mut cases := []ShapeRuntimeCase{}
+	shape_case(mut cases, 'narrow_shift', shape_source_narrow_shift, '0\n-1\n0\n0\n-1\n0\n0\n',
+		false, false, [
 			ShapeRun{
 				name:     'shr_i8'
 				js_args:  ['-8', '8n']
@@ -1279,12 +1282,15 @@ fn test_shape_narrow_shift_declared_width() {
 				expected: '1'
 			},
 		])
-	shape_case('narrow_shift_prod', shape_source_narrow_shift, '0\n-1\n0\n0\n-1\n0\n0\n',
-		'', true, [
+	shape_check_runtime_batch('narrow_shift', cases)
+	cases.clear()
+	shape_case(mut cases, 'narrow_shift', shape_source_narrow_shift, '0\n-1\n0\n0\n-1\n0\n0\n',
+		false, true, [
 			ShapeRun{
 				name:     'shr_i8'
 				js_args:  ['-8', '8n']
 				expected: '0'
 			},
 		])
+	shape_check_runtime_batch('narrow_shift_prod', cases)
 }
