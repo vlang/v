@@ -38,12 +38,17 @@ fn test_dbg_shows_variable_and_receiver_type_names() {
 	].join_lines())!
 	// Visit the reserved argument, then continue past the global callback's breakpoint.
 	os.write_file(input, 'p array\nc\nc\np a\nc\np label\nc\n')!
-	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		['-gc', 'none']
+	probe_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		$if linux {
+			// The Ubuntu compiler shard uses glibc for this native build.
+			['-gc', 'none', '-d', 'glibc']
+		} $else {
+			['-gc', 'none']
+		}
 	} else {
 		[]string{}
 	}
-	compiled := os.exec([@VEXE, ...gc_flags, '-enable-globals', '-o', exe, source])
+	compiled := os.exec([@VEXE, ...probe_flags, '-enable-globals', '-o', exe, source])
 	assert compiled.exit_code == 0, compiled.output
 	mut run := os.new_process(exe)
 	defer { run.close() }
