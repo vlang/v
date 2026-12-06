@@ -558,19 +558,25 @@ fn commit_bundle_state(source string, message string, tcc_script string, libgc s
 	}
 }
 
-fn push_unknown_branch(remote string) {
-	source := os.join_path(tcc_history_templates, 'unknown-source')
-	if !os.is_dir(source) {
-		staging := '${source}.tmp'
+fn copy_tcc_remote_with_unknown_branch(remote string) {
+	template := os.join_path(tcc_history_templates, 'unknown.git')
+	if !os.is_dir(template) {
+		staging := '${template}.tmp'
 		os.rmdir_all(staging) or {}
-		init_source_repo(staging)
-		write_executable(os.join_path(staging, 'tcc.exe'),
+		defer { os.rmdir_all(staging) or {} }
+		source := os.join_path(staging, 'source')
+		bare := os.join_path(staging, 'remote.git')
+		init_source_repo(source)
+		write_executable(os.join_path(source, 'tcc.exe'),
 			'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
-		git_checked(staging, 'add', 'tcc.exe')
-		commit_fixture(staging, 'unknown')
-		os.rename_dir(staging, source) or { panic(err) }
+		git_checked(source, 'add', 'tcc.exe')
+		commit_fixture(source, 'unknown')
+		run_checked(['git', 'init', '--quiet', '--bare', '--template=', bare])
+		git_checked(source, 'push', '--quiet', bare, 'HEAD:refs/heads/thirdparty-unknown-unknown')
+		os.rename_dir(bare, template) or { panic(err) }
 	}
-	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-unknown-unknown')
+	// Native branch pushes go to an independent copy of the fallback remote.
+	run_checked(['cp', '-a', '--', template, remote])
 }
 
 fn create_musl_branch(root string, remote string) {
@@ -602,7 +608,7 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 		panic(err)
 	}
 	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
-	run_checked(['git', 'init', '--quiet', '--bare', '--template=', remote])
+	copy_tcc_remote_with_unknown_branch(remote)
 	init_source_repo(source)
 	mut compatible_sha := ''
 	if with_compatible_ancestor {
@@ -624,7 +630,6 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	)
 	incompatible_sha := git_head(source)
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
-	push_unknown_branch(remote)
 	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
 		panic(err)
 	}
