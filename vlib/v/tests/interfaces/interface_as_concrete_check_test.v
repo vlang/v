@@ -305,9 +305,7 @@ fn main() {
 			// The panic probes check the message and exit status.
 			flags << ['-d', 'no_backtrace']
 			test_glibc := $if glibc ? { true } $else { false }
-			if msan_job {
-				flags << ['-d', 'glibc']
-			} else if test_glibc {
+			if msan_job || test_glibc {
 				// Keep the inferred define order to share the module cache.
 				flags << '-glibc'
 			}
