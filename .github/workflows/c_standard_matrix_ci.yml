@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         cc: [gcc, clang]
-        std: [c99, c11, c17, c23, gnu89, gnu99, gnu11, gnu17, gnu23]
+        std: [c89, c90, c99, c11, c17, c23, gnu89, gnu99, gnu11, gnu17, gnu23]
     steps:
       - uses: actions/checkout@v4
       - name: Build V with -std=${{ matrix.std }} using ${{ matrix.cc }}
@@ -30,30 +30,19 @@ jobs:
           printf 'module main\nfn main() { println("hi") }\n' > /tmp/v_std_hello.v
           ./v_${{ matrix.std }}_${{ matrix.cc }} -cc ${{ matrix.cc }} -std ${{ matrix.std }} run /tmp/v_std_hello.v
 
-  strict-c89-diagnostic:
-    # Strict C89/C90 still fails on statement expressions from vlib; verify
-    # the failure is actionable rather than a silent dialect switch.
+  strict-c89-build:
+    # Strict C89 is now expected to compile and link, not to report a
+    # diagnostic. -pedantic-errors compliance is tracked separately.
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Build V
         run: ./v -gc none -o v_std_check cmd/v
-      - name: Assert strict C89 reports the blocking construct
+      - name: Build and run a strict C89 hello-world
         run: |
           printf 'module main\nfn main() { println("hi") }\n' > /tmp/v_std_strict.v
-          set +e
-          output=$(./v_std_check -std c89 run /tmp/v_std_strict.v 2>&1)
-          status=$?
-          set -e
-          if [ "$status" -eq 0 ]; then
-            echo "strict C89 unexpectedly succeeded" >&2
-            exit 1
-          fi
-          echo "$output" | grep -q 'strict C89 build needs GNU extension' || {
-            echo "$output"
-            exit 1
-          }
+          ./v_std_check -std c89 run /tmp/v_std_strict.v | grep -q hi
 
   compiler-downgrade-tests:
     # MSVC and TinyCC are not available on Linux runners; their spelling and

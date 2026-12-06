@@ -155,9 +155,12 @@ Unknown values are rejected with a diagnostic listing the valid ones.
 `-std=c89 -c-extensions=gnu` is equivalent to `-std=gnu89`. This is useful when
 V's runtime needs GNU extensions but the generated C should keep a C89 shape.
 
-Strict ISO C89/C90 builds fail with an actionable diagnostic when a generated
-unit still needs a GNU construct; add `-c-extensions=gnu` to allow it. The full
-inventory of GNU dependencies and their fallback status is in
+Strict ISO C89/C90 builds compile and link with gcc and clang. V lowers the
+remaining GNU-only constructs and fails with an actionable diagnostic if one
+cannot be lowered; `-c-extensions=gnu` allows them explicitly. Note that
+`-pedantic-errors` is not yet clean (compound literals, designated
+initializers and `long long` remain). The full inventory of GNU dependencies
+and their fallback status is in
 [docs/gnu-extensions.md](https://github.com/vlang/v/blob/master/docs/gnu-extensions.md).
 
 Per-compiler support differs: gcc/clang accept every standard above. MSVC maps
