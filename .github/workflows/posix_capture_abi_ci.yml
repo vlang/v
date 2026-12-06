@@ -72,7 +72,7 @@ jobs:
           shell: /bin/bash
           install: |
             apt-get update -q -y
-            apt-get install -q -y make gcc git file coreutils binutils
+            apt-get install -q -y make gcc git file coreutils binutils libgc-dev
           run: |
             set -euo pipefail
             git config --global --add safe.directory "$(pwd -P)"
