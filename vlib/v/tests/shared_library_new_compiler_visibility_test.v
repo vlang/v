@@ -9,7 +9,7 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 	vexe := @VEXE
 	job := os.getenv('GITHUB_JOB')
 	mut shared_args := ['-nocache', '-enable-globals', '-shared']
-	if job == 'sanitize-memory-clang' {
+	if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 		// These builds only check exported symbols and native linkage.
 		shared_args << ['-d', 'no_segfault_handler']
 	}

@@ -497,7 +497,7 @@ fn main() {
 	}
 	mut flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			flags << ['-d', 'no_segfault_handler']
 		}
 	}

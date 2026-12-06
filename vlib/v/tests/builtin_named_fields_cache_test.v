@@ -58,14 +58,14 @@ fn main() {
 	output := os.join_path(root, 'program')
 	mut compiler_args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Reuse Ubuntu's libc selection and omit the signal handler from the JSON probe.
-			compiler_args << ['-d', 'glibc', '-d', 'no_segfault_handler']
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			compiler_args << ['-d', 'glibc']
 		}
-		$if glibc ? {
-			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-				compiler_args << ['-d', 'glibc']
-			}
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// These JSON cache builds do not exercise signal handling.
+			compiler_args << ['-d', 'no_segfault_handler']
 		}
 	}
 	for mode in ['uncached', 'cold', 'warm'] {
