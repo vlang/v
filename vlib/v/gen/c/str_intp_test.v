@@ -155,7 +155,13 @@ fn main() {
 		}
 	}
 	for mode in modes {
-		compiled := cmdexec.run(@VEXE, [...compiler_flags, ...mode, source])
+		mut flags := [...compiler_flags, ...mode]
+		$if linux {
+			if '-nocache' in mode && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				flags << ['-d', 'no_segfault_handler']
+			}
+		}
+		compiled := cmdexec.run(@VEXE, [...flags, source])
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		if '-parallel-cc' in mode {
 			// Opaque header ownership requires the single-unit fallback.
