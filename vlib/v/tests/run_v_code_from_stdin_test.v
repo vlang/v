@@ -21,8 +21,8 @@ fn pipe_to_v_run() ! {
 	mut args := []string{}
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// This host run can reuse the Ubuntu shard's libc and GC settings.
-			args << ['-d', 'glibc', '-gc', 'none']
+			// Keep the inferred define order to share the module cache.
+			args << ['-glibc', '-gc', 'none']
 		}
 	}
 	args << ['run', '-']
