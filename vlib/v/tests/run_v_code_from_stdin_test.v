@@ -18,9 +18,17 @@ fn pipe_to_v_run() ! {
 	assert os.is_file(tmp_v_file)
 	mut environment := os.environ()
 	environment['VCOLORS'] = 'never'
+	mut args := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// This host run can reuse the Ubuntu shard's libc and GC settings.
+			args << ['-d', 'glibc', '-gc', 'none']
+		}
+	}
+	args << ['run', '-']
 	mut process := os.new_process(vexe)
 	process.set_environment(environment)
-	process.set_args(['run', '-'])
+	process.set_args(args)
 	process.set_redirect_stdio_merged()
 	process.set_stdin_path(tmp_v_file)
 	process.run()
