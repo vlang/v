@@ -15729,7 +15729,11 @@ pub fn run(args []string) {
 			mut scoped_generated_c_flags := []string{}
 			generated_path := if cache_state.manager.enabled { cache_plan_file } else { cc_src }
 			mut g := cgen.FlatGen.new()
-			g.set_initial_c_flags(user_c_flags)
+			mut gen_initial_c_flags := user_c_flags.clone()
+			if prefs.c_std != '' {
+				gen_initial_c_flags << '-std=${prefs.c_std}'
+			}
+			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
 			g.set_c99_mode(prefs.c99)
 			g.set_ccompiler(if tcc_dylib { effective_c_compiler } else { prefs.ccompiler })
@@ -15847,7 +15851,11 @@ pub fn run(args []string) {
 		} else if !cgen_cache_hit {
 			generated_path := if cache_state.manager.enabled { cache_plan_file } else { cc_src }
 			mut g := cgen.FlatGen.new()
-			g.set_initial_c_flags(user_c_flags)
+			mut gen_initial_c_flags := user_c_flags.clone()
+			if prefs.c_std != '' {
+				gen_initial_c_flags << '-std=${prefs.c_std}'
+			}
+			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
 			g.set_c99_mode(prefs.c99)
 			g.set_ccompiler(if tcc_dylib { effective_c_compiler } else { prefs.ccompiler })
