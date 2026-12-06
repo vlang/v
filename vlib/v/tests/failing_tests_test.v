@@ -1,11 +1,6 @@
 import os
 import v.cmdexec
 
-const assert_failed_defer_cleanup_path = os.join_path(os.vtmp_dir(),
-	'v_assert_failed_defer_cleanup_test.txt')
-const assert_failed_deferred_file_close_path = os.join_path(os.vtmp_dir(),
-	'v_assert_failed_deferred_file_close_test.txt')
-
 fn failure_fixture_flags() []string {
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
@@ -30,20 +25,20 @@ fn deferred_file_flush_expected() string {
 }
 
 fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
-	hook_log := os.join_path(os.vtmp_dir(), 'failure_diagnostics_hooks_${os.getpid()}.log')
+	workspace := os.join_path(os.vtmp_dir(), 'failure_diagnostics_${os.getpid()}')
+	os.mkdir(workspace)!
 	defer {
-		os.rm(assert_failed_defer_cleanup_path) or {}
-		os.rm(assert_failed_deferred_file_close_path) or {}
-		os.rm(hook_log) or {}
+		os.rmdir_all(workspace) or {}
 	}
-	os.rm(assert_failed_defer_cleanup_path) or {}
-	os.rm(assert_failed_deferred_file_close_path) or {}
-	os.rm(hook_log) or {}
+	cleanup_path := os.join_path(workspace, 'v_assert_failed_defer_cleanup_test.txt')
+	deferred_file_close_path := os.join_path(workspace, 'v_assert_failed_deferred_file_close_test.txt')
+	hook_log := os.join_path(workspace, 'hooks.log')
 	fixture := os.real_path(os.join_path(@VMODROOT, 'vlib/v/tests/testdata/failure_diagnostics_test.v'))
 	// Run the full fixture so the diagnostics and hook order can be checked together.
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...failure_fixture_flags(), '-test-runner', 'normal',
 		fixture], '', {
 		'VCOLORS':                        'never'
+		'VTMP':                           workspace
 		'VTEST_ONLY_FN':                  ''
 		'V_FAILURE_DIAGNOSTICS_HOOK_LOG': hook_log
 	})
@@ -69,8 +64,8 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 		assert res.output.contains(expression), res.output
 	}
 	assert res.output.contains('assert false'), res.output
-	assert !os.exists(assert_failed_defer_cleanup_path)
-	content := os.read_file(assert_failed_deferred_file_close_path)!
+	assert !os.exists(cleanup_path)
+	content := os.read_file(deferred_file_close_path)!
 	assert content == deferred_file_flush_expected()
 
 	hooks := os.read_lines(hook_log)!
