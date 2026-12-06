@@ -23859,14 +23859,28 @@ fn (t &Transformer) comptime_struct_type_known(raw_id u32) bool {
 		if candidate_id == 0 { continue }
 		short_id := flat.source_type_syntax(candidate_id).unqualified()
 		if prepared {
-			if t.generic_checker_struct_names[candidate_id] || t.generic_checker_struct_short_names[short_id] {
+			if t.generic_checker_struct_names[candidate_id] {
+				return true
+			}
+			if t.generic_checker_struct_short_names[short_id] && !t.comptime_named_non_struct(candidate_id) {
 				return true
 			}
 			continue
 		}
-		if cache.struct_names[candidate_id] || cache.struct_short_names[short_id] { return true }
+		if cache.struct_names[candidate_id] { return true }
+		if cache.struct_short_names[short_id] && !t.comptime_named_non_struct(candidate_id) {
+			return true
+		}
 	}
 	return false
+}
+
+// comptime_named_non_struct reports whether a type is known by its own name as
+// something other than a struct. A struct of the same short name in another
+// module doesn't make it one: `main.Method`, an enum, isn't `other.Method`.
+fn (t &Transformer) comptime_named_non_struct(id u32) bool {
+	return t.comptime_enum_type_known(id) || t.generic_checker_sum_name_known(id)
+		|| (!isnil(t.tc) && t.generic_checker_interface_name_known(t.tc.interface_metadata_name(id)))
 }
 
 fn (t &Transformer) comptime_condition_actual_type(raw string) u32 {
