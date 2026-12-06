@@ -812,9 +812,11 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 		os.rmdir_all(fixture.root) or {}
 	}
 
-	fresh_result :=
-		os.exec(['env', 'C_INCLUDE_PATH=/poison-c-include', 'CPATH=/poison-cpath',
-			...(os.split_args(fixture.fresh_cmd) or { panic(err) })])
+	fresh_args := os.split_args(fixture.fresh_cmd) or { panic(err) }
+	fresh_result := cmdexec.run_in_merged_with_env(fresh_args[0], fresh_args[1..], '', {
+		'C_INCLUDE_PATH': '/poison-c-include'
+		'CPATH':          '/poison-cpath'
+	})
 	assert fresh_result.exit_code == 0, fresh_result.output
 	assert fresh_result.output.contains('is not host-compatible'), fresh_result.output
 	assert fresh_result.output.contains('TCC search directories:'), fresh_result.output
@@ -1361,18 +1363,21 @@ fn test_linux_tcc_rejects_unsafe_git_command_data() {
 		'git\\ wrapper',
 		'git\n-c protocol.file.allow=always',
 	]
-	selector_args := '${os.quoted_path(selector_path)} fresh ${os.quoted_path(os.join_path(root, 'thirdparty', 'tcc'))} unused amd64 ${os.quoted_path(root)}'
+	selector_args := [selector_path, 'fresh', os.join_path(root, 'thirdparty', 'tcc'), 'unused',
+		'amd64', root]
 	for git_spec in unsafe_git_specs {
-		result := os.exec(['env', 'GIT=' + '${git_spec}', 'bash',
-			...(os.split_args(selector_args) or { panic(err) })])
+		result := cmdexec.run_in_merged_with_env('bash', selector_args, '', {
+			'GIT': git_spec
+		})
 		assert result.exit_code == 2, '${git_spec}:\n${result.output}'
 		assert result.output.contains('the Git command contains unsupported characters'), result.output
 		assert !os.exists(sentinel)
 	}
 
 	missing_git := 'v-missing-git-${rand.ulid()}'
-	missing_result := os.exec(['env', 'GIT=' + '${missing_git}', 'bash',
-		...(os.split_args(selector_args) or { panic(err) })])
+	missing_result := cmdexec.run_in_merged_with_env('bash', selector_args, '', {
+		'GIT': missing_git
+	})
 	assert missing_result.exit_code == 2, missing_result.output
 	assert missing_result.output.contains('the Git executable was not found: ${missing_git}'), missing_result.output
 }
@@ -1733,8 +1738,10 @@ fi
 exec ${os.quoted_path(real_git)} ${protocol_option}"\$@"
 ')
 	command := if cached { fixture.latest_cmd } else { fixture.fresh_cmd }
-	result := os.exec(['env', 'GITHUB_ACTIONS=true', ...(os.split_args(command) or { panic(err) }),
-		'GIT=${legacy_git}'])
+	args := os.split_args(command) or { panic(err) }
+	result := cmdexec.run_in_merged_with_env(args[0], [...args[1..], 'GIT=${legacy_git}'], '', {
+		'GITHUB_ACTIONS': 'true'
+	})
 	assert result.exit_code == 0, result.output
 	assert_historical_fallback(fixture)
 	assert git_checked(fixture.tcc_dir, 'rev-parse', '--is-shallow-repository').trim_space() == 'false'
