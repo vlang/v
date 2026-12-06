@@ -162,6 +162,8 @@ pub:
 	enable_dragndrop             bool // enable file dropping (drag'n'drop), default is false
 	max_dropped_files            int = 1    // max number of dropped files to process (default: 1)
 	max_dropped_file_path_length int = 2048 // max length in bytes of a dropped UTF-8 file path (default: 2048)
+	// clipboard
+	enable_clipboard bool // enable clipboard access (copy/paste) in the native window descriptor, default is false
 
 	min_width  int // desired minimum width of the window
 	min_height int // desired minimum height of the window
@@ -720,6 +722,8 @@ pub fn new_context(cfg Config) &Context {
 			enable_dragndrop:             cfg.enable_dragndrop
 			max_dropped_files:            cfg.max_dropped_files
 			max_dropped_file_path_length: cfg.max_dropped_file_path_length
+			// clipboard
+			enable_clipboard:             cfg.enable_clipboard
 			swap_interval:                cfg.swap_interval
 		}
 	}
