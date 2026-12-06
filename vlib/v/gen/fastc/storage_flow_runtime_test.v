@@ -21,7 +21,7 @@ fn fastc_storage_flow_program() !string {
 		return program
 	}
 	os.mkdir_all(root)!
-	local_cases := $if macos || linux {
+	mut local_cases := $if macos || linux {
 		{
 			'aggregate_temporary':          fastc_storage_flow_aggregate_temporary
 			'lock_field_initializer':       fastc_storage_flow_lock_field_initializer
@@ -38,15 +38,15 @@ fn fastc_storage_flow_program() !string {
 	} $else {
 		map[string]string{}
 	}
+	local_cases['integer_field_offsets'] = fastc_integer_field_offsets_source
+	$if linux && glibc {
+		local_cases['glibc_gettid'] = fastc_glibc_gettid_source
+	}
 	mut cases := local_cases.clone()
 	$if macos || linux {
 		// Keep probes for global storage and the thread runtime in their own processes.
 		cases['fixed_array_argument'] = fastc_storage_flow_fixed_array_argument
 		cases['dormant_thread_handles'] = fastc_dormant_thread_handles_source
-	}
-	cases['integer_field_offsets'] = fastc_integer_field_offsets_source
-	$if linux && glibc {
-		cases['glibc_gettid'] = fastc_glibc_gettid_source
 	}
 	mut dispatch := 'module main
 fn C.getenv(&char) &char
@@ -790,7 +790,11 @@ fn check_integer_field_offsets() {
 '
 
 fn test_fastc_nested_offsetof_preserves_integer_field_names() {
-	run_fastc_storage_flow_case('integer_field_offsets')!
+	$if macos || linux {
+		fastc_storage_flow_case_output('integer_field_offsets')!
+	} $else {
+		run_fastc_storage_flow_case('integer_field_offsets')!
+	}
 }
 
 const fastc_voidptr_reset_source = $embed_file('testdata/voidptr_reset.vv').to_string().replace_once('fn main()', 'fn check_voidptr_reset()')
@@ -902,8 +906,8 @@ fn check_glibc_gettid() {
 
 fn test_fastc_glibc_gettid_uses_the_system_call() {
 	$if linux && glibc {
-		run := run_fastc_storage_flow_case('glibc_gettid')!
-		assert run.output.trim_space() == 'main thread id', run.output
+		output := fastc_storage_flow_case_output('glibc_gettid')!
+		assert output.trim_space() == 'main thread id', output
 		// glibc exports gettid only from 2.30 on, so the program must not import it.
 		binary := os.read_file(fastc_storage_flow_program()!)!
 		assert !binary.contains('\x00gettid\x00')
