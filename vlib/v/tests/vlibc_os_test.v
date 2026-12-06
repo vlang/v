@@ -26,10 +26,15 @@ fn test_vlibc_os_file_operations() {
 	link := os.join_path(root, 'link')
 	os.symlink(path, link)!
 	mut compiler_args := [@VEXE, '-nocache', '-d', 'vlibc']
-	msan_job := $if linux { os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' } $else { false }
-	if msan_job {
-		// Match the Ubuntu shard's GC mode and libc for the hosted file probes.
-		compiler_args << ['-gc', 'none', '-glibc']
+	job := os.getenv('GITHUB_JOB')
+	msan_job := $if linux { job == 'sanitize-memory-clang' } $else { false }
+	asan_job := $if linux { job == 'sanitize-address-clang-without-gc' } $else { false }
+	if msan_job || asan_job {
+		compiler_args << ['-gc', 'none']
+		asan_glibc := $if glibc ? { asan_job } $else { false }
+		if msan_job || asan_glibc {
+			compiler_args << '-glibc'
+		}
 	}
 	// The Linux freestanding builds exercise this probe in vlibc_linux_test.v.
 	modes := $if linux { [false] } $else { [false, true] }
@@ -40,7 +45,7 @@ fn test_vlibc_os_file_operations() {
 			if freestanding { args << '-freestanding' }
 			if optimized {
 				args << '-prod'
-				if msan_job {
+				if msan_job || asan_job {
 					// The file checks only need ordinary C optimization.
 					args << ['-no-prod-options', '-cflags', '-O1']
 				}

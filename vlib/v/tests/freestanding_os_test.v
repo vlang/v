@@ -134,12 +134,27 @@ fn test_freestanding_os_program_runs_without_libc() {
 			compilers << 'tcc'
 		}
 	}
+	asan_job := $if linux { os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' } $else { false }
+	asan_flags := $if linux && glibc ? {
+		if asan_job { ['-glibc'] } else { []string{} }
+	} $else {
+		[]string{}
+	}
+	// The shard's leading -cc selects Clang for both the implicit and explicit builds.
+	vflags := os.split_args(os.getenv('VFLAGS')) or { []string{} }
+	inherited_clang := asan_job && vflags.len >= 2 && vflags[0] == '-cc' && vflags[1] == 'clang'
+		&& !vflags[2..].any(it == '-cc' || it.starts_with('-cc='))
 	mut default_cc := ''
 	mut default_exe := ''
 	for cc in compilers {
 		name := if cc == '' { 'default' } else { cc }
 		reused := c_compiler_choices.matches_default(default_cc, cc)
-		exe := if reused { default_exe } else { build_freestanding(root, source, name, cc)! }
+			|| (inherited_clang && default_cc == 'clang' && cc == 'clang')
+		exe := if reused {
+			default_exe
+		} else {
+			build_freestanding(root, source, name, cc, ...asan_flags)!
+		}
 		if !reused {
 			run := os.exec([exe, 'first', 'second'])
 			assert run.exit_code == 0, '${name}: ${run.output}'
@@ -178,9 +193,9 @@ fn test_freestanding_program_runs_without_libc() {
 	assert_freestanding_runtime(os.exec([exe, 'first', 'second']), 'default')
 }
 
-fn build_freestanding(root string, source string, name string, cc string) !string {
+fn build_freestanding(root string, source string, name string, cc string, flags ...string) !string {
 	exe := os.join_path(root, 'main_${name}')
-	mut args := [vexe, '-nocache', '-freestanding']
+	mut args := [vexe, '-nocache', '-freestanding', ...flags]
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			// Use the Ubuntu shard's host libc define for the compiler probes.
