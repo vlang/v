@@ -14,7 +14,13 @@ const no_gc_probe_groups = {
 		'oracle_translated_division', 'oracle_generic_interface_fields', 'oracle_smartcast_pointer']
 }
 
-const no_gc_probe_marker = '__value_lifetime_probe__:'
+// These cached FastC probes use only local state. The environment probe runs separately.
+const cached_fastc_probes = ['or_conditional_return_struct', 'parallel_option_fields',
+	'promoted_pointer_method', 'float_interpolation', 'fn_value_argument', 'generator_constructs',
+	'signed_interpolation', 'mut_interface_argument', 'string_literal_names',
+	'composite_integer_callbacks', 'integer_argument_contexts']
+
+const value_lifetime_probe_marker = '__value_lifetime_probe__:'
 
 enum BackendValueLifetimeBuild {
 	default_gc
@@ -154,15 +160,23 @@ fn main() {
 			if batch == 'no_gc_c_oracle_batch' && !has_c_oracles {
 				continue
 			}
-			dispatch += '\t\t"${batch}" {\n'
-			for name in probes {
-				dispatch += '\t\t\tprintln("${no_gc_probe_marker}${name}")\n\t\t\tcheck_${name}()\n'
-			}
-			dispatch += '\t\t\tprintln("${no_gc_probe_marker}end")\n\t\t}\n'
+			dispatch += backend_value_lifetime_marked_batch(batch, probes)
+		}
+	} else if mode == .cached && backend == 'fastc' {
+		$if macos || linux {
+			dispatch += backend_value_lifetime_marked_batch('cached_fastc_batch', cached_fastc_probes)
 		}
 	}
 	dispatch += '\t\telse { panic("unknown value lifetime case") }\n\t}\n}\n'
 	os.write_file(main_file, dispatch)!
+}
+
+fn backend_value_lifetime_marked_batch(batch string, probes []string) string {
+	mut branch := '\t\t"${batch}" {\n'
+	for name in probes {
+		branch += '\t\t\tprintln("${value_lifetime_probe_marker}${name}")\n\t\t\tcheck_${name}()\n'
+	}
+	return branch + '\t\t\tprintln("${value_lifetime_probe_marker}end")\n\t\t}\n'
 }
 
 fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild) !string {
@@ -198,8 +212,22 @@ fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild
 }
 
 fn run_backend_value_lifetime_case(backend string, name string, mode BackendValueLifetimeBuild) !os.Result {
+	$if macos || linux {
+		if mode == .cached && backend == 'fastc' && os.getenv('VTEST_ONLY_FN') == '' {
+			index := cached_fastc_probes.index(name)
+			if index >= 0 {
+				output := backend_value_lifetime_batch_output(backend, 'cached_fastc_batch', mode)!
+				return os.Result{
+					output: backend_value_lifetime_probe_output(output, cached_fastc_probes, index)!
+				}
+			}
+		}
+	}
+	return run_backend_value_lifetime_probe(backend, name, mode)
+}
+
+fn run_backend_value_lifetime_probe(backend string, name string, mode BackendValueLifetimeBuild) !os.Result {
 	program := backend_value_lifetime_program(backend, mode)!
-	// Keep each probe's process state and output independent.
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'BACKEND_VALUE_LIFETIME_CASE': name
 	})
@@ -221,7 +249,7 @@ fn backend_value_lifetime_batch_output(backend string, batch string, mode Backen
 	if os.is_file(result_file) {
 		return os.read_file(result_file)
 	}
-	result := run_backend_value_lifetime_case(backend, batch, mode)!
+	result := run_backend_value_lifetime_probe(backend, batch, mode)!
 	os.write_file(result_file, result.output)!
 	return result.output
 }
@@ -1008,24 +1036,24 @@ fn no_gc_value_case_output(backend string, name string) !string {
 			index := probes.index(name)
 			if index >= 0 {
 				output := backend_value_lifetime_batch_output(backend, batch, .no_gc)!
-				return no_gc_probe_output(output, probes, index)
+				return backend_value_lifetime_probe_output(output, probes, index)
 			}
 		}
 	}
 	return run_backend_value_lifetime_case(backend, name, .no_gc)!.output
 }
 
-fn no_gc_probe_output(output string, probes []string, index int) !string {
-	assert output.starts_with('${no_gc_probe_marker}${probes[0]}\n'), output
-	assert output.ends_with('${no_gc_probe_marker}end\n'), output
+fn backend_value_lifetime_probe_output(output string, probes []string, index int) !string {
+	assert output.starts_with('${value_lifetime_probe_marker}${probes[0]}\n'), output
+	assert output.ends_with('${value_lifetime_probe_marker}end\n'), output
 	name := probes[index]
-	begin_marker := '${no_gc_probe_marker}${name}\n'
+	begin_marker := '${value_lifetime_probe_marker}${name}\n'
 	begin := output.index(begin_marker) or {
 		return error('missing output for ${name}: ${output}')
 	}
 	next := probes[index + 1] or { 'end' }
 	start := begin + begin_marker.len
-	end := output.index_after('${no_gc_probe_marker}${next}\n', start) or {
+	end := output.index_after('${value_lifetime_probe_marker}${next}\n', start) or {
 		return error('missing end of output for ${name}: ${output}')
 	}
 	return output[start..end]
