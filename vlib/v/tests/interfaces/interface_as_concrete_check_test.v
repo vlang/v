@@ -297,7 +297,17 @@ fn main() {
 	}
 }
 ')!
-	code, output := run_child(@VEXE, ['-o', program, source])
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The panic probes check the message and exit status.
+			flags << ['-d', 'no_backtrace']
+			$if glibc ? {
+				flags << ['-d', 'glibc']
+			}
+		}
+	}
+	code, output := run_child(@VEXE, [...flags, '-o', program, source])
 	assert code == 0, output
 	ok_code, ok_output := run_child(program, ['ok'])
 	assert ok_code == 0, ok_output
