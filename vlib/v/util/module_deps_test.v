@@ -258,21 +258,27 @@ fn test_wait_for_concurrent_install_gives_up() {
 	os.mkdir_all(mod_dir)!
 	assert !wait_for_concurrent_install(mod_dir, time.minute, time.minute)!
 	// An install that does not finish in time counts as failed.
-	os.mkdir_all(os.join_path(mod_dir, '.git'))!
-	started := time.now()
+	git_dir := os.join_path(mod_dir, '.git')
+	os.mkdir_all(git_dir)!
+	timeout := 100 * time.millisecond
+	wait := time.new_stopwatch()
 	mut failed := false
-	wait_for_concurrent_install(mod_dir, time.second, time.minute) or {
-		assert err.msg().contains('did not finish in 1s')
+	wait_for_concurrent_install(mod_dir, timeout, time.minute) or {
+		assert err.msg().contains('another process started installing it into ${mod_dir}, but did not finish')
 		failed = true
 	}
 	assert failed
-	assert time.since(started) >= time.second
-	// So does one that stops changing anything, for the (here shortened) stale time.
+	assert wait.elapsed() >= timeout
+	// Old timestamps represent an interrupted install.
+	an_hour_ago := time.now().unix() - 3600
+	for path in [git_dir, mod_dir] {
+		os.utime(path, an_hour_ago, an_hour_ago)!
+	}
 	failed = false
 	wait_for_concurrent_install(mod_dir, time.minute, time.second) or {
 		assert err.msg().contains('looks like an interrupted install')
 		failed = true
 	}
 	assert failed
-	assert time.since(started) < time.minute
+	assert wait.elapsed() < time.minute
 }
