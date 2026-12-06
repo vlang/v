@@ -103,8 +103,8 @@ fn test_failed_assert_releases_the_locks_of_its_function() {
 	mut flags := ['-no-retry-compilation']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Reuse the Ubuntu shard's libc selection.
-			flags << '-glibc'
+			// Match the Ubuntu shard's GC mode and libc.
+			flags << ['-gc', 'none', '-glibc']
 		}
 	}
 	build := cmdexec.run_with_timeout(@VEXE, [...flags, '-o', program, source], 300_000)
