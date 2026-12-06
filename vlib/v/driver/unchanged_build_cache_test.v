@@ -170,7 +170,7 @@ fn test_default_build_rechecks_compile_time_environment() {
 	c_compiler := $if windows { 'gcc' } $else { 'clang' }
 	mut args := ['-cc', c_compiler]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << ['-d', 'glibc']
