@@ -34,8 +34,14 @@ pub fn check() {
 ')!
 	// The clang of the Windows runners targets the MSVC ABI, which V rejects, so Windows
 	// builds the program with its default C compiler.
-	cc_args := $if windows { []string{} } $else { ['-cc', 'clang'] }
-	result := os.exec([@VEXE, ...cc_args, '-gc', 'none', '-no-retry-compilation', 'run',
+	mut compiler_flags := $if windows { []string{} } $else { ['-cc', 'clang'] }
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// This host run uses the Ubuntu shard's glibc.
+			compiler_flags << ['-d', 'glibc']
+		}
+	}
+	result := os.exec([@VEXE, ...compiler_flags, '-gc', 'none', '-no-retry-compilation', 'run',
 		os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 }
