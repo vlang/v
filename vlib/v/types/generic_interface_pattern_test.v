@@ -204,9 +204,15 @@ fn main() {
 	}
 	binary := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
 	mut compiler := [@VEXE, '-no-retry-compilation']
-	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			compiler << '-glibc'
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			compiler << ['-gc', 'none']
+		}
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+				compiler << '-glibc'
+			}
 		}
 	}
 	for flags in compilers {
