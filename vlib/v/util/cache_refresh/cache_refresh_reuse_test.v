@@ -189,9 +189,9 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	assert ran.exit_code == 0 && ran.output == '', ran.output
 }
 
-fn cache_refresh_uses_asan_glibc() bool {
+fn cache_refresh_uses_sanitizer_glibc() bool {
 	return $if linux && glibc ? {
-		os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc'
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
 	} $else {
 		false
 	}
@@ -239,7 +239,7 @@ fn test_synthetic_refresh_only_compiles_module_objects_on_cold_and_warm_caches()
 		'echo "unexpected program link" >&2\nexit 98\n')!
 	os.chmod(compiler, 0o755)!
 	mut flags := ['-cc', compiler]
-	if cache_refresh_uses_asan_glibc() {
+	if cache_refresh_uses_sanitizer_glibc() {
 		flags << ['-gc', 'none', '-glibc']
 	}
 	for is_test in [false, true] {
@@ -420,7 +420,7 @@ fn test_opaque_headers_preserve_ordered_include_paths_without_refresh() ! {
 			'fn C.vup_order_value() int\npub fn value() int { return C.vup_order_value() }\n')!
 	}
 	mut args := [@VEXE, '-cc', 'clang', '-gc', 'none']
-	if cache_refresh_uses_asan_glibc() {
+	if cache_refresh_uses_sanitizer_glibc() {
 		args << '-glibc'
 	}
 	mut entries := []string{}
