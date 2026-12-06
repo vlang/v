@@ -38,9 +38,13 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 	fixture := os.real_path(os.join_path(@VMODROOT, 'vlib/v/tests/testdata/failure_diagnostics_test.v'))
 	mut flags := failure_fixture_flags()
 	$if linux {
-		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// Use the shard's no-GC mode when testing diagnostics and deferred cleanup.
 			flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
 		}
 	}
 	// Run the full fixture so the diagnostics and hook order can be checked together.
