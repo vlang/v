@@ -1,0 +1,224 @@
+name: macOS optimized compiler owner-map provenance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos_probe_overflow_optimized.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  optimized-provenance:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: historical
+            revision: cd3df54950546c39c6457897a87bc942375184e9
+            worker_blob: 237d47b50deb1d357a8e2f188f0ae7c477f1c25a
+          - role: current
+            revision: fc5c45e99d65d3efc20624238100b6aa95e50adf
+            worker_blob: ddd90529c4abb2bd942062fca30a1582e56d48da
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      VFLAGS: -cc clang
+      VJOBS: '3'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Build unchanged optimized compiler
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+      - name: Confirm pinned source and original lane setup
+        shell: bash
+        env:
+          REVISION: ${{ matrix.revision }}
+          WORKER_BLOB: ${{ matrix.worker_blob }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git hash-object vlib/builtin/map_d_v3_backend.v)" = 603cd868c84a15bb068bc3f38c48113f5ccc4f09
+          test "$(git hash-object vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v)" = "$WORKER_BLOB"
+          ./v version
+          ./v run ci/macos_ci.vsh test_symlink
+          ./v run ci/macos_ci.vsh v_doctor
+          cp ./v ./v.original
+      - name: Label the four owner maps at the scoped const worker and log only high probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('vlib/builtin/map_d_v3_backend.v')
+          s = p.read_text()
+          anchor = "\tprobe_count := (meta >> hashbits) - 1\n\tm.ensure_extra_metas(probe_count)"
+          replacement = """\tprobe_count := (meta >> hashbits) - 1
+          \tif probe_count >= 128 {
+          \t\teprintln('PROBE_V3_STATE data_ptr=${uint(m)} count=${m.count} dense_len=${m.key_values.len} dense_cap=${m.key_values.cap} deletes=${m.key_values.deletes} even_index=${m.even_index} extra=${m.extra_metas} shift=${m.shift} cached=${m.cached_hashbits} hash_kind=${m.hash_kind} eq_kind=${m.eq_kind} key_bytes=${m.key_bytes} value_bytes=${m.value_bytes} start_index=${_index} start_meta=${_metas} start_kvi=${kvi} end_index=${index} end_meta=${meta} end_kvi=${kv_index} probes=${probe_count}')
+          \t}
+          \tm.ensure_extra_metas(probe_count)"""
+          assert s.count(anchor) == 1
+          p.write_text(s.replace(anchor, replacement, 1))
+          p = Path('vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v')
+          s = p.read_text()
+          anchor = "\tmut worker := g.new_parallel_worker(max_flat_cgen_jobs + 2)\n"
+          # A V3 map handle contains a VMapData pointer, not the metadata itself.
+          # Copy the handle's pointer bytes rather than aliasing it as a void**.
+          helper = """// ci_probe_owner_data reads the pointer-sized V3 map handle by copying its bytes.
+          fn ci_probe_owner_data(handle voidptr) u64 {
+          \tmut data := voidptr(0)
+          \tunsafe { vmemcpy(&data, handle, int(sizeof(voidptr))) }
+          \treturn u64(data)
+          }
+
+          """
+          scope_comment = "// precompute_consts_scoped lowers"
+          assert s.count(scope_comment) == 1
+          s = s.replace(scope_comment, helper + scope_comment, 1)
+          marker = "\teprintln('CONST_OWNER_DATA shadowed=${ci_probe_owner_data(&worker.shadowed_global_locals)} c_type=${ci_probe_owner_data(&worker.local_c_type_by_owner.ids)} mutable=${ci_probe_owner_data(&worker.local_mutable_by_owner)} pointer=${ci_probe_owner_data(&worker.local_pointer_storage_by_owner)}')\n"
+          assert s.count(anchor) == 1
+          p.write_text(s.replace(anchor, anchor + marker, 1))
+          PY
+          ./v fmt -w vlib/builtin/map_d_v3_backend.v vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+          git diff --check
+          mkdir -p "$RUNNER_TEMP/probe-opt"
+          git diff -- vlib/builtin/map_d_v3_backend.v vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v | tee "$RUNNER_TEMP/probe-opt/instrumentation.diff"
+      - name: Prove active V3 diagnostic wiring with a deliberately colliding map
+        shell: bash
+        run: |
+          set -euo pipefail
+          testfile=vlib/builtin/ci_probe_v3_wiring_test.v
+          test ! -e "$testfile"
+          trap 'rm -f "$testfile"' EXIT
+          cat > "$testfile" <<'VTEST'
+          module builtin
+
+          fn ci_probe_collision_hash(_ voidptr) u64 {
+          \treturn 0
+          }
+
+          fn ci_probe_owner_data(handle voidptr) u64 {
+          \tmut data := voidptr(0)
+          \tunsafe { vmemcpy(&data, handle, int(sizeof(voidptr))) }
+          \treturn u64(data)
+          }
+
+          fn test_ci_probe_v3_wiring() {
+          \tmut values := new_map(int(sizeof(u64)), int(sizeof(int)), ci_probe_collision_hash,
+          \t\tmap_eq_int_8, map_clone_int_8, map_free_nop)
+          \tassert sizeof(map) == sizeof(voidptr)
+          \tdata := ci_probe_owner_data(&values)
+          \tassert data == uint(values.data)
+          \teprintln('CONST_OWNER_DATA probe=${data}')
+          \tfor i in 0 .. 140 {
+          \t\tkey := u64(i)
+          \t\tvalues.set(&key, &i)
+          \t}
+          \tassert values.data.count == 140
+          \tfor i in 0 .. 140 {
+          \t\tkey := u64(i)
+          \t\tassert unsafe { *&int(values.get_check(&key)) } == i
+          \t}
+          \tassert ci_probe_owner_data(&values) == data
+          }
+          VTEST
+          # Replace the visible indentation escapes with literal tabs.
+          python3 - "$testfile" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          p.write_text(p.read_text().replace(r'\t', '\t'))
+          PY
+          ./v fmt -verify "$testfile"
+          out="$RUNNER_TEMP/probe-opt"
+          ./v -cc clang -prod -stats "$testfile" > "$out/wiring.log" 2>&1 || { cat "$out/wiring.log"; exit 1; }
+          cat "$out/wiring.log"
+          python3 - "$out/wiring.log" <<'PY'
+          import re, sys
+          text = open(sys.argv[1]).read()
+          labels = re.findall(r'CONST_OWNER_DATA probe=(\d+)', text)
+          samples = re.findall(r'PROBE_V3_STATE data_ptr=(\d+).*?probes=(\d+)', text)
+          assert len(labels) == 1 and int(labels[0]) != 0, labels
+          assert [(p, int(n)) for p, n in samples] == [(labels[0], n) for n in range(128, 140)], samples
+          PY
+      - name: Use the original optimized compiler C-project build path
+        shell: bash
+        env:
+          WORKER_BLOB: ${{ matrix.worker_blob }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/probe-opt"
+          project="$RUNNER_TEMP/probe-opt-project"
+          (
+            unset VFLAGS VEXE VPROD MAKEFLAGS MFLAGS
+            sh cmd/tools/build_vprod.sh ./v ./vprobe clang "$project"
+          ) > "$out/export.log" 2>&1 || { cat "$out/export.log"; exit 1; }
+          cat "$out/export.log"
+          make --no-print-directory -C "$project" > "$out/native-build.log" 2>&1 || { cat "$out/native-build.log"; exit 1; }
+          cat "$out/native-build.log"
+          cp "$project/v" ./vprobe
+          test -x ./vprobe
+          grep -nF 'CONST_OWNER_DATA shadowed=' "$project/v.c" > "$out/generated-markers.txt"
+          grep -nF 'PROBE_V3_STATE data_ptr=' "$project/v.c" >> "$out/generated-markers.txt"
+          cat "$out/generated-markers.txt"
+          ./vprobe version
+          git restore -- vlib/builtin/map_d_v3_backend.v vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+          test "$(git hash-object vlib/builtin/map_d_v3_backend.v)" = 603cd868c84a15bb068bc3f38c48113f5ccc4f09
+          test "$(git hash-object vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v)" = "$WORKER_BLOB"
+          shasum -a 256 v.original vprobe | tee "$out/binaries.sha256"
+      - name: Alternate unchanged and optimized instrumented strict builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/probe-opt"
+          failed=0
+          unset V3_NO_LEAN_CGEN_WORKER_INIT
+          for iteration in 1 2; do
+            for role in original instrumented; do
+              if [ "$role" = original ]; then
+                cp ./v.original ./v
+              else
+                cp ./vprobe ./v
+              fi
+              rm -f vstrict1
+              log="$out/$iteration-$role.log"
+              rc=0
+              ./v -cg -cstrict -o vstrict1 cmd/v > "$log" 2>&1 || rc=$?
+              printf 'iteration=%s role=%s status=%s\n' "$iteration" "$role" "$rc" | tee -a "$out/status.txt"
+              cat "$log"
+              if [ "$rc" -ne 0 ]; then
+                failed=1
+              else
+                test -x vstrict1
+                ./vstrict1 version
+              fi
+              if [ "$role" = instrumented ]; then
+                if ! grep -q 'CONST_OWNER_DATA ' "$log"; then
+                  echo 'No scoped const owner map identity was observed'
+                  failed=1
+                fi
+                python3 - "$log" <<'PY'
+          import re, sys
+          labels = {}
+          for line in open(sys.argv[1], errors='replace'):
+              if 'CONST_OWNER_DATA ' in line:
+                  for label, address in re.findall(r'(shadowed|c_type|mutable|pointer)=(\d+)', line):
+                      labels[address] = label
+              if 'PROBE_V3_STATE ' in line:
+                  match = re.search(r'data_ptr=(\d+)', line)
+                  if match:
+                      print('PROBE_OWNER', labels.get(match.group(1), 'other-map'), line.rstrip())
+          PY
+              fi
+            done
+          done
+          exit "$failed"
+      - name: Preserve optimized replay evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-probe-opt-${{ matrix.role }}
+          path: ${{ runner.temp }}/probe-opt/
