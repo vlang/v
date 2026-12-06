@@ -1,6 +1,7 @@
 module parser
 
 import os
+import v.flat
 import v.pref
 
 // array_expression_shape parses `statement` inside a function, and returns the array
@@ -16,14 +17,21 @@ fn array_expression_shape(path string, statement string, is_fmt bool) string {
 	assert p.diagnostics.len == 0, '${statement}: ${p.diagnostics}'
 	mut shape := []string{}
 	for node in a.nodes {
-		match node.kind {
-			.array_literal { shape << 'literal' }
-			.array_init { shape << 'init ${node.typ_text()}' }
-			.infix { shape << node.op.str() }
-			else {}
+		label := array_expression_node_shape(&node)
+		if label != '' {
+			shape << label
 		}
 	}
 	return shape.join(', ')
+}
+
+fn array_expression_node_shape(node &flat.Node) string {
+	return match node.kind {
+		.array_literal { 'literal' }
+		.array_init { 'init ${node.typ_text()}' }
+		.infix { node.op.str() }
+		else { '' }
+	}
 }
 
 // `a == [] && b == []` was parsed as `a == []&&b == []`: an array of `&&b`. The compiler
@@ -72,21 +80,26 @@ fn test_ampersands_after_array_literals_are_binary_operators() {
 	}
 }
 
-fn test_dynamic_array_initializers_keep_their_types() {
+fn test_array_initializers_keep_their_expression_shapes() {
 	expressions := {
-		'[]&Foo{}':                '[]&Foo'
-		'[]&&Foo{}':               '[]&&Foo'
-		'[]&&&Foo{}':              '[]&&&Foo'
-		'[] &Foo{}':               '[]&Foo'
-		'[]&/* separator */Foo{}': '[]&Foo'
-		'[]&Foo{len: n}':          '[]&Foo'
-		'[][]&Foo{}':              '[][]&Foo'
-		'[]&[]int{}':              '[]&[]int'
-		'[]?&Foo{}':               '[]?&Foo'
-		'[]int{}':                 '[]int'
+		'[]&Foo{}':                'init []&Foo'
+		'[]&&Foo{}':               'init []&&Foo'
+		'[]&&&Foo{}':              'init []&&&Foo'
+		'[] &Foo{}':               'init []&Foo'
+		'[]&/* separator */Foo{}': 'init []&Foo'
+		'[]&Foo{len: n}':          'init []&Foo'
+		'[][]&Foo{}':              'init [][]&Foo'
+		'[]&[]int{}':              'init []&[]int'
+		'[]?&Foo{}':               'init []?&Foo'
+		'[]int{}':                 'init []int'
+		'[3]&Foo{}':               'init [3]&Foo'
+		'[3]&&Foo{}':              'init [3]&&Foo'
+		'[3] &Foo{}':              'init [3]&Foo'
+		'[]&Foo{} == [] && c':     'init []&Foo, literal, eq, logical_and'
+		'[3]&Foo{} == [3]&Foo{}':  'init [3]&Foo, init [3]&Foo, eq'
 	}
 	cases := expressions.keys()
-	mut source := 'struct Foo {}\nfn f(n int) {\n'
+	mut source := 'struct Foo {}\nfn f(c bool, n int) {\n'
 	mut offsets := [source.len]
 	for expression in cases {
 		source += '\t_ = ${expression}\n'
@@ -97,32 +110,24 @@ fn test_dynamic_array_initializers_keep_their_types() {
 		mut prefs := pref.new_preferences()
 		prefs.is_fmt = is_fmt
 		mut p := Parser.new(prefs)
-		a := p.parse_text('array_init_dynamic.v', source)
+		a := p.parse_text('array_initializer_shapes.v', source)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
-		nodes := a.nodes.filter(it.kind in [.array_init, .array_literal, .infix])
-		assert nodes.len == cases.len, 'is_fmt: ${is_fmt}'
-		for i, node in nodes {
-			expression := cases[i]
-			assert node.kind == .array_init, expression
-			assert node.pos.offset >= offsets[i] && node.pos.offset < offsets[i + 1], expression
-			assert node.typ_text() == expressions[expression], expression
+		mut shapes := [][]string{len: cases.len}
+		mut case_index := 0
+		for node in a.nodes {
+			label := array_expression_node_shape(&node)
+			if label == '' {
+				continue
+			}
+			assert node.pos.offset < offsets.last()
+			for node.pos.offset >= offsets[case_index + 1] {
+				case_index++
+			}
+			assert node.pos.offset >= offsets[case_index]
+			shapes[case_index] << label
 		}
-	}
-}
-
-fn test_reference_element_types_after_array_brackets_are_array_inits() {
-	path := os.join_path(os.vtmp_dir(), 'array_init_reference_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	expressions := {
-		'[3]&Foo{}':              'init [3]&Foo'
-		'[3]&&Foo{}':             'init [3]&&Foo'
-		'[3] &Foo{}':             'init [3]&Foo'
-		'[]&Foo{} == [] && c':    'init []&Foo, literal, eq, logical_and'
-		'[3]&Foo{} == [3]&Foo{}': 'init [3]&Foo, init [3]&Foo, eq'
-	}
-	for is_fmt in [false, true] {
-		for expression, expected in expressions {
-			assert array_expression_shape(path, '_ = ${expression}', is_fmt) == expected, expression
+		for i, expression in cases {
+			assert shapes[i].join(', ') == expressions[expression], expression
 		}
 	}
 }
