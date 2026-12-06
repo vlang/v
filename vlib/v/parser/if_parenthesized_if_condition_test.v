@@ -36,7 +36,9 @@ fn test_if_condition_rejects_leading_parenthesized_if() {
 }
 
 fn test_if_condition_error_points_at_nested_if() {
-	diagnostics := parse_if_condition_source('position', 'fn f(a bool) {\n\tif ((if a { true } else { false })) {}\n}\n')
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('if_parenthesized_if_condition_position.v', 'fn f(a bool) {\n\tif ((if a { true } else { false })) {}\n}\n')
+	diagnostics := p.diagnostics
 	assert diagnostics.len == 1, diagnostics.str()
 	assert diagnostics[0].line == 2
 	assert diagnostics[0].column == 7
@@ -50,6 +52,8 @@ fn test_if_condition_accepts_other_parenthesized_conditions() {
 }
 
 fn test_translated_if_condition_keeps_leading_parenthesized_if() {
-	diagnostics := parse_if_condition_source('translated', '@[translated]\nmodule main\nfn f(a bool, b bool, c bool) { if (if a { b } else { c }) {} }\n')
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('if_parenthesized_if_condition_translated.v', '@[translated]\nmodule main\nfn f(a bool, b bool, c bool) { if (if a { b } else { c }) {} }\n')
+	diagnostics := p.diagnostics
 	assert diagnostics.len == 0, diagnostics.str()
 }
