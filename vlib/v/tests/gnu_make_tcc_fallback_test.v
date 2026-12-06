@@ -603,8 +603,7 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	branch_sources := os.join_path(root, 'branch-sources')
 	os.mkdir_all(branch_sources) or { panic(err) }
 	create_unknown_branch(branch_sources, remote)
-	create_musl_branch(branch_sources, remote)
-	// Fixture copies only need the published branches in the bare remote.
+	// Keep the seed checkout out of fixture copies.
 	os.rmdir_all(branch_sources) or { panic(err) }
 	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
 		panic(err)
@@ -1578,6 +1577,7 @@ fn test_linuxmusl_native_bundle_stays_on_its_own_clean_branch() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
+	create_musl_branch(fixture.root, fixture.remote)
 
 	result := os.exec([...(os.split_args(fixture.fresh_cmd) or { panic(err) }), 'TCCOS=linuxmusl',
 		'TCCARCH=amd64'])
