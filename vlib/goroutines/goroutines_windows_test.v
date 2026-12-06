@@ -128,6 +128,35 @@ fn test_windows_fiber_lifecycle() {
 	assert ctx.uctx == unsafe { nil }
 }
 
+fn test_windows_fiber_records_owner_thread() {
+	mut ctx := Context{}
+	assert ctx.owner_thread == 0
+	context_init(mut ctx, unsafe { nil }, 65536, worker_set_flag, unsafe { nil })
+	assert ctx.owner_thread != 0
+	context_destroy(mut ctx)
+	assert ctx.uctx == unsafe { nil }
+}
+
+fn test_windows_fiber_create_destroy_repeatedly() {
+	for _ in 0 .. 50 {
+		mut ctx := Context{}
+		context_init(mut ctx, unsafe { nil }, 65536, worker_set_flag, unsafe { nil })
+		assert ctx.uctx != unsafe { nil }
+		context_destroy(mut ctx)
+		assert ctx.uctx == unsafe { nil }
+	}
+}
+
+fn test_windows_thread_fiber_survives_context_destroy() {
+	owned := convert_thread_to_fiber()
+	assert owned.is_thread_fiber
+	mut copy := owned
+	context_destroy(mut copy)
+	assert copy.uctx == owned.uctx
+	assert current_fiber() == owned.uctx
+	convert_fiber_to_thread(owned)
+}
+
 // poll_done waits up to tries * 10 milliseconds for a worker to publish completion.
 // Sleeps are coarse: Windows quantizes short sleeps to ~15ms, so 1ms polling
 // would stretch a 5s timeout past a minute. Bounded polling keeps a scheduler
