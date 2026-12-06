@@ -88,7 +88,7 @@ fn test_dependency_reordering_preserves_explicit_native_source_languages() {
 fn link_fixture_compiler_args(compiler string) []string {
 	mut args := ['-nocache', '-gc', 'none', '-cc', compiler]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-d', 'glibc']
 		}
 	}

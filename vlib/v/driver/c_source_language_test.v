@@ -18,7 +18,7 @@ fn source_language_test_compiles_cpp(compiler string, root string) bool {
 fn run_source_language_fixture(compiler string, source string) os.Result {
 	mut args := ['-gc', 'none', '-nocache', '-no-retry-compilation', '-cc', compiler]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-d', 'glibc']
 		}
 	}
