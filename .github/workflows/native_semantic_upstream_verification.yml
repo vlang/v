@@ -1,0 +1,73 @@
+name: Native semantic upstream verification
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native_semantic_upstream_verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            backend: amd64
+            cc: gcc
+          - runner: macos-15
+            arch: arm64
+            backend: arm64
+            cc: clang
+          - runner: macos-26
+            arch: arm64
+            backend: arm64
+            cc: clang
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 64eb9d330f4a46a39c1cf3fbbfeb385d1cdde6e7
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        if: runner.os == 'Linux'
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Verify upstream SSA fix and unchanged native regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          git rev-parse HEAD
+          ./v self
+          ./v version
+          test "$(git hash-object vlib/v/ssa/builder.v)" = 271e80483ab8c56ccbda888b3fb5df78c4c54c1d
+          test "$(git hash-object vlib/v/ssa/native_generic_sum_test.v)" = 0b6a681950ac00c62611ec2987d7344228f1263b
+          if [ "${{ matrix.backend }}" = amd64 ]; then
+            test "$(git hash-object vlib/v/gen/amd64/native_sum_guard_test.v)" = 6863906e9880cca6d6e999adaa06c1ff2f1ca043
+            test "$(git hash-object vlib/v/gen/amd64/native_type_identity_test.v)" = cf7bfc669b493b906c46bd2464bfab3a44e1d021
+          else
+            test "$(git hash-object vlib/v/gen/arm64/native_type_identity_test.v)" = 9fe9af2dee562e3b1b9743aeeb6ef7fa364303dd
+          fi
+          failed=0
+          for fixture in vlib/v/ssa/native_generic_sum_test.v vlib/v/gen/${{ matrix.backend }}/native_type_identity_test.v; do
+            ./v -cc ${{ matrix.cc }} -silent "$fixture" || failed=1
+          done
+          if [ "${{ matrix.backend }}" = amd64 ]; then
+            ./v -cc gcc -silent vlib/v/gen/amd64/native_sum_guard_test.v || failed=1
+          fi
+          exit "$failed"
+      - name: Verify original incremental native header cache regression
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object vlib/v/driver/native_header_context_test.v)" = 514fe25d1b2e3fda5ffdd7b05bab029ba7234581
+          test "$(git hash-object vlib/v/driver/driver.v)" = d32b08725ca20708d938de2558b0edfe4697ddd5
+          ./v -cc ${{ matrix.cc }} -no-memory-limit -silent vlib/v/driver/native_header_context_test.v
