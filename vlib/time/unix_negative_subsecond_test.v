@@ -217,6 +217,7 @@ fn timestamp_spread(per_second i64) []i64 {
 }
 
 fn test_round_trip_and_floor_over_a_spread_of_timestamps() {
+	epoch := time.unix(0)
 	for r in resolutions {
 		per_second := r.per_second()
 		to_nanoseconds := 1_000_000_000 / per_second
@@ -228,7 +229,7 @@ fn test_round_trip_and_floor_over_a_spread_of_timestamps() {
 			assert sub_second >= 0 && sub_second < per_second, '${r} ${value}'
 			assert i64(t.nanosecond) == sub_second * to_nanoseconds, '${r} ${value}'
 			// Time.add reaches the same instant from the epoch, with the same fields
-			added := time.unix(0).add(value * to_nanoseconds * time.nanosecond)
+			added := epoch.add(value * to_nanoseconds * time.nanosecond)
 			assert t == added, '${r} ${value}'
 			assert t.format_ss_nano() == added.format_ss_nano(), '${r} ${value}'
 		}
