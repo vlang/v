@@ -1451,6 +1451,25 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			}
 			mut left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
 			mut right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+			// Only int-rank narrow arithmetic (u32/i32) wraps at the operand type.
+			// Smaller types (u8/i8/byte/u16/i16) promote to `int` at runtime, so
+			// an explicit widening such as `i64(u8(250) + u8(10))` or a wider
+			// outer operand like `(u8(250) + u8(10)) + u16(300)` must observe
+			// the unwrapped value (see issue #29393).
+			if node.op in [.plus, .minus, .mul] {
+				left_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})).source_type_id()
+				right_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 1), map[string]Type{})).source_type_id()
+				if left_typ == right_typ
+					&& left_typ in [flat.source_type_u32, flat.source_type_i32] {
+					if node.op == .plus {
+						return comptime_enum_integer_cast(left + right, left_typ)
+					}
+					if node.op == .minus {
+						return comptime_enum_integer_cast(left - right, left_typ)
+					}
+					return comptime_enum_integer_cast(left * right, left_typ)
+				}
+			}
 			if node.op in [.div, .mod] {
 				typ := unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id()
 				left = comptime_enum_integer_cast(left, typ)
