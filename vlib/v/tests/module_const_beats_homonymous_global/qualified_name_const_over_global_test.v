@@ -66,8 +66,8 @@ fn test_qualified_name_resolves_to_const() {
 	mut flags := ['-enable-globals']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Keep the inferred define order to share the module cache.
-			flags << '-glibc'
+			// Match the Ubuntu shard's GC mode and libc.
+			flags << ['-gc', 'none', '-glibc']
 		}
 	}
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, 'run', workspace], '', {
