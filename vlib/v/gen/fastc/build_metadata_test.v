@@ -1,6 +1,7 @@
 module fastc
 
 import os
+import strings
 import v.cmdexec
 import v.pref
 
@@ -101,7 +102,8 @@ fn test_fastc_c_piece_output_flushes_partial_buffers_and_preserves_binary_bytes(
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	output := os.join_path(root, 'pieces.c')
-	pieces := ['', 'x'.repeat(1024 * 1024 + 3), '\x00\xff', 'tail']
+	large_piece := strings.repeat(`x`, 1024 * 1024 + 3)
+	pieces := ['', large_piece, '\x00\xff', 'tail']
 	write_c_pieces(output, pieces) or { panic(err) }
 	assert os.read_file(output) or { panic(err) } == pieces.join('')
 }
