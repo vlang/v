@@ -5,17 +5,18 @@ fn test_byte_search_respects_unaligned_string_boundaries() {
 	for start in [0, 1, 3, 7, 15, 31] {
 		for size in [0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257] {
 			view := unsafe { tos(&bytes[start], size) }
-			for byte in 0 .. 256 {
-				mut first := -1
-				mut last := -1
-				for i in 0 .. size {
-					if bytes[start + i] == u8(byte) {
-						if first < 0 {
-							first = i
-						}
-						last = i
-					}
+			mut first_indexes := [256]int{init: -1}
+			mut last_indexes := [256]int{init: -1}
+			for i in 0 .. size {
+				byte := bytes[start + i]
+				if first_indexes[byte] < 0 {
+					first_indexes[byte] = i
 				}
+				last_indexes[byte] = i
+			}
+			for byte in 0 .. 256 {
+				first := first_indexes[byte]
+				last := last_indexes[byte]
 				needle_bytes := [u8(byte)]
 				needle := unsafe { tos(&needle_bytes[0], 1) }
 				assert view.index_u8(u8(byte)) == first
