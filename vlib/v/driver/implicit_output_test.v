@@ -34,7 +34,7 @@ fn implicit_output_compile(args []string) os.Result {
 	cc := $if windows { 'gcc' } $else { 'cc' }
 	mut command := ['-no-retry-compilation', '-nocache', '-cc', cc]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			command << ['-gc', 'none']
 			$if glibc ? {
 				command << ['-d', 'glibc']
