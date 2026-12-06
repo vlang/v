@@ -1,0 +1,96 @@
+name: Generic interface array return replay
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/v/transform/**'
+      - 'vlib/v/tests/generic_array_alias_main_type/**'
+      - '.github/workflows/generic_interface_array_return_replay.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Verify source and build candidate
+        run: |
+          set -euo pipefail
+          test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
+          ./v -cc tcc self
+          ./v fmt -verify vlib/v/transform/transform.v vlib/v/tests/generic_array_alias_main_type/project/getter_checks.v
+      - name: Reproduce historical overflow and verify corrected reduced case
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/v/transform/transform.v
+          fixture=$(mktemp -d "$RUNNER_TEMP/interface-array.XXXXXX")
+          mkdir -p "$fixture/getters"
+          cat > "$fixture/getters/getters.v" <<'V'
+          module getters
+          pub struct DispatchItem {
+              label string
+          }
+          pub interface Getter[T] {
+              get() T
+          }
+          pub fn read_array[T](getter Getter[[]T]) []T {
+              return getter.get()
+          }
+          V
+          cat > "$fixture/main.v" <<'V'
+          module main
+          import getters
+          struct DispatchItem { id int }
+          struct ArrayGetter { value []DispatchItem }
+          fn (getter ArrayGetter) get() []DispatchItem { return getter.value }
+          fn main() {
+              values := getters.read_array[DispatchItem](ArrayGetter{value: [DispatchItem{id: 7}, DispatchItem{id: 9}]})
+              assert values[0].id == 7 && values[1].id == 9
+          }
+          V
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin b0652fa98ebe0256007dbe53d06b85832781a033
+          git show b0652fa98ebe0256007dbe53d06b85832781a033:"$source" > "$source"
+          test "$(git hash-object "$source")" = fd49ace7d17974c84134e0dff6e3e5cc1eba70ec
+          ./v -cc tcc -o v_baseline cmd/v
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v_baseline -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-baseline" "$fixture"
+          set +e
+          "$RUNNER_TEMP/interface-baseline" > "$RUNNER_TEMP/interface-baseline.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/interface-baseline.log"
+          test "$rc" -ne 0
+          grep -q 'heap-buffer-overflow' "$RUNNER_TEMP/interface-baseline.log"
+          grep -q 'getters__read_array_T_DispatchItem' "$RUNNER_TEMP/interface-baseline.log"
+          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-candidate" "$fixture"
+          "$RUNNER_TEMP/interface-candidate"
+      - name: Expanded original regression with GCC
+        run: ./v -cc gcc -stats vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
+      - name: Original integration with unsuppressed ASan and LSan
+        run: ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent -b c vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
+  compiler:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Compiler errors
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: C backend tests
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Compiler test suite
+        run: ./v -silent test vlib/v/
