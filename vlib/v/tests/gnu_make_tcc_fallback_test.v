@@ -564,6 +564,12 @@ fn commit_bundle_state(source string, message string, tcc_script string, libgc s
 	}
 }
 
+fn fetch_tcc_fixture_branch(remote string, source string, branch string) {
+	git_checked(remote, 'fetch', '--quiet', '--no-tags', '--no-auto-gc', source,
+		'HEAD:refs/heads/${branch}')
+	os.rm(os.join_path(remote, 'FETCH_HEAD')) or { panic(err) }
+}
+
 fn copy_tcc_remote_with_unknown_branch(remote string) {
 	template := os.join_path(tcc_history_templates, 'unknown.git')
 	if !os.is_dir(template) {
@@ -578,7 +584,7 @@ fn copy_tcc_remote_with_unknown_branch(remote string) {
 		git_checked(source, 'add', 'tcc.exe')
 		commit_fixture(source, 'unknown')
 		run_checked(['git', 'init', '--quiet', '--bare', '--template=', bare])
-		git_checked(source, 'push', '--quiet', bare, 'HEAD:refs/heads/thirdparty-unknown-unknown')
+		fetch_tcc_fixture_branch(bare, source, 'thirdparty-unknown-unknown')
 		os.rename_dir(bare, template) or { panic(err) }
 	}
 	// Native branch pushes go to an independent copy of the fallback remote.
@@ -591,7 +597,7 @@ fn create_musl_branch(root string, remote string) {
 	commit_bundle_state(source, 'musl-bundle', compatible_tcc_script('musl-tcc'), 'musl-libgc\n',
 		initial: true
 	)
-	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-linuxmusl-amd64')
+	fetch_tcc_fixture_branch(remote, source, 'thirdparty-linuxmusl-amd64')
 }
 
 fn new_tcc_history_fixture(with_compatible_ancestor bool, options TccHistoryFixtureOptions) TccHistoryFixture {
@@ -652,10 +658,7 @@ fn write_tcc_history_template(root string, branch string, history string) {
 	source := os.join_path(history, 'linux-source')
 	os.mkdir(root) or { panic(err) }
 	copy_tcc_remote_with_unknown_branch(remote)
-	// Import just the requested ref into the template.
-	git_checked(remote, 'fetch', '--quiet', '--no-tags', '--no-auto-gc', source,
-		'HEAD:refs/heads/${branch}')
-	os.rm(os.join_path(remote, 'FETCH_HEAD')) or { panic(err) }
+	fetch_tcc_fixture_branch(remote, source, branch)
 	os.cp(os.join_path(history, 'revisions'), os.join_path(root, 'revisions')) or { panic(err) }
 }
 
@@ -956,10 +959,9 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 		initial: true
 	)
 	head_sha := git_head(source)
-	push := ['git', '-C', source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-macos-arm64']
-	run_checked(push)
-	run_checked(['git', 'clone', '--quiet', '--branch', 'thirdparty-macos-arm64', 'file://${remote}',
-		tcc_dir])
+	branch := 'thirdparty-macos-arm64'
+	fetch_tcc_fixture_branch(remote, source, branch)
+	run_checked(['git', 'clone', '--quiet', '--branch', branch, 'file://${remote}', tcc_dir])
 	git_wrapper, git_trace := new_git_trace_wrapper(root)
 	// The BSDs and Solaris install GNU make as `gmake`, as `v up` expects there.
 	gnu_make := $if freebsd || openbsd || netbsd || dragonfly || solaris {
@@ -998,7 +1000,7 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	commit_bundle_state(source, 'macos-v2', compatible_tcc_script('macos-tcc-v2'),
 		'macos-libgc-v2\n')
 	next_head_sha := git_head(source)
-	run_checked(push)
+	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
 	os.rm(git_trace)!
 	moved_result := os.exec(latest_cmd)
 	assert moved_result.exit_code == 0, moved_result.output
