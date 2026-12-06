@@ -97,9 +97,11 @@ fn test_runtime_panics_and_backtraces() ! {
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if job == 'sanitize-memory-clang' || asan_glibc {
-			// Reuse the Ubuntu sanitizer shard's libc selection.
+		if job == 'sanitize-memory-clang' {
 			libc_flags << ['-d', 'glibc']
+		} else if asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			libc_flags << '-glibc'
 		}
 	}
 	for debug in [false, true] {
