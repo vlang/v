@@ -68,17 +68,7 @@ fn buffered(s string) &io.BufferedReader {
 	)
 }
 
-// naive_index is the byte by byte scan that header_value_crlf_nul_index must agree with.
-fn naive_index(value string) int {
-	for i, c in value.bytes() {
-		if c == `\r` || c == `\n` || c == 0 {
-			return i
-		}
-	}
-	return -1
-}
-
-fn test_crlf_nul_index_agrees_with_a_byte_by_byte_scan() {
+fn test_crlf_nul_index_reports_expected_position() {
 	mut bytes := forbidden_bytes.clone()
 	bytes << allowed_bytes
 	// every length around the 8 byte words of the scan, every position, and
@@ -91,7 +81,8 @@ fn test_crlf_nul_index_agrees_with_a_byte_by_byte_scan() {
 				for b in bytes {
 					value[pos] = b
 					s := value.bytestr()
-					assert header_value_crlf_nul_index(s) == naive_index(s), '${s.bytes()}'
+					expected := if b in forbidden_bytes { pos } else { -1 }
+					assert header_value_crlf_nul_index(s) == expected, '${s.bytes()}'
 					value[pos] = filler
 				}
 			}
