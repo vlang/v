@@ -98,7 +98,10 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	environment := {
 		'SYSCALLS_TEST_VALUE': 'ok'
 	}
-	compiler_args := syscall_test_compiler()
+	mut compiler_args := syscall_test_compiler()
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		compiler_args << ['-gc', 'none']
+	}
 	mut default_cc := ''
 	for cc in compilers {
 		if c_compiler_choices.matches_default(default_cc, cc) {
