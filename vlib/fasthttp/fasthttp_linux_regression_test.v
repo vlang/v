@@ -437,15 +437,16 @@ fn test_blocked_file_response_stays_a_pipeline_boundary() ! {
 	assert cs.file_fd != -1
 	assert cs.read_buf.len > 0
 
-	mut response := ''
+	mut response_chunks := []string{}
 	for _ in 0 .. 64 {
-		response += recv_available(client_fd)
+		response_chunks << recv_available(client_fd)
 		if handled.n == 2 && !has_pending_response(cs) {
 			break
 		}
 		handle_writable(mut w, server_fd)
 	}
-	response += recv_available(client_fd)
+	response_chunks << recv_available(client_fd)
+	response := response_chunks.join('')
 	assert handled.n == 2
 	assert response.count('HTTP/1.1 200 OK') == 2, response[..if response.len < 512 {
 		response.len
