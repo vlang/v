@@ -11,9 +11,10 @@ fn compile_debugger_probe(name string, source string) ! {
 	os.write_file(source_path, source)!
 	job := os.getenv('GITHUB_JOB')
 	msan_job := job == 'sanitize-memory-clang'
-	mut probe_flags := if msan_job { ['-gc', 'none'] } else { []string{} }
+	asan_job := job == 'sanitize-address-clang-without-gc'
+	mut probe_flags := if msan_job || asan_job { ['-gc', 'none'] } else { []string{} }
 	$if linux {
-		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		asan_glibc := $if glibc ? { asan_job } $else { false }
 		if msan_job || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			probe_flags << '-glibc'

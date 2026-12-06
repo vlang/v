@@ -12,8 +12,9 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 	}
 	// The debug build checks the default GC. Native optimizer and version-script
 	// probes can reuse the Ubuntu shard's GC and libc settings.
-	msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
-	visibility_vflags := if msan_job {
+	no_gc_job := os.getenv('GITHUB_JOB') in ['sanitize-memory-clang',
+		'sanitize-address-clang-without-gc']
+	visibility_vflags := if no_gc_job {
 		'-gc none -d glibc'
 	} else {
 		''
@@ -125,7 +126,7 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 	}
 	project_dir := os.join_path(workdir, 'generated')
 	project_env := {
-		'VFLAGS': if msan_job { '-gc none' } else { '' }
+		'VFLAGS': if no_gc_job { '-gc none' } else { '' }
 	}
 	generated := cmdexec.run_in_merged_with_env(vexe, ['-nocache', '-enable-globals', '-shared',
 		'-generate-c-project', project_dir, lib_src], '', project_env)

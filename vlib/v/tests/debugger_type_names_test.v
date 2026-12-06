@@ -40,9 +40,10 @@ fn test_dbg_shows_variable_and_receiver_type_names() {
 	os.write_file(input, 'p array\nc\nc\np a\nc\np label\nc\n')!
 	job := os.getenv('GITHUB_JOB')
 	msan_job := job == 'sanitize-memory-clang'
-	mut probe_flags := if msan_job { ['-gc', 'none'] } else { []string{} }
+	asan_job := job == 'sanitize-address-clang-without-gc'
+	mut probe_flags := if msan_job || asan_job { ['-gc', 'none'] } else { []string{} }
 	$if linux {
-		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		asan_glibc := $if glibc ? { asan_job } $else { false }
 		if msan_job || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			probe_flags << '-glibc'
