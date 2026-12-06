@@ -369,7 +369,7 @@ fn test_parallel_codegen_preserves_c_function_names_shadowed_by_locals() ! {
 	// toolchain and GC mode explicit for these nested native builds.
 	if os.getenv('V_CI_UBUNTU_MUSL') != '' {
 		args << ['-cc', 'musl-gcc', '-gc', 'none', '-d', 'use_bundled_libgc']
-	} else if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+	} else if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 		// C-only output does not select bundled TinyCC the way a native build does.
 		args << ['-cc', @CCOMPILER, '-gc', 'none']
 	}
