@@ -9839,7 +9839,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	}
 	// A module-local const shadows an unrelated bare global collected from
 	// another module (notably `time.seconds_per_minute` vs a main global).
-	if typ := tc.file_scope.lookup(name) {
+	if typ := tc.file_scope_type(name) {
 		tc.register_synth_type(id, typ)
 		return
 	}
@@ -20108,7 +20108,7 @@ fn (tc &TypeChecker) type_from_simple_expr_id(expr_id u32) ?Type {
 	// Scope and constant registries use source declaration names.
 	clean := flat.source_type_name(clean_id)
 	if typ := tc.cur_scope.lookup(clean) { return typ }
-	if typ := tc.file_scope.lookup(clean) { return typ }
+	if typ := tc.file_scope_type(clean) { return typ }
 	if key := tc.shadowed_builtin_const_key(clean) {
 		return tc.const_types[key] or { builtin_void_type }
 	}
@@ -21331,7 +21331,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					return typ
 				}
 			}
-			if typ := tc.file_scope.lookup(name) {
+			if typ := tc.file_scope_type(name) {
 				return typ
 			}
 			if typ := tc.const_types[name] {

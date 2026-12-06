@@ -18051,7 +18051,8 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.write(g.local_cname(ident_value))
 			} else if is_local && g.local_name_shadows_c_function(ident_value) {
 				g.write(g.local_cname(ident_value))
-			} else if !is_local && ident_value in g.global_modules {
+			} else if !is_local && ident_value in g.global_modules
+				&& !g.tc.own_fn_hides_global(g.tc.cur_module, ident_value) {
 				// A local of a module that does not own the global's name keeps its value.
 				mod := g.global_modules[ident_value]
 				if mod.len > 0 && mod != 'main' && mod != 'builtin' {

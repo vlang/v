@@ -1213,7 +1213,7 @@ fn (tc &TypeChecker) comptime_static_for_var_source_type(name string) ?u32 {
 		}
 	}
 	if tc.file_scope != unsafe { nil } {
-		if typ := tc.file_scope.lookup(name) {
+		if typ := tc.file_scope_type(name) {
 			return comptime_static_source_type_name(typ)
 		}
 		qname := tc.qualify_name(name)
@@ -19540,7 +19540,7 @@ fn (tc &TypeChecker) name_bound_as_value(name string) bool {
 	if typ := tc.cur_scope.lookup(name) {
 		return typ !is Void
 	}
-	if typ := tc.file_scope.lookup(name) {
+	if typ := tc.file_scope_type(name) {
 		return typ !is Void
 	}
 	return false
