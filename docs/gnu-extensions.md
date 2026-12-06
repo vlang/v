@@ -1,9 +1,11 @@
 # GNU extensions in V's generated C and runtime
 
 `-std=cNN` selects strict ISO C; `-std=gnuNN` or `-c-extensions=gnu` also
-enables GNU extensions. This document inventories the GNU-only constructs V
-currently emits or depends on, and states the fallback plan for each. It is the
-audit trail for removing the old silent "C89 codegen + GNU runtime" hybrid.
+enables GNU extensions. `-strict-c` is a shortcut for ISO mode plus
+`-error-c-std-downgrade`. `-cxx-std` selects the C++ standard used for C++
+helper objects. This document inventories the GNU-only constructs V currently
+emits or depends on, and states the fallback plan for each. It is the audit
+trail for removing the old silent "C89 codegen + GNU runtime" hybrid.
 
 ## Inventory
 
@@ -71,8 +73,10 @@ Per-file ISO fallbacks are being added incrementally:
 - Strict C89/C90 builds lower GNU statement expressions with the existing MSVC
   compatibility pass and convert line comments to block comments. A strict
   `-std=c89` hello-world now compiles and runs with gcc/clang.
-- `-pedantic-errors` is not yet clean: mixed declarations, `bool`, `__int128`
-  and duplicate typedefs still need ISO fallbacks.
+- `-pedantic-errors` is not yet clean: trailing enum commas were removed, but
+  long-long constants, designated initializers, mixed declarations, compound
+  literals, unnamed structs/unions, `bool`, `__int128` and duplicate typedefs
+  still need ISO fallbacks. Plain `-std=c89` builds already work.
 
 Until a construct has a fallback, a strict-ISO build that needs it fails loudly
 rather than silently switching dialect.
