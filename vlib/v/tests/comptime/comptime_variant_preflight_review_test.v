@@ -1,6 +1,18 @@
 import os
 import time
 
+fn compile_variant_review(input string, binary string, check_only bool) os.Result {
+	mut args := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for these compiler probes.
+			args << ['-d', 'glibc']
+		}
+	}
+	args << if check_only { ['-check', input] } else { ['-o', binary, input] }
+	return os.exec(args)
+}
+
 fn run_variant_review_case(name string, source string, check_only bool) {
 	check_variant_review_case(name, source, check_only, '')
 }
@@ -12,8 +24,7 @@ fn check_variant_review_case(name string, source string, check_only bool, expect
 	path := os.join_path(root, 'main.v')
 	binary := os.join_path(root, 'main')
 	os.write_file(path, source) or { panic(err) }
-	args := if check_only { [@VEXE, '-check', path] } else { [@VEXE, '-o', binary, path] }
-	compiled := os.exec(args)
+	compiled := compile_variant_review(path, binary, check_only)
 	if expected_error != '' {
 		assert compiled.exit_code != 0, compiled.output
 		assert compiled.output.contains(expected_error), compiled.output
@@ -60,8 +71,7 @@ fn run_variant_review_cases(name string, cases []VariantReviewCase) {
 			panic(err)
 		}
 		binary := os.join_path(root, 'main')
-		args := if check_only { [@VEXE, '-check', root] } else { [@VEXE, '-o', binary, root] }
-		compiled := os.exec(args)
+		compiled := compile_variant_review(root, binary, check_only)
 		assert compiled.exit_code == 0, compiled.output
 		if !check_only {
 			result := os.exec([binary])
