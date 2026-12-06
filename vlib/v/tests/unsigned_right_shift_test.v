@@ -53,3 +53,31 @@ fn test_unsigned_right_shift_oversized_count() {
 	x >>>= shift
 	assert x == u64(0)
 }
+
+@[noinline]
+fn shift_signed_local_and_element(value i32, count u64) (i32, i16) {
+	mut local := value
+	mut values := [i16(value)]!
+	local >>>= count
+	values[0] >>>= count
+	return local, values[0]
+}
+
+fn test_unsigned_right_shift_assignment_preserves_bits_and_count() {
+	local, element := shift_signed_local_and_element(-16, 3)
+	assert local == 536870910
+	assert element == 8190
+	oversized_local, oversized_element := shift_signed_local_and_element(-16, u64(1) << 32)
+	assert oversized_local == 0
+	assert oversized_element == 0
+}
+
+@[noinline]
+fn shift_signed_value(value i32, count u64) u32 {
+	return value >>> count
+}
+
+fn test_unsigned_right_shift_preserves_narrow_and_literal_width() {
+	assert shift_signed_value(-16, 3) == u32(536870910)
+	assert -16 >>> 3 == u32(536870910)
+}
