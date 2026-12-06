@@ -130,7 +130,15 @@ fn main() {
 	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
 	// Exercise implicit embed imports in both development builds.
 	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
-	production_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+	msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	mut compiler := [vexe]
+	$if linux {
+		if msan_job {
+			// The Ubuntu shard uses glibc for these host executables.
+			compiler << ['-d', 'glibc']
+		}
+	}
+	production_flags := if msan_job {
 		// The compiler shard checks optimized stack frames without rebuilding Boehm GC.
 		'-prod -gc none'
 	} else {
@@ -140,8 +148,8 @@ fn main() {
 		with_embed := flags in ['', '-no-parallel']
 		build_source := if with_embed { embed_source } else { source }
 		expected := if with_embed { 'traced output\nembedded output' } else { 'traced output' }
-		build := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls', '-o',
-			binary, build_source])
+		build := os.exec([...compiler, ...(os.split_args(flags) or { panic(err) }), '-trace-calls',
+			'-o', binary, build_source])
 		assert build.exit_code == 0, build.output
 		result := trace_capture_files([binary], stdout_file, stderr_file, map[string]string{})
 		assert result.exit_code == 0, result.output
@@ -174,7 +182,7 @@ fn main() {
 		}
 	}
 	assert os.read_file(profile_file)!.contains('visit')
-	plain := os.exec([vexe, 'run', source])
+	plain := os.exec([...compiler, 'run', source])
 	assert plain.exit_code == 0, plain.output
 	assert plain.output.trim_space() == 'traced output'
 }
