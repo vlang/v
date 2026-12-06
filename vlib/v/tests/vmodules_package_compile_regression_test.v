@@ -32,8 +32,11 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 		command_args << ['-gc', 'none']
 	}
 	$if linux {
+		checks_host := '-check' in args && '-os' !in args
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
 		if job == 'sanitize-memory-clang'
-			|| (builds_executable && job == 'sanitize-address-clang-without-gc') {
+			|| (builds_executable && job == 'sanitize-address-clang-without-gc')
+			|| (checks_host && asan_glibc) {
 			// Reuse the host libc choice for the compiler probes.
 			command_args << '-glibc'
 		}

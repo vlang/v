@@ -57,7 +57,8 @@ fn project_compiler_args(args []string) []string {
 	}
 	$if linux {
 		checks_host := '-os' !in args && ('-check' in args || '-check-syntax' in args)
-		if runs_project || (job == 'sanitize-memory-clang' && checks_host) {
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if runs_project || (checks_host && (job == 'sanitize-memory-clang' || asan_glibc)) {
 			// Reuse the shard's libc choice for host checks and cached runtime builds.
 			flags << '-glibc'
 		}
