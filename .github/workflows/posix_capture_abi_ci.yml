@@ -84,6 +84,8 @@ jobs:
             ./v -silent vlib/os/exec_helpers_test.v
             ./v -silent vlib/os/process_waitpid_abi_nix_test.c.v
             ./v -silent vlib/v/gen/fastc/capture_abi_nix_test.c.v
+            # Match the s390x gate's limit for tests with nested builds under QEMU.
+            export VTEST_TIMEOUT=1800
             ./v test vlib/builtin vlib/os vlib/encoding/binary
             ./v test vlib/v/tests/fns/closure_test.v
 
@@ -140,4 +142,7 @@ jobs:
       - name: Compiler errors
         run: ./v -silent vlib/v/compiler_errors_test.v
       - name: Full compiler suite
+        env:
+          # Several compiler tests build and run the compiler repeatedly.
+          VTEST_TIMEOUT: '900'
         run: ./v -silent test vlib/v/

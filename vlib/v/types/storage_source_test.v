@@ -86,8 +86,13 @@ fn main() { _ = make_text().view() }
 	assert !different_scope.storage_query_probe_facts_unchanged()
 	assert different_scope.storage_query_probe_checked_call_info(outer) == none
 	assert different_scope.storage_query_probe_checked_type(receiver) == none
+	mut changed_receiver := tc.fork_storage_observation_view()
+	changed_receiver.remember_expr_type(receiver, Type(String{}))
+	assert changed_receiver.storage_query_probe_checked_call_info(outer) == none
+	_ = changed_receiver.resolve_call_info(outer, *a.node(outer))
+	assert !changed_receiver.storage_query_probe.recheck_requested
 	mut cold := tc.fork_storage_observation_view()
-	cold.remember_expr_type(receiver, Type(String{}))
+	cold.sparse_expr_type_values[int(receiver)] = Type(Unknown{ reason: 'receiver type unavailable' })
 	assert cold.storage_query_probe_checked_call_info(outer) == none
 	_ = cold.resolve_call_info(outer, *a.node(outer))
 	assert cold.storage_query_probe.recheck_requested

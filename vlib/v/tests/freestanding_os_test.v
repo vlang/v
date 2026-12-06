@@ -100,7 +100,7 @@ fn main() {
 "
 
 // test_freestanding_os_program_runs_without_libc exercises the freestanding os
-// surface. On Linux the GCC, Clang and TinyCC cases also run the core runtime probe.
+// surface. On Linux the explicit GCC and Clang cases also run the core runtime probe.
 fn test_freestanding_os_program_runs_without_libc() {
 	// linux_bare makes syscalls only on these.
 	$if !amd64 && !arm64 {
@@ -128,10 +128,12 @@ fn test_freestanding_os_program_runs_without_libc() {
 			compilers << cc
 		}
 	}
-	// TinyCC has inline assembly only for x86.
-	$if amd64 {
+	$if (linux || macos) && amd64 {
 		if os.is_file(os.join_path(os.dir(vexe), 'thirdparty', 'tcc', 'tcc.exe')) {
-			compilers << 'tcc'
+			rejected := os.exec([vexe, '-nocache', '-freestanding', '-cc', 'tcc', '-o',
+				os.join_path(root, 'main_tcc'), source])
+			assert rejected.exit_code != 0, rejected.output
+			assert rejected.output.contains('-freestanding requires a C compiler with native TLS support'), rejected.output
 		}
 	}
 	mut default_cc := ''

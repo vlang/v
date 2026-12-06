@@ -923,27 +923,6 @@ fn assert_cached_lifecycle_output(output string, payload string) {
 		'user defaults function', payload, 'body', 'module cleanup'], output
 }
 
-// capture_cached_program_c sets up the system compiler wrapper for warm builds.
-fn capture_cached_program_c(root string) []SavedEnv {
-	cc := os.find_abs_path_of_executable('cc') or { panic(err) }
-	dir := os.join_path(root, 'ccbin')
-	os.mkdir_all(dir) or { panic(err) }
-	wrapper := os.join_path(dir, 'cc')
-	os.write_file(wrapper, '#!/bin/sh
-if [ -n "$V_CACHE_DECLARATION_TEST_C" ]; then
-	for arg in "$@"; do
-		case "$arg" in *.c|*.c.tmp.*) cp "$arg" "$V_CACHE_DECLARATION_TEST_C";; esac
-	done
-fi
-exec ${os.quoted_path(cc)} "$@"
-') or { panic(err) }
-	os.chmod(wrapper, 0o755) or { panic(err) }
-	saved := [save_env('PATH'), save_env('V_CACHE_DECLARATION_TEST_C')]
-	os.setenv('PATH', dir + os.path_delimiter + os.getenv('PATH'), true)
-	os.unsetenv('V_CACHE_DECLARATION_TEST_C')
-	return saved
-}
-
 fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
 	$if windows {
 		return
@@ -953,7 +932,6 @@ fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
 		root := new_project('module_cache_lifecycle_payload_${compiler}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('VMODULES')
-		if compiler == 'cc' { saved << capture_cached_program_c(root) }
 		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
 		defer {
 			for env in saved { env.restore() }
@@ -1033,10 +1011,6 @@ fn main() {
 		program := prefix + '	option_box, option_label := cachetuple.optional_pair() or { panic("none") }
 	result_box, result_label := cachetuple.result_pair() or { panic(err) }
 	println("\${option_box.child.value} \${option_label} \${result_box.child.value} \${result_label}")' + suffix
-		captured_c := os.join_path(root, 'program.c')
-		if compiler == 'cc' {
-			os.setenv('V_CACHE_DECLARATION_TEST_C', captured_c, true)
-		}
 		for i in 0 .. 2 {
 			os.write_file(main_file, program + '\nfn added_${i}() {}\n')!
 			mut warm_flags := flags.clone()
@@ -1046,8 +1020,10 @@ fn main() {
 			assert module_objects(root) == published
 			assert_cached_lifecycle_output(run_built(root, 'warm'), '41 option 42 result')
 			if compiler == 'cc' {
-				output := os.read_file(captured_c)!
-				os.rm(captured_c)!
+				// This source is the cached plan's main translation unit for the host compiler.
+				prepared_sources := os.walk_ext(os.join_path(root, 'cache'), '.c').filter(os.file_name(it).starts_with('program_') && it.ends_with('.main.c'))
+				assert prepared_sources.len == 1, prepared_sources.str()
+				output := os.read_file(prepared_sources[0])!
 				child_position := output.index('struct cachetuple__Child {') or { -1 }
 				box_position := output.index('struct cachetuple__Box {') or { -1 }
 				tuple_position := output.index('struct multi_return_cachetuple__Box_string {') or { -1 }
