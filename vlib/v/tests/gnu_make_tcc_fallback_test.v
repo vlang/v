@@ -624,6 +624,15 @@ fn assert_clean_checkout(tcc_dir string) {
 	assert status.trim_space() == '', status
 }
 
+fn assert_clean_tcc_branch_at(fixture TccHistoryFixture, sha string) {
+	status := os.exec(['git', '-C', fixture.tcc_dir, 'status', '--porcelain=v2', '--branch'])
+	assert status.exit_code == 0, status.output
+	lines := status.output.split_into_lines()
+	assert '# branch.head ${fixture.branch}' in lines, status.output
+	assert '# branch.oid ${sha}' in lines, status.output
+	assert lines.all(it.starts_with('# ')), status.output
+}
+
 fn assert_historical_fallback(fixture TccHistoryFixture) {
 	assert git_current_branch(fixture.tcc_dir) == ''
 	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == fixture.compatible_sha
@@ -722,12 +731,10 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	fixed_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert fixed_result.exit_code == 0, fixed_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_branch_at(fixture, compatible_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-v2\n'
 	assert os.exec([os.join_path(fixture.tcc_dir, 'tcc.exe'), '--version']).output.trim_space() == 'compatible-tcc-v2'
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 	assert os.ls(fixture.tmp_dir)! == []
 
 	check_tcc_branch_refresh(fixture, compatible_head_sha)!
@@ -781,10 +788,8 @@ fn check_tcc_branch_refresh(fixture TccHistoryFixture, head_sha string) ! {
 	moved_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert moved_result.exit_code == 0, moved_result.output
 	assert !moved_result.output.contains('already up to date'), moved_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == next_head_sha
+	assert_clean_tcc_branch_at(fixture, next_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-v3\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_tcc_compares_against_the_origin_it_fetches() {
@@ -809,10 +814,8 @@ fn test_linux_tcc_compares_against_the_origin_it_fetches() {
 	result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('already up to date'), result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == mirror_head_sha
+	assert_clean_tcc_branch_at(fixture, mirror_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-mirror\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
@@ -1424,10 +1427,8 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	refresh_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert refresh_result.exit_code == 0, refresh_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_branch_at(fixture, compatible_head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_tcc_retries_an_initially_missing_native_branch() {
@@ -1456,10 +1457,8 @@ fn test_linux_tcc_retries_an_initially_missing_native_branch() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	repaired_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert repaired_result.exit_code == 0, repaired_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_branch_at(fixture, compatible_head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_latest_tcc_refuses_local_commits_in_system_fallback() {
