@@ -6,8 +6,11 @@ import v.flat
 fn check_returned_array_alias_smartcast(input string) os.Result {
 	mut args := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			args << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			args << '-glibc'
 		}
 	}
 	return os.exec([...args, '-check', input])
