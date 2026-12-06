@@ -1222,6 +1222,29 @@ fn header_of_source(root string, name string, source string) string {
 	return module_header(a, &tc, name, '', map[string]string{})
 }
 
+fn test_module_header_keeps_the_full_body_of_a_generic_function_with_lifetimes() ! {
+	root := os.join_path(os.vtmp_dir(), 'cached_lifetimes_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	header := header_of_source(root, 'borrow', "module borrow
+
+pub fn borrow_value['a, T](value &'a T) &'a T {
+	_ = 'a string containing }'
+	return value
+}
+
+pub fn later[T](value T) T {
+	return value
+}
+")
+	assert header.contains('return value\n}\n\npub fn later[T]'), header
+	path := os.join_path(root, 'borrow.vh')
+	os.write_file(path, header)!
+	mut p := parser.Parser.new(pref.new_preferences())
+	_ = p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}
+
 fn test_cached_struct_c_string_default_remains_a_c_string() ! {
 	root := os.join_path(os.vtmp_dir(), 'cached_c_string_${os.getpid()}')
 	os.mkdir_all(root)!
