@@ -332,7 +332,7 @@ fn pk_part(s string) string {
 }
 
 // transport_is_idempotent reports whether a request with this method can be
-// replayed safely after a failure on a reused connection (RFC 7231 4.2.2).
+// replayed based on method semantics (RFC 9110 §9.2.2).
 fn transport_is_idempotent(method Method) bool {
 	return method in [.get, .head, .options, .trace, .put, .delete]
 }
@@ -778,7 +778,7 @@ fn (mut t Transport) round_trip(req &Request, method Method, scheme string, host
 			if !transport_is_idempotent(method) {
 				return error_with_code(err.msg(), transport_err_unsafe_retry)
 			}
-			if reused {
+			if reused && req.max_retries > 0 {
 				// Drain stale pooled connections, then fall through to a fresh dial.
 				continue
 			}

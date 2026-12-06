@@ -308,6 +308,10 @@ fn h2t_h1only_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 			}
 			sofar << buf[..n]
 		}
+		if sofar.bytestr().starts_with('GET /drop HTTP/1.1\r\n') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no') or {}
+			return
+		}
 		if s.hold_h1_responses {
 			s.h1_requests <- true
 			_ := <-s.h1_release
@@ -343,6 +347,30 @@ fn start_h2t_h1only_srv(mut s H2PoolSrv) !(int, &mbedtls.SSLListener, thread) {
 	})!
 	th := spawn h2t_h1only_srv_loop(mut s, mut listener)
 	return port, listener, th
+}
+
+fn test_h2_fallback_h1_does_not_replay_when_retries_are_disabled() ! {
+	mut server := &H2PoolSrv{}
+	port, mut listener, th := start_h2t_h1only_srv(mut server)!
+	defer { stop_h2_pool_srv(mut listener, th) }
+	mut transport := new_transport()
+	defer { transport.close_idle() }
+	req := prepare(
+		url:          'https://127.0.0.1:${port}/drop'
+		validate:     false
+		enable_http2: true
+		max_retries:  0
+	)!
+	assert transport.round_trip(req, .get, 'https', '127.0.0.1', port, '/warm', '', req.header)!.status_code == 200
+	key := transport_pool_key(req, 'https', '127.0.0.1', port)
+	raw := req.build_request_headers_opts(.get, '127.0.0.1', port, 443, '/drop', '', req.header,
+		false)!
+	transport.h2_use_h1_pool_or_dial(req, key, raw, .get, '127.0.0.1', port, '/drop', '',
+		req.header) or {
+		assert server.accept_count() == 1
+		return
+	}
+	assert false, 'expected the truncated HTTP/1.1 response to fail'
 }
 
 // Concurrent first requests to a fresh h1-only origin must not be
