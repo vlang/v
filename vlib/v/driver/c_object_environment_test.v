@@ -69,11 +69,15 @@ fn test_flag_object_rebuilds_when_header_search_environment_changes() ! {
 	}
 	mut args := ['-cc', compiler]
 	$if linux {
-		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << '-glibc'
 			}
+		}
+		if job == 'sanitize-address-clang-without-gc' {
+			args << ['-d', 'no_segfault_handler']
 		}
 	}
 	for name in ['CPATH', 'C_INCLUDE_PATH'] {
