@@ -65,6 +65,15 @@ fn main() {
 }
 "
 
+fn syscall_test_compiler() []string {
+	mut args := [vexe]
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// Both executable fixtures use the Ubuntu shard's glibc.
+		args << ['-d', 'glibc']
+	}
+	return args
+}
+
 // test_syscalls_program_runs_os_on_raw_syscalls builds the program with the
 // default C compiler and each distinct installed GCC or Clang, then runs it.
 // The default build also checks stdin buffering, file permissions, and the
@@ -89,6 +98,7 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	environment := {
 		'SYSCALLS_TEST_VALUE': 'ok'
 	}
+	compiler_args := syscall_test_compiler()
 	mut default_cc := ''
 	for cc in compilers {
 		if c_compiler_choices.matches_default(default_cc, cc) {
@@ -96,7 +106,7 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		}
 		name := if cc == '' { 'default' } else { cc }
 		exe := os.join_path(root, 'main_${name}')
-		mut args := [vexe, '-nocache', '-syscalls']
+		mut args := [...compiler_args, '-nocache', '-syscalls']
 		if cc != '' {
 			args << ['-cc', cc]
 		}
@@ -159,7 +169,8 @@ fn main() {
 ")!
 
 	exe := os.join_path(root, 'hosted')
-	build := os.exec([vexe, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o', exe, source])
+	build := os.exec([...syscall_test_compiler(), '-no-retry-compilation', '-nocache', '-gc', 'none',
+		'-o', exe, source])
 	assert build.exit_code == 0, build.output
 	file_permission_probes.check(root, [exe], 'hosted')!
 }
