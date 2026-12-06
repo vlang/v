@@ -482,6 +482,12 @@ fn main() {}
 ')!
 	executable := os.join_path(root, 'selected${exe_suffix}')
 	mut probe := ComptimeGuardRuntime{ binary_base: os.join_path(root, 'selected') }
+	mut rejection_args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			rejection_args << ['-d', 'glibc']
+		}
+	}
 	saved_no_file_index := os.getenv('V3_NO_FILE_IDX')
 	defer { os.setenv('V3_NO_FILE_IDX', saved_no_file_index, true) }
 	for mode in ['parallel', 'serial', 'full_scan'] {
@@ -494,8 +500,7 @@ fn main() {}
 		// A syntax error stops the build before the checker can reject a call.
 		for body in [invalid_function, invalid_syntax] {
 			os.write_file(broken_path, 'module broken\n' + body)!
-			result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', ...flags,
-				'-o', executable, rejected])
+			result := os.exec([...rejection_args, ...flags, '-o', executable, rejected])
 			assert result.exit_code != 0, '${mode}: ${result.output}'
 			assert result.output.contains('broken.v'), result.output
 		}
