@@ -1063,6 +1063,8 @@ pub fn (mut ts TestSession) test() {
 		// later signal exits immediately and no longer needs a cleanup watcher.
 		cancelled_by := cmdexec.finish_bounded_runs()
 		if cancelled_by != 0 {
+			// The workers can finish before the cancellation watcher claims exit.
+			ts.clean_up_interrupted_session()
 			exit(128 + cancelled_by)
 		}
 	}
