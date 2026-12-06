@@ -1588,8 +1588,7 @@ fn test_latest_tcc_refuses_dirty_or_mismatched_detached_checkout() {
 	assert wrong_branch_result.exit_code != 0, wrong_branch_result.output
 	assert wrong_branch_result.output.contains('Refusing to refresh TCC branch user-preserved-branch'), wrong_branch_result.output
 
-	assert git_current_branch(fixture.tcc_dir) == 'user-preserved-branch'
-	assert git_head(fixture.tcc_dir) == fixture.compatible_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'user-preserved-branch', fixture.compatible_sha)
 }
 
 fn test_linuxmusl_native_bundle_stays_on_its_own_clean_branch() {
@@ -1605,10 +1604,9 @@ fn test_linuxmusl_native_bundle_stays_on_its_own_clean_branch() {
 	result := os.exec([...(os.split_args(fixture.fresh_cmd) or { panic(err) }), 'TCCOS=linuxmusl',
 		'TCCARCH=amd64'])
 	assert result.exit_code == 0, result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linuxmusl-amd64'
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-linuxmusl-amd64', none)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'musl-libgc\n'
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 	assert os.ls(fixture.tmp_dir)! == []
 }
 
