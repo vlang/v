@@ -1302,13 +1302,12 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 
 	remote := os.join_path(root, 'vc.git')
 	source := os.join_path(root, 'vc-source')
-	run_checked(['git', 'init', '--quiet', '--bare', '--template=', remote])
-	init_source_repo(source)
+	run_checked(['git', '-c', 'init.defaultBranch=master', 'init', '--quiet', '--template=', source])
 	os.write_file(os.join_path(source, 'v.c'), '/* cloned vc */\n') or { panic(err) }
 	git_checked(source, 'add', 'v.c')
 	commit_fixture(source, 'vc')
-	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/master')
-	git_checked(remote, 'symbolic-ref', 'HEAD', 'refs/heads/master')
+	run_checked(['git', 'clone', '--quiet', '--bare', '--no-hardlinks', '--template=', source,
+		remote])
 
 	git_path := os.find_abs_path_of_executable('git') or { panic(err) }
 	wrapper_path := os.join_path(root, 'git-wrapper')
