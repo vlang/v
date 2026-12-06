@@ -15,7 +15,7 @@ fn test_unused_compiler_entry_and_worker_helpers_leave_generated_c() ! {
 	}
 	mut args := ['-no-retry-compilation', '-nocache', '-keepc']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << ['-d', 'glibc']
