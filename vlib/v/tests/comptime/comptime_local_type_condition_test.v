@@ -82,8 +82,15 @@ fn check_parenthesized_call() {
 	os.write_file(main_path, 'module main\nimport nums\n${declarations.join('\n')}\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
-	checked := os.exec([@VEXE, '-b', 'c', '-check', '-path', module_path, main_path])
+	mut compiler := [@VEXE, '-b', 'c']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard already uses glibc.
+			compiler << ['-d', 'glibc']
+		}
+	}
+	checked := os.exec([...compiler, '-check', '-path', module_path, main_path])
 	assert checked.exit_code == 0, checked.output
-	result := os.exec([@VEXE, '-b', 'c', '-path', module_path, 'run', main_path])
+	result := os.exec([...compiler, '-path', module_path, 'run', main_path])
 	assert result.exit_code == 0, result.output
 }
