@@ -32,7 +32,9 @@ fn test_prealloc_block_pool_limit_bounds_and_releases_kept_blocks() {
 			assert prealloc_block_pool_idle_bytes() == 0
 			// The allocator keeps working without kept blocks.
 			scope3 := unsafe { prealloc_scope_begin() }
-			again := []u8{len: 1024 * 1024, init: 3}
+			again := []u8{len: 1024 * 1024}
+			// The fresh array owns again.len writable bytes.
+			unsafe { vmemset(again.data, 3, again.len) }
 			assert again[again.len - 1] == 3
 			unsafe { prealloc_scope_leave(scope3) }
 			unsafe { prealloc_scope_free_after(scope3) }
