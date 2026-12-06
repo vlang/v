@@ -65,6 +65,22 @@ fn C.WrappedNSLog(const_format &char, opt ...voidptr)
 	return g.literal_output_program()
 }
 
+fn test_posix_target_literal_output_has_no_includes() {
+	$if windows || freestanding || vinix {
+		return
+	}
+	for target_os in ['macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
+		'qnx', 'serenity', 'termux'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('println("Hello, World!")', target, 'clang') or {
+			panic('${target_os} must use minimal literal output')
+		}
+		assert !code.contains('#include'), target_os
+		assert code.contains('int main(void) {'), target_os
+		assert code.contains('puts("Hello, World!");'), target_os
+	}
+}
+
 fn test_windows_literal_hello_has_no_headers_or_gc() {
 	code := windows_literal_output_source('fn main() { println("hello world") }') or {
 		panic('Windows ASCII hello must use minimal output')

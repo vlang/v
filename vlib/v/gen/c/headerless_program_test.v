@@ -117,8 +117,9 @@ fn test_posix_hello_world_c_has_no_includes() {
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
 	}
-	for target in ['linux', 'macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
-		'qnx', 'serenity', 'termux', 'wasm32_emscripten', 'windows'] {
+	// These exercise the driver with a host, WebAssembly, and Windows target.
+	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
+	for target in ['linux', 'wasm32_emscripten', 'windows'] {
 		generated := run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
 		assert generated.exit_code == 0, generated.output
 		assert !os.read_file(c_file)!.contains('#include'), target
