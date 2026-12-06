@@ -183,6 +183,11 @@ fn test_vlibc_freestanding() {
 	for cc in ['gcc', 'clang'].filter(it != inherited_cc) {
 		if _ := os.find_abs_path_of_executable(cc) { compilers << cc }
 	}
+	mut compiler_args := [vexe, '-nocache', '-freestanding', '-d', 'vlibc']
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// Use the Ubuntu shard's host libc define for the compiler probes.
+		compiler_args << '-glibc'
+	}
 	for optimized in [false, true] {
 		mut default_cc := ''
 		for cc in compilers {
@@ -191,7 +196,7 @@ fn test_vlibc_freestanding() {
 			}
 			name := if cc == '' { 'default' } else { cc }
 			exe := os.join_path(root, 'main_${name}_${optimized}')
-			mut args := [vexe, '-nocache', '-freestanding', '-d', 'vlibc']
+			mut args := compiler_args.clone()
 			if cc != '' { args << ['-cc', cc] }
 			if optimized { args << '-prod' }
 			args << ['-o', exe, source]
