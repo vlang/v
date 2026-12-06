@@ -373,8 +373,10 @@ fn test_tcc_uses_cached_declarations_for_anonymous_and_fixed_arrays() {
 	for fixture in fixtures {
 		sources << os.read_file(os.join_path(@VEXEROOT, 'vlib/v/tests', fixture))!
 	}
+	runtime_flags := module_cache_asan_runtime_flags()
 	mut default_uses_tcc := false
-	for i, flags in [['-skip-running'], ['-cc', 'tcc', '-skip-running']] {
+	for i, compiler_flags in [['-skip-running'], ['-cc', 'tcc', '-skip-running']] {
+		flags := [...compiler_flags, ...runtime_flags]
 		explicit_tcc := i == 1
 		shared_cache := explicit_tcc && default_uses_tcc
 		if !shared_cache {
@@ -1080,8 +1082,10 @@ fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_mod
 	$if windows {
 		return
 	}
-	for flags in [['-cc', 'cc', '-enable-globals'], ['-cc', 'tcc', '-enable-globals']] {
-		root := new_project('module_cache_owned_consts_${flags[1]}')
+	runtime_flags := module_cache_asan_runtime_flags()
+	for compiler in ['cc', 'tcc'] {
+		flags := ['-cc', compiler, '-enable-globals', ...runtime_flags]
+		root := new_project('module_cache_owned_consts_${compiler}')
 		cache := os.join_path(root, 'cache')
 		mut saved := pin_module_cache(cache)
 		saved << save_env('VMODULES')
@@ -1090,7 +1094,7 @@ fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_mod
 			for env in saved { env.restore() }
 			os.rmdir_all(root) or {}
 		}
-		project_local := flags[1] == 'cc'
+		project_local := compiler == 'cc'
 		app := if project_local { cache } else { root }
 		if project_local {
 			// Warm the installed dependency as part of the cold build beside its cache.
