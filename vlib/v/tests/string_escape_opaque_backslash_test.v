@@ -84,10 +84,10 @@ fn test_ordinary_escapes_still_work() {
 
 // regression test for a second gap found and fixed after adversarial review: ast.Attr's `name`
 // and `arg` fields are populated from the same scanner-tokenized string literals as ordinary
-// strings (e.g. `@[mytag: 'A\x5cnB']` or the whole-attribute-is-a-string form `@['A\x5cnB']`),
+// strings (e.g. `@[comment: 'A\x5cnB']` or the whole-attribute-is-a-string form `@['A\x5cnB']`),
 // but previously had no opaque_pos carrier, so the hazard reproduced there too.
 
-@[mytag: 'A\x5cnB']
+@[comment: 'A\x5cnB']
 fn attr_tagged_fn() {}
 
 fn test_attr_arg_with_decoded_backslash_via_reflection() {
@@ -95,7 +95,7 @@ fn test_attr_arg_with_decoded_backslash_via_reflection() {
 	for f in reflection.get_funcs() {
 		if f.name.ends_with('attr_tagged_fn') {
 			for a in f.attrs {
-				if a.name == 'mytag' {
+				if a.name == 'comment' {
 					found = true
 					assert a.arg.len == 4
 					assert a.arg.bytes() == [u8(65), 92, 110, 66]
@@ -107,7 +107,7 @@ fn test_attr_arg_with_decoded_backslash_via_reflection() {
 }
 
 struct AttrHazardStruct {
-	a int @[mytag: 'A\x5cnB']
+	a int @[comment: 'A\x5cnB']
 	b int @['C\x5cnD']
 }
 
@@ -155,14 +155,14 @@ fn test_attr_name_with_decoded_backslash_via_type_attributes() {
 // already covered above) - none of those three cover this fourth path.
 struct MethodAttrHazardStruct {}
 
-@[mytag: 'A\x5cnB']
+@[comment: 'A\x5cnB']
 fn (m MethodAttrHazardStruct) hazard_method() {}
 
 fn test_method_attr_arg_with_decoded_backslash_via_comptime_methods() {
 	mut found := false
 	$for method in MethodAttrHazardStruct.methods {
 		for a in method.attributes {
-			if a.name == 'mytag' {
+			if a.name == 'comment' {
 				found = true
 				assert a.arg.len == 4
 				assert a.arg.bytes() == [u8(65), 92, 110, 66]
@@ -176,7 +176,7 @@ fn test_method_attr_arg_with_decoded_backslash_via_comptime_methods() {
 // attributes like @[foo(a, b: 'c')]) has three separate ast.Attr{} construction sites (the base
 // attribute, a positional argument, and a named argument), none of which were exercised by any
 // test above - all three use the colon/whole-string forms instead of call-style syntax.
-@[mytag('A\x5cnB', 'C\x5cnD', extra: 'E\x5cnF')]
+@[comment('A\x5cnB', 'C\x5cnD', extra: 'E\x5cnF')]
 fn attr_call_style_hazard_fn() {}
 
 fn test_attr_call_style_all_three_sites_with_decoded_backslash() {
@@ -185,15 +185,15 @@ fn test_attr_call_style_all_three_sites_with_decoded_backslash() {
 		if f.name.ends_with('attr_call_style_hazard_fn') {
 			for a in f.attrs {
 				match a.name {
-					'mytag' {
+					'comment' {
 						// base attribute: the first call argument
 						assert a.arg.bytes() == [u8(65), 92, 110, 66]
 					}
-					'mytag_1' {
+					'comment_1' {
 						// positional argument construction site
 						assert a.arg.bytes() == [u8(67), 92, 110, 68]
 					}
-					'mytag_extra' {
+					'comment_extra' {
 						// named argument construction site
 						assert a.arg.bytes() == [u8(69), 92, 110, 70]
 					}
@@ -208,7 +208,7 @@ fn test_attr_call_style_all_three_sites_with_decoded_backslash() {
 
 // regression coverage for a gap identified but not itself a bug: every hazard-carrying attribute
 // test above uses single-quote syntax; attribute values can also use double quotes.
-@[mytag: "A\x5cnB"]
+@[comment: "A\x5cnB"]
 fn attr_double_quoted_hazard_fn() {}
 
 fn test_attr_double_quoted_arg_with_decoded_backslash() {
@@ -216,7 +216,7 @@ fn test_attr_double_quoted_arg_with_decoded_backslash() {
 	for f in reflection.get_funcs() {
 		if f.name.ends_with('attr_double_quoted_hazard_fn') {
 			for a in f.attrs {
-				if a.name == 'mytag' {
+				if a.name == 'comment' {
 					found = true
 					assert a.arg.bytes() == [u8(65), 92, 110, 66]
 				}
