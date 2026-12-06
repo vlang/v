@@ -2,10 +2,10 @@ import os
 
 const vexe = os.quoted_path(@VEXE)
 const project_folder = os.dir(@FILE)
-const output_path = os.join_path(os.vtmp_dir(), 'check_wasm_works')
+const output_path = os.join_path(os.vtmp_dir(), 'check_wasm_works_${os.getpid()}')
 
 fn testsuite_begin() {
-	os.mkdir_all(output_path) or {}
+	os.mkdir(output_path)!
 	os.chdir(output_path)!
 	dump(os.getwd())
 }
