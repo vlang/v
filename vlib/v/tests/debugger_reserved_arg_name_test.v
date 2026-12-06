@@ -9,12 +9,17 @@ fn compile_debugger_probe(name string, source string) ! {
 		os.rm(exe_path) or {}
 	}
 	os.write_file(source_path, source)!
-	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		['-gc', 'none']
+	probe_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		$if linux {
+			// The Ubuntu runner uses glibc. Reuse that choice for each probe.
+			['-gc', 'none', '-d', 'glibc']
+		} $else {
+			['-gc', 'none']
+		}
 	} else {
 		[]string{}
 	}
-	args := [@VEXE, ...gc_flags, '-o', exe_path, source_path]
+	args := [@VEXE, ...probe_flags, '-o', exe_path, source_path]
 	res := os.exec(args)
 	assert res.exit_code == 0, '${args.map(os.quoted_path(it)).join(' ')}\n${res.output}'
 }
