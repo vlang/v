@@ -52,9 +52,9 @@ fn pin_module_cache(dir string) []SavedEnv {
 	// builds free of that debug metadata so byte comparisons measure the program.
 	// These fixtures can also use the MemorySanitizer shard's no-GC mode.
 	vflags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		// The Ubuntu shard uses glibc, so fixture builds can skip libc detection.
 		$if linux {
-			'-d no_backtrace -gc none -d glibc'
+			// These isolated cache builds can reuse Ubuntu's libc choice and omit the signal handler.
+			'-d no_backtrace -gc none -d glibc -d no_segfault_handler'
 		} $else {
 			'-d no_backtrace -gc none'
 		}
