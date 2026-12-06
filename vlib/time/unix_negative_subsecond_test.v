@@ -195,23 +195,30 @@ fn test_a_coarser_resolution_of_a_negative_timestamp_is_rounded_down() {
 // timestamp_spread returns every timestamp of -3000 .. 3000, the ones around the second, minute,
 // hour, day and year boundaries on both sides of 1970, and a pseudo-random spread over 5 years.
 fn timestamp_spread(per_second i64) []i64 {
-	mut values := []i64{cap: 50_000}
-	for i in 0 .. 6_001 {
-		values << i64(i) - 3_000
+	near_epoch_count := 6_001
+	boundary_seconds := [i64(1), 2, 59, 60, 61, 3_599, 3_600, 86_399, 86_400, 86_401, 31_536_000]
+	deltas := [i64(-1), 0, 1]
+	random_pairs := 20_000
+	mut values := []i64{len: near_epoch_count + 2 * (boundary_seconds.len * deltas.len + random_pairs)}
+	for i in 0 .. near_epoch_count {
+		values[i] = i64(i) - 3_000
 	}
-	for seconds in [i64(1), 2, 59, 60, 61, 3_599, 3_600, 86_399, 86_400, 86_401, 31_536_000] {
-		for delta in [i64(-1), 0, 1] {
-			values << seconds * per_second + delta
-			values << -seconds * per_second + delta
+	mut position := near_epoch_count
+	for seconds in boundary_seconds {
+		for delta in deltas {
+			values[position] = seconds * per_second + delta
+			values[position + 1] = -seconds * per_second + delta
+			position += 2
 		}
 	}
 	limit := u64(5 * 365 * 86_400) * u64(per_second)
 	mut state := u64(0x9e3779b97f4a7c15)
-	for _ in 0 .. 20_000 {
+	for _ in 0 .. random_pairs {
 		state = state * u64(6364136223846793005) + u64(1442695040888963407)
 		value := i64((state >> 11) % limit)
-		values << value
-		values << -value
+		values[position] = value
+		values[position + 1] = -value
+		position += 2
 	}
 	return values
 }
