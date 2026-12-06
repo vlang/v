@@ -466,7 +466,13 @@ fn main() {
 	println(shadowdep.format_point("12345"))
 }
 ')
-	res := cmdexec.run_in_merged_with_env(vexe, [...shadow_host_flags(), 'run', app_dir], '', {
+	mut flags := shadow_host_flags()
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-gc', 'none']
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(vexe, [...flags, 'run', app_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': sibling_modules_dir
 	})
