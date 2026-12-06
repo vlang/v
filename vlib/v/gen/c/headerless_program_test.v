@@ -26,8 +26,8 @@ fn run_headerless_target_v(args []string) os.Result {
 fn run_headerless_host_v(args []string) os.Result {
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			// The Ubuntu shard already selected glibc for these host builds.
-			return run_headerless_target_v(['-d', 'glibc', ...args])
+			// Keep the inferred define order to share the module cache.
+			return run_headerless_target_v(['-glibc', ...args])
 		}
 	}
 	return run_headerless_target_v(args)
