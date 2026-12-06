@@ -195,6 +195,9 @@ fn test_closure_return_${styp}_${i}() ! {
 	os.write_file(full_path_to_target, code)!
 	vexe := os.getenv('VEXE')
 	cmd := '${os.quoted_path(vexe)} -showcc ${os.quoted_path(full_path_to_target)}'
-	res := cmdexec.run_in_merged(vexe, ['-showcc', full_path_to_target], work_dir)
+	// The generated cases have their own function names.
+	res := cmdexec.run_in_merged_with_env(vexe, ['-showcc', full_path_to_target], work_dir, {
+		'VTEST_ONLY_FN': ''
+	})
 	assert res.exit_code == 0, '${cmd}\n${res.output}'
 }
