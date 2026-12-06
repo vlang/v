@@ -11,25 +11,6 @@ fn test_precise_boehm_counts_each_small_allocation_after_warmup() {
 	defer {
 		os.rmdir_all(root) or { panic(err) }
 	}
-	// Avoid inheriting flags from the runner.
-	keys := ['VFLAGS', 'VOSARGS']
-	mut old_values := map[string]string{}
-	for key in keys {
-		if value := os.getenv_opt(key) {
-			old_values[key] = value
-		}
-	}
-	defer {
-		for key in keys {
-			if value := old_values[key] {
-				os.setenv(key, value, true)
-			} else {
-				os.unsetenv(key)
-			}
-		}
-	}
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
 	vexe := @VEXE
 	source := os.join_path(root, 'precise_gc.c.v')
 	os.write_file(source, 'module main
@@ -73,7 +54,8 @@ fn main() {
 			args << '-prod'
 		}
 		args << source
-		compiled := cmdexec.run_with_timeout(vexe, args, 120_000)
+		// Clear the runner flags for the compiler process.
+		compiled := cmdexec.run_with_timeout('env', ['-u', 'VFLAGS', '-u', 'VOSARGS', vexe, ...args], 120_000)
 		assert compiled.exit_code == 0, compiled.output
 		flags := os.read_file(flags_path)!
 		assert flags.contains('gc_o_'), flags

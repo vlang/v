@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 const branch_tail_locals_source = 'struct Doc {
 	title string
@@ -56,11 +57,9 @@ fn check_branch_tail_locals_program(name string, body string) os.Result {
 	os.write_file(os.join_path(root, 'main.v'), branch_tail_locals_source + body) or {
 		panic(err)
 	}
-	os.setenv('V3_NO_CALL_INFO_MEMO', '1', true)
-	defer {
-		os.unsetenv('V3_NO_CALL_INFO_MEMO')
-	}
-	return os.exec([@VEXE, '-check', root])
+	return cmdexec.run_in_merged_with_env(@VEXE, ['-check', root], '', {
+		'V3_NO_CALL_INFO_MEMO': '1'
+	})
 }
 
 fn test_if_guard_variable_in_struct_field_values() {

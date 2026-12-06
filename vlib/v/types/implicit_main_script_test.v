@@ -1,5 +1,3 @@
-module types
-
 import os
 
 fn test_implicit_main_script_with_imported_module() {

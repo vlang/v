@@ -1,5 +1,3 @@
-module c
-
 import os
 
 fn test_shared_map_parameter_iteration_inside_lock() {

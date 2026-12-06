@@ -1,5 +1,3 @@
-module types
-
 import os
 
 const unsafe_flag_declarations = '@[flag]
