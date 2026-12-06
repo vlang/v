@@ -185,9 +185,10 @@ fn test_vlibc_freestanding() {
 	}
 	mut compiler_args := [vexe, '-nocache', '-freestanding', '-d', 'vlibc']
 	job := os.getenv('GITHUB_JOB')
+	msan_job := job == 'sanitize-memory-clang'
 	asan_job := job == 'sanitize-address-clang-without-gc'
 	asan_glibc := $if glibc ? { asan_job } $else { false }
-	if job == 'sanitize-memory-clang' || asan_glibc {
+	if msan_job || asan_glibc {
 		// Use the Ubuntu shard's host libc define for the compiler probes.
 		compiler_args << '-glibc'
 	}
@@ -203,7 +204,7 @@ fn test_vlibc_freestanding() {
 			if cc != '' { args << ['-cc', cc] }
 			if optimized {
 				args << '-prod'
-				if asan_job {
+				if msan_job || asan_job {
 					// Keep the atomic and threading checks under native optimization.
 					args << ['-cflags', '-O2']
 				}
