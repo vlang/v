@@ -45,6 +45,15 @@ fn test_sum_fixed_array_pointer_storage_and_addressable_projection() {
 	assert g.sb.str() == '(*(${slot_type}*)&((wrapped)._ptr__2Recursive))'
 }
 
+fn sum_fixed_pointer_libc_flags() []string {
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			return ['-d', 'glibc']
+		}
+	}
+	return []
+}
+
 fn test_raw_recursive_fixed_array_pointer_variants_preserve_shared_mutation() {
 	dir := os.join_path(os.vtmp_dir(), 'sum_fixed_pointer_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'model'))!
@@ -155,10 +164,11 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
+	libc_flags := sum_fixed_pointer_libc_flags()
 	for autofree in [false, true] {
 		mut args := [@VEXE, '-nocache', '-prod', '-cc', cc]
 		if autofree { args << ['-gc', 'none', '-autofree'] }
-		args << ['run', path]
+		args << [...libc_flags, 'run', path]
 		result := os.exec(args)
 		assert result.exit_code == 0, 'autofree=${autofree}: ${result.output}'
 		assert result.output.contains('fixed-array pointer sums ok'), result.output
@@ -221,6 +231,7 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 	}
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
 	program := os.join_path(dir, 'probes' + $if windows { '.exe' } $else { '' })
+	libc_flags := sum_fixed_pointer_libc_flags()
 	for mode in ['autofree', 'ownership'] {
 		autofree := mode == 'autofree'
 		source := write_fixed_array_pointer_probes(os.join_path(dir, mode), source_dir, autofree)!
@@ -230,7 +241,7 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 			['borrowed', 'replacement']
 		}
 		for prealloc in [false, true] {
-			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}']
+			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}', ...libc_flags]
 			if prealloc { args << '-prealloc' }
 			built := os.exec([compiler, ...args, '-cc', cc, '-o', program, source])
 			assert built.exit_code == 0, '${mode}, prealloc=${prealloc}: ${built.output}'
