@@ -9,6 +9,12 @@ struct CheckerDiagnostic {
 	any_of     []string
 }
 
+struct ReportedCheckerDiagnostic {
+	line   int
+	column int
+	text   string
+}
+
 struct CheckerDiagnosticBatch {
 	root string
 mut:
@@ -38,27 +44,33 @@ fn (mut batch CheckerDiagnosticBatch) expect_line(name string, line int, message
 }
 
 fn (batch &CheckerDiagnosticBatch) check_output(output string) {
-	lines := output.split_into_lines().map(it.replace(': cgen error: ', ': error: ')).filter(it.contains(': error: '))
+	mut diagnostics := map[string][]ReportedCheckerDiagnostic{}
+	for raw_line in output.split_into_lines() {
+		line := raw_line.replace(': cgen error: ', ': error: ')
+		location, _ := line.split_once(': error: ') or { continue }
+		parts := location.split(':')
+		if parts.len < 3 {
+			continue
+		}
+		file := parts[parts.len - 3].replace('\\', '/').all_after_last('/')
+		diagnostics[file] << ReportedCheckerDiagnostic{
+			line:   parts[parts.len - 2].int()
+			column: parts.last().int()
+			text:   line
+		}
+	}
 	for expectation in batch.expected {
+		lines := diagnostics[expectation.file]
 		assert lines.any(matches_checker_diagnostic(it, expectation)), 'missing ${expectation}\n${output}'
 	}
 }
 
-fn matches_checker_diagnostic(line string, expected CheckerDiagnostic) bool {
-	location := line.all_before(': error: ').split(':')
-	if location.len < 3 {
-		return false
-	}
-	file := location[location.len - 3].replace('\\', '/').all_after_last('/')
-	if file != expected.file {
-		return false
-	}
-	number := location[location.len - 2].int()
-	column := location.last().int()
-	return (expected.first_line == 0 || number >= expected.first_line && number <= expected.last_line)
-		&& (expected.column == 0 || column == expected.column)
-		&& expected.messages.all(line.contains(it))
-		&& (expected.any_of.len == 0 || expected.any_of.any(line.contains(it)))
+fn matches_checker_diagnostic(line ReportedCheckerDiagnostic, expected CheckerDiagnostic) bool {
+	return (expected.first_line == 0
+		|| line.line >= expected.first_line && line.line <= expected.last_line)
+		&& (expected.column == 0 || line.column == expected.column)
+		&& expected.messages.all(line.text.contains(it))
+		&& (expected.any_of.len == 0 || expected.any_of.any(line.text.contains(it)))
 }
 
 fn test_checker_diagnostics_for_independent_fixtures() ! {
