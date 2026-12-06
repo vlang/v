@@ -9,6 +9,7 @@ struct Point {
 	id int
 }
 
+@[manualfree]
 fn check_conditional_returns() {
 	for first in [true, false] {
 		item := Point{ id: 7 }
@@ -23,6 +24,9 @@ fn check_conditional_returns() {
 			conditional_boxes.many(item)
 		} else {
 			conditional_boxes.many(Point{ id: 9 })
+		}
+		defer {
+			unsafe { boxes.free() }
 		}
 		assert boxes[0].value.id == if first { 7 } else { 9 }
 		assert boxes[0].marker == 41
