@@ -1804,32 +1804,41 @@ pub fn (tc &TypeChecker) ownership_default_clone_missing_method(typ Type) ?strin
 }
 
 fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut seen map[u32]bool) ?u32 {
+	return tc.ownership_default_clone_missing_method_walk(typ, false, mut seen)
+}
+
+// ownership_default_clone_missing_method_walk does the work of ownership_default_clone_missing_method_inner.
+// With `require_drop_clone`, a struct with an explicit `Drop` (a custom `free()`) that may hold
+// a resource handle (see ownership_drop_struct_holds_handle) needs its own `clone()` even under
+// -autofree, since a compiler-default clone only copies the handle, so the copy and the
+// original would both release the same resource.
+fn (tc &TypeChecker) ownership_default_clone_missing_method_walk(typ Type, require_drop_clone bool, mut seen map[u32]bool) ?u32 {
 	match typ {
 		Alias {
 			// Compiler-default clone lowering normalizes aliases before recursive method
 			// dispatch, so only clone paths available on the underlying type are safe here.
-			return tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen)
+			return tc.ownership_default_clone_missing_method_walk(typ.base_type, require_drop_clone, mut seen)
 		}
 		OptionType {
-			return tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen)
+			return tc.ownership_default_clone_missing_method_walk(typ.base_type, require_drop_clone, mut seen)
 		}
 		ResultType {
-			if bad := tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen) {
+			if bad := tc.ownership_default_clone_missing_method_walk(typ.base_type, require_drop_clone, mut seen) {
 				return bad
 			}
 			return tc.ownership_default_clone_missing_ierror_method()
 		}
 		Array {
-			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, mut seen)
+			return tc.ownership_default_clone_missing_method_walk(typ.elem_type, require_drop_clone, mut seen)
 		}
 		ArrayFixed {
-			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, mut seen)
+			return tc.ownership_default_clone_missing_method_walk(typ.elem_type, require_drop_clone, mut seen)
 		}
 		Map {
-			if bad := tc.ownership_default_clone_missing_method_inner(typ.key_type, mut seen) {
+			if bad := tc.ownership_default_clone_missing_method_walk(typ.key_type, require_drop_clone, mut seen) {
 				return bad
 			}
-			return tc.ownership_default_clone_missing_method_inner(typ.value_type, mut seen)
+			return tc.ownership_default_clone_missing_method_walk(typ.value_type, require_drop_clone, mut seen)
 		}
 		Struct {
 			name_id := typ.source_type_id()
@@ -1841,8 +1850,9 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 			// `Drop` is structurally cloneable whenever each of its owned fields is, matching
 			// V's ordinary value-copy semantics; requiring `IClone` for it would reject code
 			// that only ever copies such values.
-			if !tc.autofree_mode && !tc.named_type_implements_marker(name_id, ownership_source_iclone)
-				&& tc.ownership_type_has_explicit_drop(name_id) {
+			if !tc.named_type_implements_marker(name_id, ownership_source_iclone)
+				&& tc.ownership_type_has_explicit_drop(name_id) && (!tc.autofree_mode
+				|| (require_drop_clone && tc.ownership_drop_struct_holds_handle(name_id))) {
 				return name_id
 			}
 			if seen[name_id] {
@@ -1853,7 +1863,7 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 				if !tc.ownership_type_requires_destruction(field.typ) {
 					continue
 				}
-				if bad := tc.ownership_default_clone_missing_method_inner(field.typ, mut seen) {
+				if bad := tc.ownership_default_clone_missing_method_walk(field.typ, require_drop_clone, mut seen) {
 					return bad
 				}
 			}
@@ -1878,7 +1888,7 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 				if !tc.ownership_type_requires_destruction(variant_type) {
 					continue
 				}
-				if bad := tc.ownership_default_clone_missing_method_inner(variant_type, mut seen) {
+				if bad := tc.ownership_default_clone_missing_method_walk(variant_type, require_drop_clone, mut seen) {
 					return bad
 				}
 			}
@@ -1889,6 +1899,97 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 		}
 		else {
 			return none
+		}
+	}
+}
+
+// ownership_drop_struct_holds_handle reports whether a struct with its own `free()` may
+// hold a resource that a compiler-default clone can't duplicate: a pointer or an integer
+// (such as a file descriptor), directly or inside a nested struct, container, option or
+// sum variant, is copied as it is, so the copy and the original would release the same
+// resource. A struct without an owned field (a string, array, map...) would be copied as
+// it is too. Owned fields are cloned, so a struct with only those, and other plain values,
+// can be cloned without its own `clone()`.
+fn (tc &TypeChecker) ownership_drop_struct_holds_handle(name_id u32) bool {
+	mut has_owned := false
+	mut seen := map[u32]bool{}
+	seen[name_id] = true
+	for field in tc.struct_fields_for_type(name_id) {
+		if tc.ownership_type_holds_handle(field.typ, mut seen) {
+			return true
+		}
+		if tc.ownership_type_requires_destruction(field.typ) {
+			has_owned = true
+		}
+	}
+	return !has_owned
+}
+
+// ownership_type_holds_handle reports whether a compiler-default clone of `typ` would copy
+// a value that may name a resource as it is: a pointer, an integer or a function, itself or
+// inside a struct field, an element, an option or a sum variant. A nested struct or sum type
+// with its own `clone()` duplicates its handles itself.
+fn (tc &TypeChecker) ownership_type_holds_handle(typ Type, mut seen map[u32]bool) bool {
+	clean := unalias_type(typ)
+	match clean {
+		Pointer, ISize, USize, FnType {
+			return true
+		}
+		Primitive {
+			return clean.props.has(.integer)
+		}
+		OptionType {
+			return tc.ownership_type_holds_handle(*clean.base_type, mut seen)
+		}
+		ResultType {
+			return tc.ownership_type_holds_handle(*clean.base_type, mut seen)
+		}
+		Array {
+			return tc.ownership_type_holds_handle(*clean.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_type_holds_handle(*clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_type_holds_handle(*clean.key_type, mut seen)
+				|| tc.ownership_type_holds_handle(*clean.value_type, mut seen)
+		}
+		Struct {
+			if tc.ownership_type_has_clone_method(clean) {
+				return false
+			}
+			name_id := clean.source_type_id()
+			if seen[name_id] {
+				return false
+			}
+			seen[name_id] = true
+			for field in tc.struct_fields_for_type(name_id) {
+				if tc.ownership_type_holds_handle(field.typ, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		SumType {
+			if tc.ownership_type_has_clone_method(clean) {
+				return false
+			}
+			name_id := clean.source_type_id()
+			if seen[name_id] {
+				return false
+			}
+			seen[name_id] = true
+			base := tc.sum_base_name(name_id)
+			for variant_id in tc.sum_types.type_ids(base) or { return true } {
+				variant_type := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant_id))
+				if tc.ownership_type_holds_handle(variant_type, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return false
 		}
 	}
 }
@@ -5838,6 +5939,19 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		names << name
 	}
 	names << tc.ownership_owned_descendant_names(name)
+	// `-autofree` keeps V's aliasing semantics: the local stays usable after the
+	// closure is made, and releasing the closure frees its context. Give the context
+	// its own copy, whether or not the local owns its value, and move nothing.
+	if tc.autofree_mode && tc.ownership_autofree_clone_capture(pos, source_type) {
+		for source_name in names {
+			captures << OwnershipCaptureBinding{
+				name:      source_name
+				type_name: tc.ownership_type_name_for_var(source_name)
+				pos:       pos
+			}
+		}
+		return captures
+	}
 	// A capture transfers one subtree. Check every source before recording moves so that
 	// its root and descendants cannot conflict with transfers from this same capture.
 	for source_name in names {
@@ -5860,6 +5974,26 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		tc.ownership_record_var_move(source_name, fn_name, pos, false, '', true)
 	}
 	return captures
+}
+
+// ownership_autofree_clone_capture marks the capture at `pos` to be copied into the
+// closure context. Types without a usable clone still move. A sum with a pointer variant
+// is copied too: its clone copies the value that the variant points to when the sum owns it.
+fn (mut tc TypeChecker) ownership_autofree_clone_capture(pos flat.NodeId, typ Type) bool {
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(pos, typ) {
+		return false
+	}
+	// A type with its own `free()` that may hold a resource handle is only cloned with
+	// its own `clone()`. Without one the capture keeps moving, so only one owner frees it.
+	mut seen := map[u32]bool{}
+	if _ := tc.ownership_default_clone_missing_method_walk(typ, true, mut seen) {
+		return false
+	}
+	tc.ownership_state().borrowed_projection_actions[int(pos)] = .clone_value
+	return true
 }
 
 fn ownership_fn_literal_name(cur_fn string, id flat.NodeId) string {
