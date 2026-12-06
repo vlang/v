@@ -261,7 +261,7 @@ fn test_race_array_value_reads_preserve_arguments() ! {
 	os.write_file(source, race_array_read_probe)!
 	mut args := ['-nocache', '-cc', 'cc', '-no-retry-compilation']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << '-glibc'
