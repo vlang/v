@@ -4502,6 +4502,14 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		before_inputs << options.pic_flag
 	}
 	before_inputs << v3_windows_executable_linker_flags(options.target_os, options.c_compiler, options.is_shared, options.is_o, options.subsystem, options.windows_gui_app)
+	// Clang's `-prod` mode emits LLVM bitcode (`-flto`), which the default
+	// GNU `ld.exe` of a MinGW clang distribution cannot link. Select Clang's
+	// own `lld` linker there unless the user already chose one.
+	if options.target_os == 'windows' && options.c_compiler == 'clang' && options.is_prod
+		&& !options.no_prod_options
+		&& !options.environment_c_flags.any(it.starts_with('-fuse-ld=')) {
+		before_inputs << '-fuse-ld=lld'
+	}
 	if options.c_compiler == 'msvc' {
 		before_inputs << v3_msvc_link_flags(options.target_os, options.is_shared, options.is_o,
 			options.subsystem, options.windows_gui_app)
