@@ -576,8 +576,12 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 		include_environment_dependent_tcc_script('include-environment-dependent-tcc'),
 		'include-environment-dependent-libgc\n')
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
-	create_unknown_branch(root, remote)
-	create_musl_branch(root, remote)
+	branch_sources := os.join_path(root, 'branch-sources')
+	os.mkdir_all(branch_sources) or { panic(err) }
+	create_unknown_branch(branch_sources, remote)
+	create_musl_branch(branch_sources, remote)
+	// Fixture copies only need the published branches in the bare remote.
+	os.rmdir_all(branch_sources) or { panic(err) }
 	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
 		panic(err)
 	}
