@@ -14,7 +14,12 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 		'run',
 		'test',
 	] {
-		['-gc', 'none', ...args]
+		$if linux {
+			// The Ubuntu compiler shard uses glibc for these native probes.
+			['-gc', 'none', '-d', 'glibc', ...args]
+		} $else {
+			['-gc', 'none', ...args]
+		}
 	} else {
 		args
 	}
