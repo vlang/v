@@ -617,12 +617,13 @@ fn test_literal_only_program_publishes_whole_modules_for_other_programs() {
 		os.rmdir_all(root) or {}
 	}
 	hello := os.join_path(root, 'hello.v')
-	os.write_file(hello, "fn main() {\n\tprintln('hello')\n}\n") or { panic(err) }
+	os.write_file(hello, "fn main() {\n\tprintln('hello world')\n}\n") or { panic(err) }
 	cold := build(root, []string{}, hello, 'hello')
+	// Keep the hello-world run from the regression test for issue #27330.
+	assert run_built(root, 'hello') == 'hello world'
 	if !cold.contains('  tcc ') || !cold.contains('C module plan') {
 		return
 	}
-	assert run_built(root, 'hello') == 'hello'
 
 	other := os.join_path(root, 'other.v')
 	os.write_file(other, "fn main() {\n\tmut counts := map[string]int{}\n\tfor word in 'a b a c a'.split(' ') {\n\t\tcounts[word]++\n\t}\n\tmut keys := counts.keys()\n\tkeys.sort()\n\tprintln('\${keys} \${counts['a']} \${f64(counts.len) / 2:.2f}')\n}\n") or {

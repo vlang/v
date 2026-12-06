@@ -34,11 +34,6 @@ fn build_and_run_with_usecache(name string, source string) string {
 	return run.output.trim_space()
 }
 
-fn test_usecache_program_links_and_runs() {
-	output := build_and_run_with_usecache('issue_27330', "fn main() {\n\tprintln('hello world')\n}\n")
-	assert output == 'hello world', output
-}
-
 fn test_usecache_shared_interface_lock_links_and_runs() {
 	// The index of an implementor inside a `shared` interface is read both as a
 	// value and as a `switch` case label. Both readings must resolve to the same
