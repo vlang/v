@@ -9,7 +9,8 @@ fn test_synthetic_refresh_preserves_source_driver_flags() ! {
 	os.find_abs_path_of_executable('clang') or { return }
 	root := os.join_path(os.vtmp_dir(), 'vup_source_driver_flags_${os.getpid()}')
 	vroot := os.dir(@VEXE)
-	name := 'vup_sanitizer_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_vup_sanitizer_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!

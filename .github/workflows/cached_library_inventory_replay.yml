@@ -1,0 +1,94 @@
+name: Cached library inventory isolation replay
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'vlib/v/driver/cached_declarations_test.v'
+      - 'vlib/v/modulecache/modulecache_test.v'
+      - 'vlib/v/compiler_tests/zstd_module_cache_test.v'
+      - 'vlib/v/util/cache_refresh/*_test.v'
+      - '.github/workflows/cached_library_inventory_replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            cc: gcc
+          - os: ubuntu-24.04
+            cc: clang
+          - os: windows-2025
+            cc: gcc
+          - os: windows-2022
+            cc: msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CC_LANE: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare private Windows tool cache
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        if: matrix.cc == 'msvc'
+        with:
+          arch: x64
+      - name: Bootstrap Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\makev.bat "-$env:CC_LANE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Reproduce the inventory race with a held module, then verify the fixed name
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=./v
+          if [ "$RUNNER_OS" = Windows ]; then V=./v.exe; fi
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+          "$V" version
+          testfile=vlib/v/driver/cached_declarations_test.v
+          old=vlib/vup_own_987654
+          new=vlib/tests_o_987654
+          test ! -e "$old" && test ! -e "$new"
+          mkdir "$old"
+          trap 'rm -rf "$old" "$new"' EXIT
+          printf 'module vup_own_987654\npub fn value() int { return 1 }\n' > "$old/sample.v"
+          if "$V" -nocache -cc "$CC_LANE" -stats "$testfile" > negative.log 2>&1; then
+            cat negative.log
+            echo "Expected historical inventory failure was not reproduced" >&2
+            exit 1
+          fi
+          cat negative.log
+          grep -F "names of functions that a stage builds: ['*.value']" negative.log
+          mv "$old" "$new"
+          printf 'module tests_o_987654\npub fn value() int { return 1 }\n' > "$new/sample.v"
+          "$V" -nocache -cc "$CC_LANE" -stats "$testfile"
+          if [ "$RUNNER_OS" = Linux ] && [ "$CC_LANE" = gcc ]; then
+            "$V" -nocache -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=undefined -stats "$testfile"
+          fi
+      - name: Check formatting and execute the actual fixture producers
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=./v
+          if [ "$RUNNER_OS" = Windows ]; then V=./v.exe; fi
+          "$V" fmt -verify vlib/v/compiler_tests/zstd_module_cache_test.v vlib/v/modulecache/modulecache_test.v vlib/v/util/cache_refresh/cache_refresh_test.v vlib/v/util/cache_refresh/cache_refresh_reuse_test.v vlib/v/driver/cached_declarations_test.v
+          "$V" -nocache -cc "$CC_LANE" -stats -run-only test_ownership_dispatch_refreshes_the_primary_isolated_cache vlib/v/modulecache/modulecache_test.v
+          if [ "$RUNNER_OS" = Linux ]; then
+            "$V" -nocache -cc "$CC_LANE" -stats vlib/v/compiler_tests/zstd_module_cache_test.v
+            "$V" -nocache -cc "$CC_LANE" -stats -run-only test_synthetic_refresh_preserves_source_driver_flags vlib/v/util/cache_refresh/cache_refresh_test.v
+            "$V" -nocache -cc "$CC_LANE" -stats -run-only test_synthetic_refresh_reports_failed_tinycc_module_objects,test_opaque_headers_preserve_ordered_include_paths_without_refresh vlib/v/util/cache_refresh/cache_refresh_reuse_test.v
+          fi
