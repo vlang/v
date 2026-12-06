@@ -45,7 +45,7 @@ jobs:
       - name: Share the optimized compiler
         uses: actions/upload-artifact@v7
         with:
-          name: v-tools-openbsd-${{ github.sha }}
+          name: v-registry-trace-openbsd-${{ github.sha }}
           path: ${{ runner.temp }}/tools-compiler/
           if-no-files-found: error
           retention-days: 7
@@ -81,7 +81,7 @@ jobs:
       - name: Download the optimized compiler
         uses: actions/download-artifact@v8
         with:
-          name: v-tools-openbsd-${{ github.sha }}
+          name: v-registry-trace-openbsd-${{ github.sha }}
           path: tools-compiler
       - name: Verify the optimized compiler
         run: |
@@ -96,7 +96,7 @@ jobs:
           memory: 8G
           cpu_count: 2
           sync_files: runner-to-vm
-          environment_variables: VFLAGS V_CI_SUITE VTEST_SELF_SHARD_INDEX VTEST_SELF_SHARD_COUNT VTEST_SHOW_START VTEST_SHOW_LONGEST_BY_TOTALTIME TRACE_MODE
+          environment_variables: VFLAGS V_CI_SUITE VTEST_SELF_SHARD_INDEX VTEST_SELF_SHARD_COUNT VTEST_SHOW_START VTEST_SHOW_LONGEST_BY_TOTALTIME TRACE_MODE GITHUB_SHA
 
       - name: Tests tools on OpenBSD with ${{ matrix.cc }}
         shell: cpa.sh {0}
