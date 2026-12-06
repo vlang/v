@@ -86,12 +86,17 @@ fn main() {
 }
 
 fn compile_module_submodules(target string, out_name string, cwd string) os.Result {
-	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		['-gc', 'none']
+	probe_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		$if linux {
+			// The Ubuntu runner uses glibc. Reuse that choice for each probe.
+			['-gc', 'none', '-d', 'glibc']
+		} $else {
+			['-gc', 'none']
+		}
 	} else {
 		[]string{}
 	}
-	return cmdexec.run_in_merged_with_env(vexe, [...gc_flags, '-o', out_name, target], cwd, {
+	return cmdexec.run_in_merged_with_env(vexe, [...probe_flags, '-o', out_name, target], cwd, {
 		'VCOLORS': 'never'
 	})
 }
