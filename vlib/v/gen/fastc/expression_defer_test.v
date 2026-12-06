@@ -20,7 +20,13 @@ fn fastc_expression_defer_program(backend string) !string {
 	mut fallback_case := ''
 	if backend == 'fastc' {
 		os.write_file(os.join_path(root, 'nested_if_fallback.v'), fastc_nested_if_fallback_source)!
-		fallback_case = '"nested_if_fallback" { check_nested_if_fallback() }'
+		fallback_case = '"nested_if_fallback" { check_nested_if_fallback() }
+		"all_cases" {
+			check_expression_defer() or { panic(err) }
+			println("expression_defer")
+			check_nested_if_fallback()
+			println("nested_if_fallback")
+		}'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 fn C.getenv(&char) &char
@@ -45,10 +51,19 @@ fn main() {
 
 fn run_fastc_expression_defer_case(backend string, name string) ! {
 	program := fastc_expression_defer_program(backend)!
+	batch := backend == 'fastc' && os.getenv('VTEST_ONLY_FN') == ''
+	completed := '${program}.passed'
+	if batch && os.is_file(completed) {
+		return
+	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_EXPRESSION_DEFER_CASE': name
+		'FASTC_EXPRESSION_DEFER_CASE': if batch { 'all_cases' } else { name }
 	})
 	assert run.exit_code == 0, '${backend}: ${run.output}'
+	if batch {
+		assert run.output.split_into_lines() == ['expression_defer', 'nested_if_fallback'], run.output
+		os.write_file(completed, '')!
+	}
 }
 
 const fastc_expression_defer_source = r'module main
