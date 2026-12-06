@@ -50,6 +50,14 @@ fn test_vlibc_os_file_operations() {
 					args << ['-no-prod-options', '-cflags', '-O1']
 				}
 			}
+			$if linux && arm64 {
+				if !optimized && msan_job && os.getenv('VFLAGS') == '' {
+					// TinyCC cannot assemble Vlibc's ARM64 svc instructions.
+					if cc := os.find_abs_path_of_executable('cc') {
+						args << ['-cc', cc]
+					}
+				}
+			}
 			args << ['-o', exe, source]
 			build := os.exec(args)
 			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
