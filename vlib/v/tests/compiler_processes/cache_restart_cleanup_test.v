@@ -39,6 +39,10 @@ fn run_cache_restart_probe(root string, cache string, source string, expected st
 	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 		// Exercise the cache restarts without building or linking Boehm GC.
 		args << ['-gc', 'none']
+		$if linux {
+			// The Ubuntu shard uses glibc, so the child can skip libc detection.
+			args << ['-d', 'glibc']
+		}
 	}
 	args << ['run', source]
 	mut process := os.new_process(@VEXE)
