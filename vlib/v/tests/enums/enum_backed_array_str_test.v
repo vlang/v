@@ -88,8 +88,8 @@ fn main() {
 	mut args := [@VEXE]
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Reuse the Ubuntu shard's libc with the host module cache key.
-			args << '-glibc'
+			// Match the Ubuntu shard's GC mode and libc.
+			args << ['-gc', 'none', '-glibc']
 		}
 	}
 	args << ['run', path]
