@@ -10,10 +10,11 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 	compiler_env := {
 		'VFLAGS': ''
 	}
-	// The debug build checks the default GC. The optimizer and version-script
-	// probes can use the compiler shard's GC mode.
-	visibility_vflags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		'-gc none'
+	// The debug build checks the default GC. Native optimizer and version-script
+	// probes can reuse the Ubuntu shard's GC and libc settings.
+	msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	visibility_vflags := if msan_job {
+		'-gc none -d glibc'
 	} else {
 		''
 	}
@@ -123,8 +124,11 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 		assert run.exit_code == 0, run.output
 	}
 	project_dir := os.join_path(workdir, 'generated')
+	project_env := {
+		'VFLAGS': if msan_job { '-gc none' } else { '' }
+	}
 	generated := cmdexec.run_in_merged_with_env(vexe, ['-nocache', '-enable-globals', '-shared',
-		'-generate-c-project', project_dir, lib_src], '', visibility_env)
+		'-generate-c-project', project_dir, lib_src], '', project_env)
 	assert generated.exit_code == 0, generated.output
 	assert os.is_file(os.join_path(project_dir, 'exports.map'))
 	build_command := os.read_file(os.join_path(project_dir, 'build_command.txt'))!
