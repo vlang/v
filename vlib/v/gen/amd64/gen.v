@@ -1485,6 +1485,15 @@ fn (mut g Gen) gen_instr(val_id int) {
 								}
 							}
 						}
+					} else if src_type_id != dest_type_id {
+						src_typ := g.m.type_store.types[src_type_id]
+						dest_typ := g.m.type_store.types[dest_type_id]
+						if src_typ.kind == .int_t && dest_typ.kind == .int_t
+							&& src_typ.width == dest_typ.width && dest_typ.width > 0
+							&& dest_typ.width < 64 && src_typ.is_unsigned != dest_typ.is_unsigned {
+							// Keep the low bits and use the destination signedness for the register.
+							g.canonicalize_narrow_int(dest_typ)
+						}
 					}
 					g.store_reg_to_val(0, val_id)
 				}
