@@ -237,7 +237,18 @@ fn main() {
 	println('missing bounds check')
 }
 ")!
-	compiled := os.exec([@VEXE, '-gc', 'none', '-no-retry-compilation', '-o', output, path])
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The probes check the bounds error and exit status.
+			flags << ['-d', 'no_backtrace']
+			$if glibc ? {
+				flags << ['-d', 'glibc']
+			}
+		}
+	}
+	compiled := os.exec([@VEXE, '-gc', 'none', '-no-retry-compilation', ...flags, '-o', output,
+		path])
 	assert compiled.exit_code == 0, compiled.output
 	for kind in ['array', 'string'] {
 		panic_text := if kind == 'array' {

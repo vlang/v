@@ -54,8 +54,9 @@ fn test_int128_zero_divisors_panic() ! {
 	mut flags := $if v3_no_native_int128 ? { ['-d', 'v3_no_native_int128'] } $else { []string{} }
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
-		if job == 'sanitize-memory-clang' {
-			// The Ubuntu shard already selected glibc.
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu sanitizer shard's libc selection.
 			flags << ['-d', 'glibc']
 		}
 		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
