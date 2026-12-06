@@ -85,7 +85,15 @@ fn main() {
 	check_nested()
 }
 ')!
-	result := os.exec([@VEXE, 'run', path])
+	mut args := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Reuse the Ubuntu shard's libc with the host module cache key.
+			args << '-glibc'
+		}
+	}
+	args << ['run', path]
+	result := os.exec(args)
 	assert result.exit_code == 0, result.output
 	for line in [
 		'left value: small = [a, b, c]',
