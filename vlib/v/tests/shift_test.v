@@ -125,3 +125,18 @@ fn test_runtime_oversized_shift_assign() {
 	right >>= shift
 	assert right == u64(0)
 }
+
+@[noinline]
+fn assign_small_shifts(count u64) (u8, u8) {
+	mut left := u8(5)
+	mut right := u8(5)
+	left <<= count
+	right >>= count
+	return left, right
+}
+
+fn test_shift_assign_does_not_narrow_the_count() {
+	left, right := assign_small_shifts(256)
+	assert left == 0
+	assert right == 0
+}
