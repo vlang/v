@@ -23,8 +23,8 @@ fn build_and_run_with_usecache(name string, source string) string {
 	os.write_file(source_path, source) or { panic(err) }
 	probe_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 		$if linux {
-			// The Ubuntu compiler shard uses glibc for this native build.
-			['-gc', 'none', '-d', 'glibc']
+			// Keep the inferred define order to share the module cache.
+			['-gc', 'none', '-glibc']
 		} $else {
 			['-gc', 'none']
 		}
