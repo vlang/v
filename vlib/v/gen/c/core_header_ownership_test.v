@@ -24,6 +24,8 @@ fn test_core_header_ownership_preserves_application_and_thirdparty_headers() {
 	assert !g.core_native_header_is_redeclared('/project/os/fd.c.v', '<poll.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/driver/replace_file_windows.c.v', '<windows.h>')
 	assert !g.core_native_header_is_redeclared('/project/v/driver/replace_file_windows.c.v', '<windows.h>')
+	assert g.core_native_header_is_redeclared('/vroot/vlib/os/fd.c.v', '<sys/select.h>')
+	assert !g.core_native_header_is_redeclared('/project/os/fd.c.v', '<sys/select.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '<sys/prctl.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/vroot/vlib/v/pthread_helper.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/project/vlib/v/pthread_helper.h"')
