@@ -44,6 +44,20 @@ When `-std=c89`/`c90` is combined with strict extensions, the driver:
 This replaces the previous behavior, which silently compiled generated C as
 C89 while compiling the runtime and third-party sources as gnu11.
 
+## Per-compiler downgrades
+
+Some compilers cannot spell every selected standard. V downgrades to the
+highest standard that compiler supports and always prints a single-line
+warning with this document's URL:
+
+- MSVC: C89/C90/C99 need no flag; C11 -> `/std:c11`; C17 -> `/std:c17`;
+  C23 -> `/std:c17` with a warning.
+- TinyCC: C89/C90/C99 need no flag; C11/C17/C23 -> C99 with a warning.
+- gcc/clang: all standards are passed through as `-std=cNN`/`-std=gnuNN`.
+
+`-error-c-std-downgrade` promotes each downgrade warning to a hard error, so
+CI can enforce that no downgrade happens silently or accidentally.
+
 ## Status
 
 The inventory above is complete as a list of constructs; per-file ISO fallbacks

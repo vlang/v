@@ -2023,7 +2023,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 	std_flag := if is_cpp {
 		cxx_standard_flag(c_std == 'c99', no_std)
 	} else {
-		c_standard_flag(pref.c_runtime_standard(c_std, ''), no_std)
+		c_standard_flag_for_compiler(pref.c_runtime_standard(c_std, ''), no_std, c_compiler, false)
 	}
 	mut compiler := c_source_object_compiler(language, c_compiler, use_platform_non_c_compiler, target.os)
 	mut platform_gc := false
@@ -2610,6 +2610,60 @@ fn check_strict_iso_generated_c(path string, prefs &pref.Preferences) {
 			eprintln('       use `-c-extensions=gnu` to allow it, or provide an ISO fallback in vlib/v/gnu_compat')
 			exit(1)
 		}
+	}
+}
+
+const c_std_downgrade_doc = 'https://github.com/vlang/v/blob/master/docs/gnu-extensions.md#per-compiler-downgrades'
+
+fn report_c_std_downgrade(compiler string, requested int, supported int, error_on_downgrade bool) {
+	message := '${compiler} does not support C${requested}; using C${supported}'
+	if error_on_downgrade {
+		eprintln('error: ${message} (see ${c_std_downgrade_doc})')
+		exit(1)
+	}
+	eprintln('warning: ${message} (see ${c_std_downgrade_doc})')
+}
+
+// c_standard_flag_for_compiler spells the standard for the selected compiler,
+// downgrading to the highest standard that compiler supports. Every downgrade
+// is visible; there is no silent fallback.
+fn c_standard_flag_for_compiler(c_std string, no_std bool, c_compiler string, error_on_downgrade bool) string {
+	if no_std {
+		return ''
+	}
+	version := pref.c_std_version(c_std)
+	if c_compiler_is_msvc(c_compiler) {
+		if version == 89 || version == 90 || version == 99 {
+			return ''
+		}
+		if version > 17 {
+			report_c_std_downgrade('MSVC', version, 17, error_on_downgrade)
+			return '/std:c17'
+		}
+		return if version == 17 { '/std:c17' } else { '/std:c11' }
+	}
+	if pref.ccompiler_is_tinycc(c_compiler) {
+		if version == 11 || version == 17 || version == 23 {
+			report_c_std_downgrade('TinyCC', version, 99, error_on_downgrade)
+			return '-std=c99'
+		}
+		return ''
+	}
+	return c_standard_flag(c_std, no_std)
+}
+
+// assert_no_std_downgrade enforces -error-c-std-downgrade before any C
+// objects are prepared, so a downgrade cannot happen in an uncached helper.
+fn assert_no_std_downgrade(prefs &pref.Preferences, c_compiler string) {
+	if !prefs.error_c_std_downgrade {
+		return
+	}
+	version := pref.c_std_version(pref.c_runtime_standard(prefs.c_std, prefs.c_extensions))
+	if c_compiler_is_msvc(c_compiler) && version > 17 {
+		report_c_std_downgrade('MSVC', version, 17, true)
+	}
+	if pref.ccompiler_is_tinycc(c_compiler) && (version == 11 || version == 17 || version == 23) {
+		report_c_std_downgrade('TinyCC', version, 99, true)
 	}
 }
 
@@ -5008,7 +5062,7 @@ fn v3_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, us
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls                    libc-linked build with os on raw syscalls (C backend)\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls                    libc-linked build with os on raw syscalls (C backend)\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -10415,6 +10469,7 @@ pub fn run(args []string) {
 	mut is_c_debug := false
 	mut c_std := ''
 	mut c_extensions := ''
+	mut error_downgrade := false
 	mut c99_explicit := false
 	mut thread_stack_size := 0
 	mut thread_stack_size_set := false
@@ -10640,6 +10695,9 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] in ['-no-std', '--no-std'] {
 			no_std = true
+			i++
+		} else if args[i] == '-error-c-std-downgrade' {
+			error_downgrade = true
 			i++
 		} else if args[i] == '-freestanding' {
 			// Select vlib's no-host-runtime branches. `-no-std` remains a separate
@@ -11853,6 +11911,7 @@ pub fn run(args []string) {
 	prefs.no_parallel = current_no_parallel
 	prefs.c_std = c_std.trim_space().to_lower()
 	prefs.c_extensions = c_extensions.trim_space().to_lower()
+	prefs.error_c_std_downgrade = error_downgrade
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
@@ -15299,6 +15358,7 @@ pub fn run(args []string) {
 					exit(1)
 				}
 				mut native_object_stats := CObjectCacheStats{ vroot: prefs.vroot }
+				assert_no_std_downgrade(prefs, linker)
 				native_link_flags = prepare_c_flags_for_link(native_link_flags,
 					environment_c_flags, []string{}, amd64_object_optimization_flags, pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std,
 					'', target_args, prefs.target, linker, false, os.vtmp_dir(),
@@ -15635,7 +15695,7 @@ pub fn run(args []string) {
 		c_standard := if effective_c_compiler == 'cplusplus' {
 			cxx_standard_flag(pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), no_std)
 		} else {
-			c_standard_flag(pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std)
+			c_standard_flag_for_compiler(pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std, effective_c_compiler, prefs.error_c_std_downgrade)
 		}
 		// Long `$embed_file` payloads go into objects assembled from the bytes with
 		// `.incbin` when the link allows it and an assembler is at hand; cgen then
@@ -15778,7 +15838,10 @@ pub fn run(args []string) {
 			mut g := cgen.FlatGen.new()
 			mut gen_initial_c_flags := user_c_flags.clone()
 			if prefs.c_std != '' || prefs.c_extensions != '' {
-				gen_initial_c_flags << '-std=${pref.c_runtime_standard(prefs.c_std, prefs.c_extensions)}'
+				flag := c_standard_flag_for_compiler(pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), false, effective_c_compiler, prefs.error_c_std_downgrade)
+				if flag != '' {
+					gen_initial_c_flags << flag
+				}
 			}
 			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
@@ -15903,7 +15966,10 @@ pub fn run(args []string) {
 			mut g := cgen.FlatGen.new()
 			mut gen_initial_c_flags := user_c_flags.clone()
 			if prefs.c_std != '' || prefs.c_extensions != '' {
-				gen_initial_c_flags << '-std=${pref.c_runtime_standard(prefs.c_std, prefs.c_extensions)}'
+				flag := c_standard_flag_for_compiler(pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), false, effective_c_compiler, prefs.error_c_std_downgrade)
+				if flag != '' {
+					gen_initial_c_flags << flag
+				}
 			}
 			g.set_initial_c_flags(gen_initial_c_flags)
 			g.set_cache_refresh_project_flags(refresh_project_flags)
@@ -16176,6 +16242,7 @@ pub fn run(args []string) {
 				write_v3_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
 			}
 			c_object_cache_stats.vroot = prefs.vroot
+			assert_no_std_downgrade(prefs, c_compiler)
 			resolved_c_flags = prepare_c_flags_for_link(generated_c_flags, environment_c_flags,
 				primary_object_compiler_flags, object_optimization_flags, pref.c_runtime_standard(prefs.c_std, prefs.c_extensions), no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,

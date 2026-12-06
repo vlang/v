@@ -51,6 +51,8 @@ pub mut:
 	// c_extensions overrides the extension mode of c_std: "iso" or "gnu".
 	// Empty means the extension mode is taken from c_std itself.
 	c_extensions          string
+	// error_c_std_downgrade promotes per-compiler standard downgrades to errors.
+	error_c_std_downgrade bool
 	force_bounds_checking bool
 	enable_globals        bool
 	vroot                 string = detect_vroot()

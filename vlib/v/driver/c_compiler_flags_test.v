@@ -417,6 +417,17 @@ fn test_v3_runtime_standard_uses_gnu11_for_explicit_gnu_below_c11() {
 	assert pref.c_runtime_standard('c23', 'gnu') == 'gnu23'
 }
 
+fn test_v3_compiler_standard_downgrades_are_explicit() {
+	assert c_standard_flag_for_compiler('c11', false, 'gcc', false) == '-std=c11'
+	assert c_standard_flag_for_compiler('c11', false, 'clang', false) == '-std=c11'
+	assert c_standard_flag_for_compiler('c11', false, 'msvc', false) == '/std:c11'
+	assert c_standard_flag_for_compiler('c23', false, 'msvc', false) == '/std:c17'
+	assert c_standard_flag_for_compiler('c89', false, 'msvc', false) == ''
+	assert c_standard_flag_for_compiler('c11', false, 'tcc', false) == '-std=c99'
+	assert c_standard_flag_for_compiler('c23', false, 'tcc', false) == '-std=c99'
+	assert c_standard_flag_for_compiler('c89', false, 'tcc', false) == ''
+}
+
 fn test_v3_deprecated_c99_alias_maps_to_gnu_c99() {
 	assert pref.c_effective_standard('c99', 'gnu') == 'gnu99'
 	assert pref.c_runtime_standard('c99', 'gnu') == 'gnu11'
