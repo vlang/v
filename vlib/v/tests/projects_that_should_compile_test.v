@@ -54,8 +54,8 @@ fn project_runtime_args(args []string) []string {
 		flags << ['-gc', 'none']
 	}
 	$if linux {
-		// The Ubuntu compiler shard uses glibc for these native probes.
-		flags << ['-d', 'glibc']
+		// Keep the inferred define order to share the host module cache.
+		flags << '-glibc'
 	}
 	return [...flags, ...args]
 }
