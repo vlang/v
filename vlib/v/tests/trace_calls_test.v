@@ -58,10 +58,22 @@ struct CmdOutput {
 	output string
 }
 
+fn trace_compiler_args(options []string) []string {
+	mut args := [vexe, ...options]
+	$if linux {
+		if '-m32' !in options && os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the host builds.
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn run(fpath string, compiler_opts string, label string) CmdOutput {
-	cmd := '${os.quoted_path(vexe)} ${compiler_opts} -no-skip-unused -trace-calls run ${os.quoted_path(fpath)}'
-	res := os.exec([vexe, ...(os.split_args(compiler_opts) or { panic(err) }), '-no-skip-unused',
-		'-trace-calls', 'run', fpath])
+	options := os.split_args(compiler_opts) or { panic(err) }
+	args := [...trace_compiler_args(options), '-no-skip-unused', '-trace-calls', 'run', fpath]
+	cmd := args.map(os.quoted_path(it)).join(' ')
+	res := os.exec(args)
 	if res.exit_code != 0 {
 		eprintln('> ${label} compilation output:\n${res.output}')
 		assert res.exit_code == 0, 'compilation of ${fpath} failed'
@@ -131,13 +143,7 @@ fn main() {
 	// Exercise implicit embed imports in both development builds.
 	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
 	msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
-	mut compiler := [vexe]
-	$if linux {
-		if msan_job {
-			// The Ubuntu shard uses glibc for these host executables.
-			compiler << ['-d', 'glibc']
-		}
-	}
+	compiler := trace_compiler_args([])
 	production_flags := if msan_job {
 		// The compiler shard checks optimized stack frames without rebuilding Boehm GC.
 		'-prod -gc none'
