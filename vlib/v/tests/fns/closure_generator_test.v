@@ -197,8 +197,8 @@ fn test_closure_return_${styp}_${i}() ! {
 	mut args := ['-showcc']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for the generated test executable.
-			args << ['-d', 'glibc']
+			// Keep the inferred define order to share the module cache.
+			args << '-glibc'
 		}
 	}
 	args << full_path_to_target
