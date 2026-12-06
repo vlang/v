@@ -100,7 +100,8 @@ fn test_failed_assert_releases_the_locks_of_its_function() {
 	source := os.join_path(root, 'locks_test.v')
 	program := os.join_path(root, 'locks_test' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, child_source)!
-	mut flags := ['-no-retry-compilation']
+	// Run the child suite independently of the outer test's function filter.
+	mut flags := ['-no-retry-compilation', '-run-only', 'test_*']
 	$if linux {
 		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// Match the Ubuntu shard's GC mode and libc.
