@@ -84,8 +84,8 @@ fn test_projects_should_run() {
 }
 
 fn test_running_subdir_project_with_parent_vmod_works() {
-	root := os.join_path(os.vtmp_dir(), 'v_subdir_project_with_parent_vmod')
-	os.rmdir_all(root) or {}
+	root := os.join_path(os.vtmp_dir(), 'v_subdir_project_with_parent_vmod_${os.getpid()}')
+	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
