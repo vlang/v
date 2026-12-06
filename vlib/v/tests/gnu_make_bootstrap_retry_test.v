@@ -3,6 +3,7 @@ import rand
 import v.cmdexec
 
 const bootstrap_retry_makefile = os.join_path(@VEXEROOT, 'GNUmakefile')
+const bootstrap_retry_remotes = os.join_path(os.vtmp_dir(), 'v_make_bootstrap_retry_remotes_${rand.ulid()}')
 
 struct BootstrapRetryFixture {
 	root   string
@@ -17,26 +18,49 @@ fn bootstrap_retry_checked(args []string) string {
 	return result.output.trim_space()
 }
 
+fn bootstrap_retry_remote(native_branch bool) string {
+	fallback := os.join_path(bootstrap_retry_remotes, 'fallback')
+	if !os.is_dir(fallback) {
+		staging := '${fallback}.tmp'
+		os.mkdir_all(staging) or { panic(err) }
+		defer { os.rmdir_all(staging) or {} }
+		bootstrap_retry_checked(['git', '-C', staging, 'init', '--quiet', '--template=',
+			'--initial-branch=thirdparty-unknown-unknown'])
+		tcc := os.join_path(staging, 'tcc.exe')
+		os.write_file(tcc, '#!/bin/sh\necho test-tcc\n') or { panic(err) }
+		os.chmod(tcc, 0o755) or { panic(err) }
+		os.write_file(os.join_path(staging, 'v.c'), '/* bootstrap test */\n') or { panic(err) }
+		bootstrap_retry_checked(['git', '-C', staging, 'add', '.'])
+		bootstrap_retry_checked(['git', '-C', staging, '-c', 'user.name=V Test', '-c',
+			'user.email=v-test@example.invalid', 'commit', '--quiet', '-m', 'fixture'])
+		os.rename_dir(staging, fallback) or { panic(err) }
+	}
+	if !native_branch {
+		return fallback
+	}
+	native := os.join_path(bootstrap_retry_remotes, 'native')
+	if !os.is_dir(native) {
+		staging := '${native}.tmp'
+		defer { os.rmdir_all(staging) or {} }
+		os.cp_all(fallback, staging, false) or { panic(err) }
+		bootstrap_retry_checked(['git', '-C', staging, 'branch', 'thirdparty-macos-arm64'])
+		os.rename_dir(staging, native) or { panic(err) }
+	}
+	return native
+}
+
+fn testsuite_end() {
+	os.rmdir_all(bootstrap_retry_remotes) or {}
+}
+
 fn bootstrap_retry_git_fixture(fail_lookup int, fail_clone int, native_branch bool, partial_lookup bool) BootstrapRetryFixture {
 	root := os.join_path(os.vtmp_dir(), 'v_make_bootstrap_retry_${rand.ulid()}')
-	remote := os.join_path(root, 'remote')
+	// Git only lists refs and clones from these shared sources.
+	remote := bootstrap_retry_remote(native_branch)
 	trace := os.join_path(root, 'trace')
 	wrapper := os.join_path(root, 'git-wrapper')
-	os.mkdir_all(remote) or { panic(err) }
+	os.mkdir_all(root) or { panic(err) }
 	os.symlink(bootstrap_retry_makefile, os.join_path(root, 'GNUmakefile')) or { panic(err) }
-	bootstrap_retry_checked(['git', '-C', remote, 'init', '--quiet',
-		'--initial-branch=thirdparty-unknown-unknown'])
-	bootstrap_retry_checked(['git', '-C', remote, 'config', 'user.name', 'V Test'])
-	bootstrap_retry_checked(['git', '-C', remote, 'config', 'user.email', 'v-test@example.invalid'])
-	tcc := os.join_path(remote, 'tcc.exe')
-	os.write_file(tcc, '#!/bin/sh\necho test-tcc\n') or { panic(err) }
-	os.chmod(tcc, 0o755) or { panic(err) }
-	os.write_file(os.join_path(remote, 'v.c'), '/* bootstrap test */\n') or { panic(err) }
-	bootstrap_retry_checked(['git', '-C', remote, 'add', '.'])
-	bootstrap_retry_checked(['git', '-C', remote, 'commit', '--quiet', '-m', 'fixture'])
-	if native_branch {
-		bootstrap_retry_checked(['git', '-C', remote, 'branch', 'thirdparty-macos-arm64'])
-	}
 	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
 	os.write_file(wrapper, '#!/bin/sh
 set -eu
