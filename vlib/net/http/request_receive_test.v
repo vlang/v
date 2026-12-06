@@ -160,7 +160,7 @@ fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 			expected_len := if limit <= 0 || limit > body.len { body.len } else { int(limit) }
 			assert resp.status_code == 200
 			assert (resp.header.get(.content_type) or { '' }) == 'text/plain'
-			assert resp.body == body[..expected_len]
+			assert resp.body.len == expected_len && body.starts_with(resp.body)
 			assert capture.data == body_bytes
 			assert capture.reads.last() == u64(body.len)
 			assert info.reusable
