@@ -40,9 +40,11 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 	os.rm(assert_failed_deferred_file_close_path) or {}
 	os.rm(hook_log) or {}
 	fixture := os.real_path(os.join_path(@VMODROOT, 'vlib/v/tests/testdata/failure_diagnostics_test.v'))
+	// Run the full fixture so the diagnostics and hook order can be checked together.
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...failure_fixture_flags(), '-test-runner', 'normal',
 		fixture], '', {
 		'VCOLORS':                        'never'
+		'VTEST_ONLY_FN':                  ''
 		'V_FAILURE_DIAGNOSTICS_HOOK_LOG': hook_log
 	})
 	assert res.exit_code == 1, res.output
