@@ -88,7 +88,13 @@ fn main() {
 	mut variations := [portable_int128, [...portable_int128, '-no-parallel']]
 	$if !windows {
 		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
-		variations << ['-cflags', '-D_Bool=char']
+		mut char_bool := ['-cflags', '-D_Bool=char']
+		$if linux {
+			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+				char_bool << ['-d', 'no_segfault_handler']
+			}
+		}
+		variations << char_bool
 	}
 	mut compiler := [@VEXE]
 	$if linux {
