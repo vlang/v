@@ -63,7 +63,14 @@ fn test_qualified_name_resolves_to_const() {
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', 'run', '${workspace}'], '', {
+	mut flags := ['-enable-globals']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc.
+			flags << ['-d', 'glibc']
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, 'run', workspace], '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code == 0, res.output
