@@ -94,9 +94,7 @@ fn main() {
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if job == 'sanitize-memory-clang' {
-			compiler << ['-d', 'glibc']
-		} else if asan_glibc {
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			compiler << '-glibc'
 		}
