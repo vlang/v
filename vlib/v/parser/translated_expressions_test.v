@@ -353,6 +353,7 @@ fn check_unparsed_sibling() { assert sizeof(UnparsedItem) == sizeof(int) }
 
 fn run_translated_sizeof_cases(flags []string, names ...string) ! {
 	with_feature := 'feature' in flags
+	serial := '-no-parallel' in flags
 	root := os.join_path(translated_sizeof_batch_root, if with_feature {
 		'feature'
 	} else {
@@ -360,6 +361,20 @@ fn run_translated_sizeof_cases(flags []string, names ...string) ! {
 	})
 	suffix := $if windows { '.exe' } $else { '' }
 	program := os.join_path(root, 'program_${flags.join('_')}${suffix}')
+	is_filtered := os.getenv('VTEST_ONLY_FN') != ''
+	mut shared_cases := ['check_active', 'check_attributes']
+	if !with_feature {
+		shared_cases << ['check_unparsed_sibling', 'check_metadata_0', 'check_metadata_1',
+			'check_selected_kind', 'check_compound']
+		if !serial {
+			shared_cases << ['check_local', 'check_metadata_else']
+		}
+	}
+	assert is_filtered || names.all(it in shared_cases), 'missing cases in ${flags}: ${names}'
+	verified := '${program}.verified'
+	if !is_filtered && os.is_file(verified) {
+		return
+	}
 	if !os.is_file(program) {
 		path := os.join_path(root, 'main.v')
 		if !os.is_file(path) {
@@ -372,8 +387,25 @@ fn run_translated_sizeof_cases(flags []string, names ...string) ! {
 		assert build.exit_code == 0, build.output
 		os.mv(pending, program)!
 	}
-	result := os.exec([program, ...names])
-	assert result.exit_code == 0, '${names} ${flags}: ${result.output}'
+	if is_filtered {
+		result := os.exec([program, ...names])
+		assert result.exit_code == 0, '${names} ${flags}: ${result.output}'
+		return
+	}
+	if serial {
+		parallel_flags := flags.filter(it != '-no-parallel')
+		parallel := os.join_path(root, 'program_${parallel_flags.join('_')}${suffix}')
+		// The parallel run also checks the cases that the serial mode exercises.
+		if os.is_file('${parallel}.verified') && os.read_bytes(program)! == os.read_bytes(parallel)! {
+			os.write_file(verified, '')!
+			return
+		}
+	}
+	result := os.exec([program, ...shared_cases])
+	if result.exit_code != 0 {
+		return error('${shared_cases} ${flags}: ${result.output}')
+	}
+	os.write_file(verified, '')!
 }
 
 const translated_sizeof_active_source = 'type Item = int
@@ -915,9 +947,28 @@ ${assertions}
 '
 	os.write_file(path, source + same_file)!
 	os.write_file(later, '@[translated]\nmodule main\n' + sibling_file)!
+	binary := os.join_path(root, 'sizeof_header')
+	c_file := '${binary}.c'
+	mut args := [@VEXE, '-nocache', '-b', 'c']
+	$if linux && glibc ? {
+		args << '-glibc'
+	} $else $if linux && musl ? {
+		args << '-musl'
+	}
+	mut checked_c := ''
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-nocache', ...flags, 'run', root])
+		if flags.len > 0 {
+			generated := os.exec([...args, ...flags, '-o', c_file, root])
+			assert generated.exit_code == 0, generated.output
+			if os.read_file(c_file)! == checked_c {
+				continue
+			}
+		}
+		result := os.exec([...args, ...flags, '-o', binary, 'run', root])
 		assert result.exit_code == 0, result.output
+		if flags.len == 0 {
+			checked_c = os.read_file(c_file)!
+		}
 	}
 }
 
