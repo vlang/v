@@ -80,6 +80,10 @@ fn cache_dir(flags []string) string {
 // their child compilers after pin_module_cache clears the inherited VFLAGS.
 fn fixture_build_flags(flags []string) []string {
 	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		$if linux {
+			// The Ubuntu shard uses glibc, so fixture builds can skip libc detection.
+			return [...flags, '-gc', 'none', '-d', 'glibc']
+		}
 		return [...flags, '-gc', 'none']
 	}
 	return flags
