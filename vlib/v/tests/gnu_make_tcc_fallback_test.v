@@ -65,17 +65,31 @@ fn write_executable(path string, contents string) {
 	os.chmod(path, 0o755) or { panic(err) }
 }
 
-// new_git_trace_wrapper writes a git stand-in under `root` that records each call
-// before running the real git. It returns the stand-in and its trace file.
+// new_git_trace_wrapper records each Git subcommand and its arguments before running Git.
+// It returns the stand-in and its trace file.
 fn new_git_trace_wrapper(root string) (string, string) {
 	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
 	git_wrapper := os.join_path(root, 'traced-git')
 	git_trace := os.join_path(root, 'traced-git.trace')
 	os.rm(git_trace) or {}
-	write_executable(git_wrapper, '#!/bin/sh\n' +
-		'printf "%s\\n" "\$*" >> ${os.quoted_path(git_trace)}\n' +
-		'exec ${os.quoted_path(real_git)} "\$@"\n')
+	write_executable(git_wrapper, '#!/bin/sh
+record_git_command() {
+	while [ "\$#" -ge 2 ]; do
+		case "\$1" in
+			-C|-c) shift 2 ;;
+			*) break ;;
+		esac
+	done
+	printf "%s\\n" "\$*" >> ${os.quoted_path(git_trace)}
+}
+record_git_command "\$@"
+exec ${os.quoted_path(real_git)} "\$@"
+')
 	return git_wrapper, git_trace
+}
+
+fn git_trace_contains(trace string, command string) bool {
+	return trace.split_into_lines().any(it == command || it.starts_with('${command} '))
 }
 
 const bundle_workflow_contents = 'preserved bundle workflow\n'
@@ -621,7 +635,8 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, 
 		os.rmdir_all(template) or {}
 		write_tcc_history_template(template, branch, with_compatible_ancestor)
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_${rand.ulid()}')
+	// Exercise Git traces with a subcommand name in the fixture path.
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${rand.ulid()}')
 	os.mkdir(root) or { panic(err) }
 	// Each fixture gets its own remote. Only tests that push changes need the source checkout.
 	mut entries := ['tccbin.git', 'vroot', 'tmp', 'revisions']
@@ -769,10 +784,10 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	}
 	assert !still_broken_result.output.contains('is not host-compatible'), still_broken_result.output
 	trace := os.read_file(git_trace) or { panic(err) }
-	assert trace.contains('ls-remote'), trace
-	assert !trace.contains('fetch'), trace
-	assert !trace.contains('checkout'), trace
-	assert !trace.contains('rev-list'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
+	assert !git_trace_contains(trace, 'fetch'), trace
+	assert !git_trace_contains(trace, 'checkout'), trace
+	assert !git_trace_contains(trace, 'rev-list'), trace
 	assert_historical_fallback(fixture)
 
 	compatible_head_sha := push_compatible_head(mut fixture)
@@ -813,9 +828,9 @@ fn check_tcc_branch_refresh(fixture TccHistoryFixture, head_sha string) ! {
 	assert unchanged_result.exit_code == 0, unchanged_result.output
 	assert unchanged_result.output.contains('TCC thirdparty-linux-amd64@${head_sha} is already up to date.'), unchanged_result.output
 	trace := os.read_file(git_trace)!
-	assert trace.contains('ls-remote'), trace
-	assert !trace.contains('fetch'), trace
-	assert !trace.contains('checkout'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
+	assert !git_trace_contains(trace, 'fetch'), trace
+	assert !git_trace_contains(trace, 'checkout'), trace
 	for index, input in inputs {
 		if identities[index] != '' {
 			assert modulecache.file_metadata_signature(input) == identities[index], input
@@ -907,9 +922,9 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	assert unchanged_result.exit_code == 0, unchanged_result.output
 	assert unchanged_result.output.contains('TCC thirdparty-macos-arm64 is already up to date.'), unchanged_result.output
 	trace := os.read_file(git_trace)!
-	assert trace.contains('ls-remote'), trace
-	assert !trace.contains('pull'), trace
-	assert !trace.contains('fetch'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
+	assert !git_trace_contains(trace, 'pull'), trace
+	assert !git_trace_contains(trace, 'fetch'), trace
 	assert !os.exists(stray_file)
 	assert git_head(tcc_dir) == head_sha
 
@@ -921,7 +936,7 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	dirty_result := os.exec(latest_cmd)
 	assert dirty_result.exit_code != 0, dirty_result.output
 	assert !dirty_result.output.contains('already up to date'), dirty_result.output
-	assert os.read_file(git_trace)!.contains('pull --rebase --quiet')
+	assert git_trace_contains(os.read_file(git_trace)!, 'pull --rebase --quiet')
 	assert os.read_file(tcc_exe)! == '#!/bin/sh\nexit 1\n'
 	git_checked(tcc_dir, 'checkout', '--', 'tcc.exe')
 
@@ -933,7 +948,7 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	moved_result := os.exec(latest_cmd)
 	assert moved_result.exit_code == 0, moved_result.output
 	assert !moved_result.output.contains('already up to date'), moved_result.output
-	assert os.read_file(git_trace)!.contains('pull --rebase --quiet')
+	assert git_trace_contains(os.read_file(git_trace)!, 'pull --rebase --quiet')
 	assert git_current_branch(tcc_dir) == 'thirdparty-macos-arm64'
 	assert git_head(tcc_dir) == next_head_sha
 	assert os.read_file(os.join_path(tcc_dir, 'lib', 'libgc.a'))! == 'macos-libgc-v2\n'
@@ -1452,9 +1467,9 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	assert unchanged_result.output.contains('continuing with the system compiler'), unchanged_result.output
 	assert !unchanged_result.output.contains('is not host-compatible'), unchanged_result.output
 	trace := os.read_file(git_trace)!
-	assert trace.contains('ls-remote'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
 	for operation in ['fetch', 'clone', 'checkout', 'rev-list'] {
-		assert !trace.contains(operation), trace
+		assert !git_trace_contains(trace, operation), trace
 	}
 	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-unknown-unknown'
 	assert os.read_file(os.join_path(compatible_marker_dir(fixture), 'metadata'))! == metadata
