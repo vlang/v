@@ -631,6 +631,7 @@ fn test_format_texture_expands_coverage_into_rgba() {
 	assert unsafe { *(bmp.buf + (2 + 1 * 8) * 4 + 3) } == 0xDD
 }
 
+@[manualfree]
 fn test_get_raw_bytes_takes_one_byte_per_pixel() {
 	tf := load_font()
 	defer {
@@ -642,6 +643,9 @@ fn test_get_raw_bytes_takes_one_byte_per_pixel() {
 	}
 	bmp.plot(3, 2, u32(0x9A))
 	raw := bmp.get_raw_bytes()
+	defer {
+		unsafe { raw.free() }
+	}
 	assert raw.len == bmp.buf_size / 4
 	assert raw.len == 8 * 4
 	assert raw[3 + 2 * 8] == 0x9A
@@ -701,6 +705,7 @@ fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 	os.rm(path) or {}
 }
 
+@[manualfree]
 fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
 	tf := load_font()
 	defer {
@@ -713,9 +718,19 @@ fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
 	bmp.plot(0, 0, u32(0x5A))
 	bmp.plot(7, 3, u32(0x11))
 	path := os.join_path(os.vtmp_dir(), 'x_ttf_render_test_raw.bin_${os.getpid()}')
+	defer {
+		unsafe { path.free() }
+	}
 	bmp.save_raw_data(path)
 	saved := os.read_bytes(path) or { panic('could not read the raw back: ${err}') }
-	assert saved == bmp.get_raw_bytes()
+	defer {
+		unsafe { saved.free() }
+	}
+	raw := bmp.get_raw_bytes()
+	defer {
+		unsafe { raw.free() }
+	}
+	assert saved == raw
 	assert saved.len == 32
 	os.rm(path) or {}
 }

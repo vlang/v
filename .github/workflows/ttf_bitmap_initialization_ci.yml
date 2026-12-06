@@ -349,7 +349,7 @@ jobs:
           ./v fmt -verify "$support" "$fixture" "$renderer"
           test "$(git hash-object "$support")" = 265a1507ebad305fdc3a779cd2fc83f0b841cbfa
           test "$(git hash-object "$fixture")" = 15f6d7d5b687eadb60584b03cc7968a86bfbfbfe
-          test "$(git hash-object "$renderer")" = 2f9900f42f281f99acabcdb9d7996eb7e3ca5735
+          test "$(git hash-object "$renderer")" = 06bac0519e6a448395ba461e4ced83875540301c
           trap 'git show HEAD:"$fixture" > "$fixture"' EXIT
           python3 - "$fixture" <<'PY'
           import pathlib, sys
@@ -375,3 +375,41 @@ jobs:
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
           ./v -cc gcc -silent "$fixture"
           ./v -cc gcc -autofree -silent "$renderer"
+
+      - name: Require fixture-owned raw bytes leak then verify cleanup
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=vlib/x/ttf/ttf_renderer_raw_fixture_ownership_test.v
+          ./v fmt -verify "$fixture"
+          test "$(git hash-object "$fixture")" = f6f9f900e2383ba8396016666e0a96584de92f77
+          trap 'git show HEAD:"$fixture" > "$fixture"' EXIT
+          python3 - "$fixture" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+          raw_cleanup = '\tdefer {\n\t\tunsafe { raw.free() }\n\t}\n'
+          saved_cleanup = '\tdefer {\n\t\tunsafe { saved.free() }\n\t}\n'
+          assert source.count(raw_cleanup) == 2 and source.count(saved_cleanup) == 1
+          source = source.replace(raw_cleanup, '').replace(saved_cleanup, '')
+          source = source.replace('\traw := bmp.get_raw_bytes()\n\tassert saved == raw', '\tassert saved == bmp.get_raw_bytes()')
+          path.write_text(source)
+          PY
+          test "$(git hash-object "$fixture")" = d0c4892fddbb6578fad0eb7ccd5417065b257f4c
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-renderer-raw.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-renderer-raw.log
+          test "$rc" -ne 0
+          grep -q '2 passed, 2 total' baseline-renderer-raw.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-renderer-raw.log
+          grep -q 'BitMap__get_raw_bytes' baseline-renderer-raw.log
+          git show HEAD:"$fixture" > "$fixture"
+          test "$(git hash-object "$fixture")" = f6f9f900e2383ba8396016666e0a96584de92f77
+          git diff --exit-code -- "$fixture"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+          ./v -cc gcc -silent "$fixture"
+          ./v -cc gcc -autofree -silent "$fixture"
