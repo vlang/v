@@ -991,7 +991,9 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	head_sha := git_head(source)
 	run_checked(['git', 'clone', '--quiet', '--bare', '--no-hardlinks', '--template=', source,
 		remote])
-	run_checked(['git', 'clone', '--quiet', '--branch', branch, 'file://${remote}', tcc_dir])
+	run_checked(['git', 'clone', '--quiet', '--no-hardlinks', '--branch', branch, remote, tcc_dir])
+	// The Make refreshes still use Git's file transport.
+	git_checked(tcc_dir, 'remote', 'set-url', 'origin', 'file://${remote}')
 	git_wrapper, git_trace := new_git_trace_wrapper(root)
 	// The BSDs and Solaris install GNU make as `gmake`, as `v up` expects there.
 	gnu_make := $if freebsd || openbsd || netbsd || dragonfly || solaris {
