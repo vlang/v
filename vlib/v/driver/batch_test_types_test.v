@@ -32,3 +32,27 @@ fn test_batch_test_renamed_source_keeps_fields_methods_and_defines() {
 	assert batch_test_renamed_source(source, renames, pref.new_preferences()) == template.replace('RENAMED',
 		renamed)
 }
+
+fn test_batch_test_renamed_source_distinguishes_option_unwrap_from_flags() {
+	template := 'struct Container { helper ?int }
+
+@[if helper?]
+fn RENAMED() ?int {
+	return 1
+}
+
+fn test_options() {
+	$if (helper ? || helper?) {
+		RENAMED := ?int(1)
+		assert RENAMED? == 1
+	}
+}
+'
+	renamed := batch_value_prefix + '2_helper'
+	renames := {
+		'helper': renamed
+	}
+	source := template.replace('RENAMED', 'helper')
+	assert batch_test_renamed_source(source, renames, pref.new_preferences()) == template.replace('RENAMED',
+		renamed)
+}
