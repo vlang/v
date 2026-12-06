@@ -75,8 +75,22 @@ fn write_metadata_skip_block(mut w BitWriter, skip_len int, is_last bool) {
 	w.write_bits(u32(skip_len - 1), mskip_bytes * 8)
 }
 
+fn roundtrip_test_byte_pattern(size int, multiplier int, bias int) []u8 {
+	block_size := 16 * 256
+	block_len := if size < block_size { size } else { block_size }
+	block := []u8{len: block_len, init: u8((index * multiplier + bias) & 0xff)}
+	if size <= block_len {
+		return block
+	}
+	mut data := []u8{len: size}
+	for offset := 0; offset < size; offset += block.len {
+		copy(mut data[offset..], block)
+	}
+	return data
+}
+
 fn test_trivial_roundtrip_very_large_uncompressed_block() {
-	data := []u8{len: (1 << 24) + 7, init: u8((index * 23 + 9) & 0xff)}
+	data := roundtrip_test_byte_pattern((1 << 24) + 7, 23, 9)
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
@@ -108,7 +122,7 @@ fn test_trivial_roundtrip_stress_sizes() {
 		1 << 20,
 		(1 << 20) + 1,
 	] {
-		data := []u8{len: size, init: u8((index * 37 + 5) & 0xff)}
+		data := roundtrip_test_byte_pattern(size, 37, 5)
 		compressed := compress(data)!
 		decompressed := decompress(compressed)!
 		assert decompressed == data
@@ -234,7 +248,7 @@ fn test_dictionary_transform_lengths_match_output() {
 
 fn test_trivial_roundtrip_exact_block_boundaries() {
 	for size in [trivial_block_size, 1 << 20, 1 << 24] {
-		data := []u8{len: size, init: u8((index * 13 + 7) & 0xff)}
+		data := roundtrip_test_byte_pattern(size, 13, 7)
 		compressed := compress(data)!
 		decompressed := decompress(compressed)!
 		assert decompressed == data
@@ -584,7 +598,7 @@ fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
 }
 
 fn test_trivial_roundtrip_chunked() {
-	data := []u8{len: trivial_block_size + 17, init: u8((index * 31) & 0xff)}
+	data := roundtrip_test_byte_pattern(trivial_block_size + 17, 31, 0)
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
@@ -620,7 +634,7 @@ fn test_trivial_roundtrip_empty_stream() {
 }
 
 fn test_trivial_roundtrip_large_uncompressed_block() {
-	data := []u8{len: (1 << 20) + 1, init: u8((index * 17 + 3) & 0xff)}
+	data := roundtrip_test_byte_pattern((1 << 20) + 1, 17, 3)
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
