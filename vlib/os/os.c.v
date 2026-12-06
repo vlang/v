@@ -330,6 +330,13 @@ pub fn rename(src string, dst string) ! {
 		rdst = join_path_single(rdst.trim_right(path_separator),
 			file_name(src.trim_right(path_separator)))
 	}
+	$if vlibc ? {
+		e := vlibc_rename(src, rdst)
+		if e != .enoerror {
+			return error_with_code('rename failed: ${e}', int(e))
+		}
+		return
+	}
 	$if windows {
 		w_src := src.replace('/', '\\')
 		w_dst := rdst.replace('/', '\\')
@@ -721,6 +728,23 @@ pub fn is_readable(path string) bool {
 // its other attributes. If deletion fails, it attempts to restore the original attributes.
 // A directory symlink or junction is removed itself, without touching its target.
 pub fn rm(path string) ! {
+	$if vlibc ? {
+		// C.remove() unlinks both files and empty directories; try both.
+		// unlinkat(..., 0) reports EISDIR for an empty directory, so fall
+		// back to rmdir, just like the freestanding/syscalls branch below.
+		e := vlibc_unlink(path)
+		if e == .eisdir {
+			e2 := vlibc_rmdir(path)
+			if e2 != .enoerror {
+				return error_with_code('rm failed: ${e2}', int(e2))
+			}
+			return
+		}
+		if e != .enoerror {
+			return error_with_code('rm failed: ${e}', int(e))
+		}
+		return
+	}
 	$if freestanding || syscalls {
 		// C.remove() unlinks both files and empty directories; try both
 		e := bf_unlink(path)
@@ -799,6 +823,13 @@ pub fn rm(path string) ! {
 
 // rmdir removes a specified directory.
 pub fn rmdir(path string) ! {
+	$if vlibc ? {
+		e := vlibc_rmdir(path)
+		if e != .enoerror {
+			return error_with_code('rmdir failed: ${e}', int(e))
+		}
+		return
+	}
 	$if freestanding || syscalls {
 		e := bf_rmdir(path)
 		if e != 0 {
