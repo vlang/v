@@ -10,7 +10,7 @@ const global_symbol_cc = $if windows { 'gcc' } $else { 'clang' }
 fn run_global_symbol_fixture(source string) os.Result {
 	mut args := ['-b', 'c', '-cc', global_symbol_cc, '-enable-globals']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << '-glibc'
