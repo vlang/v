@@ -20,9 +20,13 @@ const cached_fastc_probes = ['or_conditional_return_struct', 'parallel_option_fi
 	'signed_interpolation', 'mut_interface_argument', 'string_literal_names',
 	'composite_integer_callbacks', 'integer_argument_contexts']
 
-const default_gc_output_probes = ['or_block_wrapper_value', 'seed_defaults', 'embedded_channel_property']
+const default_gc_output_probes = ['or_block_wrapper_value', 'seed_defaults', 'embedded_channel_property',
+	'fn_array_field_assignment', 'project_module_shadow', 'heap_values']
 const no_prealloc_output_probes = ['array_call_result', 'nested_collection', 'array_literal_names',
 	'pointer_sizeof', 'embed_method', 'range_membership', 'index_mutation']
+// The reference probes write to distinct globals.
+const c_globals_output_probes = ['oracle_transparent_generic', 'oracle_indexed_callback',
+	'oracle_compound_dimensions']
 
 const value_lifetime_output_batch = 'output_probes'
 const value_lifetime_probe_marker = '__value_lifetime_probe__:'
@@ -179,7 +183,14 @@ fn main() {
 fn backend_value_lifetime_output_probes(backend string, mode BackendValueLifetimeBuild) []string {
 	$if macos || linux {
 		if mode == .default_gc {
-			return default_gc_output_probes
+			return if backend == 'fastc' {
+				[...default_gc_output_probes, 'constant_dependency', 'native_input']
+			} else {
+				default_gc_output_probes
+			}
+		}
+		if backend == 'c' && mode == .no_gc_globals {
+			return c_globals_output_probes
 		}
 		if backend == 'fastc' {
 			return match mode {
@@ -2510,7 +2521,7 @@ fn write_c_globals_oracle_probes(root string) ![]string {
 	write_c_oracle_probe(root, 'oracle_transparent_generic', 'main.v', $embed_file('testdata/oracle_transparent_generic.vv').to_string())!
 	write_c_oracle_probe(root, 'oracle_indexed_callback', 'main.v', $embed_file('testdata/oracle_indexed_callback.vv').to_string())!
 	write_c_oracle_probe(root, 'oracle_compound_dimensions', 'main.v', $embed_file('testdata/oracle_compound_dimensions.vv').to_string())!
-	return ['oracle_transparent_generic', 'oracle_indexed_callback', 'oracle_compound_dimensions']
+	return c_globals_output_probes
 }
 
 fn test_c_reference_for_fastc_runtime_probes() {
