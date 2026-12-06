@@ -65,7 +65,12 @@ fn bootstrap_retry_git_fixture(fail_lookup int, fail_clone int, native_branch bo
 	os.write_file(wrapper, '#!/bin/sh
 set -eu
 printf "%s\\n" "\$1" >> ${os.quoted_path(trace)}
-count=\$(grep -c "^\$1\$" ${os.quoted_path(trace)})
+count=0
+while IFS= read -r event; do
+  if [ "\$event" = "\$1" ]; then
+    count=\$((count + 1))
+  fi
+done < ${os.quoted_path(trace)}
 case "\$1" in
 ls-remote) failures=${fail_lookup} ;;
 clone) failures=${fail_clone} ;;
