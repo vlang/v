@@ -372,9 +372,10 @@ fn test_v3_no_std_omits_default_c_and_cpp_standards() {
 	assert c_standard_flag('c99', false) == '-std=c99'
 	assert c_standard_flag('c11', false) == '-std=c11'
 	assert c_standard_flag('c23', false) == '-std=c23'
-	assert cxx_standard_flag(false, false) == '-std=gnu++17'
-	assert cxx_standard_flag(true, false) == '-std=c++17'
-	assert cxx_standard_flag(false, true) == ''
+	assert cxx_standard_flag('', false) == '-std=gnu++17'
+	assert cxx_standard_flag('c++20', false) == '-std=c++20'
+	assert cxx_standard_flag('gnu++14', false) == '-std=gnu++14'
+	assert cxx_standard_flag('', true) == ''
 }
 
 fn test_v3_c_standard_values_are_validated() {
@@ -417,6 +418,16 @@ fn test_v3_runtime_standard_uses_gnu11_for_explicit_gnu_below_c11() {
 	assert pref.c_runtime_standard('c23', 'gnu') == 'gnu23'
 }
 
+fn test_v3_cxx_standard_values_are_validated() {
+	for value in pref.cxx_standard_values() {
+		assert pref.cxx_std_is_valid(value)
+		assert validate_cxx_standard_value('-cxx-std', value) == value
+	}
+	assert !pref.cxx_std_is_valid('gnu++17x')
+	assert !pref.cxx_std_is_valid('c17')
+	assert !pref.cxx_std_is_valid('')
+}
+
 fn test_v3_strict_c_forces_iso_and_downgrade_errors() {
 	extensions, error_downgrade := strict_c_options()
 	assert extensions == 'iso'
@@ -454,6 +465,9 @@ fn test_v3_cache_key_includes_std_and_extensions() {
 	prefs.c_std = 'c23'
 	with_other_std := type_checker_config_key(prefs, cfg)
 	assert with_other_std != with_extensions
+	prefs.cxx_std = 'c++20'
+	with_cxx_std := type_checker_config_key(prefs, cfg)
+	assert with_cxx_std != with_other_std, 'changing -cxx-std must invalidate the cache'
 }
 
 fn test_v3_object_cache_key_tracks_selected_standard() {
@@ -464,9 +478,9 @@ fn test_v3_object_cache_key_tracks_selected_standard() {
 	os.mkdir_all(cache_dir) or {}
 	mut stats := CObjectCacheStats{}
 	object_flags := CObjectFlagPlan{}
-	c11_path := c_link_plan_path(cache_dir, ['-std=c11'], &object_flags, 'c11', false, '', [],
+	c11_path := c_link_plan_path(cache_dir, ['-std=c11'], &object_flags, 'c11', '', false, '', [],
 		pref.host_target(), 'cc', false, mut stats)
-	c23_path := c_link_plan_path(cache_dir, ['-std=c23'], &object_flags, 'c23', false, '', [],
+	c23_path := c_link_plan_path(cache_dir, ['-std=c23'], &object_flags, 'c23', '', false, '', [],
 		pref.host_target(), 'cc', false, mut stats)
 	assert c11_path != c23_path, 'different standards must produce different object cache plans'
 }

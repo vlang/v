@@ -175,6 +175,13 @@ standard.
 `-c99` is deprecated. It still works, mapping to `-std=c99 -c-extensions=gnu`,
 and prints a deprecation warning. Use the explicit `-std` form instead.
 
+`-cxx-std` selects the C++ standard used for C++ helper objects. It accepts
+`c++11`, `c++14`, `c++17`, `c++20`, `c++23` and their `gnu++` equivalents,
+and defaults to `gnu++17`. It is validated like `-std` and participates in the
+build cache key, so switching it rebuilds the affected objects. Builds that
+need a specific header contract can now request it directly instead of adding
+`-cflags -std=c++NN`.
+
 Cached C builds preserve dependencies of reused modules and regenerate declarations
 and literals needed by changed program code, including fixed-array map keys.
 Warm `v run` builds retain shared and newly introduced string literals without

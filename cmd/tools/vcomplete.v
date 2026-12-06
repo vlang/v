@@ -274,6 +274,7 @@ const auto_complete_flags = [
 	'-c++',
 	'-std',
 	'-c-extensions',
+	'-cxx-std',
 	'-error-c-std-downgrade',
 	'-strict-c',
 	'-checker-match-exhaustive-cutoff-limit',

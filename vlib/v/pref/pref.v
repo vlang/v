@@ -43,14 +43,17 @@ pub mut:
 	compile_values map[string]string
 	backend        string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
-	fastc_native_bridge   bool
-	ccompiler             string = 'gcc'
+	fastc_native_bridge bool
+	ccompiler           string = 'gcc'
 	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
 	// Empty keeps the historical gnu11 default.
 	c_std string
 	// c_extensions overrides the extension mode of c_std: "iso" or "gnu".
 	// Empty means the extension mode is taken from c_std itself.
-	c_extensions          string
+	c_extensions string
+	// cxx_std is the C++ standard used for C++ helper objects, e.g. "gnu++17".
+	// Empty keeps the historical gnu++17 default.
+	cxx_std string
 	// error_c_std_downgrade promotes per-compiler standard downgrades to errors.
 	error_c_std_downgrade bool
 	force_bounds_checking bool
@@ -282,6 +285,17 @@ pub fn c_standard_values() []string {
 	return ['c89', 'c90', 'c99', 'c11', 'c17', 'c23', 'gnu89', 'gnu99', 'gnu11', 'gnu17', 'gnu23']
 }
 
+// valid_cxx_standards is the complete set of accepted -cxx-std values.
+pub fn cxx_standard_values() []string {
+	return ['c++11', 'c++14', 'c++17', 'c++20', 'c++23', 'gnu++11', 'gnu++14', 'gnu++17', 'gnu++20',
+		'gnu++23']
+}
+
+// cxx_std_is_valid reports whether a -cxx-std value is accepted.
+pub fn cxx_std_is_valid(cxx_std string) bool {
+	return cxx_std.to_lower() in cxx_standard_values()
+}
+
 // c_extension_values is the complete set of accepted -c-extensions values.
 pub fn c_extension_values() []string {
 	return ['iso', 'gnu']
@@ -363,9 +377,9 @@ pub fn option_may_consume_value(option string) bool {
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
 		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std', '-c-extensions',
-		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
-		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
-		'-cmain', '-line-info', '-memory-limit', '--memory-limit']
+		'-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend',
+		'-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude',
+		'-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit', '--memory-limit']
 }
 
 fn two_digits(value int) string {
