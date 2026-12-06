@@ -29,10 +29,12 @@ fn main() {
 }
 ')!
 	mut compiler := [@VEXE, '-no-retry-compilation', '-nocache']
-	$if linux && glibc ? {
+	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			// The Ubuntu shard already selected glibc.
-			compiler << ['-d', 'glibc']
+			compiler << ['-gc', 'none']
+			$if glibc ? {
+				compiler << '-glibc'
+			}
 		}
 	}
 	for flags in [[]string{}, ['-prealloc']] {

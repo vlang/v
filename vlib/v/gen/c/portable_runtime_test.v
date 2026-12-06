@@ -264,7 +264,16 @@ fn test_directory_test_runner_declares_hidden_string_comparisons() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'sample_test.v'), 'fn test_sample() { assert 6 * 7 == 42 }\n')!
-	ran := cmdexec.run(@VEXE, ['-cc', cc, '-nocache', '-stats', 'test', root])
+	mut args := ['-cc', cc, '-nocache', '-stats']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	ran := cmdexec.run(@VEXE, [...args, 'test', root])
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.contains('1 passed'), ran.output
 }

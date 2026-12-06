@@ -470,6 +470,11 @@ fn main() {
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			flags << ['-gc', 'none']
+		} else if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			flags << ['-gc', 'none']
+			$if glibc ? {
+				flags << '-glibc'
+			}
 		}
 	}
 	res := cmdexec.run_in_merged_with_env(vexe, [...flags, 'run', app_dir], '', {

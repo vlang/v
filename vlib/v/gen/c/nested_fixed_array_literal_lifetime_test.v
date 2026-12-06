@@ -204,7 +204,16 @@ fn test_shared_map_reads_in_range_bounds_and_select_cases_are_locked() {
 	os.write_file(source, shared_map_autolock_program)!
 	suffix := $if windows { '.exe' } $else { '' }
 	executable := os.join_path(root, 'program${suffix}')
-	build := os.exec([@VEXE, '-o', executable, source])
+	mut compiler := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << ['-gc', 'none']
+			$if glibc ? {
+				compiler << '-glibc'
+			}
+		}
+	}
+	build := os.exec([...compiler, '-o', executable, source])
 	assert build.exit_code == 0, build.output
 	run := os.exec([executable])
 	assert run.exit_code == 0, run.output
