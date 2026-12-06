@@ -544,10 +544,12 @@ fn commit_bundle_state(source string, message string, tcc_script string, libgc s
 			panic(err)
 		}
 	}
-	write_executable(os.join_path(source, 'tcc.exe'), tcc_script)
+	tcc_path := os.join_path(source, 'tcc.exe')
+	os.write_file(tcc_path, tcc_script) or { panic(err) }
 	os.write_file(os.join_path(source, 'lib', 'libgc.a'), libgc) or { panic(err) }
 	os.write_file(os.join_path(source, 'lib', 'bundle-state.txt'), '${message}\n') or { panic(err) }
 	if options.initial {
+		os.chmod(tcc_path, 0o755) or { panic(err) }
 		git_checked(source, 'add', '.')
 		commit_fixture(source, message)
 	} else {
