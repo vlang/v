@@ -12,7 +12,9 @@ const fastc_value_lowering_root = os.join_path(os.vtmp_dir(),
 const fastc_value_lowering_combined_cases = ['map_alias', 'map_compound_assignment',
 	'mut_reference_index', 'pointer_index_method', 'struct_array_defaults', 'unsafe_block_value',
 	'enum_smartcast_comparison', 'guard_copy', 'member_smartcast_assignment', 'member_smartcast_value',
-	'negated_propagation']
+	'negated_propagation', 'generic_multi_return_call', 'int_width', 'multi_return_component_type',
+	'operator_method_name_collision', 'slice_call_receiver', 'sum_type_print', 'option_payload_type',
+	'escape_bytes', 'embed_member_chain']
 
 const fastc_value_lowering_marker = '__fastc_value_lowering_case__:'
 
@@ -56,7 +58,9 @@ fn fastc_value_lowering_program() !string {
 	os.write_file(os.join_path(root, 'util', 'util.v'), fastc_value_lowering_util_source)!
 	os.write_file(os.join_path(root, 'sum_type_print.v'), printing)!
 	mut branches := ['"sum_type_print" { check_sum_type_print() }']
-	mut calls := map[string]string{}
+	mut calls := {
+		'sum_type_print': 'check_sum_type_print()'
+	}
 	for name, fixture in cases {
 		// Isolate the probe's declarations, including types with the same name.
 		probe := 'probe_${name}'
