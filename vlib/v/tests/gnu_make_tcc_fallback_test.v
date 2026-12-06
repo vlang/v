@@ -795,9 +795,8 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	assert local_result.exit_code != 0, local_result.output
 	assert local_result.output.contains('Refusing to overwrite local TCC commits'), local_result.output
 
-	assert git_head(fixture.tcc_dir) == local_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, local_sha)
 	assert os.read_file(local_file)! == 'preserve this branch commit\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn check_tcc_branch_refresh(fixture TccHistoryFixture, head_sha string) ! {
@@ -822,8 +821,7 @@ fn check_tcc_branch_refresh(fixture TccHistoryFixture, head_sha string) ! {
 			assert modulecache.file_metadata_signature(input) == identities[index], input
 		}
 	}
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, head_sha)
 	assert os.ls(fixture.tmp_dir)! == []
 
 	commit_bundle_state(fixture.source, 'compatible-v3',
@@ -1002,11 +1000,9 @@ fn test_linux_tcc_accepts_compatible_bundle_without_usr_local_include() {
 	fresh_result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert fresh_result.exit_code == 0, fresh_result.output
 	assert !fresh_result.output.contains('is not host-compatible'), fresh_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert git_head(fixture.tcc_dir) == compatible_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-without-local-include-libgc\n'
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_arm64_tcc_probe_defines_u128_for_uapi_headers() {
@@ -1026,10 +1022,8 @@ fn test_linux_arm64_tcc_probe_defines_u128_for_uapi_headers() {
 	fresh_result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert fresh_result.exit_code == 0, fresh_result.output
 	assert !fresh_result.output.contains('is not host-compatible'), fresh_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-aarch64'
-	assert git_head(fixture.tcc_dir) == head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_tcc_preserves_git_command_options() {
@@ -1134,8 +1128,7 @@ exec ${os.quoted_path(real_git)} "\$@"
 		'GIT=' + '${legacy_git}',
 	])
 	assert branch_result.exit_code == 0, branch_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 
 	trace := os.read_file(legacy_trace) or { panic(err) }
 	assert !trace.contains('branch --show-current'), trace
@@ -1532,9 +1525,8 @@ fn test_latest_tcc_refuses_local_commits_in_system_fallback() {
 	result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('while it contains local commits'), result.output
-	assert git_head(fixture.tcc_dir) == local_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-unknown-unknown', local_sha)
 	assert os.read_file(local_file)! == 'preserve this commit\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_latest_tcc_refuses_dirty_or_mismatched_detached_checkout() {
