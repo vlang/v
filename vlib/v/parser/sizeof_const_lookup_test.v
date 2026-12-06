@@ -96,23 +96,27 @@ fn test_sizeof_of_a_builtin_type_does_not_index_builtin() {
 }
 
 fn test_sizeof_ordinary_constants_keep_expression_operands() {
-	root := os.join_path(os.vtmp_dir(), 'sizeof_const_operands_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
+	names := ['byte', 'array', 'charptr', 'i128', 'narrow']
+	mut source := 'module main\nfn main() {\n'
+	for name in names {
+		source += '\t_ = sizeof(${name})\n'
+	}
+	source += '}\n'
 	// byte and array are valid const names, including when declared after use.
-	for name in ['byte', 'array', 'charptr', 'i128', 'narrow'] {
-		os.write_file(path, 'module main\nfn main() { _ = sizeof(${name}) }\nconst ${name} = u8(1)\n')!
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(path)
-		assert p.diagnostics.len == 0, p.diagnostics.str()
-		sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
-		assert sizes.len == 1
-		assert sizes[0].value_text() == ''
-		assert sizes[0].children_count == 1
-		operand := p.a.node(p.a.child(&sizes[0], 0))
+	for name in names {
+		source += 'const ${name} = u8(1)\n'
+	}
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('sizeof_const_operands.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.value_text() == ''
+		assert size.children_count == 1
+		operand := a.node(a.child(&size, 0))
 		assert operand.kind == .ident
-		assert operand.value == name
+		assert operand.value == names[i]
 	}
 }
 

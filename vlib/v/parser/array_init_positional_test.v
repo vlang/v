@@ -36,13 +36,15 @@ fn test_array_initializer_rejects_positional_elements_in_compiler_and_formatter(
 }
 
 fn test_array_initializer_named_fields_and_square_bracket_elements_remain_valid() {
-	path := os.join_path(os.vtmp_dir(), 'array_init_valid_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	for expression in ['[]int{}', '[]int{len: 3, cap: 4, init: 7}', '[3]int{init: 7}', '[1, 2, 3]',
-		'[3]int[1, 2, 3]'] {
-		os.write_file(path, 'fn main() { x := ${expression}; _ = x }\n')!
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(path)
-		assert p.diagnostics.len == 0, p.diagnostics.str()
+	expressions := ['[]int{}', '[]int{len: 3, cap: 4, init: 7}', '[3]int{init: 7}', '[1, 2, 3]',
+		'[3]int[1, 2, 3]']
+	mut source := 'fn main() {\n'
+	for i, expression in expressions {
+		source += '\tx_${i} := ${expression}\n\t_ = x_${i}\n'
 	}
+	source += '}\n'
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('array_init_valid.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert a.nodes.filter(it.kind in [.array_init, .array_literal]).len == expressions.len
 }
