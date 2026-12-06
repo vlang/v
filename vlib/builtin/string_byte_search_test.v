@@ -106,9 +106,12 @@ fn test_short_needle_search_respects_borrowed_match_boundaries() {
 		for start in 0 .. 20 {
 			mut bytes := []u8{len: start + size + 20, init: 0xff}
 			copy(mut bytes[start..], needle_bytes)
+			// The 0xff padding makes the inserted needle the only full match.
+			match_end := start + size
 			for end in start .. bytes.len + 1 {
 				view := unsafe { tos(bytes.data, end) }
-				assert view.index_(needle) == byte_search_reference_index(view, needle)
+				expected := if end >= match_end { start } else { -1 }
+				assert view.index_(needle) == expected
 			}
 		}
 	}
