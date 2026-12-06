@@ -73,3 +73,12 @@ fn test_static_pkgconfig_closures_keep_filters_and_option_terminators() {
 	assert pkgconfig_link_flags_args('--cflags xft', false)! == ['--cflags', 'xft']
 	assert pkgconfig_link_flags_args('', true)! == []string{}
 }
+
+fn test_pkgconfig_conditions_record_the_packages_asked_about() {
+	name := 'v3-pkgconfig-condition-${@LINE}'
+	assert !pkgconfig_condition_may_be_evaluated(name)
+	note_pkgconfig_condition(name)
+	note_pkgconfig_condition(name)
+	assert pkgconfig_condition_may_be_evaluated(name)
+	assert !pkgconfig_condition_may_be_evaluated(name + '-other')
+}

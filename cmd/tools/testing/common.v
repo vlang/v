@@ -109,10 +109,13 @@ pub const retry_timeout_env = 'VTEST_RETRY_TIMEOUT'
 // the occasional larger build. VJOBS remains an explicit override.
 const test_job_memory_budget = u64(2) * 1024 * 1024 * 1024
 
-// get_test_timeout_s returns the per-test wall limit in seconds: `VTEST_TIMEOUT` when it is set to
-// a number, else default_test_timeout_s.
+// get_test_timeout_s returns the per-test wall limit in seconds. It reads VTEST_TIMEOUT,
+// falls back to VTEST_RUN_TIMEOUT, and uses the default when there is no numeric setting.
 pub fn get_test_timeout_s() int {
-	text := os.getenv(test_timeout_env)
+	mut text := os.getenv(test_timeout_env)
+	if text == '' {
+		text = os.getenv('VTEST_RUN_TIMEOUT')
+	}
 	if text == '' || !text.bytes().all(it.is_digit()) {
 		return default_test_timeout_s
 	}
@@ -703,10 +706,10 @@ pub fn (mut ts TestSession) exec(args []string, mtc MessageThreadContext) os.Res
 	return os.exec(args)
 }
 
-// exec_env is exec for a command that gets the variables of `env` on top of the
-// environment of the runner. Its stdout and stderr are captured together.
+// exec_env runs a command with the variables of `env` added to the runner's environment.
+// It captures both stdout and stderr.
 pub fn (mut ts TestSession) exec_env(args []string, env map[string]string, mtc MessageThreadContext) os.Result {
-	if env.len == 0 {
+	if env.len == 0 || args.len == 0 {
 		return ts.exec(args, mtc)
 	}
 	if show_cmd {
@@ -972,12 +975,23 @@ pub fn (mut ts TestSession) test() {
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
 	// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
 	ts.setup_build_environment(remaining_files)
+	if list := os.getenv_opt(test_list_units_env) {
+		ts.write_units(list, remaining_files) or {
+			eprintln('cannot write the test units to `${list}`: ${err}')
+			exit(1)
+		}
+		os.rmdir_all(ts.vtmp_dir) or {}
+		exit(0)
+	}
 	ts.prepare_shared_v3(remaining_files)
 	// The pool works on units: a single file, or a batch of the tests of one module.
-	units := ts.test_units(remaining_files)
+	mut units := ts.test_units(remaining_files)
 	mut njobs := test_runner_jobs(ts.will_compile)
 	if units.len < njobs {
 		njobs = units.len
+	}
+	if njobs > 1 {
+		units = test_units_longest_first(units)
 	}
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())
@@ -1049,6 +1063,8 @@ pub fn (mut ts TestSession) test() {
 		// later signal exits immediately and no longer needs a cleanup watcher.
 		cancelled_by := cmdexec.finish_bounded_runs()
 		if cancelled_by != 0 {
+			// The workers can finish before the cancellation watcher claims exit.
+			ts.clean_up_interrupted_session()
 			exit(128 + cancelled_by)
 		}
 	}

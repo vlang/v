@@ -11,17 +11,24 @@ fn run_headerless_v(args []string) os.Result {
 	})
 }
 
+fn run_headerless_target_v(args []string) os.Result {
+	// Some targets in this file need C from a compiler other than MSVC.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
+}
+
 fn headerless_linux_bootstrap_path() string {
 	return os.join_path(os.vtmp_dir(), 'headerless_linux_bootstrap_${os.getpid()}.c')
 }
 
 fn testsuite_begin() {
 	os.rm(headerless_linux_bootstrap_path()) or {}
-	// The MSVC that a Windows job selects through VFLAGS cannot target Linux or
-	// FreeBSD, which some of these builds do; let them use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
-	}
 }
 
 fn testsuite_end() {
@@ -32,7 +39,7 @@ fn generate_headerless_self_c(c_file string, flags []string) ! {
 	mut args := ['-nocache']
 	args << flags
 	args << ['-o', c_file, os.join_path(@VEXEROOT, 'cmd', 'v')]
-	generated := cmdexec.run(@VEXE, args)
+	generated := run_headerless_target_v(args)
 	if generated.exit_code != 0 {
 		os.rm(c_file) or {}
 		return error('${flags.join(' ')}: ${generated.output}')
@@ -63,7 +70,7 @@ fn main() {
 	assert decoded.bytestr() == "hello"
 }
 ')!
-	generated := cmdexec.run(@VEXE, ['-nocache', '-o', c_file, source])
+	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(c_file)!
 	assert code.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
@@ -80,7 +87,7 @@ fn test_headerless_test_statistics_without_importing_time() {
 	}
 	source := os.join_path(root, 'statistics_test.v')
 	os.write_file(source, 'fn test_statistics() { assert 6 * 7 == 42 }\n')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-cc', 'clang', '-stats', source])
+	run := run_headerless_target_v(['-nocache', '-cc', 'clang', '-stats', source])
 	assert run.exit_code == 0, run.output
 	assert run.output.contains('1 passed'), run.output
 }
@@ -98,16 +105,17 @@ fn test_posix_hello_world_c_has_no_includes() {
 	c_file := os.join_path(root, 'hello_world.c')
 	os.write_file(source, "println('Hello, World!')\n")!
 	for gc in ['none', 'boehm', 'boehm_leak'] {
-		generated := run_headerless_v(['-nocache', '-gc', gc, '-o', c_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(c_file)!
+		program := os.join_path(root, 'hello_world_${gc}')
+		// An explicit C backend keeps the source file used by this build.
+		run := run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc', gc, '-o',
+			program, 'run', source])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'Hello, World!\n', run.output
+		code := os.read_file('${program}.c')!
 		assert !code.contains('#include'), gc
 		assert code.len < 256, '${gc}: ${code.len} bytes'
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
-		run := run_headerless_v(['-nocache', '-no-retry-compilation', '-gc', gc, 'run', source])
-		assert run.exit_code == 0, run.output
-		assert run.output == 'Hello, World!\n', run.output
 	}
 	for target in ['linux', 'macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
 		'qnx', 'serenity', 'termux', 'wasm32_emscripten', 'windows'] {
@@ -138,7 +146,7 @@ fn main() {
 	C.puts(c"OK")
 }
 ')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', 'run', source])
+	run := run_headerless_target_v(['-nocache', '-gc', 'none', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -160,8 +168,8 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 			program
 		})!
 		for target in ['freebsd', 'openbsd'] {
-			generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', target, '-o', c_file,
-				source])
+			generated := run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target, '-o',
+				c_file, source])
 			assert generated.exit_code == 0, generated.output
 			code := os.read_file(c_file)!
 			assert code.contains('sysctl('), target
@@ -181,8 +189,8 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 				compilers << 'tcc'
 			}
 			for cc in compilers {
-				run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', cc, '-no-retry-compilation',
-					'run', source])
+				run := run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', cc,
+					'-no-retry-compilation', 'run', source])
 				assert run.exit_code == 0, run.output
 			}
 		}
@@ -216,7 +224,7 @@ fn main() {
 	println("OK")
 }
 ')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'boehm', 'run', source])
+	run := run_headerless_target_v(['-nocache', '-gc', 'boehm', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -232,8 +240,8 @@ fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
 	// Different bodies reuse builtin interfaces while rebuilding the program prefix.
 	for message in ['first', 'second'] {
 		os.write_file(source, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
-		run := cmdexec.run(@VEXE, ['-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run',
-			source])
+		run := run_headerless_target_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
+			'run', source])
 		assert run.exit_code == 0, run.output
 		assert run.output == '${message}\ncleanup\n', run.output
 	}
@@ -259,7 +267,8 @@ fn main() {
  println("OK")
 }
 ')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run', source])
+	run := run_headerless_target_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run',
+		source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -273,12 +282,25 @@ fn assert_self_c_directory_bindings(code string) {
 
 fn assert_self_c_compiler_owned_includes(code string) {
 	allowed := '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'
-	for line in code.split_into_lines() {
-		// Compiler string literals still contain text used to generate other C files.
+	// Only slice lines containing an include marker. Compiler string literals can
+	// also contain that text, so check that it starts the trimmed line.
+	mut next := 0
+	for {
+		include := code.index_after('#include', next) or { break }
+		mut start := include
+		for start > 0 && code[start - 1] !in [`\n`, `\r`] {
+			start--
+		}
+		mut end := include + '#include'.len
+		for end < code.len && code[end] !in [`\n`, `\r`] {
+			end++
+		}
+		line := code[start..end]
 		trimmed := line.trim_space()
 		if trimmed.starts_with('#include') {
 			assert trimmed == allowed, line
 		}
+		next = end + 1
 	}
 }
 
@@ -402,7 +424,7 @@ fn test_compiler_source_checks_for_32_bit_hosts() {
 		'linux':   'arm32'
 		'freebsd': 'x86'
 	} {
-		checked := cmdexec.run(@VEXE, ['-nocache', '-os', os_name, '-arch', arch, '-check',
+		checked := run_headerless_target_v(['-nocache', '-os', os_name, '-arch', arch, '-check',
 			os.join_path(@VEXEROOT, 'cmd', 'v')])
 		assert checked.exit_code == 0, '${os_name}/${arch}: ${checked.output}'
 	}
@@ -418,11 +440,11 @@ fn test_headerless_standard_modules_and_native_helpers() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nimport time\nimport math\nimport runtime\nimport sync\nfn main() {\n assert os.exec(["printf", "OK"]).output == "OK"\n assert time.now().year > 1970\n assert math.sqrt(9) == 3\n assert runtime.free_memory()! > 0\n assert runtime.used_memory()! > 0\n mut wg := sync.new_waitgroup()\n wg.go(fn () {})\n wg.wait()\n println("OK")\n}\n')!
 	c_file := os.join_path(root, 'main.c')
-	generated := cmdexec.run(@VEXE, ['-nocache', '-o', c_file, source])
+	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
 	assert generated.exit_code == 0, generated.output
 	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
 	for cc in ['tcc', 'clang'] {
-		run := cmdexec.run(@VEXE, ['-nocache', '-cc', cc, '-thread-stack-size', '65536',
+		run := run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
 			'-no-retry-compilation', 'run', source])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'OK\n', run.output
@@ -439,8 +461,8 @@ fn test_headerless_cached_os_objects_link_closure_cleanup() {
 	source := os.join_path(root, 'main.v')
 	for message in ['first', 'second'] {
 		os.write_file(source, 'import os\nfn main() { assert os.getpid() > 0; println("${message}") }\n')!
-		run := cmdexec.run(@VEXE, ['-cc', 'clang', '-gc', 'boehm', '-no-retry-compilation', 'run',
-			source])
+		run := run_headerless_target_v(['-cc', 'clang', '-gc', 'boehm', '-no-retry-compilation',
+			'run', source])
 		assert run.exit_code == 0, run.output
 		assert run.output == '${message}\n', run.output
 	}
@@ -455,7 +477,7 @@ fn test_runtime_bindings_survive_unrelated_system_headers() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, '#include <time.h>\nimport os\nimport os.filelock\nimport v.bench\nimport v.gen.fastc\nfn main() {\n _ = fastc.fastc_compile_c_units\n mut b := bench.new()\n b.disable_memory_limit()\n b.start_memory_monitor()\n b.stop_memory_monitor()\n mut file_lock := filelock.new(os.join_path(os.temp_dir(), "runtime_headers_${os.getpid()}"))\n assert file_lock.try_acquire()\n assert file_lock.release()\n println("OK")\n}\n')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', 'clang', '-no-retry-compilation',
+	run := run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', 'clang', '-no-retry-compilation',
 		'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
@@ -472,8 +494,8 @@ fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
 	for gc in ['none', 'boehm'] {
 		for message in ['first', 'second', 'second'] {
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
-			run := cmdexec.run(@VEXE, ['-cc', 'clang', '-gc', gc, '-no-retry-compilation', 'run',
-				source])
+			run := run_headerless_target_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation',
+				'run', source])
 			assert run.exit_code == 0, run.output
 			assert run.output == '42\n${message}\n', run.output
 		}

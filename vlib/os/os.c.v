@@ -6,6 +6,13 @@ import strings
 // keeps the macOS branch of executable(), while a top-level `$if macos` is resolved
 // for the host that generates it.
 fn C._dyld_get_image_name(image u32) &char
+fn C._dyld_image_count() u32
+fn C._dyld_get_image_header(image u32) voidptr
+
+// The `filetype` of a Mach-O header (`struct mach_header`, after magic, cputype and
+// cpusubtype) and its value for the main executable.
+const macho_header_filetype_offset = 12
+const macho_filetype_execute = u32(2)
 
 // BSD sysctl identifiers stay in V so executable lookup does not require C headers.
 const sysctl_ctl_kern = i32(1)
@@ -1074,7 +1081,20 @@ pub fn executable() string {
 			return res
 		}
 		$if macos {
-			self_path := &char(C._dyld_get_image_name(u32(0)))
+			// The executable is usually image 0, but libraries inserted with
+			// DYLD_INSERT_LIBRARIES (a profiler, a sanitizer runtime) can come first.
+			mut image := u32(0)
+			for i in u32(0) .. C._dyld_image_count() {
+				header := C._dyld_get_image_header(i)
+				// Reads the `filetype` field of the image's Mach-O header.
+				if header != unsafe { nil } && unsafe {
+					*(&u32(&u8(header) + macho_header_filetype_offset))
+				} == macho_filetype_execute {
+					image = i
+					break
+				}
+			}
+			self_path := &char(C._dyld_get_image_name(image))
 			if self_path == unsafe { nil } {
 				return executable_fallback()
 			}
@@ -1256,31 +1276,24 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 	$if !macos {
 		return 0
 	} $else {
-		cwd := &u8(C.getcwd(0, 4096))
-		if cwd == unsafe { nil } {
+		// Let libc write into the caller's buffer so no libc allocation crosses
+		// into the freestanding allocator.
+		if C.getcwd(buf, size) == unsafe { nil } {
 			return 0
 		}
-		defer {
-			// getcwd allocated the path for this call.
-			unsafe { C.free(cwd) }
-		}
-		// getcwd returned a NUL-terminated, libc-owned string.
-		cwd_len := int(unsafe { C.strlen(&char(cwd)) })
-		// `cwd` is a C string of cwd_len bytes: reading its first byte needs no bounds
-		// that V could check.
-		if cwd_len == 0 || unsafe { cwd[0] } != `/` || cwd_len + 1 + fpath.len >= size {
+		mut dst := &u8(buf)
+		cwd_len := int(unsafe { C.strlen(&char(dst)) })
+		// getcwd wrote a NUL-terminated string into dst.
+		if cwd_len == 0 || unsafe { dst[0] } != `/` || cwd_len + 1 + fpath.len >= size {
 			return 0
 		}
-		if !working_directory_is(&char(cwd)) {
+		if !working_directory_is(&char(dst)) {
 			return 0
 		}
-		// The copies write through raw pointers. They stay inside `buf`: the length of
-		// both parts, the separator and the terminator was compared with `size` above.
+		// The length check above leaves room for the separator, path and terminator.
 		unsafe {
-			mut dst := &u8(buf)
-			C.memcpy(dst, cwd, uint(cwd_len))
 			mut n := cwd_len
-			if cwd[cwd_len - 1] != `/` {
+			if dst[cwd_len - 1] != `/` {
 				dst[n] = `/`
 				n++
 			}
@@ -1348,7 +1361,7 @@ pub fn real_path(fpath string) string {
 				res = normalize_windows_extended_path_prefix(unsafe { string_from_wide(pu16_fullpath) })
 			}
 		} $else {
-			mut ret := &char(unsafe { nil })
+			mut resolved := false
 			$if macos {
 				// A path whose first byte is NUL is the empty path to libc, which names
 				// nothing. Behind the directory's name it would name the directory.
@@ -1361,7 +1374,7 @@ pub fn real_path(fpath string) string {
 					mut joined := [max_path_buffer_size]u8{}
 					dir_len := relative_path_from_cwd(fpath, voidptr(&joined[0]), max_path_buffer_size)
 					if dir_len > 0 {
-						ret = &char(C.realpath(&char(&joined[0]), &char(&fullpath[0])))
+						resolved = C.realpath(&char(&joined[0]), &char(&fullpath[0])) != unsafe { nil }
 						failure := C.errno
 						// The directory can be renamed, and its name given to another one, between
 						// the check of that name and the resolution through it. The answer stands
@@ -1371,8 +1384,8 @@ pub fn real_path(fpath string) string {
 						still_named := working_directory_is(&char(&joined[0]))
 						joined[dir_len] = separator
 						if !still_named {
-							ret = &char(unsafe { nil })
-						} else if ret == 0
+							resolved = false
+						} else if !resolved
 							&& failure in [error_code_noent, error_code_notdir, error_code_denied] {
 							// What is missing or unreachable under its full name is so by its relative one.
 							unsafe { res.free() }
@@ -1381,19 +1394,17 @@ pub fn real_path(fpath string) string {
 					}
 				}
 			}
-			if ret == 0 {
-				ret = &char(C.realpath(&char(fpath.str), &char(&fullpath[0])))
+			if !resolved {
+				resolved = C.realpath(&char(fpath.str), &char(&fullpath[0])) != unsafe { nil }
 			}
-			if ret == 0 {
+			if !resolved {
 				unsafe { res.free() }
 				return fpath.clone()
 			}
-			// Note: fullpath is much larger (usually ~4KB), than what C.realpath will
-			// actually fill in the vast majority of the cases => it pays to copy the
-			// resulting string from that buffer, to a shorter one, and then free the
-			// 4KB fullpath buffer.
+			// Clone the borrowed view so the returned string owns its bytes and the
+			// scratch buffer stays on the stack with -autofree.
 			unsafe { res.free() }
-			res = unsafe { tos_clone(&fullpath[0]) }
+			res = unsafe { tos2(&fullpath[0]).clone() }
 		}
 		unsafe { normalize_drive_letter(res) }
 		return res

@@ -1210,10 +1210,12 @@ fn (mut g FlatGen) collect_sizeof_optional_types() {
 fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 	// Calls without a resolved expression type and `sizeof` operands are the only
 	// optional-type sources not covered by the shared declaration-signature scan.
-	mut seen_type_ids := map[u32]bool{}
-	// Direct-mapped view of seen_type_ids: a slot holding the id was inserted, so
+	old_file := g.tc.cur_file
+	old_module := g.tc.cur_module
+	mut seen_types := map[u64]bool{}
+	// Direct-mapped view of seen_types: a slot holding the key was inserted, so
 	// the repeated spellings of a program skip the map.
-	mut recent_seen := [4096]u32{}
+	mut recent_seen := [4096]u64{}
 	metadata_nodes := g.type_metadata_nodes()
 	for metadata_pos in 0 .. metadata_nodes.len {
 		// `metadata_pos` is in range; read the id without a bounds check.
@@ -1235,8 +1237,11 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 			continue
 		}
 		type_id := node.type_text_id()
+		has_position := node.pos.is_valid()
+		// A bare type name can resolve differently in each file.
+		key := (u64(u32(node.pos.id)) << 32) | u64(type_id)
 		recent_slot := int(type_id & 4095)
-		if recent_seen[recent_slot] == type_id || seen_type_ids[type_id] {
+		if has_position && (recent_seen[recent_slot] == key || seen_types[key]) {
 			continue
 		}
 		if idx < g.tc.resolved_call_set.len && g.tc.resolved_call_set[idx] {
@@ -1248,9 +1253,18 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 				continue
 			}
 		}
-		seen_type_ids[type_id] = true
-		recent_seen[recent_slot] = type_id
+		if has_position {
+			seen_types[key] = true
+			recent_seen[recent_slot] = key
+		}
+		file := g.node_source_file(node)
+		g.tc.cur_file = file
+		g.tc.cur_module = g.tc.file_modules[file] or {
+			if file.len > 0 { 'main' } else { old_module }
+		}
 		g.collect_optional_typedef_type(g.parse_node_type(node))
+		g.tc.cur_file = old_file
+		g.tc.cur_module = old_module
 	}
 	g.collect_sizeof_optional_types()
 }
@@ -1352,10 +1366,9 @@ fn (mut g FlatGen) finish_declaration_signature_types() {
 
 fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 	mut seen := &PreseedTypeSeen{}
+	// Most signatures name no option, result or tuple. Rule those out before the
+	// cache demand check, which builds the C names of every checked function.
 	for name, ret in g.tc.fn_ret_types {
-		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
-			continue
-		}
 		// Generic template signatures keep unspecialized placeholder types
 		// (`!&Tls[T]`); their typedefs would reference C types that are never
 		// emitted. Specializations register concrete signatures under their
@@ -1366,16 +1379,20 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 		if name in g.tc.fn_generic_params {
 			continue
 		}
+		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
+			continue
+		}
 		if !seen.insert(ret) {
 			continue
 		}
 		g.collect_declaration_signature_type(ret)
 	}
 	for name, params in g.tc.fn_param_types {
-		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
+		if name in g.tc.fn_generic_params {
 			continue
 		}
-		if name in g.tc.fn_generic_params {
+		if g.cache_decl_demand && (!types_reach_decl_signature_typedef(params)
+			|| !g.cache_function_declaration_needed(name)) {
 			continue
 		}
 		for param in params {
@@ -1510,6 +1527,17 @@ fn type_reaches_decl_signature_typedef(t &types.Type) bool {
 			false
 		}
 	}
+}
+
+// types_reach_decl_signature_typedef reports whether any of `list` can register a
+// declaration typedef.
+fn types_reach_decl_signature_typedef(list []types.Type) bool {
+	for t in list {
+		if type_reaches_decl_signature_typedef(t) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut g FlatGen) collect_selected_declaration_signature_types() {

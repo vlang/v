@@ -1476,6 +1476,9 @@ fn (mut g Gen) array_literal(id flat.NodeId) {
 	}
 	line_break := source_break || (children.len > 1 && g.array_breaks[g.array_depth - 1])
 	mut indented := false
+	// If the source separates every pair of elements by a newline with no comma, the
+	// closing element keeps that style too instead of gaining a lone trailing comma.
+	mut source_omits_commas := children.len > 1
 	// An element's trailing comment is held back until its separating comma has been written,
 	// so that the source's `0, // 0` does not come out as `0 // 0` with the comma stranded on
 	// the next line (which the following run then read as an element of its own).
@@ -1495,6 +1498,7 @@ fn (mut g Gen) array_literal(id flat.NodeId) {
 					g.writeln('')
 				}
 			} else {
+				source_omits_commas = false
 				g.end_array_element(pending_comment_end, true)
 			}
 			pending_comment_end = -1
@@ -1537,7 +1541,11 @@ fn (mut g Gen) array_literal(id flat.NodeId) {
 	last := g.a.node(children.last())
 	has_trailing_comments := g.has_comment_between(last.pos.end, n.pos.end)
 	if line_break {
-		g.end_array_element(pending_comment_end, true)
+		break_line := !source_omits_commas
+		g.end_array_element(pending_comment_end, break_line)
+		if !break_line && !g.on_newline {
+			g.writeln('')
+		}
 		if has_trailing_comments {
 			g.advance_source_end_before_pending_comment(n.pos.end)
 			g.emit_comments_before(n.pos.end)

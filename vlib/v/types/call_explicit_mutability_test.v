@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.flat
 import v.parser
 import v.pref
@@ -31,13 +30,13 @@ fn test_receiver_queries_preserve_explicit_mutability_diagnostics() {
 		'fn take(xs []int) {}\nfn main() { take([1]); take([]); take(if true { [2] } else { [] }) }',
 	]
 	for index, source in cases {
+		path := 'call_explicit_mutability_${index}.v'
+		input := 'module main\n' + source + '\n'
 		for disabled in [false, true] {
 			for scoped in [false, true] {
 				for trusted in [false, true] {
-					path := os.join_path(os.vtmp_dir(), 'call_explicit_mutability_${index}.v')
-					os.write_file(path, 'module main\n' + source + '\n')!
 					mut p := parser.Parser.new(pref.new_preferences())
-					a := p.parse_file(path)
+					a := p.parse_text(path, input)
 					assert p.diagnostics.len == 0, '${index}: ${p.diagnostics}'
 					mut tc := TypeChecker.new(a)
 					tc.scope_parallel_check_workers = scoped
@@ -46,7 +45,6 @@ fn test_receiver_queries_preserve_explicit_mutability_diagnostics() {
 					_ = tc.check_semantics_opt(false)
 					tc.trust_checked_expr_types = trusted
 					tc.annotate_types()
-					os.rm(path) or {}
 					expected_errors := if disabled {
 						[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 					} else {

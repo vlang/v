@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
@@ -10,13 +9,10 @@ struct IntegerCastDiagnostics {
 }
 
 fn check_integer_cast_platform_source(source string) IntegerCastDiagnostics {
-	path := os.join_path(os.vtmp_dir(), 'integer_cast_platform_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
+	path := 'integer_cast_platform.v'
 	mut p := parser.Parser.new(pref.new_preferences())
-	mut a := p.parse_file(path)
+	p.keep_source_texts = true
+	mut a := p.parse_text(path, source)
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)
 	tc.diagnostic_files[path] = true

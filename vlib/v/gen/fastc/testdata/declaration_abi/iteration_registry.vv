@@ -1,0 +1,18 @@
+module iteration_registry
+pub struct Item {
+pub mut:
+	value int
+}
+pub struct Holder {
+pub mut:
+	values []int
+}
+pub __global (
+	shared_values []int = [3, 4]
+	shared_items []&Item = [&Item{ value: 5 }, &Item{ value: 6 }]
+	shared_holder Holder = Holder{ values: [7, 8] }
+)
+pub fn add_from_declaring_module() {
+	for mut value in shared_values { value += 1000 }
+}
+pub fn item_value(index int) int { return shared_items[index].value }

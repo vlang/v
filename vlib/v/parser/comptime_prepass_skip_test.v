@@ -93,3 +93,25 @@ fn test_comptime_const_name_scan_keeps_module_after_escaped_keywords() {
 	assert names.len == 1, names.str()
 	assert names['names\nactual'], names.str()
 }
+
+// Once a branch of a `$if` chain is taken, the conditions after it do not matter:
+// the prepass skips their branches without evaluating them, which for a
+// `$pkgconfig` condition would ask pkg-config.
+fn test_comptime_prepass_skips_the_conditions_after_a_taken_branch() {
+	untaken := 'v3-prepass-untaken-${os.getpid()}'
+	reached := 'v3-prepass-reached-${os.getpid()}'
+	source := "module main\n\$if true {\n\tconst a = 1\n} \$else \$if \$pkgconfig('${untaken}') {\n\tconst a = 2\n} \$else {\n\tconst a = 3\n}\n\$if false {\n} \$else \$if \$pkgconfig('${reached}') {\n}\nconst after = 4\n"
+	prefs := pref.new_preferences()
+	mut p := Parser.new(prefs)
+	mut fs := token.FileSet.new()
+	file := fs.add_file('prepass.v', source.len)
+	mut s := scanner.new_scanner(prefs, .normal)
+	s.init(file, source)
+	mut values := map[string]string{}
+	mut decls := []ComptimeConstPrepassDecl{}
+	p.precollect_parallel_comptime_scope(mut s, source, 'prepass.v', '', false, true, mut values, mut
+		decls)
+	assert !pref.pkgconfig_condition_may_be_evaluated(untaken)
+	assert pref.pkgconfig_condition_may_be_evaluated(reached)
+	assert decls.filter(it.has_value).map(it.value) == ['1', '4']
+}

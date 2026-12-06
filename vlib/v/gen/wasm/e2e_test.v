@@ -19,7 +19,7 @@ import v.ssa.optimize
 import v.transform
 import v.types
 
-fn e2e_module_bytes(name string, source string, production bool) []u8 {
+fn e2e_ssa(name string, source string) (&ssa.Module, SSAConfiguration) {
 	dir := os.join_path(os.vtmp_dir(), 'e2e_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -38,16 +38,22 @@ fn e2e_module_bytes(name string, source string, production bool) []u8 {
 	transform.transform(mut a, &tc)
 	mut metadata := Gen.new(a, &tc, map[string]bool{})
 	config := metadata.ssa_configuration() or { panic(err) }
-	mut m := ssa.build_with_options(a, map[string]bool{}, &tc, ssa.BuildOptions{
+	m := ssa.build_with_options(a, map[string]bool{}, &tc, ssa.BuildOptions{
 		target: ssa.TargetData{ ptr_size: 4 }
 	})
-	if production {
-		optimize.optimize(mut m)
-	}
+	return m, config
+}
+
+fn e2e_compile(m &ssa.Module, config SSAConfiguration) []u8 {
 	mut g := SSAGen.new(m)
 	g.configure(config.exports, config.init_fns, config.main_fn)
 	g.gen() or { panic(err) }
 	return g.mod.compile()
+}
+
+fn e2e_module_bytes(name string, source string) []u8 {
+	m, config := e2e_ssa(name, source)
+	return e2e_compile(m, config)
 }
 
 // ---- wasm binary inspector (mirrors E2EReader in ssa_gen_test.v) ----
@@ -328,7 +334,7 @@ fn sleb64_const(v i64) []u8 {
 
 // ---- node runners ----
 
-fn e2e_node(name string, wasm_bytes []u8, mjs string) string {
+fn e2e_node(modules map[string][]u8, mjs string) string {
 	node := os.find_abs_path_of_executable('node') or {
 		panic('e2e_node: node is required to run a wasm module, and it is not on PATH')
 	}
@@ -337,11 +343,15 @@ fn e2e_node(name string, wasm_bytes []u8, mjs string) string {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	wasm_path := os.join_path(dir, '${name}.wasm')
-	os.write_file_array(wasm_path, wasm_bytes) or { panic(err) }
 	runner := os.join_path(dir, 'check.mjs')
 	os.write_file(runner, mjs) or { panic(err) }
-	result := os.exec([node, runner, wasm_path])
+	mut args := [node, runner]
+	for name, bytes in modules {
+		path := os.join_path(dir, '${name}.wasm')
+		os.write_file_array(path, bytes) or { panic(err) }
+		args << path
+	}
+	result := os.exec(args)
 	assert result.exit_code == 0, result.output
 	return result.output
 }
@@ -376,7 +386,7 @@ fn main() {
 	println("hello, wasm")
 }
 '
-	bytes := e2e_module_bytes('strdata', source, false)
+	bytes := e2e_module_bytes('strdata', source)
 	assert bytes[..8] == [u8(0), 97, 115, 109, 1, 0, 0, 0]
 	off, payload := wasm_first_data_seg(bytes)
 	base := 'hello, wasm'.bytes()
@@ -405,7 +415,7 @@ fn wide() i64 {
 	return i64(2000000000) + i64(2000000000)
 }
 '
-	bytes := e2e_module_bytes('exports', source, false)
+	bytes := e2e_module_bytes('exports', source)
 	exports := wasm_exports(bytes)
 	make_idx := exports['make'] or {
 		assert false, 'make not exported: ${exports}'
@@ -439,7 +449,7 @@ fn main() {
 	exit(7)
 }
 '
-	bytes := e2e_module_bytes('wasi', source, false)
+	bytes := e2e_module_bytes('wasi', source)
 	imports := e2e_wasm_imports(bytes)
 	write_idx := imports['wasi_snapshot_preview1.fd_write'] or {
 		assert false, 'fd_write missing: ${imports}'
@@ -466,7 +476,7 @@ fn add_const(a int) int {
 	return a + 500000
 }
 '
-	bytes := e2e_module_bytes('consts', source, false)
+	bytes := e2e_module_bytes('consts', source)
 	bodies := wasm_func_bodies(bytes)
 	// The only non-helper, non-allocator function is the user's; find the one
 	// whose body holds the wrapped literal rather than trusting an index.
@@ -530,38 +540,41 @@ fn sum_to(n int) int {
 	return total
 }
 '
-	checks := '
-assert.equal(e.make(), 304);
-assert.equal(e.widths(), 255099);
-assert.equal(e.add_const(250000), 750000);
-assert.equal(e.add_const(-600000), -100000);
-assert.equal(e.wide(), 4000000000n);
-assert.equal(e.classify(6), 106);
-assert.equal(e.classify(7), 207);
-assert.equal(e.sum_to(5), 10);
-assert.equal(e.sum_to(100), 4950);
-'
-	for production in [false, true] {
-		bytes := e2e_module_bytes('matrix', source, production)
-		mjs := "import assert from 'node:assert/strict';
+	mut m, config := e2e_ssa('matrix', source)
+	unoptimized := e2e_compile(m, config)
+	optimize.optimize(mut m)
+	optimized := e2e_compile(m, config)
+	mjs := "import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-const bytes = readFileSync(process.argv[2]);
-assert.ok(WebAssembly.validate(bytes), 'module failed WebAssembly.validate');
-// Arithmetic guards can reach the panic runtime even in a compute-only module.
-// Any panic or output while evaluating this matrix is a failure.
-const unexpectedWasi = {
- fd_write() { assert.fail('unexpected WASI write'); },
- proc_exit(code) { assert.fail('unexpected WASI exit ' + code); }
-};
-const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: unexpectedWasi });
-const e = instance.exports;
-assert.ok(e.memory instanceof WebAssembly.Memory);
-${checks}
-console.log('MATRIX_OK');
+for (const path of process.argv.slice(2)) {
+  const bytes = readFileSync(path);
+  assert.ok(WebAssembly.validate(bytes), 'module failed WebAssembly.validate: ' + path);
+  // Arithmetic guards can reach the panic runtime even in a compute-only module.
+  // Any panic or output while evaluating this matrix is a failure.
+  const unexpectedWasi = {
+    fd_write() { assert.fail('unexpected WASI write'); },
+    proc_exit(code) { assert.fail('unexpected WASI exit ' + code); }
+  };
+  const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: unexpectedWasi });
+  const e = instance.exports;
+  assert.ok(e.memory instanceof WebAssembly.Memory);
+  assert.equal(e.make(), 304);
+  assert.equal(e.widths(), 255099);
+  assert.equal(e.add_const(250000), 750000);
+  assert.equal(e.add_const(-600000), -100000);
+  assert.equal(e.wide(), 4000000000n);
+  assert.equal(e.classify(6), 106);
+  assert.equal(e.classify(7), 207);
+  assert.equal(e.sum_to(5), 10);
+  assert.equal(e.sum_to(100), 4950);
+  console.log('MATRIX_OK');
+}
 "
-		out := e2e_node('matrix_${production}', bytes, mjs)
-		assert out.contains('MATRIX_OK'), out
-	}
+	out := e2e_node({
+		'matrix_unoptimized': unoptimized
+		'matrix_optimized':   optimized
+	}, mjs)
+	assert out.split_into_lines() == ['MATRIX_OK', 'MATRIX_OK'], out
 }
 
 // C: drive a printing, exiting module through node with a host that supplies the
@@ -573,7 +586,7 @@ fn main() {
 	exit(42)
 }
 '
-	bytes := e2e_module_bytes('stdio', source, false)
+	bytes := e2e_module_bytes('stdio', source)
 	expected := 'hello, wasm\n'.bytes()
 	mjs := "import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -607,7 +620,9 @@ console.log('CAPTURED=' + out.toString('hex'));
 console.log('EXIT=' + exitCode);
 console.log('STDIO_OK');
 "
-	out := e2e_node('stdio', bytes, mjs)
+	out := e2e_node({
+		'stdio': bytes
+	}, mjs)
 	assert out.contains('CAPTURED=${hex(expected)}'), 'captured bytes differ: ${out}'
 	assert out.contains('EXIT=42'), 'exit code not propagated: ${out}'
 	assert out.contains('STDIO_OK'), out

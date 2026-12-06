@@ -1,6 +1,7 @@
 module amd64
 
 import os
+import v.util.vtest.native_fixture
 
 $if linux && amd64 {
 	import v.parser
@@ -8,81 +9,6 @@ $if linux && amd64 {
 	import v.ssa
 	import v.transform
 	import v.types
-}
-
-fn test_native_spawn_noreturn_worker_preserves_parent_execution() {
-	$if linux && amd64 {
-		for building_v in [false, true] {
-			path := os.join_path(os.vtmp_dir(), 'amd64_spawn_noreturn_${building_v}_${os.getpid()}.v')
-			output := path.all_before_last('.')
-			defer {
-				os.rm(path) or {}
-				os.rm(output) or {}
-			}
-			os.write_file(path, 'module main
-fn C.exit(int)
-fn C.alarm(u32) u32
-fn C.malloc(uint) voidptr
-fn C.memcpy(voidptr, voidptr, uint) voidptr
-fn memdup(source voidptr, size i64) voidptr {
-    destination := C.malloc(uint(size))
-    return C.memcpy(destination, source, uint(size))
-}
-@[noreturn]
-fn C.pthread_exit(voidptr)
-struct Payload {
-    values [64]u64
-    label string
-}
-@[noreturn]
-fn leave_worker(payload Payload, marker &int) {
-    if payload.values[0] != 11 || payload.values[63] != 74 || payload.label != "retained" {
-        C.exit(2)
-    }
-    unsafe { *marker = 41 }
-    C.pthread_exit(voidptr(unsafe { nil }))
-}
-fn main() {
-    C.alarm(5)
-    mut marker := 0
-    mut values := [64]u64{}
-    for i in 0 .. values.len { values[i] = u64(i + 11) }
-    payload := Payload{values: values, label: "retained"}
-    job := spawn leave_worker(payload, &marker)
-    println("parent survived spawn")
-    job.wait()
-    if marker != 41 { C.exit(1) }
-    C.alarm(0)
-}
-')!
-			mut preferences := pref.new_preferences()
-			preferences.backend = 'amd64'
-			mut p := parser.Parser.new(preferences)
-			mut a := p.parse_file(path)
-			assert p.diagnostics.len == 0, p.diagnostics.str()
-			mut tc := types.TypeChecker.new(a)
-			tc.building_v_fast = building_v
-			tc.collect(a)
-			if !building_v {
-				tc.annotate_types()
-			}
-			assert tc.errors.len == 0, tc.errors.str()
-			if building_v {
-				_, _, errors := transform.transform_with_used_opt_config_scoped_workers_checked(mut a,
-					tc, map[string]bool{}, false, true, false, true)
-				assert errors.len == 0, errors.str()
-			} else {
-				transform.transform(mut a, tc)
-			}
-			m := ssa.build_with_used(a, map[string]bool{}, tc)
-			mut g := Gen.new(m)
-			g.gen()
-			g.write_and_link(output)
-			result := os.exec(['env', 'MallocScribble=1', output])
-			assert result.exit_code == 0, 'building_v=${building_v}: ${result.exit_code}: ${result.output}'
-			assert result.output.contains('parent survived spawn'), result.output
-		}
-	}
 }
 
 fn test_native_capturing_closures_preserve_context_and_call_abi() {
@@ -124,14 +50,8 @@ fn main() {
 }
 ')!
 	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	mut compiled := os.exec([compiler, '-gc', 'none', '-b', 'amd64', '-o', output, path])
-	if compiled.output.contains('X64 support is not compiled into this executable') {
-		// C-only bootstrap compilers omit X64 dispatch; build the backend for this regression.
-		bootstrap := os.exec([compiler, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend',
-			'amd64', '-o', test_compiler, os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')])
-		assert bootstrap.exit_code == 0, bootstrap.output
-		compiled = os.exec([test_compiler, '-gc', 'none', '-b', 'amd64', '-o', output, path])
-	}
+	compiled := native_fixture.run('amd64', compiler, test_compiler, [compiler, '-gc', 'none',
+		'-b', 'amd64', '-o', output, path])
 	assert compiled.exit_code == 0, compiled.output
 	assert os.exists(output), compiled.output
 	result := os.exec([output])

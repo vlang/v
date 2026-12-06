@@ -19,6 +19,7 @@ fn (mut c Counter) next() ?int {
 }
 
 fn main() {
+	check_local_alias()
 	mut rows := csv.new_reader('a,b\n')
 	println(rows.read() or { []string{} })
 	mut c := Counter{

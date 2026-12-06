@@ -29,6 +29,39 @@ const panic_tail = "
 
 const recover_guard = 'module guard\n\npub fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\npub fn other() int {\n\treturn 2\n}\n'
 
+const own_recover_module = 'module own
+
+pub fn recover() int {
+	return 1
+}
+
+pub fn use() int {
+	return recover()
+}
+'
+const own_uninstantiated_generic = '
+fn keep[T](x T) int {
+	_ = x
+	return recover()
+}
+'
+const own_recover_call = 'fn main() {\n\tprintln(own.use())'
+
+const unused_recover_call = 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn main() {'
+const unused_recover_value = 'fn keep() {\n\tf := recover\n\t_ = f\n}\n\nfn main() {'
+const unused_module_recover = 'fn main() {\n\tprintln(guard.other())'
+const unused_generic_recover = 'fn uninstantiated_recover[T](x T) {\n\trecover()\n\t_ = x\n}\n\nfn main() {'
+
+// These functions are unreachable with -nocache. Under -no-skip-unused,
+// each still gets its own build so it must enable panic frames on its own.
+const unused_recover_cases = {
+	'function_nothing_calls':                      unused_recover_call
+	'function_value_nothing_calls':                unused_recover_value
+	'module_recover_nothing_calls':                unused_module_recover
+	'call_in_an_uninstantiated_generic':           unused_generic_recover
+	'module_recover_in_an_uninstantiated_generic': own_recover_call
+}
+
 const cases = [
 	Case{
 		name:         'without_recover'
@@ -72,7 +105,7 @@ const cases = [
 	Case{
 		name:         'function_nothing_calls'
 		files:        {
-			'main.v': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn main() {' + panic_tail
+			'main.v': unused_recover_call + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -90,7 +123,7 @@ const cases = [
 	Case{
 		name:         'function_value_nothing_calls'
 		files:        {
-			'main.v': 'fn keep() {\n\tf := recover\n\t_ = f\n}\n\nfn main() {' + panic_tail
+			'main.v': unused_recover_value + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -107,39 +140,10 @@ const cases = [
 		code:         1
 	},
 	Case{
-		name:         'variable_named_recover'
-		files:        {
-			'main.v': 'fn main() {\n\trecover := 3\n\tprintln(recover)' + panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'module_with_its_own_recover'
-		files:        {
-			'own/own.v': 'module own\n\npub fn recover() int {\n\treturn 1\n}\n\npub fn use() int {\n\treturn recover()\n}\n'
-			'main.v':    'import own\n\nfn main() {\n\tprintln(own.use())' + panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'module_with_its_own_recover_as_a_value'
-		files:        {
-			'own/own.v': 'module own\n\npub fn recover() int {\n\treturn 1\n}\n\npub fn use() int {\n\tf := recover\n\treturn f()\n}\n'
-			'main.v':    'import own\n\nfn main() {\n\tprintln(own.use())' + panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
 		name:         'module_recover_nothing_calls'
 		files:        {
 			'guard/guard.v': recover_guard
-			'main.v':        'import guard\n\nfn main() {\n\tprintln(guard.other())' + panic_tail
+			'main.v':        'import guard\n\n' + unused_module_recover + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -165,47 +169,6 @@ const cases = [
 		kept_cleanup: true
 		code:         0
 		output:       'inner cleanup\nouter cleanup\nrecovered boom\nafter\n'
-	},
-	// Names a function binds itself, which the checker can leave unresolved.
-	Case{
-		name:         'function_parameter_named_recover'
-		files:        {
-			'main.v': 'fn invoke(recover fn ()) {\n\trecover()\n}\n\nfn noop() {}\n\nfn main() {\n\tinvoke(noop)' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'local_closure_named_recover'
-		files:        {
-			'main.v': 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\t_ = recover()' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'variable_named_recover_in_an_unused_generic'
-		files:        {
-			'main.v': 'fn unused[T](x T) {\n\trecover := 3\n\tprintln(recover)\n\t_ = x\n}\n\nfn main() {' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
-	},
-	Case{
-		name:         'closure_capturing_a_local_named_recover'
-		files:        {
-			'main.v': 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\tg := fn [recover] () {\n\t\t_ = recover()\n\t}\n\tg()' +
-				panic_tail
-		}
-		cleanup:      false
-		kept_cleanup: false
-		code:         1
 	},
 	Case{
 		name:         'closure_with_the_builtin_inside_a_generic_that_binds_recover'
@@ -246,7 +209,7 @@ const cases = [
 	Case{
 		name:         'call_in_an_uninstantiated_generic'
 		files:        {
-			'main.v': 'fn keep[T](x T) {\n\trecover()\n\t_ = x\n}\n\nfn main() {' + panic_tail
+			'main.v': unused_generic_recover + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
@@ -255,14 +218,26 @@ const cases = [
 	Case{
 		name:         'module_recover_in_an_uninstantiated_generic'
 		files:        {
-			'own/own.v': 'module own\n\npub fn recover() int {\n\treturn 1\n}\n\nfn keep[T](x T) int {\n\t_ = x\n\treturn recover()\n}\n\npub fn use() int {\n\treturn recover()\n}\n'
-			'main.v':    'import own\n\nfn main() {\n\tprintln(own.use())' + panic_tail
+			'own/own.v': own_recover_module + own_uninstantiated_generic
+			'main.v':    'import own\n\n' + own_recover_call + panic_tail
 		}
 		cleanup:      false
 		kept_cleanup: true
 		code:         1
 	},
 ]
+
+// These probes resolve recover to a local binding or a module function. They can
+// share a binary because any use of the builtin would enable panic frames for it.
+const shadowed_recover_cases = {
+	'variable_named_recover':                      'fn main() {\n\trecover := 3\n\tprintln(recover)'
+	'function_parameter_named_recover':            'fn invoke(recover fn ()) {\n\trecover()\n}\n\nfn noop() {}\n\nfn main() {\n\tinvoke(noop)'
+	'local_closure_named_recover':                 'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\t_ = recover()'
+	'variable_named_recover_in_an_unused_generic': 'fn unused[T](x T) {\n\trecover := 3\n\tprintln(recover)\n\t_ = x\n}\n\nfn main() {'
+	'closure_capturing_a_local_named_recover':     'fn main() {\n\trecover := fn () ?string {\n\t\treturn none\n\t}\n\tg := fn [recover] () {\n\t\t_ = recover()\n\t}\n\tg()'
+	'module_with_its_own_recover':                 own_recover_call
+	'module_with_its_own_recover_as_a_value':      'fn main() {\n\tprintln(own.use_as_value())'
+}
 
 fn write_project(dir string, c Case) !string {
 	project := os.join_path(dir, c.name)
@@ -274,7 +249,7 @@ fn write_project(dir string, c Case) !string {
 	return project
 }
 
-fn build_and_run(dir string, c Case, flags []string) !os.Result {
+fn build_case(dir string, c Case, flags []string) !string {
 	project := write_project(dir, c)!
 	exe := os.join_path(project, 'app')
 	mut args := [vexe]
@@ -284,21 +259,37 @@ fn build_and_run(dir string, c Case, flags []string) !os.Result {
 	if compile.exit_code != 0 {
 		return error(compile.output)
 	}
+	return exe
+}
+
+fn build_and_run(dir string, c Case, flags []string) !os.Result {
+	exe := build_case(dir, c, flags)!
 	return os.exec([exe])
 }
 
 // check_cases builds and runs each case with `flags`, and returns what did not match.
 fn check_cases(dir string, part []Case, flags []string) []string {
+	// On Linux x64, omit backtrace symbolization from the panic-frame matrix.
+	mut build_flags := flags.clone()
+	$if linux && amd64 {
+		build_flags << ['-d', 'no_backtrace']
+	}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu runner uses glibc. Reuse that choice for every fixture build.
+			build_flags << ['-d', 'glibc']
+		}
+	}
 	mut failures := []string{}
 	for c in part {
 		want := if flags == ['-no-skip-unused'] { c.kept_cleanup } else { c.cleanup }
-		run := build_and_run(dir, c, flags) or {
-			failures << '${c.name} ${flags}: ${err}'
+		run := build_and_run(dir, c, build_flags) or {
+			failures << '${c.name} ${build_flags}: ${err}'
 			continue
 		}
 		if run.exit_code != c.code || run.output.contains('cleanup') != want
 			|| (c.output != '' && run.output != c.output) {
-			failures << '${c.name} ${flags}: exit ${run.exit_code}: ${run.output}'
+			failures << '${c.name} ${build_flags}: exit ${run.exit_code}: ${run.output}'
 		}
 	}
 	return failures
@@ -322,7 +313,12 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 	}
 	mut checks := []thread []string{}
 	for flags in [['-nocache'], ['-no-skip-unused']] {
-		for i, part in [cases[..cases.len / 2], cases[cases.len / 2..]] {
+		selected := if flags[0] == '-nocache' {
+			cases.filter(it.name !in unused_recover_cases)
+		} else {
+			cases
+		}
+		for i, part in [selected[..selected.len / 2], selected[selected.len / 2..]] {
 			part_dir := os.join_path(dir, '${flags[0].trim_left('-')}_${i}')
 			checks << spawn check_cases(part_dir, part, flags)
 		}
@@ -331,34 +327,94 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 	assert failures.len == 0, failures.join('\n')
 }
 
+fn shadowed_recover_case(probes map[string]string) Case {
+	mut functions := ['import own']
+	with_guard := 'module_recover_nothing_calls' in probes
+	if with_guard {
+		functions << 'import guard'
+	}
+	mut branches := []string{}
+	for name, source in probes {
+		functions << source.replace_once('fn main() {', 'fn ${name}() {') +
+			panic_tail.replace_once("panic('boom')", "panic('${name}')")
+		branches << "		'${name}' { ${name}() }"
+	}
+	main := "fn main() {
+	match arguments()[1] {
+${branches.join('
+')}
+		else { panic('unknown recover probe') }
+	}
+}
+"
+	mut files := {
+		'main.v':    functions.join('
+') + main
+		'own/own.v': own_recover_module + '
+pub fn use_as_value() int {
+	f := recover
+	return f()
+}
+'
+	}
+	if with_guard {
+		files['guard/guard.v'] = recover_guard
+	}
+	if 'module_recover_in_an_uninstantiated_generic' in probes {
+		files['own/own.v'] += own_uninstantiated_generic
+	}
+	return Case{
+		name:  'shadowed'
+		files: files
+	}
+}
+
+fn test_shadowed_recover_does_not_run_panic_defer() {
+	dir := os.join_path(os.vtmp_dir(), 'recover_shadowed_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+
+	for flags in [['-nocache'], ['-no-skip-unused']] {
+		mut probes := shadowed_recover_cases.clone()
+		if flags[0] == '-nocache' {
+			for name, source in unused_recover_cases {
+				probes[name] = source
+			}
+		}
+		exe := build_case(dir, shadowed_recover_case(probes), flags)!
+		for name, _ in probes {
+			run := os.exec([exe, name])
+			assert run.exit_code == 1, '${name} ${flags}: ${run.output}'
+			assert run.output.contains('V panic: ${name}'), '${flags}: ${run.output}'
+			assert !run.output.contains('cleanup'), '${name} ${flags}: ${run.output}'
+		}
+	}
+}
+
 fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	dir := os.join_path(os.vtmp_dir(), 'recover_no_skip_unused_runs_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	// A test file without recover() panics without running its deferred block,
-	// and one that calls it, or uses it as a value, runs it first; the same with
-	// coverage, as `v -no-skip-unused -coverage DIR test` runs them.
-	// Each run has a file of its own, so they all run side by side.
-	mut runs := []thread string{}
-	for name, body in {
+	// Plain files use the compiler's single-file test path. The value case
+	// also exercises `v test` with coverage, alongside the directory run.
+	sources := {
 		'plain':   'fn test_panics() {' + panic_tail
 		'guarded': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn test_panics() {\n\tif arguments().len > 99 {\n\t\tstop()\n\t}' +
 			panic_tail
 		'value':   'fn test_panics() {\n\tf := recover\n\t_ = f' + panic_tail
-	} {
-		for kind in ['plain', 'coverage'] {
+	}
+	mut runs := []thread string{}
+	for name, body in sources {
+		kinds := if name == 'value' { ['plain', 'coverage'] } else { ['plain'] }
+		for kind in kinds {
 			test_file := os.join_path(dir, '${name}_${kind}_test.v')
 			os.write_file(test_file, body) or {
 				runs.wait()
 				panic(err)
 			}
-			mut flags := ['-no-skip-unused']
-			if kind == 'coverage' {
-				flags << ['-coverage', test_file + '.coverage']
-			}
-			runs << spawn check_test_file(test_file, flags, name != 'plain')
+			runs << spawn check_test_file(test_file, kind == 'coverage', name != 'plain')
 		}
 	}
 	coverage := build_and_run(dir, cases[0], ['-no-skip-unused', '-coverage',
@@ -371,28 +427,30 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	assert failures.len == 0, failures.join('\n')
 	test_dir := os.join_path(dir, 'tests')
 	os.mkdir_all(test_dir)!
-	for name, body in {
-		'plain':   'fn test_panics() {'
-		'guarded': 'fn stop() {\n\tdefer {\n\t\trecover()\n\t}\n}\n\nfn test_panics() {\n\tif arguments().len > 99 {\n\t\tstop()\n\t}'
-	} {
-		os.write_file(os.join_path(test_dir, '${name}_test.v'), body +
-			panic_tail.replace('cleanup', '${name} cleanup'))!
+	for name in ['plain', 'guarded'] {
+		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
+		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
 	directory := os.exec([vexe, '-no-skip-unused', '-coverage',
 		os.join_path(dir, 'directory_coverage'), 'test', test_dir])
-	assert directory.exit_code != 0 && directory.output.contains('guarded cleanup')
-		&& !directory.output.contains('plain cleanup'), directory.output
+	assert directory.exit_code == 1, directory.output
+	assert directory.output.contains('V panic: plain boom'), directory.output
+	assert directory.output.contains('V panic: guarded boom'), directory.output
+	assert directory.output.contains('guarded cleanup'), directory.output
+	assert !directory.output.contains('plain cleanup'), directory.output
 }
 
 // check_test_file runs a test file that panics, and returns what did not match.
-fn check_test_file(test_file string, flags []string, cleanup bool) string {
-	mut args := [vexe]
-	args << flags
-	args << ['test', test_file]
+fn check_test_file(test_file string, coverage bool, cleanup bool) string {
+	mut args := [vexe, '-no-skip-unused']
+	if coverage {
+		args << ['-coverage', test_file + '.coverage', 'test']
+	}
+	args << test_file
 	run := os.exec(args)
 	if run.exit_code != 1 || !run.output.contains('V panic: boom')
 		|| run.output.contains('cleanup') != cleanup {
-		return '${test_file} ${flags}: exit ${run.exit_code}: ${run.output}'
+		return '${args}: exit ${run.exit_code}: ${run.output}'
 	}
 	return ''
 }

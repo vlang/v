@@ -475,7 +475,11 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	parts << 'vexe${tool_cache_field_separator}${vexe}${tool_cache_field_separator}${file_stamp(vexe)}'
 	parts << 'tool${tool_cache_field_separator}${tool_name}'
 	parts << 'args${tool_cache_field_separator}${build_args.join(tool_cache_field_separator)}'
-	parts << 'vflags${tool_cache_field_separator}${os.getenv('VFLAGS')}'
+	// An optional compiler is built from `build_args` alone, without VFLAGS (see
+	// tool_build_environment): it is the same for every value, and takes a minute to build.
+	if !options.optional_compiler {
+		parts << 'vflags${tool_cache_field_separator}${os.getenv('VFLAGS')}'
+	}
 	// The child compiler inherits the environment, and the driver reads these directly from
 	// it rather than from `build_args`, so they change the produced binary without appearing
 	// anywhere else in the identity. A tool first built with a sanitizer, an extra macro or a

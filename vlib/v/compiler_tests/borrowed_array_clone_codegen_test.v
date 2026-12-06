@@ -17,7 +17,7 @@ fn test_clone_of_array_returned_by_borrow_does_not_address_pointer_rvalue() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'v3_borrowed_array_clone_input.v')
 	os.write_file(source,
-		"import sync.arc\n\nstruct Holder {\n\tvalues []string\n}\n\nfn (holder &^a Holder) get[^a]() &^a []string {\n\treturn &holder.values\n}\n\nfn main() {\n\tholder := Holder{values: ['one', 'two']}\n\tcloned := holder.get().clone()\n\tassert cloned == ['one', 'two']\n\towner := arc.new(['three', 'four'])\n\tshared_clone := owner.get().clone()\n\tassert shared_clone == ['three', 'four']\n\tprintln('ok')\n}\n")!
+		"import sync.arc\n\nstruct Holder {\n\tvalues []string\n}\n\nfn (holder &'a Holder) get['a]() &'a []string {\n\treturn &holder.values\n}\n\nfn main() {\n\tholder := Holder{values: ['one', 'two']}\n\tcloned := holder.get().clone()\n\tassert cloned == ['one', 'two']\n\towner := arc.new(['three', 'four'])\n\tshared_clone := owner.get().clone()\n\tassert shared_clone == ['three', 'four']\n\tprintln('ok')\n}\n")!
 	out := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-no-parallel',
 		'run', source], '', {
 		'VFLAGS':               ''

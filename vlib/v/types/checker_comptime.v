@@ -998,7 +998,7 @@ fn (mut tc TypeChecker) check_comptime_static_variant_guard(id flat.NodeId, var_
 			memo.advance_context()
 		}
 	}
-	reflected := smartcasts.any(it.typ.source_type_id() == flat.source_type_id(var_name))
+	reflected := smartcasts.any(type_names_comptime_variant_var(it.typ, var_name))
 	variants := if reflected && field_cases.known {
 		field_cases.cases
 	} else {
@@ -1010,7 +1010,7 @@ fn (mut tc TypeChecker) check_comptime_static_variant_guard(id flat.NodeId, var_
 		saved_smartcasts := clone_smartcasts(tc.smartcasts)
 		tc.push_scope()
 		for binding in smartcasts {
-			typ := if binding.typ.source_type_id() == flat.source_type_id(var_name) {
+			typ := if type_names_comptime_variant_var(binding.typ, var_name) {
 				if variant.typ != 0 {
 					*tc.parse_type(variant.typ)
 				} else {
@@ -1030,6 +1030,19 @@ fn (mut tc TypeChecker) check_comptime_static_variant_guard(id flat.NodeId, var_
 		tc.smartcasts = saved_smartcasts
 	}
 	tc.invalidate_subtree_expr_types(id)
+}
+
+// type_names_comptime_variant_var reports whether `typ`, the type of a smartcast, names the
+// `$for` loop variable `var_name`. Outside `main`, `value is variant` resolves the name
+// in the current module, so it arrives qualified as `mod.variant`.
+fn type_names_comptime_variant_var(typ Type, var_name string) bool {
+	id := typ.source_type_id()
+	if id == flat.source_type_id(var_name) {
+		return true
+	}
+	syntax := flat.source_type_syntax(id)
+	return flat.source_type_shape(id).has(.dotted)
+		&& flat.source_type_name(syntax.unqualified()) == var_name
 }
 
 // comptime_static_condition_has_outer_metadata avoids evaluating an enclosing loop's
@@ -5627,7 +5640,8 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		if clean_payload is SumType {
 			clean_actual := unalias_type(actual)
 			if (clean_actual is SumType && clean_actual.name_id == clean_payload.name_id)
-				|| tc.sum_type_contains_variant(clean_payload, actual) {
+				|| tc.sum_type_contains_variant(clean_payload, actual)
+				|| tc.sum_fn_alias_variant(clean_payload, actual) != none {
 				tc.register_synth_type(id, target)
 				return
 			}
@@ -5845,6 +5859,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		pointee_is_variant := clean_actual is Pointer
 			&& tc.sum_type_contains_variant(clean_target, clean_actual.base_type)
 		if !tc.sum_type_contains_variant(clean_target, actual) && !pointee_is_variant
+			&& tc.sum_fn_alias_variant(clean_target, actual) == none
 			&& !tc.smartcast_wrapper_cast_payload_compatible(child_id, actual, target)
 			&& !tc.sum_array_variant_accepts_elements(clean_target, actual) {
 			if !tc.named_variant_init_was_reported(child_id) {
@@ -9189,7 +9204,9 @@ fn comptime_condition_top_level_index(s string, needle string) int {
 			else {}
 		}
 
-		if paren_depth == 0 && bracket_depth == 0 && s[i..].starts_with(needle) {
+		// The loop bounds leave room for every byte of the needle.
+		if paren_depth == 0 && bracket_depth == 0
+			&& unsafe { vmemcmp(s.str + i, needle.str, needle.len) } == 0 {
 			if needle in ['&&', '||']
 				&& (s[..i].trim_space().len == 0 || s[i + needle.len..].trim_space().len == 0) {
 				continue
@@ -22472,12 +22489,16 @@ mut:
 fn (mut index ComptimeMethodNameIndex) functions_named(tc &TypeChecker, method string) []string {
 	if !index.built {
 		index.built = true
-		mut seen := map[string]bool{}
-		for _, name in tc.receiver_method_suffix_index {
-			if name == receiver_method_suffix_ambiguous || seen[name] {
+		mut seen := map[u32]bool{}
+		for _, name_id in tc.receiver_method_suffix_index {
+			if name_id == 0 || seen[name_id] {
 				continue
 			}
-			seen[name] = true
+			name := flat.source_type_name(name_id)
+			if name == receiver_method_suffix_ambiguous {
+				continue
+			}
+			seen[name_id] = true
 			dot := name.last_index_u8(`.`)
 			if dot >= 0 {
 				index.names[name[dot + 1..]] << name

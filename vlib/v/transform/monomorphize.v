@@ -8709,6 +8709,15 @@ fn (t &Transformer) generic_receiver_decl_matches_type(base_type_id u32, decl Ge
 		// because both declarations are named `Decoder`.
 		return false
 	}
+	// The types of the program are not qualified, those of modules are: a method that
+	// the program declares does not take a module's type of the same short name, as
+	// json2's `Decoder` for the program's `Decoder`. (Normalized while the transform is in
+	// json2's code, the program's `Decoder` reads as json2's.)
+	if decl.module in ['', 'main'] && flat.source_type_shape(qualified_call_base).has(.dotted)
+		&& !flat.source_type_shape(decl_receiver).has(.dotted)
+		&& flat.source_type_name(flat.source_type_syntax(qualified_call_base).qualifier()) != 'main' {
+		return false
+	}
 	mut call_receivers := []u32{}
 	for candidate in [clean_base, t.normalize_type_alias(clean_base),
 		t.normalize_type_in_module(clean_base, module_name)] {

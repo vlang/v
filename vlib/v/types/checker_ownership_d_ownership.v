@@ -1940,6 +1940,91 @@ fn (tc &TypeChecker) ownership_type_has_explicit_drop(type_name_id u32) bool {
 		|| ownership_generic_base_type_name(clean_id) in tc.ownership.drop_structs
 }
 
+// ownership_drop_can_release reports whether dropping a value of type `owner` can release what
+// a reference to a `target` points to: the `drop()` of `owner` itself may release anything, the
+// one of a value that it contains only what that value holds or reaches through pointers.
+fn (tc &TypeChecker) ownership_drop_can_release(owner Type, target Type) bool {
+	mut names := []u32{}
+	mut seen := map[u32]bool{}
+	tc.ownership_collect_drop_type_names(owner, mut names, mut seen, false)
+	if names.len == 0 {
+		return false
+	}
+	clean := unalias_type(owner)
+	if clean is Struct && tc.ownership_type_has_explicit_drop(clean.source_type_id()) {
+		return true
+	}
+	target_id := unalias_type(target).source_type_id()
+	for name_id in names {
+		mut visited := map[u32]bool{}
+		if tc.ownership_type_reaches(tc.parse_type(name_id), target_id, mut visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_type_reaches reports whether a value of type `typ` is, holds or points to a value of
+// the type `target_id`. An untyped pointer or an interface can point to any.
+fn (tc &TypeChecker) ownership_type_reaches(typ Type, target_id u32, mut visited map[u32]bool) bool {
+	clean := unalias_type(typ)
+	id := clean.source_type_id()
+	if id == target_id {
+		return true
+	}
+	if visited[id] {
+		return false
+	}
+	visited[id] = true
+	match clean {
+		Pointer {
+			return unalias_type(clean.base_type) is Void
+				|| tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
+		}
+		OptionType {
+			return tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
+		}
+		ResultType {
+			return tc.ownership_type_reaches(clean.base_type, target_id, mut visited)
+		}
+		Array {
+			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
+		}
+		ArrayFixed {
+			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
+		}
+		Channel {
+			return tc.ownership_type_reaches(clean.elem_type, target_id, mut visited)
+		}
+		Map {
+			return tc.ownership_type_reaches(clean.key_type, target_id, mut visited)
+				|| tc.ownership_type_reaches(clean.value_type, target_id, mut visited)
+		}
+		Interface {
+			return true
+		}
+		Struct {
+			for field in tc.struct_fields_for_type(id) {
+				if tc.ownership_type_reaches(field.typ, target_id, mut visited) {
+					return true
+				}
+			}
+			return false
+		}
+		SumType {
+			for variant_id in tc.sum_types.type_ids(ownership_generic_base_type_name(id)) or { []u32{} } {
+				if tc.ownership_type_reaches(tc.parse_type(variant_id), target_id, mut visited) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return false
+		}
+	}
+}
+
 fn (tc &TypeChecker) ownership_collect_drop_type_names(typ Type, mut names []u32, mut seen map[u32]bool, first_only bool) {
 	if first_only && names.len > 0 {
 		return

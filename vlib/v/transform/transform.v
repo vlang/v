@@ -278,6 +278,8 @@ mut:
 	cur_file                            string
 	cur_module                          string
 	cur_fn_name                         string
+	fn_literal_owner                    string // names the function being transformed, see new_fn_literal_name
+	fn_literal_count                    int
 	cur_fn_source_file                  string
 	cur_fn_source_module                string
 	cur_fn_receiver_name                u32
@@ -784,7 +786,10 @@ mut:
 	// preparation arena after canonicalizing the node texts they back. Only the
 	// self-host prepared path collects them, so the helper threads scope their
 	// indexes only when this is set.
-	retain_prescan_scopes   bool
+	retain_prescan_scopes bool
+	// force_borrow_prescan makes the borrow-summary prescan run on helper threads
+	// however small the candidates are, for tests that compare it with the serial pass.
+	force_borrow_prescan    bool
 	prescan_scopes          []voidptr
 	scoped_base_nodes       int = -1
 	scoped_owned_base_nodes map[int]bool
@@ -2558,15 +2563,15 @@ fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateSc
 		tails[short_name_view(name)] = true
 	}
 	// Methods share few receivers; decide each receiver's expansion once.
-	mut receiver_expands := map[string]bool{}
+	mut receivers := LateScanReceiverMemo{}
 	for name, _ in t.fn_ret_types.ids {
-		t.add_late_scan_interface_tail(name, mut tails, mut receiver_expands)
+		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
 	for name, _ in t.tc.fn_ret_types {
-		t.add_late_scan_interface_tail(name, mut tails, mut receiver_expands)
+		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
 	for name, _ in t.tc.fn_param_types {
-		t.add_late_scan_interface_tail(name, mut tails, mut receiver_expands)
+		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
 	return &LateScanGate{
 		tails:               tails
@@ -2581,19 +2586,37 @@ fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateSc
 	}
 }
 
+// LateScanReceiverMemo remembers which receivers late_name_may_expand_interface
+// accepts. The signature maps list a type's methods together, so the previous
+// receiver answers most probes without hashing.
+struct LateScanReceiverMemo {
+mut:
+	last         string
+	last_expands bool
+	expands      map[string]bool
+}
+
 // add_late_scan_interface_tail lists the method of a known function whose receiver
 // late_name_may_expand_interface accepts.
-fn (t &Transformer) add_late_scan_interface_tail(name string, mut tails map[string]bool, mut receiver_expands map[string]bool) {
+fn (t &Transformer) add_late_scan_interface_tail(name string, mut tails map[string]bool, mut receivers LateScanReceiverMemo) {
 	dot := name.last_index_u8(`.`)
 	if dot < 0 {
 		return
 	}
 	// The views are only probed while `name` owns its backing bytes; a new map key
-	// is copied on insertion.
+	// is copied on insertion. `last` views a signature map key, and the maps are not
+	// changed while the gate is built.
 	receiver := unsafe { name.substr_unsafe(0, dot) }
-	expands := receiver_expands[receiver] or {
-		found := t.late_name_may_expand_interface(name)
-		receiver_expands[receiver] = found
+	expands := if receiver.len > 0 && receiver == receivers.last {
+		receivers.last_expands
+	} else {
+		found := receivers.expands[receiver] or {
+			answer := t.late_name_may_expand_interface(name)
+			receivers.expands[receiver] = answer
+			answer
+		}
+		receivers.last = receiver
+		receivers.last_expands = found
 		found
 	}
 	if expands {
@@ -2813,6 +2836,16 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	t.borrow_params_after_transform = after_transform
 	t.scans_parsed_tree = !after_transform
 	t.prepare()
+	if !isnil(t.tc) {
+		// Resolving a selector first asks whether any static type method has its
+		// name. The list lives in this stage's arena; drop it with the stage.
+		t.tc.refresh_transform_static_method_names()
+	}
+	defer {
+		if !isnil(t.tc) {
+			t.tc.forget_transform_static_method_names()
+		}
+	}
 	if after_transform {
 		t.mark_used_fn_bodies_lowered()
 	}
@@ -4853,7 +4886,10 @@ fn (mut t Transformer) collect_types() {
 							}
 						}
 					}
-					t.globals.set_id(f.value_text(), typ)
+					// A module's global leaves the bare name to a `main` global of that name.
+					if isnil(t.tc) || t.tc.keeps_bare_global_of(cur_mod, f.value_text()) {
+						t.globals.set_id(f.value_text(), typ)
+					}
 					if cur_mod.len > 0 && cur_mod != 'main' && cur_mod != 'builtin' {
 						qname := '${cur_mod}.${f.value_text()}'
 						t.globals.set_id(qname, typ)
@@ -5834,6 +5870,8 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []flat.Node, children []fl
 	mut cloned := &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        t.a.guard_exhaustive_match
+		batch_renamed_types:           t.a.batch_renamed_types
 		user_code_start:               t.a.user_code_start
 		parsed_node_count:             t.a.parsed_node_count
 		disabled_fns:                  t.a.disabled_fns
@@ -13657,6 +13695,10 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 		t.transformed_fns[fn_idx] = true
 	}
 	t.cur_fn_name = fn_node.value
+	old_fn_literal_owner := t.fn_literal_owner
+	old_fn_literal_count := t.fn_literal_count
+	t.fn_literal_owner = if t.cur_module in ['', 'main'] { '' } else { fn_node.value }
+	t.fn_literal_count = 0
 	old_source_file := t.cur_fn_source_file
 	old_source_module := t.cur_fn_source_module
 	t.cur_fn_source_file = t.node_file_or(fn_idx, t.cur_file)
@@ -13942,6 +13984,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_receiver_name = old_receiver_name_source_id
 	t.cur_fn_source_file = old_source_file
 	t.cur_fn_source_module = old_source_module
+	t.fn_literal_owner = old_fn_literal_owner
+	t.fn_literal_count = old_fn_literal_count
 	t.temp_counter = outer_temp_counter
 }
 
@@ -23396,14 +23440,19 @@ fn comptime_condition_strip_outer_parens(cond string) string {
 	return clean
 }
 
+@[direct_array_access]
 fn comptime_condition_top_level_index(s string, needle string) int {
 	if needle == '' || s.len < needle.len {
 		return -1
 	}
+	// Most operator probes miss. Only track nesting when the bytes occur at all.
+	first_match := s.index(needle) or { return -1 }
+	first_byte := needle[0]
 	mut paren_depth := 0
 	mut bracket_depth := 0
 	for i := 0; i <= s.len - needle.len; i++ {
-		match s[i] {
+		ch := s[i]
+		match ch {
 			`'`, `"`, `\`` {
 				// Brackets and operators inside a literal (`'a)b'`, `'x || y'`) are
 				// text, not structure.
@@ -23429,7 +23478,9 @@ fn comptime_condition_top_level_index(s string, needle string) int {
 			else {}
 		}
 
-		if paren_depth == 0 && bracket_depth == 0 && s[i..i + needle.len] == needle {
+		// The loop bounds leave room for every byte of the needle.
+		if ch == first_byte && i >= first_match && paren_depth == 0 && bracket_depth == 0
+			&& unsafe { vmemcmp(s.str + i, needle.str, needle.len) } == 0 {
 			// A type can start with `&&` (for example `&&char`). That is two pointer
 			// indirections, not a logical AND with an empty left operand. Keep looking
 			// for a real binary operator later in the condition.
@@ -23744,6 +23795,10 @@ fn comptime_const_int_value(raw string) ?int {
 	if clean.len == 0 {
 		return none
 	}
+	// A decimal literal cannot contain any of the binary operators below.
+	if comptime_is_int(clean) {
+		return clean.int()
+	}
 	if clean.starts_with('int(') {
 		end := comptime_condition_matching_paren(clean, 'int'.len)
 		if end == clean.len - 1 {
@@ -23811,9 +23866,6 @@ fn comptime_const_int_value(raw string) ?int {
 			value = value * 16 + digit
 		}
 		return value
-	}
-	if comptime_is_int(clean) {
-		return clean.int()
 	}
 	return none
 }
@@ -24601,9 +24653,10 @@ mut:
 }
 
 // assert_reports_operands reports whether a failed assert with this condition reports
-// the values of its operands. `-prod` builds remove all asserts.
+// the values of its operands. `-prod` builds remove all asserts but those of test files.
 fn (t &Transformer) assert_reports_operands(cond flat.Node) bool {
-	if isnil(t.tc) || t.tc.is_prod || cond.kind != .infix || cond.children_count != 2
+	if isnil(t.tc) || cond.kind != .infix || cond.children_count != 2
+		|| t.tc.removes_asserts_of(t.cur_file)
 		|| cond.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
 		return false
 	}
@@ -27843,8 +27896,8 @@ fn (mut t Transformer) transform_or_expr(id flat.NodeId, node flat.Node) flat.No
 	if sql_aggregate := t.transform_sql_aggregate_or_expr(id, node) {
 		return sql_aggregate
 	}
-	if t.is_enum_from_string_or_expr(node) {
-		return t.transform_enum_from_string_or_expr(id, node)
+	if t.is_enum_from_or_expr(node) {
+		return t.transform_enum_from_or_expr(id, node)
 	}
 	if t.is_array_index_or_expr(node) {
 		return t.transform_array_index_or_expr(id, node)

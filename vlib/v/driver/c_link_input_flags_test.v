@@ -159,7 +159,8 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 	entry := $if windows { 'wmain' } $else { 'main' }
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int plain_answer(void);\nint ${entry}(void) { return answer<42>() == plain_answer() ? 0 : 1; }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\nint plain_answer(void) { return class(); }\n')!
-	for options in [
+	mut joined_args := []string{}
+	for index, options in [
 		V3CCompilerFlagOptions{
 			dependencies: ['-xc++', cpp_source, '-xnone', c_source]
 		},
@@ -196,7 +197,16 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 			target_os:  os.user_os()
 			c_compiler: compiler
 		})
-		built := cmdexec.run(compiler, plan.compiler_args(output, [], []))
+		args := plan.compiler_args(output, [], [])
+		// The first two inputs should produce exactly the same host command.
+		if index == 1 {
+			assert args == joined_args
+			continue
+		}
+		if index == 0 {
+			joined_args = args.clone()
+		}
+		built := cmdexec.run(compiler, args)
 		assert built.exit_code == 0, built.output
 		ran := cmdexec.run(output, [])
 		assert ran.exit_code == 0, ran.output
@@ -475,6 +485,51 @@ fn test_shared_native_link_objects_outlive_the_producing_session() {
 	assert warm.dependency_scans == 0
 	os.rm(os.join_path(first, 'v3_thirdparty_objs'))!
 	assert os.is_file(reused[0]), reused[0]
+}
+
+fn test_native_objects_do_not_depend_on_the_order_of_imports() {
+	$if windows {
+		return
+	}
+	compiler := os.find_abs_path_of_executable('cc') or { return }
+	old_vtmp := os.getenv_opt('VTMP')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_object_order_${os.getpid()}')
+	defer {
+		if value := old_vtmp {
+			os.setenv('VTMP', value, true)
+		} else {
+			os.unsetenv('VTMP')
+		}
+		os.rmdir_all(root) or { panic(err) }
+	}
+	for dir in ['vtmp', 'a', 'b', 'c'] {
+		os.mkdir_all(os.join_path(root, dir))!
+	}
+	os.setenv('VTMP', os.join_path(root, 'vtmp'), true)
+	os.write_file(os.join_path(root, 'a', 'a.h'), '#define A 40\n')!
+	os.write_file(os.join_path(root, 'b', 'b.h'), '#define B 2\n')!
+	os.write_file(os.join_path(root, 'c', 'a.h'), '#define A 30\n')!
+	os.write_file(os.join_path(root, 'helper.c'), '#include "a.h"\n#include "b.h"\nint helper(void) { return A + B + X + Y; }\n')!
+	object := os.join_path(root, 'helper.o')
+	a, b, c := '-I' + os.join_path(root, 'a'), '-I' + os.join_path(root, 'b'), '-I' +
+		os.join_path(root, 'c')
+	mut objects := []string{}
+	mut misses := 0
+	for flags in [['-DX=1', '-DY=2', a, b], [b, '-DY=2', a, '-DX=1'], [a, c, b, '-DX=1', '-DY=2'],
+		[c, a, b, '-DX=1', '-DY=2']] {
+		mut stats := CObjectCacheStats{
+			vroot: root
+		}
+		mut all_flags := flags.clone()
+		all_flags << object
+		objects << prepare_c_flags_for_link(all_flags, [], [], [], false, false, '', [],
+			pref.host_target(), compiler, false, root, mut stats)!.last()
+		misses += stats.misses
+	}
+	assert objects[0] == objects[1]
+	// The order of folders that have a header of one name tells which of them is included.
+	assert objects[2] != objects[3]
+	assert misses == 3
 }
 
 fn test_c_source_language_flags_preserve_filename_case_and_explicit_languages() {

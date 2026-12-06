@@ -279,23 +279,44 @@ endif
 ifdef NETBSD
 	paxctl +m v2$(EXE_EXT)
 endif
+# The emulated CI jobs build an optimized compiler with this one right away, and leave out the
+# build of the compiler with itself (`make BOOTSTRAP_STAGES=2`), which takes ten minutes there.
+ifeq ($(BOOTSTRAP_STAGES),2)
+	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)
+else
 	./v2$(EXE_EXT) -nocache -o $(VEXE)$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VFLAGS) cmd/v
+endif
 ifdef NETBSD
 	paxctl +m $(VEXE)$(EXE_EXT)
 endif
 	rm -rf v1$(EXE_EXT) v2$(EXE_EXT)
 endif
+ifneq ($(V_CI_REPORT_TCC),0)
 	@$(VEXE)$(EXE_EXT) $(POST_BOOTSTRAP_CCOMPILER_VFLAG) -gc none run cmd/tools/detect_tcc.v
+endif
 	@echo "V has been successfully built"
 	@$(VEXE)$(EXE_EXT) -version
+ifdef LINUX
+	@if [ -n "$${GITHUB_JOB:-}" ]; then \
+		matchers="$$(cd "$$(dirname "$(VEXE)$(EXE_EXT)")" && pwd -P)/.github/problem-matchers"; \
+		if [ -d "$$matchers" ]; then \
+			find "$$matchers" -type f -name '*.json' -print | LC_ALL=C sort | \
+				while IFS= read -r matcher; do printf '::add-matcher::%s\n' "$$matcher"; done; \
+		fi; \
+	fi
+else
 	@$(VEXE)$(EXE_EXT) $(POST_BOOTSTRAP_CCOMPILER_VFLAG) -gc none run .github/problem-matchers/register_all.vsh
+endif
 ifneq ($(strip $(VPROD)),)
 	# A failed self-build may bootstrap through make; that fallback must not
 	# inherit this optional production build and recursively start another one.
 	@VPROD= MAKEFLAGS= MFLAGS= VFLAGS= sh "$(VROOT)/cmd/tools/build_vprod.sh" "$(VEXE)$(EXE_EXT)" "$(VPROD)$(EXE_EXT)" "$(CC)"
 	@"$(VPROD)$(EXE_EXT)" -version
 endif
+# A CI producer that immediately replaces the bootstrap compiler warms the cache after that build.
+ifneq ($(BOOTSTRAP_CACHE_WARMUP),0)
 	@$(MAKE) --no-print-directory cache-basic-modules
+endif
 
 cache-basic-modules:
 	@set -e; \

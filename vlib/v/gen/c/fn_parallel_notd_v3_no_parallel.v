@@ -3926,6 +3926,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 			g.test_files.clone()
 		}
 		show_test_stats:                    g.show_test_stats
+		strip_batch_file_suffixes:          g.strip_batch_file_suffixes
 		print_fn_names:                     g.print_fn_names
 		is_prod:                            g.is_prod
 		is_debug:                           g.is_debug
@@ -3933,6 +3934,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		line_directives:                    g.line_directives
 		vlines:                             g.vlines
 		uses_recover:                       g.uses_recover
+		uses_scoped_arena:                  g.uses_scoped_arena
 		check_overflow:                     g.check_overflow
 		check_casts:                        g.check_casts
 		check_scope_vlib_prefixes:          g.check_scope_vlib_prefixes

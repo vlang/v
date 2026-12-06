@@ -273,7 +273,7 @@ fn test_retired_modules_namespace_follows_filesystem_case_semantics() {
 }
 
 fn workspace_sibling_fixture() (string, string, string) {
-	root := os.join_path(os.temp_dir(), 'v3_pref_workspace_${os.getpid()}')
+	root := os.join_path(os.real_path(os.temp_dir()), 'v3_pref_workspace_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	lib_dir := os.join_path(root, 'packages', 'ws-sibling-lib')
 	app_dir := os.join_path(root, 'packages', 'ws-sibling-app')

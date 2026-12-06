@@ -240,13 +240,17 @@ fn test_interrupted_test_runs_remove_their_sessions() {
 		os.rmdir_all(root) or {}
 	}
 	os.write_file(os.join_path(root, 'leaving_test.v'), leaving_source('time.sleep(60 * time.second)'))!
-	for args in [['leaving_test.v'], ['test', 'leaving_test.v']] {
+	for i, args in [['leaving_test.v'], ['test', 'leaving_test.v'], ['test', 'leaving_test.v']] {
+		uncached_tool := i == 2
 		os.rm(os.join_path(root, 'ready')) or {}
 		mut process := os.new_process(@VEXE)
 		process.set_args(args)
 		process.set_work_folder(root)
 		mut environment := os.environ()
 		environment['VTMP'] = root
+		if uncached_tool {
+			environment['VTOOLS_NO_CACHE'] = '1'
+		}
 		process.set_environment(environment)
 		process.use_pgroup = true
 		process.run()
@@ -262,6 +266,7 @@ fn test_interrupted_test_runs_remove_their_sessions() {
 		process.wait()
 		assert process.code != 0
 		process.close()
-		assert !os.exists(session), '${args}: ${session}'
+		assert !os.exists(session), '${args} (uncached: ${uncached_tool}): ${session}'
+		assert os.ls(root)!.all(!it.starts_with('.v-toolcache-stage-'))
 	}
 }

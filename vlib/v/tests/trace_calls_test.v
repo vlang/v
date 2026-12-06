@@ -15,15 +15,16 @@ fn test_trace_fns() {
 	os.chdir(@VEXEROOT)!
 	folder := os.join_path('vlib', 'v', 'tests', 'testdata', 'trace_calls')
 	fpath := os.join_path(folder, 'single_println.vv')
-	should_match_fpath := os.join_path(folder, 'single_println.vv.must_match.simple')
-	assert run_trace_fns(fpath, 'println') == 1
-	assert run_trace_fns(fpath, '_vinit') == 1
-	assert run_trace_fns(fpath, 'println,main.main') == 2
-	assert run_trace_fns(fpath, 'builtin') > 3
-	assert run_trace_fns(fpath, 'C.main') == 1
-	assert run_trace_fns(fpath, '_vcleanup') == 1
-	assert run_trace_fns(fpath, 'main.*') == 1
-	assert run_trace_fns(fpath, 'missing_function') == 0
+	assert run_trace_fns(fpath, 'println') == ['builtin println/1']
+	combined := run_trace_fns(fpath, 'println,main.main,_vinit,C.main,_vcleanup')
+	assert combined.sorted() == ['C.main', '_vcleanup', '_vinit', 'builtin println/1',
+		'main main.main/0']
+	assert run_trace_fns(fpath, 'builtin').len > 3
+	assert run_trace_fns(fpath, 'main.*') == ['main main.main/0']
+	unmatched := run(fpath, '-trace-fns missing_function', 'trace_fns').output
+	lines := unmatched.split_into_lines()
+	assert 'hi' in lines, unmatched
+	assert !lines.any(it.starts_with('> trace ')), unmatched
 	eprintln('> `-trace-calls -trace-fns PATTERNS` works')
 	separator()
 }
@@ -38,7 +39,10 @@ fn test_tracing() {
 			eprintln('> skipping ${fpath}, because ${should_match_fpath} does not exist.')
 			continue
 		}
-		run_single_program(fpath, should_match_fpath, '', '64bit')
+		// test_trace_fns already checks the output of single_println on the host.
+		if os.file_name(fpath) != 'single_println.vv' {
+			run_single_program(fpath, should_match_fpath, '', '64bit')
+		}
 		if cdefs_h_32bit_exists && gcc_path != '' {
 			// try running the same programs, compiled in 32bit mode too, if gcc is available:
 			run_single_program(fpath, should_match_fpath, '-cc gcc -m32 -gc none', '32bit')
@@ -65,9 +69,17 @@ fn run(fpath string, compiler_opts string, label string) CmdOutput {
 	return CmdOutput{cmd, res.output}
 }
 
-fn run_trace_fns(fpath string, patterns string) int {
-	// ignore the header line and the final output `hi` line:
-	return run(fpath, '-trace-fns ${patterns}', 'trace_fns_only_println').output.split_into_lines().len - 2
+fn run_trace_fns(fpath string, patterns string) []string {
+	output := run(fpath, '-trace-fns ${patterns}', 'trace_fns').output
+	mut labels := []string{}
+	for line in output.split_into_lines() {
+		if line.starts_with('> trace ') {
+			fields := line.fields()
+			assert fields.len >= 6, line
+			labels << fields[5..].join(' ')
+		}
+	}
+	return labels
 }
 
 fn run_single_program(fpath string, should_match_fpath string, compiler_opts string, label string) {
@@ -108,16 +120,32 @@ fn test_new_compiler_trace_calls_preserves_output_and_stack_base() {
 	stdout_file := os.join_path(dir, 'stdout.txt')
 	stderr_file := os.join_path(dir, 'stderr.txt')
 	profile_file := os.join_path(dir, 'profile.txt')
-	os.write_file(source, 'fn visit(n int) { if n > 0 { visit(n - 1) } }
-fn main() { visit(2) println("traced output") }
-')!
-	for flags in ['', '-no-parallel', '-prod', '-profile ${os.quoted_path(profile_file)}'] {
+	program := 'fn visit(n int) { if n > 0 { visit(n - 1) } }
+fn main() {
+	visit(2)
+	println("traced output")
+'
+	os.write_file(source, program + '}\n')!
+	embed_source := os.join_path(dir, 'embedded.v')
+	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
+	// Exercise implicit embed imports in both development builds.
+	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
+	production_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// The compiler shard checks optimized stack frames without rebuilding Boehm GC.
+		'-prod -gc none'
+	} else {
+		'-prod'
+	}
+	for flags in ['', '-no-parallel', production_flags, '-profile ${os.quoted_path(profile_file)}'] {
+		with_embed := flags in ['', '-no-parallel']
+		build_source := if with_embed { embed_source } else { source }
+		expected := if with_embed { 'traced output\nembedded output' } else { 'traced output' }
 		build := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls', '-o',
-			binary, source])
+			binary, build_source])
 		assert build.exit_code == 0, build.output
 		result := trace_capture_files([binary], stdout_file, stderr_file, map[string]string{})
 		assert result.exit_code == 0, result.output
-		assert os.read_file(stdout_file)!.trim_space() == 'traced output'
+		assert os.read_file(stdout_file)!.trim_space() == expected
 		trace := os.read_file(stderr_file)!
 		assert trace.count('#          tid       ns      ssize name') == 1
 		assert trace.contains('C.main')
@@ -162,24 +190,6 @@ fn test_trace_calls_rejects_unsupported_backends() {
 		result := os.exec([vexe, '-b', '${backend}', '-trace-calls', 'examples/hello_world.v'])
 		assert result.exit_code != 0
 		assert result.output.contains('option `-trace-calls` is only supported by the C backend')
-	}
-}
-
-fn test_trace_calls_preserves_implicit_embed_imports() {
-	dir := os.join_path(os.temp_dir(), 'v_trace_embed_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	source := os.join_path(dir, 'embed.v')
-	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
-	os.write_file(source, 'fn main() { println(\$embed_file("message.txt").to_string()) }')!
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls',
-			'-trace-fns', 'main.main', 'run', source])
-		assert result.exit_code == 0, result.output
-		assert result.output.contains('main main.main/0')
-		assert result.output.contains('embedded output')
 	}
 }
 

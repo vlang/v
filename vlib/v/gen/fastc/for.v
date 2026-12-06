@@ -45,8 +45,8 @@ fn (mut g Parser) parse_for() !bool {
 		if g.tok == .comma {
 			g.next()
 			if g.tok == .key_mut {
-				// `for k, mut v in m`: the value binds mutably (the map value is a
-				// pointer, so mutations through `v` persist).
+				// `for k, mut v in m` and `for i, mut x in arr`: the value binds
+				// to the collection's own slot, so assignments to it persist.
 				value_is_mut = true
 				g.next()
 			}
@@ -158,6 +158,12 @@ fn (mut g Parser) parse_for() !bool {
 				} else {
 					'&${collection_name}'
 				}
+				// A `mut` value is the map's own slot, as in `for mut x in arr`; a copy
+				// from `map.values()` would drop every assignment to it. Pointer values
+				// already reference mutable data and bind by value, like pointer elements.
+				value_slot := value_is_mut && value_name != '_'
+					&& !flat.source_type_query(map_value_type).has(.c_pointer_suffix)
+				key_c_type := g.collection_storage_type(key_type)
 				g.write_line('array ${keys_name} = builtin__map_keys((map *)${map_pointer});')
 				if value_name != '' {
 					g.write_line('array ${values_name} = builtin__map_values((map *)${map_pointer});')
@@ -165,12 +171,25 @@ fn (mut g Parser) parse_for() !bool {
 				g.write_line('for (int ${index_name} = 0; ${index_name} < ${keys_name}.len; ${index_name}++) {')
 				g.indent++
 				if name != '_' {
-					g.write_line('${g.collection_storage_type(key_type)} ${fastc_c_value_identifier(name)} = ((${g.collection_storage_type(key_type)} *)${keys_name}.data)[${index_name}];')
+					g.write_line('${key_c_type} ${fastc_c_value_identifier(name)} = ((${key_c_type} *)${keys_name}.data)[${index_name}];')
 					g.locals[name] = FastcLocal{
 						typ: key_type
 					}
 				}
-				if value_name != '' && value_name != '_' {
+				if value_slot {
+					value_c_type := g.collection_storage_type(map_value_type)
+					c_value_name := fastc_c_value_identifier(value_name)
+					// The keys are a snapshot. As in cgen, an entry the body has deleted
+					// binds its snapshot value instead, so writes to it are dropped.
+					g.write_line('${value_c_type} *${c_value_name} = (${value_c_type} *)builtin__map_get_check((map *)${map_pointer}, &((${key_c_type} *)${keys_name}.data)[${index_name}]);')
+					g.write_line('if (${c_value_name} == NULL) ${c_value_name} = &((${value_c_type} *)${values_name}.data)[${index_name}];')
+					g.locals[value_name] = FastcLocal{
+						is_mut:       true
+						is_reference: true
+						typ:          flat.source_type_composition_two(.concat, map_value_type,
+							flat.source_type_id('*'))
+					}
+				} else if value_name != '' && value_name != '_' {
 					g.write_line('${g.collection_storage_type(map_value_type)} ${fastc_c_value_identifier(value_name)} = ((${g.collection_storage_type(map_value_type)} *)${values_name}.data)[${index_name}];')
 					g.locals[value_name] = FastcLocal{
 						is_mut:            value_is_mut

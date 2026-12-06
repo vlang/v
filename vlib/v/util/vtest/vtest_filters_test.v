@@ -189,3 +189,21 @@ fn test_filter_vtest_only_matches_on_the_configured_path() {
 	os.setenv('VTEST_ONLY', 'x/', true)
 	assert filter_vtest_only(['c_test.v'], basepath: 'x') == ['x/c_test.v']
 }
+
+fn test_test_import_group_reads_the_imports_of_the_program() {
+	for source, expected in {
+		'import os\nimport v.types\n\nfn test_a() {}\n':                        'compiler'
+		'module main\n\nimport v.gen.c as cgen\nfn test_a() {}\n':              'compiler'
+		'// a comment\nimport net.http\nimport v.parser\nfn test_a() {}\n':     'compiler'
+		'import net.http { Request }\nfn test_a() {}\n':                        'network'
+		'#flag -lm\n@[has_globals]\nmodule main\nimport veb\nfn test_a() {}\n': 'network'
+		'import os\nimport v.cmdexec\nimport v.tempname\nfn test_a() {}\n':     ''
+		'import netlib\nimport v.genx\nfn test_a() {}\n':                       ''
+		'fn test_a() {}\n':                                                     ''
+		'':                                                                     ''
+		// A program that the test compiles.
+		"import os\nconst program = '\nimport veb\nimport v.types\n'\n":        ''
+	} {
+		assert test_import_group(source) == expected, source
+	}
+}

@@ -66,6 +66,7 @@ fi
 printf "profile\n" > "$(dirname "$0")/profile/training-$pair-$VJOBS.profraw"
 '
 		'bin/clang':              '#!/bin/sh\nprintf "clang version mock\\n"\n'
+		'bin/cc':                 '#!/bin/sh\nprintf "Apple clang version mock\\n"\n'
 		'bin/gcc':                '#!/bin/sh\nprintf "gcc (GCC) mock\\n"\n'
 		'bin/llvm-profdata':      r'#!/bin/sh
 printf "MERGE %s\n" "$*" >> "$VSELF_PGO_TEST_LOG"
@@ -175,6 +176,40 @@ done
 		assert !plain_calls.contains('-fprofile-generate='), plain_calls
 		assert !plain_calls.contains('TRAIN '), plain_calls
 	}
+	os.write_file(os.join_path(root, 'calls'), '')!
+	explicit_args := ['-parallel-cc', '-profile', '-pgo', '-cflags', '-flto', '-cc', '${root}/bin/cc']
+	explicit := pgo_test_run(root, tool, explicit_args, false, '2', '')
+	assert explicit.exit_code == 0, explicit.output
+	explicit_calls := os.read_file(os.join_path(root, 'calls'))!
+	explicit_builds := explicit_calls.split_into_lines().filter(it.starts_with('BUILD '))
+	assert explicit_builds.len == 2, explicit_calls
+	assert explicit_builds.all(it.contains('-parallel-cc') && !it.contains(' -pgo ')), explicit_calls
+	assert explicit_builds[0].contains('-cflags -flto '), explicit_calls
+	assert explicit_builds[0].all_after('-cflags -flto ').contains('-cflags -fno-lto '), explicit_calls
+	assert explicit_builds[0].contains('-fprofile-generate='), explicit_calls
+	assert explicit_builds[1].contains('-flto') && explicit_builds[1].contains('-fprofile-use='), explicit_calls
+	assert !explicit_builds[1].contains('-fno-lto'), explicit_calls
+	assert explicit_calls.contains('MERGE '), explicit_calls
+
+	os.write_file(os.join_path(root, 'calls'), '')!
+	explicit_failure := pgo_test_run(root, tool, explicit_args, true, '2', '')
+	assert explicit_failure.exit_code != 0, explicit_failure.output
+	assert explicit_failure.output.contains('failed while generating the profiling data'), explicit_failure.output
+	failure_calls := os.read_file(os.join_path(root, 'calls'))!
+	assert failure_calls.split_into_lines().filter(it.starts_with('BUILD ')).len == 1, failure_calls
+	assert !failure_calls.contains('MERGE '), failure_calls
+	assert os.ls(root)!.filter(it.starts_with('.vself_pgo_')).len == 0
+
+	for incompatible in [['-no-prod-options'], ['-cflags', '-fprofile-use=external'],
+		['-cc', '${root}/bin/gcc'], ['-generate-c-project', '${root}/project'],
+		['-o', '${root}/result.c']] {
+		os.write_file(os.join_path(root, 'calls'), '')!
+		rejected := pgo_test_run(root, tool, ['-pgo', ...incompatible], false, '2', '')
+		assert rejected.exit_code != 0, rejected.output
+		assert rejected.output.contains('v self -pgo'), rejected.output
+		assert os.read_file(os.join_path(root, 'calls'))! == ''
+	}
+
 	for compiler in ['clang', 'gcc'] {
 		other := if compiler == 'clang' { 'gcc' } else { 'clang' }
 		flags := '-cc ' + os.quoted_path(os.join_path(root, 'bin', other))

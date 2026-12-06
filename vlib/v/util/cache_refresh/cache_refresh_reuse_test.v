@@ -1,6 +1,61 @@
 module cache_refresh
 
 import os
+import time
+
+const refresh_probe_root = os.join_path(os.vtmp_dir(),
+	'vup_refresh_probe_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(refresh_probe_root) or {}
+}
+
+fn cache_refresh_probe() !string {
+	binary := os.join_path(refresh_probe_root, 'refresh')
+	if os.is_executable(binary) {
+		return binary
+	}
+	os.mkdir_all(refresh_probe_root)!
+	source := os.join_path(refresh_probe_root, 'refresh.v')
+	os.write_file(source, 'import os
+import v.util.cache_refresh
+
+fn main() {
+	mode := os.args[1]
+	match mode {
+		"disk_full" {
+			cache_refresh.refresh(os.args[2], [
+				cache_refresh.Request{module: "first"},
+				cache_refresh.Request{module: "second"},
+			])!
+		}
+		"tinycc_failure" {
+			cache_refresh.refresh(@VEXE, [
+				cache_refresh.Request{module: os.args[2], args: ["-cc", "tcc"]},
+			])!
+		}
+		"repeated" {
+			for _ in 0 .. 3 {
+				requests := cache_refresh.collect(os.dir(@VEXE), @VEXE)!
+				assert requests.len > 0
+				println(requests.len)
+				cache_refresh.refresh(@VEXE, requests, verbose: true)!
+			}
+		}
+		"quiet", "mixed", "stderr", "verbose", "fail" {
+			kind := if mode == "mixed" { "noisy" } else if mode in ["stderr", "fail"] { mode } else { "quiet" }
+			first := cache_refresh.Request{module: "first", args: ["-d", "quiet"]}
+			second := cache_refresh.Request{module: "second", args: ["-d", kind]}
+			cache_refresh.refresh(os.args[2], [first, first, second], verbose: mode == "verbose")!
+		}
+		else { panic("unknown refresh probe: " + mode) }
+	}
+}
+')!
+	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', binary, source])
+	assert build.exit_code == 0, build.output
+	return binary
+}
 
 fn test_compiler_updates_reuse_unchanged_generated_module_objects() ! {
 	$if windows {
@@ -63,16 +118,11 @@ fn test_refresh_stops_on_disk_full_and_streams_large_child_output() ! {
 		'printf "%s" "No space left " >&2\nsleep 0.02\n' +
 		'printf "%s\\n" "on device" >&2\nexit 7\n')!
 	os.chmod(vexe, 0o755)!
-	source := os.join_path(root, 'helper.v')
-	os.write_file(source, 'import v.util.cache_refresh\nfn main() {\n' +
-		'cache_refresh.refresh("${vexe}", [cache_refresh.Request{module:"first"}, cache_refresh.Request{module:"second"}])!\n}\n')!
-	helper := os.join_path(root, 'helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	stdout := os.join_path(root, 'stdout')
 	stderr := os.join_path(root, 'stderr')
 	result := os.exec(['sh', '-c',
-		'${os.quoted_path(helper)} > ${os.quoted_path(stdout)} 2> ${os.quoted_path(stderr)}'])
+		'${os.quoted_path(helper)} disk_full ${os.quoted_path(vexe)} > ${os.quoted_path(stdout)} 2> ${os.quoted_path(stderr)}'])
 	output := os.read_file(stdout)! + os.read_file(stderr)!
 	assert result.exit_code != 0, output
 	assert output.count('cache output') == 20000
@@ -102,12 +152,7 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	// whole-program fallback would prune it and hide the missing C definition.
 	os.write_file(os.join_path(module_root, 'value.c.v'), 'module ${name}\n' +
 		'pub fn value() int { return int(C.VUP_REFRESH_MISSING_DEFINE) }\n')!
-	source := os.join_path(root, 'helper.v')
-	os.write_file(source, 'import v.util.cache_refresh\nfn main() {\n' +
-		'cache_refresh.refresh(@VEXE, [cache_refresh.Request{module: "${name}", args: ["-cc", "tcc"]}])!\n}\n')!
-	helper := os.join_path(root, 'helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	mut environment := os.environ()
 	for variable in ['VFLAGS', 'CFLAGS', 'LDFLAGS', 'V3_CACHE_REFRESH', 'V3_CACHE_FORCE_SOURCE'] {
 		environment.delete(variable)
@@ -115,6 +160,7 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 	environment['VEXE'] = @VEXE
 	mut process := os.new_process(helper)
+	process.set_args(['tinycc_failure', name])
 	process.set_environment(environment)
 	process.set_redirect_stdio()
 	process.wait()
@@ -396,16 +442,9 @@ fn test_repeated_refresh_keeps_the_inventory_and_module_objects_warm() ! {
 	compiler.wait()
 	assert compiler.code == 0, compiler.stdout_slurp() + compiler.stderr_slurp()
 	compiler.close()
-	helper_source := os.join_path(root, 'refresh_helper.v')
-	os.write_file(helper_source, 'import os\nimport v.util.cache_refresh\nfn main() {\n' +
-		'for _ in 0 .. 3 {\n' +
-		'requests := cache_refresh.collect(os.dir(@VEXE), @VEXE)!\n' +
-		'assert requests.len > 0\nprintln(requests.len)\n' +
-		'cache_refresh.refresh(@VEXE, requests, verbose: true)!\n}\n}\n')!
-	helper := os.join_path(root, 'refresh_helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, helper_source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	mut process := os.new_process(helper)
+	process.set_args(['repeated'])
 	process.set_environment(environment)
 	process.set_redirect_stdio()
 	process.wait()
@@ -445,19 +484,10 @@ fn test_refresh_reports_only_children_producing_output_unless_verbose() ! {
 		'  *"-d fail"*) exit 7;;\n' +
 		'esac\nexit 0\n')!
 	os.chmod(vexe, 0o755)!
-	source := os.join_path(root, 'helper.v')
-	os.write_file(source, 'import os\nimport v.util.cache_refresh\nfn main() {\n' +
-		'mode := os.args[1]\n' +
-		'kind := if mode == "mixed" { "noisy" } else if mode in ["stderr", "fail"] { mode } else { "quiet" }\n' +
-		'first := cache_refresh.Request{module: "first", args: ["-d", "quiet"]}\n' +
-		'second := cache_refresh.Request{module: "second", args: ["-d", kind]}\n' +
-		'cache_refresh.refresh("${vexe}", [first, first, second], verbose: mode == "verbose")!\n}\n')!
-	helper := os.join_path(root, 'helper')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', helper, source])
-	assert build.exit_code == 0, build.output
+	helper := cache_refresh_probe()!
 	for mode in ['quiet', 'mixed', 'stderr', 'verbose', 'fail'] {
 		os.write_file(log, '')!
-		result := os.exec([helper, mode])
+		result := os.exec([helper, mode, vexe])
 		output := result.output
 		// Quiet checks and duplicate elimination must still validate both configurations.
 		assert os.read_file(log)!.split_into_lines().len == 2, output

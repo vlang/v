@@ -100,31 +100,53 @@ the module cache root, unless `V3_TEST_ISOLATE_CACHE=1`.
 
 A module's internal tests (`_test.v` files that declare the module of their directory) spend most
 of their time compiling that module, and small `main` tests the fixed cost of a whole program.
-`v test` builds up to 16 test files of one directory and module into one binary and runs it once:
+`v test` builds up to 32 internal tests of one module, or 16 other test files of one directory,
+into one binary and runs it once:
 the compiler accepts several distinct `_test.v` and `_test.c.v` files of one directory as its
 inputs, `v -skip-running -o bin a_test.v b_test.v`, and adds the module's other sources once.
 Files whose top-level names collide go to different batches; text in string literals does not
-count, and test functions may share a name (the compiler renames them in a batch).
+count. Test functions may share a name, and so may types with their methods, functions, globals
+and top-level constants: in a batch the compiler renames those of later files, and the program
+still prints their names as they are spelled.
 
 Files that need something of their own share batches only with files that need the same: the
 same `// vtest vflags:`, `-enable-globals` (`global` in the path), a `testsuite_begin` that only
-unsets environment variables, `// vtest retry:`, or changes to environment variables or to the
-working directory that the file saves and restores (`os.getenv_opt`/`os.getwd()` and a `defer`).
-`// vtest build:` constraints that hold and `// vtest ownership` do not keep a file out. Any other
-`// vtest` directive, other suite hooks, process state the file changes without restoring it, its
-arguments or `exit`, and a `main` test with C flags, headers, exported or global symbols run the
-file on its own.
+sets or unsets environment variables, `// vtest retry:`, or changes to environment variables or
+to the working directory that the file saves and restores (`os.getenv_opt`/`os.getwd()` and a
+`defer`).
+`// vtest build:` constraints that hold, `// vtest ownership` and suite hooks do not keep a file
+out: the `testsuite_begin` and `testsuite_end` of each file of a batch run before the first and
+after the last test of that file, as when it runs alone. Any other `// vtest` directive,
+`before_each` and `after_each`, a call of a suite hook, process state the file changes without
+restoring it, its arguments or `exit`, `$if threads` (which depends on every file of a program),
+and a `main` test with C flags, headers or exported symbols run the file on its own.
 
 When a batch fails to compile or to run, its files run again one by one, so failures are reported
-as without batching. `VTEST_BATCH_SIZE` sets the largest batch; `VTEST_NO_BATCH=1` runs every file
-on its own. A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`), since
+as without batching. A batch holds up to 32 internal tests of a module
+(`VTEST_MODULE_BATCH_SIZE`), which compile the module once whatever their number, or up to 16
+other test files; `VTEST_BATCH_SIZE` sets both limits, and `VTEST_NO_BATCH=1` runs every file on
+its own. A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`), since
 several programs built as one can need far more memory than each alone; over the limit, its files
 run one by one. With `VTEST_SHOW_CMD=1` the runner names the files of a failed batch and why it
 failed: a batch that fails only together points to a compiler bug or to shared state.
 Batching applies only to plain `v test` runs, without `-stats`, `-b` or `VTEST_RESUME_DIR`.
+A batch compiles the modules that any of its files imports. Test programs that import the
+compiler's modules (`v.types`, `v.gen.c`, ...), which make a program several times larger, are
+batched with each other, and so are those that import `net`, `veb` and the like. A batch runs its
+files one after the other, so it has at most one `main` file that builds the compiler, or has 20
+tests or more that start programs.
+
+A test program that exceeds the wall limit is killed and fails. The default is 300 seconds.
+Set `VTEST_TIMEOUT` or pass `-timeout <seconds>` to change it, or use `0` to disable the limit.
+`VTEST_RUN_TIMEOUT` sets the limit when `VTEST_TIMEOUT` is unset. For a timed-out batch, the
+runner names its files, shows its last output, and runs the files one by one.
+
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script
 records those, and runs the files of a failing group again one by one only when the list is empty.
+With `VTEST_LIST_UNITS=path`, `v test` runs nothing, and writes to `path` the files that it would
+build into each binary, an empty line between those of two; the script deals these out to its
+shards.
 
 `cmd/tools/test_if_v_test_system_works.v` checks direct and nested test invocations,
 including expected failures. It streams child output to stderr while retaining that output
@@ -281,6 +303,9 @@ To run the same suite across separate machines, set `VTEST_SELF_SHARD_COUNT` to 
 machines and set `VTEST_SELF_SHARD_INDEX` to a different zero-based index on each one. For example,
 `VTEST_SELF_SHARD_COUNT=5 VTEST_SELF_SHARD_INDEX=0 ./v test-self vlib` runs the first shard.
 Every test file belongs to exactly one shard. Leave both variables unset for the full suite.
+A shard gets the test files of one module in one folder in chunks of the batch size (see
+above), so that they still share their test binaries; the split
+depends only on the files of the checkout, so every machine computes the same one.
 
 ## `v vlib/v/compiler_errors_test.v`
 

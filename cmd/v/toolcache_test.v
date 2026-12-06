@@ -408,8 +408,16 @@ fn test_the_cache_key_covers_vflags() {
 
 	os.setenv('VFLAGS', '-cc clang', true)
 	baseline := tool_cache_key(vexe, 'vdemo', [source], [])
+	optional := ToolCacheBuildOptions{
+		optional_compiler: true
+	}
+	compiler_baseline := tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional)
+	assert tool_build_environment(true)['VFLAGS'] == ''
 	os.setenv('VFLAGS', '-cc clang -prod', true)
 	assert tool_cache_key(vexe, 'vdemo', [source], []) != baseline, 'VFLAGS must be part of the key'
+	// The optional compilers are built without VFLAGS: one build serves all of its values.
+	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional) == compiler_baseline
+	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends', '-d', 'ownership'], optional) != compiler_baseline
 }
 
 // toolcache_fixture_build_start places a synthetic build after its newly written inputs.

@@ -153,6 +153,7 @@ pub struct GpuContext {
 mut:
 	owns_gfx           bool
 	is_gl              bool
+	is_d3d11           bool
 	native_context     voidptr
 	shaders            []GpuShaderEntry
 	pipelines          []GpuPipelineEntry
@@ -190,13 +191,18 @@ struct GpuPipelineEntry {
 	pipeline     gfx.Pipeline
 }
 
-// new_gpu_context creates a context for GPU rendering using Metal on macOS
-// or OpenGL 4.3 on Linux. An initialized sokol.gfx context is borrowed;
-// otherwise the context owns an offscreen device. Use and free it on the
+// new_gpu_context creates a context for GPU rendering using Metal on macOS,
+// OpenGL 4.3 on Linux, or an initialized D3D11 or OpenGL 4.3 context on
+// Windows. It borrows initialized Sokol contexts and creates an offscreen
+// device on macOS or Linux when needed. Use and free it on the
 // thread where it was created, after freeing its surfaces.
 pub fn new_gpu_context() !&GpuContext {
-	$if !macos && !linux {
-		return error('gg.canvas: GPU rendering requires macOS or Linux')
+	$if windows {
+		if !gfx.is_valid() {
+			return error('gg.canvas: GPU rendering requires an initialized Sokol context on Windows')
+		}
+	} $else $if !macos && !linux {
+		return error('gg.canvas: GPU rendering requires macOS, Linux or Windows')
 	}
 	mut ctx := &GpuContext{
 		shaders:   []GpuShaderEntry{cap: max_shaders}
@@ -237,6 +243,19 @@ pub fn new_gpu_context() !&GpuContext {
 			return error(linux_gpu_requirements)
 		}
 		ctx.is_gl = true
+	} $else $if windows {
+		$if sokol_d3d11 ? {
+			if gfx.query_backend() != .d3d11 || !gfx.query_features().storage_buffer {
+				return error('gg.canvas: D3D11 requires vertex shader storage buffers')
+			}
+			ctx.is_d3d11 = true
+		} $else {
+			if gfx.query_backend() != .glcore33 || !gfx.query_features().storage_buffer
+				|| !windows_gpu_has_storage_buffers() {
+				return error('gg.canvas: GPU rendering requires OpenGL 4.3 with vertex and fragment storage buffers and at least 16 storage bindings')
+			}
+			ctx.is_gl = true
+		}
 	} $else {
 		if gfx.query_backend() != .metal_macos {
 			return error('gg.canvas: GPU rendering requires the Metal backend')
@@ -350,6 +369,12 @@ fn (ctx &GpuContext) color_format() gfx.PixelFormat {
 // which a program usually needs few, are created on first use; the caches
 // have room for every pipeline, so that never reallocates them.
 pub fn (mut ctx GpuContext) precompile() {
+	$if windows && sokol_d3d11 ? {
+		if ctx.is_d3d11 {
+			ctx.precompile_d3d11_canvas()
+			return
+		}
+	}
 	for step in [RenderStep.analytic_rrect, .cover_bounds, .per_edge_aa_quad] {
 		for clipped in [false, true] {
 			for sample_count in [1, 4] {
@@ -415,10 +440,23 @@ fn solid_shader_sources(step RenderStep, clipped bool) (string, string) {
 	return vert.to_string(), frag.to_string()
 }
 
-fn (mut ctx GpuContext) shader(step RenderStep, clipped bool, shading Shading) gfx.Shader {
+fn (mut ctx GpuContext) shader(render_step RenderStep, clipped bool, shading Shading) gfx.Shader {
+	mut step := render_step
+	$if windows && sokol_d3d11 ? {
+		if ctx.is_d3d11 {
+			step = d3d11_canvas_shader_step(step)
+		}
+	}
 	for entry in ctx.shaders {
 		if entry.step == step && entry.clipped == clipped && entry.shading == shading {
 			return entry.shader
+		}
+	}
+	$if windows && sokol_d3d11 ? {
+		if ctx.is_d3d11 {
+			shader := d3d11_canvas_shader(step, clipped, shading)
+			ctx.shaders << GpuShaderEntry{step, clipped, shading, shader}
+			return shader
 		}
 	}
 	mut vs_source, mut fs_source := solid_shader_sources(step, clipped)
@@ -750,6 +788,11 @@ fn (mut ctx GpuContext) load_msaa_pipeline() gfx.Pipeline {
 	mut fs_source := vs_source
 	if ctx.is_gl {
 		vs_source, fs_source = glsl_load_msaa_sources()
+	}
+	$if windows && sokol_d3d11 ? {
+		if ctx.is_d3d11 {
+			vs_source, fs_source = d3d11_canvas_msaa_vertex, d3d11_canvas_msaa_fragment
+		}
 	}
 	mut desc := gfx.ShaderDesc{}
 	desc.vs.source = &char(vs_source.str)

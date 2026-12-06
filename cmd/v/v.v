@@ -10,7 +10,7 @@ import v.help
 import v.pref
 import v.util
 
-const v_version = '0.5.2'
+const v_version = '0.5.3'
 const external_commands = [
 	'ast',
 	'bin2v',
@@ -358,10 +358,26 @@ fn launch_ownership_compiler(args []string) {
 	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args, args)
 }
 
+// optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+fn optional_compiler_build_args(base_args []string, github_job string) []string {
+	$if prod {
+		mut args := base_args.clone()
+		args << '-prod'
+		if github_job == 'sanitize-memory-clang' {
+			// Match the main MemorySanitizer compiler's C optimization recipe.
+			args << ['-cc', 'clang', '-parallel-cc', '-no-prod-options', '-cflags', '-O2']
+		}
+		return args
+	} $else {
+		return base_args
+	}
+}
+
 // launch_optional_compiler shares source validation, locking, and cache publication with tools.
 @[noreturn]
-fn launch_optional_compiler(vexe string, vroot string, name string, description string, build_args []string, args []string) {
+fn launch_optional_compiler(vexe string, vroot string, name string, description string, base_build_args []string, args []string) {
 	compiler_source := os.join_path(vroot, 'cmd', 'v')
+	build_args := optional_compiler_build_args(base_build_args, os.getenv('GITHUB_JOB'))
 	if tool_cache_is_disabled() {
 		run_uncached_optional_compiler(vexe, compiler_source, name, description, build_args, args)
 	}
@@ -631,10 +647,12 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	}
 	mut tool := os.new_process(binary)
 	tool.set_args(tool_args)
-	tool.wait()
-	code := tool.code
-	tool.close()
-	return code
+	defer { tool.close() }
+	// The launcher must stay alive to delete the staged tool, including after cancellation.
+	return driver.wait_for_run(mut tool) or {
+		eprintln('cannot run `${tool_name}`: ${err.msg()}')
+		return 1
+	}
 }
 
 // install_external_tool_modules installs the modules from outside vlib that a tool imports,

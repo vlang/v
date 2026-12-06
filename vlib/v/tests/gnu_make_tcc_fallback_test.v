@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 import rand
 import v.modulecache
 
@@ -9,6 +10,7 @@ const linux_tcc_build_script_path = os.join_path(@VEXEROOT, 'thirdparty', 'build
 	'thirdparty-linux-amd64_tcc.sh')
 const linux_amd64_sysinclude_paths = '{B}/include:/usr/local/include/x86_64-linux-gnu:' +
 	'/usr/local/include:/usr/include/x86_64-linux-gnu:/usr/include'
+const tcc_history_templates = os.join_path(os.vtmp_dir(), 'v_make_tcc_templates_${rand.ulid()}')
 
 struct TccHistoryFixture {
 	root             string
@@ -58,33 +60,21 @@ fn new_git_trace_wrapper(root string) (string, string) {
 	return git_wrapper, git_trace
 }
 
-fn run_linux_tcc_source_git_case(with_options bool) {
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_source_${rand.ulid()}')
-	defer {
-		os.rmdir_all(root) or {}
-	}
+const bundle_workflow_contents = 'preserved bundle workflow\n'
+const source_workflow_contents = 'source workflow must not replace the bundle workflow\n'
+const bundle_gitignore_contents = 'preserved bundle ignore rules\n'
+const bundle_gitattributes_contents = 'preserved bundle attributes\n'
 
+fn prepare_tcc_source_fixture(root string) string {
 	tcc_dir := os.join_path(root, 'thirdparty', 'tcc')
 	tinycc_source := os.join_path(root, 'tinycc-source')
 	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
 	source_workflow := os.join_path(tinycc_source, '.github', 'workflows', 'preserve.yml')
-	bundle_workflow_contents := 'preserved bundle workflow\n'
-	source_workflow_contents := 'source workflow must not replace the bundle workflow\n'
-	bundle_gitignore_contents := 'preserved bundle ignore rules\n'
-	bundle_gitattributes_contents := 'preserved bundle attributes\n'
-	poison_bin := os.join_path(root, 'poison-bin')
-	git_wrapper := os.join_path(root, 'custom-git')
-	git_trace := os.join_path(root, 'git-trace')
-	bare_git_trace := os.join_path(root, 'bare-git-trace')
-	rsync_trace := os.join_path(root, 'rsync-trace')
-	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
-	real_make := os.find_abs_path_of_executable('make') or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'vlib', 'v')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'cmd', 'tools')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'thirdparty', 'build_scripts')) or { panic(err) }
 	os.mkdir_all(os.join_path(tcc_dir, 'lib')) or { panic(err) }
 	os.mkdir_all(os.dir(bundle_workflow)) or { panic(err) }
-	os.mkdir_all(poison_bin) or { panic(err) }
 	os.write_file(os.join_path(root, 'vlib', 'v', 'compiler_errors_test.v'), '') or { panic(err) }
 	os.symlink(makefile_path, os.join_path(root, 'GNUmakefile')) or { panic(err) }
 	os.symlink(git_argv_path, os.join_path(root, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
@@ -145,8 +135,21 @@ install:
 	}
 	run_checked('git -C ${os.quoted_path(tinycc_source)} add .')
 	run_checked('git -C ${os.quoted_path(tinycc_source)} commit --quiet -m fake-tinycc')
-	tinycc_sha := run_checked('git -C ${os.quoted_path(tinycc_source)} rev-parse HEAD').trim_space()
+	return run_checked('git -C ${os.quoted_path(tinycc_source)} rev-parse HEAD').trim_space()
+}
 
+fn run_linux_tcc_source_git_case(root string, tinycc_sha string, with_options bool) {
+	tcc_dir := os.join_path(root, 'thirdparty', 'tcc')
+	tinycc_source := os.join_path(root, 'tinycc-source')
+	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
+	poison_bin := os.join_path(root, 'poison-bin')
+	git_wrapper := os.join_path(root, 'custom-git')
+	git_trace := os.join_path(root, 'git-trace')
+	bare_git_trace := os.join_path(root, 'bare-git-trace')
+	rsync_trace := os.join_path(root, 'rsync-trace')
+	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
+	real_make := os.find_abs_path_of_executable('make') or { panic(err) }
+	os.mkdir_all(poison_bin) or { panic(err) }
 	write_executable(git_wrapper, '#!/bin/sh
 printf "%s\\n" "\$*" >> ${os.quoted_path(git_trace)}
 exec ${os.quoted_path(real_git)} "\$@"
@@ -339,8 +342,17 @@ fn test_linux_tcc_source_uses_custom_git_argv_for_every_operation() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	run_linux_tcc_source_git_case(false)
-	run_linux_tcc_source_git_case(true)
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_source_${rand.ulid()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	plain := os.join_path(root, 'plain')
+	options := os.join_path(root, 'options')
+	tinycc_sha := prepare_tcc_source_fixture(plain)
+	// Each case gets its own working trees before make changes the staged bundle.
+	run_checked('cp -a -- ${os.quoted_path(plain)} ${os.quoted_path(options)}')
+	run_linux_tcc_source_git_case(plain, tinycc_sha, false)
+	run_linux_tcc_source_git_case(options, tinycc_sha, true)
 }
 
 fn tcc_probe_script_prefix(version string, includes_local bool) string {
@@ -520,14 +532,11 @@ fn new_tcc_history_fixture(with_compatible_ancestor bool) TccHistoryFixture {
 	return new_tcc_history_fixture_for_arch(with_compatible_ancestor, 'amd64')
 }
 
-fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) TccHistoryFixture {
-	branch := 'thirdparty-linux-${arch}'
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_${rand.ulid()}')
+fn write_tcc_history_template(root string, branch string, with_compatible_ancestor bool) {
 	remote := os.join_path(root, 'tccbin.git')
 	source := os.join_path(root, 'linux-source')
 	vroot := os.join_path(root, 'vroot')
 	tmp_dir := os.join_path(root, 'tmp')
-	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 	os.mkdir_all(os.join_path(vroot, 'thirdparty')) or { panic(err) }
 	os.mkdir_all(os.join_path(vroot, 'thirdparty', 'libgc', 'include')) or { panic(err) }
 	os.mkdir_all(os.join_path(vroot, 'cmd', 'tools')) or { panic(err) }
@@ -558,6 +567,30 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) 
 	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/${branch}')
 	create_unknown_branch(root, remote)
 	create_musl_branch(root, remote)
+	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
+		panic(err)
+	}
+}
+
+fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) TccHistoryFixture {
+	branch := 'thirdparty-linux-${arch}'
+	template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
+	if !os.is_file(os.join_path(template, 'revisions')) {
+		os.rmdir_all(template) or {}
+		write_tcc_history_template(template, branch, with_compatible_ancestor)
+	}
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_${rand.ulid()}')
+	// Copy the repositories so a fixture can change its history and Git configuration.
+	run_checked('cp -a -- ${os.quoted_path(template)} ${os.quoted_path(root)}')
+	revisions := os.read_file(os.join_path(root, 'revisions')) or { panic(err) }
+	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
+		panic('missing TCC fixture revisions in ${root}')
+	}
+	remote := os.join_path(root, 'tccbin.git')
+	source := os.join_path(root, 'linux-source')
+	vroot := os.join_path(root, 'vroot')
+	tmp_dir := os.join_path(root, 'tmp')
+	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 
 	// Keep fixture intent independent from the compiler flags of the outer test lane.
 	// Individual scenarios can still override VFLAGS after these default arguments.
@@ -576,6 +609,10 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) 
 		compatible_sha:   compatible_sha
 		incompatible_sha: incompatible_sha
 	}
+}
+
+fn testsuite_end() {
+	os.rmdir_all(tcc_history_templates) or {}
 }
 
 fn compatible_marker_dir(fixture TccHistoryFixture) string {
@@ -1517,15 +1554,10 @@ fn test_linuxmusl_native_bundle_stays_on_its_own_clean_branch() {
 }
 
 fn execute_tcc_gc_probe_without_vflags(command string) os.Result {
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	result := os.exec(os.split_args(command) or { panic(err) })
-	if vflags := old_vflags {
-		os.setenv('VFLAGS', vflags, true)
-	} else {
-		os.unsetenv('VFLAGS')
-	}
-	return result
+	args := os.split_args(command) or { panic(err) }
+	return cmdexec.run_in_merged_with_env(args[0], args[1..], '', {
+		'VFLAGS': ''
+	})
 }
 
 fn test_linux_glibc_bundled_tcc_links_and_runs_boehm_gc() {
@@ -1575,4 +1607,81 @@ fn test_linux_glibc_bundled_tcc_links_and_runs_boehm_gc() {
 	run_result := os.exec([executable_path])
 	assert run_result.exit_code == 0, run_result.output
 	assert run_result.output.trim_space() == 'historical-tcc-gc-ok'
+}
+
+// Exercise both a fresh CI clone and a shallow checkout left by an earlier CI run.
+fn check_linux_tcc_shallow_history_legacy_git(cached bool, legacy_protocol bool) {
+	fixture := new_tcc_history_fixture(true)
+	defer {
+		os.rmdir_all(fixture.root) or {}
+	}
+	run_checked('git -C ${os.quoted_path(fixture.remote)} config uploadpack.allowFilter true')
+	// Older Git transports require permission to lazily fetch reachable blobs.
+	run_checked('git -C ${os.quoted_path(fixture.remote)} config uploadpack.allowReachableSHA1InWant true')
+	if cached {
+		run_checked('git clone --quiet --depth=1 --single-branch --branch ${fixture.branch} ${os.quoted_path('file://${fixture.remote}')} ${os.quoted_path(fixture.tcc_dir)}')
+		assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse --is-shallow-repository').trim_space() == 'true'
+	}
+	// Git 2.25 rejects an explicit fetch filter in a repository that was not
+	// created as a partial clone. Model that check, but run real Git for all
+	// cloning, fetching, checkout and history traversal.
+	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
+	legacy_git := os.join_path(fixture.root, 'legacy-git')
+	trace_path := os.join_path(fixture.root, 'legacy-git.trace')
+	protocol_option := if legacy_protocol { '-c protocol.version=0 ' } else { '' }
+	write_executable(legacy_git, '#!/bin/sh
+set -eu
+printf "%s\\n" "\$*" >> ${os.quoted_path(trace_path)}
+if [ "\${1:-}" = -C ] && [ "\${3:-}" = fetch ]; then
+	for argument in "\$@"; do
+		case "\$argument" in
+			--filter=*)
+				if ! ${os.quoted_path(real_git)} -C "\$2" config --get extensions.partialClone >/dev/null; then
+					echo "fatal: --filter can only be used when extensions.partialClone is set" >&2
+					exit 128
+				fi
+				;;
+		esac
+	done
+fi
+exec ${os.quoted_path(real_git)} ${protocol_option}"\$@"
+')
+	command := if cached { fixture.latest_cmd } else { fixture.fresh_cmd }
+	result := os.exec(['env', 'GITHUB_ACTIONS=true', ...(os.split_args(command) or { panic(err) }),
+		'GIT=${legacy_git}'])
+	assert result.exit_code == 0, result.output
+	assert_historical_fallback(fixture)
+	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse --is-shallow-repository').trim_space() == 'false'
+	trace := os.read_file(trace_path) or { panic(err) }
+	fetches := trace.split_into_lines().filter(it.contains(' fetch ') && it.contains('--unshallow'))
+	assert fetches.len == 1, trace
+	assert !fetches[0].contains('--filter'), trace
+	if !cached {
+		clones := trace.split_into_lines().filter(it.starts_with('clone '))
+		assert clones.len == 1, trace
+		assert clones[0].contains('--depth=1'), trace
+		assert clones[0].contains('--filter=blob:none'), trace
+		assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config --get remote.origin.promisor').trim_space() == 'true'
+	}
+}
+
+fn test_linux_tcc_ci_fresh_shallow_history_supports_legacy_git() {
+	if os.user_os() != 'linux' {
+		return
+	}
+	check_linux_tcc_shallow_history_legacy_git(false, false)
+}
+
+fn test_linux_tcc_ci_cached_shallow_history_supports_legacy_git() {
+	if os.user_os() != 'linux' {
+		return
+	}
+	check_linux_tcc_shallow_history_legacy_git(true, false)
+}
+
+fn test_linux_tcc_ci_fresh_shallow_history_supports_legacy_protocol() {
+	if os.user_os() != 'linux' {
+		return
+	}
+	check_linux_tcc_shallow_history_legacy_git(false, true)
 }

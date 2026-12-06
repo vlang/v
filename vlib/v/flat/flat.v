@@ -22,7 +22,7 @@ pub const attribute_kind_mask = 7
 pub const attribute_kind_no_arg = 8
 pub const attribute_kind_raw_string = 16
 
-const static_type_method_name_marker = '@static@'
+pub const static_type_method_name_marker = '@static@'
 
 // empty_node_ids returns `len` ids that are all empty_node. A single memset
 // fills them: empty_node is -1, every byte of which is 0xff. An `init:` value
@@ -911,6 +911,9 @@ pub mut:
 	// guard_exhaustive_match makes the transformer stop on a value that no branch
 	// of an exhaustive value `match` names. Set for the native backend.
 	guard_exhaustive_match bool
+	// batch_renamed_types is set when the program is several test files: the types that an
+	// earlier one declares too have the names `FooVbatchN`, which the program must not show.
+	batch_renamed_types bool
 
 	nodes           []Node
 	children        []NodeId
@@ -959,6 +962,10 @@ pub mut:
 	// comptime_skipped_decl_key. A function or constant used only on another
 	// target is not unused.
 	comptime_skipped_decl_names map[string]bool
+	// Every name that qualifies another (`name.`) in such a skipped body, keyed by
+	// comptime_skipped_decl_key. An import used only on another target, as in
+	// `$if prealloc { platform.enter_persistent() }`, is not unused.
+	comptime_skipped_qualifiers map[string]bool
 	// Goto label operands use the same key format, but are not local-name uses.
 	comptime_skipped_goto_labels map[string]bool
 	export_fn_names              map[string]string
@@ -1146,6 +1153,7 @@ pub fn FlatAst.new() FlatAst {
 		comptime_skipped_names:        map[string]bool{}
 		comptime_skipped_read_names:   map[string]bool{}
 		comptime_skipped_decl_names:   map[string]bool{}
+		comptime_skipped_qualifiers:   map[string]bool{}
 		comptime_skipped_goto_labels:  map[string]bool{}
 		export_fn_names:               map[string]string{}
 		noreturn_fns:                  map[string]bool{}

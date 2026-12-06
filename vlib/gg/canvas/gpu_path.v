@@ -47,6 +47,18 @@ pub fn (mut s GpuSurface) draw_path(path Path, paint Paint) ! {
 		return
 	}
 	if path.is_a == .rrect {
+		$if windows && sokol_d3d11 ? {
+			if s.ctx.is_d3d11 {
+				if paint.style == .stroke {
+					s.draw_stroke(path, path_shape(path), paint)!
+					return
+				}
+				if paint.anti_alias && paint.layer_image == none {
+					s.draw_path_fill(path, paint)!
+					return
+				}
+			}
+		}
 		// Device::drawPath() draws the rrect deduced from the contour.
 		return error('gg.canvas: rounded-rectangle paths are not supported')
 	}

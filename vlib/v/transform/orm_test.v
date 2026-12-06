@@ -8,6 +8,16 @@ fn test_sql_clean_tokens_merges_selector_no_arg_call() {
 	assert sql_clean_tokens(['.', 'now', '(', ')']) == ['.now()']
 }
 
+fn test_sql_table_names_have_no_batch_suffix() {
+	// Built at run time: a batch build prints a literal with the suffix without it.
+	suffix := 'Vbatch'
+	assert sql_name_without_batch_suffix('User' + suffix + '16') == 'User'
+	assert sql_name_without_batch_suffix('User') == 'User'
+	assert sql_name_without_batch_suffix('User16') == 'User16'
+	assert sql_name_without_batch_suffix('User' + suffix) == 'User' + suffix
+	assert sql_name_without_batch_suffix('User' + suffix + '2x') == 'User' + suffix + '2x'
+}
+
 fn test_sql_clean_tokens_keeps_keyword_module_names_in_table_types() {
 	for module_name in ['into', 'from', 'where', 'table', 'update', 'select'] {
 		assert sql_clean_tokens(['create', 'table', module_name, '.', 'Product']) == [

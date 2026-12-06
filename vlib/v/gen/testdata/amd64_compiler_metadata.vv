@@ -1,0 +1,406 @@
+module main
+
+import callbacks
+import defaults
+
+// compiler declarations
+
+fn C.exit(int)
+fn C.malloc(uint) voidptr
+fn C.memcpy(voidptr, voidptr, uint) voidptr
+fn memdup(source voidptr, size i64) voidptr {
+    return C.memcpy(C.malloc(uint(size)), source, uint(size))
+}
+
+__global g_main_argc = int(0)
+__global g_main_argv = unsafe { nil }
+fn arguments() []string { return []string{} }
+
+const builtin_void_type = Type(Void{})
+const empty_type = &builtin_void_type
+fn C.calloc(uint, uint) voidptr
+// SSA sum storage starts with the i32 tag declared in ssa/builder.v.
+struct NativeSumHeader { typ i32 }
+fn native_sum_tag(value &Type) i32 {
+    return unsafe { (&NativeSumHeader(value)).typ }
+}
+
+fn check_type_identity() {
+    integer := Type(Primitive{props: .integer, size: 32})
+    boolean := Type(Primitive{props: .boolean, size: 8})
+    copied_integer := integer
+    if integer !is Primitive || boolean !is Primitive
+        || semantic_types_equal(&integer, &boolean)
+        || semantic_type_hash(&integer) == semantic_type_hash(&boolean) { C.exit(1) }
+    if !semantic_types_equal(&copied_integer, &integer)
+        || semantic_type_hash(&copied_integer) != semantic_type_hash(&integer) { C.exit(2) }
+    array := Type(Array{elem_type: new_type_reference(integer)})
+    optional_array := Type(OptionType{base_type: new_type_reference(array)})
+    tuple := Type(MultiReturn{types: [integer, array, boolean]})
+    optional_tuple := Type(OptionType{base_type: new_type_reference(tuple)})
+    copied_optional := optional_array
+    if optional_array !is OptionType || optional_tuple !is OptionType
+        || semantic_types_equal(&optional_array, &optional_tuple)
+        || semantic_type_hash(&optional_array) == semantic_type_hash(&optional_tuple) { C.exit(3) }
+    if !semantic_types_equal(&copied_optional, &optional_array)
+        || semantic_type_hash(&copied_optional) != semantic_type_hash(&optional_array) { C.exit(4) }
+    first := Type(FnType{params: [FnParam{typ: new_type_reference(integer)}], return_type: new_type_reference(boolean)})
+    second := Type(FnType{params: [FnParam{typ: new_type_reference(boolean)}], return_type: new_type_reference(boolean)})
+    if first !is FnType || second !is FnType || semantic_types_equal(&first, &second)
+        || semantic_type_hash(&first) == semantic_type_hash(&second) { C.exit(5) }
+    zero := unsafe { &Type(C.calloc(1, uint(sizeof(Type)))) }
+    if native_sum_tag(zero) != 0 { C.exit(6) }
+    valid_void := Type(Void{})
+    if native_sum_tag(&valid_void) != 1 || valid_void !is Void
+        || !semantic_types_equal(&valid_void, &builtin_void_type)
+        || semantic_type_hash(&valid_void) != semantic_type_hash(&builtin_void_type) { C.exit(6) }
+    equivalent_integer := Type(Primitive{props: .integer, size: 32})
+    equivalent_array := Type(Array{elem_type: new_type_reference(equivalent_integer)})
+    equivalent_optional := Type(OptionType{base_type: new_type_reference(equivalent_array)})
+    if !semantic_types_equal(&integer, &equivalent_integer)
+        || semantic_type_hash(&integer) != semantic_type_hash(&equivalent_integer)
+        || !semantic_types_equal(&optional_array, &equivalent_optional)
+        || semantic_type_hash(&optional_array) != semantic_type_hash(&equivalent_optional) { C.exit(7) }
+    mutable := Type(FnType{params: [FnParam{typ: new_type_reference(integer), is_mut: true}], return_type: new_type_reference(boolean)})
+    if semantic_types_equal(&first, &mutable)
+        || semantic_type_hash(&first) == semantic_type_hash(&mutable) { C.exit(8) }
+    variadic := Type(FnType{params: [FnParam{typ: new_type_reference(integer)}], return_type: new_type_reference(boolean), is_variadic: true})
+    if semantic_types_equal(&first, &variadic)
+        || semantic_type_hash(&first) == semantic_type_hash(&variadic) { C.exit(9) }
+}
+
+struct OwnershipDropEntry {
+    name string
+    type_name string
+    optional_wrapper bool
+}
+struct Generator {
+mut:
+    cur_return_node_id int = -1
+    ownership_return_index int
+    ownership_seen_return_sources map[string]bool
+    ownership_propagation_index int
+    cur_return_drops []OwnershipDropEntry
+    pending_return_scope_drops []OwnershipDropEntry
+}
+fn (mut g Generator) gen_node(id int, returning bool) {
+    if !returning {
+        return
+    } else {
+        old_return_node_id := g.cur_return_node_id
+        old_return_drops := g.cur_return_drops.clone()
+        g.cur_return_node_id = id
+        g.cur_return_drops = [OwnershipDropEntry{name: "temporary", type_name: "int"}]
+        defer {
+            g.cur_return_node_id = old_return_node_id
+            g.cur_return_drops = old_return_drops
+        }
+        if id % 2 == 0 { return }
+        if id % 3 == 0 { return }
+    }
+}
+fn record_order(mut sequence []int, register bool, early bool) {
+    defer { sequence << 1 }
+    if register { defer(fn) { sequence << 2 } }
+    defer { sequence << 3 }
+    if early { return }
+}
+
+fn check_array() {
+    mut empty := Generator{}
+    for id in 1 .. 8 {
+        empty.gen_node(id, false)
+        if empty.cur_return_node_id != -1 || empty.cur_return_drops.len != 0 { C.exit(1) }
+        empty.gen_node(id, true)
+        if empty.cur_return_node_id != -1 || empty.cur_return_drops.len != 0 { C.exit(1) }
+    }
+    mut generator := Generator{
+        cur_return_node_id: 9822
+        ownership_return_index: 17
+        ownership_seen_return_sources: {"seen": true}
+        ownership_propagation_index: 19
+        cur_return_drops: [OwnershipDropEntry{name: "original", type_name: "string", optional_wrapper: true}]
+        pending_return_scope_drops: [OwnershipDropEntry{name: "pending", type_name: "int"}]
+    }
+    for id in 1 .. 8 {
+        generator.gen_node(id, false)
+        if generator.cur_return_node_id != 9822 || generator.cur_return_drops.len != 1 { C.exit(2) }
+        generator.gen_node(id, true)
+        if generator.cur_return_node_id != 9822 || generator.cur_return_drops.len != 1 { C.exit(2) }
+        entry := generator.cur_return_drops[0]
+        if entry.name != "original" || entry.type_name != "string" || !entry.optional_wrapper { C.exit(3) }
+        if generator.ownership_return_index != 17 || generator.ownership_propagation_index != 19
+            || !generator.ownership_seen_return_sources["seen"] { C.exit(4) }
+        if generator.pending_return_scope_drops.len != 1
+            || generator.pending_return_scope_drops[0].name != "pending" { C.exit(5) }
+    }
+    for register in [false, true] {
+        for early in [false, true] {
+            mut sequence := [99]
+            record_order(mut sequence, register, early)
+            if register {
+                if sequence.len != 4 || sequence[0] != 99 || sequence[1] != 3 || sequence[2] != 2 || sequence[3] != 1 { C.exit(6) }
+            } else {
+                if sequence.len != 3 || sequence[0] != 99 || sequence[1] != 3 || sequence[2] != 1 { C.exit(7) }
+            }
+        }
+    }
+}
+
+fn make_registration() FnSignatureRegistration {
+    mut aliases := [6]string{}
+    aliases[0] = "sum"
+    aliases[1] = "builtin.sum"
+    aliases[2] = "builtin__sum"
+    return FnSignatureRegistration{
+        module_key: "builtin:sum"
+        short_name: "sum"
+        aliases: aliases
+        alias_count: 3
+    }
+}
+fn verify_registration(registration FnSignatureRegistration) {
+    expected := ["sum", "builtin.sum", "builtin__sum", "", "", ""]!
+    keys := map[string]bool{"sum": true, "builtin.sum": true, "builtin__sum": true, "": true}
+    for alias_idx in 0 .. 6 {
+        alias := registration.aliases[alias_idx]
+        if alias.len > 0 && u64(alias.str) < u64(65536) { C.exit(10 + alias_idx) }
+        if alias != expected[alias_idx] { C.exit(20 + alias_idx) }
+        if alias !in keys || !keys[alias] { C.exit(30 + alias_idx) }
+    }
+    if registration.module_key != "builtin:sum" || registration.short_name != "sum"
+        || registration.alias_count != 3 { C.exit(40) }
+}
+
+fn check_fixed_array() {
+    registration := make_registration()
+    verify_registration(registration)
+    copy := registration
+    verify_registration(copy)
+}
+
+fn __as_cast(obj voidptr, obj_type int, expected_type int, obj_name string, expected_name string) voidptr {
+    if obj_type != expected_type { C.exit(80) }
+    return obj
+}
+fn unalias_type(value &Type) &Type {
+    mut current := value
+    for current is Alias { current = current.base_type }
+    return current
+}
+fn fixture_type_name(id u32) string {
+    return match id {
+        1 { "Plain" }
+        2 { "Flag" }
+        3 { "Listed" }
+        4 { "Other" }
+        5 { "Aliased" }
+        6 { "changed" }
+        else { "other" }
+    }
+}
+fn (value &Type) name() string {
+    if value is Enum { return fixture_type_name(value.name_id) }
+    if value is Struct { return fixture_type_name(value.name_id) }
+    return "other"
+}
+fn needs_else(subject Type, flag_enums map[string]bool, diagnose bool) bool {
+    clean_subject := unalias_type(subject)
+    if clean_subject !is Enum
+        || (!clean_subject.is_flag && clean_subject.name() !in flag_enums)
+        || !diagnose { return false }
+    return true
+}
+fn has_flags(subject Type) bool {
+    return subject is Enum && subject.is_flag
+}
+fn negated_guard(subject Type) bool {
+    return !(subject !is Enum) && subject.is_flag
+}
+fn compound_guard(subject Type, diagnose bool) bool {
+    return (subject !is Enum || !diagnose) || subject.is_flag
+}
+fn whole_sum_receiver(subject Type) string {
+    if subject !is Enum || subject.is_flag { return "guarded" }
+    return subject.name()
+}
+fn same_function_shape(expected FnType, actual Type) bool {
+    if actual !is FnType || expected.params.len != actual.params.len { return false }
+    for i in 0 .. expected.params.len {
+        if expected.params[i].typ.name() != actual.params[i].typ.name() { return false }
+    }
+    return actual.return_type.name() == expected.return_type.name()
+}
+struct TypeChecker {}
+fn fn_param_modes_compatible(actual FnType, expected FnType, idx int) bool {
+    actual_mut := idx < actual.params.len && actual.params[idx].is_mut
+    expected_mut := idx < expected.params.len && expected.params[idx].is_mut
+    return actual_mut == expected_mut
+}
+fn fn_compatible_param_type(value FnType, idx int) Type { return *value.params[idx].typ }
+fn (tc &TypeChecker) types_match_ignoring_module_qualification(expected Type, actual Type) bool {
+    return expected.name() == actual.name()
+}
+fn (tc &TypeChecker) fn_signature_return_compatible(actual Type, expected Type) bool {
+    return actual.name() == expected.name()
+}
+fn (tc &TypeChecker) fn_types_match_ignoring_module_qualification(expected FnType, actual Type) bool {
+    if actual !is FnType || expected.params.len != actual.params.len {
+        return false
+    }
+    actual_fn := actual as FnType
+    for i in 0 .. expected.params.len {
+        if !fn_param_modes_compatible(actual_fn, expected, i)
+            || !tc.types_match_ignoring_module_qualification(fn_compatible_param_type(expected, i), fn_compatible_param_type(actual_fn, i)) {
+            return false
+        }
+    }
+    return tc.fn_signature_return_compatible(actual.return_type, expected.return_type)
+}
+fn reassign_after_guard(subject Type) string {
+    mut current := subject
+    if current !is Enum { return "other" }
+    current = Struct{name_id: 6}
+    if current !is Struct { return "wrong variant" }
+    return fixture_type_name(current.name_id)
+}
+fn branch_join(subject Type, take_branch bool) string {
+    if take_branch {
+        if subject !is Enum { return "other" }
+        if subject.is_flag { return "flag" }
+    } else {
+        if subject is Enum && subject.is_flag { return "flag" }
+    }
+    if subject !is Struct { return subject.name() }
+    return fixture_type_name(subject.name_id)
+}
+
+fn check_sum_guard() {
+    flags := map[string]bool{"Listed": true}
+    plain := Type(Enum{name_id: 1, is_flag: false})
+    flag := Type(Enum{name_id: 2, is_flag: true})
+    listed := Type(Enum{name_id: 3, is_flag: false})
+    other := Type(Struct{name_id: 4})
+    alias := Type(Alias{name_id: 5, base_type: new_type_reference(plain)})
+    if needs_else(plain, flags, true) { C.exit(1) }
+    if !needs_else(flag, flags, true) { C.exit(2) }
+    if !needs_else(listed, flags, true) { C.exit(3) }
+    if needs_else(other, flags, true) { C.exit(4) }
+    if needs_else(alias, flags, true) { C.exit(5) }
+    if needs_else(flag, flags, false) { C.exit(6) }
+    if has_flags(plain) || !has_flags(flag) || has_flags(other) { C.exit(7) }
+    if negated_guard(plain) || !negated_guard(flag) || negated_guard(other) { C.exit(8) }
+    if compound_guard(plain, true) || !compound_guard(flag, true)
+        || !compound_guard(other, true) || !compound_guard(plain, false) { C.exit(9) }
+    if whole_sum_receiver(plain) != "Plain" || whole_sum_receiver(flag) != "guarded"
+        || whole_sum_receiver(other) != "guarded" { C.exit(10) }
+    signature := FnType{params: [FnParam{typ: new_type_reference(other)}], return_type: new_type_reference(plain)}
+    if !same_function_shape(signature, Type(signature)) { C.exit(11) }
+    if same_function_shape(signature, Type(FnType{return_type: new_type_reference(plain)})) { C.exit(12) }
+    if same_function_shape(signature, other) { C.exit(13) }
+    if same_function_shape(signature, Type(FnType{params: [FnParam{typ: new_type_reference(plain)}], return_type: new_type_reference(plain)})) { C.exit(14) }
+    if reassign_after_guard(plain) != "changed" || reassign_after_guard(other) != "other" { C.exit(15) }
+    if branch_join(plain, true) != "Plain" || branch_join(flag, true) != "flag"
+        || branch_join(other, false) != "Other" || branch_join(other, true) != "other" { C.exit(16) }
+    checker := TypeChecker{}
+    if !checker.fn_types_match_ignoring_module_qualification(signature, Type(signature)) { C.exit(17) }
+    if checker.fn_types_match_ignoring_module_qualification(signature, Type(FnType{return_type: new_type_reference(plain)})) { C.exit(18) }
+    if checker.fn_types_match_ignoring_module_qualification(signature, other) { C.exit(19) }
+    if checker.fn_types_match_ignoring_module_qualification(signature, Type(FnType{params: [FnParam{typ: new_type_reference(other)}], return_type: new_type_reference(other)})) { C.exit(20) }
+    mutable := FnType{params: [FnParam{typ: new_type_reference(other), is_mut: true}], return_type: new_type_reference(plain)}
+    if checker.fn_types_match_ignoring_module_qualification(signature, Type(mutable)) { C.exit(21) }
+}
+
+type Callback = fn (voidptr) voidptr
+struct Task { run fn (voidptr) voidptr arg voidptr }
+struct AliasedTask { run Callback arg voidptr }
+struct Holder { task Task }
+struct Process {}
+fn (p Process) run(arg voidptr) voidptr { C.exit(90) return arg }
+fn callback(arg voidptr) voidptr {
+    value := &int(arg)
+    unsafe { *value += 7 }
+    return arg
+}
+fn execute(task Task) voidptr { return task.run(task.arg) }
+fn execute_pointer(task &Task) voidptr { return task.run(task.arg) }
+fn execute_alias(task AliasedTask) voidptr { return task.run(task.arg) }
+fn execute_nested(holder Holder) voidptr { return holder.task.run(holder.task.arg) }
+fn execute_module(task callbacks.ModuleTask) voidptr { return task.run(task.arg) }
+fn execute_module_array(tasks []callbacks.ModuleTask) voidptr {
+    for task in tasks { return task.run(task.arg) }
+    return unsafe { nil }
+}
+struct StringTask { label fn (int) string }
+fn (p Process) label(value int) string { C.exit(91) return "method" }
+fn callback_label(value int) string {
+    if value == 23 { return "callback aggregate result" }
+    return "wrong argument"
+}
+
+fn check_function_field() {
+    mut value := 2
+    task := Task{run: callback, arg: &value}
+    if execute(task) != voidptr(&value) || value != 9 { C.exit(1) }
+    if execute_pointer(&task) != voidptr(&value) || value != 16 { C.exit(2) }
+    aliased := AliasedTask{run: callback, arg: &value}
+    if execute_alias(aliased) != voidptr(&value) || value != 23 { C.exit(3) }
+    holder := Holder{task: task}
+    if execute_nested(holder) != voidptr(&value) || value != 30 { C.exit(4) }
+    string_task := StringTask{label: callback_label}
+    if string_task.label(23) != "callback aggregate result" { C.exit(5) }
+    module_task := callbacks.ModuleTask{run: callback, arg: &value}
+    if execute_module(module_task) != voidptr(&value) || value != 37 { C.exit(6) }
+    if execute_module_array([module_task]) != voidptr(&value) || value != 44 { C.exit(7) }
+}
+
+fn check_struct_defaults(directory string) {
+    if defaults.mkdir(directory) != 0 { C.exit(1) }
+    default_count := 99
+    _ = default_count
+    stack := defaults.Outer{}
+    if stack.inner.count != 37 || stack.inner.name != "default" || !stack.enabled || stack.mode != u32(0o600) { C.exit(2) }
+    heap := &defaults.Outer{}
+    if heap.inner.count != 37 || heap.inner.name != "default" || !heap.enabled || heap.mode != u32(0o600) { C.exit(3) }
+    if environment := stack.environment {
+        if environment != "VDIFF_CMD" { C.exit(6) }
+    } else { C.exit(7) }
+    if stack.missing != none { C.exit(8) }
+    if environment := heap.environment {
+        if environment != "VDIFF_CMD" { C.exit(9) }
+    } else { C.exit(10) }
+    if heap.missing != none { C.exit(11) }
+    if stack.recursive.count != 53 || heap.recursive.count != 53 { C.exit(15) }
+    _ = stack.recursive.child
+    stack_override := defaults.Outer{inner: defaults.Inner{count: 41}, enabled: false, mode: 0o700, environment: none}
+    if stack_override.inner.count != 41 || stack_override.inner.name != "default" || stack_override.enabled || stack_override.mode != u32(0o700) { C.exit(4) }
+    if stack_override.environment != none { C.exit(12) }
+    heap_override := &defaults.Outer{inner: defaults.Inner{count: 43}, enabled: false, mode: 0o750, environment: "OTHER"}
+    if heap_override.inner.count != 43 || heap_override.inner.name != "default" || heap_override.enabled || heap_override.mode != u32(0o750) { C.exit(5) }
+    if environment := heap_override.environment {
+        if environment != "OTHER" { C.exit(13) }
+    } else { C.exit(14) }
+}
+
+fn main() {
+    args := arguments()
+    if args.len == 3 && args[1] == "struct_defaults" {
+        check_struct_defaults(args[2])
+        return
+    }
+    if args.len != 2 { C.exit(100) }
+    case_name := args[1]
+    if case_name == "type_identity" {
+        check_type_identity()
+    } else if case_name == "array" {
+        check_array()
+    } else if case_name == "fixed_array" {
+        check_fixed_array()
+    } else if case_name == "sum_guard" {
+        check_sum_guard()
+    } else if case_name == "function_field" {
+        check_function_field()
+    } else {
+        C.exit(101)
+    }
+}

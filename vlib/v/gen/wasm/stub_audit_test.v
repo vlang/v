@@ -8,9 +8,14 @@
 //
 // Each case compiles one small V program through the pipeline the backend's own
 // path uses - parser, checker, transform, the shared SSA builder, SSAGen -
-// runs the module under node with WASI fd_write/proc_exit stubs, and compares
-// both runs against expected output. Cases with different native and wasm32
-// integer widths specify separate expected values. Every audited program also exports primitive
+// runs the module under Node with WASI fd_write/proc_exit stubs, and compares
+// both runs against their expected output, including differences in integer
+// width. Each group of
+// successful builds shares a Node process, with a fresh instance per module.
+// The native build
+// compiles the cases as separate modules and runs each in its own process. The
+// assertion is always the VALUE: a wasm value that disagrees with native is a
+// finding, not a compile problem. Every audited program also exports primitive
 // wrappers and prints them itself, so a wrong value shows up in the module
 // stdout and in a channel a host could call.
 //
@@ -113,71 +118,108 @@ fn stub_module(tag string, source string) ![]u8 {
 	return g.mod.compile()
 }
 
-fn stub_native(tag string, source string) string {
-	dir := os.join_path(stub_scratch(), tag, 'ref')
-	os.mkdir_all(dir) or { panic(err) }
-	path := os.join_path(dir, '${tag}.v')
-	os.write_file(path, source) or { panic(err) }
-	res := os.exec([stub_ref_vexe(), '-silent', 'run', path])
-	assert res.exit_code == 0, '${tag}: native reference build failed with ${stub_ref_vexe()}'
+fn stub_build_native_reference(cases []StubCase) string {
+	root := os.join_path(stub_scratch(), 'native_reference')
+	mut imports := ['import os']
+	mut branches := []string{cap: cases.len}
+	for c in cases {
+		mod := 'stub_${c.tag}'
+		dir := os.join_path(root, mod)
+		os.mkdir_all(dir) or { panic(err) }
+		source := c.source.replace_once('\nfn main() {', '\npub fn run() {')
+		assert source != c.source, '${c.tag}: missing native fixture entry point'
+		os.write_file(os.join_path(dir, 'fixture.v'), 'module ${mod}\n' + source) or { panic(err) }
+		imports << 'import ${mod}'
+		branches << '\t\t"${c.tag}" { ${mod}.run() }'
+	}
+	path := os.join_path(root, 'main.v')
+	launcher := '${imports.join('\n')}\n
+fn main() {
+	match os.args[1] {
+		"native_int_size" { println(sizeof(int)) }
+${branches.join('\n')}
+		else { panic("unknown native stub fixture") }
+	}
+}
+'
+	os.write_file(path, launcher) or { panic(err) }
+	name := $if windows { 'reference.exe' } $else { 'reference' }
+	exe := os.join_path(root, name)
+	compiler := stub_ref_vexe()
+	res := os.exec([compiler, '-silent', '-path', '${root}|@vlib|@vmodules', '-o', exe, path])
+	assert res.exit_code == 0, 'native reference build failed with ${compiler}: ${res.output}'
+	return exe
+}
+
+fn stub_native(exe string, tag string) string {
+	res := os.exec([exe, tag])
+	assert res.exit_code == 0, '${tag}: native reference failed: ${res.output}'
 	return res.output
 }
 
 const stub_mjs_host = "import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-const bytes = readFileSync(process.argv[2]);
-assert.ok(WebAssembly.validate(bytes), 'module failed WebAssembly.validate');
-let instance;
-const captured = [];
+import { basename } from 'node:path';
 class ProcExit extends Error { constructor(c) { super('proc_exit'); this.code = c; } }
-const wasi = { wasi_snapshot_preview1: {
-  fd_write: (fd, iovs, iovs_len, nwritten) => {
-    const mem = instance.exports.memory.buffer;
-    const dv = new DataView(mem);
-    let total = 0;
-    for (let i = 0; i < iovs_len; i++) {
-      const ptr = dv.getUint32(iovs + i * 8, true);
-      const len = dv.getUint32(iovs + i * 8 + 4, true);
-      captured.push(Buffer.from(new Uint8Array(mem, ptr, len)));
-      total += len;
+async function run(path, tag) {
+  const bytes = readFileSync(path);
+  assert.ok(WebAssembly.validate(bytes), 'module failed WebAssembly.validate');
+  let instance;
+  const captured = [];
+  const wasi = { wasi_snapshot_preview1: {
+    fd_write: (fd, iovs, iovs_len, nwritten) => {
+      const mem = instance.exports.memory.buffer;
+      const dv = new DataView(mem);
+      let total = 0;
+      for (let i = 0; i < iovs_len; i++) {
+        const ptr = dv.getUint32(iovs + i * 8, true);
+        const len = dv.getUint32(iovs + i * 8 + 4, true);
+        captured.push(Buffer.from(new Uint8Array(mem, ptr, len)));
+        total += len;
+      }
+      dv.setUint32(nwritten, total, true);
+      return 0;
+    },
+    proc_exit: (code) => { throw new ProcExit(code); }
+  }};
+  ({ instance } = await WebAssembly.instantiate(bytes, wasi));
+  if (instance.exports._start) {
+    try { instance.exports._start(); }
+    catch (err) {
+      if (err instanceof ProcExit) { console.log(tag + ' PROC_EXIT=' + err.code); }
+      else { throw err; }
     }
-    dv.setUint32(nwritten, total, true);
-    return 0;
-  },
-  proc_exit: (code) => { throw new ProcExit(code); }
-}};
-({ instance } = await WebAssembly.instantiate(bytes, wasi));
-const e = instance.exports;
-if (e._start) {
-  try { e._start(); }
+  }
+  console.log(tag + ' MODULE_STDOUT=' + Buffer.concat(captured).toString('hex'));
+}
+for (const path of process.argv.slice(2)) {
+  const tag = basename(path, '.wasm');
+  try { await run(path, tag); }
   catch (err) {
-    if (err instanceof ProcExit) { console.log('PROC_EXIT=' + err.code); }
-    else { throw err; }
+    console.error(tag + ':', err);
+    process.exitCode = 1;
   }
 }
-console.log('MODULE_STDOUT=' + Buffer.concat(captured).toString('hex'));
-const show = (v) => (typeof v === 'bigint' ? v.toString() : String(v));
 "
 
-fn stub_node(tag string, wasm []u8) string {
+fn stub_wasm_path(tag string) string {
+	return os.join_path(stub_scratch(), tag, 'wasm', '${tag}.wasm')
+}
+
+fn stub_node(tags []string) os.Result {
 	node := os.find_abs_path_of_executable('node') or {
 		panic('stub_node: node is required to run a wasm module, and it is not on PATH')
 	}
-	dir := os.join_path(stub_scratch(), tag, 'node')
-	os.mkdir_all(dir) or { panic(err) }
-	wasm_path := os.join_path(dir, '${tag}.wasm')
-	os.write_file_array(wasm_path, wasm) or { panic(err) }
-	runner := os.join_path(dir, 'check.mjs')
+	runner := os.join_path(stub_scratch(), 'check.mjs')
 	os.write_file(runner, stub_mjs_host) or { panic(err) }
-	res := os.exec([node, runner, wasm_path])
-	assert res.exit_code == 0, '${tag}: node run failed: ${res.output}'
-	return res.output
+	return os.exec([node, runner, ...tags.map(stub_wasm_path(it))])
 }
 
-fn stub_stdout(out string) !string {
+fn stub_stdout(out string, tag string) !string {
+	prefix := '${tag} MODULE_STDOUT='
 	for line in out.split_into_lines() {
-		if line.starts_with('MODULE_STDOUT=') {
-			return hex.decode(line.all_after('MODULE_STDOUT='))!.bytestr()
+		if line.starts_with(prefix) {
+			return hex.decode(line[prefix.len..])!.bytestr()
 		}
 	}
 	return error('the runner printed no MODULE_STDOUT line')
@@ -652,7 +694,7 @@ struct StubCase {
 	refuses string
 }
 
-fn stub_case_refusals() []StubCase {
+fn stub_additional_cases() []StubCase {
 	return [
 		StubCase{
 			tag:     'interp_plain_float'
@@ -858,7 +900,7 @@ fn main() {
 
 fn stub_all_cases() []StubCase {
 	mut all := stub_cases()
-	for c in stub_case_refusals() {
+	for c in stub_additional_cases() {
 		all << c
 	}
 	return all
@@ -893,20 +935,18 @@ fn stub_child(tag string) {
 		println('CHILD ${tag}: REFUSED ${err.msg()}')
 		return
 	}
-	out := stub_node(tag, wasm)
-	stdout := stub_stdout(out) or {
+	os.write_file_array(stub_wasm_path(tag), wasm) or {
 		println('CHILD ${tag}: ${err.msg()}')
 		return
 	}
-	println('CHILD ${tag}: BUILT ${hex.encode(stdout.bytes())}')
+	println('CHILD ${tag}: BUILT')
 }
 
-fn stub_child_build(tag string) string {
+fn stub_child_build(tag string) os.Result {
 	mut environment := os.environ()
 	// The child exits before suite teardown. Its files belong to the parent's scratch tree.
 	environment['STUB_SCRATCH'] = stub_scratch()
-	res := cmdexec.run_in_merged_with_env(os.executable(), ['--stub-child', tag], '', environment)
-	return res.output
+	return cmdexec.run_in_merged_with_env(os.executable(), ['--stub-child', tag], '', environment)
 }
 
 fn before_each() {
@@ -931,9 +971,8 @@ fn stub_child_refusal(child string) string {
 	return child.trim_space()
 }
 
-fn stub_audit_case(c StubCase, native_int_size string, mut wrong []string) {
-	stub_enter_workspace()
-	native := stub_native(c.tag, c.source)
+fn stub_build_audit_case(c StubCase, reference string, native_int_size string, mut wrong []string) bool {
+	native := stub_native(reference, c.tag)
 	expected_native := if native_int_size == '8' && c.native_64.len > 0 {
 		c.native_64
 	} else {
@@ -941,49 +980,63 @@ fn stub_audit_case(c StubCase, native_int_size string, mut wrong []string) {
 	}
 	if native != expected_native {
 		wrong << '${c.tag}: native printed `${stub_show(native)}`, expected `${stub_show(expected_native)}`'
-		return
+		return false
 	}
 	child := stub_child_build(c.tag)
 	if c.refuses.len > 0 {
-		if !child.contains(c.refuses) {
-			wrong << '${c.tag}: expected a refusal `${c.refuses}`, the child printed `${stub_show(child)}`'
-			return
+		if !child.output.contains(c.refuses) {
+			wrong << '${c.tag}: expected a refusal `${c.refuses}`, the child printed `${stub_show(child.output)}`'
+			return false
 		}
-		println('  ${c.tag} REFUSED ${stub_child_refusal(child)}')
-		return
+		println('  ${c.tag} REFUSED ${stub_child_refusal(child.output)}')
+		return false
 	}
-	mut built := ''
-	for line in child.split_into_lines() {
-		if line.starts_with('CHILD ${c.tag}: BUILT ') {
-			built = line.all_after(': BUILT ')
-			break
+	if child.exit_code != 0 || !child.output.split_into_lines().contains('CHILD ${c.tag}: BUILT') {
+		wrong << '${c.tag}: the wasm build did not succeed: ${stub_show(child.output)}'
+		return false
+	}
+	return true
+}
+
+fn stub_audit_batch(cases []StubCase, reference string, native_int_size string, mut wrong []string) {
+	mut built := []StubCase{cap: cases.len}
+	for c in cases {
+		if stub_build_audit_case(c, reference, native_int_size, mut wrong) {
+			built << c
 		}
 	}
 	if built.len == 0 {
-		wrong << '${c.tag}: the wasm build did not succeed: ${stub_show(child)}'
 		return
 	}
-	decoded := hex.decode(built) or {
-		wrong << '${c.tag}: the child printed undecodable hex `${built}`'
-		return
+	result := stub_node(built.map(it.tag))
+	if result.exit_code != 0 {
+		wrong << 'Node run failed: ${stub_show(result.output)}'
 	}
-	wasm_stdout := decoded.bytestr()
-	if wasm_stdout != c.native {
-		wrong << '${c.tag}: wasm printed `${stub_show(wasm_stdout)}`, expected `${stub_show(c.native)}`'
-		return
+	for c in built {
+		wasm_stdout := stub_stdout(result.output, c.tag) or {
+			wrong << '${c.tag}: ${err.msg()}'
+			continue
+		}
+		if wasm_stdout != c.native {
+			wrong << '${c.tag}: wasm printed `${stub_show(wasm_stdout)}`, expected `${stub_show(c.native)}`'
+			continue
+		}
+		println('  ${c.tag} MATCH')
 	}
-	println('  ${c.tag} MATCH')
 }
 
 fn test_stub_audit() {
 	stub_enter_workspace()
-	native_int_size := stub_native('native_int_size', 'fn main() { println(sizeof(int)) }').trim_space()
+	batches := [stub_cases(), stub_additional_cases()]
+	cases := [...batches[0], ...batches[1]]
+	reference := stub_build_native_reference(cases)
+	native_int_size := stub_native(reference, 'native_int_size').trim_space()
 	assert native_int_size in ['4', '8']
 	mut wrong := []string{}
-	for c in stub_all_cases() {
-		stub_audit_case(c, native_int_size, mut wrong)
+	for batch in batches {
+		stub_audit_batch(batch, reference, native_int_size, mut wrong)
 	}
-	total := stub_all_cases().len
+	total := cases.len
 	println('STUB_AUDIT_DONE cases=${total} wrong=${wrong.len}')
 	assert wrong.len == 0, '${wrong.len} of ${total} cases disagree: ' + wrong.join(' ||| ')
 }

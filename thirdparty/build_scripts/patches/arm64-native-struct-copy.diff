@@ -1,0 +1,67 @@
+diff --git a/arm64-gen.c b/arm64-gen.c
+index 2eda97f8..d1f9a192 100644
+--- a/arm64-gen.c
++++ b/arm64-gen.c
+@@ -45,6 +45,9 @@
+ /* define if return values need to be extended explicitely
+    at caller side (for interfacing with non-TCC compilers) */
+ #define PROMOTE_RET
++
++#define TCC_TARGET_NATIVE_STRUCT_COPY
++ST_FUNC void gen_struct_copy(int size);
+ /******************************************************/
+ #else /* ! TARGET_DEFS_ONLY */
+ /******************************************************/
+@@ -2282,6 +2285,52 @@ ST_FUNC void gen_vla_alloc(CType *type, int align) {
+ #endif
+ }
+ 
++/* Copy a structure of `size` bytes. The top of the value stack is the
++   address of the source, below it the address of the destination. A small
++   structure is copied with SIMD loads and stores, all loads first, so the
++   copy is a memmove; v16-v31 are caller-saved and never allocated. A larger
++   one is copied by calling memmove. */
++ST_FUNC void gen_struct_copy(int size)
++{
++    static const uint32_t ld[5] = {
++        0x3dc00000, 0xfd400000, 0xbd400000, 0x7d400000, 0x3d400000 };
++    static const uint32_t st[5] = {
++        0x3d800000, 0xfd000000, 0xbd000000, 0x7d000000, 0x3d000000 };
++    static const int sz[5] = { 16, 8, 4, 2, 1 };
++    uint32_t dst, src;
++    int pass, k, off, v;
++
++    if (size > 64) {
++        vpushi(size);
++        vpush_helper_func(TOK_memmove);
++        vrott(4);
++        gfunc_call(3);
++        return;
++    }
++    /* Spill what the call to memmove would: code such as gfunc_call() sets
++       argument registers directly after copying a structure argument. */
++    save_regs(2);
++    gv2(RC_INT, RC_INT);
++    dst = intr(vtop[-1].r & VT_VALMASK);
++    src = intr(vtop->r & VT_VALMASK);
++    for (pass = 0; pass < 2; pass++) {
++        off = 0;
++        v = 16;
++        for (k = 0; k < 5; k++) {
++            int n = k == 0 ? size / 16 : (size & sz[k]) != 0;
++            for (; n > 0; n--, off += sz[k], v++) {
++                uint32_t imm = (uint32_t)(off / sz[k]) << 10;
++                if (pass == 0)
++                    o(ld[k] | imm | src << 5 | v); // ldr q/d/s/h/b(v),[x(src),#off]
++                else
++                    o(st[k] | imm | dst << 5 | v); // str q/d/s/h/b(v),[x(dst),#off]
++            }
++        }
++    }
++    vpop();
++    vpop();
++}
++
+ /* end of A64 code generator */
+ /*************************************************************/
+ #endif

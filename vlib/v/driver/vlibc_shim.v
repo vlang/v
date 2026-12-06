@@ -72,12 +72,12 @@ fn v3_build_vlibc_shim(dir string, cc string, target pref.Target, target_args []
 		publish_native_c_object(stage, cached_source)!
 	}
 	generated := compile_c_object_with_manifest(cached_source + '.o', cached_source, cc,
-		[...target_args, ...compile], target, work, resolved_cache_dir, mut stats)!
+		[...target_args, ...compile], target, work, resolved_cache_dir, false, mut stats)!
 	for index in c_link_input_indices(flags) {
 		path := flags[index]
 		if path.ends_with('.c') {
 			objects << compile_c_object_with_manifest(path + '.o', path, cc,
-				[...target_args, ...compile], target, work, resolved_cache_dir, mut stats)!
+				[...target_args, ...compile], target, work, resolved_cache_dir, false, mut stats)!
 		} else if path.ends_with('.o') || path.ends_with('.a') {
 			objects << path
 		}

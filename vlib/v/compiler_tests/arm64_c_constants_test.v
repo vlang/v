@@ -3,21 +3,31 @@ module main
 import os
 import v.cmdexec
 
-fn test_arm64_linux_stat_reports_file_types() ! {
+fn test_arm64_linux_constants_and_c_helpers() ! {
 	$if linux && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_linux_stat_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'arm64_linux_helpers_${os.getpid()}')
 		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
+		defer { os.rmdir_all(root) or {} }
+		source := os.join_path(root, 'main.c.v')
+		output := os.join_path(root, 'main')
+		os.write_file(os.join_path(root, 'helper.c'), 'int v_test_arm64_helper(void) { return 73; }\n')!
 		file := os.join_path(root, 'file')
 		os.write_file(file, 'data')!
 		os.symlink(file, os.join_path(root, 'link'))!
-		source := os.join_path(root, 'stat.v')
-		output := os.join_path(root, 'stat')
 		os.write_file(source, 'import os
 
+#flag @DIR/helper.o
+fn C.v_test_arm64_helper() int
+
 fn main() {
+	assert int(C.SIGSTOP) == 19
+	assert int(C.WNOHANG) == 1
+	assert voidptr(C.SIG_ERR) == voidptr(-1)
+	assert u64(C.TIOCGWINSZ) == 0x5413
+	assert C.v_test_arm64_helper() == 73
+	result := os.exec(["/bin/sh", "-c", "printf native"])
+	assert result.exit_code == 0
+	assert result.output == "native"
 	root := os.args[1]
 	link := os.join_path(root, "link")
 	assert os.stat(root)!.get_filetype() == .directory
@@ -26,12 +36,14 @@ fn main() {
 	assert stat.size == 4
 	assert stat.nlink == 1
 	assert os.lstat(link)!.get_filetype() == .symbolic_link
+	println("native Linux ARM64 C helpers")
 }
 ')!
 		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-nocache', '-o', output, source])
 		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run_with_timeout(output, [root], 5000)
 		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'native Linux ARM64 C helpers', run.output
 	}
 }
 

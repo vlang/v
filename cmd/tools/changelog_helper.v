@@ -1,16 +1,19 @@
 module main
 
+import encoding.utf8
 import os
+import time
 
-const delete_skipped = true
-
-const git_log_cmd = 'git log --pretty=format:"%s" --simplify-merges'
+const changelog_path = 'CHANGELOG.md'
+const heading_prefix = '## V '
 
 enum Category {
-	checker
-	breaking
 	improvements
+	interpreter
+	breaking
+	checker
 	parser
+	compiler_internals
 	stdlib
 	web
 	orm
@@ -18,688 +21,232 @@ enum Category {
 	cgen
 	js_backend
 	comptime
-	tools
-	compiler_internals
-	examples
 	vfmt
+	tools
 	os_support
-	interpreter
+	examples
 }
 
-const category_titles = '#### Improvements in the language
-
-#### V interpreter
-
-#### Breaking changes
-
-#### Checker improvements/fixes
-
-#### Parser improvements
-
-#### Compiler internals
-
-#### Standard library
-
-#### Web
-
-#### ORM
-
-#### Database drivers
-
-#### C backend
-
-#### JavaScript backend
-
-#### Comptime
-
-#### vfmt
-
-#### Tools
-
-#### Operating System support
-
-#### Examples
-'
-
-struct Line {
-	category Category
-	text     string
+const category_titles = {
+	Category.improvements: 'Improvements in the language'
+	.interpreter:          'V interpreter'
+	.breaking:             'Breaking changes'
+	.checker:              'Checker improvements/fixes'
+	.parser:               'Parser improvements'
+	.compiler_internals:   'Compiler internals'
+	.stdlib:               'Standard library'
+	.web:                  'Web and networking'
+	.orm:                  'ORM'
+	.db:                   'Database drivers'
+	.cgen:                 'C backend'
+	.js_backend:           'JavaScript backend'
+	.comptime:             'Comptime'
+	.vfmt:                 'vfmt'
+	.tools:                'Tools'
+	.os_support:           'Operating system support'
+	.examples:             'Examples'
 }
-
-const log_txt = 'log.txt'
-
-struct App {
-	version     string // e.g. "0.4.5"
-	total_lines int
-mut:
-	result  string // resulting CHANGELOG.md
-	counter int
-}
-
-const is_interactive = false
 
 fn main() {
-	mut version := ''
+	if os.args.len != 2 || !is_version(os.args[1]) {
+		eprintln('Usage: ./v run cmd/tools/changelog_helper.v 0.5.3')
+		exit(1)
+	}
+	update_changelog(os.args[1]) or {
+		eprintln(err)
+		exit(1)
+	}
+}
 
-	if os.args.len == 2 && os.args[1].starts_with('0.') {
-		version = os.args[1]
+fn is_version(version string) bool {
+	parts := version.split('.')
+	return parts.len == 3 && parts.all(it != '' && it.bytes().all(it.is_digit()))
+}
+
+fn update_changelog(version string) ! {
+	heading := heading_prefix + version
+	original := os.read_file(changelog_path)!
+	// A release can be started with a TODO heading, or generated directly.
+	old_changelog := if original.all_before('\n').trim_space() == '${heading} TODO' {
+		original.all_after('\n').trim_left('\r\n')
 	} else {
-		println('Usage: v run tools/changelog_helper.v 0.4.5')
-		return
+		original
 	}
-	if !os.exists(log_txt) {
-		result := os.exec(os.split_args(git_log_cmd)!)
-		os.write_file(log_txt, result.output)!
-		println('log.txt generated')
-		// println('log.txt generated, remove unnecessary commits from it and run the tool again')
-		// return
+	if old_changelog.split_into_lines().any(it.trim_space() == heading) {
+		return error('${changelog_path} already contains ${heading}')
 	}
-	mut lines := os.read_lines(log_txt)!
-	// Trim everything before current version, commit "(tag: 0.4.4) V 0.4.4"
-	mut prev_version := get_prev_version(version)
-	println('prev version=${prev_version}')
-	for i, line in lines {
-		if line == ('V ${prev_version}') {
-			lines = lines[..i].clone()
-			break
-		}
+	previous := old_changelog.all_before('\n').trim_space()
+	if !previous.starts_with(heading_prefix) || !is_version(previous[heading_prefix.len..]) {
+		return error('Expected the previous release heading at the top of ${changelog_path}')
 	}
-	os.write_file(log_txt, lines.join('\n'))!
-	mut app := &App{
-		total_lines: lines.len
+	previous_tag := 'refs/tags/${previous[heading_prefix.len..]}'
+	ancestor := os.exec(['git', 'merge-base', '--is-ancestor', previous_tag, 'HEAD'])
+	if ancestor.exit_code != 0 {
+		return error('Previous release tag ${previous_tag} must exist in the history of HEAD.\n${ancestor.output}')
 	}
-	// Write categories at the top first
-	app.result = os.read_file('CHANGELOG.md')!.replace_once('V ${version} TODO', 'V ${version}\n' +
-		category_titles)
-	os.write_file('CHANGELOG.md', app.result)!
-	changelog_txt := os.read_file('CHANGELOG.md')!.to_lower()
-	// mut counter := 0 // to display how many commits are left
-	for line in lines {
-		s := line.trim_space()
-		if s == '' {
-			app.counter++
-		}
+	log := os.exec([
+		'git',
+		'log',
+		'--reverse',
+		'--no-merges',
+		'--no-renames',
+		'--no-show-signature',
+		'--name-only',
+		'-z',
+		'--format=tformat:%x00%h %s',
+		'${previous_tag}..HEAD',
+		'--',
+	])
+	if log.exit_code != 0 {
+		return error(log.output)
 	}
-	// println('${counter} / ${lines.len}')
-	for line in lines {
-		s := line.to_lower()
-		if line != '' && (changelog_txt.contains(s) || changelog_txt.contains(s.after(':'))) {
-			println('Duplicate: "${line}"')
-			// skip duplicate
-			delete_processed_line_from_log(line)!
+	mut entries := map[Category][]string{}
+	mut seen := map[string]bool{}
+	mut commits := 0
+	// Git inserts a NUL before each header, plus one after each subject and path.
+	for record in log.output.trim_left('\x00').split('\x00\x00') {
+		if record == '' {
 			continue
 		}
-
-		app.process_line(line.trim_space())!
-	}
-	println('writing changelog.md')
-	if !is_interactive {
-		os.write_file('CHANGELOG.md', app.result)!
-	}
-	println('done.')
-}
-
-fn (mut app App) process_line(text string) ! {
-	if text == '' {
-		return
-	}
-	// Get category based on keywords in the commit message/prefix
-	mut category := Category.examples
-	if is_checker(text) {
-		category = .checker
-	} else if is_interpreter(text) {
-		category = .interpreter
-	} else if is_skip(text) {
-		// Always skip cleanups, typos etc
-		println('Skipping line (cleanup/typo)\n${text}\n')
-		if delete_skipped {
-			delete_processed_line_from_log(text)!
-		}
-		return
-	} else if is_examples(text) {
-		category = .examples
-	} else if is_os_support(text) {
-		category = .os_support
-	} else if is_cgen(text) {
-		category = .cgen
-	} else if is_js_backend(text) {
-		category = .js_backend
-	} else if is_comptime(text) {
-		category = .comptime
-	} else if is_db(text) {
-		category = .db
-	} else if is_stdlib(text) {
-		category = .stdlib
-	} else if is_orm(text) {
-		category = .orm
-	} else if is_web(text) {
-		category = .web
-	} else if is_tools(text) {
-		category = .tools
-	} else if is_parser(text) {
-		category = .parser
-	} else if is_internal(text) {
-		category = .compiler_internals
-	} else if is_improvements(text) {
-		category = .improvements
-	} else if is_vfmt(text) {
-		category = .vfmt
-	} else if text.contains('docs:') || text.contains('doc:') {
-		// Always skip docs
-		delete_processed_line_from_log(text)!
-		return
-	} else {
-		println('Skipping line (unknown category)\n${text}\n')
-		// if delete_skipped {
-		// delete_processed_line_from_log(text)!
-		//}
-		return
-	}
-	println('process_line: cat=${category} "${text}"')
-	semicolon_pos := text.index(': ') or { text.len }
-	prefix := text[..semicolon_pos]
-
-	// Trim everything to the left of `:` for some commits (e.g. `checker: `)
-	mut s := text
-	// println("PREFIX='${prefix}'")
-	// if true {
-	// exit(0)
-	//}
-	if (semicolon_pos < 15
-		&& prefix in ['checker', 'cgen', 'fix', 'orm', 'parser', 'v.parser', 'native', 'ast', 'jsgen',
-			'v.gen.js', 'fmt', 'vfmt', 'tools', 'examples', 'eval'])
-		|| (semicolon_pos < 30 && prefix.contains(', ')) {
-		s = '- ' + text[semicolon_pos + 2..].capitalize()
-	}
-
-	if is_interactive {
-		// Get input from the user
-		print('\033[H\033[J')
-		println('${app.counter} / ${app.total_lines}')
-		// println('\n')
-		println(text)
-		input := os.input('${category}? ')
-		println("INPUT='${input}'")
-		match input {
-			'' {
-				println('GOT ENTER')
-				line := Line{category, s}
-				save_line_interactive(line)!
-			}
-			'n', '0', 'no' {
-				// Ignore commit
-				println('ignored.')
-			}
-			's', 'skip' {
-				// Skip
-				println('skipped.')
-				return
-			}
-			'c', 'change' {
-				// Change category
-				for {
-					print_category_hint()
-					custom_category := os.input('${category} ?').int()
-					if custom_category == 0 {
-						println('wrong category')
-					} else {
-						unsafe {
-							line := Line{Category(custom_category - 1), s}
-							save_line_interactive(line)!
-						}
-						break
-					}
-				}
-			}
-			else {}
-		}
-
-		app.counter++
-	} else {
-		line := Line{category, s}
-		app.save_line(line)!
-	}
-	// Don't forget to remove the line we just processed from log.txt
-	delete_processed_line_from_log(text)!
-}
-
-fn (mut app App) save_line(line Line) ! {
-	// println('save line ${line}')
-	app.result = line.write_at_category(app.result) or { return error('') }
-}
-
-fn save_line_interactive(line Line) ! {
-	println('save line interactive ${line}')
-	mut txt := os.read_file('CHANGELOG.md')!
-	txt = line.write_at_category(txt) or { return error('') }
-	os.write_file('CHANGELOG.md', txt)!
-}
-
-const category_map = {
-	Category.checker:    '#### Checker improvements'
-	.breaking:           '#### Breaking changes'
-	.improvements:       '#### Improvements in the'
-	.interpreter:        '#### V interpreter'
-	.parser:             '#### Parser improvements'
-	.stdlib:             '#### Standard library'
-	.web:                '#### Web'
-	.orm:                '#### ORM'
-	.db:                 '#### Database drivers'
-	.cgen:               '#### C backend'
-	.js_backend:         '#### JavaScript backend'
-	.comptime:           '#### Comptime'
-	.tools:              '#### Tools'
-	.compiler_internals: '#### Compiler internals'
-	.examples:           '#### Examples'
-	.vfmt:               '#### vfmt'
-	.os_support:         '#### Operating System'
-}
-
-fn (l Line) write_at_category(txt string) ?string {
-	title := category_map[l.category]
-	title_pos := txt.index(title)?
-	// Find the position of the ### category title
-	pos := txt.index_after('\n', title_pos + 1) or { return none }
-	first_half := txt[..pos]
-	second_half := txt[pos..]
-	if txt.contains(l.text) {
-		// Avoid duplicates (just in case)
-		println("Got a duplicate: '${l.text}'")
-		return txt
-	}
-	// Now insert the line in the middle, under the ### category title
-	mut line_text := l.text
-
-	// Trim "prefix:" for some categories
-	// mut capitalized := false
-	mut has_prefix := true
-	if l.category in [.cgen, .checker, .improvements, .orm, .interpreter] {
-		has_prefix = false
-		if semicolon_pos := line_text.index(': ') {
-			prefix := line_text[..semicolon_pos]
-			println("PREFIX='${prefix}'")
-			if semicolon_pos < 15 {
-				line_text = line_text[semicolon_pos + 2..].capitalize()
-				// capitalized = true
-			}
-		}
-	}
-	if !has_prefix {
-		line_text = line_text.capitalize()
-	}
-	if !line_text.starts_with('- ') {
-		line_text = '- ' + line_text
-	}
-	return first_half + '\n' + line_text + second_half
-}
-
-fn delete_processed_line_from_log(line string) ! {
-	lines := os.read_lines(log_txt)!
-	mut new_lines := []string{cap: lines.len}
-	mut was_deleted := false
-	for existing_line in lines {
-		if !was_deleted && existing_line == line {
-			was_deleted = true
+		commits++
+		fields := record.split('\x00')
+		subject := clean_subject(fields[0].all_after(' '))
+		if subject == '' || is_housekeeping_subject(subject) {
 			continue
 		}
-		new_lines << existing_line
+		mut category := ?Category(none)
+		for i, field in fields[1..] {
+			path := if i == 0 { field.trim_string_left('\n') } else { field }
+			if path != '' && !is_maintenance_path(path) {
+				category = category_for_path(path)
+				break
+			}
+		}
+		if path_category := category {
+			key := subject.to_lower()
+			if key !in seen {
+				seen[key] = true
+				entries[category_for_subject(subject) or { path_category }] << wrap_entry(subject)
+			}
+		}
 	}
-	os.write_file(log_txt, new_lines.join('\n'))!
+	if seen.len == 0 {
+		return error('No release entries found after ${previous_tag}')
+	}
+	mut sections := [heading, '*${time.now().custom_format('D MMM YYYY')}*']
+	$for value in Category.values {
+		lines := entries[Category(value.value)]
+		if lines.len > 0 {
+			sections << '#### ${category_titles[Category(value.value)]}\n\n${lines.join('\n')}'
+		}
+	}
+	os.write_file(changelog_path, sections.join('\n\n') + '\n\n' + old_changelog)!
+	println('Wrote ${seen.len} entries from ${commits} commits to ${changelog_path}.')
 }
 
-const db_strings = [
-	'db:',
-	'db.sqlite',
-	'db.mysql',
-	'db.pg',
-	'db.mssql',
-	'db.redis',
-	'pg:',
-	'mysql:',
-]
-
-const parser_strings = [
-	'parser:',
-	'ast:',
-]
-
-const stdlib_strings = [
-	'aes-gcm',
-	'archive:',
-	'closure:',
-	'compress',
-	'context',
-	'dtm2:',
-	'encoding:',
-	'executor:',
-	'goroutines:',
-	'gg:',
-	'hash.',
-	'image:',
-	'json:',
-	'json2:',
-	'time:',
-	'sync:',
-	'datatypes:',
-	'datatypes.',
-	'math:',
-	'math.',
-	'math.big',
-	'crypto',
-	'sokol',
-	'os:',
-	'rand:',
-	'rand.',
-	'math:',
-	'toml:',
-	'vlib:',
-	'arrays:',
-	'os.',
-	'term:',
-	'sync.',
-	'builtin:',
-	'builtin,',
-	'builtin.',
-	'strconv',
-	'readline',
-	'cli:',
-	'eventbus:',
-	'encoding.',
-	'bitfield:',
-	'io:',
-	'io.',
-	'log:',
-	'lz:',
-	'maps:',
-	'mcp:',
-	'flag:',
-	'regex:',
-	'regex.',
-	'tmpl:',
-	'hash:',
-	'stbi:',
-	'snappy:',
-	'strings:',
-	'term.ui:',
-	'atomic:',
-	'context:',
-	'thirdparty',
-	'x.markdown:',
-	'data analysis tool library',
-	'yaml:',
-]
-
-fn is_stdlib(text string) bool {
-	return is_xxx(text, stdlib_strings)
+fn clean_subject(subject string) string {
+	return subject.runes().filter(!utf8.is_control(it) && it != 0xfeff
+		&& !(it >= 0x200b && it <= 0x200f) && !(it >= 0x202a && it <= 0x202e)
+		&& !(it >= 0x2060 && it <= 0x206f)).string().trim_space()
 }
 
-fn is_db(text string) bool {
-	return is_xxx(text, db_strings)
+fn is_housekeeping_subject(subject string) bool {
+	lower := subject.to_lower()
+	message := if lower.contains(': ') { lower.all_after(': ') } else { lower }
+	return message in ['fixes', 'ok', 'vfmt', 'fmt files', 'format files', 'formatting', 'cleanup',
+		'clean up', 'typo', 'typos']
+		|| message.starts_with('fix typo') || message.starts_with('fix a typo')
+		|| message.starts_with('run vfmt') || lower.starts_with('build(deps): bump actions/')
 }
 
-const orm_strings = [
-	'orm:',
-]
-
-fn is_orm(text string) bool {
-	return is_xxx(text, orm_strings)
-}
-
-const cgen_strings = [
-	'c compilation error',
-	'cgen:',
-	'cgen,',
-	'gen/c:',
-	'preserve interface arrays',
-	'v.gen.c:',
-]
-
-fn is_cgen(text string) bool {
-	return is_xxx(text, cgen_strings)
-}
-
-const js_backend_strings = [
-	'js:',
-	'v.gen.js:',
-	'jsgen:',
-]
-
-fn is_js_backend(text string) bool {
-	return is_xxx(text, js_backend_strings)
-}
-
-const internal_strings = [
-	'ast,pref,genc:',
-	'compiler:',
-	'gen:',
-	'gc:',
-	'libgc:',
-	'native:',
-	'reflection:',
-	'scanner:',
-	'transformer:',
-	'markused:',
-	'builder:',
-	'pref:',
-	'v.util',
-	'v.generic',
-	'v.comptime',
-	'table:',
-	'util:',
-	'v2:',
-	'v2/',
-	'v2 ',
-	'v3:',
-	'v3 ownership',
-	'vgc:',
-	'vlib,builder,v3:',
-]
-
-fn is_internal(text string) bool {
-	return is_xxx(text, internal_strings)
-}
-
-const improvements_strings = [
-	'@[soa]',
-	'all:',
-	'c function wrappers',
-	'v:',
-	'coroutines:',
-	'autofree',
-]
-
-fn is_improvements(text string) bool {
-	return is_xxx(text, improvements_strings)
-}
-
-const examples_strings = [
-	'example',
-]
-const skip_strings = [
-	'tests',
-	'test list',
-	'test pass',
-	'test_all',
-	'test failures',
-	'test failure',
-	'test fixes',
-	'test regressions',
-	'test ordering',
-	'test coverage',
-	'test:',
-	'library test',
-	'readme:',
-	'update docs',
-	'doc comment',
-	'.md:',
-	': format',
-	': vfmt',
-	'quick fmt',
-	'all code is formatted',
-	'typos',
-	' typo',
-	'cleanup',
-	'clean up',
-	'build(deps)',
-	'funding',
-	'master ci',
-	'fix ci',
-	'ci regressions',
-	'tools ci',
-	'benchmark',
-	'bench:',
-	'remove unused',
-	'removed unused',
-	'revert:',
-	'dynamic_template_manager_test',
-	'vtmp_cov',
-]
-
-fn is_examples(text string) bool {
-	return is_xxx(text, examples_strings)
-}
-
-fn is_skip(text string) bool {
-	lower_text := text.to_lower()
-	return lower_text in ['fixes', 'ok'] || lower_text.starts_with('fix #')
-		|| (lower_text.contains('example') && (lower_text.contains('fix')
-			|| lower_text.contains('update'))) || is_xxx(text, skip_strings)
-}
-
-const tools_strings = [
-	'build:',
-	'cmd:',
-	'cmd/tools/',
-	'editors:',
-	'help:',
-	'make:',
-	'make.bat:',
-	'makev.bat:',
-	'tools:',
-	'vpm:',
-	'ci:',
-	'github:',
-	'gitignore',
-	'benchmark',
-	'v.help:',
-	'vtest',
-	'repl',
-	'REPL',
-	'vet',
-	'tools.',
-	'GNUmakefile',
-	'Dockerfile',
-	'vcomplete',
-	'vwatch',
-	'vsh:',
-	'changelog',
-]
-
-fn is_tools(text string) bool {
-	return is_xxx(text, tools_strings)
-}
-
-fn is_parser(text string) bool {
-	return is_xxx(text, parser_strings)
-}
-
-const web_strings = [
-	'fasthttp',
-	'veb',
-	'vweb',
-	'websocket:',
-	'pico',
-	'x.sessions',
-	'picoev:',
-	'mbedtls',
-	'net:',
-	'net.',
-	'wasm:',
-	'http:',
-	'xsessions:',
-]
-
-fn is_web(text string) bool {
-	return is_xxx(text, web_strings)
-}
-
-const vfmt_strings = [
-	'attribute call syntax in vfmt',
-	'vfmt:',
-	'fmt:',
-]
-
-fn is_vfmt(text string) bool {
-	return is_xxx(text, vfmt_strings)
-}
-
-const os_support_strings = [
-	'FreeBSD',
-	'freebsd',
-	'OpenBSD',
-	'openbsd',
-	'macOS',
-	'macos',
-	'Windows',
-	'windows',
-	'Linux',
-	'linux',
-	'ios module',
-	'ppc64',
-	'raspberry pi',
-	'regqueryinfokeyw',
-	'sparc64',
-	'tcc/bionic',
-	'this app cannot run on your pc',
-	'msvc:',
-]
-
-fn is_os_support(text string) bool {
-	return is_xxx(text, os_support_strings)
-}
-
-fn is_comptime(text string) bool {
-	lower_text := text.to_lower()
-	return lower_text.starts_with('comptime:') || lower_text.contains(': comptime ')
-		|| lower_text.starts_with('gen: fix comptime')
-}
-
-fn is_interpreter(text string) bool {
-	lower_text := text.to_lower()
-	return lower_text.starts_with('eval:') || lower_text.starts_with('v2.eval:')
-		|| lower_text.contains('eval backend')
-}
-
-fn is_checker(text string) bool {
-	lower_text := text.to_lower()
-	return lower_text.contains('checker:') || lower_text.contains('checker(')
-		|| lower_text.contains('#26848')
-}
-
-fn is_xxx(text string, words []string) bool {
-	lower_text := text.to_lower()
-	for s in words {
-		if lower_text.contains(s.to_lower()) {
+fn is_maintenance_path(path string) bool {
+	name := path.all_after_last('/').to_lower()
+	if path.starts_with('.github/') || path.starts_with('ci/') || path.starts_with('doc/')
+		|| name.ends_with('.md') || name.ends_with('.vv') || path in ['.gitignore', '.gitattributes',
+		'.editorconfig', '.vcheckignore', 'vlib/v/test_passes.txt', 'vlib/v/test_all.vsh'] {
+		return true
+	}
+	for part in path.split('/') {
+		if part in ['tests', 'testdata', 'test_data', 'fixtures', 'slow_tests', 'compiler_tests',
+			'bench', 'benchmarks'] {
 			return true
 		}
+	}
+	stem := name.all_before('.')
+	if name.ends_with('.v') && (stem.ends_with('_test') || stem.ends_with('_bench')) {
+		return true
+	}
+	if name.ends_with('.v') && stem.contains('_test_') {
+		return stem.all_after_last('_test_') in ['android', 'darwin', 'default', 'freebsd', 'ios',
+			'linux', 'macos', 'netbsd', 'nix', 'openbsd', 'solaris', 'windows']
 	}
 	return false
 }
 
-fn print_category_hint() {
-	$for val in Category.values {
-		println('${int(val.value) + 1} - ${val.name}; ')
+fn category_for_path(path string) Category {
+	return match true {
+		path.starts_with('vlib/v/checker/'), path.starts_with('vlib/v/types/') { .checker }
+		path.starts_with('vlib/v/parser/'), path.starts_with('vlib/v/ast/') { .parser }
+		path.starts_with('vlib/v/eval/') { .interpreter }
+		path.starts_with('vlib/v/gen/c/') { .cgen }
+		path.starts_with('vlib/v/gen/js/') { .js_backend }
+		path.starts_with('vlib/v/comptime/') { .comptime }
+		path.starts_with('vlib/v/fmt/'), path == 'cmd/tools/vfmt.v' { .vfmt }
+		path.starts_with('vlib/v/'), path.starts_with('cmd/v/') { .compiler_internals }
+		path.starts_with('vlib/orm/') { .orm }
+		path.starts_with('vlib/db/') { .db }
+		path.starts_with('vlib/net/'), path.starts_with('vlib/veb/'), path.starts_with('vlib/fasthttp/'),
+		path.starts_with('vlib/picoev/'), path.starts_with('vlib/x/sessions/') {
+			.web
+		}
+		path.starts_with('examples/') { .examples }
+		path.starts_with('vlib/') { .stdlib }
+		else { .tools }
 	}
 }
 
-// For 0.4.12 returns 0.4.11 etc
-fn get_prev_version(version string) string {
-	parts := version.split('.')
-	if parts.len != 3 {
-		return ''
+fn category_for_subject(subject string) ?Category {
+	lower := subject.to_lower()
+	if !lower.contains(': ') {
+		return none
 	}
-	major := parts[0]
-	minor := parts[1]
-	patch := parts[2].int()
-	return '${major}.${minor}.${patch - 1}'
+	scope := lower.all_before(': ')
+	if scope.ends_with('!') || scope in ['breaking', 'breaking change'] {
+		return .breaking
+	}
+	if lower.contains(': comptime ') {
+		return .comptime
+	}
+	return match scope.all_before(',') {
+		'v', 'language' { .improvements }
+		'eval', 'v2.eval' { .interpreter }
+		'checker', 'types' { .checker }
+		'parser', 'v.parser', 'ast' { .parser }
+		'cgen', 'v.gen.c', 'gen/c' { .cgen }
+		'js', 'jsgen', 'v.gen.js' { .js_backend }
+		'comptime' { .comptime }
+		'orm' { .orm }
+		'db', 'pg', 'mysql' { .db }
+		'veb', 'net', 'http', 'websocket', 'fasthttp', 'picoev', 'http/3 (quic) foundation' { .web }
+		'fmt', 'vfmt' { .vfmt }
+		'tools', 'release', 'vpm', 'vup', 'vdoc', 'vtest', 'testing' { .tools }
+		'android', 'freebsd', 'macos', 'msvc', 'openbsd', 'termux', 'windows' { .os_support }
+		'example', 'examples' { .examples }
+		else { none }
+	}
+}
+
+fn wrap_entry(subject string) string {
+	mut remaining := '- ' + subject
+	mut lines := []string{}
+	for remaining.len > 100 {
+		end := remaining[..101].last_index(' ') or { break }
+		if end < 3 {
+			break
+		}
+		lines << remaining[..end].trim_right(' ')
+		remaining = '  ' + remaining[end + 1..].trim_left(' ')
+	}
+	lines << remaining
+	return lines.join('\n')
 }

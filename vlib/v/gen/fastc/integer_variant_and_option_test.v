@@ -1,20 +1,8 @@
-module fastc
-
 import os
+import time
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
-fn test_reflected_integer_variants_reparse_canonical_source_types() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_integer_variant_source_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
+const integer_variant_source = r'module main
 
 type Number = uint | string
 type Containers = []uint | map[string]uint | string
@@ -47,7 +35,7 @@ fn check_container(value Containers) {
  assert matches == 1
 }
 
-fn main() {
+fn check_variants() {
  check_number(Number(uint(7)))
  check_number(Number("value"))
  check_container(Containers([uint(1)]))
@@ -60,19 +48,6 @@ fn main() {
   }
  }
 }
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o', program, root])
-	assert built.exit_code == 0, built.output
-	ran := cmdexec.run(program, [])
-	assert ran.exit_code == 0, ran.output
-}
-
-fn test_integer_option_names_narrow_in_if_expressions() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_integer_option_expression_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
 
 fn signed(value ?int) int {
  isize := value
@@ -88,16 +63,57 @@ fn unsigned(value ?uint) uint {
  return result
 }
 
-fn main() {
+fn check_options() {
  assert signed(?int(3)) == 3
  assert signed(?int(none)) == -1
  assert unsigned(?uint(uint(5))) == uint(5)
  assert unsigned(?uint(none)) == uint(9)
 }
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache', '-o', program, root])
-	assert built.exit_code == 0, built.output
-	ran := cmdexec.run(program, [])
-	assert ran.exit_code == 0, ran.output
+
+fn C.getenv(&char) &char
+
+fn main() {
+	selected := unsafe { C.getenv(c"FASTC_INTEGER_VARIANT_CASE") }
+	if selected == unsafe { nil } { panic("missing test case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"variants" { check_variants() }
+		"options" { check_options() }
+		else { panic("unknown test case") }
+	}
+}
+'
+
+const integer_variant_batch_root = os.join_path(os.vtmp_dir(),
+	'integer_variant_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(integer_variant_batch_root) or {}
+}
+
+fn run_integer_variant_case(name string) {
+	root := integer_variant_batch_root
+	suffix := $if windows { '.exe' } $else { '' }
+	program := os.join_path(root, 'program${suffix}')
+	if !os.is_executable(program) {
+		os.mkdir_all(root) or { panic(err) }
+		os.write_file(os.join_path(root, 'main.v'), integer_variant_source) or { panic(err) }
+		built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
+			'-o', program, root], '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
+		assert built.exit_code == 0, built.output
+	}
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_INTEGER_VARIANT_CASE': name
+	})
+	assert run.exit_code == 0, run.output
+}
+
+fn test_reflected_integer_variants_reparse_canonical_source_types() {
+	run_integer_variant_case('variants')
+}
+
+fn test_integer_option_names_narrow_in_if_expressions() {
+	run_integer_variant_case('options')
 }

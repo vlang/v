@@ -11,7 +11,7 @@ fn test_optional_field_payload_can_be_borrowed() {
 	value ?string
 }
 
-fn (holder &^a Holder) value_ref[^a]() ?&^a string {
+fn (holder &'a Holder) value_ref['a]() ?&'a string {
 	if holder.value != none {
 		return unsafe { &holder.value? }
 	}

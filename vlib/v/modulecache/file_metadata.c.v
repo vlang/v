@@ -12,6 +12,27 @@ fn C.v3_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64
 // times in 2 second steps and HFS+ in 1 second steps.
 const coarse_mtime_recent_seconds = 3
 
+// settled_seconds is how long a file must have been stable for a later change
+// to fall outside the original timestamp's resolution.
+const settled_seconds = 3
+
+// settled_file_metadata returns a file identity after its timestamps have settled.
+pub fn settled_file_metadata(path string) string {
+	metadata := file_metadata_of(path) or { return '' }
+	latest := time.utc().unix() - settled_seconds
+	if i64(metadata.mtime_seconds) > latest || i64(metadata.ctime_seconds) > latest {
+		return ''
+	}
+	return metadata.signature()
+}
+
+// file_unchanged_since reports if metadata establishes that the file predates unix_seconds.
+pub fn file_unchanged_since(path string, unix_seconds i64) bool {
+	metadata := file_metadata_of(path) or { return false }
+	latest := unix_seconds - settled_seconds
+	return i64(metadata.mtime_seconds) <= latest && i64(metadata.ctime_seconds) <= latest
+}
+
 // file_metadata_signature returns a precise identity for an unchanged cache input.
 // Include the running compiler build so a memoized source signature cannot survive
 // a compiler update and make a new checker replay stale cached diagnostics.

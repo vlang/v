@@ -27,14 +27,7 @@ runs:
     # and saved an entry with no packages, which every later job restored as a hit.
     - name: Refresh apt package lists
       shell: bash
-      run: |
-        set -euo pipefail
-        for attempt in 1 2 3; do
-          sudo apt-get update -q && exit 0
-          echo "apt-get update failed (attempt $attempt)" >&2
-          sleep $((attempt * 10))
-        done
-        exit 1
+      run: bash .github/workflows/refresh_apt_package_lists.sh
     - name: Select apt package profile
       id: package-profile
       shell: bash

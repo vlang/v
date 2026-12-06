@@ -18,6 +18,7 @@ const macos_v3_private_environment_names = [
 	'V3_INTERNAL_RESTART',
 	'V3_INTERNAL_CACHE_RECOVERY',
 	'V3_INTERNAL_CACHE_FORCE_SOURCE',
+	'V3_INTERNAL_CACHE_EARLY_PROGRAM',
 	macos_v3_caller_vexe_env,
 	macos_v3_caller_vexe_present_env,
 	macos_v3_caller_vchild_env,
@@ -694,6 +695,20 @@ pub fn vmod_root_for_dir(start string) ?string {
 		dir = os.parent_dir(dir)
 	}
 	return none
+}
+
+// check_vprod_requirement rejects a project that requires a production build of V
+// when this compiler was built without -prod.
+pub fn check_vprod_requirement(input string) ! {
+	$if !prod {
+		dir := if os.is_dir(input) { input } else { os.dir(input) }
+		root := vmod_root_for_dir(dir) or { return }
+		path := os.join_path_single(root, 'v.mod')
+		manifest := vmod.from_file(path) or { return }
+		if manifest.require_vprod {
+			return error('${path}: require_vprod requires a V compiler built with -prod. Rebuild V with `v -prod self`.')
+		}
+	}
 }
 
 // workspace_sibling_module_path resolves `mod` against the members of the
@@ -1418,7 +1433,17 @@ pub fn ccompiler_is_tinycc(ccompiler string) bool {
 	return ccompiler_is_tinycc_in(ccompiler, os.getwd())
 }
 
+// ccompiler_is_tinycc_knowing is ccompiler_is_tinycc, for callers that asked compilers for their
+// version already: `versions` has what `--version` answered, by the resolved path of the compiler.
+pub fn ccompiler_is_tinycc_knowing(ccompiler string, versions map[string]os.Result) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, os.getwd(), versions)
+}
+
 fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, cwd, map[string]os.Result{})
+}
+
+fn ccompiler_is_tinycc_in_knowing(ccompiler string, cwd string, versions map[string]os.Result) bool {
 	work_folder := if cwd == '' { os.getwd() } else { cwd }
 	path := ccompiler_path_in(ccompiler, work_folder)
 	if path == '' {
@@ -1439,8 +1464,29 @@ fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
 		if !os.is_executable(resolved) { return false }
 	}
 	for flag in ['--version', '-v'] {
-		version := cmdexec.run_in(resolved, [flag], work_folder).output
+		version := if flag == '--version' && resolved in versions {
+			versions[resolved].output
+		} else {
+			cmdexec.run_in(resolved, [flag], work_folder).output
+		}
 		if ccompiler_version_is_tinycc(version) {
+			return true
+		}
+		if ccompiler_version_is_gcc_or_clang(version) {
+			return false
+		}
+	}
+	return false
+}
+
+// ccompiler_version_is_gcc_or_clang reports whether `output` has the version line of Clang, or
+// the copyright line of GCC. A TinyCC has neither of them.
+fn ccompiler_version_is_gcc_or_clang(output string) bool {
+	for line in output.split_into_lines() {
+		banner := line.trim_space()
+		if banner.starts_with('clang version ') || banner.contains(' clang version ')
+			|| (banner.starts_with('Copyright (C) ')
+				&& banner.ends_with(' Free Software Foundation, Inc.')) {
 			return true
 		}
 	}
@@ -1840,6 +1886,11 @@ pub fn comptime_pkgconfig_value(name string) bool {
 	packages := cmdexec.split_args(name) or { return false }
 	if packages.len == 0 {
 		return false
+	}
+	// The module cache keys a source only by the answers its conditions asked for.
+	note_pkgconfig_condition(name)
+	for package in packages {
+		note_pkgconfig_condition(package)
 	}
 	mut args := ['--exists']
 	args << packages
