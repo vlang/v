@@ -71,7 +71,10 @@ fn test_v3_gc_is_disabled_for_cross_compilation() {
 	for mode in ['', 'boehm', 'boehm_incr'] {
 		assert !v3_gc_is_disabled(false, false, host.os, host.arch, 'c', mode)
 		assert v3_gc_is_disabled(true, false, host.os, host.arch, 'c', mode)
-		assert v3_gc_is_disabled(false, true, host.os, host.arch, 'c', mode)
+		// Cross C output keeps the collector (issue #31421): a concrete foreign
+		// target links its own libgc with its own toolchain. Portable `-os cross`
+		// output stays collector-free: it must not resolve host libgc paths.
+		assert !v3_gc_is_disabled(false, true, host.os, host.arch, 'c', mode)
 		assert v3_gc_is_disabled(false, false, cross_os, host.arch, 'c', mode)
 		assert v3_gc_is_disabled(false, false, host.os, cross_arch, 'c', mode)
 		assert v3_gc_is_disabled(false, false, 'cross', host.arch, 'c', mode)
@@ -94,8 +97,19 @@ fn test_v3_gc_keeps_bundled_boehm_for_macos_linux_amd64_cross_builds() {
 		assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'fastc', mode)
 		assert !v3_gc_cross_builds_bundled_boehm('linux', 'arm64', 'c', mode)
 		assert !v3_gc_cross_builds_bundled_boehm('windows', 'amd64', 'c', mode)
-		// An explicit -cross C output build still leaves the collector out.
-		assert v3_gc_is_disabled(false, true, 'linux', 'amd64', 'c', mode)
+		// An explicit -cross C output build keeps the collector for a
+		// host-identical target and for the bundled-collector exception
+		// above; other foreign targets stay collector-free.
+		host_identical := pref.normalized_os('linux') == host.os
+			&& pref.normalized_arch('amd64') == host.arch
+		bundled := v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', mode)
+		assert v3_gc_is_disabled(false, true, 'linux', 'amd64', 'c', mode) == !(host_identical
+			|| bundled)
+		// A concrete foreign target stays collector-free under -cross
+		// output, unless it is the bundled-collector exception.
+		foreign_os := if host.os == 'linux' { 'macos' } else { 'linux' }
+		assert v3_gc_is_disabled(false, true, foreign_os, host.arch, 'c', mode) == !v3_gc_cross_builds_bundled_boehm(foreign_os,
+			host.arch, 'c', mode)
 	}
 	assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', 'none')
 	assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', 'vgc')
@@ -124,9 +138,10 @@ fn test_vgc_is_kept_for_cross_compilation() {
 	assert !v3_gc_is_disabled(false, false, host.os, host.arch, 'c', 'vgc')
 	assert !v3_gc_is_disabled(false, false, cross_os, host.arch, 'c', 'vgc')
 	assert !v3_gc_is_disabled(false, false, host.os, cross_arch, 'c', 'vgc')
-	// The compiler itself, portable C output and the native backend have no collector.
+	// The compiler itself and the native backend have no collector. Cross C
+	// output keeps it (issue #31421).
 	assert v3_gc_is_disabled(true, false, host.os, host.arch, 'c', 'vgc')
-	assert v3_gc_is_disabled(false, true, host.os, host.arch, 'c', 'vgc')
+	assert !v3_gc_is_disabled(false, true, host.os, host.arch, 'c', 'vgc')
 	assert v3_gc_is_disabled(false, false, host.os, host.arch, 'arm64', 'vgc')
 	assert v3_gc_is_disabled(false, false, host.os, host.arch, 'amd64', 'vgc')
 }
