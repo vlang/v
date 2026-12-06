@@ -1,0 +1,60 @@
+name: Native closure strict replay
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/v/gen/amd64/native_closure_test.v'
+      - '.github/workflows/native_closure_strict_replay.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-closure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Rebuild compiler and pin fixture
+        run: |
+          set -euo pipefail
+          ./v -cc tcc self
+          ./v version
+          echo "RUN_SHA=$(git rev-parse HEAD)"
+          test "$(git hash-object vlib/v/gen/amd64/native_closure_test.v)" = 9030ca079749d1c5e66dd3cca26159326502ae6f
+      - name: Reproduce old unused imports with strict compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/v/gen/amd64/native_closure_test.v
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin b0652fa98ebe0256007dbe53d06b85832781a033
+          git show b0652fa98ebe0256007dbe53d06b85832781a033:"$source" > "$source"
+          test "$(git hash-object "$source")" = 577b7aacc9b64671c7def967088314f20e7d1fbd
+          for cc in gcc clang tcc; do
+            set +e
+            ./v -cc "$cc" -W -stats "$source" > "$RUNNER_TEMP/native-closure-$cc.log" 2>&1
+            rc=$?
+            set -e
+            cat "$RUNNER_TEMP/native-closure-$cc.log"
+            test "$rc" -ne 0
+            for name in parser pref ssa transform types; do
+              grep -F "module '$name (v.$name)' is imported but never used" "$RUNNER_TEMP/native-closure-$cc.log"
+            done
+          done
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+      - name: Strict corrected native probe on GCC Clang TCC
+        run: |
+          set -euo pipefail
+          source=vlib/v/gen/amd64/native_closure_test.v
+          test "$(git hash-object "$source")" = 9030ca079749d1c5e66dd3cca26159326502ae6f
+          ./v fmt -verify "$source"
+          for cc in gcc clang tcc; do
+            ./v -cc "$cc" -W -stats "$source"
+          done
