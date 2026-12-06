@@ -712,8 +712,14 @@ fn test_parenthesized_iife_checks_field_values_in_its_body() ! {
 	add_iife_rejections(mut batch)!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { check_iife_fields() }\n')!
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
-	result := run_checker_fixture(['-b', 'c', '-path', module_path, '-o',
-		os.join_path(root, 'invalid'), root])
+	mut args := ['-b', 'c', '-path', module_path]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// This diagnostic does not depend on the GC runtime.
+			args << ['-gc', 'none']
+		}
+	}
+	result := run_checker_fixture([...args, '-o', os.join_path(root, 'invalid'), root])
 	assert result.exit_code != 0, result.output
 	batch.check_output(result.output)
 }
