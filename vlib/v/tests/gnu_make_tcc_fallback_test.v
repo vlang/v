@@ -688,12 +688,14 @@ fn assert_clean_checkout(tcc_dir string) {
 	assert status.trim_space() == '', status
 }
 
-fn assert_clean_tcc_checkout_at(tcc_dir string, branch string, sha string) {
+fn assert_clean_tcc_checkout_at(tcc_dir string, branch string, revision ?string) {
 	status := os.exec(['git', '-C', tcc_dir, 'status', '--porcelain=v2', '--branch'])
 	assert status.exit_code == 0, status.output
 	lines := status.output.split_into_lines()
 	assert '# branch.head ${branch}' in lines, status.output
-	assert '# branch.oid ${sha}' in lines, status.output
+	if sha := revision {
+		assert '# branch.oid ${sha}' in lines, status.output
+	}
 	assert lines.all(it.starts_with('# ')), status.output
 }
 
@@ -710,6 +712,24 @@ fn assert_historical_fallback(fixture TccHistoryFixture) {
 		'compatible_sha=${fixture.compatible_sha}\n'
 	assert metadata == expected_metadata, metadata
 	assert tmp_entries == []
+}
+
+fn new_pinned_tcc_history_fixture(options TccHistoryFixtureOptions) TccHistoryFixture {
+	checkout := os.join_path(tcc_history_templates, 'pinned-linux-amd64')
+	if !os.is_dir(checkout) {
+		seed := new_tcc_history_fixture(true)
+		defer { os.rmdir_all(seed.root) or {} }
+		run_checked(os.split_args(seed.fresh_cmd) or { panic(err) })
+		assert_historical_fallback(seed)
+		os.rename_dir(seed.tcc_dir, checkout) or { panic(err) }
+	}
+
+	// The refresh cases start from the same validated fallback. Give each
+	// test independent working trees and point its checkout at its own origin.
+	fixture := new_tcc_history_fixture(true, options)
+	run_checked(['cp', '-a', '--', checkout, fixture.tcc_dir])
+	git_checked(fixture.tcc_dir, 'remote', 'set-url', 'origin', 'file://${fixture.remote}')
+	return fixture
 }
 
 fn assert_fixture_bundle_is_vroot_cwd_sensitive(fixture TccHistoryFixture) {
@@ -951,8 +971,7 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	assert moved_result.exit_code == 0, moved_result.output
 	assert !moved_result.output.contains('already up to date'), moved_result.output
 	assert git_trace_contains(os.read_file(git_trace)!, 'pull --rebase --quiet')
-	assert git_current_branch(tcc_dir) == 'thirdparty-macos-arm64'
-	assert git_head(tcc_dir) == next_head_sha
+	assert_clean_tcc_checkout_at(tcc_dir, 'thirdparty-macos-arm64', next_head_sha)
 	assert os.read_file(os.join_path(tcc_dir, 'lib', 'libgc.a'))! == 'macos-libgc-v2\n'
 
 	// The pull follows the branch's configured upstream, so the shortcut has to ask
@@ -980,11 +999,10 @@ fn test_linux_tcc_rechecks_pinned_bundle_before_reusing_unchanged_history() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture(true)
+	fixture := new_pinned_tcc_history_fixture()
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert_historical_fallback(fixture)
 
 	// The host's inputs can change independently of the recorded TCC revision.
@@ -1098,12 +1116,11 @@ fn test_linux_tcc_latest_supports_legacy_git_branch_detection() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true, copy_source: true)
+	mut fixture := new_pinned_tcc_history_fixture(copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
 
-	run_checked(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert_historical_fallback(fixture)
 
 	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
@@ -1137,8 +1154,7 @@ exec ${os.quoted_path(real_git)} "\$@"
 		'GIT=' + '${legacy_git}',
 	])
 	assert repair_result.exit_code == 0, repair_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert git_head(fixture.tcc_dir) == compatible_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 
 	branch_result := os.exec([
 		...(os.split_args(fixture.latest_cmd) or { panic(err) }),
@@ -1335,13 +1351,11 @@ fn test_linux_tcc_missing_git_preserves_latest_and_fails_fresh() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture(true)
+	fixture := new_pinned_tcc_history_fixture()
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert_historical_fallback(fixture)
-	head_before := git_head(fixture.tcc_dir)
 	metadata_path := os.join_path(compatible_marker_dir(fixture), 'metadata')
 	metadata_before := os.read_file(metadata_path)!
 	missing_git := 'v-missing-git-${rand.ulid()}'
@@ -1352,7 +1366,6 @@ fn test_linux_tcc_missing_git_preserves_latest_and_fails_fresh() {
 	])
 	assert latest_result.exit_code == 0, latest_result.output
 	assert latest_result.output.contains('the Git executable was not found: ${missing_git}; skipping the Linux TCC refresh.'), latest_result.output
-	assert git_head(fixture.tcc_dir) == head_before
 	assert os.read_file(metadata_path)! == metadata_before
 	assert_historical_fallback(fixture)
 
@@ -1451,11 +1464,10 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('using the system compiler'), result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-unknown-unknown'
 	metadata := os.read_file(os.join_path(compatible_marker_dir(fixture), 'metadata'))!
 	assert metadata == 'tccos=linux\ntccarch=amd64\nabi=glibc\nbranch=thirdparty-linux-amd64\nremote_head_sha=${fixture.incompatible_sha}\nmode=system\n', metadata
 
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-unknown-unknown', none)
 	assert os.ls(fixture.tmp_dir)! == []
 
 	// Every commit of the unchanged branch already failed the host check. Checking
@@ -1473,9 +1485,8 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	for operation in ['fetch', 'clone', 'checkout', 'rev-list'] {
 		assert !git_trace_contains(trace, operation), trace
 	}
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-unknown-unknown'
 	assert os.read_file(os.join_path(compatible_marker_dir(fixture), 'metadata'))! == metadata
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-unknown-unknown', none)
 	assert os.ls(fixture.tmp_dir)! == []
 
 	// An explicit TCC request still checks the branch again rather than settling.
@@ -1550,11 +1561,10 @@ fn test_latest_tcc_refuses_dirty_or_mismatched_detached_checkout() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture(true)
+	fixture := new_pinned_tcc_history_fixture()
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert_historical_fallback(fixture)
 
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
