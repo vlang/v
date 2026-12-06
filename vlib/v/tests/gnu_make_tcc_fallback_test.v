@@ -592,23 +592,14 @@ fn new_tcc_history_fixture(with_compatible_ancestor bool, options TccHistoryFixt
 	return new_tcc_history_fixture_for_arch(with_compatible_ancestor, 'amd64', options)
 }
 
-fn write_tcc_history_template(root string, branch string, with_compatible_ancestor bool) {
-	remote := os.join_path(root, 'tccbin.git')
-	source := os.join_path(root, 'linux-source')
-	vroot := os.join_path(root, 'vroot')
-	tmp_dir := os.join_path(root, 'tmp')
-	os.mkdir_all(os.join_path(vroot, 'thirdparty')) or { panic(err) }
-	os.mkdir_all(os.join_path(vroot, 'thirdparty', 'libgc', 'include')) or { panic(err) }
-	os.mkdir_all(os.join_path(vroot, 'cmd', 'tools')) or { panic(err) }
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	os.write_file(os.join_path(vroot, 'thirdparty', 'libgc', 'include', 'gc.h'),
-		'void GC_INIT(void);\nvoid *GC_MALLOC(unsigned long);\n') or { panic(err) }
-	os.symlink(makefile_path, os.join_path(vroot, 'GNUmakefile')) or { panic(err) }
-	os.symlink(selector_path, os.join_path(vroot, 'cmd', 'tools', 'select_linux_tcc.sh')) or {
-		panic(err)
+fn prepare_tcc_source_history(with_compatible_ancestor bool) string {
+	root := os.join_path(tcc_history_templates, 'source_${with_compatible_ancestor}')
+	revisions := os.join_path(root, 'revisions')
+	if os.is_file(revisions) {
+		return root
 	}
-	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
-	copy_tcc_remote_with_unknown_branch(remote)
+	os.rmdir_all(root) or {}
+	source := os.join_path(root, 'linux-source')
 	init_source_repo(source)
 	mut compatible_sha := ''
 	if with_compatible_ancestor {
@@ -629,28 +620,49 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 		initial: !with_compatible_ancestor
 	)
 	incompatible_sha := git_head(source)
-	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
-	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
+	os.write_file(revisions, '${incompatible_sha}\n${compatible_sha}') or { panic(err) }
+	return root
+}
+
+fn write_tcc_history_template(root string, branch string, history string) {
+	remote := os.join_path(root, 'tccbin.git')
+	source := os.join_path(history, 'linux-source')
+	vroot := os.join_path(root, 'vroot')
+	tmp_dir := os.join_path(root, 'tmp')
+	os.mkdir_all(os.join_path(vroot, 'thirdparty')) or { panic(err) }
+	os.mkdir_all(os.join_path(vroot, 'thirdparty', 'libgc', 'include')) or { panic(err) }
+	os.mkdir_all(os.join_path(vroot, 'cmd', 'tools')) or { panic(err) }
+	os.mkdir_all(tmp_dir) or { panic(err) }
+	os.write_file(os.join_path(vroot, 'thirdparty', 'libgc', 'include', 'gc.h'),
+		'void GC_INIT(void);\nvoid *GC_MALLOC(unsigned long);\n') or { panic(err) }
+	os.symlink(makefile_path, os.join_path(vroot, 'GNUmakefile')) or { panic(err) }
+	os.symlink(selector_path, os.join_path(vroot, 'cmd', 'tools', 'select_linux_tcc.sh')) or {
 		panic(err)
 	}
+	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
+	copy_tcc_remote_with_unknown_branch(remote)
+	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
+	os.cp(os.join_path(history, 'revisions'), os.join_path(root, 'revisions')) or { panic(err) }
 }
 
 fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, options TccHistoryFixtureOptions) TccHistoryFixture {
+	// The source commits are the same for every architecture with this history.
+	history := prepare_tcc_source_history(with_compatible_ancestor)
 	branch := 'thirdparty-linux-${arch}'
 	template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
 	if !os.is_file(os.join_path(template, 'revisions')) {
 		os.rmdir_all(template) or {}
-		write_tcc_history_template(template, branch, with_compatible_ancestor)
+		write_tcc_history_template(template, branch, history)
 	}
 	// Exercise Git traces with a subcommand name in the fixture path.
 	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${rand.ulid()}')
 	os.mkdir(root) or { panic(err) }
 	// Each fixture gets its own remote. Only tests that push changes need the source checkout.
-	mut entries := ['tccbin.git', 'vroot', 'tmp', 'revisions']
+	mut entries := ['tccbin.git', 'vroot', 'tmp', 'revisions'].map(os.join_path(template, it))
 	if options.copy_source {
-		entries << 'linux-source'
+		entries << os.join_path(history, 'linux-source')
 	}
-	run_checked(['cp', '-a', '--', ...entries.map(os.join_path(template, it)), root])
+	run_checked(['cp', '-a', '--', ...entries, root])
 	revisions := os.read_file(os.join_path(root, 'revisions')) or { panic(err) }
 	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
 		panic('missing TCC fixture revisions in ${root}')
