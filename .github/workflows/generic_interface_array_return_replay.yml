@@ -27,7 +27,8 @@ jobs:
           test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
           ./v -cc tcc self
           ./v fmt -verify vlib/v/transform/transform.v vlib/v/tests/generic_array_alias_main_type/project/getter_checks.v
-      - name: Reproduce historical overflow and verify corrected reduced case
+      - name: Reproduce historical overflow and verify explicitly owned reduced case
+        id: owned_replay
         shell: bash
         run: |
           set -euo pipefail
@@ -57,6 +58,36 @@ jobs:
               assert values[0].id == 7 && values[1].id == 9
           }
           V
+          owned=$(mktemp -d "$RUNNER_TEMP/interface-array-owned.XXXXXX")
+          cp -R "$fixture/." "$owned/"
+          cat > "$owned/main.v" <<'V'
+          module main
+
+          import getters
+
+          struct DispatchItem {
+            id int
+          }
+
+          struct ArrayGetter {
+            value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem { return getter.value }
+
+          fn main() {
+            owner := &ArrayGetter{ value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }] }
+            defer {
+              unsafe {
+                owner.value.free()
+                free(owner)
+              }
+            }
+            values := getters.read_array[DispatchItem](owner)
+            assert values[0].id == 7 && values[1].id == 9
+          }
+          V
+          echo "INTERFACE_BY_VALUE_FIXTURE=$fixture" >> "$GITHUB_ENV"
           trap 'git show HEAD:"$source" > "$source"' EXIT
           git fetch --no-tags --depth=1 origin b0652fa98ebe0256007dbe53d06b85832781a033
           git show b0652fa98ebe0256007dbe53d06b85832781a033:"$source" > "$source"
@@ -73,12 +104,32 @@ jobs:
           test "$rc" -ne 0
           grep -q 'heap-buffer-overflow' "$RUNNER_TEMP/interface-baseline.log"
           grep -q 'getters__read_array_T_DispatchItem' "$RUNNER_TEMP/interface-baseline.log"
-          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-candidate" "$fixture"
-          "$RUNNER_TEMP/interface-candidate"
+          # An explicit owner separates the wrong-element conversion from
+          # allocation of an anonymous boxed interface receiver.
+          ./v_baseline -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-owned-baseline" "$owned"
+          set +e
+          "$RUNNER_TEMP/interface-owned-baseline" > "$RUNNER_TEMP/interface-owned-baseline.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/interface-owned-baseline.log"
+          test "$rc" -ne 0
+          grep -q 'heap-buffer-overflow' "$RUNNER_TEMP/interface-owned-baseline.log"
+          grep -q 'getters__read_array_T_DispatchItem' "$RUNNER_TEMP/interface-owned-baseline.log"
+          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-owned-candidate" "$owned"
+          "$RUNNER_TEMP/interface-owned-candidate"
       - name: Expanded original regression with GCC
         run: ./v -cc gcc -stats vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
       - name: Original integration with unsuppressed ASan and LSan
         run: ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent -b c vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
+      - name: Original by-value reduced candidate with unsuppressed sanitizers
+        if: ${{ !cancelled() && steps.owned_replay.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v -nocache -gc none -o "$RUNNER_TEMP/interface-by-value.c" "$INTERFACE_BY_VALUE_FIXTURE"
+          grep -n -E 'getters__read_array_T_DispatchItem\(|_object_is_boxed = true|memdup\(&__iface_src' "$RUNNER_TEMP/interface-by-value.c" | tail -40
+          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-candidate" "$INTERFACE_BY_VALUE_FIXTURE"
+          "$RUNNER_TEMP/interface-candidate"
   compiler:
     runs-on: ubuntu-22.04
     steps:
