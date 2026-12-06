@@ -38,10 +38,9 @@ fn main() {
 // through the Boehm GC's redirected `pthread_join`. The GC redirects must come before
 // that header's include, or the header starts threads the collector never registered,
 // and joining them through `GC_pthread_join` fails (signal 11 on macOS, exit 255 on
-// Linux arm64). The test checks the order of every redirect in the generated C; it
-// does not build the program, which also needs `C.pthread_t` declared as a typedef in
-// the GC bindings. The outer VFLAGS are cleared and the Boehm GC is named: `-gc none`
-// has no redirects at all.
+// Linux arm64). The test checks the order of every redirect in the generated C; the
+// next test builds and runs the program. The outer VFLAGS are cleared and the Boehm GC
+// is named: `-gc none` has no redirects at all.
 fn test_fastc_gc_thread_redirects_precede_the_pthread_helper_header() {
 	$if !macos && !linux {
 		return
@@ -58,6 +57,25 @@ fn test_fastc_gc_thread_redirects_precede_the_pthread_helper_header() {
 		assert redirect >= 0, 'no ${name} redirect in the FastC output'
 		assert redirect < helper, 'the ${name} redirect follows vlib/v/pthread_helper.h'
 	}
+}
+
+// The pool program builds only when every `C.pthread_t` declaration says `@[typedef]`
+// (`field 'id' has incomplete type` otherwise). With the GC redirects after
+// vlib/v/pthread_helper.h it crashes, as the test above describes;
+// that test, not this one, fails when the redirects are missing.
+// Each task has its own counter, so the output does not depend on how the two run.
+fn test_fastc_runs_a_workers_pool_with_the_boehm_gc() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_workers_pool_run_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, workers_pool_gc_source) or { panic(err) }
+	assert fastc_preinclude_build(root, source, 'boehm', true) == 'pool ran ok=true first=1 second=1'
 }
 
 // The C backend writes `#preinclude` headers at the top of its output, before its GC
