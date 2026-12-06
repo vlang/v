@@ -57,8 +57,15 @@ pub fn unused() string {
 		runtime_dependency_functions() + '\n' + generic_dependency_functions()
 	os.write_file(source, program)!
 	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
-	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-d', 'no_backtrace', '-keepc', '-o',
-		binary, source],
+	mut build_args := ['-w', '-d', 'no_backtrace', '-keepc']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the linked executable.
+			build_args << ['-d', 'glibc']
+		}
+	}
+	build_args << ['-o', binary, source]
+	build := cmdexec.run_in_merged_with_env(vexe, build_args,
 		os.getwd(), {
 			'VTMP': root
 		})
