@@ -8,10 +8,24 @@ struct MissingTestFunctionInput {
 	line   int = 1
 }
 
+fn signature_fixture_build_flags() []string {
+	mut flags := ['-nocache', '-no-retry-compilation', '-nocolor']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-gc', 'none']
+			$if glibc ? {
+				flags << ['-d', 'glibc']
+			}
+		}
+	}
+	return flags
+}
+
 fn test_test_files_without_active_functions_report_located_errors() {
 	root := os.join_path(os.vtmp_dir(), 'v3_missing_test_function_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	build_flags := signature_fixture_build_flags()
 	inputs := [
 		MissingTestFunctionInput{ name: 'empty', source: '' },
 		MissingTestFunctionInput{ name: 'module_only', source: 'module main\n' },
@@ -35,8 +49,7 @@ fn test_test_files_without_active_functions_report_located_errors() {
 				flags << '-no-parallel'
 			}
 			output := os.join_path(root, '${input.name}_${serial}')
-			result := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', ...flags,
-				'-o', output, path])
+			result := os.exec([@VEXE, ...build_flags, ...flags, '-o', output, path])
 			assert result.exit_code == 1, result.output
 			// Diagnostics show the real path with the host's path separator.
 			location := '${os.real_path(path)}:${input.line}:1: error: '
@@ -51,6 +64,7 @@ fn test_active_test_functions_execute_and_keep_signature_validation() {
 	root := os.join_path(os.vtmp_dir(), 'v3_active_test_function_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	build_flags := signature_fixture_build_flags()
 	active := os.join_path(root, 'active_test.v')
 	os.write_file(active, 'module main
 
@@ -85,8 +99,8 @@ fn test_result() ! {
 			flags << '-no-parallel'
 		}
 		output := os.join_path(root, 'active_${serial}')
-		build := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', ...flags, '-d',
-			'missing_test_function_enabled', '-o', output, active, filtered])
+		build := os.exec([@VEXE, ...build_flags, ...flags, '-d', 'missing_test_function_enabled',
+			'-o', output, active, filtered])
 		assert build.exit_code == 0, build.output
 		run := os.exec([output])
 		assert run.exit_code == 0, run.output
@@ -98,8 +112,7 @@ fn test_result() ! {
 	invalid_return := os.join_path(root, 'invalid_return_test.v')
 	os.write_file(invalid_parameters, 'module main\n\nfn test_bad_parameters(value int) {}\n')!
 	os.write_file(invalid_return, 'module main\n\nfn test_bad_return() int { return 1 }\n')!
-	result := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', '-check',
-		invalid_parameters, invalid_return])
+	result := os.exec([@VEXE, ...build_flags, '-check', invalid_parameters, invalid_return])
 	assert result.exit_code == 1, result.output
 	for path, diagnostic in {
 		invalid_parameters: 'test functions should take 0 parameters'
