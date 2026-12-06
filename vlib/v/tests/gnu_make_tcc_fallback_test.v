@@ -927,7 +927,7 @@ fn test_linux_tcc_compares_against_the_origin_it_fetches() {
 	// The checkout is created from a mirror, which stays its origin, while later
 	// refreshes name the default repository, which does not move.
 	mirror := os.join_path(fixture.root, 'mirror.git')
-	run_checked(['git', 'clone', '--quiet', '--bare', fixture.remote, mirror])
+	os.cp_all(fixture.remote, mirror, false) or { panic(err) }
 	run_checked([
 		...(os.split_args(fixture.fresh_cmd) or { panic(err) }),
 		'TCCREPO=file://${mirror}',
@@ -1020,9 +1020,8 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	// The pull follows the branch's configured upstream, so the shortcut has to ask
 	// that repository too, and not `origin`, which does not move here.
 	mirror := os.join_path(root, 'mirror.git')
-	run_checked(['git', 'clone', '--quiet', '--bare', remote, mirror])
-	git_checked(tcc_dir, 'remote', 'add', 'mirror', 'file://${mirror}')
-	git_checked(tcc_dir, 'fetch', '--quiet', 'mirror')
+	os.cp_all(remote, mirror, false)!
+	git_checked(tcc_dir, 'remote', 'add', '--fetch', 'mirror', 'file://${mirror}')
 	git_checked(tcc_dir, 'branch', '--quiet', '--set-upstream-to=mirror/thirdparty-macos-arm64')
 	commit_bundle_state(source, 'macos-mirror',
 		compatible_tcc_script('macos-tcc-mirror'), 'macos-libgc-mirror\n')
