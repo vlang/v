@@ -1960,7 +1960,7 @@ pub fn (m &Manager) reusable_object(cache_name string, source_files []string, co
 fn (m &Manager) object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, trace bool, mut dependency_metadata map[string]string) ?Entry {
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
 	exact := m.object_variant_entry_for_key(cache_name, source_files, compile_signature,
-		object_variant_key(source_hash, dependency_inputs))
+		object_variant_key(m.dir, source_hash, dependency_inputs))
 	mut reason := m.object_variant_miss(exact, source_hash, compile_signature, dependency_inputs, mut
 		dependency_metadata)
 	if reason == '' {
@@ -2141,21 +2141,15 @@ fn (m &Manager) retire_shared_object_copy(object string) {
 	os.rm(base + '.c') or {}
 }
 
-fn object_variant_key(source_hash string, dependency_inputs map[string]string) string {
-	return hash_text(source_hash + '\n' + dependency_inputs_key(dependency_inputs))
-}
-
-fn dependency_inputs_key(dependency_inputs map[string]string) string {
-	mut paths := dependency_inputs.keys()
-	paths.sort()
-	mut text := strings.new_builder(paths.len * 96)
-	for path in paths {
-		text.write_string(path)
-		text.write_u8(0)
-		text.write_string(dependency_inputs[path])
-		text.write_u8(`\n`)
+fn object_variant_key(dir string, source_hash string, dependency_inputs map[string]string) string {
+	// Use the same cache-relative names as object stamps. Two cache roots can
+	// hold identical compiler-generated interfaces for the same sources.
+	mut inputs := []string{cap: dependency_inputs.len}
+	for path, signature in dependency_inputs {
+		inputs << '${stamp_dependency_name(dir, path)}\x00${signature}\n'
 	}
-	return hash_text(text.str())
+	inputs.sort()
+	return hash_text(source_hash + '\n' + hash_text(inputs.join('')))
 }
 
 // valid_cgen reports whether a whole-program C plan matches its program sources,
@@ -2716,7 +2710,7 @@ fn program_executable_of_stamp(stamp string, slot string) string {
 // that read different inputs cannot overwrite an object another build will link.
 pub fn (m &Manager) object_publish_entry(module_name string, source_files []string, compile_signature string, dependency_inputs map[string]string) Entry {
 	return m.object_variant_entry_for_key(module_name, source_files, compile_signature,
-		object_variant_key(m.source_signature(source_files), dependency_inputs))
+		object_variant_key(m.dir, m.source_signature(source_files), dependency_inputs))
 }
 
 // write_stamp refreshes a cache stamp after the object and header are durable.

@@ -289,7 +289,7 @@ mut:
 	early_program     string
 	early_scopes      V3InterfaceScopes
 
-	source_selections         []V3SourceSelection
+	source_selections []V3SourceSelection
 }
 
 struct V3ParseTiming {
@@ -2135,7 +2135,7 @@ struct V3NativeObjectMode {
 // c_source_object_command returns the C compiler and its arguments, without the
 // output and the source, that compile `source_file` to an object of its own.
 // The receipt of an unchanged build scans the source with the same arguments.
-fn c_source_object_command(source_file string, source_language string, mode &V3NativeObjectMode) (string, []string) {
+fn c_source_object_command(source_file string, source_language string, mode &V3NativeObjectMode, mut stats CObjectCacheStats) (string, []string) {
 	target := mode.target
 
 	language := c_source_language(source_file, source_language)
@@ -2199,7 +2199,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		target:                      target
 		c_compiler:                  c_compiler
 		use_platform_non_c_compiler: use_platform_non_c_compiler
-	})
+	}, mut stats)
 	if c_compiler_is_msvc(compiler) {
 		// `cl` cannot list a source's dependencies like `-M` does, so the object cannot
 		// be validated against its headers later. Build it for this compilation only.
@@ -2225,10 +2225,10 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		return compile_build_local_c_object(obj_path, source_file, compiler, args, uncached_dir, mut stats)
 	}
 	return compile_c_object_with_manifest(obj_path, source_file, compiler, args, target, uncached_dir,
-		object_flags.cache_dir, mut stats)
+		object_flags.cache_dir, object_flags.defer_locked, mut stats)
 }
 
-fn compile_c_object_with_manifest(obj_path string, source_file string, compiler string, compile_args []string, target pref.Target, uncached_dir string, resolved_cache_dir string, mut stats CObjectCacheStats) !string {
+fn compile_c_object_with_manifest(obj_path string, source_file string, compiler string, compile_args []string, target pref.Target, uncached_dir string, resolved_cache_dir string, defer_locked bool, mut stats CObjectCacheStats) !string {
 	cache_dir := if resolved_cache_dir != '' {
 		resolved_cache_dir
 	} else {
@@ -2246,7 +2246,7 @@ fn compile_c_object_with_manifest(obj_path string, source_file string, compiler 
 	}
 	// Other test workers can need the same cold native dependency. Let one build
 	// it, then validate its manifest again before scanning or compiling anything.
-	if object_flags.defer_locked && native_object_cache_lock_is_busy(manifest_path) {
+	if defer_locked && native_object_cache_lock_is_busy(manifest_path) {
 		return error(c_object_cache_busy)
 	}
 	mut build_lock, waited := acquire_native_object_cache_lock(manifest_path)
@@ -2295,7 +2295,7 @@ fn compile_c_object_with_manifest(obj_path string, source_file string, compiler 
 	// publishing it would certify content it was not built from. Use it as a
 	// build-local, uncached object instead.
 	post_key := c_object_cache_name(obj_path, compiler, key_args, dependencies.files, target, true, mut stats)
-	if post_key != cache_key {
+	if post_key != cache_key || dependencies.missing.any(os.exists(it)) {
 		stats.input_snapshot_races++
 		trace_c_object_cache('bypass', cache_key, 'inputs changed during compilation; using build-local object', dependencies.files.len)
 		uncached_obj := os.join_path(uncached_dir, 'input_snapshot_race_${tempname.unique_token()}.o')
@@ -2500,7 +2500,11 @@ fn c_object_file_signature(path string, refresh bool, mut stats CObjectCacheStat
 			}
 		}
 	}
-	canonical := if refresh { os.real_path(path) } else { stats.real_paths[path] or { os.real_path(path) } }
+	canonical := if refresh {
+		os.real_path(path)
+	} else {
+		stats.real_paths[path] or { os.real_path(path) }
+	}
 	settled := modulecache.settled_file_metadata(path)
 	signature := if refresh {
 		modulecache.file_signature_uncached(canonical)
@@ -2576,6 +2580,11 @@ fn c_object_tracked_dependencies(compiler string, compile_args []string, source_
 	// Whole seconds, and one to spare for a file system that rounds them.
 	before := time.utc().unix() - 1
 	dependencies := c_object_dependencies_in(compiler, compile_args, source_file, work_dir)
+	return c_object_dependencies_with_include_search(dependencies, compiler, compile_args,
+		source_file, work_dir, record_dir, before)
+}
+
+fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, compiler string, compile_args []string, source_file string, work_dir string, record_dir string, before i64) CObjectDependencies {
 	if dependencies.used_fallback {
 		return dependencies
 	}

@@ -1132,6 +1132,7 @@ fn check_generic_instantiation_rejections(cases []TypeCheckerRejection) {
 }
 
 fn test_generic_instantiation_rejections() {
+	// Call arity is checked before the remaining generic bodies are instantiated.
 	check_generic_instantiation_rejections([
 		TypeCheckerRejection{'bad_generic_receiver_method_argument_count', 'struct HasValue {}
 
@@ -1147,6 +1148,22 @@ fn main() {
 	_ := read(HasValue{})
 }
 ', 'expected 0 arguments, but got 1'},
+		TypeCheckerRejection{'bad_generic_function_field_argument_count', 'struct HasCallback {
+	cb fn (int)
+}
+
+fn invoke[T](value T) {
+	value.cb()
+}
+
+fn main() {
+	invoke(HasCallback{
+		cb: fn (n int) {}
+	})
+}
+', 'expected 1 argument, but got 0'},
+	])
+	check_generic_instantiation_rejections([
 		TypeCheckerRejection{'bad_generic_receiver_method_return_context', 'struct HasValue {}
 
 fn (v HasValue) value() int {
@@ -1232,20 +1249,6 @@ fn main() {
 	read(HasValue{})
 }
 ', 'cannot use `int` as `bool`'},
-		TypeCheckerRejection{'bad_generic_function_field_argument_count', 'struct HasCallback {
-	cb fn (int)
-}
-
-fn invoke[T](value T) {
-	value.cb()
-}
-
-fn main() {
-	invoke(HasCallback{
-		cb: fn (n int) {}
-	})
-}
-', 'expected 1 argument, but got 0'},
 		TypeCheckerRejection{'bad_generic_missing_explicit_call', 'fn invoke[T]() {
 	missing[T]()
 }
