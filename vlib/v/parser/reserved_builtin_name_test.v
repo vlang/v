@@ -17,12 +17,16 @@ fn reserved_builtin_name_diagnostics(source string, formatting bool) []Diagnosti
 }
 
 fn test_parser_builtin_names_are_rejected_at_main_function_declarations() {
-	for name in ['dump', 'sizeof', 'typeof', 'isreftype'] {
-		for prefix in ['', 'pub '] {
-			source := '${prefix}fn ${name}(a int, b int) int { return a + b }\nfn main() { ${name}(1, 2) }\n'
-			diagnostics := reserved_builtin_name_diagnostics(source, false)
-			matching := diagnostics.filter(it.message == 'cannot redefine builtin function `${name}`')
-			assert matching.len == 1, diagnostics.str()
+	names := ['dump', 'sizeof', 'typeof', 'isreftype']
+	calls := names.map('${it}(1, 2)').join('\n')
+	for prefix in ['', 'pub '] {
+		declarations := names.map('${prefix}fn ${it}(a int, b int) int { return a + b }')
+		source := declarations.join('\n') + '\nfn main() {\n' + calls + '\n}\n'
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('reserved_builtin_names.v', source)
+		for name in names {
+			matching := p.diagnostics.filter(it.message == 'cannot redefine builtin function `${name}`')
+			assert matching.len == 1, p.diagnostics.str()
 			assert source[matching[0].pos.offset..matching[0].pos.end] == name
 		}
 	}
