@@ -45,6 +45,12 @@ fn git_checked(repository string, args ...string) string {
 	return run_checked(['git', '-C', repository, ...args])
 }
 
+fn append_git_fixture_config(path string, section string) {
+	mut config := os.open_append(path) or { panic(err) }
+	config.write_string(section) or { panic(err) }
+	config.close()
+}
+
 fn git_head(repository string) string {
 	return git_checked(repository, 'rev-parse', 'HEAD').trim_space()
 }
@@ -115,8 +121,8 @@ fn prepare_tcc_source_fixture(root string) string {
 
 	init_source_repo(tcc_dir)
 	// The source fallback target creates its own commit in the bundle repository.
-	git_checked(tcc_dir, 'config', 'user.name', 'V Test')
-	git_checked(tcc_dir, 'config', 'user.email', 'v-test@example.invalid')
+	append_git_fixture_config(os.join_path(tcc_dir, '.git', 'config'),
+		'\n[user]\n\tname = V Test\n\temail = v-test@example.invalid\n')
 	write_executable(os.join_path(tcc_dir, 'tcc.exe'), '#!/bin/sh\necho old-tcc\n')
 	os.write_file(os.join_path(tcc_dir, 'lib', 'libgc.a'), 'preserved-libgc\n') or { panic(err) }
 	os.write_file(os.join_path(tcc_dir, 'lib', 'libgc_extra.a'), 'preserved-extra-libgc\n') or {
@@ -1705,11 +1711,8 @@ fn check_linux_tcc_shallow_history_legacy_git(cached bool, legacy_protocol bool)
 		os.rmdir_all(fixture.root) or {}
 	}
 	// Older Git transports require permission to lazily fetch reachable blobs.
-	mut remote_config := os.open_append(os.join_path(fixture.remote, 'config')) or { panic(err) }
-	remote_config.write_string('\n[uploadpack]\n\tallowFilter = true\n\tallowReachableSHA1InWant = true\n') or {
-		panic(err)
-	}
-	remote_config.close()
+	append_git_fixture_config(os.join_path(fixture.remote, 'config'),
+		'\n[uploadpack]\n\tallowFilter = true\n\tallowReachableSHA1InWant = true\n')
 	if cached {
 		run_checked(['git', 'clone', '--quiet', '--depth=1', '--single-branch', '--branch',
 			fixture.branch, 'file://${fixture.remote}', fixture.tcc_dir])
