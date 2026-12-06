@@ -45,15 +45,15 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 	src := os.join_path(dir, 'hook_test.v')
 	os.write_file(src, hook_test_source)!
 	exe := os.join_path(dir, 'hook_test')
-	mut build_flags := ['-b', 'c', '-skip-running']
+	job := os.getenv('GITHUB_JOB')
+	msan := $if linux { job == 'sanitize-memory-clang' } $else { false }
+	// The Linux MemorySanitizer shard can cache the fixture with the default C backend.
+	mut build_flags := if msan { ['-skip-running'] } else { ['-b', 'c', '-skip-running'] }
 	$if linux {
 		// This fixture checks the panic message and deferred cleanup.
 		build_flags << ['-d', 'no_backtrace']
-		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if job == 'sanitize-memory-clang' {
-			build_flags << ['-d', 'glibc']
-		} else if asan_glibc {
+		if msan || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			build_flags << '-glibc'
 		}
