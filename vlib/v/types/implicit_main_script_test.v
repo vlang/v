@@ -42,13 +42,19 @@ fn test_script_statements_after_import_semicolons_are_checked() {
 		'import values; marker := r"quoted ; import values"; assert marker.len > 0; println(values.answer())\n',
 	]
 	mut verified_c := map[string]bool{}
-	binary := os.join_path(root, 'serial_imports')
-	for source in sources {
+	binary := os.join_path(root, 'import_script')
+	for index, source in sources {
 		os.write_file(script, source)!
-		result := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', 'run', script])
-		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == '1.25', result.output
-		check_serial_import_script(script, binary, mut verified_c)!
+		if index == 0 {
+			// Keep the ordinary `v run` path, including normal cache selection.
+			result := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', 'run', script])
+			assert result.exit_code == 0, result.output
+			assert result.output.trim_space() == '1.25', result.output
+		}
+		check_import_script_output(script, binary, true, mut verified_c)!
+		if index > 0 {
+			check_import_script_output(script, binary, false, mut verified_c)!
+		}
 	}
 	os.write_file(script, 'import values; value := values.answer(); println(value.missing())\n')!
 	invalid := os.exec([@VEXE, '-no-retry-compilation', '-check', script])
@@ -61,9 +67,11 @@ fn test_script_statements_after_import_semicolons_are_checked() {
 	assert !malformed_import.output.contains('unknown ident'), malformed_import.output
 }
 
-fn check_serial_import_script(script string, binary string, mut verified_c map[string]bool) ! {
-	mut args := [@VEXE, '-no-retry-compilation', '-no-parallel', '-nocache', '-gc', 'none', '-b',
-		'c']
+fn check_import_script_output(script string, binary string, serial bool, mut verified_c map[string]bool) ! {
+	mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-b', 'c']
+	if serial {
+		args << '-no-parallel'
+	}
 	// Use the host libc in both native and C-only invocations.
 	$if linux && glibc ? {
 		args << '-glibc'
@@ -71,18 +79,17 @@ fn check_serial_import_script(script string, binary string, mut verified_c map[s
 		args << '-musl'
 	}
 	c_file := '${binary}.c'
-	if verified_c.len > 0 {
-		generated := os.exec([...args, '-o', c_file, script])
-		assert generated.exit_code == 0, generated.output
-		// Each spelling exercises parsing. Identical C shares a runtime check.
-		if os.read_file(c_file)! in verified_c {
-			return
-		}
+	generated := os.exec([...args, '-o', c_file, script])
+	assert generated.exit_code == 0, generated.output
+	// Compare C-only output with C-only output. Native builds can write different support code.
+	c_source := os.read_file(c_file)!
+	if c_source in verified_c {
+		return
 	}
 	result := os.exec([...args, '-o', binary, 'run', script])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == '1.25', result.output
-	verified_c[os.read_file(c_file)!] = true
+	verified_c[c_source] = true
 }
 
 fn test_main_module_requirement_counts_only_the_programs_own_exports() {
