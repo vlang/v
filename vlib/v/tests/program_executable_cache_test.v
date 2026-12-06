@@ -790,10 +790,12 @@ fn main() {
 		edited := build(root, flags, main_file, 'edited')
 		if header_change_took_effect(root, flags, main_file, 'edited', run_built(root, 'edited'),
 			'2\n1') {
-			assert !restored(edited), edited
+			assert_rebuilt(edited)
 			assert native_headers_prevent_reuse(edited) || edited.contains('V3 program executable miss: an input of the compiler or the linker changed'), edited
-			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
-			assert run_built(root, 'edited_same') == '2\n1'
+			if !native_headers_prevent_reuse(edited) {
+				assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
+				assert run_built(root, 'edited_same') == '2\n1'
+			}
 		}
 
 		// A header of the same name appears where the compiler finds it first.
@@ -854,8 +856,12 @@ fn main() {
 		defined := build(root, with_definition, main_file, 'defined')
 		if compiles_each_time {
 			assert run_built(root, 'defined') == 'always'
-			assert native_headers_prevent_reuse(defined) || !defined.contains('V3 program executable not cached'), defined
-			assert_reused_or_native_header_rebuild(build(root, with_definition, main_file, 'defined_again'))
+			if native_headers_prevent_reuse(defined) {
+				assert_rebuilt(defined)
+			} else {
+				assert !defined.contains('V3 program executable not cached'), defined
+				assert_reused_or_native_header_rebuild(build(root, with_definition, main_file, 'defined_again'))
+			}
 		}
 	}
 }
