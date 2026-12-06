@@ -5,8 +5,11 @@ import os
 fn translated_storage_compiler_args() []string {
 	mut compiler := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
 		}
 	}
 	return compiler
