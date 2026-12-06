@@ -1051,8 +1051,10 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	// that repository too, and not `origin`, which does not move here.
 	mirror := os.join_path(root, 'mirror.git')
 	os.cp_all(remote, mirror, false)!
-	git_checked(tcc_dir, 'remote', 'add', '--fetch', 'mirror', 'file://${mirror}')
-	git_checked(tcc_dir, 'branch', '--quiet', '--set-upstream-to=mirror/thirdparty-macos-arm64')
+	git_checked(tcc_dir, 'remote', 'add', 'mirror', 'file://${mirror}')
+	// The copy has the same head as origin, so its tracking ref can be set directly.
+	git_checked(tcc_dir, 'update-ref', 'refs/remotes/mirror/${branch}', next_head_sha)
+	git_checked(tcc_dir, 'branch', '--quiet', '--set-upstream-to=mirror/${branch}')
 	commit_bundle_state(source, 'macos-mirror',
 		compatible_tcc_script('macos-tcc-mirror'), 'macos-libgc-mirror\n')
 	mirror_head_sha := git_head(source)
