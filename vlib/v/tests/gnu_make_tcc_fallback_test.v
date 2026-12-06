@@ -499,6 +499,7 @@ chmod +x "\$out"
 
 fn init_source_repo(path string) {
 	// Keep fixture repositories independent of the host's init templates.
+	// Pushes name the destination ref explicitly, so sources can use their initial branch.
 	run_checked(['git', 'init', '--quiet', '--template=', path])
 }
 
@@ -523,7 +524,6 @@ fn commit_bundle_state(source string, message string, tcc_script string, libgc s
 fn create_unknown_branch(root string, remote string) {
 	source := os.join_path(root, 'unknown')
 	init_source_repo(source)
-	git_checked(source, 'checkout', '--quiet', '-b', 'thirdparty-unknown-unknown')
 	write_executable(os.join_path(source, 'tcc.exe'),
 		'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
 	git_checked(source, 'add', 'tcc.exe')
@@ -534,7 +534,6 @@ fn create_unknown_branch(root string, remote string) {
 fn create_musl_branch(root string, remote string) {
 	source := os.join_path(root, 'musl')
 	init_source_repo(source)
-	git_checked(source, 'checkout', '--quiet', '-b', 'thirdparty-linuxmusl-amd64')
 	commit_bundle_state(source, 'musl-bundle', compatible_tcc_script('musl-tcc'), 'musl-libgc\n')
 	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-linuxmusl-amd64')
 }
@@ -561,7 +560,6 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
 	run_checked(['git', 'init', '--quiet', '--bare', '--template=', remote])
 	init_source_repo(source)
-	git_checked(source, 'checkout', '--quiet', '-b', branch)
 	mut compatible_sha := ''
 	if with_compatible_ancestor {
 		commit_bundle_state(source, 'compatible-v0', compatible_tcc_script('compatible-tcc-v0'),
@@ -848,7 +846,6 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	os.symlink(makefile_path, os.join_path(vroot, 'GNUmakefile'))!
 	run_checked(['git', 'init', '--quiet', '--bare', '--template=', remote])
 	init_source_repo(source)
-	git_checked(source, 'checkout', '--quiet', '-b', 'thirdparty-macos-arm64')
 	head_sha := commit_bundle_state(source, 'macos-v1', compatible_tcc_script('macos-tcc-v1'),
 		'macos-libgc-v1\n')
 	push := ['git', '-C', source, 'push', '--quiet', remote, 'HEAD:refs/heads/thirdparty-macos-arm64']
