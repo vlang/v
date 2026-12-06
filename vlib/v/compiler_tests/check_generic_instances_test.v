@@ -19,6 +19,14 @@ fn (u User) greet() string {
 '
 
 fn check_program(name string, source string, flags ...string) os.Result {
+	return compile_generic_program(name, source, ['-check', ...flags])
+}
+
+fn build_program(name string, source string) os.Result {
+	return compile_generic_program(name, source, [])
+}
+
+fn compile_generic_program(name string, source string, flags []string) os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_instances_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -26,7 +34,7 @@ fn check_program(name string, source string, flags ...string) os.Result {
 	}
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, generic_prelude + source) or { panic(err) }
-	return os.exec([@VEXE, '-check', '-nocolor', ...flags, path])
+	return os.exec([@VEXE, '-nocolor', '-o', os.join_path(dir, 'program'), ...flags, path])
 }
 
 // error_lines returns `line:col: message` for errors in the given basenames, or in all files.

@@ -695,7 +695,7 @@ pub fn unsigned_again() u64 {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'comparisons_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, '
+		assert_ssa_wasm_execution([path], '
 assert.equal(e.less(0), 1);
 assert.equal(e.less(0xffffffff), 1);
 assert.equal(e.greater(0), 1);
