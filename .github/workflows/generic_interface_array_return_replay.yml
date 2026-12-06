@@ -131,7 +131,7 @@ jobs:
           ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-candidate" "$INTERFACE_BY_VALUE_FIXTURE"
           "$RUNNER_TEMP/interface-candidate"
   compiler:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -139,9 +139,23 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
+      - name: Install Objective-C compiler and GUI libraries
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Verify source and rebuild compiler
+        id: compiler_build
+        run: |
+          set -euo pipefail
+          test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
+          ./v -cc tcc self
+          ./v version
       - name: Compiler errors
         run: ./v -silent vlib/v/compiler_errors_test.v
       - name: C backend tests
+        if: ${{ !cancelled() && steps.compiler_build.outcome == 'success' }}
         run: ./v -silent test vlib/v/gen/c/
       - name: Compiler test suite
+        if: ${{ !cancelled() && steps.compiler_build.outcome == 'success' }}
         run: ./v -silent test vlib/v/
