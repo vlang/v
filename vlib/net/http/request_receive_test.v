@@ -137,17 +137,19 @@ fn test_receive_all_data_from_cb_in_builder_errors_on_incomplete_chunked_respons
 fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 	body := 'x'.repeat(200000)
 	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nContent-Type: text/plain\r\n\r\n'
+	mut body_parts := []string{}
+	for offset := 1024; offset < body.len; offset += 16000 {
+		end := if offset + 16000 < body.len { offset + 16000 } else { body.len }
+		body_parts << body[offset..end]
+	}
 	for split_headers in [false, true] {
+		mut parts := if split_headers {
+			[headers[..headers.len - 2], headers[headers.len - 2..] + body[..1024]]
+		} else {
+			[headers + body[..1024]]
+		}
+		parts << body_parts
 		for limit in [i64(-1), 0, 1, 8192, 16384, 32768, 50000, 100000, 150000, 200000, 250000] {
-			mut parts := if split_headers {
-				[headers[..headers.len - 2], headers[headers.len - 2..] + body[..1024]]
-			} else {
-				[headers + body[..1024]]
-			}
-			for offset := 1024; offset < body.len; offset += 16000 {
-				end := if offset + 16000 < body.len { offset + 16000 } else { body.len }
-				parts << body[offset..end]
-			}
 			mut fixture := ReceiveAllDataFixture{ parts: parts }
 			mut capture := ProgressBodyCapture{}
 			mut req := Request{ stop_copying_limit: limit, on_progress_body: receive_all_data_progress_body_cb, user_ptr: voidptr(&capture) }
