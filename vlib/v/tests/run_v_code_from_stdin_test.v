@@ -1,6 +1,5 @@
 import os
 
-const vtmp_folder = os.join_path(os.vtmp_dir(), 'run_v_code_tests')
 const vexe = os.getenv('VEXE')
 
 fn test_vexe_is_set() {
@@ -8,7 +7,8 @@ fn test_vexe_is_set() {
 }
 
 fn pipe_to_v_run() ! {
-	os.mkdir_all(vtmp_folder) or {}
+	vtmp_folder := os.join_path(os.vtmp_dir(), 'run_v_code_tests_${os.getpid()}')
+	os.mkdir(vtmp_folder)!
 	defer {
 		os.rmdir_all(vtmp_folder) or {}
 	}
