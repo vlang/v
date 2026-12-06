@@ -65,8 +65,8 @@ fn run_closure_skip_unused_case(tmp_dir string, mode string) {
 	mut args := [vexe]
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu shard uses glibc for these closure probes.
-			args << ['-d', 'glibc']
+			// Keep the inferred define order to share the module cache.
+			args << '-glibc'
 		}
 	}
 	args << ['-gc', ...(os.split_args(mode) or { panic(err) }), '-o', binary_path, source_path]
