@@ -125,6 +125,7 @@ fn fastc_callback_probe_program(enable_globals bool) !string {
 	probes := fastc_callback_probes(enable_globals)
 	mut imports := []string{cap: probes.len}
 	mut branches := []string{cap: probes.len}
+	mut calls := []string{cap: probes.len}
 	mut support := []string{}
 	for probe in probes {
 		support << probe.c_support
@@ -134,12 +135,12 @@ fn fastc_callback_probe_program(enable_globals bool) !string {
 			os.write_file(path, contents)!
 		}
 		assert probe.source.contains('\nfn main() {'), probe.name
-		if probe.in_main {
+		call := if probe.in_main {
 			// Keep main-module global lookup and the has_globals declaration under test.
 			entry := 'check_${probe.name}'
 			source := probe.source.replace_once('\nfn main() {', '\nfn ${entry}() {')
 			os.write_file(os.join_path(root, '${probe.name}.v'), source)!
-			branches << '"${probe.name}" { ${entry}() }'
+			'${entry}()'
 		} else {
 			mod_name := 'probe_${probe.name}'
 			mod_dir := os.join_path(root, mod_name)
@@ -148,9 +149,15 @@ fn fastc_callback_probe_program(enable_globals bool) !string {
 				.replace_once('\nfn main() {', '\npub fn exercise() {')
 			os.write_file(os.join_path(mod_dir, '${mod_name}.v'), src)!
 			imports << 'import ${mod_name}'
-			branches << '"${probe.name}" { ${mod_name}.exercise() }'
+			'${mod_name}.exercise()'
+		}
+		branches << '"${probe.name}" { ${call} }'
+		// The interface test runs a normal case and a separate failing process.
+		if probe.name != 'interface_storage' {
+			calls << '${call}\nprintln("checked ${probe.name}")'
 		}
 	}
+	branches << '"successful_cases" {\n${calls.join('\n')}\n}'
 	source := 'module main
 ${imports.join('\n')}
 
@@ -185,9 +192,28 @@ fn main() {
 
 fn run_fastc_callback_probe(name string, enable_globals bool, env map[string]string) os.Result {
 	program := fastc_callback_probe_program(enable_globals) or { panic(err) }
+	if os.getenv('VTEST_ONLY_FN') != '' || name == 'interface_storage' || env.len > 0 {
+		return run_fastc_callback_program(program, name, env)
+	}
+	// Each successful probe uses its own globals and native state.
+	output_path := '${program}.cases.out'
+	if !os.is_file(output_path) {
+		run := run_fastc_callback_program(program, 'successful_cases', {})
+		if run.exit_code != 0 {
+			return run
+		}
+		os.write_file(output_path, run.output) or { panic(err) }
+	}
+	output := os.read_file(output_path) or { panic(err) }
+	assert 'checked ${name}' in output.split_into_lines(), output
+	return os.Result{
+		output: output
+	}
+}
+
+fn run_fastc_callback_program(program string, name string, env map[string]string) os.Result {
 	mut environment := env.clone()
 	environment['FASTC_CALLBACK_PROBE'] = name
-	// Each probe gets fresh module globals and native state.
 	return cmdexec.run_in_merged_with_env(program, [], os.dir(program), environment)
 }
 
