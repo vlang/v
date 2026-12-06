@@ -93,6 +93,13 @@ fn test_runtime_panics_and_backtraces() ! {
 		'backtrace': 'after backtrace'
 	}
 	suffix := $if windows { '.exe' } $else { '' }
+	mut libc_flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for both executables.
+			libc_flags << ['-d', 'glibc']
+		}
+	}
 	for debug in [false, true] {
 		exe_path := if debug {
 			os.join_path(bin_dir, 'backtrace_addr2line_probe${suffix}')
@@ -100,8 +107,8 @@ fn test_runtime_panics_and_backtraces() ! {
 			os.join_path(root, 'division_by_zero_test${suffix}')
 		}
 		flags := if debug { ['-g'] } else { []string{} }
-		compilation := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-o', exe_path, source_path],
-			'', environment)
+		compilation := cmdexec.run_in_merged_with_env(@VEXE, [...flags, ...libc_flags, '-o', exe_path,
+			source_path], '', environment)
 		assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
 		modes := if debug { ['divide'] } else { ['divide', 'modulo', 'backtrace'] }
 		for mode in modes {
