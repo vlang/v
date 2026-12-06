@@ -95,7 +95,16 @@ fn main() {
     println('borrowed-reference conditionals ok')
 }
 ")!
-	result := os.exec([@VEXE, '-nocache', 'run', path])
+	mut args := [@VEXE, '-nocache']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	result := os.exec([...args, 'run', path])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('borrowed-reference conditionals ok'), result.output
 }

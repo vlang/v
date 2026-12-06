@@ -17,8 +17,16 @@ assert os.args.len == 3
 assert script_callback() == 3
 assert os.args[1..] == ['alpha', 'beta']
 println(os.args[1..].join(','))\n")!
-	compiled := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-cc', @CCOMPILER, '-o',
-		executable, script])
+	mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-cc', @CCOMPILER]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	compiled := os.exec([...args, '-o', executable, script])
 	assert compiled.exit_code == 0, compiled.output
 	run := os.exec([executable, 'alpha', 'beta'])
 	assert run.exit_code == 0, run.output

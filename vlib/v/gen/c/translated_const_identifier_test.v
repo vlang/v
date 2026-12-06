@@ -35,6 +35,15 @@ const (
  ordinary = [5, 6]!
 )
 ')!
-	result := os.exec([@VEXE, '-b', 'c', 'run', source])
+	mut args := [@VEXE, '-b', 'c']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	result := os.exec([...args, 'run', source])
 	assert result.exit_code == 0, result.output
 }
