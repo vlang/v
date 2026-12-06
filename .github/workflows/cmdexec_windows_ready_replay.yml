@@ -123,11 +123,15 @@ jobs:
           fixture=vlib/v/cmdexec/cmdexec_timeout_test.v
           original="$RUNNER_TEMP/original-timeout-test.v"
           cp "$fixture" "$original"
+          cmdexec=vlib/v/cmdexec/cmdexec.v
+          cmdexec_original="$RUNNER_TEMP/original-cmdexec.v"
+          cp "$cmdexec" "$cmdexec_original"
           dump_and_restore() {
             if [ -d "$RUNNER_TEMP/cmdexec-traces" ]; then
               find "$RUNNER_TEMP/cmdexec-traces" -type f -print -exec cat {} \;
             fi
             cp "$original" "$fixture"
+            cp "$cmdexec_original" "$cmdexec"
           }
           trap dump_and_restore EXIT
           run_rounds() {
@@ -158,8 +162,51 @@ jobs:
               s = s.replace(old, new, 1)
           p.write_text(s, encoding='utf-8', newline='\n')
           PY
-          ./v.exe fmt -w "$fixture"
-          ./v.exe fmt -verify "$fixture"
+          python - <<'PY'
+          from pathlib import Path
+          def rep(s, old, new):
+              assert s.count(old) == 1, old
+              return s.replace(old, new, 1)
+          p = Path('vlib/v/cmdexec/cmdexec_timeout_test.v')
+          s = p.read_text(encoding='utf-8')
+          s=rep(s,"\tmode := os.args[2]", "\tmode := os.args[2]\n\ttrace_key := 'probe_${os.getpid()}'\n\ttimeout_trace(trace_key, 'child-entered-${mode}')")
+          s=rep(s,"\t\ttimeout_trace(os.args[3], 'leader-before-spawn')\n\t\twriter.run()\n", "\t\ttimeout_trace(os.args[3], 'leader-before-spawn')\n\t\ttimeout_trace(trace_key, 'leader-before-spawn')\n\t\twriter.run()\n\t\ttimeout_trace(trace_key, 'leader-after-spawn-${writer.pid}-${writer.status}')\n")
+          s=rep(s,"\t\t\twriter_lock.acquire() or { exit(3) }", "\t\t\twriter_lock.acquire() or {\n\t\t\t\ttimeout_trace(trace_key, 'writer-lock-failed')\n\t\t\t\texit(3)\n\t\t\t}")
+          s=rep(s,"\t\tfor sw.elapsed() < 2 * time.second {\n\t\t\tprintln('v-cmdexec-timeout-stream')", "\t\tmut first := true\n\t\tfor sw.elapsed() < 2 * time.second {\n\t\t\tprintln('v-cmdexec-timeout-stream')\n\t\t\tif first {\n\t\t\t\ttimeout_trace(trace_key, 'chatty-first-write')\n\t\t\t\tfirst = false\n\t\t\t}")
+          p.write_text(s, encoding='utf-8', newline='\n')
+          p=Path('vlib/v/cmdexec/cmdexec.v')
+          s=p.read_text(encoding='utf-8')
+          s=rep(s,"\tprocess.run()\n\tmut output :=", """
+          	// Diagnostic-only: collect timestamps in memory, then write after the bounded run.
+          	trace_dir := if args.len == 4 && args[0] == 'v-cmdexec-timeout-pipe-probe' {
+          		os.getenv('V_CI_TIMEOUT_TRACE_DIR')
+          	} else {
+          		''
+          	}
+          	trace_before := if trace_dir != '' { time.now().unix_nano() } else { i64(0) }
+          	process.run()
+          	trace_after := if trace_dir != '' { time.now().unix_nano() } else { i64(0) }
+          	trace_spawn_status := process.status
+          	mut trace_deadline := i64(0)
+          	mut trace_killed := i64(0)
+          	mut output :=""")
+          s=rep(s,"\t\t\ttimed_out = true\n", "\t\t\ttimed_out = true\n\t\t\tif trace_dir != '' { trace_deadline = time.now().unix_nano() }\n")
+          s=rep(s,"\t\t\tprocess.signal_kill()\n", "\t\t\tprocess.signal_kill()\n\t\t\tif trace_dir != '' { trace_killed = time.now().unix_nano() }\n")
+          s=rep(s,"\tprocess.close()\n\tmut output_text", """
+          	if trace_dir != '' {
+          		trace_path := os.join_path(trace_dir, 'parent_${os.getpid()}_child_${process.pid}_${trace_before}.log')
+          		os.write_file(trace_path, 'mode=${args[1]} marker=${args[2]} merge=${merge_output} spawn_status=${trace_spawn_status} before=${trace_before} after=${trace_after} deadline=${trace_deadline} killed=${trace_killed} collected=${time.now().unix_nano()} code=${process.code} status=${process.status} bytes=${output.len} err=${process.err}\\n') or {
+          			eprintln('cmdexec trace write failed: ${err}')
+          		}
+          	}
+          	process.close()
+          	mut output_text""")
+          p.write_text(s, encoding='utf-8', newline='\n')
+          PY
+          test "$(git hash-object "$fixture")" = d9aca7f164a42ec94681a302cae01570cb68c6b0
+          test "$(git hash-object "$cmdexec")" = 92963c16dc94917837e58f1b9b87b65c5bea43d5
+          ./v.exe fmt -w "$fixture" "$cmdexec"
+          ./v.exe fmt -verify "$fixture" "$cmdexec"
           mkdir -p "$RUNNER_TEMP/cmdexec-traces"
           export V_CI_TIMEOUT_TRACE_DIR="$(cygpath -w "$RUNNER_TEMP/cmdexec-traces")"
           if [ '${{ matrix.role }}' = focused-trace ]; then
@@ -179,4 +226,4 @@ jobs:
           fi
           dump_and_restore
           trap - EXIT
-          git diff --exit-code -- "$fixture"
+          git diff --exit-code -- "$fixture" "$cmdexec"
