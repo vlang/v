@@ -32,7 +32,7 @@ fn vpm_install(query []string) {
 			// - without additional module arguments.
 			println('Detected v.mod file inside the project directory. Using it...')
 			manifest := vmod.from_file('./v.mod') or {
-				vpm_error('failed to read `./v.mod`', details: err.msg())
+				vpm_error('failed to read `./v.mod`: ${err.msg()}')
 				exit(1)
 			}
 			project_dependencies(manifest)
