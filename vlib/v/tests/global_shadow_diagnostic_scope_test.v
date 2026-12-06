@@ -12,7 +12,9 @@ import v.cmdexec
 
 const vexe = os.getenv('VEXE')
 
-const tmp_root = os.join_path(os.vtmp_dir(), 'v_global_shadow_scope')
+const workspace_dir = os.join_path(os.vtmp_dir(), 'v_global_shadow_scope_${os.getpid()}')
+
+const tmp_root = os.join_path(workspace_dir, 'fixture')
 
 const app_dir = os.join_path(tmp_root, 'app')
 
@@ -54,8 +56,12 @@ fn write_project(modules_dir string, helper_shadows bool) {
 	write_project_at(app_dir, modules_dir, helper_shadows)
 }
 
+fn testsuite_begin() {
+	os.mkdir(workspace_dir) or { panic(err) }
+}
+
 fn testsuite_end() {
-	os.rmdir_all(tmp_root) or {}
+	os.rmdir_all(workspace_dir) or {}
 }
 
 fn shadow_host_flags() []string {
