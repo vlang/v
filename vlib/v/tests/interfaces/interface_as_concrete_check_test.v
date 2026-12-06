@@ -299,10 +299,13 @@ fn main() {
 ')!
 	mut flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		job := os.getenv('GITHUB_JOB')
+		msan_job := job == 'sanitize-memory-clang'
+		if msan_job || job == 'sanitize-address-clang-without-gc' {
 			// The panic probes check the message and exit status.
 			flags << ['-d', 'no_backtrace']
-			$if glibc ? {
+			test_glibc := $if glibc ? { true } $else { false }
+			if msan_job || test_glibc {
 				flags << ['-d', 'glibc']
 			}
 		}
