@@ -407,6 +407,11 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
+	mut build_flags := ['-no-skip-unused']
+	$if linux {
+		// These checks only need the panic message and deferred cleanup.
+		build_flags << ['-d', 'no_backtrace']
+	}
 	// Plain files use the compiler's single-file test path. The value case
 	// also exercises `v test` with coverage, alongside the directory run.
 	sources := {
@@ -427,10 +432,10 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 				panic(err)
 			}
 			coverage_dir := if kind == 'coverage' { test_coverage_dir } else { '' }
-			runs << spawn check_test_file(test_file, coverage_dir, name != 'plain')
+			runs << spawn check_test_file(test_file, build_flags, coverage_dir, name != 'plain')
 		}
 	}
-	coverage := build_and_run(dir, cases[0], ['-no-skip-unused', '-coverage',
+	coverage := build_and_run(dir, cases[0], [...build_flags, '-coverage',
 		os.join_path(dir, 'coverage')]) or {
 		runs.wait()
 		panic(err)
@@ -444,7 +449,7 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
 		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
-	directory := run_recover_test([...recover_compiler_args(), '-no-skip-unused', '-coverage',
+	directory := run_recover_test([...recover_compiler_args(), ...build_flags, '-coverage',
 		test_coverage_dir, 'test', test_dir])
 	assert directory.exit_code == 1, directory.output
 	assert directory.output.contains('V panic: plain boom'), directory.output
@@ -462,8 +467,8 @@ fn run_recover_test(args []string) os.Result {
 }
 
 // check_test_file runs a test file that panics, and returns what did not match.
-fn check_test_file(test_file string, coverage_dir string, cleanup bool) string {
-	mut args := [...recover_compiler_args(), '-no-skip-unused']
+fn check_test_file(test_file string, build_flags []string, coverage_dir string, cleanup bool) string {
+	mut args := [...recover_compiler_args(), ...build_flags]
 	if coverage_dir != '' {
 		args << ['-coverage', coverage_dir, 'test']
 	}
