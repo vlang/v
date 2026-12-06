@@ -16,10 +16,18 @@ fn test_known_failures_are_still_failures() {
 	mut oks := []string{}
 	mut files := os.walk_ext(testdata_folder, '.v')
 	files << os.walk_ext(testdata_folder, '.vv')
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Match the shard's GC mode and libc for the fixture builds.
+			flags << ['-gc', 'none', '-glibc']
+		}
+	}
 	for f in files {
-		cmd := '${os.quoted_path(vexe)} ${os.quoted_path(f)}'
+		args := [...flags, f]
+		cmd := [vexe, ...args].map(os.quoted_path(it)).join(' ')
 		println('known compilation failure: ${cmd}')
-		res := cmdexec.run_in_merged(vexe, [f], vroot)
+		res := cmdexec.run_in_merged(vexe, args, vroot)
 		if res.exit_code == 0 {
 			oks << cmd
 			println('    unexpectedly COMPILED: ${cmd}')
