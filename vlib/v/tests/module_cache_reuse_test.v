@@ -53,6 +53,18 @@ fn pin_module_cache(dir string) []SavedEnv {
 	return saved
 }
 
+fn module_cache_asan_runtime_flags() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			$if glibc ? {
+				return ['-gc', 'none', '-glibc']
+			}
+			return ['-gc', 'none']
+		}
+	}
+	return []
+}
+
 fn new_project(name string) string {
 	root := os.join_path(os.vtmp_dir(), 'v_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -426,16 +438,7 @@ fn main() {
 	}
 }
 '
-	// Keep the ASan shard's allocator and libc for the cached builds.
-	mut runtime_flags := []string{}
-	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			runtime_flags << ['-gc', 'none']
-			$if glibc ? {
-				runtime_flags << '-glibc'
-			}
-		}
-	}
+	runtime_flags := module_cache_asan_runtime_flags()
 	for i, flags in [([]string{}), ['-cc', 'cc']] {
 		os.write_file(main_file, program)!
 		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
@@ -846,7 +849,7 @@ fn (r Rect) area() int {
 fn main() {
 	println(shapes.describe(Rect{2, 5}))')
 	main_file := os.join_path(root, 'main.v')
-	flags := ['-cc', 'cc']
+	flags := ['-cc', 'cc', ...module_cache_asan_runtime_flags()]
 	os.write_file(main_file, one.replace_once('fn main() {', scalar_map))!
 	cold := build(root, flags, main_file, 'one')
 	assert compiled_a_module(cold), cold
@@ -956,8 +959,9 @@ fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
 	$if windows {
 		return
 	}
+	runtime_flags := module_cache_asan_runtime_flags()
 	for compiler in ['cc', 'tcc'] {
-		flags := ['-cc', compiler]
+		flags := ['-cc', compiler, ...runtime_flags]
 		root := new_project('module_cache_lifecycle_payload_${compiler}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('VMODULES')
