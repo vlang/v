@@ -73,11 +73,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'fn f(shared values ...int) {}':                                                             'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'fn f(atomic values ...int) {}':                                                             'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'type Callback = fn (mut ...int)':                                                           'variadic arguments cannot be `mut`, `shared` or `atomic`'
-		'fn main() { values := []!int{}; _ = values }':                                              'arrays do not support storing Result values'
-		'fn main() { values := [2]!int{}; _ = values }':                                             'fixed arrays do not support storing Result values'
-		'fn main() { values := [..]!int[1, 2]; _ = values }':                                        'fixed arrays do not support storing Result values'
-		'fn main() { values := chan !int{}; _ = values }':                                           'cannot use chan with Result type'
-		'fn main() { values := [2]int{len: 2}; _ = values }':                                        '`len` and `cap` are invalid attributes for fixed array dimension'
 		'fn f() mut int { return 1 }':                                                               'cannot use `mut` on fn return type'
 		'__global int int':                                                                          'invalid use of reserved type `int` as a global name'
 		'fn main() { mut _ := 1 }':                                                                  'cannot use `mut` on `_`'
@@ -103,18 +98,23 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	}
 }
 
-fn test_formatter_preserves_loop_headers_without_semantic_diagnostics() {
+fn test_formatter_preserves_loop_and_container_syntax() {
 	cases := {
 		'fn post_declaration() { for i := 0; i < 3; j := 1 { println(j) } }':              'for loop post statement cannot be a variable declaration'
 		'fn inclusive_range() { for i in 0 ... 3 { println(i) } }':                        'for loop only supports exclusive (`..`) ranges, not inclusive (`...`)'
 		'fn mutable_array_index(values []int) { for mut index, _ in values { index++ } }': 'index of array or key of map cannot be mutated'
 		'fn mutable_range_variable() { for mut index in 0 .. 3 { index++ } }':             'variable in range `for` cannot be mut'
 		'fn range_index() { for index, value in 0 .. 3 { _ = value } }':                   'cannot declare index variable with range `for`'
+		'fn result_array() { values := []!int{}; _ = values }':                            'arrays do not support storing Result values'
+		'fn fixed_result_array() { values := [2]!int{}; _ = values }':                     'fixed arrays do not support storing Result values'
+		'fn inferred_fixed_result_array() { values := [..]!int[1, 2]; _ = values }':       'fixed arrays do not support storing Result values'
+		'fn result_channel() { values := chan !int{}; _ = values }':                       'cannot use chan with Result type'
+		'fn fixed_array_length() { values := [2]int{len: 2}; _ = values }':                '`len` and `cap` are invalid attributes for fixed array dimension'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
 	mut compiler := Parser.new(pref.new_preferences())
-	compiler.parse_text('formatter_loop_headers.v', source)
+	compiler.parse_text('formatter_statements.v', source)
 	for i, snippet in snippets {
 		expected := cases[snippet]
 		assert compiler.diagnostics.any(it.line == i + 1 && it.message == expected), '${snippet}: ${compiler.diagnostics}'
@@ -123,7 +123,7 @@ fn test_formatter_preserves_loop_headers_without_semantic_diagnostics() {
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
 	mut formatter := Parser.new(prefs)
-	a := formatter.parse_text('formatter_loop_headers.v', source)
+	a := formatter.parse_text('formatter_statements.v', source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 	assert a.nodes.filter(it.kind == .fn_decl).len == snippets.len
 }
