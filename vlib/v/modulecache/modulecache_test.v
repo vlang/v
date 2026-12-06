@@ -76,13 +76,13 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	entry := os.join_path(root, 'main.v')
 	os.write_file(entry, 'import ${name}\nfn main() { println(${name}.value())\n' +
 		'println(\$env("VEXE"))\nprintln(\$env("V3_PRIMARY_VEXE")) }\n')!
-	asan_glibc := $if linux && glibc ? {
-		os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc'
+	sanitizer_glibc := $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
 	} $else {
 		false
 	}
 	mut host_flags := ['-cc', 'cc', '-gc', 'none']
-	if asan_glibc {
+	if sanitizer_glibc {
 		host_flags << '-glibc'
 	}
 	mut builds := [][]string{}
@@ -91,7 +91,7 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 			mut args := [...host_flags, mode]
 			if prod {
 				args << '-prod'
-				if asan_glibc {
+				if sanitizer_glibc {
 					// The fixture exercises production cache records and dispatch.
 					args << ['-cflags', '-O0']
 				}
