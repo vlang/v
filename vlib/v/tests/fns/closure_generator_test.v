@@ -196,9 +196,15 @@ fn test_closure_return_${styp}_${i}() ! {
 	vexe := os.getenv('VEXE')
 	mut args := ['-showcc']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Match the Ubuntu shard's GC mode and libc.
-			args << ['-gc', 'none', '-glibc']
+		job := os.getenv('GITHUB_JOB')
+		asan := job == 'sanitize-address-clang-without-gc'
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if job == 'sanitize-memory-clang' || asan {
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu shard's libc selection.
+			args << '-glibc'
 		}
 	}
 	args << full_path_to_target

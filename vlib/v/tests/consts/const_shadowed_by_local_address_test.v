@@ -128,7 +128,9 @@ fn test_locals_shadowing_module_consts_keep_addresses_and_sizes() {
 	// lowers its consts in its own way.
 	mut flags := ['-no-retry-compilation', '-nocache', '-gc', 'none']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// Reuse the Ubuntu shard's libc selection.
 			flags << '-glibc'
 		}

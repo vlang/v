@@ -36,7 +36,9 @@ pub fn check() {
 	// builds the program with its default C compiler.
 	mut compiler_flags := $if windows { []string{} } $else { ['-cc', 'clang'] }
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			compiler_flags << '-glibc'
 		}

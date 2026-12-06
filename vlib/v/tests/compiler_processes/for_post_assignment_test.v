@@ -45,7 +45,9 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 				}
 			} else {
 				$if linux {
-					if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+					job := os.getenv('GITHUB_JOB')
+					asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+					if job == 'sanitize-memory-clang' || asan_glibc {
 						// Keep the host module cache key for both native builds.
 						args << '-glibc'
 					}

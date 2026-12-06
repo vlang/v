@@ -59,9 +59,15 @@ pub fn unused() string {
 	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
 	mut build_args := ['-w', '-d', 'no_backtrace', '-keepc']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			// Use the Ubuntu shard's GC mode and libc for the linked executable.
 			build_args << ['-gc', 'none', '-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			build_args << ['-gc', 'none']
+			$if glibc ? {
+				build_args << '-glibc'
+			}
 		}
 	}
 	build_args << ['-o', binary, source]

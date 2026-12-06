@@ -64,7 +64,9 @@ fn run_closure_skip_unused_case(tmp_dir string, mode string) {
 	os.write_file(source_path, closure_skip_unused_source()) or { panic(err) }
 	mut args := [vexe]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			// Keep the inferred define order to share the module cache.
 			args << '-glibc'
 		}

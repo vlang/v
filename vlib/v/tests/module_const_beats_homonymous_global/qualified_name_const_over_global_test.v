@@ -65,9 +65,15 @@ fn test_qualified_name_resolves_to_const() {
 	}
 	mut flags := ['-enable-globals']
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Match the Ubuntu shard's GC mode and libc.
-			flags << ['-gc', 'none', '-glibc']
+		job := os.getenv('GITHUB_JOB')
+		asan := job == 'sanitize-address-clang-without-gc'
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if job == 'sanitize-memory-clang' || asan {
+			flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu shard's libc selection.
+			flags << '-glibc'
 		}
 	}
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, 'run', workspace], '', {
