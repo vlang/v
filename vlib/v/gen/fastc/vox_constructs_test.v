@@ -784,7 +784,8 @@ fn main() {
 }
 ")!
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-memory-limit', '10G', '-nocache', '-o', program, root])
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-memory-limit', '10G', '-nocache',
+		'-o', program, root])
 	assert build.exit_code == 0, build.output
 	result := cmdexec.run(program, [])
 	assert result.exit_code == 0, result.output

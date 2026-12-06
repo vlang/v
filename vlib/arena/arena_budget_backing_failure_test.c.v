@@ -8,7 +8,7 @@ fn C.fail_arena_malloc_at(int)
 struct BackingAttempt {
 mut:
 	failed bool
-	ptr voidptr
+	ptr    voidptr
 }
 
 fn allocate_or_report(fail_at int, mut out BackingAttempt) {
@@ -22,8 +22,10 @@ fn allocate_or_report(fail_at int, mut out BackingAttempt) {
 }
 
 fn test_backing_and_registry_failure_leave_the_first_chunk_unpublished() {
-	$if gcboehm ? { return }
-	mut owner := arena.new(limits: arena.ChunkLimits{max_total_bytes: 1024})
+	$if gcboehm ? {
+		return
+	}
+	mut owner := arena.new(limits: arena.ChunkLimits{ max_total_bytes: 1024 })
 	defer { owner.free() }
 	for fail_at in [1, 2] {
 		mut out := BackingAttempt{}

@@ -15426,7 +15426,9 @@ fn (t &Transformer) resolve_substituted_type_text_inner(typ_id u32) u32 {
 	}
 	if (shape.has(.function_compact) || shape.has(.function_spaced)) && syntax.function_closed() {
 		mut parts := []u32{cap: syntax.function_params().len + 1}
-		for param in syntax.function_params() { parts << t.resolve_substituted_type_text_inner(param) }
+		for param in syntax.function_params() {
+			parts << t.resolve_substituted_type_text_inner(param)
+		}
 		ret := t.resolve_substituted_type_text_inner(syntax.function_result())
 		if ret != 0 {
 			parts << ret

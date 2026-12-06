@@ -40,7 +40,9 @@ fn check(items map[int]Cell, order []int) {
 	assert index == order.len
 	for key in 0 .. 68 {
 		assert (key in items) == (key in order)
-		if key in items { assert items[key].value == key * 3 + 1 }
+		if key in items {
+			assert items[key].value == key * 3 + 1
+		}
 	}
 }
 
