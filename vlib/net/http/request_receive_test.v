@@ -26,7 +26,7 @@ fn receive_all_data_fixture_cb(con voidptr, buf &u8, bufsize int) !int {
 	if fixture.index >= fixture.parts.len {
 		return io.Eof{}
 	}
-	part := fixture.parts[fixture.index].bytes()
+	part := fixture.parts[fixture.index]
 	fixture.index++
 	assert part.len <= bufsize
 	mut out := unsafe { buf.vbytes(bufsize) }
