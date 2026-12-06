@@ -10,7 +10,15 @@ fn issue_20147_run(args []string, workdir string, modules_dir string) os.Result 
 	if modules_dir != '' {
 		environment['VMODULES'] = modules_dir
 	}
-	return cmdexec.run_in_merged_with_env(issue_20147_vexe, args, workdir, environment)
+	command_args := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' && args[0] in [
+		'run',
+		'test',
+	] {
+		['-gc', 'none', ...args]
+	} else {
+		args
+	}
+	return cmdexec.run_in_merged_with_env(issue_20147_vexe, command_args, workdir, environment)
 }
 
 fn issue_20147_workspace() string {
