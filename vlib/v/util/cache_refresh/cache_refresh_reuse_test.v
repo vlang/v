@@ -189,6 +189,14 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	assert ran.exit_code == 0 && ran.output == '', ran.output
 }
 
+fn cache_refresh_uses_asan_glibc() bool {
+	return $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc'
+	} $else {
+		false
+	}
+}
+
 fn test_synthetic_refresh_only_compiles_module_objects_on_cold_and_warm_caches() ! {
 	$if windows {
 		return
@@ -230,28 +238,32 @@ fn test_synthetic_refresh_only_compiles_module_objects_on_cold_and_warm_caches()
 		os.quoted_path(log) + '; exec ' + os.quoted_path(cc) + ' "\$@"; fi\ndone\n' +
 		'echo "unexpected program link" >&2\nexit 98\n')!
 	os.chmod(compiler, 0o755)!
+	mut flags := ['-cc', compiler]
+	if cache_refresh_uses_asan_glibc() {
+		flags << ['-gc', 'none', '-glibc']
+	}
 	for is_test in [false, true] {
 		// Overlapping import sets share compiler flags but can select different
 		// interface implementations. Every variant must survive a complete pass.
 		// Keep the crypto imports free of opaque native headers so they can be cached.
 		// math.big and crypto.ed25519 import crypto.rand.internal, which cannot.
 		requests := [Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'crypto.sha3'
 			imports: ['crypto.sha512', 'crypto.sha3']
 			is_test: is_test
 		}, Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'os'
 			imports: ['os', 'flag', 'time']
 			is_test: is_test
 		}, Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'term'
 			imports: ['term', 'time']
 			is_test: is_test
 		}, Request{
-			args:    ['-cc', compiler]
+			args:    flags
 			module:  'runtime'
 			imports: ['runtime', 'sync', 'time']
 			is_test: is_test
@@ -407,14 +419,17 @@ fn test_opaque_headers_preserve_ordered_include_paths_without_refresh() ! {
 			'#flag -I"${include}"\n#include "vup_order_value.h"\n' +
 			'fn C.vup_order_value() int\npub fn value() int { return C.vup_order_value() }\n')!
 	}
+	mut args := [@VEXE, '-cc', 'clang', '-gc', 'none']
+	if cache_refresh_uses_asan_glibc() {
+		args << '-glibc'
+	}
 	mut entries := []string{}
 	for i, modules in [['z_first', 'a_second'], ['a_second', 'z_first']] {
 		entry := os.join_path(root, 'main_${i}.v')
 		entries << entry
 		imports := modules.map('import ${name}.${it}\n').join('')
 		os.write_file(entry, imports + 'fn main() { println(z_first.value() + a_second.value()) }\n')!
-		build := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-o', os.join_path(root, 'program'),
-			entry])
+		build := os.exec([...args, '-o', os.join_path(root, 'program'), entry])
 		assert build.exit_code == 0, build.output
 		run := os.exec([os.join_path(root, 'program')])
 		assert run.exit_code == 0 && run.output.trim_space() == if i == 0 { '42' } else { '84' }, run.output
@@ -424,8 +439,7 @@ fn test_opaque_headers_preserve_ordered_include_paths_without_refresh() ! {
 	assert requests.len == 0, requests.str()
 	os.write_file(headers[0], 'static inline int vup_order_value(void) { return 31; }\n')!
 	for i, entry in entries {
-		warm := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-show-timings', '-o',
-			os.join_path(root, 'program'), entry])
+		warm := os.exec([...args, '-show-timings', '-o', os.join_path(root, 'program'), entry])
 		assert warm.exit_code == 0, warm.output
 		assert !warm.output.contains('Caching module '), warm.output
 		run := os.exec([os.join_path(root, 'program')])
