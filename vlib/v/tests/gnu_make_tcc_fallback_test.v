@@ -352,11 +352,11 @@ fi
 	git_options := if with_options { ' -c vlang.source-test=enabled' } else { '' }
 	git_spec := '${git_wrapper}${git_options}'
 	path := '${poison_bin}:/usr/bin:/bin'
-	result :=
-		os.exec(['sh', '-c',
-			'cd "\${1}" && PATH="\${2}" "\${3}" --no-print-directory latest_tcc_source VROOT=. TCCOS=linux TCCARCH=amd64 TCC_COMMIT="\${4}" TCC_REPO="\${5}" GIT="\${6}" 2>&1',
-			'v', '${root}', '${path}', '${real_make}', '${tinycc_sha}', '${'file://${tinycc_source}'}',
-			'${git_spec}'])
+	result := cmdexec.run_in_merged_with_env(real_make, ['--no-print-directory', 'latest_tcc_source',
+		'VROOT=.', 'TCCOS=linux', 'TCCARCH=amd64', 'TCC_COMMIT=${tinycc_sha}',
+		'TCC_REPO=file://${tinycc_source}', 'GIT=${git_spec}'], root, {
+		'PATH': path
+	})
 	assert result.exit_code == 0, result.output
 	assert !os.exists(bare_git_trace), result.output
 	configured_sysinclude_paths := (os.read_file(os.join_path(root, 'tinycc',
@@ -790,10 +790,11 @@ fn assert_fixture_bundle_is_vroot_cwd_sensitive(fixture TccHistoryFixture) {
 	source_path := os.join_path(fixture.tmp_dir, 'wrong-cwd-probe.c')
 	executable_path := os.join_path(fixture.tmp_dir, 'wrong-cwd-probe')
 	os.write_file(source_path, 'int main(void) { return 0; }\n') or { panic(err) }
-	result := os.exec(['sh', '-c',
-		'cd "\${1}" && ./tcc.exe -I"\${2}" -DGC_THREADS=1 -DTHREAD_LOCAL_ALLOC=1 -DGC_BUILTIN_ATOMIC=1 -o "\${3}" "\${4}" "\${5}" -ldl -lpthread 2>&1',
-		'v', '${fixture.tcc_dir}', '${os.join_path(vroot, 'thirdparty', 'libgc', 'include')}',
-		'${executable_path}', '${source_path}', '${os.join_path(fixture.tcc_dir, 'lib', 'libgc.a')}'])
+	tcc := os.join_path(fixture.tcc_dir, 'tcc.exe')
+	include_dir := os.join_path(vroot, 'thirdparty', 'libgc', 'include')
+	libgc := os.join_path(fixture.tcc_dir, 'lib', 'libgc.a')
+	result := cmdexec.run_in_merged(tcc, ['-I${include_dir}', '-DGC_THREADS=1', '-DTHREAD_LOCAL_ALLOC=1',
+		'-DGC_BUILTIN_ATOMIC=1', '-o', executable_path, source_path, libgc, '-ldl', '-lpthread'], fixture.tcc_dir)
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('thirdparty/tcc/lib/tcc/include/stddef.h is unavailable'), result.output
 
@@ -1234,10 +1235,8 @@ fn test_linux_tcc_does_not_evaluate_git_command_during_make_parsing() {
 		'git \$(shell touch ${make_sentinel})',
 	]
 	for git_spec in git_specs {
-		result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -n -f "\${2}" fresh_tcc VROOT="\${3}" TCCOS=linux TCCARCH=amd64 GIT="\${4}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_spec}'])
+		result := cmdexec.run_in_merged('make', ['--no-print-directory', '-n', '-f', makefile_path,
+			'fresh_tcc', 'VROOT=${root}', 'TCCOS=linux', 'TCCARCH=amd64', 'GIT=${git_spec}'], root)
 		assert result.exit_code == 0, result.output
 		assert !os.exists(shell_sentinel)
 		assert !os.exists(make_sentinel)
@@ -1292,20 +1291,18 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 		'git; touch ${sentinel} #',
 		'git \$(touch ${sentinel})',
 	]
+	make_options := ['--no-print-directory', '-f', makefile_path]
+	make_settings := ['VROOT=${root}', 'GIT_ARGV_RUNNER=${git_argv_path}']
 	for git_spec in git_specs {
-		result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" latest_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" TCCOS=linux GIT="\${5}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${git_spec}'])
+		settings := [...make_settings, 'TCCOS=linux', 'GIT=${git_spec}']
+		result := cmdexec.run_in_merged('make', [...make_options, 'latest_vc', ...settings], root)
 		assert result.exit_code == 0, '${git_spec}:\n${result.output}'
 		assert result.output.contains('using existing ./vc/v.c'), result.output
 		assert os.read_file(vc_file)! == '/* preserve manual vc */\n'
 		assert !os.exists(sentinel)
 
-		fresh_result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" fresh_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" TCCOS=linux GIT="\${5}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${git_spec}'])
+		fresh_result := cmdexec.run_in_merged('make', [...make_options, 'fresh_vc', ...settings],
+			root)
 		assert fresh_result.exit_code != 0, '${git_spec}:\n${fresh_result.output}'
 		assert os.read_file(vc_file)! == '/* preserve manual vc */\n'
 		assert !os.exists(sentinel)
@@ -1331,27 +1328,19 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 		wrapper_path,
 	]
 	os.rmdir_all(vc_dir) or { panic(err) }
-	bootstrap_result :=
-		os.exec(['sh', '-c',
-			'cd "\${1}" && make --no-print-directory -f "\${2}" latest_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" VCREPO="\${5}" TCCOS=linux GIT="\${6}" 2>&1',
-			'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${remote}',
-			'${git_path}'])
+	bootstrap_settings := [...make_settings, 'VCREPO=${remote}', 'TCCOS=linux']
+	bootstrap_result := cmdexec.run_in_merged('make', [...make_options, 'latest_vc',
+		...bootstrap_settings, 'GIT=${git_path}'], root)
 	assert bootstrap_result.exit_code == 0, bootstrap_result.output
 	assert os.read_file(vc_file)! == '/* cloned vc */\n'
 
 	for git_spec in valid_git_specs {
-		result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" fresh_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" VCREPO="\${5}" TCCOS=linux GIT="\${6}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${remote}',
-				'${git_spec}'])
+		settings := [...bootstrap_settings, 'GIT=${git_spec}']
+		result := cmdexec.run_in_merged('make', [...make_options, 'fresh_vc', ...settings], root)
 		assert result.exit_code == 0, '${git_spec}:\n${result.output}'
 		assert os.read_file(vc_file)! == '/* cloned vc */\n'
-		latest_result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" latest_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" VCREPO="\${5}" TCCOS=linux GIT="\${6}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${remote}',
-				'${git_spec}'])
+		latest_result := cmdexec.run_in_merged('make', [...make_options, 'latest_vc', ...settings],
+			root)
 		assert latest_result.exit_code == 0, '${git_spec}:\n${latest_result.output}'
 		assert os.read_file(vc_file)! == '/* cloned vc */\n'
 	}
