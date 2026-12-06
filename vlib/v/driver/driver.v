@@ -2110,10 +2110,14 @@ fn acquire_native_object_cache_lock(manifest_path string) (filelock.FileLock, bo
 
 // v3_freestanding_c_compile_flags applies equally to generated units and native
 // helpers. Native objects must not acquire stack-protector/libc dependencies.
-fn v3_freestanding_c_compile_flags(target_os string, is_tcc bool) []string {
+fn v3_freestanding_c_compile_flags(target_os string, target_arch string, is_tcc bool) []string {
 	mut flags := ['-ffreestanding', '-fno-stack-protector']
 	if target_os == 'linux' && !is_tcc {
 		flags << ['-ffunction-sections', '-fdata-sections']
+		if target_arch == 'arm64' {
+			// Outlined atomics can pull in libgcc's libc-dependent LSE probe.
+			flags << '-mno-outline-atomics'
+		}
 	}
 	return flags
 }
@@ -4771,7 +4775,7 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		}
 	}
 	if options.is_freestanding {
-		before_inputs << v3_freestanding_c_compile_flags(options.target_os, options.is_tcc)
+		before_inputs << v3_freestanding_c_compile_flags(options.target_os, options.target_arch, options.is_tcc)
 	}
 	before_inputs << options.warn_args
 	if '-Wno-int-conversion' !in before_inputs {
@@ -17567,7 +17571,7 @@ pub fn run(args []string) {
 				no_prod_options, is_shared, parallel_cc, effective_tcc, c_opt_level), prefs.normalized_target_os(),
 				is_shared, is_liveshared)
 			if 'freestanding' in prefs.user_defines {
-				object_optimization_flags << v3_freestanding_c_compile_flags(prefs.normalized_target_os(), effective_tcc)
+				object_optimization_flags << v3_freestanding_c_compile_flags(prefs.normalized_target_os(), target.arch, effective_tcc)
 				// Native helpers share the generated unit's runtime capabilities.
 				// These flags participate in the existing object/cache manifest key.
 				object_optimization_flags << '-DCUSTOM_DEFINE_freestanding'
