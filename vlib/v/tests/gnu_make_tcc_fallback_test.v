@@ -523,12 +523,15 @@ fn commit_fixture(path string, message string, flags ...string) {
 }
 
 fn commit_bundle_state(source string, message string, tcc_script string, libgc string, options TccBundleCommitOptions) {
-	os.mkdir_all(os.join_path(source, 'lib')) or { panic(err) }
-	os.mkdir_all(os.join_path(source, 'lib', 'tcc', 'include')) or { panic(err) }
+	if options.initial {
+		include_dir := os.join_path(source, 'lib', 'tcc', 'include')
+		os.mkdir_all(include_dir) or { panic(err) }
+		os.write_file(os.join_path(include_dir, 'stddef.h'), '/* bundle-relative TCC include contract */\n') or {
+			panic(err)
+		}
+	}
 	write_executable(os.join_path(source, 'tcc.exe'), tcc_script)
 	os.write_file(os.join_path(source, 'lib', 'libgc.a'), libgc) or { panic(err) }
-	os.write_file(os.join_path(source, 'lib', 'tcc', 'include', 'stddef.h'),
-		'/* bundle-relative TCC include contract */\n') or { panic(err) }
 	os.write_file(os.join_path(source, 'lib', 'bundle-state.txt'), '${message}\n') or { panic(err) }
 	if options.initial {
 		git_checked(source, 'add', '.')
