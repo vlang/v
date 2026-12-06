@@ -81,8 +81,8 @@ fn cache_dir(flags []string) string {
 fn fixture_build_flags(flags []string) []string {
 	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 		$if linux {
-			// The Ubuntu shard uses glibc, so fixture builds can skip libc detection.
-			return [...flags, '-gc', 'none', '-d', 'glibc']
+			// Reuse Ubuntu's libc selection and omit the signal handler from cache probes.
+			return [...flags, '-gc', 'none', '-d', 'glibc', '-d', 'no_segfault_handler']
 		}
 		return [...flags, '-gc', 'none']
 	}
