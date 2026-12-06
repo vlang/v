@@ -46,10 +46,18 @@ fn vrun_ok(options string, path string) string {
 }
 
 fn project_runtime_args(args []string) []string {
-	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' && '-gc' !in args {
-		return ['-gc', 'none', ...args]
+	if os.getenv('GITHUB_JOB') != 'sanitize-memory-clang' {
+		return args
 	}
-	return args
+	mut flags := []string{}
+	if '-gc' !in args {
+		flags << ['-gc', 'none']
+	}
+	$if linux {
+		// The Ubuntu compiler shard uses glibc for these native probes.
+		flags << ['-d', 'glibc']
+	}
+	return [...flags, ...args]
 }
 
 fn vrun_ok_in_dir(workdir string, options string, path string) string {
