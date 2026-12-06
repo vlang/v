@@ -55,9 +55,11 @@ fn test_int128_zero_divisors_panic() ! {
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if job == 'sanitize-memory-clang' || asan_glibc {
-			// Reuse the Ubuntu sanitizer shard's libc selection.
+		if job == 'sanitize-memory-clang' {
 			flags << ['-d', 'glibc']
+		} else if asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			flags << '-glibc'
 		}
 		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// These cases assert the panic message and exit status.

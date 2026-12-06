@@ -150,8 +150,8 @@ fn main() {
 		binary]
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			// The Ubuntu shard already selected glibc.
-			compiler_flags << ['-d', 'glibc']
+			// Keep the inferred define order to share the module cache.
+			compiler_flags << '-glibc'
 		}
 	}
 	for mode in modes {

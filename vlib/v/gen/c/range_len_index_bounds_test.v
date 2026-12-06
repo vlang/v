@@ -243,7 +243,7 @@ fn main() {
 			// The probes check the bounds error and exit status.
 			flags << ['-d', 'no_backtrace']
 			$if glibc ? {
-				flags << ['-d', 'glibc']
+				flags << '-glibc'
 			}
 		}
 	}

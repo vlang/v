@@ -51,9 +51,11 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 		build_flags << ['-d', 'no_backtrace']
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
-		if job == 'sanitize-memory-clang' || asan_glibc {
-			// Reuse the Ubuntu sanitizer shard's libc selection.
+		if job == 'sanitize-memory-clang' {
 			build_flags << ['-d', 'glibc']
+		} else if asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			build_flags << '-glibc'
 		}
 	}
 	// Build both fixture tests for the explicit run below.
