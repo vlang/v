@@ -582,7 +582,7 @@ fn copy_tcc_remote_with_unknown_branch(remote string) {
 		os.rename_dir(bare, template) or { panic(err) }
 	}
 	// Native branch pushes go to an independent copy of the fallback remote.
-	run_checked(['cp', '-a', '--', template, remote])
+	os.cp_all(template, remote, false) or { panic(err) }
 }
 
 fn create_musl_branch(root string, remote string) {
@@ -770,7 +770,7 @@ fn new_pinned_tcc_history_fixture(options TccHistoryFixtureOptions) TccHistoryFi
 	// The refresh cases start from the same validated fallback. Give each
 	// test independent working trees and point its checkout at its own origin.
 	fixture := new_tcc_history_fixture(true, options)
-	run_checked(['cp', '-a', '--', checkout, fixture.tcc_dir])
+	os.cp_all(checkout, fixture.tcc_dir, false) or { panic(err) }
 	git_checked(fixture.tcc_dir, 'remote', 'set-url', 'origin', 'file://${fixture.remote}')
 	return fixture
 }
