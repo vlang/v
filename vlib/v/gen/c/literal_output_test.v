@@ -176,8 +176,16 @@ fn run_literal_native_stub(name string) ! {
 	if !os.is_file(binary) {
 		build_literal_native_stubs(root, binary)!
 	}
-	run := cmdexec.run(binary, [name])
+	batch := os.getenv('VTEST_ONLY_FN') == ''
+	completion := os.join_path(root, 'stubs.passed')
+	if batch && os.is_file(completion) {
+		return
+	}
+	run := cmdexec.run(binary, [if batch { 'all' } else { name }])
 	assert run.exit_code == 0, run.output
+	if batch {
+		os.write_file(completion, '')!
+	}
 }
 
 fn build_literal_native_stubs(root string, binary string) ! {
@@ -187,6 +195,7 @@ fn build_literal_native_stubs(root string, binary string) ! {
 	mut sources := []string{}
 	mut declarations := []string{}
 	mut cases := []string{}
+	mut checks := []string{}
 	for stub in stubs {
 		name := stub.name
 		entry := 'test_${name}'
@@ -209,9 +218,21 @@ fn build_literal_native_stubs(root string, binary string) ! {
 		sources << [generated, sink]
 		declarations << 'int ${entry}(void);'
 		cases << ' if (strcmp(argv[1], "${name}") == 0) return ${entry}();'
+		checks << '  if (${entry}() != 0) return 1;'
 	}
 	dispatch := os.join_path(root, 'main.c')
-	os.write_file(dispatch, '#include <string.h>\n${declarations.join('\n')}\nint main(int argc, char **argv) {\n if (argc != 2) return 1;\n${cases.join('\n')}\n return 1;\n}\n')!
+	os.write_file(dispatch, '#include <string.h>
+${declarations.join('\n')}
+int main(int argc, char **argv) {
+ if (argc != 2) return 1;
+ if (strcmp(argv[1], "all") == 0) {
+${checks.join('\n')}
+  return 0;
+ }
+${cases.join('\n')}
+ return 1;
+}
+')!
 	compiler := $if windows { 'gcc' } $else { 'cc' }
 	compiled := cmdexec.run(compiler, ['-std=c11', '-Werror', '-Wall', '-Wextra', '-o', binary,
 		...sources, dispatch])

@@ -126,6 +126,15 @@ fn main() {
 		"workers" { check_workers() }
 		"fixed_arrays" { check_fixed_arrays() }
 		"thread_arrays" { check_thread_arrays() }
+		"local_cases" {
+			println("__fastc_channel_case__channels")
+			check_channels()
+			println("__fastc_channel_case__fixed_arrays")
+			check_fixed_arrays()
+			println("__fastc_channel_case__thread_arrays")
+			check_thread_arrays()
+			println("__fastc_channel_case__end")
+		}
 		else { panic("unknown test case") }
 	}
 }
@@ -133,6 +142,8 @@ fn main() {
 
 const fastc_channel_batch_root = os.join_path(os.vtmp_dir(),
 	'fastc_channel_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+const fastc_channel_case_marker = '__fastc_channel_case__'
 
 fn testsuite_end() {
 	os.rmdir_all(fastc_channel_batch_root) or {}
@@ -147,11 +158,40 @@ fn fastc_run_channel_case(name string) string {
 		os.write_file(os.join_path(root, 'thread_arrays.v'), fastc_thread_arrays_source) or { panic(err) }
 		fastc_build_channel_program(root, program)
 	}
+	return fastc_channel_case_output(program, 'FASTC_CHANNEL_CASE', name, name != 'workers') or {
+		panic(err)
+	}
+}
+
+fn run_fastc_channel_program(program string, selector string, name string) string {
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_CHANNEL_CASE': name
+		selector: name
 	})
-	assert run.exit_code == 0, run.output
+	assert run.exit_code == 0, '${name} (${program}): ${run.output}'
 	return run.output
+}
+
+fn fastc_channel_case_output(program string, selector string, name string, batch bool) !string {
+	if !batch || os.getenv('VTEST_ONLY_FN') != '' {
+		return run_fastc_channel_program(program, selector, name)
+	}
+	output_path := '${program}.cases.out'
+	output := if os.is_file(output_path) {
+		os.read_file(output_path)!
+	} else {
+		combined := run_fastc_channel_program(program, selector, 'local_cases')
+		assert combined.starts_with(fastc_channel_case_marker), combined
+		assert combined.ends_with('${fastc_channel_case_marker}end\n'), combined
+		os.write_file(output_path, combined)!
+		combined
+	}
+	marker := '${fastc_channel_case_marker}${name}\n'
+	begin := output.index(marker) or { return error('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	end := output.index_after(fastc_channel_case_marker, start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
 }
 
 fn test_fastc_channels_use_the_sync_runtime() {
@@ -251,6 +291,13 @@ fn main() {
 		os.write_file(os.join_path(root, '${name}.v'), source)!
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
+	dispatch += '\t\t"local_cases" {\n'
+	for name in probes.keys() {
+		if name != 'global_channels' {
+			dispatch += '\t\t\tprintln("${fastc_channel_case_marker}${name}")\n\t\t\tcheck_${name}()\n'
+		}
+	}
+	dispatch += '\t\t\tprintln("${fastc_channel_case_marker}end")\n\t\t}\n'
 	dispatch += '\t\telse { panic("unknown test case") }\n\t}\n}\n'
 	os.write_file(os.join_path(root, 'main.v'), dispatch)!
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin',
@@ -263,13 +310,9 @@ fn main() {
 	return program
 }
 
-fn run_fastc_real_builtin_probe(name string) !os.Result {
+fn run_fastc_real_builtin_probe(name string) !string {
 	program := fastc_real_builtin_probe_program()!
-	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_REAL_BUILTIN_CASE': name
-	})
-	assert run.exit_code == 0, run.output
-	return run
+	return fastc_channel_case_output(program, 'FASTC_REAL_BUILTIN_CASE', name, name != 'global_channels')
 }
 
 const fastc_global_channels_source = r'@[has_globals]
@@ -302,8 +345,8 @@ fn check_global_channels() {
 
 fn test_fastc_select_preserves_global_channel_element_types() {
 	$if macos || linux {
-		run := run_fastc_real_builtin_probe('global_channels')!
-		assert run.output.trim_space() == 'global channels work', run.output
+		output := run_fastc_real_builtin_probe('global_channels')!
+		assert output.trim_space() == 'global channels work', output
 	}
 }
 
@@ -443,14 +486,14 @@ fn check_same_sum_casts() {
 
 fn test_fastc_same_sum_cast_preserves_imported_payloads_and_evaluation() {
 	$if macos || linux {
-		run := run_fastc_real_builtin_probe('same_sum_casts')!
-		assert run.output.trim_space() == 'same sum casts preserve payloads', run.output
+		output := run_fastc_real_builtin_probe('same_sum_casts')!
+		assert output.trim_space() == 'same sum casts preserve payloads', output
 	}
 }
 
 fn test_fastc_smartcast_pointer_rebinding_preserves_original_storage() {
 	$if macos || linux {
-		run := run_fastc_real_builtin_probe('smartcast_pointer_rebind')!
-		assert run.output.trim_space() == 'smartcast pointer rebinding preserves original storage', run.output
+		output := run_fastc_real_builtin_probe('smartcast_pointer_rebind')!
+		assert output.trim_space() == 'smartcast pointer rebinding preserves original storage', output
 	}
 }
