@@ -29,6 +29,13 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 	bytes := file.to_bytes()
 	println("\${text.len}:\${bytes.len}")
 }')!
+	mut compiler_flags := ['-cc', cc, '-building-v']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// The compiler build already disables GC.
+			compiler_flags << '-glibc'
+		}
+	}
 	for jobs in ['', '4'] {
 		cache := os.join_path(root, 'cache_' + if jobs.len == 0 { 'default' } else { jobs })
 		environment := {
@@ -40,8 +47,7 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 		}
 		for index in 0 .. 2 {
 			output := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-			build := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', cc, '-building-v', '-o', output,
-				source], '', environment)
+			build := cmdexec.run_in_merged_with_env(@VEXE, [...compiler_flags, '-o', output, source], '', environment)
 			assert build.exit_code == 0, 'VJOBS=${jobs}, build ${index}: ${build.output}'
 			run := cmdexec.run_in_merged_with_env(output, [], '', environment)
 			assert run.exit_code == 0, run.output
