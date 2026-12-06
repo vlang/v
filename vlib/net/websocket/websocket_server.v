@@ -3,7 +3,6 @@ module websocket
 import net
 import log
 import time
-import rand
 
 pub struct ServerState {
 mut:
@@ -156,7 +155,7 @@ pub fn (mut s Server) handle_handshake(mut conn net.TcpConn, key string) !&Serve
 			state: .open
 		}
 		last_pong_ut:      time.now().unix()
-		id:                rand.uuid_v4()
+		id:                new_uuid_v4()!
 	}
 	mut server_client := &ServerClient{
 		resource_name: 'GET'
@@ -240,7 +239,7 @@ fn (mut s Server) accept_new_client() !&Client {
 			state: .open
 		}
 		last_pong_ut:      time.now().unix()
-		id:                rand.uuid_v4()
+		id:                new_uuid_v4()!
 	}
 	return c
 }
