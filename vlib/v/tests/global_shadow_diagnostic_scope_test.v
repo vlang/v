@@ -400,7 +400,12 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 		'V3CACHE': cache_dir
 	}
 	// Use the production cache path without optimizing C for this diagnostics test.
-	flags := ['-prod', '-no-prod-options', '-gc', 'none', ...shadow_host_flags()]
+	mut flags := ['-prod', '-no-prod-options', '-gc', 'none', ...shadow_host_flags()]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
 	// The first build only needs to publish the cache for the warm builds.
 	mut refresh_environment := environment.clone()
 	refresh_environment['V3_CACHE_REFRESH'] = '1'
