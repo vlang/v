@@ -139,6 +139,36 @@ prunes stale builds while retaining fresh builds for other flags and checkouts.
 Pruning accepts only regular metadata files opened without following symbolic
 links. On Unix, it also checks ownership before reading another cache entry.
 
+### Selecting the C standard
+
+The C standard used for generated C and for the build is selected with `-std`.
+ISO spellings select strict C with no GNU extensions; GNU spellings select the
+same standard with GNU extensions enabled:
+
+- ISO: `-std=c89`, `-std=c90`, `-std=c99`, `-std=c11`, `-std=c17`, `-std=c23`
+- GNU: `-std=gnu89`, `-std=gnu99`, `-std=gnu11`, `-std=gnu17`, `-std=gnu23`
+
+Both `-std VALUE` and `-std=VALUE` work. With no `-std`, builds use `gnu11`.
+Unknown values are rejected with a diagnostic listing the valid ones.
+
+`-c-extensions=iso|gnu` overrides the extension mode independently, so
+`-std=c89 -c-extensions=gnu` is equivalent to `-std=gnu89`. This is useful when
+V's runtime needs GNU extensions but the generated C should keep a C89 shape.
+
+Strict ISO C89/C90 builds fail with an actionable diagnostic when a generated
+unit still needs a GNU construct; add `-c-extensions=gnu` to allow it. The full
+inventory of GNU dependencies and their fallback status is in
+[docs/gnu-extensions.md](https://github.com/vlang/v/blob/master/docs/gnu-extensions.md).
+
+Per-compiler support differs: gcc/clang accept every standard above. MSVC maps
+C23 to C17 and needs no flag for C89/C90/C99. TinyCC maps C11 and later to C99.
+Every downgrade prints a warning with a documentation link;
+`-error-c-std-downgrade` turns it into an error so CI can enforce the requested
+standard.
+
+`-c99` is deprecated. It still works, mapping to `-std=c99 -c-extensions=gnu`,
+and prints a deprecation warning. Use the explicit `-std` form instead.
+
 Cached C builds preserve dependencies of reused modules and regenerate declarations
 and literals needed by changed program code, including fixed-array map keys.
 Warm `v run` builds retain shared and newly introduced string literals without
