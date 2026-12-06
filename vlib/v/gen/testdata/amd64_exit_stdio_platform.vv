@@ -74,6 +74,9 @@ fn main() {
 		check_c_string_stdio()
 	} else if case_name == "platform" {
 		check_platform()
+	} else if case_name == "stdio_and_platform" {
+		check_c_string_stdio()
+		check_platform()
 	} else {
 		C.exit(101)
 	}

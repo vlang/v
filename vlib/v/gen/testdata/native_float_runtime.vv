@@ -4,6 +4,7 @@ import strconv
 import math.bits
 
 fn C.exit(int)
+fn C.puts(&u8) int
 
 @[noinline]
 fn identity(value f32) f32 { return value }
@@ -79,6 +80,15 @@ fn main() {
 		check_fixed_array()
 	} else if case_name == "arguments" {
 		check_arguments()
+	} else if case_name == "all" {
+		check_decimal()
+		C.puts(c"decimal")
+		check_sorting()
+		C.puts(c"sorting")
+		check_fixed_array()
+		C.puts(c"fixed_array")
+		check_arguments()
+		C.puts(c"arguments")
 	} else {
 		C.exit(101)
 	}

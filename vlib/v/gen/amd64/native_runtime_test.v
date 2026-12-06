@@ -291,12 +291,9 @@ fn test_native_exit_stdio_and_platform_fixtures() {
 			assert result.exit_code == expected, result.output
 			assert result.output.trim_space() == 'body\nfirst\nsecond\nfirst', result.output
 		}
-		stdio := os.exec([output, 'c_string_stdio'])
-		assert stdio.exit_code == 0, stdio.output
-		assert stdio.output == 'fixed\none 7\nptr 9\n', stdio.output
-
-		platform := os.exec([output, 'platform'])
-		assert platform.exit_code == 0, platform.output
+		probes := os.exec([output, 'stdio_and_platform'])
+		assert probes.exit_code == 0, probes.output
+		assert probes.output == 'fixed\none 7\nptr 9\n', probes.output
 		permissions := os.stat(permissions_file)!
 		assert permissions.mode & 0o777 == 0o600
 		os.write_file(permissions_file, 'permissions')!
