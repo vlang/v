@@ -22,7 +22,13 @@ fn test_veb_metadata_names_are_known_and_case_sensitive() {
 		trace_route()
 	}'
 	os.write_file(path, source) or { panic(err) }
-	accepted := os.exec([@VEXE, '-W', '-check', path])
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			compiler << ['-d', 'glibc']
+		}
+	}
+	accepted := os.exec([...compiler, '-W', '-check', path])
 	assert accepted.exit_code == 0, accepted.output
 	for name, fixture in {
 		'description': 'struct DescriptionPayload {
@@ -45,7 +51,7 @@ fn test_veb_metadata_names_are_known_and_case_sensitive() {
 	trace_route()
 }
 ')!
-	rejected := os.exec([@VEXE, '-nocolor', '-W', '-check', root])
+	rejected := os.exec([...compiler, '-nocolor', '-W', '-check', root])
 	assert rejected.exit_code != 0, rejected.output
 	errors := rejected.output.split_into_lines().filter(it.contains(': error: '))
 	for name in ['description', 'example', 'connect', 'trace'] {

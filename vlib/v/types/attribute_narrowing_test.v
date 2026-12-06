@@ -3,6 +3,16 @@ module types
 import os
 import v.flat
 
+fn run_attribute_narrowing_check(input string, flags ...string) os.Result {
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			compiler << ['-d', 'glibc']
+		}
+	}
+	return os.exec([...compiler, ...flags, '-check', input])
+}
+
 const attribute_narrowing_prefix = "@[attribute]
 struct Route { path string }
 @[attribute]
@@ -32,7 +42,7 @@ fn check_attribute_narrowing_source(body string) os.Result {
 	os.write_file(path, attribute_narrowing_prefix + '\nfn main() {\n' + body + '\n}\n') or {
 		panic(err)
 	}
-	return os.exec([@VEXE, '-check', path])
+	return run_attribute_narrowing_check(path)
 }
 
 struct AttributeNarrowingProbe {
@@ -57,7 +67,7 @@ fn check_case_${i}() {
 	}
 	os.write_file(os.join_path(root, 'main.v'), attribute_narrowing_prefix + '\nfn main() {\n' +
 		calls.join('\n') + '\n}\n')!
-	result := os.exec([@VEXE, '-nocolor', '-check', root])
+	result := run_attribute_narrowing_check(root, '-nocolor')
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 	for i, probe in probes {
