@@ -19688,7 +19688,13 @@ fn (mut t Transformer) transform_array_value_for_type(id flat.NodeId, target_typ
 			value_is_transformed = true
 		}
 		concrete_call_type := if !value_is_transformed && node.kind == .call {
-			t.concrete_generic_call_return_type(id, node)
+			// The specialized interface receiver carries caller type provenance.
+			// A cached call annotation may instead name a callee-module homonym.
+			if ret := t.specialized_interface_method_call_return_type(id, node) {
+				t.lock_colliding_main_generic_type_text(ret, t.cur_module)
+			} else {
+				t.concrete_generic_call_return_type(id, node)
+			}
 		} else {
 			u32(0)
 		}
