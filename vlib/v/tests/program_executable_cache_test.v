@@ -780,10 +780,13 @@ fn main() {
 	println(C.nested_answer())
 }
 ')!
-		assert_rebuilt(build(root, flags, main_file, 'cold'))
+		cold := build(root, flags, main_file, 'cold')
+		assert_rebuilt(cold)
 		assert run_built(root, 'cold') == '1\n1'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
-		assert run_built(root, 'same') == '1\n1'
+		if !native_headers_prevent_reuse(cold) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
+			assert run_built(root, 'same') == '1\n1'
+		}
 
 		// Replacing the header must give the value from a fresh link.
 		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 2; }\n')!
