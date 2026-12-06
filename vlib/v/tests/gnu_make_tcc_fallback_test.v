@@ -1090,7 +1090,7 @@ fn test_linux_tcc_accepts_compatible_bundle_without_usr_local_include() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(false, copy_source: true)
+	mut fixture := new_tcc_history_fixture(false, copy_source: true, missing_native_branch: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -1113,7 +1113,10 @@ fn test_linux_arm64_tcc_probe_defines_u128_for_uapi_headers() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture_for_arch(false, 'aarch64', copy_source: true)
+	fixture := new_tcc_history_fixture_for_arch(false, 'aarch64',
+		copy_source:           true
+		missing_native_branch: true
+	)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
