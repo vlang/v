@@ -3928,7 +3928,7 @@ fn publish_v3_parallel_c_cache_object(local_object string, cache_object string) 
 	// exposing a partially copied object across filesystems.
 	$if windows {
 		// `os.rename` cannot replace an object that another build published first.
-		windows_replace_file(temporary_path, cache_object)!
+		os.replace_file(temporary_path, cache_object)!
 	} $else {
 		os.rename(temporary_path, cache_object)!
 	}

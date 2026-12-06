@@ -350,6 +350,50 @@ pub fn rename(src string, dst string) ! {
 	}
 }
 
+// replace_file renames `src` to `dst` in one system call, replacing a file or a link that is
+// already at `dst`. Unlike `rename`, it never moves `src` into a folder at `dst`: that is an
+// error. It never copies, so `src` and `dst` must be on the same volume. When it fails, `src`
+// and `dst` are left as they were, and the error carries the system's code (`GetLastError` on
+// Windows, `errno` elsewhere).
+// Windows uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`; other systems use `rename(2)`,
+// which replaces `dst` atomically. The two differ where `dst` exists:
+// - a link at `dst` is replaced, not followed, but Windows refuses a link to a folder;
+// - Windows refuses a read-only `dst` and a `dst` that another process has open, POSIX replaces both;
+// - a folder `src` replaces a file on Windows, and only an empty folder on POSIX.
+pub fn replace_file(src string, dst string) ! {
+	$if windows {
+		w_src := src.replace('/', '\\').to_wide()
+		defer {
+			unsafe { free(w_src) }
+		}
+		w_dst := dst.replace('/', '\\').to_wide()
+		defer {
+			unsafe { free(w_dst) }
+		}
+		if C.MoveFileExW(w_src, w_dst, movefile_replace_existing) == 0 {
+			// Read the code before any other call can change it.
+			code := int(C.GetLastError())
+			return error_win32(
+				msg:  'failed to replace ${dst} with ${src}: ${get_error_msg(code)}'
+				code: code
+			)
+		}
+	} $else $if freestanding || syscalls {
+		code := bf_rename(src, dst)
+		if code != 0 {
+			return error_with_code('failed to replace ${dst} with ${src}: errno ${code}', code)
+		}
+	} $else {
+		if C.rename(&char(src.str), &char(dst.str)) != 0 {
+			code := C.errno
+			return error_posix(
+				msg:  'failed to replace ${dst} with ${src}: ${posix_get_error_msg(code)}'
+				code: code
+			)
+		}
+	}
+}
+
 @[params]
 pub struct CopyParams {
 pub:
