@@ -3,13 +3,31 @@ module parser
 import os
 import v.pref
 
+fn test_sizeof_integer_types_do_not_index_sibling_declarations() {
+	names := ['i8', 'i16', 'i32', 'int', 'i64', 'u8', 'u16', 'u32', 'u64', 'uint']
+	mut source := 'module main\nfn main() {\n'
+	for name in names {
+		source += '\t_ = sizeof(${name})\n'
+	}
+	source += '}\n'
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('sizeof_integer_types.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.value_text() == names[i]
+		assert size.children_count == 0
+	}
+	assert p.translated_sizeof_scanned_modules.len == 0
+}
+
 fn test_sizeof_reserved_types_do_not_index_sibling_declarations() {
 	root := os.join_path(os.vtmp_dir(), 'sizeof_reserved_types_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
-	for name in ['bool', 'char', 'i8', 'i16', 'i32', 'int', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32',
-		'f64', 'string', 'rune', 'uint', 'voidptr'] {
+	for name in ['bool', 'char', 'f32', 'f64', 'string', 'rune', 'voidptr'] {
 		os.write_file(path, 'module main\nfn main() { _ = sizeof(${name}) }\n')!
 		mut p := Parser.new(pref.new_preferences())
 		p.parse_file(path)
