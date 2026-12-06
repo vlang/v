@@ -200,6 +200,9 @@ pub fn bridge_value() int {
 }
 '
 
+// The fallthrough probe owns its counter. The other three use local values.
+const vox_constructs_local_cases = ['fallthrough', 'attributes', 'collections', 'match_values']
+
 const vox_constructs_dispatch_source = 'module main
 
 fn C.getenv(&char) &char
@@ -213,6 +216,10 @@ fn main() {
 		"attributes" { check_attributes() }
 		"collections" { check_collections() }
 		"match_values" { check_match_values() }
+		"local_cases" {
+			${vox_constructs_local_cases.map('println("${it}")\ncheck_${it}()').join('\n')}
+			println("end")
+		}
 		else { panic("unknown test case") }
 	}
 }
@@ -250,11 +257,28 @@ fn fastc_vox_construct_program(name string) {
 			'-o', program, root], '', vox_constructs_compiler_env)
 		assert build.exit_code == 0, build.output
 	}
-	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_VOX_CONSTRUCT_CASE': name
-	})
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+	if name == 'primary' || os.getenv('VTEST_ONLY_FN') != '' {
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_VOX_CONSTRUCT_CASE': name
+		})
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'ok', run.output
+		return
+	}
+	completed := program + '.passed'
+	if !os.is_file(completed) {
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_VOX_CONSTRUCT_CASE': 'local_cases'
+		})
+		assert run.exit_code == 0, run.output
+		mut expected := []string{cap: 2 * vox_constructs_local_cases.len + 1}
+		for probe in vox_constructs_local_cases {
+			expected << [probe, 'ok']
+		}
+		expected << 'end'
+		assert run.output.split_into_lines() == expected, run.output
+		os.write_file(completed, '') or { panic(err) }
+	}
 }
 
 // These constructs come from Vox and the vlib modules it imports. The C backend
