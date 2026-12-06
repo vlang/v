@@ -53,7 +53,7 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 		// This fixture checks the panic message and deferred cleanup.
 		build_flags << ['-d', 'no_backtrace']
 		asan := job == 'sanitize-address-clang-without-gc'
-		if asan {
+		if msan || asan {
 			build_flags << ['-gc', 'none']
 		}
 		asan_glibc := $if glibc ? { asan } $else { false }
