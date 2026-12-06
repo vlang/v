@@ -249,10 +249,20 @@ fn write_project(dir string, c Case) !string {
 	return project
 }
 
+fn recover_compiler_args() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for all recover probes.
+			return [vexe, '-d', 'glibc']
+		}
+	}
+	return [vexe]
+}
+
 fn build_case(dir string, c Case, flags []string) !string {
 	project := write_project(dir, c)!
 	exe := os.join_path(project, 'app')
-	mut args := [vexe]
+	mut args := recover_compiler_args()
 	args << flags
 	args << ['-o', exe, os.join_path(project, 'main.v')]
 	compile := os.exec(args)
@@ -273,12 +283,6 @@ fn check_cases(dir string, part []Case, flags []string) []string {
 	mut build_flags := flags.clone()
 	$if linux && amd64 {
 		build_flags << ['-d', 'no_backtrace']
-	}
-	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The Ubuntu runner uses glibc. Reuse that choice for every fixture build.
-			build_flags << ['-d', 'glibc']
-		}
 	}
 	mut failures := []string{}
 	for c in part {
@@ -439,7 +443,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
 		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
-	directory := os.exec([vexe, '-no-skip-unused', '-coverage', test_coverage_dir, 'test', test_dir])
+	directory := os.exec([...recover_compiler_args(), '-no-skip-unused', '-coverage',
+		test_coverage_dir, 'test', test_dir])
 	assert directory.exit_code == 1, directory.output
 	assert directory.output.contains('V panic: plain boom'), directory.output
 	assert directory.output.contains('V panic: guarded boom'), directory.output
@@ -449,7 +454,7 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 
 // check_test_file runs a test file that panics, and returns what did not match.
 fn check_test_file(test_file string, coverage_dir string, cleanup bool) string {
-	mut args := [vexe, '-no-skip-unused']
+	mut args := [...recover_compiler_args(), '-no-skip-unused']
 	if coverage_dir != '' {
 		args << ['-coverage', coverage_dir, 'test']
 	}
@@ -477,7 +482,8 @@ fn test_an_object_file_keeps_the_frames_of_an_exported_recover() {
 		src := os.join_path(dir, '${name}.v')
 		os.write_file(src, source)!
 		c_file := os.join_path(dir, '${name}.c')
-		compile := os.exec([vexe, '-no-skip-unused', '-is_o', '-o', c_file, src])
+		compile := os.exec([...recover_compiler_args(), '-no-skip-unused', '-is_o', '-o', c_file,
+			src])
 		assert compile.exit_code == 0, compile.output
 		// The frame of `parse` is a landing pad in its own body (the exported
 		// `main__parse` only calls it), not the v_unwind_setjmp macro of the preamble.
