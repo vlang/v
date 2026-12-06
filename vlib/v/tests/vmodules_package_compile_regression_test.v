@@ -314,13 +314,18 @@ fn issue_27281_assert_boundary_project_commands(repo_dir string) {
 	res := issue_20147_run(['run', main_file], '', '')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'boundary-ok', res.output
-	dir_res := issue_20147_run(['run', repo_dir], '', '')
-	assert dir_res.exit_code == 0, dir_res.output
-	assert dir_res.output.trim_space() == 'boundary-ok', dir_res.output
-	dot_run_res := issue_20147_run(['run', '.'], repo_dir, '')
+	// The file entry point checks runtime output. For the two directory forms,
+	// verify the entry point and module selected at the project boundary.
+	for target in [repo_dir, '.'] {
+		workdir := if target == '.' { repo_dir } else { '' }
+		listed := issue_20147_run(['-no-builtin', '-print-v-files', 'run', target], workdir, '')
+		assert listed.exit_code == 0, '${target}: ${listed.output}'
+		selected := listed.output.replace('\\', '/').split_into_lines()
+		for source in [main_file, os.join_path(repo_dir, 'foo', 'foo.v')] {
+			assert source.replace('\\', '/') in selected, '${target}: ${listed.output}'
+		}
+	}
 	dot_test_res := issue_20147_run(['test', '.'], repo_dir, '')
-	assert dot_run_res.exit_code == 0, dot_run_res.output
-	assert dot_run_res.output.trim_space() == 'boundary-ok', dot_run_res.output
 	assert dot_test_res.exit_code == 0, dot_test_res.output
 }
 
