@@ -458,8 +458,16 @@ pub fn (mut a array) ensure_cap(required int) {
 	new_data := a.alloc_array_data_like_uninit(new_size)
 	if a.data != unsafe { nil } {
 		unsafe { vmemcpy(new_data, a.data, u64(a.len) * u64(a.element_size)) }
-		// TODO: the old data may be leaked when no GC is used (ref-counting?)
-		if a.flags.has(.noslices) && !a.flags.has(.is_slice) && !a.buffer_has_slices() {
+		// With a GC, only release the old buffer on the caller's `.noslices`
+		// promise: a slice may still refer to it. Without a GC nothing else
+		// reclaims it, so release it as soon as the slice check says it is safe.
+		mut free_old_data := !a.flags.has(.is_slice) && !a.buffer_has_slices()
+		$if gcboehm ? {
+			if !a.flags.has(.noslices) {
+				free_old_data = false
+			}
+		}
+		if free_old_data {
 			unsafe {
 				$if prealloc {
 					prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size))
