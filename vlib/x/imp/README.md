@@ -59,7 +59,9 @@ headers from a compiler `-MD` file. Set `depfile` to the path where the body
 writes a Makefile-style dependency file; imp stores the paths on success and
 treats them as inputs from then on, both for skip checks and for linking the
 flows that produce them. Only the part after the first colon of each line is
-used, with line continuations folded away.
+used, with line continuations folded away and Makefile-escaped spaces kept
+inside a path. If the stored dependencies are missing or unreadable, the flow
+runs rather than trusting a skip check that cannot see them.
 
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the

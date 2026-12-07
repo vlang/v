@@ -706,7 +706,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	mut digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f)) && match f.check {
+	skip := !os.exists(dirty_path(f)) && deps_state_available(f) && match f.check {
 		.mtime { !f.flags.any(it.id in c.enabled) && is_up_to_date(f) }
 		.hash { is_unchanged(f, digest) }
 		.none { false }
@@ -811,6 +811,17 @@ fn deps_path(f Flow) string {
 	return state_file('deps', f)
 }
 
+// deps_state_available reports whether the discovered dependencies of a
+// depfile flow are known. A missing or unreadable state is a cache miss: the
+// flow must run, because its skip check would otherwise trust only `takes`.
+fn deps_state_available(f Flow) bool {
+	if f.depfile == '' {
+		return true
+	}
+	_ := os.read_file(deps_path(f)) or { return false }
+	return true
+}
+
 // discovered_deps returns the paths recorded from the flow's last successful
 // depfile. They are implicit inputs: changes in them defeat the skip check.
 fn discovered_deps(f Flow) []string {
@@ -852,15 +863,44 @@ fn parse_depfile(path string) ![]string {
 		if colon < 0 {
 			continue
 		}
-		for word in entry[colon + 1..].fields() {
-			// strip a trailing escape used for spaces in file names
-			clean := word.replace('\\ ', ' ')
-			if clean != '' && clean !in paths {
-				paths << clean
+		for word in depfile_words(entry[colon + 1..]) {
+			if word != '' && word !in paths {
+				paths << word
 			}
 		}
 	}
 	return paths
+}
+
+// depfile_words splits a Makefile dependency list, keeping escaped spaces and
+// other escaped separators inside a single path. `fields()` would split
+// `header\ with\ space.h` before the backslash could be removed. A backslash
+// not followed by a Makefile metacharacter is kept, as in Windows paths.
+fn depfile_words(text string) []string {
+	mut words := []string{}
+	mut word := []u8{}
+	mut i := 0
+	for i < text.len {
+		b := text[i]
+		if b == `\\` && i + 1 < text.len && text[i + 1] in [` `, u8(9), `#`, `:`, `$`, `\\`] {
+			word << text[i + 1]
+			i += 2
+			continue
+		}
+		if b == ` ` || b == u8(9) {
+			if word.len > 0 {
+				words << word.bytestr()
+				word = []u8{}
+			}
+		} else {
+			word << b
+		}
+		i++
+	}
+	if word.len > 0 {
+		words << word.bytestr()
+	}
+	return words
 }
 
 // excluded_keys are the paths left out of the inputs of `f`: its outputs, and

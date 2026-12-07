@@ -281,6 +281,58 @@ fn test_depfile_discovered_inputs_invalidate_hash() {
 	assert contents('runs') == 'xx'
 }
 
+// test_depfile_escaped_space_in_hash_check checks that a real compiler-style
+// depfile keeps a spaced header name as one input.
+fn test_depfile_escaped_space_in_hash_check() {
+	sandbox('depfile_space')
+	os.write_file('src', '')!
+	os.write_file('header with space.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'h'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .hash
+		flow:    fn (_ Flow) ! {
+			os.write_file('runs', (os.read_file('runs') or { '' }) + 'x')!
+			os.write_file('out', 'built')!
+			os.write_file('out.d', 'out: src header\\ with\\ space.h')!
+		}
+	)
+	c.execute(['h'])!
+	c.execute(['h'])!
+	assert contents('runs') == 'x'
+	os.write_file('header with space.h', 'b')!
+	c.execute(['h'])!
+	assert contents('runs') == 'xx'
+}
+
+// test_missing_depfile_state_forces_rebuild checks that losing the cached
+// discovered inputs makes an mtime flow rebuild instead of skipping.
+fn test_missing_depfile_state_forces_rebuild() {
+	sandbox('depfile_missing_state')
+	os.write_file('src', '')!
+	os.write_file('header.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'build'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		flow:    fn (_ Flow) ! {
+			os.write_file('out', os.read_file('header.h') or { 'missing' })!
+			os.write_file('out.d', 'out: header.h')!
+		}
+	)
+	c.execute(['build'])!
+	assert contents('out') == 'a'
+	os.rm('.imp/deps/build')!
+	os.write_file('header.h', 'b')!
+	c.execute(['build'])!
+	assert contents('out') == 'b'
+}
+
 // test_depfile_links_discovered_producers checks that a discovered input made
 // by another flow is linked on later runs, like Ninja depfiles.
 fn test_depfile_links_discovered_producers() {
