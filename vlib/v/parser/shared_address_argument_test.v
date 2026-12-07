@@ -81,12 +81,14 @@ fn test_sibling_global_shared_identifier_bitwise_arguments_still_parse() {
 	defer { os.rmdir_all(root) or {} }
 	declaration := os.join_path(root, 'global.v')
 	use := os.join_path(root, 'use.v')
-	os.write_file(declaration, 'module main\n__global shared int = 3\n' + '\n'.repeat(40000))!
-	os.write_file(use, 'module main\nfn consume(value int) {}\nfn main() { consume(shared & 1) }\n' + '\n'.repeat(40000))!
+	padding := u8(`\n`).repeat(40_000)
+	os.write_file(declaration, 'module main\n__global shared int = 3\n' + padding)!
+	os.write_file(use, 'module main\nfn consume(value int) {}\nfn main() { consume(shared & 1) }\n' + padding)!
+	padding_source := 'module main\n' + padding
 	mut paths := [use]
 	for i in 0 .. 2 {
 		path := os.join_path(root, 'padding_${i}.v')
-		os.write_file(path, 'module main\n' + '\n'.repeat(40000))!
+		os.write_file(path, padding_source)!
 		paths << path
 	}
 	paths << declaration
