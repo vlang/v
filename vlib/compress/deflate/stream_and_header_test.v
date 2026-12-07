@@ -550,8 +550,15 @@ fn assert_gzip_roundtrip(data []u8) ! {
 		// The round trip owns the compressed buffer.
 		unsafe { g.free() }
 	}
-	assert g[..4] == [u8(0x1f), 0x8b, 0x08, 0x00]
-	assert g[4..8] == [u8(0), 0, 0, 0] // MTIME
+	expected_header := [u8(0x1f), 0x8b, 0x08, 0x00]
+	assert g[..4] == expected_header
+	expected_mtime := [u8(0), 0, 0, 0]
+	assert g[4..8] == expected_mtime // MTIME
+	// The round trip owns the expected header bytes.
+	unsafe {
+		expected_header.free()
+		expected_mtime.free()
+	}
 	assert g[8] == 0x00 // XFL
 	assert g[9] == 0xff // OS
 	assert binary.little_endian_u32_at(g, g.len - 8) == crc32.sum(data)
