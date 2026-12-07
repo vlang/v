@@ -524,7 +524,7 @@ fn test_read_lines() {
 }
 
 fn test_read_lines_with_long_line_and_mixed_line_endings() {
-	long_line := 'a'.repeat(200_000)
+	long_line := u8(`a`).repeat(200_000)
 	content := '${long_line}\r\nmiddle\rlast\n\n'
 	os.write_file(tfile, content)!
 	lines := os.read_lines(tfile)!
