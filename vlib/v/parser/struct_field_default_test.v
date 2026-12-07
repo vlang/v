@@ -4,10 +4,9 @@ import os
 import v.pref
 
 fn test_struct_field_default_boundaries_stay_outside_nested_expressions() {
-	fields := [
+	nested_fields := [
 		'value bool = (1\n in [1])',
 		'value bool = identity(1\n in [1])',
-		'value bool = !(1\n in [1])',
 		'value []bool = [1\n in [1]]',
 		"value map[string]bool = {'key': 1\n in [1]}",
 		'value Nested = Nested{value: 1\n in [1]}',
@@ -16,24 +15,31 @@ fn test_struct_field_default_boundaries_stay_outside_nested_expressions() {
 		'value fn () int = fn () int { value := optional_value()\n or { return 0 }\n return value }',
 		'value fn () int = fn () int { return if 1\n in [1] { 3 } else { 0 } }',
 		'value bool = (optional_bool()\n or { false })',
-		// Recursive operands still stop before the next keyword-named field.
-		'value int = -1',
-		'value int = 1 + 2 * 3',
-		'value bool = 1 in [1]',
-		'value bool = 1 !in [2]',
 	]
-	for field in fields {
+	field_groups := [
+		nested_fields,
+		// Each operator control starts with a fresh parser.
+		['value bool = !(1\n in [1])'],
+		['value int = -1'],
+		['value int = 1 + 2 * 3'],
+		['value bool = 1 in [1]'],
+		['value bool = 1 !in [2]'],
+	]
+	for fields in field_groups {
 		for aggregate in ['struct Defaults {\n%s\n}', 'union Defaults {\n%s\n}',
 			'struct Container { nested struct {\n%s\n} }'] {
-			source := aggregate.replace('%s', '${field}\n in int\n is int\n as int\n or int\n')
 			for is_fmt in [false, true] {
 				mut prefs := pref.new_preferences()
 				prefs.is_fmt = is_fmt
 				mut p := Parser.new(prefs)
-				a := p.parse_text('struct_field_default.v', source)
-				assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
-				for name in ['in', 'is', 'as', 'or'] {
-					assert a.nodes.filter(it.kind == .field_decl && it.value == name).len == 1, '${source}: missing field ${name}'
+				for i, field in fields {
+					source := aggregate.replace('%s', '${field}\n in int\n is int\n as int\n or int\n')
+					start := p.a.nodes.len
+					a := p.parse_text('struct_field_default_${i}.v', source)
+					assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
+					for name in ['in', 'is', 'as', 'or'] {
+						assert a.nodes[start..].count(it.kind == .field_decl && it.value == name) == 1, '${source}: expected one field named ${name}'
+					}
 				}
 			}
 		}
