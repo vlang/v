@@ -31,7 +31,9 @@ fn speculated_batch_source(mod string, tag string, padding_bytes int, declares s
 		src.writeln('')
 	}
 	src.writeln('fn ${tag}_padding_0(x int) int { return x + 0 }')
-	src.writeln('/*' + ' '.repeat(padding_bytes) + '*/')
+	src.write_string('/*')
+	src.write_repeated_rune(` `, padding_bytes)
+	src.writeln('*/')
 	src.writeln('fn ${tag}_padding_1(x int) int { return x + 1 }')
 	return src.str()
 }
@@ -105,18 +107,22 @@ fn speculated_batch_shape(p &Parser, starts [][]int) string {
 	return out.str()
 }
 
-// The test owns the parser's C-allocated parallel batch sources and worker pool.
-fn close_speculated_batch_test_parser(mut p Parser) {
+// Release the parser's C-allocated batch sources independently of the test's pool.
+fn release_speculated_batch_test_sources(mut p Parser) {
 	p.discard_speculated_batch()
 	p.release_source_storage()
 	assert p.batch_source_buffers.len == 0
+}
+
+fn close_speculated_batch_test_parser(mut p Parser) {
+	release_speculated_batch_test_sources(mut p)
 	p.a.close_workers()
 }
 
-fn parse_two_batches(files SpeculatedBatchFiles, speculate []string) (string, bool, bool) {
+fn parse_two_batches(pool &workers.Pool, files SpeculatedBatchFiles, speculate []string) (string, bool, bool) {
 	mut p := Parser.new(pref.new_preferences())
-	defer { close_speculated_batch_test_parser(mut p) }
-	p.a.worker_pool = workers.new(3)
+	defer { release_speculated_batch_test_sources(mut p) }
+	p.a.worker_pool = pool
 	if speculate.len > 0 {
 		p.speculate_next_batch(speculate)
 	}
@@ -136,11 +142,13 @@ fn test_a_batch_parsed_ahead_is_the_batch_parsed_in_its_turn() {
 		os.rmdir_all(root) or {}
 	}
 	files := write_speculated_batch_files(root, false)
-	plain, plain_ahead, plain_parallel := parse_two_batches(files, [])
+	mut pool := workers.new(3)
+	defer { pool.close() }
+	plain, plain_ahead, plain_parallel := parse_two_batches(pool, files, [])
 	assert !plain_ahead
 	assert plain_parallel
 	assert plain.contains('second_2_guarded')
-	ahead, was_ahead, ahead_parallel := parse_two_batches(files, files.second)
+	ahead, was_ahead, ahead_parallel := parse_two_batches(pool, files, files.second)
 	assert was_ahead
 	assert ahead_parallel
 	assert ahead == plain
@@ -154,14 +162,16 @@ fn test_a_batch_that_continues_a_module_is_parsed_in_its_turn() {
 	// The guard of the second batch asks for a const name that the first batch
 	// added to its module: the parse ahead could not know it.
 	files := write_speculated_batch_files(root, true)
-	plain, _, _ := parse_two_batches(files, [])
+	mut pool := workers.new(3)
+	defer { pool.close() }
+	plain, _, _ := parse_two_batches(pool, files, [])
 	assert plain.contains('second_0_guarded')
-	ahead, was_ahead, _ := parse_two_batches(files, files.second)
+	ahead, was_ahead, _ := parse_two_batches(pool, files, files.second)
 	assert was_ahead
 	assert ahead == plain
 	mut p := Parser.new(pref.new_preferences())
-	defer { close_speculated_batch_test_parser(mut p) }
-	p.a.worker_pool = workers.new(3)
+	defer { release_speculated_batch_test_sources(mut p) }
+	p.a.worker_pool = pool
 	p.speculate_next_batch(files.second)
 	p.parse_files_dispatch(files.first, true)
 	spec := unsafe { &SpeculatedBatch(p.speculated_batch) }
@@ -200,10 +210,12 @@ fn test_another_batch_drops_the_parse_ahead() {
 		os.rmdir_all(root) or {}
 	}
 	files := write_speculated_batch_files(root, false)
-	plain, _, _ := parse_two_batches(files, [])
+	mut pool := workers.new(3)
+	defer { pool.close() }
+	plain, _, _ := parse_two_batches(pool, files, [])
 	// One file less than the batch holds, and the files in another order.
 	for expected in [files.second[1..], files.second.reverse()] {
-		other, was_ahead, _ := parse_two_batches(files, expected)
+		other, was_ahead, _ := parse_two_batches(pool, files, expected)
 		assert was_ahead
 		assert other == plain
 	}
@@ -215,11 +227,13 @@ fn test_a_changed_const_state_drops_the_parse_ahead() {
 		os.rmdir_all(root) or {}
 	}
 	files := write_speculated_batch_files(root, false)
+	mut pool := workers.new(3)
+	defer { pool.close() }
 	mut shapes := []string{}
 	for speculate in [false, true] {
 		mut p := Parser.new(pref.new_preferences())
-		defer { close_speculated_batch_test_parser(mut p) }
-		p.a.worker_pool = workers.new(3)
+		defer { release_speculated_batch_test_sources(mut p) }
+		p.a.worker_pool = pool
 		if speculate {
 			p.speculate_next_batch(files.second)
 		}

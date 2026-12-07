@@ -114,7 +114,9 @@ fn share_preprocessed_c_object(cache_dir string, obj_path string, source_file st
 		return none
 	}
 	listed := os.read_file(depfile) or { return none }
-	dependencies := c_object_dependencies_from_output_memo(listed, source_file, mut stats.real_paths)
+	reported := c_object_dependencies_from_output_memo(listed, source_file, mut stats.real_paths)
+	dependencies := c_object_dependencies_with_include_search(reported, compiler, args,
+		source_file, '', cache_dir, started - 1)
 	if dependencies.used_fallback {
 		return none
 	}
@@ -148,6 +150,9 @@ fn share_preprocessed_c_object(cache_dir string, obj_path string, source_file st
 				return none
 			}
 		}
+		if dependencies.missing.any(os.exists(it)) {
+			return none
+		}
 		stats.misses++
 		published := publish_native_c_object(object, cached_obj) or { return none }
 		if !published {
@@ -157,6 +162,6 @@ fn share_preprocessed_c_object(cache_dir string, obj_path string, source_file st
 	stats.dependency_scans++
 	stats.dependency_files += dependencies.files.len
 	trace_c_object_cache(if exists { 'hit' } else { 'miss' }, cache_key, 'preprocessed source, compiler, target and the other flags', dependencies.files.len)
-	write_c_object_manifest(manifest_path, cached_obj, dependencies.files, mut stats) or {}
+	write_c_object_manifest(manifest_path, cached_obj, &dependencies, mut stats) or {}
 	return cached_obj
 }

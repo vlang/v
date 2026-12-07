@@ -1,0 +1,15 @@
+interface ISomething {
+	// docs for method 1
+mut:
+	method1()
+	// docs for method 2
+	method2()
+}
+
+interface IOther {
+	a int
+	// comment before the specifier
+	// docs for b
+mut:
+	b int
+}

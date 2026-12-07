@@ -39,7 +39,8 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	// The isolated cache adds two directory hashes and temporary object names.
 	// Use the system temp folder to keep those paths outside the nested test session.
 	root := os.join_path(os.temp_dir(), 'v3own_${os.getpid()}')
-	name := 'vup_own_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'tests_o_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
@@ -75,11 +76,26 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	entry := os.join_path(root, 'main.v')
 	os.write_file(entry, 'import ${name}\nfn main() { println(${name}.value())\n' +
 		'println(\$env("VEXE"))\nprintln(\$env("V3_PRIMARY_VEXE")) }\n')!
+	sanitizer_glibc := $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
+	} $else {
+		false
+	}
+	mut host_flags := ['-cc', 'cc', '-gc', 'none']
+	if sanitizer_glibc {
+		host_flags << '-glibc'
+	}
 	mut builds := [][]string{}
 	for mode in ['-ownership', '-autofree'] {
 		for prod in [false, true] {
-			mut args := ['-cc', 'cc', '-gc', 'none', mode]
-			if prod { args << '-prod' }
+			mut args := [...host_flags, mode]
+			if prod {
+				args << '-prod'
+				if sanitizer_glibc {
+					// The fixture exercises production cache records and dispatch.
+					args << ['-cflags', '-O0']
+				}
+			}
 			args << ['-o', os.join_path(root, 'program'), 'run', entry]
 			cold := os.exec([primary, ...args])
 			assert cold.exit_code == 0, cold.output
@@ -269,15 +285,11 @@ fn test_object_stamp_lines_are_all_checked() {
 	assert !object_stamp_valid(root, stamp, expected)
 }
 
-// Two programs can see different inputs for the object of a module that they share. Each of them
-// has to find its own in the stamp, whichever of them wrote it last.
-fn test_object_stamp_keeps_the_inputs_of_other_programs() {
+// Two programs can share an object only when the object's dependencies cover both builds.
+fn test_object_variants_keep_the_inputs_of_each_program() {
 	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_inputs_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
 	manager := Manager{
 		dir:            root
 		enabled:        true
@@ -305,41 +317,51 @@ fn test_object_stamp_keeps_the_inputs_of_other_programs() {
 		common: inputs[common]
 		second: inputs[second]
 	}
-	entry := manager.object_entry('lib', [source], 'flags')
-	os.write_file(entry.object, 'object')!
-	for _ in 0 .. 2 {
-		manager.write_stamp('lib', [source], first_program, 'flags')!
-		manager.write_stamp('lib', [source], second_program, 'flags')!
+	mut objects := []string{}
+	for program in [first_program, second_program] {
+		entry := manager.object_publish_entry('lib', [source], 'flags', program)
+		os.write_file(entry.object, 'object')!
+		manager.write_stamp('lib', [source], program, 'flags')!
+		objects << entry.object
 	}
-	for program in [first_program, second_program, inputs] {
-		assert manager.reusable_object('lib', [source], 'flags', program) or {
+	assert objects[0] != objects[1]
+	for i, program in [first_program, second_program] {
+		entry := manager.reusable_object('lib', [source], 'flags', program) or {
 			panic('no object for ${program.keys()}')
-		}.object == entry.object
+		}
+		assert entry.object == objects[i]
 	}
-	// An object for other flags has inputs of its own.
-	other := manager.object_entry('lib', [source], 'other flags')
-	os.write_file(other.object, 'object')!
-	manager.write_stamp('lib', [source], second_program, 'other flags')!
-	assert !os.read_file(other.object_stamp)!.contains('first.vh')
-	// An input that changed makes the object stale for all of them, and the next stamp forgets it.
-	os.write_file(first, 'module first\nfn changed()\n')!
-	if _ := manager.reusable_object('lib', [source], 'flags', second_program) {
-		assert false, 'an object with a changed input was reused'
-	}
-	manager.write_stamp('lib', [source], second_program, 'flags')!
-	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
-	assert manager.reusable_object('lib', [source], 'flags', second_program) or {
-		panic('no object')
-	}.object == entry.object
-	// So does the stamp for another version of the module.
-	manager.write_stamp('lib', [source], {
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	// A variant with more dependencies can serve a program without an exact variant.
+	combined := manager.object_publish_entry('lib', [source], 'flags', inputs)
+	os.write_file(combined.object, 'combined object')!
+	manager.write_stamp('lib', [source], inputs, 'flags')!
+	common_only := {
 		common: inputs[common]
-		first:  file_signature(first)
-	}, 'flags')!
-	assert os.read_file(entry.object_stamp)!.contains('first.vh')
+	}
+	reused := manager.reusable_object('lib', [source], 'flags', common_only) or {
+		panic('no object for common dependency')
+	}
+	assert reused.object == combined.object
+	other := manager.object_publish_entry('lib', [source], 'other flags', second_program)
+	os.write_file(other.object, 'other object')!
+	manager.write_stamp('lib', [source], second_program, 'other flags')!
+	assert manager.reusable_object('lib', [source], 'other flags', first_program) == none
+	separate := manager.reusable_object('lib', [source], 'other flags', second_program) or {
+		panic('no object for the other compiler flags')
+	}
+	assert separate.object == other.object
+	assert !os.read_file(other.object_stamp)!.contains('first.vh')
+	// A changed input invalidates the variants that used it and leaves the other variant usable.
+	os.write_file(first, 'module first\nfn changed() {}\n')!
+	assert manager.reusable_object('lib', [source], 'flags', first_program) == none
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	surviving := manager.reusable_object('lib', [source], 'flags', second_program) or {
+		panic('the second variant should still be reusable')
+	}
+	assert surviving.object == objects[1]
 	os.write_file(source, 'module lib\nfn changed() {}\n')!
-	manager.write_stamp('lib', [source], second_program, 'flags')!
-	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
+	assert manager.reusable_object('lib', [source], 'flags', second_program) == none
 }
 
 fn test_native_declaration_api_macro_definition_is_not_localized() {
@@ -1216,6 +1238,29 @@ fn header_of_source(root string, name string, source string) string {
 	return module_header(a, &tc, name, '', map[string]string{})
 }
 
+fn test_module_header_keeps_the_full_body_of_a_generic_function_with_lifetimes() ! {
+	root := os.join_path(os.vtmp_dir(), 'cached_lifetimes_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	header := header_of_source(root, 'borrow', "module borrow
+
+pub fn borrow_value['a, T](value &'a T) &'a T {
+	_ = 'a string containing }'
+	return value
+}
+
+pub fn later[T](value T) T {
+	return value
+}
+")
+	assert header.contains('return value\n}\n\npub fn later[T]'), header
+	path := os.join_path(root, 'borrow.vh')
+	os.write_file(path, header)!
+	mut p := parser.Parser.new(pref.new_preferences())
+	_ = p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}
+
 fn test_cached_struct_c_string_default_remains_a_c_string() ! {
 	root := os.join_path(os.vtmp_dir(), 'cached_c_string_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -1990,4 +2035,31 @@ fn test_source_signature_record_tells_the_declared_modules() {
 	os.write_file(second, 'module other\n')!
 	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
 	assert m.recorded_declared_modules([first, second]) == none
+}
+
+fn test_cached_directive_text_keeps_include_ordering_directives() {
+	source_file := os.join_path(os.vtmp_dir(), 'nested', 'origin.v')
+	for directive in ['preinclude', 'postinclude'] {
+		system := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('<X11/Xlib.h>')
+		}
+		assert cached_directive_text(system, '/v', source_file) == '#${directive} <X11/Xlib.h>'
+		expanded := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('"@VEXEROOT/vlib/macos/objc_bridge.h"')
+		}
+		assert cached_directive_text(expanded, '/v', source_file) == '#${directive} "/v/vlib/macos/objc_bridge.h"'
+	}
+}
+
+fn test_source_fact_names_keep_spaces_and_separators() {
+	names := ['REVIEW VALUE', 'A|B', 'PLAIN']
+	assert decode_source_fact_names(encode_source_fact_names(names))? == names
+	assert decode_source_fact_names('')? == []string{}
+	if _ := decode_source_fact_names('zz') {
+		assert false, 'a field that is not hexadecimal was read'
+	}
 }

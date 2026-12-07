@@ -32,6 +32,17 @@ fn main() {
 		os.write_file(os.join_path(root, '${name}.v'), source)!
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
+	dispatch += '
+		"optimized_cases" {
+			check_fixed_array_condition()
+			check_raw_memory_store()
+		}
+		"strict_cases" {
+			check_member_prefix()
+			println("option_guard_shadow")
+			check_option_guard_shadow()
+		}
+'
 	dispatch += '\t\telse { panic("unknown FastC generated C case") }\n\t}\n}\n'
 	os.write_file(os.join_path(root, 'main.v'), dispatch)!
 	generated := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
@@ -64,14 +75,35 @@ fn fastc_generated_c_program(optimized bool) !string {
 	return program
 }
 
-fn run_fastc_generated_c_probe(name string) !os.Result {
-	// The fixed-array and raw-store probes originally compile their C with -O2.
-	program := fastc_generated_c_program(name in ['fixed_array_condition', 'raw_memory_store'])!
+fn run_fastc_generated_c_program(program string, name string) string {
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_GENERATED_C_CASE': name
 	})
 	assert run.exit_code == 0, '${name}: ${run.output}'
-	return run
+	return run.output
+}
+
+fn run_fastc_generated_c_probe(name string) ! {
+	// The fixed-array and raw-store probes originally compile their C with -O2.
+	optimized := name in ['fixed_array_condition', 'raw_memory_store']
+	program := fastc_generated_c_program(optimized)!
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		output := run_fastc_generated_c_program(program, name)
+		if name == 'option_guard_shadow' {
+			assert output.trim_space() == 'guard bindings work', output
+		}
+		return
+	}
+	completion := '${program}.passed'
+	if os.is_file(completion) {
+		return
+	}
+	batch := if optimized { 'optimized_cases' } else { 'strict_cases' }
+	output := run_fastc_generated_c_program(program, batch)
+	if !optimized {
+		assert output.trim_space().split_into_lines() == ['option_guard_shadow', 'guard bindings work'], output
+	}
+	os.write_file(completion, '')!
 }
 
 const fastc_generated_c_fixed_array_condition = r'module main
@@ -346,7 +378,6 @@ fn check_option_guard_shadow() {
 
 fn test_fastc_option_guards_infer_new_bindings_before_shadowed_names() {
 	$if macos || linux {
-		run := run_fastc_generated_c_probe('option_guard_shadow')!
-		assert run.output.trim_space() == 'guard bindings work', run.output
+		run_fastc_generated_c_probe('option_guard_shadow')!
 	}
 }

@@ -17,8 +17,15 @@ fn main() {
 	translated()
 }
 ')!
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
 	for flags in ['', '-no-parallel -nocache'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
+		result := os.exec([...compiler, ...(os.split_args(flags) or { panic(err) }), '-check',
+			root])
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('invalid indirect of `int`'), result.output
 	}

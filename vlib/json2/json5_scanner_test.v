@@ -229,15 +229,25 @@ fn test_scan_rejects_decimal_digit_escapes() {
 }
 
 fn test_scan_line_continuation() {
-	for quote in ['"', "'"] {
-		for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
-			mut s := new_json5_scanner('// heading\n  ' + quote + 'a\\' + separator + 'b' + quote + ' true')
-			assert s.next()!.lit == 'ab'
-			next := s.next()!
-			assert next.kind == .bool
-			assert next.pos.line == 3
-			assert next.pos.col == 4
-		}
+	// LF, CR, CRLF, line separator, and paragraph separator with both quote styles.
+	for source in [
+		'// heading\n  "a\\\nb" true',
+		'// heading\n  "a\\\rb" true',
+		'// heading\n  "a\\\r\nb" true',
+		'// heading\n  "a\\\u2028b" true',
+		'// heading\n  "a\\\u2029b" true',
+		"// heading\n  'a\\\nb' true",
+		"// heading\n  'a\\\rb' true",
+		"// heading\n  'a\\\r\nb' true",
+		"// heading\n  'a\\\u2028b' true",
+		"// heading\n  'a\\\u2029b' true",
+	]! {
+		mut s := new_json5_scanner(source)
+		assert s.next()!.lit == 'ab'
+		next := s.next()!
+		assert next.kind == .bool
+		assert next.pos.line == 3
+		assert next.pos.col == 4
 	}
 }
 

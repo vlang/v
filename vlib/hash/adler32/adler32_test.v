@@ -29,6 +29,7 @@ fn test_adler32_update_matches_full_sum() {
 
 fn test_adler32_update_state_matches_update() {
 	data := ('chunked data '.repeat(80)).bytes()
+	expected := adler32.sum(data)
 	mut via_state := u32(1)
 	mut via_update := u32(1)
 	for chunk_size in [1, 2, 3, 5, 8, 16, 64, 257] {
@@ -42,8 +43,8 @@ fn test_adler32_update_state_matches_update() {
 			state_b = adler32.update(state_b, chunk)
 			i = end
 		}
-		assert state_a == adler32.sum(data)
-		assert state_b == adler32.sum(data)
+		assert state_a == expected
+		assert state_b == expected
 		via_state = state_a
 		via_update = state_b
 	}

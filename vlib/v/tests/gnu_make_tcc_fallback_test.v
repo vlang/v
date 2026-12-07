@@ -25,10 +25,35 @@ struct TccHistoryFixture {
 	incompatible_sha string
 }
 
-fn run_checked(command string) string {
-	result := os.exec(['sh', '-c', command])
-	assert result.exit_code == 0, 'command failed (${result.exit_code}):\n${command}\n${result.output}'
+@[params]
+struct TccHistoryFixtureOptions {
+	copy_source           bool
+	missing_native_branch bool
+}
+
+@[params]
+struct TccBundleCommitOptions {
+	initial bool
+}
+
+fn run_checked(args []string) string {
+	result := os.exec(args)
+	assert result.exit_code == 0, 'command failed (${result.exit_code}):\n${args}\n${result.output}'
 	return result.output
+}
+
+fn git_checked(repository string, args ...string) string {
+	return run_checked(['git', '-C', repository, ...args])
+}
+
+fn append_git_fixture_config(path string, section string) {
+	mut config := os.open_append(path) or { panic(err) }
+	config.write_string(section) or { panic(err) }
+	config.close()
+}
+
+fn git_head(repository string) string {
+	return git_checked(repository, 'rev-parse', 'HEAD').trim_space()
 }
 
 fn git_current_branch(repository string) string {
@@ -47,53 +72,58 @@ fn write_executable(path string, contents string) {
 	os.chmod(path, 0o755) or { panic(err) }
 }
 
-// new_git_trace_wrapper writes a git stand-in under `root` that records each call
-// before running the real git. It returns the stand-in and its trace file.
+// new_git_trace_wrapper records each Git subcommand and its arguments before running Git.
+// It returns the stand-in and its trace file.
 fn new_git_trace_wrapper(root string) (string, string) {
 	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
 	git_wrapper := os.join_path(root, 'traced-git')
 	git_trace := os.join_path(root, 'traced-git.trace')
 	os.rm(git_trace) or {}
-	write_executable(git_wrapper, '#!/bin/sh\n' +
-		'printf "%s\\n" "\$*" >> ${os.quoted_path(git_trace)}\n' +
-		'exec ${os.quoted_path(real_git)} "\$@"\n')
+	write_executable(git_wrapper, '#!/bin/sh
+record_git_command() {
+	while [ "\$#" -ge 2 ]; do
+		case "\$1" in
+			-C|-c) shift 2 ;;
+			*) break ;;
+		esac
+	done
+	printf "%s\\n" "\$*" >> ${os.quoted_path(git_trace)}
+}
+record_git_command "\$@"
+exec ${os.quoted_path(real_git)} "\$@"
+')
 	return git_wrapper, git_trace
 }
 
-fn run_linux_tcc_source_git_case(with_options bool) {
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_source_${rand.ulid()}')
-	defer {
-		os.rmdir_all(root) or {}
-	}
+fn git_trace_contains(trace string, command string) bool {
+	return trace.split_into_lines().any(it == command || it.starts_with('${command} '))
+}
 
-	tcc_dir := os.join_path(root, 'thirdparty', 'tcc')
-	tinycc_source := os.join_path(root, 'tinycc-source')
-	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
-	source_workflow := os.join_path(tinycc_source, '.github', 'workflows', 'preserve.yml')
-	bundle_workflow_contents := 'preserved bundle workflow\n'
-	source_workflow_contents := 'source workflow must not replace the bundle workflow\n'
-	bundle_gitignore_contents := 'preserved bundle ignore rules\n'
-	bundle_gitattributes_contents := 'preserved bundle attributes\n'
-	poison_bin := os.join_path(root, 'poison-bin')
-	git_wrapper := os.join_path(root, 'custom-git')
-	git_trace := os.join_path(root, 'git-trace')
-	bare_git_trace := os.join_path(root, 'bare-git-trace')
-	rsync_trace := os.join_path(root, 'rsync-trace')
-	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
-	real_make := os.find_abs_path_of_executable('make') or { panic(err) }
+const bundle_workflow_contents = 'preserved bundle workflow\n'
+const source_workflow_contents = 'source workflow must not replace the bundle workflow\n'
+const bundle_gitignore_contents = 'preserved bundle ignore rules\n'
+const bundle_gitattributes_contents = 'preserved bundle attributes\n'
+
+fn prepare_tcc_source_workspace(root string) {
 	os.mkdir_all(os.join_path(root, 'vlib', 'v')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'cmd', 'tools')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'thirdparty', 'build_scripts')) or { panic(err) }
-	os.mkdir_all(os.join_path(tcc_dir, 'lib')) or { panic(err) }
-	os.mkdir_all(os.dir(bundle_workflow)) or { panic(err) }
-	os.mkdir_all(poison_bin) or { panic(err) }
 	os.write_file(os.join_path(root, 'vlib', 'v', 'compiler_errors_test.v'), '') or { panic(err) }
 	os.symlink(makefile_path, os.join_path(root, 'GNUmakefile')) or { panic(err) }
 	os.symlink(git_argv_path, os.join_path(root, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
 	os.symlink(linux_tcc_build_script_path, os.join_path(root, 'thirdparty', 'build_scripts',
 		'thirdparty-linux-amd64_tcc.sh')) or { panic(err) }
+}
 
-	configure_source_repo(tcc_dir)
+fn prepare_tcc_source_fixture(tcc_dir string, tinycc_source string) string {
+	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
+	os.mkdir_all(os.join_path(tcc_dir, 'lib')) or { panic(err) }
+	os.mkdir_all(os.dir(bundle_workflow)) or { panic(err) }
+
+	init_source_repo(tcc_dir)
+	// The source fallback target creates its own commit in the bundle repository.
+	append_git_fixture_config(os.join_path(tcc_dir, '.git', 'config'),
+		'\n[user]\n\tname = V Test\n\temail = v-test@example.invalid\n')
 	write_executable(os.join_path(tcc_dir, 'tcc.exe'), '#!/bin/sh\necho old-tcc\n')
 	os.write_file(os.join_path(tcc_dir, 'lib', 'libgc.a'), 'preserved-libgc\n') or { panic(err) }
 	os.write_file(os.join_path(tcc_dir, 'lib', 'libgc_extra.a'), 'preserved-extra-libgc\n') or {
@@ -106,17 +136,29 @@ fn run_linux_tcc_source_git_case(with_options bool) {
 		panic(err)
 	}
 	os.write_file(os.join_path(tcc_dir, 'README.md'), 'preserved readme\n') or { panic(err) }
+	os.write_file(os.join_path(tcc_dir, 'stale-bundle-file'), 'obsolete bundle file\n') or {
+		panic(err)
+	}
 	os.write_file(bundle_workflow, bundle_workflow_contents) or { panic(err) }
 	os.write_file(os.join_path(tcc_dir, '.gitignore'), bundle_gitignore_contents) or { panic(err) }
 	os.write_file(os.join_path(tcc_dir, '.gitattributes'), bundle_gitattributes_contents) or {
 		panic(err)
 	}
-	run_checked('git -C ${os.quoted_path(tcc_dir)} add .')
-	run_checked('git -C ${os.quoted_path(tcc_dir)} commit --quiet -m initial-bundle')
+	git_checked(tcc_dir, 'add', '.')
+	commit_fixture(tcc_dir, 'initial-bundle')
 
-	configure_source_repo(tinycc_source)
+	init_source_repo(tinycc_source)
+	install_tree := os.join_path(tinycc_source, 'install-tree')
+	source_workflow := os.join_path(install_tree, '.github', 'workflows', 'preserve.yml')
+	include_dir := os.join_path(install_tree, 'lib', 'tcc', 'include')
 	os.mkdir_all(os.dir(source_workflow)) or { panic(err) }
+	os.mkdir_all(include_dir) or { panic(err) }
 	os.write_file(source_workflow, source_workflow_contents) or { panic(err) }
+	os.write_file(os.join_path(install_tree, '.gitignore'), 'source ignore rules\n') or { panic(err) }
+	os.write_file(os.join_path(install_tree, '.gitattributes'), 'source attributes\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(include_dir, 'stddef.h'), '/* source test */\n') or { panic(err) }
 	write_executable(os.join_path(tinycc_source, 'configure'), '#!/bin/sh
 set -eu
 prefix=
@@ -132,7 +174,7 @@ test -n "\$sysinclude_paths"
 printf "%s\\n" "\$prefix" > .test-prefix
 printf "%s\\n" "\$sysinclude_paths" > .test-sysincludepaths
 ')
-	write_executable(os.join_path(tinycc_source, 'fake-tcc'), '#!/bin/sh
+	write_executable(os.join_path(install_tree, 'tcc'), '#!/bin/sh
 if [ "\${1:-}" = "--version" ]; then
 	echo source-test-tcc
 fi
@@ -141,14 +183,26 @@ exit 0
 	os.write_file(os.join_path(tinycc_source, 'Makefile'), 'all:
 	@:
 install:
-	@prefix="\$\$(cat .test-prefix)"; mkdir -p "\$\$prefix/lib/tcc/include" "\$\$prefix/.github/workflows"; cp fake-tcc "\$\$prefix/tcc"; cp .github/workflows/preserve.yml "\$\$prefix/.github/workflows/preserve.yml"; printf "source ignore rules\\n" > "\$\$prefix/.gitignore"; printf "source attributes\\n" > "\$\$prefix/.gitattributes"; printf "/* source test */\\n" > "\$\$prefix/lib/tcc/include/stddef.h"
+	@IFS= read -r prefix < .test-prefix && mkdir -p "\$\$prefix" && cp -R install-tree/. "\$\$prefix"
 ') or {
 		panic(err)
 	}
-	run_checked('git -C ${os.quoted_path(tinycc_source)} add .')
-	run_checked('git -C ${os.quoted_path(tinycc_source)} commit --quiet -m fake-tinycc')
-	tinycc_sha := run_checked('git -C ${os.quoted_path(tinycc_source)} rev-parse HEAD').trim_space()
+	git_checked(tinycc_source, 'add', '.')
+	commit_fixture(tinycc_source, 'fake-tinycc')
+	return git_head(tinycc_source)
+}
 
+fn run_linux_tcc_source_git_case(root string, tinycc_source string, tinycc_sha string, with_options bool) {
+	tcc_dir := os.join_path(root, 'thirdparty', 'tcc')
+	bundle_workflow := os.join_path(tcc_dir, '.github', 'workflows', 'preserve.yml')
+	poison_bin := os.join_path(root, 'poison-bin')
+	git_wrapper := os.join_path(root, 'custom-git')
+	git_trace := os.join_path(root, 'git-trace')
+	bare_git_trace := os.join_path(root, 'bare-git-trace')
+	rsync_trace := os.join_path(root, 'rsync-trace')
+	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
+	real_make := os.find_abs_path_of_executable('make') or { panic(err) }
+	os.mkdir_all(poison_bin) or { panic(err) }
 	write_executable(git_wrapper, '#!/bin/sh
 printf "%s\\n" "\$*" >> ${os.quoted_path(git_trace)}
 exec ${os.quoted_path(real_git)} "\$@"
@@ -214,27 +268,47 @@ for argument in "\$@"; do
 	destination_path=\$argument
 done
 source_count=\$((\$# - 1))
-preserved_root_path=
-if [ "\$delete_destination" = 1 ]; then
-	destination_without_slash=\${destination_path%/}
-	preserved_root_path="\${destination_without_slash}.rsync-test-preserved"
-	rm -rf -- "\$preserved_root_path"
-	mkdir -p -- "\$preserved_root_path"
-	for entry_name in .git .github .gitignore .gitattributes; do
-		preserve_entry=0
-		case "\$entry_name" in
-			.git) preserve_entry=\$exclude_root_git ;;
-			.github) preserve_entry=\$exclude_root_github ;;
-			.gitignore) preserve_entry=\$exclude_root_gitignore ;;
-			.gitattributes) preserve_entry=\$exclude_root_gitattributes ;;
-		esac
-		if [ "\$preserve_entry" = 1 ] && { [ -e "\$destination_without_slash/\$entry_name" ] || [ -L "\$destination_without_slash/\$entry_name" ]; }; then
-			mv -- "\$destination_without_slash/\$entry_name" "\$preserved_root_path/"
+root_entry_is_excluded() {
+	case "\$1" in
+		.git) [ "\$exclude_root_git" = 1 ] ;;
+		.github) [ "\$exclude_root_github" = 1 ] ;;
+		.gitignore) [ "\$exclude_root_gitignore" = 1 ] ;;
+		.gitattributes) [ "\$exclude_root_gitattributes" = 1 ] ;;
+		*) return 1 ;;
+	esac
+}
+delete_destination_entries() {
+	destination_dir=\${1%/}
+	shift
+	for entry in "\${destination_dir:?}"/.[!.]* "\$destination_dir"/..?* "\$destination_dir"/*; do
+		if { [ -e "\$entry" ] || [ -L "\$entry" ]; } && ! root_entry_is_excluded "\${entry##*/}"; then
+			set -- "\$@" "\$entry"
 		fi
 	done
-	rm -rf -- "\$destination_path"
-	mkdir -p -- "\$destination_path"
+	if [ "\$#" -ne 0 ]; then
+		rm -rf -- "\$@"
+	fi
+}
+if [ "\$delete_destination" = 1 ]; then
+	delete_destination_entries "\$destination_path"
 fi
+copy_source_entries() {
+	source_dir=\$1
+	target_dir=\$2
+	shift 2
+	for source_entry in "\${source_dir}".[!.]* "\${source_dir}"..?* "\${source_dir}"*; do
+		if [ ! -e "\$source_entry" ] && [ ! -L "\$source_entry" ]; then
+			continue
+		fi
+		if root_entry_is_excluded "\${source_entry##*/}"; then
+			continue
+		fi
+		set -- "\$@" "\$source_entry"
+	done
+	if [ "\$#" -ne 0 ]; then
+		cp -a -- "\$@" "\$target_dir/"
+	fi
+}
 source_index=1
 for source_path in "\$@"; do
 	if [ "\$source_index" -gt "\$source_count" ]; then
@@ -242,17 +316,9 @@ for source_path in "\$@"; do
 	fi
 	case "\$source_path" in
 		*/)
-			mkdir -p -- "\$destination_path"
+			[ -d "\$destination_path" ] || mkdir -p -- "\$destination_path"
 			if [ "\$exclude_root_github" = 1 ] || [ "\$exclude_root_git" = 1 ] || [ "\$exclude_root_gitignore" = 1 ] || [ "\$exclude_root_gitattributes" = 1 ]; then
-				for source_entry in "\${source_path}".[!.]* "\${source_path}"..?* "\${source_path}"*; do
-					if [ ! -e "\$source_entry" ] && [ ! -L "\$source_entry" ]; then
-						continue
-					fi
-					if { [ "\$exclude_root_github" = 1 ] && [ "\${source_entry##*/}" = ".github" ]; } || { [ "\$exclude_root_git" = 1 ] && [ "\${source_entry##*/}" = ".git" ]; } || { [ "\$exclude_root_gitignore" = 1 ] && [ "\${source_entry##*/}" = ".gitignore" ]; } || { [ "\$exclude_root_gitattributes" = 1 ] && [ "\${source_entry##*/}" = ".gitattributes" ]; }; then
-						continue
-					fi
-					cp -a -- "\$source_entry" "\$destination_path/"
-				done
+				copy_source_entries "\$source_path" "\$destination_path"
 			else
 				cp -a -- "\${source_path}." "\$destination_path/"
 			fi
@@ -267,11 +333,11 @@ for source_path in "\$@"; do
 				esac
 			fi
 			if [ "\$copy_into_directory" = 1 ]; then
-				mkdir -p -- "\$destination_path"
+				[ -d "\$destination_path" ] || mkdir -p -- "\$destination_path"
 				cp -a -- "\$source_path" "\$destination_path/"
 			else
 				destination_parent=\${destination_path%/*}
-				if [ "\$destination_parent" != "\$destination_path" ]; then
+				if [ "\$destination_parent" != "\$destination_path" ] && [ ! -d "\$destination_parent" ]; then
 					mkdir -p -- "\$destination_parent"
 				fi
 				cp -a -- "\$source_path" "\$destination_path"
@@ -280,24 +346,15 @@ for source_path in "\$@"; do
 	esac
 	source_index=\$((source_index + 1))
 done
-if [ -n "\$preserved_root_path" ]; then
-	for preserved_entry in "\$preserved_root_path"/.[!.]* "\$preserved_root_path"/..?*; do
-		if [ ! -e "\$preserved_entry" ] && [ ! -L "\$preserved_entry" ]; then
-			continue
-		fi
-		mv -- "\$preserved_entry" "\${destination_path%/}/"
-	done
-	rmdir -- "\$preserved_root_path"
-fi
 ')
 	git_options := if with_options { ' -c vlang.source-test=enabled' } else { '' }
 	git_spec := '${git_wrapper}${git_options}'
 	path := '${poison_bin}:/usr/bin:/bin'
-	result :=
-		os.exec(['sh', '-c',
-			'cd "\${1}" && PATH="\${2}" "\${3}" --no-print-directory latest_tcc_source VROOT=. TCCOS=linux TCCARCH=amd64 TCC_COMMIT="\${4}" TCC_REPO="\${5}" GIT="\${6}" 2>&1',
-			'v', '${root}', '${path}', '${real_make}', '${tinycc_sha}', '${'file://${tinycc_source}'}',
-			'${git_spec}'])
+	result := cmdexec.run_in_merged_with_env(real_make, ['--no-print-directory', 'latest_tcc_source',
+		'VROOT=.', 'TCCOS=linux', 'TCCARCH=amd64', 'TCC_COMMIT=${tinycc_sha}',
+		'TCC_REPO=file://${tinycc_source}', 'GIT=${git_spec}'], root, {
+		'PATH': path
+	})
 	assert result.exit_code == 0, result.output
 	assert !os.exists(bare_git_trace), result.output
 	configured_sysinclude_paths := (os.read_file(os.join_path(root, 'tinycc',
@@ -327,6 +384,7 @@ fi
 	assert final_bundle_workflow_contents == bundle_workflow_contents
 	assert (os.read_file(os.join_path(tcc_dir, '.gitignore')) or { panic(err) }) == bundle_gitignore_contents
 	assert (os.read_file(os.join_path(tcc_dir, '.gitattributes')) or { panic(err) }) == bundle_gitattributes_contents
+	assert !os.exists(os.join_path(tcc_dir, 'stale-bundle-file'))
 	libgc := os.read_file(os.join_path(tcc_dir, 'lib', 'libgc.a')) or { panic(err) }
 	assert libgc == 'preserved-libgc\n'
 	extra_libgc := os.read_file(os.join_path(tcc_dir, 'lib', 'libgc_extra.a')) or { panic(err) }
@@ -341,8 +399,22 @@ fn test_linux_tcc_source_uses_custom_git_argv_for_every_operation() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	run_linux_tcc_source_git_case(false)
-	run_linux_tcc_source_git_case(true)
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_source_${rand.ulid()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	plain := os.join_path(root, 'plain')
+	options := os.join_path(root, 'options')
+	tinycc_source := os.join_path(root, 'tinycc-source')
+	prepare_tcc_source_workspace(plain)
+	prepare_tcc_source_workspace(options)
+	plain_bundle := os.join_path(plain, 'thirdparty', 'tcc')
+	options_bundle := os.join_path(options, 'thirdparty', 'tcc')
+	tinycc_sha := prepare_tcc_source_fixture(plain_bundle, tinycc_source)
+	// Both cases clone the same source and commit to independent bundle repositories.
+	os.cp_all(plain_bundle, options_bundle, false) or { panic(err) }
+	run_linux_tcc_source_git_case(plain, tinycc_source, tinycc_sha, false)
+	run_linux_tcc_source_git_case(options, tinycc_source, tinycc_sha, true)
 }
 
 fn tcc_probe_script_prefix(version string, includes_local bool) string {
@@ -480,54 +552,117 @@ chmod +x "\$out"
 '
 }
 
-fn configure_source_repo(path string) {
-	run_checked('git init --quiet ${os.quoted_path(path)}')
-	run_checked('git -C ${os.quoted_path(path)} config user.name "V Test"')
-	run_checked('git -C ${os.quoted_path(path)} config user.email "v-test@example.invalid"')
+fn init_source_repo(path string) {
+	// Keep fixture repositories independent of the host's init templates.
+	// Pushes name the destination ref explicitly, so sources can use their initial branch.
+	run_checked(['git', 'init', '--quiet', '--template=', path])
 }
 
-fn commit_bundle_state(source string, message string, tcc_script string, libgc string) string {
-	os.mkdir_all(os.join_path(source, 'lib')) or { panic(err) }
-	os.mkdir_all(os.join_path(source, 'lib', 'tcc', 'include')) or { panic(err) }
-	write_executable(os.join_path(source, 'tcc.exe'), tcc_script)
+fn commit_fixture(path string, message string, flags ...string) {
+	run_checked(['git', '-C', path, '-c', 'user.name=V Test', '-c', 'user.email=v-test@example.invalid',
+		'commit', '--quiet', ...flags, '-m', message])
+}
+
+fn commit_bundle_state(source string, message string, tcc_script string, libgc string, options TccBundleCommitOptions) {
+	if options.initial {
+		include_dir := os.join_path(source, 'lib', 'tcc', 'include')
+		os.mkdir_all(include_dir) or { panic(err) }
+		os.write_file(os.join_path(include_dir, 'stddef.h'), '/* bundle-relative TCC include contract */\n') or {
+			panic(err)
+		}
+	}
+	tcc_path := os.join_path(source, 'tcc.exe')
+	os.write_file(tcc_path, tcc_script) or { panic(err) }
 	os.write_file(os.join_path(source, 'lib', 'libgc.a'), libgc) or { panic(err) }
-	os.write_file(os.join_path(source, 'lib', 'tcc', 'include', 'stddef.h'),
-		'/* bundle-relative TCC include contract */\n') or { panic(err) }
 	os.write_file(os.join_path(source, 'lib', 'bundle-state.txt'), '${message}\n') or { panic(err) }
-	run_checked('git -C ${os.quoted_path(source)} add .')
-	run_checked('git -C ${os.quoted_path(source)} commit --quiet -m ${os.quoted_path(message)}')
-	return run_checked('git -C ${os.quoted_path(source)} rev-parse HEAD').trim_space()
+	if options.initial {
+		os.chmod(tcc_path, 0o755) or { panic(err) }
+		git_checked(source, 'add', '.')
+		commit_fixture(source, message)
+	} else {
+		// Later revisions rewrite only tracked bundle files.
+		commit_fixture(source, message, '--all')
+	}
 }
 
-fn create_unknown_branch(root string, remote string) {
-	source := os.join_path(root, 'unknown')
-	configure_source_repo(source)
-	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b thirdparty-unknown-unknown')
-	write_executable(os.join_path(source, 'tcc.exe'),
-		'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
-	run_checked('git -C ${os.quoted_path(source)} add tcc.exe')
-	run_checked('git -C ${os.quoted_path(source)} commit --quiet -m unknown')
-	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/thirdparty-unknown-unknown')
+fn fetch_tcc_fixture_branch(remote string, source string, branch string) {
+	git_checked(remote, 'fetch', '--quiet', '--no-tags', '--no-auto-gc', source,
+		'HEAD:refs/heads/${branch}')
+	os.rm(os.join_path(remote, 'FETCH_HEAD')) or { panic(err) }
+}
+
+fn copy_tcc_remote_with_unknown_branch(remote string) {
+	template := os.join_path(tcc_history_templates, 'unknown.git')
+	if !os.is_dir(template) {
+		staging := '${template}.tmp'
+		os.rmdir_all(staging) or {}
+		defer { os.rmdir_all(staging) or {} }
+		source := os.join_path(staging, 'source')
+		bare := os.join_path(staging, 'remote.git')
+		init_source_repo(source)
+		git_checked(source, 'symbolic-ref', 'HEAD', 'refs/heads/thirdparty-unknown-unknown')
+		write_executable(os.join_path(source, 'tcc.exe'),
+			'#!/bin/sh\necho "no bundled tcc" >&2\nexit 1\n')
+		git_checked(source, 'add', 'tcc.exe')
+		commit_fixture(source, 'unknown')
+		run_checked(['git', 'clone', '--quiet', '--bare', '--no-hardlinks', '--template=', source,
+			bare])
+		os.rename_dir(bare, template) or { panic(err) }
+	}
+	// Native branch pushes go to an independent copy of the fallback remote.
+	os.cp_all(template, remote, false) or { panic(err) }
 }
 
 fn create_musl_branch(root string, remote string) {
 	source := os.join_path(root, 'musl')
-	configure_source_repo(source)
-	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b thirdparty-linuxmusl-amd64')
-	commit_bundle_state(source, 'musl-bundle', compatible_tcc_script('musl-tcc'), 'musl-libgc\n')
-	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/thirdparty-linuxmusl-amd64')
+	init_source_repo(source)
+	commit_bundle_state(source, 'musl-bundle', compatible_tcc_script('musl-tcc'), 'musl-libgc\n',
+		initial: true
+	)
+	fetch_tcc_fixture_branch(remote, source, 'thirdparty-linuxmusl-amd64')
 }
 
-fn new_tcc_history_fixture(with_compatible_ancestor bool) TccHistoryFixture {
-	return new_tcc_history_fixture_for_arch(with_compatible_ancestor, 'amd64')
+fn new_tcc_history_fixture(with_compatible_ancestor bool, options TccHistoryFixtureOptions) TccHistoryFixture {
+	return new_tcc_history_fixture_for_arch(with_compatible_ancestor, 'amd64', options)
 }
 
-fn write_tcc_history_template(root string, branch string, with_compatible_ancestor bool) {
-	remote := os.join_path(root, 'tccbin.git')
+fn prepare_tcc_source_history(with_compatible_ancestor bool) string {
+	root := os.join_path(tcc_history_templates, 'source_${with_compatible_ancestor}')
+	revisions := os.join_path(root, 'revisions')
+	if os.is_file(revisions) {
+		return root
+	}
+	os.rmdir_all(root) or {}
 	source := os.join_path(root, 'linux-source')
-	vroot := os.join_path(root, 'vroot')
-	tmp_dir := os.join_path(root, 'tmp')
-	os.mkdir_all(os.join_path(vroot, 'thirdparty')) or { panic(err) }
+	init_source_repo(source)
+	compatible_message := 'compatible-v1'
+	if with_compatible_ancestor {
+		commit_bundle_state(source, 'compatible-v0', compatible_tcc_script('compatible-tcc-v0'),
+			'compatible-libgc-v0\n',
+			initial: true
+		)
+		commit_bundle_state(source, compatible_message,
+			compatible_tcc_script('compatible-tcc-v1'), 'compatible-libgc-v1\n')
+		commit_bundle_state(source, 'runtime-incompatible',
+			runtime_incompatible_tcc_script('runtime-incompatible-tcc'),
+			'runtime-incompatible-libgc\n')
+	}
+	commit_bundle_state(source, 'include-environment-dependent',
+		include_environment_dependent_tcc_script('include-environment-dependent-tcc'),
+		'include-environment-dependent-libgc\n',
+		initial: !with_compatible_ancestor
+	)
+	revision_contents := if with_compatible_ancestor {
+		// Git's revision search matches the full commit message, including its newline.
+		git_checked(source, 'rev-parse', 'HEAD', 'HEAD^{/^${compatible_message}[[:space:]]*\$}').trim_space()
+	} else {
+		'${git_head(source)}\n'
+	}
+	os.write_file(revisions, revision_contents) or { panic(err) }
+	return root
+}
+
+fn write_tcc_history_workspace(vroot string, tmp_dir string) {
 	os.mkdir_all(os.join_path(vroot, 'thirdparty', 'libgc', 'include')) or { panic(err) }
 	os.mkdir_all(os.join_path(vroot, 'cmd', 'tools')) or { panic(err) }
 	os.mkdir_all(tmp_dir) or { panic(err) }
@@ -538,48 +673,49 @@ fn write_tcc_history_template(root string, branch string, with_compatible_ancest
 		panic(err)
 	}
 	os.symlink(git_argv_path, os.join_path(vroot, 'cmd', 'tools', 'git_argv.sh')) or { panic(err) }
-	run_checked('git init --quiet --bare ${os.quoted_path(remote)}')
-	configure_source_repo(source)
-	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b ${branch}')
-	mut compatible_sha := ''
-	if with_compatible_ancestor {
-		commit_bundle_state(source, 'compatible-v0', compatible_tcc_script('compatible-tcc-v0'),
-			'compatible-libgc-v0\n')
-		compatible_sha = commit_bundle_state(source, 'compatible-v1',
-			compatible_tcc_script('compatible-tcc-v1'), 'compatible-libgc-v1\n')
-		commit_bundle_state(source, 'runtime-incompatible',
-			runtime_incompatible_tcc_script('runtime-incompatible-tcc'),
-			'runtime-incompatible-libgc\n')
-	}
-	incompatible_sha := commit_bundle_state(source, 'include-environment-dependent',
-		include_environment_dependent_tcc_script('include-environment-dependent-tcc'),
-		'include-environment-dependent-libgc\n')
-	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/${branch}')
-	create_unknown_branch(root, remote)
-	create_musl_branch(root, remote)
-	os.write_file(os.join_path(root, 'revisions'), '${incompatible_sha}\n${compatible_sha}') or {
-		panic(err)
-	}
 }
 
-fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string) TccHistoryFixture {
+fn write_tcc_history_template(root string, branch string, history string) {
+	remote := os.join_path(root, 'tccbin.git')
+	source := os.join_path(history, 'linux-source')
+	os.mkdir(root) or { panic(err) }
+	copy_tcc_remote_with_unknown_branch(remote)
+	fetch_tcc_fixture_branch(remote, source, branch)
+	os.cp(os.join_path(history, 'revisions'), os.join_path(root, 'revisions')) or { panic(err) }
+}
+
+fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, options TccHistoryFixtureOptions) TccHistoryFixture {
+	// The source commits are the same for every architecture with this history.
+	history := prepare_tcc_source_history(with_compatible_ancestor)
 	branch := 'thirdparty-linux-${arch}'
-	template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
-	if !os.is_file(os.join_path(template, 'revisions')) {
-		os.rmdir_all(template) or {}
-		write_tcc_history_template(template, branch, with_compatible_ancestor)
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_${rand.ulid()}')
-	// Copy the repositories so a fixture can change its history and Git configuration.
-	run_checked('cp -a -- ${os.quoted_path(template)} ${os.quoted_path(root)}')
-	revisions := os.read_file(os.join_path(root, 'revisions')) or { panic(err) }
-	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
-		panic('missing TCC fixture revisions in ${root}')
-	}
+	// Exercise Git traces with a subcommand name in the fixture path.
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${rand.ulid()}')
+	os.mkdir(root) or { panic(err) }
 	remote := os.join_path(root, 'tccbin.git')
 	source := os.join_path(root, 'linux-source')
 	vroot := os.join_path(root, 'vroot')
 	tmp_dir := os.join_path(root, 'tmp')
+	if options.missing_native_branch {
+		copy_tcc_remote_with_unknown_branch(remote)
+	} else {
+		template := os.join_path(tcc_history_templates, '${arch}_${with_compatible_ancestor}')
+		template_revisions := os.join_path(template, 'revisions')
+		if !os.is_file(template_revisions) {
+			os.rmdir_all(template) or {}
+			write_tcc_history_template(template, branch, history)
+		}
+		os.cp_all(os.join_path(template, 'tccbin.git'), remote, false) or { panic(err) }
+	}
+	// Only tests that push changes need an independent source checkout.
+	if options.copy_source {
+		os.cp_all(os.join_path(history, 'linux-source'), source, false) or { panic(err) }
+	}
+	// Create the workspace links explicitly because os.cp_all follows them.
+	write_tcc_history_workspace(vroot, tmp_dir)
+	revisions := os.read_file(os.join_path(history, 'revisions')) or { panic(err) }
+	incompatible_sha, compatible_sha := revisions.split_once('\n') or {
+		panic('missing TCC fixture revisions in ${history}')
+	}
 	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 
 	// Keep fixture intent independent from the compiler flags of the outer test lane.
@@ -610,13 +746,23 @@ fn compatible_marker_dir(fixture TccHistoryFixture) string {
 }
 
 fn assert_clean_checkout(tcc_dir string) {
-	status := run_checked('git -C ${os.quoted_path(tcc_dir)} status --short')
+	status := git_checked(tcc_dir, 'status', '--short')
 	assert status.trim_space() == '', status
 }
 
+fn assert_clean_tcc_checkout_at(tcc_dir string, branch string, revision ?string) {
+	status := os.exec(['git', '-C', tcc_dir, 'status', '--porcelain=v2', '--branch'])
+	assert status.exit_code == 0, status.output
+	lines := status.output.split_into_lines()
+	assert '# branch.head ${branch}' in lines, status.output
+	if sha := revision {
+		assert '# branch.oid ${sha}' in lines, status.output
+	}
+	assert lines.all(it.starts_with('# ')), status.output
+}
+
 fn assert_historical_fallback(fixture TccHistoryFixture) {
-	assert git_current_branch(fixture.tcc_dir) == ''
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == fixture.compatible_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, '(detached)', fixture.compatible_sha)
 	libgc := os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a')) or { panic(err) }
 	metadata := os.read_file(os.join_path(compatible_marker_dir(fixture), 'metadata')) or {
 		panic(err)
@@ -627,8 +773,25 @@ fn assert_historical_fallback(fixture TccHistoryFixture) {
 		'branch=thirdparty-linux-amd64\n' + 'remote_head_sha=${fixture.incompatible_sha}\n' +
 		'compatible_sha=${fixture.compatible_sha}\n'
 	assert metadata == expected_metadata, metadata
-	assert_clean_checkout(fixture.tcc_dir)
 	assert tmp_entries == []
+}
+
+fn new_pinned_tcc_history_fixture(options TccHistoryFixtureOptions) TccHistoryFixture {
+	checkout := os.join_path(tcc_history_templates, 'pinned-linux-amd64')
+	if !os.is_dir(checkout) {
+		seed := new_tcc_history_fixture(true)
+		defer { os.rmdir_all(seed.root) or {} }
+		run_checked(os.split_args(seed.fresh_cmd) or { panic(err) })
+		assert_historical_fallback(seed)
+		os.rename_dir(seed.tcc_dir, checkout) or { panic(err) }
+	}
+
+	// The refresh cases start from the same validated fallback. Give each
+	// test independent working trees and point its checkout at its own origin.
+	fixture := new_tcc_history_fixture(true, options)
+	os.cp_all(checkout, fixture.tcc_dir, false) or { panic(err) }
+	git_checked(fixture.tcc_dir, 'remote', 'set-url', 'origin', 'file://${fixture.remote}')
+	return fixture
 }
 
 fn assert_fixture_bundle_is_vroot_cwd_sensitive(fixture TccHistoryFixture) {
@@ -636,10 +799,11 @@ fn assert_fixture_bundle_is_vroot_cwd_sensitive(fixture TccHistoryFixture) {
 	source_path := os.join_path(fixture.tmp_dir, 'wrong-cwd-probe.c')
 	executable_path := os.join_path(fixture.tmp_dir, 'wrong-cwd-probe')
 	os.write_file(source_path, 'int main(void) { return 0; }\n') or { panic(err) }
-	result := os.exec(['sh', '-c',
-		'cd "\${1}" && ./tcc.exe -I"\${2}" -DGC_THREADS=1 -DTHREAD_LOCAL_ALLOC=1 -DGC_BUILTIN_ATOMIC=1 -o "\${3}" "\${4}" "\${5}" -ldl -lpthread 2>&1',
-		'v', '${fixture.tcc_dir}', '${os.join_path(vroot, 'thirdparty', 'libgc', 'include')}',
-		'${executable_path}', '${source_path}', '${os.join_path(fixture.tcc_dir, 'lib', 'libgc.a')}'])
+	tcc := os.join_path(fixture.tcc_dir, 'tcc.exe')
+	include_dir := os.join_path(vroot, 'thirdparty', 'libgc', 'include')
+	libgc := os.join_path(fixture.tcc_dir, 'lib', 'libgc.a')
+	result := cmdexec.run_in_merged(tcc, ['-I${include_dir}', '-DGC_THREADS=1', '-DTHREAD_LOCAL_ALLOC=1',
+		'-DGC_BUILTIN_ATOMIC=1', '-o', executable_path, source_path, libgc, '-ldl', '-lpthread'], fixture.tcc_dir)
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('thirdparty/tcc/lib/tcc/include/stddef.h is unavailable'), result.output
 
@@ -650,17 +814,19 @@ fn assert_fixture_bundle_is_vroot_cwd_sensitive(fixture TccHistoryFixture) {
 }
 
 fn push_compatible_head(mut fixture TccHistoryFixture) string {
-	compatible_head_sha := commit_bundle_state(fixture.source, 'compatible-v2',
+	commit_bundle_state(fixture.source, 'compatible-v2',
 		compatible_tcc_script('compatible-tcc-v2'), 'compatible-libgc-v2\n')
-	run_checked('git -C ${os.quoted_path(fixture.source)} push --quiet ${os.quoted_path(fixture.remote)} HEAD:refs/heads/thirdparty-linux-amd64')
+	compatible_head_sha := git_head(fixture.source)
+	git_checked(fixture.source, 'push', '--quiet', fixture.remote, 'HEAD:refs/heads/thirdparty-linux-amd64')
 	return compatible_head_sha
 }
 
 fn push_compatible_head_without_local_include(mut fixture TccHistoryFixture) string {
-	compatible_head_sha := commit_bundle_state(fixture.source, 'compatible-without-local-include',
+	commit_bundle_state(fixture.source, 'compatible-without-local-include',
 		missing_local_include_tcc_script('compatible-without-local-include-tcc'),
 		'compatible-without-local-include-libgc\n')
-	run_checked('git -C ${os.quoted_path(fixture.source)} push --quiet ${os.quoted_path(fixture.remote)} HEAD:refs/heads/thirdparty-linux-amd64')
+	compatible_head_sha := git_head(fixture.source)
+	git_checked(fixture.source, 'push', '--quiet', fixture.remote, 'HEAD:refs/heads/thirdparty-linux-amd64')
 	return compatible_head_sha
 }
 
@@ -668,14 +834,16 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
 
-	fresh_result :=
-		os.exec(['env', 'C_INCLUDE_PATH=/poison-c-include', 'CPATH=/poison-cpath',
-			...(os.split_args(fixture.fresh_cmd) or { panic(err) })])
+	fresh_args := os.split_args(fixture.fresh_cmd) or { panic(err) }
+	fresh_result := cmdexec.run_in_merged_with_env(fresh_args[0], fresh_args[1..], '', {
+		'C_INCLUDE_PATH': '/poison-c-include'
+		'CPATH':          '/poison-cpath'
+	})
 	assert fresh_result.exit_code == 0, fresh_result.output
 	assert fresh_result.output.contains('is not host-compatible'), fresh_result.output
 	assert fresh_result.output.contains('TCC search directories:'), fresh_result.output
@@ -703,53 +871,37 @@ fn test_linux_tcc_uses_newest_compatible_commit_and_returns_to_a_fixed_head() {
 	}
 	assert !still_broken_result.output.contains('is not host-compatible'), still_broken_result.output
 	trace := os.read_file(git_trace) or { panic(err) }
-	assert trace.contains('ls-remote'), trace
-	assert !trace.contains('fetch'), trace
-	assert !trace.contains('checkout'), trace
-	assert !trace.contains('rev-list'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
+	assert !git_trace_contains(trace, 'fetch'), trace
+	assert !git_trace_contains(trace, 'checkout'), trace
+	assert !git_trace_contains(trace, 'rev-list'), trace
 	assert_historical_fallback(fixture)
 
 	compatible_head_sha := push_compatible_head(mut fixture)
 	fixed_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert fixed_result.exit_code == 0, fixed_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-v2\n'
 	assert os.exec([os.join_path(fixture.tcc_dir, 'tcc.exe'), '--version']).output.trim_space() == 'compatible-tcc-v2'
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 	assert os.ls(fixture.tmp_dir)! == []
 
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.name "V Test"')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.email "v-test@example.invalid"')
+	check_tcc_branch_refresh(fixture, compatible_head_sha)!
+
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
 	os.write_file(local_file, 'preserve this branch commit\n') or { panic(err) }
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} add user-local.txt')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} commit --quiet -m user-local')
-	local_sha :=
-		run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space()
+	git_checked(fixture.tcc_dir, 'add', 'user-local.txt')
+	commit_fixture(fixture.tcc_dir, 'user-local')
+	local_sha := git_head(fixture.tcc_dir)
 	local_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert local_result.exit_code != 0, local_result.output
 	assert local_result.output.contains('Refusing to overwrite local TCC commits'), local_result.output
 
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == local_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, local_sha)
 	assert os.read_file(local_file)! == 'preserve this branch commit\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
-fn test_linux_tcc_leaves_an_unchanged_branch_alone() {
-	if os.user_os() != 'linux' {
-		return
-	}
-	mut fixture := new_tcc_history_fixture(true)
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	head_sha := push_compatible_head(mut fixture)
-	run_checked('${fixture.fresh_cmd} 2>&1')
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == head_sha
-
+fn check_tcc_branch_refresh(fixture TccHistoryFixture, head_sha string) ! {
 	// Learning that upstream did not move takes one ref lookup: no fetch, and no
 	// checkout that would rewrite the native inputs of cached modules.
 	inputs := ['tcc.exe', 'lib/libgc.a', 'lib/tcc/include/stddef.h'].map(os.join_path(fixture.tcc_dir,
@@ -763,35 +915,33 @@ fn test_linux_tcc_leaves_an_unchanged_branch_alone() {
 	assert unchanged_result.exit_code == 0, unchanged_result.output
 	assert unchanged_result.output.contains('TCC thirdparty-linux-amd64@${head_sha} is already up to date.'), unchanged_result.output
 	trace := os.read_file(git_trace)!
-	assert trace.contains('ls-remote'), trace
-	assert !trace.contains('fetch'), trace
-	assert !trace.contains('checkout'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
+	assert !git_trace_contains(trace, 'fetch'), trace
+	assert !git_trace_contains(trace, 'checkout'), trace
 	for index, input in inputs {
 		if identities[index] != '' {
 			assert modulecache.file_metadata_signature(input) == identities[index], input
 		}
 	}
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, head_sha)
 	assert os.ls(fixture.tmp_dir)! == []
 
-	next_head_sha := commit_bundle_state(fixture.source, 'compatible-v3',
+	commit_bundle_state(fixture.source, 'compatible-v3',
 		compatible_tcc_script('compatible-tcc-v3'), 'compatible-libgc-v3\n')
-	run_checked('git -C ${os.quoted_path(fixture.source)} push --quiet ${os.quoted_path(fixture.remote)} HEAD:refs/heads/thirdparty-linux-amd64')
+	next_head_sha := git_head(fixture.source)
+	git_checked(fixture.source, 'push', '--quiet', fixture.remote, 'HEAD:refs/heads/thirdparty-linux-amd64')
 	moved_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert moved_result.exit_code == 0, moved_result.output
 	assert !moved_result.output.contains('already up to date'), moved_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == next_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, next_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-v3\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_tcc_compares_against_the_origin_it_fetches() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -799,20 +949,22 @@ fn test_linux_tcc_compares_against_the_origin_it_fetches() {
 	// The checkout is created from a mirror, which stays its origin, while later
 	// refreshes name the default repository, which does not move.
 	mirror := os.join_path(fixture.root, 'mirror.git')
-	run_checked('git clone --quiet --bare ${os.quoted_path(fixture.remote)} ${os.quoted_path(mirror)}')
-	run_checked('${fixture.fresh_cmd} TCCREPO=${os.quoted_path('file://${mirror}')} 2>&1')
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == head_sha
+	os.cp_all(fixture.remote, mirror, false) or { panic(err) }
+	run_checked([
+		...(os.split_args(fixture.fresh_cmd) or { panic(err) }),
+		'TCCREPO=file://${mirror}',
+	])
+	assert git_head(fixture.tcc_dir) == head_sha
 
-	mirror_head_sha := commit_bundle_state(fixture.source, 'compatible-mirror',
+	commit_bundle_state(fixture.source, 'compatible-mirror',
 		compatible_tcc_script('compatible-tcc-mirror'), 'compatible-libgc-mirror\n')
-	run_checked('git -C ${os.quoted_path(fixture.source)} push --quiet ${os.quoted_path(mirror)} HEAD:refs/heads/thirdparty-linux-amd64')
+	mirror_head_sha := git_head(fixture.source)
+	git_checked(fixture.source, 'push', '--quiet', mirror, 'HEAD:refs/heads/thirdparty-linux-amd64')
 	result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('already up to date'), result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == mirror_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, mirror_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-libgc-mirror\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
@@ -829,14 +981,19 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	tcc_dir := os.join_path(vroot, 'thirdparty', 'tcc')
 	os.mkdir_all(os.join_path(vroot, 'thirdparty'))!
 	os.symlink(makefile_path, os.join_path(vroot, 'GNUmakefile'))!
-	run_checked('git init --quiet --bare ${os.quoted_path(remote)}')
-	configure_source_repo(source)
-	run_checked('git -C ${os.quoted_path(source)} checkout --quiet -b thirdparty-macos-arm64')
-	head_sha := commit_bundle_state(source, 'macos-v1', compatible_tcc_script('macos-tcc-v1'),
-		'macos-libgc-v1\n')
-	push := 'git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/thirdparty-macos-arm64'
-	run_checked(push)
-	run_checked('git clone --quiet --branch thirdparty-macos-arm64 ${os.quoted_path('file://${remote}')} ${os.quoted_path(tcc_dir)}')
+	branch := 'thirdparty-macos-arm64'
+	init_source_repo(source)
+	git_checked(source, 'symbolic-ref', 'HEAD', 'refs/heads/${branch}')
+	commit_bundle_state(source, 'macos-v1', compatible_tcc_script('macos-tcc-v1'),
+		'macos-libgc-v1\n',
+		initial: true
+	)
+	head_sha := git_head(source)
+	run_checked(['git', 'clone', '--quiet', '--bare', '--no-hardlinks', '--template=', source,
+		remote])
+	run_checked(['git', 'clone', '--quiet', '--no-hardlinks', '--branch', branch, remote, tcc_dir])
+	// The Make refreshes still use Git's file transport.
+	git_checked(tcc_dir, 'remote', 'set-url', 'origin', 'file://${remote}')
 	git_wrapper, git_trace := new_git_trace_wrapper(root)
 	// The BSDs and Solaris install GNU make as `gmake`, as `v up` expects there.
 	gnu_make := $if freebsd || openbsd || netbsd || dragonfly || solaris {
@@ -854,11 +1011,11 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	assert unchanged_result.exit_code == 0, unchanged_result.output
 	assert unchanged_result.output.contains('TCC thirdparty-macos-arm64 is already up to date.'), unchanged_result.output
 	trace := os.read_file(git_trace)!
-	assert trace.contains('ls-remote'), trace
-	assert !trace.contains('pull'), trace
-	assert !trace.contains('fetch'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
+	assert !git_trace_contains(trace, 'pull'), trace
+	assert !git_trace_contains(trace, 'fetch'), trace
 	assert !os.exists(stray_file)
-	assert run_checked('git -C ${os.quoted_path(tcc_dir)} rev-parse HEAD').trim_space() == head_sha
+	assert git_head(tcc_dir) == head_sha
 
 	// `clean` keeps a changed tracked file, so the pull has to run to refuse it,
 	// instead of an unchanged upstream reporting the altered bundle as current.
@@ -868,37 +1025,38 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	dirty_result := os.exec(latest_cmd)
 	assert dirty_result.exit_code != 0, dirty_result.output
 	assert !dirty_result.output.contains('already up to date'), dirty_result.output
-	assert os.read_file(git_trace)!.contains('pull --rebase --quiet')
+	assert git_trace_contains(os.read_file(git_trace)!, 'pull --rebase --quiet')
 	assert os.read_file(tcc_exe)! == '#!/bin/sh\nexit 1\n'
-	run_checked('git -C ${os.quoted_path(tcc_dir)} checkout -- tcc.exe')
+	git_checked(tcc_dir, 'checkout', '--', 'tcc.exe')
 
-	next_head_sha := commit_bundle_state(source, 'macos-v2', compatible_tcc_script('macos-tcc-v2'),
+	commit_bundle_state(source, 'macos-v2', compatible_tcc_script('macos-tcc-v2'),
 		'macos-libgc-v2\n')
-	run_checked(push)
+	next_head_sha := git_head(source)
+	git_checked(source, 'push', '--quiet', remote, 'HEAD:refs/heads/${branch}')
 	os.rm(git_trace)!
 	moved_result := os.exec(latest_cmd)
 	assert moved_result.exit_code == 0, moved_result.output
 	assert !moved_result.output.contains('already up to date'), moved_result.output
-	assert os.read_file(git_trace)!.contains('pull --rebase --quiet')
-	assert git_current_branch(tcc_dir) == 'thirdparty-macos-arm64'
-	assert run_checked('git -C ${os.quoted_path(tcc_dir)} rev-parse HEAD').trim_space() == next_head_sha
+	assert git_trace_contains(os.read_file(git_trace)!, 'pull --rebase --quiet')
+	assert_clean_tcc_checkout_at(tcc_dir, 'thirdparty-macos-arm64', next_head_sha)
 	assert os.read_file(os.join_path(tcc_dir, 'lib', 'libgc.a'))! == 'macos-libgc-v2\n'
 
 	// The pull follows the branch's configured upstream, so the shortcut has to ask
 	// that repository too, and not `origin`, which does not move here.
 	mirror := os.join_path(root, 'mirror.git')
-	run_checked('git clone --quiet --bare ${os.quoted_path(remote)} ${os.quoted_path(mirror)}')
-	tcc_git := 'git -C ${os.quoted_path(tcc_dir)}'
-	run_checked('${tcc_git} remote add mirror ${os.quoted_path('file://${mirror}')}')
-	run_checked('${tcc_git} fetch --quiet mirror')
-	run_checked('${tcc_git} branch --quiet --set-upstream-to=mirror/thirdparty-macos-arm64')
-	mirror_head_sha := commit_bundle_state(source, 'macos-mirror',
+	os.cp_all(remote, mirror, false)!
+	git_checked(tcc_dir, 'remote', 'add', 'mirror', 'file://${mirror}')
+	// The copy has the same head as origin, so its tracking ref can be set directly.
+	git_checked(tcc_dir, 'update-ref', 'refs/remotes/mirror/${branch}', next_head_sha)
+	git_checked(tcc_dir, 'branch', '--quiet', '--set-upstream-to=mirror/${branch}')
+	commit_bundle_state(source, 'macos-mirror',
 		compatible_tcc_script('macos-tcc-mirror'), 'macos-libgc-mirror\n')
-	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(mirror)} HEAD:refs/heads/thirdparty-macos-arm64')
+	mirror_head_sha := git_head(source)
+	git_checked(source, 'push', '--quiet', mirror, 'HEAD:refs/heads/thirdparty-macos-arm64')
 	mirror_result := os.exec(latest_cmd)
 	assert mirror_result.exit_code == 0, mirror_result.output
 	assert !mirror_result.output.contains('already up to date'), mirror_result.output
-	assert run_checked('${tcc_git} rev-parse HEAD').trim_space() == mirror_head_sha
+	assert git_head(tcc_dir) == mirror_head_sha
 	assert os.read_file(os.join_path(tcc_dir, 'lib', 'libgc.a'))! == 'macos-libgc-mirror\n'
 	unchanged_mirror_result := os.exec(latest_cmd)
 	assert unchanged_mirror_result.exit_code == 0, unchanged_mirror_result.output
@@ -909,12 +1067,10 @@ fn test_linux_tcc_rechecks_pinned_bundle_before_reusing_unchanged_history() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture(true)
+	fixture := new_pinned_tcc_history_fixture()
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked('${fixture.fresh_cmd} 2>&1')
-	assert_historical_fallback(fixture)
 
 	// The host's inputs can change independently of the recorded TCC revision.
 	// Missing V libgc headers make the pinned bundle and all older candidates fail.
@@ -932,7 +1088,7 @@ fn test_linux_tcc_accepts_compatible_bundle_without_usr_local_include() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(false)
+	mut fixture := new_tcc_history_fixture(false, copy_source: true, missing_native_branch: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -946,33 +1102,33 @@ fn test_linux_tcc_accepts_compatible_bundle_without_usr_local_include() {
 	fresh_result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert fresh_result.exit_code == 0, fresh_result.output
 	assert !fresh_result.output.contains('is not host-compatible'), fresh_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'compatible-without-local-include-libgc\n'
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_arm64_tcc_probe_defines_u128_for_uapi_headers() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture_for_arch(false, 'aarch64')
+	fixture := new_tcc_history_fixture_for_arch(false, 'aarch64',
+		copy_source:           true
+		missing_native_branch: true
+	)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
 
-	head_sha := commit_bundle_state(fixture.source, 'arm64-uapi-u128',
+	commit_bundle_state(fixture.source, 'arm64-uapi-u128',
 		arm64_uapi_u128_tcc_script('arm64-uapi-u128-tcc'), 'arm64-uapi-u128-libgc\n')
-	run_checked('git -C ${os.quoted_path(fixture.source)} push --quiet ${os.quoted_path(fixture.remote)} HEAD:refs/heads/${fixture.branch}')
+	head_sha := git_head(fixture.source)
+	git_checked(fixture.source, 'push', '--quiet', fixture.remote, 'HEAD:refs/heads/${fixture.branch}')
 
 	fresh_result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert fresh_result.exit_code == 0, fresh_result.output
 	assert !fresh_result.output.contains('is not host-compatible'), fresh_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-aarch64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_tcc_preserves_git_command_options() {
@@ -1030,13 +1186,10 @@ fn test_linux_tcc_latest_supports_legacy_git_branch_detection() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_pinned_tcc_history_fixture(copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-
-	run_checked('${fixture.fresh_cmd} 2>&1')
-	assert_historical_fallback(fixture)
 
 	real_git := os.find_abs_path_of_executable('git') or { panic(err) }
 	legacy_git := os.join_path(fixture.root, 'legacy-git')
@@ -1069,16 +1222,14 @@ exec ${os.quoted_path(real_git)} "\$@"
 		'GIT=' + '${legacy_git}',
 	])
 	assert repair_result.exit_code == 0, repair_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 
 	branch_result := os.exec([
 		...(os.split_args(fixture.latest_cmd) or { panic(err) }),
 		'GIT=' + '${legacy_git}',
 	])
 	assert branch_result.exit_code == 0, branch_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 
 	trace := os.read_file(legacy_trace) or { panic(err) }
 	assert !trace.contains('branch --show-current'), trace
@@ -1101,10 +1252,8 @@ fn test_linux_tcc_does_not_evaluate_git_command_during_make_parsing() {
 		'git \$(shell touch ${make_sentinel})',
 	]
 	for git_spec in git_specs {
-		result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -n -f "\${2}" fresh_tcc VROOT="\${3}" TCCOS=linux TCCARCH=amd64 GIT="\${4}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_spec}'])
+		result := cmdexec.run_in_merged('make', ['--no-print-directory', '-n', '-f', makefile_path,
+			'fresh_tcc', 'VROOT=${root}', 'TCCOS=linux', 'TCCARCH=amd64', 'GIT=${git_spec}'], root)
 		assert result.exit_code == 0, result.output
 		assert !os.exists(shell_sentinel)
 		assert !os.exists(make_sentinel)
@@ -1159,20 +1308,18 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 		'git; touch ${sentinel} #',
 		'git \$(touch ${sentinel})',
 	]
+	make_options := ['--no-print-directory', '-f', makefile_path]
+	make_settings := ['VROOT=${root}', 'GIT_ARGV_RUNNER=${git_argv_path}']
 	for git_spec in git_specs {
-		result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" latest_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" TCCOS=linux GIT="\${5}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${git_spec}'])
+		settings := [...make_settings, 'TCCOS=linux', 'GIT=${git_spec}']
+		result := cmdexec.run_in_merged('make', [...make_options, 'latest_vc', ...settings], root)
 		assert result.exit_code == 0, '${git_spec}:\n${result.output}'
 		assert result.output.contains('using existing ./vc/v.c'), result.output
 		assert os.read_file(vc_file)! == '/* preserve manual vc */\n'
 		assert !os.exists(sentinel)
 
-		fresh_result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" fresh_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" TCCOS=linux GIT="\${5}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${git_spec}'])
+		fresh_result := cmdexec.run_in_merged('make', [...make_options, 'fresh_vc', ...settings],
+			root)
 		assert fresh_result.exit_code != 0, '${git_spec}:\n${fresh_result.output}'
 		assert os.read_file(vc_file)! == '/* preserve manual vc */\n'
 		assert !os.exists(sentinel)
@@ -1180,15 +1327,14 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 
 	remote := os.join_path(root, 'vc.git')
 	source := os.join_path(root, 'vc-source')
-	run_checked('git init --quiet --bare ${os.quoted_path(remote)}')
-	configure_source_repo(source)
+	run_checked(['git', '-c', 'init.defaultBranch=master', 'init', '--quiet', '--template=', source])
 	os.write_file(os.join_path(source, 'v.c'), '/* cloned vc */\n') or { panic(err) }
-	run_checked('git -C ${os.quoted_path(source)} add v.c')
-	run_checked('git -C ${os.quoted_path(source)} commit --quiet -m vc')
-	run_checked('git -C ${os.quoted_path(source)} push --quiet ${os.quoted_path(remote)} HEAD:refs/heads/master')
-	run_checked('git -C ${os.quoted_path(remote)} symbolic-ref HEAD refs/heads/master')
+	git_checked(source, 'add', 'v.c')
+	commit_fixture(source, 'vc')
+	run_checked(['git', 'clone', '--quiet', '--bare', '--no-hardlinks', '--template=', source,
+		remote])
 
-	git_path := run_checked('command -v git').trim_space()
+	git_path := os.find_abs_path_of_executable('git') or { panic(err) }
 	wrapper_path := os.join_path(root, 'git-wrapper')
 	wrapper_log := os.join_path(root, 'git-wrapper.log')
 	write_executable(wrapper_path,
@@ -1199,27 +1345,19 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 		wrapper_path,
 	]
 	os.rmdir_all(vc_dir) or { panic(err) }
-	bootstrap_result :=
-		os.exec(['sh', '-c',
-			'cd "\${1}" && make --no-print-directory -f "\${2}" latest_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" VCREPO="\${5}" TCCOS=linux GIT="\${6}" 2>&1',
-			'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${remote}',
-			'${git_path}'])
+	bootstrap_settings := [...make_settings, 'VCREPO=${remote}', 'TCCOS=linux']
+	bootstrap_result := cmdexec.run_in_merged('make', [...make_options, 'latest_vc',
+		...bootstrap_settings, 'GIT=${git_path}'], root)
 	assert bootstrap_result.exit_code == 0, bootstrap_result.output
 	assert os.read_file(vc_file)! == '/* cloned vc */\n'
 
 	for git_spec in valid_git_specs {
-		result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" fresh_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" VCREPO="\${5}" TCCOS=linux GIT="\${6}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${remote}',
-				'${git_spec}'])
+		settings := [...bootstrap_settings, 'GIT=${git_spec}']
+		result := cmdexec.run_in_merged('make', [...make_options, 'fresh_vc', ...settings], root)
 		assert result.exit_code == 0, '${git_spec}:\n${result.output}'
 		assert os.read_file(vc_file)! == '/* cloned vc */\n'
-		latest_result :=
-			os.exec(['sh', '-c',
-				'cd "\${1}" && make --no-print-directory -f "\${2}" latest_vc VROOT="\${3}" GIT_ARGV_RUNNER="\${4}" VCREPO="\${5}" TCCOS=linux GIT="\${6}" 2>&1',
-				'v', '${root}', '${makefile_path}', '${root}', '${git_argv_path}', '${remote}',
-				'${git_spec}'])
+		latest_result := cmdexec.run_in_merged('make', [...make_options, 'latest_vc', ...settings],
+			root)
 		assert latest_result.exit_code == 0, '${git_spec}:\n${latest_result.output}'
 		assert os.read_file(vc_file)! == '/* cloned vc */\n'
 	}
@@ -1248,18 +1386,21 @@ fn test_linux_tcc_rejects_unsafe_git_command_data() {
 		'git\\ wrapper',
 		'git\n-c protocol.file.allow=always',
 	]
-	selector_args := '${os.quoted_path(selector_path)} fresh ${os.quoted_path(os.join_path(root, 'thirdparty', 'tcc'))} unused amd64 ${os.quoted_path(root)}'
+	selector_args := [selector_path, 'fresh', os.join_path(root, 'thirdparty', 'tcc'), 'unused',
+		'amd64', root]
 	for git_spec in unsafe_git_specs {
-		result := os.exec(['env', 'GIT=' + '${git_spec}', 'bash',
-			...(os.split_args(selector_args) or { panic(err) })])
+		result := cmdexec.run_in_merged_with_env('bash', selector_args, '', {
+			'GIT': git_spec
+		})
 		assert result.exit_code == 2, '${git_spec}:\n${result.output}'
 		assert result.output.contains('the Git command contains unsupported characters'), result.output
 		assert !os.exists(sentinel)
 	}
 
 	missing_git := 'v-missing-git-${rand.ulid()}'
-	missing_result := os.exec(['env', 'GIT=' + '${missing_git}', 'bash',
-		...(os.split_args(selector_args) or { panic(err) })])
+	missing_result := cmdexec.run_in_merged_with_env('bash', selector_args, '', {
+		'GIT': missing_git
+	})
 	assert missing_result.exit_code == 2, missing_result.output
 	assert missing_result.output.contains('the Git executable was not found: ${missing_git}'), missing_result.output
 }
@@ -1268,14 +1409,10 @@ fn test_linux_tcc_missing_git_preserves_latest_and_fails_fresh() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture(true)
+	fixture := new_pinned_tcc_history_fixture()
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked('${fixture.fresh_cmd} 2>&1')
-	assert_historical_fallback(fixture)
-	head_before :=
-		run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space()
 	metadata_path := os.join_path(compatible_marker_dir(fixture), 'metadata')
 	metadata_before := os.read_file(metadata_path)!
 	missing_git := 'v-missing-git-${rand.ulid()}'
@@ -1286,7 +1423,6 @@ fn test_linux_tcc_missing_git_preserves_latest_and_fails_fresh() {
 	])
 	assert latest_result.exit_code == 0, latest_result.output
 	assert latest_result.output.contains('the Git executable was not found: ${missing_git}; skipping the Linux TCC refresh.'), latest_result.output
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == head_before
 	assert os.read_file(metadata_path)! == metadata_before
 	assert_historical_fallback(fixture)
 
@@ -1377,7 +1513,7 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(false)
+	mut fixture := new_tcc_history_fixture(false, copy_source: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
@@ -1385,11 +1521,10 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('using the system compiler'), result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-unknown-unknown'
 	metadata := os.read_file(os.join_path(compatible_marker_dir(fixture), 'metadata'))!
 	assert metadata == 'tccos=linux\ntccarch=amd64\nabi=glibc\nbranch=thirdparty-linux-amd64\nremote_head_sha=${fixture.incompatible_sha}\nmode=system\n', metadata
 
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-unknown-unknown', none)
 	assert os.ls(fixture.tmp_dir)! == []
 
 	// Every commit of the unchanged branch already failed the host check. Checking
@@ -1403,13 +1538,12 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	assert unchanged_result.output.contains('continuing with the system compiler'), unchanged_result.output
 	assert !unchanged_result.output.contains('is not host-compatible'), unchanged_result.output
 	trace := os.read_file(git_trace)!
-	assert trace.contains('ls-remote'), trace
+	assert git_trace_contains(trace, 'ls-remote'), trace
 	for operation in ['fetch', 'clone', 'checkout', 'rev-list'] {
-		assert !trace.contains(operation), trace
+		assert !git_trace_contains(trace, operation), trace
 	}
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-unknown-unknown'
 	assert os.read_file(os.join_path(compatible_marker_dir(fixture), 'metadata'))! == metadata
-	assert_clean_checkout(fixture.tcc_dir)
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-unknown-unknown', none)
 	assert os.ls(fixture.tmp_dir)! == []
 
 	// An explicit TCC request still checks the branch again rather than settling.
@@ -1424,21 +1558,18 @@ fn test_linux_tcc_without_explicit_request_uses_system_fallback() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	refresh_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert refresh_result.exit_code == 0, refresh_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_linux_tcc_retries_an_initially_missing_native_branch() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	mut fixture := new_tcc_history_fixture(true)
+	mut fixture := new_tcc_history_fixture(true, copy_source: true, missing_native_branch: true)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked('git -C ${os.quoted_path(fixture.source)} push --quiet ${os.quoted_path(fixture.remote)} :refs/heads/thirdparty-linux-amd64')
 
 	fresh_result := os.exec(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	assert fresh_result.exit_code == 0, fresh_result.output
@@ -1456,10 +1587,8 @@ fn test_linux_tcc_retries_an_initially_missing_native_branch() {
 	compatible_head_sha := push_compatible_head(mut fixture)
 	repaired_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert repaired_result.exit_code == 0, repaired_result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linux-amd64'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == compatible_head_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, fixture.branch, compatible_head_sha)
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_latest_tcc_refuses_local_commits_in_system_fallback() {
@@ -1470,34 +1599,28 @@ fn test_latest_tcc_refuses_local_commits_in_system_fallback() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked('${fixture.fresh_cmd} 2>&1')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.name "V Test"')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config user.email "v-test@example.invalid"')
+	run_checked(os.split_args(fixture.fresh_cmd) or { panic(err) })
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
 	os.write_file(local_file, 'preserve this commit\n') or { panic(err) }
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} add user-local.txt')
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} commit --quiet -m user-local')
-	local_sha :=
-		run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space()
+	git_checked(fixture.tcc_dir, 'add', 'user-local.txt')
+	commit_fixture(fixture.tcc_dir, 'user-local')
+	local_sha := git_head(fixture.tcc_dir)
 
 	result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('while it contains local commits'), result.output
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == local_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-unknown-unknown', local_sha)
 	assert os.read_file(local_file)! == 'preserve this commit\n'
-	assert_clean_checkout(fixture.tcc_dir)
 }
 
 fn test_latest_tcc_refuses_dirty_or_mismatched_detached_checkout() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	fixture := new_tcc_history_fixture(true)
+	fixture := new_pinned_tcc_history_fixture()
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked('${fixture.fresh_cmd} 2>&1')
-	assert_historical_fallback(fixture)
 
 	local_file := os.join_path(fixture.tcc_dir, 'user-local.txt')
 	os.write_file(local_file, 'preserve me\n') or { panic(err) }
@@ -1515,13 +1638,12 @@ fn test_latest_tcc_refuses_dirty_or_mismatched_detached_checkout() {
 	assert mismatch_result.output.contains('Refusing to refresh detached TCC without an exact'), mismatch_result.output
 
 	assert_historical_fallback(fixture)
-	run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} checkout --quiet -b user-preserved-branch')
+	git_checked(fixture.tcc_dir, 'checkout', '--quiet', '-b', 'user-preserved-branch')
 	wrong_branch_result := os.exec(os.split_args(fixture.latest_cmd) or { panic(err) })
 	assert wrong_branch_result.exit_code != 0, wrong_branch_result.output
 	assert wrong_branch_result.output.contains('Refusing to refresh TCC branch user-preserved-branch'), wrong_branch_result.output
 
-	assert git_current_branch(fixture.tcc_dir) == 'user-preserved-branch'
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse HEAD').trim_space() == fixture.compatible_sha
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'user-preserved-branch', fixture.compatible_sha)
 }
 
 fn test_linuxmusl_native_bundle_stays_on_its_own_clean_branch() {
@@ -1532,14 +1654,14 @@ fn test_linuxmusl_native_bundle_stays_on_its_own_clean_branch() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
+	create_musl_branch(fixture.root, fixture.remote)
 
 	result := os.exec([...(os.split_args(fixture.fresh_cmd) or { panic(err) }), 'TCCOS=linuxmusl',
 		'TCCARCH=amd64'])
 	assert result.exit_code == 0, result.output
-	assert git_current_branch(fixture.tcc_dir) == 'thirdparty-linuxmusl-amd64'
+	assert_clean_tcc_checkout_at(fixture.tcc_dir, 'thirdparty-linuxmusl-amd64', none)
 	assert os.read_file(os.join_path(fixture.tcc_dir, 'lib', 'libgc.a'))! == 'musl-libgc\n'
 	assert !os.exists(compatible_marker_dir(fixture))
-	assert_clean_checkout(fixture.tcc_dir)
 	assert os.ls(fixture.tmp_dir)! == []
 }
 
@@ -1573,7 +1695,7 @@ fn test_linux_glibc_bundled_tcc_links_and_runs_boehm_gc() {
 		assert git_current_branch(tcc_dir) == ''
 		metadata_path := os.join_path(tcc_dir, '.git', 'vlang-compatible-tcc', 'metadata')
 		metadata := os.read_file(metadata_path)!
-		head_sha := run_checked('git -C ${os.quoted_path(tcc_dir)} rev-parse HEAD').trim_space()
+		head_sha := git_head(tcc_dir)
 		assert metadata.contains('abi=glibc\n'), metadata
 		assert metadata.contains('branch=thirdparty-linux-amd64\n'), metadata
 		assert metadata.contains('compatible_sha=${head_sha}\n'), metadata
@@ -1605,12 +1727,13 @@ fn check_linux_tcc_shallow_history_legacy_git(cached bool, legacy_protocol bool)
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	run_checked('git -C ${os.quoted_path(fixture.remote)} config uploadpack.allowFilter true')
 	// Older Git transports require permission to lazily fetch reachable blobs.
-	run_checked('git -C ${os.quoted_path(fixture.remote)} config uploadpack.allowReachableSHA1InWant true')
+	append_git_fixture_config(os.join_path(fixture.remote, 'config'),
+		'\n[uploadpack]\n\tallowFilter = true\n\tallowReachableSHA1InWant = true\n')
 	if cached {
-		run_checked('git clone --quiet --depth=1 --single-branch --branch ${fixture.branch} ${os.quoted_path('file://${fixture.remote}')} ${os.quoted_path(fixture.tcc_dir)}')
-		assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse --is-shallow-repository').trim_space() == 'true'
+		run_checked(['git', 'clone', '--quiet', '--depth=1', '--single-branch', '--branch',
+			fixture.branch, 'file://${fixture.remote}', fixture.tcc_dir])
+		assert git_checked(fixture.tcc_dir, 'rev-parse', '--is-shallow-repository').trim_space() == 'true'
 	}
 	// Git 2.25 rejects an explicit fetch filter in a repository that was not
 	// created as a partial clone. Model that check, but run real Git for all
@@ -1637,11 +1760,13 @@ fi
 exec ${os.quoted_path(real_git)} ${protocol_option}"\$@"
 ')
 	command := if cached { fixture.latest_cmd } else { fixture.fresh_cmd }
-	result := os.exec(['env', 'GITHUB_ACTIONS=true', ...(os.split_args(command) or { panic(err) }),
-		'GIT=${legacy_git}'])
+	args := os.split_args(command) or { panic(err) }
+	result := cmdexec.run_in_merged_with_env(args[0], [...args[1..], 'GIT=${legacy_git}'], '', {
+		'GITHUB_ACTIONS': 'true'
+	})
 	assert result.exit_code == 0, result.output
 	assert_historical_fallback(fixture)
-	assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} rev-parse --is-shallow-repository').trim_space() == 'false'
+	assert git_checked(fixture.tcc_dir, 'rev-parse', '--is-shallow-repository').trim_space() == 'false'
 	trace := os.read_file(trace_path) or { panic(err) }
 	fetches := trace.split_into_lines().filter(it.contains(' fetch ') && it.contains('--unshallow'))
 	assert fetches.len == 1, trace
@@ -1651,7 +1776,7 @@ exec ${os.quoted_path(real_git)} ${protocol_option}"\$@"
 		assert clones.len == 1, trace
 		assert clones[0].contains('--depth=1'), trace
 		assert clones[0].contains('--filter=blob:none'), trace
-		assert run_checked('git -C ${os.quoted_path(fixture.tcc_dir)} config --get remote.origin.promisor').trim_space() == 'true'
+		assert git_checked(fixture.tcc_dir, 'config', '--get', 'remote.origin.promisor').trim_space() == 'true'
 	}
 }
 

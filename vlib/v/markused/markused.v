@@ -796,6 +796,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		a:                     a
 		tc:                    tc
 		receiver_method_cache: &MarkusedMethodCache{}
+		call_return_cache:     &CallReturnTypeCache{}
 		local_walk_scratch:    &MarkusedLocalWalkScratch{}
 		decl_name_cache:       &DeclNameCache{}
 
@@ -1298,7 +1299,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 						symbol_keys << []i32{len: symbol + 1 - symbol_keys.len + 4096}
 					}
 					if symbol_keys[symbol] == 0 {
-						symbol_keys[symbol] = if info := fn_decls[tc.frozen_symbol_name(dependency)] {
+						symbol_keys[symbol] = if info := fn_decls[tc.symbol_name(dependency)] {
 							info.key_id + 1
 						} else {
 							i32(-1)
@@ -1577,7 +1578,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 						// What the loop below would skip first.
 						continue
 					}
-					calls << tc.frozen_symbol_name(dependency)
+					calls << tc.symbol_name(dependency)
 					call_keys << symbol_key
 					call_symbols << dependency
 				}
@@ -1591,7 +1592,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				}
 			} else {
 				for dependency in tc.direct_dependency_ids(node_key) {
-					calls << tc.frozen_symbol_name(dependency)
+					calls << tc.symbol_name(dependency)
 				}
 				calls << body.calls
 			}
@@ -3080,6 +3081,7 @@ struct CallCollector {
 	a                     &flat.FlatAst             = unsafe { nil }
 	tc                    &types.TypeChecker        = unsafe { nil }
 	receiver_method_cache &MarkusedMethodCache      = unsafe { nil }
+	call_return_cache     &CallReturnTypeCache      = unsafe { nil }
 	local_walk_scratch    &MarkusedLocalWalkScratch = unsafe { nil }
 	decl_name_cache       &DeclNameCache            = unsafe { nil }
 
@@ -3799,7 +3801,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 				global_type := if field.value.starts_with('C.') {
 					tc.c_globals[field.value] or { *tc.parse_type(field.typ) }
 				} else {
-					tc.file_scope.lookup(global_name) or { *tc.parse_type(field.typ) }
+					tc.file_scope.lookup_id(flat.source_type_id(global_name)) or { *tc.parse_type(field.typ) }
 				}
 				if scan.type_needs_map_runtime(global_type, tc) {
 					scan.needs_map_runtime = true
@@ -6381,6 +6383,7 @@ fn (c &CallCollector) fork_with_tc(wtc &types.TypeChecker) CallCollector {
 		a:                     c.a
 		tc:                    wtc
 		receiver_method_cache: &MarkusedMethodCache{}
+		call_return_cache:     &CallReturnTypeCache{}
 		local_walk_scratch:    &MarkusedLocalWalkScratch{}
 		decl_name_cache:       &DeclNameCache{}
 
@@ -9573,7 +9576,44 @@ fn (c &CallCollector) top_level_index_elem_type_name(id flat.NodeId, cur_module 
 	return none
 }
 
+// CallReturnTypeCache memoizes recursive calls within one type query. All of
+// those calls use the query's module, imports and local bindings.
+@[heap]
+struct CallReturnTypeCache {
+mut:
+	types  map[u64]u32
+	active bool
+}
+
+// top_level_call_return_type_name resolves a call. Resolving the receiver of
+// a generic method can reach the same nested call from both type inference and
+// method lookup, so keep its result for the duration of the query.
 fn (c &CallCollector) top_level_call_return_type_name(call_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings, unwrap_optional_result bool) u32 {
+	if isnil(c.call_return_cache) {
+		return c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
+			local_types, unwrap_optional_result)
+	}
+	mut cache := unsafe { &CallReturnTypeCache(c.call_return_cache) }
+	if !cache.active {
+		cache.active = true
+		defer {
+			cache.active = false
+			cache.types.clear()
+		}
+		return c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
+			local_types, unwrap_optional_result)
+	}
+	key := (u64(u32(call_id)) << 1) | u64(unwrap_optional_result)
+	if cached := cache.types[key] {
+		return cached
+	}
+	typ := c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
+		local_types, unwrap_optional_result)
+	cache.types[key] = typ
+	return typ
+}
+
+fn (c &CallCollector) top_level_call_return_type_name_uncached(call_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings, unwrap_optional_result bool) u32 {
 	call := c.a.node(call_id)
 	if call.kind != .call || call.children_count == 0 {
 		return u32(0)
@@ -11326,7 +11366,7 @@ fn (c &CallCollector) cached_c_name(name string) string {
 
 fn (c &CallCollector) value_type_name(name string, cur_module string, imports map[string]string) u32 {
 	for candidate in c.value_name_candidates(name, cur_module, imports) {
-		if typ := c.tc.file_scope.lookup(candidate) {
+		if typ := c.tc.file_scope.lookup_id(flat.source_type_id(candidate)) {
 			type_name_source_id_32 := resolve_type_name(typ)
 			if type_name_source_id_32 != 0 {
 				return type_name_source_id_32

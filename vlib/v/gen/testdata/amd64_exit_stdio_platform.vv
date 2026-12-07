@@ -1,23 +1,33 @@
 module main
 
 fn C.exit(int)
+
 __global g_main_argc = int(0)
 __global g_main_argv = unsafe { nil }
+
 fn arguments() []string { return []string{} }
 
 type FnExitCb = fn ()
+
 fn at_exit(cb FnExitCb) ! {}
+
 fn println(text string) {}
-fn first() { println("first") }
-fn second() { println("second") }
+
+fn first() { println('first') }
+
+fn second() { println('second') }
 
 struct C.FILE {}
+
 __global C.stderr &C.FILE
+
 fn C.alarm(u32) u32
 fn C.fprintf(&C.FILE, &u8, ...voidptr) i32
 fn C.fputs(&u8, &C.FILE) i32
 fn C.fflush(&C.FILE) i32
+
 fn first_byte(value &u8) u8 { return unsafe { value[0] } }
+
 fn check_c_string_stdio() {
 	C.alarm(3)
 	if C.fputs(c'fixed\n', C.stderr) < 0 { C.exit(4) }
@@ -29,15 +39,17 @@ fn check_c_string_stdio() {
 }
 
 __global C.errno int
+
 fn C.open(&char, int, ...int) int
 fn C.close(int) int
 fn C.write(int, voidptr, uint) i64
 fn C.read(int, voidptr, uint) i64
 fn C.unlink(&char) int
 fn C.v3_bench_peak_rss_kb() i64
+
 fn check_platform() {
-	path := "NATIVE_TEST_DATA_FILE"
-	text := "native file"
+	path := 'NATIVE_TEST_DATA_FILE'
+	text := 'native file'
 	fd := C.open(path.str, C.O_WRONLY | C.O_CREAT | C.O_TRUNC, 0o600)
 	if fd < 0 { C.exit(1) }
 	if C.write(fd, text.str, uint(text.len)) != text.len { C.exit(2) }
@@ -53,7 +65,7 @@ fn check_platform() {
 	C.errno = 123
 	if C.errno != 123 { C.exit(7) }
 	if C.v3_bench_peak_rss_kb() <= 0 { C.exit(8) }
-	permissions_fd := C.open(c"NATIVE_TEST_PERMISSIONS_FILE", C.O_WRONLY | C.O_CREAT | C.O_TRUNC, C.S_IRUSR | C.S_IWUSR)
+	permissions_fd := C.open(c'NATIVE_TEST_PERMISSIONS_FILE', C.O_WRONLY | C.O_CREAT | C.O_TRUNC, C.S_IRUSR | C.S_IWUSR)
 	if permissions_fd < 0 { C.exit(9) }
 	C.close(permissions_fd)
 }
@@ -62,17 +74,20 @@ fn main() {
 	args := arguments()
 	if args.len != 2 { C.exit(100) }
 	case_name := args[1]
-	if case_name == "return" || case_name == "exit" {
+	if case_name == 'return' || case_name == 'exit' {
 		at_exit(first) or { C.exit(1) }
 		at_exit(second) or { C.exit(2) }
 		at_exit(first) or { C.exit(3) }
-		println("body")
-		if case_name == "exit" { C.exit(7) }
+		println('body')
+		if case_name == 'exit' { C.exit(7) }
 		return
 	}
-	if case_name == "c_string_stdio" {
+	if case_name == 'c_string_stdio' {
 		check_c_string_stdio()
-	} else if case_name == "platform" {
+	} else if case_name == 'platform' {
+		check_platform()
+	} else if case_name == 'stdio_and_platform' {
+		check_c_string_stdio()
 		check_platform()
 	} else {
 		C.exit(101)

@@ -13,7 +13,15 @@ fn test_native_array_fixtures() {
 		defer { os.rmdir_all(dir) or {} }
 		path := os.join_path(dir, 'main.v')
 		output := os.join_path(dir, 'program')
-		os.cp(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'testdata', 'native_array.vv'), path)!
+		cases := ['managed', 'bulk', 'builder']
+		fixture := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'testdata', 'native_array.vv'))!
+		// The ARM64 tests also use this fixture. Replace only the AMD64 dispatch.
+		mut source := fixture.all_before('\nfn main() {') + '\nfn C.puts(&char) int\nfn main() {\n'
+		for name in cases {
+			source += '\tC.puts(c"${name}")\n\tcheck_${name}()\n'
+		}
+		source += '\tC.puts(c"end")\n}\n'
+		os.write_file(path, source)!
 		mut p := parser.Parser.new(pref.new_preferences())
 		mut a := p.parse_file(path)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -35,9 +43,8 @@ fn test_native_array_fixtures() {
 		mut g := Gen.new(m)
 		g.gen()
 		g.write_and_link(output)
-		for name in ['managed', 'bulk', 'builder'] {
-			result := os.exec([output, name])
-			assert result.exit_code == 0, 'fixture ${name}: ${result.exit_code}: ${result.output}'
-		}
+		result := os.exec([output])
+		assert result.exit_code == 0, result.output
+		assert result.output.split_into_lines() == [...cases, 'end'], result.output
 	}
 }

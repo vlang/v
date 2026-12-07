@@ -988,6 +988,7 @@ mut:
 	defer_capture_names            []string
 	defer_capture_types            map[string]types.Type
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
+	uses_scoped_arena              bool // scoped allocators share OS-thread TLS across coroutine stacks
 	program_recover_known          bool // the driver said whether the program calls `recover()`, see set_program_uses_recover
 	program_recover                bool
 	cur_fn_panic_owner             bool        // the current function declared the `_v_unwind_owner` of its frames
@@ -1504,6 +1505,21 @@ fn (g &FlatGen) parse_annotation_type_reference(type_id u32) &types.Type {
 	return g.tc.parse_type_ref(type_id)
 }
 
+// c_abi_export_names returns C ABI names declared by V functions and globals.
+// Object packaging uses this compiler-owned manifest to isolate private V symbols.
+pub fn (g &FlatGen) c_abi_export_names() []string {
+	mut names := map[string]bool{}
+	for _, name in g.a.export_fn_names {
+		if name.len > 0 { names[name] = true }
+	}
+	for _, name in g.export_global_names {
+		if name.len > 0 { names[name] = true }
+	}
+	mut result := names.keys()
+	result.sort()
+	return result
+}
+
 pub fn (g &FlatGen) c_flags() []string {
 	return g.c_flags.clone()
 }
@@ -1794,9 +1810,10 @@ fn (g &FlatGen) local_storage_owner(name string) ?types.ScopeBindingOwner {
 	if g.tc == unsafe { nil } || g.tc.cur_scope == unsafe { nil } {
 		return none
 	}
-	owner := g.tc.cur_scope.lookup_owner(name) or { return none }
+	name_id := flat.source_type_existing_id(name)?
+	owner := g.tc.cur_scope.lookup_owner_id(name_id)?
 	$if ownership ? {
-		if !g.tc.cur_scope.nearest_binding_owned_by(name, owner) {
+		if !g.tc.cur_scope.nearest_binding_owned_by_id(name_id, owner) {
 			return none
 		}
 	}
@@ -2735,12 +2752,13 @@ pub fn native_include_input_files(a &flat.FlatAst, vroot string, target pref.Tar
 // user supplies. Headers under the V root's `vlib/`, `thirdparty/` and `cmd/` trees
 // are versioned with the compiler and system headers with the platform, so their
 // direct paths are only recorded, per owning module, next to `$embed_file`
-// resources. A user-supplied header is never opened: only the C compiler can
-// account for what it includes, so the first one found is reported instead.
+// resources and `$tmpl` files. A user-supplied header is never opened: only the
+// C compiler can account for what it includes, so the first one found is reported
+// instead.
 pub struct CacheNativeInputs {
 pub mut:
 	// module_inputs maps a module (`main` for program files) to the sorted paths of
-	// the V-shipped native files and embedded resources its directives name directly.
+	// the V-shipped native files, embedded resources and template files it names directly.
 	// Forced headers belong to __v3_c_flags__, which every cached object depends on.
 	module_inputs map[string][]string
 	// native_paths holds the paths in module_inputs that native directives name.
@@ -2818,6 +2836,11 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 			}
 			.struct_init {
 				if node.source_value_id() == flat.source_type_id('embed_file.EmbedFileData') {
+					relevant << node_idx
+				}
+			}
+			.veb_template {
+				if node.is_veb_template_input() {
 					relevant << node_idx
 				}
 			}
@@ -2914,6 +2937,77 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 	return result
 }
 
+// user_c_flags_native_input returns the first native file or search directory that
+// the C flags of the build name outside the trees shipped with V.
+pub fn user_c_flags_native_input(flags []string, vroot string) ?string {
+	return c_flags_user_native_input(flags, c_shipped_native_roots(vroot))
+}
+
+// source_user_native_input is cache_native_inputs for the directives in `source`,
+// the text of `file`, a program file outside the trees shipped with V: it returns
+// the first native input that they supply to the build. It reads the directives
+// as text, before the program is parsed, so it also reports one in a `$if` branch
+// that the build does not take.
+pub fn source_user_native_input(file string, source string, vroot string, target pref.Target, user_c_flags []string, compile_values map[string]string) ?string {
+	shipped_roots := c_shipped_native_roots(vroot)
+	mut include_flags := user_c_flags.clone()
+	mut includes := []string{}
+	mut pos := 0
+	for pos < source.len {
+		mut start := pos
+		for start < source.len && source[start] in [` `, `\t`] {
+			start++
+		}
+		mut end := start
+		for end < source.len && source[end] != `\n` {
+			end++
+		}
+		pos = end + 1
+		if start >= end || source[start] != `#` {
+			continue
+		}
+		directive := source[start..end].trim_space()
+		name := directive[1..].all_before(' ').all_before('\t')
+		arg := directive[1 + name.len..].trim_space()
+		match name {
+			'pkgconfig' {
+				return '#pkgconfig ${arg}'
+			}
+			'flag' {
+				flags := c_flag_args_with_values(arg, vroot, file, target, compile_values)
+				if input := c_flags_user_native_input(flags, shipped_roots) {
+					return input
+				}
+				include_flags << flags
+			}
+			'include', 'insert', 'preinclude', 'postinclude' {
+				includes << arg
+			}
+			else {}
+		}
+	}
+	include_dirs := c_flag_include_dirs(include_flags)
+	for raw in includes {
+		include_arg := c_include_arg_for_target_with_values(raw, vroot, file, target, compile_values)
+		if include_arg.len == 0 || include_arg.starts_with('<')
+			|| c_include_arg_is_builtin_abi_helper(include_arg, vroot) {
+			continue
+		}
+		mut resolved := ''
+		for path in c_include_file_paths(include_arg, vroot, file, include_dirs) {
+			if os.is_file(path) {
+				resolved = os.real_path(path)
+				break
+			}
+		}
+		if resolved.len > 0 && c_path_is_within_roots(resolved, shipped_roots) {
+			continue
+		}
+		return if resolved.len > 0 { resolved } else { include_arg }
+	}
+	return none
+}
+
 // c_define_selects_native_implementation reports whether a `#define` selects the
 // implementation section of a single-header library, as `#define SOKOL_IMPL` or
 // `#define STB_IMAGE_IMPLEMENTATION` do. modulecache.declaration_header omits the
@@ -2940,7 +3034,8 @@ pub fn native_path_is_shipped(path string, vroot string) bool {
 	return c_path_is_within_roots(os.real_path(path), c_shipped_native_roots(vroot))
 }
 
-fn c_shipped_native_roots(vroot string) []string {
+// c_shipped_native_roots returns the resolved roots of native files shipped with V.
+pub fn c_shipped_native_roots(vroot string) []string {
 	if vroot.len == 0 {
 		return []string{}
 	}
@@ -2948,7 +3043,8 @@ fn c_shipped_native_roots(vroot string) []string {
 	return ['vlib', 'thirdparty', 'cmd'].map(os.join_path_single(real_vroot, it))
 }
 
-fn c_path_is_within_roots(path string, roots []string) bool {
+// c_path_is_within_roots reports whether path equals or is below one of roots.
+pub fn c_path_is_within_roots(path string, roots []string) bool {
 	for root in roots {
 		if path == root || (path.starts_with(root) && path.len > root.len
 			&& (path[root.len] == `/` || path[root.len] == `\\`)) {
@@ -3787,6 +3883,9 @@ fn c_record_include_macro_value(name string, value string, mut include_macros ma
 }
 
 fn c_embed_external_input_path(a &flat.FlatAst, node flat.Node) ?string {
+	if node.is_veb_template_input() && os.is_file(node.value) {
+		return os.real_path(node.value)
+	}
 	if node.kind != .struct_init || node.source_value_id() != flat.source_type_id('embed_file.EmbedFileData') {
 		return none
 	}
@@ -4083,6 +4182,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// at the cgen memory peak.
 	g.used_fns = &used_fns
 	g.uses_recover = g.program_uses_recover()
+	g.uses_scoped_arena = 'is_coroutine' in g.compile_defines
+		&& ('arena' in a.resolved_module_dirs || a.nodes.any(it.kind == .ident
+			&& it.value in ['v_arena_push', 'v_arena_scope_enter']))
 	g.used_fn_names = []string{}
 	g.fn_gen_items = []FlatFnGenItem{}
 	g.specialized_method_c_names.clear()
@@ -4754,6 +4856,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	} else {
 		g.forward_decls()
 	}
+	// Raw reports call ordinary V helpers. Their prototypes must precede the
+	// report body, while counters and TLS still precede the instrumented bodies.
+	if g.profile_uses_v_report() { g.gen_profile_support() }
 	if g.parallel_support_decls.len > 0 {
 		g.sb.write_string(g.parallel_support_decls)
 		unsafe { g.parallel_support_decls.free() }
@@ -5043,7 +5148,7 @@ fn (mut g FlatGen) gen_global_declaration_block() {
 	g.test_failure_helpers()
 	g.global_decls()
 	g.emit_cache_const_init_declarations()
-	g.gen_profile_support()
+	if !g.profile_uses_v_report() { g.gen_profile_support() }
 	g.emit_coverage_support()
 	// Objective-C implementation files commonly use complete V structs in their
 	// function signatures and bodies. Their framework imports are lifted above
@@ -5195,7 +5300,9 @@ fn (mut g FlatGen) gen_vinit() {
 	for mod in startup_modules {
 		g.emit_runtime_inits_for_module(mod, mut emitted_const, mut emitted_runtime)
 		if init_fn := init_fns[mod] {
-			g.writeln('\t${init_fn}();')
+			g.write('\t')
+			g.write_macro_safe_v_function_name(init_fn)
+			g.writeln('();')
 		}
 	}
 	g.emit_remaining_runtime_inits(mut emitted_const, mut emitted_runtime)
@@ -5224,7 +5331,9 @@ fn (mut g FlatGen) gen_vcleanup() {
 	g.gen_trace_call('_vcleanup', '', '_vcleanup')
 	cleanup_fns := g.ordered_module_cleanup_fns()
 	for i := cleanup_fns.len - 1; i >= 0; i-- {
-		g.writeln('\t${cleanup_fns[i]}();')
+		g.write('\t')
+		g.write_macro_safe_v_function_name(cleanup_fns[i])
+		g.writeln('();')
 	}
 	g.writeln('}')
 	g.writeln('')
@@ -6090,7 +6199,7 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				qname := qualify_name_in_module(cur_module, f.value)
 				mut ft := *g.tc.parse_type(f.typ)
 				if ft is types.Void && f.children_count > 0 {
-					if checked := g.tc.file_scope.lookup(qname) {
+					if checked := g.tc.file_scope.lookup_id(flat.source_type_id(qname)) {
 						if checked !is types.Void && checked !is types.Unknown {
 							ft = checked
 						} else {
@@ -6122,10 +6231,10 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 					}
 				}
 				if g.tc.keeps_bare_global_of(cur_module, f.value) {
-					g.tc.file_scope.insert(f.value, ft)
+					g.tc.file_scope.insert_id(f.name_id(), f.value, ft)
 				}
 				if qname != f.value {
-					g.tc.file_scope.insert(qname, ft)
+					g.tc.file_scope.insert_id(flat.source_type_id(qname), qname, ft)
 				}
 			}
 			continue
@@ -6395,11 +6504,11 @@ fn new_sparse_call_name_index(tc &types.TypeChecker, n int) SparseCallNameIndex 
 		return SparseCallNameIndex{}
 	}
 	mut index := []u32{len: n - base}
-	mut values := []string{len: tc.sparse_resolved_call_names.len}
+	mut values := []string{len: tc.sparse_resolved_calls.len}
 	mut count := 0
-	for idx, name in tc.sparse_resolved_call_names {
+	for idx, sym in tc.sparse_resolved_calls {
 		if idx >= base && idx < n && count < values.len {
-			values[count] = name
+			values[count] = flat.source_type_name(sym)
 			count++
 			index[idx - base] = u32(count)
 		}
@@ -6697,7 +6806,7 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 			flags, at_start = c_flag_args_with_start_marker(node.typ_text(), g.compiler_vroot, cur_file,
 				g.target, g.compile_values)
 		} else if node.value == 'pkgconfig' {
-			flags = c_pkgconfig_flags(node.typ_text())
+			flags = c_pkgconfig_flags(node.typ_text(), 'v_bare_static' in g.compile_defines)
 		} else {
 			continue
 		}
@@ -6869,7 +6978,7 @@ fn cache_directive_flag_groups(a &flat.FlatAst, vroot string, target pref.Target
 			flags, at_start = c_flag_args_with_start_marker(flat.source_type_name(node.typ), vroot, cur_file, target,
 				compile_values)
 		} else if node.value == 'pkgconfig' {
-			flags = c_pkgconfig_flags(flat.source_type_name(node.typ))
+			flags = c_pkgconfig_flags(flat.source_type_name(node.typ), 'v_bare_static' in compile_values)
 		} else {
 			continue
 		}
@@ -13072,8 +13181,8 @@ fn c_vmod_root_for_file(source_file string) string {
 	return util.nearest_vmod_root(source_file) or { os.real_path(dir) }
 }
 
-fn c_pkgconfig_flags(raw string) []string {
-	args := pref.pkgconfig_flags_args(trimmed_space(raw)) or { return []string{} }
+fn c_pkgconfig_flags(raw string, static_link bool) []string {
+	args := pref.pkgconfig_link_flags_args(trimmed_space(raw), static_link) or { return []string{} }
 	if args.len == 0 {
 		return []string{}
 	}
@@ -14445,7 +14554,10 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 		cast_target := g.canonical_import_alias_type_in_file(target_type_id, g.node_source_file(node))
 		translated_int_cast := g.expr_is_in_translated_file(id)
 			&& unalias_type(cast_target).source_type_id() == flat.source_type_int
-		if !translated_int_cast && g.cast_alias_matches_expected_storage(target_type_id, expected) {
+		int128_float_alias_cast := unalias_type(cast_target).is_float()
+			&& int128_signedness(g.usable_expr_type(g.a.child(node, 0))) != none
+		if !translated_int_cast && !int128_float_alias_cast
+			&& g.cast_alias_matches_expected_storage(target_type_id, expected) {
 			g.gen_expr_with_expected_type(g.a.child(node, 0), expected)
 			return
 		}
@@ -15024,7 +15136,7 @@ fn (mut g FlatGen) sum_cast_actual_type(id flat.NodeId) types.Type {
 		// variant can also leak back as the apparent type of an already-materialized
 		// sum local (for example `[]Any` onto an `Any` parameter).
 		if g.tc != unsafe { nil } && g.tc.cur_scope != unsafe { nil } {
-			if scope_type := g.tc.cur_scope.lookup(node.value) {
+			if scope_type := g.tc.cur_scope.lookup_id(node.name_id()) {
 				if scope_type !is types.Void && scope_type !is types.Unknown {
 					return scope_type
 				}
@@ -15518,7 +15630,7 @@ fn (g &FlatGen) expected_expr_is_optional_struct() bool {
 fn (mut g FlatGen) type_name_c_type(type_name_id u32) string {
 	target_id := g.generic_default_type_id(type_name_id)
 	target_name := flat.source_type_name(target_id)
-	if _ := g.tc.cur_scope.lookup(target_name) {
+	if _ := g.tc.cur_scope.lookup_id(flat.source_type_id(target_name)) {
 		return g.cname(target_name)
 	}
 	if flat.source_type_query(target_id).has(.fn_ptr_prefix) {
@@ -15668,7 +15780,7 @@ fn (mut g FlatGen) sizeof_selector_base_type(base string) ?types.Type {
 	if typ := g.current_param_type(base) {
 		return *typ
 	}
-	return g.tc.cur_scope.lookup(base)
+	return g.tc.cur_scope.lookup_id(flat.source_type_id(base))
 }
 
 // sizeof_selector_field_type follows one field step, so a chain keeps choosing
@@ -15693,22 +15805,11 @@ fn (mut g FlatGen) sizeof_selector_field_type(owner ?types.Type, field string) ?
 }
 
 fn (g &FlatGen) cur_scope_has_local_name(name string) bool {
-	mut scope := g.tc.cur_scope
-	for scope != unsafe { nil } && voidptr(scope) != voidptr(g.tc.file_scope) {
-		$if !ownership ? {
-			if scope.binds_own(name) {
-				return true
-			}
-		} $else {
-			for existing in scope.names {
-				if existing == name {
-					return true
-				}
-			}
-		}
-		scope = scope.parent
+	if voidptr(g.tc.cur_scope) == voidptr(g.tc.file_scope) {
+		return false
 	}
-	return false
+	name_id := flat.source_type_existing_id(name) or { return false }
+	return g.tc.cur_scope.contains_before_id(name_id, g.tc.file_scope)
 }
 
 // ident_is_local_binding reports whether an unqualified ident names a param or
@@ -19086,7 +19187,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				if fixed := array_fixed_type(types.unwrap_pointer(base_type)) {
 					g.write(g.fixed_array_len_value(fixed))
 				} else {
-					raw_type := g.tc.cur_scope.lookup(base.value) or { base_type }
+					raw_type := g.tc.cur_scope.lookup_id(base.name_id()) or { base_type }
 					g.gen_expr(base_id)
 					// The declared type can be an alias of a pointer (`type P = &T`).
 					if unalias_type(raw_type) is types.Pointer {
@@ -19192,7 +19293,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				mut is_ptr := false
 				mut local_type_known := base_is_source_mut_pointer_deref
 				if base.kind == .ident {
-					if typ := g.tc.cur_scope.lookup(base.value) {
+					if typ := g.tc.cur_scope.lookup_id(base.name_id()) {
 						local_type_known = true
 						is_ptr = typ is types.Pointer || unalias_type(typ) is types.Pointer
 					}
@@ -20887,7 +20988,8 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 @[inline]
 fn (g &FlatGen) allows_coroutine_spawns() bool {
 	return !g.uses_recover && 'is_coroutine' in g.compile_defines
-		&& 'builtin_arena' !in g.compile_defines && 'prealloc' !in g.compile_defines
+		&& !g.uses_scoped_arena && 'builtin_arena' !in g.compile_defines
+		&& 'prealloc' !in g.compile_defines
 }
 
 fn (mut g FlatGen) preamble() {
@@ -21095,21 +21197,31 @@ fn (mut g FlatGen) panic_recovery_preamble() {
 	if !g.uses_recover {
 		return
 	}
-	g.writeln('#include <setjmp.h>')
+	bare := 'freestanding' in g.compile_defines
+	if bare {
+		g.writeln($embed_file('freestanding_panic_jump.h').to_string())
+		if g.needs_thread_runtime && !g.global_is_thread_local('g_panic_state') {
+			g.writeln('#error "freestanding panic recovery with threads requires native TLS"')
+		}
+	} else {
+		g.writeln('#include <setjmp.h>')
+	}
 	g.writeln('typedef struct v_unwind_frame {')
 	g.writeln('\tstruct v_unwind_frame* prev;')
 	g.writeln('\tvoid* owner;')
 	g.writeln('\tvoid (*jump)(void*);')
-	g.writeln('\tjmp_buf buf;')
+	g.writeln(if bare { '\tv_bare_unwind_buf buf;' } else { '\tjmp_buf buf;' })
 	g.writeln('} v_unwind_frame;')
-	// `_setjmp` does not save the signal mask, which takes a system call.
-	g.writeln('#if defined(_WIN32)')
-	g.writeln('#define v_unwind_setjmp(buf) setjmp(buf)')
-	g.writeln('#define v_unwind_longjmp(buf) longjmp(buf, 1)')
-	g.writeln('#else')
-	g.writeln('#define v_unwind_setjmp(buf) _setjmp(buf)')
-	g.writeln('#define v_unwind_longjmp(buf) _longjmp(buf, 1)')
-	g.writeln('#endif')
+	if !bare {
+		// `_setjmp` does not save the signal mask, which takes a system call.
+		g.writeln('#if defined(_WIN32)')
+		g.writeln('#define v_unwind_setjmp(buf) setjmp(buf)')
+		g.writeln('#define v_unwind_longjmp(buf) longjmp(buf, 1)')
+		g.writeln('#else')
+		g.writeln('#define v_unwind_setjmp(buf) _setjmp(buf)')
+		g.writeln('#define v_unwind_longjmp(buf) _longjmp(buf, 1)')
+		g.writeln('#endif')
+	}
 	// A landing pad reads locals after the longjmp(). An optimizing compiler may
 	// keep a local in a register that the longjmp() restores to its value at the
 	// setjmp(), so the locals a deferred block reads get their address escaped:
@@ -21149,6 +21261,11 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	// which is `int64_t` here and not `long long` on every target.
 	g.writeln('#define V_PEAK_RSS_INT i64')
 	g.write($embed_file('@VEXEROOT/vlib/v/bench/peak_rss.h').to_string())
+	if g.output_cross_c && !g.object_file_mode {
+		cmdexec_wait_source := $embed_file('@VEXEROOT/vlib/v/cmdexec/cmdexec_wait.c').to_string()
+		g.write(cmdexec_wait_source.replace('int v_cmdexec_child_has_exited(', 'static int v_cmdexec_child_has_exited('))
+		g.collect_preserved_c_fns(['v_cmdexec_child_has_exited'])
+	}
 	capture_source := $embed_file('@VEXEROOT/vlib/os/execute_capture_nix.c').to_string()
 	capture_header := $embed_file('@VEXEROOT/vlib/os/execute_capture_nix.h').to_string()
 	g.write(capture_source.replace('#define V_OS_EXECUTE_SCOPE\n', '')
@@ -21323,11 +21440,12 @@ fn (mut g FlatGen) system_libc_headers() {
 	for header in posix_preamble_headers {
 		g.writeln('#include <${header}>')
 	}
-	// Solaris ships no sys/ptrace.h. Only user code declaring fn C.ptrace needs
-	// it, so the include is skipped there rather than failing the build.
-	g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
-	g.writeln('#include <sys/ptrace.h>')
-	g.writeln('#endif')
+	// The header is unavailable on iOS, Solaris, and Emscripten.
+	if g.target.os != 'ios' {
+		g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
+		g.writeln('#include <sys/ptrace.h>')
+		g.writeln('#endif')
+	}
 	g.writeln('#if defined(__linux__) && defined(__GLIBC__)')
 	g.writeln('#include <sys/poll.h>')
 	g.writeln('#else')
@@ -21413,28 +21531,60 @@ fn (mut g FlatGen) headerless_execinfo_declarations() {
 	g.writeln('#endif')
 }
 
+fn (g &FlatGen) uses_bare_threads() bool {
+	return 'freestanding' in g.compile_defines && 'v_bare_no_startup' !in g.compile_defines
+		&& ((g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
+			|| (g.target.os in ['macos', 'darwin'] && g.target.arch == 'amd64'))
+}
+
+fn (g &FlatGen) unsupported_freestanding_threads() bool {
+	return 'freestanding' in g.compile_defines
+		&& g.target.os !in ['macos', 'darwin', 'vinix']
+		&& !(g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
+}
+
+fn (mut g FlatGen) unsupported_freestanding_thread_runtime() {
+	g.writeln('typedef struct { void* handle; } __v_thread;')
+	g.writeln('typedef void* (*__v_thread_start_fn)(void*);')
+	if g.needs_thread_runtime {
+		g.writeln('#error "V spawn is unsupported by this freestanding target runtime"')
+	}
+	g.thread_signal_stack_runtime()
+}
+
+// bare_thread_runtime connects V's thread lowering to the selected kernel runtime.
+// The runtime owns mappings and TLS; no pthread ABI is impersonated.
+fn (mut g FlatGen) bare_thread_runtime() {
+	g.writeln('typedef struct { void* handle; } __v_thread;')
+	g.writeln('typedef void* (*__v_thread_start_fn)(void*);')
+	g.writeln('void* v_bare_thread_create(__v_thread_start_fn, void*, size_t, int, int*);')
+	g.writeln('void* v_bare_thread_join(void*);')
+	g.writeln('void v_bare_thread_detach(void*);')
+	g.writeln('void v_bare_thread_fail(void);')
+	g.writeln('static const size_t __v_thread_stack_size = V_THREAD_STACK_SIZE;')
+	g.writeln('static bool __v_thread_equal(__v_thread a, __v_thread b) { return a.handle == b.handle; }')
+	g.writeln('static void* __v_thread_alloc(size_t size) { void* p = malloc(size); if (!p) v_bare_thread_fail(); return p; }')
+	g.writeln('static void __v_thread_free(void* p) { free(p); }')
+	g.writeln('static __v_thread __v_thread_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) { int error = 0; void* handle = v_bare_thread_create(start, arg, __v_thread_stack_size, 0, &error); if (error) { if (cleanup) cleanup(arg); v_bare_thread_fail(); } return (__v_thread){.handle = handle}; }')
+	g.writeln('static void* __v_thread_join(__v_thread thread) { return v_bare_thread_join(thread.handle); }')
+	g.writeln('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) { int error = 0; v_bare_thread_create(start, arg, __v_thread_stack_size, 1, &error); if (error) { if (cleanup) cleanup(arg); v_bare_thread_fail(); } return (__v_thread){0}; }')
+	g.writeln('static __v_thread __v_thread_spawn_comparable(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) { return __v_thread_spawn(start, arg, cleanup); }')
+	g.writeln('static void __v_thread_release_comparable(__v_thread thread) { v_bare_thread_detach(thread.handle); }')
+	g.thread_signal_stack_runtime()
+}
+
 fn (mut g FlatGen) system_libc_preamble() {
-	if 'freestanding' in g.compile_defines {
-		// A freestanding program links no pthread and no stdio; emit only the
-		// data shape and stubs that stay linkable with -nostdlib. The spawn
-		// stub never runs: freestanding programs do not create threads.
-		g.writeln('typedef struct { void* handle; } __v_thread;')
-		g.writeln('typedef void* (*__v_thread_start_fn)(void*);')
-		g.writeln('static bool __v_thread_equal(__v_thread a, __v_thread b) { return a.handle == b.handle; }')
-		g.writeln('static const size_t __v_thread_stack_size = V_THREAD_STACK_SIZE;')
-		g.writeln('static void* __v_thread_alloc(size_t size) { return malloc(size); }')
-		g.writeln('static void __v_thread_free(void* ptr) { free(ptr); }')
-		g.writeln('static __v_thread __v_thread_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
-		g.writeln('\tif (cleanup) { cleanup(arg); }')
-		g.writeln('\treturn (__v_thread){0};')
-		g.writeln('}')
-		g.writeln('static void* __v_thread_join(__v_thread thread) { (void)thread; return (void*)0; }')
-		g.thread_signal_stack_runtime()
+	if g.uses_bare_threads() {
+		g.bare_thread_runtime()
 		return
 	}
 	g.writeln('#ifndef _WIN32')
 	g.writeln('extern char** environ;')
 	g.writeln('#endif')
+	if g.unsupported_freestanding_threads() {
+		g.unsupported_freestanding_thread_runtime()
+		return
+	}
 	g.collect_preserved_c_fns(c_headerless_libc_declared_fns)
 	if g.target.os in ['freebsd', 'openbsd'] || g.output_cross_c {
 		g.collect_preserved_c_fns(['sysctl'])
@@ -21726,7 +21876,8 @@ fn (mut g FlatGen) c99_feature_test_macros() {
 	// `syncfs` needs GNU declarations even in GNU C modes. Request them before
 	// any header is loaded, including when its V declaration came from a cache.
 	uses_syncfs := !isnil(g.tc) && 'C.syncfs' in g.tc.fn_ret_types
-	if !g.output_cross_c && !c_effective_strict_iso_mode(g.c_flags, g.c99_mode) && !uses_syncfs {
+	// Object output embeds the Linux capture helper, which uses pipe2.
+	if !g.output_cross_c && !g.object_file_mode && !c_effective_strict_iso_mode(g.c_flags, g.c99_mode) && !uses_syncfs {
 		return
 	}
 	g.writeln('#if defined(__linux__) && !defined(_GNU_SOURCE)')
@@ -21819,6 +21970,14 @@ fn (mut g FlatGen) pthread_detached_thread_runtime() {
 // supplies its own libc headers is not Windows, so only this half is needed, and
 // it is written without the guard. It needs <pthread.h>, which that path includes.
 fn (mut g FlatGen) target_libc_thread_runtime() {
+	if g.unsupported_freestanding_threads() {
+		g.unsupported_freestanding_thread_runtime()
+		return
+	}
+	if g.uses_bare_threads() {
+		g.bare_thread_runtime()
+		return
+	}
 	if g.target.os == 'vinix' {
 		g.target_libc_vinix_thread_runtime()
 		return
@@ -21987,6 +22146,19 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#ifndef SEEK_END')
 	g.writeln('#define SEEK_END 2')
 	g.writeln('#endif')
+	// The Microsoft C runtimes (UCRT and msvcrt) use different values, see
+	// manual_stdlib_c_headers.h.
+	g.writeln('#if defined(_WIN32)')
+	g.writeln('#ifndef _IOFBF')
+	g.writeln('#define _IOFBF 0x0000')
+	g.writeln('#endif')
+	g.writeln('#ifndef _IOLBF')
+	g.writeln('#define _IOLBF 0x0040')
+	g.writeln('#endif')
+	g.writeln('#ifndef _IONBF')
+	g.writeln('#define _IONBF 0x0004')
+	g.writeln('#endif')
+	g.writeln('#else')
 	g.writeln('#ifndef _IOFBF')
 	g.writeln('#define _IOFBF 0')
 	g.writeln('#endif')
@@ -21996,9 +22168,14 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#ifndef _IONBF')
 	g.writeln('#define _IONBF 2')
 	g.writeln('#endif')
+	g.writeln('#endif')
 	// This callback alias belongs to V, including when the target supplies libc headers.
 	g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
 	if g.target_libc_headers {
+		if 'v_bare_system_environment' in g.compile_defines {
+			// POSIX exposes environ to applications, but the target headers may omit its declaration.
+			g.writeln('extern char** environ;')
+		}
 		// Everything below declares a hosted libc: FILE, the POSIX structs, and the
 		// prototypes that go with them. A kernel defines those itself, in its own
 		// headers, and a second declaration of `struct stat` or `strlen` conflicts
@@ -22185,9 +22362,9 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 		'pthread_setspecific', 'pthread_once', 'pthread_attr_init', 'pthread_attr_destroy',
 		'pthread_attr_setstacksize', 'pthread_attr_setdetachstate', 'pthread_create', 'pthread_join',
 		'pthread_detach'])
-	if 'freestanding' in g.compile_defines && !g.needs_thread_runtime {
-		// There are no threads without libc, so a freestanding program that does
-		// not `spawn` gets only the type. gcc -O0 compiles even an unused static
+	if 'freestanding' in g.compile_defines && !g.needs_thread_runtime
+		&& g.target.os !in ['linux', 'macos', 'darwin'] {
+		// A freestanding program that does not `spawn` needs only the type. gcc -O0 compiles even an unused static
 		// runtime, which calls pthreads and stdio that the link cannot find.
 		g.target_libc_thread_type()
 		g.writeln('typedef void* (*__v_thread_start_fn)(void*);')
@@ -22265,6 +22442,14 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 // headerless_thread_runtime writes the `__v_thread` type and the runtime that starts,
 // joins and detaches threads with the Win32 API or pthreads.
 fn (mut g FlatGen) headerless_thread_runtime() {
+	if g.unsupported_freestanding_threads() {
+		g.unsupported_freestanding_thread_runtime()
+		return
+	}
+	if g.uses_bare_threads() {
+		g.bare_thread_runtime()
+		return
+	}
 	// Both thread runtimes below allocate their contexts through these helpers.
 	g.thread_allocation_helpers()
 	g.writeln('#ifdef _WIN32')
@@ -24591,7 +24776,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('void* memdup_align(void* src, ${memdup_aligned_size_ct} sz, ${memdup_align_ct} alignment);')
 	g.writeln('void v_free(void* p);')
 	g.writeln('static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')
-	g.writeln('#if defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
+	g.writeln('#if defined(CUSTOM_DEFINE_freestanding) || defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('return memdup_align(src, sz, (ptrdiff_t)alignment);')
 	g.writeln('#else')
 	g.writeln('void* p = NULL; if (alignment < sizeof(void*)) alignment = sizeof(void*);')
@@ -24604,7 +24789,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('#endif')
 	g.writeln('}')
 	g.writeln('static inline void v3_aligned_free(void* p) {')
-	g.writeln('#if defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
+	g.writeln('#if defined(CUSTOM_DEFINE_freestanding) || defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('v_free(p);')
 	g.writeln('#elif defined(_WIN32)')
 	g.writeln('_aligned_free(p);')
@@ -25762,18 +25947,33 @@ fn (g &FlatGen) is_builtin_autostr_addr_state(name string) bool {
 // Vinix is a freestanding kernel target and does not provide the ELF TLS ABI.
 // Its scheduler owns per-CPU/per-thread state explicitly, so emitting STT_TLS
 // globals would require a PT_TLS segment and thread-pointer setup that do not
-// exist during early boot. A `-freestanding` program has no libc to set up the
-// thread pointer either: its own `_start` calls `main` directly.
+// exist during early boot. Supported freestanding user-space runtimes initialize
+// real C TLS before main: Linux's bare _start and macOS's loader do that.
 fn (g &FlatGen) global_is_thread_local(name string) bool {
-	if g.target.os == 'vinix' || 'freestanding' in g.compile_defines {
+	if g.target.os == 'vinix' {
+		return false
+	}
+	if 'freestanding' in g.compile_defines
+		&& (g.target.os !in ['linux', 'macos', 'darwin'] || g.target.arch !in ['amd64', 'arm64']) {
 		return false
 	}
 	return name.contains('__anon_fn_') || g.is_builtin_autostr_addr_state(name)
 		|| g.is_builtin_panic_state(name) || g.is_builtin_arena_top(name)
+		|| g.is_builtin_errno_state(name) || g.is_trace_hook_state(name)
+}
+
+fn (g &FlatGen) is_trace_hook_state(name string) bool {
+	return (name == 'g_trace_in_hook' || name.ends_with('.g_trace_in_hook'))
+		&& (g.global_modules[name] or { '' }) == g.trace_runtime_module_name()
+}
+
+fn (g &FlatGen) is_builtin_errno_state(name string) bool {
+	return name in ['bf_native_errno_cell', 'bf_last_errno_cell']
+		&& (g.global_modules[name] or { '' }) == 'builtin'
 }
 
 // Each thread has its own stack of scoped arenas (see
-// vlib/builtin/arena_d_builtin_arena.c.v), so a spawned thread starts with the
+// vlib/builtin/arena_notd_no_builtin_arena.c.v), so a spawned thread starts with the
 // default allocator.
 fn (g &FlatGen) is_builtin_arena_top(name string) bool {
 	return name == 'g_arena_top' && (g.global_modules[name] or { '' }) == 'builtin'
@@ -25788,7 +25988,11 @@ fn (g &FlatGen) is_builtin_panic_state(name string) bool {
 // Only then does a `defer` link a panic frame, so other programs pay nothing.
 @[direct_array_access]
 fn (g &FlatGen) program_uses_recover() bool {
-	if g.target_libc_headers || g.target.os == 'vinix' || 'freestanding' in g.compile_defines {
+	if 'freestanding' in g.compile_defines {
+		if g.target.os !in ['linux', 'macos', 'darwin'] || g.target.arch !in ['amd64', 'arm64'] {
+			return false
+		}
+	} else if g.target_libc_headers || g.target.os == 'vinix' {
 		return false
 	}
 	if g.program_recover_known {
@@ -25807,6 +26011,10 @@ fn (g &FlatGen) program_uses_recover() bool {
 }
 
 fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot(cname string, ct string, dims string) {
+	g.emit_tinyc_windows_thread_local_slot_initialized(cname, ct, dims, '')
+}
+
+fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string, ct string, dims string, initialize string) {
 	g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
 	// TinyCC's bundled import library does not expose the Fls* symbols. Resolve
 	// them at runtime so Windows can still release each slot at thread exit.
@@ -25853,9 +26061,9 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot(cname string, ct string,
 	g.writeln('}')
 	g.writeln('#undef ${cname}_key_is_ready')
 	if dims.len > 0 {
-		g.writeln('static ${ct} (*${cname}_slot(void))${dims} { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(*${cname}_slot())); if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return p; }')
+		g.writeln('static ${ct} (*${cname}_slot(void))${dims} { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(*${cname}_slot())); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return p; }')
 	} else {
-		g.writeln('static ${ct}* ${cname}_slot(void) { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(${ct})); if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return (${ct}*)p; }')
+		g.writeln('static ${ct}* ${cname}_slot(void) { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(${ct})); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return (${ct}*)p; }')
 	}
 	g.writeln('#define ${cname} (*${cname}_slot())')
 	g.writeln('#elif defined(__TINYC__)')
@@ -25880,11 +26088,15 @@ fn (mut g FlatGen) emit_tinyc_pthread_slot_key(cname string) {
 // value of type `ct` (with `dims` set for a fixed array), stored in its own
 // pthread key and allocated per thread on first access.
 fn (mut g FlatGen) emit_tinyc_pthread_value_slot(cname string, ct string, dims string) {
+	g.emit_tinyc_pthread_value_slot_initialized(cname, ct, dims, '')
+}
+
+fn (mut g FlatGen) emit_tinyc_pthread_value_slot_initialized(cname string, ct string, dims string, initialize string) {
 	g.emit_tinyc_pthread_slot_key(cname)
 	if dims.len > 0 {
-		g.writeln('static ${ct} (*${cname}_slot(void))${dims} { ${cname}_key_init(); void* p = pthread_getspecific(${cname}_key); if (!p) { p = calloc(1, sizeof(*${cname}_slot())); pthread_setspecific(${cname}_key, p); } return p; }')
+		g.writeln('static ${ct} (*${cname}_slot(void))${dims} { ${cname}_key_init(); void* p = pthread_getspecific(${cname}_key); if (!p) { p = calloc(1, sizeof(*${cname}_slot())); ${initialize}pthread_setspecific(${cname}_key, p); } return p; }')
 	} else {
-		g.writeln('static ${ct}* ${cname}_slot(void) { ${cname}_key_init(); void* p = pthread_getspecific(${cname}_key); if (!p) { p = calloc(1, sizeof(${ct})); pthread_setspecific(${cname}_key, p); } return (${ct}*)p; }')
+		g.writeln('static ${ct}* ${cname}_slot(void) { ${cname}_key_init(); void* p = pthread_getspecific(${cname}_key); if (!p) { p = calloc(1, sizeof(${ct})); ${initialize}pthread_setspecific(${cname}_key, p); } return (${ct}*)p; }')
 	}
 	g.writeln('#define ${cname} (*${cname}_slot())')
 }
@@ -26049,6 +26261,36 @@ fn (mut g FlatGen) global_initializer_is_static(id flat.NodeId, typ types.Type) 
 	return g.global_fixed_array_is_static(id, typ)
 }
 
+fn (mut g FlatGen) global_c_static_initializer_text(id flat.NodeId, typ types.Type) string {
+	old_sb := g.sb
+	old_line_start := g.line_start
+	g.sb = strings.new_builder(64)
+	g.line_start = false
+	g.gen_c_static_initializer(id, typ)
+	text := g.sb.str()
+	unsafe { g.sb.free() }
+	g.sb = old_sb
+	g.line_start = old_line_start
+	return text
+}
+
+// emit_thread_local_storage keeps declaration and initializer together for every
+// native TLS form. TinyCC initializes each newly allocated key slot from the
+// same constant image, instead of silently replacing nonzero values with zero.
+fn (mut g FlatGen) emit_thread_local_storage(cname string, ct string, dims string, initializer string, prefix string) {
+	mut initialize := ''
+	if initializer != '' && initializer !in ['0', '{0}'] {
+		g.writeln('#if defined(__TINYC__)')
+		g.writeln('static const ${ct} ${cname}_initial_value${dims} = ${initializer};')
+		g.writeln('#endif')
+		initialize = 'if (p) memcpy(p, &${cname}_initial_value, sizeof(${cname}_initial_value)); '
+	}
+	g.emit_tinyc_windows_thread_local_slot_initialized(cname, ct, dims, initialize)
+	g.emit_tinyc_pthread_value_slot_initialized(cname, ct, dims, initialize)
+	init := if initializer == '' { '' } else { ' = ${initializer}' }
+	g.emit_thread_local_decl_after_tinyc('${prefix}${ct} ${cname}${dims}${init};')
+}
+
 fn (mut g FlatGen) global_decls() {
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
@@ -26078,7 +26320,11 @@ fn (mut g FlatGen) global_decls() {
 			if inner := shared_inner_type_text(raw) {
 				qualified := g.shared_qualify_type_text(inner, g.tc.cur_module)
 				wrapper := g.shared_wrapper_c_name(qualified)
-				g.writeln('${linkage_attr}${wrapper}* ${g.global_c_name(name)};')
+				if is_thread_local {
+					g.emit_thread_local_storage(g.global_c_name(name), '${wrapper}*', '', '', linkage_attr)
+				} else {
+					g.writeln('${linkage_attr}${wrapper}* ${g.global_c_name(name)};')
+				}
 				continue
 			}
 		}
@@ -26093,18 +26339,23 @@ fn (mut g FlatGen) global_decls() {
 			}
 			if val_id := g.global_inits[name] {
 				if name in g.global_cinit_names || g.global_fixed_array_is_static(val_id, decl_typ) {
-					g.write('${section_prefix}${vq}${c_elem} ${g.global_c_name(name)}${dims} = ')
-					g.gen_c_static_initializer(val_id, decl_typ)
-					g.writeln(';')
+					if is_thread_local {
+						initializer := g.global_c_static_initializer_text(val_id, decl_typ)
+						g.emit_thread_local_storage(g.global_c_name(name), c_elem, dims, initializer, section_prefix + vq)
+						unsafe { initializer.free() }
+					} else {
+						g.write('${section_prefix}${vq}${c_elem} ${g.global_c_name(name)}${dims} = ')
+						g.gen_c_static_initializer(val_id, decl_typ)
+						g.writeln(';')
+					}
 					continue
 				}
 			}
 			init := if g.has_zero_sized_leading_init_slot(fixed) { '' } else { ' = {0}' }
 			if is_thread_local {
 				cname := g.global_c_name(name)
-				g.emit_tinyc_windows_thread_local_slot(cname, c_elem, dims)
-				g.emit_tinyc_pthread_value_slot(cname, c_elem, dims)
-				g.emit_thread_local_decl_after_tinyc('${linkage_attr}${c_elem} ${cname}${dims}${init};')
+				initializer := if init == '' { '' } else { '{0}' }
+				g.emit_thread_local_storage(cname, c_elem, dims, initializer, section_prefix + vq)
 			} else {
 				g.writeln('${section_prefix}${vq}${c_elem} ${g.global_c_name(name)}${dims}${init};')
 			}
@@ -26134,15 +26385,25 @@ fn (mut g FlatGen) global_decls() {
 		}
 		if name in g.global_cinit_names {
 			if val_id := g.global_inits[name] {
-				g.write('${section_prefix}${vq}${ct} ${g.global_c_name(name)} = ')
-				g.gen_c_static_initializer(val_id, decl_typ)
-				g.writeln(';')
+				if is_thread_local {
+					initializer := g.global_c_static_initializer_text(val_id, decl_typ)
+					g.emit_thread_local_storage(g.global_c_name(name), ct, '', initializer, section_prefix + vq)
+					unsafe { initializer.free() }
+				} else {
+					g.write('${section_prefix}${vq}${ct} ${g.global_c_name(name)} = ')
+					g.gen_c_static_initializer(val_id, decl_typ)
+					g.writeln(';')
+				}
 				continue
 			}
 		}
 		if val_id := g.global_inits[name] {
 			if static_init := g.global_scalar_static_initializer(val_id, decl_typ) {
-				g.writeln('${section_prefix}${vq}${ct} ${g.global_c_name(name)} = ${static_init};')
+				if is_thread_local {
+					g.emit_thread_local_storage(g.global_c_name(name), ct, '', static_init, section_prefix + vq)
+				} else {
+					g.writeln('${section_prefix}${vq}${ct} ${g.global_c_name(name)} = ${static_init};')
+				}
 				continue
 			}
 		}
@@ -26154,14 +26415,11 @@ fn (mut g FlatGen) global_decls() {
 		if is_thread_local {
 			cname := g.global_c_name(name)
 			if shared_ct := g.fn_capture_shared_global_c_type(name) {
-				g.emit_tinyc_windows_thread_local_slot(cname, shared_ct, '')
-				g.emit_tinyc_pthread_value_slot(cname, shared_ct, '')
-				g.emit_thread_local_decl_after_tinyc('${linkage_attr}${shared_ct} ${cname};')
+				g.emit_thread_local_storage(cname, shared_ct, '', '', section_prefix + vq)
 				continue
 			}
-			g.emit_tinyc_windows_thread_local_slot(cname, ct, '')
-			g.emit_tinyc_pthread_value_slot(cname, ct, '')
-			g.emit_thread_local_decl_after_tinyc('${linkage_attr}${ct} ${cname}${init};')
+			initializer := if init == '' { '' } else { '{0}' }
+			g.emit_thread_local_storage(cname, ct, '', initializer, section_prefix + vq)
 			continue
 		}
 		// With -prealloc the arena base block is per-thread; a shared pointer
@@ -28458,6 +28716,9 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 		return false
 	}
 	node := g.a.nodes[int(id)]
+	if g.int128_float_expr_uses_helpers(id, node) {
+		return false
+	}
 	return match node.kind {
 		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal, .enum_val,
 		.nil_literal, .sizeof_expr, .offsetof_expr {
@@ -29088,6 +29349,10 @@ fn (mut g FlatGen) gen_checked_integer_infix(id flat.NodeId, node flat.Node, lhs
 			}
 			translated_ct = g.translated_numeric_c_type(id, result_type)
 		}
+	} else if unalias_type(rhs_type).is_float() {
+		// An integer and a float make a float: `u64(3) * 0.5` is 1.5. An integer
+		// helper would convert 0.5 to 0 and multiply integers.
+		return false
 	}
 	helper := g.integer_overflow_helper(helper_type, node.op) or { return false }
 	g.write('${helper}(')

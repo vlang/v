@@ -301,8 +301,9 @@ fn test_csv_string() {
 
 fn test_random_access_large_cells() {
 	file_path := os.join_path(os.temp_dir(), 'test_csv_large_cell.csv')
-	large_cell := 'left${'Q'.repeat(70_000)}right'
-	csv_text := '"${large_cell}",tail\r\n'
+	large_cell := 'left${u8(`Q`).repeat(70_000)}right'
+	quoted_cell := '"${large_cell}"'
+	csv_text := quoted_cell + ',tail\r\n'
 	os.write_file(file_path, csv_text)!
 
 	for mem_buf_size in [16, 64 * 1024] {
@@ -313,7 +314,7 @@ fn test_random_access_large_cells() {
 				end_line_len: csv.endline_crlf_len
 				quote_remove: quote_remove
 			)!
-			want := if quote_remove { large_cell } else { '"${large_cell}"' }
+			want := if quote_remove { large_cell } else { quoted_cell }
 			assert csvr.get_cell(x: 0, y: 0)! == want
 			csvr.dispose_csv_reader()
 		}
@@ -329,7 +330,7 @@ fn test_random_access_large_cells() {
 	boundary_reader.dispose_csv_reader()
 	os.rm(file_path)!
 
-	ram_cell := 'R'.repeat(70_000)
+	ram_cell := u8(`R`).repeat(70_000)
 	mut ram_reader := csv.csv_reader_from_string('"${ram_cell}",tail\n')!
 	ram_reader.quote_remove = true
 	assert ram_reader.get_cell(x: 0, y: 0)! == ram_cell
@@ -341,22 +342,31 @@ fn test_coherence() {
 	columns := 1000
 	cell_count := u64(rows * columns)
 	file_path_str := os.join_path(os.temp_dir(), 'test_csv.csv')
-	mut f := os.open_file(file_path_str, 'w')!
-	// A cell contains at most six digits and one delimiter.
-	mut b := strings.new_builder(rows * columns * 7)
-	mut value := u64(0)
-	for _ in 0 .. rows {
-		for col in 0 .. columns {
-			if col > 0 {
-				b.write_u8(`,`)
-			}
-			b.write_u_decimal(value)
-			value++
+	{
+		mut f := os.open_file(file_path_str, 'w')!
+		defer {
+			f.close()
 		}
-		b.write_string('\n')
+		// A cell contains at most six digits and one delimiter.
+		mut b := strings.new_builder(rows * columns * 7)
+		defer {
+			// The reader uses the file once the write is complete.
+			unsafe { b.free() }
+		}
+		mut value := u64(0)
+		for _ in 0 .. rows {
+			for col in 0 .. columns {
+				if col > 0 {
+					b.write_u8(`,`)
+				}
+				b.write_u_decimal(value)
+				value++
+			}
+			b.write_string('\n')
+		}
+		// The synchronous write borrows the builder's bytes.
+		unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	}
-	f.write_string(b.str())!
-	f.close()
 
 	// The large file crosses many default read windows. Smaller fixtures
 	// exercise tiny windows and cells that span a window boundary.
@@ -365,11 +375,13 @@ fn test_coherence() {
 	assert csvr.csv_map.len == rows
 	mut sum := u64(0)
 	for row_index in 0 .. csvr.csv_map.len {
-		row := csvr.get_row(row_index)!
+		mut row := csvr.get_row(row_index)!
 		assert row.len == columns
 		for x in row {
 			sum += u64(x.int())
 		}
+		// The numbered fixture has only nonempty cells with owned strings.
+		unsafe { row.free() }
 	}
 
 	csvr.dispose_csv_reader()
@@ -393,11 +405,16 @@ fn create_csv(file_path string, size int) !i64 {
 		f.close()
 	}
 	mut b := strings.new_builder(size * 64)
+	defer {
+		// The builder is only used to write this fixture.
+		unsafe { b.free() }
+	}
 	b.writeln('pippo,count,count1,pera,sempronio,float')
 	for i in 0 .. size {
 		b.writeln('${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}')
 	}
-	f.write_string(b.str())!
+	// The synchronous write borrows the builder's bytes.
+	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	return i64(size) * (size - 1) / 2
 }
 

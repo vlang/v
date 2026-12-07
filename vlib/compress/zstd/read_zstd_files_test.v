@@ -15,6 +15,10 @@ fn test_decoding_all_samples_files() {
 	mut readme_contents := map[string][]u8{}
 	for path in files {
 		compressed := os.read_bytes(path)!
+		defer {
+			// Each sample read owns its compressed input buffer.
+			unsafe { compressed.free() }
+		}
 		decoded := zstd.decompress(compressed)!
 		assert decoded.len > 0, 'decoded sample is empty: ${path}'
 		if path == known {

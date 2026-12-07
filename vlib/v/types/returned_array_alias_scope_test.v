@@ -4,6 +4,19 @@ import os
 import time
 import v.flat
 
+fn check_returned_array_alias_scope(input string, flags ...string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			args << '-glibc'
+		}
+	}
+	return os.exec([...args, ...flags, '-check', input])
+}
+
 const returned_array_alias_support = '
 type Mapper = fn ([]int) []int
 type MapperOrInt = Mapper | int
@@ -74,7 +87,7 @@ fn assert_returned_array_alias_error(name string) ! {
 		os.write_file(os.join_path(root, 'main.v'), '${returned_array_alias_support}
 fn main() { ${calls.join('; ')} }
 ')!
-		result := os.exec([@VEXE, '-message-limit', '10000', '-check', root])
+		result := check_returned_array_alias_scope(root, '-message-limit', '10000')
 		assert result.exit_code != 0, result.output
 		os.write_file(diagnostics_path, result.output)!
 	}
@@ -107,14 +120,14 @@ fn test_cached_guard_binding_does_not_escape_alias_analysis_scope() {
 	mut tc := TypeChecker.new(&a)
 	outer_type := Type(tc.fn_type([]Type{}, &Type(string_), []bool{}))
 	guard_type := Type(tc.fn_type([]Type{}, &Type(int_), []bool{}))
-	tc.cur_scope.insert('helper', outer_type)
+	tc.cur_scope.insert_id(flat.source_type_id('helper'), 'helper', outer_type)
 	tc.register_synth_type(lhs, guard_type)
 	tc.register_synth_type(rhs, Type(OptionType{ base_type: &Type(guard_type) }))
 	mut visiting := map[int]bool{}
 	mut sources := []flat.NodeId{}
 	tc.collect_returned_alias_sources_in_scope(if_expr, map[string]flat.NodeId{}, mut visiting,
 		mut sources)
-	assert tc.cur_scope.lookup('helper') or { panic('missing outer helper') } == outer_type
+	assert tc.cur_scope.lookup_id(flat.source_type_id('helper')) or { panic('missing outer helper') } == outer_type
 }
 
 fn test_returned_array_still_borrows_immutable_argument() {
@@ -159,7 +172,7 @@ fn nested_function(values []int) []int {
 	}
 	source += 'fn main() { ${calls.join('; ')} }\n'
 	os.write_file(path, source)!
-	result := os.exec([@VEXE, '-check', path])
+	result := check_returned_array_alias_scope(path)
 	assert result.exit_code == 0, result.output
 }
 

@@ -82,8 +82,25 @@ fn check_parenthesized_call() {
 	os.write_file(main_path, 'module main\nimport nums\n${declarations.join('\n')}\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
-	checked := os.exec([@VEXE, '-b', 'c', '-check', '-path', module_path, main_path])
+	mut compiler := [@VEXE]
+	mut run_flags := ['-b', 'c', '-path', module_path]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		msan := job == 'sanitize-memory-clang'
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if msan || asan_glibc {
+			// Match host inference's define order so the builds share the module cache.
+			compiler << '-glibc'
+		}
+		if msan {
+			// Use the cacheable default C backend and find nums beside main.v.
+			run_flags = ['-gc', 'none']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			run_flags << ['-gc', 'none']
+		}
+	}
+	checked := os.exec([...compiler, '-b', 'c', '-check', '-path', module_path, main_path])
 	assert checked.exit_code == 0, checked.output
-	result := os.exec([@VEXE, '-b', 'c', '-path', module_path, 'run', main_path])
+	result := os.exec([...compiler, ...run_flags, 'run', main_path])
 	assert result.exit_code == 0, result.output
 }

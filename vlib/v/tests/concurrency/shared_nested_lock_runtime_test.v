@@ -128,8 +128,15 @@ fn test_shared_lock_runtime() ! {
 	source_path := os.join_path(base_dir, 'main.v')
 	executable_path := os.join_path(base_dir, 'program' + $if windows { '.exe' } $else { '' })
 	os.write_file(source_path, shared_lock_program)!
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Share the shard's no-GC module cache for these lock probes.
+			flags << ['-gc', 'none', '-glibc']
+		}
+	}
 	// Compile before starting the watchdog for either child.
-	compiled := os.exec([@VEXE, '-o', executable_path, source_path])
+	compiled := os.exec([@VEXE, ...flags, '-o', executable_path, source_path])
 	assert compiled.exit_code == 0, compiled.output
 
 	$if !windows {
