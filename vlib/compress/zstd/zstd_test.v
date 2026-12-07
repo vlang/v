@@ -167,8 +167,10 @@ fn decompress_file(fname string, oname string, mut buf_in []u8, mut buf_out []u8
 
 // zstd stream mode test
 fn test_zstd_stream() {
-	mut buf_in := []u8{len: buf_in_size}
-	mut buf_out := []u8{len: buf_out_size}
+	// The compressed fixture and its decoded contents each fit in 16 KiB.
+	buffer_size := 16 * 1024
+	mut buf_in := []u8{len: buffer_size}
+	mut buf_out := []u8{len: buffer_size}
 	decompress_file(s('readme_level_19.zst'), s('tmp_file1'), mut buf_in, mut buf_out)!
 	compress_file(s('tmp_file1'), s('tmp_file.zstd'), mut buf_in, mut buf_out,
 		compression_level: 6
