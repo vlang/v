@@ -1,0 +1,204 @@
+name: Windows cmdexec current baseline versus repair
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cmdexec_current_comparison.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [current-baseline, current-repair]
+    env:
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+      VFLAGS: -cc msvc
+      VTEST_SELF_SHARD_INDEX: '2'
+      VTEST_SELF_SHARD_COUNT: '4'
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+    steps:
+      - uses: actions/checkout@v7
+        id: uses_checkout_v7
+        with:
+          persist-credentials: false
+      - name: Save current repair and pin its baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          cp vlib/v/cmdexec/cmdexec.v "$RUNNER_TEMP/candidate-cmdexec.v"
+          cp vlib/v/cmdexec/cmdexec_timeout_test.v "$RUNNER_TEMP/candidate-timeout.v"
+          git fetch --no-tags --depth=1 origin 8a67a352bd00e1dbbf8a0f604b130f2a4d5c76e3
+          git checkout --detach 8a67a352bd00e1dbbf8a0f604b130f2a4d5c76e3
+          test "$(git rev-parse HEAD)" = 8a67a352bd00e1dbbf8a0f604b130f2a4d5c76e3
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = fc4263691e3a9c58bd88e032f2777f4990dfba11
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = cf13289ab4caa794d258ab42ef55b541cd1a746a
+          test "$(git hash-object vlib/v/modulecache/modulecache_test.v)" = fcb594ed3810ce3589feb0ce060d569236da0f69
+          test "$(git hash-object vlib/v/util/cache_refresh/cache_refresh.v)" = f4675abc3b8499d2f654be5d59f1c911e27bb88e
+      - name: Prepare private tool cache
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
+      - name: Install OpenSSL
+        id: install_openssl
+        if: ${{ success() && !cancelled() && steps.uses_checkout_v7.outcome == 'success' }}
+        run: |
+          $opensslBin = 'C:\Program Files\OpenSSL\bin'
+          $libDir = 'C:\Program Files\OpenSSL\lib\VC\x64\MD'
+          $cryptoLib = Join-Path $libDir 'libcrypto.lib'
+          $sslLib = Join-Path $libDir 'libssl.lib'
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $sslLib)) {
+            choco install openssl --version=3.5.4 --allow-downgrade -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Chocolatey failed to install OpenSSL 3.5.4 (exit $LASTEXITCODE)"
+            }
+          }
+          # choco's openssl package (Win64OpenSSL installer under the hood)
+          # deploys to `C:\Program Files\OpenSSL\`, matching
+          # ecdsa.c.v/rsa_pss.c.v's SECOND `#flag windows` fallback path --
+          # NOT the first one (`...OpenSSL-Win64\...`), confirmed by an
+          # actual CI run after guessing wrong the first time.
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $sslLib)) {
+            throw "OpenSSL installation is incomplete under C:\Program Files\OpenSSL"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $opensslBin
+
+          # ecdsa.c.v/rsa_pss.c.v use the unqualified `#flag -lcrypto`,
+          # which MSVC's linker (unlike gcc/tcc/clang's own `-l` convention,
+          # which implies a `lib` prefix automatically) passes straight
+          # through as a literal `crypto.lib` reference. This OpenSSL
+          # package only ships `libcrypto.lib` (confirmed via a real CI
+          # failure: `LNK1104: cannot open file 'crypto.lib'`) -- V's own
+          # `#flag` mechanism has no compiler-specific gating that can
+          # special-case MSVC here (only OS-name gates and one hardcoded
+          # `mingw` case are ever actually selected at build time, verified
+          # by the compiler's platform flag selection), so fix
+          # it here instead: alias the file under the name MSVC expects.
+          # A plain copy is safe -- a Windows import library doesn't embed
+          # its own filename.
+          Copy-Item -Path $cryptoLib -Destination (Join-Path $libDir 'crypto.lib') -Force
+          # pkg-config also emits -lssl for the SMTP TLS helper, which MSVC
+          # resolves to ssl.lib while the installer ships libssl.lib.
+          Copy-Item -Path $sslLib -Destination (Join-Path $libDir 'ssl.lib') -Force
+
+          Write-Host "OpenSSL install:"
+          Get-ChildItem $libDir
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        id: uses_msvc_dev_cmd_0b201ec74fa43914dc39ae48a89fd1d8cb592756_v1_13_0
+        if: ${{ success() && !cancelled() && steps.install_openssl.outcome == 'success' }}
+        with:
+          arch: x64
+      - name: Verify MSVC tools
+        id: verify_msvc_tools
+        if: ${{ success() && !cancelled() && steps.uses_msvc_dev_cmd_0b201ec74fa43914dc39ae48a89fd1d8cb592756_v1_13_0.outcome == 'success' }}
+        run: |
+          where.exe cl.exe
+          where.exe link.exe
+          where.exe dumpbin.exe
+          $headers = @($env:INCLUDE -split ';' | Where-Object { $_ -and $_.Trim().Length -gt 0 } | ForEach-Object { Join-Path $_ 'd3d11.h' } | Where-Object { Test-Path $_ })
+          if ($headers.Count -eq 0) {
+            throw 'd3d11.h not found in INCLUDE; Windows SDK is not visible to the D3D11 multiwindow lane'
+          }
+          Write-Host "Found d3d11.h at $($headers[0])"
+      - name: Prepare optimized V compiler
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+      - name: Install dependencies
+        run: |
+          v retry -- v setup-freetype
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.github\workflows\windows-install-sqlite.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Rebuild matched compiler roles
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ '${{ matrix.role }}' = current-repair ]; then
+            cp "$RUNNER_TEMP/candidate-cmdexec.v" vlib/v/cmdexec/cmdexec.v
+            cp "$RUNNER_TEMP/candidate-timeout.v" vlib/v/cmdexec/cmdexec_timeout_test.v
+            test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
+            test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+            ./v.exe fmt -verify vlib/v/cmdexec/cmdexec.v vlib/v/cmdexec/cmdexec_timeout_test.v
+          fi
+          ./v.exe -prod -cc msvc -o v_comparison.exe cmd/v
+          mv -f v_comparison.exe v.exe
+          ./v.exe version
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+      - name: Exact original current-revision shard
+        id: full
+        shell: bash
+        run: ./v.exe -silent test-self vlib
+      - name: Trace modulecache operations with the existing harness deadline
+        if: ${{ !cancelled() && (steps.full.outcome == 'success' || steps.full.outcome == 'failure') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, subprocess, time
+          from pathlib import Path
+          fixture = Path('vlib/v/modulecache/modulecache_test.v')
+          original = fixture.read_bytes()
+          assert subprocess.check_output(['git', 'hash-object', str(fixture)], text=True).strip() == 'fcb594ed3810ce3589feb0ce060d569236da0f69'
+          source = original.decode('utf-8')
+          def replace_once(old, new):
+              global source
+              assert source.count(old) == 1, old
+              source = source.replace(old, new)
+          helper = '''fn ci_modulecache_trace(phase string) {
+          \tpath := os.join_path(os.getenv('V_CI_MODULECACHE_TRACE_DIR'), '${os.getpid()}_${phase}.txt')
+          \tos.write_file(path, time.now().str()) or { panic(err) }
+          \teprintln('CACHE_TRACE ${phase}')
+          \tflush_stderr()
+          }
+
+          '''
+          replace_once('fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {', helper + 'fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {\n\tci_modulecache_trace(\'start\')')
+          replace_once('\t\t\tcold := os.exec([primary, ...args])', "\t\t\tci_modulecache_trace('cold_${mode}_${prod}_before')\n\t\t\tcold := os.exec([primary, ...args])\n\t\t\tci_modulecache_trace('cold_${mode}_${prod}_after')")
+          replace_once('\tcache_refresh.refresh(primary, requests)!', "\tci_modulecache_trace('refresh_before')\n\tcache_refresh.refresh(primary, requests)!\n\tci_modulecache_trace('refresh_after')")
+          replace_once('\tfor args in builds {', '\tfor trace_index, args in builds {')
+          replace_once("\t\twarm := os.exec([primary, ...args[..args.len - 2], '-show-timings', entry])", "\t\tci_modulecache_trace('warm_${trace_index}_before')\n\t\twarm := os.exec([primary, ...args[..args.len - 2], '-show-timings', entry])\n\t\tci_modulecache_trace('warm_${trace_index}_after')")
+          replace_once("\t\trun := os.exec([os.join_path(root, 'program')])", "\t\tci_modulecache_trace('run_${trace_index}_before')\n\t\trun := os.exec([os.join_path(root, 'program')])\n\t\tci_modulecache_trace('run_${trace_index}_after')")
+          trace_dir = Path(os.environ['RUNNER_TEMP']) / 'modulecache-phase-traces'
+          trace_dir.mkdir(exist_ok=True)
+          env = os.environ.copy()
+          for key in ['VTEST_SELF_SHARD_INDEX', 'VTEST_SELF_SHARD_COUNT']:
+              env.pop(key, None)
+          env['VTEST_ONLY'] = 'modulecache_test.v'
+          env['V_CI_MODULECACHE_TRACE_DIR'] = str(trace_dir.resolve())
+          command = [str(Path('v.exe').resolve()), '-silent', 'test-self', 'vlib/v/modulecache']
+          # Sample CPU and memory without recording arguments or environment values.
+          sample = "Get-Process -ErrorAction SilentlyContinue | Where-Object {$_.ProcessName -match '^(v|v3.*|cl|link|.*modulecache.*|vtest.*|program|refresh)$'} | Select-Object Id,ProcessName,CPU,WorkingSet64 | ConvertTo-Json -Compress"
+          try:
+              fixture.write_bytes(source.encode('utf-8'))
+              with (trace_dir / 'focused.log').open('wb') as log:
+                  proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
+                  while proc.poll() is None:
+                      try:
+                          snapshot = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', sample], capture_output=True, text=True, timeout=8)
+                          print('CACHE_CPU', time.time(), snapshot.returncode, snapshot.stdout.strip(), flush=True)
+                      except subprocess.TimeoutExpired:
+                          print('CACHE_CPU sample timed out', flush=True)
+                      try:
+                          proc.wait(timeout=10)
+                      except subprocess.TimeoutExpired:
+                          pass
+              output = (trace_dir / 'focused.log').read_text(errors='replace')
+              print(output, flush=True)
+              for path in sorted(trace_dir.glob('*.txt')):
+                  print(path.name, path.read_text(errors='replace'), flush=True)
+              assert 'modulecache_test.v' in output, 'focused harness did not select original file'
+              if proc.returncode == 0:
+                  assert list(trace_dir.glob('*_refresh_after.txt')), 'ownership refresh case did not execute'
+                  assert list(trace_dir.glob('*_run_3_after.txt')), 'four warm builds did not execute'
+              raise SystemExit(proc.returncode)
+          finally:
+              fixture.write_bytes(original)
+          PY
+          git diff --exit-code -- vlib/v/modulecache/modulecache_test.v
