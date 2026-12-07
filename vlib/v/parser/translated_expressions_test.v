@@ -643,27 +643,24 @@ fn test_translated_sizeof_function_local_types_keep_their_scope() ! {
 }
 
 fn test_translated_sizeof_declaration_cache_is_scoped_and_refreshed() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_cache_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+	sources := []string{len: 8, init: '@[translated]\nmodule main\nfn use_${index}() { _ = sizeof(c_value) }\n'}
 	mut p := Parser.new(pref.new_preferences())
 	for module_index in 0 .. 2 {
-		dir := os.join_path(root, 'module_${module_index}')
-		os.mkdir_all(dir)!
-		mut paths := []string{}
-		for i in 0 .. 8 {
+		dir := 'module_${module_index}'
+		mut paths := []string{cap: sources.len + 1}
+		for i, source in sources {
 			path := os.join_path(dir, 'use_${i}.v')
-			os.write_file(path, '@[translated]\nmodule main\nfn use_${i}() { _ = sizeof(c_value) }\n')!
+			p.preload_source(path, source)
 			paths << path
 		}
 		declaration := os.join_path(dir, 'declaration.v')
 		paths << declaration
 		for is_type in [true, false] {
-			os.write_file(declaration, if is_type {
+			p.preload_source(declaration, if is_type {
 				'module main\nstruct c_value { value int }\n'
 			} else {
 				'module main\nconst c_value = 7\n'
-			})!
+			})
 			start := p.a.nodes.len
 			p.parse_files(paths)
 			assert p.diagnostics.len == 0, p.diagnostics.str()
