@@ -518,8 +518,14 @@ fn test_multithreading() {
 
 	mut csvr := []csv.RandomAccessReader{}
 
-	// init first csv reader
-	csvr << csv.csv_reader(file_path: file_path_str, mem_buf_size: mem_buf_size)!
+	csvr << csv.csv_reader(
+		file_path:      file_path_str
+		mem_buf_size:   mem_buf_size
+		create_map_csv: false
+	)!
+	// Reserve space for the header, data rows, and the final working row.
+	csvr[0].csv_map = [][]i64{cap: size + 2}
+	csvr[0].map_csv()!
 	csvr[0].build_header_dict(csv.GetHeaderConf{})!
 
 	// init other csv readers using the first reader configuration
