@@ -130,6 +130,8 @@ mut:
 	// checker_depth is the nesting depth reached by the current check_array/
 	// check_object call chain; see max_nesting_depth in check.v.
 	checker_depth int
+	// any_container_depth is the nesting depth of dynamic Any containers being built.
+	any_container_depth int
 }
 
 // no_value_idx is the index of a value that is not there, such as the `_type` of an
