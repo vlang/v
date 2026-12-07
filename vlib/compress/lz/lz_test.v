@@ -15,7 +15,7 @@ fn check_lz_roundtrip(data []u8, format Format) ! {
 }
 
 fn test_roundtrip_all_formats() {
-	formats := [Format.lz77, .lz78, .lzw, .lz4, .lzss, .lzma, .lzma2, .lzjb]
+	formats := [Format.lz77, .lz78, .lzw, .lz4, .lzss, .lzma, .lzma2, .lzjb]!
 	for format in formats {
 		check_lz_roundtrip(sample_data, format)!
 	}
@@ -95,7 +95,7 @@ fn test_high_entropy_roundtrip_large_window_formats() {
 		unsafe { data.free() }
 	}
 
-	for format in [Format.lz4, .lzma, .lzma2] {
+	for format in [Format.lz4, .lzma, .lzma2]! {
 		check_lz_roundtrip(data, format)!
 	}
 }
