@@ -35,20 +35,32 @@ fn stream_round_trip(label string, input []u8) ! {
 	unsafe { decoded.free() }
 }
 
-// drain_decoder closes dec and collects its output, reserving the expected length.
+// drain_decoder closes dec and reads directly into a buffer of the expected length.
 fn drain_decoder(mut dec StreamDecoder, expected_len int) []u8 {
 	dec.close() or { panic(err) }
-	mut collected := []u8{cap: expected_len}
-	mut chunk := []u8{len: 4096}
-	for {
+	mut collected := []u8{len: expected_len}
+	mut bytes_read := 0
+	for bytes_read < expected_len {
+		limit := bytes_read + 4096
+		end := if limit < expected_len { limit } else { expected_len }
+		// The decoder writes through this view without resizing the output buffer.
+		mut chunk := unsafe { collected[bytes_read..end] }
 		n := dec.read(mut chunk) or { break }
 		if n == 0 {
 			break
 		}
-		collected << chunk[..n]
+		bytes_read += n
 	}
-	// The collected output has its own copy of the bytes read into chunk.
-	unsafe { chunk.free() }
+	if bytes_read == expected_len {
+		mut probe := []u8{len: 1}
+		extra := dec.read(mut probe) or { 0 }
+		// The helper owns the buffer used for the final read.
+		unsafe { probe.free() }
+		if extra != 0 {
+			panic('decoder produced more bytes than expected')
+		}
+	}
+	collected.trim(bytes_read)
 	return collected
 }
 
