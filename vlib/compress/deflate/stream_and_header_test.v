@@ -247,13 +247,23 @@ fn test_decompress_raw_with_consumed_counts_input_bytes() {
 
 fn test_manual_fixed_huffman_stream_roundtrip() {
 	// 'A' followed by a length 3 / distance 1 match repeats it three more times.
-	stream := fixed_huffman_stream([[0x41, -1], [257, 0]])
-	assert stream == [u8(0x73), 0x04, 0x02, 0x00]
+	pairs := [[0x41, -1], [257, 0]]
+	stream := fixed_huffman_stream(pairs)
+	// The writer has finished reading the test-owned symbol pairs.
+	for pair in pairs {
+		unsafe { pair.free() }
+	}
+	unsafe { pairs.free() }
+	expected_encoded := [u8(0x73), 0x04, 0x02, 0x00]
+	assert stream == expected_encoded
 	res := decompress_raw_with_consumed(stream)!
-	assert res.decoded == 'AAAA'.bytes()
+	expected_decoded := 'AAAA'.bytes()
+	assert res.decoded == expected_decoded
 	assert res.consumed == stream.len
-	// The test owns the encoded and decoded buffers.
+	// The test owns the encoded and decoded buffers and their expected values.
 	unsafe {
+		expected_encoded.free()
+		expected_decoded.free()
 		stream.free()
 		res.decoded.free()
 	}
