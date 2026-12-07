@@ -145,8 +145,12 @@ fn gzip_all_fields(body []u8) !GzipAllFields {
 	hdr << u8(crc16)
 	hdr << u8(crc16 >> 8)
 	hdr << raw
-	hdr << binary.little_endian_get_u32(crc32.sum(body))
-	hdr << binary.little_endian_get_u32(u32(body.len))
+	// The trailer stores CRC32 and input size as little-endian words.
+	for value in [crc32.sum(body), u32(body.len)]! {
+		for shift := 0; shift < 32; shift += 8 {
+			hdr << u8(value >> shift)
+		}
+	}
 	return GzipAllFields{
 		bytes: hdr
 	}
