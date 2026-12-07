@@ -95,13 +95,16 @@ fn test_maximum_length_match() {
 	// A 258 byte match is the longest the format can express, and has its
 	// own code with no extra bits - encoding it as 284 plus extra bits is
 	// the classic off-by-one and some decoders reject it.
-	mut data := 'prefix'.bytes()
-	data << []u8{len: 258, init: u8(3)}
-	data << []u8{len: 258, init: u8(3)}
-	data << 'suffix'.bytes()
+	prefix := 'prefix'
+	suffix := 'suffix'
+	mut data := []u8{len: prefix.len + 2 * 258 + suffix.len, init: u8(3)}
+	copy(mut data, prefix)
+	copy(mut data[data.len - suffix.len..], suffix)
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
+	// The test owns the input shared across all levels.
+	unsafe { data.free() }
 }
 
 fn test_matches_across_a_block_boundary() {
