@@ -280,6 +280,12 @@ fn test_stored_block_after_huffman_block_with_short_end_of_block_code() {
 		assert res.decoded == plain
 		assert res.consumed == payload.len
 		assert_checksum_errors(payload, plain)!
+		// This iteration owns the fixture bytes and the raw decoder result.
+		unsafe {
+			res.decoded.free()
+			payload.free()
+			plain.free()
+		}
 	}
 }
 
