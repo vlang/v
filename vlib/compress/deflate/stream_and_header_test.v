@@ -575,39 +575,33 @@ fn test_decompress_rejects_two_byte_gzip_magic() {
 	assert false
 }
 
-const callback_test_data = '321323'.repeat(100).bytes().repeat(100)
-const callback_test_gzip = compress_gzip(callback_test_data) or { panic(err) }
-const callback_test_streams = [
-	compress_zlib(callback_test_data) or { panic(err) },
-	callback_test_gzip,
-	compress_raw(callback_test_data) or { panic(err) },
-]
-
-fn test_decompress_with_callback_delivers_all_formats() {
-	for stream in callback_test_streams {
+fn test_decompress_with_callback() {
+	// Build each stream once after the compressor's lookup tables are initialized.
+	data := '321323'.repeat(100).bytes().repeat(100)
+	defer {
+		// All format checks share this generated input.
+		unsafe { data.free() }
+	}
+	for format in [CompressFormat.zlib, .gzip, .raw_deflate] {
+		stream := compress(data, format: format)!
+		defer {
+			// Both callbacks borrow this stream during decompression.
+			unsafe { stream.free() }
+		}
 		mut acc := ChunkAcc{}
 		n := decompress_with_callback(stream, count_chunk, &acc)!
-		assert n == callback_test_data.len
-		assert acc.total == callback_test_data.len
-	}
-}
+		assert n == data.len
+		assert acc.total == data.len
+		if format == .gzip {
+			assert acc.chunks == 2
+		}
 
-fn test_decompress_with_callback_gzip_chunk_sizes() {
-	mut acc := ChunkAcc{}
-	n := decompress_with_callback(callback_test_gzip, count_chunk, &acc)!
-	assert n == 60_000
-	assert acc.total == 60_000
-	assert acc.chunks == 2
-}
-
-fn test_decompress_with_callback_stops_when_callback_aborts() {
-	for stream in callback_test_streams {
-		mut acc := ChunkAcc{
+		mut stop_acc := ChunkAcc{
 			limit: 1
 		}
-		n := decompress_with_callback(stream, count_first_chunk_only, &acc)!
-		assert n == 32768 // one inflate_callback_chunk_size chunk
-		assert acc.chunks == 1
-		assert acc.total == 32768
+		partial := decompress_with_callback(stream, count_first_chunk_only, &stop_acc)!
+		assert partial == 32768 // one inflate_callback_chunk_size chunk
+		assert stop_acc.chunks == 1
+		assert stop_acc.total == 32768
 	}
 }
