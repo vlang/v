@@ -62,19 +62,32 @@ fn test_crypto_sha256_224() {
 }
 
 fn test_checksum_into_matches_sum() {
-	for n in 0 .. 200 {
-		data := []u8{len: n, init: u8(index * 7 + 1)}
-		mut d := sha256.new()
+	input := []u8{len: 199, init: u8(index * 7 + 1)}
+	mut d := sha256.new()
+	mut d224 := sha256.new224()
+	// A longer buffer keeps its bytes after the checksum.
+	mut out := []u8{len: sha256.size + 3, init: 0xaa}
+	mut out224 := []u8{len: sha256.size224}
+	defer {
+		// These buffers and digest states belong to this test.
+		unsafe {
+			d.free()
+			d224.free()
+			input.free()
+			out.free()
+			out224.free()
+		}
+	}
+	for n in 0 .. input.len + 1 {
+		data := input[..n]
+		d.reset()
 		d.write(data)!
-		// a longer buffer keeps its bytes after the checksum
-		mut out := []u8{len: sha256.size + 3, init: 0xaa}
 		d.checksum_into(mut out)
 		assert out[..sha256.size] == sha256.sum256(data), 'n=${n}'
 		assert out[sha256.size..] == [u8(0xaa), 0xaa, 0xaa]
 
-		mut d224 := sha256.new224()
+		d224.reset()
 		d224.write(data)!
-		mut out224 := []u8{len: sha256.size224}
 		d224.checksum_into(mut out224)
 		assert out224 == sha256.sum224(data), 'n=${n}'
 	}

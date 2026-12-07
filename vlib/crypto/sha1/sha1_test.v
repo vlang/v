@@ -41,12 +41,22 @@ fn test_crypto_sha1_writer_reset() {
 }
 
 fn test_checksum_into_matches_sum() {
-	for n in 0 .. 200 {
-		data := []u8{len: n, init: u8(index * 7 + 1)}
-		mut d := sha1.new()
+	input := []u8{len: 199, init: u8(index * 7 + 1)}
+	mut d := sha1.new()
+	// A longer buffer keeps its bytes after the checksum.
+	mut out := []u8{len: sha1.size + 3, init: 0xaa}
+	defer {
+		// These buffers and digest state belong to this test.
+		unsafe {
+			d.free()
+			input.free()
+			out.free()
+		}
+	}
+	for n in 0 .. input.len + 1 {
+		data := input[..n]
+		d.reset()
 		d.write(data)!
-		// a longer buffer keeps its bytes after the checksum
-		mut out := []u8{len: sha1.size + 3, init: 0xaa}
 		d.checksum_into(mut out)
 		assert out[..sha1.size] == sha1.sum(data), 'n=${n}'
 		assert out[sha1.size..] == [u8(0xaa), 0xaa, 0xaa]

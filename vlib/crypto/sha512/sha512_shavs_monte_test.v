@@ -520,13 +520,18 @@ const monte_cases = [
 
 fn test_monte_messages() {
 	mut msg_seed := hex.decode(seed)!
-	defer {
-		// The checkpoint loop owns the final digest.
-		unsafe { msg_seed.free() }
-	}
 	digest_size := msg_seed.len
 	last_digest := 2 * digest_size
 	mut message := []u8{len: 3 * digest_size}
+	mut digest := sha512.new()
+	defer {
+		// The test owns the digest state and both buffers.
+		unsafe {
+			digest.free()
+			message.free()
+			msg_seed.free()
+		}
+	}
 
 	for c in monte_cases {
 		copy(mut message[..digest_size], msg_seed)
@@ -534,9 +539,9 @@ fn test_monte_messages() {
 		copy(mut message[last_digest..], msg_seed)
 
 		for _ in 0 .. 1000 {
-			// The rolling message already holds a copy of this digest.
-			unsafe { msg_seed.free() }
-			msg_seed = sha512.sum512(message)
+			digest.reset()
+			digest.write(message)!
+			digest.checksum_into(mut msg_seed)
 			// Keep the newest three digests in order for the next sum.
 			copy(mut message, message[digest_size..])
 			copy(mut message[last_digest..], msg_seed)
