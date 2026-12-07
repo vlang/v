@@ -671,8 +671,11 @@ fn walk_list_with_name(pending WalkPending, mut remaining []WalkPending, first_w
 		// directory that may not be listed, which is passed over, from a link that may not be,
 		// and from a path that is gone or is no directory. The code stays that of the open, but
 		// for what is no directory, which gets the code `ls` gives.
-		attr := C.GetFileAttributesW(wpath)
 		unsafe { free(wpath) }
+		// A trailing separator prevents Windows from finding a regular file by name.
+		lookup_path := pending.path.to_wide()
+		attr := C.GetFileAttributesW(lookup_path)
+		unsafe { free(lookup_path) }
 		if attr == walk_attributes_unknown {
 			return .other, failed
 		}
