@@ -186,7 +186,10 @@ fn count_first_chunk_only(chunk []u8, mut acc ChunkAcc) int {
 fn test_stored_block_roundtrip() {
 	stored := stored_block_stream([[`a`, `b`, `c`]], true)
 	assert stored == [u8(0x01), 0x03, 0x00, 0xfc, 0xff, `a`, `b`, `c`]
-	assert decompress(stored)! == [u8(`a`), `b`, `c`]
+	decoded := decompress(stored)!
+	assert decoded == [u8(`a`), `b`, `c`]
+	// The decoder returns an owned buffer.
+	unsafe { decoded.free() }
 }
 
 fn test_multiple_stored_blocks_roundtrip() {
@@ -194,6 +197,8 @@ fn test_multiple_stored_blocks_roundtrip() {
 	res := decompress_raw_with_consumed(stored)!
 	assert res.decoded == [u8(`h`), `i`, `!`]
 	assert res.consumed == stored.len
+	// The decoder returns an owned buffer.
+	unsafe { res.decoded.free() }
 }
 
 fn test_decompress_raw_with_consumed_counts_input_bytes() {
@@ -206,6 +211,8 @@ fn test_decompress_raw_with_consumed_counts_input_bytes() {
 	assert res.decoded == [u8(`h`), `i`, `!`]
 	assert res.consumed == stored.len
 	assert res.consumed < with_junk.len
+	// The decoder returns an owned buffer.
+	unsafe { res.decoded.free() }
 }
 
 fn test_manual_fixed_huffman_stream_roundtrip() {
@@ -215,6 +222,8 @@ fn test_manual_fixed_huffman_stream_roundtrip() {
 	res := decompress_raw_with_consumed(stream)!
 	assert res.decoded == 'AAAA'.bytes()
 	assert res.consumed == stream.len
+	// The decoder returns an owned buffer.
+	unsafe { res.decoded.free() }
 }
 
 fn test_inflate_rejects_bad_stored_block_length() {
