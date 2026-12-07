@@ -349,7 +349,7 @@ jobs:
           ./v fmt -verify "$support" "$fixture" "$renderer"
           test "$(git hash-object "$support")" = 265a1507ebad305fdc3a779cd2fc83f0b841cbfa
           test "$(git hash-object "$fixture")" = 15f6d7d5b687eadb60584b03cc7968a86bfbfbfe
-          test "$(git hash-object "$renderer")" = 06bac0519e6a448395ba461e4ced83875540301c
+          test "$(git hash-object "$renderer")" = b5bfe993d53e7d8ca7a397c20c1bb79872b5202e
           trap 'git show HEAD:"$fixture" > "$fixture"' EXIT
           python3 - "$fixture" <<'PY'
           import pathlib, sys
@@ -413,3 +413,46 @@ jobs:
           ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
           ./v -cc gcc -silent "$fixture"
           ./v -cc gcc -autofree -silent "$fixture"
+
+      - name: Require fixture-owned scanline input leaks then verify cleanup
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=vlib/x/ttf/ttf_filler_fixture_ownership_test.v
+          ./v fmt -verify "$fixture"
+          test "$(git hash-object "$fixture")" = b4aacfda2ac50acb874d7b12dd373488318721b3
+          test "$(git hash-object vlib/x/ttf/render_bmp.v)" = aacfe09b42c3ce5c5bd6e9b00714815bd23073b5
+          trap 'git show HEAD:"$fixture" > "$fixture"' EXIT
+          python3 - "$fixture" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+          for values in ('0, 0, 0, 0', '1, 5', '-5, 3'):
+              owned = f'\texpected := [{values}]\n\tdefer {{\n\t\tunsafe {{ expected.free() }}\n\t}}\n\tassert bmp.filler[0] == expected'
+              assert source.count(owned) == 1
+              source = source.replace(owned, f'\tassert bmp.filler[0] == [{values}]')
+          for values in ('5, 1', '0, 3, 99', '5, 5'):
+              owned = f'\tedges := [{values}]\n\tdefer {{\n\t\tunsafe {{ edges.free() }}\n\t}}\n\tbmp.filler[0] << edges'
+              assert source.count(owned) == 1
+              source = source.replace(owned, f'\tbmp.filler[0] << [{values}]')
+          path.write_text(source)
+          PY
+          test "$(git hash-object "$fixture")" = e4ddf11059d4a84b6f7721a4948d7f048d6176fa
+          set +e
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture" > baseline-filler-fixture.log 2>&1
+          rc=$?
+          set -e
+          cat baseline-filler-fixture.log
+          test "$rc" -ne 0
+          grep -q '6 passed, 6 total' baseline-filler-fixture.log
+          grep -q 'LeakSanitizer: detected memory leaks' baseline-filler-fixture.log
+          grep -q 'test_fixture_sort_span' baseline-filler-fixture.log
+          grep -q 'test_fixture_odd_edges' baseline-filler-fixture.log
+          git show HEAD:"$fixture" > "$fixture"
+          test "$(git hash-object "$fixture")" = b4aacfda2ac50acb874d7b12dd373488318721b3
+          git diff --exit-code -- "$fixture"
+          ./v -nocache -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -stats "$fixture"
+          ./v -cc gcc -gc none -silent "$fixture"
+          ./v -cc gcc -gc none -autofree -silent "$fixture"

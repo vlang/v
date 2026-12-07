@@ -280,6 +280,7 @@ fn test_set_rotation_writes_the_rotation_block() {
 // The filler buffer
 // ---------------------------------------------------------------------
 
+@[manualfree]
 fn test_init_filler_grows_to_the_bitmap_height() {
 	tf := load_font()
 	defer {
@@ -293,7 +294,11 @@ fn test_init_filler_grows_to_the_bitmap_height() {
 	assert bmp.filler.len == 4
 	// Each row starts as four zeroed ints, which is why the drawing code
 	// calls `clear_filler` before recording anything.
-	assert bmp.filler[0] == [0, 0, 0, 0]
+	expected := [0, 0, 0, 0]
+	defer {
+		unsafe { expected.free() }
+	}
+	assert bmp.filler[0] == expected
 	// Idempotent: the growth is computed against what is already there.
 	bmp.init_filler()
 	bmp.init_filler()
@@ -304,6 +309,7 @@ fn test_init_filler_grows_to_the_bitmap_height() {
 // checking its length, so either one panics on a bitmap that has not had
 // `init_filler` called on it yet. Every test below calls `init_filler` first.
 
+@[manualfree]
 fn test_fline_records_a_horizontal_span() {
 	tf := load_font()
 	defer {
@@ -316,7 +322,11 @@ fn test_fline_records_a_horizontal_span() {
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.fline(1, 0, 5, 0, u32(0xFF))
-	assert bmp.filler[0] == [1, 5]
+	expected := [1, 5]
+	defer {
+		unsafe { expected.free() }
+	}
+	assert bmp.filler[0] == expected
 	// A span that runs off the bottom still stops at the bitmap height.
 	bmp.fline(1, 10, 1, 40, u32(0xFF))
 	assert bmp.filler.len == 4
@@ -338,6 +348,7 @@ fn test_fline_ignores_a_span_beyond_the_right_edge() {
 	assert bmp.filler[0].len == 0
 }
 
+@[manualfree]
 fn test_fline_keeps_a_span_that_starts_off_screen() {
 	tf := load_font()
 	defer {
@@ -352,7 +363,11 @@ fn test_fline_keeps_a_span_that_starts_off_screen() {
 	// Only one endpoint is off-screen, so the span is still recorded and the
 	// clipping is left to `plot`.
 	bmp.fline(-5, 0, 3, 0, u32(0xFF))
-	assert bmp.filler[0] == [-5, 3]
+	expected := [-5, 3]
+	defer {
+		unsafe { expected.free() }
+	}
+	assert bmp.filler[0] == expected
 }
 
 fn test_exec_filler_fills_from_start_plus_one_to_end() {
@@ -381,6 +396,7 @@ fn test_exec_filler_fills_from_start_plus_one_to_end() {
 	assert inked_pixels(bmp) == 6
 }
 
+@[manualfree]
 fn test_exec_filler_sorts_the_span_before_filling() {
 	tf := load_font()
 	defer {
@@ -392,7 +408,11 @@ fn test_exec_filler_sorts_the_span_before_filling() {
 	}
 	bmp.init_filler()
 	bmp.clear_filler()
-	bmp.filler[0] << [5, 1]
+	edges := [5, 1]
+	defer {
+		unsafe { edges.free() }
+	}
+	bmp.filler[0] << edges
 	bmp.exec_filler()
 	// `exec_filler` sorts the row first, so a recorded pair in either order
 	// produces the same fill.
@@ -403,6 +423,7 @@ fn test_exec_filler_sorts_the_span_before_filling() {
 	assert px(bmp, 5, 0) == 0
 }
 
+@[manualfree]
 fn test_exec_filler_skips_a_row_with_an_odd_number_of_edges() {
 	tf := load_font()
 	defer {
@@ -414,11 +435,16 @@ fn test_exec_filler_skips_a_row_with_an_odd_number_of_edges() {
 	}
 	bmp.init_filler()
 	bmp.clear_filler()
-	bmp.filler[0] << [0, 3, 99]
+	edges := [0, 3, 99]
+	defer {
+		unsafe { edges.free() }
+	}
+	bmp.filler[0] << edges
 	bmp.exec_filler()
 	assert inked_pixels(bmp) == 0
 }
 
+@[manualfree]
 fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
 	tf := load_font()
 	defer {
@@ -430,7 +456,11 @@ fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
 	}
 	bmp.init_filler()
 	bmp.clear_filler()
-	bmp.filler[0] << [5, 5]
+	edges := [5, 5]
+	defer {
+		unsafe { edges.free() }
+	}
+	bmp.filler[0] << edges
 	bmp.exec_filler()
 	// startx is one past the recorded value and endx is the recorded value,
 	// so the pair is skipped rather than filled backwards.
