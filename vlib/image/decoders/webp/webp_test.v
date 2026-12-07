@@ -429,28 +429,17 @@ fn test_real_4webp() ! {
 			free_anim(mut anim)
 			return error('4.webp frame ${i}: size mismatch')
 		}
-		h := fnv1a64(f.rgba)
 		all = fnv1a64_from(all, f.rgba)
-		match i {
-			0 {
-				if h != u64(12416567360893434606) {
-					free_anim(mut anim)
-					return error('4.webp frame 0 fnv got ${h}')
-				}
-			}
-			33 {
-				if h != u64(5734615764875973948) {
-					free_anim(mut anim)
-					return error('4.webp frame 33 fnv got ${h}')
-				}
-			}
-			99 {
-				if h != u64(8193788520280428117) {
-					free_anim(mut anim)
-					return error('4.webp frame 99 fnv got ${h}')
-				}
-			}
-			else {}
+		expected := match i {
+			0 { u64(12416567360893434606) }
+			33 { u64(5734615764875973948) }
+			99 { u64(8193788520280428117) }
+			else { continue }
+		}
+		h := fnv1a64(f.rgba)
+		if h != expected {
+			free_anim(mut anim)
+			return error('4.webp frame ${i} fnv got ${h}')
 		}
 	}
 	if all != u64(5598144098817850334) {
