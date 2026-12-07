@@ -148,16 +148,19 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 fn test_the_compression_level_is_honoured() {
 	root := limits_root('levels')
 	defer { os.rmdir_all(root) or {} }
-	mut data := []u8{cap: 200_000}
+	mut data := []u8{len: 200_000}
 	mut state := u32(1)
-	for data.len < 200_000 {
+	for i in 0 .. data.len {
 		state = state * 1103515245 + 12345
-		data << 'abcdefghijklmnop'[int(state >> 16) % 16]
+		data[i] = 'abcdefghijklmnop'[int(state >> 16) % 16]
 	}
 	buf := []u8{len: data.len}
 	defer {
-		// Only this test owns the read buffer.
-		unsafe { buf.free() }
+		// The input and read buffer belong to this test.
+		unsafe {
+			buf.free()
+			data.free()
+		}
 	}
 	mut sizes := map[string]u64{}
 	for name, level in {
