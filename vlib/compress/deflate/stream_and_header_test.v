@@ -590,9 +590,20 @@ fn test_roundtrip_highly_compressible_data() {
 }
 
 fn test_decompress_routes_by_magic_bytes() {
-	z := compress('same payload'.repeat(4).bytes())!
-	g := compress('same payload'.repeat(4).bytes(), format: .gzip)!
-	decompress([z[0], z[1]]) or {
+	data := 'same payload'.repeat(4).bytes()
+	z := compress(data)!
+	g := compress(data, format: .gzip)!
+	magic := [z[0], z[1]]
+	defer {
+		// The test owns the input, both streams, and the copied header bytes.
+		unsafe {
+			magic.free()
+			g.free()
+			z.free()
+			data.free()
+		}
+	}
+	decompress(magic) or {
 		assert err.msg() == 'invalid zlib stream: too short'
 		return
 	}
@@ -600,8 +611,18 @@ fn test_decompress_routes_by_magic_bytes() {
 }
 
 fn test_decompress_rejects_two_byte_gzip_magic() {
-	g := compress('same payload'.repeat(4).bytes(), format: .gzip)!
-	decompress([g[0], g[1]]) or {
+	data := 'same payload'.repeat(4).bytes()
+	g := compress(data, format: .gzip)!
+	magic := [g[0], g[1]]
+	defer {
+		// The test owns the input, stream, and copied header bytes.
+		unsafe {
+			magic.free()
+			g.free()
+			data.free()
+		}
+	}
+	decompress(magic) or {
 		assert err.msg() == 'invalid gzip stream: too short'
 		return
 	}
