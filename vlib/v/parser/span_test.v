@@ -132,7 +132,7 @@ fn main() {
 }
 
 fn test_statement_map_literals_accept_compound_keys() {
-	ast, _ := parse_span_source('statement_map_compound_keys', "fn make_key() string {
+	ast := parse_span_text('statement_map_compound_keys.v', "fn make_key() string {
 	return 'key'
 }
 
@@ -150,7 +150,7 @@ fn main() {
 }
 
 fn test_standalone_block_preserves_leading_label() {
-	ast, _ := parse_span_source('standalone_block_label', "fn main() {
+	ast := parse_span_text('standalone_block_label.v', "fn main() {
 	{
 		retry: println('x')
 	}
@@ -375,7 +375,7 @@ fn test_array_cast_spans_from_bracket() {
 }
 
 fn test_mut_channel_element_type_is_preserved() {
-	ast, _ := parse_span_source('mut_channel', 'struct Item {}
+	ast := parse_span_text('mut_channel.v', 'struct Item {}
 fn consume(chs []chan mut Item) {}
 ')
 	mut found := false
@@ -568,7 +568,7 @@ fn test_grouped_struct_fields_start_at_their_own_names() {
 }
 
 fn test_multiline_shared_call_argument_stays_a_modifier() {
-	ast, _ := parse_span_source('multiline_shared_argument', 'struct Box {}
+	ast := parse_span_text('multiline_shared_argument.v', 'struct Box {}
 
 fn consume(shared value Box) {}
 
@@ -750,10 +750,11 @@ fn test_postfix_fixed_array_literal_excludes_bang_from_child() {
 // the checker reports diagnostics against, so it must carry the directive's span
 // (from the leading `$`) rather than a zero position.
 fn test_compile_error_sentinel_call_has_directive_span() {
-	ast, src := parse_span_source('compile_error', 'fn main() {
+	src := 'fn main() {
 	\$compile_error("boom")
 }
-')
+'
+	ast := parse_span_text('compile_error.v', src)
 	mut saw := false
 	for node in ast.nodes {
 		if node.kind == .call && node.value == '__v_compile_error' {
@@ -768,11 +769,12 @@ fn test_compile_error_sentinel_call_has_directive_span() {
 // Lambda nodes are built directly on the flat AST; they must still receive a
 // valid span covering the whole lambda rather than a zero position.
 fn test_lambda_nodes_have_valid_spans() {
-	ast, src := parse_span_source('lambda', 'fn main() {
+	src := 'fn main() {
 	f := |it| it + 7
 	_ = f
 }
-')
+'
+	ast := parse_span_text('lambda.v', src)
 	mut saw_lambda := false
 	for node in ast.nodes {
 		if node.kind == .lambda_expr {
@@ -788,7 +790,7 @@ fn test_lambda_nodes_have_valid_spans() {
 // the enclosing declaration continues, otherwise later patterns are parsed as
 // stray function-body statements and the real `return` is lost.
 fn test_comptime_match_expression_consumes_all_branches() {
-	ast, _ := parse_span_source('comptime_match_expr', 'fn choose[T]() int {
+	ast := parse_span_text('comptime_match_expr.v', 'fn choose[T]() int {
 	value := \$match T.unaliased_typ {
 		int { 1 }
 		\$float { 2 }
@@ -816,7 +818,7 @@ fn test_comptime_match_expression_consumes_all_branches() {
 }
 
 fn test_comptime_type_accessor_initializers_stay_single_expressions() {
-	ast, _ := parse_span_source('comptime_type_init', 'struct Box[T] {}
+	ast := parse_span_text('comptime_type_init.v', 'struct Box[T] {}
 
 fn make_zero[T](x ?T) {
 	_ := typeof(x).payload_type{}
@@ -892,7 +894,7 @@ fn make_zero[T](x ?T) {
 }
 
 fn test_comptime_fixed_array_targets_stay_type_nodes() {
-	ast, _ := parse_span_source('comptime_fixed_array_type_arg', 'struct Box[T] {}
+	ast := parse_span_text('comptime_fixed_array_type_arg.v', 'struct Box[T] {}
 
 fn main() {
 	_ := \$zero([2]int{})
@@ -919,7 +921,7 @@ fn main() {
 }
 
 fn test_comptime_map_and_generic_targets_stay_type_nodes() {
-	ast, _ := parse_span_source('comptime_map_generic_type_arg', 'struct Box[T] {}
+	ast := parse_span_text('comptime_map_generic_type_arg.v', 'struct Box[T] {}
 
 fn main() {
 	_ := \$zero(map[string]int{})
