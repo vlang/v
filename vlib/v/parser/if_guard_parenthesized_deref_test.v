@@ -1,17 +1,18 @@
 module parser
 
-import os
 import v.pref
 
 fn test_if_guard_accepts_parenthesized_optional_dereferences() {
-	path := os.join_path(os.vtmp_dir(), 'if_guard_parenthesized_deref_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	for expr in ['*value', '(*value)', '(((*value)))', '(*holder.get())'] {
-		os.write_file(path, 'fn main() { if item := ${expr} { _ = item } }\n')!
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(path)
-		assert p.diagnostics.len == 0, '${expr}: ${p.diagnostics}'
+	expressions := ['*value', '(*value)', '(((*value)))', '(*holder.get())']
+	mut source := 'fn main() {\n'
+	for expr in expressions {
+		source += '\tif item := ${expr} { _ = item }\n'
 	}
+	source += '}\n'
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('if_guard_parenthesized_deref.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert a.nodes.filter(it.kind == .if_expr).len == expressions.len
 }
 
 fn test_if_guard_rejects_other_parenthesized_expression_shapes() {

@@ -1,18 +1,8 @@
 module parser
 
-import os
 import v.pref
 
 const parenthesized_if_condition_error = 'the condition of an `if` cannot start with a parenthesized `if` expression; assign it to a variable first'
-
-fn parse_if_condition_source(name string, source string) []Diagnostic {
-	path := os.join_path(os.vtmp_dir(), 'if_parenthesized_if_condition_${name}_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer { os.rm(path) or {} }
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
-	return p.diagnostics
-}
 
 fn test_if_condition_rejects_leading_parenthesized_if() {
 	mut cases := []string{cap: 10}
@@ -45,10 +35,16 @@ fn test_if_condition_error_points_at_nested_if() {
 }
 
 fn test_if_condition_accepts_other_parenthesized_conditions() {
-	for cond in ['(a)', '(a && b) || c', '(match a { true { b } else { c } })'] {
-		diagnostics := parse_if_condition_source('accepted', 'fn f(a bool, b bool, c bool) { if ${cond} {} }\n')
-		assert diagnostics.len == 0, '${cond}: ${diagnostics}'
+	conditions := ['(a)', '(a && b) || c', '(match a { true { b } else { c } })']
+	mut source := 'fn f(a bool, b bool, c bool) {\n'
+	for cond in conditions {
+		source += '\tif ${cond} {}\n'
 	}
+	source += '}\n'
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('accepted_if_conditions.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert a.nodes.filter(it.kind == .if_expr).len == conditions.len
 }
 
 fn test_translated_if_condition_keeps_leading_parenthesized_if() {
