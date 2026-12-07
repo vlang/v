@@ -66,7 +66,8 @@ fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 	output << 'kept:'.bytes()
 	large := 'é😀"\\'.repeat(10000)
 	encode_append(large, mut output, escape_unicode: true)
-	assert output.bytestr() == 'kept:' + encode(large, escape_unicode: true)
+	expected := 'kept:' + encode(large, escape_unicode: true)
+	assert output.bytestr() == expected
 	encode_append(42, mut output)
-	assert output.bytestr() == 'kept:' + encode(large, escape_unicode: true) + '42'
+	assert output.bytestr() == expected + '42'
 }
