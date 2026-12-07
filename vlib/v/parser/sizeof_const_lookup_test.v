@@ -27,18 +27,20 @@ fn test_sizeof_reserved_types_do_not_index_sibling_declarations() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
-	for name in ['bool', 'char', 'f32', 'f64', 'string', 'rune', 'voidptr'] {
-		os.write_file(path, 'module main\nfn main() { _ = sizeof(${name}) }\n')!
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(path)
-		assert p.diagnostics.len == 0, p.diagnostics.str()
-		sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
-		assert sizes.len == 1
-		assert sizes[0].value_text() == name
-		assert sizes[0].children_count == 0
-		// These calls must not trigger a second scan of every file in their module.
-		assert p.translated_sizeof_scanned_modules.len == 0
+	names := ['bool', 'char', 'f32', 'f64', 'string', 'rune', 'voidptr']
+	expressions := names.map('\t_ = sizeof(${it})').join('\n')
+	os.write_file(path, 'module main\nfn main() {\n${expressions}\n}\n')!
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.value_text() == names[i]
+		assert size.children_count == 0
 	}
+	// These calls must not trigger a second scan of every file in their module.
+	assert p.translated_sizeof_scanned_modules.len == 0
 }
 
 fn test_sizeof_types_of_the_module_do_not_index_sibling_declarations() {
@@ -143,20 +145,23 @@ fn test_sizeof_translated_names_keep_expression_operands() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
-	sources := {
-		'int':  'fn check(int string) { _ = sizeof(int) }'
-		'Item': 'const Item = u8(1)\nfn main() { _ = sizeof(Item) }'
-	}
-	for name, source in sources {
-		os.write_file(path, '@[translated]\nmodule main\n${source}\n')!
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(path)
-		assert p.diagnostics.len == 0, p.diagnostics.str()
-		sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
-		assert sizes.len == 1
-		assert sizes[0].children_count == 1
-		operand := p.a.node(p.a.child(&sizes[0], 0))
+	source := '@[translated]
+module main
+const Item = u8(1)
+fn check(int string) { _ = sizeof(int) }
+fn main() { _ = sizeof(Item) }
+'
+	os.write_file(path, source)!
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	names := ['int', 'Item']
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.children_count == 1
+		operand := p.a.node(p.a.child(&size, 0))
 		assert operand.kind == .ident
-		assert operand.value == name
+		assert operand.value == names[i]
 	}
 }
