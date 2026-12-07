@@ -358,6 +358,10 @@ fn target_build_time() time.Time {
 
 // detect_vroot prefers the installed checkout and keeps the baked root for standalone compilers.
 fn detect_vroot() string {
+	$if v_tool ? {
+		// Tool locations are cache storage, not compiler installations.
+		return @VMODROOT
+	}
 	executable := os.executable()
 	if executable.len > 0 {
 		vroot := detect_vroot_from(os.real_path(executable))

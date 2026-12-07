@@ -1356,7 +1356,7 @@ fn build_tool_binary(vexe string, entry ToolCacheEntry) !string {
 	dumped := os.join_path(stage_dir, 'sources')
 	started := time.now().unix()
 	mut build_args := entry.build_args.clone()
-	build_args << ['-dump-files', dumped, '-o', staged, entry.source]
+	build_args << ['-d', 'v_tool', '-dump-files', dumped, '-o', staged, entry.source]
 	mut process := os.new_process(vexe)
 	process.set_args(build_args)
 	process.set_environment(tool_build_environment(entry.optional_compiler))

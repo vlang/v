@@ -319,6 +319,23 @@ fn test_launcher_finds_the_source_root() {
 	assert directory_root == root
 }
 
+fn test_tool_launcher_does_not_select_a_checkout_above_its_cache() {
+	root := os.join_path(os.vtmp_dir(), 'tool_launcher_root_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'v'))!
+	os.write_file(os.join_path(root, 'GNUmakefile'), '')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	cache := os.join_path(root, 'tools')
+	os.mkdir_all(cache)!
+	selected := find_vroot(os.join_path(cache, 'v3_full')) or { panic('missing vroot') }
+	$if v_tool ? {
+		assert selected == @VMODROOT
+	} $else {
+		assert selected == os.real_path(root)
+	}
+}
+
 fn test_windows_makev_keeps_the_v3_tcc_root_absolute() {
 	root := find_vroot(@FILE) or { panic('missing vroot') }
 	source := os.read_file(os.join_path(root, 'makev.bat'))!
