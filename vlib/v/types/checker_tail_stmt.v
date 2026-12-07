@@ -14520,7 +14520,7 @@ fn interface_impl_candidate_name(name_id u32) u32 {
 	return if syntax.builtin_prefix() { syntax.builtin_base() } else { name_id }
 }
 
-// ierror_impl_names returns source spelling IDs of concrete structs that can be boxed as `IError`.
+// ierror_impl_names returns source spelling IDs of concrete types that can be boxed as `IError`.
 pub fn (tc &TypeChecker) ierror_impl_names() []u32 {
 	if tc.type_cache != unsafe { nil } {
 		mut cache := unsafe { tc.type_cache }
@@ -14544,15 +14544,25 @@ pub fn (tc &TypeChecker) ierror_impl_names() []u32 {
 	return impls
 }
 
-// ierror_impl_candidates lists, sorted by spelling, the structs that
+// ierror_impl_candidates lists, sorted by spelling, the named types that
 // ierror_impl_names tests.
 fn (tc &TypeChecker) ierror_impl_candidates() []u32 {
-	mut struct_names := []u32{}
+	mut names := []u32{}
 	for name, _ in tc.structs {
-		struct_names << name
+		names << name
 	}
-	struct_names.sort_with_compare(compare_interface_impl_spelling_ids)
-	return struct_names
+	for name, _ in tc.enum_names {
+		if name !in tc.structs {
+			names << name
+		}
+	}
+	for name, _ in tc.type_aliases.ids {
+		if name !in tc.structs && name !in tc.enum_names {
+			names << name
+		}
+	}
+	names.sort_with_compare(compare_interface_impl_spelling_ids)
+	return names
 }
 
 // ierror_impls_among lists, in order, the `candidates` that are compatible
@@ -15223,6 +15233,9 @@ fn (tc &TypeChecker) ierror_payload_concrete_type(t Type) Type {
 	for {
 		clean = unwrap_pointer(clean)
 		if clean is Alias {
+			if tc.named_type_compatible_with_ierror(clean.source_type_id()) {
+				return clean
+			}
 			if seen[clean.source_type_id()] {
 				return clean
 			}

@@ -5956,6 +5956,8 @@ Above, `http.get` returns a `!http.Response`. `resp` is only in scope for the fi
 V gives you the ability to define custom error types through the `IError` interface.
 The interface requires two methods: `msg() string` and `code() int`. Every type that
 implements these methods can be used as an error.
+This includes type aliases and enums with these methods; conversion to `IError` preserves
+their method dispatch and concrete type.
 
 When defining a custom error type it is recommended to embed the builtin `Error` default
 implementation. This provides an empty default implementation for both required methods,
