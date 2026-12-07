@@ -387,10 +387,14 @@ fn test_validate_gzip_header_parses_all_optional_fields() {
 	assert header.modification_time == 0x12345678
 	assert header.operating_system == 0x03
 	assert header.extra == [u8(`A`), `B`, `C`, `D`, `E`]
-	assert header.filename == 'hi.txt'.bytes()
-	assert header.comment == 'note'.bytes()
+	expected_filename := 'hi.txt'.bytes()
+	expected_comment := 'note'.bytes()
+	assert header.filename == expected_filename
+	assert header.comment == expected_comment
 	// The extra field borrows the stream through the header checks.
 	unsafe {
+		expected_filename.free()
+		expected_comment.free()
 		header.filename.free()
 		header.comment.free()
 		stream.free()
