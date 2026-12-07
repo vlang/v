@@ -8,12 +8,7 @@
 module main
 
 import encoding.cbor
-import encoding.hex
 import math
-
-fn b(s string) []u8 {
-	return hex.decode(s) or { panic('invalid hex: ${s}') }
-}
 
 fn hx(bs []u8) string {
 	return bs.hex()
@@ -434,25 +429,26 @@ fn test_unpack_float_rolls_back_on_a_type_mismatch() {
 // ---------------------------------------------------------------------
 
 struct SimpleCase {
-	hexs string
+	data []u8
 	want u8
 }
 
 fn test_unpack_simple_reads_the_immediate_and_escaped_forms() {
 	// Major type 7 with additional info 0..23 carries the value directly.
-	mut e0 := cbor.new_unpacker(b('e0'), cbor.DecodeOpts{})
+	mut e0 := cbor.new_unpacker([u8(0xe0)], cbor.DecodeOpts{})
 	assert e0.unpack_simple() or { panic('e0') } == 0
-	mut f3 := cbor.new_unpacker(b('f3'), cbor.DecodeOpts{})
+	mut f3 := cbor.new_unpacker([u8(0xf3)], cbor.DecodeOpts{})
 	assert f3.unpack_simple() or { panic('f3') } == 19
 	// The four decoded simple values report their own numbers.
-	for c in [SimpleCase{'f4', 20}, SimpleCase{'f5', 21}, SimpleCase{'f6', 22}, SimpleCase{'f7', 23}] {
-		mut u := cbor.new_unpacker(b(c.hexs), cbor.DecodeOpts{})
-		assert u.unpack_simple() or { panic('${c.hexs}') } == c.want, c.hexs
+	for c in [SimpleCase{[u8(0xf4)], 20}, SimpleCase{[u8(0xf5)], 21}, SimpleCase{[u8(0xf6)], 22},
+		SimpleCase{[u8(0xf7)], 23}] {
+		mut u := cbor.new_unpacker(c.data, cbor.DecodeOpts{})
+		assert u.unpack_simple() or { panic('${c.data.hex()}') } == c.want, c.data.hex()
 	}
 	// The one-byte escaped form covers 32..255.
-	mut f820 := cbor.new_unpacker(b('f820'), cbor.DecodeOpts{})
+	mut f820 := cbor.new_unpacker([u8(0xf8), 0x20], cbor.DecodeOpts{})
 	assert f820.unpack_simple() or { panic('f820') } == 32
-	mut f8ff := cbor.new_unpacker(b('f8ff'), cbor.DecodeOpts{})
+	mut f8ff := cbor.new_unpacker([u8(0xf8), 0xff], cbor.DecodeOpts{})
 	assert f8ff.unpack_simple() or { panic('f8ff') } == 255
 }
 
@@ -477,61 +473,61 @@ fn test_unpack_simple_rejects_a_float_initial_byte() {
 // ---------------------------------------------------------------------
 
 struct IntExpect {
-	hexs string
+	data []u8
 	want i64
 }
 
 fn test_unpack_int_reads_both_integer_major_types() {
 	cases := [
-		IntExpect{'00', 0},
-		IntExpect{'01', 1},
-		IntExpect{'17', 23},
-		IntExpect{'1818', 24}, // 1-byte argument
-		IntExpect{'18ff', 255},
-		IntExpect{'190100', 256}, // 2-byte argument
-		IntExpect{'1affffffff', 4294967295}, // 4-byte argument
-		IntExpect{'1b0000000100000000', 4294967296}, // 8-byte argument
+		IntExpect{[u8(0x00)], 0},
+		IntExpect{[u8(0x01)], 1},
+		IntExpect{[u8(0x17)], 23},
+		IntExpect{[u8(0x18), 0x18], 24}, // 1-byte argument
+		IntExpect{[u8(0x18), 0xff], 255},
+		IntExpect{[u8(0x19), 0x01, 0x00], 256}, // 2-byte argument
+		IntExpect{[u8(0x1a), 0xff, 0xff, 0xff, 0xff], 4294967295}, // 4-byte argument
+		IntExpect{[u8(0x1b), 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00], 4294967296}, // 8-byte argument
 	]
 	for c in cases {
-		mut u := cbor.new_unpacker(b(c.hexs), cbor.DecodeOpts{})
-		got := u.unpack_int() or { panic('unpack_int(${c.hexs})') }
-		assert got == c.want, 'unpack_int(${c.hexs}): got ${got}, want ${c.want}'
+		mut u := cbor.new_unpacker(c.data, cbor.DecodeOpts{})
+		got := u.unpack_int() or { panic('unpack_int(${c.data.hex()})') }
+		assert got == c.want, 'unpack_int(${c.data.hex()}): got ${got}, want ${c.want}'
 	}
 }
 
 fn test_unpack_int_negatives_are_minus_one_minus_the_argument() {
-	for c in [IntExpect{'20', -1}, IntExpect{'37', -24}, IntExpect{'3863', -100}] {
-		mut u := cbor.new_unpacker(b(c.hexs), cbor.DecodeOpts{})
-		got := u.unpack_int() or { panic('unpack_int(${c.hexs})') }
-		assert got == c.want, 'unpack_int(${c.hexs}): got ${got}, want ${c.want}'
+	for c in [IntExpect{[u8(0x20)], -1}, IntExpect{[u8(0x37)], -24}, IntExpect{[u8(0x38), 0x63], -100}] {
+		mut u := cbor.new_unpacker(c.data, cbor.DecodeOpts{})
+		got := u.unpack_int() or { panic('unpack_int(${c.data.hex()})') }
+		assert got == c.want, 'unpack_int(${c.data.hex()}): got ${got}, want ${c.want}'
 	}
 }
 
 struct IntCase {
-	hexs      string
+	data      []u8
 	negative  bool
 	magnitude u64
 }
 
 fn test_unpack_int_full_splits_sign_and_magnitude() {
 	cases := [
-		IntCase{'00', false, 0},
-		IntCase{'01', false, 1},
-		IntCase{'1bffffffffffffffff', false, u64(18446744073709551615)},
-		IntCase{'20', true, 0},
-		IntCase{'37', true, 23},
-		IntCase{'3bffffffffffffffff', true, u64(18446744073709551615)},
+		IntCase{[u8(0x00)], false, 0},
+		IntCase{[u8(0x01)], false, 1},
+		IntCase{[u8(0x1b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], false, u64(18446744073709551615)},
+		IntCase{[u8(0x20)], true, 0},
+		IntCase{[u8(0x37)], true, 23},
+		IntCase{[u8(0x3b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], true, u64(18446744073709551615)},
 	]
 	for c in cases {
-		mut u := cbor.new_unpacker(b(c.hexs), cbor.DecodeOpts{})
-		negative, magnitude := u.unpack_int_full() or { panic('unpack_int_full(${c.hexs})') }
-		assert negative == c.negative, 'sign for ${c.hexs}'
-		assert magnitude == c.magnitude, 'magnitude for ${c.hexs}'
+		mut u := cbor.new_unpacker(c.data, cbor.DecodeOpts{})
+		negative, magnitude := u.unpack_int_full() or { panic('unpack_int_full(${c.data.hex()})') }
+		assert negative == c.negative, 'sign for ${c.data.hex()}'
+		assert magnitude == c.magnitude, 'magnitude for ${c.data.hex()}'
 	}
 }
 
 fn test_unpack_int_rejects_a_non_integer_initial_byte() {
-	mut u := cbor.new_unpacker(b('f6'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xf6)], cbor.DecodeOpts{})
 	if _ := u.unpack_int() {
 		assert false, 'null is not an integer'
 	}
@@ -543,11 +539,11 @@ fn test_unpack_int_rejects_a_non_integer_initial_byte() {
 // ---------------------------------------------------------------------
 
 fn test_peek_break_looks_without_consuming() {
-	mut u := cbor.new_unpacker(b('ff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xff)], cbor.DecodeOpts{})
 	assert u.peek_break()
 	assert u.pos == 0, 'peek_break must not advance the cursor'
 
-	mut other := cbor.new_unpacker(b('00'), cbor.DecodeOpts{})
+	mut other := cbor.new_unpacker([u8(0x00)], cbor.DecodeOpts{})
 	assert other.peek_break() == false
 	assert other.pos == 0
 
@@ -556,11 +552,11 @@ fn test_peek_break_looks_without_consuming() {
 }
 
 fn test_expect_break_consumes_a_break_and_errors_otherwise() {
-	mut ok := cbor.new_unpacker(b('ff'), cbor.DecodeOpts{})
+	mut ok := cbor.new_unpacker([u8(0xff)], cbor.DecodeOpts{})
 	ok.expect_break() or { panic('0xff must be accepted') }
 	assert ok.done()
 
-	mut bad := cbor.new_unpacker(b('00'), cbor.DecodeOpts{})
+	mut bad := cbor.new_unpacker([u8(0x00)], cbor.DecodeOpts{})
 	if _ := bad.expect_break() {
 		assert false, '0x00 is not a break code'
 	}
@@ -574,50 +570,52 @@ fn test_expect_break_consumes_a_break_and_errors_otherwise() {
 // ---------------------------------------------------------------------
 
 fn test_pack_bool_emits_the_two_simple_value_bytes() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p.pack_bool(false)
-	assert hx(p.bytes()) == 'f4'
+	got_false := p.bytes()
+	assert got_false.len == 1 && got_false[0] == 0xf4
 	p.pack_bool(true)
-	assert hx(p.bytes()) == 'f4f5'
+	both := p.bytes()
+	assert both.len == 2 && both[0] == 0xf4 && both[1] == 0xf5
 }
 
 fn test_pack_float_picks_the_shortest_preserving_width() {
 	// Values exactly representable as half collapse to 3 bytes.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 9 })
 	p.pack_float(1.0)
-	assert hx(p.bytes()) == 'f93c00', '1.0 must encode as a half'
+	assert p.bytes() == [u8(0xf9), 0x3c, 0x00], '1.0 must encode as a half'
 	p.reset()
 	p.pack_float(1.5)
-	assert hx(p.bytes()) == 'f93e00', '1.5 must encode as a half'
+	assert p.bytes() == [u8(0xf9), 0x3e, 0x00], '1.5 must encode as a half'
 	p.reset()
 	p.pack_float(65504.0) // the largest finite half
-	assert hx(p.bytes()) == 'f97bff', '65504.0 is still a half'
+	assert p.bytes() == [u8(0xf9), 0x7b, 0xff], '65504.0 is still a half'
 
 	// A value with no half reading falls to single, then to double.
 	p.reset()
 	p.pack_float(0.1)
-	assert hx(p.bytes()) == 'fb3fb999999999999a', '0.1 must encode as a double'
+	assert p.bytes() == [u8(0xfb), 0x3f, 0xb9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a], '0.1 must encode as a double'
 
 	// Specials always collapse to a half, including NaN, which is normalised
 	// to the quiet NaN rather than reproducing the input payload.
 	p.reset()
 	p.pack_float(f64(math.inf(1)))
-	assert hx(p.bytes()) == 'f97c00'
+	assert p.bytes() == [u8(0xf9), 0x7c, 0x00]
 	p.reset()
 	p.pack_float(f64(math.inf(-1)))
-	assert hx(p.bytes()) == 'f9fc00'
+	assert p.bytes() == [u8(0xf9), 0xfc, 0x00]
 	p.reset()
 	p.pack_float(f64(math.nan()))
-	assert hx(p.bytes()) == 'f97e00'
+	assert p.bytes() == [u8(0xf9), 0x7e, 0x00]
 }
 
 fn test_pack_float32_and_float16_bits_are_width_faithful() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 5 })
 	p.pack_float32(f32(1.0))
-	assert hx(p.bytes()) == 'fa3f800000'
+	assert p.bytes() == [u8(0xfa), 0x3f, 0x80, 0x00, 0x00]
 	p.reset()
 	p.pack_float16_bits(u16(0x3c00))
-	assert hx(p.bytes()) == 'f93c00'
+	assert p.bytes() == [u8(0xf9), 0x3c, 0x00]
 }
 
 fn test_reset_empties_the_buffer() {
