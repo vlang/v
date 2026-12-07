@@ -22,6 +22,7 @@ import time
 
 @[unsafe]
 fn C.rt_march_shader_desc(gfx.Backend) &gfx.ShaderDesc
+
 fn C.rt_puppy_shader_desc(gfx.Backend) &gfx.ShaderDesc
 
 const start_ticks = time.ticks()

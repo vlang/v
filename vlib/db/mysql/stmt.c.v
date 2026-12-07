@@ -52,6 +52,7 @@ const mysql_data_truncated = C.MYSQL_DATA_TRUNCATED
 
 @[unsafe]
 fn C.mysql_stmt_init(&C.MYSQL) &C.MYSQL_STMT
+
 fn C.mysql_stmt_prepare(&C.MYSQL_STMT, const_query charptr, u32) i32
 fn C.mysql_stmt_param_count(&C.MYSQL_STMT) u64
 fn C.mysql_stmt_bind_param(&C.MYSQL_STMT, &C.MYSQL_BIND) bool

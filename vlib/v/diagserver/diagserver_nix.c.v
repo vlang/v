@@ -25,8 +25,10 @@ const darwin_proc_pidlistthreads = 6
 fn C.proc_pidinfo(pid int, flavor int, arg u64, info voidptr, size int) int
 
 fn C.waitpid(pid int, status &int, options int) int
+
 @[unsafe]
 fn C.dup2(oldfd int, newfd int) int
+
 fn C._exit(code int)
 fn C.kill(pid int, sig int) int
 

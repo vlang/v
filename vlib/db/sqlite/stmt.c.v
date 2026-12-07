@@ -5,6 +5,7 @@ const sqlite_null = 5
 
 @[unsafe]
 fn C.sqlite3_bind_null(&C.sqlite3_stmt, i32) i32
+
 fn C.sqlite3_bind_double(&C.sqlite3_stmt, i32, f64) i32
 fn C.sqlite3_bind_int(&C.sqlite3_stmt, i32, i32) i32
 fn C.sqlite3_bind_int64(&C.sqlite3_stmt, i32, i64) i32

@@ -138,6 +138,7 @@ pub mut:
 // https://www.sqlite.org/c3ref/vfs_find.html
 @[unsafe]
 fn C.sqlite3_vfs_find(&char) &C.sqlite3_vfs
+
 fn C.sqlite3_vfs_register(&C.sqlite3_vfs, i32) i32
 fn C.sqlite3_vfs_unregister(&C.sqlite3_vfs) i32
 
