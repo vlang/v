@@ -14,7 +14,11 @@ fn test_decompress_with_callback_matches_decompress() {
 		compressed := compress(plain)!
 		expected := decompress(compressed)!
 		assert expected == plain
-		mut collected := []u8{}
+		mut collected := []u8{cap: size}
+		defer {
+			// The callback writes into this case's collector.
+			unsafe { collected.free() }
+		}
 		mut ref := &collected
 		delivered := decompress_with_callback(compressed, fn (chunk []u8, ref &[]u8) int {
 			unsafe {
