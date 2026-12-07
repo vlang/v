@@ -116,7 +116,7 @@ and what the failures said. Takes the same filters as `v test`, for example a
 			}
 			'only':            SchemaProperty{
 				kind:        'string'
-				description: 'Run only tests whose name matches this\nglob, as VTEST_ONLY does.'
+				description: 'Run test files whose path contains any comma-separated fragment, as VTEST_ONLY does.'
 			}
 			'silent':          SchemaProperty{
 				kind:        'boolean'
