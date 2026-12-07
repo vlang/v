@@ -18,53 +18,49 @@ fn test_varint_size() {
 	assert varint_size(u64(0xffff_ffff_ffff_ffff)) == 10
 }
 
+struct VarintVector {
+	value   u64
+	encoded []u8
+}
+
+// The examples from the protobuf encoding spec, plus the 10-byte maximum.
+const varint_vectors = [
+	VarintVector{0, [u8(0x00)]},
+	VarintVector{1, [u8(0x01)]},
+	VarintVector{127, [u8(0x7f)]},
+	VarintVector{128, [u8(0x80), 0x01]},
+	VarintVector{300, [u8(0xac), 0x02]},
+	VarintVector{16383, [u8(0xff), 0x7f]},
+	VarintVector{16384, [u8(0x80), 0x80, 0x01]},
+	VarintVector{0xffff_ffff, [u8(0xff), 0xff, 0xff, 0xff, 0x0f]},
+	VarintVector{u64_max, [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]},
+]
+
 fn test_put_varint_matches_size() {
-	values := [
-		u64(0),
-		u64(1),
-		u64(127),
-		u64(128),
-		u64(300),
-		u64(16383),
-		u64(16384),
-		u64(0xffff_ffff),
-		u64(0xffff_ffff_ffff_ffff),
-	]
-	for value in values {
-		mut buf := []u8{}
-		put_varint(mut buf, value)
-		assert buf.len == varint_size(value), 'varint_size(${value})'
+	mut buf := []u8{}
+	for v in varint_vectors {
+		buf.clear()
+		put_varint(mut buf, v.value)
+		assert buf.len == varint_size(v.value), 'varint_size(${v.value})'
 	}
 }
 
 fn test_put_varint_known_encodings() {
-	// The examples from the protobuf encoding spec, plus the 10-byte maximum.
-	assert encode_varint(0) == [0x00]
-	assert encode_varint(1) == [0x01]
-	assert encode_varint(127) == [0x7f]
-	assert encode_varint(128) == [0x80, 0x01]
-	assert encode_varint(300) == [0xac, 0x02]
-	assert encode_varint(16383) == [0xff, 0x7f]
-	assert encode_varint(16384) == [0x80, 0x80, 0x01]
-	assert encode_varint(0xffff_ffff) == [0xff, 0xff, 0xff, 0xff, 0x0f]
-	assert encode_varint(u64(0xffff_ffff_ffff_ffff)) == [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-		0xff, 0xff, 0x01]
-}
-
-// encode_varint is a test-local helper that puts a varint into a fresh array,
-// keeping the expectations above readable.
-fn encode_varint(value u64) []u8 {
-	mut buf := []u8{}
-	put_varint(mut buf, value)
-	return buf
+	mut buf := []u8{cap: 10}
+	for v in varint_vectors {
+		buf.clear()
+		put_varint(mut buf, v.value)
+		assert buf == v.encoded, 'encoding of ${v.value}'
+	}
 }
 
 fn test_read_varint_round_trip() {
-	values := [u64(0), 1, 127, 128, 300, 16383, 16384, 0xffff_ffff, u64(0xffff_ffff_ffff_ffff)]
-	for value in values {
-		data := encode_varint(value)
+	mut data := []u8{cap: 10}
+	for v in varint_vectors {
+		data.clear()
+		put_varint(mut data, v.value)
 		got, pos := read_varint(data, 0)!
-		assert got == value, 'round trip of ${value} gave ${got}'
+		assert got == v.value, 'round trip of ${v.value} gave ${got}'
 		assert pos == data.len
 	}
 }
@@ -174,8 +170,10 @@ fn test_int64_varint_sign_extends_negative() {
 }
 
 fn test_int32_varint_round_trips_through_varint() {
+	mut data := []u8{cap: 10}
 	for value in [i32(0), 1, -1, 2147483647, -2147483648] {
-		data := encode_varint(int32_varint(value))
+		data.clear()
+		put_varint(mut data, int32_varint(value))
 		got, _ := read_varint(data, 0)!
 		assert i32(got) == value, 'int32 ${value} came back as ${got}'
 	}

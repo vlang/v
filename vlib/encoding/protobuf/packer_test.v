@@ -7,7 +7,7 @@ fn test_new_packer_starts_empty() {
 }
 
 fn test_packer_writes_tag_and_value() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 3 })
 	p.write_uint32(1, 150)
 	// field 1, wire type 0 -> tag 0x08; 150 -> 0x96 0x01
 	assert p.bytes() == [u8(0x08), u8(0x96), u8(0x01)]
@@ -24,29 +24,30 @@ fn test_packer_len_delimited() {
 fn test_packer_writes_default_values_too() {
 	// A Packer is a plain writer. It emits what it is told to, including
 	// proto3 defaults; the presence rules live in the generated code.
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 2 })
 	p.write_bool(1, false)
 	assert p.bytes() == [u8(0x08), u8(0x00)]
 
-	mut q := new_packer(EncodeOpts{})
-	q.write_uint32(1, 0)
-	assert q.bytes() == [u8(0x08), u8(0x00)]
+	p.reset()
+	p.write_uint32(1, 0)
+	assert p.bytes() == [u8(0x08), u8(0x00)]
 }
 
 fn test_packer_negative_int32_takes_ten_bytes() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 11 })
 	p.write_int32(1, -1)
 	// tag plus the sign-extended 64-bit varint
 	assert p.len() == 11
-	assert p.bytes()[0] == 0x08
+	data := p.bytes()
+	assert data[0] == 0x08
 	for i in 1 .. 10 {
-		assert p.bytes()[i] == 0xff, 'byte ${i} of the sign extension'
+		assert data[i] == 0xff, 'byte ${i} of the sign extension'
 	}
-	assert p.bytes()[10] == 0x01
+	assert data[10] == 0x01
 }
 
 fn test_packer_sint32_negative_is_one_byte() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 2 })
 	p.write_sint32(1, -1)
 	assert p.bytes() == [u8(0x08), u8(0x01)]
 }
@@ -133,7 +134,7 @@ fn test_packer_write_bytes_is_exempt_from_utf8() {
 }
 
 fn test_packer_packed_varints() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 5 })
 	p.write_packed_varints(1, [u64(1), 2, 3])
 	// one tag, one length, then the values
 	assert p.bytes() == [u8(0x0a), u8(0x03), u8(0x01), u8(0x02), u8(0x03)]

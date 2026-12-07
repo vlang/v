@@ -90,9 +90,10 @@ fn test_field_key_valid_range() {
 fn test_field_key_is_one_varint() {
 	// Every field number a schema may use has to fit the tag encoding, or the
 	// tag and the value would run together on the wire.
+	mut buf := []u8{cap: 5}
 	for number in [1, 15, 16, 1000, 100000, max_field_number] {
 		for wire in [WireType.varint, WireType.fixed64, WireType.length_delimited, WireType.fixed32] {
-			mut buf := []u8{}
+			buf.clear()
 			put_varint(mut buf, field_key(number, wire))
 			back, pos := read_varint(buf, 0)!
 			assert pos == buf.len
