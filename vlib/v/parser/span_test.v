@@ -73,8 +73,7 @@ fn test_module_paths_reject_at_escapes() {
 }
 
 fn test_or_block_accepts_newline_after_result_expression() {
-	path := os.join_path(os.temp_dir(), 'v3_newline_or_block_${os.getpid()}.v')
-	os.write_file(path, 'fn result_value() !int {
+	source := 'fn result_value() !int {
 	return 42
 }
 
@@ -96,12 +95,9 @@ fn main() {
 		or { return }
 	assert value == 42
 }
-') or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
+'
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text('newline_or_block.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert a.nodes.count(it.kind == .or_expr) == 4
 }
@@ -138,8 +134,7 @@ fn test_standalone_block_preserves_leading_label() {
 }
 
 fn test_supported_unix_comptime_aliases_have_no_diagnostics() {
-	path := os.join_path(os.temp_dir(), 'v3_comptime_unix_aliases_${os.getpid()}.v')
-	os.write_file(path, "fn main() {
+	source := "fn main() {
 	\$if unix {
 		println('unix')
 	}
@@ -147,14 +142,9 @@ fn test_supported_unix_comptime_aliases_have_no_diagnostics() {
 		println('posix')
 	}
 }
-") or {
-		panic(err)
-	}
-	defer {
-		os.rm(path) or {}
-	}
+"
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('comptime_unix_aliases.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
