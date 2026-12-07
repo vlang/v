@@ -106,6 +106,14 @@ fn stored_block_stream(payloads [][]u8, final_on_last bool) []u8 {
 	return out
 }
 
+fn free_stored_block_payloads(payloads [][]u8) {
+	// The stream builder copies each test-owned payload into the stream.
+	for payload in payloads {
+		unsafe { payload.free() }
+	}
+	unsafe { payloads.free() }
+}
+
 // GzipAllFields is a RFC 1952 stream whose header sets FEXTRA, FNAME, FCOMMENT
 // and FHCRC, so that the parsed fields can be read back.
 struct GzipAllFields {
@@ -190,7 +198,9 @@ fn count_first_chunk_only(chunk []u8, mut acc ChunkAcc) int {
 }
 
 fn test_stored_block_roundtrip() {
-	stored := stored_block_stream([[`a`, `b`, `c`]], true)
+	payloads := [[u8(`a`), `b`, `c`]]
+	stored := stored_block_stream(payloads, true)
+	free_stored_block_payloads(payloads)
 	assert stored == [u8(0x01), 0x03, 0x00, 0xfc, 0xff, `a`, `b`, `c`]
 	decoded := decompress(stored)!
 	assert decoded == [u8(`a`), `b`, `c`]
@@ -202,7 +212,9 @@ fn test_stored_block_roundtrip() {
 }
 
 fn test_multiple_stored_blocks_roundtrip() {
-	stored := stored_block_stream([[`h`, `i`], [`!`]], true)
+	payloads := [[u8(`h`), `i`], [u8(`!`)]]
+	stored := stored_block_stream(payloads, true)
+	free_stored_block_payloads(payloads)
 	res := decompress_raw_with_consumed(stored)!
 	assert res.decoded == [u8(`h`), `i`, `!`]
 	assert res.consumed == stored.len
@@ -214,7 +226,9 @@ fn test_multiple_stored_blocks_roundtrip() {
 }
 
 fn test_decompress_raw_with_consumed_counts_input_bytes() {
-	stored := stored_block_stream([[`h`, `i`], [`!`]], true)
+	payloads := [[u8(`h`), `i`], [u8(`!`)]]
+	stored := stored_block_stream(payloads, true)
+	free_stored_block_payloads(payloads)
 	mut with_junk := []u8{cap: stored.len + 2}
 	with_junk << stored
 	with_junk << u8(0xde)
