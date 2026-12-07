@@ -31,7 +31,7 @@ fn span_text(src string, node flat.Node) string {
 }
 
 fn test_enum_backing_storage_is_separate_from_attribute_metadata() {
-	ast, _ := parse_span_source('enum_backing_storage', 'enum Bare { one }
+	ast := parse_span_text('enum_backing_storage.v', 'enum Bare { one }
 @[json_as_number]
 enum Number as u64 { one }
 @[json_as_number]
@@ -440,7 +440,7 @@ fn main() {
 }
 
 fn test_keyword_identifiers_keep_declaration_names_and_spans() {
-	ast, src := parse_span_source('keyword_ident', 'fn info(type int) int {
+	src := 'fn info(type int) int {
 	return type
 }
 fn main() {
@@ -450,7 +450,8 @@ fn main() {
 	}
 	println(type)
 }
-')
+'
+	ast := parse_span_text('keyword_ident.v', src)
 	mut saw_param := false
 	mut saw_decl := false
 	mut saw_loop := false
@@ -483,7 +484,7 @@ fn main() {
 }
 
 fn test_shared_keyword_identifier_in_mut_declaration() {
-	ast, src := parse_span_source('shared_keyword_ident', 'fn main() {
+	src := 'fn main() {
 	mut shared := [1]
 	shared[0]++
 	_ = shared[0]
@@ -501,7 +502,8 @@ fn test_shared_keyword_identifier_in_mut_declaration() {
 	}
 	println(shared)
 }
-')
+'
+	ast := parse_span_text('shared_keyword_ident.v', src)
 	mut shared_spans := []string{}
 	for node in ast.nodes {
 		if node.kind == .ident && node.value == 'shared' {
@@ -514,7 +516,7 @@ fn test_shared_keyword_identifier_in_mut_declaration() {
 }
 
 fn test_shared_keyword_identifier_in_fn_literal_capture() {
-	ast, _ := parse_span_source('shared_fn_literal_capture', 'fn main() {
+	ast := parse_span_text('shared_fn_literal_capture.v', 'fn main() {
 	shared := 1
 	callback := fn [shared] () {
 		println(shared)
@@ -536,12 +538,12 @@ fn test_shared_keyword_identifier_in_fn_literal_capture() {
 }
 
 fn test_shared_keyword_identifier_as_parameter_name() {
-	ast, _ := parse_span_source('shared_parameter_name', 'fn id(shared int) int {
+	ast := parse_span_text('shared_parameter_name.v', 'fn id(shared int) int {
 	return shared
 }
 ')
 	assert ast.nodes.any(it.kind == .param && it.value == 'shared' && it.typ_text() == 'int' && !it.is_mut)
-	grouped_ast, _ := parse_span_source('grouped_shared_parameter_name', 'fn pair(shared, other int) int {
+	grouped_ast := parse_span_text('grouped_shared_parameter_name.v', 'fn pair(shared, other int) int {
 	return shared + other
 }
 ')
@@ -550,13 +552,14 @@ fn test_shared_keyword_identifier_as_parameter_name() {
 }
 
 fn test_grouped_struct_fields_start_at_their_own_names() {
-	ast, src := parse_span_source('grouped_struct_fields', 'struct Pair {
+	src := 'struct Pair {
 	first, second, byte u8
 	inner struct {
 		x, y int
 	}
 }
-')
+'
+	ast := parse_span_text('grouped_struct_fields.v', src)
 	for name in ['first', 'second', 'byte', 'x', 'y'] {
 		fields := ast.nodes.filter(it.kind == .field_decl && it.value == name)
 		assert fields.len == 1, name
@@ -986,7 +989,7 @@ fn test_local_binding_scopes_track_shadowing_and_nesting() {
 }
 
 fn test_inline_struct_access_modifiers_preserve_field_metadata() {
-	ast, src := parse_span_source('inline_struct_access', 'struct Record {
+	src := 'struct Record {
 	private_value int
 	mut mutable_value int
 	pub public_value int
@@ -999,7 +1002,8 @@ pub:
 	pub mut left, right int
 	mut u8
 }
-')
+'
+	ast := parse_span_text('inline_struct_access.v', src)
 	fields := ast.nodes.filter(it.kind == .field_decl)
 	assert fields.map(it.value) == ['private_value', 'mutable_value', 'public_value',
 		'public_mutable_value', 'private_again', 'section_value', 'override_value', 'section_again',
@@ -1012,7 +1016,7 @@ pub:
 }
 
 fn test_struct_access_keyword_fields_keep_composite_types() {
-	ast, _ := parse_span_source('access_keyword_types', 'struct ArrayField { pub []int }
+	ast := parse_span_text('access_keyword_types.v', 'struct ArrayField { pub []int }
 struct MapField { pub map[string]int }
 struct PointerField { pub &int = unsafe { nil } }
 struct FunctionField { pub fn () int }
@@ -1039,7 +1043,7 @@ struct InlineComposite {
 }
 
 fn test_inline_struct_access_preserves_attributes_after_modifier() {
-	ast, _ := parse_span_source('inline_access_attributes', 'struct Record {
+	ast := parse_span_text('inline_access_attributes.v', 'struct Record {
 	pub @[required] value int
 	pub mut @[required] other int
 }
