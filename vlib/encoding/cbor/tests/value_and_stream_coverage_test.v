@@ -296,7 +296,7 @@ fn test_value_round_trip_preserves_the_data_item() {
 // ---------------------------------------------------------------------
 
 fn test_remaining_and_done_track_the_cursor() {
-	mut u := cbor.new_unpacker(b('0102'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x01), 0x02], cbor.DecodeOpts{})
 	assert u.remaining() == 2
 	assert u.done() == false
 	u.unpack_uint() or { panic('first uint') }
@@ -307,45 +307,45 @@ fn test_remaining_and_done_track_the_cursor() {
 }
 
 struct KindCase {
-	hexs string
+	data []u8
 	kind cbor.Kind
 }
 
 fn test_peek_kind_classifies_every_major_type_without_consuming() {
 	cases := [
-		KindCase{'00', .unsigned}, // major 0, immediate
-		KindCase{'17', .unsigned},
-		KindCase{'18ff', .unsigned}, // major 0, 1-byte argument follows
-		KindCase{'20', .negative}, // major 1
-		KindCase{'37', .negative},
-		KindCase{'40', .bytes}, // major 2, definite
-		KindCase{'5f', .bytes}, // major 2, indefinite
-		KindCase{'60', .text}, // major 3, definite
-		KindCase{'7f', .text}, // major 3, indefinite
-		KindCase{'80', .array_val},
-		KindCase{'9f', .array_val},
-		KindCase{'a0', .map_val},
-		KindCase{'bf', .map_val},
-		KindCase{'c0', .tag_val},
-		KindCase{'c6', .tag_val}, // tag 6
-		KindCase{'d7', .tag_val},
-		KindCase{'e0', .simple_val},
-		KindCase{'f3', .simple_val},
-		KindCase{'f820', .simple_val},
-		KindCase{'f4', .bool_val}, // false
-		KindCase{'f5', .bool_val}, // true
-		KindCase{'f6', .null_val},
-		KindCase{'f7', .undefined},
-		KindCase{'f93c00', .float_val}, // half
-		KindCase{'fa3f800000', .float_val}, // single
-		KindCase{'fb3ff0000000000000', .float_val}, // double
-		KindCase{'ff', .break_code},
+		KindCase{[u8(0x00)], .unsigned}, // major 0, immediate
+		KindCase{[u8(0x17)], .unsigned},
+		KindCase{[u8(0x18), 0xff], .unsigned}, // major 0, 1-byte argument follows
+		KindCase{[u8(0x20)], .negative}, // major 1
+		KindCase{[u8(0x37)], .negative},
+		KindCase{[u8(0x40)], .bytes}, // major 2, definite
+		KindCase{[u8(0x5f)], .bytes}, // major 2, indefinite
+		KindCase{[u8(0x60)], .text}, // major 3, definite
+		KindCase{[u8(0x7f)], .text}, // major 3, indefinite
+		KindCase{[u8(0x80)], .array_val},
+		KindCase{[u8(0x9f)], .array_val},
+		KindCase{[u8(0xa0)], .map_val},
+		KindCase{[u8(0xbf)], .map_val},
+		KindCase{[u8(0xc0)], .tag_val},
+		KindCase{[u8(0xc6)], .tag_val}, // tag 6
+		KindCase{[u8(0xd7)], .tag_val},
+		KindCase{[u8(0xe0)], .simple_val},
+		KindCase{[u8(0xf3)], .simple_val},
+		KindCase{[u8(0xf8), 0x20], .simple_val},
+		KindCase{[u8(0xf4)], .bool_val}, // false
+		KindCase{[u8(0xf5)], .bool_val}, // true
+		KindCase{[u8(0xf6)], .null_val},
+		KindCase{[u8(0xf7)], .undefined},
+		KindCase{[u8(0xf9), 0x3c, 0x00], .float_val}, // half
+		KindCase{[u8(0xfa), 0x3f, 0x80, 0x00, 0x00], .float_val}, // single
+		KindCase{[u8(0xfb), 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], .float_val}, // double
+		KindCase{[u8(0xff)], .break_code},
 	]
 	for c in cases {
-		mut u := cbor.new_unpacker(b(c.hexs), cbor.DecodeOpts{})
-		got := u.peek_kind() or { panic('peek_kind(${c.hexs})') }
-		assert got == c.kind, 'peek_kind(${c.hexs}): got ${got}, want ${c.kind}'
-		assert u.pos == 0, 'peek_kind(${c.hexs}) must not advance the cursor'
+		mut u := cbor.new_unpacker(c.data, cbor.DecodeOpts{})
+		got := u.peek_kind() or { panic('peek_kind(${c.data.hex()})') }
+		assert got == c.kind, 'peek_kind(${c.data.hex()}): got ${got}, want ${c.kind}'
+		assert u.pos == 0, 'peek_kind(${c.data.hex()}) must not advance the cursor'
 	}
 }
 
@@ -361,13 +361,13 @@ fn test_peek_kind_at_end_of_input_is_an_error() {
 // ---------------------------------------------------------------------
 
 fn test_unpack_bool_reads_both_values() {
-	mut u := cbor.new_unpacker(b('f4f5'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xf4), 0xf5], cbor.DecodeOpts{})
 	assert u.unpack_bool() or { panic('f4') } == false
 	assert u.unpack_bool() or { panic('f5') }
 }
 
 fn test_unpack_bool_rolls_back_on_a_type_mismatch() {
-	mut u := cbor.new_unpacker(b('0100'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x01), 0x00], cbor.DecodeOpts{})
 	if _ := u.unpack_bool() {
 		assert false, '0x01 is not a CBOR bool'
 	}
@@ -377,11 +377,11 @@ fn test_unpack_bool_rolls_back_on_a_type_mismatch() {
 }
 
 fn test_unpack_null_reads_and_rolls_back() {
-	mut ok := cbor.new_unpacker(b('f6f6'), cbor.DecodeOpts{})
+	mut ok := cbor.new_unpacker([u8(0xf6), 0xf6], cbor.DecodeOpts{})
 	ok.unpack_null() or { panic('f6 must read as null') }
 	assert ok.remaining() == 1
 
-	mut bad := cbor.new_unpacker(b('0100'), cbor.DecodeOpts{})
+	mut bad := cbor.new_unpacker([u8(0x01), 0x00], cbor.DecodeOpts{})
 	if _ := bad.unpack_null() {
 		assert false, '0x01 is not null'
 	}
@@ -394,34 +394,34 @@ fn test_unpack_null_reads_and_rolls_back() {
 // ---------------------------------------------------------------------
 
 fn test_unpack_float_accepts_every_ieee_width() {
-	mut half := cbor.new_unpacker(b('f93c00'), cbor.DecodeOpts{})
+	mut half := cbor.new_unpacker([u8(0xf9), 0x3c, 0x00], cbor.DecodeOpts{})
 	assert half.unpack_float() or { panic('half 1.0') } == 1.0
-	mut half2 := cbor.new_unpacker(b('f93e00'), cbor.DecodeOpts{})
+	mut half2 := cbor.new_unpacker([u8(0xf9), 0x3e, 0x00], cbor.DecodeOpts{})
 	assert half2.unpack_float() or { panic('half 1.5') } == 1.5
 
-	mut single := cbor.new_unpacker(b('fa3f800000'), cbor.DecodeOpts{})
+	mut single := cbor.new_unpacker([u8(0xfa), 0x3f, 0x80, 0x00, 0x00], cbor.DecodeOpts{})
 	assert single.unpack_float() or { panic('single 1.0') } == 1.0
 
-	mut double := cbor.new_unpacker(b('fb3ff0000000000000'), cbor.DecodeOpts{})
+	mut double := cbor.new_unpacker([u8(0xfb), 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], cbor.DecodeOpts{})
 	assert double.unpack_float() or { panic('double 1.0') } == 1.0
 }
 
 fn test_unpack_float_reads_specials() {
-	mut ninf := cbor.new_unpacker(b('f9fc00'), cbor.DecodeOpts{})
+	mut ninf := cbor.new_unpacker([u8(0xf9), 0xfc, 0x00], cbor.DecodeOpts{})
 	neg := ninf.unpack_float() or { panic('half -inf') }
 	assert neg == f64(math.inf(-1)), 'half -inf must read as negative infinity'
 
-	mut pinf := cbor.new_unpacker(b('fb7ff0000000000000'), cbor.DecodeOpts{})
+	mut pinf := cbor.new_unpacker([u8(0xfb), 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], cbor.DecodeOpts{})
 	pos := pinf.unpack_float() or { panic('double +inf') }
 	assert pos == f64(math.inf(1)), 'double +inf must read as positive infinity'
 
-	mut dnan := cbor.new_unpacker(b('fb7ff8000000000000'), cbor.DecodeOpts{})
+	mut dnan := cbor.new_unpacker([u8(0xfb), 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], cbor.DecodeOpts{})
 	qnan := dnan.unpack_float() or { panic('double nan') }
 	assert qnan != qnan, 'a quiet NaN is not equal to itself'
 }
 
 fn test_unpack_float_rolls_back_on_a_type_mismatch() {
-	mut u := cbor.new_unpacker(b('01'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x01)], cbor.DecodeOpts{})
 	if _ := u.unpack_float() {
 		assert false, '0x01 is not a float'
 	}
@@ -458,14 +458,14 @@ fn test_unpack_simple_reads_the_immediate_and_escaped_forms() {
 
 fn test_unpack_simple_rejects_values_below_32_in_escaped_form() {
 	// RFC 8949: 0..19 must use the immediate form, so f8 1f is malformed.
-	mut u := cbor.new_unpacker(b('f81f'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xf8), 0x1f], cbor.DecodeOpts{})
 	if _ := u.unpack_simple() {
 		assert false, 'f81f must be rejected'
 	}
 }
 
 fn test_unpack_simple_rejects_a_float_initial_byte() {
-	mut u := cbor.new_unpacker(b('f93c00'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xf9), 0x3c, 0x00], cbor.DecodeOpts{})
 	if _ := u.unpack_simple() {
 		assert false, 'a half-float header is not a simple value'
 	}
