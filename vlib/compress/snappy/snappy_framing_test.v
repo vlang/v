@@ -7,6 +7,8 @@ import io
 // Helpers
 // ---------------------------------------------------------------------------
 
+const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100)
+
 fn framing_byte_ramp(size int) []u8 {
 	block := []u8{len: 256, init: u8(index)}
 	mut input := []u8{len: size}
@@ -91,14 +93,13 @@ fn test_stream_incompressible() {
 
 fn test_stream_exactly_one_block() {
 	// Exactly max_chunk_data_size bytes — exercises the boundary condition.
-	input := framing_byte_ramp(max_chunk_data_size)
+	input := framing_ramp[..max_chunk_data_size]
 	stream_round_trip('one-full-block', input) or { panic(err) }
 }
 
 fn test_stream_multi_block() {
 	// Spans multiple 64 KiB blocks.
-	input := framing_byte_ramp(max_chunk_data_size * 3 + 100)
-	stream_round_trip('multi-block', input) or { panic(err) }
+	stream_round_trip('multi-block', framing_ramp) or { panic(err) }
 }
 
 fn test_stream_identifier_present() {
@@ -168,7 +169,7 @@ fn test_stream_padding_skipped() {
 // ---------------------------------------------------------------------------
 
 fn test_incremental_encoder_matches_oneshot() {
-	input := framing_byte_ramp(max_chunk_data_size + 500)
+	input := framing_ramp[..max_chunk_data_size + 500]
 
 	// One-shot
 	oneshot := encode_stream(input)
@@ -211,7 +212,7 @@ fn test_incremental_encoder_write_after_close_errors() {
 
 fn test_incremental_encoder_read_drains_output() {
 	// read() should drain bytes from the encoded output incrementally.
-	input := framing_byte_ramp(max_chunk_data_size + 100)
+	input := framing_ramp[..max_chunk_data_size + 100]
 	mut enc := StreamEncoder{}
 	enc.write(input) or { panic(err) }
 	enc.close()
