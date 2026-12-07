@@ -299,6 +299,13 @@ fn test_csv_string() {
 	csvr.dispose_csv_reader()
 }
 
+fn assert_large_first_cell(mut reader csv.RandomAccessReader, want string) ! {
+	cell := reader.get_cell(x: 0, y: 0)!
+	assert cell == want
+	// These nonempty fixtures return an owned copy of the cell.
+	unsafe { cell.free() }
+}
+
 fn test_random_access_large_cells() {
 	file_path := os.join_path(os.temp_dir(), 'test_csv_large_cell.csv')
 	large_cell := 'left${u8(`Q`).repeat(70_000)}right'
@@ -315,7 +322,7 @@ fn test_random_access_large_cells() {
 				quote_remove: quote_remove
 			)!
 			want := if quote_remove { large_cell } else { quoted_cell }
-			assert csvr.get_cell(x: 0, y: 0)! == want
+			assert_large_first_cell(mut csvr, want)!
 			csvr.dispose_csv_reader()
 		}
 	}
@@ -326,14 +333,14 @@ fn test_random_access_large_cells() {
 	boundary_cell := 'B'.repeat(64 * 1024 - 2)
 	os.write_file(file_path, '"${boundary_cell}",tail\n')!
 	mut boundary_reader := csv.csv_reader(file_path: file_path, quote_remove: true)!
-	assert boundary_reader.get_cell(x: 0, y: 0)! == boundary_cell
+	assert_large_first_cell(mut boundary_reader, boundary_cell)!
 	boundary_reader.dispose_csv_reader()
 	os.rm(file_path)!
 
 	ram_cell := u8(`R`).repeat(70_000)
 	mut ram_reader := csv.csv_reader_from_string('"${ram_cell}",tail\n')!
 	ram_reader.quote_remove = true
-	assert ram_reader.get_cell(x: 0, y: 0)! == ram_cell
+	assert_large_first_cell(mut ram_reader, ram_cell)!
 	ram_reader.dispose_csv_reader()
 }
 
