@@ -786,6 +786,10 @@ fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path
 			// if the middleware doesn't send an alternate response, but only changes the
 			// response object we only have to check if the `done` was previously set to true
 			was_done = user_context.Context.done
+			// Remember the handler's representation headers before middleware
+			// runs, so a replacement send can tell them apart from headers the
+			// middleware prepared for its replacement.
+			user_context.Context.middleware_header_snapshot = snapshot_response_headers(&user_context.Context)
 			// reset `done` so the middleware functions can return a different response
 			// 1 time only, since the `done` guard is still present in
 			// `Context.send_response_to_client`
@@ -801,6 +805,7 @@ fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path
 				// Preserve an after-middleware response, or restore the handler response state.
 				user_context.Context.done = user_context.Context.done || was_done
 			}
+			user_context.Context.clear_response_headers_snapshot()
 		}
 	}
 	// send only the headers, because if the response body is too big, TcpConn code will

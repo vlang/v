@@ -483,3 +483,55 @@ fn test_static_middleware_head_after_no_content_gzip_has_no_length_and_no_body()
 	assert !head.contains('Content-Length')
 	assert payload.len == 0
 }
+
+struct HeaderReplaceContext {
+	Context
+}
+
+@[heap]
+struct HeaderReplaceApp {
+	Middleware[HeaderReplaceContext]
+}
+
+@['/hello'; get]
+fn (app &HeaderReplaceApp) hello(mut ctx HeaderReplaceContext) Result {
+	return ctx.text('hello')
+}
+
+// headers_replace_after prepares representation headers for its replacement
+// before sending it; those headers must survive the superseded handler response.
+fn headers_replace_after(mut ctx HeaderReplaceContext) bool {
+	ctx.res.header.set(.content_type, 'application/example')
+	ctx.res.header.set(.vary, 'Origin')
+	ctx.res.header.set(.content_length, '11')
+	ctx.text('replacement')
+	return false
+}
+
+fn test_after_middleware_replacement_keeps_prepared_headers() {
+	mut app := &HeaderReplaceApp{}
+	app.use(handler: headers_replace_after, after: true)
+	routes := generate_routes[HeaderReplaceApp, HeaderReplaceContext](app) or { panic(err) }
+	completed := handle_request_and_route[HeaderReplaceApp, HeaderReplaceContext](mut app,
+		http.Request{
+			method: .get
+			url:    '/hello'
+			header: http.new_header_from_map({
+				http.CommonHeader.host: 'localhost'
+			})
+		}, 0, RequestParams{ routes: &routes })
+	assert completed.res.body == 'replacement'
+	assert completed.res.header.get(.content_type) or { '' } == 'application/example'
+	assert completed.res.header.get(.vary) or { '' } == 'Origin'
+	assert completed.res.header.get(.content_length) or { '' } == '11'
+
+	mut raw_app := &HeaderReplaceApp{}
+	raw_app.use(handler: headers_replace_after, after: true)
+	out := handle_raw[HeaderReplaceApp, HeaderReplaceContext](mut raw_app,
+		'GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()
+	resp := http.parse_response(out) or { panic(err) }
+	assert resp.body == 'replacement'
+	assert resp.header.get(.content_type) or { '' } == 'application/example'
+	assert resp.header.get(.vary) or { '' } == 'Origin'
+	assert resp.header.get(.content_length) or { '' } == '11'
+}

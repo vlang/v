@@ -28,6 +28,14 @@ pub enum RedirectType {
 	permanent_redirect = int(http.Status.permanent_redirect)
 }
 
+// MiddlewareHeaderSnapshot records the representation headers of a finalized
+// response before after-middleware runs. A replacement send can then keep
+// headers the middleware prepared instead of deleting them as leftovers.
+struct MiddlewareHeaderSnapshot {
+	taken   bool
+	headers map[string]string
+}
+
 // The Context struct represents the Context which holds the HTTP request and response.
 // It has fields for the query, form, files and methods for handling the request and response
 @[heap]
@@ -75,6 +83,10 @@ mut:
 	// lets a replacement clear its stale representation headers anyway, while
 	// first sends keep honoring pre-set headers.
 	response_sent bool
+	// middleware_header_snapshot holds the representation headers as they were
+	// before after-middleware ran, so a replacement can distinguish stale
+	// headers from new ones the middleware supplied.
+	middleware_header_snapshot MiddlewareHeaderSnapshot
 	// Deferred response state, armed by `Context.after`: `deferred_cb` runs no
 	// sooner than `deferred_ms` milliseconds after the handler returns, with
 	// `deferred_arg`. `handle_request_and_route` spawns the timer thread once
@@ -228,6 +240,34 @@ fn response_sends_body(status_code int) bool {
 		&& status_code != int(http.Status.no_content) && (status_code < 100 || status_code > 199)
 }
 
+// representation_response_headers are the headers that describe one response's
+// representation. A replacement must start from a clean slate for these, while
+// unrelated headers (e.g. a custom `Vary`) stay untouched.
+fn representation_response_headers() []http.CommonHeader {
+	return [http.CommonHeader.content_type, .content_length, .content_encoding, .content_range,
+		.accept_ranges, .etag, .last_modified, .vary]
+}
+
+// snapshot_response_headers records the representation headers before
+// after-middleware runs. The response state itself stays untouched: framing
+// middleware still sees the original body and file transfer.
+fn snapshot_response_headers(ctx &Context) MiddlewareHeaderSnapshot {
+	mut snap := MiddlewareHeaderSnapshot{
+		taken:   true
+		headers: map[string]string{}
+	}
+	for header in representation_response_headers() {
+		if value := ctx.res.header.get(header) {
+			snap.headers[header.str()] = value
+		}
+	}
+	return snap
+}
+
+fn (mut ctx Context) clear_response_headers_snapshot() {
+	ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}
+}
+
 // discard_superseded_response clears a pending file transfer, leftover body,
 // and stale representation headers before a response helper prepares the
 // replacement headers. A replacement must start from a clean slate: if the
@@ -244,10 +284,23 @@ fn (mut ctx Context) discard_superseded_response() bool {
 		ctx.already_compressed = false
 		ctx.response_sent = false
 		ctx.release_response_body()
-		for header in [http.CommonHeader.content_type, .content_length, .content_encoding,
-			.content_range, .accept_ranges, .etag, .last_modified, .vary] {
+		for header in representation_response_headers() {
+			current := ctx.res.header.get(header) or { continue }
+			if ctx.middleware_header_snapshot.taken {
+				// Keep headers the middleware prepared for the replacement;
+				// delete only representation headers that still carry the
+				// superseded response's value.
+				key := header.str()
+				if key in ctx.middleware_header_snapshot.headers {
+					if current == ctx.middleware_header_snapshot.headers[key] {
+						ctx.res.header.delete(header)
+					}
+				}
+				continue
+			}
 			ctx.res.header.delete(header)
 		}
+		ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}
 		return true
 	}
 	return false
