@@ -27,7 +27,7 @@ fn bytes_eq(a []u8, b []u8) bool {
 	return true
 }
 
-fn matches_integer_wire(got []u8, expected string) bool {
+fn matches_wire(got []u8, expected string) bool {
 	if got.len != expected.len {
 		return false
 	}
@@ -37,14 +37,14 @@ fn matches_integer_wire(got []u8, expected string) bool {
 
 fn assert_encode_uint(v u64, expected string) {
 	got := cbor.encode[u64](v, cbor.EncodeOpts{ initial_cap: expected.len }) or { panic(err) }
-	if !matches_integer_wire(got, expected) {
+	if !matches_wire(got, expected) {
 		panic('encode u64 ${v}: got ${got.hex()}, want ${expected.bytes().hex()}')
 	}
 }
 
 fn assert_encode_int(v i64, expected string) {
 	got := cbor.encode[i64](v, cbor.EncodeOpts{ initial_cap: expected.len }) or { panic(err) }
-	if !matches_integer_wire(got, expected) {
+	if !matches_wire(got, expected) {
 		panic('encode i64 ${v}: got ${got.hex()}, want ${expected.bytes().hex()}')
 	}
 }
@@ -108,64 +108,67 @@ fn test_negative_extreme() {
 }
 
 fn test_negative_lower_bound_via_packer() {
+	expected := '\x3b\xff\xff\xff\xff\xff\xff\xff\xff'
 	// -2^64 (lower bound of CBOR negative ints) requires the full u64
 	// argument and can't be represented as an i64.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: expected.len })
 	p.pack_negative_arg(u64(0xffffffffffffffff))
-	assert p.bytes().hex() == '3bffffffffffffffff'
+	got := p.bytes()
+	assert matches_wire(got, expected), 'got ${got.hex()}, want ${expected.bytes().hex()}'
 }
 
 // ---------------------------------------------------------------------
 // Floats — preferred serialisation (RFC 8949 §4.2.2)
 // ---------------------------------------------------------------------
 
-fn assert_encode_float(v f64, hex_expected string) {
-	got := cbor.encode[f64](v, cbor.EncodeOpts{}) or { panic(err) }
-	hex_got := got.hex()
-	if hex_got != hex_expected {
-		panic('encode f64 ${v}: got ${hex_got}, want ${hex_expected}')
+fn assert_encode_float(v f64, expected string) {
+	got := cbor.encode[f64](v, cbor.EncodeOpts{ initial_cap: expected.len }) or { panic(err) }
+	if !matches_wire(got, expected) {
+		panic('encode f64 ${v}: got ${got.hex()}, want ${expected.bytes().hex()}')
 	}
 }
 
 fn test_float_zero() {
-	assert_encode_float(0.0, 'f90000')
+	assert_encode_float(0.0, '\xf9\x00\x00')
 	// -0.0 — distinct bit pattern from +0.0.
 	neg_zero := math.f64_from_bits(u64(0x8000000000000000))
-	assert_encode_float(neg_zero, 'f98000')
+	assert_encode_float(neg_zero, '\xf9\x80\x00')
 }
 
 fn test_float_simple_values() {
-	assert_encode_float(1.0, 'f93c00')
-	assert_encode_float(1.5, 'f93e00')
-	assert_encode_float(65504.0, 'f97bff')
-	assert_encode_float(-4.0, 'f9c400')
+	assert_encode_float(1.0, '\xf9\x3c\x00')
+	assert_encode_float(1.5, '\xf9\x3e\x00')
+	assert_encode_float(65504.0, '\xf9\x7b\xff')
+	assert_encode_float(-4.0, '\xf9\xc4\x00')
 }
 
 fn test_float_subnormal_half() {
 	// 2^-24 — smallest positive half subnormal (preserved exactly in f32/f64).
-	assert_encode_float(5.960464477539063e-08, 'f90001')
+	assert_encode_float(5.960464477539063e-08, '\xf9\x00\x01')
 	// 2^-14 — smallest positive normal half.
-	assert_encode_float(6.103515625e-05, 'f90400')
+	assert_encode_float(6.103515625e-05, '\xf9\x04\x00')
 }
 
 fn test_float_single() {
-	assert_encode_float(100000.0, 'fa47c35000')
-	assert_encode_float(3.4028234663852886e+38, 'fa7f7fffff')
+	assert_encode_float(100000.0, '\xfa\x47\xc3\x50\x00')
+	assert_encode_float(3.4028234663852886e+38, '\xfa\x7f\x7f\xff\xff')
 }
 
 fn test_float_double() {
-	assert_encode_float(1.1, 'fb3ff199999999999a')
-	assert_encode_float(1.0e+300, 'fb7e37e43c8800759c')
-	assert_encode_float(-4.1, 'fbc010666666666666')
+	assert_encode_float(1.1, '\xfb\x3f\xf1\x99\x99\x99\x99\x99\x9a')
+	assert_encode_float(1.0e+300, '\xfb\x7e\x37\xe4\x3c\x88\x00\x75\x9c')
+	assert_encode_float(-4.1, '\xfb\xc0\x10\x66\x66\x66\x66\x66\x66')
 }
 
 fn test_float_special_values() {
-	assert_encode_float(math.inf(1), 'f97c00')
-	assert_encode_float(math.inf(-1), 'f9fc00')
+	assert_encode_float(math.inf(1), '\xf9\x7c\x00')
+	assert_encode_float(math.inf(-1), '\xf9\xfc\x00')
 	// NaN — encoder collapses to the canonical quiet NaN.
-	got := cbor.encode[f64](math.nan(), cbor.EncodeOpts{}) or { panic(err) }
-	hex_got := got.hex()
-	assert hex_got == 'f97e00', 'NaN encoded as ${hex_got}, want f97e00'
+	expected := '\xf9\x7e\x00'
+	got := cbor.encode[f64](math.nan(), cbor.EncodeOpts{ initial_cap: expected.len }) or {
+		panic(err)
+	}
+	assert matches_wire(got, expected), 'NaN encoded as ${got.hex()}, want f97e00'
 }
 
 // ---------------------------------------------------------------------
@@ -347,16 +350,19 @@ fn test_empty_map() {
 }
 
 fn test_int_key_map_via_packer() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	expected := '\xa2\x01\x02\x03\x04'
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: expected.len })
 	p.pack_map_header(2)
 	p.pack_int(1)
 	p.pack_int(2)
 	p.pack_int(3)
 	p.pack_int(4)
-	assert p.bytes().hex() == 'a201020304'
+	got := p.bytes()
+	assert matches_wire(got, expected), 'got ${got.hex()}, want ${expected.bytes().hex()}'
 }
 
 fn test_string_key_map_with_array_value() {
+	expected := '\xa2\x61\x61\x01\x61\x62\x82\x02\x03'
 	v := cbor.Value(cbor.Map{
 		pairs: [
 			cbor.MapPair{
@@ -375,11 +381,12 @@ fn test_string_key_map_with_array_value() {
 			},
 		]
 	})
-	got := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert got.hex() == 'a26161016162820203'
+	got := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: expected.len })!
+	assert matches_wire(got, expected), 'got ${got.hex()}, want ${expected.bytes().hex()}'
 }
 
 fn test_array_with_map_inside() {
+	expected := '\x82\x61\x61\xa1\x61\x62\x61\x63'
 	v := cbor.Value(cbor.Array{
 		elements: [
 			cbor.Value(cbor.Text{
@@ -399,8 +406,8 @@ fn test_array_with_map_inside() {
 			}),
 		]
 	})
-	got := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert got.hex() == '826161a161626163'
+	got := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: expected.len })!
+	assert matches_wire(got, expected), 'got ${got.hex()}, want ${expected.bytes().hex()}'
 }
 
 // ---------------------------------------------------------------------
