@@ -307,16 +307,13 @@ fn test_gzip_with_invalid_length() {
 }
 
 fn test_gzip_wrong_trailer_field_reports_its_mismatch() {
-	streams := valid_streams()!
-	for good in streams {
-		mut stream := good.clone()
+	mut streams := valid_streams()!
+	for mut stream in streams {
+		// Each check restores the byte it changes.
 		assert_trailer_field_error(mut stream, 8, 'invalid gzip stream: crc32 mismatch')
 		assert_trailer_field_error(mut stream, 4, 'invalid gzip stream: size mismatch')
-		// The test owns both the fixture and its mutable copy.
-		unsafe {
-			stream.free()
-			good.free()
-		}
+		// The test owns the stream buffer.
+		unsafe { stream.free() }
 	}
 	// The test owns the list of streams.
 	unsafe { streams.free() }
