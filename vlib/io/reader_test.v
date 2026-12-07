@@ -95,9 +95,19 @@ fn check_all_lines(line string) {
 	lines_per_block := 1_000
 	block_count := 100
 	block := line.repeat(lines_per_block).bytes()
-	mut r := new_buffered_reader(reader: Buf{ bytes: block.repeat(block_count) })
+	data := block.repeat(block_count)
+	// Repeating the block creates an independent buffer.
+	unsafe { block.free() }
+	mut r := new_buffered_reader(reader: Buf{ bytes: data })
+	defer {
+		r.free()
+		// The test owns the input borrowed by the reader.
+		unsafe { data.free() }
+	}
 	for i := 0; true; i++ {
-		if _ := r.read_line() {
+		if read := r.read_line() {
+			// The line count is all this test needs from the returned string.
+			unsafe { read.free() }
 		} else {
 			assert i == lines_per_block * block_count
 			break
