@@ -208,14 +208,19 @@ fn test_parallel_const_prepasses_scan_the_preloaded_sources() {
 		'fn main() { println(selected()) }\n',
 	]
 	disk_override := "module main\nconst chosen = 'no'\n"
+	source_size := 40_000
+	mut padded := strings.new_builder(source_size + 1)
 	mut paths := []string{}
 	mut sources := []string{}
 	for i, content in contents {
 		path := os.join_path(root, '${i}.v')
-		module_content := 'module main\n' + content
-		source := module_content + strings.repeat(`\n`, 40_000 - module_content.len)
+		padded.write_string2('module main\n', content)
+		padded.write_repeated_rune(`\n`, source_size - padded.len)
+		source := padded.str()
 		disk_source := if i == 1 {
-			disk_override + strings.repeat(`\n`, 40_000 - disk_override.len)
+			padded.write_string(disk_override)
+			padded.write_repeated_rune(`\n`, source_size - padded.len)
+			padded.str()
 		} else {
 			source
 		}

@@ -145,6 +145,8 @@ fn test_parallel_workers_preserve_unresolved_constant_names_for_later_batches() 
 	root := os.join_path(os.vtmp_dir(), 'comptime_parallel_later_batch_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	source_size := 40_000
+	mut padded := strings.new_builder(source_size)
 	mut paths := []string{}
 	for i in 0 .. 4 {
 		content := if i == 3 {
@@ -153,8 +155,10 @@ fn test_parallel_workers_preserve_unresolved_constant_names_for_later_batches() 
 			'fn padding_${i}() {}\n'
 		}
 		path := os.join_path(root, '${i}.v')
-		module_content := 'module main\n' + content
-		write_comptime_guard_source(path, module_content)!
+		padded.write_string2('module main\n', content)
+		padded.write_repeated_rune(`\n`, source_size - padded.len)
+		os.write_file_array(path, []u8(padded))!
+		padded.clear()
 		paths << path
 	}
 	mut p := Parser.new(pref.new_preferences())
@@ -167,12 +171,13 @@ fn test_parallel_workers_preserve_unresolved_constant_names_for_later_batches() 
 	}
 	assert p.comptime_string_consts[comptime_const_value_key('main', 'route_has_get_method')], p.comptime_string_consts.str()
 	consumer := os.join_path(root, 'consumer.v')
-	os.write_file(consumer, "module main\n\$if route_has_get_method { const chosen = 'yes' } \$else { const chosen = 'no' }\n")!
+	p.preload_source(consumer,
+		"module main\n\$if route_has_get_method { const chosen = 'yes' } \$else { const chosen = 'no' }\n")
 	p.parse_file(consumer)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert p.a.nodes.any(it.kind == .comptime_if)
 	config := os.join_path(root, 'config.v')
-	os.write_file(config, "module config\npub const route = 'GET /users'\n")!
+	p.preload_source(config, "module config\npub const route = 'GET /users'\n")
 	p.parse_file(config)
 	p.resolve_comptime_string_declarations()
 	assert p.comptime_const_values[comptime_const_value_key('main', 'chosen')] == "'yes'", p.comptime_const_values.str()
