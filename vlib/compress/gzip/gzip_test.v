@@ -36,7 +36,9 @@ fn assert_decompress_error(data []u8, reason string) ! {
 
 // decompress_error returns the error message of decompress() for `data`, '' for no error.
 fn decompress_error(data []u8) string {
-	decompress(data) or { return err.msg() }
+	decoded := decompress(data) or { return err.msg() }
+	// Only the decode status is needed.
+	unsafe { decoded.free() }
 	return ''
 }
 
@@ -82,7 +84,10 @@ fn valid_streams() ![][]u8 {
 	for btype, payload in block_type_payloads() {
 		assert (payload[0] >> 1) & 3 == btype
 		streams << gzip_stream(payload, plain)
-		assert decompress(streams.last())! == plain
+		decoded := decompress(streams.last())!
+		assert decoded == plain
+		// The fixture owns the decoded buffer.
+		unsafe { decoded.free() }
 	}
 	// the empty input, short ones, and more than one callback chunk
 	data := 'abcdefghij'.repeat(40).bytes().repeat(100)
