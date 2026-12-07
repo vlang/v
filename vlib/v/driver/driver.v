@@ -1069,7 +1069,7 @@ fn v3_c_link_plan_has_overrides(flags []string) bool {
 fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, c99 bool, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
 	compiler_path, compiler_version := c_object_compiler_identity(compiler, mut stats)
 	mut hash := u64(1469598103934665603)
-	for identity in ['v3-c-link-plan-key-v8', os.getwd(), flags.join('\x00'),
+	for identity in ['v3-c-link-plan-key-v9', os.getwd(), flags.join('\x00'),
 		object_flags.environment_flags.join('\x00'), object_flags.primary_compiler,
 		object_flags.primary_compiler_flags.join('\x00'), object_flags.common_flags.join('\x00'),
 		c99.str(), no_std.str(), pic_flag, target_args.join('\x00'), compiler_path, compiler_version,
@@ -1084,7 +1084,7 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
 	lines := content.split_into_lines()
-	if lines.len < 5 || lines[0] != 'format=v3-c-link-plan-v7' {
+	if lines.len < 5 || lines[0] != 'format=v3-c-link-plan-v8' {
 		return none
 	}
 	mut plan := CLinkPlan{}
@@ -1100,6 +1100,8 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	// Check existing inputs and absent search candidates on the same workers.
 	// The manifest is still validated in order before any cache state is reused.
 	mut inputs := []CLinkPlanInput{}
+	mut absent_directory := ''
+	mut unchanged_directory := false
 	for line in lines {
 		if line.starts_with('dependency=') {
 			first_tab := line.index('\t') or { return none }
@@ -1114,6 +1116,29 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 			}
 		} else if line.starts_with('missing=') {
 			inputs << CLinkPlanInput{ path: line['missing='.len..] }
+		} else if line.starts_with('absent_directory=') {
+			tab := line.last_index('\t') or { return none }
+			if tab <= 'absent_directory='.len || tab + 1 == line.len {
+				return none
+			}
+			absent_directory = line['absent_directory='.len..tab]
+			if !os.is_abs_path(absent_directory) {
+				return none
+			}
+			unchanged_directory = c_link_plan_directory_identity(modulecache.file_metadata_signature(absent_directory)) == line[tab + 1..]
+		} else if line.starts_with('absent_entry=') {
+			leaf := line['absent_entry='.len..]
+			if absent_directory == '' || leaf in ['', '.', '..'] || leaf.contains_any('/\\\t\r\n') {
+				return none
+			}
+			inputs << CLinkPlanInput{
+				path:              if unchanged_directory && !stats.retain_link_plan_dependencies {
+					''
+				} else {
+					os.join_path_single(absent_directory, leaf)
+				}
+				certified_missing: unchanged_directory
+			}
 		}
 	}
 	dependency_metadata := c_link_plan_dependency_metadata(inputs, stats.link_plan_pool)
@@ -1157,14 +1182,14 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 					continue
 				}
 			}
-		} else if line.starts_with('missing=') {
+		} else if line.starts_with('missing=') || line.starts_with('absent_entry=') {
 			if dependency_metadata[dependency_index].len != 0 {
 				return none
 			}
 			dependency_index++
 		} else if line == 'complete=1' {
 			complete = true
-		} else {
+		} else if !line.starts_with('absent_directory=') {
 			return none
 		}
 		if refreshed {
@@ -1203,6 +1228,7 @@ struct CLinkPlanInput {
 	path               string
 	expected_metadata  string
 	expected_signature string
+	certified_missing  bool
 }
 
 struct CLinkPlanReadBatch {
@@ -1270,7 +1296,7 @@ fn c_link_plan_metadata_range(inputs []CLinkPlanInput, lane int, lanes int) []st
 	for i := lane; i < inputs.len; i += lanes {
 		input := inputs[i]
 		metadata << if input.expected_signature.len == 0 {
-			if os.exists(input.path) { 'present' } else { '' }
+			if !input.certified_missing && os.exists(input.path) { 'present' } else { '' }
 		} else {
 			modulecache.file_metadata_signature(input.path)
 		}
@@ -1278,9 +1304,53 @@ fn c_link_plan_metadata_range(inputs []CLinkPlanInput, lane int, lanes int) []st
 	return metadata
 }
 
+// A directory identity proves absence independently of which V build read it.
+fn c_link_plan_directory_identity(metadata string) string {
+	return if metadata == '' { '' } else { metadata.all_after(':') }
+}
+
+// Record an absence only when the directory path remained stable throughout
+// the probes. lstat rules out dangling symlinks whose targets can appear
+// without changing the directory that contains the link.
+fn c_link_plan_missing_directory_signatures(missing []string) map[string]string {
+	$if windows {
+		return map[string]string{}
+	} $else {
+		mut groups := map[string][]string{}
+		for path in missing {
+			if os.is_abs_path(path) {
+				groups[os.dir(path)] << path
+			}
+		}
+		started := time.utc()
+		mut proven := []string{}
+		for dir, paths in groups {
+			if paths.len < 8 || !os.is_dir(dir) {
+				continue
+			}
+			mut absent := true
+			for path in paths {
+				os.lstat(path) or {
+					if os.is_not_exist(err) {
+						continue
+					}
+					absent = false
+					break
+				}
+				absent = false
+				break
+			}
+			if absent {
+				proven << dir
+			}
+		}
+		return modulecache.native_file_signatures_since(proven, started) or { map[string]string{} }
+	}
+}
+
 fn write_c_link_plan(plan_path string, flags []string, stats &CObjectCacheStats) ! {
 	mut out := strings.new_builder(256 + flags.len * 64 + stats.file_signatures.len * 96)
-	out.writeln('format=v3-c-link-plan-v7')
+	out.writeln('format=v3-c-link-plan-v8')
 	out.writeln('requests=${stats.requests}')
 	out.writeln('direct_objects=${stats.direct_objects}')
 	out.writeln('dependency_files=${stats.dependency_files}')
@@ -1301,7 +1371,23 @@ fn write_c_link_plan(plan_path string, flags []string, stats &CObjectCacheStats)
 	}
 	mut missing := stats.missing_candidates.keys()
 	missing.sort()
+	directories := c_link_plan_missing_directory_signatures(missing)
+	mut active_directory := ''
 	for path in missing {
+		if directories.len > 0 {
+			dir := os.dir(path)
+			leaf := os.file_name(path)
+			if leaf !in ['', '.', '..'] && !leaf.contains_any('/\\\t\r\n') {
+				if signature := directories[dir] {
+					if active_directory != dir {
+						out.writeln('absent_directory=${dir}\t${c_link_plan_directory_identity(signature)}')
+						active_directory = dir
+					}
+					out.writeln('absent_entry=${leaf}')
+					continue
+				}
+			}
+		}
 		out.writeln('missing=${path}')
 	}
 	out.writeln('complete=1')
