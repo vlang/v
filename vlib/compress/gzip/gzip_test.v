@@ -58,7 +58,12 @@ fn must_decode_hex(s string) []u8 {
 // block_type_payloads returns raw DEFLATE payloads of 'abacabad' x 16, one per block type and
 // indexed by it: 0 stored, 1 fixed Huffman, 2 dynamic Huffman. The reference zlib made them.
 fn block_type_payloads() [][]u8 {
-	mut stored := [u8(0x01), 0x80, 0x00, 0x7f, 0xff] // BFINAL=1, BTYPE=00, LEN=128, NLEN=~LEN
+	mut stored := []u8{len: 5, cap: 5 + 128}
+	// BFINAL=1, BTYPE=00, LEN=128, NLEN=~LEN.
+	stored[0] = 0x01
+	stored[1] = 0x80
+	stored[3] = 0x7f
+	stored[4] = 0xff
 	stored << 'abacabad'.repeat(16).bytes()
 	return [
 		stored,
