@@ -85,15 +85,9 @@ fn test_module_paths_reject_at_escapes() {
 }
 
 fn test_parenthesized_match_statement_accepts_newline_before_block() {
-	path := os.join_path(os.temp_dir(), 'v3_parenthesized_match_${os.getpid()}.v')
-	os.write_file(path, 'fn main() {\n\tmatch (2)\n\t{\n\t\t2 {}\n\t\telse {}\n\t}\n}\n') or {
-		panic(err)
-	}
-	defer {
-		os.rm(path) or {}
-	}
+	source := 'fn main() {\n\tmatch (2)\n\t{\n\t\t2 {}\n\t\telse {}\n\t}\n}\n'
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text('parenthesized_match_newline.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert a.nodes.count(it.kind == .match_stmt) == 1
 }
