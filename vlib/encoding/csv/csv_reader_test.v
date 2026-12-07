@@ -445,7 +445,10 @@ fn create_csv(file_path string, size int) !i64 {
 	}
 	b.writeln('pippo,count,count1,pera,sempronio,float')
 	for i in 0 .. size {
-		b.writeln('${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}')
+		line := '${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}'
+		b.writeln(line)
+		// The builder has copied this row into its buffer.
+		unsafe { line.free() }
 	}
 	// The synchronous write borrows the builder's bytes.
 	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
