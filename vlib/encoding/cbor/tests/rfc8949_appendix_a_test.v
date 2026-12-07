@@ -107,7 +107,7 @@ fn test_negative_lower_bound_via_packer() {
 	// argument and can't be represented as an i64.
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_negative_arg(u64(0xffffffffffffffff))
-	assert bytes_eq(p.bytes(), h('3bffffffffffffffff'))
+	assert p.bytes().hex() == '3bffffffffffffffff'
 }
 
 // ---------------------------------------------------------------------
@@ -194,11 +194,12 @@ fn test_undefined_via_packer() {
 fn test_simple_values() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_simple(16) or { panic(err) }
-	assert bytes_eq(p.bytes(), h('f0'))
+	got := p.bytes()
+	assert got.len == 1 && got[0] == 0xf0
 
 	mut p3 := cbor.new_packer(cbor.EncodeOpts{})
 	p3.pack_simple(255) or { panic(err) }
-	assert bytes_eq(p3.bytes(), h('f8ff'))
+	assert p3.bytes().hex() == 'f8ff'
 }
 
 // RFC 8949 §3.3: encoder MUST NOT issue two-byte sequences starting
@@ -214,7 +215,7 @@ fn test_simple_values_rfc8949_strictness() {
 		assert false, 'expected pack_simple(31) to fail'
 	}
 	// Decoder side: f818 (simple(24) two-byte form) is malformed.
-	cbor.decode[cbor.Value](h('f818'), cbor.DecodeOpts{}) or {
+	cbor.decode[cbor.Value]([u8(0xf8), 0x18], cbor.DecodeOpts{}) or {
 		assert err.msg().contains('1-byte form'), 'unexpected: ${err.msg()}'
 		return
 	}
@@ -227,12 +228,12 @@ fn test_simple_values_rfc8949_strictness() {
 
 fn test_empty_byte_string() {
 	got := cbor.encode[[]u8]([]u8{}, cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('40'))
+	assert got.len == 1 && got[0] == 0x40
 }
 
 fn test_byte_string_4() {
 	got := cbor.encode[[]u8]([u8(0x01), 0x02, 0x03, 0x04], cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('4401020304'))
+	assert got.hex() == '4401020304'
 }
 
 fn test_empty_text_string() {
@@ -391,14 +392,14 @@ fn test_tag_epoch_int() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_tag(1)
 	p.pack_int(1363896240)
-	assert bytes_eq(p.bytes(), h('c11a514b67b0'))
+	assert p.bytes().hex() == 'c11a514b67b0'
 }
 
 fn test_tag_epoch_float() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_tag(1)
 	p.pack_float64(1363896240.5)
-	assert bytes_eq(p.bytes(), h('c1fb41d452d9ec200000'))
+	assert p.bytes().hex() == 'c1fb41d452d9ec200000'
 }
 
 fn test_tag_uri() {
@@ -413,7 +414,7 @@ fn test_tag_unsigned_bignum() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_tag(2)
 	p.pack_bytes([u8(0x01), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
-	assert bytes_eq(p.bytes(), h('c249010000000000000000'))
+	assert p.bytes().hex() == 'c249010000000000000000'
 }
 
 // ---------------------------------------------------------------------
@@ -426,7 +427,7 @@ fn test_indefinite_byte_string() {
 	p.pack_bytes([u8(0x01), 0x02])
 	p.pack_bytes([u8(0x03), 0x04, 0x05])
 	p.pack_break()!
-	assert bytes_eq(p.bytes(), h('5f42010243030405ff'))
+	assert p.bytes().hex() == '5f42010243030405ff'
 }
 
 fn test_indefinite_text_string() {
@@ -442,7 +443,7 @@ fn test_indefinite_array() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_array_indef()!
 	p.pack_break()!
-	assert bytes_eq(p.bytes(), h('9fff'))
+	assert p.bytes().hex() == '9fff'
 }
 
 fn test_indefinite_array_with_definite_inside() {
