@@ -54,13 +54,21 @@ fn test_encode_append_preserves_options_and_values() {
 	append_matches(null, EncoderOptions{})
 }
 
+fn append_output_matches(output []u8, expected string) bool {
+	if output.len != expected.len {
+		return false
+	}
+	// The matching lengths bound the read from both buffers.
+	return output.len == 0 || unsafe { vmemcmp(output.data, expected.str, output.len) == 0 }
+}
+
 fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 	mut output := []u8{cap: 32768}
 	initial := output.data
 	for i in 0 .. 100 {
 		output.clear()
 		encode_append('message ${i}', mut output)
-		assert output.bytestr() == encode('message ${i}')
+		assert append_output_matches(output, encode('message ${i}'))
 		assert output.data == initial
 	}
 	output.clear()
@@ -69,7 +77,7 @@ fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 	large := block.repeat(100)
 	encode_append(large, mut output, escape_unicode: true)
 	expected := 'kept:' + encode(large, escape_unicode: true)
-	assert output.bytestr() == expected
+	assert append_output_matches(output, expected)
 	encode_append(42, mut output)
-	assert output.bytestr() == expected + '42'
+	assert append_output_matches(output, expected + '42')
 }
