@@ -17,6 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # This is the historical candidate, not the moving synthetic merge.
+          ref: d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         with:
@@ -24,6 +26,9 @@ jobs:
       - name: Verify source and build candidate
         run: |
           set -euo pipefail
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          git hash-object vlib/v/transform/transform.v
           test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
           ./v -cc tcc self
           ./v fmt -verify vlib/v/transform/transform.v vlib/v/tests/generic_array_alias_main_type/project/getter_checks.v
@@ -225,6 +230,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # This is the historical candidate, not the moving synthetic merge.
+          ref: d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         with:
@@ -238,6 +245,9 @@ jobs:
         id: compiler_build
         run: |
           set -euo pipefail
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          git hash-object vlib/v/transform/transform.v
           test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
           ./v -cc tcc self
           ./v version
