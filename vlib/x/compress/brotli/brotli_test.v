@@ -1,6 +1,7 @@
 module brotli
 
 import hash.huffman
+import strings
 
 struct WindowBitsCase {
 	bits  u32
@@ -846,10 +847,18 @@ fn test_stable_fixture_size_and_roundtrip() {
 }
 
 fn test_json_like_quality_five_size_and_roundtrip() {
-	mut data := []u8{}
+	mut builder := strings.new_builder(96 * 1024)
 	for index in 0 .. 2048 {
-		data << '{"id":${index},"name":"item-${index % 31}","active":${index % 2 == 0}}\n'.bytes()
+		builder.write_string('{"id":')
+		builder.write_u_decimal(u64(index))
+		builder.write_string(',"name":"item-')
+		builder.write_u_decimal(u64(index % 31))
+		builder.write_string('","active":')
+		builder.write_string(if index % 2 == 0 { 'true' } else { 'false' })
+		builder.writeln('}')
 	}
+	// Transfer the completed buffer without copying it or using the builder again.
+	data := unsafe { builder.reuse_as_plain_u8_array() }
 	compressed := compress(data, quality: 5, window_size: 22)!
 	assert compressed.len < 4500
 	assert decompress(compressed)! == data
