@@ -4,44 +4,22 @@ import encoding.binary
 import hash.adler32
 import hash.crc32
 
-// canonical_code returns the MSB-first canonical Huffman code for `sym`, given
-// the fixed RFC 1951 code lengths it reverses below to build a bitstream.
+// ll_code returns the MSB-first fixed Huffman code from RFC 1951, section 3.2.6.
 fn ll_code(sym int) (int, int) {
-	mut lens := []int{len: 288}
-	for i in 0 .. 144 {
-		lens[i] = 8
+	match sym {
+		0...143 { return 0x30 + sym, 8 }
+		144...255 { return 0x190 + sym - 144, 9 }
+		256...279 { return sym - 256, 7 }
+		280...287 { return 0xc0 + sym - 280, 8 }
+		else { panic('fixed literal/length symbol out of range: ${sym}') }
 	}
-	for i in 144 .. 256 {
-		lens[i] = 9
-	}
-	for i in 256 .. 280 {
-		lens[i] = 7
-	}
-	for i in 280 .. 288 {
-		lens[i] = 8
-	}
-	return canonical_code(lens, sym), lens[sym]
 }
 
 fn d_code(sym int) (int, int) {
-	lens := []int{len: 32, init: 5}
-	return canonical_code(lens, sym), lens[sym]
-}
-
-fn canonical_code(lengths []int, sym int) int {
-	mut code := 0
-	for bits in 1 .. 12 {
-		for s in 0 .. lengths.len {
-			if lengths[s] == bits {
-				if s == sym {
-					return code
-				}
-				code++
-			}
-		}
-		code <<= 1
+	if sym < 0 || sym > 31 {
+		panic('fixed distance symbol out of range: ${sym}')
 	}
-	return 0
+	return sym, 5
 }
 
 fn lsb_reverse(v int, n int) u32 {
