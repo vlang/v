@@ -568,7 +568,11 @@ fn test_gzip_multiple_members_callback_abort() {
 }
 
 fn join_gzip_members(members ...[]u8) []u8 {
-	mut joined := []u8{}
+	mut size := 0
+	for member in members {
+		size += member.len
+	}
+	mut joined := []u8{cap: size}
 	for member in members {
 		joined << member
 	}
