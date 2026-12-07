@@ -62,9 +62,10 @@ fn test_zipf_matches_analytic_distribution() {
 	n := 100
 	draws := 50000
 	mut counts := []i64{len: n, init: 0}
+	mut rng := get_current_rng()
+	mut sampler := rng.new_zipf(s: 1.5, v: 1.0, n: n)!
 	for _ in 0 .. draws {
-		k := zipf(s: 1.5, v: 1.0, n: n)!
-		counts[k] += 1
+		counts[sampler.next()] += 1
 	}
 	// each rank must show its analytic share (5% absolute tolerance on a
 	// 50k-sample histogram)
