@@ -411,13 +411,7 @@ fn test_shuffle() {
 		a := get_n_random_ints(seed, 10)
 		arrays << a
 	}
-	mut digits := []map[int]int{len: 10}
-	for digit in 0 .. 10 {
-		digits[digit] = {}
-		for idx in 0 .. 10 {
-			digits[digit][idx] = 0
-		}
-	}
+	mut digits := [10][10]int{}
 	for mut a in arrays {
 		o := a.clone()
 		for _ in 0 .. 100 {
