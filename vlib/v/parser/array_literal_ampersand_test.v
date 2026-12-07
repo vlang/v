@@ -1,32 +1,10 @@
 module parser
 
-import os
 import v.flat
 import v.pref
 
 const array_literal_statements = ['_ = EXPR', '_ = (EXPR)', 'assert EXPR', 'return EXPR', 'if EXPR {}',
 	'for EXPR {}', 'println(takes(EXPR))']
-
-// array_expression_shape parses `statement` inside a function, and returns the array
-// literals, the array initializers and the infix operators of the tree, in source order.
-fn array_expression_shape(path string, statement string, is_fmt bool) string {
-	os.write_file(path, 'struct Foo {}\nfn takes(value bool) bool { return value }\nfn f(a []int, b []int, c bool, n int) bool {\n\t${statement}\n\treturn c\n}\n') or {
-		panic(err)
-	}
-	mut prefs := pref.new_preferences()
-	prefs.is_fmt = is_fmt
-	mut p := Parser.new(prefs)
-	a := p.parse_file(path)
-	assert p.diagnostics.len == 0, '${statement}: ${p.diagnostics}'
-	mut shape := []string{}
-	for node in a.nodes {
-		label := array_expression_node_shape(&node)
-		if label != '' {
-			shape << label
-		}
-	}
-	return shape.join(', ')
-}
 
 fn array_expression_node_shape(node &flat.Node) string {
 	return match node.kind {
@@ -117,8 +95,6 @@ fn test_binary_operators_after_nonempty_array_comparisons() {
 }
 
 fn test_ampersands_after_array_literals_are_binary_operators() {
-	path := os.join_path(os.vtmp_dir(), 'array_literal_ampersand_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
 	expressions := {
 		'a == [] || c':         'literal, eq, logical_or'
 		'[] || c':              'literal, logical_or'
@@ -128,14 +104,7 @@ fn test_ampersands_after_array_literals_are_binary_operators() {
 		'n !in [] && c':        'literal, logical_and'
 		'a == [1] && b == [2]': 'literal, eq, literal, eq, logical_and'
 	}
-	for is_fmt in [false, true] {
-		for expression, expected in expressions {
-			for statement in array_literal_statements {
-				source := statement.replace('EXPR', expression)
-				assert array_expression_shape(path, source, is_fmt) == expected, source
-			}
-		}
-	}
+	assert_array_binary_operator_shapes('array_literal_binary_operators.v', expressions)
 }
 
 fn test_array_initializers_keep_their_expression_shapes() {

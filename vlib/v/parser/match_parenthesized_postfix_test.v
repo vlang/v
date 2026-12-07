@@ -1,6 +1,5 @@
 module parser
 
-import os
 import v.pref
 
 fn test_parenthesized_match_header_accepts_postfix_expressions() {
@@ -45,18 +44,16 @@ fn main() {
 }
 
 fn test_match_array_subjects_in_expressions_are_match_headers() {
-	path := os.join_path(os.vtmp_dir(), 'match_array_subject_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	os.write_file(path, 'fn f() int {
+	source := 'fn f() int {
 	return match []int{} { else { 3 } }
 }
 fn g(a int) int {
 	x := match [a, 2] { [1, 2] { 1 } else { 0 } }
 	return x + match [a].len { 1 { 4 } else { 5 } }
 }
-')!
+'
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text('match_array_subject.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert a.nodes.count(it.kind == .match_stmt) == 3
 }
