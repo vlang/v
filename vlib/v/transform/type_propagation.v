@@ -1260,6 +1260,16 @@ fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, own
 		return flat.source_type_composition_two(.map, key_type, value_type)
 	}
 	owner := flat.source_type_syntax(owner_type_id)
+	if allow_owner_substitution && !owner.generic_app_valid() && syntax.bare_generic()
+		&& !isnil(t.tc) {
+		if params := t.tc.struct_generic_params[owner_type_id] {
+			if typ_id in params {
+				// Keep the declaration's parameter until its owner is instantiated.
+				// A same-named module alias must not replace it during collection.
+				return typ_id
+			}
+		}
+	}
 	if shape.has(.leading_bracket) {
 		if !syntax.first_bracket_closed() { return t.normalize_type_alias(typ_id) }
 		mut length := syntax.first_bracket_raw_inner()
