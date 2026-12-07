@@ -24,19 +24,19 @@ fn beq(a []u8, b []u8) bool {
 // ---------------------------------------------------------------------
 
 fn test_round_trip_primitives() {
-	bytes_bool := cbor.encode[bool](true, cbor.EncodeOpts{})!
+	bytes_bool := cbor.encode[bool](true, cbor.EncodeOpts{ initial_cap: 1 })!
 	assert cbor.decode[bool](bytes_bool, cbor.DecodeOpts{})! == true
 
-	bytes_i32 := cbor.encode[i32](-42, cbor.EncodeOpts{})!
+	bytes_i32 := cbor.encode[i32](-42, cbor.EncodeOpts{ initial_cap: 2 })!
 	assert cbor.decode[i32](bytes_i32, cbor.DecodeOpts{})! == -42
 
-	bytes_u64 := cbor.encode[u64](u64(0x1234_5678_9abc_def0), cbor.EncodeOpts{})!
+	bytes_u64 := cbor.encode[u64](u64(0x1234_5678_9abc_def0), cbor.EncodeOpts{ initial_cap: 9 })!
 	assert cbor.decode[u64](bytes_u64, cbor.DecodeOpts{})! == 0x1234_5678_9abc_def0
 
-	bytes_f64 := cbor.encode[f64](3.141592653589793, cbor.EncodeOpts{})!
+	bytes_f64 := cbor.encode[f64](3.141592653589793, cbor.EncodeOpts{ initial_cap: 9 })!
 	assert cbor.decode[f64](bytes_f64, cbor.DecodeOpts{})! == 3.141592653589793
 
-	bytes_str := cbor.encode[string]('hello, 世界', cbor.EncodeOpts{})!
+	bytes_str := cbor.encode[string]('hello, 世界', cbor.EncodeOpts{ initial_cap: 14 })!
 	assert cbor.decode[string](bytes_str, cbor.DecodeOpts{})! == 'hello, 世界'
 }
 
@@ -44,37 +44,40 @@ fn test_round_trip_primitives() {
 // Arrays and maps
 // ---------------------------------------------------------------------
 
+const roundtrip_int_array = [1, 2, 3, 4, 5]
+
 fn test_array_round_trip() {
-	src := [1, 2, 3, 4, 5]
-	bytes := cbor.encode[[]int](src, cbor.EncodeOpts{})!
+	bytes := cbor.encode[[]int](roundtrip_int_array, cbor.EncodeOpts{})!
 	got := cbor.decode[[]int](bytes, cbor.DecodeOpts{})!
-	assert got == src
+	assert got == roundtrip_int_array
+}
+
+const roundtrip_int_map = {
+	'a': 1
+	'b': 2
+	'c': 3
 }
 
 fn test_map_round_trip() {
-	src := {
-		'a': 1
-		'b': 2
-		'c': 3
-	}
-	bytes := cbor.encode[map[string]int](src, cbor.EncodeOpts{})!
+	bytes := cbor.encode[map[string]int](roundtrip_int_map, cbor.EncodeOpts{})!
 	got := cbor.decode[map[string]int](bytes, cbor.DecodeOpts{})!
-	for k, v in src {
+	for k, v in roundtrip_int_map {
 		assert got[k] == v
 	}
-	assert got.len == src.len
+	assert got.len == roundtrip_int_map.len
 }
 
+const roundtrip_nested_map_array = [
+	{
+		'k': 'v1'
+	},
+	{
+		'k': 'v2'
+	},
+]
+
 fn test_nested_array_map() {
-	src := [
-		{
-			'k': 'v1'
-		},
-		{
-			'k': 'v2'
-		},
-	]
-	bytes := cbor.encode[[]map[string]string](src, cbor.EncodeOpts{})!
+	bytes := cbor.encode[[]map[string]string](roundtrip_nested_map_array, cbor.EncodeOpts{})!
 	got := cbor.decode[[]map[string]string](bytes, cbor.DecodeOpts{})!
 	assert got.len == 2
 	assert got[0]['k'] == 'v1'
@@ -120,7 +123,7 @@ fn test_struct_attributes() {
 	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{})!
 	assert v is cbor.Map
 	if v is cbor.Map {
-		mut keys := []string{}
+		mut keys := []string{cap: v.pairs.len}
 		for pair in v.pairs {
 			if pair.key is cbor.Text {
 				keys << pair.key.value
@@ -176,7 +179,7 @@ fn test_struct_rename_all() {
 	bytes := cbor.encode[WithRename](p, cbor.EncodeOpts{})!
 	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{})!
 	if v is cbor.Map {
-		mut keys := []string{}
+		mut keys := []string{cap: v.pairs.len}
 		for pair in v.pairs {
 			if pair.key is cbor.Text {
 				keys << pair.key.value
@@ -211,11 +214,12 @@ fn test_enum_round_trip() {
 // RawMessage — preserves bytes byte-for-byte
 // ---------------------------------------------------------------------
 
+const raw_message_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03]
+
 fn test_raw_message_round_trip() {
-	original := [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03]
-	raw := cbor.decode[cbor.RawMessage](original, cbor.DecodeOpts{})!
-	again := cbor.encode[cbor.RawMessage](raw, cbor.EncodeOpts{})!
-	assert beq(again, original)
+	raw := cbor.decode[cbor.RawMessage](raw_message_wire, cbor.DecodeOpts{})!
+	again := cbor.encode[cbor.RawMessage](raw, cbor.EncodeOpts{ initial_cap: raw_message_wire.len })!
+	assert beq(again, raw_message_wire)
 }
 
 // ---------------------------------------------------------------------
@@ -245,13 +249,15 @@ pub fn (mut ip Ipv4) from_cbor(data []u8) ! {
 	ip.octets[3] = bytes[3]
 }
 
+const ipv4_wire = [u8(0x44), 0xc0, 0xa8, 0x01, 0x01]
+
 fn test_marshaler_round_trip() {
 	ip := Ipv4{
 		octets: [u8(192), 168, 1, 1]!
 	}
-	bytes := cbor.encode[Ipv4](ip, cbor.EncodeOpts{})!
+	bytes := cbor.encode[Ipv4](ip, cbor.EncodeOpts{ initial_cap: ipv4_wire.len })!
 	// Wire bytes: 0x44 (bytes len 4) followed by 4 octets.
-	assert beq(bytes, [u8(0x44), 0xc0, 0xa8, 0x01, 0x01])
+	assert beq(bytes, ipv4_wire)
 	got := cbor.decode[Ipv4](bytes, cbor.DecodeOpts{})!
 	assert got.octets[0] == 192
 	assert got.octets[1] == 168
