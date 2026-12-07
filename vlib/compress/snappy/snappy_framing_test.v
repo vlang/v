@@ -342,7 +342,7 @@ fn test_incremental_decoder_read_drains_output() {
 	dec.write(stream) or { panic(err) }
 	dec.close() or { panic(err) }
 
-	mut buf := []u8{len: 4096}
+	mut buf := []u8{len: input.len}
 	defer {
 		// The test owns these buffers through the final read.
 		unsafe {
