@@ -59,14 +59,17 @@ fn test_rfc4648_hex_alphabet_vectors() {
 
 // The free byte-array entry points and their string wrappers must agree.
 fn test_free_byte_api_matches_the_string_api() {
-	for n in 0 .. 21 {
-		b := pattern(n)
+	input := pattern(20)
+	for n in 0 .. input.len + 1 {
+		b := input[..n]
+		plain := b.bytestr()
 		encoded_bytes := base32.encode(b)
-		assert encoded_bytes == base32.encode_string_to_string(b.bytestr()).bytes(), 'n=${n}'
-		assert base32.encode_to_string(b) == base32.encode_string_to_string(b.bytestr()), 'n=${n}'
+		encoded_string := base32.encode_string_to_string(plain)
+		assert encoded_bytes == encoded_string.bytes(), 'n=${n}'
+		assert base32.encode_to_string(b) == encoded_string, 'n=${n}'
 		decoded_bytes := base32.decode(encoded_bytes)!
-		assert decoded_bytes == base32.decode_string_to_string(base32.encode_string_to_string(b.bytestr()))!.bytes(), 'n=${n}'
-		assert base32.decode_to_string(encoded_bytes)! == b.bytestr(), 'n=${n}'
+		assert decoded_bytes == base32.decode_string_to_string(encoded_string)!.bytes(), 'n=${n}'
+		assert base32.decode_to_string(encoded_bytes)! == plain, 'n=${n}'
 	}
 }
 
@@ -81,8 +84,9 @@ fn test_encode_empty_input_yields_no_output() {
 
 // encode pads its output to a multiple of 8 characters unless padding is off.
 fn test_encode_output_length_is_a_multiple_of_eight() {
-	for n in 0 .. 21 {
-		assert base32.encode_string_to_string(pattern(n).bytestr()).len % 8 == 0, 'n=${n}'
+	input := pattern(20)
+	for n in 0 .. input.len + 1 {
+		assert base32.encode_string_to_string(input[..n].bytestr()).len % 8 == 0, 'n=${n}'
 	}
 }
 
@@ -91,19 +95,22 @@ fn test_encoding_methods_cover_every_wrapper() {
 	std := base32.new_std_encoding()
 	assert std.encode_to_string(b) == 'MZXW6YTBOI======'
 	assert std.encode_string_to_string('foobar') == 'MZXW6YTBOI======'
-	assert std.decode_string('MZXW6YTBOI======')! == b
+	decoded := std.decode_string('MZXW6YTBOI======')!
+	assert decoded == b
 	assert std.decode_string_to_string('MZXW6YTBOI======')! == 'foobar'
 	// decode_string and decode_string_to_string take a string, not bytes.
-	assert std.decode_string('MZXW6YTBOI======')!.len == b.len
+	assert decoded.len == b.len
 }
 
 fn test_new_std_encoding_and_new_encoding_agree() {
 	std := base32.new_std_encoding()
 	explicit := base32.new_encoding(base32.std_alphabet)
-	for n in 0 .. 13 {
-		b := pattern(n)
-		assert std.encode(b) == explicit.encode(b), 'n=${n}'
-		assert std.decode(explicit.encode(b))! == b, 'n=${n}'
+	input := pattern(12)
+	for n in 0 .. input.len + 1 {
+		b := input[..n]
+		encoded := explicit.encode(b)
+		assert std.encode(b) == encoded, 'n=${n}'
+		assert std.decode(encoded)! == b, 'n=${n}'
 	}
 }
 
@@ -120,19 +127,21 @@ fn test_new_encoding_with_padding_uses_the_given_character() {
 fn test_no_padding_round_trips_at_every_length() {
 	// NOTE: no_padding is u8(-1), so an `int` literal has to be avoided here.
 	no_padding := base32.new_std_encoding_with_padding(base32.no_padding)
-	for n in 0 .. 13 {
-		b := pattern(n)
-		encoded := no_padding.encode_string_to_string(b.bytestr())
+	input := pattern(12)
+	for n in 0 .. input.len + 1 {
+		plain := input[..n].bytestr()
+		encoded := no_padding.encode_string_to_string(plain)
 		assert encoded.len == (n * 8 + 4) / 5, 'n=${n}: got ${encoded.len}'
-		assert no_padding.decode_string_to_string(encoded)! == b.bytestr(), 'n=${n}'
+		assert no_padding.decode_string_to_string(encoded)! == plain, 'n=${n}'
 	}
 }
 
 fn test_padding_round_trips_at_every_length() {
-	for n in 0 .. 13 {
-		b := pattern(n)
-		encoded := base32.encode_string_to_string(b.bytestr())
-		assert base32.decode_string_to_string(encoded)! == b.bytestr(), 'n=${n}'
+	input := pattern(12)
+	for n in 0 .. input.len + 1 {
+		plain := input[..n].bytestr()
+		encoded := base32.encode_string_to_string(plain)
+		assert base32.decode_string_to_string(encoded)! == plain, 'n=${n}'
 	}
 }
 
