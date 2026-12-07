@@ -67,11 +67,14 @@ fn test_new_text_new_bytes_and_new_tag_constructors() {
 // Value: is_nil / is_undefined
 // ---------------------------------------------------------------------
 
+const accessor_null_value = cbor.Value(cbor.Null{})
+const accessor_undefined_value = cbor.Value(cbor.Undefined{})
+
 fn test_is_nil_and_is_undefined_only_match_their_own_variant() {
-	assert cbor.Value(cbor.Null{}).is_nil()
-	assert cbor.Value(cbor.Null{}).is_undefined() == false
-	assert cbor.Value(cbor.Undefined{}).is_undefined()
-	assert cbor.Value(cbor.Undefined{}).is_nil() == false
+	assert accessor_null_value.is_nil()
+	assert accessor_null_value.is_undefined() == false
+	assert accessor_undefined_value.is_undefined()
+	assert accessor_undefined_value.is_nil() == false
 	assert cbor.new_int(0).is_nil() == false
 	assert cbor.new_text('null').is_undefined() == false
 }
@@ -80,50 +83,56 @@ fn test_is_nil_and_is_undefined_only_match_their_own_variant() {
 // Value: len
 // ---------------------------------------------------------------------
 
+const length_array_value = cbor.Value(cbor.Array{
+	elements: [cbor.new_int(1), cbor.new_int(2), cbor.new_int(3)]
+})
+const length_map_value = cbor.Value(cbor.Map{
+	pairs: [
+		cbor.MapPair{
+			key:   cbor.new_text('a')
+			value: cbor.new_int(1)
+		},
+		cbor.MapPair{
+			key:   cbor.new_text('b')
+			value: cbor.new_int(2)
+		},
+	]
+})
+const length_byte_string_value = cbor.new_bytes([u8(1), 2])
+
 fn test_len_counts_the_content_of_container_and_string_variants() {
-	arr := cbor.Value(cbor.Array{
-		elements: [cbor.new_int(1), cbor.new_int(2), cbor.new_int(3)]
-	})
-	assert arr.len() == 3
-	m := cbor.Value(cbor.Map{
-		pairs: [
-			cbor.MapPair{
-				key:   cbor.new_text('a')
-				value: cbor.new_int(1)
-			},
-			cbor.MapPair{
-				key:   cbor.new_text('b')
-				value: cbor.new_int(2)
-			},
-		]
-	})
-	assert m.len() == 2
+	assert length_array_value.len() == 3
+	assert length_map_value.len() == 2
 	assert cbor.new_text('abcd').len() == 4
-	assert cbor.new_bytes([u8(1), 2]).len() == 2
+	assert length_byte_string_value.len() == 2
 }
+
+const accessor_true_value = cbor.Value(cbor.Bool{ value: true })
+const accessor_float_value = cbor.new_float(2.5)
 
 fn test_len_is_zero_for_scalar_variants() {
 	assert cbor.new_int(42).len() == 0
-	assert cbor.new_float(2.5).len() == 0
-	assert cbor.Value(cbor.Null{}).len() == 0
-	assert cbor.Value(cbor.Undefined{}).len() == 0
-	assert cbor.Value(cbor.Bool{ value: true }).len() == 0
+	assert accessor_float_value.len() == 0
+	assert accessor_null_value.len() == 0
+	assert accessor_undefined_value.len() == 0
+	assert accessor_true_value.len() == 0
 }
 
 // ---------------------------------------------------------------------
 // Value: at and get
 // ---------------------------------------------------------------------
 
+const indexed_array_value = cbor.Value(cbor.Array{
+	elements: [cbor.new_int(10), cbor.new_int(20), cbor.new_int(30)]
+})
+
 fn test_at_indexes_arrays_and_reports_misses() {
-	arr := cbor.Value(cbor.Array{
-		elements: [cbor.new_int(10), cbor.new_int(20), cbor.new_int(30)]
-	})
-	assert arr.at(0) or { panic('at(0)') }.as_int() or { panic('at(0) int') } == 10
-	assert arr.at(2) or { panic('at(2)') }.as_int() or { panic('at(2) int') } == 30
-	if _ := arr.at(3) {
+	assert indexed_array_value.at(0) or { panic('at(0)') }.as_int() or { panic('at(0) int') } == 10
+	assert indexed_array_value.at(2) or { panic('at(2)') }.as_int() or { panic('at(2) int') } == 30
+	if _ := indexed_array_value.at(3) {
 		assert false, 'index == len is out of range'
 	}
-	if _ := arr.at(-1) {
+	if _ := indexed_array_value.at(-1) {
 		assert false, 'a negative index is out of range'
 	}
 	if _ := cbor.new_text('not an array').at(0) {
@@ -131,31 +140,32 @@ fn test_at_indexes_arrays_and_reports_misses() {
 	}
 }
 
+const mixed_key_map_value = cbor.Value(cbor.Map{
+	pairs: [
+		cbor.MapPair{
+			key:   cbor.new_text('a')
+			value: cbor.new_int(1)
+		},
+		cbor.MapPair{
+			key:   cbor.new_text('b')
+			value: cbor.new_text('two')
+		},
+		cbor.MapPair{
+			key:   cbor.new_int(9)
+			value: cbor.new_int(3)
+		},
+	]
+})
+
 fn test_get_looks_up_string_keys_only() {
-	m := cbor.Value(cbor.Map{
-		pairs: [
-			cbor.MapPair{
-				key:   cbor.new_text('a')
-				value: cbor.new_int(1)
-			},
-			cbor.MapPair{
-				key:   cbor.new_text('b')
-				value: cbor.new_text('two')
-			},
-			cbor.MapPair{
-				key:   cbor.new_int(9)
-				value: cbor.new_int(3)
-			},
-		]
-	})
-	assert m.get('a') or { panic('get(a)') }.as_int() or { panic('get(a) int') } == 1
-	assert m.get('b') or { panic('get(b)') }.as_string() or { panic('get(b) text') } == 'two'
-	if _ := m.get('missing') {
+	assert mixed_key_map_value.get('a') or { panic('get(a)') }.as_int() or { panic('get(a) int') } == 1
+	assert mixed_key_map_value.get('b') or { panic('get(b)') }.as_string() or { panic('get(b) text') } == 'two'
+	if _ := mixed_key_map_value.get('missing') {
 		assert false, 'an absent key must read as none'
 	}
 	// A non-Text key is never compared against a string, even when the
 	// integer would format to it.
-	if _ := m.get('9') {
+	if _ := mixed_key_map_value.get('9') {
 		assert false, 'an integer key must not match the string "9"'
 	}
 	if _ := cbor.new_int(1).get('a') {
@@ -163,18 +173,19 @@ fn test_get_looks_up_string_keys_only() {
 	}
 }
 
+const single_element_array_value = cbor.Value(cbor.Array{
+	elements: [cbor.new_int(1)]
+})
+const single_entry_map_value = cbor.Value(cbor.Map{
+	pairs: [cbor.MapPair{
+		key:   cbor.new_text('k')
+		value: cbor.new_int(1)
+	}]
+})
+
 fn test_as_array_and_as_map_return_none_on_the_wrong_variant() {
-	arr := cbor.Value(cbor.Array{
-		elements: [cbor.new_int(1)]
-	})
-	m := cbor.Value(cbor.Map{
-		pairs: [cbor.MapPair{
-			key:   cbor.new_text('k')
-			value: cbor.new_int(1)
-		}]
-	})
-	assert arr.as_array() or { panic('as_array') }.len == 1
-	assert m.as_map() or { panic('as_map') }.len == 1
+	assert single_element_array_value.as_array() or { panic('as_array') }.len == 1
+	assert single_entry_map_value.as_map() or { panic('as_map') }.len == 1
 	if _ := cbor.new_text('x').as_array() {
 		assert false, 'a Text value is not an Array'
 	}
@@ -187,18 +198,18 @@ fn test_as_array_and_as_map_return_none_on_the_wrong_variant() {
 // Value: as_bool / as_float / as_string / as_bytes / as_tag
 // ---------------------------------------------------------------------
 
+const accessor_false_value = cbor.Value(cbor.Bool{
+	value: false
+})
+const accessor_byte_string_value = cbor.new_bytes([u8(0xde), 0xad])
+const accessor_single_byte_value = cbor.new_bytes([u8(1)])
+
 fn test_as_bool_as_float_as_string_as_bytes_match_only_their_variant() {
-	bv := cbor.Value(cbor.Bool{
-		value: true
-	})
-	assert bv.as_bool() or { panic('as_bool') }
-	fv := cbor.Value(cbor.Bool{
-		value: false
-	})
-	assert fv.as_bool() or { panic('as_bool false') } == false
-	assert cbor.new_float(2.5).as_float() or { panic('as_float') } == 2.5
+	assert accessor_true_value.as_bool() or { panic('as_bool') }
+	assert accessor_false_value.as_bool() or { panic('as_bool false') } == false
+	assert accessor_float_value.as_float() or { panic('as_float') } == 2.5
 	assert cbor.new_text('hi').as_string() or { panic('as_string') } == 'hi'
-	assert cbor.new_bytes([u8(0xde), 0xad]).as_bytes() or { panic('as_bytes') } == [
+	assert accessor_byte_string_value.as_bytes() or { panic('as_bytes') } == [
 		u8(0xde),
 		0xad,
 	]
@@ -209,7 +220,7 @@ fn test_as_bool_as_float_as_string_as_bytes_match_only_their_variant() {
 	if _ := cbor.new_int(1).as_float() {
 		assert false, 'an integer is not a CBOR float'
 	}
-	if _ := cbor.new_bytes([u8(1)]).as_string() {
+	if _ := accessor_single_byte_value.as_string() {
 		assert false, 'a byte string is not a text string'
 	}
 	if _ := cbor.new_text('a').as_bytes() {
@@ -217,15 +228,17 @@ fn test_as_bool_as_float_as_string_as_bytes_match_only_their_variant() {
 	}
 }
 
+const accessor_int_tag = cbor.new_tag(1, cbor.new_int(5))
+const accessor_empty_tag = cbor.Value(cbor.Tag{
+	number: u64(7)
+})
+
 fn test_as_tag_reads_number_and_content_and_none_elsewhere() {
-	number, content := cbor.new_tag(1, cbor.new_int(5)).as_tag() or { panic('as_tag') }
+	number, content := accessor_int_tag.as_tag() or { panic('as_tag') }
 	assert number == u64(1)
 	assert content.as_int() or { panic('tag content') } == 5
 	// A Tag with no stored content reads as Null rather than panicking.
-	empty := cbor.Value(cbor.Tag{
-		number: u64(7)
-	})
-	enum2, empty_content := empty.as_tag() or { panic('empty as_tag') }
+	enum2, empty_content := accessor_empty_tag.as_tag() or { panic('empty as_tag') }
 	assert enum2 == u64(7)
 	assert empty_content.is_nil()
 	if _, _ := cbor.new_int(1).as_tag() {
@@ -233,22 +246,23 @@ fn test_as_tag_reads_number_and_content_and_none_elsewhere() {
 	}
 }
 
+const direct_content_tag = cbor.Tag{
+	number:      u64(4)
+	content_box: [cbor.new_bytes([u8(7)])]
+}
+const accessor_bytes_tag = cbor.new_tag(4, cbor.new_bytes([u8(7)]))
+
 fn test_tag_content_direct_accessor_matches_as_tag() {
 	// The doc-comment path: read the stored box directly rather than through
 	// the sumtype accessor.
-	t := cbor.Tag{
-		number:      u64(4)
-		content_box: [cbor.new_bytes([u8(7)])]
-	}
-	assert t.content().as_bytes() or { panic('Tag.content') } == [u8(7)]
+	assert direct_content_tag.content().as_bytes() or { panic('Tag.content') } == [u8(7)]
 	// An empty box reads as Null rather than panicking.
 	empty := cbor.Tag{
 		number: u64(9)
 	}
 	assert empty.content().is_nil()
 
-	tagged := cbor.new_tag(4, cbor.new_bytes([u8(7)]))
-	_, content := tagged.as_tag() or { panic('as_tag') }
+	_, content := accessor_bytes_tag.as_tag() or { panic('as_tag') }
 	assert content.as_bytes() or { panic('tag bytes') } == [u8(7)]
 }
 
@@ -256,23 +270,24 @@ fn test_tag_content_direct_accessor_matches_as_tag() {
 // Value: encode/decode round trips
 // ---------------------------------------------------------------------
 
+const roundtrip_values = [
+	cbor.new_int(0),
+	cbor.new_int(42),
+	cbor.new_int(-42),
+	cbor.new_text('hello'),
+	cbor.new_bytes([u8(1), 2, 3]),
+	cbor.Value(cbor.Bool{ value: true }),
+	cbor.Value(cbor.Bool{ value: false }),
+	cbor.Value(cbor.Null{}),
+	cbor.Value(cbor.Undefined{}),
+	cbor.new_tag(1, cbor.new_int(5)),
+	cbor.Value(cbor.Array{
+		elements: [cbor.new_int(1), cbor.new_text('two'), cbor.Value(cbor.Bool{ value: false })]
+	}),
+]
+
 fn test_value_round_trip_preserves_the_data_item() {
-	values := [
-		cbor.new_int(0),
-		cbor.new_int(42),
-		cbor.new_int(-42),
-		cbor.new_text('hello'),
-		cbor.new_bytes([u8(1), 2, 3]),
-		cbor.Value(cbor.Bool{ value: true }),
-		cbor.Value(cbor.Bool{ value: false }),
-		cbor.Value(cbor.Null{}),
-		cbor.Value(cbor.Undefined{}),
-		cbor.new_tag(1, cbor.new_int(5)),
-		cbor.Value(cbor.Array{
-			elements: [cbor.new_int(1), cbor.new_text('two'), cbor.Value(cbor.Bool{ value: false })]
-		}),
-	]
-	for v in values {
+	for v in roundtrip_values {
 		enc := cbor.encode[cbor.Value](v, cbor.EncodeOpts{}) or { panic('encode') }
 		back := cbor.decode[cbor.Value](enc, cbor.DecodeOpts{}) or { panic('decode') }
 		// NOTE: `new_float` sets bits=.@none while a decoded float records the
