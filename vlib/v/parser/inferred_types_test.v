@@ -49,10 +49,12 @@ fn test_parallel_merges_relocate_inferred_type_links_in_every_field() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut paths := []string{}
+	padding_block := '// padding\n'.repeat(100)
+	mut source_parts := []string{len: 1 + 150, init: padding_block}
 	for i in 0 .. 3 {
 		path := os.join_path(root, 'padding_${i}.v')
-		os.write_file(path, 'module main\n\nfn padding_${i}() int {\n\treturn ${i}\n}\n' +
-			'// padding\n'.repeat(15000))!
+		source_parts[0] = 'module main\n\nfn padding_${i}() int {\n\treturn ${i}\n}\n'
+		os.write_file(path, source_parts.join(''))!
 		paths << path
 	}
 	use := os.join_path(root, 'use.v')
