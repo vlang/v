@@ -65,17 +65,19 @@ fn test_checksum_into_matches_sum() {
 
 fn test_copy_from() {
 	data := 'The quick brown fox jumps over the lazy dog, again and again and again.'.bytes()
+	unrelated := 'unrelated'.bytes()
+	expected := sha1.sum(data)
 	for split in [0, 1, 55, 56, 63, 64, 65, data.len] {
 		mut src := sha1.new()
 		src.write(data[..split])!
 		// `dst` starts with unrelated data in it
 		mut dst := sha1.new()
-		dst.write('unrelated'.bytes())!
+		dst.write(unrelated)!
 		dst.copy_from(src)
 		dst.write(data[split..])!
 		mut out := []u8{len: sha1.size}
 		dst.checksum_into(mut out)
-		assert out == sha1.sum(data), 'split=${split}'
+		assert out == expected, 'split=${split}'
 		// `src` is not changed by copy_from
 		assert src.sum([]) == sha1.sum(data[..split])
 	}

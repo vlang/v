@@ -18,6 +18,7 @@ const vectors = [
 
 fn test_vectors() {
 	for tv in vectors {
+		assert ripemd160.hexhash(tv.i) == tv.o
 		data := tv.i.bytes()
 		mut md := ripemd160.new()
 		for j := 0; j < 3; j++ {
@@ -30,7 +31,6 @@ fn test_vectors() {
 				md.write(data[half..]) or { panic(err) }
 			}
 			assert md.sum([]).hex() == tv.o
-			assert ripemd160.hexhash(tv.i) == tv.o
 			md.reset()
 		}
 	}
@@ -38,8 +38,23 @@ fn test_vectors() {
 
 fn million_a() string {
 	mut md := ripemd160.new()
-	chunk := 'aaaaaaaaaa'.bytes()
-	for _ in 0 .. 100000 {
+	// Thirty-two ten-byte writes visit every even offset in a 64-byte block.
+	short_writes := 32
+	short_len := 10
+	long_writes := 10
+	chunk := []u8{len: (1_000_000 - short_writes * short_len) / long_writes, init: u8(`a`)}
+	short_chunk := chunk[..short_len]
+	defer {
+		// The test owns the digest state and the backing buffer for both chunks.
+		unsafe {
+			md.free()
+			chunk.free()
+		}
+	}
+	for _ in 0 .. short_writes {
+		md.write(short_chunk) or { panic(err) }
+	}
+	for _ in 0 .. long_writes {
 		md.write(chunk) or { panic(err) }
 	}
 	return md.sum([]).hex()

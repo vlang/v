@@ -19,23 +19,25 @@ fn test_crypto_md5() {
 }
 
 fn test_crypto_md5_writer() {
+	expected := [u8(0x6f), 0xb4, 0x21, 0xff, 0x99, 0x03, 0x65, 0x47, 0x65, 0x59, 0x84, 0xda, 0x12,
+		0x97, 0x34, 0x31]
 	mut digest := md5.new()
 	digest.write('this is a'.bytes()) or { assert false }
 	digest.write(' md5 checksum.'.bytes()) or { assert false }
-	mut sum := digest.sum([])
-	assert sum.hex() == '6fb421ff99036547655984da12973431'
-	sum = digest.sum([])
-	assert sum.hex() == '6fb421ff99036547655984da12973431'
+	assert digest.sum([]) == expected
+	assert digest.sum([]) == expected
 }
 
 fn test_crypto_md5_writer_reset() {
 	mut digest := md5.new()
-	digest.write('this is a'.bytes()) or { assert false }
-	digest.write(' md5 checksum.'.bytes()) or { assert false }
+	first := 'this is a'.bytes()
+	second := ' md5 checksum.'.bytes()
+	digest.write(first) or { assert false }
+	digest.write(second) or { assert false }
 	_ = digest.sum([])
 	digest.reset()
-	digest.write('this is a'.bytes()) or { assert false }
-	digest.write(' md5 checksum.'.bytes()) or { assert false }
+	digest.write(first) or { assert false }
+	digest.write(second) or { assert false }
 	sum := digest.sum([])
 	assert sum.hex() == '6fb421ff99036547655984da12973431'
 }

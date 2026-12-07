@@ -95,18 +95,19 @@ fn test_checksum_into_matches_sum() {
 
 fn test_copy_from() {
 	data := 'The quick brown fox jumps over the lazy dog, again and again and again.'.bytes()
-	for split in [0, 1, 55, 56, 63, 64, 65, data.len] {
-		for is224 in [false, true] {
+	unrelated := 'unrelated'.bytes()
+	for is224 in [false, true] {
+		expected := if is224 { sha256.sum224(data) } else { sha256.sum256(data) }
+		for split in [0, 1, 55, 56, 63, 64, 65, data.len] {
 			mut src := if is224 { sha256.new224() } else { sha256.new() }
 			src.write(data[..split])!
 			// `dst` starts as the other variant, with unrelated data in it
 			mut dst := if is224 { sha256.new() } else { sha256.new224() }
-			dst.write('unrelated'.bytes())!
+			dst.write(unrelated)!
 			dst.copy_from(src)
 			dst.write(data[split..])!
 			mut out := []u8{len: dst.size()}
 			dst.checksum_into(mut out)
-			expected := if is224 { sha256.sum224(data) } else { sha256.sum256(data) }
 			assert out == expected, 'split=${split} is224=${is224}'
 			// `src` is not changed by copy_from
 			assert src.sum([]) == if is224 {

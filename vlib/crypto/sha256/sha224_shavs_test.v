@@ -378,10 +378,16 @@ fn test_short_messages() {
 fn test_long_messages() {
 	for c in long_cases {
 		message := hex.decode(c.message)!
-		expected_result := hex.decode(c.digest)!
 
 		actual_result := sha256.sum224(message)
 
-		assert actual_result == expected_result, 'failed ${c.name}'
+		actual_digest := actual_result.hex()
+		assert actual_digest == c.digest, 'failed ${c.name}'
+		// These intermediates are owned by this case.
+		unsafe {
+			actual_digest.free()
+			actual_result.free()
+			message.free()
+		}
 	}
 }

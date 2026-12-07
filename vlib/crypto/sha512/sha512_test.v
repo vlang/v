@@ -143,18 +143,20 @@ fn test_checksum_into_matches_sum() {
 
 fn test_copy_from() {
 	data := 'The quick brown fox jumps over the lazy dog, again and again and again. '.repeat(3).bytes()
-	for split in [0, 1, 111, 112, 127, 128, 129, data.len] {
-		for v in 0 .. 4 {
+	unrelated := 'unrelated'.bytes()
+	for v in 0 .. 4 {
+		expected := sum_variant(v, data)
+		for split in [0, 1, 111, 112, 127, 128, 129, data.len] {
 			mut src := new_variant(v)
 			src.write(data[..split])!
 			// `dst` starts as another variant, with unrelated data in it
 			mut dst := new_variant((v + 1) % 4)
-			dst.write('unrelated'.bytes())!
+			dst.write(unrelated)!
 			dst.copy_from(src)
 			dst.write(data[split..])!
 			mut out := []u8{len: dst.size()}
 			dst.checksum_into(mut out)
-			assert out == sum_variant(v, data), 'split=${split} variant=${v}'
+			assert out == expected, 'split=${split} variant=${v}'
 			// `src` is not changed by copy_from
 			assert src.sum([]) == sum_variant(v, data[..split])
 		}
