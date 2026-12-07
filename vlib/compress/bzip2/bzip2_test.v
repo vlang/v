@@ -53,27 +53,53 @@ fn test_decompress_known_python_vector_empty() {
 	bz2 := must_decode_hex('425a683917724538509000000000')
 	plain := decompress(bz2) or { panic(err) }
 	assert plain == []u8{}
+	// The test owns the encoded input and decoded output.
+	unsafe {
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_known_python_vector_hello() {
 	bz2 :=
 		must_decode_hex('425a68393141592653594eece83600000251800010400006449080200031064c4101a7a9a580bb9431f8bb9229c28482776741b0')
 	plain := decompress(bz2) or { panic(err) }
-	assert plain.bytestr() == 'hello world\n'
+	text := plain.bytestr()
+	assert text == 'hello world\n'
+	// The decoded bytes and their string copy are separate allocations.
+	unsafe {
+		text.free()
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_known_python_vector_text() {
 	bz2 :=
 		must_decode_hex('425a6839314159265359dc01b0d8000002d9800010410120080a00cc20200021a4d3688cd0806800e28a3de49f0b16b10d177245385090dc01b0d8')
 	plain := decompress(bz2) or { panic(err) }
-	assert plain.bytestr() == '1.test\ncopy &copy;\n'
+	text := plain.bytestr()
+	assert text == '1.test\ncopy &copy;\n'
+	// The decoded bytes and their string copy are separate allocations.
+	unsafe {
+		text.free()
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_known_python_vector_repeated_a() {
 	bz2 :=
 		must_decode_hex('425a6839314159265359ca3d8dfb000000010420000400200021008283177245385090ca3d8dfb')
 	plain := decompress(bz2) or { panic(err) }
-	assert plain == 'a'.repeat(200).bytes()
+	expected := 'a'.repeat(200).bytes()
+	assert plain == expected
+	// The test owns the input, output, and expected bytes.
+	unsafe {
+		expected.free()
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_rejects_invalid_header() {
