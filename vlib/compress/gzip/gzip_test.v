@@ -197,7 +197,8 @@ fn test_gzip_with_fname_fcomment() {
 
 fn test_gzip_with_fextra() {
 	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	input := uncompressed.bytes()
+	mut compressed := compress(input)!
 	compressed[3] |= test_fextra
 	// XLEN is 2-byte little-endian value
 	xlen := u16(2)
@@ -206,12 +207,21 @@ fn test_gzip_with_fextra() {
 	compressed.insert(12, `h`)
 	compressed.insert(13, `i`)
 	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	expected := uncompressed.bytes()
+	assert decompressed == expected
+	// The test owns the input, expected bytes, and codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+		input.free()
+	}
 }
 
 fn test_gzip_with_hcrc() {
 	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	input := uncompressed.bytes()
+	mut compressed := compress(input)!
 	compressed[3] |= test_fhcrc
 	// FHCRC is 2-byte CRC-16 (low 16 bits of CRC32) in little-endian format
 	checksum := crc32.sum(compressed[..10])
@@ -219,7 +229,15 @@ fn test_gzip_with_hcrc() {
 	compressed.insert(10, u8(crc16))
 	compressed.insert(11, u8(crc16 >> 8))
 	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	expected := uncompressed.bytes()
+	assert decompressed == expected
+	// The test owns the input, expected bytes, and codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+		input.free()
+	}
 }
 
 fn test_gzip_with_invalid_hcrc() {
