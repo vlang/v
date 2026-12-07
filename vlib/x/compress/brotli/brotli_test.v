@@ -3,6 +3,8 @@ module brotli
 import hash.huffman
 import strings
 
+const abcd_fixture = 'ABCD'.repeat(4096).bytes()
+
 struct WindowBitsCase {
 	bits  u32
 	nbits int
@@ -586,7 +588,7 @@ fn test_three_byte_pattern_compressed_meta_block_roundtrip() {
 }
 
 fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
-	data := 'ABCD'.repeat(256).bytes()
+	data := abcd_fixture[..4 * 256]
 	mut w := BitWriter{}
 	mut recent_distances := [16, 15, 11, 4]
 	w.write_bit(0) // WBITS = 16
@@ -669,7 +671,7 @@ fn test_trivial_roundtrip_three_byte_pattern_prefers_compressed() {
 }
 
 fn test_trivial_roundtrip_four_byte_pattern_prefers_compressed() {
-	data := 'ABCD'.repeat(3072).bytes()
+	data := abcd_fixture[..4 * 3072]
 	compressed := compress(data)!
 	mut uncompressed := BitWriter{}
 	uncompressed.write_bit(0) // WBITS = 16
@@ -707,7 +709,7 @@ fn test_trivial_roundtrip_five_byte_periodic_prefers_compressed() {
 }
 
 fn test_trivial_roundtrip_small_alphabet_prefers_compressed() {
-	data := 'ABCD'.repeat(4096).bytes()
+	data := abcd_fixture
 	compressed := compress(data)!
 	mut uncompressed := BitWriter{}
 	uncompressed.write_bit(0) // WBITS = 16
@@ -840,7 +842,7 @@ fn test_lz_matches_use_large_window_distance() {
 }
 
 fn test_stable_fixture_size_and_roundtrip() {
-	data := 'ABCD'.repeat(4096).bytes()
+	data := abcd_fixture
 	compressed := compress(data, quality: 5, window_size: 16)!
 	assert compressed.len < 128
 	assert decompress(compressed)! == data
