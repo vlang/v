@@ -33,8 +33,15 @@ fn ffi_lifetime_contract_family(name string) bool {
 pub fn (tc &TypeChecker) has_ffi_lifetime_contracts() bool {
 	for _, attributes in tc.declaration_attributes {
 		for attribute in attributes {
-			name := attribute.all_before(':').trim_space()
-			if ffi_lifetime_contract_family(name) {
+			// Most attributes cannot start an FFI capability. Avoid copying
+			// their names just to reject them during finalization.
+			mut start := 0
+			for start < attribute.len
+				&& (attribute[start] == ` ` || attribute[start] in [`\t`, `\n`, `\r`, `\v`, `\f`]) {
+				start++
+			}
+			if start < attribute.len && attribute[start] in [`n`, `l`, `r`]
+				&& ffi_lifetime_contract_family(attribute.all_before(':').trim_space()) {
 				return true
 			}
 		}
