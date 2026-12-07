@@ -1,6 +1,5 @@
 module parser
 
-import os
 import v.pref
 
 fn test_formatter_named_struct_fields_span_their_key_tokens() {
@@ -191,24 +190,29 @@ fn test_formatter_preserves_deep_assignment_expressions() {
 }
 
 fn test_formatter_skips_assembly_backend_compatibility() {
-	path := os.join_path(os.vtmp_dir(), 'formatter_asm_backend_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
+	cases := {
+		'asm goto arm64 { nop }':  '`asm goto` is only supported by the C backend'
+		'asm amd64 raw { "nop" }': 'the `raw` assembly modifier is only supported by the C backend'
+		'asm amd64 intel { nop }': 'the `intel` assembly modifier is only supported by the C backend'
+	}
+	blocks := cases.keys()
+	mut source := ''
+	for i, block in blocks {
+		source += 'fn check_${i}() { ${block} }\n'
+	}
 	for backend in ['wasm', 'arm64', 'eval'] {
-		for source, expected in {
-			'fn main() { asm goto arm64 { nop } }':  '`asm goto` is only supported by the C backend'
-			'fn main() { asm amd64 raw { "nop" } }': 'the `raw` assembly modifier is only supported by the C backend'
-			'fn main() { asm amd64 intel { nop } }': 'the `intel` assembly modifier is only supported by the C backend'
-		} {
-			os.write_file(path, source + '\n')!
-			mut prefs := pref.new_preferences()
-			prefs.backend = backend
-			mut compiler := Parser.new(prefs)
-			compiler.parse_file(path)
-			assert compiler.diagnostics.any(it.message == expected), compiler.diagnostics.str()
-			prefs.is_fmt = true
-			mut formatter := Parser.new(prefs)
-			formatter.parse_file(path)
-			assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
+		mut prefs := pref.new_preferences()
+		prefs.backend = backend
+		mut compiler := Parser.new(prefs)
+		compiler.parse_text('formatter_asm_backend.v', source)
+		for i, block in blocks {
+			expected := cases[block]
+			assert compiler.diagnostics.any(it.line == i + 1 && it.message == expected), '${backend}: ${block}: ${compiler.diagnostics}'
 		}
+
+		prefs.is_fmt = true
+		mut formatter := Parser.new(prefs)
+		formatter.parse_text('formatter_asm_backend.v', source)
+		assert formatter.diagnostics.len == 0, '${backend}: ${formatter.diagnostics}'
 	}
 }
