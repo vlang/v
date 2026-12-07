@@ -53,10 +53,11 @@ fn test_all_zeros() {
 	assert decompressed == input, 'all-zeros round-trip failed'
 	// Should compress to much less than input.
 	assert compressed.len < input.len / 4, 'all-zeros should compress well'
-	// Both codec calls return owned buffers.
+	// The test owns the input and both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
+		input.free()
 	}
 }
 
