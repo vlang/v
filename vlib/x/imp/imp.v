@@ -102,14 +102,15 @@ pub fn (f Flow) display_name() string {
 
 // Context holds the targets, flows and flags of a build script.
 pub struct Context {
-mut:
-	targets   []string
-	flows     []Flow
-	autos     []AutoFlow
-	defaults  []string
-	enabled   []string
-	flags     []Flag
+pub mut:
 	cache_dir string // where flow state is kept, relative to the working directory
+mut:
+	targets  []string
+	flows    []Flow
+	autos    []AutoFlow
+	defaults []string
+	enabled  []string
+	flags    []Flag
 }
 
 // new returns an empty build context.
