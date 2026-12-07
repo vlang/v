@@ -4,7 +4,8 @@ $if !windows {
 	#include <errno.h>
 }
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_replace_file_tests')
+// The process id keeps two copies of this test, run at once, out of each other's folder.
+const tfolder = os.join_path(os.vtmp_dir(), 'os_replace_file_tests_${os.getpid()}')
 
 fn testsuite_begin() {
 	os.rmdir_all(tfolder) or {}
@@ -133,8 +134,9 @@ const dst_full = "dir['inner.txt']"
 
 // The cases every platform agrees on: a file replaces a file or a link to a file (the link
 // itself, never its target), is moved to a free name, and is never moved into a folder at dst.
-// A missing src is a not-found error and changes nothing.
+// A missing src is a not-found error against every dst, and dst is left as it was.
 fn test_a_file_replaces_a_file_and_never_goes_into_a_folder() {
+	noent := os.error_code_noent
 	check([
 		Cell{'file', 'missing', 0, src_file, 'missing'},
 		Cell{'file', 'file', 0, src_file, 'missing'},
@@ -143,18 +145,15 @@ fn test_a_file_replaces_a_file_and_never_goes_into_a_folder() {
 		Cell{'link', 'file', 0, src_link, 'missing'},
 		Cell{'link', 'link_file', 0, src_link, 'missing'},
 		Cell{'dir', 'missing', 0, src_dir, 'missing'},
+		Cell{'missing', 'missing', noent, 'missing', 'missing'},
+		Cell{'missing', 'file', noent, dst_file, 'missing'},
+		Cell{'missing', 'readonly', noent, dst_file, 'missing'},
+		Cell{'missing', 'held', noent, dst_file, 'missing'},
+		Cell{'missing', 'empty_dir', noent, 'dir[]', 'missing'},
+		Cell{'missing', 'nonempty_dir', noent, dst_full, 'missing'},
+		Cell{'missing', 'link_file', noent, 'link->file(dstlt)', 'missing'},
+		Cell{'missing', 'link_dir', noent, 'link->dir(dstltd)', 'missing'},
 	])
-	for d in ['missing', 'file', 'readonly', 'empty_dir', 'nonempty_dir', 'link_file', 'link_dir',
-		'held'] {
-		base := os.join_path(tfolder, 'missing_${d}')
-		os.rmdir_all(base) or {}
-		os.mkdir_all(base) or { panic(err) }
-		os.replace_file(os.join_path(base, 'src'), os.join_path(base, 'dst')) or {
-			assert os.is_not_exist(err), 'missing -> ${d}: ${err.code()} ${err.msg()}'
-			continue
-		}
-		assert false, 'missing -> ${d}: replace_file succeeded'
-	}
 }
 
 // A folder at dst is an error, never a move into it, with dst and src as they were.
@@ -175,9 +174,10 @@ fn test_a_folder_at_dst_is_an_error_and_nothing_moves() {
 	}
 }
 
-// These differences between the systems are pinned (others may exist): Windows refuses a read-only dst, a dst another
-// process has open and a link to a folder, and lets a folder replace a file; POSIX rename(2)
-// replaces the first three and lets a folder replace only an empty folder.
+// These differences between the systems are pinned (others may exist): Windows refuses a
+// read-only dst, a dst that is open (`held`: this process opens it with `os.open_file`) and a
+// link to a folder, and lets a folder replace a file; POSIX rename(2) replaces the first three
+// and lets a folder replace only an empty folder.
 fn test_the_platform_differences_are_as_documented() {
 	$if windows {
 		denied := os.error_code_denied
@@ -213,11 +213,16 @@ fn test_the_platform_differences_are_as_documented() {
 			Cell{'dir', 'link_file', C.ENOTDIR, 'link->file(dstlt)', src_dir},
 			Cell{'dir', 'link_dir', C.ENOTDIR, 'link->dir(dstltd)', src_dir},
 		])
-		// POSIX allows either code for a folder that is not empty.
+		// POSIX allows either code for a folder that is not empty. `-freestanding` and `-syscalls`
+		// builds report the Linux numbers on every system: `ENOTEMPTY` 39 and `EEXIST` 17.
+		mut want := [C.ENOTEMPTY, C.EEXIST]
+		$if freestanding || syscalls {
+			want = [39, 17]
+		}
 		code, after_dst, after_src := run_cell(Cell{'dir', 'nonempty_dir', 0, '', ''}) or {
 			panic(err)
 		}
-		assert code in [C.ENOTEMPTY, C.EEXIST], 'dir -> nonempty_dir: code ${code}'
+		assert code in want, 'dir -> nonempty_dir: code ${code}'
 		assert after_dst == dst_full && after_src == src_dir
 	}
 }
@@ -274,6 +279,23 @@ fn test_a_separator_at_the_end_of_dst() {
 				assert describe(src) == src_file
 			}
 		}
+	}
+}
+
+// On Windows a `\\?\` path is passed to the system as it is, so a `/` in it is not a separator
+// there; replace_file turns every `/` into `\` first. Other systems have no such paths.
+fn test_a_verbatim_windows_path_spelled_with_slashes() {
+	$if windows {
+		base := os.real_path(os.join_path(tfolder, 'verbatim'))
+		os.mkdir_all(base)!
+		os.write_file(os.join_path(base, 'src'), 'SRC')!
+		os.write_file(os.join_path(base, 'dst'), 'DST')!
+		prefix := '\\\\?\\' + base
+		os.replace_file(prefix + '/src', prefix + '/dst') or {
+			assert false, 'verbatim path: ${err.code()} ${err.msg()}'
+		}
+		assert describe(os.join_path(base, 'dst')) == src_file
+		assert describe(os.join_path(base, 'src')) == 'missing'
 	}
 }
 

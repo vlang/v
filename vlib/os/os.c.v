@@ -354,12 +354,14 @@ pub fn rename(src string, dst string) ! {
 // already at `dst`. Unlike `rename`, it never moves `src` into a folder at `dst`: that is an
 // error. It never copies, so `src` and `dst` must be on the same volume. When it fails, `src`
 // and `dst` are left as they were, and the error carries the system's code (`GetLastError` on
-// Windows, `errno` elsewhere).
+// Windows, `errno` elsewhere). In `-freestanding` and `-syscalls` builds that code is the Linux
+// number for the `errno`, as for every call there (macOS `ENOTEMPTY` arrives as 39).
 // Windows uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`; other systems use `rename(2)`,
 // which replaces `dst` atomically. The tests pin these differences on Windows, Linux and macOS;
 // cases they do not try may differ too:
 // - a link at `dst` is replaced, not followed, but Windows refuses a link to a folder;
-// - Windows refuses a read-only `dst` and a `dst` that another process has open, POSIX replaces both;
+// - Windows refuses a read-only `dst` and a `dst` that is open (as `os.open_file` opens it),
+//   POSIX replaces both;
 // - a folder `src` replaces a file on Windows, and only an empty folder on POSIX;
 // - when `src` and `dst` are hard links to the same file, Windows removes `src`, while POSIX
 //   does nothing and reports success, so `src` is still there;
