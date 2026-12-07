@@ -40,6 +40,10 @@
 Aliases of `Any` decode through the selected concrete variant, including at the
 root of a JSON value or as array and map elements.
 
+Struct field metadata is cached per type for the lifetime of the process. The cache uses
+persistent heap storage, so a type can be encoded or decoded for the first time inside an
+`arena` allocation scope or a `-prealloc` request scope without a separate warm-up call.
+
 ## Typed map keys
 
 Integer map keys are parsed as the declared integer type with range checks. Invalid

@@ -620,9 +620,16 @@ fn (mut decoder Decoder) cached_struct_field_infos[T]() &StructFieldInfoCache {
 	// Publish immutable field metadata only after its initialization completes.
 	if stdatomic.load_u64(&initialized) == 0 {
 		if stdatomic.fetch_add_u64(&initializing, 1) == 0 {
-			cache = &StructFieldInfoCache{}
+			mut field_count := 0
 			$for field in T.fields {
-				cache.field_infos << struct_field_info(field.name, field.attrs)
+				field_count++
+			}
+			cache = &StructFieldInfoCache(vcalloc_heap(int(sizeof(StructFieldInfoCache))))
+			cache.field_infos = field_cache_array[StructFieldInfo](field_count)
+			mut i := 0
+			$for field in T.fields {
+				cache.field_infos[i] = struct_field_info(field.name, field.attrs)
+				i++
 			}
 			stdatomic.store_u64(&initialized, 1)
 		} else {
