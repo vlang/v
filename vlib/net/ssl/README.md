@@ -2,6 +2,36 @@
 
 `net.ssl` selects the default Mbed TLS backend, or OpenSSL when built with `-d use_openssl`.
 
+## Timeouts
+
+Read and write timeouts are independent. `set_read_timeout()` controls subsequent reads;
+`set_write_timeout()` controls each subsequent `write()`, `write_string()`, or `write_ptr()`
+call, including any TLS retries needed to send the buffer. `write_timeout()` returns the
+current write timeout. Both backends accept `write_timeout` in `SSLConnectConfig`, with a
+default of 30 seconds. A write timeout of `0` or `net.infinite_timeout` waits indefinitely.
+Client `connect()` inherits both timeouts from the supplied `net.TcpConn`; `dial()` keeps
+the configured write timeout. Listener connections use the listener's write timeout.
+
+```v
+import net.ssl
+import time
+
+mut conn := ssl.new_ssl_conn(write_timeout: 2 * time.second)!
+defer {
+	conn.shutdown() or {}
+}
+conn.set_read_timeout(10 * time.second)
+assert conn.write_timeout() == 2 * time.second
+conn.set_write_timeout(500 * time.millisecond)
+assert conn.read_timeout() == 10 * time.second
+```
+
+The write timeout covers transport writes after the TLS handshake, not connection setup
+or an entire HTTP upload. `net.http` applies each request's `write_timeout` to HTTPS,
+including reused connections and proxy tunnels. HTTP/2 applies it to request frame writes;
+waiting for flow-control credit still uses the HTTP/2 driver's existing watchdog.
+After a failed write, close the connection: the TLS engine may have a partially sent record.
+
 ## Thread safety
 
 `SSLConn` does not synchronize access to its TLS context. Serialize all calls on the same

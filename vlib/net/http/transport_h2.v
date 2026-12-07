@@ -171,6 +171,7 @@ fn h2_dial_probe_ssl(req &Request, host string, port int) !H2ProbeResult {
 	if req.read_timeout > 0 {
 		ssl_conn.set_read_timeout(req.read_timeout)
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	if ssl_conn.negotiated_alpn() != 'h2' {
 		return H2ProbeResult{
 			is_h2:     false
@@ -542,6 +543,7 @@ fn do_h2(req &Request, mut conn H2MuxConn, method Method, host string, port int,
 		stop_copying_limit:   req.stop_copying_limit
 		stop_receiving_limit: req.stop_receiving_limit
 		read_timeout:         req.read_timeout
+		write_timeout:        req.write_timeout
 	}
 	h2resp := conn.do(h2req)!
 	if req.on_finish != unsafe { nil } {

@@ -158,6 +158,7 @@ fn (pr &HttpProxy) http_do(host urllib.URL, method Method, path string, req &Req
 		header)!
 	if host.scheme == 'https' {
 		mut client := pr.ssl_dial('${host_name}:${port}', req)!
+		client.set_write_timeout(req.write_timeout)
 
 		$if windows {
 			return error('Windows Not SUPPORTED') // TODO: windows ssl

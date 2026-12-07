@@ -6,6 +6,7 @@
 module http
 
 import io
+import net
 import sync
 import time
 
@@ -2570,4 +2571,141 @@ fn test_mux_cancel_stream_stops_pending_watchdog() ! {
 	assert out.errs.len == 0, 'expected the stop_receiving_limit to cleanly stop the response, got: ${out.errs}'
 	assert phase_done, 'the cancelled response still had an active watchdog phase'
 	assert peer.rst_streams == [id], 'expected only the cancellation reset, got: ${peer.rst_streams}'
+}
+
+struct MuxTimedWrite {
+	data    []u8
+	timeout time.Duration
+	timed   bool
+}
+
+@[heap]
+struct MuxTimedTransport {
+mut:
+	pipe   &MuxPipeEnd
+	mu     &sync.Mutex = sync.new_mutex()
+	writes []MuxTimedWrite
+}
+
+fn (mut t MuxTimedTransport) read(mut buf []u8) !int {
+	return t.pipe.read(mut buf)
+}
+
+fn (mut t MuxTimedTransport) write(buf []u8) !int {
+	t.mu.lock()
+	t.writes << MuxTimedWrite{ data: buf.clone() }
+	t.mu.unlock()
+	return t.pipe.write(buf)
+}
+
+fn (mut t MuxTimedTransport) write_with_timeout(buf []u8, timeout time.Duration) !int {
+	t.mu.lock()
+	t.writes << MuxTimedWrite{ data: buf.clone(), timeout: timeout, timed: true }
+	t.mu.unlock()
+	return t.pipe.write(buf)
+}
+
+fn (mut t MuxTimedTransport) recorded_writes() []MuxTimedWrite {
+	t.mu.lock()
+	defer { t.mu.unlock() }
+	return t.writes.clone()
+}
+
+fn test_mux_reused_streams_keep_independent_write_timeouts() ! {
+	mut cend, mut pend := new_mux_pipe()
+	defer { cend.close_both() }
+	mut transport := &MuxTimedTransport{ pipe: cend }
+	mut conn := new_h2_mux_conn(transport, fn [mut cend] () {
+		cend.close_both()
+	})
+	mut peer := &MuxTestPeer{ end: pend }
+	body_len := 20_000
+	peer_thread := spawn fn [body_len] (mut peer MuxTestPeer) {
+		peer.read_preface() or {
+			peer.fail('preface: ${err}')
+			return
+		}
+		for count in 1 .. 4 {
+			ids := peer.wait_for_headers(count) or {
+				peer.fail('headers: ${err}')
+				return
+			}
+			id := ids[count - 1]
+			for {
+				peer.mu.lock()
+				received := peer.data_total[id] or { u64(0) }
+				peer.mu.unlock()
+				if received == u64(body_len) {
+					break
+				}
+				peer.pump() or {
+					peer.fail('body: ${err}')
+					return
+				}
+			}
+			peer.respond_headers(id, true) or {
+				peer.fail('response: ${err}')
+				return
+			}
+		}
+	}(mut peer)
+	budgets := [100 * time.millisecond, 700 * time.millisecond, time.Duration(0)]
+	for i, budget in budgets {
+		request := Request{
+			read_timeout:  2 * time.second
+			write_timeout: budget
+		}
+		mut header := new_header()
+		header.add_custom('x-large-header', '${i}' + 'x'.repeat(50_000))!
+		response := do_h2(request, mut conn, .post, 'test', 443, '/timed-${i}',
+			'B'.repeat(body_len), header)!
+		assert response.status_code == 200
+	}
+	peer_thread.wait()
+	assert peer.failure_msg() == '', peer.failure_msg()
+	// A later connection control frame must use the ordinary transport budget.
+	conn.wmu.lock()
+	conn.write_all_locked(H2Frame(H2PingFrame{}).encode()) or {
+		conn.wmu.unlock()
+		return err
+	}
+	conn.wmu.unlock()
+	writes := transport.recorded_writes()
+	assert writes[0].data.bytestr().starts_with(h2_client_preface)
+	assert writes[0].timed
+	assert writes[0].timeout > 0 && writes[0].timeout <= budgets[0]
+	mut headers := map[u32]int{}
+	mut data := map[u32]int{}
+	mut continuations := 0
+	mut untimed_control := false
+	for write in writes[1..] {
+		header := h2_parse_frame_header(write.data)!
+		if header.typ == h2_frame_ping {
+			assert !write.timed
+			untimed_control = true
+			continue
+		}
+		if header.typ !in [h2_frame_headers, h2_frame_continuation, h2_frame_data] {
+			continue
+		}
+		assert write.timed, 'request frame ${header.typ} did not receive its write timeout'
+		index := int((header.stream_id - 1) / 2)
+		if budgets[index] == 0 {
+			assert write.timeout == net.infinite_timeout
+		} else {
+			assert write.timeout > 0 && write.timeout <= budgets[index], '${write.timeout}'
+		}
+		match header.typ {
+			h2_frame_headers { headers[header.stream_id]++ }
+			h2_frame_data { data[header.stream_id]++ }
+			h2_frame_continuation { continuations++ }
+			else {}
+		}
+	}
+	for id in [u32(1), 3, 5] {
+		assert headers[id] == 1
+		assert data[id] == 2
+	}
+	assert continuations > 0
+	assert untimed_control
 }

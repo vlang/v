@@ -49,6 +49,7 @@ fn net_ssl_do(req &Request, port int, method Method, host_name string, path stri
 		if req.read_timeout > 0 {
 			ssl_conn.set_read_timeout(req.read_timeout)
 		}
+		ssl_conn.set_write_timeout(req.write_timeout)
 		// If the server negotiated HTTP/2 via ALPN, speak it; otherwise fall
 		// back to the existing HTTP/1.1 path unchanged.
 		if req.enable_http2 && ssl_conn.negotiated_alpn() == 'h2' {

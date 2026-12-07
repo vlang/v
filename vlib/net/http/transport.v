@@ -129,14 +129,11 @@ fn (mut c H1PooledConn) refresh_timeouts(req &Request) {
 		if req.read_timeout > 0 {
 			c.ssl.set_read_timeout(req.read_timeout)
 		}
+		c.ssl.set_write_timeout(req.write_timeout)
 	} else if mut v := c.vsc {
-		// Unlike the ssl branch above (read-only, guarded on > 0 — 0 there
-		// means "leave whatever timeout this connection already has"), both
-		// directions are applied unconditionally here: SO_RCVTIMEO/SO_SNDTIMEO
-		// are independent Winsock options where 0 has its own well-defined
-		// meaning ("block indefinitely"), so forwarding it is correct, not a
-		// missing guard — matching the tcp branch's convention (also
-		// unconditional, both directions) rather than ssl's.
+		// Both Winsock timeouts are independent. Forward 0 to restore an
+		// indefinite wait, matching TCP and the SSL write timeout above.
+		// SSL reads retain their existing > 0 guard.
 		v.set_timeouts(req.read_timeout, req.write_timeout)
 	}
 }
@@ -827,6 +824,7 @@ fn (mut t Transport) tls_fresh_round_trip_ssl(req &Request, key string, raw stri
 	if req.read_timeout > 0 {
 		ssl_conn.set_read_timeout(req.read_timeout)
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	if req.enable_http2 && ssl_conn.negotiated_alpn() == 'h2' {
 		return req.h2_do(mut ssl_conn, method, host, port, path, data, header)
 	}

@@ -157,6 +157,7 @@ pub mut:
 	opened        bool
 	ip            string
 	read_timeout  time.Duration
+	write_timeout time.Duration
 	read_deadline time.Time
 
 	owns_socket bool
@@ -412,16 +413,21 @@ pub fn (mut l SSLListener) accept() !&SSLConn {
 	C.mbedtls_ssl_set_bio(&conn.ssl, &conn.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
 		C.mbedtls_net_recv_timeout)
 	conn.server_handshake(net.infinite_timeout)!
+	net.set_blocking(conn.handle, false) or {
+		conn.shutdown() or {}
+		return err
+	}
 	return conn
 }
 
 fn (mut l SSLListener) accept_tcp_connection() !&SSLConn {
 	mut conn := &SSLConn{
-		config:       l.config
-		owns_config:  false
-		duration:     ssl_listener_read_timeout(l.config)
-		read_timeout: ssl_listener_read_timeout(l.config)
-		opened:       true
+		config:        l.config
+		owns_config:   false
+		duration:      ssl_listener_read_timeout(l.config)
+		read_timeout:  ssl_listener_read_timeout(l.config)
+		write_timeout: l.config.write_timeout
+		opened:        true
 	}
 	ip := [16]u8{}
 	iplen := uint(0)
@@ -508,13 +514,13 @@ pub fn (mut l SSLListener) accept_raw_with_timeout(accept_timeout time.Duration)
 }
 
 // complete_handshake finishes the TLS server handshake on a conn returned by
-// accept_raw_with_timeout, waiting up to `timeout`, then restores blocking mode
-// and the blocking bio. It never calls shutdown: on any error it returns and the
-// caller owns cleanup (so the conn is shut down exactly once, by the caller).
+// accept_raw_with_timeout, waiting up to `timeout`, then restores the timed-read
+// bio. The socket stays non-blocking so writes can enforce their own timeout.
+// It never calls shutdown: on any error it returns and the caller owns cleanup
+// (so the conn is shut down exactly once, by the caller).
 pub fn (mut conn SSLConn) complete_handshake(timeout time.Duration) ! {
 	deadline := ssl_timeout_deadline(timeout)
 	conn.do_handshake_loop(deadline)!
-	net.set_blocking(conn.handle, true)!
 	C.mbedtls_ssl_set_bio(&conn.ssl, &conn.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
 		C.mbedtls_net_recv_timeout)
 }
@@ -542,7 +548,8 @@ pub:
 
 	get_certificate ?fn (mut SSLListener, string) !&SSLCerts
 
-	read_timeout time.Duration = default_mbedtls_client_read_timeout // the SSL client read timeout
+	read_timeout  time.Duration = default_mbedtls_client_read_timeout // the SSL client read timeout
+	write_timeout time.Duration = net.tcp_default_write_timeout       // timeout for each SSL write; 0 or net.infinite_timeout waits indefinitely
 
 	alpn_protocols []string // the list of ALPN protocols to advertise, e.g. ['h2', 'http/1.1']; empty means no ALPN extension is sent
 }
@@ -609,6 +616,17 @@ pub fn (mut s SSLConn) set_read_timeout(timeout time.Duration) {
 	C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(timeout))
 }
 
+// write_timeout returns the current SSL write timeout.
+pub fn (s &SSLConn) write_timeout() time.Duration {
+	return s.write_timeout
+}
+
+// set_write_timeout sets the timeout for subsequent SSL writes, independently of reads.
+// A value of 0, or net.infinite_timeout means "wait forever".
+pub fn (mut s SSLConn) set_write_timeout(timeout time.Duration) {
+	s.write_timeout = timeout
+}
+
 // set_read_deadline sets an absolute deadline for subsequent reads.
 pub fn (mut s SSLConn) set_read_deadline(deadline time.Time) {
 	s.read_deadline = deadline
@@ -620,9 +638,10 @@ pub fn new_ssl_conn(config SSLConnectConfig) !&SSLConn {
 		eprintln(@METHOD)
 	}
 	mut conn := &SSLConn{
-		config:       config
-		duration:     config.read_timeout
-		read_timeout: config.read_timeout
+		config:        config
+		duration:      config.read_timeout
+		read_timeout:  config.read_timeout
+		write_timeout: config.write_timeout
 	}
 	conn.init() or {
 		conn.shutdown() or {}
@@ -844,7 +863,9 @@ fn (mut s SSLConn) init() ! {
 	}
 }
 
-// connect sets up an ssl connection on an existing TCP connection
+// connect sets up an ssl connection on an existing TCP connection.
+// It inherits the TCP read and write timeouts and leaves the socket non-blocking
+// after the handshake so subsequent SSL operations can enforce their deadlines.
 pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	$if trace_ssl ? {
 		eprintln('${@METHOD} hostname: ${hostname}')
@@ -861,6 +882,7 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	}
 	s.handle = tcp_conn.sock.handle
 	s.set_read_timeout(tcp_conn.read_timeout())
+	s.set_write_timeout(tcp_conn.write_timeout())
 	mut ret := C.mbedtls_ssl_set_hostname(&s.ssl, &char(hostname.str))
 	if ret != 0 {
 		return error_with_code('net.mbedtls SSLConn.connect, mbedtls_ssl_set_hostname failed to set hostname',
@@ -882,6 +904,8 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 		return error_with_code('net.mbedtls SSLConn.connect, mbedtls_ssl_handshake failed 2; ret: ${ret}',
 			ret)
 	}
+	net.set_blocking(s.handle, false)!
+	tcp_conn.is_blocking = false
 	s.opened = true
 	connected = true
 }
@@ -929,6 +953,7 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 		return error_with_code('net.mbedtls SSLConn.dial, mbedtls_ssl_handshake failed 3; ret: ${ret}',
 			ret)
 	}
+	net.set_blocking(s.handle, false)!
 	s.opened = true
 	connected = true
 }
@@ -1049,10 +1074,21 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 	}
 
 	s.last_write_sent = 0
-	deadline := ssl_timeout_deadline(s.duration)
+	deadline := ssl_timeout_deadline(s.write_timeout)
+	// TLS writes may need to read as well as send. Both callbacks must yield
+	// WANT_READ/WANT_WRITE so the write deadline bounds the entire operation.
+	// Restore the timed-read BIO afterwards to preserve read timeout behavior.
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
+	defer {
+		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
+			C.mbedtls_net_recv_timeout)
+	}
 	unsafe {
 		ptr_base := bytes
 		for total_sent < len {
+			if deadline.unix() != 0 && time.now() >= deadline {
+				return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
+			}
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
 			mut sent := C.mbedtls_ssl_write(&s.ssl, ptr, remaining)

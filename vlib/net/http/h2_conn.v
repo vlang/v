@@ -47,6 +47,13 @@ mut:
 	write(buf []u8) !int
 }
 
+// H2WriteTimeoutTransport optionally bounds one transport write without changing
+// the shared connection's read timeout or another stream's write settings.
+interface H2WriteTimeoutTransport {
+mut:
+	write_with_timeout(buf []u8, timeout time.Duration) !int
+}
+
 // H2PeerSettings holds the peer's SETTINGS, with HTTP/2 defaults.
 struct H2PeerSettings {
 mut:
@@ -98,6 +105,11 @@ pub:
 	// must survive one to keep servicing other streams), so nothing bounds an
 	// individual request's wait unless this field does.
 	read_timeout time.Duration
+	// write_timeout bounds each pooled TLS transport write. It excludes waiting
+	// for another stream or flow-control credit; the upload watchdog remains separate.
+	// Nonpositive values disable this deadline. The one-shot H2Conn and transports
+	// without timed-write support use their own configured write timeout instead.
+	write_timeout time.Duration = 30 * time.second
 }
 
 // H2ClientResponse is the result of an HTTP/2 request.
