@@ -176,8 +176,9 @@ fn test_stream_unskippable_reserved_chunk() {
 }
 
 fn test_stream_padding_skipped() {
-	// Build a stream with an identifier, a padding chunk, and a data chunk.
-	mut s := []u8{}
+	input := 'after padding'.bytes()
+	// The padding chunk and the data chunk's header and checksum each take eight bytes.
+	mut s := []u8{cap: stream_header.len + 16 + input.len}
 	// Stream identifier
 	s << chunk_type_stream_id
 	write_u24le(mut s, stream_identifier_magic.len)
@@ -185,8 +186,7 @@ fn test_stream_padding_skipped() {
 	// Padding chunk (type=0xfe, length=4, 4 zero bytes)
 	s << chunk_type_padding
 	write_u24le(mut s, 4)
-	s << [u8(0), 0, 0, 0]
-	input := 'after padding'.bytes()
+	write_u32le(mut s, 0)
 	write_data_chunk(mut s, input)
 
 	decoded := decode_stream(s) or { panic(err) }
