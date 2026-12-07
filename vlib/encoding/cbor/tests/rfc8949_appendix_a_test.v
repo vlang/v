@@ -482,84 +482,84 @@ fn test_indefinite_map() {
 // ---------------------------------------------------------------------
 
 struct UintCase {
-	hex string
-	val u64
+	data []u8
+	val  u64
 }
 
 struct IntCase {
-	hex string
-	val i64
+	data []u8
+	val  i64
 }
 
 fn test_decode_unsigned() {
 	for pair in [
 		UintCase{
-			hex: '00'
-			val: 0
+			data: [u8(0x00)]
+			val:  0
 		},
 		UintCase{
-			hex: '17'
-			val: 23
+			data: [u8(0x17)]
+			val:  23
 		},
 		UintCase{
-			hex: '1818'
-			val: 24
+			data: [u8(0x18), 0x18]
+			val:  24
 		},
 		UintCase{
-			hex: '1864'
-			val: 100
+			data: [u8(0x18), 0x64]
+			val:  100
 		},
 		UintCase{
-			hex: '1903e8'
-			val: 1000
+			data: [u8(0x19), 0x03, 0xe8]
+			val:  1000
 		},
 		UintCase{
-			hex: '1a000f4240'
-			val: 1_000_000
+			data: [u8(0x1a), 0x00, 0x0f, 0x42, 0x40]
+			val:  1_000_000
 		},
 		UintCase{
-			hex: '1b000000e8d4a51000'
-			val: 1_000_000_000_000
+			data: [u8(0x1b), 0x00, 0x00, 0x00, 0xe8, 0xd4, 0xa5, 0x10, 0x00]
+			val:  1_000_000_000_000
 		},
 		UintCase{
-			hex: '1bffffffffffffffff'
-			val: u64(0xffffffffffffffff)
+			data: [u8(0x1b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+			val:  u64(0xffffffffffffffff)
 		},
 	] {
-		v := cbor.decode[u64](h(pair.hex), cbor.DecodeOpts{}) or {
-			panic('decode ${pair.hex}: ${err}')
+		v := cbor.decode[u64](pair.data, cbor.DecodeOpts{}) or {
+			panic('decode ${pair.data.hex()}: ${err}')
 		}
-		assert v == pair.val, 'decoded ${pair.hex}: got ${v}, want ${pair.val}'
+		assert v == pair.val, 'decoded ${pair.data.hex()}: got ${v}, want ${pair.val}'
 	}
 }
 
 fn test_decode_negative() {
 	for pair in [
 		IntCase{
-			hex: '20'
-			val: -1
+			data: [u8(0x20)]
+			val:  -1
 		},
 		IntCase{
-			hex: '29'
-			val: -10
+			data: [u8(0x29)]
+			val:  -10
 		},
 		IntCase{
-			hex: '3863'
-			val: -100
+			data: [u8(0x38), 0x63]
+			val:  -100
 		},
 		IntCase{
-			hex: '3903e7'
-			val: -1000
+			data: [u8(0x39), 0x03, 0xe7]
+			val:  -1000
 		},
 		IntCase{
-			hex: '3b7fffffffffffffff'
-			val: i64(-9_223_372_036_854_775_808)
+			data: [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+			val:  i64(-9_223_372_036_854_775_808)
 		},
 	] {
-		v := cbor.decode[i64](h(pair.hex), cbor.DecodeOpts{}) or {
-			panic('decode ${pair.hex}: ${err}')
+		v := cbor.decode[i64](pair.data, cbor.DecodeOpts{}) or {
+			panic('decode ${pair.data.hex()}: ${err}')
 		}
-		assert v == pair.val, 'decoded ${pair.hex}: got ${v}, want ${pair.val}'
+		assert v == pair.val, 'decoded ${pair.data.hex()}: got ${v}, want ${pair.val}'
 	}
 }
 
@@ -603,19 +603,19 @@ fn test_decode_floats() {
 }
 
 fn test_decode_bool_null() {
-	bf := cbor.decode[bool](h('f4'), cbor.DecodeOpts{}) or { panic(err) }
+	bf := cbor.decode[bool]([u8(0xf4)], cbor.DecodeOpts{}) or { panic(err) }
 	assert bf == false
-	bt := cbor.decode[bool](h('f5'), cbor.DecodeOpts{}) or { panic(err) }
+	bt := cbor.decode[bool]([u8(0xf5)], cbor.DecodeOpts{}) or { panic(err) }
 	assert bt == true
-	v := cbor.decode[cbor.Value](h('f6'), cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[cbor.Value]([u8(0xf6)], cbor.DecodeOpts{}) or { panic(err) }
 	assert v.is_nil()
-	u := cbor.decode[cbor.Value](h('f7'), cbor.DecodeOpts{}) or { panic(err) }
+	u := cbor.decode[cbor.Value]([u8(0xf7)], cbor.DecodeOpts{}) or { panic(err) }
 	assert u.is_undefined()
 }
 
 fn test_decode_simple_extended() {
 	// Inline form for simple(16).
-	v0 := cbor.decode[cbor.Value](h('f0'), cbor.DecodeOpts{}) or { panic(err) }
+	v0 := cbor.decode[cbor.Value]([u8(0xf0)], cbor.DecodeOpts{}) or { panic(err) }
 	assert v0 is cbor.Simple
 	if v0 is cbor.Simple {
 		assert v0.value == 16
@@ -629,34 +629,34 @@ fn test_decode_simple_extended() {
 		assert v32.value == 32
 	}
 	// Top of the range.
-	v2 := cbor.decode[cbor.Value](h('f8ff'), cbor.DecodeOpts{}) or { panic(err) }
+	v2 := cbor.decode[cbor.Value]([u8(0xf8), 0xff], cbor.DecodeOpts{}) or { panic(err) }
 	if v2 is cbor.Simple {
 		assert v2.value == 255
 	}
 }
 
 fn test_decode_strings() {
-	a := cbor.decode[string](h('60'), cbor.DecodeOpts{}) or { panic(err) }
+	a := cbor.decode[string]([u8(0x60)], cbor.DecodeOpts{}) or { panic(err) }
 	assert a == ''
-	b := cbor.decode[string](h('6161'), cbor.DecodeOpts{}) or { panic(err) }
+	b := cbor.decode[string]([u8(0x61), 0x61], cbor.DecodeOpts{}) or { panic(err) }
 	assert b == 'a'
-	c := cbor.decode[string](h('6449455446'), cbor.DecodeOpts{}) or { panic(err) }
+	c := cbor.decode[string]([u8(0x64), 0x49, 0x45, 0x54, 0x46], cbor.DecodeOpts{}) or { panic(err) }
 	assert c == 'IETF'
-	d := cbor.decode[string](h('62c3bc'), cbor.DecodeOpts{}) or { panic(err) }
+	d := cbor.decode[string]([u8(0x62), 0xc3, 0xbc], cbor.DecodeOpts{}) or { panic(err) }
 	assert d == 'ü'
-	e := cbor.decode[string](h('63e6b0b4'), cbor.DecodeOpts{}) or { panic(err) }
+	e := cbor.decode[string]([u8(0x63), 0xe6, 0xb0, 0xb4], cbor.DecodeOpts{}) or { panic(err) }
 	assert e == '水'
-	f := cbor.decode[string](h('64f0908591'), cbor.DecodeOpts{}) or { panic(err) }
+	f := cbor.decode[string]([u8(0x64), 0xf0, 0x90, 0x85, 0x91], cbor.DecodeOpts{}) or { panic(err) }
 	assert f == '𐅑'
 }
 
 fn test_decode_array() {
-	v := cbor.decode[[]int](h('83010203'), cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[[]int]([u8(0x83), 0x01, 0x02, 0x03], cbor.DecodeOpts{}) or { panic(err) }
 	assert v == [1, 2, 3]
 }
 
 fn test_decode_map() {
-	v := cbor.decode[map[string]int](h('a26161016162820203'), cbor.DecodeOpts{}) or {
+	v := cbor.decode[map[string]int]([u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03], cbor.DecodeOpts{}) or {
 		// This vector has b → [2,3], not int — so this decode should fail.
 		assert err.msg().contains('mismatch') || err.msg().contains('overflow')
 		return
@@ -667,14 +667,18 @@ fn test_decode_map() {
 
 fn test_decode_indefinite_text() {
 	// "stream"+"ing"
-	v := cbor.decode[string](h('7f657374726561646d696e67ff'), cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[string]([u8(0x7f), 0x65, 0x73, 0x74, 0x72, 0x65, 0x61, 0x64, 0x6d, 0x69, 0x6e,
+		0x67, 0xff], cbor.DecodeOpts{}) or { panic(err) }
 	assert v == 'streaming'
 }
 
 fn test_decode_indefinite_array() {
-	v := cbor.decode[[]int](h('9fff'), cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[[]int]([u8(0x9f), 0xff], cbor.DecodeOpts{}) or { panic(err) }
 	assert v == []int{}
-	v2 := cbor.decode[[]int](h('9f0102030405060708090a0b0c0d0e0f101112131415161718181819ff'), cbor.DecodeOpts{}) or {
+	wire := [u8(0x9f), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+		0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x18, 0x18, 0x19,
+		0xff]
+	v2 := cbor.decode[[]int](wire, cbor.DecodeOpts{}) or {
 		panic(err)
 	}
 	mut want := []int{cap: 25}
@@ -685,7 +689,7 @@ fn test_decode_indefinite_array() {
 }
 
 fn test_decode_indefinite_bytes() {
-	v := cbor.decode[[]u8](h('5f42010243030405ff'), cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[[]u8]([u8(0x5f), 0x42, 0x01, 0x02, 0x43, 0x03, 0x04, 0x05, 0xff], cbor.DecodeOpts{}) or { panic(err) }
 	assert bytes_eq(v, [u8(0x01), 0x02, 0x03, 0x04, 0x05])
 }
 
