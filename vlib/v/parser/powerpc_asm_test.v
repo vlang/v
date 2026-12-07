@@ -3,6 +3,8 @@ module parser
 import os
 import v.pref
 
+const powerpc_raw_modifier_required = 'PowerPC inline assembly requires the `raw` modifier'
+
 fn new_powerpc_asm_parser(arch string, backend string) &Parser {
 	mut prefs := pref.new_preferences()
 	prefs.target = pref.target_from('linux', arch) or { panic(err) }
@@ -50,7 +52,7 @@ fn test_powerpc_structured_assembly_is_not_silently_lowered_with_another_isa() {
 		p.parse_text('powerpc_structured_assembly.v', source)
 		for i, body in bodies {
 			assert p.diagnostics.any(it.line == i + 1
-				&& it.message == 'PowerPC inline assembly requires the `raw` modifier'), '${arch}: ${body}: ${p.diagnostics}'
+				&& it.message == powerpc_raw_modifier_required), '${arch}: ${body}: ${p.diagnostics}'
 		}
 	}
 }
@@ -72,20 +74,34 @@ fn test_powerpc_memory_only_barrier_is_architecture_independent() {
 }
 
 fn test_powerpc_empty_assembly_requires_c_backend() {
-	for backend in ['amd64', 'arm64', 'wasm', 'js', 'eval', 'fastc'] {
-		arch := if backend == 'arm64' { 'arm64' } else { 'amd64' }
+	for arch in ['amd64', 'arm64'] {
 		for body in ['', '; ; ; memory'] {
-			diagnostics := powerpc_asm_diagnostics('fn main() { asm ppc { ${body} } }', arch,
-				backend)
-			assert diagnostics.len == 1, '${backend}: ${body}: ${diagnostics}'
-			assert diagnostics[0].message == 'PowerPC inline assembly requires the `raw` modifier', '${backend}: ${body}: ${diagnostics}'
+			diagnostics := powerpc_asm_diagnostics('fn main() { asm ppc { ${body} } }', arch, arch)
+			assert diagnostics.len == 1, '${arch}: ${body}: ${diagnostics}'
+			assert diagnostics[0].message == powerpc_raw_modifier_required, '${arch}: ${body}: ${diagnostics}'
+		}
+	}
+}
+
+fn test_powerpc_barriers_require_c_backend() {
+	source := 'fn empty_block() { asm ppc {} }\nfn memory_barrier() { asm ppc { ; ; ; memory } }\n'
+	for backend in ['wasm', 'js', 'eval', 'fastc'] {
+		mut p := new_powerpc_asm_parser('amd64', backend)
+		p.parse_text('powerpc_assembly_backend.v', source)
+		assert p.diagnostics.len == 2, '${backend}: ${p.diagnostics}'
+		for i, diagnostic in p.diagnostics {
+			assert diagnostic.line == i + 1, '${backend}: ${diagnostic}'
+			assert diagnostic.message == powerpc_raw_modifier_required, '${backend}: ${diagnostic}'
 		}
 	}
 }
 
 fn test_powerpc_raw_assembly_still_rejects_wrong_target_and_intel_modifier() {
-	wrong_target := powerpc_asm_diagnostics('fn main() { asm ppc raw { "sync" } }', 'arm64', 'c')
-	assert wrong_target.any(it.message.contains('`asm ppc` block in a build for the `arm64` target'))
-	intel := powerpc_asm_diagnostics('fn main() { asm ppc raw intel { "sync" } }', 'ppc', 'c')
-	assert intel.any(it.message.contains('`intel` assembly modifier is only supported'))
+	mut wrong_target := new_powerpc_asm_parser('arm64', 'c')
+	wrong_target.parse_text('powerpc_wrong_target.v', 'fn main() { asm ppc raw { "sync" } }')
+	assert wrong_target.diagnostics.any(it.message.contains('`asm ppc` block in a build for the `arm64` target'))
+
+	mut intel := new_powerpc_asm_parser('ppc', 'c')
+	intel.parse_text('powerpc_intel_modifier.v', 'fn main() { asm ppc raw intel { "sync" } }')
+	assert intel.diagnostics.any(it.message.contains('`intel` assembly modifier is only supported'))
 }
