@@ -340,7 +340,8 @@ pub fn rename(src string, dst string) ! {
 	} $else $if freestanding || syscalls {
 		e := bf_rename(src, rdst)
 		if e != 0 {
-			return error_with_code('failed to rename ${src} to ${dst}: errno ${e}', e)
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(e)}',
+				e)
 		}
 	} $else {
 		ret := C.rename(&char(src.str), &char(rdst.str))
@@ -391,7 +392,8 @@ pub fn replace_file(src string, dst string) ! {
 	} $else $if freestanding || syscalls {
 		code := bf_rename(src, dst)
 		if code != 0 {
-			return error_with_code('failed to replace ${dst} with ${src}: errno ${code}', code)
+			return error_with_code('failed to replace ${dst} with ${src}: ${posix_get_error_msg(code)}',
+				code)
 		}
 	} $else {
 		if C.rename(&char(src.str), &char(dst.str)) != 0 {

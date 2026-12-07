@@ -396,7 +396,20 @@ fn test_the_error_names_both_paths() {
 	os.replace_file(src, dst) or {
 		assert err.msg().contains(src) && err.msg().contains(dst), err.msg()
 		assert err.code() != 0
+		assert err.msg().ends_with(': ' + os.get_error_msg(err.code())), err.msg()
 		return
 	}
 	assert false, 'replace_file over a folder succeeded'
+}
+
+// In `-syscalls` builds `os.rename` takes its reason from the same errno table.
+fn test_a_syscalls_rename_error_names_the_reason() {
+	$if syscalls {
+		missing := os.join_path(tfolder, 'rename_message', 'missing')
+		os.rename(missing, missing + '_dst') or {
+			assert err.msg().ends_with(': ' + os.get_error_msg(err.code())), err.msg()
+			return
+		}
+		assert false, 'renaming a missing file succeeded'
+	}
 }
