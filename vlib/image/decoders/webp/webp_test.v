@@ -46,9 +46,17 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 fn check_golden(name string) ! {
 	data := read_golden(name, 'webp')!
 	want := read_golden(name, 'rgba')!
+	defer {
+		// The reference pixels belong to this comparison.
+		unsafe { want.free() }
+	}
 	w, h := read_meta(name)
 	got := decode(data) or {
 		return error('decode failed for ${name}: ${err}')
+	}
+	defer {
+		// The decoder returns a pixel buffer owned by this comparison.
+		unsafe { got.rgba.free() }
 	}
 	if got.width != w || got.height != h {
 		return error('${name}: size mismatch got ${got.width}x${got.height} want ${w}x${h}')
