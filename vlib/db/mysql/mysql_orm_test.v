@@ -174,36 +174,9 @@ fn test_mysql_orm() {
 		panic(err)
 	}
 
-	information_schema_custom_sql := [
-		{
-			'DATA_TYPE':   'bigint'
-			'COLUMN_TYPE': 'bigint unsigned'
-		},
-		{
-			'DATA_TYPE':   'text'
-			'COLUMN_TYPE': 'text'
-		},
-		{
-			'DATA_TYPE':   'varchar'
-			'COLUMN_TYPE': 'varchar(191)'
-		},
-		{
-			'DATA_TYPE':   'datetime'
-			'COLUMN_TYPE': 'datetime(3)'
-		},
-		{
-			'DATA_TYPE':   'mediumint'
-			'COLUMN_TYPE': 'mediumint'
-		},
-		{
-			'DATA_TYPE':   'datetime'
-			'COLUMN_TYPE': 'datetime'
-		},
-		{
-			'DATA_TYPE':   'datetime'
-			'COLUMN_TYPE': 'datetime'
-		},
-	]
+	server_info := db.get_server_info()
+	assert server_info != ''
+	information_schema_custom_sql := mysql_orm_expected_custom_sql_types(server_info)
 
 	sql db {
 		drop table TestCustomSqlType
@@ -358,4 +331,65 @@ fn test_mysql_orm() {
 		},
 	]
 	assert information_schema_table_comment_sql == table_comment.maps()
+}
+
+// MariaDB retains the default integer display widths in COLUMN_TYPE; MySQL 8 does not.
+fn mysql_orm_expected_custom_sql_types(server_info string) []map[string]string {
+	mariadb := server_info.contains('MariaDB')
+	return [
+		{
+			'DATA_TYPE':   'bigint'
+			'COLUMN_TYPE': if mariadb { 'bigint(20) unsigned' } else { 'bigint unsigned' }
+		},
+		{
+			'DATA_TYPE':   'text'
+			'COLUMN_TYPE': 'text'
+		},
+		{
+			'DATA_TYPE':   'varchar'
+			'COLUMN_TYPE': 'varchar(191)'
+		},
+		{
+			'DATA_TYPE':   'datetime'
+			'COLUMN_TYPE': 'datetime(3)'
+		},
+		{
+			'DATA_TYPE':   'mediumint'
+			'COLUMN_TYPE': if mariadb { 'mediumint(9)' } else { 'mediumint' }
+		},
+		{
+			'DATA_TYPE':   'datetime'
+			'COLUMN_TYPE': 'datetime'
+		},
+		{
+			'DATA_TYPE':   'datetime'
+			'COLUMN_TYPE': 'datetime'
+		},
+	]
+}
+
+fn test_mysql_orm_custom_sql_type_metadata() {
+	mariadb := mysql_orm_expected_custom_sql_types('11.8.10-MariaDB-ubu2404')
+	mysql8 := mysql_orm_expected_custom_sql_types('8.0.44')
+	assert mariadb.len == 7
+	assert mysql8.len == 7
+	assert mariadb[0] == {
+		'DATA_TYPE':   'bigint'
+		'COLUMN_TYPE': 'bigint(20) unsigned'
+	}
+	assert mariadb[4] == {
+		'DATA_TYPE':   'mediumint'
+		'COLUMN_TYPE': 'mediumint(9)'
+	}
+	assert mysql8[0] == {
+		'DATA_TYPE':   'bigint'
+		'COLUMN_TYPE': 'bigint unsigned'
+	}
+	assert mysql8[4] == {
+		'DATA_TYPE':   'mediumint'
+		'COLUMN_TYPE': 'mediumint'
+	}
+	for i in [1, 2, 3, 5, 6] {
+		assert mariadb[i] == mysql8[i]
+	}
 }
