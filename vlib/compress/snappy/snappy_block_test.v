@@ -109,6 +109,8 @@ fn test_lorem_ipsum() {
 		'culpa qui officia deserunt mollit anim id est laborum.'
 	input := lorem.bytes().repeat(50)
 	round_trip('lorem-ipsum-x50', input) or { panic(err) }
+	// The round-trip helper borrows the repeated input.
+	unsafe { input.free() }
 }
 
 fn test_multi_block() {
