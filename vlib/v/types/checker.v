@@ -1523,6 +1523,7 @@ pub mut:
 	const_expr_short_names_count int = -1
 	const_overflow_file          string // the file `const_overflow_skip` was computed for
 	const_overflow_skip          bool
+	const_overflow_vlib          string
 	const_overflow_last          int = -1 // the last `+ - *` whose shape was taken, and
 	const_overflow_last_size     int       // its node count, 0 when it is not constant
 	global_name_bloom            NameBloom // of global_names
@@ -2735,11 +2736,8 @@ fn (mut tc TypeChecker) reset_node_cache_group(n int, group int) {
 
 fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
 	tc.invalidate_lexical_parent_memo()
-	mut tree := unsafe { a }
-	tree.reset_parents()
-	tree.index_parents()
 	tc.parsed_nodes_len = a.nodes.len
-	tc.parsed_parents = a.parents.clone()
+	tc.parsed_parents = []flat.NodeId{len: a.nodes.len, init: flat.empty_node}
 	tc.value_used_nodes = []bool{len: a.nodes.len}
 	tc.fn_check_costs = if tc.building_v_fast { []i32{len: a.nodes.len} } else { []i32{} }
 	tc.declaration_attributes = map[int][]string{}
@@ -2756,8 +2754,14 @@ fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
 	tc.comptime_methods_scan_ast = unsafe { nil }
 }
 
+struct ExternalNodeEdge {
+	child  flat.NodeId
+	parent flat.NodeId
+}
+
 struct NodeIndexChunk {
 mut:
+	external_edges      []ExternalNodeEdge
 	external_value_uses []flat.NodeId
 	preflight_node_ids  []i32
 	metadata_node_ids   []i32
@@ -2766,8 +2770,9 @@ mut:
 }
 
 fn (mut tc TypeChecker) fill_node_indexes(a &flat.FlatAst) {
-	chunk := tc.fill_node_indexes_range(a, 0, a.nodes.len)
+	chunk := tc.fill_node_indexes_range(a, 0, a.nodes.len, true)
 	tc.merge_node_index_chunk(chunk)
+	tc.publish_parsed_parents(a)
 	// All parent edges are ready; replay the metadata found in the same source-order walk.
 	for idx in chunk.metadata_node_ids {
 		tc.collect_node_index_metadata(a, idx, a.node(flat.NodeId(idx)))
@@ -2787,7 +2792,7 @@ fn (tc &TypeChecker) decl_assign_binds_strings_builder(a &flat.FlatAst, node &fl
 
 // Ranges start immediately after a declaration, where the running cost resets.
 @[direct_array_access]
-fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end int) NodeIndexChunk {
+fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end int, collect_parents bool) NodeIndexChunk {
 	mut chunk := NodeIndexChunk{}
 	mut fn_cost := 0
 	profile_fn_costs := tc.fn_check_costs.len > 0
@@ -2825,20 +2830,28 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 			&& (is_anonymous_aggregate_name(node.value) || node.value.contains('@local@')) {
 			chunk.synthetic_type_ids << parent_idx
 		}
+		value_used := node.kind !in [.expr_stmt, .block, .match_branch, .fn_decl, .comptime_for]
+		index_parents := collect_parents && node.children_start >= 0
+			&& int(node.children_start) + int(node.children_count) <= a.children.len
 		for child_idx in 0 .. node.children_count {
 			child := a.child(node, child_idx)
 			idx := int(child)
 			if idx < 0 || idx >= a.nodes.len {
 				continue
 			}
-			value_used := node.kind !in [.expr_stmt, .block, .match_branch, .fn_decl, .comptime_for]
 			if idx < start || idx >= end {
-				// Each lane writes only its own child slots. Replay cross-range
-				// value uses after joining.
+				// Each lane only writes child slots in its range. Replay other
+				// edges and value uses once all lanes have finished.
+				if index_parents {
+					chunk.external_edges << ExternalNodeEdge{ child: child, parent: flat.NodeId(parent_idx) }
+				}
 				if value_used {
 					chunk.external_value_uses << child
 				}
 				continue
+			}
+			if index_parents && parent_idx != idx && tc.parsed_parents[idx] == flat.empty_node {
+				tc.parsed_parents[idx] = flat.NodeId(parent_idx)
 			}
 			if value_used {
 				tc.value_used_nodes[idx] = true
@@ -2856,12 +2869,24 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 }
 
 fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
+	for edge in chunk.external_edges {
+		idx := int(edge.child)
+		parent := tc.parsed_parents[idx]
+		if parent == flat.empty_node || edge.parent < parent {
+			tc.parsed_parents[idx] = edge.parent
+		}
+	}
 	for child in chunk.external_value_uses {
 		tc.value_used_nodes[int(child)] = true
 	}
 	tc.preflight_node_ids << chunk.preflight_node_ids
 	tc.synthetic_top_level_type_ids << chunk.synthetic_type_ids
 	tc.has_goto_nodes = tc.has_goto_nodes || chunk.has_goto_nodes
+}
+
+fn (tc &TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
+	mut tree := unsafe { a }
+	tree.install_parent_index(tc.parsed_parents)
 }
 
 // preflight_nodes reuses the parsed-tree scan while the node indexes are valid.
@@ -12725,8 +12750,8 @@ fn (mut tc TypeChecker) record_direct_dependency(id SymbolId) {
 // so worker results merge without remapping and names outlive every arena.
 @[inline]
 fn (tc &TypeChecker) intern_symbol(name string) (SymbolId, string) {
-	id := flat.source_type_id(name)
-	return id, flat.source_type_name(id)
+	id, canonical := flat.source_type_identity(name)
+	return id, canonical
 }
 
 // symbol_name resolves a symbol identity to its canonical name.
@@ -12738,11 +12763,7 @@ pub fn (tc &TypeChecker) symbol_name(id SymbolId) string {
 // lookup_canonical_symbol returns the canonical spelling of an already
 // interned name, or none.
 pub fn (tc &TypeChecker) lookup_canonical_symbol(name string) ?string {
-	if name.len == 0 {
-		return none
-	}
-	id := flat.source_type_existing_id(name)?
-	return flat.source_type_name(id)
+	return flat.source_type_existing_name(name)
 }
 
 // canonical_symbol returns the process-owned canonical spelling of name.

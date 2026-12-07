@@ -1213,6 +1213,7 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 	old_file := g.tc.cur_file
 	old_module := g.tc.cur_module
 	mut seen_types := map[u64]bool{}
+	mut synthetic_seen := map[u64]bool{}
 	// Direct-mapped view of seen_types: a slot holding the key was inserted, so
 	// the repeated spellings of a program skip the map.
 	mut recent_seen := [4096]u64{}
@@ -1237,11 +1238,22 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 			continue
 		}
 		type_id := node.type_text_id()
+		shape := flat.source_type_shape(type_id)
+		context_independent := shape.has(.context_independent)
+		if context_independent && shape.has(.builtin_alias) {
+			continue
+		}
 		has_position := node.pos.is_valid()
-		// A bare type name can resolve differently in each file.
-		key := (u64(u32(node.pos.id)) << 32) | u64(type_id)
+		// Builtin types and their wrappers have the same meaning in every file.
+		// Keep source positions distinct for all other source spellings.
+		key := if context_independent {
+			u64(type_id)
+		} else {
+			(u64(u32(node.pos.id)) << 32) | u64(type_id)
+		}
 		recent_slot := int(type_id & 4095)
-		if has_position && (recent_seen[recent_slot] == key || seen_types[key]) {
+		if (has_position || context_independent)
+			&& (recent_seen[recent_slot] == key || seen_types[key]) {
 			continue
 		}
 		if idx < g.tc.resolved_call_set.len && g.tc.resolved_call_set[idx] {
@@ -1253,11 +1265,25 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 				continue
 			}
 		}
-		if has_position {
+		if has_position || context_independent {
 			seen_types[key] = true
 			recent_seen[recent_slot] = key
 		}
+		if context_independent {
+			g.collect_optional_typedef_type(g.parse_node_type(node))
+			continue
+		}
 		file := g.node_source_file(node)
+		if !has_position && !shape.has(.typeof_expr) {
+			// Synthesized calls get their context from their descendants or
+			// the enclosing file. Repeated spellings in that context share
+			// an entry once the actual file is known.
+			synthetic_key := (u64(flat.source_type_id(file)) << 32) | u64(type_id)
+			if synthetic_seen[synthetic_key] {
+				continue
+			}
+			synthetic_seen[synthetic_key] = true
+		}
 		g.tc.cur_file = file
 		g.tc.cur_module = g.tc.file_modules[file] or {
 			if file.len > 0 { 'main' } else { old_module }

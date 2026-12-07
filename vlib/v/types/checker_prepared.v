@@ -388,7 +388,7 @@ fn (mut tc TypeChecker) extend_node_indexes(a &flat.FlatAst, start int) {
 	tree.index_parents()
 	tc.parsed_parents = a.parents.clone()
 	tc.parsed_nodes_len = a.nodes.len
-	chunk := tc.fill_node_indexes_range(a, start, a.nodes.len)
+	chunk := tc.fill_node_indexes_range(a, start, a.nodes.len, false)
 	tc.merge_node_index_chunk(chunk)
 	for idx in chunk.metadata_node_ids {
 		tc.collect_node_index_metadata(a, idx, a.node(flat.NodeId(idx)))

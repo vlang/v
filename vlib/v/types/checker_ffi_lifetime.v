@@ -20,19 +20,22 @@ mut:
 const ffi_lifetime_contract_names = ['nonnull', 'noescape', 'len_of', 'returns_owned',
 	'returns_borrowed']
 
+// ffi_lifetime_contract_family includes unknown suffixes so the checker can
+// diagnose a misspelled capability in a recognized attribute family.
+fn ffi_lifetime_contract_family(name string) bool {
+	return name in ffi_lifetime_contract_names || name.starts_with('nonnull_')
+		|| name.starts_with('noescape_') || name.starts_with('len_of_')
+		|| name.starts_with('returns_owned_') || name.starts_with('returns_borrowed_')
+}
+
 // has_ffi_lifetime_contracts reports whether any declaration carries an FFI
 // lifetime contract attribute.
 pub fn (tc &TypeChecker) has_ffi_lifetime_contracts() bool {
 	for _, attributes in tc.declaration_attributes {
 		for attribute in attributes {
 			name := attribute.all_before(':').trim_space()
-			if name in ffi_lifetime_contract_names {
+			if ffi_lifetime_contract_family(name) {
 				return true
-			}
-			for contract in ffi_lifetime_contract_names {
-				if name.starts_with(contract + '_') {
-					return true
-				}
 			}
 		}
 	}
@@ -55,14 +58,8 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 		mut family := []string{}
 		for attribute in attributes {
 			name := attribute.all_before(':').trim_space()
-			if name in ffi_lifetime_contract_names {
+			if ffi_lifetime_contract_family(name) {
 				family << attribute
-				continue
-			}
-			for contract in ffi_lifetime_contract_names {
-				if name.starts_with(contract + '_') {
-					family << attribute
-				}
 			}
 		}
 		if family.len == 0 {

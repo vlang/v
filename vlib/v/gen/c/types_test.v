@@ -519,6 +519,17 @@ fn test_unresolved_call_wrappers_use_the_call_site_type_scope() {
 	wrapped := flat.source_type_id('?&Item')
 	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(1, 1) })
 	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(2, 1) })
+	for file_id in [1, 2, 1, 2] {
+		child := ast.add_node(flat.Node{ kind: .ident, pos: token.new_pos(file_id, 1) })
+		start := ast.begin_children()
+		ast.add_child(child)
+		ast.add_node(flat.Node{
+			kind:           .call
+			typ:            flat.source_type_id('!&Item')
+			children_start: start
+			children_count: 1
+		})
+	}
 	mut tc := types.TypeChecker.new(&ast)
 	tc.file_modules['left.v'] = 'left'
 	tc.file_modules['right.v'] = 'right'
@@ -532,6 +543,8 @@ fn test_unresolved_call_wrappers_use_the_call_site_type_scope() {
 	g.collect_unresolved_call_optional_types()
 	assert g.needed_optional_types.contains('__v_option_left__Itemptr')
 	assert g.needed_optional_types.contains('__v_option_right__Itemptr')
+	assert g.needed_optional_types.contains('__v_result_left__Itemptr')
+	assert g.needed_optional_types.contains('__v_result_right__Itemptr')
 	assert tc.cur_file == 'right.v'
 	assert tc.cur_module == 'right'
 }

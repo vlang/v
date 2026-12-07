@@ -11263,19 +11263,20 @@ fn (g &FlatGen) call_target_name(id flat.NodeId) string {
 // The result is a view into `name`; callers only hash it or read it.
 @[direct_array_access; inline]
 fn const_call_name_suffix(name string) string {
-	mut start := 0
-	mut i := 0
-	for i < name.len {
-		c := name[i]
-		if c == `.` {
-			start = i + 1
-		} else if c == `_` && i + 1 < name.len && name[i + 1] == `_` {
-			i++
-			start = i + 1
+	for i := name.len - 1; i >= 0; i-- {
+		if name[i] == `.` {
+			return name.substr_unsafe(i + 1, name.len)
 		}
-		i++
+		if name[i] == `_` && i > 0 && name[i - 1] == `_` {
+			mut start := i - 1
+			for start > 0 && name[start - 1] == `_` {
+				start--
+			}
+			// An odd run leaves its last underscore after the last pair.
+			return name.substr_unsafe(i + 1 - ((i + 1 - start) & 1), name.len)
+		}
 	}
-	return name.substr_unsafe(start, name.len)
+	return name
 }
 
 @[direct_array_access]
