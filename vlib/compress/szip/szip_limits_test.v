@@ -1,5 +1,6 @@
 import compress.szip
 import os
+import time
 
 fn limits_root(name string) string {
 	path := os.join_path(os.vtmp_dir(), 'szip_limits_${os.getpid()}_${name}')
@@ -127,13 +128,20 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 		// Both write paths and the read-back check share this owned input.
 		unsafe { data.free() }
 	}
+	// Both archives need the same entry timestamp for the byte comparison.
+	entry_time := time.unix(1_600_000_001)
 	whole := os.join_path(root, 'whole.zip')
-	write_archive(whole, .default_compression, {
-		'data.txt': data
-	})
+	mut whole_writer := szip.open(whole, .default_compression, .write)!
+	whole_writer.open_entry('data.txt')!
+	whole_writer.entries[whole_writer.current].modified = entry_time
+	whole_writer.write_entry(data)!
+	whole_writer.close_entry()
+	whole_writer.close()
+
 	chunked := os.join_path(root, 'chunked.zip')
 	mut z := szip.open(chunked, .default_compression, .write)!
 	z.open_entry('data.txt')!
+	z.entries[z.current].modified = entry_time
 	mut i := 0
 	for i < data.len {
 		end := if i + 4096 > data.len { data.len } else { i + 4096 }
