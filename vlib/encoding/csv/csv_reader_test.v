@@ -526,12 +526,13 @@ fn test_multithreading() {
 		csvr << tmp_csvr
 	}
 
-	// read the data from the csv file
-	mut data := [][]csv.CellValue{}
-
+	// Allocate one result column per header before starting the workers.
 	n_rows := csvr[0].csv_map.len
-	unsafe {
-		data = [][]csv.CellValue{len: csvr[0].header_list.len, init: []csv.CellValue{len: n_rows}}
+	n_columns := csvr[0].header_list.len
+	mut data := [][]csv.CellValue{cap: n_columns}
+	for _ in 0 .. n_columns {
+		// Workers populate each used slot before it is read.
+		data << unsafe { []csv.CellValue{len: n_rows} }
 	}
 	step := n_rows / slices
 	mut start := 1
