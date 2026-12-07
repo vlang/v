@@ -32,13 +32,20 @@ fn vpm_install(query []string) {
 		// workspace root, so members share one install and one lockfile.
 		root_dir, manifest := current_project()
 		if root_dir == '' {
-			// current_project() folds a v.mod parse failure into "no project". Read the
-			// manifest here so the real parse error is shown without -v.
+			// current_project() folds a v.mod parse failure into "no project". Re-read
+			// the manifest here, so a broken manifest reports a parse error while a
+			// directory without any project still reports the missing module.
 			project_root := current_project_root()
 			if project_root != '' {
 				vmod_path := os.join_path(project_root, 'v.mod')
 				vmod.from_file(vmod_path) or {
-					vpm_error('failed to read `${vmod_path}`: ${err.msg()}')
+					// Keep the local `./v.mod` diagnostic from #30750; a workspace
+					// root is outside the working directory, so name it explicitly.
+					if os.real_path(project_root) == os.real_path(os.getwd()) {
+						vpm_error('failed to read `./v.mod`', details: err.msg())
+					} else {
+						vpm_error('failed to read `${vmod_path}`', details: err.msg())
+					}
 					exit(1)
 				}
 			}
