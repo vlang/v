@@ -18,6 +18,9 @@ fn read_sample(fname string) ![]u8 {
 
 fn normalize_alice_text(data []u8) string {
 	text := data.bytestr()
+	if !text.contains('\r\n') {
+		return text
+	}
 	normalized := text.replace('\r\n', '\n')
 	// Normalization returns a separate string.
 	unsafe { text.free() }
