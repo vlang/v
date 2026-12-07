@@ -116,9 +116,9 @@ fn test_negative_lower_bound_via_packer() {
 
 fn assert_encode_float(v f64, hex_expected string) {
 	got := cbor.encode[f64](v, cbor.EncodeOpts{}) or { panic(err) }
-	expected := h(hex_expected)
-	if !bytes_eq(got, expected) {
-		panic('encode f64 ${v}: got ${hex.encode(got)}, want ${hex_expected}')
+	hex_got := got.hex()
+	if hex_got != hex_expected {
+		panic('encode f64 ${v}: got ${hex_got}, want ${hex_expected}')
 	}
 }
 
@@ -159,7 +159,8 @@ fn test_float_special_values() {
 	assert_encode_float(math.inf(-1), 'f9fc00')
 	// NaN — encoder collapses to the canonical quiet NaN.
 	got := cbor.encode[f64](math.nan(), cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('f97e00')), 'NaN encoded as ${hex.encode(got)}, want f97e00'
+	hex_got := got.hex()
+	assert hex_got == 'f97e00', 'NaN encoded as ${hex_got}, want f97e00'
 }
 
 // ---------------------------------------------------------------------
@@ -168,24 +169,26 @@ fn test_float_special_values() {
 
 fn test_bool_false() {
 	got := cbor.encode[bool](false, cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, [u8(0xf4)])
+	assert got.len == 1 && got[0] == 0xf4
 }
 
 fn test_bool_true() {
 	got := cbor.encode[bool](true, cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, [u8(0xf5)])
+	assert got.len == 1 && got[0] == 0xf5
 }
 
 fn test_null_via_packer() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_null()
-	assert bytes_eq(p.bytes(), [u8(0xf6)])
+	got := p.bytes()
+	assert got.len == 1 && got[0] == 0xf6
 }
 
 fn test_undefined_via_packer() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_undefined()
-	assert bytes_eq(p.bytes(), [u8(0xf7)])
+	got := p.bytes()
+	assert got.len == 1 && got[0] == 0xf7
 }
 
 fn test_simple_values() {
