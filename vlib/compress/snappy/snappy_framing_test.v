@@ -274,10 +274,17 @@ fn test_incremental_decoder_byte_by_byte() {
 	stream := encode_stream(input)
 
 	mut dec := StreamDecoder{}
-	for b in stream {
-		dec.write([b]) or { panic(err) }
+	for offset in 0 .. stream.len {
+		dec.write(stream[offset..offset + 1]) or { panic(err) }
 	}
-	assert drain_decoder(mut dec, input.len) == input, 'incremental decoder failed (byte-by-byte)'
+	decoded := drain_decoder(mut dec, input.len)
+	assert decoded == input, 'incremental decoder failed (byte-by-byte)'
+	// The test owns the original input, encoded stream, and collected output.
+	unsafe {
+		decoded.free()
+		stream.free()
+		input.free()
+	}
 }
 
 fn test_incremental_decoder_large_chunks() {
