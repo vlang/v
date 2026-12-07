@@ -87,6 +87,8 @@ fn test_stream_small() {
 fn test_stream_compressible() {
 	input := []u8{len: 8192, init: u8(index % 7)}
 	stream_round_trip('compressible', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_stream_incompressible() {
@@ -97,6 +99,8 @@ fn test_stream_incompressible() {
 		input[i] = u8(seed >> 24)
 	}
 	stream_round_trip('incompressible', input) or { panic(err) }
+	// The test owns the pseudo-random input.
+	unsafe { input.free() }
 }
 
 fn test_stream_exactly_one_block() {
