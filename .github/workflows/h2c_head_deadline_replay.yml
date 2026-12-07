@@ -1,0 +1,186 @@
+name: Windows h2c request-head deadline investigation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/h2c_head_deadline_replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [original-shard, traced-shard, focused-control]
+    env:
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+      VFLAGS: -cc msvc
+      VTEST_SELF_SHARD_INDEX: '3'
+      VTEST_SELF_SHARD_COUNT: '4'
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+    steps:
+      - uses: actions/checkout@v7
+        id: uses_checkout_v7
+        with:
+          persist-credentials: false
+      - name: Pin exact failing master revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin e5e411e3c108aff5d92575dfe5f235c793432e7f
+          git checkout --detach e5e411e3c108aff5d92575dfe5f235c793432e7f
+          test "$(git rev-parse HEAD)" = e5e411e3c108aff5d92575dfe5f235c793432e7f
+          test "$(git hash-object vlib/net/http/server.v)" = 3e968934cf76bad43076415de14bf4e6df78d092
+          test "$(git hash-object vlib/net/http/server_h2c_test.v)" = ad67d9b80a98893583cc60ebe825db31ad2be96a
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+      - name: Prepare private tool cache
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
+      - name: Install OpenSSL
+        id: install_openssl
+        if: ${{ success() && !cancelled() && steps.uses_checkout_v7.outcome == 'success' }}
+        run: |
+          $opensslBin = 'C:\Program Files\OpenSSL\bin'
+          $libDir = 'C:\Program Files\OpenSSL\lib\VC\x64\MD'
+          $cryptoLib = Join-Path $libDir 'libcrypto.lib'
+          $sslLib = Join-Path $libDir 'libssl.lib'
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $sslLib)) {
+            choco install openssl --version=3.5.4 --allow-downgrade -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Chocolatey failed to install OpenSSL 3.5.4 (exit $LASTEXITCODE)"
+            }
+          }
+          # choco's openssl package (Win64OpenSSL installer under the hood)
+          # deploys to `C:\Program Files\OpenSSL\`, matching
+          # ecdsa.c.v/rsa_pss.c.v's SECOND `#flag windows` fallback path --
+          # NOT the first one (`...OpenSSL-Win64\...`), confirmed by an
+          # actual CI run after guessing wrong the first time.
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $sslLib)) {
+            throw "OpenSSL installation is incomplete under C:\Program Files\OpenSSL"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $opensslBin
+
+          # ecdsa.c.v/rsa_pss.c.v use the unqualified `#flag -lcrypto`,
+          # which MSVC's linker (unlike gcc/tcc/clang's own `-l` convention,
+          # which implies a `lib` prefix automatically) passes straight
+          # through as a literal `crypto.lib` reference. This OpenSSL
+          # package only ships `libcrypto.lib` (confirmed via a real CI
+          # failure: `LNK1104: cannot open file 'crypto.lib'`) -- V's own
+          # `#flag` mechanism has no compiler-specific gating that can
+          # special-case MSVC here (only OS-name gates and one hardcoded
+          # `mingw` case are ever actually selected at build time, verified
+          # by the compiler's platform flag selection), so fix
+          # it here instead: alias the file under the name MSVC expects.
+          # A plain copy is safe -- a Windows import library doesn't embed
+          # its own filename.
+          Copy-Item -Path $cryptoLib -Destination (Join-Path $libDir 'crypto.lib') -Force
+          # pkg-config also emits -lssl for the SMTP TLS helper, which MSVC
+          # resolves to ssl.lib while the installer ships libssl.lib.
+          Copy-Item -Path $sslLib -Destination (Join-Path $libDir 'ssl.lib') -Force
+
+          Write-Host "OpenSSL install:"
+          Get-ChildItem $libDir
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        id: uses_msvc_dev_cmd_0b201ec74fa43914dc39ae48a89fd1d8cb592756_v1_13_0
+        if: ${{ success() && !cancelled() && steps.install_openssl.outcome == 'success' }}
+        with:
+          arch: x64
+      - name: Verify MSVC tools
+        id: verify_msvc_tools
+        if: ${{ success() && !cancelled() && steps.uses_msvc_dev_cmd_0b201ec74fa43914dc39ae48a89fd1d8cb592756_v1_13_0.outcome == 'success' }}
+        run: |
+          where.exe cl.exe
+          where.exe link.exe
+          where.exe dumpbin.exe
+          $headers = @($env:INCLUDE -split ';' | Where-Object { $_ -and $_.Trim().Length -gt 0 } | ForEach-Object { Join-Path $_ 'd3d11.h' } | Where-Object { Test-Path $_ })
+          if ($headers.Count -eq 0) {
+            throw 'd3d11.h not found in INCLUDE; Windows SDK is not visible to the D3D11 multiwindow lane'
+          }
+          Write-Host "Found d3d11.h at $($headers[0])"
+      # Older V sources do not define array.push_string_bytes, which newer VC
+      # snapshots can emit during self-hosting. Freeze only the historical roles
+      # to the VC revision published before their previously successful runs.
+      - name: Bootstrap historical V with pinned VC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcSha = 'b011cc6a3fe46633cc1198cfbf032d92f6e99244'
+          if (Test-Path -LiteralPath 'vc') { throw 'Unexpected existing VC checkout' }
+          git init vc
+          if ($LASTEXITCODE -ne 0) { throw 'VC init failed' }
+          git -C vc fetch --no-tags --depth=1 https://github.com/vlang/vc $vcSha
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned VC fetch failed' }
+          git -C vc checkout --detach $vcSha
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned VC checkout failed' }
+          $actual = [string](git -C vc rev-parse HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $vcSha) { throw 'VC SHA mismatch' }
+          Write-Host "VC_SHA=$actual"
+          Get-FileHash -Algorithm SHA256 vc/v_win.c
+          .\makev.bat latest_tcc
+          if ($LASTEXITCODE -ne 0) { throw 'TCC setup failed' }
+          .\makev.bat --local
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned VC bootstrap failed' }
+          $actual = [string](git -C vc rev-parse HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $vcSha) { throw 'VC changed during bootstrap' }
+      - name: Prepare optimized V compiler
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+      - name: Install dependencies
+        run: |
+          v retry -- v setup-freetype
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.github\workflows\windows-install-sqlite.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exact original shard
+        if: matrix.role == 'original-shard'
+        run: v -silent test-self vlib
+      - name: Apply hash-guarded diagnostic overlay
+        if: matrix.role != 'original-shard'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          replacements = [
+              ('vlib/net/http/server.v', [["\t\tconn.set_write_timeout(s.write_timeout)\n\t\tch <- conn","\t\tconn.set_write_timeout(s.write_timeout)\n\t\t$if ci_h2c_trace ? {\n\t\t\teprintln('H2C_TRACE accept handle=${conn.handle} at=${time.now().unix_nano()}')\n\t\t}\n\t\tch <- conn"],["\tmut deadline := request_head_deadline(w.read_header_timeout)","\t$if ci_h2c_trace ? {\n\t\teprintln('H2C_TRACE worker_start handle=${conn.handle} peer=${remote_addr} at=${time.now().unix_nano()}')\n\t}\n\t$if ci_h2c_delay ? {\n\t\tif w.read_header_timeout == 300 * time.millisecond {\n\t\t\ttime.sleep(1200 * time.millisecond)\n\t\t}\n\t}\n\tmut deadline := request_head_deadline(w.read_header_timeout)"],["\t\tif try_serve_h2c(mut reader, mut conn, mut w.handler, remote_addr) {\n\t\t\treturn\n\t\t}","\t\t$if ci_h2c_trace ? {\n\t\t\teprintln('H2C_TRACE sniff_start peer=${remote_addr} at=${time.now().unix_nano()} deadline=${deadline.unix_nano()}')\n\t\t}\n\t\tif try_serve_h2c(mut reader, mut conn, mut w.handler, remote_addr) {\n\t\t\t$if ci_h2c_trace ? {\n\t\t\t\teprintln('H2C_TRACE sniff_handled peer=${remote_addr} at=${time.now().unix_nano()}')\n\t\t\t}\n\t\t\treturn\n\t\t}\n\t\t$if ci_h2c_trace ? {\n\t\t\teprintln('H2C_TRACE sniff_fallback peer=${remote_addr} at=${time.now().unix_nano()}')\n\t\t}"],["\t\t\tmut conn, deadline) or {\n\t\t\tif err is RequestHeaderLimitError {","\t\t\tmut conn, deadline) or {\n\t\t\t$if ci_h2c_trace ? {\n\t\t\t\teprintln('H2C_TRACE parse_error peer=${remote_addr} at=${time.now().unix_nano()} code=${err.code()} msg=${err.msg()}')\n\t\t\t}\n\t\t\tif err is RequestHeaderLimitError {"],["\t\trequest_count++\n\n\t\treq.set_remote_addr(remote_addr)","\t\trequest_count++\n\t\t$if ci_h2c_trace ? {\n\t\t\teprintln('H2C_TRACE parse_ok peer=${remote_addr} at=${time.now().unix_nano()}')\n\t\t}\n\n\t\treq.set_remote_addr(remote_addr)"]]),
+              ('vlib/net/http/server_h2c_test.v', [["\tslow.write_string(prefix)!\n\tstop := chan bool{cap: 1}","\tslow.write_string(prefix)!\n\t$if ci_h2c_trace ? {\n\t\tlocal := slow.addr() or { net.Addr{} }\n\t\teprintln('H2C_TRACE slow_prefix local=${local.str()} at=${time.now().unix_nano()} bytes=${prefix.len}')\n\t}\n\tstop := chan bool{cap: 1}"],["\tlegitimate.write_string('GET /deadline HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n')!","\tlegitimate.write_string('GET /deadline HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n')!\n\t$if ci_h2c_trace ? {\n\t\tlocal := legitimate.addr() or { net.Addr{} }\n\t\teprintln('H2C_TRACE legitimate_sent local=${local.str()} at=${time.now().unix_nano()}')\n\t}"],["\t\tn := legitimate.read(mut buffer)!","\t\tn := legitimate.read(mut buffer) or {\n\t\t\t$if ci_h2c_trace ? {\n\t\t\t\tlocal := legitimate.addr() or { net.Addr{} }\n\t\t\t\teprintln('H2C_TRACE legitimate_read_error local=${local.str()} at=${time.now().unix_nano()} code=${err.code()} msg=${err.msg()}')\n\t\t\t}\n\t\t\treturn err\n\t\t}\n\t\t$if ci_h2c_trace ? {\n\t\t\tlocal := legitimate.addr() or { net.Addr{} }\n\t\t\teprintln('H2C_TRACE legitimate_read local=${local.str()} at=${time.now().unix_nano()} bytes=${n}')\n\t\t}"]])
+          ]
+          for name, pairs in replacements:
+              p = Path(name)
+              s = p.read_text(encoding='utf-8')
+              for old, new in pairs:
+                  assert s.count(old) == 1, old
+                  s = s.replace(old, new, 1)
+              p.write_text(s, encoding='utf-8', newline='\n')
+          PY
+          test "$(git hash-object vlib/net/http/server.v)" = 595e6c7eed7f42cb6a8eb1c0c3f4930f7e04e7cd
+          test "$(git hash-object vlib/net/http/server_h2c_test.v)" = 78b2bf653bc3e11b9ad58e5fab9e960034221d85
+          ./v.exe fmt -verify vlib/net/http/server.v
+          ./v.exe fmt -verify vlib/net/http/server_h2c_test.v
+      - name: Focused trace and deliberately delayed worker control
+        if: matrix.role == 'focused-control'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=vlib/net/http/server_h2c_test.v
+          ./v.exe -cc msvc -nocache -d ci_h2c_trace -stats "$fixture"
+          set +e
+          ./v.exe -cc msvc -nocache -d ci_h2c_trace -d ci_h2c_delay -stats "$fixture" > "$RUNNER_TEMP/h2c-injected.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/h2c-injected.log"
+          test "$rc" -ne 0
+          grep -F 'H2C_TRACE legitimate_read_error' "$RUNNER_TEMP/h2c-injected.log"
+          grep -F 'test_server_h2c_sniff_uses_request_head_deadline failed propagation with error: net: op timed out' "$RUNNER_TEMP/h2c-injected.log"
+          grep -F '1 failed, 3 passed, 4 total' "$RUNNER_TEMP/h2c-injected.log"
+      - name: Original shard with phase tracing, no injected delay
+        if: matrix.role == 'traced-shard'
+        env:
+          VFLAGS: -cc msvc -d ci_h2c_trace
+        run: v -silent test-self vlib
