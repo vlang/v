@@ -65,11 +65,42 @@ pub fn context_init(mut ctx Context, stack voidptr, stack_size int, entry_fn fn 
 	ctx.owner_thread = C.GetCurrentThreadId()
 }
 
+// enter_fiber pauses automatic GC before a goroutine starts running on its
+// fiber. Boehm records the OS thread's stack base, so a collection while the
+// stack pointer is inside a fiber stack would scan the wrong range.
+fn enter_fiber() {
+	$if gcboehm ? {
+		depth := C.goroutines_atomic_fetch_add_i32(&gsched.gc_fiber_depth, 1)
+		if depth == 0 {
+			gsched.gc_was_enabled = gc_is_enabled()
+			if gsched.gc_was_enabled {
+				gc_disable()
+			}
+		}
+	}
+}
+
+// leave_fiber restores the caller's GC setting once no goroutine is on a fiber.
+fn leave_fiber() {
+	$if gcboehm ? {
+		depth := C.goroutines_atomic_fetch_add_i32(&gsched.gc_fiber_depth, -1)
+		if depth == 1 && gsched.gc_was_enabled {
+			gc_enable()
+		}
+	}
+}
+
 pub fn context_switch(mut from Context, to &Context) {
 	if to.uctx == unsafe { nil } {
 		panic('goroutines: context_switch to a nil fiber')
 	}
-	C.SwitchToFiber(to.uctx)
+	if to.is_thread_fiber {
+		C.SwitchToFiber(to.uctx)
+		leave_fiber()
+	} else {
+		enter_fiber()
+		C.SwitchToFiber(to.uctx)
+	}
 }
 
 pub fn context_set(to &Context) {
@@ -77,6 +108,7 @@ pub fn context_set(to &Context) {
 		panic('goroutines: context_set to a nil fiber')
 	}
 	C.SwitchToFiber(to.uctx)
+	leave_fiber()
 }
 
 // context_detach_dead takes the fiber out of the context of a goroutine that is exiting.

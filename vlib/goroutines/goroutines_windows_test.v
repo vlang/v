@@ -578,6 +578,37 @@ fn test_windows_deep_fan_in() {
 	chan_close(c)
 }
 
+fn test_windows_gc_enabled_fan_in() {
+	// The suite disables GC globally; re-enable it to exercise the fiber
+	// guard. restore the suite state on the way out.
+	gc_enable()
+	defer {
+		gc_disable()
+	}
+	nworkers := 8
+	per_worker := 20
+	c := chan_make(int(sizeof(int)), 4)
+	mut args := []&FanTask{cap: nworkers}
+	for i in 0 .. nworkers {
+		a := &FanTask{
+			c:  c
+			id: i
+			n:  per_worker
+		}
+		args << a
+		goroutine_create(voidptr(fan_task_worker), voidptr(a), 0)
+	}
+	mut total := 0
+	for _ in 0 .. nworkers * per_worker {
+		mut val := -1
+		received, ok := chan_recv(c, voidptr(&val), true)
+		assert received && ok
+		total++
+	}
+	assert total == nworkers * per_worker
+	chan_close(c)
+}
+
 fn test_windows_worker_to_worker() {
 	// Receiver parks first on a worker while the main thread only drives
 	// creation: exercises worker-to-worker handoff across Ms.

@@ -68,8 +68,10 @@ V (`context_windows.c.v`); `ConvertFiberToThread` is resolved through `GetProcAd
 instead of relying on an import library or a native C shim, which also works with the bundled
 TinyCC. TLS and scheduler atomics still use the native `tls.c` helper, and channel element copies
 still use `memcpy`/`memset`; a zero-C Windows build is not possible while fibers are backed by the
-Win32 fiber API. Fiber stacks are not scanned by Boehm GC, so the Windows tests disable GC; keep
-values reachable from the heap or from the main thread when running with GC enabled.
+Win32 fiber API. Fiber stacks are not scanned by Boehm GC, so the fiber backend pauses automatic
+collection while any goroutine is running and restores the previous GC setting once control is
+back on a scheduler thread. Calling `gc_collect()` from inside a goroutine is still unsafe, and
+values that must outlive a goroutine should stay reachable from the heap or the main thread.
 
 ## References
 
