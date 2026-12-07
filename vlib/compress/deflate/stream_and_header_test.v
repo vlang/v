@@ -201,11 +201,15 @@ fn test_stored_block_roundtrip() {
 	payloads := [[u8(`a`), `b`, `c`]]
 	stored := stored_block_stream(payloads, true)
 	free_stored_block_payloads(payloads)
-	assert stored == [u8(0x01), 0x03, 0x00, 0xfc, 0xff, `a`, `b`, `c`]
+	expected_encoded := [u8(0x01), 0x03, 0x00, 0xfc, 0xff, `a`, `b`, `c`]
+	assert stored == expected_encoded
 	decoded := decompress(stored)!
-	assert decoded == [u8(`a`), `b`, `c`]
-	// The test owns the encoded and decoded buffers.
+	expected_decoded := [u8(`a`), `b`, `c`]
+	assert decoded == expected_decoded
+	// The test owns the encoded, decoded, and expected buffers.
 	unsafe {
+		expected_encoded.free()
+		expected_decoded.free()
 		stored.free()
 		decoded.free()
 	}
@@ -216,10 +220,12 @@ fn test_multiple_stored_blocks_roundtrip() {
 	stored := stored_block_stream(payloads, true)
 	free_stored_block_payloads(payloads)
 	res := decompress_raw_with_consumed(stored)!
-	assert res.decoded == [u8(`h`), `i`, `!`]
+	expected_decoded := [u8(`h`), `i`, `!`]
+	assert res.decoded == expected_decoded
 	assert res.consumed == stored.len
-	// The test owns the encoded and decoded buffers.
+	// The test owns the encoded, decoded, and expected buffers.
 	unsafe {
+		expected_decoded.free()
 		stored.free()
 		res.decoded.free()
 	}
@@ -234,11 +240,13 @@ fn test_decompress_raw_with_consumed_counts_input_bytes() {
 	with_junk << u8(0xde)
 	with_junk << u8(0xad)
 	res := decompress_raw_with_consumed(with_junk)!
-	assert res.decoded == [u8(`h`), `i`, `!`]
+	expected_decoded := [u8(`h`), `i`, `!`]
+	assert res.decoded == expected_decoded
 	assert res.consumed == stored.len
 	assert res.consumed < with_junk.len
-	// The test owns the encoded and decoded buffers.
+	// The test owns the encoded, decoded, and expected buffers.
 	unsafe {
+		expected_decoded.free()
 		stored.free()
 		with_junk.free()
 		res.decoded.free()
