@@ -34,6 +34,9 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 	if got.len != want.len {
 		return error('${label}: len mismatch got ${got.len} want ${want.len}')
 	}
+	if got == want {
+		return
+	}
 	for i in 0 .. want.len {
 		if got[i] != want[i] {
 			return error('${label}: byte ${i} got ${got[i]} want ${want[i]}')
