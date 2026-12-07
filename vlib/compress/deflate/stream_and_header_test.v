@@ -373,7 +373,9 @@ fn test_validate_zlib_header_accepts_two_byte_header() {
 }
 
 fn test_validate_gzip_header_parses_all_optional_fields() {
-	header := validate_gzip_header(gzip_all_fields('header fields test'.bytes())!.bytes)!
+	body := 'header fields test'.bytes()
+	stream := gzip_all_fields(body)!.bytes
+	header := validate_gzip_header(stream)!
 	assert header.flags == u8(0x1e)
 	assert header.payload_start == 31
 	assert header.modification_time == 0x12345678
@@ -381,6 +383,13 @@ fn test_validate_gzip_header_parses_all_optional_fields() {
 	assert header.extra == [u8(`A`), `B`, `C`, `D`, `E`]
 	assert header.filename == 'hi.txt'.bytes()
 	assert header.comment == 'note'.bytes()
+	// The extra field borrows the stream through the header checks.
+	unsafe {
+		header.filename.free()
+		header.comment.free()
+		stream.free()
+		body.free()
+	}
 }
 
 fn test_validate_gzip_header_rejects_truncated_extra() {
