@@ -249,15 +249,17 @@ fn test_pack_break_rejects_no_open_indef() {
 	}
 }
 
+const nested_indef_array_wire = [u8(0x9f), 0x9f, 0xff, 0xff]
+
 fn test_indef_array_inside_indef_array_allowed() {
 	// Indef containers may freely nest; only indef text/bytes restrict
 	// what their chunks may be (RFC 8949 §3.2.2 vs §3.2.3).
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: nested_indef_array_wire.len })
 	p.pack_array_indef()!
 	p.pack_array_indef()!
 	p.pack_break()!
 	p.pack_break()!
-	assert p.bytes() == [u8(0x9f), 0x9f, 0xff, 0xff]
+	assert p.bytes() == nested_indef_array_wire
 }
 
 fn test_indef_text_round_trip() {
@@ -386,14 +388,16 @@ struct Foo {
 // fits, so re-encoding a Value tree in canonical mode is byte-stable.
 // ---------------------------------------------------------------------
 
+const canonical_half_one_wire = [u8(0xf9), 0x3c, 0x00]
+
 fn test_canonical_overrides_float_bits_hint() {
 	v := cbor.FloatNum{
 		value: 1.0
 		bits:  .double
 	}
-	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
+	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true, initial_cap: canonical_half_one_wire.len })
 	p.pack_value(v)!
-	assert p.bytes() == [u8(0xf9), 0x3c, 0x00], 'got ${p.bytes().hex()}'
+	assert p.bytes() == canonical_half_one_wire, 'got ${p.bytes().hex()}'
 }
 
 fn test_non_canonical_preserves_float_bits_hint() {
@@ -403,7 +407,7 @@ fn test_non_canonical_preserves_float_bits_hint() {
 		value: 1.0
 		bits:  .double
 	}
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 9 })
 	p.pack_value(v)!
 	assert p.bytes()[0] == 0xfb, 'non-canonical must respect .double hint'
 }
@@ -432,7 +436,7 @@ fn test_time_whole_seconds_use_int_tag() {
 	// Whole-second values stay on the integer encoding (smaller wire,
 	// canonical form).
 	t := time.unix(1_700_000_000)
-	bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{})!
+	bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{ initial_cap: 6 })!
 	mut u := cbor.new_unpacker(bytes, cbor.DecodeOpts{})
 	v := u.unpack_value()!
 	assert v is cbor.Tag
@@ -722,7 +726,7 @@ fn test_is_complete_reports_state() {
 // ---------------------------------------------------------------------
 
 fn test_self_describe_round_trips_via_typed_decode() {
-	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true })!
+	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true, initial_cap: 5 })!
 	v := cbor.decode[u64](bytes, cbor.DecodeOpts{})!
 	assert v == 42
 }
@@ -730,7 +734,7 @@ fn test_self_describe_round_trips_via_typed_decode() {
 fn test_self_describe_visible_via_unpacker() {
 	// Callers that want to see the wrapper as a Tag can drive the
 	// Unpacker directly — `unpack_value` does not strip the marker.
-	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true })!
+	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true, initial_cap: 5 })!
 	mut u := cbor.new_unpacker(bytes, cbor.DecodeOpts{})
 	v := u.unpack_value()!
 	if v is cbor.Tag {

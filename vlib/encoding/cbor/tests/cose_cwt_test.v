@@ -40,8 +40,11 @@ const a1_claims_hex = 'a70175636f61703a2f2f61732e6578616d706c652e636f6d026565726
 	'037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612ae' +
 	'b0051a5610d9f0061a5610d9f007420b71'
 
+const a1_claims_wire = h_(a1_claims_hex)
+const a1_cti_wire = [u8(0x0b), 0x71]
+
 fn test_rfc8392_a1_cwt_claims_set() {
-	v := cbor.decode[cbor.Value](h_(a1_claims_hex), cbor.DecodeOpts{}) or {
+	v := cbor.decode[cbor.Value](a1_claims_wire, cbor.DecodeOpts{}) or {
 		panic('decode CWT claims: ${err}')
 	}
 	if v !is cbor.Map {
@@ -103,12 +106,12 @@ fn test_rfc8392_a1_cwt_claims_set() {
 		return
 	}
 	cti_bs := cti as cbor.Bytes
-	assert b_eq(cti_bs.data, [u8(0x0b), 0x71])
+	assert b_eq(cti_bs.data, a1_cti_wire)
 
 	// Re-encode through the Value tree: must be byte-identical (RFC 8392
 	// claim sets are already in canonical form per §7).
-	out := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert out.hex() == a1_claims_hex, 'CWT round-trip mismatch'
+	out := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: a1_claims_wire.len })!
+	assert out == a1_claims_wire, 'CWT round-trip mismatch'
 }
 
 // --------------------------------------------------------------------
@@ -127,8 +130,10 @@ const a3_mac_hex = 'd83d' + // CWT tag
 '5850' + a1_claims_hex + // bstr(80): claims
 '48093101ef6d789200' // bstr(8): MAC
 
+const a3_mac_wire = h_(a3_mac_hex)
+
 fn test_rfc8392_a3_cose_mac0_cwt() {
-	v := cbor.decode[cbor.Value](h_(a3_mac_hex), cbor.DecodeOpts{}) or {
+	v := cbor.decode[cbor.Value](a3_mac_wire, cbor.DecodeOpts{}) or {
 		panic('decode CWT-Mac0: ${err}')
 	}
 	// Outer is tag 61 (CWT).
@@ -178,8 +183,8 @@ fn test_rfc8392_a3_cose_mac0_cwt() {
 	assert claims_map.pairs.len == 7, 'expected 7 claims, got ${claims_map.pairs.len}'
 
 	// Round-trip: re-encode the entire structure and compare bytes.
-	out := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert out.hex() == a3_mac_hex, 'CWT-Mac0 round-trip mismatch'
+	out := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: a3_mac_wire.len })!
+	assert out == a3_mac_wire, 'CWT-Mac0 round-trip mismatch'
 }
 
 // --------------------------------------------------------------------
@@ -192,18 +197,22 @@ fn test_rfc8392_a3_cose_mac0_cwt() {
 // vectors. We encode it from its components to validate that the
 // pieces round-trip — that's the meaningful interop check (the actual
 // signature isn't verified).
+const es256_protected_wire = [u8(0xa1), 0x01, 0x26]
+const sign1_payload_bytes = 'This is the content.'.bytes()
+const sign1_signature_bytes = h_('8eb33e4ca31d1c465ab05aac34cc6b23d58fef5c083106c4d25a91aef0b0117e2af9a291aa32e14ab834dc56ed2a223444547e01f11d3b0916e5a4c345cacb36')
+
 fn test_cose_sign1_structure() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_tag(18) // COSE_Sign1
 	p.pack_array_header(4)
 	// protected (bstr containing {1: -7})  −7 = ECDSA w/ SHA-256
-	p.pack_bytes(h_('a10126'))
+	p.pack_bytes(es256_protected_wire)
 	// unprotected (empty map)
 	p.pack_map_header(0)
 	// payload
-	p.pack_bytes('This is the content.'.bytes())
+	p.pack_bytes(sign1_payload_bytes)
 	// signature (truncated example)
-	p.pack_bytes(h_('8eb33e4ca31d1c465ab05aac34cc6b23d58fef5c083106c4d25a91aef0b0117e2af9a291aa32e14ab834dc56ed2a223444547e01f11d3b0916e5a4c345cacb36'))
+	p.pack_bytes(sign1_signature_bytes)
 
 	out := p.bytes()
 
@@ -231,7 +240,7 @@ fn test_cose_sign1_structure() {
 	assert payload.data.bytestr() == 'This is the content.'
 
 	// Roundtrip the whole thing through Value tree.
-	rt := cbor.encode_value(v, cbor.EncodeOpts{})!
+	rt := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: out.len })!
 	assert b_eq(rt, out), 'COSE_Sign1 round-trip mismatch'
 }
 
@@ -240,18 +249,21 @@ fn test_cose_sign1_structure() {
 // Sig_structure = [context, body_protected, external_aad, payload]
 // This covers canonical encoding requirements (§4.4): when computing
 // the to-be-signed bytes, the structure MUST be deterministically encoded.
+const sig_structure_empty_aad = []u8{}
+const sig_structure_payload_bytes = 'payload bytes'.bytes()
+
 fn test_sig_structure_canonical() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
 	p.pack_array_header(4)
 	p.pack_text('Signature1')
-	p.pack_bytes(h_('a10126'))
-	p.pack_bytes([]u8{}) // external_aad
-	p.pack_bytes('payload bytes'.bytes())
+	p.pack_bytes(es256_protected_wire)
+	p.pack_bytes(sig_structure_empty_aad) // external_aad
+	p.pack_bytes(sig_structure_payload_bytes)
 	encoded := p.bytes()
 
 	// Re-encode in canonical mode through the Value tree must be identical.
 	v := cbor.decode[cbor.Value](encoded, cbor.DecodeOpts{}) or { panic(err) }
-	mut p2 := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
+	mut p2 := cbor.new_packer(cbor.EncodeOpts{ canonical: true, initial_cap: encoded.len })
 	p2.pack_value(v)!
 	rt := p2.bytes()
 	assert b_eq(rt, encoded), 'Sig_structure canonical round-trip differs'
