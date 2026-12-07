@@ -12,6 +12,8 @@ fn block_test_byte_ramp(size int) []u8 {
 	for offset := 0; offset < size; offset += block.len {
 		copy(mut input[offset..], block)
 	}
+	// The ramp has its own copies of the block bytes.
+	unsafe { block.free() }
 	return input
 }
 
