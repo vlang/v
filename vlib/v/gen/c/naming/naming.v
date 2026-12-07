@@ -137,6 +137,10 @@ const reserved_words = {
 	// declaration (`double min(Tree* tree)`) or a two-argument definition.
 	'min':      true
 	'max':      true
+	// POSIX <netdb.h>/<netinet/in.h> and Windows <winsock2.h>/<ws2tcpip.h>
+	// define these as object-like member-access macros (`h_addr_list[0]`, etc.).
+	'h_addr':   true
+	's6_addr':  true
 	// GNU C modes predefine these as macros (`linux` on Linux, `unix` on Unix).
 	'unix':     true
 	'linux':    true
@@ -258,7 +262,7 @@ pub fn c_name(name string) string {
 	// The collision sets contain only short names; longer identifiers cannot match.
 	if (n.len <= max_c_collision_name_len && (n in reserved_words || n in libc_collisions))
 		|| is_string_literal_symbol(n) {
-		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max'] {
+		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr'] {
 			return '${internal_symbol_c_prefix}macro_${n}'
 		}
 		if name.contains('@') {

@@ -19,7 +19,7 @@ const max_array_buffer_length = u64(0x7fffffff) - 31
 // salsa20_8_xor applies the salsa20/8 core transformation to the XOR of the 16
 // words in `state` and the 16 words at `input[input_start]`. The result replaces
 // `state` and is stored at `out[out_start]`.
-@[direct_array_access]
+@[direct_array_access; ignore_overflow]
 fn salsa20_8_xor(mut state [16]u32, input []u32, input_start int, mut out []u32, out_start int) {
 	w0 := state[0] ^ input[input_start]
 	w1 := state[1] ^ input[input_start + 1]

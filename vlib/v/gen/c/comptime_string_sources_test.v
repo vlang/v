@@ -44,27 +44,49 @@ const following = 'yes'
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
+	mut probe := ComptimeGuardRuntime{ binary_base: os.join_path(root, 'selected') }
 	for serial in [false, true] {
-		binary := os.join_path(root, 'selected_${serial}${exe_suffix}')
-		mut args := ['-no-retry-compilation', '-nocache', '-cc', cc, '-gc', 'none', '-o', binary]
-		if serial { args << '-no-parallel' }
-		args << root
-		mut child := os.new_process(@VEXE)
-		child.set_args(args)
-		mut environment := os.environ()
-		environment['VJOBS'] = '4'
-		child.set_environment(environment)
-		child.set_redirect_stdio_merged()
-		child.run()
-		output := child.stdout_slurp()
-		child.wait()
-		code := child.code
-		child.close()
-		assert code == 0, output
-		result := os.exec([binary])
-		assert result.exit_code == 0, result.output
-		assert result.output.split_into_lines() == expected, 'serial=${serial}: ${result.output}'
+		mut flags := ['-cc', cc]
+		if serial { flags << '-no-parallel' }
+		output := probe.run(root, flags, {
+			'VJOBS': '4'
+		}, 'serial=${serial}')!
+		assert output.split_into_lines() == expected, 'serial=${serial}: ${output}'
 	}
+}
+
+struct ComptimeGuardRuntime {
+	binary_base string
+mut:
+	checked_c string
+	output    string
+}
+
+fn (mut probe ComptimeGuardRuntime) run(input string, flags []string, environment map[string]string, mode string) !string {
+	// Compare the complete C input with matching libc and diagnostic settings.
+	mut args := ['-no-retry-compilation', '-nocache', '-gc', 'none', '-b', 'c', '-d', 'no_backtrace',
+		'-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		args << '-glibc'
+	} $else $if linux && musl ? {
+		args << '-musl'
+	}
+	args << flags
+	c_file := probe.binary_base + '.c'
+	if probe.checked_c != '' {
+		generated := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', c_file, input], '', environment)
+		assert generated.exit_code == 0, '${mode}: ${generated.output}'
+		if os.read_file(c_file)! == probe.checked_c {
+			return probe.output
+		}
+	}
+	built := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', probe.binary_base, input], '', environment)
+	assert built.exit_code == 0, '${mode}: ${built.output}'
+	result := os.exec([probe.binary_base + exe_suffix])
+	assert result.exit_code == 0, '${mode}: ${result.output}'
+	probe.checked_c = os.read_file(c_file)!
+	probe.output = result.output
+	return probe.output
 }
 
 fn comptime_router_body_with_literal_values(code string, body string) string {
@@ -459,23 +481,27 @@ $if string is string {
 fn main() {}
 ')!
 	executable := os.join_path(root, 'selected${exe_suffix}')
-	saved_no_file_index := os.getenv('V3_NO_FILE_IDX')
-	defer { os.setenv('V3_NO_FILE_IDX', saved_no_file_index, true) }
+	mut probe := ComptimeGuardRuntime{ binary_base: os.join_path(root, 'selected') }
+	mut rejection_args := ['-no-retry-compilation', '-nocache', '-gc', 'none']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			rejection_args << ['-d', 'glibc']
+		}
+	}
 	for mode in ['parallel', 'serial', 'full_scan'] {
-		os.setenv('V3_NO_FILE_IDX', if mode == 'full_scan' { '1' } else { '' }, true)
-		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none']
-		if mode == 'serial' { args << '-no-parallel' }
-		args << ['-o', executable]
+		environment := {
+			'V3_NO_FILE_IDX': if mode == 'full_scan' { '1' } else { '' }
+		}
+		flags := if mode == 'serial' { ['-no-parallel'] } else { []string{} }
 		os.write_file(broken_path, 'module broken\n' + invalid_function)!
-		built := os.exec([...args, accepted])
-		assert built.exit_code == 0, '${mode}: ${built.output}'
-		run := os.exec([executable])
-		assert run.exit_code == 0 && run.output.trim_space() == 'ok', run.output
+		output := probe.run(accepted, flags, environment, mode)!
+		assert output.trim_space() == 'ok', output
 
 		// A syntax error stops the build before the checker can reject a call.
 		for body in [invalid_function, invalid_syntax] {
 			os.write_file(broken_path, 'module broken\n' + body)!
-			result := os.exec([...args, rejected])
+			result := cmdexec.run_in_merged_with_env(@VEXE, [...rejection_args, ...flags, '-o',
+				executable, rejected], '', environment)
 			assert result.exit_code != 0, '${mode}: ${result.output}'
 			assert result.output.contains('broken.v'), result.output
 		}

@@ -56,6 +56,10 @@ Set `ClientOpt.max_message_bytes` or `ServerOpt.max_message_bytes` to a positive
 limit for the application. A frame or fragmented message that exceeds it is
 closed with status 1009 before its payload is read.
 
+A `Server` listens on every address of its family unless `ServerOpt.host` names one:
+`websocket.new_server(.ip, 8080, '', host: '127.0.0.1')` accepts connections from the
+local machine only. The host must be an address of the server's family (`'::1'` for `.ip6`).
+
 ## Owning a client connection
 
 Plain `ws://` clients and accepted server connections do not create TLS contexts.
@@ -71,3 +75,14 @@ A custom dialer must provide any proxy tunnel itself; `proxy_url` is rejected on
 After joining all readers and writers, call `client.dispose()` to release the connection and
 TLS resources. It is safe before connecting, after a failed connection, or more than once.
 Disposal is terminal: create a new client for a later connection.
+
+## Upgrading an existing server transport
+
+After parsing and validating an HTTP upgrade request, pass its stream and
+`Sec-WebSocket-Key` to `server.handle_transport_handshake(transport, is_ssl, key)`.
+The `ServerTransport` provides `read`, `write`, and `close`. Its reads must include
+any unread bytes already buffered by the HTTP parser. A TLS adapter must
+serialize access to its TLS session while allowing pending writes to proceed.
+
+The method sends the opening response, dispatches callbacks until the connection
+ends, and closes the transport on both success and failure.

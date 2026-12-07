@@ -211,3 +211,75 @@ for mode in success recover connect delayed failure signature unrelated regional
     esac
     echo "$mode passed"
 done
+
+# Replay the Vinix dependency step using the mirror list and transport error from
+# the Ubuntu 24.04 runner. The legacy retry keeps hitting the same failed mirrors.
+# Exercise the workflow's actual commands, not a separately maintained copy.
+export V_CI_APT_ROOT="$work/vinix"
+mkdir -p "$V_CI_APT_ROOT"
+printf '%s\n' 'https://archive.ubuntu.com/ubuntu/ priority:1' \
+    'https://archive.ubuntu.com/ubuntu/ priority:2' \
+    'https://security.ubuntu.com/ubuntu/ priority:3' > "$V_CI_APT_ROOT/apt-mirrors.txt"
+printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] mirror+file:/etc/apt/apt-mirrors.txt noble main' \
+    > "$V_CI_APT_ROOT/sources.list"
+cp "$V_CI_APT_ROOT/sources.list" "$work/vinix.sources"
+cat > "$work/bin/apt-get" <<'MOCK'
+#!/bin/bash
+set -eu
+case "$*" in
+    'update -q'|'update')
+        printf 'update\n' >> "$V_CI_APT_ROOT/attempts"
+        if grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/apt-mirrors.txt"; then
+            exit 0
+        fi
+        echo 'Ign:2 https://archive.ubuntu.com/ubuntu noble InRelease'
+        echo 'Err:2 https://security.ubuntu.com/ubuntu noble InRelease'
+        echo '  Connection failed [IP: 91.189.90.13 443]'
+        echo 'E: Failed to fetch mirror+file:/etc/apt/apt-mirrors.txt/dists/noble/InRelease  Connection failed [IP: 91.189.90.13 443]'
+        exit 100
+        ;;
+    'install build-essential libarchive-dev -y')
+        grep -q 'mirror.umd.edu' "$V_CI_APT_ROOT/apt-mirrors.txt"
+        printf 'install\n' >> "$V_CI_APT_ROOT/attempts"
+        ;;
+    *) exit 99 ;;
+esac
+MOCK
+ln -s apt-get "$work/bin/apt"
+# The shell contract tests can run before V has been built. Model the retry
+# command by executing its argument vector, including retries on failure.
+cat > "$work/bin/v" <<'MOCK'
+#!/bin/bash
+set -eu
+[ "$1 $2" = 'retry --' ]
+shift 2
+for attempt in 1 2 3; do
+    "$@" && exit 0
+done
+exit 1
+MOCK
+chmod +x "$work/bin/apt-get" "$work/bin/v"
+awk '
+    /^  inline_vinix_ci:$/ { job = 1; next }
+    job && /^  [^ ]/ { exit }
+    job && /^      - name: Install dependencies$/ { step = 1; next }
+    step && /^      - / { exit }
+    step && /^          / { print substr($0, 11) }
+' "$script_dir/ci_master.yml" > "$work/vinix-install.sh"
+test -s "$work/vinix-install.sh"
+(cd "$script_dir/../.." && bash -e "$work/vinix-install.sh") > "$work/vinix.log" 2>&1 || {
+    cat "$work/vinix.log" >&2
+    exit 1
+}
+printf 'update\nupdate\ninstall\n' > "$work/expected-attempts"
+cmp "$work/expected-attempts" "$V_CI_APT_ROOT/attempts"
+cmp "$work/vinix.sources" "$V_CI_APT_ROOT/sources.list"
+sed 's@\(archive\|security\).ubuntu.com@mirror.umd.edu@g' <<'MIRRORS' > "$work/expected-mirrors"
+https://archive.ubuntu.com/ubuntu/ priority:1
+https://archive.ubuntu.com/ubuntu/ priority:2
+https://security.ubuntu.com/ubuntu/ priority:3
+MIRRORS
+cmp "$work/expected-mirrors" "$V_CI_APT_ROOT/apt-mirrors.txt"
+grep -Fq 'APT::Update::Error-Mode "any";' "$V_CI_APT_ROOT/apt.conf.d/80-v-ci-network"
+test "$(grep -Fc 'APT TRANSPORT FALLBACK:' "$work/vinix.log")" -eq 1
+echo 'Vinix dependency transport fallback passed'

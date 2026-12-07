@@ -1,0 +1,12 @@
+vlib/v/checker/tests/as_cast_interface_unimplemented_err.vv:15:14: error: `Other` doesn't implement method `some_method` of interface `IAbc`
+   13 | fn type_unimplemented_interface() {
+   14 |     ivalue := IAbc(Struct{})
+   15 |     _ := ivalue as Other
+      |                 ~~
+   16 | }
+vlib/v/checker/tests/as_cast_interface_unimplemented_err.vv:15:14: error: `Other` doesn't implement interface `IAbc`
+   13 | fn type_unimplemented_interface() {
+   14 |     ivalue := IAbc(Struct{})
+   15 |     _ := ivalue as Other
+      |                 ~~
+   16 | }

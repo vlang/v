@@ -911,8 +911,6 @@ vlib/v/tests/builtin_maps/map_get_anon_fn_value_test.v
 vlib/v/tests/builtin_maps/map_get_anon_fn_value_with_mut_arg_test.v
 vlib/v/tests/builtin_maps/map_get_assign_blank_test.v
 vlib/v/tests/builtin_maps/map_high_order_assign_test.v
-vlib/v/tests/builtin_maps/map_init_with_enum_keys_test.v
-vlib/v/tests/builtin_maps/map_init_with_multi_enum_keys_test.v
 vlib/v/tests/builtin_maps/map_init_with_update_test.v
 vlib/v/tests/builtin_maps/map_key_alias_test.v
 vlib/v/tests/builtin_maps/map_key_expr_test.v
@@ -1262,7 +1260,6 @@ vlib/v/tests/consts/const_array_struct_test.v
 vlib/v/tests/consts/const_array_test.v
 vlib/v/tests/consts/const_as_enum_value_test.v
 vlib/v/tests/consts/const_c_string_test.v
-vlib/v/tests/consts/const_call_expr_order_test.v
 vlib/v/tests/consts/const_call_result_struct_dep_order_test.v
 vlib/v/tests/consts/const_can_use_options_results_test.v
 vlib/v/tests/consts/const_comptime_eval_before_vinit_test.v
@@ -1270,6 +1267,7 @@ vlib/v/tests/consts/const_cstr_test.v
 vlib/v/tests/consts/const_depend_update_expr_test.v
 vlib/v/tests/consts/const_embed_test.v
 vlib/v/tests/consts/const_eval_simple_int_expressions_at_comptime_test.v
+vlib/v/tests/consts/const_executable_init_order_test.v
 vlib/v/tests/consts/const_fixed_array_containing_references_to_itself_test.v
 vlib/v/tests/consts/const_fixed_array_of_reference_value_test.v
 vlib/v/tests/consts/const_fixed_array_of_string_value_msvc_test.v
@@ -1280,7 +1278,6 @@ vlib/v/tests/consts/const_fixed_array_with_var_item_test.v
 vlib/v/tests/consts/const_from_bytes_test.v
 vlib/v/tests/consts/const_from_comptime_if_expr_test.v
 vlib/v/tests/consts/const_from_multi_branchs_of_if_expr_test.v
-vlib/v/tests/consts/const_function_call_init_order_test.v
 vlib/v/tests/consts/const_global_arr_test.v
 vlib/v/tests/consts/const_if_fixed_array_test.v
 vlib/v/tests/consts/const_indexexpr_dep_test.v
@@ -1290,7 +1287,6 @@ vlib/v/tests/consts/const_many_pluses_with_raw_string_literal_test.v
 vlib/v/tests/consts/const_map_init_order_test.v
 vlib/v/tests/consts/const_markused_test.v
 vlib/v/tests/consts/const_name_equals_fn_name_test.v
-vlib/v/tests/consts/const_order_with_str_interp_test.v
 vlib/v/tests/consts/const_propagate_result_test.v
 vlib/v/tests/consts/const_reference_argument_test.v
 vlib/v/tests/consts/const_referencing_each_other_inside_anon_fns_test.v
@@ -1758,7 +1754,6 @@ vlib/v/tests/interfaces/big_array_allocation_test.v
 vlib/v/tests/interfaces/empty_interface_ierror_or_block_test.v
 vlib/v/tests/interfaces/empty_interface_is_another_empty_interface_check_test.v
 vlib/v/tests/interfaces/empty_interface_test.v
-vlib/v/tests/interfaces/interface_and_embedded_struct_build_test.v
 vlib/v/tests/interfaces/interface_arg_test.v
 vlib/v/tests/interfaces/interface_arr_auto_str_test.v
 vlib/v/tests/interfaces/interface_arr_for_mut_iter_index_test.v
@@ -1792,15 +1787,11 @@ vlib/v/tests/interfaces/interface_edge_cases/interface_many_named_test.v
 vlib/v/tests/interfaces/interface_edge_cases/pass_voidptr_as_interface_reference_test.v
 vlib/v/tests/interfaces/interface_edge_cases/voidptr_casted_as_an_interface_test.v
 vlib/v/tests/interfaces/interface_embedding_call_test.v
-vlib/v/tests/interfaces/interface_embedding_complex_test.v
 vlib/v/tests/interfaces/interface_embedding_deep_nesting_test.v
-vlib/v/tests/interfaces/interface_embedding_implicit_upcast_test.v
 vlib/v/tests/interfaces/interface_embedding_method_call_test.v
-vlib/v/tests/interfaces/interface_embedding_recursive_test.v
 vlib/v/tests/interfaces/interface_embedding_smartcast_test.v
 vlib/v/tests/interfaces/interface_embedding_test.v
 vlib/v/tests/interfaces/interface_embedding_to_base_interface_arg_test.v
-vlib/v/tests/interfaces/interface_embedding_with_interface_para_test.v
 vlib/v/tests/interfaces/interface_eq_methods_with_option_and_ref_test.v
 vlib/v/tests/interfaces/interface_equality_test.v
 vlib/v/tests/interfaces/interface_err_msg_print_test.v
@@ -1840,12 +1831,9 @@ vlib/v/tests/interfaces/interface_value_semantics_test.v
 vlib/v/tests/interfaces/interface_var_selector_test.v
 vlib/v/tests/interfaces/interface_var_test.v
 vlib/v/tests/interfaces/interface_variadic_test.v
-vlib/v/tests/interfaces/interface_with_multi_nested_embed_1_test.v
-vlib/v/tests/interfaces/interface_with_multi_nested_embed_2_test.v
-vlib/v/tests/interfaces/interface_with_multi_nested_embed_3_test.v
+vlib/v/tests/interfaces/interface_with_multi_nested_embed_test.v
 vlib/v/tests/interfaces/interface_with_option_field_test.v
 vlib/v/tests/interfaces/interfaces_map_test.v
-vlib/v/tests/interfaces/multiple_embed_external_interface_test.v
 vlib/v/tests/interfaces/redis_connection_poolable_test.v
 vlib/v/tests/keyword_as_params_field_test.v
 vlib/v/tests/keyword_escaping_test.v
@@ -1920,7 +1908,6 @@ vlib/v/tests/imported_interface_auto_eq_18326/imported_interface_auto_eq_18326_t
 vlib/v/tests/imported_static_method_fn_ref_test.v
 vlib/v/tests/interface_array_concat_from_another_module/main_test.v
 vlib/v/tests/interface_from_another_module/ifam_test.v
-vlib/v/tests/methods_struct_another_module/import_symbol_static_method_test.v
 vlib/v/tests/methods_struct_another_module/methods_struct_test.v
 vlib/v/tests/private_mutability/private_mutability_test.v
 vlib/v/tests/same_module_type_name_fn_test.v

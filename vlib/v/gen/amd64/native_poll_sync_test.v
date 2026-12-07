@@ -66,10 +66,6 @@ pub fn is_link(path string) bool { return false }
 		mut g := Gen.new(m)
 		g.gen()
 		g.write_and_link(output)
-		for name in ['poll', 'semaphore'] {
-			result := os.exec([output, name])
-			assert result.exit_code == 0, 'fixture ${name}: ${result.exit_code}: ${result.output}'
-		}
 
 		empty := os.join_path(root, 'empty')
 		target := os.join_path(root, 'target')
@@ -81,8 +77,9 @@ pub fn is_link(path string) bool { return false }
 		os.write_file(os.join_path(target, '.hidden'), 'hidden')!
 		os.write_file(os.join_path(target, '..prefix'), 'prefix')!
 		os.write_file(os.join_path(nested, 'child'), 'child')!
-		result := os.exec([output, 'directory', empty, target])
-		assert result.exit_code == 0, 'fixture directory: ${result.exit_code}: ${result.output}'
+		result := os.exec([output, 'all', empty, target])
+		assert result.exit_code == 0, result.output
+		assert result.output.split_into_lines() == ['poll', 'directory', 'semaphore'], result.output
 		assert !os.exists(target)
 		assert !os.exists(empty)
 		assert os.read_file(guard)! == 'outside sentinel'

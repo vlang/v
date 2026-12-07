@@ -10,6 +10,8 @@ const generic_mut_argument_compiler_env = {
 const fastc_generic_batch_root = os.join_path(os.vtmp_dir(),
 	'fastc_generic_batch_${os.getpid()}_${time.now().unix_nano()}')
 
+const fastc_generic_case_marker = '__fastc_generic_case__'
+
 fn testsuite_end() {
 	os.rmdir_all(fastc_single_file_cases_root) or {}
 	os.rmdir_all(fastc_generic_batch_root) or {}
@@ -41,13 +43,16 @@ fn fastc_generic_batch_program() string {
 		'after_shadow':      fastc_generic_after_shadow_source
 	}
 	mut imports := []string{cap: cases.len}
-	mut branches := []string{cap: cases.len + entry_cases.len}
+	mut branches := []string{cap: cases.len + entry_cases.len + 1}
+	mut local_calls := []string{cap: cases.len + entry_cases.len}
 	for name, fixture in entry_cases {
 		entry_source := fixture.replace_once('\nfn main() {', '\nfn check_${name}() {')
 		os.write_file(os.join_path(fastc_generic_batch_root, '${name}.v'), entry_source) or {
 			panic(err)
 		}
-		branches << '"${name}" { check_${name}() }'
+		call := 'check_${name}()'
+		branches << '"${name}" { ${call} }'
+		local_calls << 'println("${fastc_generic_case_marker}${name}")\n${call}'
 	}
 	for name, fixture in cases {
 		// Each probe keeps its own functions and generic instances.
@@ -59,8 +64,17 @@ fn fastc_generic_batch_program() string {
 			fixture.all_after('module main\n').replace_once('\nfn main() {', '\npub fn exercise() {')
 		os.write_file(os.join_path(module_dir, '${module_name}.v'), module_source) or { panic(err) }
 		imports << 'import ${module_name}'
-		branches << '"${name}" { ${module_name}.exercise() }'
+		call := '${module_name}.exercise()'
+		branches << '"${name}" { ${call} }'
+		// The uninferred callback deliberately terminates its process.
+		if name != 'uninferred' {
+			local_calls << 'println("${fastc_generic_case_marker}${name}")\n${call}'
+		}
 	}
+	branches << '"local_cases" {
+${local_calls.join('\n')}
+println("${fastc_generic_case_marker}end")
+}'
 	dispatch := 'module main
 ${imports.join('\n')}
 
@@ -82,10 +96,34 @@ fn main() {
 	return program
 }
 
-fn run_fastc_generic_case(name string) os.Result {
+fn run_fastc_generic_program(name string) os.Result {
 	return cmdexec.run_in_merged_with_env(fastc_generic_batch_program(), [], '', {
 		'FASTC_GENERIC_CASE': name
 	})
+}
+
+fn fastc_generic_case_output(name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		run := run_fastc_generic_program(name)
+		assert run.exit_code == 0, run.output
+		return run.output
+	}
+	output_path := os.join_path(fastc_generic_batch_root, 'local_cases.out')
+	if !os.is_file(output_path) {
+		run := run_fastc_generic_program('local_cases')
+		assert run.exit_code == 0, run.output
+		assert run.output.starts_with(fastc_generic_case_marker), run.output
+		assert run.output.ends_with('${fastc_generic_case_marker}end\n'), run.output
+		os.write_file(output_path, run.output)!
+	}
+	output := os.read_file(output_path)!
+	marker := '${fastc_generic_case_marker}${name}\n'
+	begin := output.index(marker) or { return error('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	end := output.index_after(fastc_generic_case_marker, start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
 }
 
 const fastc_generic_sink = 'module main
@@ -123,9 +161,8 @@ fn test_fastc_generic_called_with_a_mut_argument_is_instantiated() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('mut')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '5'
+	output := fastc_generic_case_output('mut')!
+	assert output.trim_space() == '5'
 }
 
 const fastc_generic_stub_source = fastc_generic_sink + '
@@ -140,9 +177,8 @@ fn test_fastc_generic_called_with_a_mut_field_argument_is_instantiated() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('stub')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '3', run.output
+	output := fastc_generic_case_output('stub')!
+	assert output.trim_space() == '3', output
 }
 
 const fastc_generic_uninferred_source = fastc_generic_sink + '\nfn invoke(callback fn (mut Sink, int), mut sink Sink) { callback(mut sink, 3) }\nfn main() { mut sink := Sink{}; invoke(pass, mut sink); println(sink.n) }\n'
@@ -153,7 +189,7 @@ fn test_fastc_generic_called_without_an_instance_reports_the_call() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('uninferred')
+	run := run_fastc_generic_program('uninferred')
 	assert run.exit_code != 0, run.output
 	assert run.output.contains('generic function `pass` was called without a concrete instance'), run.output
 }
@@ -181,9 +217,8 @@ fn test_fastc_parameter_shadowing_a_generic_is_called_as_the_parameter() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('shadow')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '12'
+	output := fastc_generic_case_output('shadow')!
+	assert output.trim_space() == '12'
 }
 
 const fastc_generic_literal_source = fastc_generic_sink + '
@@ -216,9 +251,8 @@ fn test_fastc_generic_after_a_function_literal_uses_the_enclosing_variable() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('literal')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '5\n2'
+	output := fastc_generic_case_output('literal')!
+	assert output.trim_space() == '5\n2'
 }
 
 const fastc_generic_after_shadow_source = 'module main
@@ -249,9 +283,8 @@ fn test_fastc_generic_called_after_a_function_with_a_shadowing_parameter_is_inst
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('after_shadow')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '1\n4'
+	output := fastc_generic_case_output('after_shadow')!
+	assert output.trim_space() == '1\n4'
 }
 
 const fastc_generic_on_demand_shadow_source = 'module main
@@ -289,9 +322,8 @@ fn test_fastc_parameter_shadowing_an_on_demand_generic_is_called_as_the_paramete
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('on_demand_shadow')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '3\n6\n12'
+	output := fastc_generic_case_output('on_demand_shadow')!
+	assert output.trim_space() == '3\n6\n12'
 }
 
 // A single-file build calls a callback parameter, also one named like a generic, through
@@ -342,9 +374,8 @@ fn test_fastc_literal_parameter_shadowing_a_generic_is_called_as_the_parameter()
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('literal_shadow')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '1\n4\n6\n8\n10'
+	output := fastc_generic_case_output('literal_shadow')!
+	assert output.trim_space() == '1\n4\n6\n8\n10'
 }
 
 const fastc_generic_pointer_prototype_source = 'module main
@@ -404,13 +435,11 @@ fn test_fastc_function_pointer_calls_use_the_prototype() {
 	$if !macos && !linux {
 		return
 	}
-	directory_run := run_fastc_generic_case('pointer_prototype')
-	assert directory_run.exit_code == 0, directory_run.output
-	assert directory_run.output.trim_space() == '-4\n15\n3000000000', directory_run.output
+	directory_output := fastc_generic_case_output('pointer_prototype')!
+	assert directory_output.trim_space() == '-4\n15\n3000000000', directory_output
 	check_fastc_single_file_callbacks()!
-	run := run_fastc_generic_case('pointer_field')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '6000000000'
+	output := fastc_generic_case_output('pointer_field')!
+	assert output.trim_space() == '6000000000'
 }
 
 const fastc_generic_pointer_bracketed_source = 'module main
@@ -482,9 +511,8 @@ fn test_fastc_function_pointer_prototype_reads_type_only_bracketed_parameters() 
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_generic_case('pointer_bracketed')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '3\n-7\n-7\n11'
+	output := fastc_generic_case_output('pointer_bracketed')!
+	assert output.trim_space() == '3\n-7\n-7\n11'
 }
 
 const fastc_single_file_cases_root = os.join_path(os.vtmp_dir(),

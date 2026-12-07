@@ -5,7 +5,8 @@ fn test_cached_module_embedded_resources_refresh_after_changes_and_deletion() ! 
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'module_cache_embed_${os.getpid()}')
-	name := 'cache_embed_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_cache_embed_${os.getpid()}'
 	module_root := os.join_path(@VEXEROOT, 'vlib', name)
 	os.mkdir_all(root)!
 	os.mkdir_all(module_root)!
@@ -52,7 +53,8 @@ fn test_unowned_native_state_uses_conservative_cache_fallback() ! {
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'unowned_native_cache_${os.getpid()}')
-	name := 'unowned_native_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_unowned_native_${os.getpid()}'
 	module_root := os.join_path(@VEXEROOT, 'vlib', name)
 	os.mkdir_all(root)!
 	os.mkdir_all(module_root)!

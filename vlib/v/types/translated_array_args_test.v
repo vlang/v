@@ -29,7 +29,13 @@ fn main() {
 	_ = pointer == [1, 2]!
 }
 ')!
-	result := os.exec([@VEXE, '-check', root])
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
+	result := os.exec([...compiler, '-check', root])
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('cannot use `[2]string` as `&int`'), result.output
 	assert result.output.contains('cannot use `[]int` as `&int`'), result.output

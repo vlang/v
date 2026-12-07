@@ -34,10 +34,7 @@ const test_object = json.decode[TestObject](object_string) or { panic(err) }
 const data_segment = []u8{len: 251, cap: 251, init: u8(index)}
 
 fn test_run_test_vectors() {
-	mut data := []u8{}
-	for i in 0 .. 408 {
-		data << data_segment
-	}
+	data := data_segment.repeat(408)
 
 	for case in test_object.cases {
 		extended_length := u64(case.hash.len)

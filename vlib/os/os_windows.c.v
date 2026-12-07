@@ -7,7 +7,7 @@ import encoding.utf8.validate
 #include <process.h>
 #include <winerror.h>
 
-// path_separator is the platform specific separator string, used between the folders, and filenames in a path. It is '/' on POSIX, and '\\' on Windows.
+// path_separator is the platform specific separator string, used between the folders and filenames in a path. It is '/' on POSIX, and '\\' on Windows.
 pub const path_separator = '\\'
 
 // path_delimiter is the platform specific delimiter string, used between the paths in environment variables like PATH. It is ':' on POSIX, and ';' on Windows.
@@ -457,6 +457,8 @@ const walk_info_next = 10
 const walk_info_attribute_tag = 9
 // INVALID_FILE_ATTRIBUTES: what a look that failed gives in place of attributes.
 const walk_attributes_unknown = u32(0xFFFFFFFF)
+// ERROR_PATH_NOT_FOUND: what a look gives for a path a directory above which is gone.
+const walk_error_path_not_found = 3
 // Where FILE_ID_BOTH_DIR_INFO, one entry of such a listing, keeps what a walk reads.
 const walk_entry_attributes = 56
 const walk_entry_name_bytes = 60
@@ -468,6 +470,8 @@ struct WalkPending {
 	// listed_as_dir is what the listing of its folder said: a directory that is not a link.
 	// It can be out of date by the time the path is visited, see walk_list.
 	listed_as_dir bool
+	// listed_as_link is what the listing said as well: a link, to a directory or to a file.
+	listed_as_link bool
 }
 
 // WalkKind is what walk_list found a pending path to be.
@@ -510,7 +514,8 @@ fn walk_root(path string) WalkPending {
 // where a walk used to spend most of its time. That is also why an entry that was not listed
 // as a directory is not opened here.
 fn walk_list(pending WalkPending, mut remaining []WalkPending) WalkKind {
-	return walk_list_with(pending, mut remaining, 0, walk_info_first)
+	kind, _ := walk_list_with(pending, mut remaining, 0, walk_info_first)
+	return kind
 }
 
 // walk_attributes returns the file attributes of what `handle` has open, which was opened under
@@ -572,9 +577,10 @@ fn walk_list_handle(handle voidptr, path string, first_class int, mut remaining 
 			name := unsafe { string_from_wide2(&u16(entry + walk_entry_name), int(name_bytes / 2)) }
 			if name != '.' && name != '..' {
 				remaining << WalkPending{
-					path:          path + path_separator + name
-					listed_as_dir: (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
+					path:           path + path_separator + name
+					listed_as_dir:  (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
 						&& (attr & windows_file_attribute_reparse_point) == 0
+					listed_as_link: (attr & windows_file_attribute_reparse_point) != 0
 				}
 			}
 			if next == 0 {
@@ -587,24 +593,36 @@ fn walk_list_handle(handle voidptr, path string, first_class int, mut remaining 
 }
 
 // walk_list_by_name appends the entries of the directory `path` to `remaining` as
-// walk_list_handle does, and returns whether the directory could be listed. It finds the
-// directory by its name, as `ls` does and as a walk did before. walk_list_with uses it
-// only for a directory that walk_list_handle could not list.
-fn walk_list_by_name(path string, mut remaining []WalkPending) bool {
+// walk_list_handle does, each as `prefix` and its name. It returns 0 when the directory was
+// listed, and otherwise the code that the search for its entries failed with; nothing was added
+// then. `prefix` is the path with a separator after it; walk_ext passes the root as its
+// caller wrote it, which may end in a separator already. It finds the
+// directory by its name, as `ls` does and as a walk did before, so it lists what a link leads
+// to. walk_list_with uses it only for a directory that walk_list_handle could not list.
+// walk_ext and walk_dir use it for their root, which they read by its name as they did before.
+fn walk_list_by_name(path string, prefix string, mut remaining []WalkPending) int {
+	if path == '' {
+		// The pattern would be `\*`, the root of the current drive, as in walk_list_with.
+		// No caller passes it: each one leaves the empty path out before.
+		return walk_error_path_not_found
+	}
 	mut found := Win32finddata{}
 	wpattern := (path + path_separator + '*').to_wide()
 	search := C.FindFirstFile(wpattern, voidptr(&found))
+	// Read before the release, which is free to change it.
+	failed := if search == invalid_handle_value { int(C.GetLastError()) } else { 0 }
 	unsafe { free(wpattern) }
 	if search == invalid_handle_value {
-		return false
+		return failed
 	}
 	for {
 		name := unsafe { string_from_wide(&found.c_file_name[0]) }
 		if name != '.' && name != '..' {
 			remaining << WalkPending{
-				path:          path + path_separator + name
-				listed_as_dir: (found.dw_file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
+				path:           prefix + name
+				listed_as_dir:  (found.dw_file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
 					&& (found.dw_file_attributes & windows_file_attribute_reparse_point) == 0
+				listed_as_link: (found.dw_file_attributes & windows_file_attribute_reparse_point) != 0
 			}
 		}
 		if C.FindNextFile(search, voidptr(&found)) == 0 {
@@ -612,39 +630,62 @@ fn walk_list_by_name(path string, mut remaining []WalkPending) bool {
 		}
 	}
 	C.FindClose(search)
-	return true
+	return 0
 }
 
 // walk_list_with is walk_list, with the first way of asking what the directory is and the
 // first class of its listing given by the caller: see walk_attributes and walk_list_handle.
+fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way int, first_class int) (WalkKind, int) {
+	return walk_list_with_name(pending, mut remaining, first_way, first_class, pending.path)
+}
+
+// walk_list_with_name is walk_list_with, with the path that it lists by name when the listing
+// through the handle fails given by the caller: walk_list_with passes `pending.path`, and a test
+// passes another path, to make that listing fail as well.
+// It returns, with what `pending` is, 0 when it listed `pending`, when it opened a link, and
+// when `pending` was not listed as a directory. Otherwise it returns the code of what failed,
+// read when it failed: the open, ERROR_DIRECTORY when what it opened or looked at is no
+// directory, or the listing that failed last. A path that could not be opened is looked up once
+// more, to tell a directory from a link and from what is no directory, but that look gives no
+// code of its own except ERROR_DIRECTORY. walk_dir reports the code, so the reason is never
+// that of a later look at what the path names by then.
 // What opened and does not say what it is, in any of the three ways, is listed through its
 // handle like a directory, and is one when that works: the handle was opened without following
 // a link, so this lists a link itself, which has no entries, and never what it leads to.
 // A directory that said it is no link and can not be listed through its handle is listed by
 // name while the handle is still open. That is the one place where a walk on Windows finds a
 // directory by its name again, as a walk does on other systems.
-fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way int, first_class int) WalkKind {
+fn walk_list_with_name(pending WalkPending, mut remaining []WalkPending, first_way int, first_class int, by_name string) (WalkKind, int) {
+	mut failed := 0
 	if !pending.listed_as_dir || pending.path == '' {
 		// The empty path with a separator after it would be the root of the current drive.
 		// It is what is left of a root that was empty or only separators, which is not walked.
-		return .other
+		return .other, failed
 	}
 	wpath := (pending.path + path_separator).to_wide()
 	handle := C.CreateFileW(wpath, walk_access_list, walk_share_all, unsafe { nil }, u32(C.OPEN_EXISTING),
 		walk_open_flags, unsafe { nil })
 	if handle == invalid_handle_value {
+		failed = int(C.GetLastError())
 		// Nothing is listed, so nothing depends on this second look by name: it only tells a
 		// directory that may not be listed, which is passed over, from a link that may not be,
-		// and from a path that is gone or is no directory.
+		// and from a path that is gone or is no directory. The code stays that of the open, but
+		// for what is no directory, which gets the code `ls` gives.
 		attr := C.GetFileAttributesW(wpath)
 		unsafe { free(wpath) }
-		if attr == walk_attributes_unknown || (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
-			return .other
+		if attr == walk_attributes_unknown {
+			return .other, failed
+		}
+		if (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
+			failed = error_code_notdir
+			return .other, failed
 		}
 		if (attr & windows_file_attribute_reparse_point) != 0 {
-			return .link
+			// The code stays that of the open: what failed to open may have become a link only
+			// after the open, and walk_dir reports that it could not list it.
+			return .link, failed
 		}
-		return .entered
+		return .entered, failed
 	}
 	attr := walk_attributes(handle, wpath, first_way)
 	unsafe { free(wpath) }
@@ -653,24 +694,29 @@ fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way in
 		// a FIFO open under a path that ends in a separator, and are neither entered nor a root.
 		if (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
 			C.CloseHandle(handle)
-			return .other
+			failed = error_code_notdir
+			return .other, failed
 		}
 		if (attr & windows_file_attribute_reparse_point) != 0 {
 			C.CloseHandle(handle)
-			return .link
+			return .link, failed
 		}
 	}
 	first := remaining.len
-	mut listed := walk_list_handle(handle, pending.path, first_class, mut remaining)
-	if !listed && attr != walk_attributes_unknown {
-		// A listing by name follows a link, so it is only for what said that it is none.
-		listed = walk_list_by_name(pending.path, mut remaining)
+	listed := walk_list_handle(handle, pending.path, first_class, mut remaining)
+	if !listed {
+		failed = int(C.GetLastError())
+		if attr != walk_attributes_unknown {
+			// A listing by name follows a link, so it is only for what said that it is none.
+			// It is entered whether this works or not; failed says which.
+			failed = walk_list_by_name(by_name, by_name + path_separator, mut remaining)
+		}
 	}
 	C.CloseHandle(handle)
 	if attr == walk_attributes_unknown && !listed {
 		// It did not say what it is and could not be listed either, so nothing shows that it
 		// is a directory.
-		return .other
+		return .other, failed
 	}
 	mut lo := first
 	mut hi := remaining.len - 1
@@ -679,7 +725,7 @@ fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way in
 		lo++
 		hi--
 	}
-	return .entered
+	return .entered, failed
 }
 
 // walk_windows is the implementation of `walk` on Windows.
@@ -710,6 +756,98 @@ fn walk_with_context_windows(path string, context voidptr, fcb FnWalkContextCB) 
 		fcb(context, cur.path)
 		walk_list(cur, mut remaining)
 	}
+}
+
+// walk_ext_windows is the implementation of `walk_ext` on Windows. It adds to `out` what
+// impl_walk_ext adds, in the same order and with the same paths, except for a name that ends in
+// a space below the root: it is what the listing says it is, where impl_walk_ext looked it up
+// under the name without the space. So a directory `x ` is listed as itself, and a file `x `
+// beside a directory `x` is added, where impl_walk_ext took it for that directory.
+// The root is found by its name, as impl_walk_ext finds it: every spelling of it is read the
+// way it was, a root that is a link to a directory is listed, and the paths start with the
+// root as the caller wrote it. Below the root an entry is what the listing of its directory
+// said it is, and a directory is opened and listed as walk_list does it, so no entry is looked
+// up by name.
+fn walk_ext_windows(path string, ext string, mut out []string, opts WalkParams) {
+	if !is_dir(path) {
+		return
+	}
+	// One separator comes between the root and a name, also where the root ends in one.
+	prefix := if path.ends_with(path_separator) { path } else { path + path_separator }
+	mut remaining := []WalkPending{cap: 1000}
+	if walk_list_by_name(path, prefix, mut remaining) != 0 {
+		return
+	}
+	// Popping visits the entries in the order of the listing.
+	remaining.reverse_in_place()
+	for remaining.len > 0 {
+		cur := remaining.pop()
+		name := cur.path.all_after_last(path_separator)
+		if !opts.hidden && name.starts_with('.') {
+			continue
+		}
+		if walk_list(cur, mut remaining) == .entered {
+			continue
+		}
+		if name.ends_with(ext) {
+			out << cur.path
+		}
+	}
+}
+
+// walk_dir_children_windows returns the entries of the directory `cpath` for walk_dir, each
+// with what the listing says it is, in no order that walk_dir relies on: it sorts them.
+// `listed` says that `cpath` was itself listed as a directory. It is opened then without
+// following a link and listed through what was opened, as walk_list does it. A link to a
+// directory (it was replaced by one) that opens has no entries and no error, as a link is not
+// followed.
+// What can not be listed gives the reason walk_list_with found when the open or the listing
+// failed, and the path is not looked at again, so the reason is about what was opened:
+// - what Windows finds under its name is no directory: error_code_notdir (ERROR_DIRECTORY);
+// - ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND: error_code_noent (ERROR_FILE_NOT_FOUND);
+// - any other code: that code, of the open or the listing that failed.
+// The root of a walk was not listed. It is found by its name, as before.
+fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
+	mut found := []WalkPending{}
+	if listed {
+		// A link that opened has no entries and gives 0, so it is no error.
+		_, failed := walk_list_with(WalkPending{ path: cpath, listed_as_dir: true }, mut found,
+			0, walk_info_first)
+		if failed != 0 {
+			mut code := failed
+			if code == walk_error_path_not_found {
+				// ERROR_PATH_NOT_FOUND: Windows could not find the path. `ls` gives error_code_noent
+				// for every path it can not find, and so does walk_dir.
+				code = error_code_noent
+			}
+			return error_with_code('walk_dir could not list "${cpath}": ' + get_error_msg(code),
+				code)
+		}
+	} else if walk_list_by_name(cpath, cpath + path_separator, mut found) != 0 {
+		// It can not be listed with what each entry is. The names alone, or the reason.
+		names := ls(cpath)!
+		return names.map(WalkDirPending{
+			path: join_path_single(cpath, it)
+			name: it
+		})
+	}
+	mut children := []WalkDirPending{cap: found.len}
+	for entry in found {
+		name := entry.path.all_after_last(path_separator)
+		children << WalkDirPending{
+			path:   join_path_single(cpath, name)
+			name:   name
+			listed: true
+			typ:    if entry.listed_as_link {
+				FileType.symbolic_link
+			} else if entry.listed_as_dir {
+				FileType.directory
+			} else {
+				FileType.regular
+			}
+		}
+	}
+	return children
 }
 
 // mkdir creates a new directory with the specified path.
@@ -899,11 +1037,15 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	mut sa := SecurityAttributes{}
 	sa.n_length = sizeof(C.SECURITY_ATTRIBUTES)
 	sa.b_inherit_handle = true
+	// From here until this process has closed its copy of the pipe's write end, no
+	// other thread may create a child: it would inherit that end and hold it open.
+	v_os_execute_lock()
 	create_pipe_ok := C.CreatePipe(voidptr(&child_stdout_read), voidptr(&child_stdout_write),
 		voidptr(&sa), 0)
 	if !create_pipe_ok {
 		error_num := int(C.GetLastError())
 		error_msg := get_error_msg(error_num)
+		v_os_execute_unlock()
 		return Result{
 			exit_code: error_num
 			output:    'exec failed (CreatePipe): ${error_msg}'
@@ -918,6 +1060,9 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if !set_handle_info_ok {
 		error_num := int(C.GetLastError())
 		error_msg := get_error_msg(error_num)
+		close_valid_handle(&child_stdout_read)
+		close_valid_handle(&child_stdout_write)
+		v_os_execute_unlock()
 		return Result{
 			exit_code: error_num
 			output:    'exec failed (SetHandleInformation): ${error_msg}'
@@ -952,12 +1097,16 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if !create_process_ok {
 		error_num := int(C.GetLastError())
 		error_msg := get_error_msg(error_num)
+		close_valid_handle(&child_stdout_read)
+		close_valid_handle(&child_stdout_write)
+		v_os_execute_unlock()
 		return Result{
 			exit_code: error_num
 			output:    'exec failed (CreateProcess) with code ${error_num}: ${error_msg} cmd: ${display_cmd}'
 		}
 	}
 	close_valid_handle(&child_stdout_write)
+	v_os_execute_unlock()
 	buf := [4096]u8{}
 	mut read_data := strings.new_builder(1024)
 	for {

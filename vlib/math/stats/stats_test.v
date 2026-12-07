@@ -40,13 +40,14 @@ fn test_geometric_mean() {
 	// Tests were also verified on Wolfram Alpha
 	mut data := [10.0, 4.45, 5.9, 2.7]
 	mut o := stats.geometric_mean(data)
-	assert math.alike(o, 5.159931624158176)
+	// Accept rounding on either side of the expected binary64 value.
+	assert math.veryclose(o, 5.159931624158176)
 	data = [-3.0, 67.31, 4.4, 1.89]
 	o = stats.geometric_mean(data)
 	assert math.is_nan(o) // Because in math it yields a complex number
 	data = [12.0, 7.88, 76.122, 54.83]
 	o = stats.geometric_mean(data)
-	assert math.alike(o, 25.064495926603378)
+	assert math.veryclose(o, 25.064495926603378)
 
 	// test for int, i64, f32 array
 	assert stats.geometric_mean[int]([1, 3, 5, 7]) == 3
@@ -144,6 +145,25 @@ fn test_rms() {
 	assert stats.rms[i64]([i64(1), 2, 3, 1]) == 1
 	o = stats.rms[f32]([f32(1.0), 3, 5, 7, 3])
 	assert math.alike(o, 4.312771797180176)
+}
+
+fn test_rms_at_float_limits() {
+	for magnitude in [math.max_f64, math.smallest_non_zero_f64] {
+		assert stats.rms([magnitude, -magnitude]) == magnitude
+	}
+	for magnitude in [f32(math.max_f32), f32(math.smallest_non_zero_f32)] {
+		assert stats.rms([magnitude, -magnitude]) == magnitude
+	}
+	for magnitude in [1e200, 1e-200] {
+		result := stats.rms([0.0, 3.0 * magnitude, -4.0 * magnitude])
+		assert math.abs(result / magnitude - math.sqrt(25.0 / 3.0)) < 1e-14
+	}
+}
+
+fn test_rms_nonfinite_values() {
+	assert math.is_inf(stats.rms([1.0, math.inf(-1)]), 1)
+	assert math.is_nan(stats.rms([math.inf(1), math.nan()]))
+	assert math.is_nan(stats.rms([math.nan(), math.inf(1)]))
 }
 
 fn test_population_variance() {
@@ -425,6 +445,16 @@ fn test_covariance() {
 	assert math.alike(o_f32, 7.562500476837158)
 }
 
+fn test_covariance_ignores_unpaired_observations() {
+	x := [1.0, 3.0]
+	y := [2.0, 6.0]
+	assert stats.covariance(x, y) == 2.0
+	assert stats.covariance([1.0, 3.0, 1e20], y) == 2.0
+	assert stats.covariance(x, [2.0, 6.0, -1e20]) == 2.0
+	assert stats.covariance([]f64{}, y) == 0.0
+	assert stats.covariance(x, []f64{}) == 0.0
+}
+
 fn test_lag1_autocorrelation() {
 	mut data := [10.0, 4.45, 5.9, 2.7]
 	mut o := stats.lag1_autocorrelation(data)
@@ -514,6 +544,19 @@ fn test_quantile() {
 	assert stats.quantile[i64]([i64(1), 2, 3], 1)! == 3
 	o = stats.quantile[f32]([f32(1.0), 3, 5, 7], 0.22)!
 	assert math.alike(o, 2.319999933242798)
+}
+
+fn test_quantile_rejects_invalid_fractions() {
+	data := [10.0, 20.0]
+	for f in [-0.1, 1.1, math.nan(), math.inf(-1), math.inf(1)] {
+		if value := stats.quantile(data, f) {
+			assert false, 'expected an error for fraction ${f}, got ${value}'
+		} else {
+			assert err.msg() == 'index out of range'
+		}
+	}
+	assert stats.quantile(data, 0.0)! == 10.0
+	assert stats.quantile(data, 1.0)! == 20.0
 }
 
 fn test_passing_empty() {

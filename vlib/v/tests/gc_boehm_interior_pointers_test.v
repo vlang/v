@@ -1,3 +1,5 @@
+// vtest build: !sanitize-address-clang-without-gc
+
 // Regression test for issue #28896. V reaches array data through pointers into
 // the middle of a Boehm block (past the array header, and anywhere for slices),
 // including from heap objects, so the runtime must have Boehm recognise interior

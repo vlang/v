@@ -56,9 +56,21 @@ fn main() {
 	expected := '{"number":42,"string":"text","bool":true}\n' +
 		'{"number":42,"string":"text","bool":true,"extra":"more"}'
 	output := os.join_path(root, 'program')
+	mut compiler_args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			compiler_args << ['-d', 'glibc']
+		}
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// These JSON cache builds do not exercise signal handling.
+			compiler_args << ['-d', 'no_segfault_handler']
+		}
+	}
 	for mode in ['uncached', 'cold', 'warm'] {
 		os.write_file(source, if mode == 'warm' { warm_program } else { program })!
-		mut args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
+		mut args := compiler_args.clone()
 		if mode == 'uncached' { args << '-nocache' }
 		args << ['-o', output, source]
 		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)

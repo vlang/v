@@ -1,0 +1,219 @@
+// Module testsession manages the temporary folders that test runs compile into.
+module testsession
+
+import os
+import os.filelock
+import time
+import v.tempname
+
+const folder_prefix = 'tsession_'
+const lock_prefix = '.v_session_'
+const lock_suffix = '.lock'
+const keep_lock_suffix = '.keep.lock'
+// A lock file younger than this may belong to a session that has not locked it yet.
+const min_stale_age_seconds = 10
+const shared_object_cache = 'v3_thirdparty_objs'
+const binary_extensions = ['.o', '.obj', '.a', '.lib', '.exe', '.dll', '.dylib', '.so', '.pdb',
+	'.ilk', '.exp', '.wasm']
+
+// Lock marks a session folder as being used by this process. The operating system drops
+// it when the process dies, whatever the reason.
+pub struct Lock {
+	path string
+mut:
+	file filelock.FileLock
+}
+
+// create makes the session folder `name` in `parent`, and returns its path.
+pub fn create(parent string, name string, cache_root string, isolate_cache bool) !string {
+	dir := os.join_path(parent, folder_prefix + name)
+	os.mkdir_all(dir)!
+	// The C objects of thirdparty code and native helpers are cached in VTMP too. Link the
+	// session's cache folder to one in the module cache root, which the driver accepts, so
+	// that each session does not compile them again (mbedtls alone is ~100 objects). Where
+	// links cannot be made, the session keeps its own folder.
+	if !isolate_cache {
+		shared_objects := os.join_path(cache_root, shared_object_cache)
+		os.mkdir_all(shared_objects) or {}
+		os.symlink(shared_objects, os.join_path(dir, shared_object_cache)) or {}
+	}
+	// A test session must not inherit an unrelated `v.mod` from the shared temp
+	// directory, or from whatever contains it. The explicit project-boundary
+	// marker ends the upward search there.
+	os.write_file(os.join_path(dir, '.v.mod.stop'), '')!
+	return dir
+}
+
+// acquire locks the session folder `dir`. The lock file records in its name the owner and
+// whether the session should be kept, since reading the file would drop a POSIX lock on it.
+pub fn acquire(dir string, keep bool) Lock {
+	suffix := if keep { keep_lock_suffix } else { lock_suffix }
+	path := os.join_path(dir, '${lock_prefix}${os.getpid()}${suffix}')
+	os.write_file(path, '') or {}
+	mut file := filelock.new_file(path, mode: .exclusive)
+	file.try_acquire()
+	return Lock{
+		path: path
+		file: file
+	}
+}
+
+// release unlocks the session folder, and removes the lock file.
+pub fn (mut l Lock) release() {
+	if l.path == '' {
+		return
+	}
+	l.file.release()
+	os.rm(l.path) or {}
+}
+
+// remove_stale cleans up the session folders in `parent`, whose owners were killed.
+// Folders without a lock file are left alone: finished sessions have none.
+pub fn remove_stale(parent string) {
+	for entry in os.ls(parent) or { return } {
+		if !entry.starts_with(folder_prefix) {
+			continue
+		}
+		dir := os.join_path(parent, entry)
+		if os.is_link(dir) {
+			continue
+		}
+		for name in os.ls(dir) or { continue } {
+			if !name.starts_with(lock_prefix) || !name.ends_with(lock_suffix) {
+				continue
+			}
+			// POSIX locks do not exclude their own process.
+			if name[lock_prefix.len..].all_before('.') == os.getpid().str() {
+				break
+			}
+			path := os.join_path(dir, name)
+			stat := os.lstat(path) or { break }
+			if time.now().unix() - stat.mtime < min_stale_age_seconds {
+				break
+			}
+			mut file := filelock.new_file(path, mode: .exclusive)
+			if !file.try_acquire() {
+				break
+			}
+			file.release()
+			if name.ends_with(keep_lock_suffix) {
+				remove_binaries(dir)
+				os.rm(path) or {}
+			} else {
+				remove(dir)
+			}
+			break
+		}
+	}
+}
+
+// remove deletes the session folder `dir`. Retry while interrupted children, or a virus
+// scanner, still use its files.
+pub fn remove(dir string) {
+	for _ in 0 .. 10 {
+		os.rmdir_all(dir) or {}
+		if !os.exists(dir) {
+			return
+		}
+		time.sleep(50 * time.millisecond)
+	}
+}
+
+// remove_binaries deletes the compiled files in `dir`, recursively, and keeps all others.
+// It does not follow links, which may lead to shared caches.
+pub fn remove_binaries(dir string) {
+	for entry in os.ls(dir) or { return } {
+		path := os.join_path(dir, entry)
+		if os.is_link(path) {
+			continue
+		}
+		if os.is_dir(path) {
+			if entry.ends_with('.dSYM') {
+				os.rmdir_all(path) or {}
+			} else {
+				remove_binaries(path)
+			}
+		} else if !entry.starts_with(lock_prefix) && is_compiled_file(path) {
+			os.rm(path) or {}
+		}
+	}
+}
+
+// remove_empty_folders deletes the folders inside `dir` that hold no files.
+pub fn remove_empty_folders(dir string) {
+	for entry in os.ls(dir) or { return } {
+		path := os.join_path(dir, entry)
+		if !os.is_link(path) && os.is_dir(path) {
+			remove_empty_folders(path)
+			if os.is_dir_empty(path) {
+				os.rmdir(path) or {}
+			}
+		}
+	}
+}
+
+fn is_compiled_file(path string) bool {
+	stat := os.lstat(path) or { return false }
+	// Opening a fifo would block.
+	if stat.get_filetype() != .regular {
+		return false
+	}
+	if os.file_ext(path).to_lower_ascii() in binary_extensions {
+		return true
+	}
+	mut file := os.open(path) or { return false }
+	head := file.read_bytes(64)
+	file.close()
+	if head.len < 8 {
+		return false
+	}
+	magic := head[..4].hex()
+	return magic in ['7f454c46', 'feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', '0061736d']
+		|| head[..8].bytestr() == '!<arch>\n' || (head[0] == `M` && head[1] == `Z` && 0 in head)
+}
+
+// Run is the session of a test that the compiler runs itself, as in `v file_test.v`.
+pub struct Run {
+	dir  string
+	keep bool
+mut:
+	lock Lock
+}
+
+// begin_run creates a session for a directly executed test, and sets it in `environment`.
+// A test that is already part of a session uses that one.
+pub fn begin_run(mut environment map[string]string) Run {
+	parent := os.vtmp_dir()
+	if os.file_name(parent).starts_with(folder_prefix) {
+		return Run{}
+	}
+	remove_stale(parent)
+	isolate_cache := os.getenv('V3_TEST_ISOLATE_CACHE') == '1'
+	configured_cache := os.getenv('V3CACHE')
+	cache_root := if configured_cache == '' { parent } else { configured_cache }
+	dir := create(parent, tempname.unique_token(), cache_root, isolate_cache) or { return Run{} }
+	environment['VTMP'] = dir
+	if configured_cache == '' && !isolate_cache {
+		environment['V3CACHE'] = cache_root
+	}
+	keep := os.getenv('VTEST_KEEP_SESSION') == '1'
+	return Run{
+		dir:  dir
+		keep: keep
+		lock: acquire(dir, keep)
+	}
+}
+
+// end removes what the test left in its session.
+pub fn (mut r Run) end() {
+	if r.dir == '' {
+		return
+	}
+	r.lock.release()
+	if r.keep {
+		remove_binaries(r.dir)
+		println('> vtmp_dir: ${r.dir}')
+	} else {
+		remove(r.dir)
+	}
+}

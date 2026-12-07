@@ -51,29 +51,10 @@ fn (x Integer) clone() Integer {
 	}
 }
 
-fn int_signum(value int) int {
-	if value == 0 {
-		return 0
-	}
-	return if value < 0 { -1 } else { 1 }
-}
-
 // integer_from_int creates a new `big.Integer` from the given int value.
+// An `int` can be wider than one digit, so the value goes through `integer_from_i64`.
 pub fn integer_from_int(value int) Integer {
-	if value == 0 {
-		return zero_int
-	}
-	if value == min_int {
-		return Integer{
-			digits: [u64(0x80000000)]
-			signum: -1
-		}
-	} else {
-		return Integer{
-			digits: [u64(iabs(value))]
-			signum: int_signum(value)
-		}
-	}
+	return integer_from_i64(i64(value))
 }
 
 // integer_from_u32 creates a new `big.Integer` from the given u32 value.
@@ -218,6 +199,9 @@ pub fn integer_from_radix(all_characters string, radix u32) !Integer {
 	}
 	characters := all_characters.to_lower()
 	validate_string(characters, radix)!
+	if radix == 10 {
+		return integer_from_decimal_string(characters)
+	}
 	return integer_from_regular_string(characters, radix)
 }
 
@@ -225,11 +209,23 @@ pub fn integer_from_radix(all_characters string, radix u32) !Integer {
 fn validate_string(characters string, radix u32) ! {
 	sign_present := characters.len > 0 && (characters[0] == `+` || characters[0] == `-`)
 
-	start_index := if sign_present { 1 } else { 0 }
+	mut start_index := if sign_present { 1 } else { 0 }
 
 	// a sign on its own is not a number, nor is an empty string
 	if start_index >= characters.len {
 		return error('math.big: No digits in the given string')
+	}
+
+	// Check decimal digits directly, retaining the generic errors for invalid input.
+	if radix == 10 {
+		mut index := start_index
+		for index < characters.len && characters[index] >= `0` && characters[index] <= `9` {
+			index++
+		}
+		if index == characters.len {
+			return
+		}
+		start_index = index
 	}
 
 	for index := start_index; index < characters.len; index++ {
@@ -701,7 +697,7 @@ pub fn (a Integer) < (b Integer) bool {
 
 // get_bit checks whether the bit at the given index is set in the infinite
 // two's-complement representation. Negative integers have set bits above their magnitude.
-@[direct_array_access]
+@[direct_array_access; ignore_overflow]
 pub fn (a Integer) get_bit(i u32) bool {
 	target_index := i / digit_bits
 	offset := i % digit_bits
@@ -875,6 +871,9 @@ pub fn (integer Integer) hex() string {
 pub fn (integer Integer) radix_str(radix u32) string {
 	if integer.signum == 0 || radix == 0 {
 		return '0'
+	}
+	if radix == 10 {
+		return integer.decimal_str()
 	}
 	return integer.general_radix_str(int(radix))
 }

@@ -8,6 +8,8 @@ import v.pref
 const vinix_runtime_root = os.join_path(os.vtmp_dir(),
 	'fastc_vinix_runtime_${os.getpid()}_${time.now().unix_nano()}')
 
+const vinix_success_marker = '__fastc_vinix_runtime_case__'
+
 fn testsuite_end() {
 	os.rmdir_all(vinix_runtime_root) or {}
 }
@@ -63,6 +65,15 @@ fn vinix_runtime_program(target_headers bool) !string {
 			os.write_file(os.join_path(root, '${name}.c.v'), probe)!
 			branches << '"${name}" { check_${name}() }'
 		}
+		// Each case uses local state or its own globals. Division errors still run separately.
+		mut success_calls := []string{cap: fixtures.len}
+		for name in fixtures.keys() {
+			success_calls << 'println("${vinix_success_marker}${name}")\ncheck_${name}()'
+		}
+		branches << '"successful_cases" {
+${success_calls.join('\n')}
+println("${vinix_success_marker}end")
+}'
 		os.write_file(os.join_path(root, 'main.c.v'), 'module main
 
 fn C.getenv(&char) &char
@@ -103,6 +114,36 @@ fn run_vinix_runtime_case(name string, env map[string]string) os.Result {
 	return cmdexec.run_in_merged_with_env(program, [], os.dir(program), case_env)
 }
 
+fn vinix_runtime_success_output(name string) !string {
+	env := {
+		'FASTC_INT_DIVISION_MODE': ''
+		'FASTC_DIVISION_MODE':     ''
+	}
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		run := run_vinix_runtime_case(name, env)
+		assert run.exit_code == 0, run.output
+		return run.output
+	}
+	output_path := os.join_path(vinix_runtime_root, 'successful_cases.out')
+	output := if os.is_file(output_path) {
+		os.read_file(output_path)!
+	} else {
+		run := run_vinix_runtime_case('successful_cases', env)
+		assert run.exit_code == 0, run.output
+		assert run.output.starts_with(vinix_success_marker), run.output
+		assert run.output.ends_with('${vinix_success_marker}end\n'), run.output
+		os.write_file(output_path, run.output)!
+		run.output
+	}
+	marker := '${vinix_success_marker}${name}\n'
+	begin := output.index(marker) or { return error('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	end := output.index_after(vinix_success_marker, start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
+}
+
 fn test_fastc_mutable_interface_dispatches_value_and_pointer_receivers() ! {
 	$if macos || linux {
 		for target_headers in [false, true] {
@@ -110,24 +151,22 @@ fn test_fastc_mutable_interface_dispatches_value_and_pointer_receivers() ! {
 			generated := os.read_file(os.join_path(os.dir(program), 'main.c'))!
 			assert generated.contains('ValueFactory_instantiate(*(ValueFactory *)value._object,arg1)'), generated
 			assert generated.contains('PointerFactory_instantiate((PointerFactory *)value._object,arg1)'), generated
-			run := if target_headers {
-				run_vinix_runtime_case('interface_receiver', {})
+			output := if target_headers {
+				vinix_runtime_success_output('interface_receiver')!
 			} else {
-				cmdexec.run(program, [])
+				run := cmdexec.run(program, [])
+				assert run.exit_code == 0, run.output
+				run.output
 			}
-			assert run.exit_code == 0, run.output
-			assert run.output == 'interface receiver ABI works\n', run.output
+			assert output == 'interface receiver ABI works\n', output
 		}
 	}
 }
 
 fn test_fastc_checked_division_preserves_platform_int_width() {
 	$if macos || linux {
-		run := run_vinix_runtime_case('integer_division', {
-			'FASTC_INT_DIVISION_MODE': ''
-		})
-		assert run.exit_code == 0, run.output
-		assert run.output == 'platform int division works\n', run.output
+		output := vinix_runtime_success_output('integer_division')!
+		assert output == 'platform int division works\n', output
 		for mode, message in {
 			'd': 'division by zero'
 			'm': 'modulo by zero'
@@ -152,11 +191,8 @@ fn test_fastc_translated_target_checked_division_matches_ordinary_c() {
 		assert c_source.contains('division by zero')
 		assert c_source.contains('modulo by zero')
 		assert c_source.contains('__vf_div_target')
-		run := run_vinix_runtime_case('translated_division', {
-			'FASTC_DIVISION_MODE': ''
-		})
-		assert run.exit_code == 0, run.output
-		assert run.output == 'checked target division works\n', run.output
+		output := vinix_runtime_success_output('translated_division')!
+		assert output == 'checked target division works\n', output
 		for mode, message in {
 			'd': 'division by zero'
 			'm': 'modulo by zero'
@@ -183,9 +219,8 @@ fn test_fastc_generic_arguments_inside_unsafe_blocks_keep_indexed_global_types()
 		c_source := vinix_runtime_c()
 		assert c_source.contains('load_mono_u64(')
 		assert !c_source.contains('load_mono_voidptr(')
-		run := run_vinix_runtime_case('transparent_generic', {})
-		assert run.exit_code == 0, run.output
-		assert run.output == 'transparent generic arguments work\n', run.output
+		output := vinix_runtime_success_output('transparent_generic')!
+		assert output == 'transparent generic arguments work\n', output
 	}
 }
 
@@ -196,9 +231,8 @@ fn test_fastc_compound_fixed_array_dimensions_preserve_native_layout() {
 		// A nested default struct must be a braced static initializer, not a C compound literal.
 		assert c_source.contains('.key_values={.all_deleted=')
 		assert !c_source.contains('FixedArray_(')
-		run := run_vinix_runtime_case('compound_dimensions', {})
-		assert run.exit_code == 0, run.output
-		assert run.output == 'compound dimensions work\n', run.output
+		output := vinix_runtime_success_output('compound_dimensions')!
+		assert output == 'compound dimensions work\n', output
 	}
 }
 
@@ -208,9 +242,8 @@ fn test_fastc_indexed_callbacks_preserve_signatures_payloads_and_index_evaluatio
 		assert c_source.contains('u64 (*)(u64)')
 		assert c_source.contains('Option (*)(u64)')
 		assert c_source.contains('__v_result (*)(u64)')
-		run := run_vinix_runtime_case('indexed_callback', {})
-		assert run.exit_code == 0, run.output
-		assert run.output == 'indexed callbacks work\n', run.output
+		output := vinix_runtime_success_output('indexed_callback')!
+		assert output == 'indexed callbacks work\n', output
 	}
 }
 
@@ -220,8 +253,7 @@ fn test_fastc_generic_mutable_interface_fields_retain_concrete_types() {
 		assert c_source.contains('atomics__inc_mono_int(')
 		assert c_source.contains('atomics__inc_mono_u64(')
 		assert c_source.contains('atomics__cas_mono_int(')
-		run := run_vinix_runtime_case('generic_interface_fields', {})
-		assert run.exit_code == 0, run.output
-		assert run.output == 'generic interface atomics work\n', run.output
+		output := vinix_runtime_success_output('generic_interface_fields')!
+		assert output == 'generic interface atomics work\n', output
 	}
 }

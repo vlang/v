@@ -2,6 +2,19 @@ module main
 
 import os
 
+fn c_alias_visibility_compiler_args() []string {
+	mut args := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
+	return args
+}
+
 fn c_alias_visibility_fixture(name string) string {
 	root := os.join_path(os.vtmp_dir(), 'c_alias_visibility_${name}_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'bridge')) or { panic(err) }
@@ -49,7 +62,7 @@ pub type PublicVAlias = PublicV
 fn check_c_alias_visibility_cases(root string, count int) ![]string {
 	calls := []string{len: count, init: 'check_case_${index}()'}
 	os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
-	result := os.exec([@VEXE, '-check', root])
+	result := os.exec([...c_alias_visibility_compiler_args(), '-check', root])
 	assert result.exit_code != 0, result.output
 	return result.output.split_into_lines().filter(it.contains(': error: '))
 }
@@ -79,7 +92,8 @@ fn main() {
 	assert reexport.value == 15
 }
 ')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, 'run', root])
+	result := os.exec([...c_alias_visibility_compiler_args(), '-no-retry-compilation', '-cc',
+		@CCOMPILER, 'run', root])
 	assert result.exit_code == 0, result.output
 }
 

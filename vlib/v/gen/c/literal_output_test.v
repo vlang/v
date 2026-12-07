@@ -33,19 +33,21 @@ fn platform_literal_output_source(program string, target_os string) ?string {
 	return literal_output_source_for_target(program, target, 'msvc')
 }
 
+const literal_output_bindings = 'module builtin
+fn C.puts(const_msg &char) i32
+fn C.write(fd i32, const_buf voidptr, count u32) i32
+fn C._setmode(int, int) int
+fn C.__android_log_print(priority i32, const_tag &char, const_format &char, opt ...voidptr) i32
+fn C.WrappedNSLog(const_format &char, opt ...voidptr)
+'
+
 fn literal_output_source_for_target(program string, target pref.Target, cc string) ?string {
 	root := os.join_path(os.vtmp_dir(), '${target.os}_literal_gen_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	bindings := os.join_path(root, 'bindings.c.v')
 	source := os.join_path(root, 'main.v')
-	os.write_file(bindings, 'module builtin
-fn C.puts(const_msg &char) i32
-fn C.write(fd i32, const_buf voidptr, count u32) i32
-fn C._setmode(int, int) int
-fn C.__android_log_print(priority i32, const_tag &char, const_format &char, opt ...voidptr) i32
-fn C.WrappedNSLog(const_format &char, opt ...voidptr)
-') or { panic(err) }
+	os.write_file(bindings, literal_output_bindings) or { panic(err) }
 	os.write_file(source, program) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.target = target
@@ -53,16 +55,41 @@ fn C.WrappedNSLog(const_format &char, opt ...voidptr)
 	p.parse_file(bindings)
 	p.parse_file(source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	mut a := p.a
+	return literal_output_from_ast(p.a, source, target, cc)
+}
+
+fn literal_output_from_ast(a &flat.FlatAst, source string, target pref.Target, cc string) ?string {
 	mut tc := types.TypeChecker.new(a)
 	tc.diagnostic_files[source] = true
 	mut g := FlatGen.new()
 	g.a = a
 	g.tc = &tc
-	g.set_target(prefs.target)
+	g.set_target(target)
 	g.set_ccompiler(cc)
 	g.set_skip_enum_autostr(true)
 	return g.literal_output_program()
+}
+
+fn test_posix_target_literal_output_has_no_includes() {
+	$if windows || freestanding || vinix {
+		return
+	}
+	// The bindings and the program contain no target-dependent V syntax.
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('bindings.c.v', literal_output_bindings)
+	source := 'main.v'
+	a := p.parse_text(source, 'println("Hello, World!")')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	for target_os in ['macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
+		'qnx', 'serenity', 'termux'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_from_ast(a, source, target, 'clang') or {
+			panic('${target_os} must use minimal literal output')
+		}
+		assert !code.contains('#include'), target_os
+		assert code.contains('int main(void) {'), target_os
+		assert code.contains('puts("Hello, World!");'), target_os
+	}
 }
 
 fn test_windows_literal_hello_has_no_headers_or_gc() {
@@ -176,8 +203,16 @@ fn run_literal_native_stub(name string) ! {
 	if !os.is_file(binary) {
 		build_literal_native_stubs(root, binary)!
 	}
-	run := cmdexec.run(binary, [name])
+	batch := os.getenv('VTEST_ONLY_FN') == ''
+	completion := os.join_path(root, 'stubs.passed')
+	if batch && os.is_file(completion) {
+		return
+	}
+	run := cmdexec.run(binary, [if batch { 'all' } else { name }])
 	assert run.exit_code == 0, run.output
+	if batch {
+		os.write_file(completion, '')!
+	}
 }
 
 fn build_literal_native_stubs(root string, binary string) ! {
@@ -187,6 +222,7 @@ fn build_literal_native_stubs(root string, binary string) ! {
 	mut sources := []string{}
 	mut declarations := []string{}
 	mut cases := []string{}
+	mut checks := []string{}
 	for stub in stubs {
 		name := stub.name
 		entry := 'test_${name}'
@@ -209,9 +245,21 @@ fn build_literal_native_stubs(root string, binary string) ! {
 		sources << [generated, sink]
 		declarations << 'int ${entry}(void);'
 		cases << ' if (strcmp(argv[1], "${name}") == 0) return ${entry}();'
+		checks << '  if (${entry}() != 0) return 1;'
 	}
 	dispatch := os.join_path(root, 'main.c')
-	os.write_file(dispatch, '#include <string.h>\n${declarations.join('\n')}\nint main(int argc, char **argv) {\n if (argc != 2) return 1;\n${cases.join('\n')}\n return 1;\n}\n')!
+	os.write_file(dispatch, '#include <string.h>
+${declarations.join('\n')}
+int main(int argc, char **argv) {
+ if (argc != 2) return 1;
+ if (strcmp(argv[1], "all") == 0) {
+${checks.join('\n')}
+  return 0;
+ }
+${cases.join('\n')}
+ return 1;
+}
+')!
 	compiler := $if windows { 'gcc' } $else { 'cc' }
 	compiled := cmdexec.run(compiler, ['-std=c11', '-Werror', '-Wall', '-Wextra', '-o', binary,
 		...sources, dispatch])

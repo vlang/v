@@ -158,6 +158,16 @@ fn test_coverage_function_entry_is_the_only_point_in_an_empty_body() {
 	assert info.functions[0].name == 'main.empty'
 }
 
+fn coverage_runtime_args(cc string) []string {
+	mut args := [@VEXE, '-cc', cc, '-cstrict', '-gc', 'none', '-nocache', '-no-retry-compilation']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			args << ['-d', 'no_segfault_handler']
+		}
+	}
+	return args
+}
+
 // The function counters go to a file of their own extension, so a reader that
 // only knows line counters never sees a header it cannot parse.
 fn test_coverage_function_hits_are_written_with_a_reader_of_their_own() {
@@ -175,8 +185,7 @@ fn test_coverage_function_hits_are_written_with_a_reader_of_their_own() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
-	ran := os.exec([@VEXE, '-cc', cc, '-cstrict', '-gc', 'none', '-nocache', '-no-retry-compilation',
-		'-no-skip-unused', '-coverage', dir, 'run', dir])
+	ran := os.exec([...coverage_runtime_args(cc), '-no-skip-unused', '-coverage', dir, 'run', dir])
 	assert ran.exit_code == 0, ran.output
 	line_counters := os.ls(dir)!.filter(it.ends_with('.csv'))
 	assert line_counters.len == 1, line_counters.str()
@@ -225,10 +234,10 @@ fn test_headerless_coverage_and_profile_write_reports_without_imports() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'program.v')
 	os.write_file(source, 'fn answer() int { return 6 * 7 }\nfn main() { assert answer() == 42 }\n')!
+	compiler := coverage_runtime_args(cc)
 	for keep_unused in [false, true] {
 		coverage := os.join_path(root, 'coverage_${keep_unused}')
-		mut args := [@VEXE, '-cc', cc, '-cstrict', '-gc', 'none', '-nocache', '-no-retry-compilation',
-			'-coverage', coverage]
+		mut args := [...compiler, '-coverage', coverage]
 		if keep_unused {
 			args << '-no-skip-unused'
 		}
@@ -242,8 +251,7 @@ fn test_headerless_coverage_and_profile_write_reports_without_imports() ! {
 		assert contents.split_into_lines().filter(!it.starts_with('#')).len > 1, contents
 	}
 	profile := os.join_path(root, 'profile.txt')
-	ran := os.exec([@VEXE, '-cc', cc, '-cstrict', '-gc', 'none', '-nocache', '-no-retry-compilation',
-		'-profile', profile, 'run', source])
+	ran := os.exec([...compiler, '-profile', profile, 'run', source])
 	assert ran.exit_code == 0, ran.output
 	report := os.read_file(profile)!
 	assert report.contains('main__answer'), report

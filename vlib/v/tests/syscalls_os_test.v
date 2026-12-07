@@ -1,5 +1,5 @@
-// A `-syscalls` program links libc, but its os module takes the raw-syscall
-// routes of vlib/builtin/linux_bare. The routes are verified on Linux only.
+// A `-syscalls` program selects the bare V runtime with libc available for C
+// interoperability. The hosted environment is checked on Linux and FreeBSD.
 import os
 import v.cmdexec
 import v.tests.testdata.c_compiler_choices
@@ -29,14 +29,18 @@ fn check_newline(path string) ! {
 
 const syscalls_program = "import os
 
+#include <stdlib.h>
+fn C.setenv(&char, &char, int) int
+fn C.getenv(&char) &char
+
 ${file_permission_probes.writer_source}${syscall_file_probes}
 fn main() {
 	if os.args[1] == '--probe' {
 		match os.args[2] {
 			'path' { check_path(os.args[3]) }
 			'newline' { check_newline(os.args[3])! }
-			'wait4' { \$if amd64 { check_wait4_rusage() } }
-			'fork_execve' { \$if amd64 { check_fork_execve() } }
+			'wait4' { \$if linux && amd64 { check_wait4_rusage() } }
+			'fork_execve' { \$if linux && amd64 { check_fork_execve() } }
 			else { panic('unexpected syscall probe') }
 		}
 		return
@@ -62,15 +66,42 @@ fn main() {
 	cwd := os.getwd()
 	assert !cwd.contains('\\0')
 	println(os.getenv('SYSCALLS_TEST_VALUE'))
+	if C.setenv(c'V_SYSCALLS_SHARED', c'from-c', 1) != 0 { panic('C.setenv failed') }
+	assert os.getenv('V_SYSCALLS_SHARED') == 'from-c'
+	assert os.environ()['V_SYSCALLS_SHARED'] == 'from-c'
+	if os.setenv('V_SYSCALLS_SHARED', 'from-v', true) != 0 { panic('os.setenv failed') }
+	value := C.getenv(c'V_SYSCALLS_SHARED')
+	assert value != unsafe { nil }
+	assert unsafe { cstring_to_vstring(value) } == 'from-v'
+	if os.unsetenv('V_SYSCALLS_SHARED') != 0 { panic('os.unsetenv failed') }
+	assert C.getenv(c'V_SYSCALLS_SHARED') == unsafe { nil }
+	os.clearenv()
+	assert os.environ().len == 0
+	assert C.getenv(c'SYSCALLS_TEST_VALUE') == unsafe { nil }
 }
 "
+
+fn syscall_test_compiler() []string {
+	mut args := [vexe]
+	job := os.getenv('GITHUB_JOB')
+	if job == 'sanitize-memory-clang' {
+		args << ['-d', 'glibc']
+	}
+	$if linux && glibc ? {
+		if job == 'sanitize-address-clang-without-gc' {
+			// Keep the same libc define order as host detection.
+			args << '-glibc'
+		}
+	}
+	return args
+}
 
 // test_syscalls_program_runs_os_on_raw_syscalls builds the program with the
 // default C compiler and each distinct installed GCC or Clang, then runs it.
 // The default build also checks stdin buffering, file permissions, and the
 // regression probes for path resolution, ioctl, newline reads, and process syscalls.
 fn test_syscalls_program_runs_os_on_raw_syscalls() {
-	$if !linux {
+	$if !linux && !freebsd {
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'syscalls_os_${os.getpid()}')
@@ -78,8 +109,13 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, syscalls_program + linux_process_probes.to_string())!
+	source := os.join_path(root, 'main.c.v')
+	program := syscalls_program + $if linux {
+		linux_process_probes.to_string()
+	} $else {
+		''
+	}
+	os.write_file(source, program)!
 	mut compilers := ['']
 	for cc in ['gcc', 'clang'] {
 		if _ := os.find_abs_path_of_executable(cc) {
@@ -89,16 +125,33 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 	environment := {
 		'SYSCALLS_TEST_VALUE': 'ok'
 	}
+	mut compiler_args := syscall_test_compiler()
+	mut platform_cc := ''
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		compiler_args << ['-gc', 'none']
+		$if linux && arm64 {
+			if os.getenv('VFLAGS') == '' {
+				// Use the compiler that handles the ARM64 svc instructions directly.
+				platform_cc = os.find_abs_path_of_executable('cc') or { '' }
+			}
+		}
+	}
+	inherited_clang := c_compiler_choices.inherits_asan_clang()
 	mut default_cc := ''
 	for cc in compilers {
-		if c_compiler_choices.matches_default(default_cc, cc) {
+		if c_compiler_choices.matches_default(default_cc, cc)
+			|| (inherited_clang && default_cc == 'clang' && cc == 'clang') {
 			continue
 		}
 		name := if cc == '' { 'default' } else { cc }
 		exe := os.join_path(root, 'main_${name}')
-		mut args := [vexe, '-nocache', '-syscalls']
-		if cc != '' {
-			args << ['-cc', cc]
+		mut args := [...compiler_args, '-nocache', '-syscalls']
+		selected_cc := if cc == '' { platform_cc } else { cc }
+		if selected_cc != '' {
+			args << ['-cc', selected_cc]
+		}
+		$if freebsd {
+			if cc == 'clang' { args << '-target-libc-headers' }
 		}
 		args << ['-o', exe, source]
 		build := os.exec(args)
@@ -109,15 +162,52 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 		assert output == 'abc\n3\ntrue\nok\n', '${name}: ${run.output}'
 		if cc == '' {
 			default_cc = compiler
-			stdin_run := cmdexec.run_in_merged_with_env('sh', ['-c', 'printf "abc\\nde\\nrest" | "$@"',
-				'sh', exe, '--stdin'], '', environment)
-			assert stdin_run.exit_code == 0, stdin_run.output
-			assert stdin_run.output == '97\nbc\nde\n', stdin_run.output
-			assert_syscall_probes(root, exe)!
-			$if amd64 || arm64 {
-				file_permission_probes.check(root, [exe], 'syscalls')!
+			$if linux {
+				stdin_run := cmdexec.run_in_merged_with_env('sh', ['-c', 'printf "abc\\nde\\nrest" | "$@"',
+					'sh', exe, '--stdin'], '', environment)
+				assert stdin_run.exit_code == 0, stdin_run.output
+				assert stdin_run.output == '97\nbc\nde\n', stdin_run.output
+				assert_syscall_probes(root, exe)!
+				$if amd64 || arm64 {
+					file_permission_probes.check(root, [exe], 'syscalls')!
+				}
 			}
 		}
+	}
+}
+
+const syscalls_stdin_program = 'import os
+
+fn main() {
+	println(input_character())
+	print(os.get_raw_line())
+	print(os.get_raw_line())
+}
+'
+
+// test_syscalls_stdin_readers_share_the_bare_descriptor checks that both readers
+// use the raw descriptor without leaving unread characters in a libc buffer.
+fn test_syscalls_stdin_readers_share_the_bare_descriptor() {
+	$if !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'syscalls_stdin_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, syscalls_stdin_program)!
+	for index, flags in [['-d', 'vlibc'], ['-syscalls', '-d', 'vlibc']] {
+		exe := os.join_path(root, 'main_${index}')
+		mut command := [vexe, '-no-retry-compilation', '-nocache']
+		command << flags
+		command << ['-o', exe, source]
+		build := os.exec(command)
+		assert build.exit_code == 0, build.output
+		run := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe])
+		assert run.exit_code == 0, run.output
+		assert run.output == '97\nbc\nde\n', run.output
 	}
 }
 
@@ -159,13 +249,15 @@ fn main() {
 ")!
 
 	exe := os.join_path(root, 'hosted')
-	build := os.exec([vexe, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o', exe, source])
+	build := os.exec([...syscall_test_compiler(), '-no-retry-compilation', '-nocache', '-gc', 'none',
+		'-o', exe, source])
 	assert build.exit_code == 0, build.output
 	file_permission_probes.check(root, [exe], 'hosted')!
 }
 
 // test_syscalls_is_rejected_where_it_is_not_supported checks the combinations that
-// have no runtime yet: a native backend, and `-freestanding` (which is a separate runtime).
+// have no runtime yet: native backends and OpenBSD. An explicit -freestanding
+// instead disables the optional libc without changing the selected V runtime.
 fn test_syscalls_is_rejected_where_it_is_not_supported() {
 	$if !amd64 {
 		return
@@ -185,8 +277,9 @@ fn test_syscalls_is_rejected_where_it_is_not_supported() {
 		assert native.output.contains('only supported by the C backend'), native.output
 	}
 	both := os.exec([vexe, '-nocache', '-syscalls', '-freestanding', '-o', exe, source])
-	assert both.exit_code != 0
-	assert both.output.contains('separate runtimes'), both.output
+	assert both.exit_code == 0, both.output
+	ran := os.exec([exe])
+	assert ran.exit_code == 0 && ran.output == '1\n', ran.output
 	for flag in ['-syscalls', '-freestanding'] {
 		openbsd := os.exec([vexe, '-nocache', flag, '-os', 'openbsd', '-o', exe, source])
 		assert openbsd.exit_code != 0

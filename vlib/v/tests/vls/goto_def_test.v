@@ -276,8 +276,16 @@ fn definition_query(tc TestCase) string {
 }
 
 fn request_definitions(queries string) os.Result {
-	return os.exec([@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
-		queries, test_file])
+	mut args := [@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+		queries, test_file]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			args.insert(1, '-glibc')
+		}
+	}
+	return os.exec(args)
 }
 
 fn test_goto_definition_single_query() {
