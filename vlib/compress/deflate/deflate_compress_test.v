@@ -97,16 +97,19 @@ fn test_maximum_length_match() {
 fn test_matches_across_a_block_boundary() {
 	// Blocks close every 16 384 symbols; a match that starts before the
 	// boundary and reaches past it must still resolve.
-	mut data := []u8{cap: 200_000}
+	half_len := 80_000
+	mut data := []u8{len: 2 * half_len}
 	mut state := u32(12345)
-	for _ in 0 .. 40_000 {
+	// Fill both halves with the same byte sequence.
+	for i := 0; i < half_len; i += 2 {
 		state = state * 1103515245 + 12345
-		data << u8(state >> 16)
-		data << u8(state >> 20)
+		first := u8(state >> 16)
+		second := u8(state >> 20)
+		data[i] = first
+		data[i + 1] = second
+		data[half_len + i] = first
+		data[half_len + i + 1] = second
 	}
-	// Repeat the whole thing so the second half is one long series of
-	// matches reaching back across every block boundary.
-	data << data.clone()
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
