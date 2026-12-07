@@ -457,6 +457,7 @@ fn read_lines(id int, csvr csv.RandomAccessReader, mut data [][]csv.CellValue, s
 	unsafe {
 		for count, col_elem in csvr.header_list {
 			// println("Check: ${col_elem}")
+			// Numeric cells and their trimmed copies are owned by the worker.
 			match col_elem.htype {
 				.string {
 					// println('id:${id} String here')
@@ -471,18 +472,26 @@ fn read_lines(id int, csvr csv.RandomAccessReader, mut data [][]csv.CellValue, s
 					// println('id:${id} Int here')
 					for row_index in start_row .. end_row {
 						// println("int ${count},${row_index}")
-						data[count][row_index - 1] = csvr.get_cell(x: count, y: row_index) or {
+						cell := csvr.get_cell(x: count, y: row_index) or {
 							panic('Int get_cell failed')
-						}.trim_space().int()
+						}
+						trimmed_cell := cell.trim_space()
+						data[count][row_index - 1] = trimmed_cell.int()
+						trimmed_cell.free()
+						cell.free()
 					}
 				}
 				.f32 {
 					// println('id:${id} f32 here')
 					for row_index in start_row .. end_row {
 						// println("f32 ${count},${row_index}")
-						data[count][row_index - 1] = csvr.get_cell(x: count, y: row_index) or {
+						cell := csvr.get_cell(x: count, y: row_index) or {
 							panic('F32 get_cell failed')
-						}.trim_space().f32()
+						}
+						trimmed_cell := cell.trim_space()
+						data[count][row_index - 1] = trimmed_cell.f32()
+						trimmed_cell.free()
+						cell.free()
 					}
 				}
 			}
