@@ -412,6 +412,13 @@ fn test_coherence() {
 	}
 
 	csvr.dispose_csv_reader()
+	// This reader owns the map and has finished using each row's offsets.
+	unsafe {
+		for offsets in csvr.csv_map {
+			offsets.free()
+		}
+		csvr.csv_map.free()
+	}
 
 	// remove the temp file
 	os.rm(file_path_str)!
