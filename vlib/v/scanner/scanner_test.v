@@ -27,12 +27,11 @@ fn test_immediate_invalid_radix_digits() {
 		'0o8': 'this octal number has unsuitable digit `8`'
 		'0xG': 'this hexadecimal number has unsuitable digit `G`'
 	}
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source, expected_message in cases {
-		mut files := token.FileSet.new()
 		mut file := files.add_file('invalid_radix.v', source.len)
 		file.index_lines(source)
-		preferences := &pref.Preferences{}
-		mut scanner := new_scanner(preferences, .normal)
 		scanner.init(file, source)
 
 		assert scanner.scan() == .number
@@ -72,12 +71,11 @@ fn test_malformed_exponent_suffixes_are_unsuitable_digits() {
 		'2Ea':    'this number has unsuitable digit `a`'
 		'2e+foo': 'this number has unsuitable digit `f`'
 	}
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source, expected_message in cases {
-		mut files := token.FileSet.new()
 		mut file := files.add_file('malformed_exponent.v', source.len)
 		file.index_lines(source)
-		preferences := &pref.Preferences{}
-		mut scanner := new_scanner(preferences, .normal)
 		scanner.init(file, source)
 
 		assert scanner.scan() == .number
@@ -92,11 +90,8 @@ fn test_malformed_exponent_suffixes_are_unsuitable_digits() {
 		}
 	}
 
-	mut files := token.FileSet.new()
 	mut file := files.add_file('missing_exponent.v', 2)
 	file.index_lines('2E')
-	preferences := &pref.Preferences{}
-	mut scanner := new_scanner(preferences, .normal)
 	scanner.init(file, '2E')
 	assert scanner.scan() == .number
 	assert scanner.diagnostics.len == 1
@@ -104,18 +99,17 @@ fn test_malformed_exponent_suffixes_are_unsuitable_digits() {
 	assert scanner.diagnostics[0].offset == 1
 }
 
-fn test_invalid_unicode_scalar_escapes_are_reported() {
+fn test_invalid_string_escapes_are_reported() {
 	cases := {
 		r"'\uD8FF'":     r'invalid unicode point `\uD8FF`'
 		r"'\U0000D8FF'": r'invalid unicode point `\U0000D8FF`'
 		r"'\U00110000'": r'invalid unicode point `\U00110000`'
 	}
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source, expected_message in cases {
-		mut files := token.FileSet.new()
 		mut file := files.add_file('invalid_unicode.v', source.len)
 		file.index_lines(source)
-		preferences := &pref.Preferences{}
-		mut scanner := new_scanner(preferences, .normal)
 		scanner.init(file, source)
 
 		for scanner.scan() != .eof {
@@ -124,15 +118,10 @@ fn test_invalid_unicode_scalar_escapes_are_reported() {
 		assert scanner.diagnostics[0].message == expected_message
 		assert scanner.diagnostics[0].offset == source.len - 1
 	}
-}
 
-fn test_unknown_string_escape_is_reported() {
 	source := r"'\_'"
-	mut files := token.FileSet.new()
 	mut file := files.add_file('unknown_escape.v', source.len)
 	file.index_lines(source)
-	preferences := &pref.Preferences{}
-	mut scanner := new_scanner(preferences, .normal)
 	scanner.init(file, source)
 
 	assert scanner.scan() == .string
