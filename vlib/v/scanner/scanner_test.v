@@ -350,14 +350,16 @@ fn test_named_lifetimes_and_quoted_strings() {
 }
 
 fn test_named_lifetimes_before_same_line_literals() {
+	mut files := token.FileSet.new()
+	mut lexer := new_scanner(&pref.Preferences{}, .normal)
+	expected := ["'a", "'a", "'a"]
+	mut lifetimes := []string{cap: expected.len}
 	for literal in ["'!'", "']'", "')'", "'.x'", "'[]'", "'] + x'", "''", "'$'", "'\\\\'", "'\${1}'"] {
 		source := "fn show['a](value &'a int) &'a int { println(${literal}); return value }"
-		mut files := token.FileSet.new()
 		mut file := files.add_file('lifetime_before_literal.v', source.len)
 		file.index_lines(source)
-		mut lexer := new_scanner(&pref.Preferences{}, .normal)
 		lexer.init(file, source)
-		mut lifetimes := []string{}
+		lifetimes.clear()
 		for {
 			tok := lexer.scan()
 			if tok == .lifetime {
@@ -368,7 +370,7 @@ fn test_named_lifetimes_before_same_line_literals() {
 			}
 		}
 		assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
-		assert lifetimes == ["'a", "'a", "'a"], '${source}: ${lifetimes}'
+		assert lifetimes == expected, '${source}: ${lifetimes}'
 	}
 }
 
