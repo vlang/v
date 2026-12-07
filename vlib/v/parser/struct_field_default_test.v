@@ -81,7 +81,7 @@ fn test_match_struct_field_default_preserves_or_field() {
 }
 
 fn test_match_struct_field_default_keeps_nested_or_handlers() {
-	for source in [
+	sources := [
 		'struct Defaults { value int = (match true { true { optional_value() } else { optional_value() } }\n or { 0 })\n or int }',
 		'struct Defaults { value int = identity(match true { true { optional_value() } else { optional_value() } }\n or { 0 })\n or int }',
 		'struct Defaults { value int = match true { true { optional_value() } else { optional_value() } } or { 0 }\n or int }',
@@ -89,14 +89,16 @@ fn test_match_struct_field_default_keeps_nested_or_handlers() {
 		'struct Defaults { callback fn () int = fn () int { return match true { true { optional_value() } else { optional_value() } }\n or { 0 } }\n or int }',
 		'fn control() int { value := match true { true { optional_value() } else { optional_value() } }\n or { 0 }\n return value }',
 		'fn control() { match true { true { optional_value() } else { optional_value() } }\n or { 0 } }',
-	] {
-		for is_fmt in [false, true] {
-			mut prefs := pref.new_preferences()
-			prefs.is_fmt = is_fmt
-			mut p := Parser.new(prefs)
-			a := p.parse_text('match_or_handler.v', source)
+	]
+	for is_fmt in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = is_fmt
+		mut p := Parser.new(prefs)
+		for i, source in sources {
+			start := p.a.nodes.len
+			a := p.parse_text('match_or_handler_${i}.v', source)
 			assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
-			assert a.nodes.filter(it.kind == .or_expr).len == 1, source
+			assert a.nodes[start..].count(it.kind == .or_expr) == 1, source
 		}
 	}
 }
