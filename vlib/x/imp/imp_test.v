@@ -280,6 +280,35 @@ fn test_restat_keeps_downstream_up_to_date() {
 	assert contents('log') == 'build '
 }
 
+// test_restat_mtime_producer_becomes_up_to_date checks that restoring an
+// output's mtime does not make its own producer run on every invocation.
+fn test_restat_mtime_producer_becomes_up_to_date() {
+	sandbox('restat_mtime')
+	os.write_file('src', 'input')!
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen '
+	// make src newer than mid, so the ordinary mtime check cannot skip
+	set_mtime('mid', -100)
+	set_mtime('src', 0)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	// gen rewrote identical content and restored mid's old mtime; the next
+	// invocation must skip even though src is still newer than mid
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	os.write_file('src', 'changed')!
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen gen '
+}
+
 // test_restat_reruns_when_content_changes checks that a real change is not
 // hidden by restat.
 fn test_restat_reruns_when_content_changes() {

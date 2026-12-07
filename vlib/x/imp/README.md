@@ -58,7 +58,9 @@ Set `restat: true` on a flow whose body may rewrite an output with identical
 content. After the body succeeds, imp compares the content of the file outputs
 with their previous values and restores the original mtimes for the ones that
 did not change, so downstream mtime flows can still skip. Changed content is
-left alone. Directories and symlinks are not restatted.
+left alone. Directories and symlinks are not restatted. For an mtime flow, imp
+also records the successful run, so restoring the output timestamp does not
+make the producer itself run again until an input or output actually changes.
 
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the
