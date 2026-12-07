@@ -38,11 +38,17 @@ fn test_empty() {
 }
 
 fn test_single_byte() {
-	round_trip('single byte', [u8(0x42)]) or { panic(err) }
+	input := [u8(0x42)]
+	round_trip('single byte', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_two_bytes() {
-	round_trip('two bytes', [u8(0xde), 0xad]) or { panic(err) }
+	input := [u8(0xde), 0xad]
+	round_trip('two bytes', input) or { panic(err) }
+	// The test owns the input literal.
+	unsafe { input.free() }
 }
 
 fn test_all_zeros() {
