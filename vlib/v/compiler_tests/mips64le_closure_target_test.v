@@ -92,3 +92,14 @@ fn main() {
 	assert res.exit_code == 0, res.output
 	assert res.c_source.contains('closure__closure_thunk'), res.c_source
 }
+
+fn test_mips64le_comptime_arch_aliases() {
+	for alias in ['mips64', 'mips64el', 'mips64le'] {
+		marker := '${alias}_branch_selected'
+		source := 'module main\n\nfn main() {\n\t\$if ${alias} {\n\t\tprintln("${marker}")\n\t} \$else {\n\t\tprintln("wrong_branch")\n\t}\n}\n'
+		res := compile_closure_probe_for_arch('comptime_${alias}', 'mips64le', source)
+		assert res.exit_code == 0, res.output
+		assert res.c_source.contains(marker), res.c_source
+		assert !res.c_source.contains('wrong_branch'), res.c_source
+	}
+}
