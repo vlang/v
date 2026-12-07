@@ -397,7 +397,10 @@ fn test_coherence() {
 
 	// The large file crosses many default read windows. Smaller fixtures
 	// exercise tiny windows and cells that span a window boundary.
-	mut csvr := csv.csv_reader(file_path: file_path_str)!
+	mut csvr := csv.csv_reader(file_path: file_path_str, create_map_csv: false)!
+	// Reserve one slot per row and one for the final working row.
+	csvr.csv_map = [][]i64{cap: rows + 1}
+	csvr.map_csv()!
 
 	assert csvr.csv_map.len == rows
 	mut sum := u64(0)
