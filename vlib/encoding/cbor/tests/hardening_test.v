@@ -5,13 +5,8 @@
 module main
 
 import encoding.cbor
-import encoding.hex
 import io
 import time
-
-fn b(s string) []u8 {
-	return hex.decode(s) or { panic('invalid hex: ${s}') }
-}
 
 // ---------------------------------------------------------------------
 // Decode bounds: a length argument can be up to u64::max on the wire,
@@ -264,12 +259,12 @@ fn test_indef_array_inside_indef_array_allowed() {
 fn test_indef_text_round_trip() {
 	// Sanity: a well-formed indef text (definite-length text chunks
 	// followed by a break) round-trips through the decoder.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 9 })
 	p.pack_text_indef()!
 	p.pack_text('hel')
 	p.pack_text('lo')
 	p.pack_break()!
-	mut u := cbor.new_unpacker(p.bytes().clone(), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(p.bytes(), cbor.DecodeOpts{})
 	s := u.unpack_text()!
 	assert s == 'hello'
 }
@@ -344,21 +339,21 @@ fn test_value_as_int_boundary() {
 	// CBOR negative ints encode `-1 - magnitude`, so magnitude exactly
 	// 2^63 maps to -2^63 - 1 — outside i64 range. Must return none, not
 	// silently saturate to i64::min (which represents -2^63).
-	bytes_overflow := b('3b8000000000000000') // negative magnitude=2^63
+	bytes_overflow := [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // negative magnitude=2^63
 	v_over := cbor.decode[cbor.Value](bytes_overflow, cbor.DecodeOpts{})!
 	assert v_over.as_int() == none, 'as_int must reject -2^63 - 1'
 
 	// Just below the boundary: magnitude=2^63 - 1, value=i64::min, must fit.
-	bytes_min := b('3b7fffffffffffffff')
+	bytes_min := [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
 	v_min := cbor.decode[cbor.Value](bytes_min, cbor.DecodeOpts{})!
 	assert v_min.as_int()? == i64(-9223372036854775807 - 1)
 
 	// Positive boundary: magnitude=i64::max fits, magnitude=i64::max+1 doesn't.
-	bytes_pmax := b('1b7fffffffffffffff')
+	bytes_pmax := [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
 	v_pmax := cbor.decode[cbor.Value](bytes_pmax, cbor.DecodeOpts{})!
 	assert v_pmax.as_int()? == i64(9223372036854775807)
 
-	bytes_pover := b('1b8000000000000000')
+	bytes_pover := [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
 	v_pover := cbor.decode[cbor.Value](bytes_pover, cbor.DecodeOpts{})!
 	assert v_pover.as_int() == none, 'as_int must reject magnitudes > i64::max'
 	// as_uint still gives the full unsigned range.
@@ -445,14 +440,14 @@ fn test_time_decode_rejects_nan_in_tag1_float() {
 	// c1 fb 7ff8000000000001 = tag 1 + qNaN. Casting NaN to i64 is
 	// undefined per C ABI (V's underlying), and NaN as a timestamp is
 	// nonsense — must reject rather than silently decode to epoch 0.
-	bytes := b('c1fb7ff8000000000001')
+	bytes := [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
 	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 NaN must be rejected'
 	}
 }
 
 fn test_time_decode_rejects_inf_in_tag1_float() {
-	bytes := b('c1fb7ff0000000000000') // +Inf
+	bytes := [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // +Inf
 	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 +Inf must be rejected'
 	}
@@ -461,7 +456,7 @@ fn test_time_decode_rejects_inf_in_tag1_float() {
 fn test_time_decode_rejects_overflow_in_tag1_float() {
 	// 1e30 — far beyond what i64 epoch seconds can hold; must error
 	// rather than saturate silently.
-	bytes := b('c1fb46293e5939a08cea')
+	bytes := [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]
 	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 oversized float must be rejected'
 	}
@@ -470,10 +465,10 @@ fn test_time_decode_rejects_overflow_in_tag1_float() {
 fn test_time_decode_rounds_nanoseconds() {
 	// tag 1 + float64(1.999999999) — must round up to 1s 999_999_999ns
 	// rather than truncating to 1s 999_999_998 (or worse, 0).
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 10 })
 	p.pack_tag(1)
 	p.pack_float64(f64(1.999999999))
-	bytes := p.bytes().clone()
+	bytes := p.bytes()
 	t := cbor.decode[time.Time](bytes, cbor.DecodeOpts{})!
 	assert t.unix() == 1
 	assert t.nanosecond >= 999_000_000, 'ns under-rounded: ${t.nanosecond}'
@@ -523,17 +518,19 @@ fn test_encode_string_passes_invalid_utf8_when_validation_off() {
 // genuinely want partial parsing opt in via allow_trailing_bytes.
 // ---------------------------------------------------------------------
 
+const trailing_uint_pair = [u8(0x01), 0x02]
+
 fn test_decode_rejects_trailing_bytes() {
 	// `01 02` = uint(1) followed by uint(2). The second item must
 	// surface as an error, not be silently dropped.
-	bytes := b('0102')
+	bytes := trailing_uint_pair
 	if _ := cbor.decode[u64](bytes, cbor.DecodeOpts{}) {
 		assert false, 'expected trailing-byte rejection'
 	}
 }
 
 fn test_decode_allows_trailing_bytes_when_opted_in() {
-	bytes := b('0102')
+	bytes := trailing_uint_pair
 	v := cbor.decode[u64](bytes, cbor.DecodeOpts{ allow_trailing_bytes: true })!
 	assert v == 1, 'expected first item, got ${v}'
 }

@@ -6,11 +6,6 @@
 module main
 
 import encoding.cbor
-import encoding.hex
-
-fn h(s string) []u8 {
-	return hex.decode(s) or { panic('invalid hex: ${s}') }
-}
 
 fn beq(a []u8, b []u8) bool {
 	if a.len != b.len {
@@ -217,7 +212,7 @@ fn test_enum_round_trip() {
 // ---------------------------------------------------------------------
 
 fn test_raw_message_round_trip() {
-	original := h('a26161016162820203')
+	original := [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03]
 	raw := cbor.decode[cbor.RawMessage](original, cbor.DecodeOpts{})!
 	again := cbor.encode[cbor.RawMessage](raw, cbor.EncodeOpts{})!
 	assert beq(again, original)
@@ -256,7 +251,7 @@ fn test_marshaler_round_trip() {
 	}
 	bytes := cbor.encode[Ipv4](ip, cbor.EncodeOpts{})!
 	// Wire bytes: 0x44 (bytes len 4) followed by 4 octets.
-	assert beq(bytes, h('44c0a80101'))
+	assert beq(bytes, [u8(0x44), 0xc0, 0xa8, 0x01, 0x01])
 	got := cbor.decode[Ipv4](bytes, cbor.DecodeOpts{})!
 	assert got.octets[0] == 192
 	assert got.octets[1] == 168
