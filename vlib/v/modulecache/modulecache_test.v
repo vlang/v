@@ -1345,6 +1345,7 @@ pub const cast_width = i64(3)
 	os.write_file(path, header)!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := vtypes.TypeChecker.new(a)
 	tc.collect(a)
