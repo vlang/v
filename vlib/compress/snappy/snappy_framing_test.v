@@ -10,13 +10,15 @@ import io
 const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100)
 
 fn framing_byte_ramp(size int) []u8 {
-	block := []u8{len: 256, init: u8(index)}
 	mut input := []u8{len: size}
-	for offset := 0; offset < size; offset += block.len {
-		copy(mut input[offset..], block)
+	block_len := if size < 256 { size } else { 256 }
+	for i in 0 .. block_len {
+		input[i] = u8(i)
 	}
-	// The ramp has its own copies of the block bytes.
-	unsafe { block.free() }
+	// Use the first block as the source for the rest of the ramp.
+	for offset := block_len; offset < size; offset += block_len {
+		copy(mut input[offset..], input[..block_len])
+	}
 	return input
 }
 
