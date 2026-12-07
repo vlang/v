@@ -262,7 +262,7 @@ fn test_unkeyed_vectors() {
 	for v in unkeyed_vectors {
 		got := sum_with_size(decode_hex(v.input), v.size)
 		assert got.len == v.size, 'input ${v.input}: got ${got.len} bytes, want ${v.size}'
-		assert got == decode_hex(v.output), 'input ${v.input} size ${v.size}'
+		assert got.hex() == v.output, 'input ${v.input} size ${v.size}'
 	}
 }
 
@@ -270,23 +270,24 @@ fn test_keyed_vectors() {
 	for v in keyed_vectors {
 		got := pmac_with_size(decode_hex(v.input), decode_hex(v.key), v.size)
 		assert got.len == v.size, 'input ${v.input}: got ${got.len} bytes, want ${v.size}'
-		assert got == decode_hex(v.output), 'input ${v.input} key ${v.key} size ${v.size}'
+		assert got.hex() == v.output, 'input ${v.input} key ${v.key} size ${v.size}'
 	}
 }
 
 fn test_block_boundary_lengths() {
+	input := pattern(boundary_vectors.last().len)
 	for v in boundary_vectors {
-		got := blake2s.sum256(pattern(v.len))
+		got := blake2s.sum256(input[..v.len])
 		assert got.len == blake2s.size256
-		assert got == decode_hex(v.output), 'length ${v.len}'
+		assert got.hex() == v.output, 'length ${v.len}'
 	}
 }
 
 fn test_multi_block_input() {
 	// 100000 bytes exercises the streaming loop well past the last block flush.
-	big := pattern(100_000)
+	big := []u8{len: 100_000, init: u8(index)}
 	got := blake2s.sum256(big)
-	assert got == decode_hex('306171e0afc389321a65792391173662539d7a859bf19ab0f7c4b500edd42b48')
+	assert got.hex() == '306171e0afc389321a65792391173662539d7a859bf19ab0f7c4b500edd42b48'
 }
 
 fn test_named_digest_constructors_match_sum() {

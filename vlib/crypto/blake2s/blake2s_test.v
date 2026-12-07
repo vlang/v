@@ -1,7 +1,6 @@
 module main
 
 import crypto.blake2s
-import encoding.hex
 
 struct TestVector {
 	length int // message length in bytes
@@ -2579,7 +2578,6 @@ fn test_all_vectors() {
 	for v in vectors {
 		input := sequence[..v.length]
 		key := if v.keyed { key_bytes } else { []u8{} }
-		output := hex.decode(v.output)!
 
 		mut d := if key.len == 0 {
 			blake2s.new256() or {
@@ -2600,6 +2598,6 @@ fn test_all_vectors() {
 
 		hash := d.checksum()
 
-		assert hash == output, 'input: ${input.hex()} key: ${key.hex()}'
+		assert hash.hex() == v.output, 'input: ${input.hex()} key: ${key.hex()}'
 	}
 }
