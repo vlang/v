@@ -311,16 +311,25 @@ fn test_incremental_decoder_large_chunks() {
 fn test_incremental_decoder_read_drains_output() {
 	// A first read() call should return all decoded bytes; a second call on a
 	// closed decoder with no remaining output should return io.Eof.
-	stream := encode_stream('hello world'.bytes())
+	input := 'hello world'.bytes()
+	stream := encode_stream(input)
 	mut dec := StreamDecoder{}
 	dec.write(stream) or { panic(err) }
 	dec.close() or { panic(err) }
 
 	mut buf := []u8{len: 4096}
+	defer {
+		// The test owns these buffers through the final read.
+		unsafe {
+			buf.free()
+			stream.free()
+			input.free()
+		}
+	}
 
 	// First read — should yield the decoded payload.
 	n := dec.read(mut buf) or { panic(err) }
-	assert buf[..n] == 'hello world'.bytes(), 'first read should return decoded bytes'
+	assert buf[..n] == input, 'first read should return decoded bytes'
 
 	// Second read — decoder is closed and output is empty; expect Eof.
 	dec.read(mut buf) or {
