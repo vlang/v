@@ -160,9 +160,25 @@ fn test_decompress_auto_detects_all_formats() {
 
 fn test_wrapper_helpers_match_unified_api() {
 	data := 'wrapper compatibility'.repeat(8).bytes()
-	assert compress(data)! == compress(data, format: .zlib)!
-	assert compress_gzip(data)! == compress(data, format: .gzip)!
+	// The test owns the input and the zlib and gzip streams.
+	zlib_default := compress(data)!
+	zlib_explicit := compress(data, format: .zlib)!
+	assert zlib_default == zlib_explicit
+	unsafe {
+		zlib_default.free()
+		zlib_explicit.free()
+	}
+
+	gzip_helper := compress_gzip(data)!
+	gzip_explicit := compress(data, format: .gzip)!
+	assert gzip_helper == gzip_explicit
+	unsafe {
+		gzip_helper.free()
+		gzip_explicit.free()
+	}
+
 	assert compress_raw(data)! == compress(data, format: .raw_deflate)!
+	unsafe { data.free() }
 }
 
 fn test_roundtrip_repeated() {
