@@ -7017,10 +7017,12 @@ fn (g &FlatGen) c_source_file_is_in_vlib(source_file string) bool {
 // either through the link or as its target, so a path under another
 // `/vlib/` folder also counts when it names the same file below `root`.
 fn vlib_relative_source_path(root string, source string) ?string {
-	if root.len == 0 {
+	if root.len == 0 || source.len == 0 {
 		return none
 	}
-	path := source.replace('\\', '/')
+	// Files selected directly on the command line can retain a relative path,
+	// unlike imported files. Classify both spellings against the same vlib root.
+	path := if os.is_abs_path(source) { source } else { os.abs_path(source) }.replace('\\', '/')
 	prefix := root + '/vlib/'
 	if path.starts_with(prefix) {
 		return path[prefix.len..]
