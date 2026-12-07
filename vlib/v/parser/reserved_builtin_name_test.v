@@ -1,18 +1,6 @@
 module parser
 
-import os
 import v.pref
-
-fn reserved_builtin_name_diagnostics(source string) []Diagnostic {
-	path := os.join_path(os.vtmp_dir(), 'reserved_builtin_names_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
-	mut p := Parser.new(pref.new_preferences())
-	_ := p.parse_file(path)
-	return p.diagnostics.clone()
-}
 
 fn test_parser_builtin_names_are_rejected_at_main_function_declarations() {
 	names := ['dump', 'sizeof', 'typeof', 'isreftype']
@@ -41,11 +29,16 @@ fn test_parser_builtin_names_keep_module_functions() {
 }
 
 fn test_parser_builtin_names_keep_methods() {
-	for name in ['dump', 'sizeof', 'typeof', 'isreftype'] {
-		source := 'struct Reader {}\nfn (r Reader) ${name}(a int, b int) int { return a + b }\nfn main() { _ = Reader{}.${name}(1, 2) }\n'
-		diagnostics := reserved_builtin_name_diagnostics(source)
-		assert diagnostics.len == 0, diagnostics.str()
-	}
+	names := ['dump', 'sizeof', 'typeof', 'isreftype']
+	declarations := names.map('fn (r Reader) ${it}(a int, b int) int { return a + b }')
+	calls := names.map('\t_ = Reader{}.${it}(1, 2)').join('\n')
+	source := 'struct Reader {}\n' + declarations.join('\n') + '\nfn main() {\n' + calls + '\n}\n'
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('reserved_builtin_methods.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	methods := a.nodes.filter(it.kind == .fn_decl && it.value.starts_with('Reader.')).map(it.value)
+	assert methods == names.map('Reader.${it}')
+	assert a.nodes.count(it.kind == .call) == names.len
 }
 
 fn test_parser_builtin_names_keep_c_functions() {

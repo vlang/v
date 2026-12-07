@@ -1,6 +1,5 @@
 module parser
 
-import os
 import v.pref
 
 fn new_amd64_asm_parser() &Parser {
@@ -10,13 +9,8 @@ fn new_amd64_asm_parser() &Parser {
 }
 
 fn parse_amd64_asm_diagnostics(name string, source string) []Diagnostic {
-	path := os.join_path(os.temp_dir(), 'v3_asm_${name}_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
 	mut p := new_amd64_asm_parser()
-	p.parse_file(path)
+	p.parse_text('v3_asm_${name}.v', source)
 	return p.diagnostics
 }
 
