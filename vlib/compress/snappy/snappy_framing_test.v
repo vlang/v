@@ -61,7 +61,10 @@ fn test_crc32c_empty() {
 
 fn test_crc32c_known_vector() {
 	// CRC32C("123456789") = 0xE3069283 — standard test vector.
-	assert crc32c('123456789'.bytes()) == u32(0xe3069283)
+	input := '123456789'.bytes()
+	assert crc32c(input) == u32(0xe3069283)
+	// The checksum function borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_mask_unmask_roundtrip() {
@@ -124,14 +127,18 @@ fn test_stream_multi_block() {
 
 fn test_stream_identifier_present() {
 	// The encoded stream must start with the identifier chunk.
-	encoded := encode_stream('test'.bytes())
+	input := 'test'.bytes()
+	encoded := encode_stream(input)
 	assert encoded.len >= 10, 'stream too short to contain identifier'
 	assert encoded[0] == chunk_type_stream_id, 'first byte must be stream identifier type'
 	// The 6-byte magic must follow the 4-byte header.
 	magic := encoded[4..10]
 	assert magic == stream_identifier_magic, 'stream identifier magic mismatch'
-	// The identifier slice is borrowed from the encoded buffer.
-	unsafe { encoded.free() }
+	// The test owns both buffers. The identifier slice borrows from encoded.
+	unsafe {
+		encoded.free()
+		input.free()
+	}
 }
 
 fn test_stream_crc_mismatch_detected() {
