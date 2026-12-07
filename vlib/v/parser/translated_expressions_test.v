@@ -5,6 +5,8 @@ import time
 import v.flat
 import v.pref
 
+const translated_sizeof_padding = ['module main\n//', u8(` `).repeat(70_000), '\n'].join('')
+
 fn translated_sizeof_compiler(compares_c_output bool) []string {
 	mut args := [@VEXE]
 	no_gc_job := $if linux {
@@ -92,7 +94,7 @@ const LaterRegs = [3, 12, 13]!
 ')!
 	// Cross the dispatch threshold so the first pass also exercises worker batches.
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
 	for flags in ['', '-no-parallel'] {
 		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
@@ -313,7 +315,7 @@ $if feature ? {
 }
 ')!
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
 	compiler := translated_sizeof_compiler(false)
 	for flags in [[]string{}, ['-d', 'feature'], ['-no-parallel'], ['-no-parallel', '-d', 'feature']] {
@@ -577,7 +579,7 @@ $match @FILE {
 	os.write_file(later_file, '@[translated]\nmodule main\n' + declarations.replace('__DECL_FILE__',
 		later_file.replace('\\', '\\\\').replace('"', '\\"')))!
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
 	for flags in [[]string{}, ['-no-parallel']] {
 		result := os.exec([...compiler, ...flags, 'run', root])
@@ -818,7 +820,7 @@ fn check_qualified() {
 fn main() { check_enum_same(); check_enum_sibling(); check_qualified() }
 ')!
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
 	compiler := translated_sizeof_compiler(false)
 	for flags in [[]string{}, ['-no-parallel']] {
@@ -924,7 +926,7 @@ fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 	path := os.join_path(root, 'a.c.v')
 	later := os.join_path(root, 'z.c.v')
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
 	mut header := '#include <stdint.h>\n'
 	mut constants := ''
