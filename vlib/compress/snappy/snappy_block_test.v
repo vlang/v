@@ -81,14 +81,17 @@ fn test_repeated_pattern() {
 	// Short repeating pattern — exercises the copy back-reference paths.
 	pattern := 'abcdefgh'.bytes()
 	input := pattern.repeat(200)
+	// The repeated input has its own copy of the pattern.
+	unsafe { pattern.free() }
 	compressed := compress(input)
 	decompressed := decompress(compressed) or { panic(err) }
 	assert decompressed == input, 'repeated-pattern round-trip failed'
 	assert compressed.len < input.len / 2, 'repeated pattern should compress well'
-	// Both codec calls return owned buffers.
+	// The test owns the input and both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
+		input.free()
 	}
 }
 
