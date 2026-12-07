@@ -283,6 +283,7 @@ mut:
 	objects                   map[string]string
 	headers                   map[string]string
 	import_resolutions        V3ImportResolutions
+	skip_import_resolutions   bool
 	// What is known of the module objects before the C of the program is generated, see
 	// find_early_cache_object_misses.
 	early_object_base string
@@ -1206,13 +1207,15 @@ struct CLinkPlanInput {
 
 struct CLinkPlanReadBatch {
 	inputs []CLinkPlanInput
+	lane   int
+	lanes  int
 mut:
 	metadata []string
 }
 
 fn c_link_plan_metadata_task(arg voidptr) voidptr {
 	mut batch := unsafe { &CLinkPlanReadBatch(arg) }
-	batch.metadata = c_link_plan_metadata_range(batch.inputs)
+	batch.metadata = c_link_plan_metadata_range(batch.inputs, batch.lane, batch.lanes)
 	return unsafe { nil }
 }
 
@@ -1220,16 +1223,18 @@ fn c_link_plan_metadata_task(arg voidptr) voidptr {
 // entries that must stay absent, a nonempty result means the path has appeared.
 fn c_link_plan_dependency_metadata(inputs []CLinkPlanInput, pool &workers.Pool) []string {
 	if inputs.len < 64 {
-		return c_link_plan_metadata_range(inputs)
+		return c_link_plan_metadata_range(inputs, 0, 1)
 	}
 	reader_count := 8
-	mut metadata := []string{cap: inputs.len}
+	mut metadata := []string{len: inputs.len}
 	if !isnil(pool) && pool.size() > 0 {
 		mut batches := []CLinkPlanReadBatch{cap: reader_count}
 		mut tasks := []workers.Task{cap: reader_count}
 		for i in 0 .. reader_count {
 			batches << CLinkPlanReadBatch{
-				inputs: inputs[inputs.len * i / reader_count..inputs.len * (i + 1) / reader_count]
+				inputs: inputs
+				lane:   i
+				lanes:  reader_count
 			}
 			tasks << workers.Task{
 				run:        c_link_plan_metadata_task
@@ -1239,24 +1244,31 @@ fn c_link_plan_dependency_metadata(inputs []CLinkPlanInput, pool &workers.Pool) 
 		}
 		mut reader_pool := unsafe { pool }
 		reader_pool.run(tasks)
-		for batch in batches {
-			metadata << batch.metadata
+		for lane, batch in batches {
+			for i, signature in batch.metadata {
+				metadata[i * reader_count + lane] = signature
+			}
 		}
 		return metadata
 	}
 	mut pending := []thread []string{cap: reader_count}
 	for i in 0 .. reader_count {
-		pending << spawn c_link_plan_metadata_range(inputs[inputs.len * i / reader_count..inputs.len * (i + 1) / reader_count])
+		pending << spawn c_link_plan_metadata_range(inputs, i, reader_count)
 	}
-	for worker in pending {
-		metadata << worker.wait()
+	for lane, worker in pending {
+		for i, signature in worker.wait() {
+			metadata[i * reader_count + lane] = signature
+		}
 	}
 	return metadata
 }
 
-fn c_link_plan_metadata_range(inputs []CLinkPlanInput) []string {
-	mut metadata := []string{cap: inputs.len}
-	for input in inputs {
+fn c_link_plan_metadata_range(inputs []CLinkPlanInput, lane int, lanes int) []string {
+	mut metadata := []string{cap: (inputs.len + lanes - 1) / lanes}
+	// Present inputs and absent search candidates are grouped in the manifest.
+	// Stride through the list so every worker handles both kinds of check.
+	for i := lane; i < inputs.len; i += lanes {
+		input := inputs[i]
 		metadata << if input.expected_signature.len == 0 {
 			if os.exists(input.path) { 'present' } else { '' }
 		} else {
@@ -14267,6 +14279,7 @@ pub fn run(args []string) {
 	}
 	seed_cached_builtin_bundle_imports(mut a, cache_state.manager.enabled, builtin_dir)
 
+	cache_state.skip_import_resolutions = !unchanged_build_cache_enabled && !served.from_server
 	// Resolve imports recursively
 	resolve_imports_started_us := b.current_step_time_us()
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
@@ -28896,14 +28909,16 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	end_import_dir_memo()
 	p.file_scan_hook = unsafe { nil }
 	p.discard_speculated_batch()
-	cache_state.import_resolutions = V3ImportResolutions{
-		project_root: project_root
-		root_sources: if cache_state.record_source_selections {
-			initial_files.clone()
-		} else {
-			[]string{}
+	if !cache_state.skip_import_resolutions {
+		cache_state.import_resolutions = V3ImportResolutions{
+			project_root: project_root
+			root_sources: if cache_state.record_source_selections {
+				initial_files.clone()
+			} else {
+				[]string{}
+			}
+			queries:      module_path_cache.clone()
 		}
-		queries:      module_path_cache.clone()
 	}
 	if prepared.capturing {
 		prepared.parsed_modules = parsed_modules.clone()
