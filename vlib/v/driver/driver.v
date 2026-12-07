@@ -20769,7 +20769,18 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	// stable cache basename in a unique directory so recompiles remain byte-for-byte
 	// reproducible without sacrificing concurrent-writer isolation. The directory
 	// does not repeat that basename: on Windows the whole path must fit MAX_PATH.
-	tmp_dir := os.join_path_single(os.dir(entry.c_source), '.tmp.${unique}')
+	mut tmp_dir := os.join_path_single(os.dir(entry.c_source), '.tmp.${unique}')
+	mut tmp_object := '${entry.object}.tmp.${unique}'
+	$if windows {
+		if tmp_dir.len + 1 + os.file_name(entry.c_source).len >= 240 || tmp_object.len >= 240 {
+			// Leave room for the C toolchain's temporary files without changing
+			// cache keys or GCC's recorded source basename. The cache root is on
+			// the same volume as the configuration directory.
+			cache_root := os.dir(os.dir(entry.c_source))
+			tmp_dir = os.join_path_single(cache_root, '.tmp.${tempname.compact_unique_token()}')
+			tmp_object = os.join_path_single(tmp_dir, 'obj.o')
+		}
+	}
 	os.mkdir_all(tmp_dir)!
 	tmp_source := os.join_path(tmp_dir, os.file_name(entry.c_source))
 	defer {
@@ -20782,7 +20793,6 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	os.write_file(tmp_source, c_source)!
 	mut flags := c_object_compile_flags(module_flags)
 	flags = flags.filter(!c_flag_is_object_file(it))
-	tmp_object := '${entry.object}.tmp.${unique}'
 	mut args := compiler.args.clone()
 	if objective_c {
 		args << ['-x', 'objective-c']
