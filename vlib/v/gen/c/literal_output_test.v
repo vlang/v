@@ -33,19 +33,21 @@ fn platform_literal_output_source(program string, target_os string) ?string {
 	return literal_output_source_for_target(program, target, 'msvc')
 }
 
+const literal_output_bindings = 'module builtin
+fn C.puts(const_msg &char) i32
+fn C.write(fd i32, const_buf voidptr, count u32) i32
+fn C._setmode(int, int) int
+fn C.__android_log_print(priority i32, const_tag &char, const_format &char, opt ...voidptr) i32
+fn C.WrappedNSLog(const_format &char, opt ...voidptr)
+'
+
 fn literal_output_source_for_target(program string, target pref.Target, cc string) ?string {
 	root := os.join_path(os.vtmp_dir(), '${target.os}_literal_gen_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	bindings := os.join_path(root, 'bindings.c.v')
 	source := os.join_path(root, 'main.v')
-	os.write_file(bindings, 'module builtin
-fn C.puts(const_msg &char) i32
-fn C.write(fd i32, const_buf voidptr, count u32) i32
-fn C._setmode(int, int) int
-fn C.__android_log_print(priority i32, const_tag &char, const_format &char, opt ...voidptr) i32
-fn C.WrappedNSLog(const_format &char, opt ...voidptr)
-') or { panic(err) }
+	os.write_file(bindings, literal_output_bindings) or { panic(err) }
 	os.write_file(source, program) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.target = target
@@ -53,13 +55,16 @@ fn C.WrappedNSLog(const_format &char, opt ...voidptr)
 	p.parse_file(bindings)
 	p.parse_file(source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	mut a := p.a
+	return literal_output_from_ast(p.a, source, target, cc)
+}
+
+fn literal_output_from_ast(a &flat.FlatAst, source string, target pref.Target, cc string) ?string {
 	mut tc := types.TypeChecker.new(a)
 	tc.diagnostic_files[source] = true
 	mut g := FlatGen.new()
 	g.a = a
 	g.tc = &tc
-	g.set_target(prefs.target)
+	g.set_target(target)
 	g.set_ccompiler(cc)
 	g.set_skip_enum_autostr(true)
 	return g.literal_output_program()
@@ -69,10 +74,16 @@ fn test_posix_target_literal_output_has_no_includes() {
 	$if windows || freestanding || vinix {
 		return
 	}
+	// The bindings and the program contain no target-dependent V syntax.
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('bindings.c.v', literal_output_bindings)
+	source := 'main.v'
+	a := p.parse_text(source, 'println("Hello, World!")')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
 	for target_os in ['macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
 		'qnx', 'serenity', 'termux'] {
 		target := pref.target_from(target_os, 'amd64') or { panic(err) }
-		code := literal_output_source_for_target('println("Hello, World!")', target, 'clang') or {
+		code := literal_output_from_ast(a, source, target, 'clang') or {
 			panic('${target_os} must use minimal literal output')
 		}
 		assert !code.contains('#include'), target_os
