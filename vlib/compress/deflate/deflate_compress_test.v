@@ -227,16 +227,18 @@ fn test_length_limiting_on_skewed_frequencies() {
 	mut wide_lens := []int{len: num_litlen_codes}
 	mut state := u32(7)
 	for n in [19, 30] {
+		mut freq := []u32{len: n}
 		mut pre_lens := []int{len: n}
+		// Each permutation of this size overwrites the same slots in wide.
+		mut wide := []u32{len: num_litlen_codes}
 		for _ in 0 .. 200 {
-			mut freq := fib[..n].clone()
+			copy(mut freq, fib[..n])
 			for i := n - 1; i > 0; i-- {
 				state = state * 1103515245 + 12345
 				j := int((state >> 16) % u32(i + 1))
 				freq[i], freq[j] = freq[j], freq[i]
 			}
 			check_lengths(mut c, freq, max_precode_bits, mut pre_lens)
-			mut wide := []u32{len: num_litlen_codes}
 			for i, f in freq {
 				wide[i * 9] = f
 			}
