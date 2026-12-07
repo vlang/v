@@ -559,6 +559,18 @@ fn test_multithreading() {
 
 	assert ck_count == res_count, 'check on csv file failed!'
 
+	// The result columns and their populated strings belong to this test.
+	for column in data {
+		for row_index in 0 .. n_rows - 1 {
+			cell := column[row_index]
+			if cell is string {
+				unsafe { cell.free() }
+			}
+		}
+		unsafe { column.free() }
+	}
+	unsafe { data.free() }
+
 	// remove the temp file
 	os.rm(file_path_str)!
 }
