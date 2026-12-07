@@ -26,6 +26,11 @@ jobs:
             vc: 6707966adfecebc99d47bab796954e2a5b3572a6
             original_server: 944272e8eadf7dcf57a5a448e95a783a247e99d4
             repaired_server: 3cd6acc3f00f7d69aac09dd650875be272da6758
+          - role: current-baseline
+            source: 0ba2d0b8cbd5fe6e21eead442ac9e921c077e2bd
+            vc: 6707966adfecebc99d47bab796954e2a5b3572a6
+            original_server: 944272e8eadf7dcf57a5a448e95a783a247e99d4
+            repaired_server: 3cd6acc3f00f7d69aac09dd650875be272da6758
     env:
       VTEST_FAIL_FAST: '1'
       VJOBS: '4'
@@ -159,6 +164,8 @@ jobs:
           .\.github\workflows\windows-install-sqlite.bat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Original negative, synchronized repair, and deadline mutation controls
+        id: repair_controls
+        if: ${{ matrix.role != 'current-baseline' }}
         shell: bash
         env:
           REPAIRED_SERVER: ${{ matrix.repaired_server }}
@@ -236,4 +243,66 @@ jobs:
           test "$(git hash-object "$server")" = "$REPAIRED_SERVER"
           test "$(git hash-object "$fixture")" = fa683404ec7ae02dc47b5a1ccaf8bfaeaac3c40b
       - name: Original full shard with repair
+        if: ${{ matrix.role != 'current-baseline' }}
         run: v -silent test-self vlib
+      - name: Original full shard without repair
+        if: ${{ matrix.role == 'current-baseline' }}
+        run: v -silent test-self vlib
+      - name: Exact current cached checker fixture and independent cache trace
+        if: ${{ !cancelled() && (matrix.role == 'current-baseline' || (matrix.role == 'current' && steps.repair_controls.outcome == 'success')) }}
+        shell: bash
+        env:
+          REPLAY_ROLE: ${{ matrix.role }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 0ba2d0b8cbd5fe6e21eead442ac9e921c077e2bd
+          fixture=vlib/v/driver/cached_checker_lifetime_test.v
+          test "$(git hash-object "$fixture")" = 43cb6f1755c9516cbc97c579b14affacf8384c4e
+          if [ "$REPLAY_ROLE" = current ]; then
+            test "$(git hash-object vlib/net/http/server.v)" = 3cd6acc3f00f7d69aac09dd650875be272da6758
+          else
+            test "$(git hash-object vlib/net/http/server.v)" = 944272e8eadf7dcf57a5a448e95a783a247e99d4
+          fi
+          where.exe cc || true
+          cc --version || true
+          cp "$fixture" "$RUNNER_TEMP/cache-checker-original.v"
+          trap 'cp "$RUNNER_TEMP/cache-checker-original.v" "$fixture"' EXIT
+          set +e
+          ./v.exe -cc msvc -silent -nocache "$fixture"
+          original_rc=$?
+          set -e
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('vlib/v/driver/cached_checker_lifetime_test.v')
+          s = p.read_text(encoding='utf-8')
+          anchor = "'V3_CACHE_FORCE_SOURCE': ''"
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, anchor + "\n\t\t\t'V3_CACHE_TRACE': '1'")
+          anchor = "\t\t\tassert build.exit_code == 0"
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, "\t\t\teprintln(build.output)\n" + anchor)
+          anchor = "\tprobe := os.exec([cc, '--version'])"
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, "\tresolved_cc := os.find_abs_path_of_executable(cc) or { panic(err) }\n\teprintln('cached checker cc: ' + resolved_cc)\n" + anchor)
+          p.write_text(s, encoding='utf-8', newline='\n')
+          PY
+          ./v.exe fmt -w "$fixture"
+          ./v.exe fmt -verify "$fixture"
+          set +e
+          ./v.exe -cc msvc -silent -nocache "$fixture"
+          traced_rc=$?
+          set -e
+          cp "$RUNNER_TEMP/cache-checker-original.v" "$fixture"
+          test "$(git hash-object "$fixture")" = 43cb6f1755c9516cbc97c579b14affacf8384c4e
+          echo "CACHE_CHECKER original=$original_rc traced=$traced_rc"
+          test "$original_rc" -eq 0
+          test "$traced_rc" -eq 0
+      - name: Current repaired HTTP module
+        if: ${{ !cancelled() && matrix.role == 'current' && steps.repair_controls.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object vlib/net/http/server.v)" = 3cd6acc3f00f7d69aac09dd650875be272da6758
+          test "$(git hash-object vlib/net/http/server_h2c_test.v)" = fa683404ec7ae02dc47b5a1ccaf8bfaeaac3c40b
+          ./v.exe -cc msvc -silent test vlib/net/http/
+
