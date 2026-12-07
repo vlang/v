@@ -116,7 +116,9 @@ fn gzip_all_fields(body []u8) !GzipAllFields {
 	raw := compress_raw(body)!
 	// The complete header occupies 31 bytes and the trailer adds eight.
 	mut hdr := []u8{cap: 31 + raw.len + 8}
-	hdr << [u8(0x1f), 0x8b, 0x08]
+	hdr << u8(0x1f)
+	hdr << u8(0x8b)
+	hdr << u8(0x08)
 	hdr << u8(0x04 | 0x08 | 0x10 | 0x02) // FEXTRA | FNAME | FCOMMENT | FHCRC
 	hdr << u8(0x78) // MTIME, little endian
 	hdr << u8(0x56)
