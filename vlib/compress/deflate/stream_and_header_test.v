@@ -109,7 +109,8 @@ struct GzipAllFields {
 
 fn gzip_all_fields(body []u8) !GzipAllFields {
 	raw := compress_raw(body)!
-	mut hdr := []u8{}
+	// The complete header occupies 31 bytes and the trailer adds eight.
+	mut hdr := []u8{cap: 31 + raw.len + 8}
 	hdr << [u8(0x1f), 0x8b, 0x08]
 	hdr << u8(0x04 | 0x08 | 0x10 | 0x02) // FEXTRA | FNAME | FCOMMENT | FHCRC
 	hdr << u8(0x78) // MTIME, little endian
@@ -136,12 +137,11 @@ fn gzip_all_fields(body []u8) !GzipAllFields {
 	crc16 := u16(crc32.sum(hdr) & 0xffff)
 	hdr << u8(crc16)
 	hdr << u8(crc16 >> 8)
-	mut full := hdr.clone()
-	full << raw
-	full << binary.little_endian_get_u32(crc32.sum(body))
-	full << binary.little_endian_get_u32(u32(body.len))
+	hdr << raw
+	hdr << binary.little_endian_get_u32(crc32.sum(body))
+	hdr << binary.little_endian_get_u32(u32(body.len))
 	return GzipAllFields{
-		bytes: full
+		bytes: hdr
 	}
 }
 
