@@ -68,7 +68,7 @@ fn test_crc32c_known_vector() {
 }
 
 fn test_mask_unmask_roundtrip() {
-	for v in [u32(0), u32(1), u32(0xdeadbeef), u32(0xffffffff)] {
+	for v in [u32(0), u32(1), u32(0xdeadbeef), u32(0xffffffff)]! {
 		assert unmask_crc(mask_crc(v)) == v, 'mask/unmask failed for 0x${v:08x}'
 	}
 }
