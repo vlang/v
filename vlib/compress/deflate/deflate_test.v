@@ -97,9 +97,10 @@ fn test_zlib_roundtrip() {
 	assert compressed[0] == 0x78 && compressed[1] == 0x9c // zlib header
 	decoded := decompress(compressed)!
 	assert decoded == data
-	// The round trip owns the input and decoded buffers.
+	// The round trip owns the input, compressed, and decoded buffers.
 	unsafe {
 		decoded.free()
+		compressed.free()
 		data.free()
 	}
 }
@@ -110,9 +111,10 @@ fn test_gzip_roundtrip() {
 	assert compressed[0] == 0x1f && compressed[1] == 0x8b // gzip magic
 	decoded := decompress(compressed)!
 	assert decoded == data
-	// The round trip owns the input and decoded buffers.
+	// The round trip owns the input, compressed, and decoded buffers.
 	unsafe {
 		decoded.free()
+		compressed.free()
 		data.free()
 	}
 }
@@ -149,9 +151,10 @@ fn test_roundtrip_repeated() {
 	assert compressed.len < data.len
 	decoded := decompress(compressed)!
 	assert decoded == data
-	// The round trip owns the input and decoded buffers.
+	// The round trip owns the input, compressed, and decoded buffers.
 	unsafe {
 		decoded.free()
+		compressed.free()
 		data.free()
 	}
 }
