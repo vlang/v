@@ -31,7 +31,7 @@ fn main() {
 		width:         window_width
 		height:        window_height
 		create_window: true
-		window_title:  'V3 Allocation Profiler'
+		window_title:  'V Allocation Profiler'
 		bg_color:      bg_color
 		frame_fn:      frame
 		event_fn:      event_handler

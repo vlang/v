@@ -271,7 +271,7 @@ fn draw_details(mut app App) {
 			alloc := allocs[app.selected_alloc]
 
 			// Format allocation info
-			ptr_str := 'Address: 0x${voidptr(alloc.ptr):p}'
+			address_str := 'Address: 0x${voidptr(alloc.ptr):p}'
 			size_str := 'Size: ${profiler.format_bytes(u64(alloc.size))} (${alloc.size} bytes)'
 			frame_str := 'Allocated: frame ${alloc.frame}'
 			status_str := if alloc.freed {
@@ -283,7 +283,7 @@ fn draw_details(mut app App) {
 			status_color := if alloc.freed { freed_color } else { leak_color }
 
 			mut y := details_y + 15
-			ctx.draw_text(20, int(y), ptr_str, color: text_color, size: 16)
+			ctx.draw_text(20, int(y), address_str, color: text_color, size: 16)
 
 			ctx.draw_text(250, int(y), size_str, color: text_color, size: 16)
 
