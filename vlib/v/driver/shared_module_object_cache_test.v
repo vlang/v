@@ -175,12 +175,12 @@ fn test_bundled_tinycc_version_is_recorded_with_its_identity() {
 	if asked.exit_code != 0 {
 		return
 	}
-	first := v3_c_compiler_version(path)
-	second := v3_c_compiler_version(path)
+	first := v3_c_compiler_version(path, @VEXEROOT)
+	second := v3_c_compiler_version(path, @VEXEROOT)
 	assert first.exit_code == 0 && second.exit_code == 0
 	assert first.output == asked.output
 	assert second.output == asked.output
-	marker := v3_tcc_probe_marker('version', path, ['--version'])
+	marker := v3_tcc_probe_marker('version', path, ['--version'], @VEXEROOT)
 	if marker.len > 0 {
 		assert os.read_file(marker) or { '' } == '0\n${asked.output}'
 	}
