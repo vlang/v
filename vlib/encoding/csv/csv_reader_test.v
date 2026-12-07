@@ -328,6 +328,11 @@ fn test_random_access_large_cells() {
 			csvr.dispose_csv_reader()
 		}
 	}
+	// Both window sizes have finished comparing these expected strings.
+	unsafe {
+		large_cell.free()
+		quoted_cell.free()
+	}
 	os.rm(file_path)!
 
 	// The cell ends at the read window boundary; quote trimming must not
@@ -339,6 +344,8 @@ fn test_random_access_large_cells() {
 	unsafe { boundary_text.free() }
 	mut boundary_reader := csv.csv_reader(file_path: file_path, quote_remove: true)!
 	assert_large_first_cell(mut boundary_reader, boundary_cell)!
+	// The expected cell is a separate allocation from the reader source.
+	unsafe { boundary_cell.free() }
 	boundary_reader.dispose_csv_reader()
 	os.rm(file_path)!
 
@@ -347,6 +354,8 @@ fn test_random_access_large_cells() {
 	mut ram_reader := csv.csv_reader_from_string(ram_text)!
 	ram_reader.quote_remove = true
 	assert_large_first_cell(mut ram_reader, ram_cell)!
+	// Only ram_text is borrowed by the reader.
+	unsafe { ram_cell.free() }
 	ram_reader.dispose_csv_reader()
 	// The RAM reader borrows this string through the read.
 	unsafe { ram_text.free() }
