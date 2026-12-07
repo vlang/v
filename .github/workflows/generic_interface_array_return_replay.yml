@@ -20,14 +20,30 @@ jobs:
           # This is the historical candidate, not the moving synthetic merge.
           ref: d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
           persist-credentials: false
+      - name: Pin VC for the historical source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          vc_sha=b011cc6a3fe46633cc1198cfbf032d92f6e99244
+          test ! -e vc
+          git init vc
+          git -C vc fetch --no-tags --depth=1 https://github.com/vlang/vc "$vc_sha"
+          git -C vc checkout --detach "$vc_sha"
+          test "$(git -C vc rev-parse HEAD)" = "$vc_sha"
+          echo "VC_SHA=$(git -C vc rev-parse HEAD)"
+          sha256sum vc/v.c
+          make -j4 latest_tcc latest_legacy
       - uses: ./.github/actions/setup-v
         with:
+          use-prebuilt: 'false'
+          make-args: '-j4 local=1'
           symlink: 'false'
       - name: Verify source and build candidate
         run: |
           set -euo pipefail
           echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          test "$(git -C vc rev-parse HEAD)" = b011cc6a3fe46633cc1198cfbf032d92f6e99244
           git hash-object vlib/v/transform/transform.v
           test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
           ./v -cc tcc self
@@ -233,8 +249,23 @@ jobs:
           # This is the historical candidate, not the moving synthetic merge.
           ref: d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
           persist-credentials: false
+      - name: Pin VC for the historical source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          vc_sha=b011cc6a3fe46633cc1198cfbf032d92f6e99244
+          test ! -e vc
+          git init vc
+          git -C vc fetch --no-tags --depth=1 https://github.com/vlang/vc "$vc_sha"
+          git -C vc checkout --detach "$vc_sha"
+          test "$(git -C vc rev-parse HEAD)" = "$vc_sha"
+          echo "VC_SHA=$(git -C vc rev-parse HEAD)"
+          sha256sum vc/v.c
+          make -j4 latest_tcc latest_legacy
       - uses: ./.github/actions/setup-v
         with:
+          use-prebuilt: 'false'
+          make-args: '-j4 local=1'
           symlink: 'false'
       - name: Install Objective-C compiler and GUI libraries
         run: |
@@ -247,6 +278,7 @@ jobs:
           set -euo pipefail
           echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          test "$(git -C vc rev-parse HEAD)" = b011cc6a3fe46633cc1198cfbf032d92f6e99244
           git hash-object vlib/v/transform/transform.v
           test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
           ./v -cc tcc self
