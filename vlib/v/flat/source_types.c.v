@@ -572,59 +572,108 @@ fn source_type_find(table &SourceTypeTable, index &SourceTypeIndex, text string,
 
 // source_type_existing_id returns an interned spelling ID without inserting it.
 // The empty spelling is always present as zero. Borrowed input bytes are not retained.
-@[direct_array_access; inline]
+@[inline]
 pub fn source_type_existing_id(text string) ?u32 {
 	if text.len == 0 {
 		return u32(0)
 	}
+	entry := source_type_lookup(text)
+	if isnil(entry) {
+		return none
+	}
+	return entry.id
+}
+
+// source_type_existing_name returns the process-owned spelling of an interned,
+// nonempty name without adding to the interner.
+@[inline]
+pub fn source_type_existing_name(text string) ?string {
+	if text.len == 0 {
+		return none
+	}
+	entry := source_type_lookup(text)
+	if isnil(entry) {
+		return none
+	}
+	return entry.text()
+}
+
+@[inline]
+fn source_type_lookup(text string) &SourceTypeEntry {
 	slot := source_type_recent_slot(text)
 	cached := source_type_recent_entry(slot)
 	if !isnil(cached) && cached.text() == text {
-		return cached.id
+		return cached
 	}
+	return source_type_lookup_miss(text, slot)
+}
+
+@[noinline]
+fn source_type_lookup_miss(text string, slot int) &SourceTypeEntry {
 	table := source_type_table_load()
 	if isnil(table) {
-		return none
+		return unsafe { nil }
 	}
 	hashed := u32(hash.sum64_string(text, 0))
 	id := source_type_find(table, source_type_index_load(source_type_shard_of(hashed)), text,
 		hashed)
 	if id == 0 {
-		return none
+		return unsafe { nil }
 	}
 	entry := source_type_entry(table, id)
-	$if x32 {
-		C.atomic_store_u32(voidptr(&g_source_type_recent_entries[slot]), u32(voidptr(entry)))
-	} $else {
-		C.atomic_store_u64(voidptr(&g_source_type_recent_entries[slot]), u64(voidptr(entry)))
-	}
-	return id
+	source_type_store_recent_entry(slot, entry)
+	return entry
 }
 
 // source_type_id interns an owned source spelling and returns its stable u32 ID.
 // Zero denotes an empty spelling. IDs are spelling identities, not checked types:
 // resolving an unqualified name still requires its module and import context.
 // Existing spellings are read without taking the insertion lock.
-@[direct_array_access; inline]
+@[inline]
 pub fn source_type_id(text string) u32 {
 	if text.len == 0 {
 		return 0
 	}
+	return source_type_intern(text).id
+}
+
+// source_type_identity interns a spelling and returns its ID and process-owned text.
+@[inline]
+pub fn source_type_identity(text string) (u32, string) {
+	if text.len == 0 {
+		return 0, ''
+	}
+	entry := source_type_intern(text)
+	return entry.id, entry.text()
+}
+
+@[inline]
+fn source_type_intern(text string) &SourceTypeEntry {
 	// Only immutable process-owned entries are cached. Inputs can be borrowed from
 	// a disposable arena, so every hit still checks the canonical spelling.
 	slot := source_type_recent_slot(text)
 	cached := source_type_recent_entry(slot)
 	if !isnil(cached) && cached.text() == text {
-		return cached.id
+		return cached
 	}
+	return source_type_intern_miss(text, slot)
+}
+
+@[noinline]
+fn source_type_intern_miss(text string, slot int) &SourceTypeEntry {
 	id := source_type_id_uncached(text)
 	entry := source_type_entry(source_type_table_load(), id)
+	source_type_store_recent_entry(slot, entry)
+	return entry
+}
+
+@[direct_array_access; inline]
+fn source_type_store_recent_entry(slot int, entry &SourceTypeEntry) {
 	$if x32 {
 		C.atomic_store_u32(voidptr(&g_source_type_recent_entries[slot]), u32(voidptr(entry)))
 	} $else {
 		C.atomic_store_u64(voidptr(&g_source_type_recent_entries[slot]), u64(voidptr(entry)))
 	}
-	return id
 }
 
 @[direct_array_access; inline]

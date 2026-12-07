@@ -5783,7 +5783,8 @@ fn (g &FlatGen) local_ident_type(name string) ?types.Type {
 	}
 	// The nearest binding below the file scope is the one a full lookup finds
 	// once such a local exists; search that part of the chain only once.
-	if typ := g.tc.cur_scope.lookup_before_id(flat.source_type_id(name), g.tc.file_scope) {
+	name_id := flat.source_type_existing_id(name)?
+	if typ := g.tc.cur_scope.lookup_before_id(name_id, g.tc.file_scope) {
 		if typ !is types.Void {
 			return typ
 		}

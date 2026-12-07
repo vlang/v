@@ -358,7 +358,7 @@ fn collect_index_prep_thread(arg voidptr) voidptr {
 	}
 	match a.kind {
 		0 {
-			a.parent_chunk = tc.fill_node_indexes_range(a.a, a.start, a.end)
+			a.parent_chunk = tc.fill_node_indexes_range(a.a, a.start, a.end, true)
 		}
 		1 {
 			scope := check_worker_scope_begin(true)
@@ -487,6 +487,11 @@ fn (mut tc TypeChecker) prepare_collect_index_parallel(a &flat.FlatAst) bool {
 	for arg in args {
 		if arg.kind == 0 {
 			tc.merge_node_index_chunk(arg.parent_chunk)
+		}
+	}
+	tc.publish_parsed_parents(a)
+	for arg in args {
+		if arg.kind == 0 {
 			// The parent walk already found these nodes; avoid streaming the whole
 			// AST again just to collect declaration attributes and builder bindings.
 			for idx in arg.parent_chunk.metadata_node_ids {

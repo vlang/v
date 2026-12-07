@@ -1813,6 +1813,24 @@ fn (a &FlatAst) index_parents_locked() {
 	C.atomic_store_u32(&w.parents_lock, 0)
 }
 
+// install_parent_index copies the completed parent index of the current tree.
+pub fn (mut a FlatAst) install_parent_index(parents []NodeId) {
+	assert parents.len == a.nodes.len
+	a.reset_parents()
+	if parents.len > a.parents.cap {
+		unsafe { free_parent_storage(mut a.parents) }
+		a.parents = parent_storage(parents.len)
+	}
+	if parents.len > 0 {
+		unsafe {
+			a.parents.len = parents.len
+			vmemcpy(a.parents.data, parents.data, parents.len * int(sizeof(NodeId)))
+		}
+	}
+	a.parents_indexed = parents.len
+	C.atomic_store_u32(&a.parents_published, u32(parents.len))
+}
+
 // index_parents adds the edges of the nodes appended since the last call to
 // parents. After an edit that renumbers nodes or moves children blocks, call
 // reset_parents instead.

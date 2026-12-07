@@ -1810,9 +1810,10 @@ fn (g &FlatGen) local_storage_owner(name string) ?types.ScopeBindingOwner {
 	if g.tc == unsafe { nil } || g.tc.cur_scope == unsafe { nil } {
 		return none
 	}
-	owner := g.tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return none }
+	name_id := flat.source_type_existing_id(name)?
+	owner := g.tc.cur_scope.lookup_owner_id(name_id)?
 	$if ownership ? {
-		if !g.tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), owner) {
+		if !g.tc.cur_scope.nearest_binding_owned_by_id(name_id, owner) {
 			return none
 		}
 	}
@@ -15804,22 +15805,11 @@ fn (mut g FlatGen) sizeof_selector_field_type(owner ?types.Type, field string) ?
 }
 
 fn (g &FlatGen) cur_scope_has_local_name(name string) bool {
-	mut scope := g.tc.cur_scope
-	for scope != unsafe { nil } && voidptr(scope) != voidptr(g.tc.file_scope) {
-		$if !ownership ? {
-			if scope.binds_own_id(flat.source_type_id(name)) {
-				return true
-			}
-		} $else {
-			for existing in scope.names {
-				if existing == name {
-					return true
-				}
-			}
-		}
-		scope = scope.parent
+	if voidptr(g.tc.cur_scope) == voidptr(g.tc.file_scope) {
+		return false
 	}
-	return false
+	name_id := flat.source_type_existing_id(name) or { return false }
+	return g.tc.cur_scope.contains_before_id(name_id, g.tc.file_scope)
 }
 
 // ident_is_local_binding reports whether an unqualified ident names a param or

@@ -10335,14 +10335,10 @@ fn (mut tc TypeChecker) check_defer_result(id flat.NodeId, node flat.Node) {
 }
 
 fn (tc &TypeChecker) non_file_scope_type(name string) ?Type {
-	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return none }
-	if owner.belongs_to_scope(tc.file_scope) {
+	if voidptr(tc.cur_scope) == voidptr(tc.file_scope) {
 		return none
 	}
-	if owner.scope == unsafe { nil } || owner.index < 0 || owner.index >= owner.scope.types.len {
-		return none
-	}
-	return owner.scope.types[owner.index]
+	return tc.cur_scope.lookup_before_id(flat.source_type_existing_id(name)?, tc.file_scope)
 }
 
 fn (tc &TypeChecker) bare_name_is_const_owned_over_global(name string) bool {
@@ -11003,8 +10999,7 @@ fn (tc &TypeChecker) ident_may_be_type_id(name_id u32) bool {
 	if tc.generated_files.len == 0 || !tc.generated_files[tc.cur_file] {
 		return false
 	}
-	// Scope bindings are keyed by their names.
-	if _ := tc.non_file_scope_type(flat.source_type_name(name_id)) {
+	if tc.cur_scope.contains_before_id(name_id, tc.file_scope) {
 		return false
 	}
 	return tc.type_name_known(name_id)
