@@ -6,6 +6,30 @@ import v.cmdexec
 
 const windows_icon_group_resource_id = 1
 const max_windows_icon_dimension = 256
+const windows_rt_icon = u16(3)
+const windows_rt_group_icon = u16(14)
+const windows_rt_manifest = u16(24)
+// An executable's application manifest uses resource id 1 (CREATEPROCESS_MANIFEST_RESOURCE_ID).
+const windows_manifest_resource_id = u16(1)
+
+// windows_long_path_manifest declares the executable longPathAware, so Windows lets it
+// use paths past MAX_PATH (the setting applies only to executables that declare it).
+const windows_long_path_manifest = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>
+'
+
+// WindowsResource is one resource to link into a Windows executable, in the neutral language.
+struct WindowsResource {
+	typ  u16
+	id   u16
+	data []u8
+}
 
 struct WindowsIconImage {
 	width        u8
@@ -66,19 +90,79 @@ fn prepare_cross_windows_icon_resource(icon_path string, build_dir string, c_com
 	return obj_path
 }
 
-fn prepare_windows_icon_resource(icon_path string, build_dir string, arch string, is_msvc bool) !string {
-	ico_path := prepare_windows_icon_ico_path(icon_path, build_dir)!
-	images := parse_ico_file(ico_path)!
+// prepare_windows_resources writes the resource input for a Windows executable into
+// `build_dir` and returns its path: the icon at `icon_path` (when not empty) and, with
+// `long_path_manifest`, V's longPathAware manifest. MSVC-style linkers get a `.res` file and
+// take icons only; the others get a COFF object.
+fn prepare_windows_resources(icon_path string, long_path_manifest bool, build_dir string, arch string, is_msvc bool) !string {
+	mut images := []WindowsIconImage{}
+	if icon_path != '' {
+		images = parse_ico_file(prepare_windows_icon_ico_path(icon_path, build_dir)!)!
+	}
 	if is_msvc {
+		if long_path_manifest {
+			return error('the long-path manifest is not linked into MSVC executables')
+		}
+		if images.len == 0 {
+			return error('no Windows resources to link')
+		}
 		// MSVC-style linkers merge .res inputs with other resources, including their
 		// generated manifest. A precompiled resource object prevents that merge.
 		res_path := os.join_path_single(build_dir, 'icon.res')
 		os.write_file_array(res_path, windows_icon_resource_file(images))!
 		return res_path
 	}
-	obj_path := os.join_path_single(build_dir, 'icon.o')
-	os.write_file_array(obj_path, windows_icon_resource_object(images, arch)!)!
+	mut resources := []WindowsResource{}
+	if images.len > 0 {
+		resources << windows_icon_resources(images)!
+	}
+	if long_path_manifest {
+		resources << WindowsResource{
+			typ:  windows_rt_manifest
+			id:   windows_manifest_resource_id
+			data: windows_long_path_manifest.bytes()
+		}
+	}
+	obj_path := os.join_path_single(build_dir, 'windows_resources.o')
+	os.write_file_array(obj_path, windows_resource_object(resources, arch)!)!
 	return obj_path
+}
+
+// windows_icon_resources lists an icon's images (RT_ICON, ids 1 to n) and its group
+// (RT_GROUP_ICON, id 1) as resources.
+fn windows_icon_resources(images []WindowsIconImage) ![]WindowsResource {
+	if images.len == 0 || images.len >= 0xffff {
+		return error('Windows icon resources require between 1 and 65534 images')
+	}
+	mut resources := []WindowsResource{cap: images.len + 1}
+	for i, image in images {
+		resources << WindowsResource{
+			typ:  windows_rt_icon
+			id:   u16(i + 1)
+			data: image.image_data
+		}
+	}
+	resources << WindowsResource{
+		typ:  windows_rt_group_icon
+		id:   windows_icon_group_resource_id
+		data: build_group_icon_resource(images)
+	}
+	return resources
+}
+
+// user_windows_manifest_beside reports whether something other than V's own sidecar is at
+// `<exe_path>.manifest`. Windows ignores that file once the executable embeds a manifest, so
+// V embeds none then and leaves the user's file in control.
+fn user_windows_manifest_beside(exe_path string) bool {
+	sidecar := '${exe_path}.manifest'
+	if !os.exists(sidecar) {
+		return false
+	}
+	if !os.is_file(sidecar) {
+		return true
+	}
+	contents := os.read_file(sidecar) or { return true }
+	return contents != windows_long_path_manifest
 }
 
 fn windows_icon_resource_file(images []WindowsIconImage) []u8 {
@@ -140,60 +224,134 @@ fn windows_icon_resource_arch(target_arch string, c_compiler string, flags []str
 	return target_arch
 }
 
-// windows_icon_resource_object emits a single-section COFF object, accepted by TinyCC,
-// MinGW and LLD. Let the linker add the resources: UpdateResourceW drops COFF symbols
-// and sections whose long names refer to the COFF string table, including DWARF.
-fn windows_icon_resource_object(images []WindowsIconImage, arch string) ![]u8 {
+// windows_tcc_resource_arch is the architecture of the resource object that TinyCC links.
+// TinyCC ignores `-arch` and builds for its own target, so a target triple in its name (as
+// in `i386-win32-tcc`) or a `-m32`/`-m64` flag decides, then the machine of the `tcc`
+// executable itself (a native TinyCC targets that machine). It is '' when none of them says,
+// for example when the executable cannot be read.
+fn windows_tcc_resource_arch(tcc string, flags []string) string {
+	named := windows_icon_resource_arch('', tcc, flags)
+	if named != '' {
+		return named
+	}
+	path := if os.is_file(tcc) { tcc } else { os.find_abs_path_of_executable(tcc) or { '' } }
+	return windows_executable_arch(path) or { '' }
+}
+
+// windows_executable_arch reads the machine field of the PE executable at `path`.
+fn windows_executable_arch(path string) !string {
+	mut f := os.open(path)!
+	defer {
+		f.close()
+	}
+	mut dos := []u8{len: 64}
+	if f.read_bytes_into(0, mut dos)! != dos.len || dos[0] != `M` || dos[1] != `Z` {
+		return error('`${path}` is not a PE executable')
+	}
+	mut header := []u8{len: 6}
+	pe := u64(binary.little_endian_u32(dos[60..64]))
+	if f.read_bytes_into(pe, mut header)! != header.len || header[0] != `P` || header[1] != `E`
+		|| header[2] != 0 || header[3] != 0 {
+		return error('`${path}` is not a PE executable')
+	}
+	return match binary.little_endian_u16(header[4..6]) {
+		0x8664 { 'amd64' }
+		0x14c { 'x86' }
+		0xaa64 { 'arm64' }
+		else { error('`${path}` is for an unknown machine') }
+	}
+}
+
+// windows_resource_object emits a single-section COFF object holding `resources`, accepted
+// by TinyCC, MinGW and LLD. Let the linker add the resources: UpdateResourceW drops COFF
+// symbols and sections whose long names refer to the COFF string table, including DWARF.
+// The order of `resources` does not matter; each type and id may occur once.
+fn windows_resource_object(resources []WindowsResource, arch string) ![]u8 {
 	machine, relocation_type := match arch {
 		'amd64' { u16(0x8664), u16(3) }
 		'x86' { u16(0x14c), u16(7) }
 		'arm64' { u16(0xaa64), u16(2) }
-		else { return error('Windows icon resources are not supported for architecture `${arch}`') }
+		else { return error('Windows resources are not supported for architecture `${arch}`') }
 	}
-	n := images.len
+	n := resources.len
 	if n == 0 || n >= 0xffff {
-		return error('Windows icon resources require between 1 and 65534 images')
+		return error('a Windows resource object holds between 1 and 65534 resources')
 	}
-	// Three directory levels: resource type, resource id, then neutral language.
-	icon_names := 32
-	icon_languages := icon_names + 16 + 8 * n
-	group_names := icon_languages + 24 * n
-	group_language := group_names + 24
-	data_entries := group_language + 24
-	mut section := []u8{len: data_entries + 16 * (n + 1)}
-	binary.little_endian_put_u16(mut section[14..16], 2)
-	put_windows_resource_entry(mut section, 16, 3, u32(icon_names) | 0x80000000)
-	put_windows_resource_entry(mut section, 24, 14, u32(group_names) | 0x80000000)
-	binary.little_endian_put_u16(mut section[icon_names + 14..icon_names + 16], u16(n))
-	for i, image in images {
-		language := icon_languages + 24 * i
+	// A resource directory lists its id entries in ascending order.
+	mut sorted := resources.clone()
+	sorted.sort_with_compare(fn (a &WindowsResource, b &WindowsResource) int {
+		if a.typ != b.typ {
+			return if a.typ < b.typ { -1 } else { 1 }
+		}
+		return if a.id < b.id {
+			-1
+		} else if a.id > b.id {
+			1
+		} else {
+			0
+		}
+	})
+	mut types := []u16{}
+	for i, resource in sorted {
+		if i > 0 && resource.typ == sorted[i - 1].typ && resource.id == sorted[i - 1].id {
+			return error('Windows resource ${resource.typ}/${resource.id} is given twice')
+		}
+		if types.len == 0 || types.last() != resource.typ {
+			types << resource.typ
+		}
+	}
+	// Three directory levels: resource type, resource id, then neutral language. Each type's
+	// id directory is followed by the language directories of its resources.
+	mut offset := 16 + 8 * types.len
+	mut id_directories := []int{cap: types.len}
+	mut language_directories := []int{cap: n}
+	mut first := 0
+	for typ in types {
+		mut count := 0
+		for first + count < n && sorted[first + count].typ == typ {
+			count++
+		}
+		id_directories << offset
+		offset += 16 + 8 * count
+		for _ in 0 .. count {
+			language_directories << offset
+			offset += 24
+		}
+		first += count
+	}
+	data_entries := offset
+	mut section := []u8{len: data_entries + 16 * n}
+	binary.little_endian_put_u16(mut section[14..16], u16(types.len))
+	first = 0
+	for t, typ in types {
+		put_windows_resource_entry(mut section, 16 + 8 * t, typ, u32(id_directories[t]) | 0x80000000)
+		ids := id_directories[t]
+		mut count := 0
+		for first + count < n && sorted[first + count].typ == typ {
+			i := first + count
+			put_windows_resource_entry(mut section, ids + 16 + 8 * count, sorted[i].id,
+				u32(language_directories[i]) | 0x80000000)
+			count++
+		}
+		binary.little_endian_put_u16(mut section[ids + 14..ids + 16], u16(count))
+		first += count
+	}
+	for i, resource in sorted {
+		language := language_directories[i]
 		entry := data_entries + 16 * i
-		put_windows_resource_entry(mut section, icon_names + 16 + 8 * i, u32(i + 1),
-			u32(language) | 0x80000000)
 		binary.little_endian_put_u16(mut section[language + 14..language + 16], 1)
 		put_windows_resource_entry(mut section, language + 16, 0, u32(entry))
-		put_windows_resource_entry(mut section, entry, u32(section.len), u32(image.image_data.len))
-		section << image.image_data
+		put_windows_resource_entry(mut section, entry, u32(section.len), u32(resource.data.len))
+		section << resource.data
 		for section.len % 4 != 0 {
 			section << u8(0)
 		}
-	}
-	binary.little_endian_put_u16(mut section[group_names + 14..group_names + 16], 1)
-	put_windows_resource_entry(mut section, group_names + 16, windows_icon_group_resource_id,
-		u32(group_language) | 0x80000000)
-	binary.little_endian_put_u16(mut section[group_language + 14..group_language + 16], 1)
-	put_windows_resource_entry(mut section, group_language + 16, 0, u32(data_entries + 16 * n))
-	group := build_group_icon_resource(images)
-	put_windows_resource_entry(mut section, data_entries + 16 * n, u32(section.len), u32(group.len))
-	section << group
-	for section.len % 4 != 0 {
-		section << u8(0)
 	}
 	// COFF header (20 bytes), section header (40), data, relocations, one section
 	// symbol (18), an x86 feature symbol, and the empty string table (4).
 	// Each data RVA refers to symbol 0.
 	relocations := 60 + section.len
-	symbols := relocations + 10 * (n + 1)
+	symbols := relocations + 10 * n
 	mut obj := []u8{len: 60}
 	binary.little_endian_put_u16(mut obj[0..2], machine)
 	binary.little_endian_put_u16(mut obj[2..4], 1)
@@ -205,10 +363,10 @@ fn windows_icon_resource_object(images []WindowsIconImage, arch string) ![]u8 {
 	binary.little_endian_put_u32(mut obj[36..40], u32(section.len))
 	binary.little_endian_put_u32(mut obj[40..44], 60)
 	binary.little_endian_put_u32(mut obj[44..48], u32(relocations))
-	binary.little_endian_put_u16(mut obj[52..54], u16(n + 1))
+	binary.little_endian_put_u16(mut obj[52..54], u16(n))
 	binary.little_endian_put_u32(mut obj[56..60], 0x40300040)
 	obj << section
-	for i in 0 .. n + 1 {
+	for i in 0 .. n {
 		append_le_u32(mut obj, u32(data_entries + 16 * i))
 		append_le_u32(mut obj, 0)
 		append_le_u16(mut obj, relocation_type)

@@ -18250,16 +18250,33 @@ pub fn run(args []string) {
 			native_support_inputs << icon_object
 		}
 		$if windows {
-			if icon_path != '' {
-				icon_arch := windows_icon_resource_arch(prefs.normalized_target_arch(), c_compiler,
-					c_flag_plan.all_flags([]))
-				icon_object := prepare_windows_icon_resource(icon_path, cc_dir, icon_arch,
-					c_compiler_is_msvc(c_compiler)) or {
+			// TinyCC links no manifest of its own, so link V's longPathAware manifest into the
+			// executable, unless a manifest of the user's own is beside the output: Windows
+			// ignores that file once the executable embeds one. When the machine TinyCC builds
+			// for cannot be told, the manifest is left to the sidecar, as for other compilers.
+			wants_long_path_manifest := effective_tcc && backend == 'c'
+				&& target.os == 'windows' && !is_o && !is_shared && !c_only
+				&& generate_c_project == '' && !user_windows_manifest_beside(bin_file)
+			tcc_arch := if effective_tcc && (wants_long_path_manifest || icon_path != '') {
+				windows_tcc_resource_arch(c_compiler, c_flag_plan.all_flags([]))
+			} else {
+				''
+			}
+			embed_long_path_manifest := wants_long_path_manifest && tcc_arch != ''
+			if icon_path != '' || embed_long_path_manifest {
+				resource_arch := if tcc_arch != '' {
+					tcc_arch
+				} else {
+					windows_icon_resource_arch(prefs.normalized_target_arch(), c_compiler,
+						c_flag_plan.all_flags([]))
+				}
+				resource_object := prepare_windows_resources(icon_path, embed_long_path_manifest,
+					cc_dir, resource_arch, c_compiler_is_msvc(c_compiler)) or {
 					eprintln(err.msg())
 					cleanup_c_build_dir(cc_dir)
 					exit(1)
 				}
-				native_support_inputs << icon_object
+				native_support_inputs << resource_object
 			}
 		}
 		if effective_tcc && !is_o && !generated_literal_output_only {

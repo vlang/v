@@ -6,17 +6,31 @@ Windows limits most paths to 260 characters (`MAX_PATH`). The system setting
 
 ## Executables built by V
 
-On a Windows host, V gives a Windows executable an external manifest named
-`<output>.manifest` that declares `longPathAware` when the linker supplies no embedded manifest.
-Keep this file beside the executable when distributing it. With `LongPathsEnabled` turned on,
-such an executable can create, check and open files past `MAX_PATH`.
-`v self` moves this manifest alongside the replacement compiler and its backup. Cached tools,
-`v watch run`, and `v build-tools` also keep it beside the executable when publishing a build.
+On a Windows host, V makes the Windows executables it builds declare `longPathAware`. With
+`LongPathsEnabled` turned on, such an executable can create, check and open files past
+`MAX_PATH`.
 
-* An executable that its linker already gave a manifest keeps that manifest unchanged.
-  MinGW GCC links one that declares `longPathAware` already.
-* If `<output>.manifest` exists beside the final executable, V leaves that external manifest
-  in control. Include `longPathAware` there if the program also needs long paths.
+* With TinyCC, V links a manifest that declares `longPathAware` into the executable, as a
+  resource (`RT_MANIFEST`, id 1), together with the icon of `-icon` if one is given. The
+  resource is built for the machine TinyCC builds for, which V takes from a target triple in
+  TinyCC's file name, a `-m32` or `-m64` flag, or else the machine of the TinyCC executable.
+  When V cannot read any of these, it writes the external manifest described below instead.
+* MinGW GCC links a manifest of its own that declares `longPathAware` already. V leaves it
+  unchanged, as it does any manifest the linker or the program's own resources provide.
+* Otherwise V writes an external manifest named `<output>.manifest` beside the executable.
+  Keep this file beside the executable when distributing it. `v self` moves it alongside the
+  replacement compiler and its backup. Cached tools, `v watch run`, and `v build-tools` also
+  keep it beside the executable when publishing a build.
+* A program that links its own `RT_MANIFEST` resource with id 1 (for example an object passed
+  with `-ldflags`) keeps that manifest: TinyCC drops V's. Include `longPathAware` in it if the
+  program needs long paths.
+* Windows ignores an external manifest when the executable embeds one. So if
+  `<output>.manifest` exists beside the final executable and is not the file V writes, V
+  embeds no manifest in a TinyCC build and leaves that file in control; include
+  `longPathAware` there if the program also needs long paths. With MinGW GCC the executable
+  always embeds MinGW's manifest, so such a file has no effect there.
+* A `<output>.manifest` that an earlier V build wrote is removed once the executable embeds
+  a manifest.
 * Executables linked by MSVC get no manifest: they load `dbghelp.dll` at startup, and its
   initialization would hang on a long `TMP` (see below) before any V code runs.
 * Executables built with the FastC backend (`-b fastc`), shared libraries, and Windows

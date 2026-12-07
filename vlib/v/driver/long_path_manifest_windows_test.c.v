@@ -67,8 +67,16 @@ fn test_msvc_removes_only_the_generated_sidecar() ! {
 	assert os.read_file('${exe}.manifest')! == 'user manifest'
 }
 
+// embeds_long_path_manifest reports whether `exe` carries V's manifest as a resource. The
+// resource data is stored verbatim, so its exact text appears in the file.
+fn embeds_long_path_manifest(exe string) !bool {
+	return windows_executable_has_manifest(exe)!
+		&& os.read_bytes(exe)!.bytestr().contains(windows_long_path_manifest)
+}
+
 // test_v_builds_get_the_manifest builds a program through the driver with the bundled tcc,
-// whose linker adds no manifest, and checks the sidecar at the final output path.
+// whose linker adds no manifest of its own, and checks that V linked its manifest into the
+// executable instead of writing a sidecar.
 fn test_v_builds_get_the_manifest() ! {
 	root := manifest_test_root('v3_long_path_manifest_build')!
 	defer {
@@ -76,12 +84,115 @@ fn test_v_builds_get_the_manifest() ! {
 	}
 	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	exe := os.join_path(root, 'hello_tcc.exe')
-	for flags in [[]string{}, []string{}, ['-nocache']] {
+	for flags in [[]string{}, []string{}, ['-nocache'], ['-g']] {
 		os.rm('${exe}.manifest') or {}
 		res := cmdexec.run(@VEXE, ['-cc', 'tcc', ...flags, '-o', exe, src])
 		assert res.exit_code == 0, res.output
-		assert os.read_file('${exe}.manifest')! == windows_long_path_manifest
+		assert embeds_long_path_manifest(exe)!, flags.str()
+		assert !os.exists('${exe}.manifest'), flags.str()
 		assert cmdexec.run(exe, []).output.contains('Hello, World!')
+	}
+}
+
+// test_tcc_build_removes_the_sidecar_of_an_earlier_build: a sidecar with V's exact text, left
+// by an older V, is removed once the executable embeds the manifest itself.
+fn test_tcc_build_removes_the_sidecar_of_an_earlier_build() ! {
+	root := manifest_test_root('v3_long_path_manifest_old_sidecar')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
+	exe := os.join_path(root, 'hello_old.exe')
+	for flags in [[]string{}, ['-nocache']] {
+		os.write_file('${exe}.manifest', windows_long_path_manifest)!
+		res := cmdexec.run(@VEXE, ['-cc', 'tcc', ...flags, '-o', exe, src])
+		assert res.exit_code == 0, res.output
+		assert embeds_long_path_manifest(exe)!
+		assert !os.exists('${exe}.manifest'), flags.str()
+	}
+}
+
+// test_tcc_icon_build_embeds_the_icon_and_the_manifest: with `-icon`, one resource object
+// carries both, and neither is lost.
+fn test_tcc_icon_build_embeds_the_icon_and_the_manifest() ! {
+	root := manifest_test_root('v3_long_path_manifest_icon')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
+	ico := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vdoc', 'theme', 'favicons', 'favicon.ico')
+	exe := os.join_path(root, 'hello_icon.exe')
+	res := cmdexec.run(@VEXE, ['-cc', 'tcc', '-icon', ico, '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	assert embeds_long_path_manifest(exe)!
+	assert !os.exists('${exe}.manifest')
+	contents := os.read_bytes(exe)!.bytestr()
+	for image in parse_ico_file(ico)! {
+		assert contents.contains(image.image_data.bytestr())
+	}
+	assert cmdexec.run(exe, []).output.contains('Hello, World!')
+}
+
+// test_tcc_build_with_another_arch_embeds_for_the_tcc_machine: the bundled TinyCC ignores
+// `-arch` and builds for its own machine, so the manifest object is built for that machine
+// too. An object for the `-arch` machine would make TinyCC fail and V fall back to GCC.
+fn test_tcc_build_with_another_arch_embeds_for_the_tcc_machine() ! {
+	root := manifest_test_root('v3_long_path_manifest_arch')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
+	for arch in ['x86', 'arm64', 'rv64'] {
+		exe := os.join_path(root, 'hello_${arch}.exe')
+		res := cmdexec.run(@VEXE, ['-cc', 'tcc', '-arch', arch, '-o', exe, src])
+		assert res.exit_code == 0, res.output
+		assert !res.output.contains('falling back'), res.output
+		assert embeds_long_path_manifest(exe)!, arch
+		assert cmdexec.run(exe, []).output.contains('Hello, World!'), arch
+	}
+}
+
+// test_tcc_build_whose_machine_cannot_be_read_gets_the_sidecar: when V cannot read the machine
+// of `tcc.exe` (here its data may not be read, though it still runs), V embeds no manifest and
+// writes the sidecar, as for other compilers, whatever `-arch` says.
+fn test_tcc_build_whose_machine_cannot_be_read_gets_the_sidecar() ! {
+	bundled := os.join_path(@VEXEROOT, 'thirdparty', 'tcc')
+	if !os.is_file(os.join_path(bundled, 'tcc.exe')) {
+		eprintln('skipped: no bundled tcc at ${bundled}')
+		return
+	}
+	root := manifest_test_root('v3_long_path_manifest_unread_tcc')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	tcc_dir := os.join_path(root, 'tcc')
+	tcc := os.join_path(tcc_dir, 'tcc.exe')
+	os.cp_all(bundled, tcc_dir, false)!
+	user := os.getenv('USERNAME')
+	deny := cmdexec.run('icacls', [tcc, '/deny', '${user}:(RD)'])
+	defer {
+		cmdexec.run('icacls', [tcc, '/remove:d', user])
+	}
+	assert deny.exit_code == 0, deny.output
+	mut readable := true
+	_ := os.read_bytes(tcc) or {
+		readable = false
+		[]u8{}
+	}
+	assert !readable, 'icacls did not make ${tcc} unreadable'
+	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
+	for arch in ['', 'x86', 'rv64'] {
+		exe := os.join_path(root, 'hello_unread_${arch}.exe')
+		mut args := ['-cc', tcc]
+		if arch != '' {
+			args << ['-arch', arch]
+		}
+		res := cmdexec.run(@VEXE, [...args, '-o', exe, src])
+		assert res.exit_code == 0, res.output
+		assert !res.output.contains('falling back'), res.output
+		assert !windows_executable_has_manifest(exe)!, arch
+		assert os.read_file('${exe}.manifest')! == windows_long_path_manifest, arch
+		assert cmdexec.run(exe, []).output.contains('Hello, World!'), arch
 	}
 }
 
@@ -97,11 +208,33 @@ fn test_current_drive_rooted_output_gets_the_manifest() ! {
 	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	res := cmdexec.run(@VEXE, ['-cc', 'tcc', '-o', rooted, src])
 	assert res.exit_code == 0, res.output
-	assert !windows_executable_has_manifest(rooted)!
-	assert os.read_file('${exe}.manifest')! == windows_long_path_manifest
+	assert embeds_long_path_manifest(rooted)!
+	assert !os.exists('${exe}.manifest')
 	assert cmdexec.run(exe, []).output.contains('Hello, World!')
 }
 
+// test_gcc_build_removes_the_sidecar_of_an_earlier_build: MinGW links its own manifest, which
+// already declares longPathAware, so a sidecar with V's exact text is removed there as well.
+fn test_gcc_build_removes_the_sidecar_of_an_earlier_build() ! {
+	os.find_abs_path_of_executable('gcc') or {
+		eprintln('skipped: no gcc')
+		return
+	}
+	root := manifest_test_root('v3_long_path_manifest_gcc')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
+	exe := os.join_path(root, 'hello_gcc.exe')
+	os.write_file('${exe}.manifest', windows_long_path_manifest)!
+	res := cmdexec.run(@VEXE, ['-cc', 'gcc', '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	assert windows_executable_has_manifest(exe)!
+	assert !os.exists('${exe}.manifest')
+}
+
+// test_side_by_side_manifest_at_final_output_is_kept: a manifest of the user's own beside the
+// output stays in control. An embedded manifest would make Windows ignore it, so V embeds none.
 fn test_side_by_side_manifest_at_final_output_is_kept() ! {
 	root := manifest_test_root('v3_external_manifest_build')!
 	defer { os.rmdir_all(root) or {} }

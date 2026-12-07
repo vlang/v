@@ -91,7 +91,7 @@ fn test_linked_windows_icons_keep_dwarf_and_coff_symbols() ! {
 		'__attribute__((noinline)) int level_one(int x) { return level_two(x) + 1; }\n' +
 		'int main(void) { return level_one(0) != 3; }\n')!
 	icon := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vdoc', 'theme', 'favicons', 'favicon.ico')
-	resource := prepare_windows_icon_resource(icon, root, 'amd64', false)!
+	resource := prepare_windows_resources(icon, false, root, 'amd64', false)!
 	mut inputs := [source]
 	if clang := os.find_abs_path_of_executable('clang') {
 		clang_object := os.join_path(root, 'clang.o')
@@ -178,7 +178,7 @@ fn test_lld_links_x86_safeseh_icons_and_merges_msvc_resources() ! {
 		assert built.exit_code == 0, built.output
 		// Explicit SafeSEH verifies the COFF feature symbol on x86, without disabling
 		// the linker's protection to accommodate a data-only resource object.
-		resource := prepare_windows_icon_resource(icon, root, arch, false)!
+		resource := prepare_windows_resources(icon, false, root, arch, false)!
 		executable := os.join_path(root, '${arch}-coff.exe')
 		mut args := ['/entry:main', '/subsystem:console', '/nodefaultlib', '/manifest:no',
 			'/out:${executable}', object, resource]
@@ -190,7 +190,7 @@ fn test_lld_links_x86_safeseh_icons_and_merges_msvc_resources() ! {
 		coff_image := read_windows_debug_image(executable)!
 		assert windows_debug_resource_payload(coff_image, 3, 1) == images[0].image_data
 		// MSVC-style linking must merge icons, another .res, and an embedded manifest.
-		res := prepare_windows_icon_resource(icon, root, arch, true)!
+		res := prepare_windows_resources(icon, false, root, arch, true)!
 		merged := os.join_path(root, '${arch}-merged.exe')
 		merged_link := cmdexec.run(linker, ['/entry:main', '/subsystem:console', '/nodefaultlib',
 			'/manifest:embed', '/out:${merged}', object, res, extra_res])
