@@ -10012,8 +10012,9 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 			return
 		}
 	}
+	name_id := flat.source_type_id(name)
 	if !tc.bare_name_is_const_owned_over_global(name) {
-		if typ := tc.non_file_scope_type(name) {
+		if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 			if typ is Unknown && typ.reason == 'invalid variable' {
 				tc.record_error_at(.unknown_ident, 'invalid variable `${name}`', id, tc.node_value_diagnostic_pos(id))
 				tc.register_synth_type(id, builtin_void_type)
@@ -10024,9 +10025,9 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 			return
 		}
 	}
-	qname := tc.qualify_name(name)
-	if qname != name {
-		if typ := tc.file_scope.lookup_id(flat.source_type_id(qname)) {
+	qname_id := tc.qualify_type_name(name_id)
+	if qname_id != name_id {
+		if typ := tc.file_scope.lookup_id(qname_id) {
 			tc.register_synth_type(id, typ)
 			return
 		}
@@ -10041,6 +10042,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, tc.const_types[key] or { builtin_void_type })
 		return
 	}
+	qname := if qname_id == name_id { name } else { flat.source_type_name(qname_id) }
 	if typ := tc.const_types[qname] {
 		if tc.bare_const_key_is_visible(qname) {
 			tc.register_synth_type(id, typ)
@@ -10049,7 +10051,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	}
 	// A module-local const shadows an unrelated bare global collected from
 	// another module (notably `time.seconds_per_minute` vs a main global).
-	if typ := tc.file_scope.lookup_id(flat.source_type_id(name)) {
+	if typ := tc.file_scope.lookup_id(name_id) {
 		tc.register_synth_type(id, typ)
 		return
 	}
@@ -10107,8 +10109,6 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		}
 		return
 	}
-	// `qname` also keys the scope and const lookups above; probe the type tables once.
-	qname_id := flat.source_type_id(qname)
 	if qname_id in tc.structs || qname_id in tc.enum_names || tc.sum_types.contains(qname_id)
 		|| qname_id in tc.interface_names {
 		return
@@ -21527,7 +21527,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					return generic_placeholder_type(node.source_value_id())
 				}
 			}
-			name_id := flat.source_type_existing_id(name) or { u32(0) }
+			name_id := flat.source_type_id(name)
 			// The smartcast of this ident was looked up before the cached and
 			// declared types above, and none of those lookups narrow it.
 			if !tc.bare_name_is_const_owned_over_global(name) {
@@ -21535,17 +21535,16 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					return typ
 				}
 			}
-			qname := tc.qualify_name(name)
-			if qname != name {
-				if qname_id := flat.source_type_existing_id(qname) {
-					if typ := tc.file_scope.lookup_id(qname_id) {
-						return typ
-					}
+			qname_id := tc.qualify_type_name(name_id)
+			if qname_id != name_id {
+				if typ := tc.file_scope.lookup_id(qname_id) {
+					return typ
 				}
 			}
 			if key := tc.shadowed_builtin_const_key(name) {
 				return tc.const_types[key] or { builtin_void_type }
 			}
+			qname := if qname_id == name_id { name } else { flat.source_type_name(qname_id) }
 			if typ := tc.const_types[qname] {
 				if tc.bare_const_key_is_visible(qname) {
 					return typ
