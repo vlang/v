@@ -57,7 +57,7 @@ fn must_decode_hex(s string) []u8 {
 
 // block_type_payloads returns raw DEFLATE payloads of 'abacabad' x 16, one per block type and
 // indexed by it: 0 stored, 1 fixed Huffman, 2 dynamic Huffman. The reference zlib made them.
-fn block_type_payloads() [][]u8 {
+fn block_type_payloads() [3][]u8 {
 	mut stored := []u8{len: 5, cap: 5 + 128}
 	// BFINAL=1, BTYPE=00, LEN=128, NLEN=~LEN.
 	stored[0] = 0x01
@@ -69,7 +69,7 @@ fn block_type_payloads() [][]u8 {
 		stored,
 		must_decode_hex('4b4c4a4c4e4c4a4c491c201a00'),
 		must_decode_hex('05c10101000008c3a0acccf7cf20c8c9e464723239999c4c4e26279393c9c9e464723239999c4c4e262793933d'),
-	]
+	]!
 }
 
 // gzip_stream wraps a raw DEFLATE payload that decodes to `plain` in a gzip container.
@@ -97,10 +97,7 @@ fn valid_streams() ![][]u8 {
 		for payload in payloads {
 			unsafe { payload.free() }
 		}
-		unsafe {
-			payloads.free()
-			plain.free()
-		}
+		unsafe { plain.free() }
 	}
 	prefix_sizes := [0, 1, 12, 40_000]!
 	sample_names := ['known.gz', 'readme_level_1.gz', 'readme_level_9.gz']!
