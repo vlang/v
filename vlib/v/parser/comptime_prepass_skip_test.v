@@ -50,6 +50,9 @@ fn test_comptime_prepass_block_skip_matches_scanner_boundaries() {
 }
 
 fn test_comptime_const_name_scan_matches_full_scanner() {
+	prefs := pref.new_preferences()
+	mut files := token.FileSet.new()
+	mut expected := scanner.new_scanner(prefs, .normal)
 	for source in [
 		'module main\nconst before = 1\nfn f() { const local = 2; value := local }\nconst after = 3\n',
 		'module names\nfn f() { some_const := 1; module_name := 2; αconst := 3; xαconst := 4 }\nconst actual = 5\n',
@@ -59,10 +62,7 @@ fn test_comptime_const_name_scan_matches_full_scanner() {
 		'module main\n#flag -Dconst=ignored\nconst actual = 4\n',
 		'module names\nstruct Escaped {\n @module u32\n @const int\n}\nconst actual = 5\n',
 	] {
-		prefs := pref.new_preferences()
-		mut fs := token.FileSet.new()
-		file := fs.add_file('const_names.v', source.len)
-		mut expected := scanner.new_scanner(prefs, .normal)
+		file := files.add_file('const_names.v', source.len)
 		expected.init(file, source)
 		mut actual := expected
 		for {
