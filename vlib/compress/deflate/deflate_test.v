@@ -66,14 +66,14 @@ fn decompress_chunked(data []u8) ![]u8 {
 }
 
 // assert_trailer_errors checks each single-bit change in the four bytes at start.
-fn assert_trailer_errors(data []u8, start int, reason string) {
-	mut bad := data.clone()
+// It restores each byte before checking the next.
+fn assert_trailer_errors(mut data []u8, start int, reason string) {
 	for i in start .. start + 4 {
 		original := data[i]
 		for bit in 0 .. 8 {
-			bad[i] = original ^ (u8(1) << bit)
-			decoded_error := if _ := decompress(bad) { '' } else { err.msg() }
-			callback_error := if _ := decompress_with_callback(bad, fn (chunk []u8, _ voidptr) int {
+			data[i] = original ^ (u8(1) << bit)
+			decoded_error := if _ := decompress(data) { '' } else { err.msg() }
+			callback_error := if _ := decompress_with_callback(data, fn (chunk []u8, _ voidptr) int {
 				return chunk.len
 			}, voidptr(0)) {
 				''
@@ -83,16 +83,14 @@ fn assert_trailer_errors(data []u8, start int, reason string) {
 			assert decoded_error == reason
 			assert callback_error == reason
 		}
-		bad[i] = original
+		data[i] = original
 	}
-	// The helper owns the copy used by the trailer checks.
-	unsafe { bad.free() }
 }
 
 // assert_checksum_errors checks the Adler-32, CRC32 and size errors of both decoders.
 fn assert_checksum_errors(payload []u8, plain []u8) ! {
-	z := zlib_stream(payload, plain)
-	gz := gzip_stream(payload, plain)
+	mut z := zlib_stream(payload, plain)
+	mut gz := gzip_stream(payload, plain)
 	// The helper owns each decoded output.
 	zlib_decoded := decompress(z)!
 	assert zlib_decoded == plain
@@ -110,9 +108,9 @@ fn assert_checksum_errors(payload []u8, plain []u8) ! {
 	assert gzip_chunked == plain
 	unsafe { gzip_chunked.free() }
 
-	assert_trailer_errors(z, z.len - 4, 'invalid zlib stream: adler32 mismatch')
-	assert_trailer_errors(gz, gz.len - 8, 'invalid gzip stream: crc32 mismatch')
-	assert_trailer_errors(gz, gz.len - 4, 'invalid gzip stream: size mismatch')
+	assert_trailer_errors(mut z, z.len - 4, 'invalid zlib stream: adler32 mismatch')
+	assert_trailer_errors(mut gz, gz.len - 8, 'invalid gzip stream: crc32 mismatch')
+	assert_trailer_errors(mut gz, gz.len - 4, 'invalid gzip stream: size mismatch')
 	// The helper owns both wrapped streams.
 	unsafe {
 		z.free()
