@@ -112,17 +112,19 @@ fn test_value_decode_rejects_map_longer_than_buffer() {
 // consumers.
 // ---------------------------------------------------------------------
 
+const escaped_simple_below_32 = [u8(0xf8), 0x1f]
+
 fn test_skip_value_rejects_simple_below_32() {
 	// f8 1f = simple(1-byte form, value 31). RFC 8949 §3.3: values < 32
 	// must use the inline form (info 0..23).
-	mut u := cbor.new_unpacker(b('f81f'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(escaped_simple_below_32, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject simple < 32 in 1-byte form'
 	}
 }
 
 fn test_unpack_raw_rejects_simple_below_32() {
-	mut u := cbor.new_unpacker(b('f81f'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(escaped_simple_below_32, cbor.DecodeOpts{})
 	if _ := u.unpack_raw() {
 		assert false, 'unpack_raw must reject simple < 32 in 1-byte form'
 	}
@@ -134,9 +136,11 @@ fn test_unpack_raw_rejects_simple_below_32() {
 // "should be unique"; deny_duplicate_keys turns that into a hard error.
 // ---------------------------------------------------------------------
 
+const duplicate_uint_keys = [u8(0xa2), 0x01, 0x01, 0x01, 0x02]
+
 fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 	// a2 01 01 01 02 = {1: 1, 1: 2} — duplicate uint key 1.
-	bytes := b('a201010102')
+	bytes := duplicate_uint_keys
 	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'expected duplicate-key rejection on Value path'
 	}
@@ -144,7 +148,7 @@ fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 
 fn test_value_decode_rejects_indef_map_duplicate_keys_when_opted_in() {
 	// bf 01 01 01 02 ff = indef map with key 1 twice.
-	bytes := b('bf01010102ff')
+	bytes := [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]
 	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'expected duplicate-key rejection on indef Value map'
 	}
@@ -153,7 +157,7 @@ fn test_value_decode_rejects_indef_map_duplicate_keys_when_opted_in() {
 fn test_value_decode_tolerates_duplicates_by_default() {
 	// Default mode is permissive (matches Go encoding/cbor and QCBOR);
 	// the option is opt-in.
-	bytes := b('a201010102')
+	bytes := duplicate_uint_keys
 	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{}) or {
 		assert false, 'default mode must accept duplicates: ${err}'
 		return
@@ -165,7 +169,7 @@ fn test_value_decode_detects_nan_keys_as_duplicate() {
 	// bf f9 7e00 01 f9 7e00 02 ff = {NaN: 1, NaN: 2}, both half qNaN.
 	// IEEE 754 says NaN != NaN, but RFC §5.6 dedup is over the encoded
 	// bytes — two identical NaN encodings ARE equal.
-	bytes := b('bff97e0001f97e0002ff')
+	bytes := [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]
 	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'two NaN keys must be detected as duplicates'
 	}
@@ -175,7 +179,7 @@ fn test_value_decode_keeps_distinct_float_widths_separate() {
 	// Same numeric value, different wire widths → distinct data items
 	// per RFC §5.6 (encoded form match).
 	// bf f9 3c00 01 fa 3f800000 02 ff = {f16(1.0): 1, f32(1.0): 2}
-	bytes := b('bff93c0001fa3f80000002ff')
+	bytes := [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00, 0x00, 0x02, 0xff]
 	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true })!
 	assert v is cbor.Map
 	if v is cbor.Map {
@@ -364,7 +368,7 @@ fn test_value_as_int_boundary() {
 fn test_struct_decode_rejects_duplicate_keys() {
 	// Struct path: deny_duplicate_keys must fire on a repeated field
 	// name, not silently let the second value overwrite the first.
-	bytes := b('a26161016161 02'.replace(' ', ''))
+	bytes := [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
 	if _ := cbor.decode[Foo](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'struct decode must reject duplicate keys when opted in'
 	}

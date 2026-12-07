@@ -4,11 +4,6 @@
 module main
 
 import encoding.cbor
-import encoding.hex
-
-fn h(s string) []u8 {
-	return hex.decode(s) or { panic('invalid hex: ${s}') }
-}
 
 // ---------------------------------------------------------------------
 // EOF handling
@@ -126,15 +121,17 @@ struct Strict {
 	a int
 }
 
+const unknown_struct_field_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x02]
+
 fn test_unknown_field_tolerated_by_default() {
 	// {"a": 1, "b": 2}
-	bytes := h('a26161016162 02'.replace(' ', ''))
+	bytes := unknown_struct_field_wire
 	got := cbor.decode[Strict](bytes, cbor.DecodeOpts{})!
 	assert got.a == 1
 }
 
 fn test_unknown_field_rejected_when_opted_in() {
-	bytes := h('a26161016162 02'.replace(' ', ''))
+	bytes := unknown_struct_field_wire
 	if _ := cbor.decode[Strict](bytes, cbor.DecodeOpts{ deny_unknown_fields: true }) {
 		assert false, 'expected UnknownFieldError'
 	}
