@@ -15,6 +15,9 @@ fn test_comptime_prepass_resolver_preserves_line_and_column() {
 }
 
 fn test_comptime_prepass_block_skip_matches_scanner_boundaries() {
+	prefs := pref.new_preferences()
+	mut files := token.FileSet.new()
+	mut expected := scanner.new_scanner(prefs, .normal)
 	for body in [
 		'{ if true { value := 123 + 456 } }',
 		'{ text := "} {"; raw := r"\${ untouched }"; ch := `}` }',
@@ -23,10 +26,7 @@ fn test_comptime_prepass_block_skip_matches_scanner_boundaries() {
 		'{\n#flag -DIGNORED={\nvalue := 1\n}',
 	] {
 		source := body + '\nconst after_body = 42\n'
-		prefs := pref.new_preferences()
-		mut fs := token.FileSet.new()
-		file := fs.add_file('prepass.v', source.len)
-		mut expected := scanner.new_scanner(prefs, .normal)
+		file := files.add_file('prepass.v', source.len)
 		expected.init(file, source)
 		assert expected.scan() == .lcbr
 		mut actual := expected
