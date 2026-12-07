@@ -141,10 +141,11 @@ fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 	}
 }
 
+const indefinite_duplicate_uint_keys_wire = [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]
+
 fn test_value_decode_rejects_indef_map_duplicate_keys_when_opted_in() {
 	// bf 01 01 01 02 ff = indef map with key 1 twice.
-	bytes := [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]
-	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+	if _ := cbor.decode[cbor.Value](indefinite_duplicate_uint_keys_wire, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'expected duplicate-key rejection on indef Value map'
 	}
 }
@@ -160,22 +161,25 @@ fn test_value_decode_tolerates_duplicates_by_default() {
 	assert v is cbor.Map
 }
 
+const duplicate_nan_keys_wire = [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]
+
 fn test_value_decode_detects_nan_keys_as_duplicate() {
 	// bf f9 7e00 01 f9 7e00 02 ff = {NaN: 1, NaN: 2}, both half qNaN.
 	// IEEE 754 says NaN != NaN, but RFC §5.6 dedup is over the encoded
 	// bytes — two identical NaN encodings ARE equal.
-	bytes := [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]
-	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+	if _ := cbor.decode[cbor.Value](duplicate_nan_keys_wire, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'two NaN keys must be detected as duplicates'
 	}
 }
+
+const mixed_float_width_keys_wire = [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00,
+	0x00, 0x02, 0xff]
 
 fn test_value_decode_keeps_distinct_float_widths_separate() {
 	// Same numeric value, different wire widths → distinct data items
 	// per RFC §5.6 (encoded form match).
 	// bf f9 3c00 01 fa 3f800000 02 ff = {f16(1.0): 1, f32(1.0): 2}
-	bytes := [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00, 0x00, 0x02, 0xff]
-	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true })!
+	v := cbor.decode[cbor.Value](mixed_float_width_keys_wire, cbor.DecodeOpts{ deny_duplicate_keys: true })!
 	assert v is cbor.Map
 	if v is cbor.Map {
 		assert v.pairs.len == 2
@@ -335,36 +339,38 @@ fn test_pack_simple_rejects_assigned_range() {
 	p.pack_simple(255)!
 }
 
+const negative_i64_underflow_wire = [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // negative magnitude=2^63
+const min_i64_wire = [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+const max_i64_wire = [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+const uint_above_i64_wire = [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+
 fn test_value_as_int_boundary() {
 	// CBOR negative ints encode `-1 - magnitude`, so magnitude exactly
 	// 2^63 maps to -2^63 - 1 — outside i64 range. Must return none, not
 	// silently saturate to i64::min (which represents -2^63).
-	bytes_overflow := [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // negative magnitude=2^63
-	v_over := cbor.decode[cbor.Value](bytes_overflow, cbor.DecodeOpts{})!
+	v_over := cbor.decode[cbor.Value](negative_i64_underflow_wire, cbor.DecodeOpts{})!
 	assert v_over.as_int() == none, 'as_int must reject -2^63 - 1'
 
 	// Just below the boundary: magnitude=2^63 - 1, value=i64::min, must fit.
-	bytes_min := [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-	v_min := cbor.decode[cbor.Value](bytes_min, cbor.DecodeOpts{})!
+	v_min := cbor.decode[cbor.Value](min_i64_wire, cbor.DecodeOpts{})!
 	assert v_min.as_int()? == i64(-9223372036854775807 - 1)
 
 	// Positive boundary: magnitude=i64::max fits, magnitude=i64::max+1 doesn't.
-	bytes_pmax := [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-	v_pmax := cbor.decode[cbor.Value](bytes_pmax, cbor.DecodeOpts{})!
+	v_pmax := cbor.decode[cbor.Value](max_i64_wire, cbor.DecodeOpts{})!
 	assert v_pmax.as_int()? == i64(9223372036854775807)
 
-	bytes_pover := [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-	v_pover := cbor.decode[cbor.Value](bytes_pover, cbor.DecodeOpts{})!
+	v_pover := cbor.decode[cbor.Value](uint_above_i64_wire, cbor.DecodeOpts{})!
 	assert v_pover.as_int() == none, 'as_int must reject magnitudes > i64::max'
 	// as_uint still gives the full unsigned range.
 	assert v_pover.as_uint()? == u64(9223372036854775808)
 }
 
+const duplicate_struct_field_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
+
 fn test_struct_decode_rejects_duplicate_keys() {
 	// Struct path: deny_duplicate_keys must fire on a repeated field
 	// name, not silently let the second value overwrite the first.
-	bytes := [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
-	if _ := cbor.decode[Foo](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+	if _ := cbor.decode[Foo](duplicate_struct_field_wire, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'struct decode must reject duplicate keys when opted in'
 	}
 }
@@ -436,28 +442,31 @@ fn test_time_whole_seconds_use_int_tag() {
 	}
 }
 
+const epoch_nan_wire = [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+
 fn test_time_decode_rejects_nan_in_tag1_float() {
 	// c1 fb 7ff8000000000001 = tag 1 + qNaN. Casting NaN to i64 is
 	// undefined per C ABI (V's underlying), and NaN as a timestamp is
 	// nonsense — must reject rather than silently decode to epoch 0.
-	bytes := [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
-	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
+	if _ := cbor.decode[time.Time](epoch_nan_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 NaN must be rejected'
 	}
 }
 
+const epoch_inf_wire = [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // +Inf
+
 fn test_time_decode_rejects_inf_in_tag1_float() {
-	bytes := [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // +Inf
-	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
+	if _ := cbor.decode[time.Time](epoch_inf_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 +Inf must be rejected'
 	}
 }
 
+const epoch_overflow_wire = [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]
+
 fn test_time_decode_rejects_overflow_in_tag1_float() {
 	// 1e30 — far beyond what i64 epoch seconds can hold; must error
 	// rather than saturate silently.
-	bytes := [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]
-	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
+	if _ := cbor.decode[time.Time](epoch_overflow_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 oversized float must be rejected'
 	}
 }
@@ -736,17 +745,21 @@ fn test_self_describe_visible_via_unpacker() {
 // failure, matching the contract of the other typed reads.
 // ---------------------------------------------------------------------
 
+const truncated_uint_arg_wire = [u8(0x1b)]
+
 fn test_unpack_uint_rollback_on_truncated_arg() {
 	// 0x1b = uint(8-byte arg), no trailing payload — read_arg fails.
-	mut u := cbor.new_unpacker([u8(0x1b)], cbor.DecodeOpts{ allow_trailing_bytes: true })
+	mut u := cbor.new_unpacker(truncated_uint_arg_wire, cbor.DecodeOpts{ allow_trailing_bytes: true })
 	if _ := u.unpack_uint() {
 		assert false, 'expected truncated arg to error'
 	}
 	assert u.pos == 0, 'expected rollback to start, got pos=${u.pos}'
 }
 
+const truncated_tag_arg_wire = [u8(0xdb)]
+
 fn test_unpack_tag_rollback_on_truncated_arg() {
-	mut u := cbor.new_unpacker([u8(0xdb)], cbor.DecodeOpts{ allow_trailing_bytes: true })
+	mut u := cbor.new_unpacker(truncated_tag_arg_wire, cbor.DecodeOpts{ allow_trailing_bytes: true })
 	if _ := u.unpack_tag() {
 		assert false, 'expected truncated arg to error'
 	}
