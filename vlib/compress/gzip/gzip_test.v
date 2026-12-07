@@ -384,13 +384,32 @@ fn test_gzip_multiple_members() {
 }
 
 fn test_gzip_multiple_members_with_optional_header() {
-	first := compress('first'.bytes())!
-	mut second := compress('second'.bytes())!
+	first_input := 'first'.bytes()
+	first := compress(first_input)!
+	second_input := 'second'.bytes()
+	mut second := compress(second_input)!
 	second[3] |= test_fname | test_fcomment | test_fextra | test_fhcrc
-	second.insert(10, [u8(2), 0, `e`, `x`, `n`, 0, `c`, 0])
+	header_fields := [u8(2), 0, `e`, `x`, `n`, 0, `c`, 0]
+	second.insert(10, header_fields)
 	checksum := crc32.sum(second[..18])
-	second.insert(18, [u8(checksum), u8(checksum >> 8)])
-	assert decompress(join_gzip_members(first, second))! == 'firstsecond'.bytes()
+	header_crc := [u8(checksum), u8(checksum >> 8)]
+	second.insert(18, header_crc)
+	joined := join_gzip_members(first, second)
+	decoded := decompress(joined)!
+	expected := 'firstsecond'.bytes()
+	assert decoded == expected
+	// The test owns the input, inserted header bytes, and codec buffers.
+	unsafe {
+		expected.free()
+		decoded.free()
+		joined.free()
+		header_crc.free()
+		header_fields.free()
+		second.free()
+		first.free()
+		second_input.free()
+		first_input.free()
+	}
 }
 
 fn test_gzip_multiple_members_validate_each_trailer() {
