@@ -2923,23 +2923,7 @@ fn rv_fle_s(rd int, rs1 int, rs2 int) u32 {
 	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
 }
 
-// RV64 double-precision FP helpers (R-type, rm=0 RNE unless noted).
-fn rv_fadd_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x01 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fsub_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x05 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fmul_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x09 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fdiv_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x0d << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
+// Additional double-precision FP helpers not in the R-type block above.
 fn rv_fsqrt_d(rd int, rs1 int) u32 {
 	return (0x2d << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
 }
@@ -2950,105 +2934,6 @@ fn rv_fmin_d(rd int, rs1 int, rs2 int) u32 {
 
 fn rv_fmax_d(rd int, rs1 int, rs2 int) u32 {
 	return (0x15 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-// Single-precision.
-fn rv_fadd_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x00 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fsub_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x04 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fmul_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x08 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fdiv_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x0c << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-// Conversions.
-fn rv_fcvt_w_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_wu_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_l_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (2 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_lu_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (3 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_w(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_wu(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_l(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (2 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_lu(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (3 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_s(rd int, rs1 int) u32 {
-	return (0x21 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_s_d(rd int, rs1 int) u32 {
-	return (0x20 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_w_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_wu_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_s_w(rd int, rs1 int) u32 {
-	return (0x68 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_s_wu(rd int, rs1 int) u32 {
-	return (0x68 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-// Comparisons (result in integer rd).
-fn rv_feq_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x51 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (2 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_flt_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x51 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fle_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x51 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_feq_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (2 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_flt_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fle_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
 }
 
 // fmv between int and fp regs (32-bit).
