@@ -268,25 +268,25 @@ fn test_incremental_encoder_read_drains_output() {
 	enc.write(input) or { panic(err) }
 	enc.close()
 
-	// Reserve the buffered output size, then drain it in small reads.
-	mut collected := []u8{cap: enc.peek().len}
+	expected := encode_stream(input)
 	mut chunk := []u8{len: 256}
+	mut bytes_read := 0
+	mut matches := true
 	for {
 		n := enc.read(mut chunk) or { break }
 		if n == 0 {
 			break
 		}
-		collected << chunk[..n]
+		end := bytes_read + n
+		matches = matches && end <= expected.len && chunk[..n] == expected[bytes_read..end]
+		bytes_read = end
 	}
 
-	// Appending copies the bytes from the read buffer.
-	unsafe { chunk.free() }
-	expected := encode_stream(input)
-	assert collected == expected, 'read() did not produce the same bytes as encode_stream'
-	// The test owns both encoded outputs.
+	assert matches && bytes_read == expected.len, 'read() did not produce the same bytes as encode_stream'
+	// The test owns the read buffer and the one-shot output.
 	unsafe {
+		chunk.free()
 		expected.free()
-		collected.free()
 	}
 }
 
