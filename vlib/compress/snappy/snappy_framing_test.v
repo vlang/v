@@ -225,6 +225,11 @@ fn test_incremental_encoder_decodable() {
 
 	decoded := decode_stream(stream) or { panic(err) }
 	assert decoded == input, 'incremental encoder produced undecodable stream'
+	// The test owns the original input and decoded output.
+	unsafe {
+		decoded.free()
+		input.free()
+	}
 }
 
 fn test_incremental_encoder_write_after_close_errors() {
