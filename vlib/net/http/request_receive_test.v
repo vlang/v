@@ -135,7 +135,7 @@ fn test_receive_all_data_from_cb_in_builder_errors_on_incomplete_chunked_respons
 }
 
 fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
-	body := 'x'.repeat(200000)
+	body := u8(`x`).repeat(200_000)
 	body_bytes := body.bytes()
 	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nContent-Type: text/plain\r\n\r\n'
 	mut body_parts := []string{}
