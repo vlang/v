@@ -77,6 +77,8 @@ fn test_a_single_distinct_byte() {
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
+	// The test owns the input shared across all levels.
+	unsafe { data.free() }
 }
 
 fn test_literals_only_leaves_the_distance_code_empty() {
@@ -89,6 +91,8 @@ fn test_literals_only_leaves_the_distance_code_empty() {
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
+	// The test owns the input shared across all levels.
+	unsafe { data.free() }
 }
 
 fn test_maximum_length_match() {
