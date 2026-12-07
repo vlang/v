@@ -1,8 +1,16 @@
 module brotli
 
 fn test_decompress_with_callback_matches_decompress() {
+	seed := 'abcdefghij'.bytes()
+	input := seed.repeat(10_000)
+	// Repeating the seed creates a separate buffer.
+	unsafe { seed.free() }
+	defer {
+		// All the size cases borrow this input.
+		unsafe { input.free() }
+	}
 	for size in [0, 1, 12, 40_000, 100_000] {
-		plain := 'abcdefghij'.repeat(10_000)[..size].bytes()
+		plain := input[..size]
 		compressed := compress(plain)!
 		expected := decompress(compressed)!
 		assert expected == plain
