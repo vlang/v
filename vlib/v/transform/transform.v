@@ -20296,6 +20296,13 @@ fn (t &Transformer) is_ierror_type(name_id u32) bool {
 		flat.source_type_id('builtin.IError')] {
 		return true
 	}
+	// An alias can implement IError through its own methods even when its
+	// underlying scalar type does not implement the error protocol.
+	declared_type_id := t.trim_pointer_type(name_id)
+	if declared_type_id != clean_source_id_5 && !isnil(t.tc)
+		&& t.tc.named_type_compatible_with_ierror(declared_type_id) {
+		return true
+	}
 	return !isnil(t.tc) && clean_source_id_5 != 0 && clean_comparison_type_id_6 !in [
 		flat.source_type_void,
 		flat.source_type_unknown,
