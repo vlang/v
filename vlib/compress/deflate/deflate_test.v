@@ -11,25 +11,27 @@ fn must_decode_hex(s string) []u8 {
 
 // zlib_stream wraps a raw DEFLATE payload that decodes to `plain` in a zlib container.
 fn zlib_stream(payload []u8, plain []u8) []u8 {
-	mut out := []u8{len: 2, cap: 2 + payload.len + 4}
+	trailer_start := 2 + payload.len
+	mut out := []u8{len: trailer_start + 4}
 	out[0] = 0x78
 	out[1] = 0x9c
-	out << payload
-	out << binary.big_endian_get_u32(adler32.sum(plain))
+	copy(mut out[2..trailer_start], payload)
+	binary.big_endian_put_u32_at(mut out, adler32.sum(plain), trailer_start)
 	return out
 }
 
 // gzip_stream wraps a raw DEFLATE payload that decodes to `plain` in a gzip container.
 fn gzip_stream(payload []u8, plain []u8) []u8 {
-	mut out := []u8{len: 10, cap: 10 + payload.len + 8}
+	trailer_start := 10 + payload.len
+	mut out := []u8{len: trailer_start + 8}
 	// The other header fields are zero.
 	out[0] = 0x1f
 	out[1] = 0x8b
 	out[2] = 0x08
 	out[9] = 0xff
-	out << payload
-	out << binary.little_endian_get_u32(crc32.sum(plain))
-	out << binary.little_endian_get_u32(u32(plain.len))
+	copy(mut out[10..trailer_start], payload)
+	binary.little_endian_put_u32_at(mut out, crc32.sum(plain), trailer_start)
+	binary.little_endian_put_u32_at(mut out, u32(plain.len), trailer_start + 4)
 	return out
 }
 
