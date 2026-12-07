@@ -239,3 +239,60 @@ fn test_indexed_wrappers_cover_each_kind_of_item() {
 		index_bodies[1])
 	assert unfinished == 'int a;\n${v3_program_wrappers_begin}\nstatic void open(void) {\n\tmain__open();\n'
 }
+
+fn test_indexed_object_source_is_the_pruned_joined_source() {
+	mut indexed := 0
+	mut joined := 0
+	for name, declarations in index_declaration_variants() {
+		index := new_v3_module_declaration_index(declarations)
+		for body in index_bodies {
+			expected := v3_cached_object_c_source(walked_foreign_program_wrappers(declarations,
+				body) + body)
+			assert index.object_c_source(body) == expected, '${name}: ${body}'
+			if _ := index.literals.prune_unreferenced(v3_cached_c_unit_source('', false),
+				index.wrappers.foreign_lines(body), body)
+			{
+				indexed++
+				assert name !in ['carriage returns and newlines', 'one lone carriage return',
+					'no last newline'], name
+			} else {
+				joined++
+				assert name !in ['sections', 'no section', 'a section without functions',
+					'a function without an end', 'empty'], name
+			}
+		}
+	}
+	assert indexed == 5 * index_bodies.len
+	assert joined == 3 * index_bodies.len
+}
+
+// What the object of a module is compiled from, for the cases that the
+// comparison above depends on.
+fn test_indexed_object_source_keeps_the_literals_of_what_stays() {
+	index := new_v3_module_declaration_index(index_declarations)
+	unit := v3_cached_c_unit_source('', false)
+	// No wrapper stays that names a literal: the literals go, but for the one
+	// that another definition names.
+	plain := index.object_c_source(index_bodies[1])
+	assert plain.starts_with(unit + 'typedef struct string string;\nstatic const string ${index_lit_none} = {(u8*)"none", 4, 1};\n/* V3CACHE_PROGRAM_WRAPPERS */\n'), plain
+	assert plain.ends_with('/* V3CACHE_PROGRAM_WRAPPERS_END */\nint after;\nvoid plain(void) { }\n'), plain
+	// The wrapper that stays keeps its literal, and the literal that it shares
+	// with a wrapper that went.
+	gc := index.object_c_source(index_bodies[2])
+	assert gc.contains('static const string ${index_lit_gc} = {'), gc
+	assert !gc.contains(index_lit_other), gc
+	assert !gc.contains(index_lit_both), gc
+	other := index.object_c_source(index_bodies[6])
+	assert other.contains('static const string ${index_lit_other} = {'), other
+	assert other.contains('static const string ${index_lit_both} = {'), other
+	assert other.contains('static const string ${index_lit_long} = {(u8*)"long"\n"er", 6, 1};\nint after;\n'), other
+	assert !other.contains(index_lit_gc), other
+	started := index.object_c_source(index_bodies[5])
+	assert started.contains('static const string ${index_lit_both} = {'), started
+	// A definition of the body stays when a kept wrapper names it or the
+	// declarations define it too, and its line ends are written as newlines.
+	dropping := index.object_c_source(index_bodies[7])
+	assert dropping.ends_with('println(${index_lit_none}); }\nint tail;\n'), dropping
+	mine := index.object_c_source(index_bodies[8])
+	assert mine.count('static const string ${index_lit_gc} = {') == 2, mine
+}

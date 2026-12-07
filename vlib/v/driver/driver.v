@@ -20085,7 +20085,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 	mut raw_declarations := ''
 	mut declarations := ''
 	mut has_declarations := false
-	mut wrapper_index := &V3ProgramWrapperIndex{}
+	mut declaration_index := V3ModuleDeclarationIndex{}
 	scopes := parse_v3_interface_scopes(interface_impl_signature)
 	if resolve_flag_specific_cache_objects(mut state, tc.a, object_base, scopes) {
 		restart_v3_after_cache_invalidation(state.c_build_dir)
@@ -20185,7 +20185,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				declarations = cache_source_without_cached_native_inputs(raw_declarations, state, false)
 				has_declarations = true
 				// Every module object without native inputs is compiled with this text.
-				wrapper_index = new_v3_program_wrapper_index(declarations)
+				declaration_index = new_v3_module_declaration_index(declarations)
 			}
 			bundle_compile_scope := prealloc_scope_begin_for_v3()
 			mut bundle_body := strings.new_builder(4096)
@@ -20197,12 +20197,12 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			bundle_code := bundle_body.str()
 			bundle_declarations := prune_cached_native_function_prototypes(raw_declarations, state, bundle_roots)
 			bundle_native := cache_source_with_cached_native_inputs(bundle_declarations, state, bundle_roots)
-			module_source := if bundle_native.has_native {
-				'#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(bundle_native.source, bundle_code) + '#undef V3CACHE_PROGRAM_UNIT\n' + bundle_native.remaining_includes + bundle_code
+			module_c_source := if bundle_native.has_native {
+				v3_cached_object_c_source('#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(bundle_native.source, bundle_code) + '#undef V3CACHE_PROGRAM_UNIT\n' + bundle_native.remaining_includes + bundle_code)
 			} else {
-				wrapper_index.without_lines(wrapper_index.foreign_lines(bundle_code)) + bundle_code
+				declaration_index.object_c_source(bundle_code)
 			}
-			compiled := compile_v3_cached_object(state.object_compiler, bundle_entry, module_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, bundle_dependencies, state, 'builtin') or {
+			compiled := compile_v3_cached_object_c_source(state.object_compiler, bundle_entry, module_c_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, bundle_dependencies, state, 'builtin') or {
 				prealloc_scope_leave_for_v3(bundle_compile_scope)
 				message := err.msg().clone()
 				prealloc_scope_free_for_v3(bundle_compile_scope)
@@ -20285,7 +20285,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				declarations = cache_source_without_cached_native_inputs(raw_declarations, state, false)
 				has_declarations = true
 				// Every module object without native inputs is compiled with this text.
-				wrapper_index = new_v3_program_wrapper_index(declarations)
+				declaration_index = new_v3_module_declaration_index(declarations)
 			}
 			module_compile_scope := prealloc_scope_begin_for_v3()
 			module_declarations := prune_cached_native_function_prototypes(raw_declarations, state, [
@@ -20294,12 +20294,12 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			native := cache_source_with_cached_native_inputs(module_declarations, state, [
 				module_name,
 			])
-			module_source := if native.has_native {
-				'#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(native.source, body) + '#undef V3CACHE_PROGRAM_UNIT\n' + native.remaining_includes + body
+			module_c_source := if native.has_native {
+				v3_cached_object_c_source('#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(native.source, body) + '#undef V3CACHE_PROGRAM_UNIT\n' + native.remaining_includes + body)
 			} else {
-				wrapper_index.without_lines(wrapper_index.foreign_lines(body)) + body
+				declaration_index.object_c_source(body)
 			}
-			compiled := compile_v3_cached_object(state.object_compiler, entry, module_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, dependencies, state, module_name) or {
+			compiled := compile_v3_cached_object_c_source(state.object_compiler, entry, module_c_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, dependencies, state, module_name) or {
 				prealloc_scope_leave_for_v3(module_compile_scope)
 				message := err.msg().clone()
 				prealloc_scope_free_for_v3(module_compile_scope)
@@ -22790,8 +22790,45 @@ fn (state &V3ModuleCacheState) print_module_cache_notice(module_name string) {
 }
 
 fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.Entry, source string, c_standard string, opt_flag string, pic_flag string, warning_flags string, generated_c_flags []string, objective_c bool, dependencies map[string]string, state &V3ModuleCacheState, module_name string) !bool {
-	// Whole-program declarations include literals from other modules, including
-	// the V build hash. Only literals referenced by this object belong in its C.
+	return compile_v3_cached_object_c_source(compiler, entry, v3_cached_object_c_source(source), c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, dependencies, state, module_name)
+}
+
+// v3_cached_object_c_source returns the C that the object of a module is
+// compiled from, for its declarations and code `source`.
+// Whole-program declarations include literals from other modules, including
+// the V build hash. Only literals referenced by this object belong in its C.
+fn v3_cached_object_c_source(source string) string {
+	return modulecache.prune_unreferenced_static_string_definitions(v3_cached_c_unit_source(source, false))
+}
+
+// V3ModuleDeclarationIndex is what the per-module steps read of the declarations
+// that the module objects of a build are compiled with. The text is the same
+// for every module without native inputs, so it is split and searched once.
+struct V3ModuleDeclarationIndex {
+	wrappers &V3ProgramWrapperIndex         = unsafe { nil }
+	literals &modulecache.StaticStringIndex = unsafe { nil }
+}
+
+// new_v3_module_declaration_index indexes `declarations`.
+fn new_v3_module_declaration_index(declarations string) V3ModuleDeclarationIndex {
+	return V3ModuleDeclarationIndex{
+		wrappers: new_v3_program_wrapper_index(declarations)
+		literals: modulecache.new_static_string_index(declarations)
+	}
+}
+
+// object_c_source returns what
+// `v3_cached_object_c_source(prune_foreign_program_wrappers(declarations, body) + body)`
+// returns for the indexed declarations.
+fn (x &V3ModuleDeclarationIndex) object_c_source(body string) string {
+	foreign := x.wrappers.foreign_lines(body)
+	return x.literals.prune_unreferenced(v3_cached_c_unit_source('', false), foreign,
+		body) or { v3_cached_object_c_source(x.wrappers.without_lines(foreign) + body) }
+}
+
+// compile_v3_cached_object_c_source compiles the object of a module from
+// `c_source`, which v3_cached_object_c_source returned.
+fn compile_v3_cached_object_c_source(compiler V3CachedObjectCompiler, entry modulecache.Entry, c_source string, c_standard string, opt_flag string, pic_flag string, warning_flags string, generated_c_flags []string, objective_c bool, dependencies map[string]string, state &V3ModuleCacheState, module_name string) !bool {
 	// V module bodies use C pointers to Objective-C runtime objects. ARC belongs
 	// to the native owner; it rejects those pointers in e.g. libdispatch calls.
 	module_flags := if state.native_bridge {
@@ -22799,7 +22836,6 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	} else {
 		generated_c_flags
 	}
-	c_source := modulecache.prune_unreferenced_static_string_definitions(v3_cached_c_unit_source(source, false))
 	compile_signature := v3_cached_object_compile_signature(compiler, c_standard, opt_flag, pic_flag, warning_flags, module_flags, objective_c, '')
 	c_source_hash := sha256.hexhash(c_source)
 	pooled := v3_shared_module_object_hashed(entry, compiler, c_source_hash, compile_signature,

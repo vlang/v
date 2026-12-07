@@ -3548,6 +3548,225 @@ pub fn prune_unreferenced_static_string_definitions(prefix string) string {
 	return out.str()
 }
 
+// StaticStringDefinitionSpan is one generated literal definition of an indexed
+// C text.
+struct StaticStringDefinitionSpan {
+	symbol     string
+	first_line int
+	end_line   int // just past the last line of the definition
+	references int // how often the indexed text names the symbol, the definition included
+}
+
+// StaticStringIndex is what prune_unreferenced_static_string_definitions reads
+// of a C text, taken down once. A build compiles each cached module with the
+// declarations of the whole program, so that text is the same for every module
+// while the code that follows it is not.
+pub struct StaticStringIndex {
+	source string
+	// False for a text that the index can not answer for: every query is `none`.
+	usable bool
+	// The offset that each line of `source` starts at, and `source.len` last.
+	line_starts []int
+	// For each line: -1, or the entry of `line_symbols` for the generated literals
+	// that a line outside a definition names.
+	line_symbol_index []int
+	line_symbols      [][]string
+	// For each line: 0 outside a definition, 1 inside one, 2 for the last line of
+	// a definition whose initializer does not end there.
+	line_kinds  []u8
+	definitions []StaticStringDefinitionSpan
+	references  map[string]int
+}
+
+// new_static_string_index indexes the generated literal definitions and
+// references of `source` for StaticStringIndex.prune_unreferenced.
+pub fn new_static_string_index(source string) &StaticStringIndex {
+	// Offsets stand for lines only in a text that writing its lines back, each
+	// with a newline, leaves as it is: one with no `\r`, and (see below) with a
+	// newline after its last line.
+	if source.contains_u8(`\r`) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	units := c_source_units(source)
+	mut line_starts := []int{cap: units.len + 1}
+	mut line_symbol_index := []int{cap: units.len}
+	mut line_symbols := [][]string{}
+	mut line_kinds := []u8{cap: units.len}
+	mut definitions := []StaticStringDefinitionSpan{}
+	mut references := map[string]int{}
+	mut offset := 0
+	for unit in units {
+		symbols := generated_string_symbols(unit.text)
+		for symbol in symbols {
+			references[symbol]++
+		}
+		first_line := line_symbol_index.len
+		line_starts << offset
+		for i in 0 .. unit.text.len {
+			if unit.text[i] == `\n` {
+				line_starts << offset + i + 1
+			}
+		}
+		offset += unit.text.len + 1
+		unit_lines := line_starts.len - first_line
+		if unit.symbol == '' {
+			if symbols.len > 0 {
+				line_symbol_index << line_symbols.len
+				line_symbols << symbols
+			} else {
+				line_symbol_index << -1
+			}
+			line_kinds << 0
+			continue
+		}
+		for _ in 0 .. unit_lines {
+			line_symbol_index << -1
+			line_kinds << 1
+		}
+		if !unit.text.trim_space().ends_with(';') {
+			line_kinds[line_kinds.len - 1] = 2
+		}
+		definitions << StaticStringDefinitionSpan{
+			symbol:     unit.symbol
+			first_line: first_line
+			end_line:   first_line + unit_lines
+		}
+	}
+	line_starts << offset
+	// The lines add up to the text when its last one ends with a newline. A
+	// definition that the text does not end could go on in what follows it.
+	if offset != source.len || (line_kinds.len > 0 && line_kinds[line_kinds.len - 1] == 2) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	for i, definition in definitions {
+		definitions[i] = StaticStringDefinitionSpan{
+			...definition
+			references: references[definition.symbol]
+		}
+	}
+	return &StaticStringIndex{
+		source:            source
+		usable:            true
+		line_starts:       line_starts
+		line_symbol_index: line_symbol_index
+		line_symbols:      line_symbols
+		line_kinds:        line_kinds
+		definitions:       definitions
+		references:        references
+	}
+}
+
+// prune_unreferenced returns what prune_unreferenced_static_string_definitions
+// returns for `prefix`, the indexed text without its lines `dropped_lines`, and
+// `body`, in that order. `dropped_lines` are line numbers of the indexed text,
+// from 0 and ascending. The result is `none` when the index can not tell: the
+// caller then prunes the joined text.
+@[direct_array_access]
+pub fn (x &StaticStringIndex) prune_unreferenced(prefix string, dropped_lines []int, body string) ?string {
+	if !x.usable || (prefix.len > 0 && prefix[prefix.len - 1] != `\n`) {
+		return none
+	}
+	line_count := x.line_kinds.len
+	// Taking a line out must leave every definition with the lines it had: no
+	// line of a definition goes, and no line that separates an unfinished
+	// definition from what could continue it.
+	mut previous := -2
+	for line in dropped_lines {
+		if line <= previous || line < 0 || line >= line_count || x.line_kinds[line] != 0 {
+			return none
+		}
+		if line > 0 && previous != line - 1 && x.line_kinds[line - 1] == 2 {
+			return none
+		}
+		previous = line
+	}
+	prefix_units := c_source_units(prefix)
+	if prefix_units.len > 0 {
+		last := prefix_units[prefix_units.len - 1]
+		if last.symbol != '' && !last.text.trim_space().ends_with(';') {
+			return none
+		}
+	}
+	body_units := c_source_units(body)
+	// How often the text around the indexed one names a literal, less what the
+	// dropped lines name.
+	mut outside := map[string]int{}
+	for unit in prefix_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	for unit in body_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	mut dropped_references := false
+	for line in dropped_lines {
+		index := x.line_symbol_index[line]
+		if index >= 0 {
+			dropped_references = true
+			for symbol in x.line_symbols[index] {
+				outside[symbol]--
+			}
+		}
+	}
+	mut out := strings.new_builder(prefix.len + x.source.len + body.len)
+	for unit in prefix_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	// The kept lines of the indexed text are copied in runs. A dropped line is
+	// in no definition, so the two ascending lists merge into one.
+	mut run_start := 0
+	mut next_dropped := 0
+	for definition in x.definitions {
+		// A definition named twice in the indexed text stays unless a dropped
+		// line named it.
+		if definition.references != 1 && !dropped_references {
+			continue
+		}
+		if definition.references + outside[definition.symbol] != 1 {
+			continue
+		}
+		for next_dropped < dropped_lines.len && dropped_lines[next_dropped] < definition.first_line {
+			x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+			run_start = dropped_lines[next_dropped] + 1
+			next_dropped++
+		}
+		x.write_lines(mut out, run_start, definition.first_line)
+		run_start = definition.end_line
+	}
+	for next_dropped < dropped_lines.len {
+		x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+		run_start = dropped_lines[next_dropped] + 1
+		next_dropped++
+	}
+	x.write_lines(mut out, run_start, line_count)
+	for unit in body_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	return out.str()
+}
+
+// write_lines appends the lines `first` up to `end` of the indexed text.
+@[direct_array_access]
+fn (x &StaticStringIndex) write_lines(mut out strings.Builder, first int, end int) {
+	if end > first {
+		// The lines are adjacent bytes of `source`: one copy, no string per line.
+		unsafe { out.write_ptr(x.source.str + x.line_starts[first], x.line_starts[end] - x.line_starts[first]) }
+	}
+}
+
 // static_string_definition_texts returns each generated literal definition of
 // source, without its final newline. A definition can span several lines.
 pub fn static_string_definition_texts(source string) []string {
