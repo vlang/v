@@ -232,7 +232,15 @@ fn test_bad_compression_method_fails() {
 }
 
 fn test_corrupt_checksum_fails() {
-	mut enc := compress(('hello world').repeat(10).bytes())!
+	data := 'hello world'.repeat(10).bytes()
+	mut enc := compress(data)!
+	defer {
+		// The test owns the input and encoded buffer.
+		unsafe {
+			enc.free()
+			data.free()
+		}
+	}
 	// flip a byte in the adler32 footer
 	enc[enc.len - 1] ^= 0xff
 	decompress(enc) or {
@@ -329,7 +337,8 @@ fn test_stored_block_after_huffman_block_with_short_end_of_block_code() {
 }
 
 fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
-	mut compressed := compress_gzip('partial decoding'.bytes())!
+	data := 'partial decoding'.bytes()
+	mut compressed := compress_gzip(data)!
 	compressed[compressed.len - 8] ^= 1
 	if decoded := decompress_gzip(compressed) {
 		assert false, 'accepted corrupted complete stream: ${decoded}'
@@ -339,4 +348,9 @@ fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
 	assert decompress_with_callback(compressed, fn (_ []u8, _ voidptr) int {
 		return 0
 	}, unsafe { nil })! == 0
+	// The test owns the input and encoded buffer.
+	unsafe {
+		compressed.free()
+		data.free()
+	}
 }
