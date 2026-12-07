@@ -65,13 +65,8 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		"@[export: 'f'] fn f[T](value T) {}":                                                        'generic functions cannot be exported'
 		"@[export: 'f'] fn C.f()":                                                                   'interop function cannot be exported'
 		'fn C.foo() {}':                                                                             'interop functions cannot have a body'
-		'fn f(mut values ...int) {}':                                                                'variadic arguments cannot be `mut`, `shared` or `atomic`'
-		'fn f(shared values ...int) {}':                                                             'variadic arguments cannot be `mut`, `shared` or `atomic`'
-		'fn f(atomic values ...int) {}':                                                             'variadic arguments cannot be `mut`, `shared` or `atomic`'
-		'type Callback = fn (mut ...int)':                                                           'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'__global int int':                                                                          'invalid use of reserved type `int` as a global name'
 		'fn main() { println($res()) }':                                                             '`println` can not print void expressions'
-		'fn f(xs ...int, y int) {}':                                                                 'cannot use ...(variadic) with non-final parameter xs'
 		'fn f[T]() { $for field in T.unknown {} }':                                                  'unknown kind `unknown`, available are: `methods`, `fields`, `values`, `variants`, `attributes` or `params`'
 	}
 	for source, expected in cases {
@@ -110,6 +105,11 @@ fn test_formatter_preserves_function_syntax_without_semantic_diagnostics() {
 		'fn atomic_blank_binding() { atomic _ := 1 }':                                     'cannot use `atomic` on `_`'
 		'fn multiple_assignment_attributes() { mut x := 1; x = 2 @[freed; other] }':       'assignment attributes support at most one argument'
 		'fn assignment_attribute_argument() { mut x := 1; x = 2 @[freed: 1] }':            'assignment attribute `freed` does not accept an argument'
+		'fn mutable_variadic(mut values ...int) {}':                                       'variadic arguments cannot be `mut`, `shared` or `atomic`'
+		'fn shared_variadic(shared values ...int) {}':                                     'variadic arguments cannot be `mut`, `shared` or `atomic`'
+		'fn atomic_variadic(atomic values ...int) {}':                                     'variadic arguments cannot be `mut`, `shared` or `atomic`'
+		'fn nonfinal_variadic(xs ...int, y int) {}':                                       'cannot use ...(variadic) with non-final parameter xs'
+		'type Callback = fn (mut ...int)':                                                 'variadic arguments cannot be `mut`, `shared` or `atomic`'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
@@ -125,7 +125,15 @@ fn test_formatter_preserves_function_syntax_without_semantic_diagnostics() {
 	mut formatter := Parser.new(prefs)
 	a := formatter.parse_text('formatter_functions.v', source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
-	assert a.nodes.filter(it.kind == .fn_decl).len == snippets.len
+	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl])
+	assert declarations.len == snippets.len
+	for i, snippet in snippets {
+		assert declarations[i].kind == if snippet.starts_with('type ') {
+			.type_decl
+		} else {
+			.fn_decl
+		}, snippet
+	}
 }
 
 fn test_formatter_preserves_interop_declarations_in_other_backend_files() {
