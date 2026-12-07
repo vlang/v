@@ -78,6 +78,56 @@ fn test_the_search_has_no_results_without_a_section() {
 	}
 }
 
+fn test_html_shell_has_navigation_and_admonitions() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_shell_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(os.join_path(dir, 'src', 'a'))!
+	os.mkdir_all(os.join_path(dir, 'src', 'b'))!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	a_source := '// A module.\n//\n// ::: tip Remember\n// Use `v doc`.\n// :::\nmodule a\n\n// run runs.\npub fn run() {}\n'
+	os.write_file(os.join_path(dir, 'src', 'a', 'a.v'), a_source)!
+	os.write_file(os.join_path(dir, 'src', 'b', 'b.v'), '// B module.\nmodule b\n\n// stop stops.\npub fn stop() {}\n')!
+	out := os.join_path(dir, 'html')
+	mut args := [vdoc_exe, 'doc', '-f', 'html', '-m', '-o', out, os.join_path(dir, 'src')]
+	if theme := os.getenv_opt('VDOCTHEME') {
+		args << ['-theme-dir', theme]
+	}
+	res := os.exec_opt(args)!
+	assert res.exit_code == 0, res.output
+	base := os.file_name(dir)
+	a_html := os.read_file(os.join_path(out, '${base}.src.a.html'))!
+	assert a_html.contains('<aside class="doc-sidebar"'), a_html
+	assert a_html.contains('<nav class="doc-pager"'), a_html
+	assert a_html.contains('<meta name="description" content="A module.'), a_html
+	assert a_html.contains('<div class="admonition tip">'), a_html
+	assert a_html.contains('<p class="admonition-title">Remember</p>'), a_html
+	assert a_html.contains('href="./${base}.src.b.html"'), a_html
+	b_html := os.read_file(os.join_path(out, '${base}.src.b.html'))!
+	assert b_html.contains('href="./${base}.src.a.html"'), b_html
+}
+
+fn test_html_shell_hides_sidebar_for_one_module() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_one_module_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'a.v'), '// A module.\nmodule a\n')!
+	out := os.join_path(dir, 'out')
+	os.mkdir_all(out)!
+	mut args := [vdoc_exe, 'doc', '-f', 'html', '-o', out, dir]
+	if theme := os.getenv_opt('VDOCTHEME') {
+		args << ['-theme-dir', theme]
+	}
+	res := os.exec_opt(args)!
+	assert res.exit_code == 0, res.output
+	page := os.read_file(os.join_path(out, 'a.html'))!
+	assert !page.contains('doc-sidebar'), page
+}
+
 fn test_ignore_rules() {
 	os.write_file('.vdocignore', ['pattern1', 'pattern2', '/path1'].join_lines())!
 	os.mkdir('subdir')!
