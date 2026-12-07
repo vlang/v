@@ -24,6 +24,10 @@ fn check_golden(name string) ! {
 	want := os.read_bytes(golden_path(name, 'rgba')) or {
 		return error('missing golden ${name}.rgba')
 	}
+	defer {
+		// The reference pixels belong to this comparison.
+		unsafe { want.free() }
+	}
 	txt := os.read_file(golden_path(name, 'txt')) or {
 		return error('missing meta ${name}.txt')
 	}
@@ -32,6 +36,10 @@ fn check_golden(name string) ! {
 	h := parts[1].int()
 	got := decode(jpg) or {
 		return error('decode failed for ${name}: ${err}')
+	}
+	defer {
+		// The decoder returns a pixel buffer owned by this comparison.
+		unsafe { got.rgba.free() }
 	}
 	if got.width != w || got.height != h {
 		return error('${name}: size mismatch got ${got.width}x${got.height} want ${w}x${h}')
