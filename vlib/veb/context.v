@@ -518,7 +518,11 @@ fn static_compression_cache_path(file_path string, ext string) string {
 	app_dir_name := sanitize_cache_path_component(os.base(os.getwd()))
 	static_dir_name := sanitize_cache_path_component(os.base(os.dir(real_file_path)))
 	file_name := sanitize_cache_path_component(os.file_name(real_file_path))
-	return os.join_path(os.cache_dir(), 'veb', 'static_compression', app_dir_name, static_dir_name,
+	// Resolve the same location as os.cache_dir() without its directory-creation panic.
+	// Cache writes already handle directory errors by serving the response from memory.
+	cache_home := os.getenv('XDG_CACHE_HOME')
+	cache_root := if cache_home != '' { cache_home } else { os.join_path(os.home_dir(), '.cache') }
+	return os.join_path(cache_root, 'veb', 'static_compression', app_dir_name, static_dir_name,
 		'${file_name}.${path_hash}${ext}')
 }
 

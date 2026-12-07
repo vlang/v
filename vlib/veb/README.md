@@ -764,6 +764,9 @@ coding is refused or no header is sent, veb serves the original file.
 4. **Streaming for large files**: Files larger than the threshold are served uncompressed in
    streaming mode (unless a manual `.zst` or `.gz` file exists).
 
+If the cache directory cannot be created or written, the compressed response is served
+from memory without caching it.
+
 **Example:**
 
 ```v
