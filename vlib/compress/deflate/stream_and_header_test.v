@@ -460,46 +460,87 @@ fn test_roundtrip_varied_input_sizes() {
 
 fn assert_zlib_roundtrip(data []u8) ! {
 	z := compress_zlib(data)!
+	defer {
+		// The round trip owns the compressed buffer.
+		unsafe { z.free() }
+	}
 	assert z[0] == 0x78 && z[1] == 0x9c
 	assert binary.big_endian_u32_at(z, z.len - 4) == adler32.sum(data)
-	assert decompress(z)! == data
-	assert decompress_zlib(z)! == data
+	auto_decoded := decompress(z)!
+	assert auto_decoded == data
+	// Each decoder call returns a separate buffer.
+	unsafe { auto_decoded.free() }
+	decoded := decompress_zlib(z)!
+	assert decoded == data
+	unsafe { decoded.free() }
 }
 
 fn assert_gzip_roundtrip(data []u8) ! {
 	g := compress_gzip(data)!
+	defer {
+		// The round trip owns the compressed buffer.
+		unsafe { g.free() }
+	}
 	assert g[..4] == [u8(0x1f), 0x8b, 0x08, 0x00]
 	assert g[4..8] == [u8(0), 0, 0, 0] // MTIME
 	assert g[8] == 0x00 // XFL
 	assert g[9] == 0xff // OS
 	assert binary.little_endian_u32_at(g, g.len - 8) == crc32.sum(data)
 	assert binary.little_endian_u32_at(g, g.len - 4) == u32(data.len)
-	assert decompress(g)! == data
-	assert decompress_gzip(g)! == data
+	auto_decoded := decompress(g)!
+	assert auto_decoded == data
+	// Each decoder call returns a separate buffer.
+	unsafe { auto_decoded.free() }
+	decoded := decompress_gzip(g)!
+	assert decoded == data
+	unsafe { decoded.free() }
 }
 
 fn assert_raw_roundtrip(data []u8) ! {
 	r := compress_raw(data)!
+	defer {
+		// The round trip owns the compressed buffer.
+		unsafe { r.free() }
+	}
 	res := decompress_raw_with_consumed(r)!
 	assert res.decoded == data
 	assert res.consumed == r.len
+	// The raw result owns the decoded buffer.
+	unsafe { res.decoded.free() }
 }
 
 fn test_roundtrip_incompressible_data() {
 	data := noise_bytes(64 * 1024)
 	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
 		c := compress(data, format: fmt)!
-		assert decompress(c)! == data
+		defer {
+			// Each format produces its own compressed buffer.
+			unsafe { c.free() }
+		}
+		decoded := decompress(c)!
+		assert decoded == data
+		// The round trip owns the decoded buffer.
+		unsafe { decoded.free() }
 	}
-	assert compress_raw(data)!.len <= data.len + data.len / 4
+	compressed := compress_raw(data)!
+	assert compressed.len <= data.len + data.len / 4
+	// The buffer was allocated for the size check.
+	unsafe { compressed.free() }
 }
 
 fn test_roundtrip_highly_compressible_data() {
 	data := 'abcabc'.repeat(200).bytes().repeat(100)
 	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
 		c := compress(data, format: fmt)!
+		defer {
+			// Each format produces its own compressed buffer.
+			unsafe { c.free() }
+		}
 		assert c.len < data.len
-		assert decompress(c)! == data
+		decoded := decompress(c)!
+		assert decoded == data
+		// The round trip owns the decoded buffer.
+		unsafe { decoded.free() }
 	}
 }
 
