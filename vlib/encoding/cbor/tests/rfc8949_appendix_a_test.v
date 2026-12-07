@@ -4,8 +4,7 @@
 // decode-and-compare-value); roundtrip-false entries are decode-only,
 // which matches the test-vector flag.
 //
-// Hex bytes are kept as string literals so the diffs against the RFC
-// are obvious when reading the file.
+// Wire fixtures use byte arrays or string literals, including hexadecimal and escaped binary forms.
 module main
 
 import encoding.cbor
@@ -28,19 +27,25 @@ fn bytes_eq(a []u8, b []u8) bool {
 	return true
 }
 
-fn assert_encode_uint(v u64, hex_expected string) {
-	got := cbor.encode[u64](v, cbor.EncodeOpts{}) or { panic(err) }
-	hex_got := got.hex()
-	if hex_got != hex_expected {
-		panic('encode u64 ${v}: got ${hex_got}, want ${hex_expected}')
+fn matches_integer_wire(got []u8, expected string) bool {
+	if got.len != expected.len {
+		return false
+	}
+	// Compare the existing buffers directly after checking their lengths.
+	return got.len == 0 || unsafe { vmemcmp(got.data, expected.str, got.len) == 0 }
+}
+
+fn assert_encode_uint(v u64, expected string) {
+	got := cbor.encode[u64](v, cbor.EncodeOpts{ initial_cap: expected.len }) or { panic(err) }
+	if !matches_integer_wire(got, expected) {
+		panic('encode u64 ${v}: got ${got.hex()}, want ${expected.bytes().hex()}')
 	}
 }
 
-fn assert_encode_int(v i64, hex_expected string) {
-	got := cbor.encode[i64](v, cbor.EncodeOpts{}) or { panic(err) }
-	hex_got := got.hex()
-	if hex_got != hex_expected {
-		panic('encode i64 ${v}: got ${hex_got}, want ${hex_expected}')
+fn assert_encode_int(v i64, expected string) {
+	got := cbor.encode[i64](v, cbor.EncodeOpts{ initial_cap: expected.len }) or { panic(err) }
+	if !matches_integer_wire(got, expected) {
+		panic('encode i64 ${v}: got ${got.hex()}, want ${expected.bytes().hex()}')
 	}
 }
 
@@ -49,35 +54,35 @@ fn assert_encode_int(v i64, hex_expected string) {
 // ---------------------------------------------------------------------
 
 fn test_unsigned_zero() {
-	assert_encode_uint(0, '00')
+	assert_encode_uint(0, '\x00')
 }
 
 fn test_unsigned_small() {
-	assert_encode_uint(1, '01')
-	assert_encode_uint(10, '0a')
-	assert_encode_uint(23, '17')
+	assert_encode_uint(1, '\x01')
+	assert_encode_uint(10, '\x0a')
+	assert_encode_uint(23, '\x17')
 }
 
 fn test_unsigned_one_byte() {
-	assert_encode_uint(24, '1818')
-	assert_encode_uint(25, '1819')
-	assert_encode_uint(100, '1864')
-	assert_encode_uint(0xff, '18ff')
+	assert_encode_uint(24, '\x18\x18')
+	assert_encode_uint(25, '\x18\x19')
+	assert_encode_uint(100, '\x18\x64')
+	assert_encode_uint(0xff, '\x18\xff')
 }
 
 fn test_unsigned_two_bytes() {
-	assert_encode_uint(1000, '1903e8')
-	assert_encode_uint(0xffff, '19ffff')
+	assert_encode_uint(1000, '\x19\x03\xe8')
+	assert_encode_uint(0xffff, '\x19\xff\xff')
 }
 
 fn test_unsigned_four_bytes() {
-	assert_encode_uint(1_000_000, '1a000f4240')
-	assert_encode_uint(0xffffffff, '1affffffff')
+	assert_encode_uint(1_000_000, '\x1a\x00\x0f\x42\x40')
+	assert_encode_uint(0xffffffff, '\x1a\xff\xff\xff\xff')
 }
 
 fn test_unsigned_eight_bytes() {
-	assert_encode_uint(1_000_000_000_000, '1b000000e8d4a51000')
-	assert_encode_uint(u64(0xffffffffffffffff), '1bffffffffffffffff')
+	assert_encode_uint(1_000_000_000_000, '\x1b\x00\x00\x00\xe8\xd4\xa5\x10\x00')
+	assert_encode_uint(u64(0xffffffffffffffff), '\x1b\xff\xff\xff\xff\xff\xff\xff\xff')
 }
 
 // ---------------------------------------------------------------------
@@ -85,21 +90,21 @@ fn test_unsigned_eight_bytes() {
 // ---------------------------------------------------------------------
 
 fn test_negative_small() {
-	assert_encode_int(-1, '20')
-	assert_encode_int(-10, '29')
+	assert_encode_int(-1, '\x20')
+	assert_encode_int(-10, '\x29')
 }
 
 fn test_negative_one_byte() {
-	assert_encode_int(-100, '3863')
+	assert_encode_int(-100, '\x38\x63')
 }
 
 fn test_negative_two_bytes() {
-	assert_encode_int(-1000, '3903e7')
+	assert_encode_int(-1000, '\x39\x03\xe7')
 }
 
 fn test_negative_extreme() {
 	// -2^63 still fits i64.
-	assert_encode_int(-9_223_372_036_854_775_808, '3b7fffffffffffffff')
+	assert_encode_int(-9_223_372_036_854_775_808, '\x3b\x7f\xff\xff\xff\xff\xff\xff\xff')
 }
 
 fn test_negative_lower_bound_via_packer() {
