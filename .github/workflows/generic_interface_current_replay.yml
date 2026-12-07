@@ -58,59 +58,134 @@ jobs:
           fi
       - name: Original integration (unsuppressed ASan and LSan)
         run: ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent -b c vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
-      - name: Generate C and run both reduced receivers with unsuppressed sanitizers
+      - name: Generate C and run three reduced receivers with unsuppressed sanitizers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           root=$(mktemp -d "$RUNNER_TEMP/interface-current.XXXXXX")
-          mkdir -p "$root/by-value/getters" "$root/owned/getters"
+          mkdir -p "$root/by-value/getters" "$root/array-clean/getters" "$root/owned/getters"
           cat > "$root/by-value/getters/getters.v" <<'V'
           module getters
+
           pub struct DispatchItem {
-              label string
+          	label string
           }
+
           pub interface Getter[T] {
-              get() T
+          	get() T
           }
+
           pub fn read_array[T](getter Getter[[]T]) []T {
-              return getter.get()
+          	return getter.get()
           }
           V
           cp "$root/by-value/getters/getters.v" "$root/owned/getters/getters.v"
+          cp "$root/by-value/getters/getters.v" "$root/array-clean/getters/getters.v"
           cat > "$root/by-value/main.v" <<'V'
           module main
+
           import getters
-          struct DispatchItem { id int }
-          struct ArrayGetter { value []DispatchItem }
-          fn (getter ArrayGetter) get() []DispatchItem { return getter.value }
+
+          struct DispatchItem {
+          	id int
+          }
+
+          struct ArrayGetter {
+          	value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem {
+          	return getter.value
+          }
+
+          @[noinline]
+          fn exercise() {
+          	values := getters.read_array[DispatchItem](ArrayGetter{
+          		value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }]
+          	})
+          	assert values[0].id == 7 && values[1].id == 9
+          }
+
           fn main() {
-              values := getters.read_array[DispatchItem](ArrayGetter{value: [DispatchItem{id: 7}, DispatchItem{id: 9}]})
-              assert values[0].id == 7 && values[1].id == 9
+          	exercise()
+          }
+          V
+          cat > "$root/array-clean/main.v" <<'V'
+          module main
+
+          import getters
+
+          struct DispatchItem {
+          	id int
+          }
+
+          struct ArrayGetter {
+          	value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem {
+          	return getter.value
+          }
+
+          @[manualfree; noinline]
+          fn exercise() {
+          	values := getters.read_array[DispatchItem](ArrayGetter{
+          		value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }]
+          	})
+          	defer {
+          		unsafe { values.free() }
+          	}
+          	assert values[0].id == 7 && values[1].id == 9
+          }
+
+          fn main() {
+          	exercise()
           }
           V
           cat > "$root/owned/main.v" <<'V'
           module main
+
           import getters
-          struct DispatchItem { id int }
-          struct ArrayGetter { value []DispatchItem }
-          fn (getter ArrayGetter) get() []DispatchItem { return getter.value }
+
+          struct DispatchItem {
+          	id int
+          }
+
+          struct ArrayGetter {
+          	value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem {
+          	return getter.value
+          }
+
+          @[manualfree; noinline]
+          fn exercise() {
+          	owner := &ArrayGetter{
+          		value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }]
+          	}
+          	defer {
+          		unsafe {
+          			owner.value.free()
+          			free(owner)
+          		}
+          	}
+          	values := getters.read_array[DispatchItem](owner)
+          	assert values[0].id == 7 && values[1].id == 9
+          }
+
           fn main() {
-              owner := &ArrayGetter{value: [DispatchItem{id: 7}, DispatchItem{id: 9}]}
-              defer {
-                  unsafe {
-                      owner.value.free()
-                      free(owner)
-                  }
-              }
-              values := getters.read_array[DispatchItem](owner)
-              assert values[0].id == 7 && values[1].id == 9
+          	exercise()
           }
           V
           rc=0
-          for variant in by-value owned; do
-            ./v fmt -w "$root/$variant/main.v" "$root/$variant/getters/getters.v"
-            ./v fmt -verify "$root/$variant/main.v" "$root/$variant/getters/getters.v"
+          for variant in by-value array-clean owned; do
+            for source in "$root/$variant/main.v" "$root/$variant/getters/getters.v"; do
+              ./v fmt -w "$source"
+              ./v fmt -verify "$source"
+              git hash-object "$source"
+            done
             if ./v -nocache -gc none -o "$root/$variant.c" "$root/$variant"; then
               echo "Generated C for $variant"
               grep -n -A20 -B4 'getters__read_array_T_DispatchItem(' "$root/$variant.c" | sed -n '1,160p' || true
@@ -118,7 +193,7 @@ jobs:
               rc=1
             fi
             if ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$root/$variant.exe" "$root/$variant"; then
-              if "$root/$variant.exe"; then echo "$variant exited 0"; else rc=1; fi
+              if ASAN_OPTIONS=detect_leaks=1 "$root/$variant.exe"; then echo "$variant exited 0"; else rc=1; fi
             else
               rc=1
             fi
