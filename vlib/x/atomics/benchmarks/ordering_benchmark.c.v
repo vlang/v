@@ -2,6 +2,7 @@ module main
 
 import x.atomics
 import time
+import os
 
 $if windows {
 	#include "@VEXEROOT/thirdparty/stdatomic/win/atomic.h"
@@ -12,7 +13,13 @@ $if windows {
 fn C.atomic_fetch_add_u64(voidptr, u64) u64
 fn C.atomic_store_u64(voidptr, u64)
 
-const iterations = 5_000_000
+fn bench_iters() int {
+	value := os.getenv('ATOMICS_BENCH_ITERS')
+	if value == '' {
+		return 5_000_000
+	}
+	return value.int()
+}
 
 fn bench_c_add_u64(iters int) f64 {
 	mut v := u64(0)
@@ -71,15 +78,16 @@ fn bench_v_cas_u64(iters int, order atomics.Ordering) f64 {
 }
 
 fn main() {
-	println('x.atomics ordering benchmark (ns/op, ${iterations} iterations)')
+	iters := bench_iters()
+	println('x.atomics ordering benchmark (ns/op, ${iters} iters)')
 	println('operation        C stdatomic    native seq_cst    native relaxed')
 	println('-----------------------------------------------------------------')
-	add_c := bench_c_add_u64(iterations)
-	add_seq := bench_v_add_u64(iterations, .seq_cst)
-	add_rel := bench_v_add_u64(iterations, .relaxed)
+	add_c := bench_c_add_u64(iters)
+	add_seq := bench_v_add_u64(iters, .seq_cst)
+	add_rel := bench_v_add_u64(iters, .relaxed)
 	println('add_u64          ${add_c:10.3f}     ${add_seq:10.3f}       ${add_rel:10.3f}')
-	cas_c := bench_c_cas_u64(iterations)
-	cas_seq := bench_v_cas_u64(iterations, .seq_cst)
-	cas_rel := bench_v_cas_u64(iterations, .relaxed)
+	cas_c := bench_c_cas_u64(iters)
+	cas_seq := bench_v_cas_u64(iters, .seq_cst)
+	cas_rel := bench_v_cas_u64(iters, .relaxed)
 	println('cas_u64          ${cas_c:10.3f}     ${cas_seq:10.3f}       ${cas_rel:10.3f}')
 }

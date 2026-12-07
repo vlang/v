@@ -3,7 +3,8 @@ import os
 fn test_every_atomics_asm_block_clobbers_memory() {
 	mut blocks := 0
 	mut checked := 0
-	for name in ['atomics.amd64.v', 'atomics.i386.v', 'atomics.arm64.v', 'atomics.rv64.v'] {
+	for name in ['atomics.amd64.v', 'atomics.i386.v', 'atomics.arm64.v', 'atomics.rv64.v',
+		'atomics.ppc.v'] {
 		lines := os.read_lines(os.join_path(@DIR, name))!
 		mut fn_name := ''
 		mut in_asm := false
