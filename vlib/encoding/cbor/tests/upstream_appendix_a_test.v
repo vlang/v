@@ -323,7 +323,7 @@ fn test_upstream_appendix_a_corpus() {
 
 		// For roundtrip=true entries, re-encode and compare bytes.
 		if rt {
-			out := cbor.encode_value(decoded_v, cbor.EncodeOpts{})!
+			out := cbor.encode_value(decoded_v, cbor.EncodeOpts{ initial_cap: input.len })!
 			if !bytes_eq(out, input) {
 				failures << '${hex_str} roundtrip: got ${hex.encode(out)}'
 				continue

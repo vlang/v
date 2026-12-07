@@ -195,23 +195,25 @@ fn test_undefined_via_packer() {
 }
 
 fn test_simple_values() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p.pack_simple(16) or { panic(err) }
 	got := p.bytes()
 	assert got.len == 1 && got[0] == 0xf0
 
-	mut p3 := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
-	p3.pack_simple(255) or { panic(err) }
-	extended := p3.bytes()
+	p.reset()
+	p.pack_simple(255) or { panic(err) }
+	extended := p.bytes()
 	assert matches_wire(extended, '\xf8\xff'), 'got ${extended.hex()}, want f8ff'
 }
+
+const appendix_reserved_simple_wire = [u8(0xf8), 0x18]
 
 // RFC 8949 §3.3: encoder MUST NOT issue two-byte sequences starting
 // with 0xf8 and continuing with a byte < 0x20. We refuse to emit such a
 // value, and the decoder rejects them on input.
 fn test_simple_values_rfc8949_strictness() {
 	// Encoding side: pack_simple(24..31) returns an error.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_reserved_simple_wire.len })
 	if _ := p.pack_simple(24) {
 		assert false, 'expected pack_simple(24) to fail'
 	}
@@ -219,7 +221,7 @@ fn test_simple_values_rfc8949_strictness() {
 		assert false, 'expected pack_simple(31) to fail'
 	}
 	// Decoder side: f818 (simple(24) two-byte form) is malformed.
-	cbor.decode[cbor.Value]([u8(0xf8), 0x18], cbor.DecodeOpts{}) or {
+	cbor.decode[cbor.Value](appendix_reserved_simple_wire, cbor.DecodeOpts{}) or {
 		assert err.msg().contains('1-byte form'), 'unexpected: ${err.msg()}'
 		return
 	}
@@ -238,9 +240,10 @@ fn test_empty_byte_string() {
 }
 
 const appendix_byte_string_4_wire = [u8(0x44), 0x01, 0x02, 0x03, 0x04]
+const appendix_byte_string_4_value = [u8(0x01), 0x02, 0x03, 0x04]
 
 fn test_byte_string_4() {
-	got := cbor.encode[[]u8]([u8(0x01), 0x02, 0x03, 0x04], cbor.EncodeOpts{ initial_cap: appendix_byte_string_4_wire.len }) or { panic(err) }
+	got := cbor.encode[[]u8](appendix_byte_string_4_value, cbor.EncodeOpts{ initial_cap: appendix_byte_string_4_wire.len }) or { panic(err) }
 	assert got == appendix_byte_string_4_wire
 }
 
@@ -303,27 +306,29 @@ fn test_empty_array() {
 }
 
 const appendix_array_3_wire = [u8(0x83), 0x01, 0x02, 0x03]
+const appendix_array_3_values = [1, 2, 3]
 
 fn test_array_3() {
-	got := cbor.encode[[]int]([1, 2, 3], cbor.EncodeOpts{ initial_cap: appendix_array_3_wire.len }) or { panic(err) }
+	got := cbor.encode[[]int](appendix_array_3_values, cbor.EncodeOpts{ initial_cap: appendix_array_3_wire.len }) or { panic(err) }
 	assert got == appendix_array_3_wire
 }
 
 const appendix_nested_array_wire = [u8(0x83), 0x01, 0x82, 0x02, 0x03, 0x82, 0x04, 0x05]
 
+const appendix_nested_array_value = cbor.Value(cbor.Array{
+	elements: [
+		cbor.Value(cbor.new_uint(1)),
+		cbor.Value(cbor.Array{
+			elements: [cbor.Value(cbor.new_uint(2)), cbor.Value(cbor.new_uint(3))]
+		}),
+		cbor.Value(cbor.Array{
+			elements: [cbor.Value(cbor.new_uint(4)), cbor.Value(cbor.new_uint(5))]
+		}),
+	]
+})
+
 fn test_array_nested_via_value() {
-	v := cbor.Value(cbor.Array{
-		elements: [
-			cbor.Value(cbor.new_uint(1)),
-			cbor.Value(cbor.Array{
-				elements: [cbor.Value(cbor.new_uint(2)), cbor.Value(cbor.new_uint(3))]
-			}),
-			cbor.Value(cbor.Array{
-				elements: [cbor.Value(cbor.new_uint(4)), cbor.Value(cbor.new_uint(5))]
-			}),
-		]
-	})
-	got := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: appendix_nested_array_wire.len })!
+	got := cbor.encode_value(appendix_nested_array_value, cbor.EncodeOpts{ initial_cap: appendix_nested_array_wire.len })!
 	assert got == appendix_nested_array_wire
 }
 
@@ -361,52 +366,54 @@ fn test_int_key_map_via_packer() {
 	assert matches_wire(got, expected), 'got ${got.hex()}, want ${expected.bytes().hex()}'
 }
 
+const appendix_map_with_array_value = cbor.Value(cbor.Map{
+	pairs: [
+		cbor.MapPair{
+			key:   cbor.Value(cbor.Text{
+				value: 'a'
+			})
+			value: cbor.Value(cbor.new_uint(1))
+		},
+		cbor.MapPair{
+			key:   cbor.Value(cbor.Text{
+				value: 'b'
+			})
+			value: cbor.Value(cbor.Array{
+				elements: [cbor.Value(cbor.new_uint(2)), cbor.Value(cbor.new_uint(3))]
+			})
+		},
+	]
+})
+
 fn test_string_key_map_with_array_value() {
 	expected := '\xa2\x61\x61\x01\x61\x62\x82\x02\x03'
-	v := cbor.Value(cbor.Map{
-		pairs: [
-			cbor.MapPair{
-				key:   cbor.Value(cbor.Text{
-					value: 'a'
-				})
-				value: cbor.Value(cbor.new_uint(1))
-			},
-			cbor.MapPair{
-				key:   cbor.Value(cbor.Text{
-					value: 'b'
-				})
-				value: cbor.Value(cbor.Array{
-					elements: [cbor.Value(cbor.new_uint(2)), cbor.Value(cbor.new_uint(3))]
-				})
-			},
-		]
-	})
-	got := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: expected.len })!
+	got := cbor.encode_value(appendix_map_with_array_value, cbor.EncodeOpts{ initial_cap: expected.len })!
 	assert matches_wire(got, expected), 'got ${got.hex()}, want ${expected.bytes().hex()}'
 }
 
+const appendix_array_with_map_value = cbor.Value(cbor.Array{
+	elements: [
+		cbor.Value(cbor.Text{
+			value: 'a'
+		}),
+		cbor.Value(cbor.Map{
+			pairs: [
+				cbor.MapPair{
+					key:   cbor.Value(cbor.Text{
+						value: 'b'
+					})
+					value: cbor.Value(cbor.Text{
+						value: 'c'
+					})
+				},
+			]
+		}),
+	]
+})
+
 fn test_array_with_map_inside() {
 	expected := '\x82\x61\x61\xa1\x61\x62\x61\x63'
-	v := cbor.Value(cbor.Array{
-		elements: [
-			cbor.Value(cbor.Text{
-				value: 'a'
-			}),
-			cbor.Value(cbor.Map{
-				pairs: [
-					cbor.MapPair{
-						key:   cbor.Value(cbor.Text{
-							value: 'b'
-						})
-						value: cbor.Value(cbor.Text{
-							value: 'c'
-						})
-					},
-				]
-			}),
-		]
-	})
-	got := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: expected.len })!
+	got := cbor.encode_value(appendix_array_with_map_value, cbor.EncodeOpts{ initial_cap: expected.len })!
 	assert matches_wire(got, expected), 'got ${got.hex()}, want ${expected.bytes().hex()}'
 }
 
@@ -455,12 +462,14 @@ fn test_tag_uri() {
 
 const appendix_tag_unsigned_bignum_wire = [u8(0xc2), 0x49, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00]
+const appendix_unsigned_bignum_magnitude = [u8(0x01), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00]
 
 fn test_tag_unsigned_bignum() {
 	// Tag 2 + 9-byte big-endian magnitude for 18446744073709551616 = 2^64.
 	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_tag_unsigned_bignum_wire.len })
 	p.pack_tag(2)
-	p.pack_bytes([u8(0x01), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+	p.pack_bytes(appendix_unsigned_bignum_magnitude)
 	assert p.bytes() == appendix_tag_unsigned_bignum_wire
 }
 
@@ -470,12 +479,14 @@ fn test_tag_unsigned_bignum() {
 
 const appendix_indefinite_byte_string_wire = [u8(0x5f), 0x42, 0x01, 0x02, 0x43, 0x03, 0x04, 0x05,
 	0xff]
+const appendix_indefinite_byte_chunks = [[u8(0x01), 0x02], [u8(0x03), 0x04, 0x05]]
 
 fn test_indefinite_byte_string() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_indefinite_byte_string_wire.len })
 	p.pack_bytes_indef()!
-	p.pack_bytes([u8(0x01), 0x02])
-	p.pack_bytes([u8(0x03), 0x04, 0x05])
+	for chunk in appendix_indefinite_byte_chunks {
+		p.pack_bytes(chunk)
+	}
 	p.pack_break()!
 	assert p.bytes() == appendix_indefinite_byte_string_wire
 }
@@ -740,8 +751,6 @@ fn test_decode_strings() {
 	f := cbor.decode[string](appendix_text_utf8_4byte_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert f == '𐅑'
 }
-
-const appendix_array_3_values = [1, 2, 3]
 
 fn test_decode_array() {
 	v := cbor.decode[[]int](appendix_array_3_wire, cbor.DecodeOpts{}) or { panic(err) }
