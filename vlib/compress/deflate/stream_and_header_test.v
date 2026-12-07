@@ -84,7 +84,12 @@ fn fixed_huffman_stream(pairs [][]int) []u8 {
 
 // stored_block_stream builds a raw DEFLATE stream of type BTYPE=00 (stored).
 fn stored_block_stream(payloads [][]u8, final_on_last bool) []u8 {
-	mut out := []u8{}
+	// Each stored block has a five-byte header.
+	mut capacity := 5 * payloads.len
+	for payload in payloads {
+		capacity += payload.len
+	}
+	mut out := []u8{cap: capacity}
 	for i, payload in payloads {
 		mut header_byte := u8(0x00) // BTYPE=00, BFINAL=0
 		if final_on_last && i == payloads.len - 1 {
@@ -193,7 +198,8 @@ fn test_multiple_stored_blocks_roundtrip() {
 
 fn test_decompress_raw_with_consumed_counts_input_bytes() {
 	stored := stored_block_stream([[`h`, `i`], [`!`]], true)
-	mut with_junk := stored.clone()
+	mut with_junk := []u8{cap: stored.len + 2}
+	with_junk << stored
 	with_junk << u8(0xde)
 	with_junk << u8(0xad)
 	res := decompress_raw_with_consumed(with_junk)!
