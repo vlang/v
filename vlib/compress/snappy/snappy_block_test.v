@@ -64,6 +64,8 @@ fn test_all_zeros() {
 fn test_all_same_nonzero() {
 	input := []u8{len: 1024, init: u8(0xff)}
 	round_trip('all-0xff', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_incompressible() {
@@ -75,6 +77,8 @@ fn test_incompressible() {
 		input[i] = u8(seed >> 24)
 	}
 	round_trip('pseudo-random', input) or { panic(err) }
+	// The test owns the pseudo-random input.
+	unsafe { input.free() }
 }
 
 fn test_repeated_pattern() {
