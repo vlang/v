@@ -194,8 +194,9 @@ fn (mut h BigBodyHandler) handle(req Request) Response {
 // leftover bytes between frames.
 struct FrameReader {
 mut:
-	end &PipeEnd
-	buf []u8
+	end     &PipeEnd
+	buf     []u8
+	scratch []u8 = []u8{len: 4096}
 }
 
 fn (mut r FrameReader) next() !H2Frame {
@@ -209,9 +210,8 @@ fn (mut r FrameReader) next() !H2Frame {
 				return f
 			}
 		}
-		mut tmp := []u8{len: 4096}
-		n := r.end.read(mut tmp)!
-		r.buf << tmp[..n]
+		n := r.end.read(mut r.scratch)!
+		r.buf << r.scratch[..n]
 	}
 	return error('unreachable')
 }
