@@ -55,21 +55,7 @@ fn array_expression_shapes(a &flat.FlatAst, offsets []int) [][]string {
 	return shapes
 }
 
-// `a == [] && b == []` was parsed as `a == []&&b == []`: an array of `&&b`. The compiler
-// rejected the expression, and `v fmt` rewrote it to `a == []&&b{} == []`.
-fn test_logical_and_after_empty_array_literals_is_a_binary_operator() {
-	expressions := {
-		'a == [] && b == []':        'literal, eq, literal, eq, logical_and'
-		'a != [] && b != []':        'literal, ne, literal, ne, logical_and'
-		'a == [] && c':              'literal, eq, logical_and'
-		'c && a == [] && b == []':   'literal, eq, logical_and, literal, eq, logical_and'
-		'[] && c':                   'literal, logical_and'
-		'a == []&& c':               'literal, eq, logical_and'
-		'a == [] &&c':               'literal, eq, logical_and'
-		'a == []&&/* separator */c': 'literal, eq, logical_and'
-		'a == []&&// separator\n c': 'literal, eq, logical_and'
-		'a == []/* separator */&&c': 'literal, eq, logical_and'
-	}
+fn assert_array_binary_operator_shapes(filename string, expressions map[string]string) {
 	mut parts := ['fn takes(value bool) bool { return value }\n']
 	mut offsets := [parts[0].len]
 	mut expected_shapes := []string{}
@@ -87,7 +73,7 @@ fn test_logical_and_after_empty_array_literals_is_a_binary_operator() {
 		mut prefs := pref.new_preferences()
 		prefs.is_fmt = is_fmt
 		mut p := Parser.new(prefs)
-		a := p.parse_text('empty_array_logical_and.v', source)
+		a := p.parse_text(filename, source)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
 		shapes := array_expression_shapes(a, offsets)
 		for i, expected in expected_shapes {
@@ -96,19 +82,28 @@ fn test_logical_and_after_empty_array_literals_is_a_binary_operator() {
 	}
 }
 
-fn test_ampersands_after_array_literals_are_binary_operators() {
-	path := os.join_path(os.vtmp_dir(), 'array_literal_ampersand_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
+// `a == [] && b == []` was parsed as `a == []&&b == []`: an array of `&&b`. The compiler
+// rejected the expression, and `v fmt` rewrote it to `a == []&&b{} == []`.
+fn test_logical_and_after_empty_array_literals_is_a_binary_operator() {
 	expressions := {
-		'a == [] || c':                'literal, eq, logical_or'
-		'[] || c':                     'literal, logical_or'
-		'[] & n':                      'literal, amp'
-		'a == [] & n':                 'literal, amp, eq'
-		'[] &/* separator */n':        'literal, amp'
+		'a == [] && b == []':        'literal, eq, literal, eq, logical_and'
+		'a != [] && b != []':        'literal, ne, literal, ne, logical_and'
+		'a == [] && c':              'literal, eq, logical_and'
+		'c && a == [] && b == []':   'literal, eq, logical_and, literal, eq, logical_and'
+		'[] && c':                   'literal, logical_and'
+		'a == []&& c':               'literal, eq, logical_and'
+		'a == [] &&c':               'literal, eq, logical_and'
+		'a == []&&/* separator */c': 'literal, eq, logical_and'
+		'a == []&&// separator\n c': 'literal, eq, logical_and'
+		'a == []/* separator */&&c': 'literal, eq, logical_and'
+	}
+	assert_array_binary_operator_shapes('empty_array_logical_and.v', expressions)
+}
+
+fn test_binary_operators_after_nonempty_array_comparisons() {
+	expressions := {
 		'a == [1]&&/* separator */c':  'literal, eq, logical_and'
 		'a == [1]!/* separator */&&c': 'literal, eq, logical_and'
-		'n !in [] && c':               'literal, logical_and'
-		'a == [1] && b == [2]':        'literal, eq, literal, eq, logical_and'
 		'a == [n] && c':               'literal, eq, logical_and'
 		'a == [1]&& c':                'literal, eq, logical_and'
 		'a == [1] & n':                'literal, amp, eq'
@@ -117,6 +112,21 @@ fn test_ampersands_after_array_literals_are_binary_operators() {
 		'a == [1]! & n':               'literal, amp, eq'
 		'a == [1, 2] && c':            'literal, eq, logical_and'
 		'a == [1, 2]! && c':           'literal, eq, logical_and'
+	}
+	assert_array_binary_operator_shapes('nonempty_array_comparisons.v', expressions)
+}
+
+fn test_ampersands_after_array_literals_are_binary_operators() {
+	path := os.join_path(os.vtmp_dir(), 'array_literal_ampersand_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	expressions := {
+		'a == [] || c':         'literal, eq, logical_or'
+		'[] || c':              'literal, logical_or'
+		'[] & n':               'literal, amp'
+		'a == [] & n':          'literal, amp, eq'
+		'[] &/* separator */n': 'literal, amp'
+		'n !in [] && c':        'literal, logical_and'
+		'a == [1] && b == [2]': 'literal, eq, literal, eq, logical_and'
 	}
 	for is_fmt in [false, true] {
 		for expression, expected in expressions {
