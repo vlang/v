@@ -285,13 +285,47 @@ fn C.DeleteFileW(&u16) bool
 // long paths are enabled in the OS.
 const windows_max_path = 260
 
+// win32_path_normalization_changes_target reports whether ordinary Win32 path
+// normalization would spell `path` differently. The extended-length (`\\?\`)
+// form disables that normalization, so using it for such a path can address a
+// different file: a component ending in a dot or space (`report.`) denotes
+// `report` after normalization, while the prefixed form keeps the literal
+// name. Callers decline the retry when this is true, preserving the original
+// error instead of risking a wrong-target deletion.
+fn win32_path_normalization_changes_target(path string) bool {
+	parts := path.replace('/', '\\').split('\\')
+	mut start := 0
+	if path.starts_with('\\\\') {
+		// Skip the empty components produced by the UNC lead-in `\\`.
+		start = 2
+	}
+	for i in start .. parts.len {
+		part := parts[i]
+		if part == '.' || part == '..' {
+			return true
+		}
+		if part.ends_with('.') || part.ends_with(' ') {
+			return true
+		}
+		if part == '' && i + 1 < parts.len {
+			// Win32 collapses repeated separators.
+			return true
+		}
+	}
+	return false
+}
+
 // windows_extended_path returns `path` with the Win32 extended-length prefix
 // (`\\?\` for drive paths, `\\?\UNC\` for UNC paths), which bypasses the
 // MAX_PATH limit even when long paths are disabled in the OS. Forward slashes
 // are spelled as backslashes, which the prefixed form requires. Already
-// extended (`\\?\`, `\\.\`) paths, and paths the prefix cannot spell
-// (relative, drive-relative, rooted without a drive), are returned unchanged.
+// extended (`\\?\`, `\\.\`) paths, paths the prefix cannot spell
+// (relative, drive-relative, rooted without a drive), and paths whose meaning
+// would change without Win32 normalization, are returned unchanged.
 fn windows_extended_path(path string) string {
+	if win32_path_normalization_changes_target(path) {
+		return path
+	}
 	normalized := path.replace('/', '\\')
 	if normalized.starts_with('\\\\?\\') || normalized.starts_with('\\\\.\\') {
 		return normalized
@@ -307,10 +341,15 @@ fn windows_extended_path(path string) string {
 
 // windows_needs_extended_path reports whether `path` is long enough that the
 // plain Windows file APIs may refuse it for reaching past MAX_PATH, while the
-// extended-length form may still resolve it. Callers use it to retry an
-// already failed operation with `windows_extended_path`, so paths that work
-// keep their exact behavior, errors and messages.
+// extended-length form may still resolve it with the same target. Callers use
+// it to retry an already failed operation with `windows_extended_path`, so
+// paths that work keep their exact behavior, errors and messages. Paths whose
+// meaning depends on Win32 normalization are excluded: the prefixed form would
+// address a different file.
 fn windows_needs_extended_path(path string) bool {
+	if win32_path_normalization_changes_target(path) {
+		return false
+	}
 	if path.starts_with('\\\\?\\') || path.starts_with('\\\\.\\') {
 		return false
 	}

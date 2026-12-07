@@ -4,6 +4,8 @@ fn C.CreateDirectoryW(&u16, voidptr) bool
 fn C.CreateFileW(&u16, u32, u32, voidptr, u32, u32, voidptr) voidptr
 fn C.CloseHandle(voidptr) bool
 fn C.SetFileAttributesW(&u16, u32) bool
+fn C.GetFileAttributesW(&u16) u32
+fn C.DeleteFileW(&u16) bool
 fn C.GetLastError() u32
 fn C.DeviceIoControl(voidptr, u32, voidptr, u32, voidptr, u32, &u32, voidptr) bool
 
@@ -16,6 +18,7 @@ const long_rm_file_flag_backup_semantics = u32(0x02000000)
 const long_rm_file_flag_open_reparse_point = u32(0x00200000)
 const long_rm_fsctl_set_reparse_point = u32(0x000900A4)
 const long_rm_io_reparse_tag_mount_point = u32(0xA0000003)
+const long_rm_invalid_file_attributes = u32(0xFFFFFFFF)
 
 // extended_path_of_test spells `path` with the Win32 extended-length prefix,
 // which resolves past MAX_PATH even when long paths are disabled in the OS.
@@ -52,6 +55,24 @@ fn set_extended_readonly_of_test(path string) {
 		unsafe { free(w) }
 	}
 	assert C.SetFileAttributesW(w, long_rm_file_attribute_readonly), 'could not mark ${path} read-only: ${int(C.GetLastError())}'
+}
+
+// extended_file_exists_of_test checks a name through the extended form, which
+// preserves literal trailing dots that ordinary Win32 paths normalize away.
+fn extended_file_exists_of_test(path string) bool {
+	w := extended_path_of_test(path).to_wide()
+	defer {
+		unsafe { free(w) }
+	}
+	return C.GetFileAttributesW(w) != long_rm_invalid_file_attributes
+}
+
+fn delete_extended_file_of_test(path string) {
+	w := extended_path_of_test(path).to_wide()
+	defer {
+		unsafe { free(w) }
+	}
+	assert C.DeleteFileW(w), 'could not delete ${path}: ${int(C.GetLastError())}'
 }
 
 // test_rm_and_rmdir_all_remove_paths_past_max_path covers the `v wipe-cache`
@@ -234,4 +255,44 @@ fn test_rm_removes_long_directory_link_through_extended_form() {
 	assert os.read_file(os.join_path(target, 'keep.txt'))! == 'keep'
 	os.rmdir_all(base)!
 	assert !os.is_dir(base)
+}
+
+// test_rm_retry_declines_paths_that_win32_would_normalize covers the identity
+// hazard of the extended-length retry: Win32 spells `report.` as `report`,
+// while the `\\?\` form addresses the literal dotted name. Both names can
+// coexist when created through extended APIs, so a retry that skipped the
+// normalization could delete the wrong file. Such retries are declined and
+// the original removal error is preserved; neither file is touched.
+fn test_rm_retry_declines_paths_that_win32_would_normalize() {
+	base := os.join_path(os.vtmp_dir(), 'os_long_dot_${os.getpid()}')
+	os.mkdir_all(base)!
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	if !base.is_ascii() {
+		eprintln('skipping: temp dir is not ASCII, unit lengths would be off')
+		return
+	}
+	mut dir := base
+	for _ in 0 .. 5 {
+		dir = os.join_path(dir, 'd'.repeat(50))
+		mk_extended_dir_of_test(dir)
+	}
+	normalized := os.join_path(dir, 'report')
+	dotted := os.join_path(dir, 'report.')
+	assert dotted.len > 260, 'test setup did not reach past MAX_PATH: ${dotted.len}'
+	create_extended_file_of_test(normalized)
+	create_extended_file_of_test(dotted)
+	defer {
+		// The dotted name is intentionally not removable through the retry.
+		if extended_file_exists_of_test(normalized) {
+			delete_extended_file_of_test(normalized)
+		}
+		delete_extended_file_of_test(dotted)
+	}
+	// Only plain, unprefixed paths are passed to os.rm, as callers do. Whether
+	// the plain call succeeds depends on the machine's long-path policy, but it
+	// must never reach the literal dotted name through the prefixed retry.
+	os.rm(dotted) or {}
+	assert extended_file_exists_of_test(dotted), 'the literal dotted name was removed'
 }
