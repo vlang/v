@@ -1,0 +1,4 @@
+<div>${a} ${template_quote_greet('b')}</div>
+<div>${if a == selected { 'x' } else { 'y' }}</div>
+<div>${template_quote_greet('}')} ${template_quote_greet('{')}</div>
+<div>${template_quote_greet('can\'t')}</div>
