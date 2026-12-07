@@ -9,23 +9,27 @@ import encoding.cbor
 // EOF handling
 // ---------------------------------------------------------------------
 
+const truncated_uint_wire = [u8(0x18)]
+const truncated_array_wire = [u8(0x83), 0x01]
+const truncated_text_wire = [u8(0x65), 0x61, 0x62]
+
 fn test_eof_truncated_uint() {
 	// 0x18 = uint(1-byte arg), but no following byte.
-	if _ := cbor.decode[u64]([u8(0x18)], cbor.DecodeOpts{}) {
+	if _ := cbor.decode[u64](truncated_uint_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected EOF error'
 	}
 }
 
 fn test_eof_truncated_array() {
 	// 0x83 = array of 3, but only 1 element follows.
-	if _ := cbor.decode[[]int]([u8(0x83), 0x01], cbor.DecodeOpts{}) {
+	if _ := cbor.decode[[]int](truncated_array_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected EOF error in array'
 	}
 }
 
 fn test_eof_truncated_string() {
-	// 0x65 = text len 5, but only 3 bytes follow.
-	if _ := cbor.decode[string]([u8(0x65), 0x61, 0x62], cbor.DecodeOpts{}) {
+	// 0x65 = text len 5, but only 2 bytes follow.
+	if _ := cbor.decode[string](truncated_text_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected EOF error in text'
 	}
 }
@@ -34,9 +38,11 @@ fn test_eof_truncated_string() {
 // Reserved additional info
 // ---------------------------------------------------------------------
 
+const reserved_info_wire = [u8(0x1c)]
+
 fn test_reserved_info_rejected() {
 	// 0x1c = major 0, info 28 (reserved).
-	if _ := cbor.decode[cbor.Value]([u8(0x1c)], cbor.DecodeOpts{}) {
+	if _ := cbor.decode[cbor.Value](reserved_info_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected malformed for info 28'
 	}
 }
@@ -45,16 +51,16 @@ fn test_reserved_info_rejected() {
 // Depth bomb
 // ---------------------------------------------------------------------
 
+const deep_array_levels = 1000
+// One indefinite-array start per level, followed by the matching breaks.
+const deeply_nested_array_wire = []u8{len: 2 * deep_array_levels, init: if index < deep_array_levels {
+	u8(0x9f)
+} else {
+	u8(0xff)
+}}
+
 fn test_depth_bomb_rejected() {
-	// Build an indefinite-length array nested 1000 deep.
-	mut deep := []u8{cap: 2002}
-	for _ in 0 .. 1000 {
-		deep << 0x9f // start indefinite array
-	}
-	for _ in 0 .. 1000 {
-		deep << 0xff // close
-	}
-	if _ := cbor.decode[cbor.Value](deep, cbor.DecodeOpts{ max_depth: 16 }) {
+	if _ := cbor.decode[cbor.Value](deeply_nested_array_wire, cbor.DecodeOpts{ max_depth: 16 }) {
 		assert false, 'expected MaxDepthError'
 	}
 }
@@ -63,16 +69,19 @@ fn test_depth_bomb_rejected() {
 // Indefinite-length string with mismatched chunk
 // ---------------------------------------------------------------------
 
+const indef_text_with_byte_chunk_wire = [u8(0x7f), 0x42, 0x01, 0x02, 0x02, 0x03, 0xff]
+const nested_indef_text_wire = [u8(0x7f), 0x7f, 0x60, 0xff, 0xff]
+
 fn test_indef_text_with_byte_chunk_rejected() {
 	// 0x7f = indef text. 0x42 = bytes(2). Should fail.
-	if _ := cbor.decode[string]([u8(0x7f), 0x42, 0x01, 0x02, 0x02, 0x03, 0xff], cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string](indef_text_with_byte_chunk_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected malformed for mixed indef-text chunk'
 	}
 }
 
 fn test_nested_indef_text_rejected() {
 	// 0x7f7f...ff is indef text containing indef text — disallowed.
-	if _ := cbor.decode[string]([u8(0x7f), 0x7f, 0x60, 0xff, 0xff], cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string](nested_indef_text_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected malformed for nested indef text'
 	}
 }
@@ -82,6 +91,8 @@ fn test_nested_indef_text_rejected() {
 // ---------------------------------------------------------------------
 
 const invalid_utf8_text = [u8(0x62), 0xc3, 0x28]
+const overlong_utf8_text_wire = [u8(0x62), 0xc0, 0xaf]
+const surrogate_utf8_text_wire = [u8(0x63), 0xed, 0xa0, 0x80]
 
 fn test_invalid_utf8_rejected() {
 	// 0x62 = text len 2, then invalid 2-byte sequence 0xc3 0x28.
@@ -101,14 +112,14 @@ fn test_invalid_utf8_can_be_disabled() {
 
 fn test_invalid_utf8_overlong_rejected() {
 	// "/" = 0x2f, but encoded as 2-byte overlong 0xc0 0xaf — rejected.
-	if _ := cbor.decode[string]([u8(0x62), 0xc0, 0xaf], cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string](overlong_utf8_text_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected InvalidUtf8Error for overlong'
 	}
 }
 
 fn test_invalid_utf8_surrogate_rejected() {
 	// U+D800 (high surrogate) in 3-byte form: 0xed 0xa0 0x80.
-	if _ := cbor.decode[string]([u8(0x63), 0xed, 0xa0, 0x80], cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string](surrogate_utf8_text_wire, cbor.DecodeOpts{}) {
 		assert false, 'expected InvalidUtf8Error for surrogate'
 	}
 }
@@ -236,9 +247,11 @@ fn test_skip_value_rejects_cross_type_indef_string_chunk() {
 	}
 }
 
+// 7f 7f 61 61 ff ff = indef text whose chunk is itself indefinite.
+const nested_indef_text_chunk_wire = [u8(0x7f), 0x7f, 0x61, 0x61, 0xff, 0xff]
+
 fn test_skip_value_rejects_nested_indef_string_chunk() {
-	// 7f 7f 61 61 ff ff = indef text whose chunk is itself indefinite.
-	mut u := cbor.new_unpacker([u8(0x7f), 0x7f, 0x61, 0x61, 0xff, 0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(nested_indef_text_chunk_wire, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject nested indef chunk'
 	}
