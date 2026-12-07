@@ -105,7 +105,8 @@ fn test_strip_margin_keeps_a_trailing_line_without_delimiter() {
 }
 
 fn test_strip_margin_long_unmarked_tail() {
-	tail := 'content\n'.repeat(10000)
+	block := 'content\n'.repeat(100)
+	tail := []string{len: 100, init: block}.join('')
 	assert tail.strip_margin() == tail
 	assert 'a\n|b\nremaining\n   '.strip_margin() == 'a\nb\nremaining\n'
 	assert 'a\n#b\nremaining'.strip_margin_custom(`#`) == 'a\nb\nremaining'
