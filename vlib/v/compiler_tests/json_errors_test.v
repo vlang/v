@@ -170,16 +170,20 @@ fn main() { check[App]() }
 '
 	})
 	defer { os.rmdir_all(dir) or {} }
-	res := run_in(dir, ['-color', '-json-errors', '-no-retry-compilation', '-nocache', '-o', 'main.c',
-		'main.v'])
-	assert res.exit_code == 1, res.output
-	diagnostics := decode_diagnostics(res.output)
-	assert diagnostics.len == 1, res.output
-	assert diagnostics[0].file == 'main.v', res.output
-	assert diagnostics[0].line == 5, res.output
-	assert diagnostics[0].col == 4, res.output
-	assert diagnostics[0].severity == 'error', res.output
-	assert diagnostics[0].message == 'compile-time error: invalid reflected field', res.output
+	for args in [
+		['-color', '-json-errors', '-no-retry-compilation', '-nocache', '-o', 'main.c', 'main.v'],
+		['-color', '-json-errors', '-check', 'main.v'],
+	] {
+		res := run_in(dir, args)
+		assert res.exit_code == 1, res.output
+		diagnostics := decode_diagnostics(res.output)
+		assert diagnostics.len == 1, res.output
+		assert diagnostics[0].file == 'main.v', res.output
+		assert diagnostics[0].line == 5, res.output
+		assert diagnostics[0].col == 4, res.output
+		assert diagnostics[0].severity == 'error', res.output
+		assert diagnostics[0].message == 'compile-time error: invalid reflected field', res.output
+	}
 }
 
 fn test_json_errors_keeps_the_exit_code_of_a_program_with_warnings_only() {

@@ -9707,6 +9707,8 @@ compile time.
 
 Top-level compile errors and warnings in imported modules are evaluated even when none of their
 functions is called.
+Selected `$compile_error` calls inside generic reflection also reject `v -check`; branches
+excluded by the concrete type or its attributes do not report errors.
 
 Both receive as their only argument a string literal that contains the message to display:
 

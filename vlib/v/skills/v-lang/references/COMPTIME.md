@@ -108,6 +108,27 @@ A comptime mistake surfaces at build time, so the checker is the test:
 v -check path/to/file.v
 ```
 
+`-check` also reports `$compile_error` selected after a generic reflection loop is unrolled.
+An excluded branch does not report the error. This example fails for the integer field:
+
+```v failcompile
+struct Settings {
+	count int
+}
+
+fn validate[T]() {
+	$for field in T.fields {
+		$if field.typ is int {
+			$compile_error('integer fields are unsupported')
+		}
+	}
+}
+
+fn main() {
+	validate[Settings]()
+}
+```
+
 For a conditional import, check the branch you are not building too, by passing
 the opposite flag — otherwise only one half of the code is ever compiled:
 

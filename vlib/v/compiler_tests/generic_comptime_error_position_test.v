@@ -54,3 +54,40 @@ fn test_compile_error_rejects_non_literal_message_explicitly() {
 	assert result.output.contains('`\$compile_error` expects a string literal'), result.output
 	assert !result.output.contains('unknown function'), result.output
 }
+
+fn test_check_reports_compile_error_in_selected_field_attribute_branch() {
+	root := os.join_path(os.vtmp_dir(), 'attribute_compile_error_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	invalid := '@[attribute]
+struct OptionTag {}
+struct Config {
+    tags []int @[OptionTag]
+}
+fn validate[T](value T) {
+    $for field in T.fields {
+        $for attr in field.attributes {
+            $if attr is OptionTag {
+                $if field.typ !is string {
+                    $compile_error("only string options are supported")
+                }
+            }
+        }
+    }
+}
+fn main() { validate(Config{}) }
+'
+	os.write_file(source, invalid)!
+	result := os.exec([@VEXE, '-check', source])
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('main.v:11:21: error: compile-time error: only string options are supported'), result.output
+	assert result.output.count('error: compile-time error:') == 1, result.output
+	assert !result.output.contains('unknown function'), result.output
+	for valid in [invalid.replace('tags []int', 'tags string'),
+		invalid.replace('tags []int @[OptionTag]', 'tags []int')] {
+		os.write_file(source, valid)!
+		accepted := os.exec([@VEXE, '-check', source])
+		assert accepted.exit_code == 0, accepted.output
+	}
+}
