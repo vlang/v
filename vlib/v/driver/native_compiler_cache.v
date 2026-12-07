@@ -7,10 +7,17 @@ import v.pref
 // arbitrary command can choose different tools or options on every invocation
 // while reporting the same --version. Its outputs stay local to the build.
 fn v3_native_compiler_cacheable(compiler string) bool {
+	return v3_native_compiler_cacheable_in_root(compiler, '')
+}
+
+fn v3_native_compiler_cacheable_in_root(compiler string, vroot string) bool {
 	path := os.find_abs_path_of_executable(compiler) or { return false }
 	resolved := os.real_path(path)
 	bundled := os.join_path('thirdparty', 'tcc', 'tcc.exe')
-	if resolved != os.real_path(os.join_path(@VEXEROOT, bundled))
+	// A standalone compiler can run from vlib/v or an output directory.
+	// Its selected bundled TinyCC belongs to the resolved source checkout.
+	if !(vroot != '' && resolved == os.real_path(os.join_path(vroot, bundled)))
+		&& resolved != os.real_path(os.join_path(@VEXEROOT, bundled))
 		&& resolved != os.real_path(os.join_path(os.dir(os.executable()), bundled)) {
 		if !v3_system_compiler_path(path, resolved) {
 			return false

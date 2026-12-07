@@ -395,9 +395,13 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	for option in c_link_operand_options() {
 		flags << [option, operand]
 	}
-	stats := CObjectCacheStats{
+	mut stats := CObjectCacheStats{
 		requests:       1
 		direct_objects: 1
+	}
+	// Include enough absent candidates to exercise the parallel manifest check.
+	for i in 0 .. 64 {
+		stats.missing_candidates[os.join_path(root, 'unselected_${i}.h')] = true
 	}
 	write_c_link_plan(manifest, flags, stats)!
 	payload := os.read_file(manifest)!
@@ -407,6 +411,10 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	assert plan.flags == flags
 	assert plan.requests == 1
 	assert plan.direct_objects == 1
+	newly_selected := os.join_path(root, 'unselected_32.h')
+	os.write_file(newly_selected, 'new header in earlier search directory')!
+	assert valid_c_link_plan(manifest, mut read_stats) == none
+	os.rm(newly_selected)!
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
@@ -429,6 +437,8 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
 	assert !v3_c_link_plan_has_overrides(flags)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object])
+	assert v3_c_link_plan_has_overrides(['-x'])
 	assert v3_c_link_plan_has_overrides(['-x', 'c++', object])
 	mut stats := CObjectCacheStats{}
 	target := pref.host_target()

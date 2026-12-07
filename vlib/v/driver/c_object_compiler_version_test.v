@@ -66,3 +66,20 @@ fn main() { println(C.native_value()) }
 		}
 	}
 }
+
+fn test_native_compiler_cache_accepts_tinycc_from_the_selected_checkout() ! {
+	bundled := os.join_path(@VMODROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	if !os.is_executable(bundled) {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'v3_nested_native_compiler_' + os.getpid().str())
+	compiler := os.join_path(root, 'thirdparty', 'tcc', 'tcc.exe')
+	os.mkdir_all(os.dir(compiler))!
+	defer { os.rmdir_all(root) or {} }
+	os.cp(bundled, compiler)!
+	os.chmod(compiler, 0o755)!
+	assert !v3_native_compiler_cacheable(compiler)
+	assert v3_native_compiler_cacheable_in_root(compiler, root)
+	os.write_file(compiler, '#!/bin/sh\nexit 0\n')!
+	assert !v3_native_compiler_cacheable_in_root(compiler, root)
+}
