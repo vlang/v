@@ -365,6 +365,15 @@ fn read_and_decode_file(fpath string) ![]u8 {
 	return decompress(compressed)
 }
 
+fn read_and_decode_sample(fname string) ![]u8 {
+	sample_path := s(fname)
+	defer {
+		// The helper owns the path it builds.
+		unsafe { sample_path.free() }
+	}
+	return read_and_decode_file(sample_path)
+}
+
 fn test_reading_and_decoding_a_known_gziped_file() {
 	sample_path := s('known.gz')
 	compressed := os.read_bytes(sample_path)!
@@ -406,10 +415,10 @@ fn test_decoding_all_samples_files() {
 }
 
 fn test_reading_gzip_files_compressed_with_different_options() {
-	content1 := read_and_decode_file(s('readme_level_1.gz'))!
-	content5 := read_and_decode_file(s('readme_level_5.gz'))!
-	content9 := read_and_decode_file(s('readme_level_9.gz'))!
-	content9_rsyncable := read_and_decode_file(s('readme_level_9_rsyncable.gz'))!
+	content1 := read_and_decode_sample('readme_level_1.gz')!
+	content5 := read_and_decode_sample('readme_level_5.gz')!
+	content9 := read_and_decode_sample('readme_level_9.gz')!
+	content9_rsyncable := read_and_decode_sample('readme_level_9_rsyncable.gz')!
 	assert content9_rsyncable == content9
 	assert content9 == content5
 	assert content5 == content1
