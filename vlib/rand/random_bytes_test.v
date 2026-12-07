@@ -82,21 +82,16 @@ fn test_prng_rand_read() {
 	mut differences := 0
 	mut rng := rand.get_current_rng()
 	for j in 1 .. max {
-		start := '00'.repeat(j)
 		for k in j + 1 .. max {
-			end := '00'.repeat(max - k)
-			middle := '00'.repeat(k - j)
-			// eprintln('> j: ${j} | k: ${k} | start: ${start} | middle: ${middle} | end: ${end}')
 			for i in 0 .. max {
 				a[i] = 0
 			}
-			assert a[j..k].hex() == middle
-			for i in 0 .. 10 {
+			assert rand_read_range_is_zero(a, j, k)
+			for _ in 0 .. 10 {
 				rng.read(mut a[j..k])
-				// dump(a.hex())
-				assert a[0..j].hex() == start
-				assert a[k..].hex() == end
-				if a[j..k].hex() != middle {
+				assert rand_read_range_is_zero(a, 0, j)
+				assert rand_read_range_is_zero(a, k, a.len)
+				if !rand_read_range_is_zero(a, j, k) {
 					differences++
 				}
 			}
