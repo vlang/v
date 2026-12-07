@@ -30,17 +30,17 @@ fn bytes_eq(a []u8, b []u8) bool {
 
 fn assert_encode_uint(v u64, hex_expected string) {
 	got := cbor.encode[u64](v, cbor.EncodeOpts{}) or { panic(err) }
-	expected := h(hex_expected)
-	if !bytes_eq(got, expected) {
-		panic('encode u64 ${v}: got ${hex.encode(got)}, want ${hex_expected}')
+	hex_got := got.hex()
+	if hex_got != hex_expected {
+		panic('encode u64 ${v}: got ${hex_got}, want ${hex_expected}')
 	}
 }
 
 fn assert_encode_int(v i64, hex_expected string) {
 	got := cbor.encode[i64](v, cbor.EncodeOpts{}) or { panic(err) }
-	expected := h(hex_expected)
-	if !bytes_eq(got, expected) {
-		panic('encode i64 ${v}: got ${hex.encode(got)}, want ${hex_expected}')
+	hex_got := got.hex()
+	if hex_got != hex_expected {
+		panic('encode i64 ${v}: got ${hex_got}, want ${hex_expected}')
 	}
 }
 
