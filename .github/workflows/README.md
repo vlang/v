@@ -416,10 +416,10 @@ When migrating a workflow, keep the job's explicit install step until CI proves 
 profile is sufficient. The cache action speeds up installs; it should not hide which
 packages the workflow actually needs.
 
-The action refreshes the apt package lists before the cache lookup. On a miss, the
-underlying cache action installs from whatever lists the runner has, and with a stale
-image it saved entries without packages; every later job then restored nothing and
-installed the whole profile from apt. If that ever recurs, bump `version` in the action.
+The action refreshes the APT package lists and keys the cache on the archive names
+and hashes APT selects. It verifies the restored `.deb` files against those lists,
+then installs the profile with APT on every run. APT fetches any missing archives and
+runs package configuration on the current runner.
 
 ## MemorySanitizer dependencies
 
