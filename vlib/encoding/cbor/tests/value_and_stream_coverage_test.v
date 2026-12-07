@@ -290,8 +290,10 @@ fn test_value_round_trip_preserves_the_data_item() {
 // Unpacker: position bookkeeping and peek_kind
 // ---------------------------------------------------------------------
 
+const cursor_two_uints_wire = [u8(0x01), 0x02]
+
 fn test_remaining_and_done_track_the_cursor() {
-	mut u := cbor.new_unpacker([u8(0x01), 0x02], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(cursor_two_uints_wire, cbor.DecodeOpts{})
 	assert u.remaining() == 2
 	assert u.done() == false
 	u.unpack_uint() or { panic('first uint') }
@@ -431,8 +433,10 @@ fn test_unpack_float_reads_specials() {
 	assert qnan != qnan, 'a quiet NaN is not equal to itself'
 }
 
+const unpack_uint_one_wire = [u8(0x01)]
+
 fn test_unpack_float_rolls_back_on_a_type_mismatch() {
-	mut u := cbor.new_unpacker([u8(0x01)], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(unpack_uint_one_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_float() {
 		assert false, '0x01 is not a float'
 	}
@@ -474,16 +478,18 @@ fn test_unpack_simple_reads_the_immediate_and_escaped_forms() {
 	assert f8ff.unpack_simple() or { panic('f8ff') } == 255
 }
 
+const unpack_invalid_simple_31_wire = [u8(0xf8), 0x1f]
+
 fn test_unpack_simple_rejects_values_below_32_in_escaped_form() {
 	// RFC 8949: 0..19 must use the immediate form, so f8 1f is malformed.
-	mut u := cbor.new_unpacker([u8(0xf8), 0x1f], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(unpack_invalid_simple_31_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_simple() {
 		assert false, 'f81f must be rejected'
 	}
 }
 
 fn test_unpack_simple_rejects_a_float_initial_byte() {
-	mut u := cbor.new_unpacker([u8(0xf9), 0x3c, 0x00], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(unpack_half_one_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_simple() {
 		assert false, 'a half-float header is not a simple value'
 	}
@@ -553,8 +559,10 @@ fn test_unpack_int_full_splits_sign_and_magnitude() {
 	}
 }
 
+const unpack_null_wire = [u8(0xf6)]
+
 fn test_unpack_int_rejects_a_non_integer_initial_byte() {
-	mut u := cbor.new_unpacker([u8(0xf6)], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(unpack_null_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_int() {
 		assert false, 'null is not an integer'
 	}
@@ -565,12 +573,15 @@ fn test_unpack_int_rejects_a_non_integer_initial_byte() {
 // Unpacker: break codes
 // ---------------------------------------------------------------------
 
+const unpack_break_wire = [u8(0xff)]
+const unpack_uint_zero_wire = [u8(0x00)]
+
 fn test_peek_break_looks_without_consuming() {
-	mut u := cbor.new_unpacker([u8(0xff)], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(unpack_break_wire, cbor.DecodeOpts{})
 	assert u.peek_break()
 	assert u.pos == 0, 'peek_break must not advance the cursor'
 
-	mut other := cbor.new_unpacker([u8(0x00)], cbor.DecodeOpts{})
+	mut other := cbor.new_unpacker(unpack_uint_zero_wire, cbor.DecodeOpts{})
 	assert other.peek_break() == false
 	assert other.pos == 0
 
@@ -579,11 +590,11 @@ fn test_peek_break_looks_without_consuming() {
 }
 
 fn test_expect_break_consumes_a_break_and_errors_otherwise() {
-	mut ok := cbor.new_unpacker([u8(0xff)], cbor.DecodeOpts{})
+	mut ok := cbor.new_unpacker(unpack_break_wire, cbor.DecodeOpts{})
 	ok.expect_break() or { panic('0xff must be accepted') }
 	assert ok.done()
 
-	mut bad := cbor.new_unpacker([u8(0x00)], cbor.DecodeOpts{})
+	mut bad := cbor.new_unpacker(unpack_uint_zero_wire, cbor.DecodeOpts{})
 	if _ := bad.expect_break() {
 		assert false, '0x00 is not a break code'
 	}
@@ -606,43 +617,48 @@ fn test_pack_bool_emits_the_two_simple_value_bytes() {
 	assert both.len == 2 && both[0] == 0xf4 && both[1] == 0xf5
 }
 
+const pack_half_max_wire = [u8(0xf9), 0x7b, 0xff]
+const pack_double_0_1_wire = [u8(0xfb), 0x3f, 0xb9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a]
+const pack_half_inf_wire = [u8(0xf9), 0x7c, 0x00]
+const pack_half_nan_wire = [u8(0xf9), 0x7e, 0x00]
+
 fn test_pack_float_picks_the_shortest_preserving_width() {
 	// Values exactly representable as half collapse to 3 bytes.
 	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 9 })
 	p.pack_float(1.0)
-	assert p.bytes() == [u8(0xf9), 0x3c, 0x00], '1.0 must encode as a half'
+	assert p.bytes() == unpack_half_one_wire, '1.0 must encode as a half'
 	p.reset()
 	p.pack_float(1.5)
-	assert p.bytes() == [u8(0xf9), 0x3e, 0x00], '1.5 must encode as a half'
+	assert p.bytes() == unpack_half_one_and_a_half_wire, '1.5 must encode as a half'
 	p.reset()
 	p.pack_float(65504.0) // the largest finite half
-	assert p.bytes() == [u8(0xf9), 0x7b, 0xff], '65504.0 is still a half'
+	assert p.bytes() == pack_half_max_wire, '65504.0 is still a half'
 
 	// A value with no half reading falls to single, then to double.
 	p.reset()
 	p.pack_float(0.1)
-	assert p.bytes() == [u8(0xfb), 0x3f, 0xb9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a], '0.1 must encode as a double'
+	assert p.bytes() == pack_double_0_1_wire, '0.1 must encode as a double'
 
 	// Specials always collapse to a half, including NaN, which is normalised
 	// to the quiet NaN rather than reproducing the input payload.
 	p.reset()
 	p.pack_float(f64(math.inf(1)))
-	assert p.bytes() == [u8(0xf9), 0x7c, 0x00]
+	assert p.bytes() == pack_half_inf_wire
 	p.reset()
 	p.pack_float(f64(math.inf(-1)))
-	assert p.bytes() == [u8(0xf9), 0xfc, 0x00]
+	assert p.bytes() == unpack_half_negative_inf_wire
 	p.reset()
 	p.pack_float(f64(math.nan()))
-	assert p.bytes() == [u8(0xf9), 0x7e, 0x00]
+	assert p.bytes() == pack_half_nan_wire
 }
 
 fn test_pack_float32_and_float16_bits_are_width_faithful() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 5 })
 	p.pack_float32(f32(1.0))
-	assert p.bytes() == [u8(0xfa), 0x3f, 0x80, 0x00, 0x00]
+	assert p.bytes() == unpack_single_one_wire
 	p.reset()
 	p.pack_float16_bits(u16(0x3c00))
-	assert p.bytes() == [u8(0xf9), 0x3c, 0x00]
+	assert p.bytes() == unpack_half_one_wire
 }
 
 fn test_reset_empties_the_buffer() {
@@ -654,7 +670,8 @@ fn test_reset_empties_the_buffer() {
 	assert p.bytes().len == 0
 	// The packer is reusable afterwards.
 	p.pack_bool(false)
-	assert hx(p.bytes()) == 'f4'
+	got := p.bytes()
+	assert got.len == 1 && got[0] == 0xf4
 }
 
 fn test_reserve_allocates_without_emitting_bytes() {
