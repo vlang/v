@@ -54,7 +54,7 @@ jobs:
           echo "COMPILER_SHA=$(git rev-parse HEAD)"
           echo "RUN_SHA=$GITHUB_SHA"
           ./v version
-          test "$(git hash-object vlib/db/mysql/mysql_orm_test.v)" = ef960424985f4d333d7b4c036d2701482eab2279
+          test "$(git hash-object vlib/db/mysql/mysql_orm_test.v)" = 5f24067fe4f11b0f88ede53c30ceca1e62836dca
           ./v fmt -verify vlib/db/mysql/mysql_orm_test.v
       - name: Run mysql driver tests
         run: ./v -d network -d started_mysqld -silent test vlib/db/mysql/

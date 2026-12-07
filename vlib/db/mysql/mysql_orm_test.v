@@ -278,13 +278,7 @@ fn test_mysql_orm() {
 		drop table TestDefaultAttribute
 	}!
 
-	information_schema_column_default_sql := [{
-		'COLUMN_DEFAULT': ''
-	}, {
-		'COLUMN_DEFAULT': ''
-	}, {
-		'COLUMN_DEFAULT': 'CURRENT_TIMESTAMP'
-	}]
+	information_schema_column_default_sql := mysql_orm_expected_column_defaults(server_info)
 	assert information_schema_column_default_sql == result_defaults.maps()
 
 	/** test comment attribute
@@ -392,4 +386,36 @@ fn test_mysql_orm_custom_sql_type_metadata() {
 	for i in [1, 2, 3, 5, 6] {
 		assert mariadb[i] == mysql8[i]
 	}
+}
+
+// MariaDB reports the timestamp default as current_timestamp(), unlike MySQL 8.
+fn mysql_orm_expected_column_defaults(server_info string) []map[string]string {
+	return [{
+		'COLUMN_DEFAULT': ''
+	}, {
+		'COLUMN_DEFAULT': ''
+	}, {
+		'COLUMN_DEFAULT': if server_info.contains('MariaDB') {
+			'current_timestamp()'
+		} else {
+			'CURRENT_TIMESTAMP'
+		}
+	}]
+}
+
+fn test_mysql_orm_column_default_metadata() {
+	assert mysql_orm_expected_column_defaults('11.8.10-MariaDB-ubu2404') == [{
+		'COLUMN_DEFAULT': ''
+	}, {
+		'COLUMN_DEFAULT': ''
+	}, {
+		'COLUMN_DEFAULT': 'current_timestamp()'
+	}]
+	assert mysql_orm_expected_column_defaults('8.0.46') == [{
+		'COLUMN_DEFAULT': ''
+	}, {
+		'COLUMN_DEFAULT': ''
+	}, {
+		'COLUMN_DEFAULT': 'CURRENT_TIMESTAMP'
+	}]
 }
