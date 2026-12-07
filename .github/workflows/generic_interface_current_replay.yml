@@ -58,7 +58,7 @@ jobs:
           fi
       - name: Original integration (unsuppressed ASan and LSan)
         run: ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent -b c vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
-      - name: Generate C and run three reduced receivers with unsuppressed sanitizers
+      - name: Generate C and run original and joined-worker receivers with unsuppressed sanitizers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
@@ -179,13 +179,35 @@ jobs:
           	exercise()
           }
           V
+          # Keep the original controls. A joined worker exits before LSan's normal
+          # process-exit scan, so its former stack/register roots cannot mask leaks.
+          python3 - "$root" <<'PY'
+          from pathlib import Path
+          import shutil
+          import sys
+          root = Path(sys.argv[1])
+          for variant in ('by-value', 'array-clean', 'owned'):
+              dest = root / ('thread-' + variant)
+              shutil.copytree(root / variant, dest)
+              source = dest / 'main.v'
+              data = source.read_bytes()
+              old = b'fn main() {\n\texercise()\n}'
+              new = b'fn main() {\n\tt := spawn exercise()\n\tt.wait()\n}'
+              assert data.count(old) == 1
+              source.write_bytes(data.replace(old, new))
+          PY
           rc=0
-          for variant in by-value array-clean owned; do
+          for variant in by-value array-clean owned thread-by-value thread-array-clean thread-owned; do
             for source in "$root/$variant/main.v" "$root/$variant/getters/getters.v"; do
               ./v fmt -w "$source"
               ./v fmt -verify "$source"
               git hash-object "$source"
             done
+            case "$variant" in
+              thread-by-value) test "$(git hash-object "$root/$variant/main.v")" = 26bc4843dc1e42aef60a7a2648dc68d3e68d5bef ;;
+              thread-array-clean) test "$(git hash-object "$root/$variant/main.v")" = 97a1c659d934b6aee3b274691c0b9c4b5b66828e ;;
+              thread-owned) test "$(git hash-object "$root/$variant/main.v")" = 038cfd76fcfb276729ac8b1d3fe01eddcfcda143 ;;
+            esac
             if ./v -nocache -gc none -o "$root/$variant.c" "$root/$variant"; then
               echo "Generated C for $variant"
               grep -n -A20 -B4 'getters__read_array_T_DispatchItem(' "$root/$variant.c" | sed -n '1,160p' || true
