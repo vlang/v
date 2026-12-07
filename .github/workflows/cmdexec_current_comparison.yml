@@ -202,3 +202,80 @@ jobs:
               fixture.write_bytes(original)
           PY
           git diff --exit-code -- vlib/v/modulecache/modulecache_test.v
+
+  linux_deadline_comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [baseline, repair]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Pin failing Linux replay base and exact candidate
+        run: |
+          set -euo pipefail
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          cp vlib/v/cmdexec/cmdexec.v "$RUNNER_TEMP/candidate-cmdexec.v"
+          cp vlib/v/cmdexec/cmdexec_timeout_test.v "$RUNNER_TEMP/candidate-timeout.v"
+          git fetch --no-tags --depth=1 origin 80e2f017170e05e8a64452d30f4e910c8422a874
+          git checkout --detach 80e2f017170e05e8a64452d30f4e910c8422a874
+          test "$(git rev-parse HEAD)" = 80e2f017170e05e8a64452d30f4e910c8422a874
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = fc4263691e3a9c58bd88e032f2777f4990dfba11
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = cf13289ab4caa794d258ab42ef55b541cd1a746a
+          test "$(git hash-object vlib/v/compiler_tests/driver_cli_test.v)" = f42183847508d1f0d8cf7c98159b9c0b491603e5
+          test "$(git hash-object vlib/v/compiler_tests/freestanding_dynamic_test.v)" = 1065b84aa2c61823599ad5a4610e7cd4eba04ba2
+          test "$(git hash-object vlib/v/compiler_tests/runtime_selection_test.v)" = 2b3cdf2fe49ff7e863aa40a8db394103009c86ae
+          test "$(git hash-object vlib/v/compiler_tests/freestanding_compat_test.v)" = 79431c78c3fddd1019ca510df944bd820330b9b9
+          test "$(git hash-object vlib/v/compiler_tests/freestanding_environment_test.v)" = e23e7d3deab7899e10f0bfc0d33f4c8a54f34439
+          test "$(git hash-object vlib/v/compiler_errors_test.v)" = 73bec3b3dc1bc940ab22f31227a68e03efcf8bed
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+          use-prebuilt: 'false'
+      - name: Install same compiler-validation dependencies
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Rebuild matched role
+        run: |
+          set -euo pipefail
+          if [ '${{ matrix.role }}' = repair ]; then
+            cp "$RUNNER_TEMP/candidate-cmdexec.v" vlib/v/cmdexec/cmdexec.v
+            cp "$RUNNER_TEMP/candidate-timeout.v" vlib/v/cmdexec/cmdexec_timeout_test.v
+            test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
+            test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          fi
+          ./v -cc tcc self
+          ./v version
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA ROLE=${{ matrix.role }}"
+      - name: Six original Linux deadline failures, unchanged harness and four jobs
+        env:
+          VJOBS: '4'
+          VTEST_ONLY: driver_cli_test.v,freestanding_dynamic_test.v,runtime_selection_test.v,freestanding_compat_test.v,freestanding_environment_test.v,compiler_errors_test.v
+        run: |
+          set -euo pipefail
+          # The full compiler suite is an independent existing gate. This only
+          # compares the six executed timeouts, without changing test code or limits.
+          (
+            while true; do
+              date -u +%FT%TZ
+              ps -eo pid,ppid,etime,time,rss,comm | awk 'NR==1 || $6 ~ /^(v|v3.*|vtest.*|.*_test|cc|cc1|clang.*|gcc|ld|tcc)$/'
+              sleep 10
+            done
+          ) > "$RUNNER_TEMP/linux-deadline-processes.txt" &
+          sampler=$!
+          cleanup() {
+            kill "$sampler" 2>/dev/null || true
+            wait "$sampler" 2>/dev/null || true
+            cat "$RUNNER_TEMP/linux-deadline-processes.txt"
+          }
+          trap cleanup EXIT
+          rc=0
+          ./v -silent test vlib/v/ 2>&1 | tee "$RUNNER_TEMP/linux-deadline-tests.txt" || rc=$?
+          grep -E 'Summary for all V _test.v files: .*6 total\.' "$RUNNER_TEMP/linux-deadline-tests.txt"
+          exit "$rc"
