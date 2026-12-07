@@ -24,8 +24,10 @@ fn bootstrap_retry_remote(native_branch bool) string {
 		staging := '${fallback}.tmp'
 		os.mkdir_all(staging) or { panic(err) }
 		defer { os.rmdir_all(staging) or {} }
-		bootstrap_retry_checked(['git', '-C', staging, 'init', '--quiet', '--template=',
-			'--initial-branch=thirdparty-unknown-unknown'])
+		// The Ubuntu musl image uses Git 2.25, before git init --initial-branch.
+		bootstrap_retry_checked(['git', '-C', staging, 'init', '--quiet', '--template='])
+		bootstrap_retry_checked(['git', '-C', staging, 'symbolic-ref', 'HEAD',
+			'refs/heads/thirdparty-unknown-unknown'])
 		tcc := os.join_path(staging, 'tcc.exe')
 		os.write_file(tcc, '#!/bin/sh\necho test-tcc\n') or { panic(err) }
 		os.chmod(tcc, 0o755) or { panic(err) }
