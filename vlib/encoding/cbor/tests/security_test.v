@@ -149,21 +149,23 @@ fn test_unknown_field_rejected_when_opted_in() {
 
 fn test_tag0_wrapping_map_rejected() {
 	// c0 a1 61 61 00 = tag(0, {"a": 0}) — tag 0 must be tstr.
-	if _ := cbor.decode[cbor.Value](h('c0a1616100'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[cbor.Value]([u8(0xc0), 0xa1, 0x61, 0x61, 0x00], cbor.DecodeOpts{}) {
 		assert false, 'expected tag-0 type rejection'
 	}
 }
 
 fn test_tag1_wrapping_map_rejected() {
 	// c1 a1 61 61 00 = tag(1, {"a": 0}) — tag 1 must be int or float.
-	if _ := cbor.decode[cbor.Value](h('c1a1616100'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[cbor.Value]([u8(0xc1), 0xa1, 0x61, 0x61, 0x00], cbor.DecodeOpts{}) {
 		assert false, 'expected tag-1 type rejection'
 	}
 }
 
 fn test_tag0_wrapping_text_accepted() {
 	// c0 74 ... = tag(0, "2013-03-21T20:04:00Z") — well-formed.
-	v := cbor.decode[cbor.Value](h('c074323031332d30332d32315432303a30343a30305a'), cbor.DecodeOpts{}) or {
+	wire := [u8(0xc0), 0x74, `2`, `0`, `1`, `3`, `-`, `0`, `3`, `-`, `2`, `1`, `T`, `2`, `0`, `:`,
+		`0`, `4`, `:`, `0`, `0`, `Z`]
+	v := cbor.decode[cbor.Value](wire, cbor.DecodeOpts{}) or {
 		assert false, 'tag 0 + text MUST be accepted: ${err}'
 		return
 	}
@@ -171,13 +173,13 @@ fn test_tag0_wrapping_text_accepted() {
 }
 
 fn test_tag1_wrapping_int_or_float_accepted() {
-	v := cbor.decode[cbor.Value](h('c11a514b67b0'), cbor.DecodeOpts{}) or {
+	v := cbor.decode[cbor.Value]([u8(0xc1), 0x1a, 0x51, 0x4b, 0x67, 0xb0], cbor.DecodeOpts{}) or {
 		assert false, 'tag 1 + int MUST be accepted: ${err}'
 		return
 	}
 	assert v is cbor.Tag
 
-	v2 := cbor.decode[cbor.Value](h('c1fb41d452d9ec200000'), cbor.DecodeOpts{}) or {
+	v2 := cbor.decode[cbor.Value]([u8(0xc1), 0xfb, 0x41, 0xd4, 0x52, 0xd9, 0xec, 0x20, 0x00, 0x00], cbor.DecodeOpts{}) or {
 		assert false, 'tag 1 + float MUST be accepted: ${err}'
 		return
 	}
@@ -193,7 +195,7 @@ fn test_tag1_wrapping_int_or_float_accepted() {
 
 fn test_array_header_oversized_length_rejected() {
 	// 9b ff ff ff ff ff ff ff ff = array, info=27, arg=u64::max.
-	mut u := cbor.new_unpacker(h('9bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x9b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
 	if n := u.unpack_array_header() {
 		assert false, 'expected oversized length rejection, got ${n}'
 	}
@@ -201,7 +203,7 @@ fn test_array_header_oversized_length_rejected() {
 
 fn test_map_header_oversized_length_rejected() {
 	// bb ff ff ff ff ff ff ff ff = map, info=27, arg=u64::max.
-	mut u := cbor.new_unpacker(h('bbffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xbb), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
 	if n := u.unpack_map_header() {
 		assert false, 'expected oversized length rejection, got ${n}'
 	}
@@ -209,7 +211,7 @@ fn test_map_header_oversized_length_rejected() {
 
 fn test_array_header_at_i64_max_accepted() {
 	// 9b 7f ff ff ff ff ff ff ff = array, info=27, arg=i64::max — boundary.
-	mut u := cbor.new_unpacker(h('9b7fffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x9b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
 	n := u.unpack_array_header() or {
 		assert false, 'i64::max boundary must succeed: ${err}'
 		return
@@ -225,11 +227,13 @@ fn test_array_header_at_i64_max_accepted() {
 // CBOR through RawMessage / Unmarshaler / unknown-field skipping.
 // ---------------------------------------------------------------------
 
+const cross_type_indef_text = [u8(0x7f), 0x41, 0x00, 0xff]
+
 fn test_skip_value_rejects_cross_type_indef_string_chunk() {
 	// 7f 41 00 ff = indef text containing one bytes chunk (major=2),
 	// then break. Same chunk-type rule applies to skip_value as to
 	// unpack_text — both reject cross-type chunks.
-	mut u := cbor.new_unpacker(h('7f4100ff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(cross_type_indef_text, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject cross-type indef chunk'
 	}
@@ -237,7 +241,7 @@ fn test_skip_value_rejects_cross_type_indef_string_chunk() {
 
 fn test_skip_value_rejects_nested_indef_string_chunk() {
 	// 7f 7f 61 61 ff ff = indef text whose chunk is itself indefinite.
-	mut u := cbor.new_unpacker(h('7f7f6161ffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x7f), 0x7f, 0x61, 0x61, 0xff, 0xff], cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject nested indef chunk'
 	}
@@ -246,7 +250,7 @@ fn test_skip_value_rejects_nested_indef_string_chunk() {
 fn test_raw_message_rejects_malformed_indef_string() {
 	// Same payload as above, but exercised through the RawMessage path
 	// (which calls skip_value internally to compute the slice bounds).
-	mut u := cbor.new_unpacker(h('7f4100ff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(cross_type_indef_text, cbor.DecodeOpts{})
 	if _ := u.unpack_raw() {
 		assert false, 'unpack_raw must reject cross-type indef chunk'
 	}
