@@ -17,10 +17,16 @@ fn block_test_byte_ramp(size int) []u8 {
 
 fn round_trip(label string, input []u8) ! {
 	compressed := compress(input)
+	defer {
+		// The round trip owns the compressed buffer even if decoding fails.
+		unsafe { compressed.free() }
+	}
 	decompressed := decompress(compressed)!
 	assert decompressed == input, '${label}: round-trip mismatch (input len=${input.len})'
 	bound := max_compressed_length(input.len)
 	assert compressed.len <= bound, '${label}: compressed size ${compressed.len} exceeds bound ${bound}'
+	// The decoded buffer belongs to this round trip.
+	unsafe { decompressed.free() }
 }
 
 // ---------------------------------------------------------------------------
@@ -47,6 +53,11 @@ fn test_all_zeros() {
 	assert decompressed == input, 'all-zeros round-trip failed'
 	// Should compress to much less than input.
 	assert compressed.len < input.len / 4, 'all-zeros should compress well'
+	// Both codec calls return owned buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+	}
 }
 
 fn test_all_same_nonzero() {
@@ -73,6 +84,11 @@ fn test_repeated_pattern() {
 	decompressed := decompress(compressed) or { panic(err) }
 	assert decompressed == input, 'repeated-pattern round-trip failed'
 	assert compressed.len < input.len / 2, 'repeated pattern should compress well'
+	// Both codec calls return owned buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+	}
 }
 
 fn test_lorem_ipsum() {
@@ -98,6 +114,8 @@ fn test_max_compressed_length_bound() {
 		input := block_test_input[..n]
 		compressed := compress(input)
 		assert compressed.len <= bound, 'max_compressed_length(${n})=${bound} exceeded by ${compressed.len}'
+		// Each iteration owns its compressed output.
+		unsafe { compressed.free() }
 	}
 }
 
