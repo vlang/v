@@ -142,7 +142,15 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	assert os.read_bytes(chunked)! == os.read_bytes(whole)!
 	mut r := szip.open(chunked, .no_compression, .read_only)!
 	defer { r.close() }
-	assert read_named(mut r, 'data.txt')! == data
+	r.open_entry('data.txt')!
+	buf := []u8{len: int(r.size())}
+	defer {
+		// This test owns the buffer filled by read_entry_buf.
+		unsafe { buf.free() }
+	}
+	n := r.read_entry_buf(buf.data, buf.len)!
+	r.close_entry()
+	assert buf[..n] == data
 }
 
 fn test_the_compression_level_is_honoured() {
