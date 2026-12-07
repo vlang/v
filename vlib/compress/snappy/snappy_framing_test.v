@@ -45,6 +45,8 @@ fn drain_decoder(mut dec StreamDecoder, expected_len int) []u8 {
 		}
 		collected << chunk[..n]
 	}
+	// The collected output has its own copy of the bytes read into chunk.
+	unsafe { chunk.free() }
 	return collected
 }
 
