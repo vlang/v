@@ -351,7 +351,12 @@ fn test_gzip_with_invalid_flags() {
 }
 
 fn test_gzip_decompress_callback() {
-	uncompressed := '321323'.repeat(100).bytes().repeat(100)
+	mut uncompressed := []u8{len: 60_000}
+	mut filled := copy(mut uncompressed, '321323')
+	// Copy the initialized prefix until the buffer is full.
+	for filled < uncompressed.len {
+		filled += copy(mut uncompressed[filled..], uncompressed[..filled])
+	}
 	input_len := uncompressed.len
 	gz := compress(uncompressed)!
 	// The callback reads the compressed stream.
