@@ -12,6 +12,7 @@ $if windows && tinyc {
 
 @[unsafe]
 fn C.v_multiwindow_watchdog_spawn(application &u16, command_line &u16, work_directory &u16, environment &u16) voidptr
+
 fn C.v_multiwindow_watchdog_pid(state voidptr) u32
 fn C.v_multiwindow_watchdog_leader_alive(state voidptr) int
 fn C.v_multiwindow_watchdog_wait_leader(state voidptr, timeout_ms u32, exit_code &u32) int

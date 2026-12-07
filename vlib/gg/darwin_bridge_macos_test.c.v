@@ -4,6 +4,7 @@ import macos
 
 @[unsafe]
 fn C.CGColorSpaceCreateDeviceRGB() voidptr
+
 fn C.CGColorSpaceRelease(color_space voidptr)
 fn C.CGBitmapContextCreate(data voidptr, width uint, height uint, bits_per_component uint, bytes_per_row uint, color_space voidptr, bitmap_info u32) voidptr
 fn C.CGContextRelease(context voidptr)
