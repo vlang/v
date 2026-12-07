@@ -26,13 +26,8 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	path := os.join_path(os.vtmp_dir(), 'formatter_semantics_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	cases := {
-		'fn main() {}\n#!/usr/bin/env -S v run':                                                     'a shebang is only valid at the top of the file'
-		'struct Example {}\nfn (value Example) Foo.bar() {}':                                        'cannot declare a static function as a receiver method'
-		'fn loops(values []int) { val := 1; for val in values { _ = val } }':                        'redefinition of value iteration variable `val`, use `for (val in array) {` if you want to check for a condition instead'
-		'fn maybe_value() ?int { return 1 }\nfn main() { x := 1; if x := maybe_value() { _ = x } }': 'redefinition of `x`'
-		'struct B {}\nstruct A { B; B }':                                                            'cannot embed `B` more than once'
-		'struct Number {}\nfn (n Number) += (other Number) Number { return n }':                     'cannot overload `+=`, overload `+` and `+=` will be automatically generated'
-		'fn + (a int, b int) int { return a + b }':                                                  'cannot use operator overloading with normal functions'
+		'fn main() {}\n#!/usr/bin/env -S v run': 'a shebang is only valid at the top of the file'
+		'struct B {}\nstruct A { B; B }':        'cannot embed `B` more than once'
 	}
 	for source, expected in cases {
 		os.write_file(path, source + '\n')!
@@ -110,14 +105,23 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 		'struct MutableFieldHolder { value mut int }':                                     'cannot use `mut` on struct field type'
 		'interface Abc { fun(); fun() }':                                                  'duplicate method `fun`'
 		'__global int int':                                                                'invalid use of reserved type `int` as a global name'
+		'struct Example {}\nfn (value Example) Foo.bar() {}':                              'cannot declare a static function as a receiver method'
+		'fn loops(values []int) { val := 1; for val in values { _ = val } }':              'redefinition of value iteration variable `val`, use `for (val in array) {` if you want to check for a condition instead'
+		'fn maybe() ?int { return 1 }\nfn main() { x := 1; if x := maybe() { _ = x } }':   'redefinition of `x`'
+		'struct Number {}\nfn (n Number) += (other Number) Number { return n }':           'cannot overload `+=`, overload `+` and `+=` will be automatically generated'
+		'fn + (a int, b int) int { return a + b }':                                        'cannot use operator overloading with normal functions'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
 	mut compiler := Parser.new(pref.new_preferences())
 	compiler.parse_text('formatter_declarations.v', source)
-	for i, snippet in snippets {
+	mut start_line := 1
+	for snippet in snippets {
 		expected := cases[snippet]
-		assert compiler.diagnostics.any(it.line == i + 1 && it.message == expected), '${snippet}: ${compiler.diagnostics}'
+		end_line := start_line + snippet.count('\n')
+		assert compiler.diagnostics.any(it.line >= start_line && it.line <= end_line
+			&& it.message == expected), '${snippet}: ${compiler.diagnostics}'
+		start_line = end_line + 1
 	}
 
 	mut prefs := pref.new_preferences()
@@ -127,21 +131,23 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl, .interface_decl, .c_fn_decl,
 		.struct_decl, .global_decl])
-	assert declarations.len == snippets.len
-	for i, snippet in snippets {
-		assert declarations[i].kind == if snippet.starts_with('type ') {
+	// Each fixture line contains one complete declaration.
+	lines := source.split_into_lines()
+	assert declarations.len == lines.len
+	for i, line in lines {
+		assert declarations[i].kind == if line.starts_with('type ') {
 			.type_decl
-		} else if snippet.starts_with('interface ') {
+		} else if line.starts_with('interface ') {
 			.interface_decl
-		} else if snippet.starts_with('struct ') {
+		} else if line.starts_with('struct ') {
 			.struct_decl
-		} else if snippet.starts_with('__global ') {
+		} else if line.starts_with('__global ') {
 			.global_decl
-		} else if snippet.contains('fn C.') && !snippet.ends_with('}') {
+		} else if line.contains('fn C.') && !line.ends_with('}') {
 			.c_fn_decl
 		} else {
 			.fn_decl
-		}, snippet
+		}, line
 	}
 }
 
