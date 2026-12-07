@@ -348,11 +348,39 @@ fn test_reading_gzip_files_compressed_with_different_options() {
 }
 
 fn test_gzip_multiple_members() {
-	first := compress('first member'.bytes())!
-	second := compress('second member'.bytes())!
+	first_input := 'first member'.bytes()
+	first := compress(first_input)!
+	second_input := 'second member'.bytes()
+	second := compress(second_input)!
 	empty := compress([]u8{})!
-	assert decompress(join_gzip_members(first, second))! == 'first membersecond member'.bytes()
-	assert decompress(join_gzip_members(empty, first, empty, second, empty))! == 'first membersecond member'.bytes()
+	// Compression has finished reading the fixture inputs.
+	unsafe {
+		first_input.free()
+		second_input.free()
+	}
+
+	joined := join_gzip_members(first, second)
+	decoded := decompress(joined)!
+	expected := 'first membersecond member'.bytes()
+	assert decoded == expected
+	// Joining and decoding each return a test-owned buffer.
+	unsafe {
+		decoded.free()
+		joined.free()
+	}
+
+	joined_with_empty := join_gzip_members(empty, first, empty, second, empty)
+	decoded_with_empty := decompress(joined_with_empty)!
+	assert decoded_with_empty == expected
+	// The test owns the remaining output, stream, and expected buffers.
+	unsafe {
+		decoded_with_empty.free()
+		joined_with_empty.free()
+		expected.free()
+		first.free()
+		second.free()
+		empty.free()
+	}
 }
 
 fn test_gzip_multiple_members_with_optional_header() {
