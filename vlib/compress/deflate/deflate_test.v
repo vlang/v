@@ -95,14 +95,20 @@ fn test_zlib_roundtrip() {
 	data := 'Hello world!'.bytes()
 	compressed := compress(data)!
 	assert compressed[0] == 0x78 && compressed[1] == 0x9c // zlib header
-	assert decompress(compressed)! == data
+	decoded := decompress(compressed)!
+	assert decoded == data
+	// The round trip owns the decoded buffer.
+	unsafe { decoded.free() }
 }
 
 fn test_gzip_roundtrip() {
 	data := 'Hello gzip!'.repeat(10).bytes()
 	compressed := compress(data, format: .gzip)!
 	assert compressed[0] == 0x1f && compressed[1] == 0x8b // gzip magic
-	assert decompress(compressed)! == data
+	decoded := decompress(compressed)!
+	assert decoded == data
+	// The round trip owns the decoded buffer.
+	unsafe { decoded.free() }
 }
 
 fn test_raw_deflate_roundtrip() {
@@ -110,6 +116,8 @@ fn test_raw_deflate_roundtrip() {
 	raw := compress(data, format: .raw_deflate)!
 	decoded := decompress(raw)! // auto-detected as raw
 	assert decoded == data
+	// The round trip owns the decoded buffer.
+	unsafe { decoded.free() }
 }
 
 fn test_decompress_auto_detects_all_formats() {
@@ -130,7 +138,10 @@ fn test_roundtrip_repeated() {
 	data := 'abcabc'.repeat(100).bytes()
 	compressed := compress(data)!
 	assert compressed.len < data.len
-	assert decompress(compressed)! == data
+	decoded := decompress(compressed)!
+	assert decoded == data
+	// The round trip owns the decoded buffer.
+	unsafe { decoded.free() }
 }
 
 fn test_bad_compression_method_fails() {
