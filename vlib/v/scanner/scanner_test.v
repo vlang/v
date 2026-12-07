@@ -191,20 +191,25 @@ fn test_leading_dot_float_inserts_semicolon() {
 
 fn char_literal_diagnostics(source string) []string {
 	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
+	scan_char_literal(source, mut files, mut scanner)
+	return scanner.diagnostics.map(it.message)
+}
+
+fn scan_char_literal(source string, mut files token.FileSet, mut scanner Scanner) {
 	mut file := files.add_file('char_literal.v', source.len)
 	file.index_lines(source)
-	preferences := &pref.Preferences{}
-	mut scanner := new_scanner(preferences, .normal)
 	scanner.init(file, source)
 	for scanner.scan() != .eof {
 	}
-	return scanner.diagnostics.map(it.message)
 }
 
 // A character literal holds one character however it is spelled: a three-digit octal
 // escape is one byte, and the byte escapes of one UTF-8 sequence are one character, the
 // same as in a string.
 fn test_char_literal_escapes_that_spell_one_character_are_accepted() {
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source in [
 		r'`\141`',
 		r'`\x61`',
@@ -217,7 +222,8 @@ fn test_char_literal_escapes_that_spell_one_character_are_accepted() {
 		r'`\342\x98\205`',
 		r'`\xf0\x9f\x9a\x80`',
 	] {
-		assert char_literal_diagnostics(source) == [], source
+		scan_char_literal(source, mut files, mut scanner)
+		assert scanner.diagnostics.len == 0, '${source}: ${scanner.diagnostics}'
 	}
 }
 
