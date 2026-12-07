@@ -655,11 +655,11 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	}
 }
 
-// install_external_tool_modules installs the modules from outside vlib that a tool imports,
-// like `markdown` for `vdoc`, right before the tool is compiled. A fresh V installation does
-// not have them yet, and compiling the tool without them fails with a confusing
-// `cannot import module` error. Sandboxed packaging has no network access, and must provide
-// such modules itself, just like it does for `v build-tools`.
+// install_external_tool_modules installs modules outside vlib, listed in a tool's `v.mod`
+// `dev_dependencies`, right before the tool is compiled. No bundled tool currently needs one;
+// when one does, compiling without it fails with a confusing `cannot import module` error.
+// Sandboxed packaging has no network access, and must provide such modules itself, just like
+// it does for `v build-tools`.
 fn install_external_tool_modules(tool_name string, tool_source string, compile_args []string) {
 	if os.getenv('VTEST_SANDBOXED_PACKAGING') != '' {
 		return
