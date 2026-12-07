@@ -154,6 +154,11 @@ fn test_the_compression_level_is_honoured() {
 		state = state * 1103515245 + 12345
 		data << 'abcdefghijklmnop'[int(state >> 16) % 16]
 	}
+	buf := []u8{len: data.len}
+	defer {
+		// Only this test owns the read buffer.
+		unsafe { buf.free() }
+	}
 	mut sizes := map[string]u64{}
 	for name, level in {
 		'stored':  szip.CompressionLevel.no_compression
@@ -166,7 +171,13 @@ fn test_the_compression_level_is_honoured() {
 		})
 		sizes[name] = os.file_size(path)
 		mut z := szip.open(path, .no_compression, .read_only)!
-		assert read_named(mut z, 'data.txt')! == data
+		z.open_entry('data.txt')!
+		entry := buf[..int(z.size())]
+		// Clear the reused buffer so a partial read cannot match old bytes.
+		unsafe { vmemset(entry.data, 0, entry.len) }
+		n := z.read_entry_buf(entry.data, entry.len)!
+		z.close_entry()
+		assert entry[..n] == data
 		z.close()
 	}
 	assert sizes['stored'] > u64(data.len)
