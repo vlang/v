@@ -1100,9 +1100,10 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	// Check existing inputs and absent search candidates on the same workers.
 	// The manifest is still validated in order before any cache state is reused.
 	mut inputs := []CLinkPlanInput{}
+	mut proven_entries := []bool{len: lines.len}
 	mut absent_directory := ''
 	mut unchanged_directory := false
-	for line in lines {
+	for line_index, line in lines {
 		if line.starts_with('dependency=') {
 			first_tab := line.index('\t') or { return none }
 			last_tab := line.last_index('\t') or { return none }
@@ -1131,13 +1132,13 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 			if absent_directory == '' || leaf in ['', '.', '..'] || leaf.contains_any('/\\\t\r\n') {
 				return none
 			}
-			inputs << CLinkPlanInput{
-				path:              if unchanged_directory && !stats.retain_link_plan_dependencies {
-					''
-				} else {
-					os.join_path_single(absent_directory, leaf)
+			if unchanged_directory && !stats.retain_link_plan_dependencies {
+				proven_entries[line_index] = true
+			} else {
+				inputs << CLinkPlanInput{
+					path:              os.join_path_single(absent_directory, leaf)
+					certified_missing: unchanged_directory
 				}
-				certified_missing: unchanged_directory
 			}
 		}
 	}
@@ -1183,10 +1184,12 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 				}
 			}
 		} else if line.starts_with('missing=') || line.starts_with('absent_entry=') {
-			if dependency_metadata[dependency_index].len != 0 {
-				return none
+			if !proven_entries[line_index] {
+				if dependency_metadata[dependency_index].len != 0 {
+					return none
+				}
+				dependency_index++
 			}
-			dependency_index++
 		} else if line == 'complete=1' {
 			complete = true
 		} else if !line.starts_with('absent_directory=') {
