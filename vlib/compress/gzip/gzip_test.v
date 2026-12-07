@@ -118,7 +118,12 @@ fn valid_streams() ![][]u8 {
 		streams << compress(data[..size])!
 	}
 	for name in sample_names {
-		streams << os.read_bytes(s(name))!
+		sample_path := s(name)
+		defer {
+			// The fixture owns the path returned by s.
+			unsafe { sample_path.free() }
+		}
+		streams << os.read_bytes(sample_path)!
 	}
 	for good in streams {
 		assert decompress_error(good) == ''
