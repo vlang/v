@@ -108,7 +108,7 @@ fn test_rfc8392_a1_cwt_claims_set() {
 	// Re-encode through the Value tree: must be byte-identical (RFC 8392
 	// claim sets are already in canonical form per §7).
 	out := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert b_eq(out, h_(a1_claims_hex)), 'CWT round-trip mismatch'
+	assert out.hex() == a1_claims_hex, 'CWT round-trip mismatch'
 }
 
 // --------------------------------------------------------------------
@@ -179,7 +179,7 @@ fn test_rfc8392_a3_cose_mac0_cwt() {
 
 	// Round-trip: re-encode the entire structure and compare bytes.
 	out := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert b_eq(out, h_(a3_mac_hex)), 'CWT-Mac0 round-trip mismatch'
+	assert out.hex() == a3_mac_hex, 'CWT-Mac0 round-trip mismatch'
 }
 
 // --------------------------------------------------------------------

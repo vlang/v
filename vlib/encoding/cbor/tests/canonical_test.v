@@ -4,11 +4,6 @@
 module main
 
 import encoding.cbor
-import encoding.hex
-
-fn h(s string) []u8 {
-	return hex.decode(s) or { panic('invalid hex: ${s}') }
-}
 
 fn beq(a []u8, b []u8) bool {
 	if a.len != b.len {
@@ -70,8 +65,9 @@ fn test_canonical_sorts_text_keys() {
 		]
 	})
 	got := cbor.encode_value(v, cbor.EncodeOpts{ canonical: true })!
-	want := h('a56161614161626142616361436164614461656145')
-	assert beq(got, want), 'canonical: got ${hex.encode(got)}, want ${hex.encode(want)}'
+	want := 'a56161614161626142616361436164614461656145'
+	got_hex := got.hex()
+	assert got_hex == want, 'canonical: got ${got_hex}, want ${want}'
 }
 
 fn test_canonical_length_first_then_lex() {
@@ -97,8 +93,9 @@ fn test_canonical_length_first_then_lex() {
 	// Encoded keys "a"=0x6161 (2 bytes), "aa"=0x626161 (3 bytes).
 	// Length-first: "a" first, then "aa".
 	// Result: a2 61 61 01 62 61 61 02
-	want := h('a2616101626161 02'.replace(' ', ''))
-	assert beq(got, want), 'length-first: got ${hex.encode(got)}'
+	want := 'a261610162616102'
+	got_hex := got.hex()
+	assert got_hex == want, 'length-first: got ${got_hex}'
 }
 
 fn test_self_describe_prefix() {
@@ -129,8 +126,9 @@ fn test_canonical_struct_sorts_keys_by_encoded_form() {
 	got := cbor.encode[OutOfOrder](v, cbor.EncodeOpts{ canonical: true })!
 	// Length-first lex on encoded keys: "mid" (4B) < "zeta" (5B) < "alpha" (6B).
 	// a3 636d6964 03 647a657461 01 65616c706861 02
-	want := h('a3636d69640364 7a65746101 65616c706861 02'.replace(' ', ''))
-	assert beq(got, want), 'declaration order leaked: got ${hex.encode(got)}'
+	want := 'a3636d696403647a6574610165616c70686102'
+	got_hex := got.hex()
+	assert got_hex == want, 'declaration order leaked: got ${got_hex}'
 }
 
 fn test_canonical_struct_preserves_declaration_order_when_off() {
@@ -143,6 +141,7 @@ fn test_canonical_struct_preserves_declaration_order_when_off() {
 	}
 	got := cbor.encode[OutOfOrder](v, cbor.EncodeOpts{})!
 	// a3 647a657461 01 65616c706861 02 636d6964 03
-	want := h('a3647a65746101 65616c706861 02 636d6964 03'.replace(' ', ''))
-	assert beq(got, want), 'non-canonical reorder: got ${hex.encode(got)}'
+	want := 'a3647a6574610165616c70686102636d696403'
+	got_hex := got.hex()
+	assert got_hex == want, 'non-canonical reorder: got ${got_hex}'
 }
