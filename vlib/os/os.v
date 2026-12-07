@@ -813,10 +813,46 @@ pub fn join_path(base string, dirs ...string) string {
 // platform-specific path_separator. Empty elements are ignored.
 // An absolute elem retains its root when base is empty.
 // An elem naming only the current directory remains `.`.
-@[manualfree]
+@[direct_array_access; manualfree]
 pub fn join_path_single(base string, elem string) string {
 	// TODO: deprecate this and make it `return os.join_path(base, elem)`,
 	// when freeing variadic args vs ...arr is solved in the compiler
+	//
+	// Most calls join two parts that need no change besides the separators at
+	// the end of `base` and at the start of `elem`: the result is then the rest
+	// of `base`, one separator and the rest of `elem`. One scan of the two parts
+	// decides that. Everything else takes the general way below.
+	sep := path_separator[0]
+	mut base_len := base.len
+	for base_len > 0 && (base[base_len - 1] == `/` || base[base_len - 1] == `\\`) {
+		base_len--
+	}
+	mut elem_start := 0
+	for elem_start < elem.len && (elem[elem_start] == `/` || elem[elem_start] == `\\`) {
+		elem_start++
+	}
+	mut plain := base_len > 0 && elem.len > 0
+	// `a/.` and `./b` would join to `a/./b`, which is `a/b`.
+	if base_len > 1 && base[base_len - 1] == `.` && base[base_len - 2] == sep {
+		plain = false
+	}
+	if elem_start + 1 < elem.len && elem[elem_start] == `.` && elem[elem_start + 1] == sep {
+		plain = false
+	}
+	if plain && path_part_joins_unchanged(base, 0, base_len)
+		&& path_part_joins_unchanged(elem, elem_start, elem.len) {
+		elem_len := elem.len - elem_start
+		res_len := base_len + 1 + elem_len
+		unsafe {
+			// The bytes come from the two strings, and nothing else refers to them.
+			mut res := malloc_noscan(res_len + 1)
+			vmemcpy(res, base.str, base_len)
+			res[base_len] = sep
+			vmemcpy(res + base_len + 1, elem.str + elem_start, elem_len)
+			res[res_len] = 0
+			return tos(res, res_len)
+		}
+	}
 	mut sb := strings.new_builder(base.len + elem.len + 1)
 	defer {
 		unsafe { sb.free() }
@@ -829,6 +865,29 @@ pub fn join_path_single(base string, elem string) string {
 		res = if res.len == 2 { '.' } else { res[2..] }
 	}
 	return res
+}
+
+// path_part_joins_unchanged reports whether normalize_path_in_builder leaves the
+// bytes of `path` from `start` up to `end` as they are: there is no separator of
+// the other platform among them, no two separators in a row, and no `.` between
+// two separators.
+@[direct_array_access]
+fn path_part_joins_unchanged(path string, start int, end int) bool {
+	sep := path_separator[0]
+	other := if sep == `/` { `\\` } else { `/` }
+	for i := start; i < end; i++ {
+		c := path[i]
+		if c == other {
+			return false
+		}
+		if c == sep && i + 1 < end {
+			next := path[i + 1]
+			if next == sep || (next == `.` && i + 2 < end && path[i + 2] == sep) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 @[manualfree]
@@ -873,6 +932,10 @@ fn append_path_component(mut sb strings.Builder, component string) {
 	sb.write_string(component)
 }
 
+// normalize_path_in_builder rewrites the separators of the other platform and
+// removes `//` and `/./`. path_part_joins_unchanged tells which paths it leaves
+// as they are, for the short way of join_path_single: a rule added here has to
+// be added there.
 @[direct_array_access]
 fn normalize_path_in_builder(mut sb strings.Builder) {
 	mut fs := `\\`
