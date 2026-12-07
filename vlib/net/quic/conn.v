@@ -157,6 +157,9 @@ mut:
 	// owed to the peer, sent by drain_pending_cid_and_path_frames.
 	pending_retire_cids    []u64
 	pending_path_responses [][]u8
+	// retiring holds the sequence numbers retired and not yet acknowledged:
+	// queued, in flight or lost (see queue_retirement).
+	retiring map[u64]bool
 	// *_sent_frames hold, per space, the frames sent again if they are lost
 	// (RFC 9000 §13.3): CRYPTO and RETIRE_CONNECTION_ID.
 	initial_sent_frames           SentFrames
@@ -284,11 +287,14 @@ mut:
 // PendingStreamWrite accumulates data queued via write_stream() awaiting
 // the next drain_outgoing() call -- fin OR-latches (once true, a later
 // write_stream(..., fin: false) call never un-sets it; RFC 9000 §3.1 has no
-// "un-FIN" operation).
+// "un-FIN" operation). `sent` counts the bytes of `data` already sent: a
+// large write goes out in chunks, and the entry is removed once all of it,
+// FIN included, has been sent.
 struct PendingStreamWrite {
 mut:
 	data []u8
 	fin  bool
+	sent int
 }
 
 // PendingClose is set by the public close() API and drained by the next
@@ -354,7 +360,8 @@ fn (mut c QuicConn) ensure_stream_windows(id StreamId) {
 // limit -- QuicStreamSet.open_local_stream itself does NOT check this (see
 // its own doc comment), so this is where that check belongs. Queues a
 // STREAMS_BLOCKED frame (once per still-unraised limit value, not on every
-// call) when blocked, per RFC 9000 §19.14.
+// call, and at most one queued per direction) when blocked, per RFC 9000
+// §19.14.
 pub fn (mut c QuicConn) open_stream(bidi bool) !u64 {
 	direction := if bidi { StreamDirection.bidirectional } else { StreamDirection.unidirectional }
 	opened_count := if bidi { c.streams.next_local_bidi } else { c.streams.next_local_uni }
@@ -370,7 +377,11 @@ pub fn (mut c QuicConn) open_stream(bidi bool) !u64 {
 			should_report = v != limit
 		}
 		if should_report {
-			c.pending_streams_blocked << direction
+			// One queued frame per direction: the drain reads the limit
+			// when it sends, and the queue can wait for the congestion window.
+			if direction !in c.pending_streams_blocked {
+				c.pending_streams_blocked << direction
+			}
 			if bidi {
 				c.streams_blocked_sent_bidi = limit
 			} else {
@@ -391,7 +402,8 @@ pub fn (mut c QuicConn) open_stream(bidi bool) !u64 {
 // admission (both this stream's own send window and the connection-level
 // one) is checked at DRAIN time, not here, since the available budget can
 // change between queuing and draining (a MAX_DATA/MAX_STREAM_DATA frame
-// might arrive first).
+// might arrive first). A write larger than those windows, the congestion
+// window or one datagram is sent in parts; see drain_pending_stream_writes.
 pub fn (mut c QuicConn) write_stream(stream_id u64, data []u8, fin bool) ! {
 	stream := c.streams.get(stream_id) or { return error('quic: unknown stream ${stream_id}') }
 	if !stream.has_send() {
@@ -1363,6 +1375,9 @@ fn (mut c QuicConn) handle_ack_frame(space QuicPacketNumberSpace, frame AckFrame
 		c.received_set(space).forget_through(forget_through)
 	}
 	c.congestion_control.on_packets_acked(result.newly_acked)
+	if space == .application_data {
+		c.forget_acked_retirements(result.newly_acked)
+	}
 	c.sent_frames(space).on_acked(result.newly_acked)
 	if result.lost.len > 0 {
 		c.congestion_control.on_packets_lost(result.lost, result.persistent_congestion, now)
@@ -1575,54 +1590,115 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 	}
 }
 
-// drain_pending_stream_writes sends whatever write_stream() has queued that
-// currently fits within BOTH this stream's own send window and the
-// connection-level one -- v1 simplification: a queued write that does NOT
-// fully fit is left queued whole rather than partially sent (no splitting
-// at an arbitrary flow-control boundary), retried on a later drain once
-// more budget exists (a MAX_DATA/MAX_STREAM_DATA raise from the peer).
-// Documented follow-up, not a Phase 9b blocker -- bandwidth efficiency, not
-// correctness.
+// drain_pending_stream_writes sends what write_stream() has queued, one STREAM
+// frame per packet, as far as this stream's send window, the connection's
+// and the congestion window allow. Each chunk fits a datagram of
+// max_datagram_size (RFC 9000 §14.2: without path MTU discovery, no larger
+// datagrams); what does not fit stays queued for a later drain, FIN with it.
 fn (mut c QuicConn) drain_pending_stream_writes(now u64, mut result PollResult) ! {
-	for stream_id, pending in c.pending_stream_write {
-		if pending.data.len == 0 && !pending.fin {
-			continue
-		}
+	for stream_id, _ in c.pending_stream_write {
+		mut pending := c.pending_stream_write[stream_id] or { continue }
 		mut send_window := c.stream_send_windows[stream_id] or { continue }
-		needed := u64(pending.data.len)
-		if needed > send_window.available() || needed > c.conn_send_window.available() {
-			continue
-		}
 		mut stream := c.streams.get(stream_id) or { continue }
-		offset := stream.send.offset
-		stream_frame := encode_stream_frame(stream_id, offset, pending.data, pending.fin, true)!
-		result.outgoing << c.send_frames(.application_data, [
-			&SentFrame{
-				bytes: stream_frame
-				kind:  .stream
-				id:    stream_id
-			},
-		], now)!
-		send_window.consume(needed)!
-		c.conn_send_window.consume(needed)!
-		stream.send.mark_data_queued()
-		stream.send.offset = offset + needed
-		if pending.fin {
-			stream.send.mark_fin_sent(stream.send.offset)
+		for {
+			remaining := pending.data.len - pending.sent
+			if remaining == 0 && !pending.fin {
+				c.pending_stream_write.delete(stream_id)
+				break
+			}
+			offset := stream.send.offset
+			mut chunk_len := u64(remaining)
+			if send_window.available() < chunk_len {
+				chunk_len = send_window.available()
+			}
+			if c.conn_send_window.available() < chunk_len {
+				chunk_len = c.conn_send_window.available()
+			}
+			room := u64(c.stream_chunk_room(stream_id, offset)!)
+			if room < chunk_len {
+				chunk_len = room
+			}
+			if remaining > 0 && chunk_len == 0 {
+				break
+			}
+			chunk_fin := pending.fin && chunk_len == u64(remaining)
+			end := pending.sent + int(chunk_len)
+			stream_frame := encode_stream_frame(stream_id, offset, pending.data[pending.sent..end],
+				chunk_fin, true)!
+			if !c.one_rtt_packet_fits(stream_frame.len) {
+				break
+			}
+			result.outgoing << c.send_frames(.application_data, [
+				&SentFrame{
+					bytes: stream_frame
+					kind:  .stream
+					id:    stream_id
+				},
+			], now)!
+			send_window.consume(chunk_len)!
+			c.conn_send_window.consume(chunk_len)!
+			stream.send.mark_data_queued()
+			stream.send.offset = offset + chunk_len
+			pending.sent = end
+			if chunk_fin {
+				stream.send.mark_fin_sent(stream.send.offset)
+				c.pending_stream_write.delete(stream_id)
+				break
+			}
 		}
-		c.pending_stream_write.delete(stream_id)
+		if stream_id in c.pending_stream_write {
+			c.pending_stream_write[stream_id] = pending
+		}
 	}
+}
+
+// stream_chunk_room is the most stream data one 1-RTT packet of this
+// connection carries in a STREAM frame of `stream_id` at `offset` without its
+// datagram exceeding max_datagram_size: the frame type, the stream ID, the
+// offset and a two-byte length (a chunk is under 16384 bytes) come out of it.
+fn (c &QuicConn) stream_chunk_room(stream_id u64, offset u64) !int {
+	frame_overhead := 1 + varint_len(stream_id)! + varint_len(offset)! + 2
+	return int(max_datagram_size) - c.one_rtt_datagram_bound(0) - frame_overhead
+}
+
+// one_rtt_datagram_bound is the largest datagram build_one_rtt_packet makes
+// for a payload of `payload_len` bytes: the first byte, this connection's
+// destination connection ID, the longest packet number, the payload and the
+// AEAD tag. The padding of a payload too short to protect fits within the
+// packet number bytes the bound already counts.
+fn (c &QuicConn) one_rtt_datagram_bound(payload_len int) int {
+	return 1 + c.dcid.len + pn_max_length + payload_len + aead_tag_len
+}
+
+// one_rtt_packet_fits reports whether an ack-eliciting 1-RTT packet carrying
+// `payload_len` bytes of frames may be sent now; see congestion_window_allows.
+fn (c &QuicConn) one_rtt_packet_fits(payload_len int) bool {
+	return c.congestion_window_allows(c.one_rtt_datagram_bound(payload_len))
+}
+
+// congestion_window_allows reports whether an ack-eliciting packet of
+// `datagram_len` bytes may be sent now. RFC 9002 §7: "An endpoint MUST NOT
+// send a packet if it would cause bytes_in_flight ... to be larger than the
+// congestion window, unless the packet is sent on a PTO timer expiration".
+// PTO probes therefore do not ask; packets that carry only ACK frames are not
+// in flight and do not ask either.
+fn (c &QuicConn) congestion_window_allows(datagram_len int) bool {
+	return c.congestion_control.bytes_in_flight + u64(datagram_len) <= c.congestion_control.congestion_window
 }
 
 // drain_pending_stream_resets sends a RESET_STREAM for every stream
 // handle_stop_sending_frame queued (peer-requested) -- an application-
 // initiated reset would go through the same queue once a public
 // reset_stream() API exists (not yet added; out of Phase 9b's stated scope,
-// which names open_stream/write_stream/read_stream/close specifically).
+// which names open_stream/write_stream/read_stream/close specifically). A
+// reset the congestion window has no room for stays queued.
 fn (mut c QuicConn) drain_pending_stream_resets(now u64, mut result PollResult) ! {
 	for stream_id, error_code in c.pending_stream_reset {
 		stream := c.streams.get(stream_id) or { continue }
 		reset_frame := encode_reset_stream_frame(stream_id, error_code, stream.send.offset)!
+		if !c.one_rtt_packet_fits(reset_frame.len) {
+			continue
+		}
 		result.outgoing << c.send_frames(.application_data, [
 			&SentFrame{
 				bytes: reset_frame
@@ -1637,7 +1713,8 @@ fn (mut c QuicConn) drain_pending_stream_resets(now u64, mut result PollResult) 
 // retires every connection ID below an increased Retire Prior To (switching
 // `dcid` when the one in use is retired), retires a connection ID that
 // arrives already below the retirement point, and enforces this endpoint's
-// active_connection_id_limit.
+// active_connection_id_limit and the limit on retirements not yet
+// acknowledged (queue_retirement).
 fn (mut c QuicConn) handle_new_connection_id_frame(f NewConnectionIdFrame) ! {
 	// RFC 9000 §19.15: "An endpoint that is sending packets with a
 	// zero-length Destination Connection ID MUST treat receipt of a
@@ -1650,11 +1727,10 @@ fn (mut c QuicConn) handle_new_connection_id_frame(f NewConnectionIdFrame) ! {
 	c.track_current_dcid()
 	// RFC 9000 §19.15: a sequence number already below Retire Prior To is
 	// retired straight away and never added to the peer's connection IDs.
-	// Its retirement is held only until it is sent, and then in
-	// app_sent_frames until that packet is acknowledged or lost, so a peer
-	// cannot grow this connection's memory beyond its packets in flight.
+	// queue_retirement bounds how many such retirements wait for an
+	// acknowledgment, which a full congestion window can hold back.
 	if f.sequence_number < c.largest_retire_prior_to {
-		c.pending_retire_cids << f.sequence_number
+		c.queue_retirement(f.sequence_number)!
 		return
 	}
 	// A repeat of a known sequence, connection ID and token adds nothing, but
@@ -1690,7 +1766,7 @@ fn (mut c QuicConn) handle_new_connection_id_frame(f NewConnectionIdFrame) ! {
 		retired.sort()
 		for seq in retired {
 			c.peer_cids.delete(seq)
-			c.pending_retire_cids << seq
+			c.queue_retirement(seq)!
 		}
 	}
 	if !already_known {
@@ -1709,6 +1785,43 @@ fn (mut c QuicConn) handle_new_connection_id_frame(f NewConnectionIdFrame) ! {
 	}
 	if c.dcid_sequence < c.largest_retire_prior_to {
 		c.switch_to_lowest_peer_cid()!
+	}
+}
+
+// queue_retirement queues a RETIRE_CONNECTION_ID frame for sequence number
+// `seq`, unless one is already retiring and not yet acknowledged. RFC 9000
+// §5.1.2: "An endpoint SHOULD limit the number of connection IDs it has
+// retired locally for which RETIRE_CONNECTION_ID frames have not yet been
+// acknowledged" and allow "at least twice the value of the
+// active_connection_id_limit"; beyond that limit it "MAY choose to treat"
+// them "as a connection error of type CONNECTION_ID_LIMIT_ERROR". This
+// endpoint does, at twice the limit it advertised.
+fn (mut c QuicConn) queue_retirement(seq u64) ! {
+	if seq in c.retiring {
+		return
+	}
+	limit := 2 * (c.own_transport_parameters.active_connection_id_limit or {
+		min_active_connection_id_limit
+	})
+	if u64(c.retiring.len) >= limit {
+		return error_with_code('quic: CONNECTION_ID_LIMIT_ERROR: ${c.retiring.len} retired connection IDs are not yet acknowledged, the most this endpoint tracks (RFC 9000 §5.1.2)',
+			int(quic_error_connection_id_limit))
+	}
+	c.retiring[seq] = true
+	c.pending_retire_cids << seq
+}
+
+// forget_acked_retirements ends the retirements that the 1-RTT packets in
+// `acked` carried: the peer has them. Called before app_sent_frames forgets
+// those packets.
+fn (mut c QuicConn) forget_acked_retirements(acked []SentPacketInfo) {
+	for info in acked {
+		frames := c.app_sent_frames.in_flight[info.packet_number] or { continue }
+		for frame in frames {
+			if frame.kind == .retire_connection_id {
+				c.retiring.delete(frame.id)
+			}
+		}
 	}
 }
 
@@ -1763,7 +1876,8 @@ fn (mut c QuicConn) switch_to_lowest_peer_cid() ! {
 // PATH_RESPONSE frames, packed together into as few 1-RTT packets as fit.
 // RFC 9000 §13.3: the RETIRE_CONNECTION_ID frames each packet carries are
 // kept in app_sent_frames until it is acknowledged, and sent again if it is
-// lost; a PATH_RESPONSE is never sent again.
+// lost; a PATH_RESPONSE is never sent again. A packet the congestion window
+// has no room for goes back to the queues with every frame after it.
 fn (mut c QuicConn) drain_pending_cid_and_path_frames(now u64, mut result PollResult) ! {
 	if c.pending_retire_cids.len == 0 && c.pending_path_responses.len == 0 {
 		return
@@ -1771,12 +1885,13 @@ fn (mut c QuicConn) drain_pending_cid_and_path_frames(now u64, mut result PollRe
 	// RETIRE_CONNECTION_ID frames first, then PATH_RESPONSE frames from
 	// index first_path_response on.
 	retiring := c.pending_retire_cids.clone()
+	responses := c.pending_path_responses.clone()
 	first_path_response := retiring.len
 	mut frames := [][]u8{}
 	for seq in retiring {
 		frames << encode_retire_connection_id_frame(seq)!
 	}
-	for data in c.pending_path_responses {
+	for data in responses {
 		frames << encode_path_response_frame(data)!
 	}
 	c.pending_retire_cids = []u64{}
@@ -1787,13 +1902,22 @@ fn (mut c QuicConn) drain_pending_cid_and_path_frames(now u64, mut result PollRe
 	mut payload := []u8{}
 	mut has_path_response := false
 	mut packet_retires := []&SentFrame{}
+	// packet_start is the first frame of the packet being filled: when the
+	// congestion window has no room for it, that frame and every later one
+	// go back to the queues, in their order.
+	mut packet_start := 0
 	for i, frame in frames {
 		if payload.len > 0 && payload.len + frame.len > max_control_frame_payload {
-			c.send_cid_and_path_packet(payload, has_path_response, packet_retires, now, mut
+			if !c.send_cid_and_path_packet(payload, has_path_response, packet_retires, now, mut
 				result)!
+			{
+				c.requeue_cid_and_path_frames(retiring, responses, packet_start)
+				return
+			}
 			payload = []u8{}
 			has_path_response = false
 			packet_retires = []&SentFrame{}
+			packet_start = i
 		}
 		payload << frame
 		if i >= first_path_response {
@@ -1801,24 +1925,55 @@ fn (mut c QuicConn) drain_pending_cid_and_path_frames(now u64, mut result PollRe
 		} else {
 			packet_retires << &SentFrame{
 				bytes: frame
+				kind:  .retire_connection_id
+				id:    retiring[i]
 			}
 		}
 	}
 	if payload.len > 0 {
-		c.send_cid_and_path_packet(payload, has_path_response, packet_retires, now, mut
+		if !c.send_cid_and_path_packet(payload, has_path_response, packet_retires, now, mut
 			result)!
+		{
+			c.requeue_cid_and_path_frames(retiring, responses, packet_start)
+		}
 	}
 }
 
+// requeue_cid_and_path_frames puts the frames of drain_pending_cid_and_path_frames
+// from index `from` on back in front of the queues: `retiring` are the first
+// frames, `responses` the ones after them.
+fn (mut c QuicConn) requeue_cid_and_path_frames(retiring []u64, responses [][]u8, from int) {
+	mut kept_retires := []u64{}
+	mut kept_responses := [][]u8{}
+	for i in from .. retiring.len + responses.len {
+		if i < retiring.len {
+			kept_retires << retiring[i]
+		} else {
+			kept_responses << responses[i - retiring.len]
+		}
+	}
+	kept_retires << c.pending_retire_cids
+	kept_responses << c.pending_path_responses
+	c.pending_retire_cids = kept_retires
+	c.pending_path_responses = kept_responses
+}
+
 // send_cid_and_path_packet builds one 1-RTT packet of drain_pending_cid_and_path_frames
-// and records the RETIRE_CONNECTION_ID frames it carries.
-fn (mut c QuicConn) send_cid_and_path_packet(payload []u8, has_path_response bool, retires []&SentFrame, now u64, mut result PollResult) ! {
-	result.outgoing << c.build_one_rtt_packet_padded(payload, true, if has_path_response {
-		min_initial_datagram_size
-	} else {
-		0
-	}, now)!
+// and records the RETIRE_CONNECTION_ID frames it carries. It sends nothing and
+// returns false when the congestion window has no room for the packet, padded
+// to min_initial_datagram_size when it carries a PATH_RESPONSE.
+fn (mut c QuicConn) send_cid_and_path_packet(payload []u8, has_path_response bool, retires []&SentFrame, now u64, mut result PollResult) !bool {
+	min_len := if has_path_response { min_initial_datagram_size } else { 0 }
+	mut bound := c.one_rtt_datagram_bound(payload.len)
+	if bound < min_len {
+		bound = min_len
+	}
+	if !c.congestion_window_allows(bound) {
+		return false
+	}
+	result.outgoing << c.build_one_rtt_packet_padded(payload, true, min_len, now)!
 	c.app_sent_frames.record(c.last_sent_pn(.application_data), retires)
+	return true
 }
 
 // sent_frames returns `space`'s frames to send again if they are lost.
@@ -1889,21 +2044,33 @@ fn (c &QuicConn) is_obsolete(frame &SentFrame) bool {
 		.streams_blocked_uni {
 			return frame.limit != c.peer_max_streams_uni
 		}
+		.retire_connection_id {
+			return false
+		}
 	}
 }
 
 // drain_lost_frames sends `space`'s lost frames again, in as few packets as
 // fit, but those that are obsolete. A CRYPTO or STREAM frame keeps the size it
-// was first sent with.
+// was first sent with. In the application data space a packet waits for room
+// in the congestion window (congestion_window_allows): it and the frames after
+// it stay queued, in their order. Initial and Handshake packets carry the
+// handshake and are not held back.
 fn (mut c QuicConn) drain_lost_frames(space QuicPacketNumberSpace, now u64, mut result PollResult) ! {
 	mut sent := c.sent_frames(space)
 	mut packet := []&SentFrame{}
 	mut size := 0
-	for frame in sent.take_lost() {
+	lost := sent.take_lost()
+	for i, frame in lost {
 		if c.is_obsolete(frame) {
 			continue
 		}
 		if packet.len > 0 && size + frame.bytes.len > max_control_frame_payload {
+			if space == .application_data && !c.one_rtt_packet_fits(size) {
+				packet << lost[i..]
+				sent.lost = packet
+				return
+			}
 			result.outgoing << c.send_frames(space, packet, now)!
 			packet = []&SentFrame{}
 			size = 0
@@ -1912,13 +2079,19 @@ fn (mut c QuicConn) drain_lost_frames(space QuicPacketNumberSpace, now u64, mut 
 		size += frame.bytes.len
 	}
 	if packet.len > 0 {
+		if space == .application_data && !c.one_rtt_packet_fits(size) {
+			sent.lost = packet
+			return
+		}
 		result.outgoing << c.send_frames(space, packet, now)!
 	}
 }
 
 // drain_pending_streams_blocked sends the STREAMS_BLOCKED frames
-// open_stream() queued when it was rejected by the peer's current limit.
+// open_stream() queued when it was rejected by the peer's current limit; one
+// the congestion window has no room for stays queued.
 fn (mut c QuicConn) drain_pending_streams_blocked(now u64, mut result PollResult) ! {
+	mut kept := []StreamDirection{}
 	for direction in c.pending_streams_blocked {
 		limit := if direction == .bidirectional {
 			c.peer_max_streams_bidi
@@ -1926,6 +2099,10 @@ fn (mut c QuicConn) drain_pending_streams_blocked(now u64, mut result PollResult
 			c.peer_max_streams_uni
 		}
 		blocked_frame := encode_streams_blocked_frame(direction, limit)!
+		if !c.one_rtt_packet_fits(blocked_frame.len) {
+			kept << direction
+			continue
+		}
 		result.outgoing << c.send_frames(.application_data, [
 			&SentFrame{
 				bytes: blocked_frame
@@ -1938,17 +2115,22 @@ fn (mut c QuicConn) drain_pending_streams_blocked(now u64, mut result PollResult
 			},
 		], now)!
 	}
-	c.pending_streams_blocked = []StreamDirection{}
+	c.pending_streams_blocked = kept
 }
 
 // drain_flow_control_raises sends MAX_DATA/MAX_STREAM_DATA once this
 // connection's own receive windows (connection-level, then every known
 // stream's) cross their auto-tuning threshold -- see ReceiveWindow.
-// should_advertise_more's own doc comment for the heuristic.
+// should_advertise_more's own doc comment for the heuristic. A raise the
+// congestion window has no room for is left unadvertised, so a later drain
+// sends it.
 fn (mut c QuicConn) drain_flow_control_raises(now u64, mut result PollResult) ! {
 	if c.conn_recv_window.should_advertise_more() {
 		new_limit := c.conn_recv_window.next_advertised_limit()
 		max_data_frame := encode_max_data_frame(new_limit)!
+		if !c.one_rtt_packet_fits(max_data_frame.len) {
+			return
+		}
 		result.outgoing << c.send_frames(.application_data, [
 			&SentFrame{
 				bytes: max_data_frame
@@ -1968,6 +2150,9 @@ fn (mut c QuicConn) drain_flow_control_raises(now u64, mut result PollResult) ! 
 		if recv_window.should_advertise_more() {
 			new_limit := recv_window.next_advertised_limit()
 			msd_frame := encode_max_stream_data_frame(stream_id, new_limit)!
+			if !c.one_rtt_packet_fits(msd_frame.len) {
+				return
+			}
 			result.outgoing << c.send_frames(.application_data, [
 				&SentFrame{
 					bytes: msd_frame
