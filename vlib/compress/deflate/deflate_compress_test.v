@@ -237,6 +237,11 @@ fn test_length_limiting_keeps_the_code_complete() {
 	freq := [u32(34), 1, 6, 5, 13, 4, 5, 6, 130, 1, 24, 14, 1, 6, 1, 11, 14, 26, 10]
 	mut lens := []int{len: freq.len}
 	check_lengths(mut c, freq, max_precode_bits, mut lens)
+	// The test owns both arrays, and the check only borrows them.
+	unsafe {
+		freq.free()
+		lens.free()
+	}
 }
 
 fn test_length_limiting_on_skewed_frequencies() {
