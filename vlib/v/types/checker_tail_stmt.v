@@ -1,5 +1,6 @@
 module types
 
+import hash as hashing
 import os
 import strconv
 import strings
@@ -19325,34 +19326,23 @@ fn parse_type_cache_context_hash(mut cache TypeCache, file string, module_name s
 }
 
 fn parse_type_cache_context_hash_miss(mut cache TypeCache, file string, module_name string, generic_params []u32, resolution bool) u64 {
-	mut hash := u64(14_695_981_039_346_656_037)
+	mut context_hash := u64(14_695_981_039_346_656_037)
 	if resolution {
-		hash = (hash ^ u64(1)) * u64(1_099_511_628_211)
+		context_hash = (context_hash ^ u64(1)) * u64(1_099_511_628_211)
 	}
-	hash = parse_type_cache_hash_part(hash, file)
-	hash = parse_type_cache_hash_part(hash, module_name)
-	hash = (hash ^ u64(generic_params.len)) * u64(1_099_511_628_211)
+	context_hash = hashing.sum64_string(file, context_hash)
+	context_hash = hashing.sum64_string(module_name, context_hash)
+	context_hash = (context_hash ^ u64(generic_params.len)) * u64(1_099_511_628_211)
 	for param in generic_params {
-		hash = (hash ^ u64(param)) * u64(1_099_511_628_211)
+		context_hash = (context_hash ^ u64(param)) * u64(1_099_511_628_211)
 	}
 	cache.parse_context_file = file
 	cache.parse_context_module = module_name
 	cache.parse_context_generics = generic_params.clone()
 	cache.parse_context_resolution = resolution
-	cache.parse_context_hash = hash
+	cache.parse_context_hash = context_hash
 	cache.parse_context_valid = true
-	return hash
-}
-
-@[direct_array_access]
-fn parse_type_cache_hash_part(initial u64, part string) u64 {
-	mut hash := initial ^ u64(part.len)
-	hash *= u64(1_099_511_628_211)
-	for i in 0 .. part.len {
-		hash ^= u64(part[i])
-		hash *= u64(1_099_511_628_211)
-	}
-	return hash
+	return context_hash
 }
 
 fn parse_type_cache_next_key(key u64) u64 {
@@ -21537,17 +21527,20 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					return generic_placeholder_type(node.source_value_id())
 				}
 			}
+			name_id := flat.source_type_existing_id(name) or { u32(0) }
 			// The smartcast of this ident was looked up before the cached and
 			// declared types above, and none of those lookups narrow it.
 			if !tc.bare_name_is_const_owned_over_global(name) {
-				if typ := tc.non_file_scope_type(name) {
+				if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 					return typ
 				}
 			}
 			qname := tc.qualify_name(name)
 			if qname != name {
-				if typ := tc.file_scope.lookup_id(flat.source_type_id(qname)) {
-					return typ
+				if qname_id := flat.source_type_existing_id(qname) {
+					if typ := tc.file_scope.lookup_id(qname_id) {
+						return typ
+					}
 				}
 			}
 			if key := tc.shadowed_builtin_const_key(name) {
@@ -21558,7 +21551,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					return typ
 				}
 			}
-			if typ := tc.file_scope.lookup_id(flat.source_type_id(name)) {
+			if typ := tc.file_scope.lookup_id(name_id) {
 				return typ
 			}
 			if typ := tc.const_types[name] {

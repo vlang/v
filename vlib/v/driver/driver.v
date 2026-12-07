@@ -626,6 +626,7 @@ mut:
 	file_signatures     map[string]string
 	missing_candidates  map[string]bool
 	link_plan_signature string
+	link_plan_pool      &workers.Pool = unsafe { nil }
 	real_paths          map[string]string
 	settled_metadata    map[string]string
 }
@@ -1108,7 +1109,7 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 			inputs << CLinkPlanInput{ path: line['missing='.len..] }
 		}
 	}
-	dependency_metadata := c_link_plan_dependency_metadata(inputs)
+	dependency_metadata := c_link_plan_dependency_metadata(inputs, stats.link_plan_pool)
 	mut dependency_index := 0
 	for line_index, line in lines {
 		if line_index == 0 {
@@ -1194,18 +1195,50 @@ struct CLinkPlanInput {
 	expected_signature string
 }
 
+struct CLinkPlanReadBatch {
+	inputs []CLinkPlanInput
+mut:
+	metadata []string
+}
+
+fn c_link_plan_metadata_task(arg voidptr) voidptr {
+	mut batch := unsafe { &CLinkPlanReadBatch(arg) }
+	batch.metadata = c_link_plan_metadata_range(batch.inputs)
+	return unsafe { nil }
+}
+
 // c_link_plan_dependency_metadata checks many paths in parallel. For manifest
 // entries that must stay absent, a nonempty result means the path has appeared.
-fn c_link_plan_dependency_metadata(inputs []CLinkPlanInput) []string {
+fn c_link_plan_dependency_metadata(inputs []CLinkPlanInput, pool &workers.Pool) []string {
 	if inputs.len < 64 {
 		return c_link_plan_metadata_range(inputs)
 	}
 	reader_count := 8
-	mut pending := []thread []string{}
+	mut metadata := []string{cap: inputs.len}
+	if !isnil(pool) && pool.size() > 0 {
+		mut batches := []CLinkPlanReadBatch{cap: reader_count}
+		mut tasks := []workers.Task{cap: reader_count}
+		for i in 0 .. reader_count {
+			batches << CLinkPlanReadBatch{
+				inputs: inputs[inputs.len * i / reader_count..inputs.len * (i + 1) / reader_count]
+			}
+			tasks << workers.Task{
+				run:        c_link_plan_metadata_task
+				arg:        unsafe { voidptr(&batches[i]) }
+				force_sync: i == 0
+			}
+		}
+		mut reader_pool := unsafe { pool }
+		reader_pool.run(tasks)
+		for batch in batches {
+			metadata << batch.metadata
+		}
+		return metadata
+	}
+	mut pending := []thread []string{cap: reader_count}
 	for i in 0 .. reader_count {
 		pending << spawn c_link_plan_metadata_range(inputs[inputs.len * i / reader_count..inputs.len * (i + 1) / reader_count])
 	}
-	mut metadata := []string{cap: inputs.len}
 	for worker in pending {
 		metadata << worker.wait()
 	}
@@ -17527,12 +17560,7 @@ pub fn run(args []string) {
 			// directives: list them across the pool before it stops. Nothing
 			// rewrites the tree between here and that scan.
 			index_directive_scan_nodes(mut a)
-			// Later stages create their own workers if they need any. Let the
-			// helper threads exit while those stages run instead of joining them here.
-			mut cgen_pool := a.worker_pool
-			a.worker_pool = unsafe { nil }
-			cgen_pool.stop()
-			track_release_thread(spawn join_stopped_worker_pool(cgen_pool))
+			c_object_cache_stats.link_plan_pool = a.worker_pool
 		}
 		if cgen_cache_hit {
 			b.step('cgen (cached)')
@@ -17720,6 +17748,14 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			b.step('C object cache')
+		}
+		if !isnil(a.worker_pool) {
+			// Let the pool shut down alongside the remaining C toolchain work.
+			mut cgen_pool := a.worker_pool
+			a.worker_pool = unsafe { nil }
+			c_object_cache_stats.link_plan_pool = unsafe { nil }
+			cgen_pool.stop()
+			track_release_thread(spawn join_stopped_worker_pool(cgen_pool))
 		}
 		resolved_c_flags = v3_shared_object_compile_flags(resolved_c_flags, prefs.normalized_target_os(),
 			is_shared, is_liveshared)
