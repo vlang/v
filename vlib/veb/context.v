@@ -514,7 +514,11 @@ fn sanitize_cache_path_component(component string) string {
 
 fn static_compression_cache_path(file_path string, ext string) string {
 	real_file_path := os.real_path(file_path)
-	path_hash := hash.sum64_string(real_file_path, 0).hex_full()
+	// A restored file can be older than the cache while containing different data.
+	source_size := os.file_size(real_file_path)
+	source_mtime := os.file_last_mod_unix(real_file_path)
+	source_version := '${real_file_path}:${source_size}:${source_mtime}'
+	path_hash := hash.sum64_string(source_version, 0).hex_full()
 	app_dir_name := sanitize_cache_path_component(os.base(os.getwd()))
 	static_dir_name := sanitize_cache_path_component(os.base(os.dir(real_file_path)))
 	file_name := sanitize_cache_path_component(os.file_name(real_file_path))
