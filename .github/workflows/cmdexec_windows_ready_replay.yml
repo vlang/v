@@ -126,6 +126,32 @@ jobs:
             throw 'd3d11.h not found in INCLUDE; Windows SDK is not visible to the D3D11 multiwindow lane'
           }
           Write-Host "Found d3d11.h at $($headers[0])"
+      # Older V sources do not define array.push_string_bytes, which newer VC
+      # snapshots can emit during self-hosting. Freeze only the historical roles
+      # to the VC revision published before their previously successful runs.
+      - name: Bootstrap historical V with pinned VC
+        if: matrix.role != 'current-repair'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcSha = 'b011cc6a3fe46633cc1198cfbf032d92f6e99244'
+          if (Test-Path -LiteralPath 'vc') { throw 'Unexpected existing VC checkout' }
+          git init vc
+          if ($LASTEXITCODE -ne 0) { throw 'VC init failed' }
+          git -C vc fetch --no-tags --depth=1 https://github.com/vlang/vc $vcSha
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned VC fetch failed' }
+          git -C vc checkout --detach $vcSha
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned VC checkout failed' }
+          $actual = [string](git -C vc rev-parse HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $vcSha) { throw 'VC SHA mismatch' }
+          Write-Host "VC_SHA=$actual"
+          Get-FileHash -Algorithm SHA256 vc/v_win.c
+          .\makev.bat latest_tcc
+          if ($LASTEXITCODE -ne 0) { throw 'TCC setup failed' }
+          .\makev.bat --local
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned VC bootstrap failed' }
+          $actual = [string](git -C vc rev-parse HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $vcSha) { throw 'VC changed during bootstrap' }
       - name: Prepare optimized V compiler
         uses: ./.github/actions/setup-v
         with:
