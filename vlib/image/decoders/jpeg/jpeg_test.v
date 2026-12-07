@@ -21,6 +21,10 @@ fn check_golden(name string) ! {
 	jpg := os.read_bytes(golden_path(name, 'jpg')) or {
 		return error('missing fixture ${name}.jpg')
 	}
+	defer {
+		// The fixture read owns the compressed input.
+		unsafe { jpg.free() }
+	}
 	want := os.read_bytes(golden_path(name, 'rgba')) or {
 		return error('missing golden ${name}.rgba')
 	}
