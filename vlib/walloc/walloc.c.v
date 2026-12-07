@@ -564,7 +564,13 @@ pub fn (mut w Walloc) calloc(size uint) voidptr {
 		if ptr == unsafe { nil } {
 			return unsafe { nil }
 		}
-		C.memset(ptr, 0, size)
+		// Zero in V rather than through C.memset: the freestanding wasm_bare
+		// allocator is linked with -nostdlib, where an unresolved C `memset`
+		// symbol would break the calloc path.
+		bytes := &u8(ptr)
+		for i in u32(0) .. size {
+			unsafe { bytes[i] = 0 }
+		}
 		return ptr
 	}
 }
