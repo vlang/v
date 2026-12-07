@@ -79,5 +79,8 @@ fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 	expected := 'kept:' + encode(large, escape_unicode: true)
 	assert append_output_matches(output, expected)
 	encode_append(42, mut output)
-	assert append_output_matches(output, expected + '42')
+	suffix := '42'
+	assert output.len == expected.len + suffix.len
+		&& append_output_matches(output[..expected.len], expected)
+		&& append_output_matches(output[expected.len..], suffix)
 }
