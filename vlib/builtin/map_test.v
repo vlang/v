@@ -324,15 +324,16 @@ fn test_delete_in_for_in() {
 }
 
 fn test_set_in_for_in() {
+	keys := ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']!
 	mut m := map[string]string{}
-	for i in 0 .. 10 {
-		m[i.str()] = i.str()
+	for key in keys[..10] {
+		m[key] = key
 	}
 	mut last_key := ''
 	mut i := 0
 	for key, _ in m {
 		m['10'] = '10'
-		assert key == i.str()
+		assert key == keys[i]
 		last_key = key
 		i++
 	}
