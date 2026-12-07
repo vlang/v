@@ -12,3 +12,8 @@ pub fn (mut c Ctx) set[T](status int, v T) {
 pub fn (mut c Ctx) set_plain(status int) {
 	c.n = status
 }
+
+// put updates the original receiver through a generic method.
+pub fn (mut c Ctx) put[T](status int, value T) {
+	c.n = status
+}
