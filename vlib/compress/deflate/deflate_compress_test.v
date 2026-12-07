@@ -37,6 +37,8 @@ fn test_level_zero_stores() {
 	assert out.len <= data.len + 16
 	// BFINAL=1, BTYPE=00 in the first byte.
 	assert out[0] & 0x07 == 0x01
+	// bytes() allocates this test input.
+	unsafe { data.free() }
 }
 
 fn test_incompressible_data_barely_grows() {
@@ -63,6 +65,8 @@ fn test_higher_levels_do_not_compress_worse() {
 		assert out.len <= previous + previous / 20, 'level ${level} is much worse than the level before it'
 		previous = out.len
 	}
+	// bytes() allocates this test input.
+	unsafe { data.free() }
 }
 
 fn test_a_single_distinct_byte() {
@@ -148,8 +152,9 @@ fn test_zlib_and_gzip_wrappers_carry_the_level() {
 	zlib := compress(data, format: .zlib, level: 9)!
 	zlib_decoded := decompress(zlib)!
 	assert zlib_decoded == data
-	// The wrappers and decoders each return owned arrays.
+	// The copied input and codec outputs each have their own buffer.
 	unsafe {
+		data.free()
 		fast.free()
 		best.free()
 		zlib.free()
@@ -283,4 +288,6 @@ fn test_zlib_header_carries_the_level_and_a_valid_check() {
 			decoded.free()
 		}
 	}
+	// bytes() allocates this test input.
+	unsafe { data.free() }
 }
