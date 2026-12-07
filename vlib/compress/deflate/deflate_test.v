@@ -133,18 +133,29 @@ fn test_raw_deflate_roundtrip() {
 
 fn test_decompress_auto_detects_all_formats() {
 	data := 'multi-format detection test'.repeat(5).bytes()
-	// Each decoder returns an owned buffer.
-	zlib_decoded := decompress(compress(data)!)!
+	// The test owns its input, the wrapped streams, and the decoded buffers.
+	zlib_encoded := compress(data)!
+	zlib_decoded := decompress(zlib_encoded)!
 	assert zlib_decoded == data
-	unsafe { zlib_decoded.free() }
+	unsafe {
+		zlib_decoded.free()
+		zlib_encoded.free()
+	}
 
-	gzip_decoded := decompress(compress(data, format: .gzip)!)!
+	gzip_encoded := compress(data, format: .gzip)!
+	gzip_decoded := decompress(gzip_encoded)!
 	assert gzip_decoded == data
-	unsafe { gzip_decoded.free() }
+	unsafe {
+		gzip_decoded.free()
+		gzip_encoded.free()
+	}
 
 	raw_decoded := decompress(compress(data, format: .raw_deflate)!)!
 	assert raw_decoded == data
-	unsafe { raw_decoded.free() }
+	unsafe {
+		raw_decoded.free()
+		data.free()
+	}
 }
 
 fn test_wrapper_helpers_match_unified_api() {
