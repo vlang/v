@@ -1,6 +1,5 @@
 module parser
 
-import os
 import v.pref
 
 const powerpc_raw_modifier_required = 'PowerPC inline assembly requires the `raw` modifier'
@@ -12,17 +11,8 @@ fn new_powerpc_asm_parser(arch string, backend string) &Parser {
 	return Parser.new(prefs)
 }
 
-fn powerpc_asm_diagnostics(source string, arch string, backend string) []Diagnostic {
-	path := os.join_path(os.temp_dir(), 'v_powerpc_asm_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer { os.rm(path) or {} }
-	mut p := new_powerpc_asm_parser(arch, backend)
-	p.parse_file(path)
-	return p.diagnostics
-}
-
 fn test_powerpc_raw_assembly_accepts_named_operands_and_top_level_entry() {
-	diagnostics := powerpc_asm_diagnostics('module main
+	source := 'module main
 asm ppc raw {
     ".globl ppc_entry\\n"
     "ppc_entry: blr\\n"
@@ -37,8 +27,10 @@ fn counter() u32 {
     }
     return value
 }
-', 'ppc', 'c')
-	assert diagnostics.len == 0, diagnostics.str()
+'
+	mut p := new_powerpc_asm_parser('ppc', 'c')
+	p.parse_text('powerpc_raw_named_operands.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
 fn test_powerpc_structured_assembly_is_not_silently_lowered_with_another_isa() {
@@ -73,26 +65,26 @@ fn test_powerpc_memory_only_barrier_is_architecture_independent() {
 	}
 }
 
+fn assert_powerpc_barriers_require_c_backend(arch string, backend string) {
+	source := 'fn empty_block() { asm ppc {} }\nfn memory_barrier() { asm ppc { ; ; ; memory } }\n'
+	mut p := new_powerpc_asm_parser(arch, backend)
+	p.parse_text('powerpc_assembly_backend.v', source)
+	assert p.diagnostics.len == 2, '${backend}: ${p.diagnostics}'
+	for i, diagnostic in p.diagnostics {
+		assert diagnostic.line == i + 1, '${backend}: ${diagnostic}'
+		assert diagnostic.message == powerpc_raw_modifier_required, '${backend}: ${diagnostic}'
+	}
+}
+
 fn test_powerpc_empty_assembly_requires_c_backend() {
 	for arch in ['amd64', 'arm64'] {
-		for body in ['', '; ; ; memory'] {
-			diagnostics := powerpc_asm_diagnostics('fn main() { asm ppc { ${body} } }', arch, arch)
-			assert diagnostics.len == 1, '${arch}: ${body}: ${diagnostics}'
-			assert diagnostics[0].message == powerpc_raw_modifier_required, '${arch}: ${body}: ${diagnostics}'
-		}
+		assert_powerpc_barriers_require_c_backend(arch, arch)
 	}
 }
 
 fn test_powerpc_barriers_require_c_backend() {
-	source := 'fn empty_block() { asm ppc {} }\nfn memory_barrier() { asm ppc { ; ; ; memory } }\n'
 	for backend in ['wasm', 'js', 'eval', 'fastc'] {
-		mut p := new_powerpc_asm_parser('amd64', backend)
-		p.parse_text('powerpc_assembly_backend.v', source)
-		assert p.diagnostics.len == 2, '${backend}: ${p.diagnostics}'
-		for i, diagnostic in p.diagnostics {
-			assert diagnostic.line == i + 1, '${backend}: ${diagnostic}'
-			assert diagnostic.message == powerpc_raw_modifier_required, '${backend}: ${diagnostic}'
-		}
+		assert_powerpc_barriers_require_c_backend('amd64', backend)
 	}
 }
 
