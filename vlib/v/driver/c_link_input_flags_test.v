@@ -389,8 +389,10 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 		direct_objects: 1
 	}
 	// Include enough absent candidates to exercise the parallel manifest check.
+	include_dir := os.join_path(root, 'includes')
+	os.mkdir(include_dir)!
 	for i in 0 .. 64 {
-		stats.missing_candidates[os.join_path(root, 'unselected_${i}.h')] = true
+		stats.missing_candidates[os.join_path(include_dir, 'unselected_${i}.h')] = true
 	}
 	write_c_link_plan(manifest, flags, stats)!
 	payload := os.read_file(manifest)!
@@ -403,7 +405,7 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	mut without_receipt := CObjectCacheStats{ retain_link_plan_dependencies: false }
 	assert valid_c_link_plan(manifest, mut without_receipt) != none
 	assert without_receipt.missing_candidates.len == 0
-	newly_selected := os.join_path(root, 'unselected_32.h')
+	newly_selected := os.join_path(include_dir, 'unselected_32.h')
 	os.write_file(newly_selected, 'new header in earlier search directory')!
 	assert valid_c_link_plan(manifest, mut without_receipt) == none
 	assert valid_c_link_plan(manifest, mut read_stats) == none
@@ -411,10 +413,39 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace('v3-c-link-plan-v7', 'v3-c-link-plan-v6'))!
+	os.write_file(manifest, payload.replace('v3-c-link-plan-v8', 'v3-c-link-plan-v7'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!
+	assert valid_c_link_plan(manifest, mut read_stats) == none
+}
+
+fn test_link_plan_checks_dangling_candidates_when_their_targets_appear() {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'v link absent candidates ${os.getpid()}_${time.now().unix_nano()}')
+	include_dir := os.join_path(root, 'includes')
+	other_dir := os.join_path(root, 'other')
+	os.mkdir_all(include_dir)!
+	os.mkdir(other_dir)!
+	defer { os.rmdir_all(root) or {} }
+	object := os.join_path(root, 'real.o')
+	manifest := os.join_path(root, 'link.manifest')
+	target := os.join_path(other_dir, 'header.h')
+	link := os.join_path(include_dir, 'link.h')
+	os.write_file(object, 'real input')!
+	os.symlink(target, link)!
+	mut stats := CObjectCacheStats{ requests: 1, direct_objects: 1 }
+	for i in 0 .. 8 {
+		stats.missing_candidates[os.join_path(include_dir, 'unselected_${i}.h')] = true
+	}
+	stats.missing_candidates[link] = true
+	write_c_link_plan(manifest, [object], stats)!
+	assert os.read_file(manifest)!.contains('missing=${link}')
+	mut read_stats := CObjectCacheStats{}
+	assert valid_c_link_plan(manifest, mut read_stats) != none
+	os.write_file(target, 'selected header')!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 }
 
