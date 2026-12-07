@@ -181,7 +181,8 @@ pub fn (mut ws Client) dispose() {
 	ws.set_state(.closed)
 }
 
-// listen listens and processes incoming messages
+// listen listens and processes incoming messages.
+// A peer close reports its code once; a disconnect without a close frame reports code 1006.
 pub fn (mut ws Client) listen() ! {
 	mut log_msg := 'Starting client listener, server(${ws.is_server})...'
 	ws.logger.info(log_msg)
@@ -189,7 +190,11 @@ pub fn (mut ws Client) listen() ! {
 	defer {
 		ws.logger.info('Quit client listener, server(${ws.is_server})...')
 		if ws.get_state() == .open {
-			ws.close(1000, 'closed by client') or {}
+			ws.set_state(.closing)
+			ws.shutdown_socket() or {}
+			ws.reset_state() or {}
+			// 1006 is local-only: an abnormal closure must not send it in a close frame.
+			ws.send_close_event(1006, 'connection closed without a close frame')
 		}
 	}
 	for ws.get_state() == .open {
@@ -243,9 +248,6 @@ pub fn (mut ws Client) listen() ! {
 			}
 			.close {
 				ws.debug_log('read: close')
-				defer {
-					ws.manage_clean_close()
-				}
 				if msg.payload.len > 0 {
 					if msg.payload.len == 1 {
 						ws.close(1002, 'close payload cannot be 1 byte')!
@@ -285,11 +287,6 @@ pub fn (mut ws Client) listen() ! {
 			}
 		}
 	}
-}
-
-// manage_clean_close closes connection in a clean websocket way
-fn (mut ws Client) manage_clean_close() {
-	ws.send_close_event(1000, 'closed by client')
 }
 
 // ping sends ping message to server
