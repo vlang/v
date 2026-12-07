@@ -4,15 +4,12 @@ import os
 import v.pref
 
 fn test_formatter_named_struct_fields_span_their_key_tokens() {
-	path := os.join_path(os.vtmp_dir(), 'formatter_struct_field_spans_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
 	source := 'struct Host { hello int }\nfn main() { h := Host{hello: 42}; _ := Host{...h, hello: 43} }\n'
-	os.write_file(path, source)!
 	for is_fmt in [false, true] {
 		mut prefs := pref.new_preferences()
 		prefs.is_fmt = is_fmt
 		mut p := Parser.new(prefs)
-		a := p.parse_file(path)
+		a := p.parse_text('formatter_struct_field_spans.v', source)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
 		fields := a.nodes.filter(it.kind == .field_init && it.value == 'hello')
 		assert fields.len == 2
@@ -23,22 +20,21 @@ fn test_formatter_named_struct_fields_span_their_key_tokens() {
 }
 
 fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
-	path := os.join_path(os.vtmp_dir(), 'formatter_semantics_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
+	name := 'formatter_semantics.v'
 	cases := {
 		'fn main() {}\n#!/usr/bin/env -S v run': 'a shebang is only valid at the top of the file'
 		'struct B {}\nstruct A { B; B }':        'cannot embed `B` more than once'
 	}
-	for source, expected in cases {
-		os.write_file(path, source + '\n')!
+	for snippet, expected in cases {
+		source := snippet + '\n'
 		mut compiler := Parser.new(pref.new_preferences())
-		compiler.parse_file(path)
+		compiler.parse_text(name, source)
 		assert compiler.diagnostics.any(it.message == expected), compiler.diagnostics.str()
 
 		mut prefs := pref.new_preferences()
 		prefs.is_fmt = true
 		mut formatter := Parser.new(prefs)
-		formatter.parse_file(path)
+		formatter.parse_text(name, source)
 		assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 	}
 }
@@ -170,31 +166,27 @@ fn test_formatter_preserves_interop_declarations_in_other_backend_files() {
 }
 
 fn test_formatter_still_reports_invalid_syntax() {
-	path := os.join_path(os.vtmp_dir(), 'formatter_invalid_syntax_${os.getpid()}.v')
-	os.write_file(path, 'fn main() { value := }\n')!
-	defer { os.rm(path) or {} }
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
 	mut formatter := Parser.new(prefs)
-	formatter.parse_file(path)
+	formatter.parse_text('formatter_invalid_syntax.v', 'fn main() { value := }\n')
 	assert formatter.diagnostics.len > 0
 }
 
 fn test_formatter_preserves_deep_assignment_expressions() {
-	path := os.join_path(os.vtmp_dir(), 'formatter_deep_assignment_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
+	name := 'formatter_deep_assignment.v'
 	mut expression := '1'
 	for _ in 0 .. 101 {
 		expression = '1 + (${expression})'
 	}
-	os.write_file(path, 'fn main() { value := ${expression}; _ = value }\n')!
+	source := 'fn main() { value := ${expression}; _ = value }\n'
 	mut compiler := Parser.new(pref.new_preferences())
-	compiler.parse_file(path)
+	compiler.parse_text(name, source)
 	assert compiler.diagnostics.any(it.message == 'expr level > 100'), compiler.diagnostics.str()
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
 	mut formatter := Parser.new(prefs)
-	formatter.parse_file(path)
+	formatter.parse_text(name, source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 }
 

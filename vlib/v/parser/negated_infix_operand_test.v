@@ -25,8 +25,9 @@ fn test_negated_right_operand_of_minus_is_accepted() {
 }
 
 fn test_postfix_decrement_still_parses() {
-	diagnostics := parse_diagnostics('decrement', 'mut x := 1\nx--\n_ = x--y')
-	assert diagnostics.len == 0, diagnostics.str()
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('decrement.v', 'module main\nfn main() {\nmut x := 1\nx--\n_ = x--y\n}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
 fn test_literal_negated_twice_is_rejected() {
