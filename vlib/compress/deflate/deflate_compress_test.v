@@ -269,6 +269,17 @@ fn test_length_limiting_on_skewed_frequencies() {
 			}
 			check_lengths(mut c, wide, max_code_bits, mut wide_lens)
 		}
+		// These buffers are shared by the permutations of this size.
+		unsafe {
+			freq.free()
+			pre_lens.free()
+			wide.free()
+		}
+	}
+	// Both sizes share the sequence and the wide code-length buffer.
+	unsafe {
+		fib.free()
+		wide_lens.free()
 	}
 }
 
