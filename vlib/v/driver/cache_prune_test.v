@@ -749,6 +749,36 @@ fn test_prune_cached_native_function_prototypes_keeps_line_breaks_of_split_into_
 	assert prune_cached_native_function_prototypes('', state, ['owner']) == ''
 }
 
+fn test_prune_cached_native_function_prototypes_does_not_copy_declarations_without_native_functions() {
+	// The declarations of the whole program go through this once for each module, and
+	// the modules that declare no native function are most of them.
+	state := &V3ModuleCacheState{
+		native_declared_functions: {
+			'owner': {
+				'active_api': true
+			}
+		}
+	}
+	source := 'int a;\nint active_api(void);\n  int b(void) ;  \n\n#define X 1\n'
+	kept := prune_cached_native_function_prototypes(source, state, ['other'])
+	assert kept == source
+	assert kept.str == source.str
+	// A module that declares one still gets its own text.
+	pruned := prune_cached_native_function_prototypes(source, state, ['owner'])
+	assert pruned == 'int a;\n  int b(void) ;  \n\n#define X 1\n'
+	// What the walk changes without a declared function is still changed: the line
+	// breaks, a last line without one, and a cache guard around a prototype.
+	assert prune_cached_native_function_prototypes('int a;\r\nint b;\rint c;\n', state, [
+		'other',
+	]) == 'int a;\nint b;\nint c;\n'
+	assert prune_cached_native_function_prototypes('int a;\nint b;', state, ['other']) == 'int a;\nint b;\n'
+	guarded := 'int a;\n  #ifndef V3CACHE_PROGRAM_UNIT\nint library_api(void);\n#endif\n'
+	assert prune_cached_native_function_prototypes(guarded, state, ['other']) == 'int a;\nint library_api(void);\n'
+	unresolved := '#ifndef V3CACHE_PROGRAM_UNIT\n#define X 1\n#endif\n'
+	assert prune_cached_native_function_prototypes(unresolved, state, ['other']) == unresolved
+	assert prune_cached_native_function_prototypes('', state, ['other']) == ''
+}
+
 fn test_cache_function_reference_counts_looks_up_only_candidate_shapes() {
 	candidates := {
 		'alpha__one': true
