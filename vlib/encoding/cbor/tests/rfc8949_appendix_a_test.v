@@ -231,9 +231,11 @@ fn test_empty_byte_string() {
 	assert got.len == 1 && got[0] == 0x40
 }
 
+const appendix_byte_string_4_wire = [u8(0x44), 0x01, 0x02, 0x03, 0x04]
+
 fn test_byte_string_4() {
-	got := cbor.encode[[]u8]([u8(0x01), 0x02, 0x03, 0x04], cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '4401020304'
+	got := cbor.encode[[]u8]([u8(0x01), 0x02, 0x03, 0x04], cbor.EncodeOpts{ initial_cap: appendix_byte_string_4_wire.len }) or { panic(err) }
+	assert got == appendix_byte_string_4_wire
 }
 
 fn test_empty_text_string() {
@@ -241,34 +243,46 @@ fn test_empty_text_string() {
 	assert got.len == 1 && got[0] == 0x60
 }
 
+const appendix_text_a_wire = [u8(0x61), 0x61]
+
 fn test_text_a() {
-	got := cbor.encode[string]('a', cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '6161'
+	got := cbor.encode[string]('a', cbor.EncodeOpts{ initial_cap: appendix_text_a_wire.len }) or { panic(err) }
+	assert got == appendix_text_a_wire
 }
+
+const appendix_text_ietf_wire = [u8(0x64), 0x49, 0x45, 0x54, 0x46]
 
 fn test_text_ietf() {
-	got := cbor.encode[string]('IETF', cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '6449455446'
+	got := cbor.encode[string]('IETF', cbor.EncodeOpts{ initial_cap: appendix_text_ietf_wire.len }) or { panic(err) }
+	assert got == appendix_text_ietf_wire
 }
+
+const appendix_text_escaped_wire = [u8(0x62), 0x22, 0x5c]
 
 fn test_text_escaped() {
-	got := cbor.encode[string]('"\\', cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '62225c'
+	got := cbor.encode[string]('"\\', cbor.EncodeOpts{ initial_cap: appendix_text_escaped_wire.len }) or { panic(err) }
+	assert got == appendix_text_escaped_wire
 }
+
+const appendix_text_utf8_2byte_wire = [u8(0x62), 0xc3, 0xbc]
 
 fn test_text_utf8_2byte() {
-	got := cbor.encode[string]('ü', cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '62c3bc'
+	got := cbor.encode[string]('ü', cbor.EncodeOpts{ initial_cap: appendix_text_utf8_2byte_wire.len }) or { panic(err) }
+	assert got == appendix_text_utf8_2byte_wire
 }
+
+const appendix_text_utf8_3byte_wire = [u8(0x63), 0xe6, 0xb0, 0xb4]
 
 fn test_text_utf8_3byte() {
-	got := cbor.encode[string]('水', cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '63e6b0b4'
+	got := cbor.encode[string]('水', cbor.EncodeOpts{ initial_cap: appendix_text_utf8_3byte_wire.len }) or { panic(err) }
+	assert got == appendix_text_utf8_3byte_wire
 }
 
+const appendix_text_utf8_4byte_wire = [u8(0x64), 0xf0, 0x90, 0x85, 0x91]
+
 fn test_text_utf8_4byte() {
-	got := cbor.encode[string]('𐅑', cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '64f0908591'
+	got := cbor.encode[string]('𐅑', cbor.EncodeOpts{ initial_cap: appendix_text_utf8_4byte_wire.len }) or { panic(err) }
+	assert got == appendix_text_utf8_4byte_wire
 }
 
 // ---------------------------------------------------------------------
@@ -280,10 +294,14 @@ fn test_empty_array() {
 	assert got.len == 1 && got[0] == 0x80
 }
 
+const appendix_array_3_wire = [u8(0x83), 0x01, 0x02, 0x03]
+
 fn test_array_3() {
-	got := cbor.encode[[]int]([1, 2, 3], cbor.EncodeOpts{}) or { panic(err) }
-	assert got.hex() == '83010203'
+	got := cbor.encode[[]int]([1, 2, 3], cbor.EncodeOpts{ initial_cap: appendix_array_3_wire.len }) or { panic(err) }
+	assert got == appendix_array_3_wire
 }
+
+const appendix_nested_array_wire = [u8(0x83), 0x01, 0x82, 0x02, 0x03, 0x82, 0x04, 0x05]
 
 fn test_array_nested_via_value() {
 	v := cbor.Value(cbor.Array{
@@ -297,18 +315,21 @@ fn test_array_nested_via_value() {
 			}),
 		]
 	})
-	got := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert got.hex() == '8301820203820405'
+	got := cbor.encode_value(v, cbor.EncodeOpts{ initial_cap: appendix_nested_array_wire.len })!
+	assert got == appendix_nested_array_wire
 }
+
+const appendix_array_25_wire = [u8(0x98), 0x19, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+	0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+	0x18, 0x18, 0x19]
 
 fn test_array_25_items() {
 	mut elements := []u64{cap: 25}
 	for i in 0 .. 25 {
 		elements << u64(i + 1)
 	}
-	got := cbor.encode[[]u64](elements, cbor.EncodeOpts{}) or { panic(err) }
-	want := '98190102030405060708090a0b0c0d0e0f101112131415161718181819'
-	assert got.hex() == want
+	got := cbor.encode[[]u64](elements, cbor.EncodeOpts{ initial_cap: appendix_array_25_wire.len }) or { panic(err) }
+	assert got == appendix_array_25_wire
 }
 
 // ---------------------------------------------------------------------
