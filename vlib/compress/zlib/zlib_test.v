@@ -107,7 +107,14 @@ fn test_zlib_roundtrip_large() {
 fn test_zlib_decompress_known_python_vector() {
 	compressed := must_decode_hex('789ccb48cdc9c95728cf2fca49e102001e720467')
 	decompressed := decompress(compressed)!
-	assert decompressed == 'hello world\n'.bytes()
+	expected := 'hello world\n'.bytes()
+	assert decompressed == expected
+	// The test owns the encoded, decoded, and expected buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+	}
 }
 
 fn test_zlib_invalid_too_short() {
