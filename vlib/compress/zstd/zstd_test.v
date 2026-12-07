@@ -62,16 +62,13 @@ fn test_zstd_deferent_strategy() {
 	}
 }
 
-fn compress_file(fname string, oname string, params CompressParams) ! {
+fn compress_file(fname string, oname string, mut buf_in []u8, mut buf_out []u8, params CompressParams) ! {
 	mut fin := os.open_file(fname, 'rb')!
 	mut fout := os.open_file(oname, 'wb')!
 	defer {
 		fin.close()
 		fout.close()
 	}
-
-	mut buf_in := []u8{len: buf_in_size}
-	mut buf_out := []u8{len: buf_out_size}
 
 	mut cctx := new_cctx(params)!
 	defer {
@@ -91,7 +88,7 @@ fn compress_file(fname string, oname string, params CompressParams) ! {
 	}
 	for !last_chunk {
 		read_len := fin.read(mut buf_in)!
-		last_chunk = read_len < buf_in_size
+		last_chunk = read_len < buf_in.len
 		mode := if last_chunk {
 			EndDirective.end
 		} else {
@@ -104,7 +101,7 @@ fn compress_file(fname string, oname string, params CompressParams) ! {
 		input.pos = 0
 		for !finished {
 			output.dst = buf_out.data
-			output.size = buf_out_size
+			output.size = uint(buf_out.len)
 			output.pos = 0
 			remaining := cctx.compress_stream2(output, input, mode)!
 			fout.write(buf_out[..int(output.pos)])!
@@ -117,16 +114,13 @@ fn compress_file(fname string, oname string, params CompressParams) ! {
 	}
 }
 
-fn decompress_file(fname string, oname string, params DecompressParams) ! {
+fn decompress_file(fname string, oname string, mut buf_in []u8, mut buf_out []u8, params DecompressParams) ! {
 	mut fin := os.open_file(fname, 'rb')!
 	mut fout := os.open_file(oname, 'wb')!
 	defer {
 		fin.close()
 		fout.close()
 	}
-
-	mut buf_in := []u8{len: buf_in_size}
-	mut buf_out := []u8{len: buf_out_size}
 
 	mut dctx := new_dctx(params)!
 	defer {
@@ -152,7 +146,7 @@ fn decompress_file(fname string, oname string, params DecompressParams) ! {
 		input.pos = 0
 		for input.pos < input.size {
 			output.dst = buf_out.data
-			output.size = buf_out_size
+			output.size = uint(buf_out.len)
 			output.pos = 0
 			ret := dctx.decompress_stream(output, input)!
 			fout.write(buf_out[..int(output.pos)])!
@@ -173,13 +167,15 @@ fn decompress_file(fname string, oname string, params DecompressParams) ! {
 
 // zstd stream mode test
 fn test_zstd_stream() {
-	decompress_file(s('readme_level_19.zst'), s('tmp_file1'))!
-	compress_file(s('tmp_file1'), s('tmp_file.zstd'),
+	mut buf_in := []u8{len: buf_in_size}
+	mut buf_out := []u8{len: buf_out_size}
+	decompress_file(s('readme_level_19.zst'), s('tmp_file1'), mut buf_in, mut buf_out)!
+	compress_file(s('tmp_file1'), s('tmp_file.zstd'), mut buf_in, mut buf_out,
 		compression_level: 6
 		nb_threads:        1
 		checksum_flag:     true
 	)!
-	decompress_file(s('tmp_file.zstd'), s('tmp_file2'))!
+	decompress_file(s('tmp_file.zstd'), s('tmp_file2'), mut buf_in, mut buf_out)!
 	file1 := os.read_file(s('tmp_file1'))!
 	assert file1.contains('## Acknowledgement')
 	assert file1.contains('## Troubleshooting')
