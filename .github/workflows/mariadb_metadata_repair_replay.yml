@@ -1,0 +1,60 @@
+name: Temporary MariaDB metadata repair replay
+
+on:
+  push:
+    branches: [ci-fix-mariadb-column-type-metadata-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  mysql-driver-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    name: ${{ matrix.name }} driver tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mysql-8.0
+            image: mysql:8.0
+            health_cmd: 'mysqladmin ping -h 127.0.0.1 -uroot -p12345678'
+          - name: mariadb-11
+            image: mariadb:11
+            health_cmd: 'healthcheck.sh --connect --innodb_initialized'
+    services:
+      mysql:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: 12345678
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="${{ matrix.health_cmd }}"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=24
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        uses: ./.github/actions/setup-v
+      - name: Install mysql client headers
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          # The image's primary HTTP mirror stalled and exhausted the 900s retry budget.
+          # Use its HTTPS fallback directly and avoid fetching unused translations.
+          sudo sed -i 's@http://archive.ubuntu.com/@https://archive.ubuntu.com/@g' /etc/apt/apt-mirrors.txt
+          ./v retry -- sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update
+          ./v retry -- sudo apt-get install --quiet -y libmariadb-dev
+      - name: Verify exact repair source and compiler
+        run: |
+          echo "COMPILER_SHA=$(git rev-parse HEAD)"
+          echo "RUN_SHA=$GITHUB_SHA"
+          ./v version
+          test "$(git hash-object vlib/db/mysql/mysql_orm_test.v)" = 5f24067fe4f11b0f88ede53c30ceca1e62836dca
+          ./v fmt -verify vlib/db/mysql/mysql_orm_test.v
+      - name: Run mysql driver tests
+        run: ./v -d network -d started_mysqld -silent test vlib/db/mysql/
