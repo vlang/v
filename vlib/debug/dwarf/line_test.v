@@ -117,6 +117,16 @@ fn test_loc_expr() {
 	}
 }
 
+fn test_loc_branch_displacements_are_signed() {
+	data := [u8(dw_op_bra), 0xfc, 0xff, dw_op_skip, 0xfc, 0xff, dw_op_call2, 0xfc, 0xff]
+	ops := parse_loc_expr(data, 8)!
+	assert ops.len == 3
+	assert ops[0].operands == [u64(0xfffffffffffffffc)]
+	assert ops[1].operands == [u64(0xfffffffffffffffc)]
+	// call2 is an unsigned DIE offset, not a displacement.
+	assert ops[2].operands == [u64(0xfffc)]
+}
+
 fn test_line_truncated_header_params() {
 	mut c := []u8{}
 	c << [u8(0), 0, 0, 0]

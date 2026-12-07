@@ -195,9 +195,19 @@ pub fn parse_loc_expr(data []u8, addr_size u8) ![]LocOp {
 				pos += n2
 				out << LocOp{ op: op, operands: [r, u64(i64(off))] }
 			}
-			dw_op_bra, dw_op_skip, dw_op_call2 {
+			dw_op_bra, dw_op_skip {
+				// Branch displacements are signed 16-bit offsets; call2 below
+				// is an unsigned DIE offset.
 				if pos + 2 > data.len {
 					return error('dwarf: truncated branch op')
+				}
+				disp := i16(binary.little_endian_u16(data[pos..pos + 2]))
+				out << LocOp{ op: op, operands: [u64(i64(disp))] }
+				pos += 2
+			}
+			dw_op_call2 {
+				if pos + 2 > data.len {
+					return error('dwarf: truncated call2 op')
 				}
 				out << LocOp{ op: op, operands: [u64(binary.little_endian_u16(data[pos..pos + 2]))] }
 				pos += 2

@@ -307,3 +307,36 @@ fn test_block_wrapping_length_returns_error() {
 		assert err.msg().contains('truncated')
 	}
 }
+
+fn indirect_high_pc_abbrev() []u8 {
+	return [u8(1), u8(tag_compile_unit), 0, u8(at_high_pc), u8(form_indirect), 0, 0, 0]
+}
+
+fn indirect_high_pc_info(resolved u8, payload []u8) []u8 {
+	mut info := []u8{}
+	info << [u8(0), 0, 0, 0]
+	info << [u8(4), 0]
+	info << [u8(0), 0, 0, 0]
+	info << u8(8)
+	info << u8(1)
+	info << u8(form_indirect)
+	info << resolved
+	info << payload
+	info << u8(0)
+	unit_len := info.len - 4
+	info[0] = u8(unit_len)
+	return info
+}
+
+fn test_indirect_form_keeps_effective_form() {
+	for resolved in [u8(form_addr), u8(form_data8)] {
+		payload := [u8(0x20), 0x10, 0, 0, 0, 0, 0, 0]
+		units := parse_info(indirect_high_pc_info(resolved, payload), indirect_high_pc_abbrev())!
+		assert units.len == 1
+		cu := units[0].die_by_tag(tag_compile_unit) or { panic('missing CU') }
+		high := cu.attr(at_high_pc) or { panic('missing high_pc') }
+		assert high.form == form_indirect
+		assert high.effective_form == u64(resolved)
+		assert high.value == AttrValue(u64(0x1020))
+	}
+}

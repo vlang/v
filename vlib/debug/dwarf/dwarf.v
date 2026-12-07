@@ -88,9 +88,12 @@ pub type AttrValue = []u8 | bool | i64 | string | u64
 // Attr is a single decoded attribute.
 pub struct Attr {
 pub:
-	name  u64
-	form  u64
-	value AttrValue
+	name u64
+	// form is the form declared by the abbreviation; effective_form is the
+	// form actually used to decode the value (resolved for DW_FORM_indirect).
+	form           u64
+	effective_form u64
+	value          AttrValue
 }
 
 // Die is a debugging information entry with decoded attributes and children.
@@ -307,8 +310,14 @@ fn parse_die(data []u8, pos int, decls map[u64]AbbrevDecl, addr_size u8, version
 	decl := decls[code] or { return error('dwarf: unknown abbrev code ${code}') }
 	mut attrs := []Attr{}
 	for aa in decl.attrs {
+		effective_form := attr_effective_form(data, cur, aa.form)
 		val, next := parse_attr_value(data, cur, aa.form, addr_size, version)!
-		attrs << Attr{ name: aa.name, form: aa.form, value: val }
+		attrs << Attr{
+			name:           aa.name
+			form:           aa.form
+			effective_form: effective_form
+			value:          val
+		}
 		cur = next
 	}
 	mut children := []Die{}
@@ -323,6 +332,20 @@ fn parse_die(data []u8, pos int, decls map[u64]AbbrevDecl, addr_size u8, version
 		}
 	}
 	return Die{ tag: decl.tag, has_children: decl.has_children, attrs: attrs, children: children }, cur
+}
+
+// attr_effective_form reports the form a value is decoded with: the form
+// named by the abbreviation, or the resolved form for DW_FORM_indirect.
+// A malformed indirect form is left for parse_attr_value to reject.
+fn attr_effective_form(data []u8, pos int, form u64) u64 {
+	if form != form_indirect || pos >= data.len {
+		return form
+	}
+	resolved, _ := decode_u64_checked(data[pos..]) or { return form }
+	if resolved == form_indirect {
+		return form
+	}
+	return resolved
 }
 
 fn parse_attr_value(data []u8, pos int, form u64, addr_size u8, version u16) !(AttrValue, int) {
