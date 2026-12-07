@@ -1865,9 +1865,9 @@ fn test_the_cache_key_covers_vmodules() {
 	assert tool_cache_key(vexe, 'vdemo', [source], []) == baseline, 'clearing it must restore the key'
 }
 
-// `$embed_file` on an asset that is not there compiles: the binary simply carries no payload.
-// Recording where the asset should have been is the only thing that lets a later invocation
-// notice it was restored, so the path has to reach the manifest precisely while it is absent.
+// A production build must reject a missing embedded asset, while a development build
+// may defer reading it to runtime. Both cache manifests must track the absent path so
+// restoring the asset invalidates the recorded failure as well as the development binary.
 fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 	vexe := @VEXE
 	if !os.is_executable(vexe) {
@@ -1893,17 +1893,36 @@ fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 		build_args << ['-cc', cc]
 	}
 	build := os.exec([...build_args, '-dump-files', dumped, '-o', binary, source])
-	assert build.exit_code == 0, build.output
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('cannot embed file'), build.output
+	assert build.output.contains('config.toml'), build.output
+	assert build.output.contains('not a regular file'), build.output
+	assert build_failure_is_source_dependent(build.output)
+	assert !os.exists(binary)
 
 	recorded := (os.read_file(dumped) or { '' }).split_into_lines().filter(it != '')
 	assert os.real_path(asset) in recorded || asset in recorded, 'the absent asset must be recorded, got ${recorded.filter(!it.contains('/vlib/'))}'
 
 	entry := ToolCacheEntry{
-		name:     'vdemo'
-		binary:   binary
-		manifest: binary + '.inputs'
+		name:                 'vdemo'
+		vroot:                @VEXEROOT
+		dir:                  directory
+		binary:               binary
+		manifest:             binary + '.inputs'
+		unbuildable:          binary + '.unbuildable'
+		unbuildable_manifest: binary + '.unbuildable.inputs'
 	}
-	os.write_file(entry.manifest, encode_tool_cache_manifest(recorded, toolcache_fixture_build_start()))!
+	record_unbuildable_tool(entry, dumped, toolcache_fixture_build_start(), build.output)
+	assert unbuildable_tool_failure(entry)? == build.output
+	assert unbuildable_tool_failure(entry)? == build.output
+
+	// Development builds defer payload reads. Keep the successful-build cache contract too.
+	dev_dump := os.join_path(directory, 'dev_sources.txt')
+	dev_build := os.exec([vexe, '-dump-files', dev_dump, '-o', binary, source])
+	assert dev_build.exit_code == 0, dev_build.output
+	dev_recorded := os.read_file(dev_dump)!.split_into_lines().filter(it != '')
+	assert os.real_path(asset) in dev_recorded || asset in dev_recorded
+	os.write_file(entry.manifest, encode_tool_cache_manifest(dev_recorded, toolcache_fixture_build_start()))!
 	// An input that was absent when recorded and still is must read as unchanged. `os.stat`
 	// cannot date it, so a freshness check that trusted `last_modified` here would call it
 	// changed on every lookup and rebuild the tool forever.
@@ -1913,6 +1932,12 @@ fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 	// Restoring it has to invalidate the binary that was built without a payload.
 	os.write_file(asset, 'key = "value"\n')!
 	assert !tool_cache_is_fresh(entry), 'restoring an embedded asset must force a rebuild'
+	assert unbuildable_tool_failure(entry) == none, 'restoring the asset must retry the failed production build'
+	rebuilt := os.exec([...build_args, '-dump-files', dumped, '-o', binary, source])
+	assert rebuilt.exit_code == 0, rebuilt.output
+	ran := os.exec([binary])
+	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == '14', ran.output
 }
 
 fn test_a_missing_input_stamps_as_missing() {
