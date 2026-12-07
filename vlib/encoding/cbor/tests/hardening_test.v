@@ -193,7 +193,7 @@ fn test_value_decode_keeps_distinct_float_widths_separate() {
 // ---------------------------------------------------------------------
 
 fn test_pack_text_indef_rejects_self_nesting() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_text_indef()!
 	if _ := p.pack_text_indef() {
 		assert false, 'nested indef text must be rejected'
@@ -201,7 +201,7 @@ fn test_pack_text_indef_rejects_self_nesting() {
 }
 
 fn test_pack_bytes_indef_rejects_self_nesting() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_bytes_indef()!
 	if _ := p.pack_bytes_indef() {
 		assert false, 'nested indef bytes must be rejected'
@@ -209,7 +209,7 @@ fn test_pack_bytes_indef_rejects_self_nesting() {
 }
 
 fn test_pack_array_indef_rejected_inside_indef_text() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_text_indef()!
 	if _ := p.pack_array_indef() {
 		assert false, 'pack_array_indef inside pack_text_indef must be rejected'
@@ -217,7 +217,7 @@ fn test_pack_array_indef_rejected_inside_indef_text() {
 }
 
 fn test_pack_map_indef_rejected_inside_indef_text() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_text_indef()!
 	if _ := p.pack_map_indef() {
 		assert false, 'pack_map_indef inside pack_text_indef must be rejected'
@@ -225,7 +225,7 @@ fn test_pack_map_indef_rejected_inside_indef_text() {
 }
 
 fn test_pack_array_indef_rejected_inside_indef_bytes() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_bytes_indef()!
 	if _ := p.pack_array_indef() {
 		assert false, 'pack_array_indef inside pack_bytes_indef must be rejected'
@@ -235,7 +235,7 @@ fn test_pack_array_indef_rejected_inside_indef_bytes() {
 fn test_pack_text_indef_rejected_inside_indef_bytes() {
 	// A text-indef chunk inside a bytes-indef would carry the wrong
 	// major type and break decode.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_bytes_indef()!
 	if _ := p.pack_text_indef() {
 		assert false, 'pack_text_indef inside pack_bytes_indef must be rejected'
@@ -243,7 +243,7 @@ fn test_pack_text_indef_rejected_inside_indef_bytes() {
 }
 
 fn test_pack_break_rejects_no_open_indef() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	if _ := p.pack_break() {
 		assert false, 'break with no open indef context must be rejected'
 	}
@@ -281,13 +281,14 @@ fn test_indef_text_round_trip() {
 // Simple value in the reserved 24..31 range.
 // ---------------------------------------------------------------------
 
+const empty_content_tag = cbor.Value(cbor.Tag{
+	number:      42
+	content_box: []
+})
+
 fn test_pack_value_rejects_tag_with_empty_content() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	t := cbor.Tag{
-		number:      42
-		content_box: []
-	}
-	if _ := p.pack_value(t) {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
+	if _ := p.pack_value(empty_content_tag) {
 		assert false, 'pack_value must reject Tag with empty content_box'
 	}
 }
@@ -306,9 +307,11 @@ fn test_new_tag_round_trips() {
 	}
 }
 
+const empty_raw_message = cbor.RawMessage{ data: [] }
+
 fn test_pack_raw_rejects_empty_message() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	if _ := p.pack_raw(cbor.RawMessage{ data: [] }) {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
+	if _ := p.pack_raw(empty_raw_message) {
 		assert false, 'pack_raw must reject empty RawMessage'
 	}
 }
@@ -323,13 +326,15 @@ fn test_pack_value_rejects_reserved_simple() {
 	}
 }
 
+const assigned_simple_values = [u8(20), 21, 22, 23]
+
 fn test_pack_simple_rejects_assigned_range() {
 	// RFC 8949 §3.3 assigns 20..23 to false/true/null/undefined.
 	// Encoding through pack_simple would silently produce wire-equivalent
 	// bytes that decode back as Bool/Null/Undefined — surprising the
 	// caller. The dedicated typed packers must be used instead.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	for v in [u8(20), 21, 22, 23] {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 6 })
+	for v in assigned_simple_values {
 		if _ := p.pack_simple(v) {
 			assert false, 'pack_simple(${v}) must be rejected'
 		}
