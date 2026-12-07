@@ -519,7 +519,20 @@ fn test_gzip_multiple_members_reject_partial_member() {
 }
 
 fn test_gzip_multiple_members_callback() {
-	input := join_gzip_members(compress('first'.bytes())!, compress([]u8{})!, compress('second'.bytes())!)
+	first_input := 'first'.bytes()
+	second_input := 'second'.bytes()
+	members := [compress(first_input)!, compress([]u8{})!, compress(second_input)!]
+	input := join_gzip_members(...members)
+	// Joining copies the member bytes into the input for the callback.
+	for member in members {
+		unsafe { member.free() }
+	}
+	// Compression and joining have finished reading these arrays.
+	unsafe {
+		members.free()
+		first_input.free()
+		second_input.free()
+	}
 	mut collected := []u8{}
 	decoded := decompress_with_callback(input, fn (chunk []u8, userdata voidptr) int {
 		// The caller passes the mutable collection as callback userdata.
@@ -527,8 +540,15 @@ fn test_gzip_multiple_members_callback() {
 		unsafe { *output << chunk }
 		return chunk.len
 	}, &collected)!
-	assert collected == 'firstsecond'.bytes()
+	expected := 'firstsecond'.bytes()
+	assert collected == expected
 	assert decoded == collected.len
+	// The callback has returned and the test owns the remaining buffers.
+	unsafe {
+		expected.free()
+		collected.free()
+		input.free()
+	}
 }
 
 fn test_gzip_multiple_members_callback_abort() {
