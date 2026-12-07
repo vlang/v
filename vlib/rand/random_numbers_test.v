@@ -449,12 +449,12 @@ fn test_shuffle_partial() {
 fn test_shuffle_clone() {
 	original := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 	mut a := original.clone()
-	mut results := [][]int{}
-	for _ in 0 .. 10 {
-		results << rand.shuffle_clone(a) or { panic('shuffle failed') }
+	mut results := [10][]int{}
+	for idx in 0 .. results.len {
+		results[idx] = rand.shuffle_clone(a) or { panic('shuffle failed') }
 	}
 	assert original == a
-	for idx in 1 .. 10 {
+	for idx in 1 .. results.len {
 		assert results[idx].len == 10
 		assert results[idx] != results[0]
 		assert results[idx] != original
