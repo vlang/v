@@ -1027,7 +1027,13 @@ fn (t &Transformer) iterator_for_in_info(iter_type_id u32) ?IteratorForInInfo {
 		&& !for_iter_type_has_generic_placeholder(clean) && info.name.contains('.') {
 		method_syntax := flat.source_type_syntax(flat.source_type_id(info.name))
 		receiver := flat.source_type_syntax(method_syntax.qualifier())
-		mut concrete_receiver := clean
+		// A local spelling such as `Result` must keep the module of the
+		// resolved method. Only a generic receiver needs its arguments rebuilt.
+		mut concrete_receiver := if receiver.generic_app_valid() {
+			clean
+		} else {
+			method_syntax.qualifier()
+		}
 		if receiver.generic_app_valid() && syntax.generic_app_args().len > 0 {
 			mut parts := [receiver.generic_app_base()]
 			parts << syntax.generic_app_args()
