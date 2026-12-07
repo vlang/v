@@ -450,8 +450,12 @@ fn test_roundtrip_varied_input_sizes() {
 		[u8(0x41)],
 		[]u8{len: 256, init: u8(index)},
 		'A'.repeat(1_000).bytes().repeat(100),
-	]
+	]!
 	for data in inputs {
+		defer {
+			// Each input is owned by this iteration.
+			unsafe { data.free() }
+		}
 		assert_zlib_roundtrip(data)!
 		assert_gzip_roundtrip(data)!
 		assert_raw_roundtrip(data)!
@@ -511,6 +515,10 @@ fn assert_raw_roundtrip(data []u8) ! {
 
 fn test_roundtrip_incompressible_data() {
 	data := noise_bytes(64 * 1024)
+	defer {
+		// All format checks share this generated input.
+		unsafe { data.free() }
+	}
 	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
 		c := compress(data, format: fmt)!
 		defer {
@@ -530,6 +538,10 @@ fn test_roundtrip_incompressible_data() {
 
 fn test_roundtrip_highly_compressible_data() {
 	data := 'abcabc'.repeat(200).bytes().repeat(100)
+	defer {
+		// All format checks share this generated input.
+		unsafe { data.free() }
+	}
 	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
 		c := compress(data, format: fmt)!
 		defer {
