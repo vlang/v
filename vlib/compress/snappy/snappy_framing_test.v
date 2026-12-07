@@ -261,8 +261,15 @@ fn test_incremental_encoder_read_drains_output() {
 		collected << chunk[..n]
 	}
 
+	// Appending copies the bytes from the read buffer.
+	unsafe { chunk.free() }
 	expected := encode_stream(input)
 	assert collected == expected, 'read() did not produce the same bytes as encode_stream'
+	// The test owns both encoded outputs.
+	unsafe {
+		expected.free()
+		collected.free()
+	}
 }
 
 // ---------------------------------------------------------------------------
