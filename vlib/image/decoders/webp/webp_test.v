@@ -470,7 +470,7 @@ fn test_webp_player_4webp() ! {
 		if rgba.len != anim.frames[i].rgba.len {
 			return error('4.webp player: step ${i} size mismatch')
 		}
-		if fnv1a64(rgba) != fnv1a64(anim.frames[i].rgba) {
+		if rgba != anim.frames[i].rgba {
 			return error('4.webp player: step ${i} content mismatch')
 		}
 	}
@@ -487,7 +487,7 @@ fn test_webp_player_4webp() ! {
 	first := player.step() or {
 		return error('4.webp player: step after reset failed')
 	}
-	if fnv1a64(first) != fnv1a64(anim.frames[0].rgba) {
+	if first != anim.frames[0].rgba {
 		return error('4.webp player: loop did not rewind to frame 0')
 	}
 	player.free()
