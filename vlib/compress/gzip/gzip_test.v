@@ -86,6 +86,10 @@ fn valid_streams() ![][]u8 {
 	}
 	// the empty input, short ones, and more than one callback chunk
 	data := 'abcdefghij'.repeat(40).bytes().repeat(100)
+	defer {
+		// The fixture owns the input shared across the prefix compressions.
+		unsafe { data.free() }
+	}
 	for size in [0, 1, 12, 40_000] {
 		streams << compress(data[..size])!
 	}
