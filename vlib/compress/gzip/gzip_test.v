@@ -97,7 +97,9 @@ fn valid_streams() ![][]u8 {
 			plain.free()
 		}
 	}
-	mut streams := [][]u8{}
+	prefix_sizes := [0, 1, 12, 40_000]!
+	sample_names := ['known.gz', 'readme_level_1.gz', 'readme_level_9.gz']!
+	mut streams := [][]u8{cap: payloads.len + prefix_sizes.len + sample_names.len}
 	for btype, payload in payloads {
 		assert (payload[0] >> 1) & 3 == btype
 		streams << gzip_stream(payload, plain)
@@ -112,10 +114,10 @@ fn valid_streams() ![][]u8 {
 		// The fixture owns the input shared across the prefix compressions.
 		unsafe { data.free() }
 	}
-	for size in [0, 1, 12, 40_000] {
+	for size in prefix_sizes {
 		streams << compress(data[..size])!
 	}
-	for name in ['known.gz', 'readme_level_1.gz', 'readme_level_9.gz'] {
+	for name in sample_names {
 		streams << os.read_bytes(s(name))!
 	}
 	for good in streams {
