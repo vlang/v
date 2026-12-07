@@ -1801,22 +1801,39 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 		t.pending_stmts << t.make_if(not_ok, inplace_else, t.make_empty())
 		return t.make_selector(t.make_ident(inplace_name), 'value', storage_value_type)
 	}
-	prelude << t.make_staging_value_decl(val_tmp, storage_value_type)
+	mut result_type := storage_value_type
+	if node.value !in ['?', '!'] && flat.source_type_shape(node.typ).has(.option_type) {
+		optional_target := t.qualify_optional_type(node.typ)
+		body_type := t.stmt_value_type(body_id)
+		if (t.or_body_is_none(body_id) || body_type == flat.source_type_none
+			|| t.is_optional_type_name(body_type))
+			&& t.normalize_type_alias(t.optional_base_type(optional_target)) == t.normalize_type_alias(storage_value_type) {
+			// The fallback belongs to the assignment's option, so keep an option
+			// temporary instead of propagating `none` from the enclosing function.
+			result_type = optional_target
+		}
+	}
+	prelude << t.make_staging_value_decl(val_tmp, result_type)
 
 	opt_ident := t.make_ident(opt_tmp)
 	ok_cond := t.make_selector(opt_ident, 'ok', flat.source_type_bool)
 	value_expr := t.make_selector(t.make_ident(opt_tmp), 'value', storage_value_type)
-	then_value := t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	payload := t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	then_value := if result_type != storage_value_type {
+		t.make_optional_some(payload, result_type)
+	} else {
+		payload
+	}
 	mut then_stmts := []flat.NodeId{}
 	t.drain_pending(mut then_stmts)
 	then_assign := t.make_assign(t.make_ident(val_tmp), then_value)
 	then_stmts << then_assign
 	then_block := t.make_block_skip_scope_drops(then_stmts)
 	else_stmts := if multi_types := t.multi_return_types_for_expr(expr_id, 0) {
-		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, storage_value_type, multi_types,
+		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, result_type, multi_types,
 			node.value, opt_tmp)
 	} else {
-		t.lower_or_body_to_stmts(body_id, val_tmp, storage_value_type, node.value, opt_tmp)
+		t.lower_or_body_to_stmts(body_id, val_tmp, result_type, node.value, opt_tmp)
 	}
 	else_block := t.make_or_else_block(node.value, else_stmts)
 	if_stmt := t.make_if(ok_cond, then_block, else_block)
@@ -2635,7 +2652,8 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 		if body.kind == .comptime_if && target_name != '' {
 			return [t.lower_or_comptime_if_value(body, target_name, target_type_id)]
 		}
-		if body.kind == .none_expr && t.is_optional_type_name(t.cur_fn_ret_type) {
+		if body.kind == .none_expr && !t.is_optional_type_name(target_type_id)
+			&& t.is_optional_type_name(t.cur_fn_ret_type) {
 			return [t.make_none_return_stmt()]
 		}
 		if body.kind == .call && t.is_noreturn_call(body_id) {
@@ -2714,7 +2732,8 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 			} else if inner.kind == .call && t.is_error_call(inner)
 				&& t.is_optional_type_name(t.cur_fn_ret_type) {
 				result << t.make_return(inner_id, t.cur_fn_ret_type)
-			} else if inner.kind == .none_expr && t.is_optional_type_name(t.cur_fn_ret_type) {
+			} else if inner.kind == .none_expr && !t.is_optional_type_name(target_type_id)
+				&& t.is_optional_type_name(t.cur_fn_ret_type) {
 				result << t.make_none_return_stmt()
 			} else if t.is_optional_type_name(t.cur_fn_ret_type)
 				&& t.return_expr_is_propagated_err(inner_id, target_type_id) {
