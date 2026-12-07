@@ -1436,8 +1436,9 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 	}
 
 	if alternative {
-		// xtype is a string literal in T-SQL, independent of the identifier quote q.
-		str = "IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=${q}${table.name}${q} and xtype='U') CREATE TABLE ${q}${table.name}${q} ("
+		// sysobjects stores name and xtype as string literals, independent of the identifier quote q.
+		name_literal := sql_string_literal(sql_dialect, table.name)!
+		str = "IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=${name_literal} and xtype='U') CREATE TABLE ${q}${table.name}${q} ("
 	}
 
 	mut fs := []string{}
