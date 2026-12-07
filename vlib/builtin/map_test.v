@@ -284,7 +284,6 @@ fn test_delete_size() {
 			m[arr[i]] = i
 		}
 		assert m.len == 10
-		println(m.len)
 		for i in 0 .. 10 {
 			m.delete(arr[i])
 		}
