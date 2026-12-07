@@ -291,7 +291,14 @@ fn test_incremental_decoder_large_chunks() {
 		dec.write(stream[pos..end]) or { panic(err) }
 		pos = end
 	}
-	assert drain_decoder(mut dec, input.len) == input, 'incremental decoder failed (large chunks)'
+	decoded := drain_decoder(mut dec, input.len)
+	assert decoded == input, 'incremental decoder failed (large chunks)'
+	// The test owns the original input, encoded stream, and collected output.
+	unsafe {
+		decoded.free()
+		stream.free()
+		input.free()
+	}
 }
 
 fn test_incremental_decoder_read_drains_output() {
