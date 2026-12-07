@@ -8002,9 +8002,9 @@ fn (mut t Transformer) transform_const_decl(node flat.Node) {
 				&& t.a.child_node(&val, 0).kind == .array_literal {
 				new_val := t.transform_const_expr_no_pending(val_id)
 				t.a.children[cf.children_start] = new_val
-			} else if val.kind in [.struct_init, .cast_expr, .call, .array_literal, .array_init,
-				.map_init, .fn_literal, .lambda_expr, .sizeof_expr, .selector, .index, .prefix,
-				.paren] {
+			} else if val.kind in [.struct_init, .assoc, .cast_expr, .call, .array_literal,
+				.array_init, .map_init, .fn_literal, .lambda_expr, .sizeof_expr, .selector, .index,
+				.prefix, .paren] {
 				new_val := t.transform_const_expr_no_pending(val_id)
 				t.a.children[cf.children_start] = new_val
 			} else if val.kind == .infix && val.children_count >= 2 {
