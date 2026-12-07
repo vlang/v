@@ -324,6 +324,8 @@ fn test_stored_block_after_huffman_block_with_short_end_of_block_code() {
 			plain.free()
 		}
 	}
+	// The map owns its keys and backing storage.
+	unsafe { payloads.free() }
 }
 
 fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
