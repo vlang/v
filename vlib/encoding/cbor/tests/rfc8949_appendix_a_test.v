@@ -381,74 +381,99 @@ fn test_array_with_map_inside() {
 // Tags
 // ---------------------------------------------------------------------
 
+const appendix_tag_date_time_wire = [u8(0xc0), 0x74, `2`, `0`, `1`, `3`, `-`, `0`, `3`, `-`, `2`,
+	`1`, `T`, `2`, `0`, `:`, `0`, `4`, `:`, `0`, `0`, `Z`]
+
 fn test_tag_date_time() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_tag_date_time_wire.len })
 	p.pack_tag(0)
 	p.pack_text('2013-03-21T20:04:00Z')
-	assert p.bytes().hex() == 'c074323031332d30332d32315432303a30343a30305a'
+	assert p.bytes() == appendix_tag_date_time_wire
 }
+
+const appendix_tag_epoch_int_wire = [u8(0xc1), 0x1a, 0x51, 0x4b, 0x67, 0xb0]
 
 fn test_tag_epoch_int() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_tag_epoch_int_wire.len })
 	p.pack_tag(1)
 	p.pack_int(1363896240)
-	assert p.bytes().hex() == 'c11a514b67b0'
+	assert p.bytes() == appendix_tag_epoch_int_wire
 }
+
+const appendix_tag_epoch_float_wire = [u8(0xc1), 0xfb, 0x41, 0xd4, 0x52, 0xd9, 0xec, 0x20, 0x00,
+	0x00]
 
 fn test_tag_epoch_float() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_tag_epoch_float_wire.len })
 	p.pack_tag(1)
 	p.pack_float64(1363896240.5)
-	assert p.bytes().hex() == 'c1fb41d452d9ec200000'
+	assert p.bytes() == appendix_tag_epoch_float_wire
 }
 
+const appendix_tag_uri_wire = [u8(0xd8), 0x20, 0x76, `h`, `t`, `t`, `p`, `:`, `/`, `/`, `w`, `w`,
+	`w`, `.`, `e`, `x`, `a`, `m`, `p`, `l`, `e`, `.`, `c`, `o`, `m`]
+
 fn test_tag_uri() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_tag_uri_wire.len })
 	p.pack_tag(32)
 	p.pack_text('http://www.example.com')
-	assert p.bytes().hex() == 'd82076687474703a2f2f7777772e6578616d706c652e636f6d'
+	assert p.bytes() == appendix_tag_uri_wire
 }
+
+const appendix_tag_unsigned_bignum_wire = [u8(0xc2), 0x49, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00]
 
 fn test_tag_unsigned_bignum() {
 	// Tag 2 + 9-byte big-endian magnitude for 18446744073709551616 = 2^64.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_tag_unsigned_bignum_wire.len })
 	p.pack_tag(2)
 	p.pack_bytes([u8(0x01), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
-	assert p.bytes().hex() == 'c249010000000000000000'
+	assert p.bytes() == appendix_tag_unsigned_bignum_wire
 }
 
 // ---------------------------------------------------------------------
 // Indefinite-length items
 // ---------------------------------------------------------------------
 
+const appendix_indefinite_byte_string_wire = [u8(0x5f), 0x42, 0x01, 0x02, 0x43, 0x03, 0x04, 0x05,
+	0xff]
+
 fn test_indefinite_byte_string() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_indefinite_byte_string_wire.len })
 	p.pack_bytes_indef()!
 	p.pack_bytes([u8(0x01), 0x02])
 	p.pack_bytes([u8(0x03), 0x04, 0x05])
 	p.pack_break()!
-	assert p.bytes().hex() == '5f42010243030405ff'
+	assert p.bytes() == appendix_indefinite_byte_string_wire
 }
 
+const appendix_indefinite_text_string_wire = [u8(0x7f), 0x65, 0x73, 0x74, 0x72, 0x65, 0x61, 0x64,
+	0x6d, 0x69, 0x6e, 0x67, 0xff]
+
 fn test_indefinite_text_string() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_indefinite_text_string_wire.len })
 	p.pack_text_indef()!
 	p.pack_text('strea')
 	p.pack_text('ming')
 	p.pack_break()!
-	assert p.bytes().hex() == '7f657374726561646d696e67ff'
+	assert p.bytes() == appendix_indefinite_text_string_wire
 }
 
+const appendix_indefinite_array_wire = [u8(0x9f), 0xff]
+
 fn test_indefinite_array() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_indefinite_array_wire.len })
 	p.pack_array_indef()!
 	p.pack_break()!
-	assert p.bytes().hex() == '9fff'
+	assert p.bytes() == appendix_indefinite_array_wire
 }
+
+const appendix_indefinite_array_with_definite_inside_wire = [u8(0x9f), 0x01, 0x82, 0x02, 0x03,
+	0x9f, 0x04, 0x05, 0xff, 0xff]
 
 fn test_indefinite_array_with_definite_inside() {
 	// [_ 1, [2, 3], [_ 4, 5]]
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_indefinite_array_with_definite_inside_wire.len })
 	p.pack_array_indef()!
 	p.pack_int(1)
 	p.pack_array_header(2)
@@ -459,12 +484,15 @@ fn test_indefinite_array_with_definite_inside() {
 	p.pack_int(5)
 	p.pack_break()!
 	p.pack_break()!
-	assert p.bytes().hex() == '9f018202039f0405ffff'
+	assert p.bytes() == appendix_indefinite_array_with_definite_inside_wire
 }
+
+const appendix_indefinite_map_wire = [u8(0xbf), 0x61, 0x61, 0x01, 0x61, 0x62, 0x9f, 0x02, 0x03,
+	0xff, 0xff]
 
 fn test_indefinite_map() {
 	// {_ "a": 1, "b": [_ 2, 3]}
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_indefinite_map_wire.len })
 	p.pack_map_indef()!
 	p.pack_text('a')
 	p.pack_int(1)
@@ -474,7 +502,7 @@ fn test_indefinite_map() {
 	p.pack_int(3)
 	p.pack_break()!
 	p.pack_break()!
-	assert p.bytes().hex() == 'bf61610161629f0203ffff'
+	assert p.bytes() == appendix_indefinite_map_wire
 }
 
 // ---------------------------------------------------------------------
