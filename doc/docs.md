@@ -10835,6 +10835,11 @@ Example:
 v -os linux -cc cosmocc .
 ```
 
+For Emscripten, use `v -os wasm32_emscripten -cc emcc -o app.js .`.
+The generated launcher keeps its requested basename. Deploy its companion `.wasm` file
+and any generated data or worker files alongside it. An `.html` output also keeps the
+generated JavaScript file beside the HTML launcher.
+
 You will need to install Clang, LLD linker, and download a zip file with
 libraries and include files for Windows and Linux. V will provide you with a link.
 

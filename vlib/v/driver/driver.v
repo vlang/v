@@ -13884,6 +13884,7 @@ pub fn run(args []string) {
 	mut unchanged_build_source_reads := map[string]V3SourceRead{}
 	mut unchanged_build_output_listing := ''
 	unchanged_build_cache_enabled := native_compiler_cacheable && backend in ['c', 'arm64']
+		&& target.os != 'wasm32_emscripten'
 		&& v3_compiler_runs_background_c_work() && explicit_output && !should_run
 		&& prefs.hot_fn.len == 0 && !c_only && !is_o && !is_shared && !is_test_command && !is_debug && !race
 		&& !is_v3_test_file(input_file, backend, target)
@@ -14907,6 +14908,7 @@ pub fn run(args []string) {
 	// build said about the program. Builds that leave more than an executable behind
 	// (debug symbols, C sources, profiles, coverage, a test report) run in full.
 	program_executable_enabled := backend == 'c' && cache_state.manager.enabled
+		&& target.os != 'wasm32_emscripten'
 		&& persistent_program_cache && !c_only && !is_o && !is_shared && !is_liveshared
 		&& !is_livemain && !is_selfhost && !use_cached_dev_dylib && !is_debug && !is_c_debug
 		&& !race && !is_repl && !is_crun && !is_direct_vsh && test_files.len == 0
@@ -17310,8 +17312,11 @@ pub fn run(args []string) {
 		mut cc_dir_moved := false
 		mut cc_src := output_file
 		mut cc_out := ''
-		cc_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared,
-			is_o)
+		cc_output_name := if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
+			os.file_name(bin_file)
+		} else {
+			c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared, is_o)
+		}
 		if !c_only {
 			cc_dir = os.join_path_single(v3_output_dir(bin_file), '.${os.base(bin_file)}.v3cc.${tempname.unique_token()}')
 			// tcc.exe is not long-path aware, so a build dir near MAX_PATH cannot hold its files.
@@ -19125,6 +19130,13 @@ Please install the corresponding development package/libraries and make sure the
 					&receipt_headers, !cache_state.manager.enabled || native_inputs.user_supplied.len > 0,
 					&c_object_cache_stats, [cc_dir, cache_state.manager.dir,
 						os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs'), unchanged_build_cache_dir]))
+		}
+		if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
+			publish_emscripten_companions(staged_binary, bin_file, verbose || show_cc) or {
+				eprintln('failed to finalize Emscripten companion files for ${bin_file}: ${err}')
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
 		}
 		print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
 		os.mv(staged_binary, bin_file) or {
