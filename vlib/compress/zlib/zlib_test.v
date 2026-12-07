@@ -56,6 +56,12 @@ fn test_zlib_roundtrip_text() {
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
+	// The round trip owns its input and both codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		data.free()
+	}
 }
 
 fn test_zlib_roundtrip_empty() {
@@ -63,6 +69,12 @@ fn test_zlib_roundtrip_empty() {
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
+	// The round trip owns its input and both codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		data.free()
+	}
 }
 
 fn test_zlib_roundtrip_binary() {
@@ -70,6 +82,12 @@ fn test_zlib_roundtrip_binary() {
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
+	// The round trip owns its input and both codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		data.free()
+	}
 }
 
 fn test_zlib_roundtrip_large() {
