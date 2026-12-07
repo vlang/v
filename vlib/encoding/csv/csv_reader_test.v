@@ -445,7 +445,11 @@ fn create_csv(file_path string, size int) !i64 {
 	}
 	b.writeln('pippo,count,count1,pera,sempronio,float')
 	for i in 0 .. size {
-		line := '${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}'
+		random_int := rand.int()
+		float_text := (f32(rand.u32()) / 1000.0).str()
+		line := '${random_int}, ${i}, 3, "txt1${i}", "txt2${i}", ${float_text}'
+		// Interpolation copies the float text into the row.
+		unsafe { float_text.free() }
 		b.writeln(line)
 		// The builder has copied this row into its buffer.
 		unsafe { line.free() }
