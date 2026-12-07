@@ -260,7 +260,10 @@ fn test_gzip_with_invalid_flags() {
 
 fn test_gzip_decompress_callback() {
 	uncompressed := '321323'.repeat(100).bytes().repeat(100)
+	input_len := uncompressed.len
 	gz := compress(uncompressed)!
+	// The callback reads the compressed stream.
+	unsafe { uncompressed.free() }
 	mut size := 0
 	mut ref := &size
 	decoded := decompress_with_callback(gz, fn (chunk []u8, ref &int) int {
@@ -270,7 +273,9 @@ fn test_gzip_decompress_callback() {
 		return chunk.len
 	}, ref)!
 	assert decoded == size
-	assert decoded == uncompressed.len
+	assert decoded == input_len
+	// The test owns the compressed stream.
+	unsafe { gz.free() }
 }
 
 fn test_gzip_decompress_callback_rejects_non_gzip() {
