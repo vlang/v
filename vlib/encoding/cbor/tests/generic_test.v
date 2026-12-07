@@ -149,7 +149,7 @@ fn test_struct_option_field() {
 		name: 'a'
 		tag:  none
 	}
-	bytes := cbor.encode[WithOption](none_p, cbor.EncodeOpts{})!
+	bytes := cbor.encode[WithOption](none_p, cbor.EncodeOpts{ initial_cap: 13 })!
 	got := cbor.decode[WithOption](bytes, cbor.DecodeOpts{})!
 	assert got.name == 'a'
 	assert got.tag == none
@@ -158,7 +158,7 @@ fn test_struct_option_field() {
 		name: 'b'
 		tag:  ?string('hot')
 	}
-	bytes2 := cbor.encode[WithOption](some_p, cbor.EncodeOpts{})!
+	bytes2 := cbor.encode[WithOption](some_p, cbor.EncodeOpts{ initial_cap: 16 })!
 	got2 := cbor.decode[WithOption](bytes2, cbor.DecodeOpts{})!
 	assert got2.name == 'b'
 	assert got2.tag != none
@@ -205,7 +205,7 @@ enum Color {
 }
 
 fn test_enum_round_trip() {
-	bytes := cbor.encode[Color](Color.green, cbor.EncodeOpts{})!
+	bytes := cbor.encode[Color](Color.green, cbor.EncodeOpts{ initial_cap: 1 })!
 	got := cbor.decode[Color](bytes, cbor.DecodeOpts{})!
 	assert got == Color.green
 }
