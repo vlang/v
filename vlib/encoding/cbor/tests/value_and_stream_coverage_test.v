@@ -34,25 +34,31 @@ fn test_new_negative_uses_the_encoded_argument() {
 	assert cbor.new_negative(u64(9223372036854775807)).as_int() or { panic('magnitude i64::max') } == i64(-9223372036854775808)
 }
 
+const accessor_above_i64_max = cbor.new_uint(u64(9223372036854775808))
+const accessor_negative_max_magnitude = cbor.new_negative(u64(18446744073709551615))
+const accessor_max_uint = cbor.new_uint(u64(18446744073709551615))
+const accessor_negative_one = cbor.new_int(-1)
+const accessor_one = cbor.new_int(1)
+
 fn test_as_int_returns_none_outside_i64_range() {
 	// 2^63 does not fit i64 as an unsigned value.
-	if _ := cbor.new_uint(u64(9223372036854775808)).as_int() {
+	if _ := accessor_above_i64_max.as_int() {
 		assert false, 'unsigned magnitude above i64::max must not be coerced'
 	}
 	// -1 - (2^64-1) is far below i64::min.
-	if _ := cbor.new_negative(u64(18446744073709551615)).as_int() {
+	if _ := accessor_negative_max_magnitude.as_int() {
 		assert false, 'negative magnitude u64::max must not be coerced'
 	}
 }
 
 fn test_as_uint_rejects_negative_values() {
-	if _ := cbor.new_int(-1).as_uint() {
+	if _ := accessor_negative_one.as_uint() {
 		assert false, 'a negative integer has no unsigned reading'
 	}
-	if _ := cbor.new_negative(u64(18446744073709551615)).as_uint() {
+	if _ := accessor_negative_max_magnitude.as_uint() {
 		assert false, 'new_negative is negative by construction'
 	}
-	assert cbor.new_uint(u64(18446744073709551615)).as_uint() or { panic('u64::max') } == u64(18446744073709551615)
+	assert accessor_max_uint.as_uint() or { panic('u64::max') } == u64(18446744073709551615)
 }
 
 fn test_new_text_new_bytes_and_new_tag_constructors() {
@@ -69,14 +75,16 @@ fn test_new_text_new_bytes_and_new_tag_constructors() {
 
 const accessor_null_value = cbor.Value(cbor.Null{})
 const accessor_undefined_value = cbor.Value(cbor.Undefined{})
+const accessor_zero = cbor.new_int(0)
+const accessor_null_text = cbor.new_text('null')
 
 fn test_is_nil_and_is_undefined_only_match_their_own_variant() {
 	assert accessor_null_value.is_nil()
 	assert accessor_null_value.is_undefined() == false
 	assert accessor_undefined_value.is_undefined()
 	assert accessor_undefined_value.is_nil() == false
-	assert cbor.new_int(0).is_nil() == false
-	assert cbor.new_text('null').is_undefined() == false
+	assert accessor_zero.is_nil() == false
+	assert accessor_null_text.is_undefined() == false
 }
 
 // ---------------------------------------------------------------------
@@ -99,19 +107,21 @@ const length_map_value = cbor.Value(cbor.Map{
 	]
 })
 const length_byte_string_value = cbor.new_bytes([u8(1), 2])
+const length_text_value = cbor.new_text('abcd')
 
 fn test_len_counts_the_content_of_container_and_string_variants() {
 	assert length_array_value.len() == 3
 	assert length_map_value.len() == 2
-	assert cbor.new_text('abcd').len() == 4
+	assert length_text_value.len() == 4
 	assert length_byte_string_value.len() == 2
 }
 
 const accessor_true_value = cbor.Value(cbor.Bool{ value: true })
 const accessor_float_value = cbor.new_float(2.5)
+const accessor_int_42 = cbor.new_int(42)
 
 fn test_len_is_zero_for_scalar_variants() {
-	assert cbor.new_int(42).len() == 0
+	assert accessor_int_42.len() == 0
 	assert accessor_float_value.len() == 0
 	assert accessor_null_value.len() == 0
 	assert accessor_undefined_value.len() == 0
@@ -125,6 +135,7 @@ fn test_len_is_zero_for_scalar_variants() {
 const indexed_array_value = cbor.Value(cbor.Array{
 	elements: [cbor.new_int(10), cbor.new_int(20), cbor.new_int(30)]
 })
+const non_array_text_value = cbor.new_text('not an array')
 
 fn test_at_indexes_arrays_and_reports_misses() {
 	assert indexed_array_value.at(0) or { panic('at(0)') }.as_int() or { panic('at(0) int') } == 10
@@ -135,7 +146,7 @@ fn test_at_indexes_arrays_and_reports_misses() {
 	if _ := indexed_array_value.at(-1) {
 		assert false, 'a negative index is out of range'
 	}
-	if _ := cbor.new_text('not an array').at(0) {
+	if _ := non_array_text_value.at(0) {
 		assert false, 'at must not read from a Text value'
 	}
 }
@@ -168,7 +179,7 @@ fn test_get_looks_up_string_keys_only() {
 	if _ := mixed_key_map_value.get('9') {
 		assert false, 'an integer key must not match the string "9"'
 	}
-	if _ := cbor.new_int(1).get('a') {
+	if _ := accessor_one.get('a') {
 		assert false, 'get must not read from a non-Map value'
 	}
 }
@@ -182,14 +193,15 @@ const single_entry_map_value = cbor.Value(cbor.Map{
 		value: cbor.new_int(1)
 	}]
 })
+const accessor_text_x = cbor.new_text('x')
 
 fn test_as_array_and_as_map_return_none_on_the_wrong_variant() {
 	assert single_element_array_value.as_array() or { panic('as_array') }.len == 1
 	assert single_entry_map_value.as_map() or { panic('as_map') }.len == 1
-	if _ := cbor.new_text('x').as_array() {
+	if _ := accessor_text_x.as_array() {
 		assert false, 'a Text value is not an Array'
 	}
-	if _ := cbor.new_int(1).as_map() {
+	if _ := accessor_one.as_map() {
 		assert false, 'an IntNum value is not a Map'
 	}
 }
@@ -203,27 +215,27 @@ const accessor_false_value = cbor.Value(cbor.Bool{
 })
 const accessor_byte_string_value = cbor.new_bytes([u8(0xde), 0xad])
 const accessor_single_byte_value = cbor.new_bytes([u8(1)])
+const accessor_expected_bytes = [u8(0xde), 0xad]
+const accessor_hi_text = cbor.new_text('hi')
+const accessor_text_a = cbor.new_text('a')
 
 fn test_as_bool_as_float_as_string_as_bytes_match_only_their_variant() {
 	assert accessor_true_value.as_bool() or { panic('as_bool') }
 	assert accessor_false_value.as_bool() or { panic('as_bool false') } == false
 	assert accessor_float_value.as_float() or { panic('as_float') } == 2.5
-	assert cbor.new_text('hi').as_string() or { panic('as_string') } == 'hi'
-	assert accessor_byte_string_value.as_bytes() or { panic('as_bytes') } == [
-		u8(0xde),
-		0xad,
-	]
+	assert accessor_hi_text.as_string() or { panic('as_string') } == 'hi'
+	assert accessor_byte_string_value.as_bytes() or { panic('as_bytes') } == accessor_expected_bytes
 
-	if _ := cbor.new_int(1).as_bool() {
+	if _ := accessor_one.as_bool() {
 		assert false, 'an integer is not a CBOR bool'
 	}
-	if _ := cbor.new_int(1).as_float() {
+	if _ := accessor_one.as_float() {
 		assert false, 'an integer is not a CBOR float'
 	}
 	if _ := accessor_single_byte_value.as_string() {
 		assert false, 'a byte string is not a text string'
 	}
-	if _ := cbor.new_text('a').as_bytes() {
+	if _ := accessor_text_a.as_bytes() {
 		assert false, 'a text string is not a byte string'
 	}
 }
@@ -241,7 +253,7 @@ fn test_as_tag_reads_number_and_content_and_none_elsewhere() {
 	enum2, empty_content := accessor_empty_tag.as_tag() or { panic('empty as_tag') }
 	assert enum2 == u64(7)
 	assert empty_content.is_nil()
-	if _, _ := cbor.new_int(1).as_tag() {
+	if _, _ := accessor_one.as_tag() {
 		assert false, 'a non-Tag value must read as none'
 	}
 }
