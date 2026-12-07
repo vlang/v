@@ -82,10 +82,23 @@ fn assert_trailer_errors(data []u8, start int, reason string) {
 fn assert_checksum_errors(payload []u8, plain []u8) ! {
 	z := zlib_stream(payload, plain)
 	gz := gzip_stream(payload, plain)
-	assert decompress(z)! == plain
-	assert decompress(gz)! == plain
-	assert decompress_chunked(z)! == plain
-	assert decompress_chunked(gz)! == plain
+	// The helper owns each decoded output.
+	zlib_decoded := decompress(z)!
+	assert zlib_decoded == plain
+	unsafe { zlib_decoded.free() }
+
+	gzip_decoded := decompress(gz)!
+	assert gzip_decoded == plain
+	unsafe { gzip_decoded.free() }
+
+	zlib_chunked := decompress_chunked(z)!
+	assert zlib_chunked == plain
+	unsafe { zlib_chunked.free() }
+
+	gzip_chunked := decompress_chunked(gz)!
+	assert gzip_chunked == plain
+	unsafe { gzip_chunked.free() }
+
 	assert_trailer_errors(z, z.len - 4, 'invalid zlib stream: adler32 mismatch')
 	assert_trailer_errors(gz, gz.len - 8, 'invalid gzip stream: crc32 mismatch')
 	assert_trailer_errors(gz, gz.len - 4, 'invalid gzip stream: size mismatch')
