@@ -37,6 +37,6 @@ fn test_decode() {
 	} {
 		input := base58.decode(output)!
 		println('> output: `${output}` | decoded input: `${input}` | bytes: ${input.hex()}')
-		assert input.hex() == expected.hex()
+		assert input == expected
 	}
 }
