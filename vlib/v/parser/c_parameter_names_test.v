@@ -1,14 +1,10 @@
 module parser
 
-import os
 import v.pref
 
 fn test_c_function_parameters_preserve_c_names() {
-	path := os.join_path(os.vtmp_dir(), 'c_parameter_names_${os.getpid()}.c.v')
-	defer { os.rm(path) or {} }
-	os.write_file(path, 'fn C.external_call(AP voidptr, N i32, B &f64) i32\n')!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('c_parameter_names.c.v', 'fn C.external_call(AP voidptr, N i32, B &f64) i32\n')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
