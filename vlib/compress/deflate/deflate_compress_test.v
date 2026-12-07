@@ -23,6 +23,8 @@ fn test_every_level_round_trips() {
 		for level in 0 .. 10 {
 			roundtrip(data, level) or { assert false, '${name}: ${err}' }
 		}
+		// Each case owns its input buffer.
+		unsafe { data.free() }
 	}
 }
 
