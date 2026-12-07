@@ -1817,6 +1817,9 @@ fn (a &FlatAst) index_parents_locked() {
 pub fn (mut a FlatAst) install_parent_index(parents []NodeId) {
 	assert parents.len == a.nodes.len
 	a.reset_parents()
+	// A fork can still have an unmaterialized base when installing a dense index.
+	a.parents_fork = []NodeId{}
+	a.parents_fork_own = 0
 	if parents.len > a.parents.cap {
 		unsafe { free_parent_storage(mut a.parents) }
 		a.parents = parent_storage(parents.len)

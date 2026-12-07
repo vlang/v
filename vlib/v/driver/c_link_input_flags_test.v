@@ -400,8 +400,12 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	assert plan.flags == flags
 	assert plan.requests == 1
 	assert plan.direct_objects == 1
+	mut without_receipt := CObjectCacheStats{ retain_link_plan_dependencies: false }
+	assert valid_c_link_plan(manifest, mut without_receipt) != none
+	assert without_receipt.missing_candidates.len == 0
 	newly_selected := os.join_path(root, 'unselected_32.h')
 	os.write_file(newly_selected, 'new header in earlier search directory')!
+	assert valid_c_link_plan(manifest, mut without_receipt) == none
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.rm(newly_selected)!
 	// A file used only as an option operand must not become a required object.
