@@ -188,8 +188,7 @@ fn kraft_sum(lens []int, max_len int) u64 {
 	return total
 }
 
-fn check_lengths(mut c Compressor, freq []u32, max_len int) {
-	mut lens := []int{len: freq.len}
+fn check_lengths(mut c Compressor, freq []u32, max_len int, mut lens []int) {
 	c.huffman_lengths(freq, max_len, mut lens)
 	mut used := 0
 	for i, f in freq {
@@ -210,8 +209,9 @@ fn test_length_limiting_keeps_the_code_complete() {
 	// These precode frequencies made the former repair, which counted
 	// clamped leaves instead of the Kraft sum, produce an over-subscribed
 	// code (sum 129/128) that zlib rejects.
-	check_lengths(mut c, [u32(34), 1, 6, 5, 13, 4, 5, 6, 130, 1, 24, 14, 1, 6, 1, 11, 14, 26, 10],
-		max_precode_bits)
+	freq := [u32(34), 1, 6, 5, 13, 4, 5, 6, 130, 1, 24, 14, 1, 6, 1, 11, 14, 26, 10]
+	mut lens := []int{len: freq.len}
+	check_lengths(mut c, freq, max_precode_bits, mut lens)
 }
 
 fn test_length_limiting_on_skewed_frequencies() {
@@ -224,8 +224,10 @@ fn test_length_limiting_on_skewed_frequencies() {
 		fib[i] = fib[i - 1] + fib[i - 2]
 	}
 	mut c := new_compressor(6)!
+	mut wide_lens := []int{len: num_litlen_codes}
 	mut state := u32(7)
 	for n in [19, 30] {
+		mut pre_lens := []int{len: n}
 		for _ in 0 .. 200 {
 			mut freq := fib[..n].clone()
 			for i := n - 1; i > 0; i-- {
@@ -233,12 +235,12 @@ fn test_length_limiting_on_skewed_frequencies() {
 				j := int((state >> 16) % u32(i + 1))
 				freq[i], freq[j] = freq[j], freq[i]
 			}
-			check_lengths(mut c, freq, max_precode_bits)
+			check_lengths(mut c, freq, max_precode_bits, mut pre_lens)
 			mut wide := []u32{len: num_litlen_codes}
 			for i, f in freq {
 				wide[i * 9] = f
 			}
-			check_lengths(mut c, wide, max_code_bits)
+			check_lengths(mut c, wide, max_code_bits, mut wide_lens)
 		}
 	}
 }
