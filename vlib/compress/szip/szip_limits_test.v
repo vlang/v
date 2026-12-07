@@ -150,7 +150,14 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	}
 	z.close_entry()
 	z.close()
-	assert os.read_bytes(chunked)! == os.read_bytes(whole)!
+	{
+		// The comparison only borrows the owned file buffers.
+		chunked_bytes := os.read_bytes(chunked)!
+		defer { unsafe { chunked_bytes.free() } }
+		whole_bytes := os.read_bytes(whole)!
+		defer { unsafe { whole_bytes.free() } }
+		assert chunked_bytes == whole_bytes
+	}
 	mut r := szip.open(chunked, .no_compression, .read_only)!
 	defer { r.close() }
 	r.open_entry('data.txt')!
