@@ -120,6 +120,10 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	root := limits_root('chunks')
 	defer { os.rmdir_all(root) or {} }
 	data := 'chunked contents\n'.repeat(20_000).bytes()
+	defer {
+		// Both write paths and the read-back check share this owned input.
+		unsafe { data.free() }
+	}
 	whole := os.join_path(root, 'whole.zip')
 	write_archive(whole, .default_compression, {
 		'data.txt': data
