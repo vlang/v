@@ -600,12 +600,13 @@ fn (mut m map) set_general(key voidptr, value voidptr) {
 // Doubles the size of the hashmap
 fn (mut m map) expand() {
 	old_cap := m.even_index
+	old_meta_bytes := sizeof(u32) * (old_cap + 2 + m.extra_metas)
 	m.even_index = ((m.even_index + 2) << 1) - 2
 	// Check if any hashbits are left
 	if m.cached_hashbits == 0 {
 		m.shift += max_cached_hashbits
 		m.cached_hashbits = max_cached_hashbits
-		m.rehash()
+		m.rehash(old_meta_bytes)
 	} else {
 		m.cached_rehash(old_cap)
 		m.cached_hashbits--
@@ -617,12 +618,12 @@ fn (mut m map) expand() {
 // to their hash value into the newly sized key-value container.
 // Rehashes are performed when the load_factor is going to surpass
 // the max_load_factor in an operation.
-fn (mut m map) rehash() {
+fn (mut m map) rehash(old_meta_bytes u32) {
 	meta_bytes := sizeof(u32) * (m.even_index + 2 + m.extra_metas)
-	m.reserve_metas(meta_bytes)
+	m.reserve_metas(old_meta_bytes, meta_bytes)
 }
 
-fn (mut m map) reserve_metas(meta_bytes u32) {
+fn (mut m map) reserve_metas(old_meta_bytes u32, meta_bytes u32) {
 	if isnil(m.metas) {
 		fresh := unsafe { malloc_noscan(int(meta_bytes)) }
 		if isnil(fresh) { _memory_panic(@FN, int(meta_bytes)) }
@@ -632,7 +633,10 @@ fn (mut m map) reserve_metas(meta_bytes u32) {
 		}
 	} else {
 		unsafe {
-			x := v_realloc(byteptr(m.metas), int(meta_bytes))
+			// v_realloc cannot know the old block size, and under -prealloc it
+			// copies the whole new size from the old block. Pass the real old
+			// size so realloc_data copies only bytes that actually exist.
+			x := realloc_data(byteptr(m.metas), int(old_meta_bytes), int(meta_bytes))
 			m.metas = &u32(x)
 			vmemset(m.metas, 0, int(meta_bytes))
 		}
@@ -1190,7 +1194,7 @@ fn (mut m map) delete_compacted(index int) {
 			}
 		}
 	}
-	staged.rehash()
+	staged.rehash(0) // staged.metas is nil, so there is no old block to copy
 	old_storage := m.key_values
 	old_metas := m.metas
 	m.key_values = staged.key_values
