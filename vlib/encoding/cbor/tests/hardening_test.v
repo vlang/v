@@ -394,26 +394,19 @@ struct Foo {
 // ---------------------------------------------------------------------
 
 const canonical_half_one_wire = [u8(0xf9), 0x3c, 0x00]
+const double_width_float = cbor.Value(cbor.FloatNum{ value: 1.0, bits: .double })
 
 fn test_canonical_overrides_float_bits_hint() {
-	v := cbor.FloatNum{
-		value: 1.0
-		bits:  .double
-	}
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true, initial_cap: canonical_half_one_wire.len })
-	p.pack_value(v)!
+	p.pack_value(double_width_float)!
 	assert p.bytes() == canonical_half_one_wire, 'got ${p.bytes().hex()}'
 }
 
 fn test_non_canonical_preserves_float_bits_hint() {
 	// Without canonical mode the hint dictates the wire width, so the
 	// encoder honours `.double` even when the value fits a half.
-	v := cbor.FloatNum{
-		value: 1.0
-		bits:  .double
-	}
 	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 9 })
-	p.pack_value(v)!
+	p.pack_value(double_width_float)!
 	assert p.bytes()[0] == 0xfb, 'non-canonical must respect .double hint'
 }
 
@@ -500,16 +493,17 @@ fn test_time_decode_rounds_nanoseconds() {
 // reject on the way back.
 // ---------------------------------------------------------------------
 
+const lone_utf8_continuation = '\x80'
+
 fn test_encode_string_rejects_invalid_utf8_when_opted_in() {
 	// Lone continuation byte 0x80 — invalid UTF-8.
-	bad := unsafe { tos([u8(0x80)].data, 1) }
-	if _ := cbor.encode[string](bad, cbor.EncodeOpts{ validate_utf8: true }) {
+	if _ := cbor.encode[string](lone_utf8_continuation, cbor.EncodeOpts{ validate_utf8: true, initial_cap: 2 }) {
 		assert false, 'expected validate_utf8 to reject invalid string'
 	}
 }
 
 fn test_encode_string_passes_valid_utf8_with_validation() {
-	got := cbor.encode[string]('héllo', cbor.EncodeOpts{ validate_utf8: true })!
+	got := cbor.encode[string]('héllo', cbor.EncodeOpts{ validate_utf8: true, initial_cap: 7 })!
 	// `héllo` = 68 c3 a9 6c 6c 6f → header 66 (text len 6) + 6 bytes.
 	assert got.len == 7
 	assert got[0] == 0x66
@@ -518,8 +512,7 @@ fn test_encode_string_passes_valid_utf8_with_validation() {
 fn test_encode_string_passes_invalid_utf8_when_validation_off() {
 	// Default opts: encoder doesn't validate. The decoder will catch
 	// the invalid sequence on decode (caller responsibility).
-	bad := unsafe { tos([u8(0x80)].data, 1) }
-	got := cbor.encode[string](bad, cbor.EncodeOpts{})!
+	got := cbor.encode[string](lone_utf8_continuation, cbor.EncodeOpts{ initial_cap: 2 })!
 	assert got.len == 2 // header 0x61 + 0x80
 }
 
@@ -794,14 +787,18 @@ struct BadStrField {
 	bad  string
 }
 
+const invalid_utf8_field = '\xff\xfe'
+const utf8_struct_fixture = BadStrField{ good: 'ok', bad: invalid_utf8_field }
+const utf8_map_fixture = {
+	'a': 'ok'
+	'b': invalid_utf8_field
+}
+
 fn test_validate_utf8_propagates_into_canonical_struct() {
-	v := BadStrField{
-		good: 'ok'
-		bad:  unsafe { tos(c'\xff\xfe', 2) }
-	}
-	if _ := cbor.encode[BadStrField](v, cbor.EncodeOpts{
+	if _ := cbor.encode[BadStrField](utf8_struct_fixture, cbor.EncodeOpts{
 		canonical:     true
 		validate_utf8: true
+		initial_cap:   16
 	})
 	{
 		assert false, 'canonical encode must reject invalid UTF-8 when validate_utf8 is set'
@@ -809,12 +806,10 @@ fn test_validate_utf8_propagates_into_canonical_struct() {
 }
 
 fn test_validate_utf8_propagates_into_canonical_map() {
-	mut m := map[string]string{}
-	m['a'] = 'ok'
-	m['b'] = unsafe { tos(c'\xff\xfe', 2) }
-	if _ := cbor.encode[map[string]string](m, cbor.EncodeOpts{
+	if _ := cbor.encode[map[string]string](utf8_map_fixture, cbor.EncodeOpts{
 		canonical:     true
 		validate_utf8: true
+		initial_cap:   11
 	})
 	{
 		assert false, 'canonical encode must reject invalid UTF-8 in map values'
@@ -822,13 +817,9 @@ fn test_validate_utf8_propagates_into_canonical_map() {
 }
 
 fn test_validate_utf8_off_allows_invalid_in_canonical() {
-	v := BadStrField{
-		good: 'ok'
-		bad:  unsafe { tos(c'\xff\xfe', 2) }
-	}
 	// Default opts (validate_utf8: false) must still let the bytes through
 	// in canonical mode — the caller opted out of validation.
-	bytes := cbor.encode[BadStrField](v, cbor.EncodeOpts{ canonical: true })!
+	bytes := cbor.encode[BadStrField](utf8_struct_fixture, cbor.EncodeOpts{ canonical: true, initial_cap: 16 })!
 	assert bytes.len > 0
 }
 
@@ -839,10 +830,12 @@ fn test_validate_utf8_off_allows_invalid_in_canonical() {
 // stay byte-for-byte identical with the per-byte path).
 // ---------------------------------------------------------------------
 
+// 257 bytes: spans multiple 8-byte SWAR chunks plus a non-multiple tail.
+const long_ascii_run = 'a'.repeat(257)
+
 fn test_validate_utf8_long_ascii_run() {
-	// 257 bytes: spans multiple 8-byte SWAR chunks plus a non-multiple tail.
-	s := 'a'.repeat(257)
-	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true })!
+	s := long_ascii_run
+	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true, initial_cap: s.len + 3 })!
 	back := cbor.decode[string](bytes, cbor.DecodeOpts{ validate_utf8: true })!
 	assert back == s
 }
@@ -852,7 +845,7 @@ fn test_validate_utf8_non_ascii_after_swar_chunks() {
 	// then more ASCII. Confirms the fast path bails out cleanly into the
 	// per-byte decoder when the high bit appears.
 	s := 'aaaaaaaa' + 'aaaaaaaa' + 'é' + 'bbbb'
-	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true })!
+	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true, initial_cap: s.len + 1 })!
 	back := cbor.decode[string](bytes, cbor.DecodeOpts{ validate_utf8: true })!
 	assert back == s
 }
