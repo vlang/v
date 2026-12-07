@@ -489,7 +489,11 @@ fn (mut g Gen) gen_func(func_idx int) {
 			// spill. Overflow float args live on the incoming stack.
 			off := g.stack_slot(pid) or { 0 }
 			if float_reg_idx < 8 {
-				g.emit32(rv_fmv_x_d(rv_reg_t0, 10 + float_reg_idx) | 0)
+				g.emit32(if g.is_f32_type(param_val.typ) {
+					rv_fmv_x_w(rv_reg_t0, 10 + float_reg_idx)
+				} else {
+					rv_fmv_x_d(rv_reg_t0, 10 + float_reg_idx)
+				})
 				g.emit_store_fp(rv_reg_t0, off)
 			} else {
 				g.emit_load_fp(rv_reg_t0, stack_arg_off)
@@ -964,43 +968,43 @@ fn (mut g Gen) gen_instr(val_id int) {
 				match instr.op {
 					.fadd {
 						g.load_val(instr.operands[0], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(0, rv_reg_t0))
 						g.load_val(instr.operands[1], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(1, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(1, rv_reg_t0))
 						g.emit32(rv_fadd_s(0, 0, 1))
-						g.emit32(rv_fmv_x_d(rv_reg_t0, 0))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 0))
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.fsub {
 						g.load_val(instr.operands[0], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(0, rv_reg_t0))
 						g.load_val(instr.operands[1], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(1, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(1, rv_reg_t0))
 						g.emit32(rv_fsub_s(0, 0, 1))
-						g.emit32(rv_fmv_x_d(rv_reg_t0, 0))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 0))
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.fmul {
 						g.load_val(instr.operands[0], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(0, rv_reg_t0))
 						g.load_val(instr.operands[1], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(1, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(1, rv_reg_t0))
 						g.emit32(rv_fmul_s(0, 0, 1))
-						g.emit32(rv_fmv_x_d(rv_reg_t0, 0))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 0))
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.fdiv {
 						g.load_val(instr.operands[0], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(0, rv_reg_t0))
 						g.load_val(instr.operands[1], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(1, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(1, rv_reg_t0))
 						g.emit32(rv_fdiv_s(0, 0, 1))
-						g.emit32(rv_fmv_x_d(rv_reg_t0, 0))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 0))
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.fptosi {
 						g.load_val(instr.operands[0], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(0, rv_reg_t0))
 						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
 							g.m.type_store.types[val.typ].width
 						} else {
@@ -1015,7 +1019,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					.fptoui {
 						g.load_val(instr.operands[0], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(0, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(0, rv_reg_t0))
 						dst_width := if val.typ > 0 && val.typ < g.m.type_store.types.len {
 							g.m.type_store.types[val.typ].width
 						} else {
@@ -1051,7 +1055,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 								g.emit32(rv_fcvt_s_lu(0, rv_reg_t0))
 							}
 						}
-						g.emit32(rv_fmv_x_d(rv_reg_t0, 0))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 0))
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.uitofp {
@@ -1068,20 +1072,20 @@ fn (mut g Gen) gen_instr(val_id int) {
 						} else {
 							g.emit32(rv_fcvt_s_lu(0, rv_reg_t0))
 						}
-						g.emit32(rv_fmv_x_d(rv_reg_t0, 0))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 0))
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.frem {
 						g.load_val(instr.operands[0], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(10, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(10, rv_reg_t0))
 						g.load_val(instr.operands[1], rv_reg_t0)
-						g.emit32(rv_fmv_d_x(11, rv_reg_t0))
+						g.emit32(rv_fmv_w_x(11, rv_reg_t0))
 						if is_f32 {
 							g.call_extern('fmodf')
 						} else {
 							g.call_extern('fmod')
 						}
-						g.emit32(rv_fmv_x_d(rv_reg_t0, 10))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 10))
 						g.store_val(rv_reg_t0, val_id)
 					}
 					else {
@@ -1329,9 +1333,19 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if g.is_float_type(lhs_typ) {
 				is_f32_cmp := g.is_f32_type(lhs_typ)
 				g.load_val(lhs_id, rv_reg_t0)
-				g.emit32(rv_fmv_d_x(0, rv_reg_t0))
+				// FMV.W.X NaN-boxes an f32 operand; FMV.D.X would leave its upper
+				// 32 bits unboxed, which FCOMPARE.S reads as a NaN.
+				g.emit32(if is_f32_cmp {
+					rv_fmv_w_x(0, rv_reg_t0)
+				} else {
+					rv_fmv_d_x(0, rv_reg_t0)
+				})
 				g.load_val(rhs_id, rv_reg_t0)
-				g.emit32(rv_fmv_d_x(1, rv_reg_t0))
+				g.emit32(if is_f32_cmp {
+					rv_fmv_w_x(1, rv_reg_t0)
+				} else {
+					rv_fmv_d_x(1, rv_reg_t0)
+				})
 				match instr.op {
 					.eq {
 						if is_f32_cmp {
@@ -1581,9 +1595,8 @@ fn (mut g Gen) gen_ret(val_id int, instr ssa.Instruction) {
 		g.emit_ret()
 		return
 	}
-	// Float returns go in fa0 (double ABI). TODO(riscv64): f32-returning
-	// functions wait for the float milestone (fcvt/packing); likely f64
-	// returns currently work.
+	// Float returns go in fa0. FMV.W.X NaN-boxes an f32 return value; FMV.D.X
+	// would leave its upper 32 bits unboxed.
 	if instr.operands.len > 0 && instr.operands[0] > 0 {
 		ret_id := instr.operands[0]
 		ret_val := g.m.values[ret_id]
@@ -1608,7 +1621,11 @@ fn (mut g Gen) gen_ret(val_id int, instr ssa.Instruction) {
 				if src_reg != rv_reg_t0 {
 					g.emit32(rv_addi(rv_reg_t0, src_reg, 0))
 				}
-				g.emit32(rv_fmv_d_x(10, rv_reg_t0))
+				g.emit32(if g.is_f32_type(ret_val.typ) {
+					rv_fmv_w_x(10, rv_reg_t0)
+				} else {
+					rv_fmv_d_x(10, rv_reg_t0)
+				})
 			} else {
 				src_reg := g.load_val(ret_id, rv_reg_a0)
 				if src_reg != rv_reg_a0 {
@@ -1744,7 +1761,11 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				if src_reg != rv_reg_t0 {
 					g.emit32(rv_addi(rv_reg_t0, src_reg, 0))
 				}
-				g.emit32(rv_fmv_d_x(10 + float_arg_reg, rv_reg_t0))
+				g.emit32(if g.is_f32_type(arg_val.typ) {
+					rv_fmv_w_x(10 + float_arg_reg, rv_reg_t0)
+				} else {
+					rv_fmv_d_x(10 + float_arg_reg, rv_reg_t0)
+				})
 				float_arg_reg++
 			} else {
 				src_reg := g.load_val(arg_id, rv_reg_t0)
@@ -1806,7 +1827,11 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		// before spilling into the result slot.
 		g.emit32(rv_addi(rv_reg_t0, rv_reg_a0, 0))
 		if g.is_float_type(instr.typ) {
-			g.emit32(rv_fmv_x_d(rv_reg_t0, 10))
+			g.emit32(if g.is_f32_type(instr.typ) {
+				rv_fmv_x_w(rv_reg_t0, 10)
+			} else {
+				rv_fmv_x_d(rv_reg_t0, 10)
+			})
 		}
 		g.store_val(rv_reg_t0, val_id)
 	}
@@ -2826,19 +2851,19 @@ fn rv_fdiv_s(rd int, rs1 int, rs2 int) u32 {
 
 // Conversions double.
 fn rv_fcvt_w_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x61 << 25) | (0 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_wu_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x61 << 25) | (1 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_l_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (2 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x61 << 25) | (2 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_lu_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (3 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x61 << 25) | (3 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_d_w(rd int, rs1 int) u32 {
@@ -2859,19 +2884,19 @@ fn rv_fcvt_d_lu(rd int, rs1 int) u32 {
 
 // Conversions single.
 fn rv_fcvt_w_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x60 << 25) | (0 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_wu_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x60 << 25) | (1 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_l_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (2 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x60 << 25) | (2 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_lu_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (3 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
+	return (0x60 << 25) | (3 << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
 }
 
 fn rv_fcvt_s_w(rd int, rs1 int) u32 {
@@ -2923,23 +2948,7 @@ fn rv_fle_s(rd int, rs1 int, rs2 int) u32 {
 	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
 }
 
-// RV64 double-precision FP helpers (R-type, rm=0 RNE unless noted).
-fn rv_fadd_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x01 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fsub_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x05 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fmul_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x09 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fdiv_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x0d << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
+// Extra double-precision FP helpers not part of the basic R-type set above.
 fn rv_fsqrt_d(rd int, rs1 int) u32 {
 	return (0x2d << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
 }
@@ -2950,105 +2959,6 @@ fn rv_fmin_d(rd int, rs1 int, rs2 int) u32 {
 
 fn rv_fmax_d(rd int, rs1 int, rs2 int) u32 {
 	return (0x15 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-// Single-precision.
-fn rv_fadd_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x00 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fsub_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x04 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fmul_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x08 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fdiv_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x0c << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-// Conversions.
-fn rv_fcvt_w_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_wu_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_l_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (2 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_lu_d(rd int, rs1 int) u32 {
-	return (0x61 << 25) | (3 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_w(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_wu(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_l(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (2 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_lu(rd int, rs1 int) u32 {
-	return (0x69 << 25) | (3 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_d_s(rd int, rs1 int) u32 {
-	return (0x21 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_s_d(rd int, rs1 int) u32 {
-	return (0x20 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_w_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_wu_s(rd int, rs1 int) u32 {
-	return (0x60 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_s_w(rd int, rs1 int) u32 {
-	return (0x68 << 25) | (0 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fcvt_s_wu(rd int, rs1 int) u32 {
-	return (0x68 << 25) | (1 << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-// Comparisons (result in integer rd).
-fn rv_feq_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x51 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (2 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_flt_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x51 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fle_d(rd int, rs1 int, rs2 int) u32 {
-	return (0x51 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_feq_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (2 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_flt_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (1 << 12) | (u32(rd) << 7) | 0x53
-}
-
-fn rv_fle_s(rd int, rs1 int, rs2 int) u32 {
-	return (0x50 << 25) | (u32(rs2) << 20) | (u32(rs1) << 15) | (0 << 12) | (u32(rd) << 7) | 0x53
 }
 
 // fmv between int and fp regs (32-bit).
