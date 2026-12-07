@@ -134,29 +134,48 @@ fn test_gzip_with_ftext() {
 
 fn test_gzip_with_fname() {
 	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	input := uncompressed.bytes()
+	mut compressed := compress(input)!
 	compressed[3] |= test_fname
 	compressed.insert(10, `h`)
 	compressed.insert(11, `i`)
 	compressed.insert(12, 0x00)
 	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	expected := uncompressed.bytes()
+	assert decompressed == expected
+	// The test owns the input, expected bytes, and codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+		input.free()
+	}
 }
 
 fn test_gzip_with_fcomment() {
 	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	input := uncompressed.bytes()
+	mut compressed := compress(input)!
 	compressed[3] |= test_fcomment
 	compressed.insert(10, `h`)
 	compressed.insert(11, `i`)
 	compressed.insert(12, 0x00)
 	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	expected := uncompressed.bytes()
+	assert decompressed == expected
+	// The test owns the input, expected bytes, and codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+		input.free()
+	}
 }
 
 fn test_gzip_with_fname_fcomment() {
 	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	input := uncompressed.bytes()
+	mut compressed := compress(input)!
 	compressed[3] |= (test_fname | test_fcomment)
 	compressed.insert(10, `h`)
 	compressed.insert(11, `i`)
@@ -165,7 +184,15 @@ fn test_gzip_with_fname_fcomment() {
 	compressed.insert(11, `i`)
 	compressed.insert(12, 0x00)
 	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	expected := uncompressed.bytes()
+	assert decompressed == expected
+	// The test owns the input, expected bytes, and codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+		input.free()
+	}
 }
 
 fn test_gzip_with_fextra() {
