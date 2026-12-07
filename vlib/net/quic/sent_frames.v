@@ -1,7 +1,8 @@
 module quic
 
 // SentFrameKind tells the frames that can become obsolete (see
-// QuicConn.is_obsolete) from the others.
+// QuicConn.is_obsolete) from the others, and RETIRE_CONNECTION_ID frames,
+// whose acknowledgment ends a retirement (QuicConn.forget_acked_retirements).
 enum SentFrameKind {
 	other
 	stream
@@ -9,6 +10,7 @@ enum SentFrameKind {
 	max_stream_data
 	streams_blocked_bidi
 	streams_blocked_uni
+	retire_connection_id
 }
 
 // SentFrame is one encoded frame whose information is sent again when it is
@@ -18,7 +20,7 @@ enum SentFrameKind {
 struct SentFrame {
 	bytes []u8
 	kind  SentFrameKind
-	id    u64 // the stream of a .stream or .max_stream_data frame
+	id    u64 // the stream of a .stream or .max_stream_data frame, the sequence number of a .retire_connection_id frame
 	limit u64 // the limit a .max_* or .streams_blocked_* frame carries
 mut:
 	acked  bool
