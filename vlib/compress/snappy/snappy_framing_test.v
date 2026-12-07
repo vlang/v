@@ -20,9 +20,15 @@ fn framing_byte_ramp(size int) []u8 {
 
 fn stream_round_trip(label string, input []u8) ! {
 	encoded := encode_stream(input)
+	defer {
+		// The round trip owns the encoded buffer even if decoding fails.
+		unsafe { encoded.free() }
+	}
 	decoded := decode_stream(encoded)!
 
 	assert decoded == input, '${label}: stream round-trip mismatch (len=${input.len})'
+	// The decoder returns an owned byte array.
+	unsafe { decoded.free() }
 }
 
 // drain_decoder closes dec and returns all decoded bytes accumulated so far.
@@ -110,6 +116,8 @@ fn test_stream_identifier_present() {
 	// The 6-byte magic must follow the 4-byte header.
 	magic := encoded[4..10]
 	assert magic == stream_identifier_magic, 'stream identifier magic mismatch'
+	// The identifier slice is borrowed from the encoded buffer.
+	unsafe { encoded.free() }
 }
 
 fn test_stream_crc_mismatch_detected() {
@@ -162,6 +170,12 @@ fn test_stream_padding_skipped() {
 
 	decoded := decode_stream(s) or { panic(err) }
 	assert decoded == 'after padding'.bytes(), 'padding chunk should be silently skipped'
+	// Both streams and the decoded payload are owned by this test.
+	unsafe {
+		decoded.free()
+		s.free()
+		inner.free()
+	}
 }
 
 // ---------------------------------------------------------------------------
