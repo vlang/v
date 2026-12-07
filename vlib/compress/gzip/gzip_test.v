@@ -552,7 +552,24 @@ fn test_gzip_multiple_members_callback() {
 }
 
 fn test_gzip_multiple_members_callback_abort() {
-	input := join_gzip_members(compress('first'.bytes())!, compress('second'.bytes())!)
+	first_input := 'first'.bytes()
+	second_input := 'second'.bytes()
+	members := [compress(first_input)!, compress(second_input)!]
+	input := join_gzip_members(...members)
+	// Joining copies the compressed members into the input stream.
+	for member in members {
+		unsafe { member.free() }
+	}
+	// Compression and joining have finished reading these arrays.
+	unsafe {
+		members.free()
+		first_input.free()
+		second_input.free()
+	}
+	defer {
+		// The input stream must stay live while the decoder calls back.
+		unsafe { input.free() }
+	}
 	mut calls := 0
 	decoded := decompress_with_callback(input, fn (_ []u8, calls &int) int {
 		unsafe {
