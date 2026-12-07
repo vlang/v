@@ -562,6 +562,14 @@ fn test_multithreading() {
 
 	assert ck_count == res_count, 'check on csv file failed!'
 
+	// The first reader owns the shared map, and both workers have joined.
+	unsafe {
+		for offsets in csvr[0].csv_map {
+			offsets.free()
+		}
+		csvr[0].csv_map.free()
+	}
+
 	// The result columns and their populated strings belong to this test.
 	for column in data {
 		for row_index in 0 .. n_rows - 1 {
