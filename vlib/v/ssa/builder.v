@@ -1731,6 +1731,31 @@ fn (mut b Builder) initialize_global(index int, id flat.NodeId) {
 
 fn (mut b Builder) global_constant_type(id flat.NodeId) TypeID {
 	if b.tc != unsafe { nil } {
+		node := b.a.nodes[int(id)]
+		// Resolve a constant in the function's source module. The checker may
+		// have left that scope, while its declaration's type remains available.
+		name := if node.kind == .ident && !b.vars.has(node.value_text()) {
+			node.value_text()
+		} else {
+			b.source_selector_name(node) or { '' }
+		}
+		if name != '' {
+			module_name := if b.cur_module == '' { 'main' } else { b.cur_module }
+			if key := b.native_const_key(name, module_name) {
+				// The checker keeps main constants bare; builtin constants are bare
+				// too unless main has shadowed their declaration.
+				checker_key := if key.starts_with('main.') {
+					key['main.'.len..]
+				} else if key.starts_with('builtin.') && key !in b.tc.const_types {
+					key['builtin.'.len..]
+				} else {
+					key
+				}
+				if typ := b.tc.const_types[checker_key] {
+					return b.ssa_type_from_checker_type(typ)
+				}
+			}
+		}
 		return b.ssa_type_from_checker_type(b.tc.resolve_type(id))
 	}
 	node := b.a.nodes[int(id)]

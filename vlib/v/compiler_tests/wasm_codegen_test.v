@@ -425,6 +425,66 @@ fn test_wasm_hello_world() {
 	assert last_line(res.output) == 'hello world', res.output
 }
 
+fn test_wasm_float_constants_keep_their_type_in_reachable_functions() {
+	dir := os.join_path(os.vtmp_dir(), 'wasm_float_consts_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'main.v')
+	runner := os.join_path(dir, 'check.mjs')
+	module_dir := os.join_path(dir, 'steps')
+	os.mkdir_all(module_dir)!
+	os.write_file(os.join_path(module_dir, 'steps.v'), 'module steps\npub const imported_step = f32(0.125)\n')!
+	os.write_file(runner, "import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), {
+    wasi_snapshot_preview1: { fd_write: () => 0, proc_exit: () => 0 },
+});
+assert.equal(instance.exports.scaled32(10), 0.5);
+assert.equal(instance.exports.scaled64(10), 1.25);
+assert.equal(instance.exports.negative32(10), -2.5);
+assert.equal(instance.exports.chained32(10), 0.5);
+assert.equal(instance.exports.imported32(10), 1.25);
+")!
+	declarations := 'import steps as config
+const step32 = f32(0.05)
+const step64 = 0.125
+const negative_step32 = f32(-0.25)
+const alias32 = step32
+const chained_step32 = alias32
+const imported_alias = config.imported_step
+pub fn scaled32(x f32) f32 { return x * step32 }
+pub fn scaled64(x f64) f64 { return x * step64 }
+pub fn negative32(x f32) f32 { return x * negative_step32 }
+pub fn chained32(x f32) f32 { return x * chained_step32 }
+pub fn imported32(x f32) f32 { return x * imported_alias }
+'
+	main_source := 'fn main() {
+    println(i64(scaled32(10) * f32(1000)))
+    println(i64(scaled64(10) * 1000))
+    println(i64(negative32(10) * f32(1000)))
+    println(i64(chained32(10) * f32(1000)))
+    println(i64(imported32(10) * f32(1000)))
+}
+'
+	for with_main in [false, true] {
+		os.write_file(source, declarations + if with_main { main_source } else { '' })!
+		for production in [false, true] {
+			output := os.join_path(dir, 'floats_${with_main}_${production}.wasm')
+			mut args := [v3_binary(), '-b', 'wasm', '-o', output, source]
+			if production {
+				args.insert(1, '-prod')
+			}
+			compiled := os.exec(args)
+			assert compiled.exit_code == 0, compiled.output
+			assert_valid_wasm(output)
+			if node := node_path() {
+				executed := run_node(node, runner, output)
+				assert executed.exit_code == 0, 'with_main=${with_main}, production=${production}: ${executed.output}'
+			}
+		}
+	}
+}
+
 fn test_wasm_implicit_main() {
 	wasm := compile_to_wasm(v3_binary(), "println('hello script')\n", 'wasm_implicit_main')
 	assert_valid_wasm(wasm)
