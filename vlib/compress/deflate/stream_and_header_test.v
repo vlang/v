@@ -444,12 +444,20 @@ fn test_validate_gzip_header_accepts_valid_fhcrc() {
 	assert false
 }
 
+fn repeat_byte_block(block string, count int) []u8 {
+	mut data := []u8{len: block.len * count}
+	for offset := 0; offset < data.len; offset += block.len {
+		copy(mut data[offset..], block)
+	}
+	return data
+}
+
 fn test_roundtrip_varied_input_sizes() {
 	inputs := [
 		[]u8{},
 		[u8(0x41)],
 		[]u8{len: 256, init: u8(index)},
-		'A'.repeat(1_000).bytes().repeat(100),
+		repeat_byte_block('A'.repeat(1_000), 100),
 	]!
 	for data in inputs {
 		defer {
@@ -537,7 +545,7 @@ fn test_roundtrip_incompressible_data() {
 }
 
 fn test_roundtrip_highly_compressible_data() {
-	data := 'abcabc'.repeat(200).bytes().repeat(100)
+	data := repeat_byte_block('abcabc'.repeat(200), 100)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
@@ -577,7 +585,7 @@ fn test_decompress_rejects_two_byte_gzip_magic() {
 
 fn test_decompress_with_callback() {
 	// Build each stream once after the compressor's lookup tables are initialized.
-	data := '321323'.repeat(100).bytes().repeat(100)
+	data := repeat_byte_block('321323'.repeat(100), 100)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
