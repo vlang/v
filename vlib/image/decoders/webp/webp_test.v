@@ -423,6 +423,10 @@ fn fnv1a64(b []u8) u64 {
 // reference implementation.
 fn test_real_4webp() ! {
 	data := read_golden('4', 'webp')!
+	defer {
+		// This test owns the compressed fixture bytes.
+		unsafe { data.free() }
+	}
 	mut anim := decode_animation(data) or {
 		return error('decode_animation failed for 4.webp: ${err}')
 	}
@@ -473,6 +477,10 @@ fn test_real_4webp() ! {
 // frame of 4.webp and checks each step matches decode_animation.
 fn test_webp_player_4webp() ! {
 	data := read_golden('4', 'webp')!
+	defer {
+		// This test owns the compressed fixture bytes.
+		unsafe { data.free() }
+	}
 	mut anim := decode_animation(data)!
 	mut player := new_webp_player(data)!
 	if player.frame_count() != 100 || player.canvas_width() != 64
