@@ -2,15 +2,6 @@ module rand
 
 import math
 
-fn zipf_probability(v f64, s f64, k int, n int) f64 {
-	num := math.pow(v + f64(k), -s)
-	mut total := 0.0
-	for i in 0 .. n {
-		total += math.pow(v + f64(i), -s)
-	}
-	return num / total
-}
-
 fn test_zipf_range() {
 	seed([u32(0x1234ABCD), u32(0x9E3779B9)])
 	for _ in 0 .. 200 {
@@ -61,16 +52,22 @@ fn test_zipf_matches_analytic_distribution() {
 	seed([u32(0x1234ABCD), u32(0x9E3779B9)])
 	n := 100
 	draws := 50000
+	offset := 1.0
+	exponent := 1.5
 	mut counts := []i64{len: n, init: 0}
 	mut rng := get_current_rng()
-	mut sampler := rng.new_zipf(s: 1.5, v: 1.0, n: n)!
+	mut sampler := rng.new_zipf(s: exponent, v: offset, n: n)!
 	for _ in 0 .. draws {
 		counts[sampler.next()] += 1
+	}
+	mut total_weight := 0.0
+	for k in 0 .. n {
+		total_weight += math.pow(offset + f64(k), -exponent)
 	}
 	// each rank must show its analytic share (5% absolute tolerance on a
 	// 50k-sample histogram)
 	for k in 0 .. 10 {
-		expected := zipf_probability(1.0, 1.5, k, n)
+		expected := math.pow(offset + f64(k), -exponent) / total_weight
 		observed := f64(counts[k]) / f64(draws)
 		diff := if observed > expected { observed - expected } else { expected - observed }
 		assert diff < 0.05, 'rank ${k}: observed ${observed} vs expected ${expected}'
