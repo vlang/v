@@ -146,7 +146,7 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 			os.rmdir_all(root) or {}
 		}
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program_with_imports)!
+		write_stable_cache_fixture(main_file, program_with_imports)!
 		uses_system_cc := flags == ['-cc', 'cc']
 		mut build_flags := flags.clone()
 		if uses_system_cc {
@@ -208,6 +208,13 @@ fn assert_ambient_c_flags_bypass_module_cache(root string, main_file string) {
 	assert module_objects(root) == published
 }
 
+// Give cache fixtures an mtime older than the next build's start marker.
+fn write_stable_cache_fixture(path string, content string) ! {
+	os.write_file(path, content)!
+	mtime := os.file_last_mod_unix(path) - 5
+	os.utime(path, mtime, mtime)!
+}
+
 fn test_warm_generic_function_literals_belong_to_program_specializations() {
 	$if !linux && !macos {
 		return
@@ -222,7 +229,7 @@ fn test_warm_generic_function_literals_belong_to_program_specializations() {
 			os.rmdir_all(root) or {}
 		}
 		os.mkdir_all(os.join_path(root, 'modules', 'callbacks'))!
-		os.write_file(os.join_path(root, 'modules', 'callbacks', 'callbacks.v'), 'module callbacks
+		write_stable_cache_fixture(os.join_path(root, 'modules', 'callbacks', 'callbacks.v'), 'module callbacks
 pub fn first[T]() fn (T) int { return fn [T](c T) int { return c.value } }
 pub fn second[T]() fn (T) int { return fn [T](c T) int { return c.value * 2 } }
 pub fn third[T]() fn (T) int { return fn [T](c T) int { return c.value * 3 } }
@@ -458,7 +465,7 @@ fn test_cached_fixed_array_maps_and_interface_implementers() {
 		os.rmdir_all(root) or {}
 	}
 	os.mkdir_all(os.join_path(root, 'shapes')) or { panic(err) }
-	os.write_file(os.join_path(root, 'shapes', 'shapes.v'), 'module shapes
+	write_stable_cache_fixture(os.join_path(root, 'shapes', 'shapes.v'), 'module shapes
 
 pub interface Shape {
 	area() int
@@ -471,7 +478,7 @@ pub fn describe(s Shape) string {
 		panic(err)
 	}
 	os.mkdir_all(os.join_path(root, 'modules', 'guarded'))!
-	os.write_file(os.join_path(root, 'modules', 'guarded', 'guarded.v'), 'module guarded
+	write_stable_cache_fixture(os.join_path(root, 'modules', 'guarded', 'guarded.v'), 'module guarded
 
 pub fn checked(n int) int {
 	defer {
@@ -583,7 +590,7 @@ fn main() {').replace('println(guarded.plain(1))', 'println(guarded.plain(1))
 
 fn write_cached_lifecycle_modules(root string) ! {
 	os.mkdir_all(os.join_path(root, 'modules', 'cachelate'))!
-	os.write_file(os.join_path(root, 'modules', 'cachelate', 'cachelate.v'), 'module cachelate
+	write_stable_cache_fixture(os.join_path(root, 'modules', 'cachelate', 'cachelate.v'), 'module cachelate
 pub enum Mode { ready }
 pub enum Wide as u64 { ready = 1 }
 @[flag]
@@ -593,7 +600,7 @@ fn cleanup() { println("module cleanup") }
 pub fn marker() {}
 ')!
 	os.mkdir_all(os.join_path(root, 'modules', 'cacheinit'))!
-	os.write_file(os.join_path(root, 'modules', 'cacheinit', 'cacheinit.v'), 'module cacheinit
+	write_stable_cache_fixture(os.join_path(root, 'modules', 'cacheinit', 'cacheinit.v'), 'module cacheinit
 pub const answer = make_answer()
 fn make_answer() int {
 	println("const initialized")
@@ -603,7 +610,7 @@ pub fn v3_init_consts() int { return answer - 1 }
 pub fn v3_init_consts_defaults() int { return answer }
 ')!
 	os.mkdir_all(os.join_path(root, 'modules', 'cachevoid'))!
-	os.write_file(os.join_path(root, 'modules', 'cachevoid', 'cachevoid.v'), 'module cachevoid
+	write_stable_cache_fixture(os.join_path(root, 'modules', 'cachevoid', 'cachevoid.v'), 'module cachevoid
 pub fn v3_init_consts() { println("user const function") }
 pub fn v3_init_consts_defaults() { println("user defaults function") }
 ')!
@@ -635,7 +642,7 @@ fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
 		}
 		write_cached_lifecycle_modules(root)!
 		os.mkdir_all(os.join_path(root, 'modules', 'cachetuple'))!
-		os.write_file(os.join_path(root, 'modules', 'cachetuple', 'cachetuple.v'), 'module cachetuple
+		write_stable_cache_fixture(os.join_path(root, 'modules', 'cachetuple', 'cachetuple.v'), 'module cachetuple
 pub struct Child {
 pub:
 	value int
@@ -650,7 +657,7 @@ pub fn optional_pair() ?(Box, string) { return Box{ child: Child{ value: 41 } },
 pub fn result_pair() !(Box, string) { return Box{ child: Child{ value: 42 } }, "result" }
 ')!
 		os.mkdir_all(os.join_path(root, 'modules', 'cachepayloads'))!
-		os.write_file(os.join_path(root, 'modules', 'cachepayloads', 'cachepayloads.v'), 'module cachepayloads
+		write_stable_cache_fixture(os.join_path(root, 'modules', 'cachepayloads', 'cachepayloads.v'), 'module cachepayloads
 struct UnusedLeaf { value int }
 struct UnusedMiddle { leaf UnusedLeaf }
 pub struct OptionLarge { child UnusedMiddle }
@@ -760,7 +767,7 @@ fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_mod
 			os.write_file(os.join_path(app, 'v.mod'), "Module {\n\tname: 'app'\n}\n")!
 			dependency := os.join_path(root, 'modules', 'mydep')
 			os.mkdir_all(dependency)!
-			os.write_file(os.join_path(dependency, 'mydep.v'), 'module mydep
+			write_stable_cache_fixture(os.join_path(dependency, 'mydep.v'), 'module mydep
 
 pub fn pick[T](items []T) T {
 	x := items[0]
@@ -769,7 +776,7 @@ pub fn pick[T](items []T) T {
 ')!
 		}
 		os.mkdir_all(os.join_path(root, 'modules', 'zbase'))!
-		os.write_file(os.join_path(root, 'modules', 'zbase', 'zbase.v'), 'module zbase
+		write_stable_cache_fixture(os.join_path(root, 'modules', 'zbase', 'zbase.v'), 'module zbase
 struct BaseHolder { value int = make_default() }
 __global base_holder BaseHolder
 pub const snapshot = base_holder.value
@@ -780,7 +787,7 @@ fn make_default() int {
 pub fn value() int { return base_holder.value }
 ')!
 		os.mkdir_all(os.join_path(root, 'modules', 'auser'))!
-		os.write_file(os.join_path(root, 'modules', 'auser', 'auser.v'), 'module auser
+		write_stable_cache_fixture(os.join_path(root, 'modules', 'auser', 'auser.v'), 'module auser
 import zbase
 struct UserHolder { value int = make_default() }
 __global user_holder UserHolder
@@ -792,7 +799,7 @@ fn make_default() int {
 pub fn value() int { return user_holder.value }
 ')!
 		os.mkdir_all(os.join_path(root, 'modules', 'cachebase'))!
-		os.write_file(os.join_path(root, 'modules', 'cachebase', 'cachebase.v'), 'module cachebase
+		write_stable_cache_fixture(os.join_path(root, 'modules', 'cachebase', 'cachebase.v'), 'module cachebase
 pub const values = make_values()
 pub const hidden = [1, 2, 3]
 pub const fixed = [u8(7), 8, 9]!
@@ -814,7 +821,7 @@ pub fn address() voidptr { return values.data }
 pub fn fresh() []int { return values.clone() }
 ')!
 		os.mkdir_all(os.join_path(root, 'modules', 'cacheowned'))!
-		os.write_file(os.join_path(root, 'modules', 'cacheowned', 'cacheowned.v'), 'module cacheowned
+		write_stable_cache_fixture(os.join_path(root, 'modules', 'cacheowned', 'cacheowned.v'), 'module cacheowned
 import cachebase
 pub const total = make_total()
 fn make_total() int {

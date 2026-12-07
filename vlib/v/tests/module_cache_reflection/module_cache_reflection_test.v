@@ -27,8 +27,10 @@ fn test_cached_reflection_preserves_caller_environment() {
 	modules := os.join_path(root, 'modules')
 	listed := os.join_path(modules, 'listed')
 	os.mkdir_all(listed)!
-	os.cp(os.join_path(@VEXEROOT, 'vlib/v/tests/testdata/cached_reflection/listed.vv'),
-		os.join_path(listed, 'listed.v'))!
+	listed_file := os.join_path(listed, 'listed.v')
+	os.cp(os.join_path(@VEXEROOT, 'vlib/v/tests/testdata/cached_reflection/listed.vv'), listed_file)!
+	mtime := os.file_last_mod_unix(listed_file) - 5
+	os.utime(listed_file, mtime, mtime)!
 	os.setenv('VMODULES', modules, true)
 	main_file := os.join_path(root, 'main.v')
 	uncached_exe := os.join_path(root, 'uncached')
