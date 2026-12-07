@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [original-shard, focused-trace, shard-trace]
+        role: [original-shard, focused-trace, shard-trace, controlled-ready]
     env:
       VTEST_FAIL_FAST: '1'
       VJOBS: '4'
@@ -115,7 +115,7 @@ jobs:
         if: matrix.role == 'original-shard'
         run: v -silent test-self vlib
       - name: Original focused test and timestamped witness
-        if: matrix.role != 'original-shard'
+        if: matrix.role == 'focused-trace' || matrix.role == 'shard-trace'
         shell: bash
         run: |
           set -euo pipefail
@@ -230,3 +230,173 @@ jobs:
           dump_and_restore
           trap - EXIT
           git diff --exit-code -- "$fixture" "$cmdexec"
+
+      - name: Prove readiness before exercising the original deadline loop (diagnostic only)
+        if: matrix.role == 'controlled-ready'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=vlib/v/cmdexec/cmdexec_timeout_test.v
+          cmdexec=vlib/v/cmdexec/cmdexec.v
+          trap 'git restore -- "$fixture" "$cmdexec"' EXIT
+          git apply --whitespace=nowarn <<'PATCH'
+          --- a/vlib/v/cmdexec/cmdexec.v
+          +++ b/vlib/v/cmdexec/cmdexec.v
+          @@ -289,6 +289,30 @@
+           		process.set_redirect_stdio()
+           	}
+           	process.run()
+          +	// Diagnostic overlay only: arm controlled probes after their setup is proven.
+          +	// Ordinary calls still enter the original deadline loop immediately.
+          +	ready_probe := args.len == 4 && args[0] == 'v-cmdexec-timeout-pipe-probe'
+          +		&& args[1] in ['ready-chatty', 'ready-quiet', 'ready-leader']
+          +	if ready_probe {
+          +		startup := time.new_stopwatch()
+          +		mut ready := false
+          +		for startup.elapsed() < 10 * time.second {
+          +			ready = os.exists(args[2] + '.ready')
+          +			$if windows {
+          +				if args[1] == 'ready-leader' {
+          +					ready = ready && !process.is_alive()
+          +				}
+          +			}
+          +			if ready {
+          +				break
+          +			}
+          +			time.sleep(time.millisecond)
+          +		}
+          +		if ready {
+          +			os.write_file(args[2] + '.go', 'go') or { panic(err) }
+          +		}
+          +		eprintln('controlled timeout: mode=${args[1]} ready=${ready} startup_ms=${startup.elapsed().milliseconds()}')
+          +	}
+           	mut output := strings.new_builder(1024)
+           	mut timed_out := false
+           	mut stdout_done := false
+          @@ -356,6 +380,9 @@
+           			output.write_string(stderr)
+           		}
+           	}
+          +	if ready_probe {
+          +		os.write_file(args[2] + '.bytes', output.len.str()) or { panic(err) }
+          +	}
+           	if process.err.len > 0 {
+           		output.write_string(process.err)
+           		output.write_string(': ')
+          @@ -369,6 +396,9 @@
+           		1
+           	}
+           	process.close()
+          +	if ready_probe {
+          +		os.write_file(args[2] + '.elapsed', sw.elapsed().milliseconds().str()) or { panic(err) }
+          +	}
+           	mut output_text := output.str()
+           	if exit_code != 0 && output_text.contains('os: failed to find executable')
+           		&& !output_text.contains(program) {
+          --- a/vlib/v/cmdexec/cmdexec_timeout_test.v
+          +++ b/vlib/v/cmdexec/cmdexec_timeout_test.v
+          @@ -108,6 +108,42 @@
+           		exit(2)
+           	}
+           	mode := os.args[2]
+          +	if mode == 'ready-leader' {
+          +		mut writer := os.new_process(os.executable())
+          +		writer.set_args([timeout_pipe_probe, 'ready-writer', os.args[3], os.args[4]])
+          +		writer.run()
+          +		exit(0)
+          +	}
+          +	if mode in ['ready-writer', 'ready-chatty', 'ready-quiet'] {
+          +		marker := os.args[3]
+          +		mut writer_lock := filelock.new(marker + '.lock')
+          +		writer_lock.acquire() or { exit(3) }
+          +		if mode == 'ready-writer' {
+          +			println(timeout_descendant_ready)
+          +			os.flush()
+          +		} else if mode == 'ready-chatty' {
+          +			unbuffer_stdout()
+          +			println('v-cmdexec-timeout-stream')
+          +		}
+          +		os.write_file(marker + '.ready', 'ready') or { exit(3) }
+          +		startup := time.new_stopwatch()
+          +		for !os.exists(marker + '.go') {
+          +			if startup.elapsed() >= 12 * time.second {
+          +				exit(4)
+          +			}
+          +			time.sleep(time.millisecond)
+          +		}
+          +		if mode == 'ready-chatty' {
+          +			sw := time.new_stopwatch()
+          +			for sw.elapsed() < 2 * time.second {
+          +				println('v-cmdexec-timeout-stream')
+          +			}
+          +		} else {
+          +			time.sleep(2500 * time.millisecond)
+          +		}
+          +		os.write_file(marker, 'controlled child survived') or { exit(3) }
+          +		exit(0)
+          +	}
+           	if mode in ['leader-success', 'leader-failure'] {
+           		mut writer := os.new_process(os.executable())
+           		writer.set_args([timeout_pipe_probe, 'writer', os.args[3], os.args[4]])
+          @@ -207,3 +243,49 @@
+           	assert sw.elapsed().milliseconds() >= timeout_direct_child_ms
+           	assert_no_unreaped_child('a quiet native child')
+           }
+          +
+          +// These controls are additional to the original end-to-end tests. They use the
+          +// same deadline loop but prove the child is ready before arming it.
+          +fn controlled_timeout_probe(mode string, merge_output bool, timeout_ms i64) {
+          +	marker := os.join_path(os.vtmp_dir(), 'v_cmdexec_controlled_${os.getpid()}_${mode}_${merge_output}.marker')
+          +	for suffix in ['', '.lock', '.ready', '.go', '.elapsed', '.bytes'] {
+          +		os.rm(marker + suffix) or {}
+          +	}
+          +	defer {
+          +		for suffix in ['', '.lock', '.ready', '.go', '.elapsed', '.bytes'] {
+          +			os.rm(marker + suffix) or {}
+          +		}
+          +	}
+          +	result := run_in_mode(os.executable(), [timeout_pipe_probe, mode, marker, '2500'], '', merge_output, timeout_ms)
+          +	assert os.exists(marker + '.ready'), 'controlled child never became ready'
+          +	assert os.exists(marker + '.go'), 'controlled deadline never armed'
+          +	elapsed := (os.read_file(marker + '.elapsed') or { panic(err) }).i64()
+          +	assert result.exit_code != 0, result.output
+          +	assert elapsed >= timeout_ms
+          +	assert elapsed < 2000, 'controlled deadline exceeded: ${elapsed}ms'
+          +	if mode == 'ready-chatty' {
+          +		assert result.output.contains('v-cmdexec-timeout-stream')
+          +	} else if mode == 'ready-leader' {
+          +		assert result.output.contains(timeout_descendant_ready)
+          +	} else {
+          +		assert (os.read_file(marker + '.bytes') or { panic(err) }).int() == 0, result.output
+          +	}
+          +	mut writer_lock := filelock.new(marker + '.lock')
+          +	assert writer_lock.wait_acquire(3 * time.second), 'controlled child did not exit'
+          +	writer_lock.release()
+          +	assert !os.exists(marker), 'controlled child survived the deadline'
+          +	assert_no_unreaped_child('controlled timeout')
+          +}
+          +
+          +fn test_controlled_timeout_busy_and_empty_pipes() {
+          +	for merged in [false, true] {
+          +		controlled_timeout_probe('ready-chatty', merged, 200)
+          +		controlled_timeout_probe('ready-quiet', merged, 200)
+          +	}
+          +}
+          +
+          +fn test_controlled_timeout_inherited_writer() {
+          +	for merged in [false, true] {
+          +		controlled_timeout_probe('ready-leader', merged, 500)
+          +	}
+          +}
+          PATCH
+          test "$(git hash-object "$cmdexec")" = 7741cd898f14455e01218081618f29882cef4398
+          test "$(git hash-object "$fixture")" = 813e6feb786b3a364d58346d950dd26137aaf042
+          ./v.exe fmt -verify "$fixture" "$cmdexec"
+          set +e
+          ./v.exe -nocache -cc msvc -stats "$fixture"
+          focused_rc=$?
+          ./v.exe -silent test-self vlib
+          shard_rc=$?
+          set -e
+          echo "controlled focused exit=$focused_rc shard exit=$shard_rc"
+          test "$focused_rc" = 0 && test "$shard_rc" = 0
