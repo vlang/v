@@ -14,17 +14,12 @@ fn write_comptime_guard_source(path string, source string) ! {
 }
 
 fn test_comptime_guard_file_index_matches_scan_and_incomplete_index() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_file_index_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	consumer := os.join_path(root, 'consumer.v')
-	dependency := os.join_path(root, 'dependency.v')
-	os.write_file(consumer, "module main\nimport dependency\n\$if dependency.flag { const chosen = 'yes' } \$else { const chosen = 'no' }\n\$if chosen == 'yes' { fn selected() {} } \$else { fn rejected() {} }\n")!
-	os.write_file(dependency, "module dependency\nconst flag = 'GET /users'.starts_with('GET')\n")!
+	consumer := "module main\nimport dependency\n\$if dependency.flag { const chosen = 'yes' } \$else { const chosen = 'no' }\n\$if chosen == 'yes' { fn selected() {} } \$else { fn rejected() {} }\n"
+	dependency := "module dependency\nconst flag = 'GET /users'.starts_with('GET')\n"
 	for mode in 0 .. 3 {
 		mut p := Parser.new(pref.new_preferences())
-		p.parse_into(consumer)
-		p.parse_into(dependency)
+		p.parse_text('consumer.v', consumer)
+		p.parse_text('dependency.v', dependency)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
 		if mode == 1 {
 			p.a.file_node_ids.clear()
@@ -230,11 +225,9 @@ fn test_parallel_guard_names_survive_prepass_scopes_and_thread_fallback() {
 }
 
 fn test_comptime_metadata_headers_do_not_leave_orphan_selectors() {
-	path := os.join_path(os.vtmp_dir(), 'comptime_metadata_headers_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	os.write_file(path, 'fn reflect[T]() {\n\$for item in T.fields {}\n\$for item in T.methods {}\n\$for item in T.values {}\n\$for item in T.variants {}\n\$for item in T.attributes {}\n\$for item in T.params {}\n}\nfn main() {\n\$for word in "one two".fields() { println(word) }\n}\n')!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('comptime_metadata_headers.v',
+		'fn reflect[T]() {\n\$for item in T.fields {}\n\$for item in T.methods {}\n\$for item in T.values {}\n\$for item in T.variants {}\n\$for item in T.attributes {}\n\$for item in T.params {}\n}\nfn main() {\n\$for word in "one two".fields() { println(word) }\n}\n')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	loops := p.a.nodes.filter(it.kind == .comptime_for)
 	assert loops.len == 7
@@ -283,13 +276,14 @@ fn test_comptime_loop_bindings_hide_and_restore_outer_static_values() {
 
 fn test_static_value_probe_preserves_deep_expression_recovery() {
 	path := os.join_path(@VEXEROOT, 'vlib/v/parser/tests/check_undefined_variables_too_deep_nested.vv')
+	source := os.read_file(path)!
 	mut compiler := Parser.new(pref.new_preferences())
-	compiler.parse_file(path)
+	compiler.parse_text(path, source)
 	assert compiler.diagnostics.any(it.message == 'expr level > 100'), compiler.diagnostics.str()
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
 	mut formatter := Parser.new(prefs)
-	formatter.parse_file(path)
+	formatter.parse_text(path, source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 }
 
@@ -316,11 +310,9 @@ fn test_unknown_string_operations_stay_deferred() {
 }
 
 fn test_qualified_string_constants_remain_deferred_when_not_yet_parsed() {
-	path := os.join_path(os.vtmp_dir(), 'comptime_string_qualified_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	os.write_file(path, "import route_data\nfn main() { \$if route_data.route == 'module' { assert true } \$else { assert false } }")!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('comptime_string_qualified.v',
+		"import route_data\nfn main() { \$if route_data.route == 'module' { assert true } \$else { assert false } }")
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	conditions := p.a.nodes.filter(it.kind == .comptime_if)
 	assert conditions.len == 1, conditions.str()
@@ -338,19 +330,12 @@ fn test_unresolved_declaration_guards_do_not_publish_branch_constants() {
 }
 
 fn test_guarded_imported_constants_resolve_before_consumers() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_parser_guard_order_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	main_path := os.join_path(root, 'main.v')
-	data_path := os.join_path(root, 'route_data.v')
-	config_path := os.join_path(root, 'config.v')
-	os.write_file(main_path, "import route_data as rd\n\$if rd.selected == 'yes' { const chosen = 'yes' } \$else { const chosen = 'no' }\n")!
-	os.write_file(data_path, "module route_data\nimport config as cfg\n\$if cfg.enabled { pub const selected = 'yes' } \$else { pub const selected = 'no' }\n")!
-	os.write_file(config_path, 'module config\npub const enabled = true\n')!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(main_path)
-	p.parse_file(data_path)
-	p.parse_file(config_path)
+	p.parse_text('main.v',
+		"import route_data as rd\n\$if rd.selected == 'yes' { const chosen = 'yes' } \$else { const chosen = 'no' }\n")
+	p.parse_text('route_data.v',
+		"module route_data\nimport config as cfg\n\$if cfg.enabled { pub const selected = 'yes' } \$else { pub const selected = 'no' }\n")
+	p.parse_text('config.v', 'module config\npub const enabled = true\n')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	p.resolve_comptime_string_declarations()
 	assert p.comptime_const_values[comptime_const_value_key('main', 'chosen')] == "'yes'", p.comptime_const_values.str()
@@ -379,13 +364,9 @@ fn test_static_string_probes_preserve_shadowing_local_bindings() {
 }
 
 fn test_unresolved_scalar_import_guards_defer_only_their_imports() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_deferred_imports_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'import config as cfg\n\$if cfg.enabled {\n import inactive\n}\n\$if string is int {\n import type_guarded\n const enabled = cfg.enabled\n \$if enabled {\n  import nested_inactive\n }\n}\n\$if threads {\n import thread_guarded\n}\n')!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('main.v',
+		'import config as cfg\n\$if cfg.enabled {\n import inactive\n}\n\$if string is int {\n import type_guarded\n const enabled = cfg.enabled\n \$if enabled {\n  import nested_inactive\n }\n}\n\$if threads {\n import thread_guarded\n}\n')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	deferred := p.resolve_comptime_string_declarations()
 	assert deferred.len == 2, deferred.str()
@@ -393,9 +374,7 @@ fn test_unresolved_scalar_import_guards_defer_only_their_imports() {
 		assert p.a.nodes[id].kind == .import_decl
 		assert p.a.nodes[id].value in ['inactive', 'nested_inactive']
 	}
-	config_path := os.join_path(root, 'config.v')
-	os.write_file(config_path, 'module config\npub const enabled = false\n')!
-	p.parse_file(config_path)
+	p.parse_text('config.v', 'module config\npub const enabled = false\n')
 	assert p.resolve_comptime_string_declarations().len == 0
 	assert p.a.nodes.any(it.kind == .import_decl && it.value == 'type_guarded')
 	assert !p.a.nodes.any(it.kind == .import_decl && it.value == 'nested_inactive')
