@@ -42,6 +42,10 @@ fn test_incompressible_data_barely_grows() {
 	// one thing it must never do is make them bigger. Without a stored
 	// block to fall back on, this grows by about 5 %.
 	data := incompressible(200_000)
+	defer {
+		// The test owns the input shared across all levels.
+		unsafe { data.free() }
+	}
 	for level in [1, 6, 9] {
 		out := compress(data, format: .raw_deflate, level: level)!
 		overhead := f64(out.len - data.len) / f64(data.len)
@@ -99,6 +103,10 @@ fn test_matches_across_a_block_boundary() {
 	// boundary and reaches past it must still resolve.
 	half_len := 80_000
 	mut data := []u8{len: 2 * half_len}
+	defer {
+		// The test owns the input shared across all levels.
+		unsafe { data.free() }
+	}
 	mut state := u32(12345)
 	// Fill both halves with the same byte sequence.
 	for i := 0; i < half_len; i += 2 {
