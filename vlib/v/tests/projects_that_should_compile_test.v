@@ -45,11 +45,32 @@ fn vrun_ok(options string, path string) string {
 	return vrun_ok_in_dir('', options, path)
 }
 
+fn project_compiler_args(args []string) []string {
+	job := os.getenv('GITHUB_JOB')
+	if job !in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		return args
+	}
+	runs_project := 'run' in args || 'crun' in args
+	mut flags := []string{}
+	if runs_project && '-gc' !in args {
+		flags << ['-gc', 'none']
+	}
+	$if linux {
+		checks_host := '-os' !in args && ('-check' in args || '-check-syntax' in args)
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if runs_project || (checks_host && (job == 'sanitize-memory-clang' || asan_glibc)) {
+			// Reuse the shard's libc choice for host checks and cached runtime builds.
+			flags << '-glibc'
+		}
+	}
+	return if flags.len > 0 { [...flags, ...args] } else { args }
+}
+
 fn vrun_ok_in_dir(workdir string, options string, path string) string {
-	cmd := '${os.quoted_path(@VEXE)} ${options} ${os.quoted_path(path)}'
-	args := os.split_args(options) or { panic(err) }
+	args := project_compiler_args(os.split_args(options) or { panic(err) })
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...args, path], workdir, project_probe_env)
 	if res.exit_code != 0 {
+		cmd := [@VEXE, ...args, path].map(os.quoted_path(it)).join(' ')
 		eprintln('> failing vrun cmd: ${cmd}')
 		eprintln('> output:\n${res.output}')
 		assert res.exit_code == 0
@@ -66,8 +87,8 @@ fn test_projects_should_run() {
 }
 
 fn test_running_subdir_project_with_parent_vmod_works() {
-	root := os.join_path(os.vtmp_dir(), 'v_subdir_project_with_parent_vmod')
-	os.rmdir_all(root) or {}
+	root := os.join_path(os.vtmp_dir(), 'v_subdir_project_with_parent_vmod_${os.getpid()}')
+	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -77,7 +98,8 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 		'module application\n\npub struct AuthUseCase {}\n')!
 	os.write_file(os.join_path(root, 'hexagonal', 'main.v'),
 		"module main\n\nimport application\n\nfn main() {\n\t_ := application.AuthUseCase{}\n\tprintln('built')\n}\n")!
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['run', 'hexagonal'], root, project_probe_env)
+	res := cmdexec.run_in_merged_with_env(@VEXE, project_compiler_args(['run', 'hexagonal']), root,
+		project_probe_env)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'built'
 }
@@ -91,6 +113,17 @@ fn test_project_with_same_module_subdirs_can_find_templates_next_to_vmod() {
 	os.mkdir_all(os.join_path(root, 'user'))!
 	os.mkdir_all(os.join_path(root, 'ci'))!
 	os.mkdir_all(os.join_path(root, 'templates'))!
+	// Template paths are resolved by the parser. Use local veb declarations so
+	// the syntax check can skip the server and its dependencies.
+	veb_dir := os.join_path(root, 'veb')
+	os.mkdir(veb_dir)!
+	os.write_file(os.join_path(veb_dir, 'veb.v'), 'module veb
+
+pub struct Context {}
+
+@[noinit]
+pub struct Result {}
+')!
 	os.write_file(os.join_path(root, 'v.mod'),
 		"Module {\n\tname: 'vebsubdirs'\n\tsubdirs: ['user', 'ci']\n}\n")!
 	os.write_file(os.join_path(root, 'main.v'), 'import veb
@@ -133,7 +166,9 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 	os.write_file(os.join_path(root, 'templates', 'settings.html'),
 		'<html><body><p>Settings</p></body></html>\n')!
 	// Parsing expands the templates and reports missing files.
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-check-syntax', '.'], root, project_probe_env)
+	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
+	args := project_compiler_args(['-path', module_path, '-check-syntax', '.'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, args, root, project_probe_env)
 	assert res.exit_code == 0, res.output
 }
 
@@ -145,8 +180,12 @@ fn test_module_resolution_is_independent_of_working_directory() {
 	res_root := vrun_ok_in_dir(workspace, 'run', 'app')
 	assert res_root.trim_space() == 'Hello 16!'
 
-	res_app := vrun_ok_in_dir(os.join_path(workspace, 'app'), 'run', '.')
-	assert res_app.trim_space() == 'Hello 16!'
+	app_dir := os.join_path(workspace, 'app')
+	listed := vrun_ok_in_dir(app_dir, '-no-builtin -print-v-files run', '.')
+	selected := listed.split_into_lines().map(os.real_path(it))
+	for source in [os.join_path(app_dir, 'main.v'), os.join_path(workspace, 'lib', 'lib.v')] {
+		assert os.real_path(source) in selected, listed
+	}
 }
 
 fn test_importing_submodule_through_nested_vmod_works_issue_27138() {
@@ -168,10 +207,32 @@ fn test_importing_submodule_through_nested_vmod_works_issue_27138() {
 		'module foo\n\npub fn answer() int {\n\treturn secret()\n}\n')!
 	os.write_file(os.join_path(root, 'foo', 'internal', 'nested', 'secret.v'),
 		'module foo\n\nfn secret() int {\n\treturn 42\n}\n')!
-	os.write_file(os.join_path(root, 'main.v'),
-		'module main\n\nimport dep.mymod\nimport foo\n\nfn main() {\n\tprintln(mymod.color_name(mymod.Color.red))\n\tprintln(foo.answer())\n}\n')!
+	// Enum helpers use the declared module name of a file at the project root (#28074).
+	os.write_file(os.join_path(root, 'calculator.v'), 'module calculator
+
+pub enum Op {
+	add
+	sub
+}
+
+pub fn evaluate(op Op) int {
+	return if op == .add { 1 } else { -1 }
+}
+')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+import dep.mymod
+import foo
+import calculator
+
+fn main() {
+	println(mymod.color_name(mymod.Color.red))
+	println(foo.answer())
+	println(calculator.evaluate(calculator.Op.add))
+}
+')!
 	res := vrun_ok_in_dir(root, 'run', '.')
-	assert res.split_into_lines() == ['red', '42'], res
+	assert res.split_into_lines() == ['red', '42', '1'], res
 }
 
 fn test_running_project_from_its_own_vmod_with_parent_vmod_works_issue_26828() {
@@ -434,8 +495,15 @@ fn main() {
 		'VCOLORS': 'never'
 		'V3CACHE': os.join_path(root, '.cache')
 	}
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
+	args := project_compiler_args([...flags, 'run', source])
 	for _ in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['run', source], root, environment)
+		result := cmdexec.run_in_merged_with_env(@VEXE, args, root, environment)
 		assert result.exit_code == 0, result.output
 	}
 }

@@ -73,7 +73,7 @@ fn test_zlib_roundtrip_binary() {
 }
 
 fn test_zlib_roundtrip_large() {
-	data := 'abcdefgh'.repeat(1000).bytes()
+	data := 'abcdefgh'.repeat(10).bytes().repeat(100)
 	compressed := compress(data)!
 	assert compressed.len < data.len
 	decompressed := decompress(compressed)!
@@ -121,7 +121,7 @@ fn test_zlib_wrong_adler32_alone_is_an_adler32_mismatch() {
 		assert decompress(streams.last())! == plain
 	}
 	// what compress() writes: the empty input, short ones, and more than one callback chunk
-	data := 'abcdefghij'.repeat(4_000).bytes()
+	data := 'abcdefghij'.repeat(40).bytes().repeat(100)
 	for size in [0, 1, 12, 40_000] {
 		streams << compress(data[..size])!
 	}
@@ -160,8 +160,8 @@ fn test_zlib_damaged_payload_is_reported_as_such_whatever_the_adler32() {
 }
 
 fn test_zlib_decompress_callback() {
-	uncompressed := '321323'.repeat(10_000)
-	gz := compress(uncompressed.bytes())!
+	uncompressed := '321323'.repeat(100).bytes().repeat(100)
+	gz := compress(uncompressed)!
 	mut size := 0
 	mut ref := &size
 	decoded := decompress_with_callback(gz, fn (chunk []u8, ref &int) int {

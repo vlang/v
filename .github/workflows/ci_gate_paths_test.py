@@ -26,6 +26,27 @@ class GatePathsTests(unittest.TestCase):
         self.assertEqual(len(self.entries), 54)
         self.assertEqual(sum(bool(e.get("inline")) for e in self.entries.values()), 8)
 
+    def test_standalone_push_workflows_must_list_literal_non_master_branches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow = Path(directory) / "standalone.yml"
+            entries = list(self.entries.values())
+            with patch.object(Path, "glob", return_value=[workflow]):
+                workflow.write_text("on:\n  push:\n    branches: [dev, ci-investigation]\n")
+                gate.validate(entries)
+                for filter_ in ("", "    branches: [master]\n", "    branches: [dev, master]\n",
+                                "    branches: ['mas*']\n", "    branches-ignore: [dev]\n"):
+                    with self.subTest(branch_filter=filter_):
+                        workflow.write_text("on:\n  push:\n" + filter_)
+                        with self.assertRaisesRegex(ValueError, "ungated master-push workflow"):
+                            gate.validate(entries)
+
+    def test_posix_capture_runs_on_dev_and_cancels_superseded_runs(self):
+        workflow = (gate.ROOT / "posix_capture_abi_ci.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [dev]\n", workflow)
+        self.assertIn("  workflow_dispatch:\n", workflow)
+        self.assertIn("group: posix-capture-abi-${{ github.ref == 'refs/heads/master' "
+                      "&& github.sha || github.ref }}\n  cancel-in-progress: true\n", workflow)
+
     def test_vc_generation_runs_on_every_master_push(self):
         for paths in ([], ["README.md"], [".github/workflows/linux_ci.yml"]):
             with self.subTest(paths=paths):

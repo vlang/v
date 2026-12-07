@@ -9,6 +9,12 @@ struct CheckerDiagnostic {
 	any_of     []string
 }
 
+struct ReportedCheckerDiagnostic {
+	line   int
+	column int
+	text   string
+}
+
 struct CheckerDiagnosticBatch {
 	root string
 mut:
@@ -38,27 +44,45 @@ fn (mut batch CheckerDiagnosticBatch) expect_line(name string, line int, message
 }
 
 fn (batch &CheckerDiagnosticBatch) check_output(output string) {
-	lines := output.split_into_lines().map(it.replace(': cgen error: ', ': error: ')).filter(it.contains(': error: '))
+	mut diagnostics := map[string][]ReportedCheckerDiagnostic{}
+	for raw_line in output.split_into_lines() {
+		line := raw_line.replace(': cgen error: ', ': error: ')
+		location, _ := line.split_once(': error: ') or { continue }
+		parts := location.split(':')
+		if parts.len < 3 {
+			continue
+		}
+		file := parts[parts.len - 3].replace('\\', '/').all_after_last('/')
+		diagnostics[file] << ReportedCheckerDiagnostic{
+			line:   parts[parts.len - 2].int()
+			column: parts.last().int()
+			text:   line
+		}
+	}
 	for expectation in batch.expected {
+		lines := diagnostics[expectation.file]
 		assert lines.any(matches_checker_diagnostic(it, expectation)), 'missing ${expectation}\n${output}'
 	}
 }
 
-fn matches_checker_diagnostic(line string, expected CheckerDiagnostic) bool {
-	location := line.all_before(': error: ').split(':')
-	if location.len < 3 {
-		return false
+fn matches_checker_diagnostic(line ReportedCheckerDiagnostic, expected CheckerDiagnostic) bool {
+	return (expected.first_line == 0
+		|| line.line >= expected.first_line && line.line <= expected.last_line)
+		&& (expected.column == 0 || line.column == expected.column)
+		&& expected.messages.all(line.text.contains(it))
+		&& (expected.any_of.len == 0 || expected.any_of.any(line.text.contains(it)))
+}
+
+fn run_checker_fixture(args []string) os.Result {
+	mut command := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for these compiler probes.
+			command << ['-d', 'glibc']
+		}
 	}
-	file := location[location.len - 3].replace('\\', '/').all_after_last('/')
-	if file != expected.file {
-		return false
-	}
-	number := location[location.len - 2].int()
-	column := location.last().int()
-	return (expected.first_line == 0 || number >= expected.first_line && number <= expected.last_line)
-		&& (expected.column == 0 || column == expected.column)
-		&& expected.messages.all(line.contains(it))
-		&& (expected.any_of.len == 0 || expected.any_of.any(line.contains(it)))
+	command << args
+	return os.exec(command)
 }
 
 fn test_checker_diagnostics_for_independent_fixtures() ! {
@@ -81,7 +105,7 @@ fn test_checker_diagnostics_for_independent_fixtures() ! {
 	batch.write_entrypoint()!
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
 	// Match every error to the source that triggered it, including separate errors with the same text.
-	result := os.exec([@VEXE, '-b', 'c', '-path', module_path, '-message-limit', '1000',
+	result := run_checker_fixture(['-b', 'c', '-path', module_path, '-message-limit', '1000',
 		'-no-retry-compilation', '-nocache', '-cc', 'clang', '-check', root])
 	assert result.exit_code == 1, result.output
 	batch.check_output(result.output)
@@ -99,7 +123,8 @@ fn test_c_output_reports_checker_diagnostics() ! {
 	add_recursive_interface_rejections(mut batch)!
 	add_parallel_immutable_assignment(mut batch)!
 	batch.write_entrypoint()!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-o', os.join_path(root, 'main.c'), root])
+	result := run_checker_fixture(['-no-retry-compilation', '-o', os.join_path(root, 'main.c'),
+		root])
 	assert result.exit_code != 0, result.output
 	batch.check_output(result.output)
 }
@@ -350,6 +375,19 @@ fn add_tuple_rejection(mut batch CheckerDiagnosticBatch) ! {
 }
 
 fn add_veb_method_rejections(mut batch CheckerDiagnosticBatch) ! {
+	// Implicit context depends on the qualified veb.Result type. Supply that API
+	// locally so these checker cases do not load the server and its dependencies.
+	veb_dir := os.join_path(batch.root, 'veb')
+	os.mkdir(veb_dir)!
+	os.write_file(os.join_path(veb_dir, 'result.v'), 'module veb
+
+@[noinit]
+pub struct Result {}
+
+pub fn no_result() Result {
+	return Result{}
+}
+')!
 	batch.add('veb_method.v', 'import veb
 struct Context {}
 struct VebApp {}
@@ -543,7 +581,7 @@ fn test_explicit_pointer_patterns_accept_dereferenced_value_returns() ! {
 	append_pointer_return_functions(mut accepted_lines, valid)
 	accepted_lines << 'fn main() {}'
 	os.write_file(path, accepted_lines.join('\n') + '\n')!
-	accepted := os.exec([@VEXE, '-message-limit', '1000', '-check', path])
+	accepted := run_checker_fixture(['-message-limit', '1000', '-check', path])
 	assert accepted.exit_code == 0, accepted.output
 }
 
@@ -627,7 +665,7 @@ fn test_translated_assert_rules_preserve_invalid_condition_checks() ! {
 	mut batch := CheckerDiagnosticBatch{ root: root }
 	add_translated_assert_rejections(mut batch)!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { check_translated_asserts() }\n')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-no-parallel', '-check', root])
+	result := run_checker_fixture(['-no-retry-compilation', '-no-parallel', '-check', root])
 	assert result.exit_code != 0, result.output
 	batch.check_output(result.output)
 }
@@ -674,8 +712,14 @@ fn test_parenthesized_iife_checks_field_values_in_its_body() ! {
 	add_iife_rejections(mut batch)!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { check_iife_fields() }\n')!
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
-	result := os.exec([@VEXE, '-b', 'c', '-path', module_path, '-o', os.join_path(root, 'invalid'),
-		root])
+	mut args := ['-b', 'c', '-path', module_path]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// This diagnostic does not depend on the GC runtime.
+			args << ['-gc', 'none']
+		}
+	}
+	result := run_checker_fixture([...args, '-o', os.join_path(root, 'invalid'), root])
 	assert result.exit_code != 0, result.output
 	batch.check_output(result.output)
 }

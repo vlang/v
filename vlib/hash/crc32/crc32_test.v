@@ -2,6 +2,7 @@ import hash.crc32
 import encoding.hex
 
 const reflected_test_polys = [crc32.ieee, crc32.crc32c, crc32.crc32k, crc32.crc32q_reflected]
+const reflected_test_tables = reflected_test_polys.map(crc32.new(it))
 
 fn sum_for_reflected_poly(poly u32, data []u8) u32 {
 	return match poly {
@@ -33,11 +34,9 @@ fn expected_reflected_crc_a(poly u32) u32 {
 	}
 }
 
-fn assert_reflected_poly_paths_match(poly u32, data []u8) {
-	c := crc32.new(poly)
-	by_new := c.checksum(data)
-	assert by_new == crc32.sum_with_poly(poly, data)
-	assert by_new == sum_for_reflected_poly(poly, data)
+fn assert_reflected_poly_paths_match(poly u32, data []u8, checksum u32) {
+	assert checksum == crc32.sum_with_poly(poly, data)
+	assert checksum == sum_for_reflected_poly(poly, data)
 }
 
 fn test_hash_crc32() {
@@ -58,7 +57,7 @@ fn test_hash_crc32_variants() {
 	for poly in reflected_test_polys {
 		expected := expected_reflected_crc_123456789(poly)
 		assert sum_for_reflected_poly(poly, data) == expected
-		assert_reflected_poly_paths_match(poly, data)
+		assert_reflected_poly_paths_match(poly, data, crc32.new(poly).checksum(data))
 	}
 }
 
@@ -95,8 +94,9 @@ fn test_hash_crc32_edge_cases() {
 
 fn test_hash_crc32_sum_with_poly() {
 	data := 'variant helper'.bytes()
-	for poly in reflected_test_polys {
-		assert_reflected_poly_paths_match(poly, data)
+	for index, poly in reflected_test_polys {
+		c := reflected_test_tables[index]
+		assert_reflected_poly_paths_match(poly, data, c.checksum(data))
 	}
 	assert crc32.sum_with_poly(crc32.crc32q, data) == crc32.sum_crc32q(data)
 }
@@ -113,8 +113,8 @@ fn test_hash_crc32_all_polys_consistent() {
 	part1 := data[..7]
 	part2 := data[7..]
 
-	for poly in reflected_test_polys {
-		c := crc32.new(poly)
+	for index, poly in reflected_test_polys {
+		c := reflected_test_tables[index]
 		full := c.checksum(data)
 
 		mut split := u32(0)
@@ -128,8 +128,7 @@ fn test_hash_crc32_all_polys_consistent() {
 
 fn test_hash_crc32_streaming_chunk_sizes() {
 	data := ('streaming data block '.repeat(64)).bytes()
-	for poly in reflected_test_polys {
-		c := crc32.new(poly)
+	for c in reflected_test_tables {
 		expected := c.checksum(data)
 		for chunk_size in [1, 2, 3, 5, 7, 16, 31, 64, 128] {
 			mut state := ~u32(0)

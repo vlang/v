@@ -35,7 +35,8 @@ fn main() {
 	main_label := 'Building ${folder} ...'
 	finish_label := 'building ${folder}'
 
-	mut skips := []string{}
+	// The allocation profiler GUI is built manually with graphics dependencies and -enable-globals.
+	mut skips := [os.join_path(tfolder, 'guiprof').replace('\\', '/')]
 	for stool in tools_in_subfolders {
 		skips << os.join_path(tfolder, stool).replace('\\', '/')
 	}

@@ -119,7 +119,7 @@ pub:
 	always_on_top     bool  // TODO: implement or deprecate
 	bg_color          Color // The background color of the window. By default, the first thing gg does in ctx.begin(), is clear the whole buffer with that color.
 	init_fn           FNCb   = unsafe { nil } // Called once, after Sokol has finished its setup. Some gg and Sokol functions have to be called *in this* callback, or after this callback, but not before
-	frame_fn          FNCb   = unsafe { nil } // Called once per frame, usually 60 times a second (depends on swap_interval). See also https://dri.freedesktop.org/wiki/ConfigurationOptions/#synchronizationwithverticalrefreshswapintervals
+	frame_fn          FNCb   = unsafe { nil } // Called once per frame. On Apple Metal it follows the display's maximum refresh rate divided by swap_interval; on other native backends gg also caps it at 60 / swap_interval fps. See also https://dri.freedesktop.org/wiki/ConfigurationOptions/#synchronizationwithverticalrefreshswapintervals
 	native_frame_fn   FNCb   = unsafe { nil }
 	cleanup_fn        FNCb   = unsafe { nil } // Called once, after Sokol determines that the application is finished/closed. Put your app specific cleanup/free actions here.
 	fail_fn           FNFail = unsafe { nil } // Called once per Sokol error/log message. TODO: currently it does nothing with latest Sokol, reimplement using Sokol's new sapp_logger APIs.
@@ -146,7 +146,7 @@ pub:
 	scale          f32 = 1.0
 	sample_count   int // bigger values usually have performance impact, but can produce smoother/antialiased lines, if you draw lines or polygons (2 is usually good enough)
 	texture_filter TextureFilter = .linear // default texture filter for newly created images; use `.nearest` for pixel art scaling
-	swap_interval  int           = 1       // 1 = 60fps, 2 = 30fps etc. Honored on Windows, macOS, Linux, iOS, and HTML5; Android support is not implemented yet.
+	swap_interval  int           = 1       // 1 = 60fps, 2 = 30fps etc. (on Apple Metal: display maximum fps / swap_interval). Honored on Windows, macOS, Linux, iOS, and HTML5; Android support is not implemented yet.
 	// ved needs this
 	// init_text bool
 	font_path             string
@@ -487,7 +487,28 @@ fn swap_interval_frame_budget(swap_interval int) time.Duration {
 	return time.Duration(swap_interval) * time.second / 60
 }
 
+// uses_software_frame_pacing reports whether pace_frame needs a software sleep
+// fallback. Emscripten (requestAnimationFrame) and Apple Metal backends
+// (MTKView.preferredFramesPerSecond) already drive frame callbacks on a
+// display-synced timer, so sleeping inside the callback double-paces frames and
+// stalls high-refresh displays below their native cadence.
+fn uses_software_frame_pacing() bool {
+	$if emscripten ? {
+		return false
+	} $else $if ios {
+		return false
+	} $else $if macos && !darwin_sokol_glcore33 ? {
+		return false
+	} $else {
+		return true
+	}
+}
+
 fn (mut ctx Context) pace_frame() {
+	if !uses_software_frame_pacing() {
+		ctx.frame_timer.restart()
+		return
+	}
 	frame_budget := swap_interval_frame_budget(ctx.config.swap_interval)
 	if frame_budget <= 0 || ctx.frame <= 1 {
 		ctx.frame_timer.restart()

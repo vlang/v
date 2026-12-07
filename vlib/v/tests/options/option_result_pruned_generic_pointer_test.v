@@ -54,14 +54,40 @@ fn check_${scope}() {
 '
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, source)!
-	for serial in [false, true] {
-		mut args := ['-b', 'c', '-cc', @CCOMPILER, '-cstrict', '-nocache', '-no-retry-compilation']
-		if serial {
-			args << '-no-parallel'
+	binary := os.join_path(root, 'optional_pointers')
+	c_file := '${binary}.c'
+	mut args := ['-b', 'c', '-cc', @CCOMPILER, '-cstrict', '-nocache', '-no-retry-compilation']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			args << ['-gc', 'none']
 		}
-		args << ['run', main_file]
-		result := cmdexec.run(@VEXE, args)
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'no_segfault_handler']
+		}
+	}
+	// C-only and native builds must use the same libc and GC settings.
+	$if linux && glibc ? {
+		args << '-glibc'
+	} $else $if linux && musl ? {
+		args << '-musl'
+	}
+	mut checked_c := ''
+	for serial in [false, true] {
+		mut mode_args := args.clone()
+		if serial {
+			mode_args << '-no-parallel'
+			generated := cmdexec.run(@VEXE, [...mode_args, '-o', c_file, main_file])
+			assert generated.exit_code == 0, generated.output
+			if os.read_file(c_file)! == checked_c {
+				continue
+			}
+		}
+		result := cmdexec.run(@VEXE, [...mode_args, '-o', binary, 'run', main_file])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space().ends_with('optional-pointers-ok'), result.output
+		if !serial {
+			checked_c = os.read_file(c_file)!
+		}
 	}
 }

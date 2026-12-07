@@ -180,11 +180,21 @@ $if (freestanding || syscalls) && !i386 {
 	// is not nil, its resource usage. `options` takes this kernel's own W* values,
 	// passed through unchanged as the libc wait4 of a hosted build does.
 	pub fn bf_wait4(pid int, status &int, options int, rusage voidptr) int {
-		rc, er := sys_call4(bf_nr_wait4, u64(i64(pid)), u64(status), u64(i64(options)),
+		mut kernel_status := i32(0)
+		kernel_pointer := if status == unsafe { nil } {
+			&i32(unsafe { nil })
+		} else {
+			&kernel_status
+		}
+		rc, er := sys_call4(bf_nr_wait4, u64(i64(pid)), u64(kernel_pointer), u64(i64(options)),
 			u64(rusage))
 		if er != 0 {
 			bf_err_of(rc, er)
 			return -1
+		}
+		if rc > 0 && status != unsafe { nil } {
+			// The kernel writes a C int; widen only a returned child status.
+			unsafe { *status = int(kernel_status) }
 		}
 		return int(rc)
 	}
@@ -355,6 +365,9 @@ $if (freestanding || syscalls) && !i386 {
 		if linux_flags & u64(0o4010000) != 0 {
 			out |= u64(0x80)
 		}
+		if linux_flags & u64(0o2000000) != 0 {
+			out |= u64(0x00100000) // O_CLOEXEC, atomically set at open
+		}
 		return out
 	}
 
@@ -363,6 +376,11 @@ $if (freestanding || syscalls) && !i386 {
 			return -1, bf_err_of(rc, er)
 		}
 		return int(rc), 0
+	}
+
+	fn bf_descriptor_control(fd int, command int, value int) (int, int) {
+		rc, er := sys_call3(fb_nr_fcntl, u64(fd), u64(command), u64(value))
+		return bf_split_int(rc, er)
 	}
 
 	// The os open layers pass Linux o_* numbers through their consts; the bf

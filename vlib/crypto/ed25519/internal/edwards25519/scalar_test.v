@@ -91,9 +91,10 @@ fn test_scalar_set_canonical_bytes() {
 }
 
 fn test_scalar_set_canonical_bytes_round_trip() {
-	for i in 0 .. 10 {
+	for _ in 0 .. 10 {
 		mut sc1 := generate_scalar(2)!
-		mut sc2 := generate_scalar(6)!
+		// Start from a different scalar so each round trip checks the overwrite.
+		mut sc2 := if sc1 == sc_minus_one { sc_one } else { sc_minus_one }
 		sc2.set_canonical_bytes(sc1.bytes()) or { panic(err) }
 
 		assert sc1 == sc2

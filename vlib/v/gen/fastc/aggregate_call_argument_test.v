@@ -1,5 +1,7 @@
 module fastc
 
+import os
+import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
@@ -113,4 +115,50 @@ fn test_fastc_aggregate_local_arguments_reject_coercions_and_special_storage() {
 	assert g.render_selfhost_scalar_call_argument([FastcExpressionToken{ tok: .name, lit: 'record' }], flat.source_type_id('fixture__Record')) == none
 	ordinary := Parser{ prefs: g.prefs, s: g.s, locals: g.locals, declared_kinds: g.declared_kinds, declared_type_c_names: g.declared_type_c_names }
 	assert ordinary.render_selfhost_scalar_call_argument([FastcExpressionToken{ tok: .name, lit: 'record' }], flat.source_type_id('fixture__Record')) == none
+}
+
+// A fixed-array view passed to a mut parameter must remain alive during the call.
+// Clang's scope instrumentation catches an address escaping a statement-expression block.
+fn test_fastc_fixed_array_mut_view_lifetime() {
+	$if !macos && !linux {
+		return
+	}
+	clang := os.find_abs_path_of_executable('clang') or { return }
+	root := os.join_path(os.vtmp_dir(), 'fastc_fixed_view_lifetime_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source_path := os.join_path(root, 'main.c')
+	program := os.join_path(root, 'program')
+	flags := ['-O1', '-fno-omit-frame-pointer', '-fsanitize=address',
+		'-fsanitize-address-use-after-scope', source_path, '-o', program]
+	// Some Clang installations lack the sanitizer runtime. Probe it independently.
+	os.write_file(source_path, 'int main(void) { return 0; }') or { panic(err) }
+	available := cmdexec.run(clang, flags)
+	if available.exit_code != 0 {
+		return
+	}
+	probe := cmdexec.run(program, [])
+	if probe.exit_code != 0 {
+		return
+	}
+	view := fastc_fixed_array_view('Array', '2', 'sizeof(int)', 'data')
+	os.write_file(source_path, '#include <assert.h>
+typedef struct { void *data; int len; int cap; int element_size; } Array;
+__attribute__((noinline)) static void fill(Array *a) {
+	assert(a->len == 2 && a->element_size == sizeof(int));
+	((int *)a->data)[0] = 42;
+}
+int main(void) {
+	int data[2] = {1, 2};
+	fill(${view});
+	assert(data[0] == 42 && data[1] == 2);
+	return 0;
+}
+') or { panic(err) }
+	build := cmdexec.run(clang, flags)
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run_in_merged_with_env(program, [], root, {
+		'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'
+	})
+	assert run.exit_code == 0, run.output
 }

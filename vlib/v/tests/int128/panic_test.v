@@ -51,8 +51,20 @@ fn test_int128_zero_divisors_panic() ! {
 	os.write_file(src, int128_panic_program)!
 	exe := os.join_path(dir, 'int128_panic' + $if windows { '.exe' } $else { '' })
 	// Keep the child on the same representation as the test.
-	portable := $if v3_no_native_int128 ? { ['-d', 'v3_no_native_int128'] } $else { []string{} }
-	build := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...portable,
+	mut flags := $if v3_no_native_int128 ? { ['-d', 'v3_no_native_int128'] } $else { []string{} }
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			flags << '-glibc'
+		}
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// These cases assert the panic message and exit status.
+			flags << ['-d', 'no_backtrace']
+		}
+	}
+	build := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
 		'-o', exe, src])
 	assert build.exit_code == 0, 'the probe did not compile: ${build.output}'
 	for mode in ['div0', 'mod0', 'div0_assign', 'idiv0', 'arr_div0', 'arr_mod0'] {

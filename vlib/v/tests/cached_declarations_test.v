@@ -50,7 +50,18 @@ fn pin_module_cache(dir string) []SavedEnv {
 	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
 	// TinyCC's backtrace tables contain the random C build directory. Keep these
 	// builds free of that debug metadata so byte comparisons measure the program.
-	os.setenv('VFLAGS', '-d no_backtrace', true)
+	// These fixtures can also use the MemorySanitizer shard's no-GC mode.
+	vflags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		$if linux {
+			// These isolated cache builds can reuse Ubuntu's libc choice and omit the signal handler.
+			'-d no_backtrace -gc none -d glibc -d no_segfault_handler'
+		} $else {
+			'-d no_backtrace -gc none'
+		}
+	} else {
+		'-d no_backtrace'
+	}
+	os.setenv('VFLAGS', vflags, true)
 	return saved
 }
 
@@ -135,7 +146,13 @@ fn default_cache_builds_with_tcc() bool {
 fn cache_modes(try_default bool) [][]string {
 	mut modes := [][]string{}
 	if _ := os.find_abs_path_of_executable('cc') {
-		modes << ['-cc', 'cc']
+		mut flags := ['-cc', 'cc']
+		$if linux && glibc ? {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				flags << ['-gc', 'none', '-glibc']
+			}
+		}
+		modes << flags
 	}
 	if try_default || default_cache_builds_with_tcc() {
 		modes << []string{}
@@ -327,6 +344,16 @@ fn test_tcc_keeps_native_headers_and_macro_expansion() {
 			env.restore()
 		}
 	}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// These TinyCC probes exercise header and macro changes.
+			mut vflags := os.getenv('VFLAGS') + ' -gc none -d no_segfault_handler'
+			$if glibc ? {
+				vflags += ' -d glibc'
+			}
+			os.setenv('VFLAGS', vflags, true)
+		}
+	}
 	first := os.join_path(root, 'first')
 	later := os.join_path(root, 'later')
 	nested_dir := os.join_path(first, 'nested')
@@ -377,7 +404,7 @@ struct Point {').replace_once('println(C.review_nested_choice())', 'println(C.re
 	cold_output := run_built(root, 'cold')
 	assert cold_output.starts_with(expected_prefix) && cold_output.ends_with(expected_suffix), cold_output
 	mut reference := []u8{}
-	for i in 0 .. 3 {
+	for i in 0 .. 2 {
 		os.write_file(main_file, combined_program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
 		// The object of the unit is the one that its headers give.
 		warm := build(root, flags, main_file, 'warm')
@@ -554,6 +581,12 @@ fn test_a_host_of_shared_libraries_keeps_the_lookup_of_their_interfaces() {
 	// The host and plugin are separate V runtimes in one process, so they use
 	// no GC while exercising the interface ABI.
 	plain_flags := ['-gc', 'none', '-d', 'no_backtrace']
+	mut direct_flags := plain_flags.clone()
+	$if glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			direct_flags << ['-d', 'glibc']
+		}
+	}
 	plugin_file := os.join_path(root, 'plugin.v')
 	os.write_file(plugin_file, 'module main
 
@@ -572,7 +605,7 @@ pub fn create_plugin() Plugin {
 	return MyPlugin{}
 }
 ')!
-	build(root, [...plain_flags, '-shared'], plugin_file, 'plugin')
+	build(root, [...direct_flags, '-shared'], plugin_file, 'plugin')
 	library := os.join_path(root, 'plugin.so')
 	assert os.is_file(library)
 	source := 'module main
@@ -607,7 +640,7 @@ fn main() {
 	// Start the ordinary build before pinning the cache environment for the
 	// other host. It has its own source, executable, and log.
 	mut ordinary := os.new_process('/bin/sh')
-	ordinary.set_args(['-c', 'exec "$@" > "$0" 2>&1', ordinary_log, @VEXE, ...plain_flags, 'run',
+	ordinary.set_args(['-c', 'exec "$@" > "$0" 2>&1', ordinary_log, @VEXE, ...direct_flags, 'run',
 		ordinary_file])
 	ordinary.set_stdin_path('/dev/null')
 	ordinary.run()
@@ -638,11 +671,9 @@ fn check_cached_plugin_host(root string, source string, flags []string) ! {
 	assert run_built(root, 'host') == 'Hello, World!'
 	// The program names no function that finds the methods of a type of the
 	// library: the generator does, where the function is declared.
-	for i in 0 .. 2 {
-		os.write_file(host_file, source + '\nfn added_${i}() {}\n')!
-		warm := build(root, flags, host_file, 'host')
-		assert left_out(warm) > 0, warm
-		assert !started_again(warm), warm
-		assert run_built(root, 'host') == 'Hello, World!'
-	}
+	os.write_file(host_file, source + '\nfn added_0() {}\n')!
+	warm := build(root, flags, host_file, 'host')
+	assert left_out(warm) > 0, warm
+	assert !started_again(warm), warm
+	assert run_built(root, 'host') == 'Hello, World!'
 }

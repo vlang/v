@@ -125,6 +125,9 @@ fn run_ready_timeout_probe(mode string, marker string, merge_output bool, timeou
 	} else {
 		process.set_redirect_stdio()
 	}
+	begin_bounded_run()
+	defer { end_bounded_run() }
+	assert bounded_runs_cancelled() == 0
 	process.run()
 	startup := time.new_stopwatch()
 	mut ready := false
@@ -149,8 +152,10 @@ fn run_ready_timeout_probe(mode string, marker string, merge_output bool, timeou
 	}
 	// Always collect and close, including a failed readiness precondition.
 	sw := time.new_stopwatch()
-	result := collect_process(mut process, program, args, merge_output, timeout_ms)
+	result, timed_out := collect_process(mut process, program, args, merge_output, timeout_ms,
+		true)
 	elapsed := sw.elapsed().milliseconds()
+	assert timed_out, result.output
 	assert ready, 'child never reached ${mode} readiness'
 	assert released, 'failed to release ${mode} readiness gate'
 	return result, elapsed
@@ -211,6 +216,12 @@ fn testsuite_begin() {
 		println('late descendant stdout')
 		eprintln('late descendant stderr')
 		exit(0)
+	}
+	if mode == 'large-output' {
+		println(os.getwd())
+		println('o'.repeat(262144))
+		eprintln('e'.repeat(262144))
+		exit(7)
 	}
 	if mode == 'fast' {
 		println('fast child stdout')
@@ -307,4 +318,16 @@ fn test_run_with_timeout_does_not_wait_for_output_readiness() {
 	assert elapsed < 2000, 'startup bypassed the 200ms deadline: ${elapsed}ms'
 	assert !result.output.contains('v-cmdexec-timeout-stream'), result.output
 	assert_no_unreaped_child('a timed out not-yet-writing child')
+}
+
+fn test_run_in_with_timeout_drains_large_output_in_work_folder() ! {
+	work := os.join_path(os.vtmp_dir(), 'cmdexec_capture_${os.getpid()}')
+	os.mkdir_all(work)!
+	defer { os.rmdir_all(work) or {} }
+	result := run_in_with_timeout(os.executable(), [timeout_pipe_probe, 'large-output', '', ''],
+		work, 5000)
+	assert result.exit_code == 7
+	assert result.output.contains(os.real_path(work))
+	assert result.output.count('o') >= 262144
+	assert result.output.count('e') >= 262144
 }

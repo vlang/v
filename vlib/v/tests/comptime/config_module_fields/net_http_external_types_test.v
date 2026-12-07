@@ -1,6 +1,7 @@
 module main
 
 import config
+import generichelper
 import json2
 import net.http
 
@@ -18,6 +19,14 @@ fn test_config_fields_keep_their_canonical_module_with_http_imported() {
 	assert cfg.name == 'vails'
 	assert cfg.n == 3
 	assert json2.encode(cfg).contains('"name":"vails"')
+}
+
+fn test_checked_value_reflection_survives_callee_import_alias() {
+	value := config.Cfg{ name: 'canonical', n: 3 }
+	assert generichelper.value_field_names(value) == ['name', 'n']
+	names := generichelper.value_method_names(value)
+	assert 'canonical_method' in names
+	assert 'alias_method' !in names
 }
 
 fn test_request_proxy_can_be_interpolated_outside_net_http() {

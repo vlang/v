@@ -400,16 +400,35 @@ fn main() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	for jobs in ['1', '3'] {
-		os.setenv('VJOBS', jobs, true)
-		for mode in ['-autofree', '-ownership'] {
-			for prealloc in [false, true] {
-				mut command := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc,
-					mode]
-				if prealloc { command << '-prealloc' }
-				command << ['run', path]
-				result := os.exec(command)
-				assert result.exit_code == 0, '${mode}, jobs=${jobs}, prealloc=${prealloc}: ${result.output}'
+	program := os.join_path(dir, 'program')
+	c_file := '${program}.c'
+	// Keep the runtime focused on ownership. Backtrace and signal handling
+	// otherwise produce different support code in native and C-only builds.
+	mut build_args := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc, '-b', 'c',
+		'-d', 'no_backtrace', '-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		build_args << '-glibc'
+	} $else $if linux && musl ? {
+		build_args << '-musl'
+	}
+	for mode in ['-autofree', '-ownership'] {
+		for prealloc in [false, true] {
+			mut command := [...build_args, mode]
+			if prealloc { command << '-prealloc' }
+			mut checked_c := ''
+			for jobs in ['1', '3'] {
+				os.setenv('VJOBS', jobs, true)
+				label := '${mode}, jobs=${jobs}, prealloc=${prealloc}'
+				if checked_c != '' {
+					generated := os.exec([...command, '-o', c_file, path])
+					assert generated.exit_code == 0, '${label}: ${generated.output}'
+					if os.read_file(c_file)! == checked_c {
+						continue
+					}
+				}
+				result := os.exec([...command, '-o', program, 'run', path])
+				assert result.exit_code == 0, '${label}: ${result.output}'
+				checked_c = os.read_file(c_file)!
 			}
 		}
 	}
@@ -772,17 +791,7 @@ fn flow_next(mut state FlowState) !bool { if state.ready { return error("absent"
 		flow_sources << source
 		mixed_sources << source
 	}
-	// The controls run as modules of one program per mode instead of one build each.
-	flow_controls := write_module_programs(os.join_path(dir, 'flow_controls'), flow_sources.map(it.replace(' local = Item{code: 3}\n', '')))!
-	for mode in ['-autofree', '-ownership'] {
-		for prealloc in [false, true] {
-			mut command := [compiler, '-no-closures', '-gc', 'none', mode]
-			if prealloc { command << '-prealloc' }
-			command << ['run', flow_controls]
-			control := os.exec(command)
-			assert control.exit_code == 0, '${mode}, prealloc=${prealloc}: ${control.output}'
-		}
-	}
+	flow_controls := flow_sources.map(it.replace(' local = Item{code: 3}\n', ''))
 	distinct_loan := 'struct Item implements Drop { code int }
 fn (mut item Item) drop() {}
 type Choice = int | &Item
@@ -855,13 +864,18 @@ fn main() {
 	for prealloc in [false, true] {
 		// The reassigned-field case originally ran only without -prealloc.
 		first := if prealloc { 1 } else { 0 }
-		controls := write_module_programs(os.join_path(dir, 'move_controls_${prealloc}'),
-			move_controls[first..])!
-		mut command := [compiler, '-no-closures', '-gc', 'none', '-ownership']
-		if prealloc { command << '-prealloc' }
-		control := os.exec([...command, 'run', controls])
-		assert control.exit_code == 0, control.output
 		for mode in ['-autofree', '-ownership'] {
+			// Both kinds of accepted ownership cases run with the same flags.
+			mut accepted := flow_controls.clone()
+			if mode == '-ownership' {
+				accepted << move_controls[first..]
+			}
+			controls := write_module_programs(os.join_path(dir, 'controls_${mode}_${prealloc}'),
+				accepted)!
+			mut command := [compiler, '-no-closures', '-gc', 'none', mode]
+			if prealloc { command << '-prealloc' }
+			control := os.exec([...command, 'run', controls])
+			assert control.exit_code == 0, '${mode}, prealloc=${prealloc}: ${control.output}'
 			// Keep each rejected program in its own module and check its diagnostic by file.
 			mut sources := loan_sources.clone()
 			mut expected := loan_rejections.clone()

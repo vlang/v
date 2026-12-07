@@ -33,17 +33,47 @@ fn (s SavedEnv) restore() {
 }
 
 // pin_module_cache points the module cache at `dir`, whatever the runner exports,
-// and makes the compiler say why it does not reuse a cached module.
+// and makes the compiler say why it does not reuse a cached module. These tests
+// rebuild unchanged programs to observe the module cache, which the receipt of
+// an unchanged build would skip, so they turn that receipt off.
 fn pin_module_cache(dir string) []SavedEnv {
 	saved := ['VTMP', 'V3CACHE', 'VFLAGS', 'V3_CACHE_FORCE_SOURCE', 'V3_INTERNAL_CACHE_FORCE_SOURCE',
-		'V3_CACHE_TRACE'].map(save_env(it))
+		'V3_CACHE_TRACE', 'V3_DISABLE_UNCHANGED_BUILD_CACHE'].map(save_env(it))
 	os.setenv('VTMP', dir, true)
 	os.setenv('V3CACHE', dir, true)
 	os.setenv('V3_CACHE_TRACE', '1', true)
-	os.unsetenv('VFLAGS')
+	os.setenv('V3_DISABLE_UNCHANGED_BUILD_CACHE', '1', true)
+	// Keep the shard's GC mode while letting each fixture select its own C compiler.
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// These isolated cache tests can reuse Ubuntu's libc choice and omit the signal handler.
+		flags := $if linux { '-gc none -d glibc -d no_segfault_handler' } $else { '-gc none' }
+		os.setenv('VFLAGS', flags, true)
+	} else {
+		os.unsetenv('VFLAGS')
+	}
 	os.unsetenv('V3_CACHE_FORCE_SOURCE')
 	os.unsetenv('V3_INTERNAL_CACHE_FORCE_SOURCE')
 	return saved
+}
+
+fn module_cache_asan_runtime_flags() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			$if glibc ? {
+				return ['-gc', 'none', '-glibc']
+			}
+			return ['-gc', 'none']
+		}
+	}
+	return []
+}
+
+fn module_cache_no_gc_flags() []string {
+	flags := module_cache_asan_runtime_flags()
+	if flags.len > 0 {
+		return flags
+	}
+	return ['-gc', 'none']
 }
 
 fn new_project(name string) string {
@@ -71,8 +101,8 @@ fn run_built(root string, name string) string {
 }
 
 fn run_cached_program(main_file string) string {
-	res := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-show-timings', '-no-retry-compilation',
-		'run', main_file])
+	res := os.exec([@VEXE, '-cc', 'clang', ...module_cache_no_gc_flags(), '-show-timings',
+		'-no-retry-compilation', 'run', main_file])
 	assert res.exit_code == 0, res.output
 	return res.output
 }
@@ -120,8 +150,9 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	expected := '4c6fa0ffb3e69a54ad16e0efd3d2f40991a38bcc13ade00ca0de3e3055baaf6e' +
 		'fa47cb1735476db83d180cf145e097b6dcf68dcdd131a9aa94b2a3b876921e69'
 	os.write_file(main_file, program)!
+	tcc_flags := ['-cc', 'tcc', ...module_cache_asan_runtime_flags()]
 	// The timed run also populates the module cache for the warm builds.
-	cold := os.exec([@VEXE, '-show-timings', '-cc', 'tcc', 'run', main_file])
+	cold := os.exec([@VEXE, '-show-timings', ...tcc_flags, 'run', main_file])
 	assert cold.exit_code == 0, cold.output
 	assert cold.output.contains('  tcc '), cold.output
 	assert cold.output.contains('Caching module crypto.sha3...'), cold.output
@@ -139,7 +170,7 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 			''
 		}
 		os.write_file(main_file, program.replace('println(', wide_checks + 'println(') + '\nfn added_${i}() {}\n')!
-		warm := build(root, ['-cc', 'tcc'], main_file, 'warm')
+		warm := build(root, tcc_flags, main_file, 'warm')
 		assert_reused_modules(warm)
 		assert module_objects(root).filter(os.file_name(it).starts_with('sha3_')) == sha_objects
 		assert os.read_bytes(sha_objects[0])! == object_bytes
@@ -147,7 +178,7 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	}
 	// Check silent and ordinary output with a fresh cache for each run.
 	os.setenv('V3CACHE', os.join_path(root, 'silent_cache'), true)
-	quiet := os.exec([@VEXE, '-silent', '-cc', 'tcc', 'run', main_file])
+	quiet := os.exec([@VEXE, '-silent', ...tcc_flags, 'run', main_file])
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('Caching module '), quiet.output
 	assert quiet.output.trim_space().ends_with(expected), quiet.output
@@ -202,15 +233,20 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 	$if windows {
 		return
 	}
+	tcc_flags := ['-cc', 'tcc']
 	mut flag_sets := [([]string{})]
 	$if linux || macos {
-		flag_sets << [['-cc', 'cc'], ['-cc', 'tcc']]
+		flag_sets << [['-cc', 'cc'], tcc_flags]
 	} $else {
 		if _ := os.find_abs_path_of_executable('cc') {
 			flag_sets << ['-cc', 'cc']
 		}
 	}
+	mut shared_tcc_cache := false
 	for i, flags in flag_sets {
+		if shared_tcc_cache && flags == tcc_flags {
+			continue
+		}
 		root := new_project('module_cache_default_opt_out_${i}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('CFLAGS')
@@ -221,7 +257,12 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		}
 		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, program_with_imports)!
-		cold := build(root, flags, main_file, 'cold')
+		uses_system_cc := flags == ['-cc', 'cc']
+		mut build_flags := flags.clone()
+		if uses_system_cc {
+			build_flags << module_cache_asan_runtime_flags()
+		}
+		cold := build(root, build_flags, main_file, 'cold')
 		assert run_built(root, 'cold') == '42'
 		uses_bundled_tcc := i == 0 && cold.contains('  tcc ') && cold.contains('C module plan')
 		if uses_bundled_tcc {
@@ -231,8 +272,13 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		$if linux || macos {
 			assert cold.contains('C module plan'), cold
 			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
-			option := if flags == ['-cc', 'tcc'] { '--no-cache' } else { '-nocache' }
-			assert_cli_cache_opt_out(root, flags, main_file, option)
+			option := if flags == tcc_flags { '--no-cache' } else { '-nocache' }
+			assert_cli_cache_opt_out(root, build_flags, main_file, option)
+			if uses_bundled_tcc {
+				// An explicit TinyCC build can use the already populated cache.
+				assert_cli_cache_opt_out(root, tcc_flags, main_file, '--no-cache')
+				shared_tcc_cache = true
+			}
 		}
 		if uses_bundled_tcc {
 			os.write_file(main_file, program_with_another_function)!
@@ -241,8 +287,8 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 			assert warm.contains('  tcc '), warm
 			assert run_built(root, 'changed') == '84'
 		}
-		if flags == ['-cc', 'cc'] {
-			assert_cached_modules_survive_program_edits(root, flags, main_file, cold)
+		if uses_system_cc {
+			assert_cached_modules_survive_program_edits(root, build_flags, main_file, cold)
 		}
 	}
 }
@@ -298,7 +344,7 @@ pub fn third[T]() fn (T) int { return fn [T](c T) int { return c.value * 3 } }
 	println(x(Context{value: 1}))
 }
 ')!
-		flags := ['-cc', compiler, '-gc', 'none', '-no-retry-compilation']
+		flags := ['-cc', compiler, ...module_cache_no_gc_flags(), '-no-retry-compilation']
 		build(root, flags, main_file, 'cold')
 		assert run_built(root, 'cold') == '1'
 		published := module_objects(root)
@@ -337,7 +383,6 @@ fn test_tcc_uses_cached_declarations_for_anonymous_and_fixed_arrays() {
 		}
 		os.rmdir_all(root) or {}
 	}
-	main_file := os.join_path(root, 'main_test.v')
 	fixtures := ['inferred_anonymous_array_storage_test.v',
 		'options/option_struct_init_fixed_array_alias_test.v']
 	// Run both sets of assertions against the same cold and warm module caches.
@@ -345,14 +390,26 @@ fn test_tcc_uses_cached_declarations_for_anonymous_and_fixed_arrays() {
 	for fixture in fixtures {
 		sources << os.read_file(os.join_path(@VEXEROOT, 'vlib/v/tests', fixture))!
 	}
-	os.write_file(main_file, sources.join('\n'))!
-	for i, flags in [['-skip-running'], ['-cc', 'tcc', '-skip-running']] {
-		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
-		for iteration in 0 .. 2 {
+	runtime_flags := module_cache_asan_runtime_flags()
+	mut default_uses_tcc := false
+	for i, compiler_flags in [['-skip-running'], ['-cc', 'tcc', '-skip-running']] {
+		flags := [...compiler_flags, ...runtime_flags]
+		explicit_tcc := i == 1
+		shared_cache := explicit_tcc && default_uses_tcc
+		if !shared_cache {
+			os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
+		}
+		// A separate source path keeps the explicit build's program cache independent.
+		main_file := os.join_path(root, if explicit_tcc { 'explicit_test.v' } else { 'main_test.v' })
+		os.write_file(main_file, sources.join('\n'))!
+		for iteration in 0 .. (if shared_cache { 1 } else { 2 }) {
 			output := build(root, flags, main_file, 'program')
 			assert !output.contains('the bundled TinyCC could not compile or link the cached program'), output
 			assert !output.contains('implicit tcc could not be used'), output
-			if iteration == 1 {
+			if !explicit_tcc && iteration == 0 {
+				default_uses_tcc = output.contains('  tcc ') && output.contains('C module plan')
+			}
+			if shared_cache || iteration == 1 {
 				assert_reused_modules(output)
 			}
 			_ := run_built(root, 'program')
@@ -400,6 +457,7 @@ fn main() {
 	}
 }
 '
+	runtime_flags := module_cache_asan_runtime_flags()
 	for i, flags in [([]string{}), ['-cc', 'cc']] {
 		os.write_file(main_file, program)!
 		os.setenv('V3CACHE', os.join_path(root, 'cache${i}'), true)
@@ -436,6 +494,7 @@ fn main() {
 				[@VEXE]
 			}
 			cached_args << flags
+			cached_args << runtime_flags
 			cached_args << ['run', main_file, 'program-argument']
 			// Both compilers keep one cache across the environments: the first one
 			// builds it cold and then warm; each later one builds warm right after
@@ -593,12 +652,13 @@ fn test_literal_only_program_publishes_whole_modules_for_other_programs() {
 		os.rmdir_all(root) or {}
 	}
 	hello := os.join_path(root, 'hello.v')
-	os.write_file(hello, "fn main() {\n\tprintln('hello')\n}\n") or { panic(err) }
+	os.write_file(hello, "fn main() {\n\tprintln('hello world')\n}\n") or { panic(err) }
 	cold := build(root, []string{}, hello, 'hello')
+	// Keep the hello-world run from the regression test for issue #27330.
+	assert run_built(root, 'hello') == 'hello world'
 	if !cold.contains('  tcc ') || !cold.contains('C module plan') {
 		return
 	}
-	assert run_built(root, 'hello') == 'hello'
 
 	other := os.join_path(root, 'other.v')
 	os.write_file(other, "fn main() {\n\tmut counts := map[string]int{}\n\tfor word in 'a b a c a'.split(' ') {\n\t\tcounts[word]++\n\t}\n\tmut keys := counts.keys()\n\tkeys.sort()\n\tprintln('\${keys} \${counts['a']} \${f64(counts.len) / 2:.2f}')\n}\n") or {
@@ -676,13 +736,8 @@ fn assert_cached_modules_survive_program_edits(root string, flags []string, plai
 	assert_reused_modules(second)
 	assert run_built(root, 'with_error') == 'more than 40\n39'
 
-	// And the first program still finds the objects under its own implementers.
-	os.write_file(plain, program_with_another_function) or { panic(err) }
-	again := build(root, flags, plain, 'plain')
-	assert_reused_modules(again)
-	assert run_built(root, 'plain') == '84'
-
-	// Interfaces declared in the program leave the imported module objects reusable.
+	// The first program still finds its module objects after adding an interface
+	// whose implementers belong to the program.
 	shapes := 'interface Shape {
 	area() int
 }
@@ -712,11 +767,13 @@ fn total(shapes []Shape) int {
 	return sum
 }
 '
-	os.write_file(plain, program_with_imports.replace('println(n + 1)', 'println(n + 1 + total([Shape(Square{2}), Rect{3, 4}]))') +
+	os.write_file(plain, program_with_another_function.replace('println(doubled(n + 1))',
+		'println(doubled(n + 1))\n\tprintln(n + 1 + total([Shape(Square{2}), Rect{3, 4}]))') +
 		shapes) or { panic(err) }
 	warm := build(root, flags, plain, 'with_shapes')
 	assert_reused_modules(warm)
-	assert run_built(root, 'with_shapes') == '58'
+	assert module_objects(root) == objects
+	assert run_built(root, 'with_shapes') == '84\n58'
 }
 
 // Interface implementer changes can require a new object. An installed module
@@ -811,7 +868,7 @@ fn (r Rect) area() int {
 fn main() {
 	println(shapes.describe(Rect{2, 5}))')
 	main_file := os.join_path(root, 'main.v')
-	flags := ['-cc', 'cc']
+	flags := ['-cc', 'cc', ...module_cache_asan_runtime_flags()]
 	os.write_file(main_file, one.replace_once('fn main() {', scalar_map))!
 	cold := build(root, flags, main_file, 'one')
 	assert compiled_a_module(cold), cold
@@ -896,34 +953,16 @@ fn assert_cached_lifecycle_output(output string, payload string) {
 		'user defaults function', payload, 'body', 'module cleanup'], output
 }
 
-// capture_cached_program_c intercepts the system compiler's input before cleanup.
-fn capture_cached_program_c(root string) []SavedEnv {
-	cc := os.find_abs_path_of_executable('cc') or { panic(err) }
-	dir := os.join_path(root, 'ccbin')
-	os.mkdir_all(dir) or { panic(err) }
-	wrapper := os.join_path(dir, 'cc')
-	os.write_file(wrapper, '#!/bin/sh
-for arg in "$@"; do
-	case "$arg" in *.c|*.c.tmp.*) cp "$arg" "$V_CACHE_DECLARATION_TEST_C";; esac
-done
-exec ${os.quoted_path(cc)} "$@"
-') or { panic(err) }
-	os.chmod(wrapper, 0o755) or { panic(err) }
-	saved := [save_env('PATH'), save_env('V_CACHE_DECLARATION_TEST_C')]
-	os.setenv('PATH', dir + os.path_delimiter + os.getenv('PATH'), true)
-	os.setenv('V_CACHE_DECLARATION_TEST_C', os.join_path(root, 'program.c'), true)
-	return saved
-}
-
 fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
 	$if windows {
 		return
 	}
-	for flags in [['-cc', 'cc'], ['-cc', 'tcc']] {
-		root := new_project('module_cache_lifecycle_payload_${flags[1]}')
+	runtime_flags := module_cache_asan_runtime_flags()
+	for compiler in ['cc', 'tcc'] {
+		flags := ['-cc', compiler, ...runtime_flags]
+		root := new_project('module_cache_lifecycle_payload_${compiler}')
 		mut saved := pin_module_cache(os.join_path(root, 'cache'))
 		saved << save_env('VMODULES')
-		if flags[1] == 'cc' { saved << capture_cached_program_c(root) }
 		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
 		defer {
 			for env in saved { env.restore() }
@@ -1007,13 +1046,15 @@ fn main() {
 			os.write_file(main_file, program + '\nfn added_${i}() {}\n')!
 			mut warm_flags := flags.clone()
 			if i == 1 { warm_flags << '-no-parallel' }
-			if flags[1] == 'cc' { os.rm(os.join_path(root, 'program.c'))! }
 			warm := build(root, warm_flags, main_file, 'warm')
 			assert_reused_modules(warm)
 			assert module_objects(root) == published
 			assert_cached_lifecycle_output(run_built(root, 'warm'), '41 option 42 result')
-			if flags[1] == 'cc' {
-				output := os.read_file(os.join_path(root, 'program.c'))!
+			if compiler == 'cc' {
+				// This source is the cached plan's main translation unit for the host compiler.
+				prepared_sources := os.walk_ext(os.join_path(root, 'cache'), '.c').filter(os.file_name(it).starts_with('program_') && it.ends_with('.main.c'))
+				assert prepared_sources.len == 1, prepared_sources.str()
+				output := os.read_file(prepared_sources[0])!
 				child_position := output.index('struct cachetuple__Child {') or { -1 }
 				box_position := output.index('struct cachetuple__Box {') or { -1 }
 				tuple_position := output.index('struct multi_return_cachetuple__Box_string {') or { -1 }
@@ -1034,8 +1075,10 @@ fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_mod
 	$if windows {
 		return
 	}
-	for flags in [['-cc', 'cc', '-enable-globals'], ['-cc', 'tcc', '-enable-globals']] {
-		root := new_project('module_cache_owned_consts_${flags[1]}')
+	runtime_flags := module_cache_asan_runtime_flags()
+	for compiler in ['cc', 'tcc'] {
+		flags := ['-cc', compiler, '-enable-globals', ...runtime_flags]
+		root := new_project('module_cache_owned_consts_${compiler}')
 		cache := os.join_path(root, 'cache')
 		mut saved := pin_module_cache(cache)
 		saved << save_env('VMODULES')
@@ -1044,7 +1087,7 @@ fn test_cached_constants_keep_storage_and_dependency_initialization_in_their_mod
 			for env in saved { env.restore() }
 			os.rmdir_all(root) or {}
 		}
-		project_local := flags[1] == 'cc'
+		project_local := compiler == 'cc'
 		app := if project_local { cache } else { root }
 		if project_local {
 			// Warm the installed dependency as part of the cold build beside its cache.

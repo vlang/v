@@ -94,18 +94,18 @@ int main(void) {
 }
 '
 
-fn run_preprocessed_stack_probe(cc string, dir string, source string, name string, mut programs map[string]string) ! {
-	mut binary := programs[source]
-	if binary == '' {
-		input := os.join_path(dir, 'installer_${name}.i')
-		binary = os.join_path(dir, 'installer_${name}.exe')
-		os.write_file(input, source)!
-		compiled := os.exec([cc, '-Wall', '-Werror', input, '-o', binary])
-		assert compiled.exit_code == 0, '${name}: ${compiled.output}'
-		programs[source] = binary
+fn run_preprocessed_stack_probe(cc string, dir string, source string, name string, mut checked_programs map[string]bool) ! {
+	if source in checked_programs {
+		return
 	}
+	input := os.join_path(dir, 'installer_${name}.i')
+	binary := os.join_path(dir, 'installer_${name}.exe')
+	os.write_file(input, source)!
+	compiled := os.exec([cc, '-Wall', '-Werror', input, '-o', binary])
+	assert compiled.exit_code == 0, '${name}: ${compiled.output}'
 	result := os.exec([binary])
 	assert result.exit_code == 0, '${name}: ${result.output}'
+	checked_programs[source] = true
 }
 
 fn test_windows_stack_overflow_installer_leaves_sanitizers_in_control() ! {
@@ -139,16 +139,17 @@ fn test_windows_stack_overflow_installer_leaves_sanitizers_in_control() ! {
 	assert processed.exit_code == 0, processed.output
 	programs := processed.output.split(marker)
 	assert programs.len == 2 * configs.len + 1, processed.output
-	mut synthetic_binaries := map[string]string{}
+	// Each configuration is preprocessed, but identical programs need only one runtime check.
+	mut synthetic_programs := map[string]bool{}
 	for i in 0 .. configs.len {
 		program := programs[2 * i + 1]
 		run_preprocessed_stack_probe(cc, dir, program.trim_space() + '\n', 'config_${i}', mut
-			synthetic_binaries)!
+			synthetic_programs)!
 	}
 	if clang := os.find_abs_path_of_executable('clang') {
 		// Preprocess with real sanitizer features, then run the resulting installer
 		// without requiring a sanitizer runtime or a native Windows host.
-		mut feature_binaries := map[string]string{}
+		mut feature_programs := map[string]bool{}
 		feature_source := os.join_path(dir, 'installer_feature.c')
 		for sanitizer in ['address', 'thread', 'memory', 'hwaddress'] {
 			preprocessed := os.join_path(dir, 'installer_feature.i')
@@ -160,7 +161,7 @@ fn test_windows_stack_overflow_installer_leaves_sanitizers_in_control() ! {
 				feature_source, '-o', preprocessed])
 			assert processed_feature.exit_code == 0, processed_feature.output
 			program := os.read_file(preprocessed)!
-			run_preprocessed_stack_probe(cc, dir, program, sanitizer, mut feature_binaries)!
+			run_preprocessed_stack_probe(cc, dir, program, sanitizer, mut feature_programs)!
 		}
 	}
 }

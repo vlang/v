@@ -5,6 +5,34 @@ import v.cmdexec
 const backend_value_lifetime_root = os.join_path(os.vtmp_dir(),
 	'backend_value_lifetime_${os.getpid()}_${time.now().unix_nano()}')
 
+// Probes in each batch use independent state. The runner can still select each one.
+const no_gc_output_probes = ['pointer_array', 'pointer_interface', 'pointer_interface_body',
+	'pointer_sum', 'voidptr_alias', 'fixed_array_struct_copy', 'numeric_alias_sum', 'call_rewrite',
+	'generic_constant', 'mixed_callback_parameters', 'generic_implicit', 'generic_explicit',
+	'generic_deferred', 'conditional_constant', 'interleaved', 'selected', 'nil_callback',
+	'nil_context_modules', 'remaining_modules', 'tab_channel']
+const no_gc_c_oracle_probes = ['oracle_interface_receiver', 'oracle_assert_fallback',
+	'oracle_translated_division', 'oracle_generic_interface_fields', 'oracle_smartcast_pointer']
+
+const cached_common_probes = ['or_conditional_return_struct', 'parallel_option_fields',
+	'promoted_pointer_method', 'typed_pointer_nil_comparisons']
+const cached_fastc_probes = ['float_interpolation', 'fn_value_argument', 'generator_constructs',
+	'signed_interpolation', 'mut_interface_argument', 'string_literal_names',
+	'composite_integer_callbacks', 'integer_argument_contexts']
+
+const default_gc_output_probes = ['callback_signature_key', 'if_guard_option_branch',
+	'option_control_flow', 'sum_conversion_reference', 'interface_method_index', 'parallel_declaration',
+	'or_block_wrapper_value', 'seed_defaults', 'embedded_channel_property', 'fn_array_field_assignment',
+	'project_module_shadow', 'heap_values']
+const no_prealloc_output_probes = ['array_call_result', 'nested_collection', 'array_literal_names',
+	'pointer_sizeof', 'embed_method', 'range_membership', 'index_mutation']
+// The reference probes write to distinct globals.
+const c_globals_output_probes = ['oracle_transparent_generic', 'oracle_indexed_callback',
+	'oracle_compound_dimensions']
+
+const value_lifetime_output_batch = 'output_probes'
+const value_lifetime_probe_marker = '__value_lifetime_probe__:'
+
 enum BackendValueLifetimeBuild {
 	default_gc
 	no_gc
@@ -128,8 +156,55 @@ fn main() {
 	for name in checks {
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
+	output_probes := backend_value_lifetime_output_probes(backend, mode)
+	if output_probes.len > 0 {
+		dispatch += backend_value_lifetime_marked_batch(value_lifetime_output_batch, output_probes)
+	}
 	dispatch += '\t\telse { panic("unknown value lifetime case") }\n\t}\n}\n'
 	os.write_file(main_file, dispatch)!
+}
+
+fn backend_value_lifetime_output_probes(backend string, mode BackendValueLifetimeBuild) []string {
+	$if macos || linux {
+		return match mode {
+			.default_gc {
+				if backend == 'fastc' {
+					[...default_gc_output_probes, 'constant_dependency', 'native_input', 'heap_lifetime']
+				} else {
+					default_gc_output_probes
+				}
+			}
+			.no_gc {
+				if backend == 'c' {
+					[...no_gc_output_probes, ...no_gc_c_oracle_probes]
+				} else {
+					no_gc_output_probes
+				}
+			}
+			.no_gc_globals {
+				if backend == 'c' { c_globals_output_probes } else { []string{} }
+			}
+			.cached {
+				if backend == 'fastc' {
+					[...cached_common_probes, ...cached_fastc_probes]
+				} else {
+					cached_common_probes
+				}
+			}
+			.no_prealloc {
+				if backend == 'fastc' { no_prealloc_output_probes } else { []string{} }
+			}
+		}
+	}
+	return []
+}
+
+fn backend_value_lifetime_marked_batch(batch string, probes []string) string {
+	mut branch := '\t\t"${batch}" {\n'
+	for name in probes {
+		branch += '\t\t\tprintln("${value_lifetime_probe_marker}${name}")\n\t\t\tcheck_${name}()\n'
+	}
+	return branch + '\t\t\tprintln("${value_lifetime_probe_marker}end")\n\t\t}\n'
 }
 
 fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild) !string {
@@ -165,13 +240,36 @@ fn backend_value_lifetime_program(backend string, mode BackendValueLifetimeBuild
 }
 
 fn run_backend_value_lifetime_case(backend string, name string, mode BackendValueLifetimeBuild) !os.Result {
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		probes := backend_value_lifetime_output_probes(backend, mode)
+		index := probes.index(name)
+		if index >= 0 {
+			output := backend_value_lifetime_batch_output(backend, value_lifetime_output_batch, mode)!
+			return os.Result{
+				output: backend_value_lifetime_probe_output(output, probes, index)!
+			}
+		}
+	}
+	return run_backend_value_lifetime_probe(backend, name, mode)
+}
+
+fn run_backend_value_lifetime_probe(backend string, name string, mode BackendValueLifetimeBuild) !os.Result {
 	program := backend_value_lifetime_program(backend, mode)!
-	// Keep each probe's process state and output independent.
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'BACKEND_VALUE_LIFETIME_CASE': name
 	})
 	assert run.exit_code == 0, '${backend}: ${run.output}'
 	return run
+}
+
+fn backend_value_lifetime_batch_output(backend string, batch string, mode BackendValueLifetimeBuild) !string {
+	result_file := os.join_path(backend_value_lifetime_root, '${mode}_${batch}_${backend}.out')
+	if os.is_file(result_file) {
+		return os.read_file(result_file)
+	}
+	result := run_backend_value_lifetime_probe(backend, batch, mode)!
+	os.write_file(result_file, result.output)!
+	return result.output
 }
 
 const backend_value_lifetime_callback_signature_key = r'module main
@@ -276,8 +374,8 @@ fn check_if_guard_option_branch() {
 fn test_if_guard_expression_keeps_option_branch_payload() {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'if_guard_option_branch', .default_gc)!
-			assert run.output.trim_space() == 'next.html 1\nnone', '${backend}: ${run.output}'
+			output := run_backend_value_lifetime_case(backend, 'if_guard_option_branch', .default_gc)!.output
+			assert output.trim_space() == 'next.html 1\nnone', '${backend}: ${output}'
 		}
 	}
 }
@@ -735,12 +833,7 @@ fn check_call_rewrite() {
 '
 
 fn test_fastc_callback_call_rewriting_preserves_matching_string_text() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'call_rewrite', .no_gc)!
-			assert run.output.trim_space() == 'm.get(2) 4\nm.get(m.id(2)) 6', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('call_rewrite', 'm.get(2) 4\nm.get(m.id(2)) 6')!
 }
 
 const backend_value_lifetime_generic_constant = 'module main
@@ -751,12 +844,7 @@ fn check_generic_constant() { println(answer) }
 '
 
 fn test_fastc_generic_in_top_level_constant_does_not_inherit_parameter_shadowing() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'generic_constant', .no_gc)!
-			assert run.output.trim_space() == '7', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('generic_constant', '7')!
 }
 
 const backend_value_lifetime_mixed_callback_parameters = 'module main
@@ -783,12 +871,7 @@ fn check_mixed_callback_parameters() {
 '
 
 fn test_fastc_function_pointer_prototypes_allow_mixed_parameter_names() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'mixed_callback_parameters', .no_gc)!
-			assert run.output.trim_space() == '70\n70\n7\n7', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('mixed_callback_parameters', '70\n70\n7\n7')!
 }
 
 const backend_value_lifetime_or_conditional_return_struct = r'module main
@@ -965,11 +1048,27 @@ fn check_pointer_interface_body() {
 }
 '
 
+fn backend_value_lifetime_probe_output(output string, probes []string, index int) !string {
+	assert output.starts_with('${value_lifetime_probe_marker}${probes[0]}\n'), output
+	assert output.ends_with('${value_lifetime_probe_marker}end\n'), output
+	name := probes[index]
+	begin_marker := '${value_lifetime_probe_marker}${name}\n'
+	begin := output.index(begin_marker) or {
+		return error('missing output for ${name}: ${output}')
+	}
+	next := probes[index + 1] or { 'end' }
+	start := begin + begin_marker.len
+	end := output.index_after('${value_lifetime_probe_marker}${next}\n', start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
+}
+
 fn check_no_gc_value_case(name string, expected string) ! {
 	$if macos || linux {
 		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, name, .no_gc)!
-			assert run.output.trim_space() == expected, '${backend}, ${name}: ${run.output}'
+			output := run_backend_value_lifetime_case(backend, name, .no_gc)!.output
+			assert output.trim_space() == expected, '${backend}, ${name}: ${output}'
 		}
 	}
 }
@@ -1107,27 +1206,12 @@ fn check_generic_deferred() { println(outer(7)) }
 '
 
 fn test_fastc_compound_generic_arguments_preserve_float_arithmetic() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		for name in ['generic_implicit', 'generic_explicit'] {
-			run := run_backend_value_lifetime_case(backend, name, .no_gc)!
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == '1.5', run.output
-		}
-	}
+	check_no_gc_value_case('generic_implicit', '1.5')!
+	check_no_gc_value_case('generic_explicit', '1.5')!
 }
 
 fn test_fastc_generic_body_calls_are_deferred_until_specialization() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		run := run_backend_value_lifetime_case(backend, 'generic_deferred', .no_gc)!
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '7', run.output
-	}
+	check_no_gc_value_case('generic_deferred', '7')!
 }
 
 const backend_value_parallel_declaration = r'module main
@@ -1209,23 +1293,14 @@ pub struct Position { pub: value int }
 }
 
 fn test_fastc_import_after_constant_resolves_qualified_return_type() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		run := run_backend_value_lifetime_case(backend, 'interleaved', .no_gc)!
-		assert run.exit_code == 0, '${backend}: ${run.output}'
-		assert run.output.trim_space() == 'interleaved imports work', '${backend}: ${run.output}'
-	}
+	check_no_gc_value_case('interleaved', 'interleaved imports work')!
 }
 
 fn test_fastc_selected_functions_keep_each_files_import_context() {
-	$if !macos && !linux {
-		return
-	}
-	for backend in ['c', 'fastc'] {
-		run := run_backend_value_lifetime_case(backend, 'selected', .no_gc)!
-		assert run.exit_code == 0, '${backend}: ${run.output}'
+	$if macos || linux {
+		for backend in ['c', 'fastc'] {
+			run_backend_value_lifetime_case(backend, 'selected', .no_gc)!
+		}
 	}
 }
 
@@ -1235,12 +1310,7 @@ fn check_nil_callback() { println(accept_callback(nil)) }
 '
 
 fn test_fastc_callback_nil_arguments_match_the_c_backend() {
-	$if macos || linux {
-		for backend in ['c', 'fastc'] {
-			run := run_backend_value_lifetime_case(backend, 'nil_callback', .no_gc)!
-			assert run.output.trim_space() == 'true', '${backend}: ${run.output}'
-		}
-	}
+	check_no_gc_value_case('nil_callback', 'true')!
 }
 
 fn write_fastc_cached_runtime_probes(root string) ![]string {
@@ -1938,8 +2008,8 @@ fn test_fastc_nil_uses_concrete_expected_types() ! {
 		assert output.split_into_lines() == []string{len: fastc_c_calls.len, init: 'ok'}, output
 		for backend in ['c', 'fastc'] {
 			selected := cases.filter(it.name != 'generic_collision' && (backend == 'c' || !it.c_file))
-			run := run_backend_value_lifetime_case(backend, 'nil_context_modules', .no_gc)!
-			assert run.output.split_into_lines() == []string{len: selected.len, init: 'ok'}, run.output
+			module_output := run_backend_value_lifetime_case(backend, 'nil_context_modules', .no_gc)!.output
+			assert module_output.split_into_lines() == []string{len: selected.len, init: 'ok'}, module_output
 		}
 	}
 }
@@ -1958,8 +2028,8 @@ fn test_fastc_remaining_pointer_array_and_default_regressions() ! {
 		}
 		for backend in ['c', 'fastc'] {
 			selected := cases.filter(backend == 'c' || !it.bootstrap)
-			run := run_backend_value_lifetime_case(backend, 'remaining_modules', .no_gc)!
-			assert run.output.trim_space() == selected.map(it.expected).join('\n'), run.output
+			output := run_backend_value_lifetime_case(backend, 'remaining_modules', .no_gc)!.output
+			assert output.trim_space() == selected.map(it.expected).join('\n'), output
 		}
 	}
 }
@@ -2411,7 +2481,7 @@ fn write_c_globals_oracle_probes(root string) ![]string {
 	write_c_oracle_probe(root, 'oracle_transparent_generic', 'main.v', $embed_file('testdata/oracle_transparent_generic.vv').to_string())!
 	write_c_oracle_probe(root, 'oracle_indexed_callback', 'main.v', $embed_file('testdata/oracle_indexed_callback.vv').to_string())!
 	write_c_oracle_probe(root, 'oracle_compound_dimensions', 'main.v', $embed_file('testdata/oracle_compound_dimensions.vv').to_string())!
-	return ['oracle_transparent_generic', 'oracle_indexed_callback', 'oracle_compound_dimensions']
+	return c_globals_output_probes
 }
 
 fn test_c_reference_for_fastc_runtime_probes() {
@@ -2422,8 +2492,8 @@ fn test_c_reference_for_fastc_runtime_probes() {
 			'oracle_translated_division':      'translated constant division works\n'
 			'oracle_generic_interface_fields': 'generic interface atomics work\n'
 		} {
-			run := run_backend_value_lifetime_case('c', name, .no_gc)!
-			assert run.output == expected, '${name}: ${run.output}'
+			output := run_backend_value_lifetime_case('c', name, .no_gc)!.output
+			assert output == expected, '${name}: ${output}'
 		}
 	}
 }
@@ -2457,8 +2527,8 @@ fn test_c_translated_checked_division() {
 
 fn test_c_smartcast_pointer_rebinding_preserves_original_storage() {
 	$if macos || linux {
-		run := run_backend_value_lifetime_case('c', 'oracle_smartcast_pointer', .no_gc)!
-		assert run.output.trim_space() == 'smartcast pointer rebinding preserves original storage', run.output
+		output := run_backend_value_lifetime_case('c', 'oracle_smartcast_pointer', .no_gc)!.output
+		assert output.trim_space() == 'smartcast pointer rebinding preserves original storage', output
 	}
 }
 

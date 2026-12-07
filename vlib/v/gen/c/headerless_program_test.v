@@ -23,6 +23,16 @@ fn run_headerless_target_v(args []string) os.Result {
 	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
+fn run_headerless_host_v(args []string) os.Result {
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// Keep the inferred define order to share the module cache.
+			return run_headerless_target_v(['-glibc', ...args])
+		}
+	}
+	return run_headerless_target_v(args)
+}
+
 fn headerless_linux_bootstrap_path() string {
 	return os.join_path(os.vtmp_dir(), 'headerless_linux_bootstrap_${os.getpid()}.c')
 }
@@ -117,8 +127,9 @@ fn test_posix_hello_world_c_has_no_includes() {
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
 	}
-	for target in ['linux', 'macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
-		'qnx', 'serenity', 'termux', 'wasm32_emscripten', 'windows'] {
+	// These exercise the driver with a host, WebAssembly, and Windows target.
+	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
+	for target in ['linux', 'wasm32_emscripten', 'windows'] {
 		generated := run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
 		assert generated.exit_code == 0, generated.output
 		assert !os.read_file(c_file)!.contains('#include'), target
@@ -224,7 +235,7 @@ fn main() {
 	println("OK")
 }
 ')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'boehm', 'run', source])
+	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -240,8 +251,8 @@ fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
 	// Different bodies reuse builtin interfaces while rebuilding the program prefix.
 	for message in ['first', 'second'] {
 		os.write_file(source, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
-		run := run_headerless_target_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
-			'run', source])
+		run := run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run',
+			source])
 		assert run.exit_code == 0, run.output
 		assert run.output == '${message}\ncleanup\n', run.output
 	}
@@ -267,8 +278,7 @@ fn main() {
  println("OK")
 }
 ')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run',
-		source])
+	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -346,6 +356,20 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	}
 }
 
+struct HeaderlessSyntaxCheck {
+	args   []string
+	result os.Result
+}
+
+fn run_headerless_syntax_checks(queue chan []string) []HeaderlessSyntaxCheck {
+	mut checks := []HeaderlessSyntaxCheck{}
+	for {
+		args := <-queue or { break }
+		checks << HeaderlessSyntaxCheck{args, os.exec(args)}
+	}
+	return checks
+}
+
 // vc/v.c is generated on Linux (gen_vc_ci.yml), and every non-Windows `make` compiles
 // it. On 64-bit targets it includes no headers, so clang can check it for each target
 // without a sysroot. 32-bit targets use its header-based variant, which needs the
@@ -357,6 +381,35 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 	}
 	clang := os.find_abs_path_of_executable('clang') or { return }
 	c_file := headerless_linux_bootstrap_c()!
+	probe := os.join_path(os.vtmp_dir(), 'macos_min_version_probe_${os.getpid()}.c')
+	os.write_file(probe, '_Thread_local int v_probe;\n')!
+	defer { os.rm(probe) or {} }
+
+	common_flags := ['-std=c99', '-fsyntax-only', '-Wno-everything',
+		'-Werror=implicit-function-declaration']
+	bootstrap_flags := ['-DCUSTOM_DEFINE_v1_fallback', c_file]
+	mut checks := [][]string{}
+	for target in ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'aarch64-linux-android24',
+		'x86_64-unknown-freebsd14', 'x86_64-unknown-openbsd7', 'x86_64-unknown-netbsd10',
+		'x86_64-unknown-dragonfly6'] {
+		checks << [clang, '-target', target, ...common_flags, ...bootstrap_flags]
+	}
+	for target in ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu', 'x86_64-unknown-linux-gnu'] {
+		checks << [clang, '-target', target, ...common_flags, '-Werror=incompatible-pointer-types',
+			'-Wno-error=incompatible-pointer-types-discards-qualifiers', '-Werror=int-conversion',
+			'-D${headerless_libc_macro}=1', ...bootstrap_flags]
+	}
+	// Each full check parses the compiler (~300 MB). Keep four workers busy while
+	// the small Darwin probe determines whether its two checks can also run.
+	queue := chan []string{cap: checks.len + 2}
+	mut workers := []thread []HeaderlessSyntaxCheck{cap: 4}
+	for _ in 0 .. 4 {
+		workers << spawn run_headerless_syntax_checks(queue)
+	}
+	for args in checks {
+		queue <- args
+	}
+
 	// The macOS targets are spelled as Darwin versions with a minimum macOS version, which
 	// gives the same predefined macros: older clangs (the musl image's) reject `macos13`
 	// in a target triple.
@@ -364,55 +417,21 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 	// number in '-mmacosx-version-min=13.0'"), and without one they assume a macOS
 	// too old for thread-local storage. Use the newest minimum this clang accepts with
 	// _Thread_local, and leave the Darwin targets out if it accepts none.
-	probe := os.join_path(os.vtmp_dir(), 'macos_min_version_probe_${os.getpid()}.c')
-	os.write_file(probe, '_Thread_local int v_probe;\n')!
-	mut macos_min := ''
 	for version in ['13.0', '10.15'] {
 		if os.exec([clang, '-target', 'arm64-apple-darwin22', '-mmacosx-version-min=${version}',
 			'-std=c99', '-Wno-everything', '-fsyntax-only', probe]).exit_code == 0 {
-			macos_min = version
+			intel_min := if version == '13.0' { '12.0' } else { version }
+			queue <- [clang, '-target', 'arm64-apple-darwin22', '-mmacosx-version-min=${version}',
+				...common_flags, ...bootstrap_flags]
+			queue <- [clang, '-target', 'x86_64-apple-darwin21', '-mmacosx-version-min=${intel_min}',
+				...common_flags, ...bootstrap_flags]
 			break
 		}
 	}
-	os.rm(probe) or {}
-	mut checks := [][]string{}
-	for target in ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'aarch64-linux-android24',
-		'arm64-apple-darwin22 -mmacosx-version-min=13.0',
-		'x86_64-apple-darwin21 -mmacosx-version-min=12.0', 'x86_64-unknown-freebsd14',
-		'x86_64-unknown-openbsd7', 'x86_64-unknown-netbsd10', 'x86_64-unknown-dragonfly6'] {
-		mut args := [clang, '-target']
-		if target.contains('-apple-') {
-			if macos_min == '' {
-				continue
-			}
-			args << if macos_min == '13.0' {
-				target.split(' ')
-			} else {
-				[target.all_before(' '), '-mmacosx-version-min=${macos_min}']
-			}
-		} else {
-			args << target.split(' ')
-		}
-		args << ['-std=c99', '-fsyntax-only', '-Wno-everything', '-Werror=implicit-function-declaration',
-			'-DCUSTOM_DEFINE_v1_fallback', c_file]
-		checks << args
-	}
-	for target in ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu', 'x86_64-unknown-linux-gnu'] {
-		checks << [clang, '-target', target, '-std=c99', '-fsyntax-only', '-Wno-everything',
-			'-Werror=implicit-function-declaration', '-Werror=incompatible-pointer-types',
-			'-Wno-error=incompatible-pointer-types-discards-qualifiers', '-Werror=int-conversion',
-			'-D${headerless_libc_macro}=1', '-DCUSTOM_DEFINE_v1_fallback', c_file]
-	}
-	// The checks are independent, and each parses the whole compiler (~2 s, ~300 MB):
-	// run a few at a time.
-	for start := 0; start < checks.len; start += 4 {
-		wave := checks[start..if start + 4 < checks.len { start + 4 } else { checks.len }]
-		mut running := []thread os.Result{}
-		for args in wave {
-			running << spawn os.exec(args)
-		}
-		for i, checked in running.wait() {
-			assert checked.exit_code == 0, '${wave[i][2..wave[i].len - 1].join(' ')}: ${checked.output}'
+	queue.close()
+	for completed in workers.wait() {
+		for check in completed {
+			assert check.result.exit_code == 0, '${check.args[2..check.args.len - 1].join(' ')}: ${check.result.output}'
 		}
 	}
 }
@@ -494,8 +513,8 @@ fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
 	for gc in ['none', 'boehm'] {
 		for message in ['first', 'second', 'second'] {
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
-			run := run_headerless_target_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation',
-				'run', source])
+			run := run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation', 'run',
+				source])
 			assert run.exit_code == 0, run.output
 			assert run.output == '42\n${message}\n', run.output
 		}

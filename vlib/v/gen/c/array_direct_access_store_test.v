@@ -1,23 +1,26 @@
 module main
 
 import os
+import time
 import v.cmdexec
 
-// An element store in a function marked @[direct_array_access] has to go through
-// the array data pointer, the same way an element load does. When it did not, a
-// hot loop that writes array elements compiled to an array__set() call per
-// element while the reads next to it were inlined, which cost 2x to 11x on
-// write-heavy loops. The load below the store is direct in both functions, so
-// only the store is different.
-fn test_direct_array_access_makes_element_stores_direct() {
-	root := os.join_path(os.vtmp_dir(), 'direct_array_store_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
+const linux_array_codegen_root = os.join_path(os.vtmp_dir(),
+	'linux_array_codegen_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(linux_array_codegen_root) or {}
+}
+
+fn linux_array_codegen() !string {
+	root := linux_array_codegen_root
+	output := os.join_path(root, 'output.c')
+	if os.is_file(output) {
+		return os.read_file(output)!
 	}
-	path := os.join_path(root, 'main.v')
-	c_path := os.join_path(root, 'main.c')
-	os.write_file(path, "@[direct_array_access]
+	input := os.join_path(root, 'sources')
+	os.mkdir_all(input)!
+	sources := {
+		'direct_store':        "@[direct_array_access]
 fn direct_store(mut a []u64, n int) {
 	for i in 0 .. n {
 		a[i] = u64(i)
@@ -99,12 +102,85 @@ fn main() {
 	checked_store(mut a, 2)
 	checked_add(mut a, 2)
 }
-")!
+"
+		'fixed_array_pointer': 'struct Coordinator {
+mut:
+	closed bool
+	reasons [9]int
+}
+fn (mut coordinator Coordinator) is_closed() bool {
+	return coordinator.closed
+}
+struct Dispatch {
+	coordinator &Coordinator
+	generation u64
+}
+fn (dispatch Dispatch) valid() bool {
+	return !dispatch.coordinator.is_closed()
+}
+fn main() {
+	coordinator := &Coordinator{}
+	dispatch := Dispatch{coordinator: coordinator}
+	assert dispatch.valid()
+}
+'
+		'map_equality':        'fn compare_maps(left map[string]f64, right map[string]f64) bool {
+	return left == right
+}
+fn first_key(values map[string]int) string {
+	for map_eq_key_0, _ in values { return map_eq_key_0 }
+	return ""
+}
+struct Entry {
+	value int
+}
+fn (left Entry) == (right Entry) bool {
+	return left.value == right.value
+}
+fn compare_entries(left map[string][]Entry, right map[string][]Entry) bool {
+	return left == right
+}
+fn main() {
+	assert compare_maps({"one": f64(1)}, {"one": f64(1)})
+	assert first_key({"one": 1}) == "one"
+	assert compare_entries({"one": [Entry{1}]}, {"one": [Entry{1}]})
+}
+'
+		'nested_map':          'fn append_rows() int {
+	mut rows := map[string]map[string][][]int{}
+	rows["a"]["b"] << [5, 6]
+	mut words := map[string]map[string][][]string{}
+	words["a"]["b"] << ["x", "y"]
+	mut deep := map[string]map[string]map[string][][]int{}
+	deep["a"]["b"]["c"] << [7, 8]
+	return rows["a"]["b"].len + words["a"]["b"].len + deep["a"]["b"]["c"].len
+}
+
+fn append_spread() int {
+	mut values := map[string]map[string][]int{}
+	values["a"]["b"] << [1, 2]
+	return values["a"]["b"].len
+}
+
+fn main() {
+	assert append_rows() == 3
+	assert append_spread() == 2
+}
+'
+	}
+	mut calls := []string{cap: sources.len}
+	for name, source in sources {
+		entry := 'probe_${name}'
+		assert source.contains('fn main() {'), name
+		os.write_file(os.join_path(input, '${name}.v'), source.replace_once('fn main() {',
+			'fn ${entry}() {'))!
+		calls << '\t${entry}()'
+	}
+	os.write_file(os.join_path(input, 'main.v'), 'fn main() {\n${calls.join('\n')}\n}\n')!
 	// V1-hosted unit tests get a shared V3 compiler from their runner.
 	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
-	mut args := if shared_v3 != '' { [shared_v3] } else { [@VEXE] }
-	args << ['-gc', 'none', '-os', 'linux', '-arch', 'amd64', '-o', c_path, path]
-	// MSVC cannot generate the Linux C requested by this probe.
+	compiler := if shared_v3 != '' { shared_v3 } else { @VEXE }
+	// MSVC cannot generate the Linux C requested by these probes.
 	environment := if os.getenv('VFLAGS').contains('msvc') {
 		{
 			'VFLAGS': ''
@@ -112,9 +188,23 @@ fn main() {
 	} else {
 		map[string]string{}
 	}
-	compiled := cmdexec.run_in_merged_with_env(args[0], args[1..], '', environment)
+	compiled := cmdexec.run_in_merged_with_env(compiler, ['-gc', 'none', '-os', 'linux', '-arch',
+		'amd64', '-o', output, input], '', environment)
+	if compiled.exit_code != 0 {
+		os.rm(output) or {}
+	}
 	assert compiled.exit_code == 0, compiled.output
-	generated := os.read_file(c_path)!
+	return os.read_file(output)!
+}
+
+// An element store in a function marked @[direct_array_access] has to go through
+// the array data pointer, the same way an element load does. When it did not, a
+// hot loop that writes array elements compiled to an array__set() call per
+// element while the reads next to it were inlined, which cost 2x to 11x on
+// write-heavy loops. The load below the store is direct in both functions, so
+// only the store is different.
+fn test_direct_array_access_makes_element_stores_direct() {
+	generated := linux_array_codegen()!
 
 	direct_store := direct_store_body(generated, 'direct_store')
 	assert direct_store.contains('(*((u64*)((__v3_internal_symbol_array_store_base_0)->data) + (__v3_internal_symbol_array_store_index_0))) = '), direct_store
@@ -177,4 +267,73 @@ fn main() {
 // before any of them is defined.
 fn direct_store_body(generated string, name string) string {
 	return generated.all_after_last('void ${name}(').all_after('{').all_before('\n}').trim_space()
+}
+
+fn test_fixed_array_pointer_field_does_not_heap_promote_value_receiver() {
+	generated := linux_array_codegen()!
+	body := generated.all_after_last('bool Dispatch__valid(').all_after('{').all_before('\n}')
+	assert body.contains('Coordinator__is_closed'), body
+	assert !body.contains('memdup'), body
+	assert !body.contains('__fixed_array_value_param_'), body
+}
+
+fn test_map_equality_borrows_keys_but_authored_iteration_keeps_clones() {
+	generated := linux_array_codegen()!
+	equality := generated.all_after_last('bool compare_maps(').all_after('{').all_before('\n}')
+	assert equality.contains('map__exists'), equality
+	assert !equality.contains('string__clone'), equality
+	iteration := generated.all_after_last('string first_key(').all_after('{').all_before('\n}')
+	assert iteration.contains('string__clone(map_eq_key_0)'), iteration
+	custom := generated.all_after_last('bool compare_entries(').all_after('{').all_before('\n}')
+	assert custom.contains('string__clone'), custom
+}
+
+fn nested_map_append_body(code string, name string) string {
+	return code.all_after(' ${name}(void) {\n').all_before('\n}')
+}
+
+fn staged_append_rhs_names(body string) []string {
+	mut names := []string{}
+	prefix := '__map_append_rhs_'
+	mut rest := body
+	for rest.contains(prefix) {
+		rest = rest.all_after(prefix)
+		mut digits := 0
+		for digits < rest.len && rest[digits].is_digit() {
+			digits++
+		}
+		name := prefix + rest[..digits]
+		if digits > 0 && name !in names {
+			names << name
+		}
+	}
+	return names
+}
+
+// A nested map append stages its RHS in a temporary before it reads the inner map.
+// When the destination elements are arrays, `<< [5, 6]` pushes that temporary as one
+// element, which shares its buffer. Releasing the temporary after the push left the
+// element dangling (AddressSanitizer: heap-use-after-free with `-gc none`). Only an
+// element push that cloned the temporary, or a bulk append that copied its elements,
+// may release it.
+fn test_nested_map_append_keeps_staged_rhs_pushed_as_one_element() {
+	code := linux_array_codegen()!
+	rows := nested_map_append_body(code, 'append_rows').replace_each(['\t', '', ' ', '', '\n',
+		''])
+	names := staged_append_rhs_names(rows)
+	assert names.len == 3, rows
+	assert rows.count('array_push(') >= 3, rows
+	for name in names {
+		// `-autofree` clones the pushed element, which makes releasing the temporary valid.
+		pushed_as_is := rows.contains('=${name};')
+		released := rows.contains('array__free(&(${name}))')
+			|| rows.contains('array__free(&${name})')
+		assert !(pushed_as_is && released), '${name}: ${rows}'
+	}
+	spread := nested_map_append_body(code, 'append_spread').replace_each(['\t', '', ' ', '', '\n',
+		''])
+	spread_names := staged_append_rhs_names(spread)
+	assert spread_names.len == 1, spread
+	assert spread.contains('array__push_many('), spread
+	assert spread.contains('array__free(&${spread_names[0]})'), spread
 }

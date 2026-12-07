@@ -26,7 +26,8 @@ fn test_read_all() {
 }
 
 fn test_read_all_huge() {
-	data := '123'.repeat(100000).bytes()
+	block := '123'.repeat(1_000).bytes()
+	data := block.repeat(100)
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()
@@ -82,22 +83,33 @@ fn (mut s ZeroThenDataReader) read(mut buf []u8) !int {
 	return s.source.read(mut buf)
 }
 
-const newline_count = 100000
-
 fn test_stringreadertest() {
-	check_all_lines('12345\n'.repeat(newline_count))
+	check_all_lines('12345\n')
 }
 
 fn test_stringreadertest2() {
-	check_all_lines('12345\r\n'.repeat(newline_count))
+	check_all_lines('12345\r\n')
 }
 
-fn check_all_lines(text string) {
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+fn check_all_lines(line string) {
+	lines_per_block := 1_000
+	block_count := 100
+	block := line.repeat(lines_per_block).bytes()
+	data := block.repeat(block_count)
+	// Repeating the block creates an independent buffer.
+	unsafe { block.free() }
+	mut r := new_buffered_reader(reader: Buf{ bytes: data })
+	defer {
+		r.free()
+		// The test owns the input borrowed by the reader.
+		unsafe { data.free() }
+	}
 	for i := 0; true; i++ {
-		if _ := r.read_line() {
+		if read := r.read_line() {
+			// The line count is all this test needs from the returned string.
+			unsafe { read.free() }
 		} else {
-			assert i == newline_count
+			assert i == lines_per_block * block_count
 			break
 		}
 	}

@@ -56,21 +56,29 @@ static int write_probe_payload(const char *path, const u8 *payload, size_t lengt
 	if (fwrite(payload, 1, length, out) != length) return 3;
 	return fclose(out) != 0;
 }
+static int write_probe_payloads(const char *full, const char *empty) {
+	int result = write_probe_payload(full, payload_0, sizeof(payload_0) - 1);
+	if (result != 0) return result;
+	return write_probe_payload(empty, payload_1, sizeof(payload_1) - 1);
+}
 int main(int argc, char **argv) {
 '
 	if compiler == 'cc' {
 		source += r'
 	if (argc == 2 && strcmp(argv[1], "layout") == 0) return check_composite_order();
 	if (argc == 2 && strcmp(argv[1], "ownership") == 0) return check_owned_values();
+	if (argc == 4 && strcmp(argv[1], "all") == 0) {
+		int result = check_composite_order();
+		if (result != 0) return result;
+		result = check_owned_values();
+		if (result != 0) return result;
+		return write_probe_payloads(argv[2], argv[3]);
+	}
 '
 	}
 	source += r'
-	if (argc != 3) return 1;
-	if (strcmp(argv[1], "full") == 0)
-		return write_probe_payload(argv[2], payload_0, sizeof(payload_0) - 1);
-	if (strcmp(argv[1], "empty") == 0)
-		return write_probe_payload(argv[2], payload_1, sizeof(payload_1) - 1);
-	return 1;
+	if (argc != 4 || strcmp(argv[1], "payloads") != 0) return 1;
+	return write_probe_payloads(argv[2], argv[3]);
 }
 '
 	c_path := os.join_path(root, 'probe.c')
@@ -80,39 +88,50 @@ int main(int argc, char **argv) {
 	return program
 }
 
+fn check_fastc_emitted_c_payloads(compiler string) ! {
+	program := fastc_emitted_c_program(compiler)!
+	mode := if compiler == 'cc' && os.getenv('VTEST_ONLY_FN') == '' { 'all' } else { 'payloads' }
+	completed := '${program}.${mode}.passed'
+	if os.is_file(completed) {
+		return
+	}
+	full := os.join_path(os.dir(program), 'full.bin')
+	empty := os.join_path(os.dir(program), 'empty.bin')
+	run := cmdexec.run(program, [mode, full, empty])
+	assert run.exit_code == 0, '${compiler}, ${mode}: ${run.output}'
+	assert os.read_bytes(full)! == fastc_literal_payload()
+	assert os.read_bytes(empty)!.len == 0
+	os.write_file(completed, '')!
+}
+
 fn test_fastc_embedded_literals_roundtrip_through_c_compilers() ! {
 	$if macos || linux {
-		mut compilers := ['cc']
+		check_fastc_emitted_c_payloads('cc')!
 		tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
 		if os.is_file(tcc) {
-			compilers << tcc
+			check_fastc_emitted_c_payloads(tcc)!
 		}
-		for compiler in compilers {
-			program := fastc_emitted_c_program(compiler)!
-			for name, bytes in {
-				'full':  fastc_literal_payload()
-				'empty': []u8{}
-			} {
-				output := os.join_path(os.dir(program), '${name}.bin')
-				run := cmdexec.run(program, [name, output])
-				assert run.exit_code == 0, run.output
-				assert os.read_bytes(output)! == bytes
-			}
-		}
+	}
+}
+
+fn check_fastc_emitted_c_case(name string) ! {
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		check_fastc_emitted_c_payloads('cc')!
+	} else {
+		run := cmdexec.run(fastc_emitted_c_program('cc')!, [name])
+		assert run.exit_code == 0, run.output
 	}
 }
 
 fn test_fastc_composite_order_moves_complete_inline_and_attributed_definitions() ! {
 	$if macos || linux {
-		run := cmdexec.run(fastc_emitted_c_program('cc')!, ['layout'])
-		assert run.exit_code == 0, run.output
+		check_fastc_emitted_c_case('layout')!
 	}
 }
 
 fn test_fastc_hosted_owned_values_can_be_freed_independently() ! {
 	$if macos || linux {
-		run := cmdexec.run(fastc_emitted_c_program('cc')!, ['ownership'])
-		assert run.exit_code == 0, run.output
+		check_fastc_emitted_c_case('ownership')!
 	}
 }
 

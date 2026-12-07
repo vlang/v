@@ -25,14 +25,22 @@ fn test_file_metadata_signature_sees_an_edit_behind_a_restored_mtime() {
 	os.utime(path, old, old)!
 	before := file_metadata_signature(path)
 	assert before.len > 0
-	// Step past the timestamp clock granularity (a scheduler tick on Windows, a
-	// jiffy on Linux) so the edit cannot share the recorded change time.
-	time.sleep(100 * time.millisecond)
-	os.write_file(path, 'Other')!
-	os.utime(path, old, old)!
+	// Retry only if the edit and the original change share a timestamp tick.
+	watch := time.new_stopwatch()
+	mut after := before
+	for {
+		os.write_file(path, 'Other')!
+		os.utime(path, old, old)!
+		after = file_metadata_signature(path)
+		if after != before || watch.elapsed() >= 100 * time.millisecond {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
 	assert os.file_size(path) == 5
 	assert os.file_last_mod_unix(path) == old
-	assert file_metadata_signature(path) != before
+	assert after.len > 0
+	assert after != before
 }
 
 // The metadata of a file that changed moments ago can stay the same through another change, within
@@ -97,7 +105,7 @@ fn test_coarse_mtime_is_recent_only_within_the_timestamp_steps() {
 }
 
 fn test_file_metadata_helper_uses_generated_u64_abi() {
-	helper_path := os.join_path(@VEXEROOT, 'vlib', 'v', 'modulecache', 'file_metadata.c')
+	helper_dir := os.join_path(@VEXEROOT, 'vlib', 'v', 'modulecache')
 
 	cc := os.find_abs_path_of_executable('cc') or { return }
 	temp_dir := os.join_path(os.temp_dir(), 'v3_modulecache_file_metadata_${os.getpid()}')
@@ -107,17 +115,28 @@ fn test_file_metadata_helper_uses_generated_u64_abi() {
 	}
 
 	aliases := ['typedef unsigned long long u64;', 'typedef uint64_t u64;']
-	branches := [false, true]
+	dispatch := os.join_path(temp_dir, 'main.c')
+	os.write_file(dispatch, 'int check_0(void);\nint check_1(void);\nint main(void) {\n    int first = check_0();\n    int second = check_1();\n    return first ? first : second ? second + 2 : 0;\n}\n')!
+	// Apply the fallback platform macros in a separate translation unit.
+	fallback := os.join_path(temp_dir, 'fallback.c')
+	os.write_file(fallback, '#undef __APPLE__
+#undef __linux__
+#define v3_modulecache_file_metadata v3_modulecache_file_metadata_fallback
+#include "file_metadata.c"
+')!
+
+	mut sources := []string{cap: aliases.len}
 	for alias_index, alias in aliases {
-		for branch_index, fallback in branches {
-			source_path := os.join_path(temp_dir, 'abi_${alias_index}_${branch_index}.c')
-			source := '#include <stdint.h>
+		source_path := os.join_path(temp_dir, 'abi_${alias_index}.c')
+		source := '#include <stdint.h>
 ${alias}
 // Match the bodyless V binding in a separate translation unit.
-extern int v3_modulecache_file_metadata(const char *, u64 *, u64 *, u64 *, u64 *,
+typedef int metadata_reader(const char *, int, u64 *, u64 *, u64 *, u64 *,
     u64 *, u64 *, u64 *);
+extern metadata_reader v3_modulecache_file_metadata;
+extern metadata_reader v3_modulecache_file_metadata_fallback;
 
-int main(void) {
+static int check_metadata(metadata_reader *read_metadata, int supported) {
 	u64 device = 0;
 	u64 inode = 0;
 	u64 size = 0;
@@ -125,26 +144,35 @@ int main(void) {
 	u64 mtime_nanoseconds = 0;
 	u64 ctime_seconds = 0;
 	u64 ctime_nanoseconds = 0;
-	int found = v3_modulecache_file_metadata(__FILE__, &device, &inode, &size,
+	int found = read_metadata(__FILE__, 0, &device, &inode, &size,
         &mtime_seconds, &mtime_nanoseconds, &ctime_seconds, &ctime_nanoseconds);
+    return supported ? !(found == 1 && inode > 0 && size > 0) : found != 0;
+}
+
+int check_${alias_index}(void) {
 #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
-    return !(found == 1 && inode > 0 && size > 0);
+    int native_supported = 1;
 #else
-    return found != 0;
+    int native_supported = 0;
 #endif
+#ifdef _WIN32
+    int fallback_supported = 1;
+#else
+    int fallback_supported = 0;
+#endif
+    int native = check_metadata(v3_modulecache_file_metadata, native_supported);
+    int fallback = check_metadata(v3_modulecache_file_metadata_fallback, fallback_supported);
+    return native ? 1 : fallback ? 2 : 0;
 }
 '
-			os.write_file(source_path, source) or { panic(err) }
-			executable := os.join_path(temp_dir, 'abi_${alias_index}_${branch_index}')
-			mut args := [cc, '-D_DEFAULT_SOURCE', '-std=c99', '-Werror=incompatible-pointer-types',
-				source_path, helper_path, '-o', executable]
-			if fallback {
-				args << ['-U__APPLE__', '-U__linux__']
-			}
-			result := os.exec(args)
-			assert result.exit_code == 0, result.output
-			run := os.exec([executable])
-			assert run.exit_code == 0, run.output
-		}
+		os.write_file(source_path, source)!
+		sources << source_path
 	}
+	executable := os.join_path(temp_dir, 'abi')
+	result := os.exec([cc, '-D_DEFAULT_SOURCE', '-std=c99', '-Werror=incompatible-pointer-types',
+		'-I', helper_dir, ...sources, os.join_path(helper_dir, 'file_metadata.c'), fallback, dispatch,
+		'-o', executable])
+	assert result.exit_code == 0, result.output
+	run := os.exec([executable])
+	assert run.exit_code == 0, 'metadata ABI case ${run.exit_code} failed (native then fallback for each alias)\n${run.output}'
 }

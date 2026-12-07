@@ -51,11 +51,27 @@ pub fn unused() string {
 ')!
 	// Keep the route decoder unreachable while exercising a different decoder.
 	program := pruning_program.replace_once('import route\n',
-		'import route\nimport crypto.subtle\nimport json2\nimport time\n').replace_once('assert x.len == 0\n}',
-		'assert x.len == 0\n\tcheck_runtime_dependencies()\n}') + '\n' + runtime_dependency_functions()
+		'import route\nimport crypto.subtle\nimport json2\nimport math.big\nimport time\n').replace_once('fn main() {\n',
+		'fn main() {\n\tif arguments().len > 1 {\n\t\tcheck_generic_dependencies()\n\t\treturn\n\t}\n').replace_once('assert x.len == 0\n}',
+		'assert x.len == 0\n\tcheck_runtime_dependencies()\n}') + '\n' +
+		runtime_dependency_functions() + '\n' + generic_dependency_functions()
 	os.write_file(source, program)!
 	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
-	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary, source],
+	mut build_args := ['-w', '-d', 'no_backtrace', '-keepc']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			// Use the Ubuntu shard's GC mode and libc and omit the signal handler.
+			build_args << ['-gc', 'none', '-d', 'glibc', '-d', 'no_segfault_handler']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			build_args << ['-gc', 'none']
+			$if glibc ? {
+				build_args << '-glibc'
+			}
+		}
+	}
+	build_args << ['-o', binary, source]
+	build := cmdexec.run_in_merged_with_env(vexe, build_args,
 		os.getwd(), {
 			'VTMP': root
 		})
@@ -186,31 +202,21 @@ fn runtime_dependency_functions() string {
 	].join('\n')
 }
 
-fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
-	// `__offsetof` must keep the struct instantiations it references (#27283).
-	// A `for in` over a generic iterator instantiation (e.g. `Range[big.Integer]`)
-	// must emit the matching `next` instantiation, even when other code calls
-	// methods on a different instantiation of the same generic struct directly
-	// (e.g. `iter.next()` on a `Range[int]`, #27147).
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_dependencies_${os.getpid()}')
-	os.mkdir_all(tmp_dir)!
-	defer { os.rmdir_all(tmp_dir) or {} }
-	source_path := os.join_path(tmp_dir, 'generic_dependencies.v')
-	binary_path := os.join_path(tmp_dir, 'generic_dependencies')
-	source := [
-		'module main',
-		'',
-		'import math.big',
-		'',
-		'struct Holder[T] {',
+// The shared executable links these compile-only probes. Its usual run covers
+// the runtime dependency checks above.
+fn generic_dependency_functions() string {
+	// The offsetof expressions keep the referenced layouts (#27283).
+	// The big-integer iterator needs its own next despite the direct int call (#27147).
+	return [
+		'struct GenericHolder[T] {',
 		'\tdata []T',
 		'}',
 		'',
-		'fn (h &Holder[T]) nmap[T](others []&Holder[T], f fn ([]T) T) T {',
+		'fn (h &GenericHolder[T]) nmap[T](others []&GenericHolder[T], f fn ([]T) T) T {',
 		'\treturn f([h.data[0], others[0].data[0]])',
 		'}',
 		'',
-		'fn (a &Holder[T]) subtract[T](b &Holder[T]) T {',
+		'fn (a &GenericHolder[T]) subtract[T](b &GenericHolder[T]) T {',
 		'\treturn a.nmap([b], fn [T] (xs []T) T {',
 		'\t\tx := xs[0]',
 		'\t\ty := xs[1]',
@@ -223,8 +229,8 @@ fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
 		'}',
 		'',
 		'fn unused_string() {',
-		"\ta := &Holder[string]{data: ['abc']}",
-		"\tb := &Holder[string]{data: ['b']}",
+		"\ta := &GenericHolder[string]{data: ['abc']}",
+		"\tb := &GenericHolder[string]{data: ['b']}",
 		'\tprintln(a.subtract(b))',
 		'}',
 		'',
@@ -261,9 +267,9 @@ fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
 		'\treturn Range[T]{start: start, end: end, step: step, cur: start}',
 		'}',
 		'',
-		'fn main() {',
-		'\ta := &Holder[int]{data: [1]}',
-		'\tb := &Holder[int]{data: [2]}',
+		'fn check_generic_dependencies() {',
+		'\ta := &GenericHolder[int]{data: [1]}',
+		'\tb := &GenericHolder[int]{data: [2]}',
 		'\tprintln(a.subtract(b))',
 		'\tprintln(off[int]())',
 		'\tprintln(off[string]())',
@@ -276,7 +282,4 @@ fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
 		'\t}',
 		'}',
 	].join('\n')
-	os.write_file(source_path, source)!
-	result := os.exec([vexe, '-d', 'no_backtrace', '-o', binary_path, source_path])
-	assert result.exit_code == 0, result.output
 }
