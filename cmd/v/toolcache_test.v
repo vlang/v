@@ -309,6 +309,55 @@ fn cached_entry_dirs(directory string, tool string) []string {
 	return found
 }
 
+fn test_cached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(true)!
+}
+
+fn test_uncached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(false)!
+}
+
+fn check_tool_build_vroot(cached bool) ! {
+	directory := private_toolcache_test_dir('build_vroot_${cached}')
+	previous_cache := os.getenv_opt(tool_cache_dir_env)
+	previous_vtmp := os.getenv_opt('VTMP')
+	defer {
+		if value := previous_cache {
+			os.setenv(tool_cache_dir_env, value, true)
+		} else {
+			os.unsetenv(tool_cache_dir_env)
+		}
+		if value := previous_vtmp {
+			os.setenv('VTMP', value, true)
+		} else {
+			os.unsetenv('VTMP')
+		}
+		os.rmdir_all(directory) or {}
+	}
+	foreign_root := os.join_path(directory, 'foreign')
+	cache := os.join_path(foreign_root, 'tools')
+	os.mkdir_all(os.join_path(foreign_root, 'vlib', 'builtin'))!
+	os.mkdir_all(cache)!
+	os.chmod(cache, 0o700)!
+	os.setenv(tool_cache_dir_env, cache, true)
+	os.setenv('VTMP', os.join_path(foreign_root, 'temporary'), true)
+	source := os.join_path(directory, 'probe.v')
+	output := os.join_path(directory, 'root.txt')
+	os.write_file(source, 'import os\nimport v.pref\nfn main() { os.write_file(os.args[1], pref.new_preferences().vroot) or { panic(err) } }\n')!
+	root := os.real_path(@VMODROOT)
+	if cached {
+		entry := tool_cache_entry(@VEXE, root, 'vrootprobe', source, ['-gc', 'none'])!
+		assert os.dir(entry.dir) == cache
+		build_tool_binary(@VEXE, entry)!
+		result := cmdexec.run_in(entry.binary, [output], directory)
+		assert result.exit_code == 0, result.output
+	} else {
+		assert run_uncached_external_tool(@VEXE, 'vrootprobe', source, ['-gc', 'none'],
+			[output]) == 0
+	}
+	assert os.read_file(output)! == root
+}
+
 // This is the property the whole cache exists for: `v test-cleancode` invokes `v fmt` and
 // `v vet` once per repository file, so the tool must be compiled once and then reused.
 fn test_a_second_invocation_of_a_tool_reuses_the_compiled_binary() {
