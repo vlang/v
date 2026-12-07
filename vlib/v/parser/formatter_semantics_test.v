@@ -28,7 +28,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	cases := {
 		'fn main() { ch := chan{}; _ = ch }':                                                        '`chan` has no type specified. Use `chan Type{}` instead of `chan{}`'
 		'fn f(values []?int) ?int { return values[0]? }':                                            '`?` for propagating errors from index expressions is no longer supported, use `!` instead of `?`'
-		'@[inline] @[deprecated] fn f() {}':                                                         'multiple attributes should be in the same @[], with ; separators'
 		"struct Holder { value int @[required] @[json: 'value'] }":                                  'multiple attributes should be in the same @[], with ; separators'
 		'fn main() {}\n#!/usr/bin/env -S v run':                                                     'a shebang is only valid at the top of the file'
 		'struct Holder { pkg.lower }':                                                               'invalid field name'
@@ -41,11 +40,7 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'struct B {}\nstruct A { B; B }':                                                            'cannot embed `B` more than once'
 		'struct Number {}\nfn (n Number) += (other Number) Number { return n }':                     'cannot overload `+=`, overload `+` and `+=` will be automatically generated'
 		'fn main() { a := []int{init: 1}; _ = a }':                                                  'cannot use `init` attribute unless `len` attribute is also provided'
-		"@[deprecated(msg: 'old', msg: 'new')] fn old() {}":                                         'duplicate `msg` argument for `@[deprecated(...)]` attribute'
 		'fn + (a int, b int) int { return a + b }':                                                  'cannot use operator overloading with normal functions'
-		"@[export: 'f'] fn f[T](value T) {}":                                                        'generic functions cannot be exported'
-		"@[export: 'f'] fn C.f()":                                                                   'interop function cannot be exported'
-		'fn C.foo() {}':                                                                             'interop functions cannot have a body'
 		'__global int int':                                                                          'invalid use of reserved type `int` as a global name'
 		'fn main() { println($res()) }':                                                             '`println` can not print void expressions'
 	}
@@ -110,6 +105,11 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 		'fn unnamed_param(int) {}':                                                        'functions with type only params can not have bodies'
 		'fn missing_capture() { callback := fn [missing] () {}; _ = callback }':           'undefined ident: `missing`'
 		'fn conflicting_capture() { x := 1; callback := fn [x] (x int) {} }':              'the parameter name `x` conflicts with the captured value name'
+		'@[inline] @[deprecated] fn split_attrs() {}':                                     'multiple attributes should be in the same @[], with ; separators'
+		"@[deprecated(msg: 'old', msg: 'new')] fn old() {}":                               'duplicate `msg` argument for `@[deprecated(...)]` attribute'
+		"@[export: 'f'] fn f[T](value T) {}":                                              'generic functions cannot be exported'
+		"@[export: 'f'] fn C.f()":                                                         'interop function cannot be exported'
+		'fn C.foo() {}':                                                                   'interop functions cannot have a body'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
@@ -125,13 +125,15 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 	mut formatter := Parser.new(prefs)
 	a := formatter.parse_text('formatter_declarations.v', source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
-	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl, .interface_decl])
+	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl, .interface_decl, .c_fn_decl])
 	assert declarations.len == snippets.len
 	for i, snippet in snippets {
 		assert declarations[i].kind == if snippet.starts_with('type ') {
 			.type_decl
 		} else if snippet.starts_with('interface ') {
 			.interface_decl
+		} else if snippet.contains('fn C.') && !snippet.ends_with('}') {
+			.c_fn_decl
 		} else {
 			.fn_decl
 		}, snippet
