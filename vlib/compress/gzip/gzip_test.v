@@ -17,13 +17,11 @@ fn test_gzip() {
 	input := uncompressed.bytes()
 	compressed := compress(input)!
 	decompressed := decompress(compressed)!
-	expected := uncompressed.bytes()
-	assert decompressed == expected
-	// The test owns the input, expected bytes, and codec buffers.
+	assert decompressed == input
+	// The test owns the input and codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		expected.free()
 		input.free()
 	}
 }
@@ -139,13 +137,11 @@ fn test_gzip_with_ftext() {
 	mut compressed := compress(input)!
 	compressed[3] |= test_ftext
 	decompressed := decompress(compressed)!
-	expected := uncompressed.bytes()
-	assert decompressed == expected
-	// The test owns the input, expected bytes, and codec buffers.
+	assert decompressed == input
+	// The test owns the input and codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		expected.free()
 		input.free()
 	}
 }
@@ -159,13 +155,11 @@ fn test_gzip_with_fname() {
 	compressed.insert(11, `i`)
 	compressed.insert(12, 0x00)
 	decompressed := decompress(compressed)!
-	expected := uncompressed.bytes()
-	assert decompressed == expected
-	// The test owns the input, expected bytes, and codec buffers.
+	assert decompressed == input
+	// The test owns the input and codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		expected.free()
 		input.free()
 	}
 }
@@ -179,13 +173,11 @@ fn test_gzip_with_fcomment() {
 	compressed.insert(11, `i`)
 	compressed.insert(12, 0x00)
 	decompressed := decompress(compressed)!
-	expected := uncompressed.bytes()
-	assert decompressed == expected
-	// The test owns the input, expected bytes, and codec buffers.
+	assert decompressed == input
+	// The test owns the input and codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		expected.free()
 		input.free()
 	}
 }
@@ -202,13 +194,11 @@ fn test_gzip_with_fname_fcomment() {
 	compressed.insert(11, `i`)
 	compressed.insert(12, 0x00)
 	decompressed := decompress(compressed)!
-	expected := uncompressed.bytes()
-	assert decompressed == expected
-	// The test owns the input, expected bytes, and codec buffers.
+	assert decompressed == input
+	// The test owns the input and codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		expected.free()
 		input.free()
 	}
 }
@@ -225,13 +215,11 @@ fn test_gzip_with_fextra() {
 	compressed.insert(12, `h`)
 	compressed.insert(13, `i`)
 	decompressed := decompress(compressed)!
-	expected := uncompressed.bytes()
-	assert decompressed == expected
-	// The test owns the input, expected bytes, and codec buffers.
+	assert decompressed == input
+	// The test owns the input and codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		expected.free()
 		input.free()
 	}
 }
@@ -247,13 +235,11 @@ fn test_gzip_with_hcrc() {
 	compressed.insert(10, u8(crc16))
 	compressed.insert(11, u8(crc16 >> 8))
 	decompressed := decompress(compressed)!
-	expected := uncompressed.bytes()
-	assert decompressed == expected
-	// The test owns the input, expected bytes, and codec buffers.
+	assert decompressed == input
+	// The test owns the input and codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		expected.free()
 		input.free()
 	}
 }
