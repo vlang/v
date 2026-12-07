@@ -78,6 +78,12 @@ fn test_zlib_roundtrip_large() {
 	assert compressed.len < data.len
 	decompressed := decompress(compressed)!
 	assert decompressed == data
+	// The round trip owns its input and both codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		data.free()
+	}
 }
 
 fn test_zlib_decompress_known_python_vector() {
@@ -161,7 +167,10 @@ fn test_zlib_damaged_payload_is_reported_as_such_whatever_the_adler32() {
 
 fn test_zlib_decompress_callback() {
 	uncompressed := '321323'.repeat(100).bytes().repeat(100)
+	input_len := uncompressed.len
 	gz := compress(uncompressed)!
+	// Only the compressed buffer is needed during callback decoding.
+	unsafe { uncompressed.free() }
 	mut size := 0
 	mut ref := &size
 	decoded := decompress_with_callback(gz, fn (chunk []u8, ref &int) int {
@@ -171,5 +180,7 @@ fn test_zlib_decompress_callback() {
 		return chunk.len
 	}, ref)!
 	assert decoded == size
-	assert decoded == uncompressed.len
+	assert decoded == input_len
+	// The callback has finished reading this test's compressed input.
+	unsafe { gz.free() }
 }
