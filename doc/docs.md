@@ -7913,6 +7913,9 @@ A vfmt run is usually pretty cheap (takes <30ms).
 
 Always run `v fmt -w file.v` before pushing your code.
 
+Formatting checks accept both LF and CRLF line endings. When rewriting a file with
+consistent CRLF line endings, `v fmt -w` preserves that style.
+
 The formatter checks syntax without requiring the code to pass semantic checks.
 For example, it preserves closure captures and loop binder mutability while you edit
 incomplete code.

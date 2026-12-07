@@ -12,6 +12,41 @@ fn testsuite_end() {
 	os.rmdir_all(vfmt_test_tdir) or {}
 }
 
+fn test_fmt_checks_accept_formatted_crlf_files() {
+	path := os.join_path(vfmt_test_tdir, 'formatted_crlf.v')
+	source := "fn main() {\r\n\tprintln('hello')\r\n}\r\n"
+	os.write_file(path, source)!
+	for options in [['-c'], ['-verify'], ['-verify', '-inprocess'], ['-diff'], ['-l'],
+		['-l', '-inprocess']] {
+		result := os.exec([vexe, 'fmt', ...options, path])
+		assert result.exit_code == 0, '${options}: ${result.output}'
+		assert result.output == '', '${options}: ${result.output}'
+		assert os.read_file(path)! == source
+	}
+	written := os.exec([vexe, 'fmt', '-w', '-backup', path])
+	assert written.exit_code == 0, written.output
+	assert os.read_file(path)! == source
+	assert !os.exists('${path}.bak')
+}
+
+fn test_fmt_write_preserves_line_endings_and_backup() {
+	for index, newline in ['\n', '\r\n'] {
+		path := os.join_path(vfmt_test_tdir, 'line_endings_${index}.v')
+		source := "fn main() {\nprintln('hello')\n}\n".replace('\n', newline)
+		expected := "fn main() {\n\tprintln('hello')\n}\n".replace('\n', newline)
+		os.write_file(path, source)!
+		check := os.exec([vexe, 'fmt', '-c', path])
+		assert check.exit_code != 0, check.output
+		formatted := os.exec([vexe, 'fmt', '-w', '-backup', path])
+		assert formatted.exit_code == 0, formatted.output
+		assert os.read_file(path)! == expected
+		assert os.read_file('${path}.bak')! == source
+		again := os.exec([vexe, 'fmt', '-w', path])
+		assert again.exit_code == 0, again.output
+		assert os.read_file(path)! == expected
+	}
+}
+
 fn test_fmt_keeps_invalid_assert_source_unchanged() {
 	source_path := os.join_path(vfmt_test_tdir, 'invalid_assert_message.v')
 	original := "fn main() {\n\tassert false 'bye'\n}\n"
@@ -560,14 +595,13 @@ fn test_fmt_preserves_first_field_attributes_crossing_directives() {
 	}
 }
 
-fn test_fmt_normalizes_crlf_before_first_field_directives() {
+fn test_fmt_preserves_crlf_before_first_field_directives() {
 	for i, declaration in ['a   int', 'a, b   int'] {
-		want := 'struct First {\n\t@[required]\n\t// vfmt off\n\t${declaration}\n\t// vfmt on\n\tc int @[c]\n}\n'
-		res, formatted := run_vfmt_write('first_field_directive_crlf_${i}', want.replace('\n',
-			'\r\n'), '')
+		want := 'struct First {\n\t@[required]\n\t// vfmt off\n\t${declaration}\n\t// vfmt on\n\tc int @[c]\n}\n'.replace('\n', '\r\n')
+		res, formatted := run_vfmt_write('first_field_directive_crlf_${i}', want, '')
 		assert res.exit_code == 0, res.output
 		assert formatted == want, formatted
-		assert !formatted.contains('\r'), formatted
+		assert !formatted.replace('\r\n', '').contains('\n'), formatted
 		second_res, twice := run_vfmt_write('first_field_directive_crlf_${i}_twice', formatted,
 			'')
 		assert second_res.exit_code == 0, second_res.output
@@ -578,10 +612,10 @@ fn test_fmt_normalizes_crlf_before_first_field_directives() {
 fn test_fmt_preserves_directive_attributes_after_comptime_members() {
 	source := 'struct After {\n\t\$if linux {\n\t}\n\t@[required]\n\t// vfmt off\n\ta, b   int\n\t// vfmt on\n\tc int @[c]\n}\n'
 	for i, line_ending in ['\n', '\r\n'] {
-		res, formatted := run_vfmt_write('directive_attrs_after_comptime_${i}', source.replace('\n',
-			line_ending), '')
+		want := source.replace('\n', line_ending)
+		res, formatted := run_vfmt_write('directive_attrs_after_comptime_${i}', want, '')
 		assert res.exit_code == 0, res.output
-		assert formatted == source, formatted
+		assert formatted == want, formatted
 		second_res, twice := run_vfmt_write('directive_attrs_after_comptime_${i}_twice', formatted,
 			'')
 		assert second_res.exit_code == 0, second_res.output
@@ -596,7 +630,7 @@ fn test_fmt_keeps_header_line_comments_separate_from_directive_attributes() {
 			line_ending), '')
 		assert res.exit_code == 0, res.output
 		assert formatted.split_into_lines().filter(it.trim_space() == '@[required]').len == 1, formatted
-		assert !formatted.contains('// header\n\n'), formatted
+		assert !formatted.contains('// header' + line_ending + line_ending), formatted
 		second_res, twice := run_vfmt_write('header_line_comment_directive_attrs_${i}_twice', formatted,
 			'')
 		assert second_res.exit_code == 0, second_res.output
