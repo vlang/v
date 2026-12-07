@@ -250,6 +250,7 @@ struct V3ModuleCacheState {
 mut:
 	c_build_dir               string
 	object_compiler           V3CachedObjectCompiler
+	unit_digests              &CUnitDigestMemo = &CUnitDigestMemo{}
 	objects_only              bool // the program unit is compiled and linked with the objects directly: no dylib, no program plan
 	no_program_declarations   bool // nothing reads the declarations of the program unit on its own: no dev dylib, no generic or incremental plan
 	force_source              bool
@@ -22689,7 +22690,9 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	}
 	c_source := modulecache.prune_unreferenced_static_string_definitions(v3_cached_c_unit_source(source, false))
 	compile_signature := v3_cached_object_compile_signature(compiler, c_standard, opt_flag, pic_flag, warning_flags, module_flags, objective_c, '')
-	c_source_hash := sha256.hexhash(c_source)
+	// The units of a build start with the same declarations, which are hashed once.
+	mut unit_digests := state.unit_digests
+	c_source_hash := unit_digests.hexhash(c_source)
 	pooled := v3_shared_module_object_hashed(entry, compiler, c_source_hash, compile_signature,
 		dependencies)
 	if v3_restore_shared_module_object(pooled, entry, c_source, c_source_hash) { return false }
