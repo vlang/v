@@ -21,15 +21,18 @@ fn b(s string) []u8 {
 // must clamp before any int(...) cast.
 // ---------------------------------------------------------------------
 
+const max_text_length_header = [u8(0x7b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+const max_bytes_length_header = [u8(0x5b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+
 fn test_unpack_text_rejects_u64_max_length() {
-	mut u := cbor.new_unpacker(b('7bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_text_length_header, cbor.DecodeOpts{})
 	if _ := u.unpack_text() {
 		assert false, 'u64::max text length must not panic the decoder'
 	}
 }
 
 fn test_unpack_bytes_rejects_u64_max_length() {
-	mut u := cbor.new_unpacker(b('5bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_bytes_length_header, cbor.DecodeOpts{})
 	if _ := u.unpack_bytes() {
 		assert false, 'u64::max bytes length must not panic the decoder'
 	}
@@ -37,21 +40,21 @@ fn test_unpack_bytes_rejects_u64_max_length() {
 
 fn test_unpack_text_rejects_i32_overflow_length() {
 	// 7a 80000000 = text(2^31) — exactly the i32 wrap point.
-	mut u := cbor.new_unpacker(b('7a80000000'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x7a), 0x80, 0x00, 0x00, 0x00], cbor.DecodeOpts{})
 	if _ := u.unpack_text() {
 		assert false, 'expected EOF rejection at 2^31 boundary'
 	}
 }
 
 fn test_skip_value_rejects_oversized_text_length() {
-	mut u := cbor.new_unpacker(b('7bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_text_length_header, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max text length'
 	}
 }
 
 fn test_skip_value_rejects_oversized_bytes_length() {
-	mut u := cbor.new_unpacker(b('5bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_bytes_length_header, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max bytes length'
 	}
@@ -59,7 +62,8 @@ fn test_skip_value_rejects_oversized_bytes_length() {
 
 fn test_skip_value_rejects_oversized_indef_chunk() {
 	// 7f 7b ff..ff: indef text whose first chunk claims u64::max bytes.
-	mut u := cbor.new_unpacker(b('7f7bffffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x7f), 0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff], cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max chunk length'
 	}
@@ -73,14 +77,14 @@ fn test_skip_value_rejects_oversized_indef_chunk() {
 // ---------------------------------------------------------------------
 
 fn test_value_decode_rejects_array_header_at_i64_max() {
-	mut u := cbor.new_unpacker(b('9b7fffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x9b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible array length'
 	}
 }
 
 fn test_value_decode_rejects_map_header_at_i64_max() {
-	mut u := cbor.new_unpacker(b('bb7fffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xbb), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible map length'
 	}
@@ -88,14 +92,14 @@ fn test_value_decode_rejects_map_header_at_i64_max() {
 
 fn test_value_decode_rejects_array_longer_than_buffer() {
 	// 9a 00ffffff = array of ~16M items in a 5-byte payload.
-	mut u := cbor.new_unpacker(b('9a00ffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0x9a), 0x00, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject array longer than buffer'
 	}
 }
 
 fn test_value_decode_rejects_map_longer_than_buffer() {
-	mut u := cbor.new_unpacker(b('ba00ffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker([u8(0xba), 0x00, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject map longer than buffer'
 	}
