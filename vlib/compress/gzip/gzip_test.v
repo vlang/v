@@ -366,7 +366,10 @@ fn read_and_decode_file(fpath string) ![]u8 {
 }
 
 fn test_reading_and_decoding_a_known_gziped_file() {
-	compressed := os.read_bytes(s('known.gz'))!
+	sample_path := s('known.gz')
+	compressed := os.read_bytes(sample_path)!
+	// The test owns the path returned by s.
+	unsafe { sample_path.free() }
 	defer {
 		// Header and trailer checks use the compressed bytes.
 		unsafe { compressed.free() }
@@ -375,13 +378,19 @@ fn test_reading_and_decoding_a_known_gziped_file() {
 	content := decoded.bytestr()
 	// The string has its own copy for the text checks.
 	unsafe { decoded.free() }
-	assert compressed#[0..3] == [u8(31), 139, 8]
-	assert compressed#[-5..] == [u8(127), 115, 1, 0, 0]
+	expected_header := [u8(31), 139, 8]
+	expected_trailer := [u8(127), 115, 1, 0, 0]
+	assert compressed#[0..3] == expected_header
+	assert compressed#[-5..] == expected_trailer
 	assert content.contains('## Description')
 	assert content.contains('## Examples:')
 	assert content.ends_with('```\n')
-	// The test owns the string used for the text checks.
-	unsafe { content.free() }
+	// The test owns the expected arrays and the decoded string.
+	unsafe {
+		expected_header.free()
+		expected_trailer.free()
+		content.free()
+	}
 }
 
 fn test_decoding_all_samples_files() {
