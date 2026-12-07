@@ -131,19 +131,14 @@ fn test_sizeof_ordinary_constants_keep_expression_operands() {
 }
 
 fn test_sizeof_translated_names_keep_expression_operands() {
-	root := os.join_path(os.vtmp_dir(), 'sizeof_translated_operand_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
 	source := '@[translated]
 module main
 const Item = u8(1)
 fn check(int string) { _ = sizeof(int) }
 fn main() { _ = sizeof(Item) }
 '
-	os.write_file(path, source)!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('sizeof_translated_operand.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
 	names := ['int', 'Item']

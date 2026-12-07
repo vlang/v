@@ -581,14 +581,11 @@ $match @FILE {
 }
 
 fn test_translated_sizeof_ignores_constants_from_other_modules() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_modules_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	dependency := os.join_path(root, 'dependency.v')
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(dependency, 'module dependency\npub const item = [1, 2]!\n')!
-	os.write_file(main_file, '@[translated]\nmodule main\ntype item = int\nfn main() { assert sizeof(item) == sizeof(int) }\n')!
+	dependency := 'dependency.v'
+	main_file := 'main.v'
 	mut p := Parser.new(pref.new_preferences())
+	p.preload_source(dependency, 'module dependency\npub const item = [1, 2]!\n')
+	p.preload_source(main_file, '@[translated]\nmodule main\ntype item = int\nfn main() { assert sizeof(item) == sizeof(int) }\n')
 	p.parse_file(dependency)
 	p.parse_file(main_file)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
