@@ -2293,6 +2293,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 fn (g &FlatGen) vgc_struct_ptrmap_expr(source_id u32, c_name string) (string, int) {
 	fields := g.struct_fields_for_type(source_id) or { return '', 0 }
 	mut terms := []string{}
+	mut guards := []string{}
 	mut words := 0
 	for field in fields {
 		typ := unalias_type(field.typ)
@@ -2310,13 +2311,22 @@ fn (g &FlatGen) vgc_struct_ptrmap_expr(source_id u32, c_name string) (string, in
 			return '', 0
 		}
 		cfield := g.init_field_c_name(source_id, field.name)
-		terms << '((u64)1 << ((offsetof(${c_name}, ${cfield})) / sizeof(voidptr)))'
+		offset := '(offsetof(${c_name}, ${cfield}) / sizeof(voidptr))'
+		// The field count does not bound the word offset: padding and skipped
+		// fixed arrays can put a pointer past bit 63. Clamp the shift and guard
+		// the whole map so such a struct takes the conservative allocator path,
+		// rather than emitting an invalid shift or a partial map that misses
+		// the out-of-range pointer.
+		guards << '(${offset} < 64)'
+		terms << '((u64)1 << (${offset} < 64 ? ${offset} : 0))'
 		words++
 	}
 	if words == 0 {
 		return '', 0
 	}
-	return terms.join(' | '), words
+	guard_expr := guards.join(' && ')
+	map_expr := terms.join(' | ')
+	return '(${guard_expr} ? (${map_expr}) : (u64)0)', words
 }
 
 fn (g &FlatGen) struct_init_has_named_field(node flat.Node, name string) bool {

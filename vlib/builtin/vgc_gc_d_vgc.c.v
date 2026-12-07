@@ -541,11 +541,17 @@ fn vgc_drain_spanq() {
 			continue
 		}
 		if !span.hit && span.rep_addr != 0 {
-			// Single pending object: skip the bitmap pass.
-			vgc_scan_obj(span, span.rep_addr)
+			// Single pending object: skip the bitmap pass. Snapshot the
+			// representative, and mark it scanned before traversing its edges:
+			// scanning can shade another object of this span, which re-enqueues
+			// the span and replaces rep_addr. Using the new representative for
+			// the bitmap update would mark an unvisited object scanned, so its
+			// outgoing pointers would never be followed.
+			rep_addr := span.rep_addr
 			unsafe {
-				C.vgc_bitmap_set(scanned, u32((span.rep_addr - span.base) / uint(span.elem_size)))
+				C.vgc_bitmap_set(scanned, u32((rep_addr - span.base) / uint(span.elem_size)))
 			}
+			vgc_scan_obj(span, rep_addr)
 			C.vgc_counter_add(&vgc_heap.gc_single_obj_spans, u64(1))
 			continue
 		}
