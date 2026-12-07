@@ -18516,6 +18516,14 @@ fn (t &Transformer) raw_selector_field_type(id flat.NodeId) ?u32 {
 		// another module would rebind a bare `[]Row` to its own (or a first-wins) `Row`.
 		// A struct declared in `main` has no module prefix, so it maps to `main`.
 		owner_syntax := flat.source_type_syntax(owner_type_id)
+		if owner_syntax.generic_app_valid() {
+			params := t.generic_struct_param_names_for_base_id(owner_syntax.generic_app_base())
+			if generic_id_contains_param(raw_type_id, params) {
+				// The instantiated field no longer names the declaration's parameter,
+				// even when a module alias happens to have the same spelling.
+				return canonical_source_id
+			}
+		}
 		owner_name := if owner_syntax.generic_app_valid() {
 			owner_syntax.generic_app_base()
 		} else {
