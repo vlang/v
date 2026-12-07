@@ -516,6 +516,11 @@ fn test_unresolved_call_wrappers_use_the_call_site_type_scope() {
 	mut files := token.FileSet.new()
 	ast.source_files[1] = files.add_file('left.v', 4)
 	ast.source_files[2] = files.add_file('right.v', 4)
+	for module_name in ['left', 'right'] {
+		ast.add_node(flat.Node{ kind: .file, value: '${module_name}.v' })
+		ast.add_node(flat.Node{ kind: .module_decl, value: module_name })
+		ast.add_node(flat.Node{ kind: .sizeof_expr, value: '?&OnlySizeof' })
+	}
 	wrapped := flat.source_type_id('?&Item')
 	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(1, 1) })
 	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(2, 1) })
@@ -535,6 +540,8 @@ fn test_unresolved_call_wrappers_use_the_call_site_type_scope() {
 	tc.file_modules['right.v'] = 'right'
 	tc.structs[flat.source_type_id('left.Item')] = []types.StructField{}
 	tc.structs[flat.source_type_id('right.Item')] = []types.StructField{}
+	tc.structs[flat.source_type_id('left.OnlySizeof')] = []types.StructField{}
+	tc.structs[flat.source_type_id('right.OnlySizeof')] = []types.StructField{}
 	tc.cur_file = 'right.v'
 	tc.cur_module = 'right'
 	mut g := FlatGen.new()
@@ -545,6 +552,9 @@ fn test_unresolved_call_wrappers_use_the_call_site_type_scope() {
 	assert g.needed_optional_types.contains('__v_option_right__Itemptr')
 	assert g.needed_optional_types.contains('__v_result_left__Itemptr')
 	assert g.needed_optional_types.contains('__v_result_right__Itemptr')
+	assert g.needed_optional_types.contains('__v_option_left__OnlySizeofptr')
+	assert g.needed_optional_types.contains('__v_option_right__OnlySizeofptr')
+	assert g.needed_optional_types.keys().last() == '__v_option_right__OnlySizeofptr'
 	assert tc.cur_file == 'right.v'
 	assert tc.cur_module == 'right'
 }

@@ -1184,27 +1184,10 @@ fn (mut g FlatGen) collect_optional_typedefs() {
 	g.optional_types_ready = true
 }
 
-// collect_sizeof_optional_types collects `sizeof(?T)` and `sizeof(!T)` operands,
-// which can be the only place a program names an option or result type.
-fn (mut g FlatGen) collect_sizeof_optional_types() {
-	old_file := g.tc.cur_file
-	old_module := g.tc.cur_module
-	metadata_nodes := g.type_metadata_nodes()
-	for metadata_pos in 0 .. metadata_nodes.len {
-		// `metadata_pos` is in range; read the id without a bounds check.
-		idx := unsafe { metadata_nodes[metadata_pos] }
-		node := g.a.node(flat.NodeId(idx))
-		if node.kind == .file {
-			g.tc.cur_file = node.value
-			g.tc.cur_module = g.tc.file_modules[node.value] or { old_module }
-		} else if node.kind == .module_decl {
-			g.tc.cur_module = node.value
-		} else if is_optional_sizeof_node(node) {
-			g.collect_optional_typedef_type(g.tc.parse_type(node.source_value_id()))
-		}
-	}
-	g.tc.cur_file = old_file
-	g.tc.cur_module = old_module
+struct OptionalSizeofOperand {
+	type_id     u32
+	file        string
+	module_name string
 }
 
 fn (mut g FlatGen) collect_unresolved_call_optional_types() {
@@ -1212,6 +1195,9 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 	// optional-type sources not covered by the shared declaration-signature scan.
 	old_file := g.tc.cur_file
 	old_module := g.tc.cur_module
+	mut sizeof_file := old_file
+	mut sizeof_module := old_module
+	mut sizeof_operands := []OptionalSizeofOperand{}
 	mut seen_types := map[u64]bool{}
 	mut synthetic_seen := map[u64]bool{}
 	// Direct-mapped view of seen_types: a slot holding the key was inserted, so
@@ -1224,6 +1210,18 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 		// This scan only publishes type metadata; keep source nodes borrowed.
 		node := unsafe { &g.a.nodes[idx] }
 		if node.kind != .call {
+			if node.kind == .file {
+				sizeof_file = node.value
+				sizeof_module = g.tc.file_modules[node.value] or { old_module }
+			} else if node.kind == .module_decl {
+				sizeof_module = node.value
+			} else if is_optional_sizeof_node(node) {
+				sizeof_operands << OptionalSizeofOperand{
+					type_id:     node.source_value_id()
+					file:        sizeof_file
+					module_name: sizeof_module
+				}
+			}
 			continue
 		}
 		if node.typ == 0 || (idx < g.tc.expr_type_set.len && unsafe { g.tc.expr_type_set[idx] }) {
@@ -1292,7 +1290,14 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 		g.tc.cur_file = old_file
 		g.tc.cur_module = old_module
 	}
-	g.collect_sizeof_optional_types()
+	// Keep sizeof wrappers after the call wrappers in insertion order.
+	for operand in sizeof_operands {
+		g.tc.cur_file = operand.file
+		g.tc.cur_module = operand.module_name
+		g.collect_optional_typedef_type(g.tc.parse_type(operand.type_id))
+	}
+	g.tc.cur_file = old_file
+	g.tc.cur_module = old_module
 }
 
 fn cgen_type_text_is_complete(text_id u32) bool {
