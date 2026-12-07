@@ -16,21 +16,21 @@ fn h(s string) []u8 {
 
 fn test_eof_truncated_uint() {
 	// 0x18 = uint(1-byte arg), but no following byte.
-	if _ := cbor.decode[u64](h('18'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[u64]([u8(0x18)], cbor.DecodeOpts{}) {
 		assert false, 'expected EOF error'
 	}
 }
 
 fn test_eof_truncated_array() {
 	// 0x83 = array of 3, but only 1 element follows.
-	if _ := cbor.decode[[]int](h('8301'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[[]int]([u8(0x83), 0x01], cbor.DecodeOpts{}) {
 		assert false, 'expected EOF error in array'
 	}
 }
 
 fn test_eof_truncated_string() {
 	// 0x65 = text len 5, but only 3 bytes follow.
-	if _ := cbor.decode[string](h('656162'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string]([u8(0x65), 0x61, 0x62], cbor.DecodeOpts{}) {
 		assert false, 'expected EOF error in text'
 	}
 }
@@ -41,7 +41,7 @@ fn test_eof_truncated_string() {
 
 fn test_reserved_info_rejected() {
 	// 0x1c = major 0, info 28 (reserved).
-	if _ := cbor.decode[cbor.Value](h('1c'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[cbor.Value]([u8(0x1c)], cbor.DecodeOpts{}) {
 		assert false, 'expected malformed for info 28'
 	}
 }
@@ -70,14 +70,14 @@ fn test_depth_bomb_rejected() {
 
 fn test_indef_text_with_byte_chunk_rejected() {
 	// 0x7f = indef text. 0x42 = bytes(2). Should fail.
-	if _ := cbor.decode[string](h('7f4201020203ff'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string]([u8(0x7f), 0x42, 0x01, 0x02, 0x02, 0x03, 0xff], cbor.DecodeOpts{}) {
 		assert false, 'expected malformed for mixed indef-text chunk'
 	}
 }
 
 fn test_nested_indef_text_rejected() {
 	// 0x7f7f...ff is indef text containing indef text — disallowed.
-	if _ := cbor.decode[string](h('7f7f60ffff'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string]([u8(0x7f), 0x7f, 0x60, 0xff, 0xff], cbor.DecodeOpts{}) {
 		assert false, 'expected malformed for nested indef text'
 	}
 }
@@ -86,9 +86,11 @@ fn test_nested_indef_text_rejected() {
 // UTF-8 validation
 // ---------------------------------------------------------------------
 
+const invalid_utf8_text = [u8(0x62), 0xc3, 0x28]
+
 fn test_invalid_utf8_rejected() {
 	// 0x62 = text len 2, then invalid 2-byte sequence 0xc3 0x28.
-	if _ := cbor.decode[string](h('62c328'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string](invalid_utf8_text, cbor.DecodeOpts{}) {
 		assert false, 'expected InvalidUtf8Error'
 	}
 }
@@ -96,7 +98,7 @@ fn test_invalid_utf8_rejected() {
 fn test_invalid_utf8_can_be_disabled() {
 	// Same input but with validate_utf8 = false succeeds (caller
 	// accepts responsibility for handling raw bytes).
-	got := cbor.decode[string](h('62c328'), cbor.DecodeOpts{ validate_utf8: false }) or {
+	got := cbor.decode[string](invalid_utf8_text, cbor.DecodeOpts{ validate_utf8: false }) or {
 		panic('expected success: ${err}')
 	}
 	assert got.len == 2
@@ -104,14 +106,14 @@ fn test_invalid_utf8_can_be_disabled() {
 
 fn test_invalid_utf8_overlong_rejected() {
 	// "/" = 0x2f, but encoded as 2-byte overlong 0xc0 0xaf — rejected.
-	if _ := cbor.decode[string](h('62c0af'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string]([u8(0x62), 0xc0, 0xaf], cbor.DecodeOpts{}) {
 		assert false, 'expected InvalidUtf8Error for overlong'
 	}
 }
 
 fn test_invalid_utf8_surrogate_rejected() {
 	// U+D800 (high surrogate) in 3-byte form: 0xed 0xa0 0x80.
-	if _ := cbor.decode[string](h('63eda080'), cbor.DecodeOpts{}) {
+	if _ := cbor.decode[string]([u8(0x63), 0xed, 0xa0, 0x80], cbor.DecodeOpts{}) {
 		assert false, 'expected InvalidUtf8Error for surrogate'
 	}
 }
