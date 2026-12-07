@@ -85,6 +85,8 @@ fn assert_trailer_errors(data []u8, start int, reason string) {
 		}
 		bad[i] = original
 	}
+	// The helper owns the copy used by the trailer checks.
+	unsafe { bad.free() }
 }
 
 // assert_checksum_errors checks the Adler-32, CRC32 and size errors of both decoders.
