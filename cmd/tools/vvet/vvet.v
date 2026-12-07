@@ -238,7 +238,7 @@ fn (mut vt Vet) vet_fn_documentation(lines []string, line string, lnumber int) {
 		return
 	}
 	// Scan function declarations for missing documentation
-	mut line_above := lines[lnumber - 1] or { return }
+	mut line_above := lines[lnumber - 1] or { '' }
 	mut tags := []string{}
 	if !line_above.starts_with('//') {
 		mut grab := true
@@ -251,6 +251,8 @@ fn (mut vt Vet) vet_fn_documentation(lines []string, line string, lnumber int) {
 				continue
 			} else if prev_line.starts_with('//') { // Single-line comment
 				grab = false
+				break
+			} else {
 				break
 			}
 		}
@@ -288,6 +290,8 @@ fn (mut vt Vet) vet_fn_documentation(lines []string, line string, lnumber int) {
 			} else if prev_line.starts_with('@[') {
 				tags << collect_tags(prev_line)
 				continue
+			} else {
+				break
 			}
 		}
 		if grab {

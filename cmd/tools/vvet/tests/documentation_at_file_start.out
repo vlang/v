@@ -1,0 +1,1 @@
+cmd/tools/vvet/tests/documentation_at_file_start.vv:1: warning: Function documentation seems to be missing for "pub fn undocumented()".
