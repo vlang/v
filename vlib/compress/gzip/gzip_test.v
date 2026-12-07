@@ -410,18 +410,20 @@ fn test_reading_and_decoding_a_known_gziped_file() {
 		// Header and trailer checks use the compressed bytes.
 		unsafe { compressed.free() }
 	}
-	decoded := decompress(compressed)!
-	content := decoded.bytestr()
-	// The string has its own copy for the text checks.
-	unsafe { decoded.free() }
+	mut decoded := decompress(compressed)!
+	defer {
+		// Keep the decoded bytes alive while the text view is in use.
+		unsafe { decoded.free() }
+	}
+	decoded << u8(0)
+	// tos borrows the null-terminated buffer.
+	content := unsafe { tos(&u8(decoded.data), decoded.len - 1) }
 	assert compressed[0] == 0x1f && compressed[1] == 0x8b && compressed[2] == 0x08
 	// Check the last CRC byte and the uncompressed size.
 	assert compressed[compressed.len - 5] == 0x7f && binary.little_endian_u32_end(compressed) == 371
 	assert content.contains('## Description')
 	assert content.contains('## Examples:')
 	assert content.ends_with('```\n')
-	// The test owns the decoded string.
-	unsafe { content.free() }
 }
 
 fn test_decoding_all_samples_files() {
