@@ -171,38 +171,39 @@ fn test_float_special_values() {
 // ---------------------------------------------------------------------
 
 fn test_bool_false() {
-	got := cbor.encode[bool](false, cbor.EncodeOpts{}) or { panic(err) }
+	got := cbor.encode[bool](false, cbor.EncodeOpts{ initial_cap: 1 }) or { panic(err) }
 	assert got.len == 1 && got[0] == 0xf4
 }
 
 fn test_bool_true() {
-	got := cbor.encode[bool](true, cbor.EncodeOpts{}) or { panic(err) }
+	got := cbor.encode[bool](true, cbor.EncodeOpts{ initial_cap: 1 }) or { panic(err) }
 	assert got.len == 1 && got[0] == 0xf5
 }
 
 fn test_null_via_packer() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_null()
 	got := p.bytes()
 	assert got.len == 1 && got[0] == 0xf6
 }
 
 fn test_undefined_via_packer() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_undefined()
 	got := p.bytes()
 	assert got.len == 1 && got[0] == 0xf7
 }
 
 fn test_simple_values() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_simple(16) or { panic(err) }
 	got := p.bytes()
 	assert got.len == 1 && got[0] == 0xf0
 
-	mut p3 := cbor.new_packer(cbor.EncodeOpts{})
+	mut p3 := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p3.pack_simple(255) or { panic(err) }
-	assert p3.bytes().hex() == 'f8ff'
+	extended := p3.bytes()
+	assert matches_wire(extended, '\xf8\xff'), 'got ${extended.hex()}, want f8ff'
 }
 
 // RFC 8949 §3.3: encoder MUST NOT issue two-byte sequences starting
@@ -229,8 +230,10 @@ fn test_simple_values_rfc8949_strictness() {
 // Byte and text strings
 // ---------------------------------------------------------------------
 
+const appendix_empty_bytes = []u8{}
+
 fn test_empty_byte_string() {
-	got := cbor.encode[[]u8]([]u8{}, cbor.EncodeOpts{}) or { panic(err) }
+	got := cbor.encode[[]u8](appendix_empty_bytes, cbor.EncodeOpts{ initial_cap: 1 }) or { panic(err) }
 	assert got.len == 1 && got[0] == 0x40
 }
 
@@ -242,7 +245,7 @@ fn test_byte_string_4() {
 }
 
 fn test_empty_text_string() {
-	got := cbor.encode[string]('', cbor.EncodeOpts{}) or { panic(err) }
+	got := cbor.encode[string]('', cbor.EncodeOpts{ initial_cap: 1 }) or { panic(err) }
 	assert got.len == 1 && got[0] == 0x60
 }
 
@@ -292,8 +295,10 @@ fn test_text_utf8_4byte() {
 // Arrays
 // ---------------------------------------------------------------------
 
+const appendix_empty_ints = []int{}
+
 fn test_empty_array() {
-	got := cbor.encode[[]int]([]int{}, cbor.EncodeOpts{}) or { panic(err) }
+	got := cbor.encode[[]int](appendix_empty_ints, cbor.EncodeOpts{ initial_cap: 1 }) or { panic(err) }
 	assert got.len == 1 && got[0] == 0x80
 }
 
@@ -326,12 +331,10 @@ const appendix_array_25_wire = [u8(0x98), 0x19, 0x01, 0x02, 0x03, 0x04, 0x05, 0x
 	0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
 	0x18, 0x18, 0x19]
 
+const appendix_array_25_elements = []u64{len: 25, init: u64(index + 1)}
+
 fn test_array_25_items() {
-	mut elements := []u64{cap: 25}
-	for i in 0 .. 25 {
-		elements << u64(i + 1)
-	}
-	got := cbor.encode[[]u64](elements, cbor.EncodeOpts{ initial_cap: appendix_array_25_wire.len }) or { panic(err) }
+	got := cbor.encode[[]u64](appendix_array_25_elements, cbor.EncodeOpts{ initial_cap: appendix_array_25_wire.len }) or { panic(err) }
 	assert got == appendix_array_25_wire
 }
 
@@ -339,8 +342,10 @@ fn test_array_25_items() {
 // Maps
 // ---------------------------------------------------------------------
 
+const appendix_empty_string_int_map = map[string]int{}
+
 fn test_empty_map() {
-	got := cbor.encode[map[string]int](map[string]int{}, cbor.EncodeOpts{}) or { panic(err) }
+	got := cbor.encode[map[string]int](appendix_empty_string_int_map, cbor.EncodeOpts{ initial_cap: 1 }) or { panic(err) }
 	assert got.len == 1 && got[0] == 0xa0
 }
 
