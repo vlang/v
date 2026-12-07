@@ -14,9 +14,18 @@ const samples_folder = os.join_path(os.dir(@FILE), 'samples')
 
 fn test_gzip() {
 	uncompressed := 'Hello world!'
-	compressed := compress(uncompressed.bytes())!
+	input := uncompressed.bytes()
+	compressed := compress(input)!
 	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	expected := uncompressed.bytes()
+	assert decompressed == expected
+	// The test owns the input, expected bytes, and codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+		input.free()
+	}
 }
 
 fn assert_decompress_error(data []u8, reason string) ! {
@@ -126,10 +135,19 @@ fn test_gzip_invalid_compression() {
 
 fn test_gzip_with_ftext() {
 	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	input := uncompressed.bytes()
+	mut compressed := compress(input)!
 	compressed[3] |= test_ftext
 	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	expected := uncompressed.bytes()
+	assert decompressed == expected
+	// The test owns the input, expected bytes, and codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		expected.free()
+		input.free()
+	}
 }
 
 fn test_gzip_with_fname() {
