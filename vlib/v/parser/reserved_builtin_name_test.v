@@ -32,10 +32,19 @@ fn test_parser_builtin_names_are_rejected_at_main_function_declarations() {
 	}
 }
 
-fn test_parser_builtin_names_keep_methods_interop_and_module_functions() {
+fn test_parser_builtin_names_keep_module_functions() {
+	names := ['dump', 'sizeof', 'typeof', 'isreftype']
+	declarations := names.map('pub fn ${it}(a int, b int) int { return a + b }')
+	source := 'module other\n' + declarations.join('\n') + '\n'
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('reserved_builtin_module_functions.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert a.nodes.filter(it.kind == .fn_decl).map(it.value) == names
+}
+
+fn test_parser_builtin_names_keep_methods_and_interop() {
 	for name in ['dump', 'sizeof', 'typeof', 'isreftype'] {
 		for source in [
-			'module other\npub fn ${name}(a int, b int) int { return a + b }\n',
 			'struct Reader {}\nfn (r Reader) ${name}(a int, b int) int { return a + b }\nfn main() { _ = Reader{}.${name}(1, 2) }\n',
 			'fn C.${name}(a int, b int) int\nfn main() {}\n',
 		] {

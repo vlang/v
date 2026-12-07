@@ -5,18 +5,6 @@ import v.flat
 import v.pref
 import v.token
 
-// Parses `src` on its own and returns the flat AST plus the exact bytes the
-// parser saw, so a node's [offset, end) span can be checked against the source.
-fn parse_span_source(name string, src string) (&flat.FlatAst, string) {
-	path := os.join_path(os.temp_dir(), 'v3_span_${name}_${os.getpid()}.v')
-	os.write_file(path, src) or { panic(err) }
-	mut p := Parser.new(pref.new_preferences())
-	ast := p.parse_file(path)
-	content := os.read_file(path) or { panic(err) }
-	os.rm(path) or {}
-	return ast, content
-}
-
 fn parse_span_text(filename string, src string) &flat.FlatAst {
 	mut p := Parser.new(pref.new_preferences())
 	return p.parse_text(filename, src)
@@ -48,7 +36,7 @@ enum Marked { one }
 }
 
 fn test_keyword_module_import_keeps_source_alias() {
-	ast, _ := parse_span_source('keyword_module_imports', 'import type\nimport pkg.type\nimport type.bar\nimport foo as renamed\n')
+	ast := parse_span_text('keyword_module_imports.v', 'import type\nimport pkg.type\nimport type.bar\nimport foo as renamed\n')
 	imports := ast.nodes.filter(it.kind == .import_decl)
 	assert imports.len == 4
 	assert imports[0].value == 'type'
@@ -62,7 +50,7 @@ fn test_keyword_module_import_keeps_source_alias() {
 }
 
 fn test_keyword_top_level_module_declaration_uses_name() {
-	ast, _ := parse_span_source('keyword_module_declaration', 'module type\npub fn value() int { return 1 }\n')
+	ast := parse_span_text('keyword_module_declaration.v', 'module type\npub fn value() int { return 1 }\n')
 	modules := ast.nodes.filter(it.kind == .module_decl)
 	assert modules.len == 1
 	assert modules[0].value == 'type'
@@ -221,7 +209,7 @@ fn stop() {
 }
 
 fn test_module_qualified_double_pointer_cast_is_one_cast_expression() {
-	ast, _ := parse_span_source('module_pointer_cast', 'import v.ast
+	ast := parse_span_text('module_pointer_cast.v', 'import v.ast
 
 fn cast_file(raw voidptr) &ast.File {
 	return unsafe { *(&&ast.File(raw)) }
