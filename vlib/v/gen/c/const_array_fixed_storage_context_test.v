@@ -54,10 +54,20 @@ pub fn run() int {
 		binary := os.join_path(test_dir, 'main_${jobs}')
 		c_file := '${binary}.c'
 		// The executable build retains C for the eight-worker storage check.
-		args := if jobs == '8' {
-			['-nocache', '-b', 'c', '-o', binary, 'run', v_file]
+		mut args := ['-nocache']
+		if jobs == '8' {
+			$if linux {
+				if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc',
+					'sanitize-memory-clang'] {
+					args << ['-gc', 'none']
+					$if glibc ? {
+						args << '-glibc'
+					}
+				}
+			}
+			args << ['-b', 'c', '-o', binary, 'run', v_file]
 		} else {
-			['-nocache', '-o', c_file, v_file]
+			args << ['-o', c_file, v_file]
 		}
 		built := cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
 			'VJOBS': jobs

@@ -1,6 +1,7 @@
 module veb
 
 import net.http
+import strings
 
 // Keep these ownership checks active with -prod, which removes assert statements.
 fn test_response_writer_contract_in_production_builds() {
@@ -69,7 +70,7 @@ fn test_response_writer_keeps_independent_headers_and_file_path() {
 
 fn test_response_writer_empty_and_large_bodies() {
 	for size in [0, 1, 1024 * 1024] {
-		payload := 'z'.repeat(size)
+		payload := strings.repeat(`z`, size)
 		mut source := Context{}
 		source.text(payload)
 		owned := source.res.body.str

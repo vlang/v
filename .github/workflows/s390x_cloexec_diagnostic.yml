@@ -1,0 +1,139 @@
+name: Diagnose s390x cloexec runtime stall
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/s390x_cloexec_diagnostic.yml
+
+concurrency:
+  group: s390x-cloexec-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  s390x_linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - b55505a9d4026b3f0486382478a931b4232e9499
+          - 951e94037d43e542dceacd81c915e51c9a70d8c9
+    # The host should always be Linux
+    runs-on: ubuntu-22.04
+    # Embedding the Linux-default V3 compiler makes both bootstrap stages slow under QEMU.
+    timeout-minutes: 120
+    name: Build on ubuntu-22.04 s390x
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.revision }}
+      - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
+        name: Bootstrap and generate the optimized compiler
+        with:
+          arch: s390x
+          distro: ubuntu22.04
+          base_image: --platform=linux/s390x s390x/ubuntu:22.04
+          # The token tag here is not required, but speeds up builds,
+          # by allowing caching of the installed dependencies, which is ~2.5min:
+          githubToken: ${{ github.token }}
+          shell: /bin/bash
+          install: |
+            apt-get update -q -y
+            apt-get install -q -y make gcc git file coreutils binutils
+          run: |
+            set -euo pipefail
+            # The checkout belongs to the host runner, not the container's root user.
+            # Scope Git's ownership exception to this mounted repository only.
+            git config --global --add safe.directory "$(pwd -P)"
+            uname -a
+            make --version
+            gcc --version
+            ls -la
+            # The compiler that the snapshot builds; `generate` builds the optimized one with it.
+            test "$(git rev-parse HEAD)" = '${{ matrix.revision }}'
+            test "$(git hash-object vlib/os/cloexec_nix_test.c.v)" = c135a64777735315149673c9a8acf4d639414c7f
+            test "$(git hash-object vlib/os/process_nix.c.v)" = 97b3fd74ad3e98fb3501a2e7eb00ccf0e136d3b0
+            make BOOTSTRAP_STAGES=2
+            file ./v
+            ls -la ./v
+            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh
+      # The native `gcc -O2` of the generated C takes about 45 minutes under QEMU.
+      # Ubuntu's cross compiler on the x86 host is the same gcc release with the
+      # same glibc as the s390x container, and finishes in a few minutes.
+      - name: Compile the optimized compiler with a cross compiler
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" .
+          sudo apt-get update -q -y
+          sudo apt-get install -q -y gcc-s390x-linux-gnu
+          mkdir -p "$RUNNER_TEMP/cross-gcc"
+          ln -sf "$(command -v s390x-linux-gnu-gcc)" "$RUNNER_TEMP/cross-gcc/gcc"
+          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vprod.project
+          file vprod.project/v
+      - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
+        name: Install optimized compiler and diagnose the original runtime fixture
+        with:
+          arch: s390x
+          distro: ubuntu22.04
+          base_image: --platform=linux/s390x s390x/ubuntu:22.04
+          githubToken: ${{ github.token }}
+          shell: /bin/bash
+          install: |
+            apt-get update -q -y
+            apt-get install -q -y make gcc git file coreutils binutils procps
+          run: |
+            set -euo pipefail
+            git config --global --add safe.directory "$(pwd -P)"
+            # Installing runs the compiler on s390x first (`v -version`).
+            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=install sh .github/workflows/prepare_v.sh
+            # V3 is the default compiler on Linux. Keep bootstrap fallback-compatible,
+            # then make ordinary test compilation fail instead of silently retrying V1.
+            mkdir -p .ci-cloexec-replay
+            out="$PWD/.ci-cloexec-replay"
+            ./v -version
+            ./v -skip-running -keepc -o "$out/cloexec_test" vlib/os/cloexec_nix_test.c.v 2>&1 | tee "$out/compile.log"
+            file "$out/cloexec_test"
+            # The previous job spent >78 minutes in the runtime phase of this tiny
+            # fixture. Bound only this diagnostic and keep its actual exit status.
+            set +e
+            timeout -k 10s 180s env -i PATH=/usr/bin:/bin HOME="$HOME" "$out/cloexec_test" > "$out/direct.log" 2>&1 &
+            runner=$!
+            sleep 15
+            if kill -0 "$runner" 2>/dev/null; then
+              ps -eo pid,ppid,stat,wchan:32,comm > "$out/processes.log"
+              cat "$out/processes.log"
+            fi
+            wait "$runner"
+            direct=$?
+            timeout -k 10s 180s env -i PATH=/usr/bin:/bin HOME="$HOME" QEMU_STRACE=1 "$out/cloexec_test" > "$out/qemu.log" 2>&1
+            traced=$?
+            set -e
+            printf 'DIRECT_STATUS=%s TRACED_STATUS=%s\n' "$direct" "$traced" | tee "$out/status.log"
+            cat "$out/direct.log"
+            tail -n 200 "$out/qemu.log"
+            test "$(git hash-object vlib/os/cloexec_nix_test.c.v)" = c135a64777735315149673c9a8acf4d639414c7f
+            if test "$direct" != 0 || test "$traced" != 0; then
+              exit 1
+            fi
+            # A passing isolated replay is not proof of a fix. Preserve the
+            # complete original integration command to exercise contention.
+            ./v test vlib/builtin vlib/os vlib/encoding/binary
+            ./v test vlib/v/tests/fns/closure_test.v
+      - name: Make diagnostic files readable
+        if: always()
+        run: |
+          if test -d .ci-cloexec-replay; then
+            sudo chown -R "$(id -u):$(id -g)" .ci-cloexec-replay
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: s390x-cloexec-${{ matrix.revision }}
+          path: .ci-cloexec-replay/
+          include-hidden-files: true
+          if-no-files-found: warn

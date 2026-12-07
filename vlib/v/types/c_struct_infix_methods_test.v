@@ -31,14 +31,23 @@ pub fn make() C.Counter { return C.Counter{} }
 ')!
 	write_c_infix_method(root, 'left', 'pub ')!
 	write_c_infix_cases(root, 'import left as extension', '')!
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
 	for flags in [['-W'], ['-W', '-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := os.exec([...compiler, ...flags, '-check', root])
 		assert result.exit_code == 0, result.output
 	}
 	write_c_infix_method(root, 'left', '')!
 	write_c_infix_cases(root, 'import left as extension', 'extension.used();')!
 	for flags in [['-W'], ['-W', '-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := os.exec([...compiler, ...flags, '-check', root])
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		for i, body in c_infix_bodies {
@@ -49,7 +58,7 @@ pub fn make() C.Counter { return C.Counter{} }
 		write_c_infix_method(root, name, 'pub ')!
 	}
 	write_c_infix_cases(root, 'import left\nimport right', 'left.used(); right.used();')!
-	result := os.exec([@VEXE, '-check', root])
+	result := os.exec([...compiler, '-check', root])
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 	for i, body in c_infix_bodies {

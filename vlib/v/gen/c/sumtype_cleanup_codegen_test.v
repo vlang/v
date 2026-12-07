@@ -99,15 +99,41 @@ fn main() {
 	} $else {
 		'-fsanitize=alignment -fsanitize-trap=alignment'
 	}
-	for jobs in ['1', '2'] {
-		for mode in ['-ownership', '-autofree'] {
-			// The explicit C backend retains the translation unit used for the alignment check.
-			run := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-b', 'c', '-gc', 'none',
-				'-cc', cc, '-cflags', sanitize, mode, '-o', binary, 'run', source], dir, {
+	// C-only output and native builds must use the same runtime and libc.
+	mut build_args := ['-nocache', '-b', 'c', '-gc', 'none', '-cc', cc, '-cflags', sanitize, '-d',
+		'no_backtrace', '-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		build_args << '-glibc'
+	} $else $if linux && musl ? {
+		build_args << '-musl'
+	}
+	executable := binary + $if windows { '.exe' } $else { '' }
+	c_file := '${binary}.c'
+	for mode in ['-ownership', '-autofree'] {
+		mut checked_c := ''
+		for jobs in ['1', '2'] {
+			environment := {
 				'VJOBS': jobs
-			})
-			assert run.exit_code == 0, 'VJOBS=${jobs} ${mode}: ${run.output}'
-			csrc := os.read_file('${binary}.c')!
+			}
+			label := 'VJOBS=${jobs} ${mode}'
+			mut csrc := ''
+			if checked_c != '' {
+				generated := cmdexec.run_in_merged_with_env(compiler, [...build_args, mode, '-o',
+					c_file, source], dir, environment)
+				assert generated.exit_code == 0, '${label}: ${generated.output}'
+				csrc = os.read_file(c_file)!
+			}
+			if csrc != '' && csrc == checked_c {
+				// Keep a fresh alignment-sanitized execution for each worker setting.
+				run := cmdexec.run_in_merged_with_env(executable, [], dir, environment)
+				assert run.exit_code == 0, '${label}: ${run.output}'
+			} else {
+				run := cmdexec.run_in_merged_with_env(compiler, [...build_args, mode, '-o', binary,
+					'run', source], dir, environment)
+				assert run.exit_code == 0, '${label}: ${run.output}'
+				csrc = os.read_file(c_file)!
+				checked_c = csrc
+			}
 			// The known scalar payload must bypass unrelated array variants entirely.
 			assert csrc.contains('scalar(void) {')
 			scalar := csrc.all_after('scalar(void) {').all_before('\n}')

@@ -9,6 +9,28 @@ fn test_object_exports_initialize_with_or_without_a_v_main() {
 	root := os.join_path(os.vtmp_dir(), 'object_runtime_entry_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	host_source := os.join_path(root, 'host.c')
+	os.write_file(host_source, '#include <stdio.h>
+struct callbacks { int (*callback)(void); };
+extern struct callbacks *ReadCallbacks(void);
+extern int ReadInitCount(void);
+
+int CheckExports(void) {
+    struct callbacks *table = ReadCallbacks();
+    if (table->callback == NULL) {
+        fprintf(stderr, "callback initializer did not run; init_count=%d\\n", ReadInitCount());
+        return 1;
+    }
+    if (table->callback() != 42 || ReadInitCount() != 1) return 2;
+    if (ReadCallbacks()->callback() != 42 || ReadInitCount() != 1) return 3;
+    puts("object initialized once: 42");
+    return 0;
+}
+
+#ifndef V_OWNS_ENTRY
+int main(void) { return CheckExports(); }
+#endif
+')!
 	mut previous_cc := ''
 	mut previous_version := ''
 	for compiler in ['clang', 'gcc'] {
@@ -23,6 +45,13 @@ fn test_object_exports_initialize_with_or_without_a_v_main() {
 		previous_cc = cc
 		previous_version = version.output
 		is_clang := version.output.to_lower().contains('clang')
+		mut host_input := host_source
+		if is_clang {
+			// Both Clang variants enter through the same C main.
+			host_input = os.join_path(root, 'host_${compiler}.o')
+			compiled_host := os.exec([cc, '-c', host_source, '-o', host_input])
+			assert compiled_host.exit_code == 0, '${compiler}: ${compiled_host.output}'
+		}
 		for has_main in [false, true] {
 			dir := os.join_path(root, '${compiler}_${has_main}')
 			os.mkdir_all(dir)!
@@ -74,33 +103,12 @@ fn read_init_count() i32 {
 fn C.CheckExports() i32
 
 ${entry}")!
-			os.write_file(os.join_path(dir, 'host.c'), '#include <stdio.h>
-struct callbacks { int (*callback)(void); };
-extern struct callbacks *ReadCallbacks(void);
-extern int ReadInitCount(void);
-
-int CheckExports(void) {
-    struct callbacks *table = ReadCallbacks();
-    if (table->callback == NULL) {
-        fprintf(stderr, "callback initializer did not run; init_count=%d\\n", ReadInitCount());
-        return 1;
-    }
-    if (table->callback() != 42 || ReadInitCount() != 1) return 2;
-    if (ReadCallbacks()->callback() != 42 || ReadInitCount() != 1) return 3;
-    puts("object initialized once: 42");
-    return 0;
-}
-
-#ifndef V_OWNS_ENTRY
-int main(void) { return CheckExports(); }
-#endif
-')!
 			object := os.join_path(dir, 'lib.o')
 			compile := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', cc, '-o',
 				object, os.join_path(dir, 'lib.c.v')])
 			assert compile.exit_code == 0, '${compiler}, has_main=${has_main}: ${compile.output}'
 			host := os.join_path(dir, 'host')
-			mut link_args := [cc, '-o', host, os.join_path(dir, 'host.c'), object, '-lm', '-lpthread']
+			mut link_args := [cc, '-o', host, host_input, object, '-lm', '-lpthread']
 			if v_owns_entry {
 				link_args << '-DV_OWNS_ENTRY'
 			}

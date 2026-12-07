@@ -52,6 +52,13 @@ fn build_fastc_output_program(root string, files map[string]string) string {
 const fastc_output_batch_root = os.join_path(os.vtmp_dir(),
 	'fastc_output_batch_${os.getpid()}_${time.now().unix_nano()}')
 
+// These probes only print values computed from local state.
+const fastc_combined_output_cases = ['typeof_name', 'inline_map', 'enum_power',
+	'generic_struct_operators', 'pointer_embed_defaults', 'mixed_sign_comparison', 'mixed_sign_bitwise',
+	'struct_field_default_attribute', 'numeric_promotion', 'power_expression', 'escaped_dollar']
+
+const fastc_output_marker = '__fastc_output_case__:'
+
 fn testsuite_end() {
 	os.rmdir_all(fastc_output_batch_root) or {}
 }
@@ -75,6 +82,7 @@ fn fastc_output_batch_program() string {
 		'spawn_detach':             $embed_file('testdata/hosted_runtime/spawn_detach.vv').to_string()
 	}
 	mut files := map[string]string{}
+	mut calls := map[string]string{}
 	mut dispatch := 'module main\nfn C.getenv(&char) &char\nfn main() {\n'
 	dispatch += 'selected := unsafe { C.getenv(c"FASTC_OUTPUT_CASE") }\n'
 	dispatch += 'if selected == unsafe { nil } { panic("missing FastC output case") }\n'
@@ -84,7 +92,7 @@ fn fastc_output_batch_program() string {
 			continue
 		}
 		files['${name}.v'] = source.replace_once('\nfn main() {', '\nfn probe_${name}() {')
-		dispatch += '"${name}" { probe_${name}() }\n'
+		calls[name] = 'probe_${name}()'
 	}
 	hosted_cases := {
 		'mixed_sign_comparison':          $embed_file('testdata/hosted_runtime/mixed_sign_comparison.vv').to_string()
@@ -100,17 +108,57 @@ fn fastc_output_batch_program() string {
 		files['${probe}/probe.v'] = fixture.replace_once('module main\n', 'module ${probe}\n')
 			.replace_once('\nfn main() {', '\npub fn exercise() {')
 		imports << 'import ${probe}'
-		dispatch += '"${name}" { ${probe}.exercise() }\n'
+		calls[name] = '${probe}.exercise()'
 	}
+	for name, call in calls {
+		dispatch += '"${name}" { ${call} }\n'
+	}
+	dispatch += '"all_local_probes" {\n'
+	for name in fastc_combined_output_cases {
+		call := calls[name] or { panic('missing FastC output probe ${name}') }
+		dispatch += 'println("${fastc_output_marker}${name}")\n${call}\n'
+	}
+	dispatch += 'println("${fastc_output_marker}end")\n}\n'
 	files['hits.h'] = $embed_file('testdata/hosted_runtime/spawn_hits.h').to_string()
 	dispatch += 'else { panic("unknown FastC output case") }\n}\n}\n'
 	files['main.v'] = dispatch.replace_once('module main\n', 'module main\n${imports.join('\n')}\n')
 	return build_fastc_output_program(fastc_output_batch_root, files)
 }
 
-// Share the executable but run each output probe in its own process.
 fn fastc_shared_program_output(name string) string {
 	program := fastc_output_batch_program()
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		index := fastc_combined_output_cases.index(name)
+		if index >= 0 {
+			return fastc_combined_program_output(program, index)
+		}
+	}
+	return run_fastc_output_program(program, name)
+}
+
+fn fastc_combined_program_output(program string, index int) string {
+	output_path := os.join_path(fastc_output_batch_root, 'local_probes.out')
+	if !os.is_file(output_path) {
+		output := run_fastc_output_program(program, 'all_local_probes')
+		assert output.starts_with('${fastc_output_marker}${fastc_combined_output_cases[0]}\n'), output
+		assert output.ends_with('${fastc_output_marker}end\n'), output
+		os.write_file(output_path, output) or { panic(err) }
+	}
+	output := os.read_file(output_path) or { panic(err) }
+	name := fastc_combined_output_cases[index]
+	begin_marker := '${fastc_output_marker}${name}\n'
+	begin := output.index(begin_marker) or {
+		panic('missing output for ${name}: ${output}')
+	}
+	next := fastc_combined_output_cases[index + 1] or { 'end' }
+	start := begin + begin_marker.len
+	end := output.index_after('${fastc_output_marker}${next}\n', start) or {
+		panic('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
+}
+
+fn run_fastc_output_program(program string, name string) string {
 	run := cmdexec.run_in_merged_with_env(program, [], fastc_output_batch_root, {
 		'FASTC_OUTPUT_CASE': name
 	})

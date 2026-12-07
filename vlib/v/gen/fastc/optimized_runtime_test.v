@@ -59,6 +59,9 @@ fn fastc_optimized_runtime_program(enable_globals bool) !string {
 		imports << 'import ${probe}'
 		cases << '		"${name}" { ${probe}.exercise() }'
 	}
+	// Each probe writes only to local state or to a global in its own probe module.
+	calls := fixtures.keys().map('			probe_${it}.exercise()\n			println("checked ${it}")')
+	cases << '		"all_cases" {\n${calls.join('\n')}\n		}'
 	source := 'module main
 ${imports.join('\n')}
 
@@ -91,12 +94,28 @@ ${cases.join('\n')}
 fn run_fastc_optimized_runtime_case(name string, enable_globals bool) {
 	$if macos || linux {
 		program := fastc_optimized_runtime_program(enable_globals) or { panic(err) }
-		// A fresh process keeps each case's initialization and runtime state isolated.
-		run := cmdexec.run_in_merged_with_env(program, [], '', {
-			'FASTC_OPTIMIZED_RUNTIME_CASE': name
-		})
-		assert run.exit_code == 0, '${name}: ${run.output}'
+		if os.getenv('VTEST_ONLY_FN') == '' {
+			output_path := '${program}.cases.out'
+			if !os.is_file(output_path) {
+				output := run_fastc_optimized_program(program, 'all_cases') or { panic(err) }
+				os.write_file(output_path, output) or { panic(err) }
+			}
+			output := os.read_file(output_path) or { panic(err) }
+			assert 'checked ${name}' in output.split_into_lines(), output
+			return
+		}
+		run_fastc_optimized_program(program, name) or { panic(err) }
 	}
+}
+
+fn run_fastc_optimized_program(program string, name string) !string {
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_OPTIMIZED_RUNTIME_CASE': name
+	})
+	if run.exit_code != 0 {
+		return error('${name}: ${run.output}')
+	}
+	return run.output
 }
 
 fn test_fastc_grouped_option_and_result_propagation_preserves_evaluation() {

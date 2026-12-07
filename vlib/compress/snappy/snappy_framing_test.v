@@ -7,17 +7,34 @@ import io
 // Helpers
 // ---------------------------------------------------------------------------
 
+const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100)
+
+fn framing_byte_ramp(size int) []u8 {
+	block := []u8{len: 256, init: u8(index)}
+	mut input := []u8{len: size}
+	for offset := 0; offset < size; offset += block.len {
+		copy(mut input[offset..], block)
+	}
+	return input
+}
+
 fn stream_round_trip(label string, input []u8) ! {
 	encoded := encode_stream(input)
+	defer {
+		// The round trip owns the encoded buffer even if decoding fails.
+		unsafe { encoded.free() }
+	}
 	decoded := decode_stream(encoded)!
 
 	assert decoded == input, '${label}: stream round-trip mismatch (len=${input.len})'
+	// The decoder returns an owned byte array.
+	unsafe { decoded.free() }
 }
 
-// drain_decoder closes dec and returns all decoded bytes accumulated so far.
-fn drain_decoder(mut dec StreamDecoder) []u8 {
+// drain_decoder closes dec and collects its output, reserving the expected length.
+fn drain_decoder(mut dec StreamDecoder, expected_len int) []u8 {
 	dec.close() or { panic(err) }
-	mut collected := []u8{}
+	mut collected := []u8{cap: expected_len}
 	mut chunk := []u8{len: 4096}
 	for {
 		n := dec.read(mut chunk) or { break }
@@ -82,14 +99,13 @@ fn test_stream_incompressible() {
 
 fn test_stream_exactly_one_block() {
 	// Exactly max_chunk_data_size bytes — exercises the boundary condition.
-	input := []u8{len: max_chunk_data_size, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size]
 	stream_round_trip('one-full-block', input) or { panic(err) }
 }
 
 fn test_stream_multi_block() {
 	// Spans multiple 64 KiB blocks.
-	input := []u8{len: max_chunk_data_size * 3 + 100, init: u8(index & 0xff)}
-	stream_round_trip('multi-block', input) or { panic(err) }
+	stream_round_trip('multi-block', framing_ramp) or { panic(err) }
 }
 
 fn test_stream_identifier_present() {
@@ -100,6 +116,8 @@ fn test_stream_identifier_present() {
 	// The 6-byte magic must follow the 4-byte header.
 	magic := encoded[4..10]
 	assert magic == stream_identifier_magic, 'stream identifier magic mismatch'
+	// The identifier slice is borrowed from the encoded buffer.
+	unsafe { encoded.free() }
 }
 
 fn test_stream_crc_mismatch_detected() {
@@ -152,6 +170,12 @@ fn test_stream_padding_skipped() {
 
 	decoded := decode_stream(s) or { panic(err) }
 	assert decoded == 'after padding'.bytes(), 'padding chunk should be silently skipped'
+	// Both streams and the decoded payload are owned by this test.
+	unsafe {
+		decoded.free()
+		s.free()
+		inner.free()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -159,7 +183,7 @@ fn test_stream_padding_skipped() {
 // ---------------------------------------------------------------------------
 
 fn test_incremental_encoder_matches_oneshot() {
-	input := []u8{len: max_chunk_data_size + 500, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size + 500]
 
 	// One-shot
 	oneshot := encode_stream(input)
@@ -202,13 +226,13 @@ fn test_incremental_encoder_write_after_close_errors() {
 
 fn test_incremental_encoder_read_drains_output() {
 	// read() should drain bytes from the encoded output incrementally.
-	input := []u8{len: max_chunk_data_size + 100, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size + 100]
 	mut enc := StreamEncoder{}
 	enc.write(input) or { panic(err) }
 	enc.close()
 
-	// Drain via read() in small pieces and reassemble.
-	mut collected := []u8{}
+	// Reserve the buffered output size, then drain it in small reads.
+	mut collected := []u8{cap: enc.peek().len}
 	mut chunk := []u8{len: 256}
 	for {
 		n := enc.read(mut chunk) or { break }
@@ -234,7 +258,7 @@ fn test_incremental_decoder_byte_by_byte() {
 	for b in stream {
 		dec.write([b]) or { panic(err) }
 	}
-	assert drain_decoder(mut dec) == input, 'incremental decoder failed (byte-by-byte)'
+	assert drain_decoder(mut dec, input.len) == input, 'incremental decoder failed (byte-by-byte)'
 }
 
 fn test_incremental_decoder_large_chunks() {
@@ -248,7 +272,7 @@ fn test_incremental_decoder_large_chunks() {
 		dec.write(stream[pos..end]) or { panic(err) }
 		pos = end
 	}
-	assert drain_decoder(mut dec) == input, 'incremental decoder failed (large chunks)'
+	assert drain_decoder(mut dec, input.len) == input, 'incremental decoder failed (large chunks)'
 }
 
 fn test_incremental_decoder_read_drains_output() {

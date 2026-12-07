@@ -101,12 +101,23 @@ fn main() {
 	selected := unsafe { C.getenv(c"FASTC_PLATFORM_UINT_CASE") }
 	if selected == unsafe { nil } { panic("missing test case") }
 	case_name := unsafe { cstring_to_vstring(selected) }
+	all_probes := case_name == "all_probes"
 	\$if macos || linux {
-		if case_name == "width" { check_width(); return }
-		if case_name == "sum" { check_sum(); return }
+		if case_name == "width" || all_probes {
+			if all_probes { println("width") }
+			check_width()
+			if !all_probes { return }
+		}
+		if case_name == "sum" || all_probes {
+			if all_probes { println("sum") }
+			check_sum()
+			if !all_probes { return }
+		}
 	}
-	if case_name != "numeric" { panic("unknown test case") }
+	if case_name != "numeric" && !all_probes { panic("unknown test case") }
+	if all_probes { println("numeric") }
 	check_numeric()
+	if all_probes { println("end") }
 }
 ') or { panic(err) }
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', {
@@ -117,30 +128,45 @@ fn main() {
 	return program
 }
 
-fn run_platform_uint_case(name string) os.Result {
-	return cmdexec.run_in_merged_with_env(platform_uint_program(), [], '', {
+fn check_platform_uint_case(name string) {
+	program := platform_uint_program()
+	$if macos || linux {
+		if os.getenv('VTEST_ONLY_FN') == '' {
+			completed := program + '.passed'
+			if !os.is_file(completed) {
+				run := cmdexec.run_in_merged_with_env(program, [], '', {
+					'FASTC_PLATFORM_UINT_CASE': 'all_probes'
+				})
+				assert run.exit_code == 0, run.output
+				assert run.output.split_into_lines() == ['width', 'ok', 'sum', 'numeric', 'end'], run.output
+				os.write_file(completed, '') or { panic(err) }
+			}
+			return
+		}
+	}
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_PLATFORM_UINT_CASE': name
 	})
+	assert run.exit_code == 0, run.output
+	if name == 'width' {
+		assert run.output.trim_space() == 'ok', run.output
+	}
 }
 
 fn test_uint_preserves_platform_width_in_casts_interpolation_maps_and_boxes() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_platform_uint_case('width')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+	check_platform_uint_case('width')
 }
 
 fn test_uint_sum_type_tests_casts_and_generic_arguments_preserve_values() {
 	$if !macos && !linux {
 		return
 	}
-	ran := run_platform_uint_case('sum')
-	assert ran.exit_code == 0, ran.output
+	check_platform_uint_case('sum')
 }
 
 fn test_canonical_platform_integer_variants_work_with_strconv_numeric() {
-	ran := run_platform_uint_case('numeric')
-	assert ran.exit_code == 0, ran.output
+	check_platform_uint_case('numeric')
 }

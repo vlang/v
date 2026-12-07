@@ -24,6 +24,7 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 	]
 	stdout := ['Hello, World!\n', '', '100% λ\na\x00b\n\n', 'raw \\n\n\t\r\n']
 	stderr := ['', '', 'err\x00ordone\n', 'привет\n']
+	mut binaries := []string{}
 	for index, program in programs {
 		source := os.join_path(root, 'main.v')
 		os.write_file(source, program)!
@@ -42,12 +43,15 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 			assert os.read_file(out)! == stdout[index], '${index}: ${mode}'
 			assert os.read_file(err)! == stderr[index], '${index}: ${mode}'
 			assert os.file_size(output) < 65536, '${index}: ${mode}: runtime grew'
-			symbols := cmdexec.run('nm', [output])
-			assert symbols.exit_code == 0, symbols.output
-			assert !symbols.output.contains('array_get')
-			assert !symbols.output.contains('__autostr')
-			assert !symbols.output.contains('print_backtrace')
+			binaries << os.file_name(output)
 		}
+	}
+	symbols := cmdexec.run_in('nm', ['-A', ...binaries], root)
+	assert symbols.exit_code == 0, symbols.output
+	for line in symbols.output.split_into_lines() {
+		assert !line.contains('array_get'), line
+		assert !line.contains('__autostr'), line
+		assert !line.contains('print_backtrace'), line
 	}
 }
 
@@ -59,6 +63,7 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
+	mut artifacts := []string{}
 	for index, program in [
 		"fn main() { text := 'hello'; println(text) }",
 		"fn init() { print('init:') }\nfn main() { println('hello') }",
@@ -74,16 +79,18 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 		run := cmdexec.run(output, []string{})
 		assert run.exit_code == 0, run.output
 		assert run.output == if index == 1 { 'init:hello\n' } else { 'hello\n' }
-		symbols := cmdexec.run('nm', [output])
-		assert symbols.exit_code == 0, symbols.output
-		assert symbols.output.contains('print_backtrace')
+		artifacts << os.file_name(output)
 	}
 	object := os.join_path(root, 'hello.o')
 	compiled := cmdexec.run(@VEXE, ['-b', 'native', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
-	symbols := cmdexec.run('nm', [object])
+	artifacts << os.file_name(object)
+	symbols := cmdexec.run_in('nm', ['-A', ...artifacts], root)
 	assert symbols.exit_code == 0, symbols.output
-	assert symbols.output.contains('print_backtrace')
+	lines := symbols.output.split_into_lines()
+	for artifact in artifacts {
+		assert lines.any(it.starts_with('${artifact}:') && it.contains('print_backtrace')), artifact
+	}
 }
 
 fn test_native_literal_output_retries_short_writes_and_stops_on_error() {

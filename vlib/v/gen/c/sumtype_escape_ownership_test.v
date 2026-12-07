@@ -400,16 +400,35 @@ fn main() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	for jobs in ['1', '3'] {
-		os.setenv('VJOBS', jobs, true)
-		for mode in ['-autofree', '-ownership'] {
-			for prealloc in [false, true] {
-				mut command := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc,
-					mode]
-				if prealloc { command << '-prealloc' }
-				command << ['run', path]
-				result := os.exec(command)
-				assert result.exit_code == 0, '${mode}, jobs=${jobs}, prealloc=${prealloc}: ${result.output}'
+	program := os.join_path(dir, 'program')
+	c_file := '${program}.c'
+	// Keep the runtime focused on ownership. Backtrace and signal handling
+	// otherwise produce different support code in native and C-only builds.
+	mut build_args := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc, '-b', 'c',
+		'-d', 'no_backtrace', '-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		build_args << '-glibc'
+	} $else $if linux && musl ? {
+		build_args << '-musl'
+	}
+	for mode in ['-autofree', '-ownership'] {
+		for prealloc in [false, true] {
+			mut command := [...build_args, mode]
+			if prealloc { command << '-prealloc' }
+			mut checked_c := ''
+			for jobs in ['1', '3'] {
+				os.setenv('VJOBS', jobs, true)
+				label := '${mode}, jobs=${jobs}, prealloc=${prealloc}'
+				if checked_c != '' {
+					generated := os.exec([...command, '-o', c_file, path])
+					assert generated.exit_code == 0, '${label}: ${generated.output}'
+					if os.read_file(c_file)! == checked_c {
+						continue
+					}
+				}
+				result := os.exec([...command, '-o', program, 'run', path])
+				assert result.exit_code == 0, '${label}: ${result.output}'
+				checked_c = os.read_file(c_file)!
 			}
 		}
 	}

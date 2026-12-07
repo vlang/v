@@ -12,6 +12,7 @@ const loaded_runtime_symbols = [
 	'PQgetisnull',
 	'PQgetvalue',
 	'PQresultStatus',
+	'PQresultErrorField',
 	'PQntuples',
 	'PQnfields',
 	'PQfname',

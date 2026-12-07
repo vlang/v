@@ -1,18 +1,14 @@
 import crypto.rand
 import math.big
 
-fn test_prime_bit_length() {
+fn test_prime_bit_length_and_primality() {
 	for bits in [8, 16, 32, 64, 128, 256] {
 		p := rand.prime(bits) or { panic(err) }
 		assert p.bit_len() == bits, 'requested ${bits} bits, got ${p.bit_len()}'
-	}
-}
-
-fn test_prime_is_prime() {
-	for bits in [16, 64, 128, 256] {
-		p := rand.prime(bits) or { panic(err) }
-		assert p.is_odd()
-		assert p.is_probably_prime(40), '${p} is not prime'
+		if bits in [16, 64, 128, 256] {
+			assert p.is_odd()
+			assert p.is_probably_prime(40), '${p} is not prime'
+		}
 	}
 }
 

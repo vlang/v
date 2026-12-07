@@ -156,6 +156,20 @@ NB: the build flags are shared with the run command too:
     with different optimisation options passed to the C compiler, like `-O2` instead of
     the default ones, which can be beneficial for working with older or newer buggy compilers.
 
+  -O0 | -O1 | -O2 | -O3 | -Os | -Oz
+    Pass an explicit C optimization level to the C compiler: `-O0` disables most
+    optimizations (fastest C compile, slowest program), `-O3` enables aggressive
+    optimizations, `-Os` optimizes for size, and `-Oz` optimizes for size even more
+    aggressively. Unlike -prod, an explicit -O level changes nothing else about the
+    build: no `$if prod {` branches, no -flto unless -prod is also given. With -prod,
+    an explicit level replaces the default (-O3, or -O2 for very large generated
+    units) while the rest of the production flags still apply. Passing two different
+    levels, as in `v -O2 -O3 program.v`, is an error. An -O level smuggled through
+    -cflags or CFLAGS must agree with the explicit level; a different level there
+    is the same error.
+    Example:
+       `v -O2 program.v`
+
   -no-bounds-checking
     Programs compiled with this option, will do no runtime checking of array access operations.
     Note that the performance impact of the bounds checking is usually below 3%, so in most
@@ -285,6 +299,14 @@ NB: the build flags are shared with the run command too:
 
   -v
     Enable verbosity in the V compiler while compiling
+
+    The trace reports generic specialization work for the build,
+    a standalone check, and the diagnostic child separately. Each round reports
+    queued instances at the start of the drain, newly cloned instances in the
+    round, and the drain wall time. The work totals count clones, type
+    substitutions, type and call resolution probes, body rechecks, and lowered
+    bodies. These are inclusive elapsed times summed across workers and can
+    overlap with other work totals. Times are reported in microseconds.
 
   -print-v-files
     Just print the list of all parsed .v files, then stop processing further.

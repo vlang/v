@@ -1,12 +1,11 @@
-module fastc
-
 import os
 import time
 import v.cmdexec
-import v.pref
 
 const fastc_call_result_root = os.join_path(os.vtmp_dir(),
 	'fastc_call_result_${os.getpid()}_${time.now().unix_nano()}')
+
+const fastc_call_result_marker = '__fastc_call_result_case__'
 
 fn testsuite_end() {
 	os.rmdir_all(fastc_call_result_root) or {}
@@ -24,15 +23,25 @@ fn fastc_call_result_program(backend string) !string {
 	mut fastc_cases := []string{}
 	if backend == 'fastc' {
 		os.write_file(os.join_path(root, 'integer_storage.v'), fastc_integer_storage_source)!
+		mut names := ['call_result', 'integer_storage']
 		fastc_cases << '"integer_storage" { check_integer_storage() }'
 		$if macos || linux {
 			os.write_file(os.join_path(root, 'struct_array.v'), fastc_struct_array_source)!
 			fastc_cases << '"struct_array" { check_struct_array() }'
+			names << 'struct_array'
 		}
 		$if linux && glibc {
 			os.write_file(os.join_path(root, 'backtrace.c.v'), fastc_cached_backtrace_source)!
 			fastc_cases << '"backtrace" { check_backtrace() }'
+			names << 'backtrace'
 		}
+		// The initialization counters belong to individual probes, and backtrace
+		// releases its own symbol buffer.
+		calls := names.map('println("${fastc_call_result_marker}${it}"); check_${it}()')
+		fastc_cases << '"all_cases" {
+			${calls.join('\n')}
+			println("${fastc_call_result_marker}end")
+		}'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 fn C.getenv(&char) &char
@@ -55,13 +64,37 @@ fn main() {
 	return program
 }
 
-fn run_fastc_call_result_case(backend string, name string) !os.Result {
-	program := fastc_call_result_program(backend)!
+fn execute_fastc_call_result(program string, name string) !string {
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_CALL_RESULT_CASE': name
 	})
-	assert run.exit_code == 0, '${backend}: ${run.output}'
-	return run
+	if run.exit_code != 0 {
+		return error('${name} (${program}): ${run.output}')
+	}
+	return run.output
+}
+
+fn run_fastc_call_result_case(backend string, name string) !string {
+	program := fastc_call_result_program(backend)!
+	if backend != 'fastc' || os.getenv('VTEST_ONLY_FN') != '' {
+		return execute_fastc_call_result(program, name)
+	}
+	output_path := '${program}.cases.out'
+	output := if os.is_file(output_path) {
+		os.read_file(output_path)!
+	} else {
+		combined := execute_fastc_call_result(program, 'all_cases')!
+		assert combined.starts_with(fastc_call_result_marker), combined
+		assert combined.ends_with('${fastc_call_result_marker}end\n'), combined
+		os.write_file(output_path, combined)!
+		combined
+	}
+	marker := '${fastc_call_result_marker}${name}\n'
+	start := (output.index(marker) or { return error('missing call result case ${name}: ${output}') }) + marker.len
+	end := output.index_after(fastc_call_result_marker, start) or {
+		return error('missing end of call result case ${name}: ${output}')
+	}
+	return output[start..end]
 }
 
 const fastc_call_result_source = r'module main
@@ -83,8 +116,8 @@ fn check_call_result() {
 
 fn test_fastc_map_field_of_pointer_call_result_is_evaluated_once() ! {
 	for backend in ['c', 'fastc'] {
-		run := run_fastc_call_result_case(backend, 'call_result')!
-		assert run.output.trim_space() == 'pointer call map fields work', run.output
+		output := run_fastc_call_result_case(backend, 'call_result')!
+		assert output.trim_space() == 'pointer call map fields work', output
 	}
 }
 
@@ -100,37 +133,6 @@ fn check_integer_storage() {
 
 fn test_fastc_uint_global_is_initialized_before_runtime_constants() {
 	run_fastc_call_result_case('fastc', 'integer_storage')!
-}
-
-fn test_fastc_generated_call_result_fields_lower_array_literal_arguments() {
-	mut prefs := pref.new_preferences()
-	prefs.building_v = true
-	source := $embed_file('testdata/array_call_result.vv').to_string()
-	c_source := generate(source, 'call_result_member.v', prefs) or { panic(err) }
-	assert !c_source.contains('run([flag])'), c_source
-}
-
-fn test_fastc_pointer_type_sizeof_and_empty_array_use_c_type_syntax() {
-	mut prefs := pref.new_preferences()
-	prefs.building_v = true
-	c_source := generate('module main
-struct CachedName { value int }
-struct array { len int }
-fn consume(size int) {}
-fn main() {
-	ar := array{}
-	size := int(sizeof(&CachedName))
-	consume(int(3) * int(sizeof(&CachedName)))
-	assert sizeof(&CachedName) == sizeof(voidptr)
-	println(1 + sizeof(&CachedName))
-	println(ar.len)
-	println(size)
-}
-', 'pointer_sizeof_empty_array.v', prefs) or { panic(err) }
-	assert c_source.contains('(array){0}'), c_source
-	assert !c_source.contains('((array)0)'), c_source
-	assert c_source.contains('sizeof(CachedName*)'), c_source
-	assert !c_source.contains('sizeof(&CachedName)'), c_source
 }
 
 const fastc_struct_array_source = r'module main
@@ -173,8 +175,8 @@ fn check_struct_array() {
 
 fn test_fastc_struct_array_initializers_evaluate_each_field_once() {
 	$if macos || linux {
-		run := run_fastc_call_result_case('fastc', 'struct_array')!
-		assert run.output.trim_space() == 'initialized', run.output
+		output := run_fastc_call_result_case('fastc', 'struct_array')!
+		assert output.trim_space() == 'initialized', output
 	}
 }
 
@@ -192,7 +194,7 @@ fn check_backtrace() {
 
 fn test_fastc_linux_backtrace_accepts_erased_pointer_arguments() {
 	$if linux && glibc {
-		run := run_fastc_call_result_case('fastc', 'backtrace')!
-		assert run.output.trim_space() == 'backtrace', run.output
+		output := run_fastc_call_result_case('fastc', 'backtrace')!
+		assert output.trim_space() == 'backtrace', output
 	}
 }

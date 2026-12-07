@@ -16,6 +16,7 @@ type FnPQexec = fn (conn voidptr, query &char) voidptr
 type FnPQgetisnull = fn (res voidptr, row i32, column i32) i32
 type FnPQgetvalue = fn (res voidptr, row i32, column i32) &char
 type FnPQresultStatus = fn (res voidptr) i32
+type FnPQresultErrorField = fn (res voidptr, field_code i32) &char
 type FnPQntuples = fn (res voidptr) i32
 type FnPQnfields = fn (res voidptr) i32
 type FnPQfname = fn (res voidptr, column i32) &char
@@ -50,6 +51,7 @@ mut:
 	getisnull          FnPQgetisnull         = unsafe { nil }
 	getvalue           FnPQgetvalue          = unsafe { nil }
 	result_status      FnPQresultStatus      = unsafe { nil }
+	result_error_field FnPQresultErrorField  = unsafe { nil }
 	ntuples            FnPQntuples           = unsafe { nil }
 	nfields            FnPQnfields           = unsafe { nil }
 	fname              FnPQfname             = unsafe { nil }
@@ -132,6 +134,7 @@ fn load_pg_runtime() !PgRuntime {
 		getisnull:          FnPQgetisnull(dl.sym_opt(handle, 'PQgetisnull')!)
 		getvalue:           FnPQgetvalue(dl.sym_opt(handle, 'PQgetvalue')!)
 		result_status:      FnPQresultStatus(dl.sym_opt(handle, 'PQresultStatus')!)
+		result_error_field: FnPQresultErrorField(dl.sym_opt(handle, 'PQresultErrorField')!)
 		ntuples:            FnPQntuples(dl.sym_opt(handle, 'PQntuples')!)
 		nfields:            FnPQnfields(dl.sym_opt(handle, 'PQnfields')!)
 		fname:              FnPQfname(dl.sym_opt(handle, 'PQfname')!)

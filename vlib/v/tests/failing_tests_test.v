@@ -1,20 +1,16 @@
 import os
 import v.cmdexec
 
-const assert_failed_defer_cleanup_path = os.join_path(os.vtmp_dir(),
-	'v_assert_failed_defer_cleanup_test.txt')
-const assert_failed_deferred_file_close_path = os.join_path(os.vtmp_dir(),
-	'v_assert_failed_deferred_file_close_test.txt')
-
-fn vroot_path(relpath string) string {
-	return os.real_path(os.join_path(@VMODROOT, relpath))
-}
-
-fn vexecute(relpath string) os.Result {
-	vexe := @VEXE
-	return cmdexec.run_in_merged_with_env(vexe, ['-test-runner', 'normal', vroot_path(relpath)], '', {
-		'VCOLORS': 'never'
-	})
+fn failure_fixture_flags() []string {
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			return ['-glibc']
+		}
+	}
+	return []string{}
 }
 
 fn deferred_file_flush_line(i int) string {
@@ -31,21 +27,42 @@ fn deferred_file_flush_expected() string {
 }
 
 fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
+	workspace := os.join_path(os.vtmp_dir(), 'failure_diagnostics_${os.getpid()}')
+	os.mkdir(workspace)!
 	defer {
-		os.rm(assert_failed_defer_cleanup_path) or {}
-		os.rm(assert_failed_deferred_file_close_path) or {}
+		os.rmdir_all(workspace) or {}
 	}
-	os.rm(assert_failed_defer_cleanup_path) or {}
-	os.rm(assert_failed_deferred_file_close_path) or {}
-	res := vexecute('vlib/v/tests/testdata/failure_diagnostics_test.v')
+	cleanup_path := os.join_path(workspace, 'v_assert_failed_defer_cleanup_test.txt')
+	deferred_file_close_path := os.join_path(workspace, 'v_assert_failed_deferred_file_close_test.txt')
+	hook_log := os.join_path(workspace, 'hooks.log')
+	fixture := os.real_path(os.join_path(@VMODROOT, 'vlib/v/tests/testdata/failure_diagnostics_test.v'))
+	mut flags := failure_fixture_flags()
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Use the shard's no-GC mode when testing diagnostics and deferred cleanup.
+			flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
+	// Run the full fixture so the diagnostics and hook order can be checked together.
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-test-runner', 'normal', fixture], '', {
+		'VCOLORS':                        'never'
+		'VTMP':                           workspace
+		'VTEST_ONLY_FN':                  ''
+		'V_FAILURE_DIAGNOSTICS_DIR':      workspace
+		'V_FAILURE_DIAGNOSTICS_HOOK_LOG': hook_log
+	})
 	assert res.exit_code == 1, res.output
 	for diagnostic in [
 		'21: fn test_assert_offsetof',
 		'25: fn test_assert_sizeof',
 		'60: fn test_example failed propagation with error: failing test with return, err: oh no',
 		'66: fn test_example_2 failed propagation with error: oh no',
-		'80: fn test_scoped_defer_cleanup_runs_on_assert_failure',
-		'92: fn test_deferred_file_close_flushes_on_assert_failure',
+		'81: fn test_scoped_defer_cleanup_runs_on_assert_failure',
+		'93: fn test_deferred_file_close_flushes_on_assert_failure',
 	] {
 		assert res.output.contains('failure_diagnostics_test.v:${diagnostic}'), res.output
 	}
@@ -60,9 +77,28 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 		assert res.output.contains(expression), res.output
 	}
 	assert res.output.contains('assert false'), res.output
-	assert !os.exists(assert_failed_defer_cleanup_path)
-	content := os.read_file(assert_failed_deferred_file_close_path)!
+	assert !os.exists(cleanup_path)
+	content := os.read_file(deferred_file_close_path)!
 	assert content == deferred_file_flush_expected()
+
+	hooks := os.read_lines(hook_log)!
+	assert hooks.len > 0
+	assert hooks.first() == 'testsuite_begin'
+	assert hooks.last() == 'testsuite_end'
+	assert hooks.filter(it == 'test_hook_order_one' || it == 'test_hook_order_two') == [
+		'test_hook_order_one',
+		'test_hook_order_two',
+	]
+	first := hooks.index('test_hook_order_one')
+	assert first > 0 && first + 5 <= hooks.len
+	assert hooks[first - 1..first + 5] == [
+		'before_each',
+		'test_hook_order_one',
+		'after_each',
+		'before_each',
+		'test_hook_order_two',
+		'after_each',
+	]
 }
 
 fn lazy_assert_failure_source(entry string) string {
@@ -84,13 +120,24 @@ fn assert_lazy_message(output string) {
 	assert output.contains('failure: message payload'), output
 }
 
+fn lazy_failure_fixture_flags() []string {
+	mut flags := [...failure_fixture_flags(), '-nocache', '-gc', 'none', '-cc', @CCOMPILER]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// These probes fail by assertion and exercise the diagnostic output.
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
+	return flags
+}
+
 fn test_failing_assert_evaluates_and_prints_message_once() {
 	source := os.join_path(os.vtmp_dir(), 'assert_lazy_failure_${os.getpid()}.v')
 	defer {
 		os.rm(source) or {}
 	}
 	os.write_file(source, lazy_assert_failure_source('main'))!
-	result := os.exec([@VEXE, '-nocache', '-gc', 'none', '-cc', @CCOMPILER, 'run', source])
+	result := os.exec([@VEXE, ...lazy_failure_fixture_flags(), 'run', source])
 	assert result.exit_code != 0, result.output
 	assert_lazy_message(result.output)
 }
@@ -107,61 +154,15 @@ fn test_run_only_reports_filtered_failures() {
 
 ' + lazy_assert_failure_source('test_fail')
 	os.write_file(test_path, test_source)!
-	res :=
-		cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-cc', @CCOMPILER,
-			'-test-runner', 'normal', '-run-only', 'test_fail', 'run', test_path], '', {
-			'VCOLORS': 'never'
-		})
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...lazy_failure_fixture_flags(), '-test-runner',
+		'normal', '-run-only', 'test_fail', 'run', test_path], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('fn test_fail'), res.output
 	assert !res.output.contains('fn test_ok'), res.output
 	assert !res.output.contains('unselected test ran'), res.output
 	assert_lazy_message(res.output)
-}
-
-fn test_before_each_and_after_each_run_around_each_test() {
-	test_path := os.join_path(os.vtmp_dir(), 'issue_19699_${os.getpid()}_test.v')
-	log_path := os.join_path(os.vtmp_dir(), 'issue_19699_${os.getpid()}.log')
-	defer {
-		os.rm(test_path) or {}
-		os.rm(log_path) or {}
-	}
-	test_source := [
-		'import os',
-		'',
-		"const issue_19699_log_path = os.getenv('V_ISSUE_19699_LOG_PATH')",
-		'',
-		'fn append_log(line string) {',
-		'	mut entries := os.read_lines(issue_19699_log_path) or { []string{} }',
-		'	entries << line',
-		"	os.write_file(issue_19699_log_path, entries.join_lines() + '\\n') or { panic(err) }",
-		'}',
-		'',
-		"fn testsuite_begin() { append_log('testsuite_begin') }",
-		"fn before_each() { append_log('before_each') }",
-		"fn after_each() { append_log('after_each') }",
-		"fn test_one() { append_log('test_one') }",
-		"fn test_two() { append_log('test_two') }",
-		"fn testsuite_end() { append_log('testsuite_end') }",
-	].join_lines()
-	os.write_file(test_path, test_source)!
-	os.rm(log_path) or {}
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-test-runner', 'normal', test_path], '', {
-		'VCOLORS':                'never'
-		'V_ISSUE_19699_LOG_PATH': log_path
-	})
-	assert res.exit_code == 0, res.output
-	log_lines := os.read_lines(log_path)!
-	assert log_lines == [
-		'testsuite_begin',
-		'before_each',
-		'test_one',
-		'after_each',
-		'before_each',
-		'test_two',
-		'after_each',
-		'testsuite_end',
-	]
 }
 
 fn test_windows_c_system_info_is_undefined_on_non_windows() {
@@ -180,7 +181,14 @@ fn test_windows_c_system_info_is_undefined_on_non_windows() {
 	defer {
 		os.rm(source_path) or {}
 	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, [source_path], '', {
+	mut flags := failure_fixture_flags()
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The checker diagnostic does not need the default GC runtime.
+			flags << ['-gc', 'none']
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, source_path], '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code != 0, res.output
