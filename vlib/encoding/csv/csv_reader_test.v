@@ -342,23 +342,31 @@ fn test_coherence() {
 	columns := 1000
 	cell_count := u64(rows * columns)
 	file_path_str := os.join_path(os.temp_dir(), 'test_csv.csv')
-	mut f := os.open_file(file_path_str, 'w')!
-	// A cell contains at most six digits and one delimiter.
-	mut b := strings.new_builder(rows * columns * 7)
-	mut value := u64(0)
-	for _ in 0 .. rows {
-		for col in 0 .. columns {
-			if col > 0 {
-				b.write_u8(`,`)
-			}
-			b.write_u_decimal(value)
-			value++
+	{
+		mut f := os.open_file(file_path_str, 'w')!
+		defer {
+			f.close()
 		}
-		b.write_string('\n')
+		// A cell contains at most six digits and one delimiter.
+		mut b := strings.new_builder(rows * columns * 7)
+		defer {
+			// The reader uses the file once the write is complete.
+			unsafe { b.free() }
+		}
+		mut value := u64(0)
+		for _ in 0 .. rows {
+			for col in 0 .. columns {
+				if col > 0 {
+					b.write_u8(`,`)
+				}
+				b.write_u_decimal(value)
+				value++
+			}
+			b.write_string('\n')
+		}
+		// The synchronous write borrows the builder's bytes.
+		unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	}
-	// The synchronous write borrows the builder's bytes.
-	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
-	f.close()
 
 	// The large file crosses many default read windows. Smaller fixtures
 	// exercise tiny windows and cells that span a window boundary.
@@ -395,6 +403,10 @@ fn create_csv(file_path string, size int) !i64 {
 		f.close()
 	}
 	mut b := strings.new_builder(size * 64)
+	defer {
+		// The builder is only used to write this fixture.
+		unsafe { b.free() }
+	}
 	b.writeln('pippo,count,count1,pera,sempronio,float')
 	for i in 0 .. size {
 		b.writeln('${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}')
