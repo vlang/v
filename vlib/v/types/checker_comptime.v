@@ -9468,8 +9468,16 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		}
 		return
 	}
-	if node.op in [.eq, .ne] && (lhs_node.kind == .none_expr
-		|| tc.a.node(rhs_id).kind == .none_expr || lhs_is_nil || rhs_is_nil) {
+	if node.op in [.eq, .ne] && (lhs_node.kind == .none_expr || rhs_node.kind == .none_expr) {
+		other_type := if lhs_node.kind == .none_expr { rhs_type } else { lhs_type }
+		clean_other := unalias_type(other_type)
+		if clean_other !is OptionType && clean_other !is Unknown {
+			op := infix_operator_name(node.op) or { '' }
+			tc.record_error_at(.condition_mismatch, 'cannot compare with `none` because `${other_type.name()}` is not an Option', id, tc.infix_operator_pos(node, op))
+		}
+		return
+	}
+	if node.op in [.eq, .ne] && (lhs_is_nil || rhs_is_nil) {
 		return
 	}
 	lhs_pointer_arithmetic := lhs_clean is Pointer && lhs_type.source_type_id() != flat.source_type_voidptr
@@ -10685,10 +10693,11 @@ fn optional_payload_is_string(typ Type) bool {
 
 // option_compare_operand_type returns the declared option type of an `==`/`!=`
 // operand that is narrowed to its payload (`x` after `x != none`) when the other
-// operand is an option. Like V1, `doc != x` then compares the two options rather
+// operand is an option or `none`. Like V1, `doc != x` then compares the two options rather
 // than rejecting the unwrapped `x`; the transform compares the option wrappers.
 fn (tc &TypeChecker) option_compare_operand_type(id flat.NodeId, typ Type, other Type) Type {
-	if unalias_type(typ) is OptionType || unalias_type(other) !is OptionType
+	if unalias_type(typ) is OptionType
+		|| (unalias_type(other) !is OptionType && unalias_type(other) !is None)
 		|| !tc.valid_node_id(id) {
 		return typ
 	}
