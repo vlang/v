@@ -148,8 +148,11 @@ fn test_zlib_and_gzip_wrappers_carry_the_level() {
 	zlib := compress(data, format: .zlib, level: 9)!
 	zlib_decoded := decompress(zlib)!
 	assert zlib_decoded == data
-	// Each wrapper decoder returns a fresh array.
+	// The wrappers and decoders each return owned arrays.
 	unsafe {
+		fast.free()
+		best.free()
+		zlib.free()
 		gzip_decoded.free()
 		zlib_decoded.free()
 	}
@@ -274,7 +277,10 @@ fn test_zlib_header_carries_the_level_and_a_valid_check() {
 		assert int(z[1] >> 6) == want, 'level ${level}: FLEVEL ${z[1] >> 6}'
 		decoded := decompress_zlib(z)!
 		assert decoded == data
-		// The decoder returns a fresh array.
-		unsafe { decoded.free() }
+		// The wrapped stream and decoded data each have their own buffer.
+		unsafe {
+			z.free()
+			decoded.free()
+		}
 	}
 }
