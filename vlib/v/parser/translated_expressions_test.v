@@ -35,9 +35,6 @@ fn translated_sizeof_compiler(compares_c_output bool) []string {
 }
 
 fn test_translated_expressions_and_file_scope() {
-	root := os.join_path(os.vtmp_dir(), 'translated_expressions_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	mut p := Parser.new(pref.new_preferences())
 	source := 'const translated_regs = [3, 12, 13]!
 fn main() {
@@ -60,13 +57,9 @@ fn main() {
  _ = result
 }
 '
-	translated := os.join_path(root, 'translated.v')
-	os.write_file(translated, '@[translated]\nmodule main\n' + source)!
-	p.parse_file(translated)
+	p.parse_text('translated.v', '@[translated]\nmodule main\n' + source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	ordinary := os.join_path(root, 'ordinary.v')
-	os.write_file(ordinary, 'module main\nfn main() {\nif if true {}\nprintln(13 - - -5)\n}\n')!
-	p.parse_file(ordinary)
+	p.parse_text('ordinary.v', 'module main\nfn main() {\nif if true {}\nprintln(13 - - -5)\n}\n')
 	assert p.diagnostics.any(it.message.contains('did you write `if` twice'))
 	assert p.diagnostics.any(it.message == 'invalid expression: unexpected token `-`')
 }
@@ -606,17 +599,16 @@ fn test_translated_sizeof_ignores_constants_from_other_modules() {
 }
 
 fn test_translated_postfix_before_complex_dereference_assignments() {
-	root := os.join_path(os.vtmp_dir(), 'translated_deref_assignment_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	for target in ['*state.dst++', '*state.dst[0]++', '*(state.dst)++', '*targets[0]++',
-		'*get_target()++', '*(*cursor)++', '*dst'] {
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, '@[translated]\nmodule main\nfn main() {\nch := *src++\n${target} = ch\n}\n')!
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(main_file)
-		assert p.diagnostics.len == 0, '${target}: ${p.diagnostics}'
+	targets := ['*state.dst++', '*state.dst[0]++', '*(state.dst)++', '*targets[0]++', '*get_target()++',
+		'*(*cursor)++', '*dst']
+	mut source := '@[translated]\nmodule main\n'
+	for i, target in targets {
+		source += 'fn check_${i}() {\nch := *src++\n${target} = ch\n}\n'
 	}
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('translated_deref_assignment.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert a.nodes.count(it.kind == .fn_decl) == targets.len
 }
 
 const translated_sizeof_local_source = 'const c_record = [1, 2]!
@@ -638,13 +630,8 @@ fn other() {
 '
 
 fn test_translated_sizeof_function_local_types_keep_their_scope() ! {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_local_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]\nmodule main\n' + translated_sizeof_local_source)!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('translated_sizeof_local.v', '@[translated]\nmodule main\n' + translated_sizeof_local_source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
 	assert sizes[0].value_text().contains('c_record@local@')
