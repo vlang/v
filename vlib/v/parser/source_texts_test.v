@@ -163,8 +163,7 @@ fn test_parallel_parse_keeps_each_text_under_the_id_of_its_file() {
 			''
 		}
 		path := os.join_path(root, '${file_index}.v')
-		text := 'module main\n\n' + template + padding +
-			'fn kept_text_${file_index}() int { return ${file_index} }\n'
+		text := 'module main\n\n${template}${padding}fn kept_text_${file_index}() int { return ${file_index} }\n'
 		os.write_file(path, text)!
 		files << path
 		texts[path] = text
@@ -217,14 +216,11 @@ fn test_parallel_const_prepasses_scan_the_preloaded_sources() {
 		padded.write_string2('module main\n', content)
 		padded.write_repeated_rune(`\n`, source_size - padded.len)
 		source := padded.str()
-		disk_source := if i == 1 {
+		if i == 1 {
 			padded.write_string(disk_override)
 			padded.write_repeated_rune(`\n`, source_size - padded.len)
-			padded.str()
-		} else {
-			source
+			os.write_file(path, padded.str())!
 		}
-		os.write_file(path, disk_source)!
 		paths << path
 		sources << source
 	}
