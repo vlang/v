@@ -35,7 +35,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'fn f(values []?int) ?int { return values[0]? }':                                            '`?` for propagating errors from index expressions is no longer supported, use `!` instead of `?`'
 		'@[inline] @[deprecated] fn f() {}':                                                         'multiple attributes should be in the same @[], with ; separators'
 		"struct Holder { value int @[required] @[json: 'value'] }":                                  'multiple attributes should be in the same @[], with ; separators'
-		'fn f[T]() { if T is int { println(1) } }':                                                  'use `$if` instead of `if`'
 		'fn main() {}\n#!/usr/bin/env -S v run':                                                     'a shebang is only valid at the top of the file'
 		'fn f(x int) { match x { 0 .. 3 {} else {} } }':                                             'match only supports inclusive (`...`) ranges, not exclusive (`..`) '
 		'struct Holder { pkg.lower }':                                                               'invalid field name'
@@ -46,12 +45,9 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'fn main() { asm amd64 { lock nop } }':                                                      'The lock prefix cannot be used on this instruction'
 		'struct Holder { value mut int }':                                                           'cannot use `mut` on struct field type'
 		'fn main() { callback := fn [missing] () {}; _ = callback }':                                'undefined ident: `missing`'
-		'interface Reader { read[T](value T) T }':                                                   'non-generic interface `Reader` cannot define a generic method'
 		'interface Abc { fun(); fun() }':                                                            'duplicate method `fun`'
 		'fn loops(values []int) { val := 1; for val in values { _ = val } }':                        'redefinition of value iteration variable `val`, use `for (val in array) {` if you want to check for a condition instead'
 		'fn closure() { x := 1; callback := fn [x] (x int) {} }':                                    'the parameter name `x` conflicts with the captured value name'
-		'interface Reader { read[T, T](value T) T }':                                                'duplicated generic parameter `T`'
-		'fn many[A, B, C, D, E, F, G, H, I, J]() {}':                                                'cannot have more than 9 generic parameters'
 		'fn main() { if x := 1 { _ = x } }':                                                         'if guard condition expression is illegal, it should return an Option'
 		'fn maybe_value() ?int { return 1 }\nfn main() { x := 1; if x := maybe_value() { _ = x } }': 'redefinition of `x`'
 		'struct B {}\nstruct A { B; B }':                                                            'cannot embed `B` more than once'
@@ -67,7 +63,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'fn C.foo() {}':                                                                             'interop functions cannot have a body'
 		'__global int int':                                                                          'invalid use of reserved type `int` as a global name'
 		'fn main() { println($res()) }':                                                             '`println` can not print void expressions'
-		'fn f[T]() { $for field in T.unknown {} }':                                                  'unknown kind `unknown`, available are: `methods`, `fields`, `values`, `variants`, `attributes` or `params`'
 	}
 	for source, expected in cases {
 		os.write_file(path, source + '\n')!
@@ -83,7 +78,7 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	}
 }
 
-fn test_formatter_preserves_function_syntax_without_semantic_diagnostics() {
+fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 	cases := {
 		'fn post_declaration() { for i := 0; i < 3; j := 1 { println(j) } }':              'for loop post statement cannot be a variable declaration'
 		'fn inclusive_range() { for i in 0 ... 3 { println(i) } }':                        'for loop only supports exclusive (`..`) ranges, not inclusive (`...`)'
@@ -110,11 +105,16 @@ fn test_formatter_preserves_function_syntax_without_semantic_diagnostics() {
 		'fn atomic_variadic(atomic values ...int) {}':                                     'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'fn nonfinal_variadic(xs ...int, y int) {}':                                       'cannot use ...(variadic) with non-final parameter xs'
 		'type Callback = fn (mut ...int)':                                                 'variadic arguments cannot be `mut`, `shared` or `atomic`'
+		'fn runtime_type_check[T]() { if T is int { println(1) } }':                       'use `$if` instead of `if`'
+		'interface Reader { read[T](value T) T }':                                         'non-generic interface `Reader` cannot define a generic method'
+		'interface RepeatedGenericReader { read[T, T](value T) T }':                       'duplicated generic parameter `T`'
+		'fn many[A, B, C, D, E, F, G, H, I, J]() {}':                                      'cannot have more than 9 generic parameters'
+		'fn unknown_comptime_kind[T]() { $for field in T.unknown {} }':                    'unknown kind `unknown`, available are: `methods`, `fields`, `values`, `variants`, `attributes` or `params`'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
 	mut compiler := Parser.new(pref.new_preferences())
-	compiler.parse_text('formatter_functions.v', source)
+	compiler.parse_text('formatter_declarations.v', source)
 	for i, snippet in snippets {
 		expected := cases[snippet]
 		assert compiler.diagnostics.any(it.line == i + 1 && it.message == expected), '${snippet}: ${compiler.diagnostics}'
@@ -123,13 +123,15 @@ fn test_formatter_preserves_function_syntax_without_semantic_diagnostics() {
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
 	mut formatter := Parser.new(prefs)
-	a := formatter.parse_text('formatter_functions.v', source)
+	a := formatter.parse_text('formatter_declarations.v', source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
-	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl])
+	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl, .interface_decl])
 	assert declarations.len == snippets.len
 	for i, snippet in snippets {
 		assert declarations[i].kind == if snippet.starts_with('type ') {
 			.type_decl
+		} else if snippet.starts_with('interface ') {
+			.interface_decl
 		} else {
 			.fn_decl
 		}, snippet
