@@ -238,10 +238,19 @@ fn test_incremental_encoder_decodable() {
 
 fn test_incremental_encoder_write_after_close_errors() {
 	// write() on a closed encoder must return an error.
+	input := 'hello'.bytes()
+	after_close := 'world'.bytes()
+	defer {
+		// The test owns both input arrays through the rejected write.
+		unsafe {
+			input.free()
+			after_close.free()
+		}
+	}
 	mut enc := StreamEncoder{}
-	enc.write('hello'.bytes()) or { panic(err) }
+	enc.write(input) or { panic(err) }
 	enc.close()
-	enc.write('world'.bytes()) or { return } // expected error
+	enc.write(after_close) or { return } // expected error
 	panic('expected write on closed encoder to fail')
 }
 
@@ -350,7 +359,15 @@ fn test_incremental_decoder_read_drains_output() {
 
 fn test_incremental_decoder_write_after_close_errors() {
 	// write() on a closed decoder must return an error.
-	stream := encode_stream('hello'.bytes())
+	input := 'hello'.bytes()
+	stream := encode_stream(input)
+	defer {
+		// The test owns the payload and framing bytes through the rejected write.
+		unsafe {
+			input.free()
+			stream.free()
+		}
+	}
 	mut dec := StreamDecoder{}
 	dec.write(stream) or { panic(err) }
 	dec.close() or { panic(err) }
