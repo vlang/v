@@ -694,11 +694,14 @@ fn test_addition() {
 	}
 }
 
+const sign_operand_start = -10
+const sign_operands = []big.Integer{len: 20, init: big.integer_from_int(sign_operand_start + index)}
+
 fn test_add_sign() {
-	for a in -10 .. 10 {
-		for b in -10 .. 10 {
-			big_a := big.integer_from_int(a)
-			big_b := big.integer_from_int(b)
+	for i, big_a in sign_operands {
+		a := sign_operand_start + i
+		for j, big_b in sign_operands {
+			b := sign_operand_start + j
 			assert (big_a + big_b).str() == (a + b).str()
 		}
 	}
@@ -742,13 +745,13 @@ fn test_mod_euclid() {
 }
 
 fn test_mod_sign() {
-	for a in -10 .. 10 {
-		for b in -10 .. 10 {
+	for i, big_a in sign_operands {
+		a := sign_operand_start + i
+		for j, big_b in sign_operands {
+			b := sign_operand_start + j
 			if b == 0 {
 				continue
 			}
-			big_a := big.integer_from_int(a)
-			big_b := big.integer_from_int(b)
 			assert (big_a % big_b).str() == (a % b).str()
 		}
 	}
