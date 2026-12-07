@@ -15,7 +15,7 @@ fn test_packer_writes_tag_and_value() {
 }
 
 fn test_packer_len_delimited() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 4 })
 	p.write_string(2, 'hi')!
 	// field 2, wire type 2 -> tag 0x12; length 2; 'h' 'i'
 	assert p.bytes() == [u8(0x12), u8(0x02), u8(0x68), u8(0x69)]
@@ -53,25 +53,25 @@ fn test_packer_sint32_negative_is_one_byte() {
 }
 
 fn test_packer_fixed_widths() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 9 })
 	p.write_fixed32(1, 0x01020304)
 	// tag 0x0d for field 1 wire type 5, then little-endian
 	assert p.bytes() == [u8(0x0d), u8(0x04), u8(0x03), u8(0x02), u8(0x01)]
 
-	mut q := new_packer(EncodeOpts{})
-	q.write_fixed64(1, 0x0102030405060708)
-	assert q.bytes() == [u8(0x09), u8(0x08), u8(0x07), u8(0x06), u8(0x05), u8(0x04), u8(0x03),
+	p.reset()
+	p.write_fixed64(1, 0x0102030405060708)
+	assert p.bytes() == [u8(0x09), u8(0x08), u8(0x07), u8(0x06), u8(0x05), u8(0x04), u8(0x03),
 		u8(0x02), u8(0x01)]
 }
 
 fn test_packer_floats() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 9 })
 	p.write_float(1, f32(1.0))
 	assert p.bytes() == [u8(0x0d), u8(0x00), u8(0x00), u8(0x80), u8(0x3f)]
 
-	mut q := new_packer(EncodeOpts{})
-	q.write_double(1, f64(1.0))
-	assert q.bytes() == [u8(0x09), u8(0x00), u8(0x00), u8(0x00), u8(0x00), u8(0x00), u8(0x00),
+	p.reset()
+	p.write_double(1, f64(1.0))
+	assert p.bytes() == [u8(0x09), u8(0x00), u8(0x00), u8(0x00), u8(0x00), u8(0x00), u8(0x00),
 		u8(0xf0), u8(0x3f)]
 }
 
@@ -96,7 +96,7 @@ fn test_packer_reserve_grows_once() {
 }
 
 fn test_packer_from_existing_bytes() {
-	mut p := new_packer_from([u8(0xaa), u8(0xbb)], EncodeOpts{})
+	mut p := new_packer_from([u8(0xaa), u8(0xbb)], EncodeOpts{ initial_cap: 4 })
 	p.write_uint32(1, 1)
 	assert p.bytes() == [u8(0xaa), u8(0xbb), u8(0x08), u8(0x01)]
 }
@@ -106,7 +106,7 @@ fn test_packer_write_string_rejects_bad_utf8_when_asked() {
 	// not valid UTF-8 -- something a V source literal cannot express.
 	bad := [u8(0xff), u8(0xfe)].bytestr()
 
-	mut strict := new_packer(EncodeOpts{ validate_utf8: true })
+	mut strict := new_packer(EncodeOpts{ initial_cap: 8, validate_utf8: true })
 	if _ := strict.write_string(1, bad) {
 		assert false, 'expected invalid UTF-8 to be rejected'
 	} else {
@@ -115,20 +115,19 @@ fn test_packer_write_string_rejects_bad_utf8_when_asked() {
 	assert strict.len() == 0, 'a rejected string must not leave a partial field'
 
 	// without the option the same bytes go through untouched
-	mut lax := new_packer(EncodeOpts{})
+	mut lax := new_packer(EncodeOpts{ initial_cap: 4 })
 	lax.write_string(1, bad)!
 	assert lax.bytes() == [u8(0x0a), u8(0x02), u8(0xff), u8(0xfe)]
 
-	// valid multi-byte UTF-8 passes the check
-	mut ok := new_packer(EncodeOpts{ validate_utf8: true })
-	ok.write_string(1, 'héllo')!
-	assert ok.len() == 1 + 1 + 6
+	// The strict writer still accepts valid multi-byte UTF-8.
+	strict.write_string(1, 'héllo')!
+	assert strict.len() == 1 + 1 + 6
 }
 
 fn test_packer_write_bytes_is_exempt_from_utf8() {
 	// `bytes` carries arbitrary octets by design, so validation must not
 	// apply to it even when the option is on.
-	mut p := new_packer(EncodeOpts{ validate_utf8: true })
+	mut p := new_packer(EncodeOpts{ initial_cap: 4, validate_utf8: true })
 	p.write_bytes(1, [u8(0xff), u8(0xfe)])
 	assert p.bytes() == [u8(0x0a), u8(0x02), u8(0xff), u8(0xfe)]
 }
@@ -143,37 +142,37 @@ fn test_packer_packed_varints() {
 fn test_packer_packed_empty_still_writes_a_header() {
 	// A present-but-empty list and an absent field are different on the wire,
 	// so the empty case still emits the tag and a zero length.
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 2 })
 	p.write_packed_varints(1, []u64{})
 	assert p.bytes() == [u8(0x0a), u8(0x00)]
 }
 
 fn test_packer_packed_sint32s() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 5 })
 	p.write_packed_sint32s(1, [-1, 1, -2])
 	// zigzag: -1 -> 1, 1 -> 2, -2 -> 3
 	assert p.bytes() == [u8(0x0a), u8(0x03), u8(0x01), u8(0x02), u8(0x03)]
 }
 
 fn test_packer_packed_fixed_and_float() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 10 })
 	p.write_packed_fixed32s(1, [u32(1), 2])
 	// two 32-bit values, little-endian
 	assert p.bytes() == [u8(0x0a), u8(0x08), u8(0x01), u8(0x00), u8(0x00), u8(0x00), u8(0x02),
 		u8(0x00), u8(0x00), u8(0x00)]
 
-	mut q := new_packer(EncodeOpts{})
-	q.write_packed_floats(1, [f32(1.0)])
-	assert q.bytes() == [u8(0x0a), u8(0x04), u8(0x00), u8(0x00), u8(0x80), u8(0x3f)]
+	p.reset()
+	p.write_packed_floats(1, [f32(1.0)])
+	assert p.bytes() == [u8(0x0a), u8(0x04), u8(0x00), u8(0x00), u8(0x80), u8(0x3f)]
 
-	mut r := new_packer(EncodeOpts{})
-	r.write_packed_doubles(1, [f64(1.0)])
-	assert r.bytes() == [u8(0x0a), u8(0x08), u8(0x00), u8(0x00), u8(0x00), u8(0x00), u8(0x00),
+	p.reset()
+	p.write_packed_doubles(1, [f64(1.0)])
+	assert p.bytes() == [u8(0x0a), u8(0x08), u8(0x00), u8(0x00), u8(0x00), u8(0x00), u8(0x00),
 		u8(0x00), u8(0xf0), u8(0x3f)]
 }
 
 fn test_packer_many_fields_concatenate() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 8 })
 	p.write_string(1, 'ab')!
 	p.write_uint32(2, 3)
 	p.write_bool(3, true)
