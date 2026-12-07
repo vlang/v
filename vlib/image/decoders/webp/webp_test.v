@@ -45,6 +45,10 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 
 fn check_golden(name string) ! {
 	data := read_golden(name, 'webp')!
+	defer {
+		// The fixture bytes belong to this comparison.
+		unsafe { data.free() }
+	}
 	want := read_golden(name, 'rgba')!
 	defer {
 		// The reference pixels belong to this comparison.
@@ -169,6 +173,10 @@ fn read_geom_meta(name string) (int, int, Options) {
 
 fn check_geom_golden(name string, base string) ! {
 	data := read_golden(base, 'webp')!
+	defer {
+		// The fixture bytes belong to this comparison.
+		unsafe { data.free() }
+	}
 	want := read_golden(name, 'rgba')!
 	w, h, opts := read_geom_meta(name)
 	got := decode_with(data, opts) or {
@@ -309,6 +317,10 @@ fn free_anim(mut a WebPAnimation) {
 
 fn check_anim_golden(name string) ! {
 	data := read_golden(name, 'webp')!
+	defer {
+		// Keep the fixture bytes through the animation and poster decodes.
+		unsafe { data.free() }
+	}
 	meta := read_anim_meta(name)!
 	mut anim := decode_animation(data) or {
 		return error('decode_animation failed for ${name}: ${err}')
