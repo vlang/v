@@ -77,11 +77,17 @@ fn test_stream_empty() {
 }
 
 fn test_stream_single_byte() {
-	stream_round_trip('single byte', [u8(0x42)]) or { panic(err) }
+	input := [u8(0x42)]
+	stream_round_trip('single byte', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_stream_small() {
-	stream_round_trip('hello world', 'Hello, World!'.bytes()) or { panic(err) }
+	input := 'Hello, World!'.bytes()
+	stream_round_trip('hello world', input) or { panic(err) }
+	// The test owns the bytes copied from the string.
+	unsafe { input.free() }
 }
 
 fn test_stream_compressible() {
