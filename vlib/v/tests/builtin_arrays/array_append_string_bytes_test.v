@@ -166,11 +166,12 @@ fn test_unsafe_header_alias_is_copied_first() {
 fn test_unsafe_slice_header_alias_is_copied_first() {
 	mut base := []u8{len: 128, init: u8(index)}
 	mut buf := unsafe { base[1..2] }
-	// View the header from its first field; unsharing can change its pointer and flags.
+	// Unsharing clears the slice flag. Read only the flag field so the view
+	// does not include uninitialized padding in the array header.
 	view := unsafe {
 		string{
-			str: &u8(&buf.data)
-			len: int(sizeof(buf))
+			str: &u8(&buf.flags)
+			len: int(sizeof(buf.flags))
 		}
 	}
 	expected := view.bytes()
