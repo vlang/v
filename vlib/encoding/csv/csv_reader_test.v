@@ -312,6 +312,8 @@ fn test_random_access_large_cells() {
 	quoted_cell := '"${large_cell}"'
 	csv_text := quoted_cell + ',tail\r\n'
 	os.write_file(file_path, csv_text)!
+	// The reader uses the written file.
+	unsafe { csv_text.free() }
 
 	for mem_buf_size in [16, 64 * 1024] {
 		for quote_remove in [false, true] {
@@ -331,17 +333,23 @@ fn test_random_access_large_cells() {
 	// The cell ends at the read window boundary; quote trimming must not
 	// inspect the exclusive end offset.
 	boundary_cell := 'B'.repeat(64 * 1024 - 2)
-	os.write_file(file_path, '"${boundary_cell}",tail\n')!
+	boundary_text := '"${boundary_cell}",tail\n'
+	os.write_file(file_path, boundary_text)!
+	// The synchronous write has finished using the source.
+	unsafe { boundary_text.free() }
 	mut boundary_reader := csv.csv_reader(file_path: file_path, quote_remove: true)!
 	assert_large_first_cell(mut boundary_reader, boundary_cell)!
 	boundary_reader.dispose_csv_reader()
 	os.rm(file_path)!
 
 	ram_cell := u8(`R`).repeat(70_000)
-	mut ram_reader := csv.csv_reader_from_string('"${ram_cell}",tail\n')!
+	ram_text := '"${ram_cell}",tail\n'
+	mut ram_reader := csv.csv_reader_from_string(ram_text)!
 	ram_reader.quote_remove = true
 	assert_large_first_cell(mut ram_reader, ram_cell)!
 	ram_reader.dispose_csv_reader()
+	// The RAM reader borrows this string through the read.
+	unsafe { ram_text.free() }
 }
 
 fn test_coherence() {
