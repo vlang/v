@@ -214,6 +214,8 @@ fn test_incremental_encoder_matches_oneshot() {
 	incremental := enc.peek()
 
 	assert incremental == oneshot, 'incremental encoder output differs from one-shot'
+	// The test owns the buffer returned by encode_stream.
+	unsafe { oneshot.free() }
 }
 
 fn test_incremental_encoder_decodable() {
