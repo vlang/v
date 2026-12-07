@@ -288,9 +288,9 @@ fn test_pack_value_rejects_tag_with_empty_content() {
 
 fn test_new_tag_round_trips() {
 	v := cbor.new_tag(99, cbor.new_uint(7))
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 3 })
 	p.pack_value(v)!
-	mut u := cbor.new_unpacker(p.bytes().clone(), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(p.bytes(), cbor.DecodeOpts{})
 	back := u.unpack_value()!
 	assert back is cbor.Tag
 	if back is cbor.Tag {

@@ -1,5 +1,4 @@
 import encoding.cbor
-import encoding.hex
 
 struct Inner {
 	a int
@@ -10,8 +9,10 @@ struct Outer {
 	b int
 }
 
+const flat_embed_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x02]
+
 fn test_decode_flattened_embed() {
-	bytes := hex.decode('a2616101616202')!
+	bytes := flat_embed_wire
 	result := cbor.decode[Outer](bytes, cbor.DecodeOpts{ deny_unknown_fields: true })!
 	assert result.a == 1
 	assert result.b == 2
@@ -20,10 +21,12 @@ fn test_decode_flattened_embed() {
 fn test_nested_embed_wire_format_is_preserved() {
 	original := Outer{Inner{1}, 2}
 	bytes := cbor.encode(original, cbor.EncodeOpts{})!
-	assert bytes.hex() == 'a265496e6e6572a1616101616202'
+	assert bytes == [u8(0xa2), 0x65, 0x49, 0x6e, 0x6e, 0x65, 0x72, 0xa1, 0x61, 0x61, 0x01, 0x61,
+		0x62, 0x02]
 	assert cbor.decode[Outer](bytes, cbor.DecodeOpts{})! == original
 	canonical := cbor.encode(original, cbor.EncodeOpts{ canonical: true })!
-	assert canonical.hex() == 'a261620265496e6e6572a1616101'
+	assert canonical == [u8(0xa2), 0x61, 0x62, 0x02, 0x65, 0x49, 0x6e, 0x6e, 0x65, 0x72, 0xa1,
+		0x61, 0x61, 0x01]
 	assert cbor.decode[Outer](canonical, cbor.DecodeOpts{})! == original
 }
 
@@ -38,14 +41,15 @@ struct Deep {
 }
 
 fn test_multilevel_embeds_and_partial_nesting() {
-	flat := hex.decode('a3616103616d6178617af5')!
+	flat := [u8(0xa3), 0x61, 0x61, 0x03, 0x61, 0x6d, 0x61, 0x78, 0x61, 0x7a, 0xf5]
 	value := cbor.decode[Deep](flat, cbor.DecodeOpts{ deny_unknown_fields: true })!
 	assert value.a == 3
 	assert value.m == 'x'
 	assert value.z
 	assert cbor.decode[Deep](cbor.encode(value, cbor.EncodeOpts{})!, cbor.DecodeOpts{})! == value
 	// A nested Inner is also visible through the flattened Middle.
-	partial := hex.decode('a365496e6e6572a1616103616d6178617af5')!
+	partial := [u8(0xa3), 0x65, 0x49, 0x6e, 0x6e, 0x65, 0x72, 0xa1, 0x61, 0x61, 0x03, 0x61, 0x6d,
+		0x61, 0x78, 0x61, 0x7a, 0xf5]
 	assert cbor.decode[Deep](partial, cbor.DecodeOpts{ deny_unknown_fields: true })! == value
 }
 
@@ -55,15 +59,17 @@ struct Shadow {
 }
 
 fn test_outer_fields_shadow_promoted_fields() {
-	bytes := hex.decode('a265496e6e6572a1616109616102')!
+	bytes := [u8(0xa2), 0x65, 0x49, 0x6e, 0x6e, 0x65, 0x72, 0xa1, 0x61, 0x61, 0x09, 0x61, 0x61,
+		0x02]
 	value := cbor.decode[Shadow](bytes, cbor.DecodeOpts{})!
 	assert value.a == 2
 	assert value.Inner.a == 9
 }
 
 fn test_mixed_nested_and_flat_fields_follow_wire_order() {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 14 })
 	for nested_first in [false, true] {
-		mut p := cbor.new_packer(cbor.EncodeOpts{})
+		p.reset()
 		p.pack_map_header(2)
 		if !nested_first {
 			p.pack_text('a')
@@ -105,14 +111,16 @@ struct FlatDetails {
 }
 
 fn test_flat_embedded_attributes_options_and_collections() {
+	values := [1, 2]
+	labels := {
+		'key': 'value'
+	}
 	for optional in [?int(none), ?int(5)] {
 		flat := FlatDetails{
 			long_name: 'name'
 			n:         7
-			values:    [1, 2]
-			labels:    {
-				'key': 'value'
-			}
+			values:    values
+			labels:    labels
 			maybe:     optional
 			b:         4
 		}
@@ -141,7 +149,7 @@ struct OrdinaryNested {
 }
 
 fn test_nonembedded_and_skipped_fields_are_not_flattened() {
-	bytes := hex.decode('a2616101616202')!
+	bytes := flat_embed_wire
 	assert cbor.decode[SkippedEmbed](bytes, cbor.DecodeOpts{})!.a == 0
 	assert cbor.decode[OrdinaryNested](bytes, cbor.DecodeOpts{})!.inner.a == 0
 	if _ := cbor.decode[SkippedEmbed](bytes, cbor.DecodeOpts{ deny_unknown_fields: true }) {
@@ -157,15 +165,18 @@ fn test_nonembedded_and_skipped_fields_are_not_flattened() {
 }
 
 fn test_flattened_embed_strict_errors_and_indefinite_maps() {
-	indefinite := hex.decode('bf616101616202ff')!
+	indefinite := [u8(0xbf), 0x61, 0x61, 0x01, 0x61, 0x62, 0x02, 0xff]
 	assert cbor.decode[Outer](indefinite, cbor.DecodeOpts{ deny_unknown_fields: true })!.a == 1
-	for wire in ['a2616101616102', 'a161616178', 'a1616303'] {
-		bytes := hex.decode(wire)!
+	for bytes in [
+		[u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02],
+		[u8(0xa1), 0x61, 0x61, 0x61, 0x78],
+		[u8(0xa1), 0x61, 0x63, 0x03],
+	] {
 		if _ := cbor.decode[Outer](bytes, cbor.DecodeOpts{
 			deny_duplicate_keys: true
 			deny_unknown_fields: true
 		}) {
-			assert false, 'expected strict decode to reject ${wire}'
+			assert false, 'expected strict decode to reject ${bytes.hex()}'
 		}
 	}
 }
@@ -180,7 +191,7 @@ struct AmbiguousEmbeds {
 }
 
 fn test_first_declared_embed_wins_ambiguous_promoted_names() {
-	bytes := hex.decode('a1616107')!
+	bytes := [u8(0xa1), 0x61, 0x61, 0x07]
 	value := cbor.decode[AmbiguousEmbeds](bytes, cbor.DecodeOpts{})!
 	assert value.Inner.a == 7
 	assert value.OtherInner.a == 0
