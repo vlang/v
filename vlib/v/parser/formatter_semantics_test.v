@@ -27,8 +27,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	defer { os.rm(path) or {} }
 	cases := {
 		'fn main() { ch := chan{}; _ = ch }':                                                        '`chan` has no type specified. Use `chan Type{}` instead of `chan{}`'
-		'fn f(sql int) {}':                                                                          'unexpected keyword `sql`, expecting name'
-		'fn f(value, sql int) {}':                                                                   'unexpected keyword `sql`, expecting name'
 		'fn f(values []?int) ?int { return values[0]? }':                                            '`?` for propagating errors from index expressions is no longer supported, use `!` instead of `?`'
 		'@[inline] @[deprecated] fn f() {}':                                                         'multiple attributes should be in the same @[], with ; separators'
 		"struct Holder { value int @[required] @[json: 'value'] }":                                  'multiple attributes should be in the same @[], with ; separators'
@@ -37,14 +35,11 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'struct Example {}\nfn (value Example) Foo.bar() {}':                                        'cannot declare a static function as a receiver method'
 		'fn main() { _ := [2]map{} }':                                                               'cannot use the map type without key and value definition'
 		'struct Holder { value mut int }':                                                           'cannot use `mut` on struct field type'
-		'fn main() { callback := fn [missing] () {}; _ = callback }':                                'undefined ident: `missing`'
 		'interface Abc { fun(); fun() }':                                                            'duplicate method `fun`'
 		'fn loops(values []int) { val := 1; for val in values { _ = val } }':                        'redefinition of value iteration variable `val`, use `for (val in array) {` if you want to check for a condition instead'
-		'fn closure() { x := 1; callback := fn [x] (x int) {} }':                                    'the parameter name `x` conflicts with the captured value name'
 		'fn maybe_value() ?int { return 1 }\nfn main() { x := 1; if x := maybe_value() { _ = x } }': 'redefinition of `x`'
 		'struct B {}\nstruct A { B; B }':                                                            'cannot embed `B` more than once'
 		'struct Number {}\nfn (n Number) += (other Number) Number { return n }':                     'cannot overload `+=`, overload `+` and `+=` will be automatically generated'
-		'fn handle(int) {}':                                                                         'functions with type only params can not have bodies'
 		'fn main() { a := []int{init: 1}; _ = a }':                                                  'cannot use `init` attribute unless `len` attribute is also provided'
 		"@[deprecated(msg: 'old', msg: 'new')] fn old() {}":                                         'duplicate `msg` argument for `@[deprecated(...)]` attribute'
 		'fn + (a int, b int) int { return a + b }':                                                  'cannot use operator overloading with normal functions'
@@ -110,6 +105,11 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 		'fn duplicate_intel() { asm amd64 intel intel { nop } }':                          'duplicate `intel` assembly modifier'
 		'fn lock_nop() { asm amd64 { lock nop } }':                                        'The lock prefix cannot be used on this instruction'
 		'fn nested_unsafe() { unsafe { unsafe { println(1) } } }':                         'already inside `unsafe` block'
+		'fn sql_param(sql int) {}':                                                        'unexpected keyword `sql`, expecting name'
+		'fn trailing_sql_param(value, sql int) {}':                                        'unexpected keyword `sql`, expecting name'
+		'fn unnamed_param(int) {}':                                                        'functions with type only params can not have bodies'
+		'fn missing_capture() { callback := fn [missing] () {}; _ = callback }':           'undefined ident: `missing`'
+		'fn conflicting_capture() { x := 1; callback := fn [x] (x int) {} }':              'the parameter name `x` conflicts with the captured value name'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
