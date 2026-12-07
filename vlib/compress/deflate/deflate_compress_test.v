@@ -143,8 +143,16 @@ fn test_zlib_and_gzip_wrappers_carry_the_level() {
 	fast := compress(data, format: .gzip, level: 1)!
 	best := compress(data, format: .gzip, level: 9)!
 	assert best.len <= fast.len
-	assert decompress(best)! == data
-	assert decompress(compress(data, format: .zlib, level: 9)!)! == data
+	gzip_decoded := decompress(best)!
+	assert gzip_decoded == data
+	zlib := compress(data, format: .zlib, level: 9)!
+	zlib_decoded := decompress(zlib)!
+	assert zlib_decoded == data
+	// Each wrapper decoder returns a fresh array.
+	unsafe {
+		gzip_decoded.free()
+		zlib_decoded.free()
+	}
 }
 
 // incompressible builds `n` bytes with no exploitable structure, from a
@@ -264,6 +272,9 @@ fn test_zlib_header_carries_the_level_and_a_valid_check() {
 			3
 		}
 		assert int(z[1] >> 6) == want, 'level ${level}: FLEVEL ${z[1] >> 6}'
-		assert decompress_zlib(z)! == data
+		decoded := decompress_zlib(z)!
+		assert decoded == data
+		// The decoder returns a fresh array.
+		unsafe { decoded.free() }
 	}
 }
