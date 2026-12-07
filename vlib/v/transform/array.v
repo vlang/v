@@ -3802,12 +3802,13 @@ fn (mut t Transformer) transform_array_predicate(predicate_id flat.NodeId, defau
 			}
 		}
 	}
-	elem_name := if lambda_param.len > 0 { lambda_param } else { default_elem_name }
+	// A lambda parameter belongs to the callback, even when an enclosing local has that name.
+	elem_name := default_elem_name
 	old_elem_source_id := t.var_type(elem_name)
 
 	t.set_var_type_with_raw(elem_name, elem_type_id, raw_elem_type_id)
 	predicate_source := if lambda_param.len > 0 {
-		predicate_expr_id
+		t.substitute_ident(predicate_expr_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(predicate_expr_id, 'it', elem_name)
 	}
@@ -3920,13 +3921,13 @@ fn (mut t Transformer) lower_array_filter_call(node flat.Node, fn_node flat.Node
 			}
 		}
 	}
-	elem_name := if lambda_param.len > 0 { lambda_param } else { elem_name_default }
+	elem_name := elem_name_default
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
 	old_elem_source_id := t.var_type(elem_name)
 
 	t.set_var_type_with_raw(elem_name, elem_type, t.array_receiver_raw_elem_type(fn_node, elem_type))
 	predicate_source := if lambda_param.len > 0 {
-		predicate_expr_id
+		t.substitute_ident(predicate_expr_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(predicate_expr_id, 'it', elem_name)
 	}
@@ -4031,9 +4032,9 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 		}
 	}
 	mut map_fn_name := ''
-	elem_name := if lambda_param.len > 0 { lambda_param } else { t.new_temp('map_it') }
+	elem_name := t.new_temp('map_it')
 	mapped_source := if lambda_param.len > 0 {
-		map_source_id
+		t.substitute_ident(map_source_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(map_source_id, 'it', elem_name)
 	}
@@ -7059,15 +7060,17 @@ fn (mut t Transformer) substitute_ident(id flat.NodeId, name string, replacement
 		return new_id
 	}
 	if node.kind == .lambda_expr && node.children_count > 1 {
-		first := t.a.child_node(&node, 0)
-		if first.kind == .ident && first.value == name {
-			return id
+		for i in 0 .. node.children_count - 1 {
+			param := t.a.child_node(&node, i)
+			if param.kind == .ident && param.value == name {
+				return id
+			}
 		}
 	}
 	if node.kind == .fn_literal && !t.fn_literal_captures_name(id, name) {
 		return id
 	}
-	if node.kind == .call && node.children_count > 1 {
+	if name == 'it' && node.kind == .call && node.children_count > 1 {
 		fn_id := t.a.child(&node, 0)
 		fn_node := t.a.nodes[int(fn_id)]
 		if fn_node.kind == .selector && fn_node.value in ['any', 'all', 'count', 'filter', 'map']
@@ -7075,7 +7078,12 @@ fn (mut t Transformer) substitute_ident(id flat.NodeId, name string, replacement
 			mut new_children := []flat.NodeId{cap: int(node.children_count)}
 			new_children << t.substitute_ident(fn_id, name, replacement)
 			for i in 1 .. node.children_count {
-				new_children << t.a.child(&node, i)
+				arg := t.a.child(&node, i)
+				new_children << if t.a.node(arg).kind == .lambda_expr {
+					t.substitute_ident(arg, name, replacement)
+				} else {
+					arg
+				}
 			}
 			start := t.a.children.len
 			for child in new_children {
