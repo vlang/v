@@ -322,12 +322,15 @@ fn test_reading_and_decoding_a_known_gziped_file() {
 }
 
 fn test_decoding_all_samples_files() {
-	for gz_file in os.walk_ext(samples_folder, '.gz') {
+	mut sample_paths := os.walk_ext(samples_folder, '.gz')
+	for gz_file in sample_paths {
 		content := read_and_decode_file(gz_file)!
 		assert content.len > 0, 'decoded content should not be empty: `${content.bytestr()}`'
 		// Each sample returns a new decoded buffer.
 		unsafe { content.free() }
 	}
+	// The test owns the list and its path strings.
+	unsafe { sample_paths.free() }
 }
 
 fn test_reading_gzip_files_compressed_with_different_options() {
