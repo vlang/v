@@ -375,11 +375,13 @@ fn test_coherence() {
 	assert csvr.csv_map.len == rows
 	mut sum := u64(0)
 	for row_index in 0 .. csvr.csv_map.len {
-		row := csvr.get_row(row_index)!
+		mut row := csvr.get_row(row_index)!
 		assert row.len == columns
 		for x in row {
 			sum += u64(x.int())
 		}
+		// The numbered fixture has only nonempty cells with owned strings.
+		unsafe { row.free() }
 	}
 
 	csvr.dispose_csv_reader()
