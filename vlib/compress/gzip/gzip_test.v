@@ -100,7 +100,8 @@ fn valid_streams() ![][]u8 {
 		}
 		unsafe { plain.free() }
 	}
-	prefix_sizes := [0, 1, 12, 40_000]!
+	max_prefix_size := 40_000
+	prefix_sizes := [0, 1, 12, max_prefix_size]!
 	sample_names := ['known.gz', 'readme_level_1.gz', 'readme_level_9.gz']!
 	mut streams := [][]u8{cap: payloads.len + prefix_sizes.len + sample_names.len}
 	for btype, payload in payloads {
@@ -112,7 +113,8 @@ fn valid_streams() ![][]u8 {
 		unsafe { decoded.free() }
 	}
 	// the empty input, short ones, and more than one callback chunk
-	data := 'abcdefghij'.repeat(40).bytes().repeat(100)
+	pattern := 'abcdefghij'
+	data := []u8{len: max_prefix_size, init: pattern[index % pattern.len]}
 	defer {
 		// The fixture owns the input shared across the prefix compressions.
 		unsafe { data.free() }
