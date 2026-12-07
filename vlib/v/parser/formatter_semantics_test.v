@@ -26,12 +26,10 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	path := os.join_path(os.vtmp_dir(), 'formatter_semantics_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	cases := {
-		'fn f(ch chan) {}':                                                                          '`chan` has no type specified. Use `chan Type` instead of `chan`'
 		'fn main() { ch := chan{}; _ = ch }':                                                        '`chan` has no type specified. Use `chan Type{}` instead of `chan{}`'
 		'fn f() { match sql { else {} } }':                                                          'unexpected keyword `sql`, expecting name'
 		'fn f(sql int) {}':                                                                          'unexpected keyword `sql`, expecting name'
 		'fn f(value, sql int) {}':                                                                   'unexpected keyword `sql`, expecting name'
-		'fn f[T](value T) [T] { return value }':                                                     'invalid generic return, use `T` instead'
 		'fn main() { asm arm64 intel { nop } }':                                                     'the `intel` assembly modifier is only supported for i386 and amd64'
 		'fn f(value int) { if match value { 0 { true } else { false } } {} }':                       'cannot use `match` with `if` statements'
 		'fn f(values []?int) ?int { return values[0]? }':                                            '`?` for propagating errors from index expressions is no longer supported, use `!` instead of `?`'
@@ -42,8 +40,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'fn f(x int) { match x { 0 .. 3 {} else {} } }':                                             'match only supports inclusive (`...`) ranges, not exclusive (`..`) '
 		'struct Holder { pkg.lower }':                                                               'invalid field name'
 		'struct Example {}\nfn (value Example) Foo.bar() {}':                                        'cannot declare a static function as a receiver method'
-		'fn f(value array) {}':                                                                      '`array` is an internal type, it cannot be used directly. Use `[]int`, `[]Foo` etc'
-		'fn f(value map) {}':                                                                        'cannot use the map type without key and value definition'
 		'fn main() { _ := [2]map{} }':                                                               'cannot use the map type without key and value definition'
 		'fn main() { asm amd64 raw raw { nop } }':                                                   'duplicate `raw` assembly modifier'
 		'fn main() { asm amd64 intel intel { nop } }':                                               'duplicate `intel` assembly modifier'
@@ -73,7 +69,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'fn f(shared values ...int) {}':                                                             'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'fn f(atomic values ...int) {}':                                                             'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'type Callback = fn (mut ...int)':                                                           'variadic arguments cannot be `mut`, `shared` or `atomic`'
-		'fn f() mut int { return 1 }':                                                               'cannot use `mut` on fn return type'
 		'__global int int':                                                                          'invalid use of reserved type `int` as a global name'
 		'fn main() { mut _ := 1 }':                                                                  'cannot use `mut` on `_`'
 		'fn main() { shared _ := 1 }':                                                               'cannot use `shared` on `_`'
@@ -98,7 +93,7 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	}
 }
 
-fn test_formatter_preserves_loop_and_container_syntax() {
+fn test_formatter_preserves_function_syntax_without_semantic_diagnostics() {
 	cases := {
 		'fn post_declaration() { for i := 0; i < 3; j := 1 { println(j) } }':              'for loop post statement cannot be a variable declaration'
 		'fn inclusive_range() { for i in 0 ... 3 { println(i) } }':                        'for loop only supports exclusive (`..`) ranges, not inclusive (`...`)'
@@ -110,11 +105,16 @@ fn test_formatter_preserves_loop_and_container_syntax() {
 		'fn inferred_fixed_result_array() { values := [..]!int[1, 2]; _ = values }':       'fixed arrays do not support storing Result values'
 		'fn result_channel() { values := chan !int{}; _ = values }':                       'cannot use chan with Result type'
 		'fn fixed_array_length() { values := [2]int{len: 2}; _ = values }':                '`len` and `cap` are invalid attributes for fixed array dimension'
+		'fn untyped_channel(ch chan) {}':                                                  '`chan` has no type specified. Use `chan Type` instead of `chan`'
+		'fn invalid_generic_return[T](value T) [T] { return value }':                      'invalid generic return, use `T` instead'
+		'fn untyped_array(value array) {}':                                                '`array` is an internal type, it cannot be used directly. Use `[]int`, `[]Foo` etc'
+		'fn untyped_map(value map) {}':                                                    'cannot use the map type without key and value definition'
+		'fn mutable_return() mut int { return 1 }':                                        'cannot use `mut` on fn return type'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
 	mut compiler := Parser.new(pref.new_preferences())
-	compiler.parse_text('formatter_statements.v', source)
+	compiler.parse_text('formatter_functions.v', source)
 	for i, snippet in snippets {
 		expected := cases[snippet]
 		assert compiler.diagnostics.any(it.line == i + 1 && it.message == expected), '${snippet}: ${compiler.diagnostics}'
@@ -123,7 +123,7 @@ fn test_formatter_preserves_loop_and_container_syntax() {
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
 	mut formatter := Parser.new(prefs)
-	a := formatter.parse_text('formatter_statements.v', source)
+	a := formatter.parse_text('formatter_functions.v', source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 	assert a.nodes.filter(it.kind == .fn_decl).len == snippets.len
 }
