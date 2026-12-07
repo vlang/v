@@ -63,13 +63,20 @@ fn test_keyword_top_level_module_declaration_uses_name() {
 	assert modules[0].value == 'type'
 }
 
+fn test_module_declarations_reject_at_escapes() {
+	for source in ['module @foo\n', 'module @type\n'] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('module_declaration_escapes.v', source)
+		assert p.diagnostics.str().contains('module names cannot use `@` escapes'), p.diagnostics.str()
+	}
+}
+
 fn test_module_paths_reject_at_escapes() {
 	path := os.join_path(os.temp_dir(), 'v3_module_escapes_${os.getpid()}.v')
 	defer {
 		os.rm(path) or {}
 	}
-	for source in ['module @foo\n', 'module @type\n', 'module main\nimport @foo as foo\n',
-		'module main\nimport pkg.@FN\n'] {
+	for source in ['module main\nimport @foo as foo\n', 'module main\nimport pkg.@FN\n'] {
 		os.write_file(path, source)!
 		mut p := Parser.new(pref.new_preferences())
 		_ := p.parse_file(path)
