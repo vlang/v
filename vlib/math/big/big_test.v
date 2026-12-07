@@ -1008,12 +1008,17 @@ fn test_integer_from_bytes_ignores_potential_leading_zero_bytes() {
 		assert bint0 == big.integer_from_bytes(input, signum: 0)
 		assert bint0 == big.integer_from_bytes(input, signum: -1)
 	}
+	max_leading_zeros := 14
 	for i in 0 .. 10 {
 		bint := big.integer_from_int(i)
 		nbint := big.integer_from_int(-i)
-		for j in 0 .. 15 {
-			mut input := []u8{len: j}
-			input << i
+		padded_input := []u8{len: max_leading_zeros + 1, init: if index == max_leading_zeros {
+			u8(i)
+		} else {
+			0
+		}}
+		for leading_zeros in 0 .. padded_input.len {
+			input := padded_input[max_leading_zeros - leading_zeros..]
 			assert bint == big.integer_from_bytes(input)
 			assert bint == big.integer_from_bytes(input, signum: 1)
 			assert nbint == big.integer_from_bytes(input, signum: -1)
