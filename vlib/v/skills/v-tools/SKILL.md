@@ -1,6 +1,6 @@
 ---
 name: v-tools
-description: The parts of the V command surface that are easy to miss - inspecting code (`v ast`, `v where`, `v mod why`), shrinking a compiler error (`v reduce`), project hygiene (`v missdoc`, `v check-md`, `v bump`, `v git-fmt-hook`), embedding binaries (`v bin2v`), shell integration (`v complete`), timing and repeating commands (`v time`, `v repeat`, `v retry`), and compiler upkeep (`v up`, `v clean`, `v env`, `v tracev`). Use when a task is about the toolchain rather than the program, when reaching for `v` by habit and a better command exists, or when asked what V can do. Does not cover writing `.vsh` scripts (see v-scripts), the language rules (see v-lang), the build and test loop (see v-workflow), or reading a project through the MCP server (see v-mcp).
+description: Use V tools to inspect code, maintain projects, and diagnose compiler problems.
 license: MIT
 ---
 
@@ -119,13 +119,25 @@ question is which of two approaches is actually cheaper.
 v up                    # update V itself
 v clean                 # remove what a default build leaves behind
 v env                   # the environment variables that steer the compiler
-v tracev                # a tracing build of the compiler
 ```
 
 `v env` is the first thing to read when the compiler or one of its tools behaves
 differently on another machine, because most of that behaviour is an environment
 variable. `v help build-c` documents the C-backend flags — `-cc`, `-glibc`,
 `-musl` — when the C toolchain itself is the thing in question.
+
+For compiler stage profiling, pass an option directly to the existing compiler:
+
+```sh
+v -v file.v
+v -show-timings file.v
+v -show-instructions file.v
+```
+
+`-v` includes a verbose parsed-source inventory. `-show-timings` prints the stage summary;
+`-show-instructions` also reports retired CPU instructions on macOS, and timings elsewhere.
+The old `v tracev` command is retired and exits with an error directing you to these options.
+They report aggregate stages, not the old detailed parser, checker, or generated-C traces.
 
 ## Other commands worth knowing
 
