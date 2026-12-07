@@ -52,15 +52,13 @@ struct UIntCase {
 
 fn test_encode_i32_known_vectors() {
 	for c in i32_cases {
-		got := leb128.encode_i32(c.value)
-		assert got == hex.decode(c.encoded) or { panic('bad hex: ${c.encoded}') }, c.encoded
+		assert leb128.encode_i32(c.value).hex() == c.encoded, c.encoded
 	}
 }
 
 fn test_encode_u32_known_vectors() {
 	for c in u32_cases {
-		got := leb128.encode_u32(c.value)
-		assert got == hex.decode(c.encoded) or { panic('bad hex: ${c.encoded}') }, c.encoded
+		assert leb128.encode_u32(c.value).hex() == c.encoded, c.encoded
 	}
 }
 
@@ -101,8 +99,9 @@ fn test_u32_encoding_matches_the_u64_encoding() {
 
 // The returned byte count is what makes a mixed-width buffer walkable.
 fn test_decode_i32_walks_a_multi_value_buffer() {
-	mut buf := []u8{}
-	values := [i32(1), -2, 3, -4, 2147483647, -2147483648, 0]
+	values := [i32(1), -2, 3, -4, 2147483647, -2147483648, 0]!
+	// A 32-bit value needs at most five LEB128 bytes.
+	mut buf := []u8{cap: values.len * 5}
 	for v in values {
 		buf << leb128.encode_i32(v)
 	}
@@ -117,8 +116,9 @@ fn test_decode_i32_walks_a_multi_value_buffer() {
 }
 
 fn test_decode_u32_walks_a_multi_value_buffer() {
-	mut buf := []u8{}
-	values := [u32(300), 70000, 4294967295, 0, 1, 127, 128]
+	values := [u32(300), 70000, 4294967295, 0, 1, 127, 128]!
+	// A 32-bit value needs at most five LEB128 bytes.
+	mut buf := []u8{cap: values.len * 5}
 	for v in values {
 		buf << leb128.encode_u32(v)
 	}
@@ -137,10 +137,11 @@ fn test_decode_u32_walks_a_multi_value_buffer() {
 // LEB128, and it is what the 64-bit functions do too, but it is pinned here
 // so a change is visible.
 fn test_decode_accepts_non_canonical_encodings() {
-	v, used := leb128.decode_i32([u8(0x80), 0x00])
+	encoded := [u8(0x80), 0x00]
+	v, used := leb128.decode_i32(encoded)
 	assert v == 0
 	assert used == 2
-	uv, uused := leb128.decode_u32([u8(0x80), 0x00])
+	uv, uused := leb128.decode_u32(encoded)
 	assert uv == 0
 	assert uused == 2
 }

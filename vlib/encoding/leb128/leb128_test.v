@@ -1,5 +1,4 @@
 import encoding.leb128
-import encoding.hex
 
 struct PairU {
 	value   u64
@@ -12,21 +11,22 @@ struct PairI {
 }
 
 fn test_basic() {
-	assert leb128.encode_u64(624485) == [u8(0xe5), 0x8e, 0x26]
-	uval, ulen := leb128.decode_u64([u8(0xe5), 0x8e, 0x26])
+	unsigned_bytes := [u8(0xe5), 0x8e, 0x26]
+	assert leb128.encode_u64(624485) == unsigned_bytes
+	uval, ulen := leb128.decode_u64(unsigned_bytes)
 	assert uval == 624485, 'val, _ := leb128.decode_u64([u8(0xe5), 0x8e, 0x26]) == 624486'
 	assert ulen == 3, '_, len := leb128.decode_u64([u8(0xe5), 0x8e, 0x26]) == 3'
-	assert leb128.encode_i64(-123456) == [u8(0xc0), 0xbb, 0x78]
-	sval, slen := leb128.decode_i64([u8(0xc0), 0xbb, 0x78])
+	signed_bytes := [u8(0xc0), 0xbb, 0x78]
+	assert leb128.encode_i64(-123456) == signed_bytes
+	sval, slen := leb128.decode_i64(signed_bytes)
 	assert sval == -123456, 'val, _ := leb128.decode_i64([u8(0xc0), 0xbb, 0x78]) == -123456'
 	assert slen == 3, '_, len := leb128.decode_i64([u8(0xc0), 0xbb, 0x78]) == 3'
 }
 
 fn test_unsigned_data() {
 	for x in unsigned_data {
-		assert leb128.encode_u64(x.value).hex() == x.encoded, 'leb128.encode_u64( ${x.value} )  == ${x.encoded}'
-		bytes := hex.decode(x.encoded)!
-		// eprintln('>> bytes: ${bytes} | pair: ${x}')
+		bytes := leb128.encode_u64(x.value)
+		assert bytes.hex() == x.encoded, 'leb128.encode_u64( ${x.value} )  == ${x.encoded}'
 		val, len := leb128.decode_u64(bytes)
 		assert val == x.value, 'val, _ := leb128.decode_u64( ${x.encoded} ) == ${x.value}'
 		assert len == bytes.len, '_, len := leb128.decode_u64( ${x.encoded} ) = ${bytes.len}'
@@ -35,9 +35,8 @@ fn test_unsigned_data() {
 
 fn test_signed_data() {
 	for x in signed_data {
-		assert leb128.encode_i64(x.value).hex() == x.encoded, 'k: ${x.value} | v: ${x.encoded}'
-		bytes := hex.decode(x.encoded)!
-		// eprintln('>> bytes: ${bytes} | pair: ${x}')
+		bytes := leb128.encode_i64(x.value)
+		assert bytes.hex() == x.encoded, 'k: ${x.value} | v: ${x.encoded}'
 		val, len := leb128.decode_i64(bytes)
 		assert val == x.value, 'val, _ := leb128.decode_i64( ${x.encoded} ) == ${x.value}'
 		assert len == bytes.len, '_, len := leb128.decode_i64( ${x.encoded} ) == ${x.value}'
@@ -2116,11 +2115,13 @@ fn test_decode_malformed_input() {
 	assert v == 18446744073709551615
 	assert n == 10
 	// an eleventh group overflows too
-	v, n = leb128.decode_u64([u8(0x80), 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00])
+	overlong := [u8(0x80), 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]
+	v, n = leb128.decode_u64(overlong)
 	assert v == 0
 	assert n == -10
 	// u32 twins
-	mut v32, mut n32 := leb128.decode_u32([u8(0x80), 0x80])
+	truncated := [u8(0x80), 0x80]
+	mut v32, mut n32 := leb128.decode_u32(truncated)
 	assert v32 == 0
 	assert n32 == 0
 	v32, n32 = leb128.decode_u32([u8(0xff), 0xff, 0xff, 0xff, 0x0f])
@@ -2130,7 +2131,7 @@ fn test_decode_malformed_input() {
 	assert v32 == 0
 	assert n32 == -5
 	// signed forms report the same way
-	mut sv, mut sn := leb128.decode_i64([u8(0x80), 0x80])
+	mut sv, mut sn := leb128.decode_i64(truncated)
 	assert sv == 0
 	assert sn == 0
 	// ten terminating groups with the top bits set are a valid negative
@@ -2138,8 +2139,7 @@ fn test_decode_malformed_input() {
 	assert sv == -1
 	assert sn == 10
 	// an eleventh group overflows
-	sv, sn = leb128.decode_i64([u8(0x80), 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-		0x00])
+	sv, sn = leb128.decode_i64(overlong)
 	assert sv == 0
 	assert sn == -10
 	mut sv32, mut sn32 := leb128.decode_i32([u8(0x80)])
@@ -2155,9 +2155,10 @@ fn test_decode_malformed_input() {
 }
 
 fn test_signed_terminal_payload_bits() {
+	mut bytes32 := []u8{len: 5, init: u8(0x80)}
+	mut bytes64 := []u8{len: 10, init: u8(0x80)}
 	for terminal in 0 .. 128 {
-		mut bytes32 := []u8{len: 4, init: u8(0x80)}
-		bytes32 << u8(terminal)
+		bytes32[4] = u8(terminal)
 		value32, used32 := leb128.decode_i32(bytes32)
 		if terminal <= 7 || terminal >= 0x78 {
 			assert used32 == 5
@@ -2168,8 +2169,7 @@ fn test_signed_terminal_payload_bits() {
 			assert value32 == 0
 			assert used32 == -5
 		}
-		mut bytes64 := []u8{len: 9, init: u8(0x80)}
-		bytes64 << u8(terminal)
+		bytes64[9] = u8(terminal)
 		value64, used64 := leb128.decode_i64(bytes64)
 		if terminal == 0 || terminal == 0x7f {
 			assert used64 == 10
