@@ -318,12 +318,14 @@ fn test_c_style_for_post_clause_spans() {
 }
 
 fn test_postfix_comment_newline_starts_next_parenthesized_statement() {
-	ast, src := parse_span_source('postfix_comment_newline', 'fn main() {
+	src := 'fn main() {
 	mut p := &int(0)
 	p++ // advance the pointer
 	(*p) += 2
 }
-')
+'
+	mut parser := Parser.new(pref.new_preferences())
+	ast := parser.parse_text('postfix_comment_newline.v', src)
 	mut saw_postfix := false
 	mut saw_assignment := false
 	for node in ast.nodes {
