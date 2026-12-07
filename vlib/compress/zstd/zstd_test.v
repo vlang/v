@@ -3,7 +3,7 @@ module zstd
 import os
 
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
-const roundtrip_input = 'Hello world!'.repeat(10000).bytes()
+const roundtrip_input = 'Hello world!'.repeat(100).bytes().repeat(100)
 
 fn s(fname string) string {
 	return os.join_path(samples_folder, fname)

@@ -31,7 +31,9 @@ fn speculated_batch_source(mod string, tag string, padding_bytes int, declares s
 		src.writeln('')
 	}
 	src.writeln('fn ${tag}_padding_0(x int) int { return x + 0 }')
-	src.writeln('/*' + ' '.repeat(padding_bytes) + '*/')
+	src.write_string('/*')
+	src.write_repeated_rune(` `, padding_bytes)
+	src.writeln('*/')
 	src.writeln('fn ${tag}_padding_1(x int) int { return x + 1 }')
 	return src.str()
 }

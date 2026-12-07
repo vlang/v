@@ -3,6 +3,19 @@ module types
 import os
 import v.flat
 
+fn run_attribute_narrowing_check(input string, flags ...string) os.Result {
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
+	return os.exec([...compiler, ...flags, '-check', input])
+}
+
 const attribute_narrowing_prefix = "@[attribute]
 struct Route { path string }
 @[attribute]
@@ -32,22 +45,49 @@ fn check_attribute_narrowing_source(body string) os.Result {
 	os.write_file(path, attribute_narrowing_prefix + '\nfn main() {\n' + body + '\n}\n') or {
 		panic(err)
 	}
-	return os.exec([@VEXE, '-check', path])
+	return run_attribute_narrowing_check(path)
+}
+
+struct AttributeNarrowingProbe {
+	body    string
+	message string = 'attribute field `path` requires narrowing'
+}
+
+fn check_attribute_narrowing_diagnostics(target_name string, probes []AttributeNarrowingProbe) ! {
+	root := os.join_path(os.vtmp_dir(), 'attribute_narrowing_${target_name}_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut calls := []string{cap: probes.len}
+	for i, probe in probes {
+		os.write_file(os.join_path(root, 'case_${i}.v'), 'module main
+fn check_case_${i}() {
+	\$for attr in ${target_name}.attributes {
+		${probe.body}
+	}
+}
+')!
+		calls << 'check_case_${i}()'
+	}
+	os.write_file(os.join_path(root, 'main.v'), attribute_narrowing_prefix + '\nfn main() {\n' +
+		calls.join('\n') + '\n}\n')!
+	result := run_attribute_narrowing_check(root, '-nocolor')
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for i, probe in probes {
+		assert diagnostics.any(it.contains('case_${i}.v:') && it.contains(probe.message)), '${probe.body}\n${result.output}'
+	}
 }
 
 fn test_attribute_narrowing_checks_every_expression_shape() {
-	for expression in [
+	bodies := [
 		'x := attr.path\nprintln(x)',
 		'mut x := ""\nx = attr.path\nprintln(x)',
 		'assert attr.path == "/r"',
 		'println("path=\${attr.path}")',
 		'if attr.path == "/r" { println("found") }',
 		'println(attr.path.len)',
-	] {
-		result := check_attribute_narrowing_source('$for attr in target.attributes {\n' + expression + '\n}')
-		assert result.exit_code != 0, expression
-		assert result.output.contains('attribute field `path` requires narrowing'), result.output
-	}
+	]
+	check_attribute_narrowing_diagnostics('target', bodies.map(AttributeNarrowingProbe{ body: it }))!
 	unknown := check_attribute_narrowing_source('$for attr in target.attributes {\nx := attr.missing\nprintln(x)\n}')
 	assert unknown.exit_code != 0
 	assert unknown.output.contains('unknown field `missing` from attr'), unknown.output
@@ -69,29 +109,32 @@ fn test_attribute_narrowing_tracks_boolean_branches_and_field_types() {
 }
 
 fn test_attribute_narrowing_requires_a_schema_guard_for_uniform_fields() {
-	for body in [
+	bodies := [
 		'println(attr.path)',
 		'$if attr.has_arg { println(attr.path) }',
 		'$if attr.name == "Route" { println(attr.path) }',
 		'$if true { println(attr.path) }',
 		'$if attr !is Limit { println(attr.path) }',
 		'$if attr is Route || attr.has_arg { println(attr.path) }',
-	] {
-		result := check_attribute_narrowing_source('$for attr in uniform_target.attributes {\n' + body + '\n}')
-		assert result.exit_code != 0, body
-		assert result.output.contains('attribute field `path` requires narrowing'), result.output
-	}
+	]
+	check_attribute_narrowing_diagnostics('uniform_target', bodies.map(AttributeNarrowingProbe{ body: it }))!
 }
 
 fn test_attribute_narrowing_requires_every_possible_schema_to_agree() {
-	for condition in ['attr is Route || attr is Limit', 'attr !is Get'] {
-		result := check_attribute_narrowing_source('$for attr in target.attributes {\n$if ' + condition + ' { takes_string(attr.path) }\n}')
-		assert result.exit_code != 0
-		assert result.output.contains('attribute field `path`'), result.output
-	}
-	condition := check_attribute_narrowing_source('$for attr in target.attributes {\n$if attr is Route {\n$if attr.path == "/r" {}\n}\n}')
-	assert condition.exit_code != 0
-	assert condition.output.contains('unknown field `path` from attr'), condition.output
+	check_attribute_narrowing_diagnostics('target', [
+		AttributeNarrowingProbe{
+			body:    '$if attr is Route || attr is Limit { takes_string(attr.path) }'
+			message: 'attribute field `path`'
+		},
+		AttributeNarrowingProbe{
+			body:    '$if attr !is Get { takes_string(attr.path) }'
+			message: 'attribute field `path`'
+		},
+		AttributeNarrowingProbe{
+			body:    '$if attr is Route {\n$if attr.path == "/r" {}\n}'
+			message: 'unknown field `path` from attr'
+		},
+	])!
 }
 
 fn test_attribute_narrowing_scope_state_is_lazy_and_fork_safe() {

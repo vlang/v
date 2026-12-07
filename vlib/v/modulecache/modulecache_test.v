@@ -36,8 +36,11 @@ fn test_delegated_compilers_share_the_primary_isolated_cache() {
 fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	primary := os.real_path(@VEXE)
 	vroot := os.dir(primary)
-	root := os.join_path(os.vtmp_dir(), 'v3_ownership_dispatch_${os.getpid()}')
-	name := 'vup_ownership_${os.getpid()}'
+	// The isolated cache adds two directory hashes and temporary object names.
+	// Use the system temp folder to keep those paths outside the nested test session.
+	root := os.join_path(os.temp_dir(), 'v3own_${os.getpid()}')
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'tests_o_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
@@ -57,7 +60,7 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 		os.rmdir_all(root) or {}
 	}
 	os.unsetenv('V3CACHE')
-	os.setenv('VTMP', os.join_path(root, 'cache'), true)
+	os.setenv('VTMP', root, true)
 	os.setenv('V3_TEST_ISOLATE_CACHE', '1', true)
 	os.setenv('VEXE', primary, true)
 	// A fresh primary invocation must replace an unrelated parent's identity,
@@ -73,11 +76,26 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	entry := os.join_path(root, 'main.v')
 	os.write_file(entry, 'import ${name}\nfn main() { println(${name}.value())\n' +
 		'println(\$env("VEXE"))\nprintln(\$env("V3_PRIMARY_VEXE")) }\n')!
+	sanitizer_glibc := $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
+	} $else {
+		false
+	}
+	mut host_flags := ['-cc', 'cc', '-gc', 'none']
+	if sanitizer_glibc {
+		host_flags << '-glibc'
+	}
 	mut builds := [][]string{}
 	for mode in ['-ownership', '-autofree'] {
 		for prod in [false, true] {
-			mut args := ['-cc', 'cc', '-gc', 'none', mode]
-			if prod { args << '-prod' }
+			mut args := [...host_flags, mode]
+			if prod {
+				args << '-prod'
+				if sanitizer_glibc {
+					// The fixture exercises production cache records and dispatch.
+					args << ['-cflags', '-O0']
+				}
+			}
 			args << ['-o', os.join_path(root, 'program'), 'run', entry]
 			cold := os.exec([primary, ...args])
 			assert cold.exit_code == 0, cold.output
@@ -193,6 +211,153 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	assert !object_stamp_valid(copy, stamp, expected)
 }
 
+fn test_object_stamp_lines_are_all_checked() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_lines_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	mut inputs := map[string]string{}
+	for name in ['a.vh', 'b.vh', 'native.h'] {
+		path := os.join_path(root, name)
+		os.write_file(path, name)!
+		inputs[path] = file_signature(path)
+	}
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	expected := entry_stamp('salt', 'source')
+	assert object_stamp_valid(root, stamp, expected)
+	assert object_stamp_dependencies_match(root, stamp, inputs)
+	assert object_stamp_dependencies_match(root, stamp, map[string]string{})
+	lines := stamp.trim_right('\n').split('\n')
+	dependencies := lines.filter(it.starts_with('dependency='))
+	assert dependencies.len == 3
+	// The last line counts without its line end, too.
+	assert object_stamp_valid(root, stamp.trim_right('\n'), expected)
+	assert object_stamp_dependencies_match(root, stamp.trim_right('\n'), inputs)
+	for i, dependency in dependencies {
+		rest := lines.filter(it != dependency)
+		path := dependency.all_after('=').all_before('\t')
+		signature := dependency.all_after('\t').all_before('\t')
+		metadata := dependency.all_after_last('\t')
+		// Without it, with it twice, and with another signature.
+		assert object_stamp_valid(root, rest.join('\n') + '\n', expected)
+		assert !object_stamp_dependencies_match(root, rest.join('\n') + '\n', inputs), dependency
+		mut doubled := lines.clone()
+		doubled.insert(lines.index(dependency), dependency)
+		assert !object_stamp_dependencies_match(root, doubled.join('\n') + '\n', inputs), dependency
+		mut replaced := doubled.clone()
+		replaced.delete(lines.index(dependencies[(i + 1) % dependencies.len]) +
+			if lines.index(dependencies[(i + 1) % dependencies.len]) > lines.index(dependency) {
+				1
+			} else {
+				0
+			})
+		assert !object_stamp_dependencies_match(root, replaced.join('\n') + '\n', inputs), dependency
+		other := lines.map(if it == dependency {
+			'dependency=${path}\t0123\t${metadata}'
+		} else {
+			it
+		})
+		assert !object_stamp_dependencies_match(root, other.join('\n'), inputs), dependency
+		// Metadata that proves nothing leaves the decision to the contents.
+		unknown := lines.map(if it == dependency {
+			'dependency=${path}\t${signature}\t'
+		} else {
+			it
+		})
+		assert object_stamp_valid(root, unknown.join('\n'), expected), dependency
+		changed := lines.map(if it == dependency { 'dependency=${path}\t0123\tother' } else { it })
+		assert !object_stamp_valid(root, changed.join('\n'), expected), dependency
+		for broken in ['dependency=${path}', 'dependency=${path}\t${signature}',
+			'dependency=\t${signature}\t${metadata}', 'dependency=${path}\t\t${metadata}', 'other=1'] {
+			text := lines.map(if it == dependency { broken } else { it }).join('\n')
+			assert !object_stamp_valid(root, text, expected), broken
+			assert !object_stamp_dependencies_match(root, text, inputs), broken
+		}
+	}
+	compile := lines.filter(it.starts_with('compile='))[0]
+	for broken in [lines.filter(it != compile), [...lines, compile],
+		lines.map(if it == compile { 'compile=' } else { it })] {
+		assert !object_stamp_valid(root, broken.join('\n'), expected), broken.str()
+	}
+	assert !object_stamp_valid(root, stamp, entry_stamp('salt', 'other'))
+	os.write_file(os.join_path(root, 'b.vh'), 'changed')!
+	assert !object_stamp_valid(root, stamp, expected)
+}
+
+// Two programs can see different inputs for the object of a module that they share. Each of them
+// has to find its own in the stamp, whichever of them wrote it last.
+fn test_object_stamp_keeps_the_inputs_of_other_programs() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_inputs_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(root)!
+	manager := Manager{
+		dir:            root
+		enabled:        true
+		salt:           'salt'
+		pkg_probes:     &PkgConfigProbes{}
+		source_paths:   &SourcePaths{}
+		parsed_sources: &ParsedSources{}
+	}
+	source := os.join_path(root, 'lib.v')
+	os.write_file(source, 'module lib\n')!
+	mut inputs := map[string]string{}
+	for name in ['common', 'first', 'second'] {
+		path := os.join_path(root, '${name}.vh')
+		os.write_file(path, 'module ${name}\n')!
+		inputs[path] = file_signature(path)
+	}
+	common := os.join_path(root, 'common.vh')
+	first := os.join_path(root, 'first.vh')
+	second := os.join_path(root, 'second.vh')
+	first_program := {
+		common: inputs[common]
+		first:  inputs[first]
+	}
+	second_program := {
+		common: inputs[common]
+		second: inputs[second]
+	}
+	entry := manager.object_entry('lib', [source], 'flags')
+	os.write_file(entry.object, 'object')!
+	for _ in 0 .. 2 {
+		manager.write_stamp('lib', [source], first_program, 'flags')!
+		manager.write_stamp('lib', [source], second_program, 'flags')!
+	}
+	for program in [first_program, second_program, inputs] {
+		assert manager.reusable_object('lib', [source], 'flags', program) or {
+			panic('no object for ${program.keys()}')
+		}.object == entry.object
+	}
+	// An object for other flags has inputs of its own.
+	other := manager.object_entry('lib', [source], 'other flags')
+	os.write_file(other.object, 'object')!
+	manager.write_stamp('lib', [source], second_program, 'other flags')!
+	assert !os.read_file(other.object_stamp)!.contains('first.vh')
+	// An input that changed makes the object stale for all of them, and the next stamp forgets it.
+	os.write_file(first, 'module first\nfn changed()\n')!
+	if _ := manager.reusable_object('lib', [source], 'flags', second_program) {
+		assert false, 'an object with a changed input was reused'
+	}
+	manager.write_stamp('lib', [source], second_program, 'flags')!
+	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
+	assert manager.reusable_object('lib', [source], 'flags', second_program) or {
+		panic('no object')
+	}.object == entry.object
+	// So does the stamp for another version of the module.
+	manager.write_stamp('lib', [source], {
+		common: inputs[common]
+		first:  file_signature(first)
+	}, 'flags')!
+	assert os.read_file(entry.object_stamp)!.contains('first.vh')
+	os.write_file(source, 'module lib\nfn changed() {}\n')!
+	manager.write_stamp('lib', [source], second_program, 'flags')!
+	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
+}
+
 fn test_native_declaration_api_macro_definition_is_not_localized() {
 	source := '#ifdef LIB_IMPL\nLIB_API_DECL void exported(void) {\n}\n#else\nLIB_API_DECL void exported(void);\n#endif\nint helper(void) {\n\treturn 1;\n}\n'
 	declarations := c_native_declaration_directives(source)
@@ -269,7 +434,9 @@ fn test_cached_file_line_uses_source_file_name() {
 	source := 'return [@FILE, @FILE_LINE, @LINE]'
 	source_file := os.join_path(os.vtmp_dir(), 'nested', 'origin.v')
 	rewritten := cached_embedded_source_paths(source, '', source_file, 5)
-	assert rewritten == "return ['${os.real_path(source_file)}', 'origin.v:5', '5']"
+	// The path is a V string literal, so a Windows `\` separator is escaped.
+	file_literal := os.real_path(source_file).replace('\\', '\\\\')
+	assert rewritten == "return ['${file_literal}', 'origin.v:5', '5']"
 }
 
 fn test_without_duplicate_static_string_definitions_keeps_new_literals() {
@@ -827,6 +994,31 @@ fn test_source_uses_pseudo_in_quoted_compile_time_paths() {
 	assert !source_uses_pseudo(r"module m\n\npub const stamp = 'built ${'@BUILD_TIMESTAMP'}'", build)
 	assert source_uses_pseudo(r"module m\n\npub const stamp = 'built ${if ok { @BUILD_TIMESTAMP } else { 0 }}'", build)
 	assert source_uses_pseudo(r"module m\n\npub const root = 'root ${@VMODROOT}'", roots)
+}
+
+fn test_declaration_source_lines_match_as_trimmed_lines() {
+	// Lines are compared without their surrounding space, as `trim_space` leaves them.
+	source := 'module m\n\n  pub const answer= 42 \t\nconst width \r\n\t__global counter = 0\nconst (\n\tcount = 1\n)\n'
+	assert declaration_source_named_line_start(source, .const_decl, ['answer'])? == 10
+	assert declaration_source_named_line_start(source, .const_decl, ['missing', 'answer'])? == 10
+	// `const width` is followed by nothing but space, which the line does not keep.
+	assert declaration_source_named_line_start(source, .const_decl, ['width']) == none
+	assert declaration_source_named_line_start(source, .const_decl, ['count']) == none
+	assert declaration_source_named_line_start(source, .const_decl, ['answe']) == none
+	assert declaration_source_named_line_start(source, .global_decl, ['counter'])? == source.index('\t__global')?
+	assert declaration_source_named_line_start(source, .global_decl, ['answer']) == none
+	line_end := source.index_after_('\n', 10)
+	assert declaration_source_line_matches(source, 10, line_end, .const_decl)
+	assert !declaration_source_line_matches(source, 10, line_end, .fn_decl)
+	assert !declaration_source_line_matches(source, 0, 8, .const_decl)
+	fns := '\t pub fn f() {}\nfn\nfn g() {}'
+	assert declaration_source_line_matches(fns, 0, fns.index_after_('\n', 0), .fn_decl)
+	// `fn` alone ends the line: the trimmed line is not `fn ` followed by a name.
+	second := fns.index_after_('\n', 0) + 1
+	assert !declaration_source_line_matches(fns, second, second + 2, .fn_decl)
+	assert declaration_source_line_matches(fns, second + 3, fns.len, .fn_decl)
+	assert !declaration_source_line_matches(fns, 2, fns.len + 1, .fn_decl)
+	assert declaration_source_line_matches('\$if macos {', 0, 11, .comptime_if)
 }
 
 fn test_vmodhash_changes_cached_source_signature_without_source_edits() {
@@ -1486,13 +1678,15 @@ fn test_program_executable_is_restored_for_the_inputs_that_linked_it() {
 		return
 	}
 	assert cached.notices == 'notices\nof the build\n'
-	restored := os.join_path(root, 'restored')
+	// Windows tells executables apart by their extension.
+	exe_ext := $if windows { '.exe' } $else { '' }
+	restored := os.join_path(root, 'restored${exe_ext}')
 	assert cached.restore(restored)
 	assert os.read_file(restored)! == 'first executable'
 	assert os.is_executable(restored)
 	// The restored file has the permissions of one that a linker creates: all
 	// that the umask of the caller leaves.
-	reference := os.join_path(root, 'reference')
+	reference := os.join_path(root, 'reference${exe_ext}')
 	mut created := os.open_file(reference, 'w', 0o777)!
 	created.close()
 	assert os.stat(restored)!.mode & 0o777 == os.stat(reference)!.mode & 0o777
@@ -1667,4 +1861,149 @@ fn test_real_source_paths_are_resolved_once_until_they_are_frozen() {
 	assert manager.real_source_path(late) == os.real_path(other)
 	manager.remember_source_path('late_given.v', '/resolved/late_given.v')
 	assert manager.real_source_path('late_given.v') == os.real_path('late_given.v')
+}
+
+fn pkg_condition_lines(details SourceSignatureDetails) []string {
+	return details.validation.filter(it.starts_with('pkg=') || it == pkg_conditions_evaluated_line)
+}
+
+// A source depends on the answer of a `$pkgconfig` condition only when a build
+// evaluates the condition. Once a build that parsed the sources recorded which
+// ones it evaluated, later builds neither ask about the others nor change their
+// signature over them, also after the files are touched without being changed.
+fn test_source_signature_depends_on_the_evaluated_pkgconfig_conditions() {
+	$if windows {
+		return
+	}
+	fake := use_fake_pkg_config('pkgconfig_conditions')
+	defer {
+		fake.restore()
+	}
+	asked := 'v3-asked-${os.getpid()}'
+	untaken := 'v3-untaken-${os.getpid()}'
+	path := os.join_path(fake.root, 'conditions.v')
+	source := "module conditions\n\n\$if \$pkgconfig('${asked}') {\n} \$else \$if \$pkgconfig('${untaken}') {\n}\n"
+	os.write_file(path, source)!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	cache_dir := fake.cache_dir
+	// Before any build parsed the file, the text decides.
+	textual := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(textual) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
+	// A build that parsed it evaluated only the first condition.
+	pref.note_pkgconfig_condition(asked)
+	parsed := &ParsedSources{
+		paths: {
+			path: true
+		}
+	}
+	narrowed := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, parsed)
+	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line, 'pkg=${asked}\t0']
+	assert narrowed.signature != textual.signature
+	assert narrowed.source_digests == textual.source_digests
+	// A later build reads that record without asking about the other package.
+	asked_before := fake.invocations().len
+	later := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert later.signature == narrowed.signature
+	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
+	// Touched but unchanged, the file still depends on the same answers.
+	os.write_file(path, source)!
+	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	touched := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert touched.signature == narrowed.signature
+	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
+	// An edit makes the text decide again, until a build parses the file.
+	os.write_file(path, source + '// edited\n')!
+	os.utime(path, int(time.now().unix() - 200), int(time.now().unix() - 200))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	edited := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(edited) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
+}
+
+// Which conditions a build evaluates also depends on the environment. A record
+// whose environment no longer holds does not narrow the answers of touched files.
+fn test_touched_sources_with_a_changed_environment_depend_on_every_pkgconfig_condition() {
+	$if windows {
+		return
+	}
+	fake := use_fake_pkg_config('pkgconfig_condition_env')
+	variable := 'V3_PKGCONFIG_CONDITION_ENV_${os.getpid()}'
+	defer {
+		os.unsetenv(variable)
+		fake.restore()
+	}
+	os.setenv(variable, 'first', true)
+	untaken := 'v3-env-untaken-${os.getpid()}'
+	path := os.join_path(fake.root, 'environment.v')
+	source := "module conditions\n\nconst value = \$env('${variable}')\n\n\$if \$pkgconfig('${untaken}') {\n}\n"
+	os.write_file(path, source)!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	parsed := &ParsedSources{
+		paths: {
+			path: true
+		}
+	}
+	narrowed := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
+		[path], '', '', &PkgConfigProbes{}, parsed)
+	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line]
+	os.setenv(variable, 'second', true)
+	os.write_file(path, source)!
+	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	touched := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
+		[path], '', '', &PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(touched) == ['pkg=${untaken}\t0']
+}
+
+// The record of a source signature tells which module each file declares, as
+// long as the files are as they were when it was written.
+fn test_source_signature_record_tells_the_declared_modules() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_declared_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first := os.join_path(root, 'first.v')
+	second := os.join_path(root, 'second.v')
+	os.write_file(first, '// a comment\nmodule sample\n\npub fn first() {}\n')!
+	os.write_file(second, 'fn main() {}\n')!
+	os.utime(first, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	os.utime(second, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([first, second]) == '' {
+		return
+	}
+	m := Manager{
+		dir:          os.join_path(root, 'cache')
+		enabled:      true
+		salt:         'declared'
+		pkg_probes:   &PkgConfigProbes{}
+		source_paths: &SourcePaths{}
+	}
+	assert m.recorded_declared_modules([first, second]) == none
+	details := m.source_signature_details([second, first])
+	assert details.declared_modules.len == 2
+	recorded := m.recorded_declared_modules([second, first]) or { panic('no record') }
+	assert recorded == {
+		os.real_path(first):  'sample'
+		os.real_path(second): ''
+	}
+	os.write_file(second, 'module other\n')!
+	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
+	assert m.recorded_declared_modules([first, second]) == none
 }

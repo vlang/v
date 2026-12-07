@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 // An unchanged program can reuse an executable only when all native inputs are
 // certifiable. Opaque headers instead require the C compiler on every build.
@@ -49,6 +50,7 @@ fn pin_module_cache(dir string) []SavedEnv {
 // build, so that `builtin` is compiled once for all of them. It is fixed before a
 // test points VTMP at a cache.
 const suite_dir = os.join_path(os.vtmp_dir(), 'v_program_executable_cache_${os.getpid()}')
+const default_cache_mode_file = os.join_path(suite_dir, 'usecache_with_tcc')
 
 fn suite_root() string {
 	return suite_dir
@@ -75,13 +77,27 @@ fn cache_dir(flags []string) string {
 	return os.join_path(suite_root(), 'cache${flags.join('')}')
 }
 
+// The executable-cache probes do not depend on GC. Use the shard's GC mode for
+// their child compilers after pin_module_cache clears the inherited VFLAGS.
+fn fixture_build_flags(flags []string) []string {
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		$if linux {
+			// Reuse Ubuntu's libc selection and omit the signal handler from cache probes.
+			return [...flags, '-gc', 'none', '-d', 'glibc', '-d', 'no_segfault_handler']
+		}
+		return [...flags, '-gc', 'none']
+	}
+	return flags
+}
+
+fn executable_cache_build_args(root string, flags []string, main_file string, name string) []string {
+	return [...fixture_build_flags(flags), '-show-timings', '-o', os.join_path(root, name), main_file]
+}
+
 // build compiles `main_file` to `root/name` and returns what the compiler printed,
 // with the stage table of `-show-timings`.
 fn build(root string, flags []string, main_file string, name string) string {
-	mut args := [@VEXE]
-	args << flags
-	args << ['-show-timings', '-o', os.join_path(root, name), main_file]
-	res := os.exec(args)
+	res := os.exec([@VEXE, ...executable_cache_build_args(root, flags, main_file, name)])
 	assert res.exit_code == 0, res.output
 	return res.output
 }
@@ -93,21 +109,25 @@ fn run_built(root string, name string) string {
 	return res.output.trim_space()
 }
 
-// make_answer_library puts a static library whose `answer()` returns `value` at
-// `archive`, in place of the one that is there. A thin archive names its member
-// instead of holding it; `false` says that this `ar` makes none.
-fn make_answer_library(archive string, value int, thin bool) bool {
+// make_answer_library writes a static library whose answer function returns value.
+fn make_answer_library(archive string, value int) {
+	make_test_library(archive, 'answer', value)
+}
+
+fn make_test_library(archive string, symbol string, value int) {
 	dir := os.dir(archive)
 	os.mkdir_all(dir) or { panic(err) }
-	source := os.join_path(dir, 'answer_${value}.c')
-	object := os.join_path(dir, 'answer.o')
-	os.write_file(source, 'int answer(void) { return ${value}; }\n') or { panic(err) }
+	source := os.join_path(dir, '${symbol}_${value}.c')
+	object := os.join_path(dir, '${symbol}.o')
+	os.write_file(source, 'int ${symbol}(void) { return ${value}; }\n') or { panic(err) }
 	compiled := os.exec(['cc', '-c', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
-	if thin && os.exists(archive) {
-		// The archive stays the file that it is: only its member is built again.
-		return true
-	}
+	write_test_archive(archive, object, false)
+}
+
+// write_test_archive packages an existing object. It reports whether ar supports
+// thin archives when the archive should refer to the object by path.
+fn write_test_archive(archive string, object string, thin bool) bool {
 	next := archive + '.next'
 	os.rm(next) or {}
 	kind := if thin { 'rcsT' } else { 'rcs' }
@@ -125,6 +145,12 @@ fn make_answer_library(archive string, value int, thin bool) bool {
 	return true
 }
 
+fn replace_test_archive(archive string, replacement string) ! {
+	next := archive + '.next'
+	os.cp(replacement, next)!
+	os.mv(next, archive)!
+}
+
 // linker_reads_scripts reports whether the linker of `cc` takes a file of text
 // among its inputs for a script that names inputs: GNU ld and LLD do.
 fn linker_reads_scripts() bool {
@@ -134,10 +160,6 @@ fn linker_reads_scripts() bool {
 }
 
 const answer_program = 'fn C.answer() int\n\nfn main() {\n\tprintln(C.answer())\n}\n'
-
-// A C compiler that takes a call of an undeclared function for an error is told
-// not to: the program declares `answer` to V only.
-const answer_flags = ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
 
 // restored reports whether a build took its executable from the cache.
 fn restored(output string) bool {
@@ -188,29 +210,37 @@ fn assert_rebuilt_with_reason(output string, reason string) {
 	assert native_headers_prevent_reuse(output) || output.contains(reason), output
 }
 
-// cache_modes returns the flags of the builds that use the module cache on this
-// host: with the system C compiler, and with the bundled TinyCC where it runs.
-// The first call builds a program with TinyCC to find out.
-fn cache_modes() [][]string {
+fn record_default_cache_mode(output string) bool {
+	uses_tcc := output.contains('  tcc ') && output.contains('C module plan')
+	os.write_file(default_cache_mode_file, uses_tcc.str()) or { panic(err) }
+	return uses_tcc
+}
+
+// default_cache_builds_with_tcc probes the default mode when the first fixture did not run.
+fn default_cache_builds_with_tcc() bool {
+	if answer := os.read_file(default_cache_mode_file) {
+		return answer == 'true'
+	}
+	root := new_project('probe')
+	probe := os.join_path(root, 'probe.v')
+	os.write_file(probe, 'fn main() {}\n') or { panic(err) }
+	saved := pin_module_cache(cache_dir([]string{}))
+	defer {
+		for env in saved {
+			env.restore()
+		}
+	}
+	return record_default_cache_mode(build(root, []string{}, probe, 'probe'))
+}
+
+// cache_modes returns build flags for the system C compiler and the default
+// compiler when it uses the module cache with the bundled TinyCC.
+fn cache_modes(try_default bool) [][]string {
 	mut modes := [][]string{}
 	if _ := os.find_abs_path_of_executable('cc') {
 		modes << ['-cc', 'cc']
 	}
-	answer := os.join_path(suite_root(), 'usecache_with_tcc')
-	if !os.exists(answer) {
-		root := new_project('probe')
-		probe := os.join_path(root, 'probe.v')
-		os.write_file(probe, 'fn main() {}\n') or { panic(err) }
-		saved := pin_module_cache(cache_dir([]string{}))
-		cold := build(root, []string{}, probe, 'probe')
-		for env in saved {
-			env.restore()
-		}
-		os.write_file(answer, (cold.contains('  tcc ') && cold.contains('C module plan')).str()) or {
-			panic(err)
-		}
-	}
-	if (os.read_file(answer) or { '' }) == 'true' {
+	if try_default || default_cache_builds_with_tcc() {
 		modes << []string{}
 	}
 	return modes
@@ -231,7 +261,8 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		return
 	}
 	root := new_project('unchanged')
-	for flags in cache_modes() {
+	// Use the first fixture's cold build to detect the default cache mode.
+	for flags in cache_modes(true) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -241,27 +272,41 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		main_file := os.join_path(root, 'main.v')
 		os.write_file(main_file, program)!
 		kept_for_others := cached_executables(flags).len
-		cold := build(root, flags, main_file, 'cold')
-		assert_rebuilt(cold)
+		// The linked and restored copies must both honor the caller's umask.
+		mut with_umask := ['/bin/sh', '-c', 'umask 077 && exec "$0" "$@"', @VEXE]
+		with_umask << fixture_build_flags(flags)
+		with_umask << ['-show-timings', '-o']
+		cold_path := os.join_path(root, 'cold')
+		cold := os.exec([...with_umask, cold_path, main_file])
+		assert cold.exit_code == 0, cold.output
+		if flags.len == 0 && !record_default_cache_mode(cold.output) {
+			continue
+		}
+		assert_rebuilt(cold.output)
+		cold_mode := os.stat(cold_path)!.mode & 0o777
+		assert cold_mode == 0o700, cold.output
 		assert run_built(root, 'cold') == '42'
 
-		// The same build, to another path: the executable does not carry its name.
-		same := build(root, flags, main_file, 'same')
-		assert_reused_or_native_header_rebuild(same)
-		assert run_built(root, 'same') == '42'
-		if restored(same) {
-			assert os.read_bytes(os.join_path(root, 'same'))! == os.read_bytes(os.join_path(root, 'cold'))!
+		// Re-saving the same source and changing the output path preserve the cache hit.
+		os.write_file(main_file, program)!
+		same_path := os.join_path(root, 'same')
+		same := os.exec([...with_umask, same_path, main_file])
+		assert same.exit_code == 0, same.output
+		assert_reused_or_native_header_rebuild(same.output)
+		assert os.stat(same_path)!.mode & 0o777 == cold_mode, same.output
+		if restored(same.output) {
+			assert os.is_executable(same_path)
+			assert os.read_bytes(same_path)! == os.read_bytes(cold_path)!
+			// Linux can keep a recently run executable busy. Overwrite this
+			// copy in place now and run the next restored copy.
+			os.write_file(same_path, 'not an executable')!
+		} else {
+			assert run_built(root, 'same') == '42'
 		}
 
-		// A restored executable is a file of its own: changing it changes no other.
-		os.write_file(os.join_path(root, 'same'), 'not an executable')!
 		again := build(root, flags, main_file, 'again')
 		assert_reused_or_native_header_rebuild(again)
 		assert run_built(root, 'again') == '42'
-
-		// Saved again with the text it has: it is the same program.
-		os.write_file(main_file, program)!
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'saved'))
 
 		// Another declaration: the program is built, and its executable replaces the old one.
 		os.write_file(main_file, program.replace('println(n + 1)', 'println(twice(n + 1))') +
@@ -278,86 +323,77 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		assert_rebuilt(back)
 		assert run_built(root, 'back') == '42'
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
-		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold) { 0 } else { 1 }
+		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold.output) {
+			0
+		} else {
+			1
+		}
 		assert cached_executables(flags).len == expected_kept, cached_executables(flags).str()
+		assert_executable_cache_input_changes(root, flags, main_file)!
 	}
 }
 
-fn test_flags_and_link_inputs_decide_whether_an_executable_is_restored() {
-	$if windows {
-		return
+// assert_executable_cache_input_changes starts after a verified warm build of main_file.
+fn assert_executable_cache_input_changes(root string, flags []string, main_file string) ! {
+	// A build that is asked to show its C compiler runs it.
+	mut with_showcc := flags.clone()
+	with_showcc << '-showcc'
+	assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
+	// Debug builds link a fresh executable and leave existing cache entries intact.
+	cached_before_debug := cached_executables(flags).sorted()
+	contents_before_debug := cached_before_debug.map(os.read_bytes(it) or { panic(err) })
+	assert_rebuilt(build(root, [...flags, '-g'], main_file, 'debug'))
+	assert run_built(root, 'debug') == '42'
+	assert cached_executables(flags).sorted() == cached_before_debug
+	for i, cached in cached_before_debug {
+		assert os.read_bytes(cached)! == contents_before_debug[i], cached
 	}
-	root := new_project('inputs')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
-		assert_rebuilt(build(root, flags, main_file, 'cold'))
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
 
-		// Flags of the C compiler and of the linker are inputs of the executable.
-		mut with_cflags := flags.clone()
-		with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
-		assert_rebuilt(build(root, with_cflags, main_file, 'cflags'))
-		assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
-		mut with_ldflags := flags.clone()
-		with_ldflags << ['-ldflags', '-L${root}']
-		assert_rebuilt(build(root, with_ldflags, main_file, 'ldflags'))
-		assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
-		assert_rebuilt(build(root, flags, main_file, 'plain'))
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
+	// Flags of the C compiler and of the linker are inputs of the executable.
+	mut with_cflags := flags.clone()
+	with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
+	assert_rebuilt(build(root, with_cflags, main_file, 'cflags'))
+	assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
+	mut with_ldflags := flags.clone()
+	with_ldflags << ['-ldflags', '-L${root}']
+	assert_rebuilt(build(root, with_ldflags, main_file, 'ldflags'))
+	assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
+	assert_rebuilt(build(root, flags, main_file, 'plain'))
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
 
-		// A build that is asked to show its C compiler runs it.
-		mut with_showcc := flags.clone()
-		with_showcc << '-showcc'
-		assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
-		// Debug builds leave their symbols next to the executable.
-		mut with_debug := flags.clone()
-		with_debug << '-g'
-		assert !restored(build(root, with_debug, main_file, 'debug'))
-		assert !restored(build(root, with_debug, main_file, 'debug_again'))
-		assert run_built(root, 'debug_again') == '42'
-
-		// The object of a module is a link input: without it the executable is not
-		// known to be what a link would produce.
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'before_object'))
-		objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
-		assert objects.len > 0
-		for object in objects {
-			os.rm(object)!
-		}
-		without_object := build(root, flags, main_file, 'without_object')
-		assert !restored(without_object), without_object
-		assert native_headers_prevent_reuse(without_object) || without_object.contains('V3 program executable miss: an input of the compiler or the linker changed'), without_object
-		assert run_built(root, 'without_object') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
-
-		// The copy in the cache is checked before it is used.
-		for cached in cached_executables(flags) {
-			os.write_file(cached, 'damaged')!
-		}
-		damaged := build(root, flags, main_file, 'damaged')
-		assert_rebuilt(damaged)
-		assert run_built(root, 'damaged') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
-
-		os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
-		assert_rebuilt(build(root, flags, main_file, 'disabled'))
-		os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
+	// Remove a link input immediately after verifying that the plain build
+	// can use the cache.
+	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
+	assert objects.len > 0
+	for object in objects {
+		os.rm(object)!
 	}
+	without_object := build(root, flags, main_file, 'without_object')
+	assert !restored(without_object), without_object
+	assert native_headers_prevent_reuse(without_object) || without_object.contains('V3 program executable miss: an input of the compiler or the linker changed'), without_object
+	assert run_built(root, 'without_object') == '42'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
+
+	// The copy in the cache is checked before it is used.
+	for cached in cached_executables(flags) {
+		os.write_file(cached, 'damaged')!
+	}
+	damaged := build(root, flags, main_file, 'damaged')
+	assert_rebuilt(damaged)
+	assert run_built(root, 'damaged') == '42'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
+
+	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
+	assert_rebuilt(build(root, flags, main_file, 'disabled'))
+	os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
 }
 
-fn test_changed_module_rebuilds_the_program_that_imports_it() {
+fn test_run_restores_the_executable_and_keeps_its_exit_code() {
 	$if windows {
 		return
 	}
-	root := new_project('module')
-	for flags in cache_modes() {
+	root := new_project('run')
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -371,91 +407,105 @@ fn test_changed_module_rebuilds_the_program_that_imports_it() {
 		module_file := os.join_path(modules, 'exeanswer', 'exeanswer.v')
 		os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 42\n}\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'import exeanswer\n\nfn main() {\n\tprintln(exeanswer.answer())\n}\n')!
-		assert_rebuilt(build(root, flags, main_file, 'cold'))
-		assert run_built(root, 'cold') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
+		os.write_file(main_file, 'import exeanswer
 
-		// The body of a function of the module: its interface stays what it was.
-		os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
-		changed := build(root, flags, main_file, 'changed')
-		assert !restored(changed), changed
-		assert run_built(root, 'changed') == '43'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
-		assert run_built(root, 'changed_again') == '43'
-
-		// One more file in the module.
-		os.write_file(os.join_path(modules, 'exeanswer', 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
-		more := build(root, flags, main_file, 'more')
-		assert !restored(more), more
-		assert run_built(root, 'more') == 'more\n43'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
-	}
-}
-
-fn test_restored_build_prints_the_notices_of_the_program_again() {
-	$if windows {
+fn main() {
+	unused := 5
+	if arguments().len == 1 {
+		println("done")
+		println(exeanswer.answer())
 		return
 	}
-	root := new_project('notices')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'fn main() {\n\tunused := 5\n\tprintln("done")\n}\n')!
-		cold := build(root, flags, main_file, 'cold')
-		assert_rebuilt(cold)
-		assert cold.contains('warning: unused variable: `unused`'), cold
-		same := build(root, flags, main_file, 'same')
-		assert_reused_or_native_header_rebuild(same)
-		assert same.contains('main.v:2:2: warning: unused variable: `unused`'), same
-		assert same.count('unused variable') == cold.count('unused variable'), same
-		assert run_built(root, 'same') == 'done'
-	}
+	println("ran " + arguments()[1..].join(","))
+	exit(3)
 }
+')!
+		warning := 'unused variable: `unused`'
 
-fn test_run_restores_the_executable_and_keeps_its_exit_code() {
-	$if windows {
-		return
-	}
-	root := new_project('run')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
+		mut run_flags := flags.clone()
+		$if linux && glibc ? {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				// Apply glibc in the same define order as host detection, preserving module reuse.
+				run_flags << '-glibc'
 			}
 		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'fn main() {\n\tprintln("ran " + arguments()[1..].join(","))\n\texit(3)\n}\n')!
-		output := os.join_path(root, 'runner')
+		shown_warnings := if flags == ['-cc', 'cc'] {
+			// Showing the C compiler leaves its C in the cache without keeping the executable.
+			mut showing := run_flags.clone()
+			showing << '-showcc'
+			shown := build(root, showing, main_file, 'shown')
+			assert !restored(shown), shown
+			count := shown.count(warning)
+			assert count > 0, shown
+			count
+		} else {
+			0
+		}
+
+		runner := 'runner${flags.join('')}'
+		output := os.join_path(root, runner)
 		mut args := [@VEXE]
-		args << flags
-		args << ['-show-timings', '-o', output, 'run', main_file, 'a', 'b']
-		cold := os.exec(args)
+		args << fixture_build_flags(run_flags)
+		args << ['-show-timings', '-o']
+		run_args := ['run', main_file, 'a', 'b']
+		// A first link, including a link from cached C, must retain its warning.
+		cold := os.exec([...args, output, ...run_args])
 		assert cold.exit_code == 3, cold.output
 		assert cold.output.contains('ran a,b'), cold.output
 		assert !restored(cold.output), cold.output
-		for _ in 0 .. 2 {
-			warm := os.exec(args)
-			assert warm.exit_code == 3, warm.output
-			assert warm.output.contains('ran a,b'), warm.output
-			assert_reused_or_native_header_rebuild(warm.output)
-			assert os.is_file(output)
+		assert os.is_file(output)
+		assert run_built(root, runner) == 'done\n42'
+		assert cold.output.contains('warning: ${warning}'), cold.output
+		if shown_warnings > 0 {
+			assert cold.output.count(warning) == shown_warnings, cold.output
 		}
+
+		// Restore to a different output and verify warnings and both ways of running it.
+		warm_runner := '${runner}_warm'
+		warm_output := os.join_path(root, warm_runner)
+		warm := os.exec([...args, warm_output, ...run_args])
+		assert warm.exit_code == 3, warm.output
+		assert warm.output.contains('ran a,b'), warm.output
+		assert_reused_or_native_header_rebuild(warm.output)
+		assert warm.output.contains('main.v:4:2: warning: ${warning}'), warm.output
+		assert warm.output.count('unused variable') == cold.output.count('unused variable'), warm.output
+		assert os.is_file(warm_output)
+		assert run_built(root, warm_runner) == 'done\n42'
+		assert_module_edits_rebuild_the_program(root, run_flags, main_file, module_file)!
 	}
+}
+
+fn assert_module_edits_rebuild_the_program(root string, flags []string, main_file string, module_file string) ! {
+	// The body of a function of the module changes while its interface stays the same.
+	os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
+	changed := build(root, flags, main_file, 'changed')
+	assert !restored(changed), changed
+	assert run_built(root, 'changed') == 'done\n43'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
+	assert run_built(root, 'changed_again') == 'done\n43'
+
+	os.write_file(os.join_path(os.dir(module_file), 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
+	more := build(root, flags, main_file, 'more')
+	assert !restored(more), more
+	assert run_built(root, 'more') == 'more\ndone\n43'
+	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
 }
 
 fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	$if windows {
 		return
 	}
-	os.find_abs_path_of_executable('cc') or { return }
+	real_cc := os.find_abs_path_of_executable('cc') or { return }
 	os.find_abs_path_of_executable('ar') or { return }
+	// The program declares answer to V, not to the C compiler.
+	answer_flags := ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
+	mut archive_flags := answer_flags.clone()
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Apply glibc in the same order as host detection so module objects can be reused.
+			archive_flags << '-glibc'
+		}
+	}
 	root := new_project('libraries')
 	saved := pin_module_cache(cache_dir(['-cc', 'cc']))
 	defer {
@@ -466,86 +516,77 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	main_file := os.join_path(root, 'main.v')
 	os.write_file(main_file, answer_program)!
 
-	// An archive that an option for the linker names.
 	direct := os.join_path(root, 'direct_library', 'libanswer.a')
-	make_answer_library(direct, 41, false)
-	mut with_option := answer_flags.clone()
-	with_option << ['-ldflags', '-Wl,${direct}']
-	assert_rebuilt(build(root, with_option, main_file, 'direct'))
-	assert run_built(root, 'direct') == '41'
-	assert_reused_or_native_header_rebuild(build(root, with_option, main_file, 'direct_same'))
-	make_answer_library(direct, 42, false)
-	replaced := build(root, with_option, main_file, 'direct_replaced')
-	assert !restored(replaced), replaced
-	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
-	assert run_built(root, 'direct_replaced') == '42'
-	assert_reused_or_native_header_rebuild(build(root, with_option, main_file, 'direct_again'))
-	assert run_built(root, 'direct_again') == '42'
+	direct_option := '-Wl,${direct}'
+	with_direct := [...archive_flags, '-ldflags', direct_option]
+	assert_direct_archive_replacement(root, main_file, real_cc, direct, with_direct)!
 
-	// A library that the linker looks up, and one that appears before it.
+	// Link libraries found through ordinary and forwarded search flags together.
+	// Replace each archive separately before adding one earlier in the search path.
 	earlier := os.join_path(root, 'earlier_libraries')
 	searched := os.join_path(root, 'searched_libraries')
 	os.mkdir_all(earlier)!
-	make_answer_library(os.join_path(searched, 'libanswer.a'), 51, false)
-	mut with_search := answer_flags.clone()
-	with_search << ['-ldflags', '-L${earlier} -L${searched} -lanswer']
-	assert_rebuilt(build(root, with_search, main_file, 'searched'))
-	assert run_built(root, 'searched') == '51'
-	assert_reused_or_native_header_rebuild(build(root, with_search, main_file, 'searched_same'))
-	make_answer_library(os.join_path(searched, 'libanswer.a'), 52, false)
-	assert !restored(build(root, with_search, main_file, 'searched_replaced'))
-	assert run_built(root, 'searched_replaced') == '52'
-	assert_reused_or_native_header_rebuild(build(root, with_search, main_file, 'searched_again'))
-	make_answer_library(os.join_path(earlier, 'libanswer.a'), 53, false)
-	shadowed := build(root, with_search, main_file, 'shadowed')
+	searched_archive := os.join_path(searched, 'libanswer.a')
+	forwarded := os.join_path(root, 'forwarded_libraries', 'libforwarded.a')
+	make_answer_library(searched_archive, 51)
+	make_test_library(forwarded, 'forwarded_answer', 71)
+	searched_file := os.join_path(root, 'searched.v')
+	os.write_file(searched_file, 'fn C.answer() int
+fn C.forwarded_answer() int
+
+fn main() {
+	println(C.answer())
+	println(C.forwarded_answer())
+}
+')!
+	mut with_search := archive_flags.clone()
+	with_search << ['-ldflags',
+		'-L${earlier} -L${searched} -lanswer -Wl,-L,${os.dir(forwarded)},-lforwarded']
+	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
+	assert run_built(root, 'searched') == '51\n71'
+	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
+	make_answer_library(searched_archive, 52)
+	assert !restored(build(root, with_search, searched_file, 'searched_replaced'))
+	assert run_built(root, 'searched_replaced') == '52\n71'
+	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
+	make_test_library(forwarded, 'forwarded_answer', 72)
+	forwarded_replaced := build(root, with_search, searched_file, 'forwarded_replaced')
+	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
+	assert run_built(root, 'forwarded_replaced') == '52\n72'
+	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
+	earlier_archive := os.join_path(earlier, 'libanswer.a')
+	make_answer_library(earlier_archive, 53)
+	shadowed := build(root, with_search, searched_file, 'shadowed')
 	assert !restored(shadowed), shadowed
 	assert native_headers_prevent_reuse(shadowed) || shadowed.contains('V3 program executable miss: a file appeared where the compiler or the linker looks'), shadowed
-	assert run_built(root, 'shadowed') == '53'
-
-	// A directory and a library that the linker is handed one by one.
-	forwarded := os.join_path(root, 'forwarded_libraries', 'libanswer.a')
-	make_answer_library(forwarded, 71, false)
-	mut with_forwarded := answer_flags.clone()
-	with_forwarded << ['-ldflags', '-Wl,-L,${os.dir(forwarded)},-lanswer']
-	assert_rebuilt(build(root, with_forwarded, main_file, 'forwarded'))
-	assert run_built(root, 'forwarded') == '71'
-	assert_reused_or_native_header_rebuild(build(root, with_forwarded, main_file, 'forwarded_same'))
-	make_answer_library(forwarded, 72, false)
-	forwarded_replaced := build(root, with_forwarded, main_file, 'forwarded_replaced')
-	assert !restored(forwarded_replaced), forwarded_replaced
-	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
-	assert run_built(root, 'forwarded_replaced') == '72'
-	assert_reused_or_native_header_rebuild(build(root, with_forwarded, main_file, 'forwarded_again'))
+	assert run_built(root, 'shadowed') == '53\n72'
 
 	// An option of the linker that the driver has no word of: Apple's linker tells
 	// every file that it read and every place where it found none, so an
 	// executable is kept of such a link, and follows its library.
 	$if macos {
+		forwarded_file := os.join_path(root, 'forwarded.v')
+		os.write_file(forwarded_file, answer_program.replace('answer()', 'forwarded_answer()'))!
 		mut with_unlisted := answer_flags.clone()
-		with_unlisted << ['-ldflags', '-Wl,-no_order_inits -L${os.dir(forwarded)} -lanswer']
-		assert_rebuilt(build(root, with_unlisted, main_file, 'unlisted'))
+		with_unlisted << ['-ldflags', '-Wl,-no_order_inits -L${os.dir(forwarded)} -lforwarded']
+		assert_rebuilt(build(root, with_unlisted, forwarded_file, 'unlisted'))
 		assert run_built(root, 'unlisted') == '72'
-		assert_reused_or_native_header_rebuild(build(root, with_unlisted, main_file, 'unlisted_same'))
-		make_answer_library(forwarded, 73, false)
-		unlisted_replaced := build(root, with_unlisted, main_file, 'unlisted_replaced')
+		assert_reused_or_native_header_rebuild(build(root, with_unlisted, forwarded_file, 'unlisted_same'))
+		make_test_library(forwarded, 'forwarded_answer', 73)
+		unlisted_replaced := build(root, with_unlisted, forwarded_file, 'unlisted_replaced')
 		assert !restored(unlisted_replaced), unlisted_replaced
 		assert run_built(root, 'unlisted_replaced') == '73'
 	}
 
-	// The same command links another library when the environment sends the
-	// linker to another directory, though no file is another one than it was.
-	env_first := os.join_path(root, 'env_first_libraries')
-	env_second := os.join_path(root, 'env_second_libraries')
-	make_answer_library(os.join_path(env_first, 'libanswer.a'), 81, false)
-	make_answer_library(os.join_path(env_second, 'libanswer.a'), 82, false)
-	mut with_environment := answer_flags.clone()
+	// Reuse the search-path archives so changing LIBRARY_PATH leaves both files intact.
+	mut with_environment := archive_flags.clone()
 	with_environment << ['-ldflags', '-lanswer']
 	saved_library_path := os.getenv_opt('LIBRARY_PATH')
-	os.setenv('LIBRARY_PATH', env_first, true)
+	os.setenv('LIBRARY_PATH', searched, true)
 	assert_rebuilt(build(root, with_environment, main_file, 'env_first'))
-	assert run_built(root, 'env_first') == '81'
+	assert run_built(root, 'env_first') == '52'
 	assert_reused_or_native_header_rebuild(build(root, with_environment, main_file, 'env_first_same'))
-	os.setenv('LIBRARY_PATH', env_second, true)
+	os.setenv('LIBRARY_PATH', earlier, true)
 	env_changed := build(root, with_environment, main_file, 'env_second')
 	if value := saved_library_path {
 		os.setenv('LIBRARY_PATH', value, true)
@@ -553,51 +594,45 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 		os.unsetenv('LIBRARY_PATH')
 	}
 	assert !restored(env_changed), env_changed
-	assert run_built(root, 'env_second') == '82'
+	assert run_built(root, 'env_second') == '53'
 
-	// A linker script names the archive that is read: its name says nothing of it.
-	if linker_reads_scripts() {
-		scripted := os.join_path(root, 'scripted_library', 'libscripted.a')
-		make_answer_library(scripted, 91, false)
-		script := os.join_path(root, 'answer.ld')
-		os.write_file(script, 'INPUT ( ${scripted} )\n')!
-		mut with_script := answer_flags.clone()
-		with_script << ['-ldflags', script]
-		assert_rebuilt(build(root, with_script, main_file, 'scripted'))
-		assert run_built(root, 'scripted') == '91'
-		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
-		make_answer_library(scripted, 92, false)
-		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
-		assert !restored(scripted_replaced), scripted_replaced
-		assert run_built(root, 'scripted_replaced') == '92'
-		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
-	}
-
-	// A relative path of the link names a file by where the output goes: the C
-	// compiler runs in a directory beside the output. The same command with another
-	// output links another library.
-	make_answer_library(os.join_path(root, 'place_a', 'libs', 'libanswer.a'), 101, false)
-	make_answer_library(os.join_path(root, 'place_b', 'libs', 'libanswer.a'), 102, false)
-	mut with_relative := answer_flags.clone()
+	// The same relative linker path resolves against each output directory.
+	// Copy existing archives so each place has an independent link input.
+	place_a_archive := os.join_path(root, 'place_a', 'libs', 'libanswer.a')
+	place_b_archive := os.join_path(root, 'place_b', 'libs', 'libanswer.a')
+	os.mkdir_all(os.dir(place_a_archive))!
+	os.mkdir_all(os.dir(place_b_archive))!
+	os.cp(direct, place_a_archive)!
+	os.cp(earlier_archive, place_b_archive)!
+	mut with_relative := archive_flags.clone()
 	with_relative << ['-ldflags', '-L../libs -lanswer']
 	assert_rebuilt(build(root, with_relative, main_file, 'place_a/out'))
-	assert run_built(root, 'place_a/out') == '101'
+	assert run_built(root, 'place_a/out') == '42'
 	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_a/out'))
 	other_place := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(other_place), other_place
-	assert run_built(root, 'place_b/out') == '102'
+	assert run_built(root, 'place_b/out') == '53'
 	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
-	make_answer_library(os.join_path(root, 'place_b', 'libs', 'libanswer.a'), 103, false)
+	replace_test_archive(place_b_archive, searched_archive)!
 	relative_replaced := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(relative_replaced), relative_replaced
-	assert run_built(root, 'place_b/out') == '103'
+	assert run_built(root, 'place_b/out') == '52'
 
-	// The path of an output can hold a comma, at which a compiler driver takes an
-	// argument for the linker apart.
-	os.mkdir_all(os.join_path(root, 'with,comma'))!
-	assert_rebuilt(build(root, with_option, main_file, 'with,comma/out'))
-	assert run_built(root, 'with,comma/out') == '42'
-	assert_reused_or_native_header_rebuild(build(root, with_option, main_file, 'with,comma/out'))
+	// A linker script names the archive that is read: its name says nothing of it.
+	if linker_reads_scripts() {
+		script := os.join_path(root, 'answer.ld')
+		os.write_file(script, 'INPUT ( ${searched_archive} )\n')!
+		mut with_script := answer_flags.clone()
+		with_script << ['-ldflags', script]
+		assert_rebuilt(build(root, with_script, main_file, 'scripted'))
+		assert run_built(root, 'scripted') == '52'
+		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
+		replace_test_archive(searched_archive, earlier_archive)!
+		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
+		assert !restored(scripted_replaced), scripted_replaced
+		assert run_built(root, 'scripted_replaced') == '53'
+		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
+	}
 
 	// A command that asks its linker for a file of its own gets it from every
 	// build: one that took a kept executable would link nothing and write none.
@@ -607,11 +642,10 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	} else {
 		'-Wl,--dependency-file=${own_report}'
 	}
-	if os.exec(['cc', own_option, '-o', os.join_path(root, 'own_probe'), os.join_path(os.dir(direct),
-		'answer_42.c'), '-shared']).exit_code == 0 {
+	direct_object := os.join_path(os.dir(direct), 'answer.o')
+	if os.exec(['cc', own_option, '-o', os.join_path(root, 'own_probe'), direct_object, '-shared']).exit_code == 0 {
 		os.rm(own_report) or {}
-		mut with_report := with_option.clone()
-		with_report[with_report.len - 1] += ' ${own_option}'
+		with_report := [...answer_flags, '-ldflags', '${direct_option} ${own_option}']
 		own_first := build(root, with_report, main_file, 'own_report_build')
 		assert_rebuilt(own_first)
 		assert_rebuilt_with_reason(own_first, 'writes a file besides the executable')
@@ -622,156 +656,96 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 		assert os.file_size(own_report) > 0
 	}
 
-	// A thin archive names its members: what the link reads is another file.
-	thin := os.join_path(root, 'thin_library', 'libanswer.a')
-	if make_answer_library(thin, 61, true) {
+	// A thin archive names its member. Reuse two objects from the earlier links
+	// to change that member while keeping the archive byte-for-byte identical.
+	thin_dir := os.join_path(root, 'thin_library')
+	thin := os.join_path(thin_dir, 'libanswer.a')
+	thin_member := os.join_path(thin_dir, 'answer.o')
+	os.mkdir_all(thin_dir)!
+	os.cp(direct_object, thin_member)!
+	if write_test_archive(thin, thin_member, true) {
+		archive_bytes := os.read_bytes(thin)!
 		mut with_thin := answer_flags.clone()
 		with_thin << ['-ldflags', '-L${os.dir(thin)} -lanswer']
 		first := build(root, with_thin, main_file, 'thin')
 		assert_rebuilt_with_reason(first, 'is a thin archive')
-		assert run_built(root, 'thin') == '61'
-		make_answer_library(thin, 62, true)
+		assert run_built(root, 'thin') == '42'
+		os.cp(os.join_path(os.dir(earlier_archive), 'answer.o'), thin_member)!
+		assert os.read_bytes(thin)! == archive_bytes
 		second := build(root, with_thin, main_file, 'thin_member')
 		assert !restored(second), second
-		assert run_built(root, 'thin_member') == '62'
+		assert run_built(root, 'thin_member') == '53'
 	}
 }
 
-fn test_a_library_replaced_while_the_program_links_leaves_no_executable_behind() {
-	$if windows {
-		return
-	}
-	real_cc := os.find_abs_path_of_executable('cc') or { return }
-	os.find_abs_path_of_executable('ar') or { return }
-	root := new_project('link_race')
-	// A compiler that puts another library in place right after it has linked.
-	archive := os.join_path(root, 'lib', 'libanswer.a')
-	replacement := os.join_path(root, 'lib', 'libanswer.replacement')
-	make_answer_library(archive, 2, false)
+fn assert_direct_archive_replacement(root string, main_file string, real_cc string, archive string, flags []string) ! {
+	// Use the comma-containing output path for both kinds of replacement.
+	output_dir := os.join_path(root, 'with,comma')
+	os.mkdir_all(output_dir)!
+	replacement := os.join_path(os.dir(archive), 'libanswer.replacement')
+	make_answer_library(archive, 41)
 	os.mv(archive, replacement)!
-	make_answer_library(archive, 1, false)
+	make_answer_library(archive, 40)
+	// Only the race link needs to return to the wrapper to swap the archive.
 	bin := os.join_path(root, 'bin')
 	os.mkdir_all(bin)!
 	wrapper := os.join_path(bin, 'cc')
+	compiler := os.quoted_path(real_cc)
 	os.write_file(wrapper, '#!/bin/sh
-${os.quoted_path(real_cc)} "$@"
-status=$?
 case "$*" in
 *libanswer.a*)
-	if [ $status -eq 0 ] && [ -f "$V_LINK_RACE_REPLACEMENT" ]; then
+	if [ -f "$V_LINK_RACE_REPLACEMENT" ]; then
+		${compiler} "$@" || exit $?
 		mv "$V_LINK_RACE_REPLACEMENT" "$V_LINK_RACE_ARCHIVE"
+		exit 0
 	fi;;
 esac
-exit $status
+exec ${compiler} "$@"
 ')!
 	os.chmod(wrapper, 0o755)!
-	mut saved := pin_module_cache(os.join_path(root, 'cache'))
-	saved << [save_env('PATH'), save_env('V_LINK_RACE_REPLACEMENT'), save_env('V_LINK_RACE_ARCHIVE')]
-	os.setenv('PATH', bin + os.path_delimiter + os.getenv('PATH'), true)
-	os.setenv('V_LINK_RACE_REPLACEMENT', replacement, true)
-	os.setenv('V_LINK_RACE_ARCHIVE', archive, true)
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, answer_program)!
-	mut flags := answer_flags.clone()
-	flags << ['-ldflags', '-Wl,${archive}']
-	first := build(root, flags, main_file, 'first')
-	// The executable holds the library that was there when the linker read it.
-	assert run_built(root, 'first') == '1'
+	cached_before := cached_executables(['-cc', 'cc']).sorted()
+	raced := cmdexec.run_in_merged_with_env(@VEXE, executable_cache_build_args(output_dir, flags,
+		main_file, 'direct_race'), '', {
+		'PATH':                    bin + os.path_delimiter + os.getenv('PATH')
+		'V_LINK_RACE_REPLACEMENT': replacement
+		'V_LINK_RACE_ARCHIVE':     archive
+	})
+	assert raced.exit_code == 0, raced.output
+	assert run_built(output_dir, 'direct_race') == '40'
 	assert !os.exists(replacement)
-	assert_rebuilt_with_reason(first, 'changed while the program was linked')
-	// It is not the executable of the library that is there now.
-	second := build(root, flags, main_file, 'second')
-	assert !restored(second), second
-	assert run_built(root, 'second') == '2'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'third'))
-	assert run_built(root, 'third') == '2'
+	assert_rebuilt_with_reason(raced.output, 'changed while the program was linked')
+	assert cached_executables(['-cc', 'cc']).sorted() == cached_before
+
+	// Publish and restore the executable with the archive now in place.
+	assert_rebuilt(build(output_dir, flags, main_file, 'direct'))
+	assert run_built(output_dir, 'direct') == '41'
+	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_same'))
+	assert run_built(output_dir, 'direct_same') == '41'
+
+	// Replacing the archive between builds invalidates the cached executable.
+	make_answer_library(archive, 42)
+	replaced := build(output_dir, flags, main_file, 'direct_replaced')
+	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
+	assert run_built(output_dir, 'direct_replaced') == '42'
+	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_again'))
+	assert run_built(output_dir, 'direct_again') == '42'
 }
 
-fn test_a_restored_executable_has_the_permissions_of_a_linked_one() {
-	$if windows {
-		return
+// header_change_took_effect checks for the changed value. A toolchain that
+// resolves a different value must agree with a build that forces a fresh link.
+fn header_change_took_effect(root string, flags []string, main_file string, name string, actual string, want string) bool {
+	if actual == want {
+		return true
 	}
-	root := new_project('permissions')
-	for flags in cache_modes() {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
-		mut modes := []u32{}
-		for name in ['linked', 'restored'] {
-			output := os.join_path(root, name + flags.join(''))
-			mut command := ['/bin/sh', '-c', 'umask 077 && exec "$0" "$@"', @VEXE]
-			command << flags
-			command << ['-o', output, main_file]
-			res := os.exec(command)
-			assert res.exit_code == 0, res.output
-			if native_headers_prevent_reuse(res.output) {
-				assert !restored(res.output), res.output
-			} else {
-				assert restored(res.output) == (name == 'restored'), res.output
-			}
-			modes << os.stat(output)!.mode & 0o777
-		}
-		assert modes[0] == 0o700
-		assert modes[1] == modes[0]
-	}
-}
-
-fn test_notices_of_a_program_built_from_cached_c_are_kept_with_its_executable() {
-	$if windows {
-		return
-	}
-	os.find_abs_path_of_executable('cc') or { return }
-	flags := ['-cc', 'cc']
-	root := new_project('cached_c_notices')
-	saved := pin_module_cache(cache_dir(flags))
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, 'fn main() {\n\tunused := 5\n\tprintln("done")\n}\n')!
-	// A build that shows its C compiler keeps no executable, and leaves its C.
-	mut showing := flags.clone()
-	showing << '-showcc'
-	first := build(root, showing, main_file, 'first')
-	assert !restored(first), first
-	warnings := first.count('unused variable: `unused`')
-	assert warnings > 0, first
-	// The next build takes that C, checks nothing, and keeps its executable.
-	second := build(root, flags, main_file, 'second')
-	assert !restored(second), second
-	assert second.count('unused variable: `unused`') == warnings, second
-	if !second.contains('cgen (cached)') {
-		return
-	}
-	third := build(root, flags, main_file, 'third')
-	assert_reused_or_native_header_rebuild(third)
-	assert third.count('unused variable: `unused`') == warnings, third
-	assert run_built(root, 'third') == 'done'
-}
-
-// built_without_the_cached_executable builds like `build`, with a build that
-// compiles the headers of the program and links whatever an earlier one kept, and
-// returns what the program prints.
-fn built_without_the_cached_executable(root string, flags []string, main_file string, name string) string {
-	saved := ['V3_CACHE_DISABLE_PROGRAM_EXECUTABLE'].map(save_env(it))
+	saved := save_env('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
 	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
-	build(root, flags, main_file, name)
-	for env in saved {
-		env.restore()
+	defer {
+		saved.restore()
 	}
-	return run_built(root, name)
+	reference := '${name}_linked'
+	log := build(root, flags, main_file, reference)
+	assert actual == run_built(root, reference), '${name}: ${log}'
+	return false
 }
 
 fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
@@ -787,7 +761,7 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 			os.unsetenv('CPATH')
 		}
 	}
-	for flags in cache_modes() {
+	for flags in cache_modes(false) {
 		saved := pin_module_cache(cache_dir(flags))
 		defer {
 			for env in saved {
@@ -796,60 +770,70 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		}
 		first := os.join_path(root, 'first_headers${flags.join('')}')
 		later := os.join_path(root, 'later_headers${flags.join('')}')
-		os.mkdir_all(first)!
+		nested_dir := os.join_path(first, 'nested')
+		os.mkdir_all(nested_dir)!
 		os.mkdir_all(later)!
 		os.setenv('CPATH', [first, later].join(os.path_delimiter), true)
 		name := 'v_executable_header_test.h'
-		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 1; }\n')!
+		outer := 'outer_${name}'
+		inner := 'inner_${name}'
+		// The unchanged build also checks that an unused time macro in an opaque
+		// header allows reuse whenever native headers can be cached.
+		unused_time_macro := '#define HEADER_BUILT __DATE__ " " __TIME__\n'
+		os.write_file(os.join_path(later, name), unused_time_macro +
+			'static inline int header_answer(void) { return 1; }\n')!
+		os.write_file(os.join_path(nested_dir, outer), '#include "${inner}"\n')!
+		os.write_file(os.join_path(later, inner), 'static inline int nested_answer(void) { return 1; }\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, '#include <${name}>\n\nfn C.header_answer() int\n\nfn main() {\n\tprintln(C.header_answer())\n}\n')!
-		assert_rebuilt(build(root, flags, main_file, 'cold'))
-		assert run_built(root, 'cold') == '1'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
-		assert run_built(root, 'same') == '1'
+		os.write_file(main_file, '#include <${name}>
+#include <nested/${outer}>
 
-		// The header is another file than it was. A build gives what a build that
-		// compiles and links gives: the C compiler reads the header again unless
-		// the compiler keeps what it made of the program by itself.
+fn C.header_answer() int
+fn C.nested_answer() int
+
+fn main() {
+	println(C.header_answer())
+	println(C.nested_answer())
+}
+')!
+		cold := build(root, flags, main_file, 'cold')
+		assert_rebuilt(cold)
+		assert run_built(root, 'cold') == '1\n1'
+		if !native_headers_prevent_reuse(cold) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
+			assert run_built(root, 'same') == '1\n1'
+		}
+
+		// Replacing the header must give the value from a fresh link.
 		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 2; }\n')!
 		edited := build(root, flags, main_file, 'edited')
-		expected := built_without_the_cached_executable(root, flags, main_file, 'edited_linked')
-		assert run_built(root, 'edited') == expected, edited
-		if expected == '2' {
-			assert !restored(edited), edited
+		if header_change_took_effect(root, flags, main_file, 'edited', run_built(root, 'edited'),
+			'2\n1') {
+			assert_rebuilt(edited)
 			assert native_headers_prevent_reuse(edited) || edited.contains('V3 program executable miss: an input of the compiler or the linker changed'), edited
-			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
-			assert run_built(root, 'edited_same') == '2'
+			if !native_headers_prevent_reuse(edited) {
+				assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
+				assert run_built(root, 'edited_same') == '2\n1'
+			}
 		}
 
 		// A header of the same name appears where the compiler finds it first.
 		os.write_file(os.join_path(first, name), 'static inline int header_answer(void) { return 3; }\n')!
 		shadowed := build(root, flags, main_file, 'shadowed')
-		expected_shadowed := built_without_the_cached_executable(root, flags, main_file,
-			'shadowed_linked')
-		assert run_built(root, 'shadowed') == expected_shadowed, shadowed
-		if expected_shadowed == '3' {
+		shadowed_output := run_built(root, 'shadowed')
+		assert shadowed_output.all_after('\n') == '1', shadowed_output
+		if header_change_took_effect(root, flags, main_file, 'shadowed', shadowed_output, '3\n1') {
 			assert !restored(shadowed), shadowed
 			assert native_headers_prevent_reuse(shadowed) || shadowed.contains('V3 program executable miss: a file appeared where the compiler or the linker looks'), shadowed
 		}
 
 		// A header includes another in quotation marks: the directory of the header
 		// is where the compiler looks for that one first.
-		outer := 'nested/outer_${name}'
-		inner := 'inner_${name}'
-		os.mkdir_all(os.join_path(first, 'nested'))!
-		os.write_file(os.join_path(first, outer), '#include "${inner}"\n')!
-		os.write_file(os.join_path(later, inner), 'static inline int nested_answer(void) { return 1; }\n')!
-		os.write_file(main_file, '#include <${outer}>\n\nfn C.nested_answer() int\n\nfn main() {\n\tprintln(C.nested_answer())\n}\n')!
-		assert_rebuilt(build(root, flags, main_file, 'nested'))
-		assert run_built(root, 'nested') == '1'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'nested_same'))
-		os.write_file(os.join_path(first, 'nested', inner), 'static inline int nested_answer(void) { return 2; }\n')!
+		os.write_file(os.join_path(nested_dir, inner), 'static inline int nested_answer(void) { return 2; }\n')!
 		nested := build(root, flags, main_file, 'nested_shadowed')
-		expected_nested := built_without_the_cached_executable(root, flags, main_file,
-			'nested_linked')
-		assert run_built(root, 'nested_shadowed') == expected_nested, nested
-		if expected_nested == '2' {
+		nested_expected := shadowed_output.all_before('\n') + '\n2'
+		if header_change_took_effect(root, flags, main_file, 'nested_shadowed',
+			run_built(root, 'nested_shadowed'), nested_expected) {
 			assert !restored(nested), nested
 		}
 
@@ -861,9 +845,13 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		timed := build(root, flags, main_file, 'timed')
 		assert run_built(root, 'timed').len == 'Jan  1 2026 00:00:00'.len
 		compiles_each_time := flags == []string{} || os.user_os() != 'macos'
+		time_macro_reason := 'V3 program executable not cached: the C of the program asks for the time of its compilation'
 		if compiles_each_time || timed.contains('V3 program executable not cached') {
-			assert native_headers_prevent_reuse(timed) || timed.contains('V3 program executable not cached: the C of the program asks for the time of its compilation'), timed
-			assert !restored(build(root, flags, main_file, 'timed_again'))
+			assert_rebuilt_with_reason(timed, time_macro_reason)
+			// Repeat the build when the time macro is what prevents reuse.
+			if !native_headers_prevent_reuse(timed) {
+				assert !restored(build(root, flags, main_file, 'timed_again'))
+			}
 		}
 
 		// Token pasting can hide a time macro. Opaque headers remain C inputs;
@@ -872,29 +860,27 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		pasted := build(root, flags, main_file, 'pasted')
 		if compiles_each_time {
 			assert run_built(root, 'pasted').len == '00:00:00'.len
-			assert native_headers_prevent_reuse(pasted) || pasted.contains('V3 program executable not cached: the C of the program asks for the time of its compilation'), pasted
-			assert !restored(build(root, flags, main_file, 'pasted_again'))
+			assert_rebuilt_with_reason(pasted, time_macro_reason)
+			if !native_headers_prevent_reuse(pasted) {
+				assert !restored(build(root, flags, main_file, 'pasted_again'))
+			}
 		}
 
-		// Even unused time macro definitions remain opaque to V. The C compiler
-		// still produces the same runtime value.
-		os.write_file(os.join_path(later, name), '#define HEADER_BUILT __DATE__ " " __TIME__\nstatic inline const char *header_answer(void) { return "always"; }\n')!
-		named := build(root, flags, main_file, 'named')
-		if compiles_each_time {
-			assert run_built(root, 'named') == 'always'
-			assert native_headers_prevent_reuse(named) || !named.contains('V3 program executable not cached'), named
-			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'named_again'))
-		}
-
-		// So does a command that defines a macro as the time for a C that does
-		// not use it.
+		// Also check reuse when both the header and the command line define an
+		// unused time macro.
+		os.write_file(os.join_path(later, name), unused_time_macro +
+			'static inline const char *header_answer(void) { return "always"; }\n')!
 		mut with_definition := flags.clone()
 		with_definition << ['-cflags', '-DHEADER_UNUSED=__TIME__']
 		defined := build(root, with_definition, main_file, 'defined')
 		if compiles_each_time {
 			assert run_built(root, 'defined') == 'always'
-			assert native_headers_prevent_reuse(defined) || !defined.contains('V3 program executable not cached'), defined
-			assert_reused_or_native_header_rebuild(build(root, with_definition, main_file, 'defined_again'))
+			if native_headers_prevent_reuse(defined) {
+				assert_rebuilt(defined)
+			} else {
+				assert !defined.contains('V3 program executable not cached'), defined
+				assert_reused_or_native_header_rebuild(build(root, with_definition, main_file, 'defined_again'))
+			}
 		}
 	}
 }

@@ -2956,6 +2956,9 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 					return
 				}
 				g.track_ierror_array_push_call_alias(child)
+				if g.gen_autofree_print_fresh_arg(child_id, child) {
+					return
+				}
 				if g.gen_autofree_discarded_owned_call(child_id, child) {
 					return
 				}
@@ -3361,7 +3364,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_if(node)
 		}
 		.assert_stmt {
-			if g.is_prod {
+			if g.is_prod && !g.keeps_prod_assert(node) {
 				return
 			}
 			if g.show_test_stats && g.test_files.len > 0 {
@@ -3481,6 +3484,16 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_unsupported_node(node)
 		}
 	}
+}
+
+// keeps_prod_assert reports whether a `-prod` build has the assert statement `node`: it is one
+// of a test file.
+fn (g &FlatGen) keeps_prod_assert(node &flat.Node) bool {
+	if g.test_files.len == 0 {
+		return false
+	}
+	file := g.a.source_files[node.pos.id] or { return false }
+	return !g.tc.removes_asserts_of(file.name)
 }
 
 const assert_infix_values_marker = '__v3_assert_infix_values:'
@@ -7093,6 +7106,102 @@ fn (g &FlatGen) expr_is_nil_pointer_payload(id flat.NodeId, base &types.Type) bo
 	return g.expr_is_nil_value(id)
 }
 
+// gen_autofree_print_fresh_arg frees a fresh string passed straight to a
+// print-family builtin, as in `println(i)` (lowered to `println(int.str(i))`) or
+// `println(a + b)`. The print builtins only read their argument, and the argument
+// is a call that always returns new storage (or a literal), so nothing else can
+// refer to it after the call.
+fn (mut g FlatGen) gen_autofree_print_fresh_arg(id flat.NodeId, node flat.Node) bool {
+	if !g.tc.autofree_mode || node.kind != .call || node.children_count != 2 {
+		return false
+	}
+	fn_id := g.a.child(&node, 0)
+	fn_node := g.a.nodes[int(fn_id)]
+	if fn_node.kind != .ident || fn_node.value !in ['println', 'print', 'eprintln', 'eprint'] {
+		return false
+	}
+	resolved := g.resolved_call_name(id) or { '' }
+	if resolved !in ['', fn_node.value, 'builtin.${fn_node.value}']
+		|| g.fn_value_call_param_types(fn_id) != none {
+		return false
+	}
+	arg_id := g.a.child(&node, 1)
+	if g.usable_expr_type(arg_id) !is types.String || !g.autofree_expr_is_fresh_string(arg_id) {
+		return false
+	}
+	tmp := '__print_fresh_arg_${g.tmp_count}'
+	g.tmp_count++
+	g.assert_expr_overrides[int(arg_id)] = tmp
+	call := g.expr_to_string(id).trim_left(' \t')
+	g.assert_expr_overrides.delete(int(arg_id))
+	if !call.contains(tmp) {
+		return false
+	}
+	g.writeln('{')
+	g.indent++
+	g.write('string ${tmp} = ')
+	g.gen_expr(arg_id)
+	g.writeln(';')
+	g.write(call)
+	g.writeln(';')
+	g.writeln('string__free(&${tmp});')
+	g.indent--
+	g.writeln('}')
+	return true
+}
+
+// autofree_expr_is_fresh_string reports whether the string expression `id` always
+// evaluates to newly allocated storage (or a literal, which `string.free` skips),
+// so a caller that only reads it can free it right after the call.
+fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return false
+	}
+	node := g.a.nodes[int(id)]
+	match node.kind {
+		.string_interp {
+			return true
+		}
+		.paren {
+			return node.children_count == 1 && g.autofree_expr_is_fresh_string(g.a.child(&node, 0))
+		}
+		.call {
+			fn_id := g.a.child(&node, 0)
+			fn_node := g.a.nodes[int(fn_id)]
+			if fn_node.kind != .ident || g.fn_value_call_param_types(fn_id) != none {
+				return false
+			}
+			name := g.call_target_name(fn_id)
+			resolved := g.resolved_call_name(id) or { name }
+			return name == resolved && autofree_fresh_string_fn(name)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+// autofree_fresh_string_fn reports whether the builtin `name` always returns a
+// newly allocated string (or a literal). Most string methods may return their
+// receiver or a slice of it, so they are not listed.
+fn autofree_fresh_string_fn(name string) bool {
+	if name in ['string__plus', 'string.plus', 'string.clone', 'string__clone', 'string.str',
+		'string__str', 'strconv__format_int', 'strconv.format_int', 'strconv__format_uint',
+		'strconv.format_uint'] {
+		return true
+	}
+	if name.ends_with('.str') || name.ends_with('__str') {
+		receiver := if name.ends_with('.str') {
+			name.all_before_last('.')
+		} else {
+			name.all_before_last('__')
+		}
+		return receiver in ['i8', 'i16', 'i32', 'int', 'i64', 'isize', 'u8', 'byte', 'u16', 'u32',
+			'u64', 'uint', 'f32', 'f64', 'rune', 'bool', 'int_literal', 'float_literal']
+	}
+	return false
+}
+
 fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.Node) bool {
 	if !g.tc.autofree_mode || node.kind != .call {
 		return false
@@ -8700,7 +8809,9 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 						should_infer_fn_value = true
 					}
 				}
-				if should_infer_fn_value {
+				// A parameter or local (`show := callback` with `callback fn (T) string`)
+				// keeps its own type: a function of the same name has another one.
+				if should_infer_fn_value && !g.selector_base_is_local_value(rhs.value) {
 					if fn_typ := g.fn_value_type_for_ident(rhs.value) {
 						v_type = fn_typ
 					}
@@ -10242,6 +10353,12 @@ fn (g &FlatGen) translated_numeric_compound_operator(lhs_id flat.NodeId, lhs_typ
 	}
 	lhs_clean := unalias_type(lhs_type)
 	rhs_clean := unalias_type(rhs_type)
+	if op in [.plus_assign, .minus_assign] && type_is_void_pointer(lhs_clean)
+		&& translated_integer_scalar_type(rhs_clean) {
+		// C translated to V offsets a `void*` by bytes; the value is written as
+		// `u8*` arithmetic, since standard C (and MSVC) has none on `void*`.
+		return if op == .plus_assign { '+' } else { '-' }
+	}
 	if !(translated_integer_scalar_type(lhs_clean) || lhs_clean.is_float())
 		|| !(translated_integer_scalar_type(rhs_clean) || rhs_clean.is_float()) {
 		return none
@@ -10259,6 +10376,12 @@ fn (g &FlatGen) translated_numeric_compound_operator(lhs_id flat.NodeId, lhs_typ
 }
 
 fn (mut g FlatGen) gen_translated_numeric_compound_value(lhs_text string, lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type types.Type, rhs_type types.Type, operator string) {
+	if type_is_void_pointer(lhs_type) {
+		g.write('((${g.value_c_type(lhs_type)})((u8*)(${lhs_text}) ${operator} (')
+		g.gen_expr(rhs_id)
+		g.write(')))')
+		return
+	}
 	lhs_ct := g.translated_numeric_c_type(lhs_id, lhs_type)
 	rhs_ct := g.translated_numeric_c_type(rhs_id, rhs_type)
 	normalize_bool := g.translated_bool_destination(lhs_id, lhs_type)

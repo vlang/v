@@ -81,7 +81,7 @@ fn test_match_struct_field_default_preserves_or_field() {
 }
 
 fn test_match_struct_field_default_keeps_nested_or_handlers() {
-	for source in [
+	sources := [
 		'struct Defaults { value int = (match true { true { optional_value() } else { optional_value() } }\n or { 0 })\n or int }',
 		'struct Defaults { value int = identity(match true { true { optional_value() } else { optional_value() } }\n or { 0 })\n or int }',
 		'struct Defaults { value int = match true { true { optional_value() } else { optional_value() } } or { 0 }\n or int }',
@@ -89,14 +89,16 @@ fn test_match_struct_field_default_keeps_nested_or_handlers() {
 		'struct Defaults { callback fn () int = fn () int { return match true { true { optional_value() } else { optional_value() } }\n or { 0 } }\n or int }',
 		'fn control() int { value := match true { true { optional_value() } else { optional_value() } }\n or { 0 }\n return value }',
 		'fn control() { match true { true { optional_value() } else { optional_value() } }\n or { 0 } }',
-	] {
-		for is_fmt in [false, true] {
-			mut prefs := pref.new_preferences()
-			prefs.is_fmt = is_fmt
-			mut p := Parser.new(prefs)
-			a := p.parse_text('match_or_handler.v', source)
+	]
+	for is_fmt in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = is_fmt
+		mut p := Parser.new(prefs)
+		for i, source in sources {
+			start := p.a.nodes.len
+			a := p.parse_text('match_or_handler_${i}.v', source)
 			assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
-			assert a.nodes.filter(it.kind == .or_expr).len == 1, source
+			assert a.nodes[start..].count(it.kind == .or_expr) == 1, source
 		}
 	}
 }
@@ -106,7 +108,8 @@ fn test_nested_struct_field_defaults_compile_and_run() {
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'struct Defaults {\n grouped bool = (1\n in [1])\n argument bool = identity(1\n in [1])\n callback fn () int = fn () int {\n value := optional_value()\n or { return 0 }\n return value\n }\n in int\n matched int = match true { true { 3 } else { 0 } }\n or int\n}\nfn identity(value bool) bool { return value }\nfn optional_value() ?int { return 42 }\nfn main() {\n value := Defaults{in: 7, or: 8}\n assert value.grouped\n assert value.argument\n assert value.callback() == 42\n assert value.matched == 3\n assert value.in == 7\n assert value.or == 8\n}\n')!
 	mut child := os.new_process(@VEXE)
-	child.set_args(['-no-retry-compilation', '-cc', 'clang', '-gc', 'none', 'run', path])
+	cc := $if windows { 'gcc' } $else { 'clang' }
+	child.set_args(['-no-retry-compilation', '-cc', cc, '-gc', 'none', 'run', path])
 	mut environment := os.environ()
 	environment.delete('VFLAGS')
 	environment.delete('VOSARGS')

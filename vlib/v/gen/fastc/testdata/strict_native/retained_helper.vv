@@ -1,0 +1,5 @@
+module helper
+fn deep() i32 { return 41 }
+@[markused]
+fn retained() i32 { return deep() + 1 }
+fn unused() i32 { return 99 }

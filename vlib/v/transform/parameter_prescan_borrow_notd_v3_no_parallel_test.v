@@ -15,6 +15,12 @@ struct ParamPrescanBorrowSnapshot {
 }
 
 fn param_prescan_borrow_snapshot(path string, parallel bool) ParamPrescanBorrowSnapshot {
+	return param_prescan_borrow_snapshot_forced(path, parallel, parallel)
+}
+
+// param_prescan_borrow_snapshot_forced is param_prescan_borrow_snapshot whose
+// parallel prescan, with `force`, also runs for candidates too small to pay for it.
+fn param_prescan_borrow_snapshot_forced(path string, parallel bool, force bool) ParamPrescanBorrowSnapshot {
 	// The prescan runs on helper threads only with at least two jobs, and a test runner
 	// can set `VJOBS=1` (as the V3 unit test job does).
 	old_vjobs := os.getenv_opt('VJOBS')
@@ -40,6 +46,7 @@ fn param_prescan_borrow_snapshot(path string, parallel bool) ParamPrescanBorrowS
 	t.skip_generics = true
 	t.scope_parallel_workers = true
 	t.retain_prescan_scopes = true
+	t.force_borrow_prescan = force
 	t.prepare_with_pre_scans()
 	mut params := map[string][]string{}
 	mut borrows := map[string][]bool{}
@@ -216,6 +223,8 @@ fn test_borrow_prescan_gives_the_serial_summaries_in_both_declaration_orders() {
 	serial := param_prescan_borrow_snapshot(path, false)
 	parallel := param_prescan_borrow_snapshot(path, true)
 	assert serial.prescanned == 0
+	// Forking the helpers costs more than analysing bodies this small serially.
+	assert param_prescan_borrow_snapshot_forced(path, true, false).prescanned == 0
 	// Every body analysis of the helper threads stands: none is made again.
 	assert parallel.prescanned >= min_borrow_prescan_candidates
 	assert parallel.prescanned == 607

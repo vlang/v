@@ -3,6 +3,17 @@ module main
 import os
 import time
 
+fn run_signal_fixture_flags() []string {
+	mut flags := ['-nocache', '-gc', 'none']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The signal fixtures run against the Ubuntu shard's glibc.
+			flags << ['-d', 'glibc']
+		}
+	}
+	return flags
+}
+
 fn test_run_and_inline_forward_termination_and_clean_files() ! {
 	for signal_number in [1, 15] {
 		for inline in [false, true] {
@@ -11,7 +22,7 @@ fn test_run_and_inline_forward_termination_and_clean_files() ! {
 			defer { os.rmdir_all(root) or {} }
 			ready := os.join_path(root, 'ready')
 			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str()) or { panic(err) }; time.sleep(30 * time.second) }\n"
-			mut args := ['-nocache', '-gc', 'none']
+			mut args := run_signal_fixture_flags()
 			if inline {
 				args << ['-e', program]
 			} else {
@@ -90,6 +101,10 @@ fn test_run_signal_relay_received_by_a_worker_is_not_forwarded_twice() ! {
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert result.output.contains('received=0 bridging=0'), result.output
 	}
+	// A stop that a worker forwards to the stopped app must survive the app's SIGCONT.
+	late := os.exec([binary, 'late'])
+	assert late.exit_code == 0, 'late: ${late.output}'
+	assert late.output.contains('late_stop=1'), late.output
 }
 
 fn test_run_signal_forwarded_before_exec_terminates_child() ! {
@@ -196,7 +211,7 @@ fn test_run_signal_dispositions_restart_and_finish() ! {
 		for check in ['ignore-hup', 'ignore-term', 'ignore-int', 'ignore-quit', 'ignore-tstp',
 			'ignore-ttin', 'ignore-ttou', 'pending', 'restart', 'finish', 'group-hup', 'group-term',
 			'group-int', 'group-quit', 'moved-group-stop', 'debugger-stop', 'setup-retry',
-			'setup-rejected', 'setup-failure'] {
+			'setup-retries', 'setup-rejected', 'setup-failure'] {
 			result := os.exec([binary, check])
 			assert result.exit_code == 0, '${mode} ${check}: ${result.output}'
 		}
@@ -291,6 +306,7 @@ int test_siginterrupt(int, int) __asm__("siginterrupt");
 #define pipe(...) test_pipe(__VA_ARGS__)
 #define setpgid(...) test_setpgid(__VA_ARGS__)
 #endif
+#define V3_RUN_GROUP_RETRIES 3
 #include "@RUN_SIGNAL_HELPER@"
 #undef sigaction
 #undef waitpid
@@ -481,7 +497,7 @@ static int check_debugger_stop(void) {
     return stopped || waited != worker || !WIFEXITED(status) || WEXITSTATUS(status);
 }
 /* Keep the child in its inherited group until the parent completes setup.
- * One transient EPERM must retry; a repeated failure must remain unpublished. */
+ * A transient EPERM must retry; a permanent one must remain unpublished. */
 static int check_setup_retry(int failures) {
     int gate[2];
     if (pipe(gate) || v3_run_signals_begin()) return 3;
@@ -497,7 +513,7 @@ static int check_setup_retry(int failures) {
     fail_setpgid = failures;
     int result = v3_run_signals_set_pid((int)child);
     fail_setpgid = 0;
-    if (failures == 1) {
+    if (failures <= V3_RUN_GROUP_RETRIES) {
         if (result || getpgid(child) != child) return 6;
     } else if (!result || v3_run_child_pid != 0) {
         return 7;
@@ -506,7 +522,7 @@ static int check_setup_retry(int failures) {
     if (write(gate[1], &byte, 1) != 1) return 8;
     close(gate[1]);
     int code, child_signal;
-    if (failures == 1) {
+    if (failures <= V3_RUN_GROUP_RETRIES) {
         if (v3_run_signals_wait(&code, &child_signal) || code != 42 || child_signal) return 9;
     } else {
         int status;
@@ -642,7 +658,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "moved-group-stop")) result = check_moved_group_stop();
     if (argc > 1 && !strcmp(argv[1], "debugger-stop")) result = check_debugger_stop();
     if (argc > 1 && !strcmp(argv[1], "setup-retry")) result = check_setup_retry(1);
-    if (argc > 1 && !strcmp(argv[1], "setup-rejected")) result = check_setup_retry(2);
+    if (argc > 1 && !strcmp(argv[1], "setup-retries")) result = check_setup_retry(V3_RUN_GROUP_RETRIES);
+    if (argc > 1 && !strcmp(argv[1], "setup-rejected")) {
+        result = check_setup_retry(V3_RUN_GROUP_RETRIES + 1);
+    }
     if (argc > 1 && !strcmp(argv[1], "pending")) result = check_pending();
     if (argc > 1 && !strcmp(argv[1], "setup-failure")) result = check_setup_failure();
     if (argc > 1 && !strcmp(argv[1], "restart")) result = check_restart();
@@ -670,7 +689,7 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 		process.use_pgroup = true
 		process.set_work_folder(root)
 		process.set_redirect_stdio()
-		process.set_args(['-nocache', '-gc', 'none', 'run', source, signal_number.str(), ready,
+		process.set_args([...run_signal_fixture_flags(), 'run', source, signal_number.str(), ready,
 			counts])
 		process.run()
 		mut child_pid := 0

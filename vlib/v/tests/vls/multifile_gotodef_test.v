@@ -1,14 +1,10 @@
 import os
-import term
+import v.cmdexec
 
-// The compiler under test, not the first `v` on PATH, which may be another checkout.
-const vexe = os.quoted_path(@VEXE)
-
-const vroot = @VMODROOT
-const test_dir = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'multifile_gotodef')
-const main_file = os.join_path(test_dir, 'main.v')
-const types_file = os.join_path(test_dir, 'types.v')
-const types_expected = os.join_path('multifile_gotodef', 'types.v')
+const vls_dir = os.join_path(@VMODROOT, 'vlib', 'v', 'tests', 'vls')
+const main_file = os.join_path(vls_dir, 'multifile_gotodef', 'main.v')
+// VLS response paths use slash separators on every platform.
+const types_expected = 'multifile_gotodef/types.v'
 
 struct TestCase {
 	name        string
@@ -18,7 +14,7 @@ struct TestCase {
 	description string
 }
 
-const test_cases = [
+const multifile_cases = [
 	TestCase{
 		name:        'struct_name_cross_file'
 		line:        4
@@ -57,54 +53,22 @@ const test_cases = [
 ]
 
 fn test_multifile_goto_definition() {
-	mut total_errors := 0
-	mut passed := 0
-
-	// Change to vls directory so relative paths match expected output
-	original_dir := os.getwd()
-	vls_dir := os.join_path(vroot, 'vlib', 'v', 'tests', 'vls')
-	os.chdir(vls_dir) or { panic(err) }
-	defer {
-		os.chdir(original_dir) or {}
-	}
-
-	for tc in test_cases {
-		cmd := '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${main_file}:${tc.line}:gd^${tc.col}" ${os.quoted_path('multifile_gotodef')}'
-		res := os.exec([@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
-			'${main_file}' + ':' + '${tc.line}' + ':gd^' + '${tc.col}', 'multifile_gotodef'])
-
-		if res.exit_code < 0 {
-			println('${term.red('FAIL')} ${tc.name}: Command failed to execute')
-			println('  Command: ${cmd}')
-			total_errors++
-			continue
-		}
-
-		res_output := $if windows {
-			res.output.replace('\r\n', '\n').trim_space()
-		} $else {
-			res.output.trim_space()
-		}
-
-		if tc.expected != res_output {
-			println('${term.red('FAIL')} ${tc.name}')
-			println('  Description: ${tc.description}')
-			println('  Line ${tc.line}, Column ${tc.col}')
-			println('  Expected: ${tc.expected}')
-			println('  Got:      ${res_output}')
-			total_errors++
-		} else {
-			println('${term.green('OK  ')} ${tc.name}: ${tc.description}')
-			passed++
+	queries := multifile_cases.map('${main_file}:${it.line}:gd^${it.col}').join('\t')
+	// Resolve the VLS response paths relative to the fixture directory.
+	mut args := ['-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info', queries,
+		'multifile_gotodef']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			args.insert(0, '-glibc')
 		}
 	}
-
-	println('')
-	println('${term.header('Summary:', '=')}')
-	println('Passed: ${passed}/${test_cases.len}')
-	if total_errors > 0 {
-		println('${term.red('Failed:')} ${total_errors}')
+	result := cmdexec.run_in_merged(@VEXE, args, vls_dir)
+	assert result.exit_code == 0, result.output
+	answers := result.output.split_into_lines()
+	assert answers.len == multifile_cases.len, result.output
+	for i, tc in multifile_cases {
+		assert answers[i] == '${i}\t${tc.expected}', '${tc.name} at ${tc.line}:${tc.col}: ${tc.description}'
 	}
-
-	assert total_errors == 0, 'Some tests failed'
 }

@@ -14,19 +14,66 @@ fn ssa_wasm_test_dir(name string) string {
 	return dir
 }
 
-fn assert_ssa_wasm_execution(path string, checks string) {
-	bytes := os.read_bytes(path) or { panic(err) }
-	assert bytes.len > 8
-	assert bytes[..8] == [u8(0), 97, 115, 109, 1, 0, 0, 0]
+fn test_ssa_wasm_reserves_host_allocator_export() {
+	m, config := ssa_wasm_emit('allocator_export', '
+@[export: "__v_alloc"]
+pub fn collision(size int) int { return size }
+', false)
+	mut g := SSAGen.new(m)
+	g.configure(config.exports, config.init_fns, config.main_fn)
+	g.gen() or { panic(err) }
+	assert g.warnings_list() == [
+		'not exporting collision: export name `__v_alloc` is already in use',
+	]
+	dir := ssa_wasm_test_dir('allocator_export')
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'allocator.wasm')
+	g.write(path) or { panic(err) }
+	assert_ssa_wasm_execution([path], '
+const p = e.__v_alloc(1) >>> 0;
+assert.ok(p >= 1048576);
+assert.equal(p % 16, 0);
+const q = e.__v_alloc(0) >>> 0;
+assert.equal(q, p + 16);
+assert.equal(e.__v_alloc(16) >>> 0, q);
+assert.equal(e.__v_alloc(1) >>> 0, q + 16);
+')
+}
+
+fn assert_ssa_wasm_execution(paths []string, checks string) {
+	for path in paths {
+		bytes := os.read_bytes(path) or { panic(err) }
+		assert bytes.len > 8, path
+		assert bytes[..8] == [u8(0), 97, 115, 109, 1, 0, 0, 0], path
+	}
 	node := os.find_abs_path_of_executable('node') or {
 		eprintln('> node unavailable; skipping SSA WebAssembly execution')
 		return
 	}
-	runner := os.join_path(os.dir(path), 'check.mjs')
-	os.write_file(runner, "import assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\nconst bytes = readFileSync(process.argv[2]);\nassert.ok(WebAssembly.validate(bytes));\nconst { instance } = await WebAssembly.instantiate(bytes, {});\nconst e = instance.exports;\nassert.ok(e.memory instanceof WebAssembly.Memory);\n${checks}\n") or {
+	runner := os.join_path(os.dir(paths[0]), 'check.mjs')
+	os.write_file(runner, "import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+async function run(path) {
+  const bytes = readFileSync(path);
+  assert.ok(WebAssembly.validate(bytes));
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const e = instance.exports;
+  assert.ok(e.memory instanceof WebAssembly.Memory);
+${checks}
+}
+
+for (const path of process.argv.slice(2)) {
+  try { await run(path); }
+  catch (err) {
+    console.error(path + ':', err);
+    process.exitCode = 1;
+  }
+}
+") or {
 		panic(err)
 	}
-	result := os.exec([node, runner, path])
+	result := os.exec([node, runner, ...paths])
 	assert result.exit_code == 0, result.output
 }
 
@@ -168,6 +215,7 @@ assert.equal(e.call_write(4), 11);
 assert.equal(e.narrow_logical_shift_assign(), 32890);
 assert.equal(e.labeled_loops(), 133);
 '
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.build_with_options(a, map[string]bool{}, &tc, ssa.BuildOptions{
 			target: ssa.TargetData{ ptr_size: 4 }
@@ -180,8 +228,9 @@ assert.equal(e.labeled_loops(), 133);
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'numeric_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, checks)
+		modules << path
 	}
+	assert_ssa_wasm_execution(modules, checks)
 }
 
 fn ssa_wasm_swap_loop() &ssa.Module {
@@ -227,6 +276,7 @@ fn ssa_wasm_swap_loop() &ssa.Module {
 fn test_ssa_wasm_loop_phi_parallel_copies() {
 	dir := ssa_wasm_test_dir('phi')
 	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa_wasm_swap_loop()
 		if production {
@@ -247,14 +297,15 @@ fn test_ssa_wasm_loop_phi_parallel_copies() {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'phi_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, '
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
 assert.equal(e.swap_loop(0), 12);
 assert.equal(e.swap_loop(1), 21);
 assert.equal(e.swap_loop(2), 12);
 assert.equal(e.swap_loop(3), 21);
 assert.equal(e.swap_loop(100), 12);
 ')
-	}
 }
 
 fn test_ssa_wasm_reports_unsupported_instruction() {
@@ -337,6 +388,7 @@ fn ssa_wasm_aggregate_swap_loop() &ssa.Module {
 fn test_ssa_wasm_aggregate_phi_parallel_copies() {
 	dir := ssa_wasm_test_dir('aggregate_phi')
 	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa_wasm_aggregate_swap_loop()
 		if production {
@@ -346,19 +398,21 @@ fn test_ssa_wasm_aggregate_phi_parallel_copies() {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'aggregate_phi_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, '
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
 assert.equal(e.aggregate_swap(0), 110);
 assert.equal(e.aggregate_swap(1), 220);
 assert.equal(e.aggregate_swap(2), 110);
 assert.equal(e.aggregate_swap(3), 220);
 assert.equal(e.aggregate_swap(100), 110);
 ')
-	}
 }
 
 fn test_ssa_wasm_function_references_and_indirect_calls() {
 	dir := ssa_wasm_test_dir('indirect')
 	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.Module.new()
 		m.target = ssa.TargetData{ ptr_size: 4 }
@@ -407,13 +461,14 @@ fn test_ssa_wasm_function_references_and_indirect_calls() {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'indirect_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, '
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
 assert.equal(e.indirect_add(7), 10);
 assert.equal(e.indirect_add(-4), -1);
 assert.equal(e.reference_is_nonzero(), 1);
 assert.throws(() => e.null_indirect_call(), WebAssembly.RuntimeError);
 ')
-	}
 }
 
 fn test_ssa_wasm_internal_shadowing_scope_lowering() {
@@ -465,6 +520,7 @@ fn initializer_scope() int {
 	// Source checking rejects shadowing; retain these internal lowering regressions
 	// by passing the parsed, annotated tree directly to the shared SSA builder.
 	tc.annotate_types()
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.build_with_options(a, map[string]bool{}, &tc, ssa.BuildOptions{
 			target: ssa.TargetData{ ptr_size: 4 }
@@ -481,12 +537,13 @@ fn initializer_scope() int {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'shadowing_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, '
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
 assert.equal(e.scope(), 10231);
 assert.equal(e.post_scope(), 3003);
 assert.equal(e.initializer_scope(), 65);
 ')
-	}
 }
 
 fn test_ssa_wasm_module_scoped_globals_and_void_calls() {
@@ -535,6 +592,7 @@ pub fn get() int {
 	assert config.used_fns['foo.get'], config.used_fns.str()
 	assert config.source_modules[foo_source] == 'foo', config.source_modules.str()
 	assert config.source_imports[main_source]['foo'] == 'foo', config.source_imports.str()
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.build_with_options(a, config.used_fns, &tc, ssa.BuildOptions{
 			target:         ssa.TargetData{ ptr_size: 4 }
@@ -550,8 +608,9 @@ pub fn get() int {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'globals_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, 'assert.equal(e.counters(), 1003);')
+		modules << path
 	}
+	assert_ssa_wasm_execution(modules, 'assert.equal(e.counters(), 1003);')
 }
 
 fn test_ssa_wasm_rejects_intrinsic_function_references() {
@@ -577,6 +636,7 @@ fn test_ssa_wasm_rejects_intrinsic_function_references() {
 fn test_ssa_wasm_pointer_integer_casts_preserve_wasm32_bits() {
 	dir := ssa_wasm_test_dir('pointer_casts')
 	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.Module.new()
 		m.target = ssa.TargetData{ ptr_size: 4 }
@@ -602,13 +662,14 @@ fn test_ssa_wasm_pointer_integer_casts_preserve_wasm32_bits() {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'pointer_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, '
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
 assert.equal(e.pointer_number(0x80000000), 2147483648n);
 assert.equal(e.pointer_number(0xffffffff), 4294967295n);
 assert.equal(e.pointer_round_trip(-1n), 4294967295n);
 assert.equal(e.pointer_round_trip(4294967296n), 0n);
 ')
-	}
 }
 
 fn test_ssa_wasm_imported_function_value_keeps_its_definition() {
@@ -642,6 +703,7 @@ pub fn add(value int) int {
 	mut metadata := Gen.new(a, &tc, map[string]bool{})
 	config := metadata.ssa_configuration() or { panic(err) }
 	assert config.used_fns['foo.add'], config.used_fns.str()
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.build_with_options(a, config.used_fns, &tc, ssa.BuildOptions{
 			target:         ssa.TargetData{ ptr_size: 4 }
@@ -657,11 +719,12 @@ pub fn add(value int) int {
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'imported_fn_ref_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, '
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
 assert.equal(e.invoke(3), 10);
 assert.equal(e.invoke(-7), 0);
 ')
-	}
 }
 
 // Arrays of primitive elements lower end to end on wasm: literals, init,
@@ -766,6 +829,7 @@ assert.equal(e.arr_floats(), 40);
 assert.equal(e.arr_bools(), 2);
 assert.equal(e.arr_bytes(), 78);
 '
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.build_with_options(ta, map[string]bool{}, &tc, ssa.BuildOptions{
 			target: ssa.TargetData{ ptr_size: 4 }
@@ -778,8 +842,9 @@ assert.equal(e.arr_bytes(), 78);
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'arrays_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, checks)
+		modules << path
 	}
+	assert_ssa_wasm_execution(modules, checks)
 }
 
 fn test_ssa_wasm_structs_options_results() {
@@ -968,6 +1033,7 @@ assert.equal(e.result_i64_ok(), 9n);
 assert.equal(e.result_err(), -9);
 assert.equal(e.option_in_and_guard(), 84);
 '
+	mut modules := []string{cap: 2}
 	for production in [false, true] {
 		mut m := ssa.build_with_options(ta, map[string]bool{}, &tc, ssa.BuildOptions{
 			target: ssa.TargetData{ ptr_size: 4 }
@@ -980,8 +1046,9 @@ assert.equal(e.option_in_and_guard(), 84);
 		g.gen() or { panic(err) }
 		path := os.join_path(dir, 'aggregates_${production}.wasm')
 		g.write(path) or { panic(err) }
-		assert_ssa_wasm_execution(path, checks)
+		modules << path
 	}
+	assert_ssa_wasm_execution(modules, checks)
 }
 
 // Each expectation is a value measured from a native build of the same
@@ -1031,7 +1098,7 @@ fn test_ssa_wasm_string_int_table() {
 		g.gen() or { panic(err) }
 		wasm := os.join_path(dir, 'table.wasm')
 		g.write(wasm) or { panic(err) }
-		assert_ssa_wasm_execution(wasm, checks.join('\n'))
+		assert_ssa_wasm_execution([wasm], checks.join('\n'))
 	}
 }
 
@@ -1078,7 +1145,7 @@ pub fn literal_valid() int {
 	g.gen() or { panic(err) }
 	path := os.join_path(dir, 'strint.wasm')
 	g.write(path) or { panic(err) }
-	assert_ssa_wasm_execution(path, '
+	assert_ssa_wasm_execution([path], '
 assert.equal(e.literal_valid(), 42);
 // "ab" must parse as 0.
 assert.equal(e.literal_int(), 0);

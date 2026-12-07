@@ -1,5 +1,3 @@
-module driver
-
 import os
 import v.cmdexec
 
@@ -15,15 +13,9 @@ fn windows_cross_test_dir(name string) string {
 // run_windows_cross_build builds `source` like a user without VFLAGS would: a
 // `-cc` from VFLAGS selects another compiler and target architecture.
 fn run_windows_cross_build(args []string) os.Result {
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
-	}
-	vexe := @VEXE
-	return cmdexec.run(vexe, args)
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS': ''
+	})
 }
 
 fn test_unsupported_windows_target_exits_with_its_error() {

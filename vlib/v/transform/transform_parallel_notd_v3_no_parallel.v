@@ -3701,6 +3701,8 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 	return &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        a.guard_exhaustive_match
+		batch_renamed_types:           a.batch_renamed_types
 		user_code_start:               a.user_code_start
 		parsed_node_count:             a.parsed_node_count
 		disabled_fns:                  a.disabled_fns
@@ -4142,6 +4144,15 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 // The borrow-summary body analyses of a compiler-sized program take most of
 // the transform preparation. Below this many candidates a serial pass is cheap.
 const min_borrow_prescan_candidates = 512
+// Each helper forks the checker and the transformer, ~0.5 ms, while a serial
+// pass walks the candidates' declarations at 15-100 ns a node: 0.65 ms for the
+// 44K nodes of regex_test, ~150 ms for the 1.6M of the compiler. Helpers start
+// from this many nodes, and one more for each further share of them.
+const min_borrow_prescan_body_nodes = 131072
+const borrow_prescan_body_nodes_per_job = 65536
+// An appended declaration, which the checker's top-level index does not cover,
+// counts as this many nodes.
+const borrow_prescan_appended_decl_nodes = 64
 // The preparation thread has to finish before markused does, and by the time
 // it gets here the pool phase of markused has ended: the helpers have most of
 // the cores to themselves, and they pull their work from one queue.
@@ -4202,10 +4213,54 @@ fn borrow_prescan_thread(arg voidptr) voidptr {
 // threads before the serial fixed point, with no borrow summary proven: the
 // fixed point reads off each body analysis what the serial one would find (see
 // BorrowBodyResult), and a call-provenance summary reads no other summary.
+// borrow_prescan_body_nodes estimates how many nodes a serial borrow analysis of
+// `candidates` walks: the sizes of their declarations, which own the contiguous
+// node range after the previous top-level node.
+fn (t &Transformer) borrow_prescan_body_nodes(candidates []BorrowCandidate) int {
+	top := t.tc.top_level_idx
+	indexed_end := t.tc.top_level_idx_nodes_len
+	mut nodes := 0
+	mut last_decl := -1
+	for c in candidates {
+		// The candidates of one declaration are listed together.
+		if c.decl == last_decl {
+			continue
+		}
+		last_decl = c.decl
+		if top.len == 0 || c.decl >= indexed_end {
+			nodes += borrow_prescan_appended_decl_nodes
+			continue
+		}
+		mut lo := 0
+		mut hi := top.len
+		for lo < hi {
+			mid := lo + (hi - lo) / 2
+			if int(top[mid]) < c.decl {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		previous := if lo > 0 { int(top[lo - 1]) } else { -1 }
+		nodes += c.decl - previous
+	}
+	return nodes
+}
+
 fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCandidate, items []BorrowDeclItem) BorrowPrescan {
-	n_jobs := int_min(runtime.nr_jobs(), max_borrow_prescan_jobs)
-	if n_jobs < 2 || candidates.len < min_borrow_prescan_candidates || isnil(t.tc)
-		|| !t.parallel_enabled || t.var_types.len > 0 || t.smartcast_stack.len > 0 {
+	if candidates.len < min_borrow_prescan_candidates || isnil(t.tc) || !t.parallel_enabled
+		|| t.var_types.len > 0 || t.smartcast_stack.len > 0 {
+		return BorrowPrescan{}
+	}
+	mut n_jobs := int_min(runtime.nr_jobs(), max_borrow_prescan_jobs)
+	if !t.force_borrow_prescan {
+		body_nodes := t.borrow_prescan_body_nodes(candidates)
+		if body_nodes < min_borrow_prescan_body_nodes {
+			return BorrowPrescan{}
+		}
+		n_jobs = int_min(n_jobs, body_nodes / borrow_prescan_body_nodes_per_job)
+	}
+	if n_jobs < 2 {
 		return BorrowPrescan{}
 	}
 	t.tc.freeze_type_cache_for_forks()

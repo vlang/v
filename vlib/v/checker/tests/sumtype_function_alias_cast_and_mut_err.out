@@ -1,0 +1,35 @@
+vlib/v/checker/tests/sumtype_function_alias_cast_and_mut_err.vv:18:12: warning: automatic referencing/dereferencing is deprecated and will be removed soon (got: 0 references, expected: 1 references)
+   16 |     if callback is AppendFn {
+   17 |         mut values := [i32(1)]
+   18 |         callback(values)
+      |                  ~~~~~~
+   19 |     }
+   20 | }
+vlib/v/checker/tests/sumtype_function_alias_cast_and_mut_err.vv:14:6: error: cannot cast `fn(mut []i32)` to `Ambiguous`
+   12 | fn main() {
+   13 |     callback := Callback(AppendFn(append))
+   14 |     _ = Ambiguous(append)
+      |         ~~~~~~~~~~~~~~~~~
+   15 |     _ = Callback(read)
+   16 |     if callback is AppendFn {
+vlib/v/checker/tests/sumtype_function_alias_cast_and_mut_err.vv:15:6: error: cannot cast `fn(&[]i32)` to `Callback`
+   13 |     callback := Callback(AppendFn(append))
+   14 |     _ = Ambiguous(append)
+   15 |     _ = Callback(read)
+      |         ~~~~~~~~~~~~~~
+   16 |     if callback is AppendFn {
+   17 |         mut values := [i32(1)]
+vlib/v/checker/tests/sumtype_function_alias_cast_and_mut_err.vv:18:12: error: function `callback` parameter 1 is `mut`, so use `mut values` instead
+   16 |     if callback is AppendFn {
+   17 |         mut values := [i32(1)]
+   18 |         callback(values)
+      |                  ~~~~~~
+   19 |     }
+   20 | }
+vlib/v/checker/tests/sumtype_function_alias_cast_and_mut_err.vv:18:12: error: cannot use `[]i32` as `&[]i32` in argument 1 to `callback`
+   16 |     if callback is AppendFn {
+   17 |         mut values := [i32(1)]
+   18 |         callback(values)
+      |                  ~~~~~~
+   19 |     }
+   20 | }

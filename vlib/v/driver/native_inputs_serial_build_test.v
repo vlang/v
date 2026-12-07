@@ -1,6 +1,4 @@
 // vtest vflags: -d v3_no_parallel
-module driver
-
 import v.flat
 import v.gen.c as cgen
 import v.pref

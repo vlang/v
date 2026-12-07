@@ -1,3 +1,5 @@
+// vtest build: network?
+
 import net
 
 fn test_bind() {

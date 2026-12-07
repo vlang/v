@@ -45,6 +45,24 @@ fn test_sum_fixed_array_pointer_storage_and_addressable_projection() {
 	assert g.sb.str() == '(*(${slot_type}*)&((wrapped)._ptr__2Recursive))'
 }
 
+fn sum_fixed_pointer_libc_flags() []string {
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			return ['-d', 'glibc']
+		}
+	}
+	return []
+}
+
+fn sum_fixed_pointer_signal_flags() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			return ['-d', 'no_segfault_handler']
+		}
+	}
+	return []
+}
+
 fn test_raw_recursive_fixed_array_pointer_variants_preserve_shared_mutation() {
 	dir := os.join_path(os.vtmp_dir(), 'sum_fixed_pointer_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'model'))!
@@ -155,14 +173,56 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
+	mut native_flags := [...sum_fixed_pointer_libc_flags(), ...sum_fixed_pointer_signal_flags()]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Clang uses strict aliasing at -O2 without link-time optimization.
+			native_flags << ['-no-prod-options', '-cflags', '-O2']
+		}
+	}
 	for autofree in [false, true] {
 		mut args := [@VEXE, '-nocache', '-prod', '-cc', cc]
 		if autofree { args << ['-gc', 'none', '-autofree'] }
-		args << ['run', path]
+		args << [...native_flags, 'run', path]
 		result := os.exec(args)
 		assert result.exit_code == 0, 'autofree=${autofree}: ${result.output}'
 		assert result.output.contains('fixed-array pointer sums ok'), result.output
 	}
+}
+
+fn write_fixed_array_pointer_probes(dir string, source_dir string, autofree bool) !string {
+	os.mkdir_all(dir)!
+	os.cp(os.join_path(source_dir, 'owning_slot_guard.h'), os.join_path(dir, 'owning_slot_guard.h'))!
+	for name in ['borrowed_slot_rebind', 'owning_sum_replace'] {
+		probe_dir := os.join_path(dir, name)
+		os.mkdir_all(probe_dir)!
+		source := os.read_file(os.join_path(source_dir, '${name}.c.v'))!
+		os.write_file(os.join_path(probe_dir, '${name}.c.v'), 'module ${name}\n' +
+			source.replace_once('@DIR/owning_slot_guard.h', '@DIR/../owning_slot_guard.h')
+				.replace_once('fn main() {', 'pub fn verify() {'))!
+	}
+	aligned := if autofree {
+		os.cp(os.join_path(source_dir, 'aligned_owner.h'), os.join_path(dir, 'aligned_owner.h'))!
+		source := os.read_file(os.join_path(source_dir, 'aligned_owner.c.v'))!
+		source.replace_once('fn main() {', 'fn verify_aligned() {') + '\n'
+	} else {
+		''
+	}
+	aligned_case := if autofree { '\n		"aligned" { verify_aligned() }' } else { '' }
+	path := os.join_path(dir, 'main.c.v')
+	os.write_file(path, 'import os
+import borrowed_slot_rebind
+import owning_sum_replace
+' + aligned + '
+fn main() {
+	match os.args[1] {${aligned_case}
+		"borrowed" { borrowed_slot_rebind.verify() }
+		"replacement" { owning_sum_replace.verify() }
+		else { panic("unknown fixed-array ownership probe") }
+	}
+}
+')!
+	return path
 }
 
 fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
@@ -185,26 +245,29 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 		@VEXE
 	}
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
-	for prealloc in [false, true] {
-		for source_name in ['aligned_owner.c.v', 'borrowed_slot_rebind.c.v', 'owning_sum_replace.c.v'] {
-			modes := if source_name == 'aligned_owner.c.v' {
-				['autofree']
-			} else {
-				['autofree', 'ownership']
-			}
-			for mode in modes {
-				mut args := ['-nocache', '-no-closures', '-gc', 'none', '-cc', cc, '-${mode}']
-				if prealloc { args << '-prealloc' }
-				args << ['run', os.join_path(source_dir, source_name)]
-				result := os.exec([compiler, ...args])
-				assert result.exit_code == 0, '${source_name}, ${mode}, prealloc=${prealloc}: ${result.output}'
-			}
+	program := os.join_path(dir, 'probes' + $if windows { '.exe' } $else { '' })
+	libc_flags := sum_fixed_pointer_libc_flags()
+	signal_flags := sum_fixed_pointer_signal_flags()
+	for mode in ['autofree', 'ownership'] {
+		autofree := mode == 'autofree'
+		source := write_fixed_array_pointer_probes(os.join_path(dir, mode), source_dir, autofree)!
+		probes := if autofree {
+			['aligned', 'borrowed', 'replacement']
+		} else {
+			['borrowed', 'replacement']
 		}
-		for mode in ['autofree', 'ownership'] {
-			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}']
+		for prealloc in [false, true] {
+			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}', ...libc_flags]
 			if prealloc { args << '-prealloc' }
-			args << ['-check', os.join_path(source_dir, 'owning_slot_rebind_err.c.v')]
-			rejected := os.exec([compiler, ...args])
+			built := os.exec([compiler, ...args, ...signal_flags, '-cc', cc, '-o', program, source])
+			assert built.exit_code == 0, '${mode}, prealloc=${prealloc}: ${built.output}'
+			// Each probe starts with fresh drop counters even though they share the build.
+			for probe in probes {
+				result := os.exec([program, probe])
+				assert result.exit_code == 0, '${probe}, ${mode}, prealloc=${prealloc}: ${result.output}'
+			}
+			rejected := os.exec([compiler, ...args, '-check', os.join_path(source_dir,
+				'owning_slot_rebind_err.c.v')])
 			assert rejected.exit_code != 0, 'implicit owning slot rebind was accepted: ${mode}, prealloc=${prealloc}'
 			assert rejected.output.contains('cannot use `SlotOwner`'), rejected.output
 			assert rejected.output.contains('in argument 1 to `replace`'), rejected.output

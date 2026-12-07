@@ -1,0 +1,17 @@
+module main
+fn C.native_copy(destination voidptr, const_source voidptr, count uint) voidptr
+@[c_extern]
+fn C.verify_copy()
+@[export: "native_copy"]
+fn copy(destination voidptr, source voidptr, count uint) voidptr {
+	if count != 0 {
+		unsafe {
+			mut dest := &u8(destination)
+			src := &u8(source)
+			*dest = *src
+		}
+	}
+	return destination
+}
+
+fn main() { C.verify_copy() }

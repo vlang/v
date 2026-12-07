@@ -10,7 +10,7 @@ import v.help
 import v.pref
 import v.util
 
-const v_version = '0.5.2'
+const v_version = '0.5.3'
 const external_commands = [
 	'ast',
 	'bin2v',
@@ -81,6 +81,7 @@ const external_commands = [
 	'vendor',
 	'vet',
 	'vlib-docs',
+	'wasm',
 	'watch',
 	'where',
 	'why',
@@ -171,6 +172,14 @@ fn main() {
 		run_external_tool(args, command_index, command)
 		return
 	}
+	if input := wasm_input(args) {
+		prefix_end := if input > 0 && args[input - 1] == 'run' { input - 1 } else { input }
+		mut runner_args := args[..prefix_end].clone()
+		runner_args << 'wasm'
+		runner_args << args[input..]
+		run_external_tool(runner_args, prefix_end, 'wasm')
+		return
+	}
 	args = with_project_backend(args)
 	if full_compiler_is_required(compiler_args_before_program(args)) {
 		launch_full_compiler(args)
@@ -227,7 +236,7 @@ fn compiler_option_index(args []string, option string) int {
 		if !input_seen && !runs_input && arg in ['build', 'test'] {
 			continue
 		}
-		if runs_input || arg.ends_with('.vsh') {
+		if runs_input || arg.ends_with('.vsh') || arg.ends_with('.wasm') {
 			return -1
 		}
 		input_seen = true
@@ -349,14 +358,32 @@ fn launch_ownership_compiler(args []string) {
 	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args, args)
 }
 
+// optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+fn optional_compiler_build_args(base_args []string, github_job string) []string {
+	$if prod {
+		mut args := base_args.clone()
+		args << '-prod'
+		if github_job == 'sanitize-memory-clang' {
+			// Match the main MemorySanitizer compiler's C optimization recipe.
+			args << ['-cc', 'clang', '-parallel-cc', '-no-prod-options', '-cflags', '-O2']
+		}
+		return args
+	} $else {
+		return base_args
+	}
+}
+
 // launch_optional_compiler shares source validation, locking, and cache publication with tools.
 @[noreturn]
-fn launch_optional_compiler(vexe string, vroot string, name string, description string, build_args []string, args []string) {
+fn launch_optional_compiler(vexe string, vroot string, name string, description string, base_build_args []string, args []string) {
 	compiler_source := os.join_path(vroot, 'cmd', 'v')
+	build_args := optional_compiler_build_args(base_build_args, os.getenv('GITHUB_JOB'))
 	if tool_cache_is_disabled() {
 		run_uncached_optional_compiler(vexe, compiler_source, name, description, build_args, args)
 	}
-	entry := tool_cache_entry(vexe, vroot, name, compiler_source, build_args) or {
+	entry := tool_cache_entry(vexe, vroot, name, compiler_source, build_args,
+		optional_compiler: true
+	) or {
 		eprintln('cannot find a writable cache for the ${description} compiler')
 		eprintln(err.msg())
 		exit(1)
@@ -390,12 +417,9 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 	}
 	mut build_args := compiler_build_args.clone()
 	build_args << ['-o', binary, compiler_source]
-	mut environment := os.environ()
-	// VFLAGS applies to the requested compilation, not the helper build.
-	environment['VFLAGS'] = ''
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(environment)
+	build.set_environment(tool_build_environment(true))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -507,7 +531,7 @@ fn export_vtest_build_environment(vroot string, prefix_args []string) {
 fn external_tool_runtime_args(command string, prefix_args []string, command_args []string) []string {
 	// These tools consume the same argv as their standalone executable. The launcher owns
 	// the subcommand name, so remove it here without guessing from user arguments.
-	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout'] {
+	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'wasm'] {
 		return command_args[1..].clone()
 	}
 	mut tool_args := []string{}
@@ -661,6 +685,11 @@ fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 		_, native_args := split_tool_backend_args(compile_args)
 		compile_args = external_tool_args_without_target(native_args)
 	}
+	if tool_name == 'vfmt' {
+		// vfmt reads `-path` from VFLAGS itself, to find the modules a file imports.
+		// Building it with them only made a new build of the tool for every `-path`.
+		compile_args = external_tool_args_without_path(compile_args)
+	}
 	if tool_name in ['vself', 'vup', 'vdoctor', 'vsymlink'] {
 		compile_args = external_tool_args_without_gc(compile_args)
 		if '-g' !in compile_args {
@@ -715,6 +744,35 @@ fn external_tool_args_without_target(args []string) []string {
 			continue
 		}
 		if arg == '-cross' || arg.starts_with('-os=') || arg.starts_with('-arch=') {
+			continue
+		}
+		result << arg
+		value_follows = if arg in ['-prof', '-profile'] {
+			profile_option_consumes_value(args, i)
+		} else {
+			arg == '-cf' || pref.option_may_consume_value(arg)
+		}
+	}
+	return result
+}
+
+// external_tool_args_without_path removes `-path` and its value.
+fn external_tool_args_without_path(args []string) []string {
+	mut result := []string{cap: args.len}
+	mut skip_path_value := false
+	mut value_follows := false
+	for i, arg in args {
+		if skip_path_value {
+			skip_path_value = false
+			continue
+		}
+		if value_follows {
+			result << arg
+			value_follows = false
+			continue
+		}
+		if arg == '-path' {
+			skip_path_value = true
 			continue
 		}
 		result << arg
@@ -847,7 +905,7 @@ fn compiler_args_before_program(args []string) []string {
 			continue
 		}
 		if !arg.starts_with('-') || arg == '-' {
-			if runs_input || arg.ends_with('.vsh') {
+			if runs_input || arg.ends_with('.vsh') || arg.ends_with('.wasm') {
 				return args[..i + 1]
 			}
 			break

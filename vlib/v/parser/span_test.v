@@ -5,16 +5,9 @@ import v.flat
 import v.pref
 import v.token
 
-// Parses `src` on its own and returns the flat AST plus the exact bytes the
-// parser saw, so a node's [offset, end) span can be checked against the source.
-fn parse_span_source(name string, src string) (&flat.FlatAst, string) {
-	path := os.join_path(os.temp_dir(), 'v3_span_${name}_${os.getpid()}.v')
-	os.write_file(path, src) or { panic(err) }
+fn parse_span_text(filename string, src string) &flat.FlatAst {
 	mut p := Parser.new(pref.new_preferences())
-	ast := p.parse_file(path)
-	content := os.read_file(path) or { panic(err) }
-	os.rm(path) or {}
-	return ast, content
+	return p.parse_text(filename, src)
 }
 
 fn span_text(src string, node flat.Node) string {
@@ -26,7 +19,7 @@ fn span_text(src string, node flat.Node) string {
 }
 
 fn test_enum_backing_storage_is_separate_from_attribute_metadata() {
-	ast, _ := parse_span_source('enum_backing_storage', 'enum Bare { one }
+	ast := parse_span_text('enum_backing_storage.v', 'enum Bare { one }
 @[json_as_number]
 enum Number as u64 { one }
 @[json_as_number]
@@ -43,7 +36,7 @@ enum Marked { one }
 }
 
 fn test_keyword_module_import_keeps_source_alias() {
-	ast, _ := parse_span_source('keyword_module_imports', 'import type\nimport pkg.type\nimport type.bar\nimport foo as renamed\n')
+	ast := parse_span_text('keyword_module_imports.v', 'import type\nimport pkg.type\nimport type.bar\nimport foo as renamed\n')
 	imports := ast.nodes.filter(it.kind == .import_decl)
 	assert imports.len == 4
 	assert imports[0].value == 'type'
@@ -57,36 +50,32 @@ fn test_keyword_module_import_keeps_source_alias() {
 }
 
 fn test_keyword_top_level_module_declaration_uses_name() {
-	ast, _ := parse_span_source('keyword_module_declaration', 'module type\npub fn value() int { return 1 }\n')
+	ast := parse_span_text('keyword_module_declaration.v', 'module type\npub fn value() int { return 1 }\n')
 	modules := ast.nodes.filter(it.kind == .module_decl)
 	assert modules.len == 1
 	assert modules[0].value == 'type'
 }
 
-fn test_module_paths_reject_at_escapes() {
-	path := os.join_path(os.temp_dir(), 'v3_module_escapes_${os.getpid()}.v')
-	defer {
-		os.rm(path) or {}
-	}
-	for source in ['module @foo\n', 'module @type\n', 'module main\nimport @foo as foo\n',
-		'module main\nimport pkg.@FN\n'] {
-		os.write_file(path, source)!
+fn test_module_declarations_reject_at_escapes() {
+	for source in ['module @foo\n', 'module @type\n'] {
 		mut p := Parser.new(pref.new_preferences())
-		_ := p.parse_file(path)
+		p.parse_text('module_declaration_escapes.v', source)
+		assert p.diagnostics.str().contains('module names cannot use `@` escapes'), p.diagnostics.str()
+	}
+}
+
+fn test_module_paths_reject_at_escapes() {
+	for source in ['module main\nimport @foo as foo\n', 'module main\nimport pkg.@FN\n'] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('module_import_escapes.v', source)
 		assert p.diagnostics.str().contains('module names cannot use `@` escapes'), p.diagnostics.str()
 	}
 }
 
 fn test_parenthesized_match_statement_accepts_newline_before_block() {
-	path := os.join_path(os.temp_dir(), 'v3_parenthesized_match_${os.getpid()}.v')
-	os.write_file(path, 'fn main() {\n\tmatch (2)\n\t{\n\t\t2 {}\n\t\telse {}\n\t}\n}\n') or {
-		panic(err)
-	}
-	defer {
-		os.rm(path) or {}
-	}
+	source := 'fn main() {\n\tmatch (2)\n\t{\n\t\t2 {}\n\t\telse {}\n\t}\n}\n'
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text('parenthesized_match_newline.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert a.nodes.count(it.kind == .match_stmt) == 1
 }
@@ -126,7 +115,7 @@ fn main() {
 }
 
 fn test_statement_map_literals_accept_compound_keys() {
-	ast, _ := parse_span_source('statement_map_compound_keys', "fn make_key() string {
+	ast := parse_span_text('statement_map_compound_keys.v', "fn make_key() string {
 	return 'key'
 }
 
@@ -144,7 +133,7 @@ fn main() {
 }
 
 fn test_standalone_block_preserves_leading_label() {
-	ast, _ := parse_span_source('standalone_block_label', "fn main() {
+	ast := parse_span_text('standalone_block_label.v', "fn main() {
 	{
 		retry: println('x')
 	}
@@ -215,7 +204,7 @@ fn stop() {
 }
 
 fn test_module_qualified_double_pointer_cast_is_one_cast_expression() {
-	ast, _ := parse_span_source('module_pointer_cast', 'import v.ast
+	ast := parse_span_text('module_pointer_cast.v', 'import v.ast
 
 fn cast_file(raw voidptr) &ast.File {
 	return unsafe { *(&&ast.File(raw)) }
@@ -239,7 +228,7 @@ fn test_interpolation_segment_preserves_escaped_trailing_quote() {
 // Literal nodes must carry their own span, not the span of the token that
 // happens to follow them after p.next().
 fn test_literal_nodes_span_their_own_source() {
-	ast, src := parse_span_source('literals', 'fn main() {
+	src := 'fn main() {
 	n := 12345
 	c := `q`
 	b := true
@@ -247,7 +236,8 @@ fn test_literal_nodes_span_their_own_source() {
 	_ = c
 	_ = b
 }
-')
+'
+	ast := parse_span_text('literals.v', src)
 	mut saw_number := false
 	mut saw_char := false
 	mut saw_bool := false
@@ -281,13 +271,15 @@ fn test_literal_nodes_span_their_own_source() {
 // C-style for post clause and its wrapping block are positioned at the code, not
 // at the following token.
 fn test_c_style_for_post_clause_spans() {
-	ast, src := parse_span_source('for_post', 'fn main() {
+	src := 'fn main() {
 	n := 5
 	for i, j := 0, 0; i < n; i++, j++ {
 		println(i + j)
 	}
 }
-')
+'
+	mut p := Parser.new(pref.new_preferences())
+	ast := p.parse_text('for_post.v', src)
 	mut saw_ident := false
 	mut saw_postfix := false
 	mut saw_block := false
@@ -315,12 +307,14 @@ fn test_c_style_for_post_clause_spans() {
 }
 
 fn test_postfix_comment_newline_starts_next_parenthesized_statement() {
-	ast, src := parse_span_source('postfix_comment_newline', 'fn main() {
+	src := 'fn main() {
 	mut p := &int(0)
 	p++ // advance the pointer
 	(*p) += 2
 }
-')
+'
+	mut parser := Parser.new(pref.new_preferences())
+	ast := parser.parse_text('postfix_comment_newline.v', src)
 	mut saw_postfix := false
 	mut saw_assignment := false
 	for node in ast.nodes {
@@ -344,14 +338,15 @@ fn test_postfix_comment_newline_starts_next_parenthesized_statement() {
 // fixed-array variant builds its node directly on the flat AST and previously had
 // no span at all.
 fn test_array_cast_spans_from_bracket() {
-	ast, src := parse_span_source('array_cast', 'fn main() {
+	src := 'fn main() {
 	p := unsafe { nil }
 	a := [3]int(p)
 	b := []int(p)
 	_ = a
 	_ = b
 }
-')
+'
+	ast := parse_span_text('array_cast.v', src)
 	mut spans := []string{}
 	for node in ast.nodes {
 		if node.kind == .cast_expr && node.value_text().contains('int') {
@@ -363,7 +358,7 @@ fn test_array_cast_spans_from_bracket() {
 }
 
 fn test_mut_channel_element_type_is_preserved() {
-	ast, _ := parse_span_source('mut_channel', 'struct Item {}
+	ast := parse_span_text('mut_channel.v', 'struct Item {}
 fn consume(chs []chan mut Item) {}
 ')
 	mut found := false
@@ -379,11 +374,12 @@ fn consume(chs []chan mut Item) {}
 // Dynamic array initializers (`[]T{...}`) are parsed after the `[]T` prefix is
 // consumed, so the array_init node must span from the opening `[`, not the `{`.
 fn test_dynamic_array_init_spans_from_bracket() {
-	ast, src := parse_span_source('array_init', 'fn main() {
+	src := 'fn main() {
 	a := []int{len: 3, init: 0}
 	_ = a
 }
-')
+'
+	ast := parse_span_text('array_init.v', src)
 	mut saw := false
 	for node in ast.nodes {
 		if node.kind == .array_init && node.value_text() == 'int' {
@@ -400,7 +396,7 @@ fn test_dynamic_array_init_spans_from_bracket() {
 // selector method calls (`recv.method()`) the callee is a `.selector`, which
 // must itself span `recv.method` so the call covers the whole `recv.method()`.
 fn test_call_node_spans_from_callee() {
-	ast, src := parse_span_source('call', 'struct Obj { x int }
+	src := 'struct Obj { x int }
 fn main() {
 	missing()
 	x := foo(1, 2)
@@ -409,7 +405,8 @@ fn main() {
 	_ = x
 	_ = y
 }
-')
+'
+	ast := parse_span_text('call.v', src)
 	mut call_spans := []string{}
 	mut selector_spans := []string{}
 	for node in ast.nodes {
@@ -426,7 +423,7 @@ fn main() {
 }
 
 fn test_keyword_identifiers_keep_declaration_names_and_spans() {
-	ast, src := parse_span_source('keyword_ident', 'fn info(type int) int {
+	src := 'fn info(type int) int {
 	return type
 }
 fn main() {
@@ -436,7 +433,8 @@ fn main() {
 	}
 	println(type)
 }
-')
+'
+	ast := parse_span_text('keyword_ident.v', src)
 	mut saw_param := false
 	mut saw_decl := false
 	mut saw_loop := false
@@ -469,7 +467,7 @@ fn main() {
 }
 
 fn test_shared_keyword_identifier_in_mut_declaration() {
-	ast, src := parse_span_source('shared_keyword_ident', 'fn main() {
+	src := 'fn main() {
 	mut shared := [1]
 	shared[0]++
 	_ = shared[0]
@@ -487,7 +485,8 @@ fn test_shared_keyword_identifier_in_mut_declaration() {
 	}
 	println(shared)
 }
-')
+'
+	ast := parse_span_text('shared_keyword_ident.v', src)
 	mut shared_spans := []string{}
 	for node in ast.nodes {
 		if node.kind == .ident && node.value == 'shared' {
@@ -500,7 +499,7 @@ fn test_shared_keyword_identifier_in_mut_declaration() {
 }
 
 fn test_shared_keyword_identifier_in_fn_literal_capture() {
-	ast, _ := parse_span_source('shared_fn_literal_capture', 'fn main() {
+	ast := parse_span_text('shared_fn_literal_capture.v', 'fn main() {
 	shared := 1
 	callback := fn [shared] () {
 		println(shared)
@@ -522,12 +521,12 @@ fn test_shared_keyword_identifier_in_fn_literal_capture() {
 }
 
 fn test_shared_keyword_identifier_as_parameter_name() {
-	ast, _ := parse_span_source('shared_parameter_name', 'fn id(shared int) int {
+	ast := parse_span_text('shared_parameter_name.v', 'fn id(shared int) int {
 	return shared
 }
 ')
 	assert ast.nodes.any(it.kind == .param && it.value == 'shared' && it.typ_text() == 'int' && !it.is_mut)
-	grouped_ast, _ := parse_span_source('grouped_shared_parameter_name', 'fn pair(shared, other int) int {
+	grouped_ast := parse_span_text('grouped_shared_parameter_name.v', 'fn pair(shared, other int) int {
 	return shared + other
 }
 ')
@@ -536,13 +535,14 @@ fn test_shared_keyword_identifier_as_parameter_name() {
 }
 
 fn test_grouped_struct_fields_start_at_their_own_names() {
-	ast, src := parse_span_source('grouped_struct_fields', 'struct Pair {
+	src := 'struct Pair {
 	first, second, byte u8
 	inner struct {
 		x, y int
 	}
 }
-')
+'
+	ast := parse_span_text('grouped_struct_fields.v', src)
 	for name in ['first', 'second', 'byte', 'x', 'y'] {
 		fields := ast.nodes.filter(it.kind == .field_decl && it.value == name)
 		assert fields.len == 1, name
@@ -551,7 +551,7 @@ fn test_grouped_struct_fields_start_at_their_own_names() {
 }
 
 fn test_multiline_shared_call_argument_stays_a_modifier() {
-	ast, _ := parse_span_source('multiline_shared_argument', 'struct Box {}
+	ast := parse_span_text('multiline_shared_argument.v', 'struct Box {}
 
 fn consume(shared value Box) {}
 
@@ -577,7 +577,7 @@ fn main() {
 // the whole operand; the pointer/array-init variants build their nodes directly
 // on the flat AST, so they must still carry a valid, full span.
 fn test_address_of_prefix_spans_from_ampersand() {
-	ast, src := parse_span_source('addr_of', 'struct Foo { x int }
+	src := 'struct Foo { x int }
 fn main() {
 	a := &[]int{len: 1}
 	b := &Foo{x: 1}
@@ -586,7 +586,8 @@ fn main() {
 	_ = b
 	_ = c
 }
-')
+'
+	ast := parse_span_text('addr_of.v', src)
 	mut spans := []string{}
 	for node in ast.nodes {
 		if (node.kind == .prefix && node.op == .amp)
@@ -601,11 +602,12 @@ fn main() {
 
 // Prefix expressions span from the operator to the end of their operand.
 fn test_prefix_expression_spans_operator_to_operand() {
-	ast, src := parse_span_source('prefix', 'fn main() {
+	src := 'fn main() {
 	m := -42
 	_ = m
 }
-')
+'
+	ast := parse_span_text('prefix.v', src)
 	mut saw_prefix := false
 	for node in ast.nodes {
 		if node.kind == .prefix {
@@ -620,7 +622,7 @@ fn test_prefix_expression_spans_operator_to_operand() {
 // (`..high` / `..`) whose synthetic low bound has no span — those anchor at the
 // `..` token rather than collapsing onto the high bound or the closing `]`.
 fn test_slice_range_bounds_span_full_range() {
-	ast, src := parse_span_source('ranges', 'fn main() {
+	src := 'fn main() {
 	xs := [1, 2, 3, 4]
 	a := xs[..2]
 	b := xs[..]
@@ -631,7 +633,8 @@ fn test_slice_range_bounds_span_full_range() {
 	_ = c
 	_ = d
 }
-')
+'
+	ast := parse_span_text('ranges.v', src)
 	mut ranges := []string{}
 	for node in ast.nodes {
 		if node.kind == .range {
@@ -649,13 +652,14 @@ fn test_slice_range_bounds_span_full_range() {
 // opening `[` rather than the following token, and each inner row must span from
 // its own opening `[`.
 fn test_inferred_fixed_array_spans_from_opening_bracket() {
-	ast, src := parse_span_source('inferred_fixed', 'fn main() {
+	src := 'fn main() {
 	a := [..]int[1, 2, 3]
 	b := [..][..]int[[1], [2, 3]]
 	_ = a
 	_ = b
 }
-')
+'
+	ast := parse_span_text('inferred_fixed.v', src)
 	mut saw_a := false
 	mut saw_b := false
 	mut saw_row := false
@@ -682,11 +686,12 @@ fn test_inferred_fixed_array_spans_from_opening_bracket() {
 // prefix is consumed, so the array_literal node must span from the outer opening
 // `[` of the type prefix, not just the value list.
 fn test_explicit_fixed_array_value_literal_spans_from_type_prefix() {
-	ast, src := parse_span_source('fixed_value', 'fn main() {
+	src := 'fn main() {
 	a := [3]int[1, 2, 3]
 	_ = a
 }
-')
+'
+	ast := parse_span_text('fixed_value.v', src)
 	mut saw := false
 	for node in ast.nodes {
 		if node.kind == .array_literal && node.typ_text() == '[3]int' {
@@ -701,13 +706,14 @@ fn test_explicit_fixed_array_value_literal_spans_from_type_prefix() {
 // `.postfix` parent: the child `.array_literal` spans only `[1, 2, 3]`, while the
 // postfix spans the whole `[1, 2, 3]!`.
 fn test_postfix_fixed_array_literal_excludes_bang_from_child() {
-	ast, src := parse_span_source('bang', 'fn main() {
+	src := 'fn main() {
 	a := [1, 2, 3]!
 	b := [42]!
 	_ = a
 	_ = b
 }
-')
+'
+	ast := parse_span_text('bang.v', src)
 	mut literals := []string{}
 	mut postfixes := []string{}
 	for node in ast.nodes {
@@ -727,10 +733,11 @@ fn test_postfix_fixed_array_literal_excludes_bang_from_child() {
 // the checker reports diagnostics against, so it must carry the directive's span
 // (from the leading `$`) rather than a zero position.
 fn test_compile_error_sentinel_call_has_directive_span() {
-	ast, src := parse_span_source('compile_error', 'fn main() {
+	src := 'fn main() {
 	\$compile_error("boom")
 }
-')
+'
+	ast := parse_span_text('compile_error.v', src)
 	mut saw := false
 	for node in ast.nodes {
 		if node.kind == .call && node.value == '__v_compile_error' {
@@ -745,11 +752,12 @@ fn test_compile_error_sentinel_call_has_directive_span() {
 // Lambda nodes are built directly on the flat AST; they must still receive a
 // valid span covering the whole lambda rather than a zero position.
 fn test_lambda_nodes_have_valid_spans() {
-	ast, src := parse_span_source('lambda', 'fn main() {
+	src := 'fn main() {
 	f := |it| it + 7
 	_ = f
 }
-')
+'
+	ast := parse_span_text('lambda.v', src)
 	mut saw_lambda := false
 	for node in ast.nodes {
 		if node.kind == .lambda_expr {
@@ -765,7 +773,7 @@ fn test_lambda_nodes_have_valid_spans() {
 // the enclosing declaration continues, otherwise later patterns are parsed as
 // stray function-body statements and the real `return` is lost.
 fn test_comptime_match_expression_consumes_all_branches() {
-	ast, _ := parse_span_source('comptime_match_expr', 'fn choose[T]() int {
+	ast := parse_span_text('comptime_match_expr.v', 'fn choose[T]() int {
 	value := \$match T.unaliased_typ {
 		int { 1 }
 		\$float { 2 }
@@ -793,7 +801,7 @@ fn test_comptime_match_expression_consumes_all_branches() {
 }
 
 fn test_comptime_type_accessor_initializers_stay_single_expressions() {
-	ast, _ := parse_span_source('comptime_type_init', 'struct Box[T] {}
+	ast := parse_span_text('comptime_type_init.v', 'struct Box[T] {}
 
 fn make_zero[T](x ?T) {
 	_ := typeof(x).payload_type{}
@@ -869,7 +877,7 @@ fn make_zero[T](x ?T) {
 }
 
 fn test_comptime_fixed_array_targets_stay_type_nodes() {
-	ast, _ := parse_span_source('comptime_fixed_array_type_arg', 'struct Box[T] {}
+	ast := parse_span_text('comptime_fixed_array_type_arg.v', 'struct Box[T] {}
 
 fn main() {
 	_ := \$zero([2]int{})
@@ -896,7 +904,7 @@ fn main() {
 }
 
 fn test_comptime_map_and_generic_targets_stay_type_nodes() {
-	ast, _ := parse_span_source('comptime_map_generic_type_arg', 'struct Box[T] {}
+	ast := parse_span_text('comptime_map_generic_type_arg.v', 'struct Box[T] {}
 
 fn main() {
 	_ := \$zero(map[string]int{})
@@ -966,7 +974,7 @@ fn test_local_binding_scopes_track_shadowing_and_nesting() {
 }
 
 fn test_inline_struct_access_modifiers_preserve_field_metadata() {
-	ast, src := parse_span_source('inline_struct_access', 'struct Record {
+	src := 'struct Record {
 	private_value int
 	mut mutable_value int
 	pub public_value int
@@ -979,7 +987,8 @@ pub:
 	pub mut left, right int
 	mut u8
 }
-')
+'
+	ast := parse_span_text('inline_struct_access.v', src)
 	fields := ast.nodes.filter(it.kind == .field_decl)
 	assert fields.map(it.value) == ['private_value', 'mutable_value', 'public_value',
 		'public_mutable_value', 'private_again', 'section_value', 'override_value', 'section_again',
@@ -992,7 +1001,7 @@ pub:
 }
 
 fn test_struct_access_keyword_fields_keep_composite_types() {
-	ast, _ := parse_span_source('access_keyword_types', 'struct ArrayField { pub []int }
+	ast := parse_span_text('access_keyword_types.v', 'struct ArrayField { pub []int }
 struct MapField { pub map[string]int }
 struct PointerField { pub &int = unsafe { nil } }
 struct FunctionField { pub fn () int }
@@ -1019,7 +1028,7 @@ struct InlineComposite {
 }
 
 fn test_inline_struct_access_preserves_attributes_after_modifier() {
-	ast, _ := parse_span_source('inline_access_attributes', 'struct Record {
+	ast := parse_span_text('inline_access_attributes.v', 'struct Record {
 	pub @[required] value int
 	pub mut @[required] other int
 }

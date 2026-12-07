@@ -1,36 +1,26 @@
-import math { floor, sqrt }
-
-fn async(arr_size int, init_val f64) f64 {
-	mut val_arr := []f64{}
-
-	for _ in 1 .. arr_size {
-		val_arr << floor((sqrt(init_val) / 2) * 3)
-	}
-
-	return sum(val_arr.map(it / 2))
-}
-
-fn sum(val_arr []f64) f64 {
-	mut result := f64(0)
-
-	for val in val_arr {
-		result += val
-	}
-
-	return result
+fn wait_for_start(start chan bool, index int) f64 {
+	_ := <-start or { panic(err) }
+	return f64(index) + 0.5
 }
 
 fn test_array_of_threads_wait() {
-	size := 2000_000
-	init_val := 123456
-	println('Async')
-	mut results := []thread f64{len: 16, cap: 16}
-	for num in 0 .. 15 {
-		results << spawn async(size, init_val + num)
+	empty_slots := 16
+	worker_count := 15
+	start := chan bool{cap: worker_count}
+	// An explicit length leaves empty handles at the front of the array (#12350).
+	mut workers := []thread f64{len: empty_slots, cap: empty_slots}
+	for i in 0 .. worker_count {
+		workers << spawn wait_for_start(start, i)
 	}
-	waited_results := results.wait()
+	// Release the workers once the array holds every handle.
+	for _ in 0 .. worker_count {
+		start <- true
+	}
 
-	println(waited_results)
-	println(sum(waited_results))
-	assert sum(waited_results) == 7.9049960475e+09
+	results := workers.wait()
+	assert results.len == empty_slots + worker_count
+	assert results[..empty_slots] == []f64{len: empty_slots}
+	for i, result in results[empty_slots..] {
+		assert result == f64(i) + 0.5
+	}
 }

@@ -49,7 +49,8 @@ jobs:
             ls -la
             export LDFLAGS="-latomic"
             export VFLAGS="-gc none -no-retry-compilation -cc cc"
-            make
+            # The compiler that the snapshot builds; `generate` builds the optimized one with it.
+            make BOOTSTRAP_STAGES=2
             file ./v
             ls -la ./v
             # The explicit system-compiler fallback has no prebuilt GC archive.

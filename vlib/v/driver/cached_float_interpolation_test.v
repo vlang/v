@@ -1,6 +1,5 @@
-module driver
-
 import os
+import v.cmdexec
 
 fn test_cached_float_interpolation_preserves_its_allocation_budget() ! {
 	$if !macos && !linux {
@@ -30,15 +29,33 @@ fn main() {
 	println("\${length}:\${after - before}")
 	println(format_values(10.3, 0.123456, 200.25, 7.0))
 }'
+	mut flags := ['-prod', '-cc', 'clang', '-gc', 'boehm', '-d', 'use_bundled_libgc', '-show-timings']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			flags << ['-d', 'glibc']
+		}
+	}
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Keep V's production cache path and measure allocations without native optimization or LTO.
+			flags << ['-no-prod-options', '-cflags', '-O0']
+		}
+	}
+	environment := {
+		'VFLAGS':                              ''
+		'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
+		'V3_CACHE_FORCE_SOURCE':               ''
+		'V3_CACHE_ALL_DECLARATIONS':           ''
+		'V3CACHE':                             cache
+		'V3_CACHE_TRACE':                      '1'
+		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
+		'V3_DISABLE_UNCHANGED_BUILD_CACHE':    '1'
+	}
 	for phase in ['cold', 'warm'] {
 		// Change a program symbol so the warm build generates C again while reusing
 		// the same cached module interfaces and their pruned declarations.
 		os.write_file(source, program.replace('format_values', 'format_values_${phase}'))!
-		compiled := os.exec(['env', '-u', 'VFLAGS', '-u', 'V3_INTERNAL_CACHE_FORCE_SOURCE', '-u',
-			'V3_CACHE_FORCE_SOURCE', '-u', 'V3_CACHE_ALL_DECLARATIONS', 'V3CACHE=' + cache,
-			'V3_CACHE_TRACE=1', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1',
-			'V3_DISABLE_UNCHANGED_BUILD_CACHE=1', @VEXE, '-prod', '-cc', 'clang', '-gc', 'boehm',
-			'-d', 'use_bundled_libgc', '-show-timings', '-o', binary, source])
+		compiled := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-o', binary, source], '', environment)
 		assert compiled.exit_code == 0, '${phase}: ${compiled.output}'
 		if phase == 'warm' {
 			assert compiled.output.contains('parsed .vh files'), compiled.output

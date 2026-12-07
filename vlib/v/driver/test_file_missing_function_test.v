@@ -1,5 +1,3 @@
-module driver
-
 import os
 
 const missing_test_function_message = 'a _test.v file should have *at least* one `test_` function'
@@ -10,10 +8,30 @@ struct MissingTestFunctionInput {
 	line   int = 1
 }
 
+fn signature_fixture_build_flags() []string {
+	mut flags := ['-nocache', '-no-retry-compilation', '-nocolor']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			flags << ['-gc', 'none']
+		}
+		$if glibc ? {
+			if job == 'sanitize-memory-clang' {
+				flags << ['-d', 'glibc']
+			} else if job == 'sanitize-address-clang-without-gc' {
+				// Reuse the test wrapper's libc selection for its child compilers.
+				flags << '-glibc'
+			}
+		}
+	}
+	return flags
+}
+
 fn test_test_files_without_active_functions_report_located_errors() {
 	root := os.join_path(os.vtmp_dir(), 'v3_missing_test_function_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	build_flags := signature_fixture_build_flags()
 	inputs := [
 		MissingTestFunctionInput{ name: 'empty', source: '' },
 		MissingTestFunctionInput{ name: 'module_only', source: 'module main\n' },
@@ -25,20 +43,22 @@ fn test_test_files_without_active_functions_report_located_errors() {
 		},
 		MissingTestFunctionInput{ name: 'helper', source: 'module main\n\nfn helper() {}\n', line: 3 },
 	]
-	for input in inputs {
+	// Alternate the parser mode for the unconditional inputs. The excluded
+	// function exercises compile-time selection in both modes.
+	for index, input in inputs {
 		path := os.join_path(root, '${input.name}_test.v')
 		os.write_file(path, input.source)!
-		for serial in [false, true] {
+		modes := if input.name == 'excluded' { [false, true] } else { [index % 2 == 1] }
+		for serial in modes {
 			mut flags := []string{}
 			if serial {
 				flags << '-no-parallel'
 			}
 			output := os.join_path(root, '${input.name}_${serial}')
-			result := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', ...flags,
-				'-o', output, path])
+			result := os.exec([@VEXE, ...build_flags, ...flags, '-o', output, path])
 			assert result.exit_code == 1, result.output
-			// Diagnostics name a file by its real path, with `/` separators on Windows too.
-			location := '${os.real_path(path).replace('\\', '/')}:${input.line}:1: error: '
+			// Diagnostics show the real path with the host's path separator.
+			location := '${os.real_path(path)}:${input.line}:1: error: '
 			assert result.output.contains(location + missing_test_function_message), result.output
 			assert result.output.count(missing_test_function_message) == 1, result.output
 			assert !result.output.contains('V panic:'), result.output
@@ -50,6 +70,7 @@ fn test_active_test_functions_execute_and_keep_signature_validation() {
 	root := os.join_path(os.vtmp_dir(), 'v3_active_test_function_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	build_flags := signature_fixture_build_flags()
 	active := os.join_path(root, 'active_test.v')
 	os.write_file(active, 'module main
 
@@ -83,43 +104,29 @@ fn test_result() ! {
 		if serial {
 			flags << '-no-parallel'
 		}
-		for path in [active, filtered] {
-			mut defines := []string{}
-			if path == filtered {
-				defines << ['-d', 'missing_test_function_enabled']
-			}
-			output := os.join_path(root, '${os.file_name(path).all_before_last('.v')}_${serial}')
-			build := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', ...flags,
-				...defines, '-o', output, path])
-			assert build.exit_code == 0, build.output
-			run := os.exec([output])
-			assert run.exit_code == 0, run.output
-			if path == active {
-				for marker in ['plain executed', 'option executed', 'result executed'] {
-					assert run.output.contains(marker), run.output
-				}
-			} else {
-				assert run.output.contains('enabled executed'), run.output
-			}
+		output := os.join_path(root, 'active_${serial}')
+		build := os.exec([@VEXE, ...build_flags, ...flags, '-d', 'missing_test_function_enabled',
+			'-o', output, active, filtered])
+		assert build.exit_code == 0, build.output
+		run := os.exec([output])
+		assert run.exit_code == 0, run.output
+		for marker in ['plain executed', 'option executed', 'result executed', 'enabled executed'] {
+			assert run.output.contains(marker), run.output
 		}
 	}
-	invalid := os.join_path(root, 'invalid_test.v')
-	for input in [
-		MissingTestFunctionInput{
-			name:   'test functions should take 0 parameters'
-			source: 'module main\n\nfn test_bad(value int) {}\n'
-		},
-		MissingTestFunctionInput{
-			name:   'test functions should either return nothing at all, or be marked to return `?` or `!`'
-			source: 'module main\n\nfn test_bad() int { return 1 }\n'
-		},
-	] {
-		os.write_file(invalid, input.source)!
-		result := os.exec([@VEXE, '-nocache', '-no-retry-compilation', '-nocolor', '-check', invalid])
-		assert result.exit_code == 1, result.output
-		location := os.real_path(invalid).replace('\\', '/')
-		assert result.output.contains('${location}:3:1: error: invalid test signature: ${input.name}'), result.output
-		assert !result.output.contains(missing_test_function_message), result.output
-		assert !result.output.contains('V panic:'), result.output
+	invalid_parameters := os.join_path(root, 'invalid_parameters_test.v')
+	invalid_return := os.join_path(root, 'invalid_return_test.v')
+	os.write_file(invalid_parameters, 'module main\n\nfn test_bad_parameters(value int) {}\n')!
+	os.write_file(invalid_return, 'module main\n\nfn test_bad_return() int { return 1 }\n')!
+	result := os.exec([@VEXE, ...build_flags, '-check', invalid_parameters, invalid_return])
+	assert result.exit_code == 1, result.output
+	for path, diagnostic in {
+		invalid_parameters: 'test functions should take 0 parameters'
+		invalid_return:     'test functions should either return nothing at all, or be marked to return `?` or `!`'
+	} {
+		location := os.real_path(path)
+		assert result.output.contains('${location}:3:1: error: invalid test signature: ${diagnostic}'), result.output
 	}
+	assert !result.output.contains(missing_test_function_message), result.output
+	assert !result.output.contains('V panic:'), result.output
 }

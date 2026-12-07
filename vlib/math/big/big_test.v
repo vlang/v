@@ -247,46 +247,55 @@ const mul_test_data = [
 // vfmt on
 
 struct DivModTest {
-	dividend  TestInteger
-	divisor   TestInteger
-	quotient  TestInteger
-	remainder TestInteger
+	dividend  big.Integer
+	divisor   big.Integer
+	quotient  big.Integer
+	remainder big.Integer
+}
+
+fn div_mod_case(dividend TestInteger, divisor TestInteger, quotient TestInteger, remainder TestInteger) DivModTest {
+	return DivModTest{
+		dividend:  dividend.parse()
+		divisor:   divisor.parse()
+		quotient:  quotient.parse()
+		remainder: remainder.parse()
+	}
 }
 
 // vfmt off
 const div_mod_test_data = [
-	DivModTest{0, 7, 0, 0},
-	DivModTest{0, -7, 0, 0},
-	DivModTest{3, 7, 0, 3},
-	DivModTest{-3, -7, 0, -3},
-	DivModTest{-3, 7, 0, -3},
-	DivModTest{3, -7, 0, 3},
-	DivModTest{7, 3, 2, 1},
-	DivModTest{-7, -3, 2, -1},
-	DivModTest{-7, 3, -2, -1},
-	DivModTest{7, -3, -2, 1},
-	DivModTest{8, 2, 4, 0},
-	DivModTest{-8, -2, 4, 0},
-	DivModTest{-8, 2, -4, 0},
-	DivModTest{8, -2, -4, 0},
-	DivModTest{13, 10, 1, 3},
-	DivModTest{13, 9, 1, 4},
-	DivModTest{7, 5, 1, 2},
-	DivModTest{'2103180314840157', '1631403814113', 1289, '300798448500'},
-	DivModTest{'21408410031413414147401', '3130541314113413', '6838564', '2900204736088469'}
-	DivModTest{
+	div_mod_case(0, 7, 0, 0),
+	div_mod_case(0, -7, 0, 0),
+	div_mod_case(3, 7, 0, 3),
+	div_mod_case(-3, -7, 0, -3),
+	div_mod_case(-3, 7, 0, -3),
+	div_mod_case(3, -7, 0, 3),
+	div_mod_case(7, 3, 2, 1),
+	div_mod_case(-7, -3, 2, -1),
+	div_mod_case(-7, 3, -2, -1),
+	div_mod_case(7, -3, -2, 1),
+	div_mod_case(8, 2, 4, 0),
+	div_mod_case(-8, -2, 4, 0),
+	div_mod_case(-8, 2, -4, 0),
+	div_mod_case(8, -2, -4, 0),
+	div_mod_case(13, 10, 1, 3),
+	div_mod_case(13, 9, 1, 4),
+	div_mod_case(7, 5, 1, 2),
+	div_mod_case('2103180314840157', '1631403814113', 1289, '300798448500'),
+	div_mod_case('21408410031413414147401', '3130541314113413', '6838564', '2900204736088469')
+	div_mod_case(
 		'13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096',
 		'13407807926845237209807376456131917626043958556151178674833163543294276330515137663421134775482798690129946803802212663956180562088664022929883876655300863',
 		1,
 		'3097359889766648542073928501435407264441214702890397900427487699558409313380739522684104737560085054384273386897573320723282547016549772350783233',
-	},
-	DivModTest{
+	),
+	div_mod_case(
 		'24388660549343689307666288436614463270948472382596516055139370678271628439810393042585576900667596857198513726355043536294702186342478937800831',
 		'38733748171303628844838787580045178098452927239062690602450784467058896912531690007767956310348951731921168881868406259712',
 		'629648864382619361826',
 		'2724578611525334851445652767465274410979805962941953382558409365935061481311529445551691298696266856092833571769883246719',
-	},
-     DivModTest{'1', '115792089237316195423570985008687907853269984665640564039457584007908834671663', '0', '1'},
+	),
+     div_mod_case('1', '115792089237316195423570985008687907853269984665640564039457584007908834671663', '0', '1'),
 ]
 // vfmt on
 
@@ -694,11 +703,14 @@ fn test_addition() {
 	}
 }
 
+const sign_operand_start = -10
+const sign_operands = []big.Integer{len: 20, init: big.integer_from_int(sign_operand_start + index)}
+
 fn test_add_sign() {
-	for a in -10 .. 10 {
-		for b in -10 .. 10 {
-			big_a := big.integer_from_int(a)
-			big_b := big.integer_from_int(b)
+	for i, big_a in sign_operands {
+		a := sign_operand_start + i
+		for j, big_b in sign_operands {
+			b := sign_operand_start + j
 			assert (big_a + big_b).str() == (a + b).str()
 		}
 	}
@@ -716,13 +728,13 @@ fn test_mul() {
 	}
 
 	for t in div_mod_test_data {
-		assert t.divisor.parse() * t.quotient.parse() == t.dividend.parse() - t.remainder.parse()
+		assert t.divisor * t.quotient == t.dividend - t.remainder
 	}
 }
 
 fn test_div() {
 	for t in div_mod_test_data {
-		assert t.dividend.parse() / t.divisor.parse() == t.quotient.parse()
+		assert t.dividend / t.divisor == t.quotient
 	}
 	for t in div_test_data {
 		assert t.dividend.parse() / t.divisor.parse() == t.quotient.parse()
@@ -731,7 +743,7 @@ fn test_div() {
 
 fn test_mod() {
 	for t in div_mod_test_data {
-		assert t.dividend.parse() % t.divisor.parse() == t.remainder.parse()
+		assert t.dividend % t.divisor == t.remainder
 	}
 }
 
@@ -742,13 +754,13 @@ fn test_mod_euclid() {
 }
 
 fn test_mod_sign() {
-	for a in -10 .. 10 {
-		for b in -10 .. 10 {
+	for i, big_a in sign_operands {
+		a := sign_operand_start + i
+		for j, big_b in sign_operands {
+			b := sign_operand_start + j
 			if b == 0 {
 				continue
 			}
-			big_a := big.integer_from_int(a)
-			big_b := big.integer_from_int(b)
 			assert (big_a % big_b).str() == (a % b).str()
 		}
 	}
@@ -756,18 +768,13 @@ fn test_mod_sign() {
 
 fn test_div_mod() {
 	for t in div_mod_test_data {
-		a := t.dividend.parse()
-		b := t.divisor.parse()
-		eq := t.quotient.parse()
-		er := t.remainder.parse()
-
-		q, r := a.div_mod(b)
-		assert q == eq
-		assert r == er
+		q, r := t.dividend.div_mod(t.divisor)
+		assert q == t.quotient
+		assert r == t.remainder
 	}
 
 	// an extra test for checked division by zero
-	if _, _ := div_mod_test_data[0].dividend.parse().div_mod_checked(TestInteger(0).parse()) {
+	if _, _ := div_mod_test_data[0].dividend.div_mod_checked(TestInteger(0).parse()) {
 		assert false, 'Division by 0 should return an error'
 	}
 }

@@ -280,6 +280,8 @@ fn C.GC_REALLOC(ptr voidptr, n uint) voidptr
 fn C.GC_FREE(ptr voidptr)
 
 $if !windows {
+	// pthread_t is a C typedef; v.workers declares it the same way.
+	@[typedef]
 	struct C.pthread_t {}
 
 	@[markused]

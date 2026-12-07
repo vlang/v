@@ -1,5 +1,6 @@
 import strings
 import os
+import v.cmdexec
 
 const max_params = get_max_params()
 const max_string_params = get_max_string_params()
@@ -96,7 +97,6 @@ fn test_closures_with_n_args() {
 			// a pointer to the entire closure context as their last argument anyways
 			v_code.writeln("
 fn test_big_closure_${typ}_${i}() {
-	println('test_big_closure_${typ}_${i}')
 	mut local := 123
 	mut local_2 := 234
 	mut z := ${init_val}
@@ -134,7 +134,6 @@ fn test_big_closure_${typ}_${i}() {
 		// a pointer to the entire closure context as their last argument anyways
 		v_code.writeln("
 fn test_big_closure_string_${i}() {
-	println('test_big_closure_string_${i}')
 	mut local := 123
 	mut local_2 := 234
 	mut z := ${init_val}
@@ -173,7 +172,6 @@ fn test_big_closure_string_${i}() {
 			// a pointer to the entire closure context as their last argument anyways
 			v_code.writeln("
 fn test_closure_return_${styp}_${i}() ! {
-	println('test_closure_return_${styp}_${i}')
 	mut local := 123
 	mut local_2 := 234
 	mut z := 1234
@@ -190,19 +188,30 @@ fn test_closure_return_${styp}_${i}() ! {
 
 	code := v_code.str()
 	println('Compiling V code (${code.count('\n')} lines) ...')
-	wrkdir := os.join_path(os.vtmp_dir(), 'closure_generator_tests')
-	os.mkdir_all(wrkdir)!
-	os.chdir(wrkdir)!
-	full_path_to_target := os.join_path(wrkdir, 'closure_return_test.v')
+	work_dir := os.join_path(os.vtmp_dir(), 'closure_generator_tests_${os.getpid()}')
+	os.mkdir_all(work_dir)!
+	defer { os.rmdir_all(work_dir) or {} }
+	full_path_to_target := os.join_path(work_dir, 'closure_return_test.v')
 	os.write_file(full_path_to_target, code)!
 	vexe := os.getenv('VEXE')
-	cmd := '${os.quoted_path(vexe)} -keepc -cg -showcc ${full_path_to_target}'
-	res := os.exec([vexe, '-keepc', '-cg', '-showcc', full_path_to_target])
-	if res.exit_code != 0 {
-		eprintln(res.output)
-		eprintln('> failed exit code: ${res.exit_code} | cmd:\n${cmd}')
-		assert false
+	mut args := ['-showcc']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan := job == 'sanitize-address-clang-without-gc'
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if job == 'sanitize-memory-clang' || asan {
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu shard's libc selection.
+			args << '-glibc'
+		}
 	}
-	os.chdir(os.dir(vexe)) or {}
-	os.rmdir_all(wrkdir) or {}
+	args << full_path_to_target
+	// The generated cases have their own function names.
+	res := cmdexec.run_in_merged_with_env(vexe, args, work_dir, {
+		'VTEST_ONLY_FN': ''
+	})
+	cmd := [vexe, ...args].map(os.quoted_path(it)).join(' ')
+	assert res.exit_code == 0, '${cmd}\n${res.output}'
 }

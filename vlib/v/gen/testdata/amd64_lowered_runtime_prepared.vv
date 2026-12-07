@@ -1,0 +1,11 @@
+module prepared
+@[heap]
+pub struct Prepared {
+pub mut:
+    counts map[string]int
+    roots []string
+    ready bool
+}
+pub fn make() &Prepared {
+    return &Prepared{counts: map[string]int{"kept": 7}, roots: ["first", "last"], ready: true}
+}

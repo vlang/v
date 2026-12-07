@@ -1,10 +1,10 @@
-import net.http
+import crypto.pem
 
-fn test_main() {
-	mut count := 0
-	$for method_val in http.Method.values {
-		println(method_val.name)
-		count++
+fn test_comptime_for_values_of_module_qualified_enum() {
+	mut names := []string{}
+	$for header in pem.Header.values {
+		names << header.name
 	}
-	assert count > 0
+	assert 'proctype' in names
+	assert 'crl' in names
 }

@@ -358,7 +358,7 @@ fn path_rel_parity_cases() [][]string {
 		['..', '..', '.']
 		['../a', '../b', '..${sep}b']
 		// ".." in the target is fine; it is only the base that cannot start with it
-		['a', '../b', '..${sep}..${sep}b'],
+		['a', '../b', '..${sep}..${sep}b']
 	]
 }
 
@@ -381,7 +381,7 @@ fn test_path_rel_errors() {
 		['..', 'a']
 		['../a', 'b']
 		['../..', 'a']
-		['../a', 'a'],
+		['../a', 'a']
 	]
 	for c in failing {
 		mut failed := false
@@ -417,7 +417,7 @@ fn test_path_rel_roots_and_case() ! {
 			[r'C:..\a', 'C:b']
 			['C:a', r'C:\a']
 			[r'\\server\s1\a', r'\\server\s2\a']
-			[r'\\?\UNC\srv\s1\a', r'\\?\UNC\srv\s2\a'],
+			[r'\\?\UNC\srv\s1\a', r'\\?\UNC\srv\s2\a']
 		]
 		for c in failing {
 			mut failed := false
@@ -440,7 +440,7 @@ fn test_path_rel_result_resolves_to_target() {
 		['/a/b/c', '/a/d/e']
 		['/a/b', '/a/b/c/d']
 		['/x', '/y/z']
-		['p/q', 'p/r/s'],
+		['p/q', 'p/r/s']
 	]
 	for p in pairs {
 		rel := path_rel(p[0], p[1]) or { panic(err) }

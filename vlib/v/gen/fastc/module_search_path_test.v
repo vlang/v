@@ -4,13 +4,6 @@ import os
 import v.pref
 import v.cmdexec
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
-
 fn test_fastc_full_runtime_honors_module_search_paths() {
 	$if !macos && !linux {
 		return
@@ -49,8 +42,11 @@ fn main() { println(consumer.encode(encoding.TextEncoder{})) }
 		assert cache.len == 2
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-path', '${root}|@vmodules|@vlib', '-nocache',
-		'-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-path', '${root}|@vmodules|@vlib',
+		'-nocache', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

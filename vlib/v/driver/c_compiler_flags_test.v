@@ -448,7 +448,7 @@ fn test_macos_linux_cross_compile_uses_bundled_amd64_sysroot() {
 		assert c_compiler_target_args(target, 'clang', true, '/tmp/linuxroot')! == [
 			'-target',
 			'x86_64-linux-gnu',
-			'-I',
+			'-isystem',
 			'/tmp/linuxroot/include',
 		]
 	}
@@ -1197,6 +1197,34 @@ fn test_v3_select_c_compiler_windows_prod_never_uses_tcc_or_the_bare_cc() {
 		c_compiler_explicit: true
 	})
 	assert explicit.c_compiler == 'gcc'
+}
+
+fn test_v3_select_c_compiler_defaults_emcc_for_wasm32_emscripten() {
+	target := pref.target_from('wasm32_emscripten', 'wasm32') or { panic(err) }
+	host := pref.host_target()
+	base := V3BundledTccProbeOptions{
+		backend:     'c'
+		c_compiler:  'cc'
+		host_os:     host.os
+		host_target: host
+		target:      target
+		bundled_tcc: os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	}
+	selection := v3_select_c_compiler(@VEXEROOT, base)
+	assert selection.c_compiler == 'emcc', selection.c_compiler
+	assert selection.implicit_tcc == ''
+	assert !selection.use_implicit_tcc_semantics
+	assert selection.effective_c_compiler != 'tinyc'
+	// emcc carries its own target, so no target arguments are needed even when
+	// it was selected implicitly rather than named with -cc.
+	assert c_compiler_target_args(target, 'emcc', false, '')! == []string{}
+	// An explicitly named compiler is still kept as given.
+	explicit := v3_select_c_compiler(@VEXEROOT, V3BundledTccProbeOptions{
+		...base
+		c_compiler:          'clang'
+		c_compiler_explicit: true
+	})
+	assert explicit.c_compiler == 'clang'
 }
 
 fn test_v3_select_c_compiler_native_windows_prod_outside_amd64_uses_the_platform_gcc() {
@@ -2383,31 +2411,24 @@ fn test_v3_tcc_flags_dump_matches_monolithic_command() {
 					}
 				}
 			}
-			for with_dump in [false, true] {
-				mut build_args := args.clone()
-				build_args << ['-showcc', '-o', output, source]
-				if with_dump {
-					build_args << ['-dump-c-flags', dump_file]
-				}
-				build := cmdexec.run(@VEXE, build_args)
-				assert build.exit_code == 0, build.output
-				commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> ')
-					&& it.contains('-o out'))
-				assert commands.len == 1, build.output
-				command := cgen.tokenize_c_flag(commands[0].trim_space().trim_left('> '))
-				output_index := command.index('-o')
-				assert output_index > 0, commands[0]
-				mut actual := command[1..output_index].clone()
-				actual << command[output_index + 3..]
-				assert actual == expected, '${flags_dump.output}\n${commands[0]}'
-				if source_text.contains('-framework') {
-					assert actual.any(it.contains('CoreFoundation.framework'))
-					assert !actual.any(it.starts_with('-F'))
-				}
-				if with_dump {
-					assert os.read_lines(dump_file)! == dump_lines
-				}
+			mut build_args := args.clone()
+			build_args << ['-showcc', '-dump-c-flags', dump_file, '-o', output, source]
+			build := cmdexec.run(@VEXE, build_args)
+			assert build.exit_code == 0, build.output
+			commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> ')
+				&& it.contains('-o out'))
+			assert commands.len == 1, build.output
+			command := cgen.tokenize_c_flag(commands[0].trim_space().trim_left('> '))
+			output_index := command.index('-o')
+			assert output_index > 0, commands[0]
+			mut actual := command[1..output_index].clone()
+			actual << command[output_index + 3..]
+			assert actual == expected, '${flags_dump.output}\n${commands[0]}'
+			if source_text.contains('-framework') {
+				assert actual.any(it.contains('CoreFoundation.framework'))
+				assert !actual.any(it.starts_with('-F'))
 			}
+			assert os.read_lines(dump_file)! == dump_lines
 		}
 	}
 }
@@ -2463,7 +2484,15 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	main_c := os.join_path(root, 'main.c')
 	exe := os.join_path(root, 'main')
 	os.write_file(source, "module object_probe\n\n@[export: 'v3_object_probe']\n@[markused]\nfn add(a i32, b i32) i32 { return a + b }\n")!
-	compiled := cmdexec.run(@VEXE, ['-prod', '-cc', clang, '-gc', 'none', '-o', object, source])
+	mut flags := ['-prod', '-cc', clang, '-gc', 'none']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// The probe checks the object format and linking with C, independent of optimization.
+			flags << ['-cflags', '-O0']
+		}
+	}
+	flags << ['-o', object, source]
+	compiled := cmdexec.run(@VEXE, flags)
 	assert compiled.exit_code == 0, compiled.output
 	data := os.read_bytes(object)!
 	assert data.len >= 4
@@ -2475,4 +2504,12 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	assert linked.exit_code == 0, linked.output
 	ran := cmdexec.run(exe, [])
 	assert ran.exit_code == 0, ran.output
+}
+
+fn test_v3_linux_cross_objects_are_machine_code_for_the_sysroot_linker() {
+	flags := v3_linux_cross_object_compile_flags(['-O3', '-flto', '-flto=thin', '-target',
+		'x86_64-linux-gnu', 'main.c'])
+	assert '-O3' in flags
+	assert '-fPIC' in flags
+	assert !flags.any(it == '-flto' || it.starts_with('-flto='))
 }

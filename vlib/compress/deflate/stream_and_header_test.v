@@ -449,7 +449,7 @@ fn test_roundtrip_varied_input_sizes() {
 		[]u8{},
 		[u8(0x41)],
 		[]u8{len: 256, init: u8(index)},
-		'A'.repeat(100_000).bytes(),
+		'A'.repeat(1_000).bytes().repeat(100),
 	]
 	for data in inputs {
 		assert_zlib_roundtrip(data)!
@@ -495,7 +495,7 @@ fn test_roundtrip_incompressible_data() {
 }
 
 fn test_roundtrip_highly_compressible_data() {
-	data := 'abcabc'.repeat(20_000).bytes()
+	data := 'abcabc'.repeat(200).bytes().repeat(100)
 	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
 		c := compress(data, format: fmt)!
 		assert c.len < data.len
@@ -522,39 +522,33 @@ fn test_decompress_rejects_two_byte_gzip_magic() {
 	assert false
 }
 
+const callback_test_data = '321323'.repeat(100).bytes().repeat(100)
+const callback_test_gzip = compress_gzip(callback_test_data) or { panic(err) }
+const callback_test_streams = [
+	compress_zlib(callback_test_data) or { panic(err) },
+	callback_test_gzip,
+	compress_raw(callback_test_data) or { panic(err) },
+]
+
 fn test_decompress_with_callback_delivers_all_formats() {
-	data := '321323'.repeat(10_000).bytes()
-	streams := [
-		compress_zlib(data)!,
-		compress_gzip(data)!,
-		compress_raw(data)!,
-	]
-	for stream in streams {
+	for stream in callback_test_streams {
 		mut acc := ChunkAcc{}
 		n := decompress_with_callback(stream, count_chunk, &acc)!
-		assert n == data.len
-		assert acc.total == data.len
+		assert n == callback_test_data.len
+		assert acc.total == callback_test_data.len
 	}
 }
 
 fn test_decompress_with_callback_gzip_chunk_sizes() {
-	data := '321323'.repeat(10_000).bytes()
-	stream := compress_gzip(data)!
 	mut acc := ChunkAcc{}
-	n := decompress_with_callback(stream, count_chunk, &acc)!
+	n := decompress_with_callback(callback_test_gzip, count_chunk, &acc)!
 	assert n == 60_000
 	assert acc.total == 60_000
 	assert acc.chunks == 2
 }
 
 fn test_decompress_with_callback_stops_when_callback_aborts() {
-	data := '321323'.repeat(10_000).bytes()
-	streams := [
-		compress_zlib(data)!,
-		compress_gzip(data)!,
-		compress_raw(data)!,
-	]
-	for stream in streams {
+	for stream in callback_test_streams {
 		mut acc := ChunkAcc{
 			limit: 1
 		}

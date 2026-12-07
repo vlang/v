@@ -9,7 +9,8 @@ fn test_synthetic_refresh_preserves_source_driver_flags() ! {
 	os.find_abs_path_of_executable('clang') or { return }
 	root := os.join_path(os.vtmp_dir(), 'vup_source_driver_flags_${os.getpid()}')
 	vroot := os.dir(@VEXE)
-	name := 'vup_sanitizer_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_vup_sanitizer_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
@@ -688,6 +689,14 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 		supported_modes << if libc.output.contains('musl') { '-musl' } else { '-glibc' }
 	}
 	os.chdir(project)!
+	// Keep V in production mode for the forced-header inventory checks. Each
+	// configuration already uses -O0, so the ASan lane can also skip native LTO.
+	mut prod_flags := ['-prod', '-cflags', '-O0']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			prod_flags << '-no-prod-options'
+		}
+	}
 	mut builds := [][]string{}
 	for compiler in ['cc', 'clang', 'gcc', 'tcc'] {
 		if compiler == 'tcc' {
@@ -705,7 +714,9 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				if compiler == 'tcc' && prod { continue }
 				mut flags := ['-cc', compiler, '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-file-list', '../shared support.v,../implementers']
-				if prod { flags << '-prod' }
+				if prod {
+					flags << prod_flags
+				}
 				flags << mode
 				if compiler == 'cc' && !prod { flags << ['-ldflags', '-L../libs -lanswer'] }
 				if compiler == 'cc' {
@@ -756,7 +767,9 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 			for prod in [false, true] {
 				mut flags := ['-cc', 'cc', '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-cflags', '-I../include']
-				if prod { flags << '-prod' }
+				if prod {
+					flags << prod_flags
+				}
 				command := if through_vtest {
 					[@VEXE, ...flags, 'test', '-run-only', selector, test_file]
 				} else {

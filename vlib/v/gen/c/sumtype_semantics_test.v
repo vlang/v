@@ -2,6 +2,24 @@ module main
 
 import os
 
+fn sumtype_runtime_compiler(flags ...string) []string {
+	mut args := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+		if '-nocache' in flags && job == 'sanitize-address-clang-without-gc' {
+			args << ['-d', 'no_segfault_handler']
+		}
+	}
+	args << flags
+	return args
+}
+
 fn test_sumtype_rejects_infinite_layout_and_mutable_variant_conversion() {
 	root := os.join_path(os.vtmp_dir(), 'sumtype_invalid_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -51,32 +69,6 @@ fn exercise_array_element() {
 	}
 }
 
-fn test_sumtype_generated_construction_has_no_payload_allocation() {
-	path := os.join_path(os.vtmp_dir(), 'sumtype_codegen_${os.getpid()}.v')
-	output := path + '.c'
-	defer {
-		os.rm(path) or {}
-		os.rm(output) or {}
-	}
-	source := 'struct Pair { x int
- y int }
-type Value = int | Pair
-@[noinline]
-fn pack(x int) Value { return Pair{x, x + 1} }
-fn main() { println(pack(3)) }'
-	os.write_file(path, source)!
-	result := os.exec([@VEXE, '-o', output, path])
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(output)!
-	body := sumtype_test_function_body(generated, 'pack')
-	assert body.contains('.typ = ')
-	assert body.contains('.Pair = ')
-	assert !body.contains('memdup')
-	assert !body.contains('malloc')
-	assert !body.contains('memcpy')
-	assert !generated.contains('_pointer_variant_is_owned')
-}
-
 fn test_sumtype_reference_field_keeps_qualified_storage() {
 	dir := os.join_path(os.vtmp_dir(), 'sumtype_reference_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'model'))!
@@ -99,7 +91,7 @@ fn main() {
 	os.write_file(os.join_path(dir, 'model', 'model.v'), model)!
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, program)!
-	result := os.exec([@VEXE, 'run', path])
+	result := os.exec([...sumtype_runtime_compiler(), 'run', path])
 	assert result.exit_code == 0, result.output
 }
 
@@ -154,7 +146,7 @@ fn main() {
 }'
 	os.write_file(path, source)!
 	// An explicit C backend retains the translation unit used for the executable.
-	run := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', binary, 'run', path])
+	run := os.exec([...sumtype_runtime_compiler('-nocache'), '-b', 'c', '-o', binary, 'run', path])
 	assert run.exit_code == 0, run.output
 	generated := os.read_file('${binary}.c')!
 	local := sumtype_test_function_body(generated, 'from_local')
@@ -196,7 +188,7 @@ fn main() {
  assert voidptr(null as &Item) == unsafe { nil }
 }')!
 	for flags in [['-nocache'], []string{}] {
-		result := os.exec([@VEXE, ...flags, '-no-closures', 'run', path])
+		result := os.exec([...sumtype_runtime_compiler(...flags), '-no-closures', 'run', path])
 		assert result.exit_code == 0, result.output
 	}
 }

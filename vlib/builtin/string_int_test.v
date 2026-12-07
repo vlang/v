@@ -1,5 +1,9 @@
 import strconv
 
+const suffixed_decimal_start = -10_000
+const suffixed_decimal_end = 100_000
+const suffixed_decimal_inputs = []string{len: suffixed_decimal_end - suffixed_decimal_start, init: (suffixed_decimal_start + index).str() + 'z'}
+
 fn test_common_atoi() {
 	// test common cases
 	assert '70zzz'.int() == 70
@@ -22,9 +26,8 @@ fn test_common_atoi() {
 	assert '-0x00_0_f_ff'.int() == -0xfff
 	assert '10_000_000'.int() == 10000000
 
-	for n in -10000 .. 100000 {
-		s := n.str() + 'z'
-		assert s.int() == n
+	for i, input in suffixed_decimal_inputs {
+		assert input.int() == suffixed_decimal_start + i
 	}
 }
 
@@ -124,9 +127,8 @@ fn test_signed_cast() {
 	assert '-0x00_0_f_ff'.i64() == -0xfff
 	assert '10_000_000'.i64() == 10000000
 
-	for n in -10000 .. 100000 {
-		s := n.str() + 'z'
-		assert s.i64() == n
+	for i, input in suffixed_decimal_inputs {
+		assert input.i64() == suffixed_decimal_start + i
 	}
 
 	// tests for i8

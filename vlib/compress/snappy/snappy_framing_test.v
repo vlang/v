@@ -7,6 +7,17 @@ import io
 // Helpers
 // ---------------------------------------------------------------------------
 
+const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100)
+
+fn framing_byte_ramp(size int) []u8 {
+	block := []u8{len: 256, init: u8(index)}
+	mut input := []u8{len: size}
+	for offset := 0; offset < size; offset += block.len {
+		copy(mut input[offset..], block)
+	}
+	return input
+}
+
 fn stream_round_trip(label string, input []u8) ! {
 	encoded := encode_stream(input)
 	decoded := decode_stream(encoded)!
@@ -82,14 +93,13 @@ fn test_stream_incompressible() {
 
 fn test_stream_exactly_one_block() {
 	// Exactly max_chunk_data_size bytes — exercises the boundary condition.
-	input := []u8{len: max_chunk_data_size, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size]
 	stream_round_trip('one-full-block', input) or { panic(err) }
 }
 
 fn test_stream_multi_block() {
 	// Spans multiple 64 KiB blocks.
-	input := []u8{len: max_chunk_data_size * 3 + 100, init: u8(index & 0xff)}
-	stream_round_trip('multi-block', input) or { panic(err) }
+	stream_round_trip('multi-block', framing_ramp) or { panic(err) }
 }
 
 fn test_stream_identifier_present() {
@@ -159,7 +169,7 @@ fn test_stream_padding_skipped() {
 // ---------------------------------------------------------------------------
 
 fn test_incremental_encoder_matches_oneshot() {
-	input := []u8{len: max_chunk_data_size + 500, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size + 500]
 
 	// One-shot
 	oneshot := encode_stream(input)
@@ -202,7 +212,7 @@ fn test_incremental_encoder_write_after_close_errors() {
 
 fn test_incremental_encoder_read_drains_output() {
 	// read() should drain bytes from the encoded output incrementally.
-	input := []u8{len: max_chunk_data_size + 100, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size + 100]
 	mut enc := StreamEncoder{}
 	enc.write(input) or { panic(err) }
 	enc.close()

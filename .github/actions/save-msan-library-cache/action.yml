@@ -1,0 +1,29 @@
+name: Save instrumented MemorySanitizer libraries
+description: Publish a cache of instrumented native libraries when another shard has yet to save it
+inputs:
+  path:
+    description: Instrumented library directories
+    required: true
+  key:
+    description: Exact library cache key
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The shards can spend several seconds or longer rebuilding after a cache miss.
+    # Check again before compressing the same directories for an already published key.
+    - name: Check whether the library cache was published during the build
+      id: published
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        lookup-only: true
+    - name: Publish the instrumented libraries
+      if: steps.published.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}

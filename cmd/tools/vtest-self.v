@@ -40,6 +40,122 @@ fn self_test_shard_for_file(path string, count int) int {
 	return int(hash % u64(count))
 }
 
+struct SelfTestChunk {
+	key    string
+	files  []SelfTestShardFile
+	weight int
+}
+
+struct SelfTestShardFile {
+	path   string
+	weight int
+}
+
+// self_test_shards assigns `files`, every test file of the checkout below the tested
+// folders, to `count` shards. The runner builds the tests of one module in one folder
+// into shared binaries of up to testing.test_module_batch_size() files (other tests in
+// binaries of up to testing.test_batch_size() files), compiling the module
+// once for each. Shards get whole chunks in decreasing order of weight. The
+// weight is normally the file count and includes estimated runtime for
+// instrumented tests. All runners compute their assignment from the same files.
+fn self_test_shards(files []string, count int, estimate_cost bool) map[string]int {
+	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
+	module_chunk_size := if testing.test_module_batch_size() > 1 {
+		testing.test_module_batch_size()
+	} else {
+		1
+	}
+	mut sorted := files.clone()
+	sorted.sort()
+	mut groups := map[string][]SelfTestShardFile{}
+	mut group_keys := []string{}
+	for file in sorted {
+		source := os.read_file(file) or { '' }
+		module_name := self_test_source_module(source)
+		group := if module_name in ['', 'main'] {
+			vtest.test_import_group(source)
+		} else {
+			''
+		}
+		key := os.dir(file[vroot.len + 1..]).replace('\\', '/') + '\n' + group + '\n' + module_name
+		if key !in groups {
+			group_keys << key
+		}
+		groups[key] << SelfTestShardFile{
+			path:   file
+			weight: if estimate_cost { testing.test_file_weight(source) } else { 1 }
+		}
+	}
+	mut chunks := []SelfTestChunk{}
+	for key in group_keys {
+		group := groups[key]
+		// The key ends with the module of the files: none, or `main`, for programs.
+		key_module := key.all_after_last('\n')
+		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
+		for start := 0; start < group.len; start += chunk_size {
+			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
+			files_in_chunk := group[start..end]
+			mut weight := 0
+			for file in files_in_chunk {
+				weight += file.weight
+			}
+			chunks << SelfTestChunk{
+				key:    '${key}#${start / chunk_size}'
+				files:  files_in_chunk
+				weight: weight
+			}
+		}
+	}
+	chunks.sort_with_compare(fn (a &SelfTestChunk, b &SelfTestChunk) int {
+		if a.weight != b.weight {
+			return b.weight - a.weight
+		}
+		return compare_strings(a.key, b.key)
+	})
+	mut loads := []int{len: count}
+	mut shards := map[string]int{}
+	for chunk in chunks {
+		mut target := 0
+		for shard in 1 .. count {
+			if loads[shard] < loads[target] {
+				target = shard
+			}
+		}
+		loads[target] += chunk.weight
+		for file in chunk.files {
+			shards[file.path] = target
+		}
+	}
+	return shards
+}
+
+// self_test_source_module returns the module declared in the test source, or '' if absent.
+fn self_test_source_module(source string) string {
+	// The clause comes before any code: read lines only up to the first other one.
+	mut start := 0
+	for start < source.len {
+		end := source.index_after_('\n', start)
+		line_end := if end < 0 { source.len } else { end }
+		clean := source[start..line_end].trim_space()
+		start = line_end + 1
+		if clean.len == 0 || clean.starts_with('//') || clean.starts_with('@[') {
+			continue
+		}
+		if clean.starts_with('module ') {
+			return clean.all_after('module ').all_before('//').trim_space()
+		}
+		break
+	}
+	return ''
+}
+
+// self_test_may_select reports whether a runner can select the file at `path` as a test
+// (see self_test_matches_filename) on some host.
+fn self_test_may_select(path string) bool {
+	name := os.file_name(path)
+	return name.ends_with('.v') && name.contains('_test.')
+}
+
 struct Config {
 	run_just_essential     bool   = '${os.getenv('VTEST_JUST_ESSENTIAL')}${os.getenv('VTEST_SANDBOXED_PACKAGING')}' != ''
 	is_musl_ci             bool   = os.getenv('V_CI_MUSL') != ''
@@ -300,7 +416,6 @@ const skip_on_ubuntu_musl = [
 	'vlib/net/quic/version_negotiation_test.v',
 	'vlib/db/pg_sqlite_consistency_test.v', // pg + sqlite dev headers pull in glibc-only sys/cdefs.h on musl-gcc
 	'vlib/db/sqlite/sqlite_test.v',
-	'vlib/v/gen/c/cached_interface_dispatch_test.v', // builds orm/row_mapping_conversion_test.v with clang, against the musl-only static sqlite
 	'vlib/db/sqlite/sqlite_orm_test.v',
 	'vlib/db/sqlite/sqlite_comptime_field_test.v',
 	'vlib/db/sqlite/sqlite_vfs_lowlevel_test.v',
@@ -382,6 +497,12 @@ const skip_dirs_on_ubuntu_musl = [
 	'vlib/sokol/sapp', // the sapp module includes sokol_app.h, which needs X11/Xlib.h
 	'vlib/gg/canvas',
 ]
+
+// FastC's tests compile and link its C output with direct `cc`/`clang` calls and
+// POSIX-only assumptions (no `-municode` for its `wmain`, `/` paths, ...). Until they
+// are ported, they are not run on Windows; fastc_ci.yml still checks that FastC builds
+// and runs a program there.
+const skip_dirs_on_windows = ['v/gen/fastc']
 
 fn Config.init(vargs []string, targs []string) !Config {
 	mut cfg := Config{}
@@ -501,15 +622,29 @@ fn main() {
 	}
 	mut tpaths := map[string]bool{}
 	mut tpaths_ref := &tpaths
+	// Every test file of the checkout, whichever this host selects: what the shards
+	// are computed from (see self_test_shards).
+	mut shard_paths := []string{}
+	mut shard_paths_ref := &shard_paths
 	node_present := testing.is_node_present()
 	for dir in cfg.test_dirs {
-		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref, node_present] (p string) {
+		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref, mut shard_paths_ref, node_present] (p string) {
 			if self_test_matches_filename(p, node_present) {
 				unsafe {
 					tpaths_ref[p] = true
 				}
 			}
+			if self_test_may_select(p) && !p.contains('testdata' + os.path_separator) {
+				unsafe {
+					shard_paths_ref << p
+				}
+			}
 		})
+	}
+	shards := if shard.count > 1 {
+		self_test_shards(shard_paths, shard.count, cfg.sanitize_memory || cfg.is_msan_compiler)
+	} else {
+		map[string]int{}
 	}
 	mut all_test_files := tpaths.keys()
 	if cfg.run_just_essential {
@@ -518,13 +653,20 @@ fn main() {
 	mut tsession := testing.new_test_session(vargs.map(self_test_argument(it)).join(' '), true)
 	tsession.exec_mode = .compile_and_run
 	tsession.files << all_test_files.filter(!it.contains('testdata' + os.path_separator)
-		&& (shard.count == 1 || self_test_shard_for_file(it, shard.count) == shard.index))
+		&& (shard.count == 1 || (shards[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
 	// The compiler tests have their own driver, so they are excluded from `v test-self`.
 	for test_dir in temporarily_disabled_self_test_vlib_dirs {
 		// `test_dir` is written with `/`; the test paths use the platform separator.
 		test_path := test_dir.replace('/', os.path_separator)
 		dir_fragment := '${os.path_separator}vlib${os.path_separator}${test_path}${os.path_separator}'
 		tsession.skip_files << tsession.files.filter(it.contains(dir_fragment))
+	}
+	$if windows {
+		for test_dir in skip_dirs_on_windows {
+			test_path := test_dir.replace('/', os.path_separator)
+			dir_fragment := '${os.path_separator}vlib${os.path_separator}${test_path}${os.path_separator}'
+			tsession.skip_files << tsession.files.filter(it.contains(dir_fragment))
+		}
 	}
 	if vtest.skip_ownership_autofree_tests() {
 		tsession.skip_files << tsession.files.filter(vtest.is_ownership_autofree_test(it))

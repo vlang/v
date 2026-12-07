@@ -1,40 +1,13 @@
 import os
 
-const vlibc_os_program = "import os
+const vlibc_os_file_operations = $embed_file('testdata/vlibc_os_file_operations.vv')
+
+const vlibc_os_program = 'import os
 
 fn main() {
-	assert os.is_main_thread()
-	assert os.getwd() == os.args[4]
-	path := os.args[1]
-	missing := os.args[2]
-	link := os.args[3]
-	mut bytes := []u8{len: 65537, init: u8(index % 251)}
-	assert !os.exists(link)
-	os.write_bytes(path, bytes)!
-	assert os.exists(path) && os.exists(link)
-	assert !os.exists(missing)
-	assert os.read_bytes(path)! == bytes
-	assert os.read_file(path)!.bytes() == bytes
-	binary := [u8(97), 0, 98].bytestr()
-	os.write_file(path, binary)!
-	assert os.read_file(path)! == binary
-	os.write_file(path, '')!
-	assert os.read_file(path)! == ''
-	assert os.read_bytes(path)!.len == 0
-	mut write_failed := false
-	os.write_file(missing + '/child', 'x') or {
-		assert err.code() == 2
-		write_failed = true
-	}
-	assert write_failed
-	os.read_file(missing) or {
-		assert err.code() == 2
-		println('file operations ok')
-		return
-	}
-	assert false, 'missing file read unexpectedly succeeded'
+	check_vlibc_os_files(os.args[1..])!
 }
-"
+'
 
 fn test_vlibc_os_file_operations() {
 	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
@@ -47,17 +20,44 @@ fn test_vlibc_os_file_operations() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, vlibc_os_program)!
+	os.write_file(source, vlibc_os_program + vlibc_os_file_operations.to_string())!
 	path := os.join_path(root, 'data.bin')
 	missing := os.join_path(root, 'missing')
 	link := os.join_path(root, 'link')
 	os.symlink(path, link)!
-	for freestanding in [false, true] {
+	mut compiler_args := [@VEXE, '-nocache', '-d', 'vlibc']
+	job := os.getenv('GITHUB_JOB')
+	msan_job := $if linux { job == 'sanitize-memory-clang' } $else { false }
+	asan_job := $if linux { job == 'sanitize-address-clang-without-gc' } $else { false }
+	if msan_job || asan_job {
+		compiler_args << ['-gc', 'none']
+		asan_glibc := $if glibc ? { asan_job } $else { false }
+		if msan_job || asan_glibc {
+			compiler_args << '-glibc'
+		}
+	}
+	// The Linux freestanding builds exercise this probe in vlibc_linux_test.v.
+	modes := $if linux { [false] } $else { [false, true] }
+	for freestanding in modes {
 		for optimized in [false, true] {
 			exe := os.join_path(root, 'main_${freestanding}_${optimized}')
-			mut args := [@VEXE, '-nocache', '-d', 'vlibc']
+			mut args := compiler_args.clone()
 			if freestanding { args << '-freestanding' }
-			if optimized { args << '-prod' }
+			if optimized {
+				args << '-prod'
+				if msan_job || asan_job {
+					// The file checks only need ordinary C optimization.
+					args << ['-no-prod-options', '-cflags', '-O1']
+				}
+			}
+			$if linux && arm64 {
+				if !optimized && msan_job && os.getenv('VFLAGS') == '' {
+					// TinyCC cannot assemble Vlibc's ARM64 svc instructions.
+					if cc := os.find_abs_path_of_executable('cc') {
+						args << ['-cc', cc]
+					}
+				}
+			}
 			args << ['-o', exe, source]
 			build := os.exec(args)
 			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'

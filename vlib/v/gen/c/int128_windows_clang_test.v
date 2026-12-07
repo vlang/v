@@ -40,21 +40,17 @@ fn test_int128_helpers_windows_clang_do_not_need_runtime_builtins() {
 	source := os.join_path(root, 'check.c')
 	os.write_file(source, int128_clang_test_source(false))!
 	for target in ['x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc'] {
-		assembly := os.join_path(root, '${target}.s')
 		object := os.join_path(root, '${target}.obj')
 		flags := [clang, '-target', target, '-std=c11', '-ffreestanding', '-fno-stack-protector',
 			'-O0']
-		assembled := os.exec([...flags, '-S', source, '-o', assembly])
-		assert assembled.exit_code == 0, '${target}: ${assembled.output}'
-		code := os.read_file(assembly)!
-		// These calls link with libgcc/compiler-rt on GNU targets, but the MSVC
-		// SDK does not provide them. Keep the probe independent of a Windows SDK.
-		for helper in ['__udivti3', '__umodti3', '__divti3', '__modti3'] {
-			assert !code.contains(helper), '${target} requires ${helper}'
-		}
 		compiled := os.exec([...flags, '-c', source, '-o', object])
 		assert compiled.exit_code == 0, '${target}: ${compiled.output}'
-		assert os.is_file(object)
+		// COFF stores these long symbol names as plain strings. Check the object
+		// that will be linked, even if a Windows linker is unavailable.
+		symbol_bytes := os.read_bytes(object)!.bytestr()
+		for helper in ['__udivti3', '__umodti3', '__divti3', '__modti3'] {
+			assert !symbol_bytes.contains(helper), '${target} requires ${helper}'
+		}
 		output := os.join_path(root, '${target}.exe')
 		link_command := int128_clang_pe_link_command(target, object, output)
 		if link_command.len > 0 {

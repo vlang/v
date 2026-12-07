@@ -1,6 +1,17 @@
-module types
-
 import os
+
+fn flag_mutator_fixture_compiler_args() []string {
+	mut args := [@VEXE, '-no-retry-compilation']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
+	return args
+}
 
 const unsafe_flag_declarations = '@[flag]
 enum Mode {
@@ -56,47 +67,11 @@ fn main() {
 	change_optional() or { panic("unexpected none") }
 }
 ')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, 'run', source])
+	result := os.exec([...flag_mutator_fixture_compiler_args(), '-cc', @CCOMPILER, 'run', source])
 	assert result.exit_code == 0, result.output
 }
 
-fn test_flag_enum_mutators_keep_safe_immutability_and_reject_rvalues_and_constants() {
-	root := os.join_path(os.vtmp_dir(), 'unsafe_flag_mutators_bad_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	for method in ['set(.b)', 'clear(.a)', 'toggle(.b)', 'set_all()', 'clear_all()'] {
-		for body in ['flags.${method}', 'holder.flags.${method}', 'unsafe { make_flags().${method} }',
-			'unsafe { constant_flags.${method} }'] {
-			os.write_file(source, unsafe_flag_declarations + '
-fn main() {
-	flags := Mode.a
-	holder := Holder{flags: .a}
-	${body}
-}
-')!
-			result := os.exec([@VEXE, '-no-retry-compilation', '-check', source])
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('flag enum method `${method.all_before('(')}` requires a mutable receiver'), result.output
-		}
-	}
-	os.write_file(source, unsafe_flag_declarations + '
-fn change() ? {
-	unsafe { optional_flags?.set(.b) }
-}
-fn main() { change() or {} }
-')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-check', source])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('flag enum method `set` requires a mutable receiver'), result.output
-}
-
-fn test_unsafe_flag_mutators_reject_imported_constants_and_allow_local_shadows() {
-	root := os.join_path(os.vtmp_dir(), 'unsafe_flag_imports_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'flags'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'unsafe_flag_imports' }\n")!
-	os.write_file(os.join_path(root, 'flags', 'flags.v'), 'module flags
+const imported_flag_declarations = 'module flags
 @[flag]
 pub enum Mode {
 	a
@@ -104,29 +79,78 @@ pub enum Mode {
 }
 pub const constant_flags = Mode.a
 pub const optional_flags = ?Mode(Mode.a)
-')!
-	source := os.join_path(root, 'main.v')
-	for method in ['set(.b)', 'clear(.a)', 'toggle(.b)', 'set_all()', 'clear_all()'] {
-		for receiver in ['flags.constant_flags', '(flags.constant_flags)'] {
-			os.write_file(source, 'import flags
-fn main() {
-	unsafe { ${receiver}.${method} }
+'
+
+fn test_flag_enum_mutators_reject_immutable_receivers_rvalues_and_constants() {
+	root := os.join_path(os.vtmp_dir(), 'unsafe_flag_mutators_bad_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'flags'))!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'unsafe_flag_mutators_bad' }\n")!
+	os.write_file(os.join_path(root, 'flags', 'flags.v'), imported_flag_declarations)!
+	mut expected := map[string]string{}
+	for name, receiver in {
+		'local':            'flags'
+		'field':            'holder.flags'
+		'rvalue':           'make_flags()'
+		'constant':         'constant_flags'
+		'imported':         'flags.constant_flags'
+		'grouped_imported': '(flags.constant_flags)'
+	} {
+		imported := name in ['imported', 'grouped_imported']
+		for method in ['set(.b)', 'clear(.a)', 'toggle(.b)', 'set_all()', 'clear_all()'] {
+			method_name := method.all_before('(')
+			case_name := '${name}_${method_name}'
+			call := '${receiver}.${method}'
+			source := if imported {
+				'import flags
+fn check_${case_name}() { unsafe { ${call} } }
+'
+			} else {
+				body := if name in ['local', 'field'] { call } else { 'unsafe { ${call} }' }
+				'fn check_${case_name}() {
+	flags := Mode.a
+	holder := Holder{flags: .a}
+	${body}
 }
-')!
-			result := os.exec([@VEXE, '-no-retry-compilation', '-check', root])
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('flag enum method `${method.all_before('(')}` requires a mutable receiver'), result.output
+'
+			}
+			os.write_file(os.join_path(root, 'case_${case_name}.v'), source)!
+			expected[case_name] = method_name
 		}
 	}
-	os.write_file(source, 'import flags
-fn change() ? {
+	os.write_file(os.join_path(root, 'case_optional.v'), 'fn change_optional() ? {
+	unsafe { optional_flags?.set(.b) }
+}
+fn check_optional() { change_optional() or {} }
+')!
+	os.write_file(os.join_path(root, 'case_imported_optional.v'), 'import flags
+fn change_imported_optional() ? {
 	unsafe { flags.optional_flags?.set(.b) }
 }
-fn main() { change() or {} }
+fn check_imported_optional() { change_imported_optional() or {} }
 ')!
-	optional_result := os.exec([@VEXE, '-no-retry-compilation', '-check', root])
-	assert optional_result.exit_code != 0, optional_result.output
-	assert optional_result.output.contains('flag enum method `set` requires a mutable receiver'), optional_result.output
+	expected['optional'] = 'set'
+	expected['imported_optional'] = 'set'
+	calls := expected.keys().map('check_${it}()')
+	os.write_file(os.join_path(root, 'main.v'), unsafe_flag_declarations +
+		'\nfn main() { ${calls.join('; ')} }\n')!
+	result := os.exec([...flag_mutator_fixture_compiler_args(), '-message-limit', '10000', '-check',
+		root])
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for name, method in expected {
+		assert diagnostics.any(it.contains('case_${name}.v:')
+			&& it.contains('flag enum method `${method}` requires a mutable receiver')), '${name}: ${result.output}'
+	}
+}
+
+fn test_unsafe_flag_mutators_allow_local_shadows_of_imports() {
+	root := os.join_path(os.vtmp_dir(), 'unsafe_flag_imports_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'flags'))!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'unsafe_flag_imports' }\n")!
+	os.write_file(os.join_path(root, 'flags', 'flags.v'), imported_flag_declarations)!
+	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import flags as flaglib
 struct Holder {
 mut:
@@ -138,6 +162,6 @@ fn main() {
 	assert flags.constant_flags.has(.b)
 }
 ')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, 'run', root])
+	result := os.exec([...flag_mutator_fixture_compiler_args(), '-cc', @CCOMPILER, 'run', root])
 	assert result.exit_code == 0, result.output
 }

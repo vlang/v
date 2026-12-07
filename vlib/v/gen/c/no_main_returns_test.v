@@ -24,8 +24,15 @@ fn main() {
 		assert result.exit_code == 0, result.output
 		assert os.exists(object)
 	}
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// Keep the inferred define order to share the module cache.
+			compiler << '-glibc'
+		}
+	}
 	executable := os.join_path(root, 'program${exe_suffix}')
-	result := os.exec([@VEXE, '-gc', 'none', '-o', executable, source])
+	result := os.exec([...compiler, '-gc', 'none', '-o', executable, source])
 	assert result.exit_code == 0, result.output
 	run := os.exec([executable])
 	assert run.exit_code == 0, run.output

@@ -301,8 +301,9 @@ fn test_csv_string() {
 
 fn test_random_access_large_cells() {
 	file_path := os.join_path(os.temp_dir(), 'test_csv_large_cell.csv')
-	large_cell := 'left${'Q'.repeat(70_000)}right'
-	csv_text := '"${large_cell}",tail\r\n'
+	large_cell := 'left${u8(`Q`).repeat(70_000)}right'
+	quoted_cell := '"${large_cell}"'
+	csv_text := quoted_cell + ',tail\r\n'
 	os.write_file(file_path, csv_text)!
 
 	for mem_buf_size in [16, 64 * 1024] {
@@ -313,7 +314,7 @@ fn test_random_access_large_cells() {
 				end_line_len: csv.endline_crlf_len
 				quote_remove: quote_remove
 			)!
-			want := if quote_remove { large_cell } else { '"${large_cell}"' }
+			want := if quote_remove { large_cell } else { quoted_cell }
 			assert csvr.get_cell(x: 0, y: 0)! == want
 			csvr.dispose_csv_reader()
 		}
@@ -329,7 +330,7 @@ fn test_random_access_large_cells() {
 	boundary_reader.dispose_csv_reader()
 	os.rm(file_path)!
 
-	ram_cell := 'R'.repeat(70_000)
+	ram_cell := u8(`R`).repeat(70_000)
 	mut ram_reader := csv.csv_reader_from_string('"${ram_cell}",tail\n')!
 	ram_reader.quote_remove = true
 	assert ram_reader.get_cell(x: 0, y: 0)! == ram_cell
@@ -355,7 +356,8 @@ fn test_coherence() {
 		}
 		b.write_string('\n')
 	}
-	f.write_string(b.str())!
+	// The synchronous write borrows the builder's bytes.
+	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	f.close()
 
 	// The large file crosses many default read windows. Smaller fixtures
@@ -397,7 +399,8 @@ fn create_csv(file_path string, size int) !i64 {
 	for i in 0 .. size {
 		b.writeln('${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}')
 	}
-	f.write_string(b.str())!
+	// The synchronous write borrows the builder's bytes.
+	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	return i64(size) * (size - 1) / 2
 }
 

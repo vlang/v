@@ -52,6 +52,22 @@ the compiler produced by the first build. Native self-builds disable GC and incl
 backend; FastC is omitted by default because native linking does not include libtcc.
 A compiler built without the backend reports that for `-b arm64` and exits with an error.
 The native runtime initializes globals, runtime constants, and module state before `main`.
+Native single-file programs that only print string literals use a reduced builtin set and emit
+libc output calls without the general V runtime. The shared SSA path supports ARM64 on macOS and
+Linux and AMD64 on Linux. It preserves UTF-8, embedded NUL bytes, and stdout/stderr selection.
+Debug, profiling, shared/object, and explicit collector builds keep the ordinary runtime.
+Native channel `try_push` and `try_pop` call the same nonblocking runtime as the C backend,
+including full, empty, and closed states. A successful `try_pop` writes to its `mut` destination.
+Fixed-array channel elements retain their inline size and contents during sends, receives,
+and `select`, including the nonblocking methods.
+Assignments to mutable native function parameters update the caller's storage, including
+generic sum-type parameters whose active variant changes during JSON decoding.
+Map lengths read through references, mutable parameters, and pointer-valued struct fields
+use the map's element count.
+Native field accesses on indexed, returned, and dereferenced values keep their field semantics
+when a global constant has the same name.
+On macOS ARM64, the C compiler probes numeric constants and absolute pointer sentinels such as
+`C.SIG_ERR`. Constants that require a linker relocation are rejected by the raw-value probe.
 Native macOS executables use a 64 MiB main stack, matching the C backend's linker setting
 for recursive compiler passes.
 Native macOS `C.utsname` uses Darwin's five inline `char[256]` fields. Field expressions
@@ -158,7 +174,7 @@ as one JSON object per line on stderr, instead of the text with a source excerpt
 
 | Member | Value |
 | --- | --- |
-| `file` | The path the text form shows: relative to the working directory, or absolute with `VERROR_PATHS=absolute`. |
+| `file` | The path the text form shows: relative to the working directory, or absolute with `VERROR_PATHS=absolute`; `\`-separated on Windows. |
 | `line`, `col` | Where the reported span starts. Both start at 1; a column counts bytes. |
 | `end_line`, `end_col` | The position after the last byte of the span. |
 | `severity` | `error`, `warning` or `notice`. |
@@ -172,6 +188,15 @@ reported as without the option, in the same order and with the same exit code, a
 `-message-limit` apply as usual. Every error is printed, where the text
 form stops after 20 of them. Output from the C toolchain remains text. V source diagnostics
 start with `{`.
+
+### Prepared editor checks
+
+Native compiler builds on Linux and macOS support persistent checks with
+`V_DIAGNOSTICS_SERVER=1 V_DIAGNOSTICS_PREPARE=1 v -no-memory-limit -check .`.
+The server prepares the standard library before accepting checks and editor queries.
+On macOS it uses one compiler worker so the parent can fork safely. Each check forks a
+fresh child from the prepared state. Shared check children and incremental body reuse
+are available on Linux.
 
 ## Profile-guided compiler build
 

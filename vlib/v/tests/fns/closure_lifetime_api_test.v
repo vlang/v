@@ -22,16 +22,15 @@ fn missing_boehm_lib(output string) bool {
 		|| output.contains('No such file'))
 }
 
-// assert_run_succeeds_or_missing_boehm runs the program with the given gc mode and
-// asserts success, but skips gracefully when a `boehm`/`boehm_leak` build fails only
+// assert_success_or_skip_missing_boehm checks a build or run and returns false if it failed
 // because the Boehm GC library is unavailable (e.g. musl images without musl libgc).
-fn assert_run_succeeds_or_missing_boehm(tmp_dir string, name string, source string, mode string) {
-	res := run_program_with_gc(tmp_dir, name, source, mode)
+fn assert_success_or_skip_missing_boehm(res os.Result, name string, mode string) bool {
 	if mode != 'none' && res.exit_code != 0 && missing_boehm_lib(res.output) {
 		eprintln('skipping ${mode} run for ${name}: missing libgc')
-		return
+		return false
 	}
 	assert res.exit_code == 0, res.output
+	return true
 }
 
 fn count_occurrences(haystack string, needle string) int {
@@ -84,16 +83,35 @@ fn write_program(tmp_dir string, name string, source string) string {
 	return source_path
 }
 
-fn run_program_with_gc(tmp_dir string, name string, source string, mode string) os.Result {
-	source_path := write_program(tmp_dir, '${name}_${mode}', source)
-	return os.exec([vexe, '-gc', ...(os.split_args(mode) or { panic(err) }), 'run', source_path])
+fn closure_compiler_args() []string {
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		// Keep the inferred define order to share the module cache.
+		if job == 'sanitize-memory-clang' {
+			return [vexe, '-glibc']
+		}
+		$if glibc ? {
+			if job == 'sanitize-address-clang-without-gc' {
+				return [vexe, '-glibc']
+			}
+		}
+	}
+	return [vexe]
 }
 
-fn compile_program_with_gc(tmp_dir string, name string, source string, mode string) os.Result {
+fn run_program_with_gc(tmp_dir string, name string, source string, mode string) os.Result {
 	source_path := write_program(tmp_dir, '${name}_${mode}', source)
-	binary_path := os.join_path(tmp_dir, '${name}_${mode}')
-	return os.exec([vexe, '-gc', ...(os.split_args(mode) or { panic(err) }), '-o', binary_path,
-		source_path])
+	return os.exec([...closure_compiler_args(), '-gc', ...(os.split_args(mode) or { panic(err) }),
+		'run', source_path])
+}
+
+fn compile_program_with_gc(tmp_dir string, name string, source string, mode string) (os.Result, string) {
+	source_path := write_program(tmp_dir, '${name}_${mode}', source)
+	binary_name := '${name}_${mode}' + $if windows { '.exe' } $else { '' }
+	binary_path := os.join_path(tmp_dir, binary_name)
+	result := os.exec([...closure_compiler_args(), '-gc', ...(os.split_args(mode) or { panic(err) }),
+		'-o', binary_path, source_path])
+	return result, binary_path
 }
 
 fn compile_freestanding_object(tmp_dir string, name string, source string) os.Result {
@@ -105,17 +123,11 @@ fn compile_freestanding_object(tmp_dir string, name string, source string) os.Re
 
 fn run_program_with_track_heap(tmp_dir string, name string, source string) os.Result {
 	source_path := write_program(tmp_dir, name, source)
-	return os.exec([vexe, '-gc', 'none', '-d', 'track_heap', 'run', source_path])
-}
-
-fn c_output_for_program(tmp_dir string, name string, source string) os.Result {
-	source_path := write_program(tmp_dir, name, source)
-	// These assertions verify the legacy C backend's ownership cleanup shape.
-	return os.exec([vexe, '-o', '-', source_path])
+	return os.exec([...closure_compiler_args(), '-gc', 'none', '-d', 'track_heap', 'run', source_path])
 }
 
 fn assert_boehm_leak_compile_or_missing_lib(tmp_dir string, name string, source string) {
-	res := compile_program_with_gc(tmp_dir, name, source, 'boehm_leak')
+	res, _ := compile_program_with_gc(tmp_dir, name, source, 'boehm_leak')
 	if res.exit_code != 0 && missing_boehm_lib(res.output) {
 		eprintln('skipping boehm_leak compile for ${name}: missing libgc')
 		return
@@ -124,7 +136,11 @@ fn assert_boehm_leak_compile_or_missing_lib(tmp_dir string, name string, source 
 }
 
 fn assert_boehm_leak_runtime_or_compile_only(tmp_dir string, name string, source string) {
-	res := run_program_with_gc(tmp_dir, name, source, 'boehm_leak')
+	build, binary := compile_program_with_gc(tmp_dir, name, source, 'boehm_leak')
+	if !assert_success_or_skip_missing_boehm(build, name, 'boehm_leak') {
+		return
+	}
+	res := os.exec([binary])
 	if res.exit_code == 0 {
 		return
 	}
@@ -134,7 +150,6 @@ fn assert_boehm_leak_runtime_or_compile_only(tmp_dir string, name string, source
 	}
 	if res.output.contains('leaked objects') || res.output.contains('Found ') {
 		eprintln('boehm_leak runtime reported runtime allocations for ${name}; keeping compile-only coverage')
-		assert_boehm_leak_compile_or_missing_lib(tmp_dir, '${name}_compile_only', source)
 		return
 	}
 	assert false, res.output
@@ -166,9 +181,6 @@ fn no_captured_closure_lifetime_source() string {
 
 fn closure_lifetime_runtime_source() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'',
 		'fn no_capture_work() {}',
 		'',
 		'@[heap]',
@@ -424,7 +436,7 @@ fn closure_lifetime_runtime_source() string {
 		'\treplacement.dispose()!',
 		'}',
 		'',
-		'fn run() ! {',
+		'fn check_lifetime_api() ! {',
 		'\toutside_lifetime_closure_survives_lifetime_reclaim()!',
 		'\treclaim_keeps_requested_recent_frame()!',
 		'\ttwo_lifetimes_reclaim_independently()!',
@@ -438,38 +450,27 @@ fn closure_lifetime_runtime_source() string {
 		'\tframe_end_uses_original_token_state_after_lifetime_reassign()!',
 		'\tlifetime_copies_after_dispose_report_error()!',
 		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
 	].join('\n')
 }
 
 fn boehm_leak_clean_lifetime_source() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'',
-		'fn make_cb(value int) fn () int {',
+		'fn make_local_cb(value int) fn () int {',
 		'\treturn fn [value] () int {',
 		'\t\treturn value + 1',
 		'\t}',
 		'}',
 		'',
-		'fn run() ! {',
+		'fn check_lifetime_without_persistent_callbacks() ! {',
 		'\tmut lifetime := closure.new_lifetime()',
 		'\tfor n in 0 .. 128 {',
 		'\t\tlifetime.frame(fn [n] () {',
-		'\t\t\tcb := make_cb(n)',
+		'\t\t\tcb := make_local_cb(n)',
 		'\t\t\tassert cb() == n + 1',
 		'\t\t})!',
 		'\t\tlifetime.reclaim_all()!',
 		'\t}',
 		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
 		'}',
 	].join('\n')
 }
@@ -526,12 +527,8 @@ fn boehm_leak_no_interior_pointers_source(header_path string) string {
 	].join('\n')
 }
 
-fn gc_none_lifetime_reclaim_memory_source() string {
+fn gc_none_lifetime_reclaim_memory_functions() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'import runtime',
-		'',
 		'fn used_mb() u64 {',
 		'\tused := runtime.used_memory() or { return 0 }',
 		'\treturn used / 1024 / 1024',
@@ -571,14 +568,6 @@ fn gc_none_lifetime_reclaim_memory_source() string {
 		"\t\tpanic('closure frame callback memory grew too much')",
 		'\t}',
 		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn run() ! {',
-		'\tframe_callback_context_is_reclaimed()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
 		'}',
 	].join('\n')
 }
@@ -623,15 +612,6 @@ fn gc_none_lifetime_bookkeeping_track_heap_source(header_path string) string {
 
 fn lazy_concurrent_lifetime_init_source() string {
 	return [
-		'module main',
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct IntBox {',
-		'mut:',
-		'\tvalue int',
-		'}',
-		'',
 		'fn worker(id int, ready chan bool, start chan bool) ! {',
 		'\tready <- true',
 		"\t_ := <-start or { return error('start channel closed') }",
@@ -648,7 +628,7 @@ fn lazy_concurrent_lifetime_init_source() string {
 		'\t}',
 		'}',
 		'',
-		'fn run() ! {',
+		'fn check_concurrent_init() ! {',
 		'\tthread_count := 16',
 		'\tready := chan bool{cap: thread_count}',
 		'\tstart := chan bool{cap: thread_count}',
@@ -664,17 +644,7 @@ fn lazy_concurrent_lifetime_init_source() string {
 		'\t}',
 		'\tthreads.wait()!',
 		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
 	].join('\n')
-}
-
-fn assert_misuse_program_passes(tmp_dir string, name string, source string) {
-	source_path := write_program(tmp_dir, name, source)
-	res := os.exec([vexe, 'run', source_path])
-	assert res.exit_code == 0, res.output
 }
 
 fn test_lifetime_public_api_without_captured_closure() {
@@ -687,17 +657,26 @@ fn test_lifetime_public_api_without_captured_closure() {
 		os.rmdir_all(tmp_dir) or {}
 	}
 	source := no_captured_closure_lifetime_source()
-	c_res := c_output_for_program(tmp_dir, 'no_captured_lifetime_codegen', source)
-	assert c_res.exit_code == 0, c_res.output
-	assert !c_res.output.contains('builtin__closure__closure_create')
-	assert !c_res.output.contains('_V_closure_main__')
 	for mode in ['boehm', 'none'] {
-		assert_run_succeeds_or_missing_boehm(tmp_dir, 'no_captured_lifetime', source, mode)
+		res := run_program_with_gc(tmp_dir, 'no_captured_lifetime', source, mode)
+		assert_success_or_skip_missing_boehm(res, 'no_captured_lifetime', mode)
 	}
 	assert_boehm_leak_compile_or_missing_lib(tmp_dir, 'no_captured_lifetime', source)
+	// Without the module cache, the closure runtime is part of the program's own C
+	// unit, and its state (`g_closure` and its maps) must be initialized there too,
+	// although the program never calls `closure_init`.
+	source_path := write_program(tmp_dir, 'no_captured_lifetime_nocache', source)
+	binary := os.join_path(tmp_dir, 'no_captured_lifetime_nocache')
+	// The explicit C backend retains the source used for this executable.
+	res := os.exec([...closure_compiler_args(), '-gc', 'none', '-nocache', '-b', 'c', '-o', binary,
+		'run', source_path])
+	assert res.exit_code == 0, res.output
+	generated := os.read_file('${binary}.c')!
+	assert !generated.contains('builtin__closure__closure_create')
+	assert !generated.contains('_V_closure_main__')
 }
 
-fn test_closure_lifetime_runtime_api_contract() {
+fn test_closure_lifetime_runtime_api_concurrent_init_and_memory_reclaim() {
 	$if gcboehm_leak ? {
 		return
 	}
@@ -706,11 +685,65 @@ fn test_closure_lifetime_runtime_api_contract() {
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	source := closure_lifetime_runtime_source()
+	// Separate processes keep the memory check isolated and let the concurrent
+	// workers exercise initialization before any other closure case runs.
+	functions := closure_lifetime_runtime_source() + '\n\n' + lazy_concurrent_lifetime_init_source()
+	misuse_marker := 'completed lifetime misuse '
+	mut run_misuse := true
 	for mode in ['boehm', 'none'] {
-		assert_run_succeeds_or_missing_boehm(tmp_dir, 'closure_lifetime_runtime', source, mode)
+		mut names := ['api', 'concurrent_init']
+		mut imports := 'module main\nimport builtin.closure\n'
+		mut memory_functions := ''
+		mut memory_case := ''
+		if mode == 'none' {
+			names << 'reclaim_memory'
+			imports += 'import runtime\n'
+			memory_functions = '\n\n' + gc_none_lifetime_reclaim_memory_functions()
+			memory_case = '\t\t"reclaim_memory" { frame_callback_context_is_reclaimed() or { panic(err) } }\n'
+		}
+		mut misuse_functions := ''
+		mut misuse_branches := ''
+		if run_misuse {
+			// Run the misuse cases with Boehm, or with gc none when Boehm is unavailable.
+			names << lifetime_misuse_groups.keys()
+			misuse_functions = '\n\n' + lifetime_misuse_source()
+			for group, cases in lifetime_misuse_groups {
+				misuse_branches += '\t\t"${group}" {\n'
+				for name in cases {
+					misuse_branches += '\t\t\t${name}() or { panic("${name}: " + err.msg()) }\n'
+					misuse_branches += '\t\t\tprintln("${misuse_marker}${name}")\n'
+				}
+				misuse_branches += '\t\t}\n'
+			}
+		}
+		source := imports + '\n' + functions + memory_functions + misuse_functions + '
+
+fn main() {
+	match arguments()[1] {
+		"api" { check_lifetime_api() or { panic(err) } }
+		"concurrent_init" { check_concurrent_init() or { panic(err) } }
+${memory_case}${misuse_branches}		else { panic("unknown closure lifetime case") }
 	}
-	assert_boehm_leak_compile_or_missing_lib(tmp_dir, 'closure_lifetime_runtime', source)
+}
+'
+		build, binary := compile_program_with_gc(tmp_dir, 'closure_lifetime_runtime', source, mode)
+		if !assert_success_or_skip_missing_boehm(build, 'closure_lifetime_runtime', mode) {
+			continue
+		}
+		mut missing_boehm := false
+		for name in names {
+			run := os.exec([binary, name])
+			if !assert_success_or_skip_missing_boehm(run, name, mode) {
+				missing_boehm = true
+				continue
+			}
+			if cases := lifetime_misuse_groups[name] {
+				completed := run.output.split_into_lines().filter(it.starts_with(misuse_marker)).map(it.all_after(misuse_marker))
+				assert completed == cases, run.output
+			}
+		}
+		run_misuse = missing_boehm
+	}
 }
 
 fn test_closure_lifetime_boehm_leak_runtime_without_persistent_callbacks() {
@@ -722,7 +755,19 @@ fn test_closure_lifetime_boehm_leak_runtime_without_persistent_callbacks() {
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	assert_boehm_leak_runtime_or_compile_only(tmp_dir, 'closure_lifetime_boehm_leak_clean', boehm_leak_clean_lifetime_source())
+	// The leak check launches the program without arguments, so it runs only the clean case.
+	source := 'module main\nimport builtin.closure\nimport os\n\n' +
+		closure_lifetime_runtime_source() + '\n\n' + boehm_leak_clean_lifetime_source() + '
+
+fn main() {
+	if os.args.len > 1 {
+		check_lifetime_api() or { panic(err) }
+		return
+	}
+	check_lifetime_without_persistent_callbacks() or { panic(err) }
+}
+'
+	assert_boehm_leak_runtime_or_compile_only(tmp_dir, 'closure_lifetime_boehm_leak_clean', source)
 }
 
 // Regression test for https://github.com/vlang/v/issues/28896 . `-gc boehm_leak` puts
@@ -750,19 +795,6 @@ fn test_closure_lifetime_boehm_leak_runtime_without_interior_pointers() {
 		assert !res.output.contains(gc_error), res.output
 	}
 	assert res.output.contains('lifetime done'), res.output
-}
-
-fn test_closure_lifetime_gc_none_does_not_leak_frame_callback_or_bookkeeping() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_gc_none_memory_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	res := run_program_with_gc(tmp_dir, 'closure_lifetime_gc_none_memory', gc_none_lifetime_reclaim_memory_source(), 'none')
-	assert res.exit_code == 0, res.output
 }
 
 fn test_closure_lifetime_gc_none_reuses_disposed_state_bookkeeping() {
@@ -827,21 +859,6 @@ fn test_closure_lifetime_freestanding_no_std_object_compile() {
 	assert res.exit_code == 0, res.output
 }
 
-fn test_closure_lifetime_lazy_concurrent_runtime_init() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_lazy_init_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source := lazy_concurrent_lifetime_init_source()
-	for mode in ['none', 'boehm'] {
-		assert_run_succeeds_or_missing_boehm(tmp_dir, 'closure_lifetime_lazy_init', source, mode)
-	}
-}
-
 fn test_closure_lifetime_reclaim_helper_reuses_buffers_without_clone() {
 	source_path := os.join_path(os.dir(vexe), 'vlib/builtin/closure/closure.c.v')
 	source := os.read_file(source_path) or { panic(err) }
@@ -899,20 +916,9 @@ fn test_closure_runtime_setup_state_is_kept_in_v() {
 	}
 }
 
-fn test_closure_lifetime_codegen_emits_single_local_destroy() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_codegen_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source := [
-		'module main',
-		'import builtin.closure',
-		'',
-		'fn run() ! {',
+fn frame_cleanup_source() string {
+	return [
+		'fn frame_with_local_closure() ! {',
 		'\tmut lifetime := closure.new_lifetime()',
 		'\tlifetime.frame(fn () {',
 		'\t\tvalue := 7',
@@ -922,28 +928,6 @@ fn test_closure_lifetime_codegen_emits_single_local_destroy() {
 		'\tlifetime.reclaim_all()!',
 		'\tlifetime.dispose()!',
 		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n')
-	res := c_output_for_program(tmp_dir, 'closure_lifetime_single_destroy', source)
-	assert res.exit_code == 0, res.output
-	assert count_closure_destroys(res.output, 'h') == 1, res.output
-}
-
-fn test_closure_lifetime_inline_callback_codegen_cleanup() {
-	$if gcboehm_leak ? {
-		return
-	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_inline_codegen_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source := [
-		'module main',
-		'import builtin.closure',
 		'',
 		'struct View {',
 		'\tvalue int',
@@ -988,20 +972,25 @@ fn test_closure_lifetime_inline_callback_codegen_cleanup() {
 		'\t})',
 		'}',
 		'',
-		'fn main() {',
-		'\tframe_bound_method() or { panic(err) }',
-		'\toutside_suspend_untracked() or { panic(err) }',
-		'\tparenthesized_inline_frame() or { panic(err) }',
-		'\ttail_return_frame(9) or { panic(err) }',
+		'fn frame_cleanup() ! {',
+		'\tframe_with_local_closure()!',
+		'\tframe_bound_method()!',
+		'\toutside_suspend_untracked()!',
+		'\tparenthesized_inline_frame()!',
+		'\ttail_return_frame(9)!',
 		'}',
 	].join('\n')
-	res := c_output_for_program(tmp_dir, 'closure_lifetime_inline_cleanup', source)
-	assert res.exit_code == 0, res.output
+}
+
+fn assert_frame_cleanup(generated string, nested_destroy_count int) {
+	local_destroy_count := count_closure_destroys(generated, 'h')
+	assert local_destroy_count == 1, generated
+	// Exclude the nested map stores that share this build.
 	// `Lifetime.frame` borrows its callback: closures created only to be handed to
 	// it stay owned by the caller, so each of the five call sites must destroy its
 	// temporary after the call returns.
-	destroy_count := total_closure_destroys(res.output)
-	if destroy_count == 0 {
+	temporary_destroy_count := total_closure_destroys(generated) - local_destroy_count - nested_destroy_count
+	if temporary_destroy_count == 0 {
 		// TODO: the C backend does not release temporary closures passed as call
 		// arguments yet, so every call site above leaks one closure. The same gap
 		// makes `return lifetime.frame(...)` lower to a bare tail call, which leaves
@@ -1010,17 +999,11 @@ fn test_closure_lifetime_inline_callback_codegen_cleanup() {
 		eprintln('> skipping ${@FN}: this backend emits no cleanup for temporary closure arguments')
 		return
 	}
-	assert destroy_count == 5, res.output
+	assert temporary_destroy_count == 5, generated
 	// The cleanup has to run after the borrowing call, never before it.
-	parenthesized_start := res.output.index('parenthesized_inline_frame(void) {') or {
-		panic(res.output)
+	parenthesized_fn := c_function_body(generated, 'parenthesized_inline_frame(void) {') or {
+		panic(generated)
 	}
-	parenthesized_end := if parenthesized_start + 1200 < res.output.len {
-		parenthesized_start + 1200
-	} else {
-		res.output.len
-	}
-	parenthesized_fn := res.output[parenthesized_start..parenthesized_end]
 	frame_pos := parenthesized_fn.index('Lifetime_frame') or {
 		parenthesized_fn.index('Lifetime__frame') or { panic(parenthesized_fn) }
 	}
@@ -1028,426 +1011,304 @@ fn test_closure_lifetime_inline_callback_codegen_cleanup() {
 	assert destroy_pos > frame_pos, parenthesized_fn
 }
 
-fn test_closure_lifetime_borrowed_callback_result_is_not_destroyed() {
+fn test_closure_cleanup_codegen_and_runtime() {
 	$if gcboehm_leak ? {
 		return
 	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_borrowed_callback_${os.getpid()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_cleanup_${os.getpid()}')
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
-	source := [
-		'module main',
-		'import builtin.closure',
-		'',
-		'fn identity(cb fn ()) fn () {',
-		'\treturn cb',
-		'}',
-		'',
-		'fn run() ! {',
-		'\tpayload := []int{len: 32, init: index}',
-		'\tstored := fn [payload] () {',
-		'\t\tassert payload[0] == 0',
-		'\t\tassert payload[payload.len - 1] == 31',
-		'\t}',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tlifetime.frame(identity(stored))!',
-		'\tlifetime.dispose()!',
-		'\tstored()',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n')
-	c_res := c_output_for_program(tmp_dir, 'closure_lifetime_borrowed_callback_cgen', source)
-	assert c_res.exit_code == 0, c_res.output
-	run_fn := c_function_body(c_res.output, 'run(void) {') or { panic(c_res.output) }
-	assert !run_fn.contains('closure_try_destroy('), run_fn
-	res := run_program_with_gc(tmp_dir, 'closure_lifetime_borrowed_callback', source, 'none')
-	assert res.exit_code == 0, res.output
+	source := "module main
+import builtin.closure
+
+${frame_cleanup_source()}
+
+fn identity(cb fn ()) fn () {
+	return cb
 }
 
-fn test_nested_map_append_cleans_up_staged_capturing_closures() {
-	$if gcboehm_leak ? {
-		return
+fn borrowed_callback() ! {
+	payload := []int{len: 32, init: index}
+	stored := fn [payload] () {
+		assert payload[0] == 0
+		assert payload[payload.len - 1] == 31
 	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_nested_map_append_closure_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source := [
-		'module main',
-		'',
-		'struct ClosureMapHolder {',
-		'mut:',
-		'\tvalues map[string]map[string][]fn () int',
-		'}',
-		'',
-		'fn run() {',
-		'\tvalue := 7',
-		'\tmut holder := ClosureMapHolder{}',
-		"\tholder.values['a']['b'] << fn [value] () int { return value }",
-		"\tholder.values['a']['b'] << [fn [value] () int { return value + 1 }]",
-		"\tassert holder.values['a']['b'][0]() == 7",
-		"\tassert holder.values['a']['b'][1]() == 8",
-		'}',
-		'',
-		'fn main() {',
-		'\trun()',
-		'}',
-	].join('\n')
-	c_res := c_output_for_program(tmp_dir, 'nested_map_append_closure', source)
-	assert c_res.exit_code == 0, c_res.output
-	run_fn := c_function_body(c_res.output, 'run(void) {') or { panic(c_res.output) }
-	assert total_closure_destroys(run_fn) == 2, run_fn
-	res := run_program_with_gc(tmp_dir, 'nested_map_append_closure', source, 'none')
-	assert res.exit_code == 0, res.output
+	mut lifetime := closure.new_lifetime()
+	lifetime.frame(identity(stored))!
+	lifetime.dispose()!
+	stored()
 }
 
-fn test_lifetime_rejects_misuse_with_errors() {
-	$if gcboehm_leak ? {
+struct ClosureMapHolder {
+mut:
+	values map[string]map[string][]fn () int
+}
+
+fn nested_map_append() {
+	value := 7
+	mut holder := ClosureMapHolder{}
+	holder.values['a']['b'] << fn [value] () int { return value }
+	holder.values['a']['b'] << [fn [value] () int { return value + 1 }]
+	assert holder.values['a']['b'][0]() == 7
+	assert holder.values['a']['b'][1]() == 8
+}
+
+fn main() {
+	match arguments()[1] {
+		'frame_cleanup' { frame_cleanup() or { panic(err) } }
+		'borrowed_callback' { borrowed_callback() or { panic(err) } }
+		'nested_map_append' { nested_map_append() }
+		else { panic('unknown closure cleanup case') }
+	}
+}
+"
+	source_path := write_program(tmp_dir, 'closure_cleanup', source)
+	binary := os.join_path(tmp_dir, 'closure_cleanup' + $if windows { '.exe' } $else { '' })
+	// The explicit C backend keeps the source used for the executable.
+	build := os.exec([...closure_compiler_args(), '-gc', 'none', '-b', 'c', '-o', binary, source_path])
+	assert build.exit_code == 0, build.output
+	generated := os.read_file('${binary}.c')!
+	borrowed := c_function_body(generated, 'borrowed_callback(void) {') or { panic(generated) }
+	assert !borrowed.contains('closure_try_destroy('), borrowed
+	nested := c_function_body(generated, 'nested_map_append(void) {') or { panic(generated) }
+	nested_destroy_count := total_closure_destroys(nested)
+	assert nested_destroy_count == 2, nested
+
+	for name in ['borrowed_callback', 'nested_map_append'] {
+		result := os.exec([binary, name])
+		assert result.exit_code == 0, '${name}: ${result.output}'
+	}
+	assert_frame_cleanup(generated, nested_destroy_count)
+}
+
+const lifetime_misuse_groups = {
+	'wrong_thread':   ['wrong_thread_reclaim', 'wrong_thread_dispose', 'wrong_thread_suspend',
+		'wrong_thread_frame']
+	'lifetime_state': ['nested_same_lifetime_frame', 'second_active_lifetime',
+		'second_suspend_inside_first_frame', 'reclaim_dispose_while_active', 'dispose_while_suspended',
+		'dispose_while_untracked', 'frame_while_suspended', 'use_after_dispose']
+}
+
+fn lifetime_misuse_source() string {
+	return "@[heap]
+struct BoolBox {
+mut:
+	value bool
+}
+
+fn reclaim_from_thread(lifetime closure.Lifetime) ! {
+	mut local := lifetime
+	local.reclaim_all()!
+}
+
+fn wrong_thread_reclaim() ! {
+	mut lifetime := closure.new_lifetime()
+	th := spawn reclaim_from_thread(lifetime)
+	th.wait() or {
+		assert err.msg().contains('different thread')
+		lifetime.dispose()!
 		return
 	}
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_closure_lifetime_api_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
+	assert false
+}
+
+fn dispose_from_thread(lifetime closure.Lifetime) ! {
+	mut local := lifetime
+	local.dispose()!
+}
+
+fn wrong_thread_dispose() ! {
+	mut lifetime := closure.new_lifetime()
+	th := spawn dispose_from_thread(lifetime)
+	th.wait() or {
+		assert err.msg().contains('different thread')
+		lifetime.dispose()!
+		return
 	}
-	assert_misuse_program_passes(tmp_dir, 'wrong_thread_reclaim', [
-		'import builtin.closure',
-		'',
-		'fn reclaim_from_thread(lifetime closure.Lifetime) ! {',
-		'\tmut local := lifetime',
-		'\tlocal.reclaim_all()!',
-		'}',
-		'',
-		'fn main() {',
-		'\tlifetime := closure.new_lifetime()',
-		'\tth := spawn reclaim_from_thread(lifetime)',
-		'\tth.wait() or {',
-		"\t\tassert err.msg().contains('different thread')",
-		'\t\treturn',
-		'\t}',
-		'\tassert false',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'wrong_thread_dispose', [
-		'import builtin.closure',
-		'',
-		'fn dispose_from_thread(lifetime closure.Lifetime) ! {',
-		'\tmut local := lifetime',
-		'\tlocal.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\tlifetime := closure.new_lifetime()',
-		'\tth := spawn dispose_from_thread(lifetime)',
-		'\tth.wait() or {',
-		"\t\tassert err.msg().contains('different thread')",
-		'\t\treturn',
-		'\t}',
-		'\tassert false',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'wrong_thread_suspend', [
-		'import builtin.closure',
-		'',
-		'fn no_capture_work() {}',
-		'',
-		'fn suspend_from_thread(lifetime closure.Lifetime) ! {',
-		'\tmut local := lifetime',
-		'\tlocal.suspend(no_capture_work)!',
-		'}',
-		'',
-		'fn main() {',
-		'\tlifetime := closure.new_lifetime()',
-		'\tth := spawn suspend_from_thread(lifetime)',
-		'\tth.wait() or {',
-		"\t\tassert err.msg().contains('different thread')",
-		'\t\treturn',
-		'\t}',
-		'\tassert false',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'wrong_thread_frame', [
-		'import builtin.closure',
-		'',
-		'fn no_capture_work() {}',
-		'',
-		'fn frame_from_thread(lifetime closure.Lifetime) ! {',
-		'\tmut local := lifetime',
-		'\tlocal.frame(no_capture_work)!',
-		'}',
-		'',
-		'fn main() {',
-		'\tlifetime := closure.new_lifetime()',
-		'\tth := spawn frame_from_thread(lifetime)',
-		'\tth.wait() or {',
-		"\t\tassert err.msg().contains('different thread')",
-		'\t\treturn',
-		'\t}',
-		'\tassert false',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'nested_same_lifetime_frame', [
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct BoolBox {',
-		'mut:',
-		'\tvalue bool',
-		'}',
-		'',
-		'fn no_capture_work() {}',
-		'',
-		'fn run() ! {',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tmut saw := &BoolBox{}',
-		'\tlifetime.frame(fn [mut lifetime, mut saw] () {',
-		'\t\tlifetime.frame(no_capture_work) or {',
-		"\t\t\tassert err.msg().contains('active') || err.msg().contains('nested')",
-		'\t\t\tsaw.value = true',
-		'\t\t\treturn',
-		'\t\t}',
-		'\t\tassert false',
-		'\t})!',
-		'\tassert saw.value',
-		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'second_active_lifetime', [
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct BoolBox {',
-		'mut:',
-		'\tvalue bool',
-		'}',
-		'',
-		'fn no_capture_work() {}',
-		'',
-		'fn run() ! {',
-		'\tmut first := closure.new_lifetime()',
-		'\tmut second := closure.new_lifetime()',
-		'\tmut saw := &BoolBox{}',
-		'\tfirst.frame(fn [mut second, mut saw] () {',
-		'\t\tsecond.frame(no_capture_work) or {',
-		"\t\t\tassert err.msg().contains('active') || err.msg().contains('another')",
-		'\t\t\tsaw.value = true',
-		'\t\t\treturn',
-		'\t\t}',
-		'\t\tassert false',
-		'\t})!',
-		'\tassert saw.value',
-		'\tfirst.dispose()!',
-		'\tsecond.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'second_suspend_inside_first_frame', [
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct BoolBox {',
-		'mut:',
-		'\tvalue bool',
-		'}',
-		'',
-		'fn no_capture_work() {}',
-		'',
-		'fn run() ! {',
-		'\tmut first := closure.new_lifetime()',
-		'\tmut second := closure.new_lifetime()',
-		'\tmut saw := &BoolBox{}',
-		'\tfirst.frame(fn [mut second, mut saw] () {',
-		'\t\tsecond.suspend(no_capture_work) or {',
-		"\t\t\tassert err.msg().contains('active') || err.msg().contains('another')",
-		'\t\t\tsaw.value = true',
-		'\t\t\treturn',
-		'\t\t}',
-		'\t\tassert false',
-		'\t})!',
-		'\tassert saw.value',
-		'\tfirst.dispose()!',
-		'\tsecond.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'reclaim_dispose_while_active', [
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct BoolBox {',
-		'mut:',
-		'\tvalue bool',
-		'}',
-		'',
-		'fn run() ! {',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tmut saw_reclaim := &BoolBox{}',
-		'\tmut saw_dispose := &BoolBox{}',
-		'\tlifetime.frame(fn [mut lifetime, mut saw_reclaim, mut saw_dispose] () {',
-		'\t\tlifetime.reclaim_all() or {',
-		"\t\t\tassert err.msg().contains('active')",
-		'\t\t\tsaw_reclaim.value = true',
-		'\t\t}',
-		'\t\tlifetime.dispose() or {',
-		"\t\t\tassert err.msg().contains('active')",
-		'\t\t\tsaw_dispose.value = true',
-		'\t\t\treturn',
-		'\t\t}',
-		'\t\tassert false',
-		'\t})!',
-		'\tassert saw_reclaim.value',
-		'\tassert saw_dispose.value',
-		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'dispose_while_suspended', [
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct BoolBox {',
-		'mut:',
-		'\tvalue bool',
-		'}',
-		'',
-		'fn run() ! {',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tmut saw := &BoolBox{}',
-		'\tlifetime.suspend(fn [mut lifetime, mut saw] () {',
-		'\t\tlifetime.dispose() or {',
-		"\t\t\tassert err.msg().contains('suspend')",
-		'\t\t\tsaw.value = true',
-		'\t\t\treturn',
-		'\t\t}',
-		'\t\tassert false',
-		'\t})!',
-		'\tassert saw.value',
-		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'dispose_while_untracked', [
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct BoolBox {',
-		'mut:',
-		'\tvalue bool',
-		'}',
-		'',
-		'fn run() ! {',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tmut saw := &BoolBox{}',
-		'\tlifetime.untracked(fn [mut lifetime, mut saw] () {',
-		'\t\tlifetime.dispose() or {',
-		"\t\t\tassert err.msg().contains('suspend')",
-		'\t\t\tsaw.value = true',
-		'\t\t\treturn',
-		'\t\t}',
-		'\t\tassert false',
-		'\t})!',
-		'\tassert saw.value',
-		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'frame_while_suspended', [
-		'import builtin.closure',
-		'',
-		'@[heap]',
-		'struct BoolBox {',
-		'mut:',
-		'\tvalue bool',
-		'}',
-		'',
-		'fn no_capture_work() {}',
-		'',
-		'fn run() ! {',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tmut saw := &BoolBox{}',
-		'\tlifetime.suspend(fn [mut lifetime, mut saw] () {',
-		'\t\tlifetime.frame(no_capture_work) or {',
-		"\t\t\tassert err.msg().contains('suspend')",
-		'\t\t\tsaw.value = true',
-		'\t\t\treturn',
-		'\t\t}',
-		'\t\tassert false',
-		'\t})!',
-		'\tassert saw.value',
-		'\tlifetime.dispose()!',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
-	assert_misuse_program_passes(tmp_dir, 'use_after_dispose', [
-		'import builtin.closure',
-		'',
-		'fn no_capture_work() {}',
-		'',
-		'fn run() ! {',
-		'\tmut lifetime := closure.new_lifetime()',
-		'\tlifetime.dispose()!',
-		'\tmut saw_frame := false',
-		'\tmut saw_reclaim := false',
-		'\tmut saw_suspend := false',
-		'\tmut saw_untracked := false',
-		'\tmut saw_dispose := false',
-		'\tlifetime.frame(no_capture_work) or {',
-		"\t\tassert err.msg().contains('dispose') || err.msg().contains('after')",
-		'\t\tsaw_frame = true',
-		'\t}',
-		'\tlifetime.reclaim_all() or {',
-		"\t\tassert err.msg().contains('dispose') || err.msg().contains('after')",
-		'\t\tsaw_reclaim = true',
-		'\t}',
-		'\tlifetime.suspend(no_capture_work) or {',
-		"\t\tassert err.msg().contains('dispose') || err.msg().contains('after')",
-		'\t\tsaw_suspend = true',
-		'\t}',
-		'\tlifetime.untracked(no_capture_work) or {',
-		"\t\tassert err.msg().contains('dispose') || err.msg().contains('after')",
-		'\t\tsaw_untracked = true',
-		'\t}',
-		'\tlifetime.dispose() or {',
-		"\t\tassert err.msg().contains('dispose') || err.msg().contains('after')",
-		'\t\tsaw_dispose = true',
-		'\t}',
-		'\tassert saw_frame',
-		'\tassert saw_reclaim',
-		'\tassert saw_suspend',
-		'\tassert saw_untracked',
-		'\tassert saw_dispose',
-		'}',
-		'',
-		'fn main() {',
-		'\trun() or { panic(err) }',
-		'}',
-	].join('\n'))
+	assert false
+}
+
+fn suspend_from_thread(lifetime closure.Lifetime) ! {
+	mut local := lifetime
+	local.suspend(no_capture_work)!
+}
+
+fn wrong_thread_suspend() ! {
+	mut lifetime := closure.new_lifetime()
+	th := spawn suspend_from_thread(lifetime)
+	th.wait() or {
+		assert err.msg().contains('different thread')
+		lifetime.dispose()!
+		return
+	}
+	assert false
+}
+
+fn frame_from_thread(lifetime closure.Lifetime) ! {
+	mut local := lifetime
+	local.frame(no_capture_work)!
+}
+
+fn wrong_thread_frame() ! {
+	mut lifetime := closure.new_lifetime()
+	th := spawn frame_from_thread(lifetime)
+	th.wait() or {
+		assert err.msg().contains('different thread')
+		lifetime.dispose()!
+		return
+	}
+	assert false
+}
+
+fn nested_same_lifetime_frame() ! {
+	mut lifetime := closure.new_lifetime()
+	mut saw := &BoolBox{}
+	lifetime.frame(fn [mut lifetime, mut saw] () {
+		lifetime.frame(no_capture_work) or {
+			assert err.msg().contains('active') || err.msg().contains('nested')
+			saw.value = true
+			return
+		}
+		assert false
+	})!
+	assert saw.value
+	lifetime.dispose()!
+}
+
+fn second_active_lifetime() ! {
+	mut first := closure.new_lifetime()
+	mut second := closure.new_lifetime()
+	mut saw := &BoolBox{}
+	first.frame(fn [mut second, mut saw] () {
+		second.frame(no_capture_work) or {
+			assert err.msg().contains('active') || err.msg().contains('another')
+			saw.value = true
+			return
+		}
+		assert false
+	})!
+	assert saw.value
+	first.dispose()!
+	second.dispose()!
+}
+
+fn second_suspend_inside_first_frame() ! {
+	mut first := closure.new_lifetime()
+	mut second := closure.new_lifetime()
+	mut saw := &BoolBox{}
+	first.frame(fn [mut second, mut saw] () {
+		second.suspend(no_capture_work) or {
+			assert err.msg().contains('active') || err.msg().contains('another')
+			saw.value = true
+			return
+		}
+		assert false
+	})!
+	assert saw.value
+	first.dispose()!
+	second.dispose()!
+}
+
+fn reclaim_dispose_while_active() ! {
+	mut lifetime := closure.new_lifetime()
+	mut saw_reclaim := &BoolBox{}
+	mut saw_dispose := &BoolBox{}
+	lifetime.frame(fn [mut lifetime, mut saw_reclaim, mut saw_dispose] () {
+		lifetime.reclaim_all() or {
+			assert err.msg().contains('active')
+			saw_reclaim.value = true
+		}
+		lifetime.dispose() or {
+			assert err.msg().contains('active')
+			saw_dispose.value = true
+			return
+		}
+		assert false
+	})!
+	assert saw_reclaim.value
+	assert saw_dispose.value
+	lifetime.dispose()!
+}
+
+fn dispose_while_suspended() ! {
+	mut lifetime := closure.new_lifetime()
+	mut saw := &BoolBox{}
+	lifetime.suspend(fn [mut lifetime, mut saw] () {
+		lifetime.dispose() or {
+			assert err.msg().contains('suspend')
+			saw.value = true
+			return
+		}
+		assert false
+	})!
+	assert saw.value
+	lifetime.dispose()!
+}
+
+fn dispose_while_untracked() ! {
+	mut lifetime := closure.new_lifetime()
+	mut saw := &BoolBox{}
+	lifetime.untracked(fn [mut lifetime, mut saw] () {
+		lifetime.dispose() or {
+			assert err.msg().contains('suspend')
+			saw.value = true
+			return
+		}
+		assert false
+	})!
+	assert saw.value
+	lifetime.dispose()!
+}
+
+fn frame_while_suspended() ! {
+	mut lifetime := closure.new_lifetime()
+	mut saw := &BoolBox{}
+	lifetime.suspend(fn [mut lifetime, mut saw] () {
+		lifetime.frame(no_capture_work) or {
+			assert err.msg().contains('suspend')
+			saw.value = true
+			return
+		}
+		assert false
+	})!
+	assert saw.value
+	lifetime.dispose()!
+}
+
+fn use_after_dispose() ! {
+	mut lifetime := closure.new_lifetime()
+	lifetime.dispose()!
+	mut saw_frame := false
+	mut saw_reclaim := false
+	mut saw_suspend := false
+	mut saw_untracked := false
+	mut saw_dispose := false
+	lifetime.frame(no_capture_work) or {
+		assert err.msg().contains('dispose') || err.msg().contains('after')
+		saw_frame = true
+	}
+	lifetime.reclaim_all() or {
+		assert err.msg().contains('dispose') || err.msg().contains('after')
+		saw_reclaim = true
+	}
+	lifetime.suspend(no_capture_work) or {
+		assert err.msg().contains('dispose') || err.msg().contains('after')
+		saw_suspend = true
+	}
+	lifetime.untracked(no_capture_work) or {
+		assert err.msg().contains('dispose') || err.msg().contains('after')
+		saw_untracked = true
+	}
+	lifetime.dispose() or {
+		assert err.msg().contains('dispose') || err.msg().contains('after')
+		saw_dispose = true
+	}
+	assert saw_frame
+	assert saw_reclaim
+	assert saw_suspend
+	assert saw_untracked
+	assert saw_dispose
+}"
 }

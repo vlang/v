@@ -131,6 +131,7 @@ mut:
 	interface_types          map[string]TypeID
 	interface_type_names     map[TypeID]string
 	sum_types_registering    map[TypeID]bool
+	structs_registering      map[TypeID]bool
 	struct_field_types       flat.TypeTextBindings
 	struct_field_defaults    map[string]NativeFieldDefault
 	struct_embeds            map[TypeID][]int
@@ -248,6 +249,7 @@ pub:
 	exact_used_fns         bool                         // materialize only source functions listed in used_fns
 	allow_missing_fn_stubs bool                         // native compile-only fallback for checker-validated calls
 	use_native_c_sources   bool                         // link V-shipped C implementations instead of SSA replacements
+	literal_output         bool                         // driver-proved literal printing; requires a checker
 	// c_constants holds values of `C.NAME` constants that the driver read from
 	// the program's C headers with the C compiler (see the arm64 driver's
 	// arm64_probe_c_constants): name -> value text.
@@ -290,6 +292,9 @@ pub fn build_with_used(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.Typ
 
 // build_with_options builds with options data for ssa.
 pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.TypeChecker, opts BuildOptions) &Module {
+	if opts.literal_output {
+		return build_literal_output(a_, tc.diagnostic_files, opts.target, opts.track_uses)
+	}
 	mut b := Builder{
 		m:                        Module.new()
 		a:                        unsafe { a_ }
@@ -1009,9 +1014,16 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 			kind: .struct_t
 		})
 	}
-	b.struct_types[name_id] = typ_id
-	b.ssa_type_names[typ_id] = name
 	b.sum_types_registering[typ_id] = true
+	if types.generic_base_name(name) != name {
+		// A generic application gets its substituted variants registered.
+		b.register_sum_type_name(name_id, b.cur_module, typ_id)
+	} else {
+		// Other spellings, such as a checker struct named `types.Type`, must not
+		// replace the variants and canonical name of the declared `Type`.
+		b.struct_types[name_id] = typ_id
+		b.ssa_type_names[typ_id] = name
+	}
 	mut variants := b.sum_type_variants.type_ids(flat.source_type_id(name)) or { []u32{} }
 	if variants.len == 0 {
 		variants = b.sum_type_variants.type_ids(flat.source_type_id(name.all_after('.'))) or { []u32{} }
@@ -1022,8 +1034,11 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 	}
 	mut field_types := []TypeID{cap: variants.len}
 	mut field_names := []string{cap: variants.len}
+	mut has_pointer_variant := false
 	for variant in variants {
-		field_types << b.resolve_type(variant)
+		field_type := b.resolve_struct_storage_type(variant, b.cur_module)
+		has_pointer_variant = has_pointer_variant || b.is_pointer_type(field_type)
+		field_types << field_type
 		field_names << sum_variant_field_name(flat.source_type_name(variant),
 			name.all_before_last('.'))
 	}
@@ -1033,16 +1048,33 @@ fn (mut b Builder) register_checker_sum_type_inner(name_id u32) TypeID {
 		field_names: field_names
 		is_union:    true
 	})
+	mut sum_fields := [b.i32_type]
+	mut sum_names := ['typ']
+	if has_pointer_variant {
+		sum_fields << b.i32_type
+		sum_names << '_pointer_variant_is_owned'
+	}
+	sum_fields << payload
+	sum_names << '_payload'
 	b.m.type_store.types[typ_id] = Type{
 		kind:        .struct_t
-		fields:      [b.i32_type, payload]
-		field_names: ['typ', '_payload']
+		fields:      sum_fields
+		field_names: sum_names
 	}
 	b.sum_types_registering.delete(typ_id)
 	return typ_id
 }
 
 fn (b &Builder) source_is_sum_type(name string) bool {
+	// `[]Sum` and `[N]Sum` are arrays of a sum, not sums; their dotted
+	// suffix below would otherwise match the element's short name.
+	if name.starts_with('[') {
+		return false
+	}
+	base := types.generic_base_name(name)
+	if base != name {
+		return b.source_is_sum_type(base)
+	}
 	if (b.sum_type_variants.type_ids(flat.source_type_id(name)) or { []u32{} }).len > 0 {
 		return true
 	}
@@ -1333,6 +1365,18 @@ fn (mut b Builder) register_sum_type_name(name u32, module_name string, typ_id T
 	if b.tc != unsafe { nil } {
 		if tc_variants := b.tc.sum_types.type_ids(qualified_id) {
 			variants = tc_variants.clone()
+		}
+		if variants.len == 0 {
+			syntax := flat.source_type_syntax(qualified_id)
+			if syntax.application_valid() {
+				base := syntax.application_base()
+				params := b.tc.sum_generic_params[base] or { []u32{} }
+				if params.len > 0 && params.len == syntax.application_args().len {
+					for variant in b.tc.sum_types.type_ids(base) or { []u32{} } {
+						variants << types.subst_generic_text(variant, syntax.application_args(), params)
+					}
+				}
+			}
 		}
 	}
 	if variants.len == 0 {
@@ -2235,7 +2279,7 @@ fn (mut b Builder) register_functions() {
 
 	// A `fn C.x() Rect` in module `macos` names `macos.Rect`: resolve its types
 	// in the module that declares it.
-	saved_c_decl_module := b.cur_module
+	saved_module := b.cur_module
 	mut c_decl_module := ''
 	for node in b.a.nodes {
 		if node.kind == .file {
@@ -2288,7 +2332,6 @@ fn (mut b Builder) register_functions() {
 			}
 		}
 	}
-	b.cur_module = saved_c_decl_module
 
 	c_variant_names := b.c_variant_function_names()
 	mut cur_module := ''
@@ -2332,6 +2375,8 @@ fn (mut b Builder) register_functions() {
 				&& !b.source_fn_is_used(node.value_text(), cur_module) && !is_export_shadow {
 				continue
 			}
+			// Materialize concrete signature types before workers inherit their layouts.
+			b.cur_module = cur_module
 			ret_type := b.checker_return_type(node.value_text(), cur_module) or {
 				b.resolve_type_in_module(node.typ, cur_module)
 			}
@@ -2367,6 +2412,7 @@ fn (mut b Builder) register_functions() {
 			}
 		}
 	}
+	b.cur_module = saved_module
 	// Source functions exist now; complete any shadow binding the runtime
 	// stubs below need while resolving their libc names.
 	b.bind_export_fn_shadows()
@@ -9471,7 +9517,10 @@ fn (b &Builder) source_fn_is_used(name string, module_name string) bool {
 	// Method declarations include their receiver; a bare libc name is unrelated.
 	qualified_method := name.replace('__', '.').contains('.')
 	if module_name.len > 0 && module_name != 'main' && module_name != 'builtin' {
-		return b.fn_is_used_for_decl(fn_name, qualified_method)
+		// For a whole program, transform only lowers an imported body when its
+		// qualified name is used. A bare key cannot keep that body alive in SSA.
+		require_owner := b.used_fns['main'] || b.v_fn_decl_names[name]
+		return b.fn_is_used_for_decl(fn_name, qualified_method || require_owner)
 	}
 	return b.fn_is_used_for_decl(name, qualified_method) || b.fn_is_used_for_decl(fn_name, qualified_method)
 }
@@ -10350,6 +10399,18 @@ fn (mut b Builder) build_assign_rhs(lhs flat.Node, rhs_id flat.NodeId) ValueID {
 	return b.build_expr(rhs_id)
 }
 
+fn (b &Builder) mut_value_param_pointer_rebind(name string, param_type TypeID, rhs_id flat.NodeId, rhs_value ValueID) bool {
+	if b.value_type(rhs_value) != param_type || !b.is_pointer_type(param_type)
+		|| name in b.mut_pointer_params || b.is_pointer_type(b.m.type_store.types[param_type].elem_type) {
+		return false
+	}
+	// An implicit mut value parameter has a local ABI pointer. A matching
+	// pointer RHS rebinds it, while a value RHS updates the caller's object.
+	rhs_type := b.checked_expr_type_name(rhs_id)
+	return flat.source_type_shape(rhs_type).has(.pointer)
+		|| flat.source_type_shape(b.type_alias_target(rhs_type) or { rhs_type }).has(.pointer)
+}
+
 fn (mut b Builder) build_assign(node flat.Node) {
 	mut parallel_values := []ValueID{}
 	if b.m.target.ptr_size == 4 && node.op == .assign && node.children_count > 2 {
@@ -10379,8 +10440,14 @@ fn (mut b Builder) build_assign(node flat.Node) {
 					} else {
 						b.build_assign_rhs(lhs, rhs_id)
 					}
-					b.emit2(.store, b.void_type, b.coerce_value_for_type(rhs_val, b.deref_type(addr)),
-						addr)
+					target_addr := if lhs.value_text() in b.mut_param_names
+						&& !b.mut_value_param_pointer_rebind(lhs.value_text(), b.deref_type(addr), rhs_id, rhs_val) {
+						b.build_lvalue_addr(lhs_id)
+					} else {
+						addr
+					}
+					b.emit2(.store, b.void_type, b.coerce_value_for_type(rhs_val, b.deref_type(target_addr)),
+						target_addr)
 				} else {
 					flag_pointer := node.op in [.amp_assign, .pipe_assign, .xor_assign]
 						&& b.is_pointer_type(b.deref_type(addr)) && b.is_flag_enum_expr(lhs_id)
@@ -14989,6 +15056,11 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	fn_node_id := b.a.child(&node, 0)
 	fn_node := b.a.nodes[int(fn_node_id)]
 	fn_name := fn_node.value_text()
+	if fn_node.kind == .selector && fn_name in ['try_push', 'try_pop'] {
+		if value := b.build_channel_try_call(node, fn_node) {
+			return value
+		}
+	}
 	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
 		for global_name in ['closure.g_closure', 'g_closure'] {
 			if closure_addr := b.global_vars[global_name] {
@@ -15411,10 +15483,6 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			return b.build_indirect_call(id, node, fn_node_id)
 		}
 		if stub_id := b.register_interface_method_stub(actual_name, base_id, fn_node.value) {
-			resolved_name = actual_name
-			fn_idx = stub_id
-			is_method = true
-		} else if stub_id := b.register_builtin_method_stub(actual_name, id, node) {
 			resolved_name = actual_name
 			fn_idx = stub_id
 			is_method = true
@@ -15935,35 +16003,6 @@ fn (b &Builder) interface_concrete_method_id(impl_id u32, method string) ?int {
 		}
 	}
 	return none
-}
-
-// register_builtin_method_stub registers checker-known runtime methods that the
-// SSA backend does not lower yet, notably channel try_push/try_pop. The stub
-// keeps the call ABI and result type so native code generation can complete.
-fn (mut b Builder) register_builtin_method_stub(name string, call_id flat.NodeId, node flat.Node) ?int {
-	if !name.contains('.') {
-		return none
-	}
-	receiver_name := name.all_before_last('.')
-	if !receiver_name.starts_with('chan ') {
-		return none
-	}
-	if existing := b.fn_ids[name] {
-		return existing
-	}
-	mut params := []TypeID{cap: node.children_count}
-	params << b.resolve_type(flat.source_type_id(receiver_name))
-	for i in 1 .. node.children_count {
-		arg_id := b.a.child(&node, i)
-		arg_type_name := b.checked_expr_type_name(arg_id)
-		params << if arg_type_name != 0 {
-			b.resolve_type(arg_type_name)
-		} else {
-			b.i64_type
-		}
-	}
-	ret_type := b.call_expr_result_type(call_id, node)
-	return b.register_synthetic_function(name, ret_type, params)
 }
 
 // register_missing_call_stub materializes a checker-validated call whose native
@@ -17618,7 +17657,7 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 			return b.m.get_or_add_const(typ, constant.value)
 		}
 		if value := native_platform_constant(field_name, b.m.target) {
-			typ := if field_name == 'MAP_FAILED' {
+			typ := if field_name in ['MAP_FAILED', 'SIG_ERR'] {
 				b.m.type_store.get_ptr(b.i8_type)
 			} else {
 				b.i64_type
@@ -17641,7 +17680,7 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 				field_ptr := b.get_field_ptr(addr, field_name)
 				return b.emit1(.load, b.deref_type(field_ptr), field_ptr)
 			}
-			if field_name == 'len' && b.deref_type(addr) == b.map_type {
+			if field_name == 'len' && b.is_map_related_type(b.deref_type(addr)) {
 				return b.load_map_len(addr)
 			}
 			if field := b.load_smartcast_sum_selector(addr, base_id, field_name) {
@@ -17654,7 +17693,7 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 	if base.kind == .selector && b.selector_has_addressable_root(&base) {
 		if field_name == 'len' {
 			base_addr := b.build_selector_addr(base)
-			if b.deref_type(base_addr) == b.map_type {
+			if b.is_map_related_type(b.deref_type(base_addr)) {
 				return b.load_map_len(base_addr)
 			}
 		}
@@ -17669,7 +17708,10 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 	}
 	base_val := b.build_expr(base_id)
 	base_typ := b.value_type(base_val)
-	if field_name == 'len' && base_typ == b.map_type {
+	if field_name == 'len' && b.is_map_related_type(base_typ) {
+		if b.is_pointer_type(base_typ) {
+			return b.load_map_len(base_val)
+		}
 		alloca := b.emit0(.alloca, b.m.type_store.get_ptr(base_typ))
 		b.emit2(.store, b.void_type, base_val, alloca)
 		return b.load_map_len(alloca)
@@ -17791,21 +17833,23 @@ fn (b &Builder) selector_qualified_name(node flat.Node) string {
 			break
 		}
 		if cur.kind != .selector {
-			break
+			return ''
 		}
 		if cur.value_text().len > 0 {
 			parts << cur.value_text()
 		}
 		if cur.children_count == 0 {
-			break
+			return ''
 		}
 		next_id := b.a.child(&cur, 0)
 		if int(next_id) < 0 || int(next_id) >= b.a.nodes.len {
-			break
+			return ''
 		}
 		cur = b.a.nodes[int(next_id)]
 	}
-	if parts.len == 0 {
+	// A qualified name must reach its identifier root. Indexing, calls and
+	// dereferences are value expressions, even if their field names match globals.
+	if cur.kind != .ident || parts.len == 0 {
 		return ''
 	}
 	mut out := ''
@@ -17823,11 +17867,24 @@ fn (b &Builder) selector_qualified_name(node flat.Node) string {
 	return out
 }
 
+// is_map_related_type reports whether typ is a map or pointers around a map.
+fn (b &Builder) is_map_related_type(typ TypeID) bool {
+	mut base := typ
+	for b.is_pointer_type(base) {
+		base = b.m.type_store.types[base].elem_type
+	}
+	return base == b.map_type
+}
+
 fn (mut b Builder) load_map_len(map_ptr ValueID) ValueID {
+	mut address := map_ptr
+	for b.is_pointer_type(b.deref_type(address)) {
+		address = b.emit1(.load, b.deref_type(address), address)
+	}
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
 	ptr_state := b.m.type_store.get_ptr(b.map_state_type)
 	result_slot := b.emit0(.alloca, ptr_i64)
-	state := b.map_state_ptr(b.cur_block, map_ptr)
+	state := b.map_state_ptr(b.cur_block, address)
 	zero_state := b.m.get_or_add_const(ptr_state, '0')
 	has_state := b.emit2(.ne, b.i1_type, state, zero_state)
 	blk_load := b.m.add_block(b.cur_func, 'map_len_state')
@@ -18528,6 +18585,12 @@ fn (mut b Builder) coerce_store_value(source ValueID, target_type TypeID) ValueI
 }
 
 fn (b &Builder) source_name_for_ssa_type_id(typ_id TypeID) ?string {
+	// A transformed Result's err expression may already be typed as IError.
+	// Recover the concrete pointer type from SSA before boxing it into the interface.
+	if b.is_pointer_type(typ_id) {
+		name := b.source_name_for_ssa_type_id(b.m.type_store.types[typ_id].elem_type) or { return none }
+		return '&' + name
+	}
 	if name := b.ssa_type_names[typ_id] {
 		if name.len > 0 {
 			return name
@@ -18770,6 +18833,9 @@ fn (mut b Builder) register_checker_generic_struct_inner(name string) ?TypeID {
 		return none
 	}
 	existing_id := b.struct_types[canonical_id] or { b.struct_types[name_id] or { TypeID(0) } }
+	if existing_id > 0 && b.structs_registering[existing_id] {
+		return existing_id
+	}
 	if existing_id > 0 && existing_id < b.m.type_store.types.len
 		&& b.m.type_store.types[existing_id].fields.len > 0 {
 		b.struct_types[name_id] = existing_id
@@ -18785,6 +18851,8 @@ fn (mut b Builder) register_checker_generic_struct_inner(name string) ?TypeID {
 	}
 	b.struct_types[name_id] = typ_id
 	b.struct_types[canonical_id] = typ_id
+	b.structs_registering[typ_id] = true
+	defer { b.structs_registering.delete(typ_id) }
 	mut field_types := []TypeID{cap: fields.len}
 	mut field_names := []string{cap: fields.len}
 	mut embeds := []int{}
@@ -19094,6 +19162,9 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 	}
 	name := flat.source_type_name(name_id)
 	if name.contains('[') {
+		if b.source_is_sum_type(name) {
+			return b.register_checker_sum_type(name_id)
+		}
 		if typ := b.register_checker_generic_struct(name) {
 			return typ
 		}

@@ -23,7 +23,8 @@ module goroutines
 // This is the equivalent of Go's `newproc` function.
 // Called by the compiler for `go expr()`.
 pub fn goroutine_create(f voidptr, arg voidptr, arg_size int) {
-	gp := newproc1(f, arg, arg_size)
+	mut pp := get_current_p()
+	gp := newproc1(f, arg, mut pp)
 	// Put on global run queue so any M can pick it up.
 	// This is simpler than local queue + work stealing and avoids
 	// visibility issues when the creator is the main (non-scheduler) thread.
@@ -34,9 +35,8 @@ pub fn goroutine_create(f voidptr, arg voidptr, arg_size int) {
 
 // newproc1 allocates and initializes a new G.
 // Translated from Go's newproc1 in proc.go.
-fn newproc1(f voidptr, arg voidptr, arg_size int) &Goroutine {
+fn newproc1(f voidptr, arg voidptr, mut pp Processor) &Goroutine {
 	// Try to get a dead G from the local P's free list first
-	mut pp := get_current_p()
 	mut gp := if pp != unsafe { nil } {
 		gfget(mut pp)
 	} else {
@@ -49,6 +49,9 @@ fn newproc1(f voidptr, arg voidptr, arg_size int) &Goroutine {
 	if gp == unsafe { nil } {
 		// Allocate a new G
 		gp = &Goroutine{}
+		allgs_mu.acquire()
+		allgs << gp
+		allgs_mu.release()
 	}
 
 	// Allocate or reuse stack. Windows fibers allocate their own stacks.
@@ -65,17 +68,15 @@ fn newproc1(f voidptr, arg voidptr, arg_size int) &Goroutine {
 	gp.fn_arg = arg
 	gp.status = .runnable
 	gp.preempt = false
+	gp.external = pp == unsafe { nil }
+	gp.local = false
+	gp.wake_at = 0
 
 	// Assign goroutine ID
-	gp.id = assign_goid()
+	gp.id = assign_goid(mut pp)
 
 	// Initialize context to run goroutine_entry
 	context_init(mut &gp.context, gp.stack, gp.stack_size, goroutine_trampoline, voidptr(gp))
-
-	// Track all goroutines
-	allgs_mu.acquire()
-	allgs << gp
-	allgs_mu.release()
 
 	return gp
 }
@@ -88,7 +89,16 @@ fn goroutine_trampoline(arg voidptr) {
 
 	// Call the actual function
 	if gp.fn_ptr != unsafe { nil } {
-		call_goroutine_fn(gp.fn_ptr, gp.fn_arg)
+		$if is_coroutine ? {
+			if gp.local {
+				// Compiler-generated detached wrappers use the pthread callback ABI.
+				unsafe { LocalStart(gp.fn_ptr)(gp.fn_arg) }
+			} else {
+				call_goroutine_fn(gp.fn_ptr, gp.fn_arg)
+			}
+		} $else {
+			call_goroutine_fn(gp.fn_ptr, gp.fn_arg)
+		}
 	}
 
 	// Function returned - goroutine is done
@@ -240,6 +250,12 @@ fn execute(mut mp Machine, mut pp Processor, gp &Goroutine) {
 		}
 		.yielded {
 			handed.status = .runnable
+			$if is_coroutine ? {
+				if mp.local {
+					local_requeue(mut handed)
+					return
+				}
+			}
 			runq_put(mut pp, handed, false)
 		}
 		.exited {
@@ -394,9 +410,11 @@ fn m_thread_entry(mut mp Machine) {
 	// proceed (and potentially exit the process) while startup is in flight.
 	C.goroutines_atomic_store_u32(&mp.started, 1)
 	// Enter the scheduling loop - this returns only after shutdown()
-	schedule_loop(mut mp)
 	$if windows {
+		schedule_loop(mut mp)
 		convert_fiber_to_thread(mp.g0.context)
+	} $else {
+		run_with_scheduler_context(mut mp)
 	}
 }
 
@@ -654,6 +672,10 @@ fn gfput(mut pp Processor, gp &Goroutine) {
 	g.fn_ptr = unsafe { nil }
 	g.fn_arg = unsafe { nil }
 	g.sched_link = unsafe { nil }
+	if g.external {
+		gfput_global(g)
+		return
+	}
 	pp.g_free.push(g)
 }
 
@@ -680,8 +702,7 @@ fn gfget_global() &Goroutine {
 
 // assign_goid allocates a unique goroutine ID.
 // Uses per-P caching to avoid contention (like Go's goidcache).
-fn assign_goid() u64 {
-	mut pp := get_current_p()
+fn assign_goid(mut pp Processor) u64 {
 	if pp != unsafe { nil } && pp.goid_cache < pp.goid_cache_end {
 		id := pp.goid_cache
 		unsafe {
@@ -729,10 +750,11 @@ fn set_current_m(mp &Machine) {
 	C.goroutines_set_current_m(voidptr(mp))
 }
 
-// get_current_p returns the P for the current OS thread's M.
+// get_current_p returns the worker P, if any, for the current OS thread.
+// The main scheduler's private P cannot run work submitted to the worker pool.
 fn get_current_p() &Processor {
 	mp := get_current_m()
-	if mp == unsafe { nil } {
+	if mp == unsafe { nil } || mp.local {
 		return unsafe { nil }
 	}
 	return mp.p

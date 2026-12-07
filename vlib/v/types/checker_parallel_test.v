@@ -859,6 +859,10 @@ fn test_generated_fn_params_update_method_suffix_index() {
 
 	assert tc.fn_param_types_for_name('Box.open') == params
 	assert tc.fn_param_types_for_name('open') == params
+	missing := 'unknown_receiver_suffix.unknown_method'
+	assert tc.receiver_method_suffix(missing) == none
+	assert !tc.has_receiver_method_suffix(missing)
+	assert flat.source_type_existing_id(missing) == none
 
 	tc.register_generated_fn_param_types('other.Door.open', [Type(string_)])
 	assert tc.fn_param_types_for_name('open').len == 0

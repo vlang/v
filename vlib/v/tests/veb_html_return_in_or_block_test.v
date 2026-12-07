@@ -4,6 +4,8 @@ import veb
 
 struct Context {
 	veb.Context
+mut:
+	called string
 }
 
 struct App {
@@ -59,4 +61,37 @@ fn test_veb_html_return_in_if_block_does_not_continue() {
 	assert !app.continued
 	assert ctx.res.status_code == 404
 	assert ctx.res.body.trim_space() == 'Order not found!'
+}
+
+struct ImplicitContextApp {}
+
+fn (app &ImplicitContextApp) index() veb.Result {
+	ctx.called = 'index'
+	return veb.no_result()
+}
+
+fn (app &ImplicitContextApp) route(mut ctx Context, value string) veb.Result {
+	ctx.called = value
+	return veb.no_result()
+}
+
+fn dispatch_implicit_context[A](app &A, mut ctx Context, name string, args []string) {
+	$for method in A.methods {
+		if method.name == name {
+			if method.args.len > 1 {
+				app.$method(mut ctx, ...args)
+			} else {
+				app.$method(mut ctx)
+			}
+		}
+	}
+}
+
+fn test_runtime_method_dispatch_uses_implicit_veb_context() {
+	app := &ImplicitContextApp{}
+	mut ctx := Context{}
+	dispatch_implicit_context(app, mut ctx, 'index', [])
+	assert ctx.called == 'index'
+	dispatch_implicit_context(app, mut ctx, 'route', ['route'])
+	assert ctx.called == 'route'
 }

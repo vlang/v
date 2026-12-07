@@ -1,9 +1,4 @@
 import os
-import term
-import v.util.diff
-
-// The compiler under test, not the first `v` on PATH, which may be another checkout.
-const vexe = os.quoted_path(@VEXE)
 
 const vroot = @VMODROOT
 const test_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'goto_def_test_data.vv')
@@ -193,8 +188,14 @@ const test_cases = [
 		description: 'Go to variable definition from match expression condition'
 	},
 	// test_imported_enum() tests
-	// The cursor is on `a` of `s.PublicEnum1.a`. On `PublicEnum1`, col 25, the
-	// definition is the enum's, as for `LocalEnum` of `LocalEnum.first`.
+	// The type and value in `s.PublicEnum1.a` each have their own definition.
+	TestCase{
+		name:        'imported_enum_type'
+		line:        129
+		col:         20
+		expected:    '${mod1_text_file}:23:9'
+		description: 'Go to imported enum type definition'
+	},
 	TestCase{
 		name:        'imported_enum_value'
 		line:        129
@@ -270,48 +271,36 @@ const test_cases = [
 	},
 ]
 
+fn definition_query(tc TestCase) string {
+	return '${test_file}:${tc.line}:gd^${tc.col}'
+}
+
+fn request_definitions(queries string) os.Result {
+	mut args := [@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+		queries, test_file]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			args.insert(1, '-glibc')
+		}
+	}
+	return os.exec(args)
+}
+
+fn test_goto_definition_single_query() {
+	tc := test_cases[0]
+	result := request_definitions(definition_query(tc))
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == tc.expected
+}
+
 fn test_goto_definition() {
-	mut total_errors := 0
-	mut passed := 0
-
-	for tc in test_cases {
-		cmd := '${vexe} -w -check -json-errors -nocolor -vls-mode -line-info "${test_file}:${tc.line}:gd^${tc.col}" ${os.quoted_path(test_file)}'
-		res := os.exec([@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
-			'${test_file}' + ':' + '${tc.line}' + ':gd^' + '${tc.col}', test_file])
-
-		if res.exit_code < 0 {
-			println('${term.red('FAIL')} ${tc.name}: Command failed to execute')
-			println('  Command: ${cmd}')
-			total_errors++
-			continue
-		}
-
-		res_output := $if windows { res.output.replace('\r\n', '\n').trim_space() } $else { res.output.trim_space() }
-
-		if tc.expected != res_output {
-			println('${term.red('FAIL')} ${tc.name}')
-			println('  Description: ${tc.description}')
-			println('  Line ${tc.line}, Column ${tc.col}')
-			if diff_ := diff.compare_text(tc.expected, res_output) {
-				println('  Difference:')
-				println(diff_)
-			} else {
-				println('  Expected: ${tc.expected}')
-				println('  Got:      ${res_output}')
-			}
-			total_errors++
-		} else {
-			println('${term.green('OK  ')} ${tc.name}: ${tc.description}')
-			passed++
-		}
+	result := request_definitions(test_cases.map(definition_query(it)).join('\t'))
+	assert result.exit_code == 0, result.output
+	answers := result.output.split_into_lines()
+	assert answers.len == test_cases.len, result.output
+	for i, tc in test_cases {
+		assert answers[i] == '${i}\t${tc.expected}', '${tc.name} at ${tc.line}:${tc.col}: ${tc.description}'
 	}
-
-	println('')
-	println('${term.header('Summary:', '=')}')
-	println('Passed: ${passed}/${test_cases.len}')
-	if total_errors > 0 {
-		println('${term.red('Failed:')} ${total_errors}')
-	}
-
-	assert total_errors == 0, 'Some tests failed'
 }

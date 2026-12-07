@@ -173,6 +173,11 @@ fn main() {
 			executable]
 		if mode == 'uncached' {
 			args << '-nocache'
+			$if linux {
+				if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+					args << ['-d', 'no_segfault_handler']
+				}
+			}
 		}
 		args << source
 		compiled := cmdexec.run_in_merged_with_env(@VEXE, args, root, {

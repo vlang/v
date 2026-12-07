@@ -1,3 +1,5 @@
+// vtest build: !sanitize-address-clang-without-gc
+
 module builtin
 
 fn test_prealloc_string_buffers_pack_bytes_and_preserve_general_alignment() {

@@ -43,3 +43,29 @@ fn test_tmpl_with_const_path() {
 
 someotherval: parrot'
 }
+
+fn (s SomeThing) template() string {
+	return $tmpl('tmpl/template.in')
+}
+
+fn test_tmpl_with_single_quotes() {
+	mut sm := map[string]string{}
+	sm['huh'] = 'monkey'
+	sm['hah'] = 'parrot'
+
+	s := SomeThing{sm}
+	result := s.template()
+	println(result)
+	assert result.trim_space() == 'someval: monkey
+
+someotherval: parrot'
+}
+
+fn test_tmpl_include_with_quoted_paths() {
+	a := 'foo'
+	b := 'bar'
+	result := $tmpl('tmpl/include.txt')
+
+	assert result.trim_space() == 'foo
+bar'
+}

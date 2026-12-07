@@ -236,16 +236,14 @@ fn main() {
  assert sum == 6000
 }
 ')!
-	cpath := os.join_path(root, 'borrow.c')
 	main := os.join_path(root, 'main.v')
-	compiled := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-o', cpath,
-		main])
-	assert compiled.exit_code == 0, compiled.output
-	generated := os.read_file(cpath)!
+	program := os.join_path(root, 'borrow')
+	run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-b', 'c', '-o',
+		program, 'run', main])
+	assert run.exit_code == 0, run.output
+	generated := os.read_file('${program}.c')!
 	for name in ['read_method', 'read_parameter', 'read_or'] {
 		body := call_storage_borrow_result_function_body(generated, name)
 		assert !body.contains('memdup('), '${name}: ${body}'
 	}
-	run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', 'run', main])
-	assert run.exit_code == 0, run.output
 }

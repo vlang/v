@@ -30,7 +30,13 @@ fn testsuite_begin() {
 	os.setenv('VJOBS', '2', true)
 	os.setenv('VTEST_HIDE_OK', '0', true)
 	// The outer test selector has already selected the cases in this executable.
+	// The outer CI test runner may fail fast, but these nested fixture tests
+	// must enumerate both passing and deliberately failing files.
+	os.unsetenv('VTEST_FAIL_FAST')
 	os.unsetenv('VTEST_ONLY_FN')
+	// The fixtures check full-run summaries; a CI job's fail-fast setting would stop
+	// the nested runs at their first failing file.
+	os.unsetenv('VTEST_FAIL_FAST')
 	os.chdir(vroot)!
 	os.rmdir_all(tpath) or {}
 	os.mkdir_all(tpath)!
@@ -136,6 +142,15 @@ fn test_strict_v3_flags_apply_only_to_top_level_test_compilation() {
 	assert res.output.contains('1 passed, 1 skipped, 2 total'), res.output
 }
 
+fn test_overlapping_arguments_run_each_file_once() {
+	// A folder and one of its files (or a nested folder) name the same tests twice.
+	file := os.join_path(tpath_passing, os.ls(tpath_passing)!.filter(it.ends_with('_test.v'))[0])
+	res := os.exec([vtest_fixture_executable(), 'test', tpath_passing, file])
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('2 passed, 2 total'), res.output
+	assert !res.output.contains('multiple input paths'), res.output
+}
+
 fn test_with_several_test_files() {
 	old_no_batch := os.getenv_opt('VTEST_NO_BATCH')
 	defer {
@@ -193,6 +208,18 @@ fn test_partial_failure() {
 	assert res.output.contains('assert 5 == 7'), res.output
 	assert res.output.contains(' 1 failed, 1 passed, 2 total'), res.output
 	assert res.output.contains('To reproduce just failure'), res.output
+}
+
+fn test_failed_list_names_only_the_failing_files() {
+	list := os.join_path(tpath, 'failed_list.txt')
+	os.rm(list) or {}
+	os.setenv('VTEST_FAILED_LIST', list, true)
+	res := os.exec([vtest_fixture_executable(), 'test', tpath_partial])
+	os.unsetenv('VTEST_FAILED_LIST')
+	assert res.exit_code == 1, res.output
+	assert os.read_file(list)!.split_into_lines() == [
+		os.real_path(os.join_path(tpath_partial, 'failing_test.v')),
+	]
 }
 
 fn test_run_only_reports_filtered_failures() {
@@ -352,4 +379,60 @@ fn test_compilation_completed() {
 		assert position >= 0 && position + 1 < forwarded.len, hints[0]
 		assert forwarded[position + 1] == cflags, hints[0]
 	}
+}
+
+// The first run of the batch does not finish. Its files then run one by one, and pass.
+fn test_batch_over_the_run_timeout_is_killed_and_its_files_run_one_by_one() {
+	$if windows {
+		return
+	}
+	root := os.join_path(tpath, 'run_timeout')
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'a_test.v'), "
+import os
+import time
+
+fn test_a() {
+	marker := os.getenv('VTEST_STUCK_ONCE')
+	if os.exists(marker) {
+		return
+	}
+	os.write_file(marker, '')!
+	println('waiting for something')
+	time.sleep(10 * time.minute)
+}
+")!
+	os.write_file(os.join_path(root, 'b_test.v'), 'fn test_b() {
+	assert true
+}
+')!
+	environment := {
+		'VTEST_RUN_TIMEOUT': '8'
+		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
+		'VTEST_NO_BATCH':    '0'
+		'VTEST_BATCH_SIZE':  '16'
+	}
+	mut old := map[string]?string{}
+	for name, value in environment {
+		old[name] = os.getenv_opt(name)
+		os.setenv(name, value, true)
+	}
+	defer {
+		for name, _ in environment {
+			if value := old[name] {
+				os.setenv(name, value, true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+	}
+	result := os.exec([vexe, 'test', root])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('2 passed, 2 total'), result.output
+	lines := result.output.split_into_lines()
+	named := lines.filter(it.contains('the batch of 2 test files failed'))
+	assert named.len == 1, result.output
+	assert named[0].contains('a_test.v') && named[0].contains('b_test.v'), result.output
+	assert result.output.contains('did not finish within 8'), result.output
+	assert result.output.contains('waiting for something'), result.output
 }

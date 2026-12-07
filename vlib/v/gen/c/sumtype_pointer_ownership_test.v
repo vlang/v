@@ -1,32 +1,25 @@
 module main
 
 import os
-import v.cmdexec
 
 fn test_sumtype_pointer_owners_move_once_and_borrows_remain_copyable() {
 	cc := os.find_abs_path_of_executable('clang') or { return }
 	dir := os.join_path(os.vtmp_dir(), 'sumtype_pointer_ownership_${os.getpid()}')
-	os.mkdir_all(dir)!
+	os.mkdir_all(os.join_path(dir, 'or_owners'))!
+	os.mkdir_all(os.join_path(dir, 'ordinary_owners'))!
 	defer { os.rmdir_all(dir) or {} }
-	project := os.join_path(os.real_path(dir), 'compiler')
 	vlib := os.join_path(@VEXEROOT, 'vlib')
-	// Release V's frontend before Clang compiles the driver.
-	generate := os.exec([@VEXE, '-b', 'c', '-cc', cc, '-gc', 'none', '-d', 'ownership', '-path',
-		vlib, '-generate-c-project', project, os.join_path(vlib, 'v', 'v.v')])
-	assert generate.exit_code == 0, generate.output
-	build := $if windows {
-		cmdexec.run_in_merged('cmd', ['/c', 'build.bat'], project)
-	} $else {
-		cmdexec.run_in_merged('sh', [os.join_path(project, 'build.sh')], project)
-	}
+	// A quick build of the driver costs less than an optimized one for these few dozen
+	// compilations. -prealloc keeps it out of the test runner's shared -prod compiler, so the
+	// driver keeps its assertions.
+	compiler := os.join_path(os.real_path(dir), 'compiler') + $if windows { '.exe' } $else { '' }
+	build := os.exec([@VEXE, '-gc', 'none', '-prealloc', '-d', 'ownership', '-path', vlib, '-o',
+		compiler, os.join_path(vlib, 'v', 'v.v')])
 	assert build.exit_code == 0, build.output
-	compiler := if os.is_file(os.join_path(project, 'v')) {
-		os.join_path(project, 'v')
-	} else {
-		os.join_path(project, 'v.exe')
-	}
 	header := os.join_path(dir, 'drops.h')
-	os.write_file(header, '#include <assert.h>
+	os.write_file(header, '#ifndef V_TEST_SUMTYPE_POINTER_DROPS_H
+#define V_TEST_SUMTYPE_POINTER_DROPS_H
+#include <assert.h>
 static int drop_counts[16];
 static void* dropped_addresses[16];
 static void sum_record_drop(int code, void* address) {
@@ -37,9 +30,13 @@ static void sum_record_drop(int code, void* address) {
 }
 static int sum_drop_count(int code) { return drop_counts[code]; }
 static void* sum_last_drop(int code) { return dropped_addresses[code]; }
+#endif
 ')!
 	source := os.join_path(dir, 'main.c.v')
 	os.write_file(source, '#include "${header}"
+import os
+import or_owners
+import ordinary_owners
 import strconv
 fn C.sum_record_drop(code int, address voidptr)
 fn C.sum_drop_count(code int) int
@@ -196,7 +193,7 @@ fn scalar_copies() {
  assert empty_copy is Empty
  assert another_empty is Empty
 }
-fn main() {
+fn verify_owners() {
  parsed := strconv.atoi("12") or { panic(err) }
  floating := strconv.atof64("1.5") or { panic(err) }
  assert parsed == 12
@@ -223,11 +220,20 @@ fn main() {
  assert C.sum_drop_count(14) == 1
  assert C.sum_drop_count(15) == 1
 }
+fn main() {
+ match os.args[1] {
+  "owners" { verify_owners() }
+  "fallible" { or_owners.verify_fallible() }
+  "ordinary" { ordinary_owners.verify_ordinary() }
+  else { panic("unknown pointer ownership probe") }
+ }
+}
 ')!
 	// A method named drop is ordinary user code unless the type implements Drop.
 	// Keep it unreachable so a spurious destructor also exposes missing C retention.
-	ordinary_source := os.join_path(dir, 'ordinary_drop.c.v')
-	os.write_file(ordinary_source, '#include "${header}"
+	ordinary_source := os.join_path(dir, 'ordinary_owners', 'ordinary_owners.c.v')
+	os.write_file(ordinary_source, 'module ordinary_owners
+#include "${header}"
 fn C.sum_record_drop(code int, address voidptr)
 fn C.sum_drop_count(code int) int
 struct Item { code int }
@@ -249,15 +255,15 @@ fn ordinary_scope() {
  assert plain.code == 10
  assert plain_copy.code == 10
 }
-fn main() {
+pub fn verify_ordinary() {
  ordinary_scope()
  assert C.sum_drop_count(8) == 0
  assert C.sum_drop_count(9) == 0
  assert C.sum_drop_count(10) == 0
 }
 ')!
-	or_source := os.join_path(dir, 'or_owners.c.v')
-	os.write_file(or_source, '#include "${header}"
+	os.write_file(os.join_path(dir, 'or_owners', 'or_owners.c.v'), 'module or_owners
+#include "${header}"
 fn C.sum_record_drop(code int, address voidptr)
 fn C.sum_drop_count(code int) int
 interface Drop { mut: drop() }
@@ -436,7 +442,7 @@ fn borrowed_controls(item &Item) ! {
  assert C.sum_drop_count(7) == 0
  assert C.sum_drop_count(8) == 0
 }
-fn main() {
+pub fn verify_fallible() {
  local := Item{code: 7}
  result_success(&local) or { panic(err) }
  assert C.sum_drop_count(1) == 1
@@ -461,6 +467,17 @@ fn main() {
  assert C.sum_drop_count(13) == 1
 }
 ')!
+	binary := os.join_path(dir, 'owners')
+	program := binary + $if windows { '.exe' } $else { '' }
+	c_file := '${binary}.c'
+	// Omit diagnostic runtime code so native and C-only builds are comparable.
+	mut build_args := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc, '-b', 'c',
+		'-d', 'no_backtrace', '-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		build_args << '-glibc'
+	} $else $if linux && musl ? {
+		build_args << '-musl'
+	}
 	previous_jobs := os.getenv('VJOBS')
 	defer {
 		if previous_jobs.len > 0 {
@@ -469,17 +486,30 @@ fn main() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	for jobs in ['1', '3'] {
-		os.setenv('VJOBS', jobs, true)
-		for mode in ['-autofree', '-ownership'] {
-			for prealloc in [false, true] {
-				for program in [source, ordinary_source, or_source] {
-					mut command := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc',
-						cc, mode]
-					if prealloc { command << '-prealloc' }
-					command << ['run', program]
-					result := os.exec(command)
-					assert result.exit_code == 0, '${os.base(program)}, ${mode}, jobs=${jobs}, prealloc=${prealloc}: ${result.output}'
+	for mode in ['-autofree', '-ownership'] {
+		for prealloc in [false, true] {
+			mut command := [...build_args, mode]
+			if prealloc { command << '-prealloc' }
+			mut checked_c := ''
+			for jobs in ['1', '3'] {
+				os.setenv('VJOBS', jobs, true)
+				label := '${mode}, jobs=${jobs}, prealloc=${prealloc}'
+				matches := if checked_c != '' {
+					generated := os.exec([...command, '-o', c_file, source])
+					assert generated.exit_code == 0, '${label}: ${generated.output}'
+					os.read_file(c_file)! == checked_c
+				} else {
+					false
+				}
+				if !matches {
+					built := os.exec([...command, '-o', program, source])
+					assert built.exit_code == 0, '${label}: ${built.output}'
+					checked_c = os.read_file(c_file)!
+				}
+				// Each probe starts in its own process with fresh drop counters.
+				for probe in ['owners', 'fallible', 'ordinary'] {
+					result := os.exec([program, probe])
+					assert result.exit_code == 0, '${probe}, ${label}: ${result.output}'
 				}
 			}
 		}

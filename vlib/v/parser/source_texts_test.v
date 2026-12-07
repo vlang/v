@@ -1,6 +1,7 @@
 module parser
 
 import os
+import strings
 import v.pref
 import v.workers
 
@@ -206,15 +207,19 @@ fn test_parallel_const_prepasses_scan_the_preloaded_sources() {
 		"\$if chosen == 'yes' { fn selected() string { return 'yes' } } \$else { fn selected() string { return 'no' } }\n",
 		'fn main() { println(selected()) }\n',
 	]
-	on_disk := "const chosen = 'no'\n"
+	disk_override := "module main\nconst chosen = 'no'\n"
 	mut paths := []string{}
 	mut sources := []string{}
 	for i, content in contents {
 		path := os.join_path(root, '${i}.v')
 		module_content := 'module main\n' + content
-		source := module_content + '\n'.repeat(40000 - module_content.len)
-		disk_content := if i == 1 { 'module main\n' + on_disk } else { module_content }
-		os.write_file(path, disk_content + '\n'.repeat(40000 - disk_content.len))!
+		source := module_content + strings.repeat(`\n`, 40_000 - module_content.len)
+		disk_source := if i == 1 {
+			disk_override + strings.repeat(`\n`, 40_000 - disk_override.len)
+		} else {
+			source
+		}
+		os.write_file(path, disk_source)!
 		paths << path
 		sources << source
 	}

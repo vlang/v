@@ -385,6 +385,7 @@ fn glsl_shader_source(msl string, vertex bool) !string {
 		source = replace_identifier(source, names[0], names[1])
 	}
 	source = source.replace('thread vec2&', 'inout vec2').replace('thread vec4&', 'inout vec4')
+	source = source.replace('as_type<float>(', 'uintBitsToFloat(')
 	source = glsl_vector_comparisons(source)!
 	for marker in ['[[', ']]', '->', 'template ', 'thread ', 'device ', 'constant ', 'texture2d<',
 		'sampler ', 'using namespace', '#include', '(void)', 'array<', '_globals', '_anonInterface',

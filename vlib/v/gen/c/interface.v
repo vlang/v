@@ -94,7 +94,8 @@ fn (mut g FlatGen) interface_tmp(prefix string) string {
 	return name
 }
 
-fn (g &FlatGen) interface_str_lit(text string) string {
+fn (g &FlatGen) interface_str_lit(value string) string {
+	text := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
 	return 'v3_c_lit("${c_escape(text)}", ${text.len})'
 }
 
@@ -1652,7 +1653,7 @@ fn (mut g FlatGen) ierror_dispatch_target_forward_decls(iface_name_id u32, metho
 	mut forwarded := map[string]bool{}
 	for concrete_id in g.iface_impls[iface_name_id] or { []u32{} } {
 		call := g.ierror_method_call(concrete_id, method) or { continue }
-		target_c_name := g.cname(call.method_name)
+		target_c_name := g.interface_method_call_cname(call.method_name)
 		if forwarded[target_c_name] {
 			continue
 		}
@@ -1838,7 +1839,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 			params := g.tc.fn_param_types[call.method_name] or { []types.Type{} }
 			recv_is_ptr := params.len > 0 && params[0] is types.Pointer
 			recv := g.ierror_method_receiver_expr(concrete_id, call.path, recv_is_ptr)
-			g.writeln('\tif (i->_typ == ${id}) return ${g.cname(call.method_name)}(${recv});')
+			g.writeln('\tif (i->_typ == ${id}) return ${g.interface_method_call_cname(call.method_name)}(${recv});')
 		}
 		if panic_on_default {
 			g.writeln('\tv_panic(_str_${sid});')
@@ -2869,9 +2870,16 @@ fn (mut g FlatGen) interface_dynamic_str_expr(iface types.Interface, expr string
 	out := g.interface_tmp('iface_str_out')
 	fallback := g.interface_str_lit('${iface_name.all_after_last('.')}{}')
 	mut body := '${ct} ${tmp} = ${expr}; string ${out} = ${fallback}; if (${tmp}._object != 0) { switch (${tmp}._typ) {'
+	// Printed inside another value (an interface field of an implementer), list only
+	// the types boxed in this interface: every implementer of an empty interface,
+	// each printed with its own interface fields, made one printer megabytes of C.
+	nested := stack.len > 1
 	for concrete_id in impls {
 		id := g.iface_type_id(iface_name_id, concrete_id)
 		if id == 0 {
+			continue
+		}
+		if nested && !g.interface_boxed_type_marked_for_dispatch(iface_name_id, concrete_id) {
 			continue
 		}
 		concrete_type := g.interface_concrete_type(concrete_id)
