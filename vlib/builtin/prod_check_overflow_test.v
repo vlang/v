@@ -1,5 +1,6 @@
 // vtest build: !tinyc
 // vtest vflags: -prod -check-overflow
+// -prod requires an optimizing C compiler.
 // The map hash and the word-wise byte search wrap on purpose. Under `-prod`
 // (and a C compiler other than tcc and msvc) they run in V, so `-check-overflow`
 // must leave them alone.

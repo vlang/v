@@ -1,5 +1,6 @@
 // vtest build: !tinyc
 // vtest vflags: -prod -check-overflow
+// -prod requires an optimizing C compiler.
 import json2
 
 // The decoder's word-wise scan for a quote or a backslash wraps on purpose.
