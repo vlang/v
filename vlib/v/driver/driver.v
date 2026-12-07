@@ -617,18 +617,20 @@ mut:
 	publish_races             int
 	input_snapshot_races      int
 	// lock_waits counts the objects another process was building when requested.
-	lock_waits          int
-	temporary_objects   []string
-	vroot               string
-	compiler_versions   map[string]string
-	compiler_answers    map[string]os.Result
-	tinycc_compilers    map[string]bool
-	file_signatures     map[string]string
-	missing_candidates  map[string]bool
-	link_plan_signature string
-	link_plan_pool      &workers.Pool = unsafe { nil }
-	real_paths          map[string]string
-	settled_metadata    map[string]string
+	lock_waits                    int
+	temporary_objects             []string
+	vroot                         string
+	compiler_versions             map[string]string
+	compiler_answers              map[string]os.Result
+	tinycc_compilers              map[string]bool
+	file_signatures               map[string]string
+	missing_candidates            map[string]bool
+	link_plan_signature           string
+	retain_link_plan_signature    bool          = true
+	retain_link_plan_dependencies bool          = true
+	link_plan_pool                &workers.Pool = unsafe { nil }
+	real_paths                    map[string]string
+	settled_metadata              map[string]string
 }
 
 struct CObjectDependencies {
@@ -892,7 +894,9 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	// object's cache decision remains visible.
 	if plan_path != '' && os.getenv('V3_CACHE_TRACE') == '' {
 		if plan := valid_c_link_plan(plan_path, mut stats) {
-			stats.link_plan_signature = modulecache.file_signature(plan_path)
+			if stats.retain_link_plan_signature {
+				stats.link_plan_signature = modulecache.file_signature(plan_path)
+			}
 			stats.requests = plan.requests
 			stats.direct_objects = plan.direct_objects
 			stats.content_key_hits = plan.requests - plan.direct_objects
@@ -1031,7 +1035,9 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	if plan_path != '' && stats.dependency_scan_fallbacks == 0 && stats.temporary_objects.len == 0 {
 		write_c_link_plan(plan_path, prepared, stats) or {}
-		stats.link_plan_signature = modulecache.file_signature(plan_path)
+		if stats.retain_link_plan_signature {
+			stats.link_plan_signature = modulecache.file_signature(plan_path)
+		}
 	}
 	return c_source_language_flags(prepared)
 }
@@ -1179,11 +1185,14 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 		os.write_file(temp_path, refreshed_lines.join('\n') + '\n') or {}
 		os.mv(temp_path, plan_path) or { os.rm(temp_path) or {} }
 	}
-	for input in inputs {
-		if input.expected_signature.len == 0 {
-			stats.missing_candidates[input.path] = true
-		} else {
-			stats.file_signatures[input.path] = input.expected_signature
+	// Only the build receipt consumes this second copy of the validated inputs.
+	if stats.retain_link_plan_dependencies {
+		for input in inputs {
+			if input.expected_signature.len == 0 {
+				stats.missing_candidates[input.path] = true
+			} else {
+				stats.file_signatures[input.path] = input.expected_signature
+			}
 		}
 	}
 	return plan
@@ -17712,6 +17721,8 @@ pub fn run(args []string) {
 				write_v3_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
 			}
 			c_object_cache_stats.vroot = prefs.vroot
+			c_object_cache_stats.retain_link_plan_signature = cache_state.manager.enabled
+			c_object_cache_stats.retain_link_plan_dependencies = unchanged_build_cache_enabled
 			resolved_c_flags = prepare_c_flags_for_link(generated_c_flags, environment_c_flags,
 				primary_object_compiler_flags, object_optimization_flags, prefs.c99, no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,
