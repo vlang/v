@@ -26,18 +26,13 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 	path := os.join_path(os.vtmp_dir(), 'formatter_semantics_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	cases := {
-		"struct Holder { value int @[required] @[json: 'value'] }":                                  'multiple attributes should be in the same @[], with ; separators'
 		'fn main() {}\n#!/usr/bin/env -S v run':                                                     'a shebang is only valid at the top of the file'
-		'struct Holder { pkg.lower }':                                                               'invalid field name'
 		'struct Example {}\nfn (value Example) Foo.bar() {}':                                        'cannot declare a static function as a receiver method'
-		'struct Holder { value mut int }':                                                           'cannot use `mut` on struct field type'
-		'interface Abc { fun(); fun() }':                                                            'duplicate method `fun`'
 		'fn loops(values []int) { val := 1; for val in values { _ = val } }':                        'redefinition of value iteration variable `val`, use `for (val in array) {` if you want to check for a condition instead'
 		'fn maybe_value() ?int { return 1 }\nfn main() { x := 1; if x := maybe_value() { _ = x } }': 'redefinition of `x`'
 		'struct B {}\nstruct A { B; B }':                                                            'cannot embed `B` more than once'
 		'struct Number {}\nfn (n Number) += (other Number) Number { return n }':                     'cannot overload `+=`, overload `+` and `+=` will be automatically generated'
 		'fn + (a int, b int) int { return a + b }':                                                  'cannot use operator overloading with normal functions'
-		'__global int int':                                                                          'invalid use of reserved type `int` as a global name'
 	}
 	for source, expected in cases {
 		os.write_file(path, source + '\n')!
@@ -110,6 +105,11 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 		'fn untyped_map_array() { _ := [2]map{} }':                                        'cannot use the map type without key and value definition'
 		'fn missing_array_len() { a := []int{init: 1}; _ = a }':                           'cannot use `init` attribute unless `len` attribute is also provided'
 		'fn print_void() { println($res()) }':                                             '`println` can not print void expressions'
+		"struct AttrHolder { value int @[required] @[json: 'value'] }":                    'multiple attributes should be in the same @[], with ; separators'
+		'struct QualifiedFieldHolder { pkg.lower }':                                       'invalid field name'
+		'struct MutableFieldHolder { value mut int }':                                     'cannot use `mut` on struct field type'
+		'interface Abc { fun(); fun() }':                                                  'duplicate method `fun`'
+		'__global int int':                                                                'invalid use of reserved type `int` as a global name'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
@@ -125,13 +125,18 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 	mut formatter := Parser.new(prefs)
 	a := formatter.parse_text('formatter_declarations.v', source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
-	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl, .interface_decl, .c_fn_decl])
+	declarations := a.nodes.filter(it.kind in [.fn_decl, .type_decl, .interface_decl, .c_fn_decl,
+		.struct_decl, .global_decl])
 	assert declarations.len == snippets.len
 	for i, snippet in snippets {
 		assert declarations[i].kind == if snippet.starts_with('type ') {
 			.type_decl
 		} else if snippet.starts_with('interface ') {
 			.interface_decl
+		} else if snippet.starts_with('struct ') {
+			.struct_decl
+		} else if snippet.starts_with('__global ') {
+			.global_decl
 		} else if snippet.contains('fn C.') && !snippet.ends_with('}') {
 			.c_fn_decl
 		} else {
