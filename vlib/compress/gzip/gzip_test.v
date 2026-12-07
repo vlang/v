@@ -414,19 +414,14 @@ fn test_reading_and_decoding_a_known_gziped_file() {
 	content := decoded.bytestr()
 	// The string has its own copy for the text checks.
 	unsafe { decoded.free() }
-	expected_header := [u8(31), 139, 8]
-	expected_trailer := [u8(127), 115, 1, 0, 0]
-	assert compressed#[0..3] == expected_header
-	assert compressed#[-5..] == expected_trailer
+	assert compressed[0] == 0x1f && compressed[1] == 0x8b && compressed[2] == 0x08
+	// Check the last CRC byte and the uncompressed size.
+	assert compressed[compressed.len - 5] == 0x7f && binary.little_endian_u32_end(compressed) == 371
 	assert content.contains('## Description')
 	assert content.contains('## Examples:')
 	assert content.ends_with('```\n')
-	// The test owns the expected arrays and the decoded string.
-	unsafe {
-		expected_header.free()
-		expected_trailer.free()
-		content.free()
-	}
+	// The test owns the decoded string.
+	unsafe { content.free() }
 }
 
 fn test_decoding_all_samples_files() {
