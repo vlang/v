@@ -140,9 +140,15 @@ fn test_parse_nesting_limit_and_atomic_fallbacks() {
 	assert sibling_dom.parse_error() == none
 	assert sibling_dom.get_tags(name: 'span').len == 1024
 
-	wide := parse_checked('<div>' + '<i></i>'.repeat(32_768) + '</div>') or { panic(err) }
-	assert wide.get_root().content.len == '<i></i>'.len * 32_768
-	assert wide.get_tags(name: 'i').len == 32_768
+	wide_tag_count := 32_768
+	tags_per_block := 256
+	block := '<i></i>'.repeat(tags_per_block)
+	mut parts := []string{len: wide_tag_count / tags_per_block + 2, init: block}
+	parts[0] = '<div>'
+	parts[parts.len - 1] = '</div>'
+	wide := parse_checked(parts.join('')) or { panic(err) }
+	assert wide.get_root().content.len == '<i></i>'.len * wide_tag_count
+	assert wide.get_tags(name: 'i').len == wide_tag_count
 
 	code_body := nested_markup(257, '')
 	for name in ['script', 'style'] {
