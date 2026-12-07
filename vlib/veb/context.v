@@ -3,6 +3,7 @@ module veb
 import compress.gzip
 import compress.zstd
 import hash
+import io.util
 import net
 import net.http
 import os
@@ -562,6 +563,30 @@ fn (mut ctx Context) serve_precompressed_file(content_type string, file_path str
 	return ctx.serve_compressed_path_if_fresh(content_type, cached_path, encoding_name, orig_mtime)
 }
 
+fn write_static_compression_cache(compressed_path string, compressed []u8) ! {
+	if os.is_dir(compressed_path) {
+		return error('cache path is a directory')
+	}
+	mut file, temporary_path := util.temp_file(
+		path:    os.dir(compressed_path)
+		pattern: '.veb-compressed-*.tmp'
+	)!
+	defer {
+		file.close()
+		os.rm(temporary_path) or {}
+	}
+	if file.write(compressed)! != compressed.len {
+		return error('incomplete compressed cache write')
+	}
+	file.close()
+	if os.file_size(temporary_path) != u64(compressed.len) {
+		return error('incomplete compressed cache write')
+	}
+	// Publish only the completed file, preserving any readers of the old cache.
+	// If replacement is unsupported, the caller serves this response from memory.
+	os.rename(temporary_path, compressed_path)!
+}
+
 // serve_compressed_static compresses data and serves it, optionally caching to disk.
 // Returns Result on success, none on compression failure.
 fn (mut ctx Context) serve_compressed_static(content_type string, file_path string, data string, encoding ContentEncoding) ?Result {
@@ -588,7 +613,7 @@ fn (mut ctx Context) serve_compressed_static(content_type string, file_path stri
 		write_success = false
 	}
 	if write_success {
-		os.write_file(compressed_path, compressed.bytestr()) or {
+		write_static_compression_cache(compressed_path, compressed) or {
 			eprintln('[veb] warning: could not save ${ext} file in static compression cache: ${err.msg()}')
 			write_success = false
 		}
