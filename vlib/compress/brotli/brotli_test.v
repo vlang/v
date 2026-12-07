@@ -64,7 +64,8 @@ fn test_brotli_callback_full_decode_and_abort() {
 	if skip_without_brotli() {
 		return
 	}
-	data := 'callback output '.repeat(8192).bytes()
+	block := 'callback output '.repeat(128).bytes()
+	data := block.repeat(64)
 	compressed := compress(data, quality: 4)!
 	mut full := BrotliTestCallbackSink{}
 	count := decompress_with_callback(compressed, collect_brotli_test_chunk, voidptr(&full))!
