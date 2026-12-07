@@ -70,11 +70,6 @@ fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
 		'fn f(atomic values ...int) {}':                                                             'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'type Callback = fn (mut ...int)':                                                           'variadic arguments cannot be `mut`, `shared` or `atomic`'
 		'__global int int':                                                                          'invalid use of reserved type `int` as a global name'
-		'fn main() { mut _ := 1 }':                                                                  'cannot use `mut` on `_`'
-		'fn main() { shared _ := 1 }':                                                               'cannot use `shared` on `_`'
-		'fn main() { atomic _ := 1 }':                                                               'cannot use `atomic` on `_`'
-		'fn main() { mut x := 1; x = 2 @[freed; other] }':                                           'assignment attributes support at most one argument'
-		'fn main() { mut x := 1; x = 2 @[freed: 1] }':                                               'assignment attribute `freed` does not accept an argument'
 		'fn main() { println($res()) }':                                                             '`println` can not print void expressions'
 		'fn f(xs ...int, y int) {}':                                                                 'cannot use ...(variadic) with non-final parameter xs'
 		'fn f[T]() { $for field in T.unknown {} }':                                                  'unknown kind `unknown`, available are: `methods`, `fields`, `values`, `variants`, `attributes` or `params`'
@@ -110,6 +105,11 @@ fn test_formatter_preserves_function_syntax_without_semantic_diagnostics() {
 		'fn untyped_array(value array) {}':                                                '`array` is an internal type, it cannot be used directly. Use `[]int`, `[]Foo` etc'
 		'fn untyped_map(value map) {}':                                                    'cannot use the map type without key and value definition'
 		'fn mutable_return() mut int { return 1 }':                                        'cannot use `mut` on fn return type'
+		'fn mutable_blank_binding() { mut _ := 1 }':                                       'cannot use `mut` on `_`'
+		'fn shared_blank_binding() { shared _ := 1 }':                                     'cannot use `shared` on `_`'
+		'fn atomic_blank_binding() { atomic _ := 1 }':                                     'cannot use `atomic` on `_`'
+		'fn multiple_assignment_attributes() { mut x := 1; x = 2 @[freed; other] }':       'assignment attributes support at most one argument'
+		'fn assignment_attribute_argument() { mut x := 1; x = 2 @[freed: 1] }':            'assignment attribute `freed` does not accept an argument'
 	}
 	snippets := cases.keys()
 	source := snippets.join('\n') + '\n'
