@@ -25,12 +25,14 @@ fn fastc_runtime_values_program(compiler string) !string {
 	os.write_file(os.join_path(root, 'project_values.v'), fastc_project_values_source)!
 	os.write_file(os.join_path(root, 'blank_result.v'), fastc_blank_result_source)!
 	mut embed_case := ''
+	mut default_checks := ''
 	if compiler == '' {
 		payload := []u8{len: 256, init: u8(index)}
 		os.write_file_array(os.join_path(root, 'payload.bin'), payload)!
 		os.write_file(os.join_path(root, 'empty.bin'), '')!
 		os.write_file(os.join_path(root, 'embed_descriptor.v'), fastc_embed_descriptor_source)!
 		embed_case = '"embed_descriptor" { check_embed_descriptor() }'
+		default_checks = 'check_embed_descriptor()\n\t\t\tcheck_blank_result()'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 fn C.getenv(&char) &char
@@ -42,6 +44,11 @@ fn main() {
 		"project_values" { check_project_values() }
 		"blank_result" { check_blank_result() }
 		${embed_case}
+		"all" {
+			check_runtime_values()
+			check_project_values()
+			${default_checks}
+		}
 		else { panic("unknown FastC runtime value case") }
 	}
 }
@@ -64,13 +71,32 @@ fn main() {
 	return program
 }
 
-fn run_fastc_runtime_values_case(name string, compiler string) !os.Result {
-	program := fastc_runtime_values_program(compiler)!
+fn run_fastc_runtime_values_program(program string, name string) string {
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_RUNTIME_VALUES_CASE': name
 	})
-	assert run.exit_code == 0, run.output
-	return run
+	assert run.exit_code == 0, '${name} (${program}): ${run.output}'
+	return run.output
+}
+
+fn run_fastc_runtime_values_case(name string, compiler string) ! {
+	program := fastc_runtime_values_program(compiler)!
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		output := run_fastc_runtime_values_program(program, name)
+		if name == 'blank_result' {
+			assert output.trim_space() == '42', output
+		}
+		return
+	}
+	completion := '${program}.passed'
+	if os.is_file(completion) {
+		return
+	}
+	output := run_fastc_runtime_values_program(program, 'all')
+	if compiler == '' {
+		assert output.trim_space() == '42', output
+	}
+	os.write_file(completion, '')!
 }
 
 fn test_fastc_runtime_values_across_closures_options_collections_and_native_compilers() {
@@ -93,8 +119,7 @@ fn test_fastc_project_values_keep_context_and_storage() {
 
 fn test_fastc_blank_void_result_guards() {
 	$if macos || linux {
-		run := run_fastc_runtime_values_case('blank_result', '')!
-		assert run.output.trim_space() == '42', run.output
+		run_fastc_runtime_values_case('blank_result', '')!
 	}
 }
 

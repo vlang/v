@@ -76,8 +76,17 @@ fn test_c_checker_rejects_invalid_nil_contexts() {
 	// The C checker reports all cases together. Match an error to each source.
 	os.write_file(os.join_path(c_root, 'main.v'),
 		'module main\n\nfn main() {\n${calls.join('\n')}\n}\n')!
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-o',
-		os.join_path(c_root, 'program'), c_root], '', fastc_nil_context_compiler_env)
+	mut args := ['-b', 'c', '-nocache', '-gc', 'none']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// The Ubuntu shard already selected glibc.
+			args << '-glibc'
+		}
+	}
+	args << ['-o', os.join_path(c_root, 'program'), c_root]
+	result := cmdexec.run_in_merged_with_env(@VEXE, args, '', fastc_nil_context_compiler_env)
 	assert result.exit_code != 0, 'c unexpectedly accepted nil'
 	lines := result.output.split_into_lines()
 	for case in cases {

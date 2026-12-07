@@ -1,11 +1,9 @@
 module parser
 
-import os
 import v.pref
 
 fn test_generic_type_alias_declarations_preserve_parameters() {
-	path := os.join_path(os.temp_dir(), 'generic_type_alias_${os.getpid()}.v')
-	os.write_file(path, 'module aliases
+	source := 'module aliases
 
 type Pointer[T] = &T
 
@@ -14,12 +12,9 @@ pub type MiddlewareHandler[T] = fn (mut T) bool
 type Mapper[A, B] = fn (A) B
 
 type Count = int
-') or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
+'
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text('generic_type_alias.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	aliases := a.nodes.filter(it.kind == .type_decl)
 	assert aliases.len == 4

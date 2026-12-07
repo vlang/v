@@ -1808,7 +1808,16 @@ fn (g &Parser) dollar_keyword_is(keyword string) bool {
 	for offset < g.s.src.len && g.s.src[offset] in [` `, `\t`] {
 		offset++
 	}
-	return offset + keyword.len <= g.s.src.len && g.s.src[offset..offset + keyword.len] == keyword
+	// The keyword must end at an identifier boundary, so `$newer` is not `$new`.
+	end := offset + keyword.len
+	if end > g.s.src.len || g.s.src[offset..end] != keyword {
+		return false
+	}
+	if end == g.s.src.len {
+		return true
+	}
+	next := g.s.src[end]
+	return !((next >= `a` && next <= `z`) || (next >= `A` && next <= `Z`) || (next >= `0` && next <= `9`) || next == `_`)
 }
 
 fn (g &Parser) comptime_pseudo_expression(name string) ?string {
@@ -1919,6 +1928,9 @@ fn (mut g Parser) read_comptime_if_expression() !string {
 	if g.tok == .name && g.lit == 'd' {
 		return g.read_comptime_d_expression()!
 	}
+	if g.tok == .name && g.lit == 'new' {
+		return g.read_comptime_new_expression()!
+	}
 	if g.tok == .name && g.lit == 'embed_file' {
 		return g.read_comptime_embed_file()!
 	}
@@ -1983,6 +1995,30 @@ fn (mut g Parser) read_comptime_if_expression() !string {
 	return value
 }
 
+// read_comptime_new_expression lowers `$new(T)` to a heap-allocated, freshly initialised `&T`.
+// The value keeps the struct's field defaults, like a `T{}` literal would.
+fn (mut g Parser) read_comptime_new_expression() !string {
+	g.expect(.name)! // consume `new`
+	g.expect(.lpar)!
+	typ := g.parse_type()!
+	g.expect(.rpar)!
+	layout := g.underlying_alias_type(typ)
+	// An undeclared key reads as the enum's zero value, `.struct_`, so check membership first:
+	// primitives are not declared structs and must be rejected here.
+	layout_key := g.semantic_type_key(layout)
+	if layout_key !in g.declared_kinds || g.declared_kinds[layout_key] != .struct_ {
+		return g.unsupported('`\$new` for `${flat.source_type_name(typ)}`')
+	}
+	fastc_register_composite_type(typ, mut g.composite_types)
+	init := g.render_empty_struct_initializer(layout)
+	c_type := fastc_output_c_type(flat.source_type_name(typ))
+	// The pointer belongs to the program, which may free it, so it never comes from the box arena.
+	value := '({ ${c_type} __vf_new_value = ${init}; (${c_type}*)v_fastc_heap_copy(&__vf_new_value, sizeof(${c_type})); })'
+	g.last_expression_type = fastc_with_pointer_depth(typ, 1)
+	g.last_expression = []FastcExpressionToken{}
+	return value
+}
+
 fn (mut g Parser) read_comptime_zero_expression() !string {
 	g.expect(.name)!
 	g.expect(.lpar)!
@@ -2009,8 +2045,23 @@ fn (mut g Parser) read_comptime_zero_expression() !string {
 		}
 	} else if layout == fastc_type_option {
 		'(Option){.state=2}'
-	} else if g.declared_kinds[g.semantic_type_key(layout)] == .struct_ {
+	} else if layout == fastc_type_chan {
+		// A channel is a C pointer to its runtime struct; its zero value is the null channel.
+		'((chan)0)'
+	} else if fastc_callable_signature(layout) != none || g.fn_alias_return_types.contains(flat.source_type_name(typ)) {
+		// A named function alias (`type Cb = fn (int) int`) resolves to a layout without the
+		// callable name, so it is recognised by its own name, as render.v does. V accepts only
+		// one alias level, so the name is checked directly.
+		// A function type is a C function pointer; its zero value is the null pointer.
+		'((${fastc_output_c_type(flat.source_type_name(typ))})0)'
+	} else if flat.source_type_query(layout).has(.c_fixed_array_prefix) {
+		// A fixed array has no declared key; its zero value is the empty initializer.
 		g.render_empty_struct_initializer(typ)
+	} else if g.semantic_type_key(layout) in g.declared_kinds
+		&& g.declared_kinds[g.semantic_type_key(layout)] == .struct_ {
+		// An undeclared key would read as the enum zero value `.struct_`, so check membership first.
+		// Use the resolved layout: an alias name has no field defaults of its own.
+		g.render_empty_struct_initializer(layout)
 	} else {
 		return g.unsupported('`\$zero` for `${flat.source_type_name(typ)}`')
 	}

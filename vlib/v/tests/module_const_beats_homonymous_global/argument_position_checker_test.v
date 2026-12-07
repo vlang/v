@@ -108,7 +108,14 @@ fn main() {
 	println(consumer.local_wins())
 }
 ')
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-check', workspace], '', {
+	mut flags := ['-enable-globals']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc.
+			flags << ['-d', 'glibc']
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-check', workspace], '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code != 0, res.output

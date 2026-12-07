@@ -3,6 +3,17 @@ module main
 import os
 import time
 
+fn run_signal_fixture_flags() []string {
+	mut flags := ['-nocache', '-gc', 'none']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The signal fixtures run against the Ubuntu shard's glibc.
+			flags << ['-d', 'glibc']
+		}
+	}
+	return flags
+}
+
 fn test_run_and_inline_forward_termination_and_clean_files() ! {
 	for signal_number in [1, 15] {
 		for inline in [false, true] {
@@ -11,7 +22,7 @@ fn test_run_and_inline_forward_termination_and_clean_files() ! {
 			defer { os.rmdir_all(root) or {} }
 			ready := os.join_path(root, 'ready')
 			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str()) or { panic(err) }; time.sleep(30 * time.second) }\n"
-			mut args := ['-nocache', '-gc', 'none']
+			mut args := run_signal_fixture_flags()
 			if inline {
 				args << ['-e', program]
 			} else {
@@ -678,7 +689,7 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 		process.use_pgroup = true
 		process.set_work_folder(root)
 		process.set_redirect_stdio()
-		process.set_args(['-nocache', '-gc', 'none', 'run', source, signal_number.str(), ready,
+		process.set_args([...run_signal_fixture_flags(), 'run', source, signal_number.str(), ready,
 			counts])
 		process.run()
 		mut child_pid := 0

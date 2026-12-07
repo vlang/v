@@ -167,9 +167,13 @@ fn batch_test_renamed_source(source string, renames map[string]string, prefs &pr
 	mut body_depths := []int{}
 	mut body_pending := false
 	mut method_name_at := -1
+	mut condition_end := token.Token.eof
 	mut out := []u8{cap: source.len + 64}
 	mut copied := 0
 	for i, tok in tokens {
+		if tok.kind == condition_end {
+			condition_end = .eof
+		}
 		match tok.kind {
 			.key_import {
 				after_import = true
@@ -192,6 +196,15 @@ fn batch_test_renamed_source(source string, renames map[string]string, prefs &pr
 					body_depths.pop()
 				}
 				depth--
+			}
+			.key_if {
+				if i > 0 {
+					match tokens[i - 1].kind {
+						.dollar { condition_end = .lcbr }
+						.attribute { condition_end = .rsbr }
+						else {}
+					}
+				}
 			}
 			.key_fn {
 				// `fn (r R) name(`: the name after the receiver is a method's.
@@ -235,11 +248,13 @@ fn batch_test_renamed_source(source string, renames map[string]string, prefs &pr
 			}
 		} else {
 			next := if i + 1 < tokens.len { tokens[i + 1].kind } else { token.Token.eof }
-			if after_dot || next in [.colon, .question] || i == method_name_at {
+			// The same question mark unwraps a runtime option outside a compile-time condition.
+			if after_dot || next == .colon || (next == .question && condition_end != .eof)
+				|| i == method_name_at {
 				continue
 			}
 			if body_depths.len > 0 && body_depths.last() == depth
-				&& batch_test_starts_line(source, tok.pos) {
+				&& (next == .question || batch_test_starts_line(source, tok.pos)) {
 				continue
 			}
 		}

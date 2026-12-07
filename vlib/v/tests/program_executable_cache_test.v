@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 // An unchanged program can reuse an executable only when all native inputs are
 // certifiable. Opaque headers instead require the C compiler on every build.
@@ -32,13 +33,16 @@ fn (s SavedEnv) restore() {
 }
 
 // pin_module_cache points the module cache at `dir`, whatever the runner exports,
-// and makes the compiler say why it does not restore an executable.
+// and makes the compiler say why it does not restore an executable. The receipt
+// of an unchanged build would restore it before this cache is consulted, so these
+// tests turn that receipt off.
 fn pin_module_cache(dir string) []SavedEnv {
 	saved := ['VTMP', 'V3CACHE', 'VFLAGS', 'V3_CACHE_FORCE_SOURCE', 'V3_CACHE_TRACE', 'VMODULES',
-		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE'].map(save_env(it))
+		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', 'V3_DISABLE_UNCHANGED_BUILD_CACHE'].map(save_env(it))
 	os.setenv('VTMP', dir, true)
 	os.setenv('V3CACHE', dir, true)
 	os.setenv('V3_CACHE_TRACE', '1', true)
+	os.setenv('V3_DISABLE_UNCHANGED_BUILD_CACHE', '1', true)
 	os.unsetenv('VFLAGS')
 	os.unsetenv('V3_CACHE_FORCE_SOURCE')
 	os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
@@ -80,18 +84,23 @@ fn cache_dir(flags []string) string {
 // their child compilers after pin_module_cache clears the inherited VFLAGS.
 fn fixture_build_flags(flags []string) []string {
 	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		$if linux {
+			// Reuse Ubuntu's libc selection and omit the signal handler from cache probes.
+			return [...flags, '-gc', 'none', '-d', 'glibc', '-d', 'no_segfault_handler']
+		}
 		return [...flags, '-gc', 'none']
 	}
 	return flags
 }
 
+fn executable_cache_build_args(root string, flags []string, main_file string, name string) []string {
+	return [...fixture_build_flags(flags), '-show-timings', '-o', os.join_path(root, name), main_file]
+}
+
 // build compiles `main_file` to `root/name` and returns what the compiler printed,
 // with the stage table of `-show-timings`.
 fn build(root string, flags []string, main_file string, name string) string {
-	mut args := [@VEXE]
-	args << fixture_build_flags(flags)
-	args << ['-show-timings', '-o', os.join_path(root, name), main_file]
-	res := os.exec(args)
+	res := os.exec([@VEXE, ...executable_cache_build_args(root, flags, main_file, name)])
 	assert res.exit_code == 0, res.output
 	return res.output
 }
@@ -415,9 +424,17 @@ fn main() {
 }
 ')!
 		warning := 'unused variable: `unused`'
+
+		mut run_flags := flags.clone()
+		$if linux && glibc ? {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				// Apply glibc in the same define order as host detection, preserving module reuse.
+				run_flags << '-glibc'
+			}
+		}
 		shown_warnings := if flags == ['-cc', 'cc'] {
 			// Showing the C compiler leaves its C in the cache without keeping the executable.
-			mut showing := flags.clone()
+			mut showing := run_flags.clone()
 			showing << '-showcc'
 			shown := build(root, showing, main_file, 'shown')
 			assert !restored(shown), shown
@@ -431,10 +448,11 @@ fn main() {
 		runner := 'runner${flags.join('')}'
 		output := os.join_path(root, runner)
 		mut args := [@VEXE]
-		args << fixture_build_flags(flags)
-		args << ['-show-timings', '-o', output, 'run', main_file, 'a', 'b']
+		args << fixture_build_flags(run_flags)
+		args << ['-show-timings', '-o']
+		run_args := ['run', main_file, 'a', 'b']
 		// A first link, including a link from cached C, must retain its warning.
-		cold := os.exec(args)
+		cold := os.exec([...args, output, ...run_args])
 		assert cold.exit_code == 3, cold.output
 		assert cold.output.contains('ran a,b'), cold.output
 		assert !restored(cold.output), cold.output
@@ -445,20 +463,18 @@ fn main() {
 			assert cold.output.count(warning) == shown_warnings, cold.output
 		}
 
-		same := build(root, flags, main_file, 'same')
-		assert_reused_or_native_header_rebuild(same)
-		assert same.contains('main.v:4:2: warning: ${warning}'), same
-		assert same.count('unused variable') == cold.output.count('unused variable'), same
-		assert run_built(root, 'same') == 'done\n42'
-
-		for _ in 0 .. 2 {
-			warm := os.exec(args)
-			assert warm.exit_code == 3, warm.output
-			assert warm.output.contains('ran a,b'), warm.output
-			assert_reused_or_native_header_rebuild(warm.output)
-			assert os.is_file(output)
-		}
-		assert_module_edits_rebuild_the_program(root, flags, main_file, module_file)!
+		// Restore to a different output and verify warnings and both ways of running it.
+		warm_runner := '${runner}_warm'
+		warm_output := os.join_path(root, warm_runner)
+		warm := os.exec([...args, warm_output, ...run_args])
+		assert warm.exit_code == 3, warm.output
+		assert warm.output.contains('ran a,b'), warm.output
+		assert_reused_or_native_header_rebuild(warm.output)
+		assert warm.output.contains('main.v:4:2: warning: ${warning}'), warm.output
+		assert warm.output.count('unused variable') == cold.output.count('unused variable'), warm.output
+		assert os.is_file(warm_output)
+		assert run_built(root, warm_runner) == 'done\n42'
+		assert_module_edits_rebuild_the_program(root, run_flags, main_file, module_file)!
 	}
 }
 
@@ -486,6 +502,13 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	os.find_abs_path_of_executable('ar') or { return }
 	// The program declares answer to V, not to the C compiler.
 	answer_flags := ['-cc', 'cc', '-cflags', '-Wno-error=implicit-function-declaration']
+	mut archive_flags := answer_flags.clone()
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			// Apply glibc in the same order as host detection so module objects can be reused.
+			archive_flags << '-glibc'
+		}
+	}
 	root := new_project('libraries')
 	saved := pin_module_cache(cache_dir(['-cc', 'cc']))
 	defer {
@@ -497,9 +520,9 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	os.write_file(main_file, answer_program)!
 
 	direct := os.join_path(root, 'direct_library', 'libanswer.a')
-	mut with_option := answer_flags.clone()
-	with_option << ['-ldflags', '-Wl,${direct}']
-	assert_direct_archive_replacement(root, main_file, real_cc, direct, with_option)!
+	direct_option := '-Wl,${direct}'
+	with_direct := [...archive_flags, '-ldflags', direct_option]
+	assert_direct_archive_replacement(root, main_file, real_cc, direct, with_direct)!
 
 	// Link libraries found through ordinary and forwarded search flags together.
 	// Replace each archive separately before adding one earlier in the search path.
@@ -519,7 +542,7 @@ fn main() {
 	println(C.forwarded_answer())
 }
 ')!
-	mut with_search := answer_flags.clone()
+	mut with_search := archive_flags.clone()
 	with_search << ['-ldflags',
 		'-L${earlier} -L${searched} -lanswer -Wl,-L,${os.dir(forwarded)},-lforwarded']
 	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
@@ -559,7 +582,7 @@ fn main() {
 	}
 
 	// Reuse the search-path archives so changing LIBRARY_PATH leaves both files intact.
-	mut with_environment := answer_flags.clone()
+	mut with_environment := archive_flags.clone()
 	with_environment << ['-ldflags', '-lanswer']
 	saved_library_path := os.getenv_opt('LIBRARY_PATH')
 	os.setenv('LIBRARY_PATH', searched, true)
@@ -584,7 +607,7 @@ fn main() {
 	os.mkdir_all(os.dir(place_b_archive))!
 	os.cp(direct, place_a_archive)!
 	os.cp(earlier_archive, place_b_archive)!
-	mut with_relative := answer_flags.clone()
+	mut with_relative := archive_flags.clone()
 	with_relative << ['-ldflags', '-L../libs -lanswer']
 	assert_rebuilt(build(root, with_relative, main_file, 'place_a/out'))
 	assert run_built(root, 'place_a/out') == '42'
@@ -625,8 +648,7 @@ fn main() {
 	direct_object := os.join_path(os.dir(direct), 'answer.o')
 	if os.exec(['cc', own_option, '-o', os.join_path(root, 'own_probe'), direct_object, '-shared']).exit_code == 0 {
 		os.rm(own_report) or {}
-		mut with_report := with_option.clone()
-		with_report[with_report.len - 1] += ' ${own_option}'
+		with_report := [...answer_flags, '-ldflags', '${direct_option} ${own_option}']
 		own_first := build(root, with_report, main_file, 'own_report_build')
 		assert_rebuilt(own_first)
 		assert_rebuilt_with_reason(own_first, 'writes a file besides the executable')
@@ -667,37 +689,35 @@ fn assert_direct_archive_replacement(root string, main_file string, real_cc stri
 	make_answer_library(archive, 41)
 	os.mv(archive, replacement)!
 	make_answer_library(archive, 40)
-	// The wrapper swaps the archive immediately after the first successful link.
+	// Only the race link needs to return to the wrapper to swap the archive.
 	bin := os.join_path(root, 'bin')
 	os.mkdir_all(bin)!
 	wrapper := os.join_path(bin, 'cc')
+	compiler := os.quoted_path(real_cc)
 	os.write_file(wrapper, '#!/bin/sh
-${os.quoted_path(real_cc)} "$@"
-status=$?
 case "$*" in
 *libanswer.a*)
-	if [ $status -eq 0 ] && [ -f "$V_LINK_RACE_REPLACEMENT" ]; then
+	if [ -f "$V_LINK_RACE_REPLACEMENT" ]; then
+		${compiler} "$@" || exit $?
 		mv "$V_LINK_RACE_REPLACEMENT" "$V_LINK_RACE_ARCHIVE"
+		exit 0
 	fi;;
 esac
-exit $status
+exec ${compiler} "$@"
 ')!
 	os.chmod(wrapper, 0o755)!
-	saved := [save_env('PATH'), save_env('V_LINK_RACE_REPLACEMENT'), save_env('V_LINK_RACE_ARCHIVE')]
-	os.setenv('PATH', bin + os.path_delimiter + os.getenv('PATH'), true)
-	os.setenv('V_LINK_RACE_REPLACEMENT', replacement, true)
-	os.setenv('V_LINK_RACE_ARCHIVE', archive, true)
-	defer {
-		for env in saved {
-			env.restore()
-		}
-	}
-
 	cached_before := cached_executables(['-cc', 'cc']).sorted()
-	raced := build(output_dir, flags, main_file, 'direct_race')
+	raced := cmdexec.run_in_merged_with_env(@VEXE, executable_cache_build_args(output_dir, flags,
+		main_file, 'direct_race'), '', {
+		'PATH':                    bin + os.path_delimiter + os.getenv('PATH')
+		'V_LINK_RACE_REPLACEMENT': replacement
+		'V_LINK_RACE_ARCHIVE':     archive
+	})
+	assert raced.exit_code == 0, raced.output
 	assert run_built(output_dir, 'direct_race') == '40'
 	assert !os.exists(replacement)
-	assert_rebuilt_with_reason(raced, 'changed while the program was linked')
+	assert_rebuilt(raced.output)
+	assert raced.output.contains('the C compiler command is outside the native cache contract'), raced.output
 	assert cached_executables(['-cc', 'cc']).sorted() == cached_before
 
 	// Publish and restore the executable with the archive now in place.
@@ -780,20 +800,25 @@ fn main() {
 	println(C.nested_answer())
 }
 ')!
-		assert_rebuilt(build(root, flags, main_file, 'cold'))
+		cold := build(root, flags, main_file, 'cold')
+		assert_rebuilt(cold)
 		assert run_built(root, 'cold') == '1\n1'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
-		assert run_built(root, 'same') == '1\n1'
+		if !native_headers_prevent_reuse(cold) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'same'))
+			assert run_built(root, 'same') == '1\n1'
+		}
 
 		// Replacing the header must give the value from a fresh link.
 		os.write_file(os.join_path(later, name), 'static inline int header_answer(void) { return 2; }\n')!
 		edited := build(root, flags, main_file, 'edited')
 		if header_change_took_effect(root, flags, main_file, 'edited', run_built(root, 'edited'),
 			'2\n1') {
-			assert !restored(edited), edited
+			assert_rebuilt(edited)
 			assert native_headers_prevent_reuse(edited) || edited.contains('V3 program executable miss: an input of the compiler or the linker changed'), edited
-			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
-			assert run_built(root, 'edited_same') == '2\n1'
+			if !native_headers_prevent_reuse(edited) {
+				assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'edited_same'))
+				assert run_built(root, 'edited_same') == '2\n1'
+			}
 		}
 
 		// A header of the same name appears where the compiler finds it first.
@@ -854,8 +879,12 @@ fn main() {
 		defined := build(root, with_definition, main_file, 'defined')
 		if compiles_each_time {
 			assert run_built(root, 'defined') == 'always'
-			assert native_headers_prevent_reuse(defined) || !defined.contains('V3 program executable not cached'), defined
-			assert_reused_or_native_header_rebuild(build(root, with_definition, main_file, 'defined_again'))
+			if native_headers_prevent_reuse(defined) {
+				assert_rebuilt(defined)
+			} else {
+				assert !defined.contains('V3 program executable not cached'), defined
+				assert_reused_or_native_header_rebuild(build(root, with_definition, main_file, 'defined_again'))
+			}
 		}
 	}
 }

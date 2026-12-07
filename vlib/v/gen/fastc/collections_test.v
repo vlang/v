@@ -8,6 +8,10 @@ import v.pref
 const ordinary_collections_root = os.join_path(os.vtmp_dir(),
 	'fastc_ordinary_collections_${os.getpid()}_${time.now().unix_nano()}')
 
+const ordinary_collection_marker = '__fastc_collection_case__'
+const ordinary_collection_successes = ['literals', 'nested_membership', 'float_keys', 'arithmetic',
+	'alias_keys']
+
 fn testsuite_end() {
 	os.rmdir_all(ordinary_collections_root) or {}
 }
@@ -38,6 +42,12 @@ fn ordinary_collections_program() string {
 		source += '\n' + body.replace_once('fn main() {', 'fn check_${name}() {')
 		dispatch += 'if C.strcmp(selected, "${name}") == 0 { check_${name}(); return }\n'
 	}
+	// Each successful probe uses its own local collections. Bounds failures exit separately.
+	dispatch += 'if C.strcmp(selected, "successes") == 0 {\n'
+	for name in ordinary_collection_successes {
+		dispatch += 'println("${ordinary_collection_marker}${name}"); check_${name}()\n'
+	}
+	dispatch += 'println("${ordinary_collection_marker}end"); return\n}\n'
 	source += '\n' + dispatch + 'println("unknown FastC collection case"); C.exit(2)\n}\n'
 	prefs := pref.new_preferences()
 	c_source := generate(source, 'ordinary_collections.v', prefs) or { panic(err) }
@@ -54,6 +64,31 @@ fn run_ordinary_collection_case(name string) os.Result {
 	return cmdexec.run_in_merged_with_env(ordinary_collections_program(), [], '', {
 		'FASTC_COLLECTION_CASE': name
 	})
+}
+
+fn ordinary_collection_output(name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		run := run_ordinary_collection_case(name)
+		assert run.exit_code == 0, run.output
+		return run.output
+	}
+	output_path := os.join_path(ordinary_collections_root, 'successes.out')
+	output := if os.is_file(output_path) {
+		os.read_file(output_path)!
+	} else {
+		run := run_ordinary_collection_case('successes')
+		assert run.exit_code == 0, run.output
+		assert run.output.starts_with(ordinary_collection_marker), run.output
+		assert run.output.ends_with('${ordinary_collection_marker}end\n'), run.output
+		os.write_file(output_path, run.output)!
+		run.output
+	}
+	marker := '${ordinary_collection_marker}${name}\n'
+	start := (output.index(marker) or { return error('missing collection case ${name}: ${output}') }) + marker.len
+	end := output.index_after(ordinary_collection_marker, start) or {
+		return error('missing end of collection case ${name}: ${output}')
+	}
+	return output[start..end]
 }
 
 const ordinary_literals_source = "module main
@@ -119,15 +154,14 @@ fn main() {
 }
 "
 
-fn test_ordinary_collection_literals_and_membership() {
+fn test_ordinary_collection_literals_and_membership() ! {
 	prefs := pref.new_preferences()
 	c_source := generate(ordinary_literals_source, 'ordinary_collections.v', prefs) or { panic(err) }
 	assert c_source.contains('builtin__new_array_from_c_array(3, 3'), c_source
 	assert c_source.contains('builtin__map_set('), c_source
 	assert c_source.contains('builtin__array_get(arr'), c_source
-	run := run_ordinary_collection_case('literals')
-	assert run.exit_code == 0, run.output
-	assert run.output == 'true\ntrue\n2\ntrue\ntrue\ntrue\ntrue\n3\n0\ntrue\ntrue\nok\ntrue\n2147483648\ntrue\n2147483648\ntrue\ntwo\ntrue\ntrue\ntrue\ntrue\n2\ntrue\nfalse\n97\n', run.output
+	output := ordinary_collection_output('literals')!
+	assert output == 'true\ntrue\n2\ntrue\ntrue\ntrue\ntrue\n3\n0\ntrue\ntrue\nok\ntrue\n2147483648\ntrue\n2147483648\ntrue\ntwo\ntrue\ntrue\ntrue\ntrue\n2\ntrue\nfalse\n97\n', output
 }
 
 const ordinary_nested_membership_source = 'fn main() {
@@ -146,7 +180,7 @@ const ordinary_nested_membership_source = 'fn main() {
 }
 '
 
-fn test_ordinary_nested_array_membership_reads_stored_element_width() {
+fn test_ordinary_nested_array_membership_reads_stored_element_width() ! {
 	prefs := pref.new_preferences()
 	c_source := generate(ordinary_nested_membership_source, 'ordinary_nested_array_membership.v', prefs) or { panic(err) }
 	for side in ['l', 'r'] {
@@ -168,9 +202,8 @@ fn main() {
 	for side in ['l', 'r'] {
 		assert selfhost_source.contains('((${fastc_output_c_type('int')} *)__vf_meq_${side}.data)[__vf_meq_k]'), selfhost_source
 	}
-	run := run_ordinary_collection_case('nested_membership')
-	assert run.exit_code == 0, run.output
-	assert run.output == 'false\ntrue\ntrue\nfalse\nfalse\ntrue\n', run.output
+	output := ordinary_collection_output('nested_membership')!
+	assert output == 'false\ntrue\ntrue\nfalse\nfalse\ntrue\n', output
 }
 
 const ordinary_float_keys_source = 'type Float = f64
@@ -203,7 +236,7 @@ fn main() {
 }
 '
 
-fn test_ordinary_float_map_callbacks_use_full_key_width() {
+fn test_ordinary_float_map_callbacks_use_full_key_width() ! {
 	prefs := pref.new_preferences()
 	c_source := generate(ordinary_float_keys_source, 'ordinary_float_map_key_storage.v', prefs) or { panic(err) }
 	for key_type in ['f64', 'Float'] {
@@ -212,9 +245,8 @@ fn test_ordinary_float_map_callbacks_use_full_key_width() {
 	for key_type in ['f32', 'Single'] {
 		assert c_source.contains('builtin__new_map(sizeof(${key_type}), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_4, &builtin__map_eq_int_4, &builtin__map_clone_int_4,'), c_source
 	}
-	run := run_ordinary_collection_case('float_keys')
-	assert run.exit_code == 0, run.output
-	assert run.output == '2\n10\n20\nfalse\n2\n10\n20\ntrue\nfalse\ntrue\n0\n2\n30\n40\ntrue\n2\n50\n60\nfalse\n', run.output
+	output := ordinary_collection_output('float_keys')!
+	assert output == '2\n10\n20\nfalse\n2\n10\n20\ntrue\nfalse\ntrue\n0\n2\n30\n40\ntrue\n2\n50\n60\nfalse\n', output
 }
 
 fn test_ordinary_array_index_is_bounds_checked() {
@@ -248,10 +280,9 @@ fn main() {
 }
 "
 
-fn test_ordinary_collection_reads_inside_arithmetic_and_calls() {
-	run := run_ordinary_collection_case('arithmetic')
-	assert run.exit_code == 0, run.output
-	assert run.output == '3\n5\n3\n5\n6\n2\nok\n', run.output
+fn test_ordinary_collection_reads_inside_arithmetic_and_calls() ! {
+	output := ordinary_collection_output('arithmetic')!
+	assert output == '3\n5\n3\n5\n6\n2\nok\n', output
 }
 
 const ordinary_alias_keys_source = 'module main
@@ -294,14 +325,13 @@ fn main() {
 }
 '
 
-fn test_ordinary_map_callbacks_match_enum_and_alias_key_storage() {
+fn test_ordinary_map_callbacks_match_enum_and_alias_key_storage() ! {
 	prefs := pref.new_preferences()
 	c_source := generate(ordinary_alias_keys_source, 'ordinary_map_key_storage.v', prefs) or { panic(err) }
 	for key_type in ['Color', 'Shade', 'Identifier', 'Counter'] {
 		assert c_source.contains('builtin__new_map(sizeof(${key_type}), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_4, &builtin__map_eq_int_4, &builtin__map_clone_int_4,'), c_source
 	}
 	assert c_source.contains('builtin__new_map(sizeof(Access), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_8, &builtin__map_eq_int_8, &builtin__map_clone_int_8,'), c_source
-	run := run_ordinary_collection_case('alias_keys')
-	assert run.exit_code == 0, run.output
-	assert run.output == 'true\n30\n20\n0\ntrue\n2\n50\ntrue\ntrue\n80\n0\ntrue\ntrue\n2\n100\ntrue\ntrue\n120\ntrue\n', run.output
+	output := ordinary_collection_output('alias_keys')!
+	assert output == 'true\n30\n20\n0\ntrue\n2\n50\ntrue\ntrue\n80\n0\ntrue\ntrue\n2\n100\ntrue\ntrue\n120\ntrue\n', output
 }

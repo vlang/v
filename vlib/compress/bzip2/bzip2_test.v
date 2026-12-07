@@ -2,22 +2,32 @@ module bzip2
 
 import encoding.hex
 
+const four_byte_runs = []u8{len: 100_000, init: u8((index / 4) & 0xff)}
+
 fn must_decode_hex(s string) []u8 {
 	return hex.decode(s) or { panic(err) }
 }
 
-fn test_roundtrip_empty_input() {
-	src := []u8{}
-	compressed := compress(src) or { panic(err) }
+fn check_bzip2_roundtrip(src []u8, params CompressParams) {
+	compressed := compress(src, params) or { panic(err) }
+	defer {
+		// The test owns the compressor's output.
+		unsafe { compressed.free() }
+	}
 	decompressed := decompress(compressed) or { panic(err) }
 	assert decompressed == src
+	// The decoder returns a separate buffer.
+	unsafe { decompressed.free() }
+}
+
+fn test_roundtrip_empty_input() {
+	src := []u8{}
+	check_bzip2_roundtrip(src)
 }
 
 fn test_roundtrip_small_text() {
 	src := 'hello world\n'.bytes()
-	compressed := compress(src) or { panic(err) }
-	decompressed := decompress(compressed) or { panic(err) }
-	assert decompressed == src
+	check_bzip2_roundtrip(src)
 }
 
 fn test_roundtrip_binary_data() {
@@ -25,16 +35,12 @@ fn test_roundtrip_binary_data() {
 	for i in 0 .. src.len {
 		src[i] = u8((i * 17 + 13) & 0xff)
 	}
-	compressed := compress(src, block_size: 1) or { panic(err) }
-	decompressed := decompress(compressed) or { panic(err) }
-	assert decompressed == src
+	check_bzip2_roundtrip(src, block_size: 1)
 }
 
 fn test_roundtrip_long_runs() {
 	src := 'a'.repeat(2000).bytes()
-	compressed := compress(src) or { panic(err) }
-	decompressed := decompress(compressed) or { panic(err) }
-	assert decompressed == src
+	check_bzip2_roundtrip(src)
 }
 
 fn test_decompress_known_python_vector_empty() {
@@ -109,28 +115,17 @@ fn test_block_output_limit_guard() {
 }
 
 fn test_find_rle1_block_end_for_four_byte_runs() {
-	mut src := []u8{cap: 100000}
-	for i in 0 .. 25000 {
-		b := u8(i & 0xff)
-		for _ in 0 .. 4 {
-			src << b
-		}
-	}
-	end := find_rle1_block_end(src, 0, 100000)
+	end := find_rle1_block_end(four_byte_runs, 0, 100000)
 	assert end == 80000
-	assert rle1_encode(src[0..end]).len == 100000
-	assert rle1_encode(src[0..end + 4]).len > 100000
+	at_limit := rle1_encode(four_byte_runs[0..end])
+	assert at_limit.len == 100000
+	// The encoder returns a new buffer for each size check.
+	unsafe { at_limit.free() }
+	over_limit := rle1_encode(four_byte_runs[0..end + 4])
+	assert over_limit.len > 100000
+	unsafe { over_limit.free() }
 }
 
 fn test_roundtrip_block_size_1_four_byte_runs() {
-	mut src := []u8{cap: 100000}
-	for i in 0 .. 25000 {
-		b := u8(i & 0xff)
-		for _ in 0 .. 4 {
-			src << b
-		}
-	}
-	compressed := compress(src, block_size: 1) or { panic(err) }
-	decompressed := decompress(compressed) or { panic(err) }
-	assert decompressed == src
+	check_bzip2_roundtrip(four_byte_runs, block_size: 1)
 }

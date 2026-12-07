@@ -88,17 +88,39 @@ fn main() {
 	mut variations := [portable_int128, [...portable_int128, '-no-parallel']]
 	$if !windows {
 		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
-		variations << ['-cflags', '-D_Bool=char']
+		mut char_bool := ['-cflags', '-D_Bool=char']
+		$if linux {
+			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+				char_bool << ['-d', 'no_segfault_handler']
+			}
+		}
+		variations << char_bool
 	}
+	mut compiler := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			compiler << '-glibc'
+		}
+	}
+	mut checked_portable_program := []u8{}
 	for flags in variations {
-		built := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
-			'-o', program, source])
+		built := os.exec([...compiler, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER,
+			...flags, '-o', program, source])
 		assert built.exit_code == 0, built.output
+		uses_portable_int128 := 'v3_no_native_int128' in flags
+		program_bytes := if uses_portable_int128 { os.read_bytes(program)! } else { []u8{} }
+		// Exercise both compiler modes and run each distinct portable binary once.
+		if uses_portable_int128 && program_bytes == checked_portable_program {
+			continue
+		}
 		passed := os.exec([program])
 		assert passed.exit_code == 0, passed.output
 		assert passed.output.trim_space() == 'passed', passed.output
 		// The _Bool override exercises the successful conditions.
-		if '-D_Bool=char' in flags {
+		if !uses_portable_int128 {
 			continue
 		}
 		for condition in ['if', 'integer', 'float', 'enum', 'pointer', 'callback', 'pointer_if',
@@ -112,5 +134,6 @@ fn main() {
 			assert result.exit_code != 0, '${condition}: ${result.output}'
 			assert result.output.contains('translated wide condition failed'), '${condition}: ${result.output}'
 		}
+		checked_portable_program = program_bytes.clone()
 	}
 }

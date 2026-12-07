@@ -338,14 +338,18 @@ fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
 	$if windows {
 		return
 	}
-	old := os.getenv_opt('VTEST_RUN_TIMEOUT')
+	keys := ['VTEST_TIMEOUT', 'VTEST_RUN_TIMEOUT']
+	old := keys.map(os.getenv_opt(it))
 	defer {
-		if value := old {
-			os.setenv('VTEST_RUN_TIMEOUT', value, true)
-		} else {
-			os.unsetenv('VTEST_RUN_TIMEOUT')
+		for i, key in keys {
+			if value := old[i] {
+				os.setenv(key, value, true)
+			} else {
+				os.unsetenv(key)
+			}
 		}
 	}
+	os.unsetenv('VTEST_TIMEOUT')
 	mut ts := TestSession{
 		vexe: os.executable()
 	}
@@ -353,16 +357,19 @@ fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
 		file:    'a_test.v'
 		flow_id: '0'
 	}
-	os.unsetenv('VTEST_RUN_TIMEOUT')
-	assert test_run_timeout() == 0
-	assert !test_timed_out(time.hour)
-	assert ts.exec_test(['sh', '-c', 'echo finished'], mtc).output == 'finished\n'
+	os.setenv('VTEST_RUN_TIMEOUT', '0', true)
+	ts.timeout_s = get_test_timeout_s()
+	assert ts.timeout_s == 0
+	finished, finished_timed_out := ts.exec_timed(['sh', '-c', 'echo finished'], {}, mtc)
+	assert !finished_timed_out
+	assert finished.output == 'finished\n'
 	os.setenv('VTEST_RUN_TIMEOUT', '1', true)
-	assert test_run_timeout() == time.second
-	assert test_timed_out(time.second)
-	assert !test_timed_out(time.millisecond)
+	ts.timeout_s = get_test_timeout_s()
+	assert ts.timeout_s == 1
 	sw := time.new_stopwatch()
-	result := ts.exec_test(['sh', '-c', 'echo started; sleep 100; echo finished'], mtc)
+	result, timed_out := ts.exec_timed(['sh', '-c', 'echo started; sleep 100; echo finished'], {},
+		mtc)
+	assert timed_out
 	assert sw.elapsed() < 60 * time.second
 	assert result.exit_code != 0
 	assert result.output.starts_with('started\n'), result.output

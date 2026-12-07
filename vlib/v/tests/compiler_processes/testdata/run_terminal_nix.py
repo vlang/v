@@ -65,6 +65,9 @@ if linux_cache:
     run_reader = ["env", f"V3CACHE={reader_dir / 'cache'}", vexe, "-gc", "none",
                   "-ldflags", shlex.quote(str(reader_object)),
                   "-ldflags", shlex.quote(str(extra_object))]
+    if os.environ.get("GITHUB_JOB") == "sanitize-memory-clang":
+        # The terminal reader and output cases use the Ubuntu shard's glibc.
+        run_reader += ["-d", "glibc"]
 else:
     run_reader = [vexe, "-nocache", "-gc", "none"]
 run_reader += ["run", str(source)]

@@ -184,29 +184,29 @@ artifact cleanup checks are `python3 .github/workflows/cleanup_vprod_test.py`.
 
 ## CI lanes
 
-CI runs only for commits on `master`. Pull requests, merge queues, tags, and pushes
-to other branches do not trigger CI. Existing path filters still select the checks
-needed for each `master` push.
+The main push gate covers `master` and uses path filters to select suites. The
+POSIX capture C int ABI workflow also runs on every `dev` push. Each new `dev`
+push cancels the previous run of that workflow on the branch.
 
-Manual and scheduled workflows keep a job condition requiring
-`github.ref == 'refs/heads/master'`. Select `master` when dispatching a workflow;
-jobs are skipped for any other ref. Workflow completion triggers must also filter
-their upstream runs to `master`. Reusable workflow triggers are disabled so callers
-cannot start these checks from a pull request or another branch.
+The main CI lanes use `github.ref == 'refs/heads/master'` for manual and scheduled
+jobs and filter workflow completion triggers to `master`. The POSIX capture workflow
+supports direct dispatch from `dev` and path-filtered pull request runs.
 
 Use these lanes when adding, moving, or splitting checks:
 
 | Lane | Trigger | Blocking? | Purpose |
 | --- | --- | --- | --- |
-| Master push | push to `master` | monitoring | Compiler, formatting, docs, and portability coverage. |
-| Specialized | relevant paths on `master` | monitoring | Domain checks such as db, graphics, wasm, or VPM. |
+| Master push | push to `master` | monitoring | Compiler, formatting, docs, and portability. |
+| Dev push | push to `dev` | monitoring | Linux and s390x capture, bootstrap, and compiler tests. |
+| Specialized | relevant paths on `master` | monitoring | Domain checks for db, graphics, wasm, or VPM. |
 | Scheduled | cron on `master` | no | Periodic portability, ecosystem, and performance sweeps. |
 | Manual | dispatch from `master` | no | Focused reruns, release publishing, and recovery. |
 
 When classifying a workflow:
 
-- Add only `master` to push branch filters; do not add pull request or merge queue triggers.
-- Guard every job in manual or scheduled workflows with the `master` ref condition,
+- Route `master` pushes through the main gate. Standalone push workflows list literal
+  non-`master` branches.
+- Guard manual or scheduled jobs in the main CI lanes with the `master` ref condition,
   including jobs using `always()`.
 - Prefer `paths` for workflows that only validate a subsystem, and include the workflow
   file itself in the path list so CI changes are self-tested.
