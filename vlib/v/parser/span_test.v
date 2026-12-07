@@ -17,6 +17,11 @@ fn parse_span_source(name string, src string) (&flat.FlatAst, string) {
 	return ast, content
 }
 
+fn parse_span_text(filename string, src string) &flat.FlatAst {
+	mut p := Parser.new(pref.new_preferences())
+	return p.parse_text(filename, src)
+}
+
 fn span_text(src string, node flat.Node) string {
 	if !node.pos.is_valid() || node.pos.offset < 0 || node.pos.end > src.len
 		|| node.pos.end < node.pos.offset {
@@ -240,7 +245,7 @@ fn test_interpolation_segment_preserves_escaped_trailing_quote() {
 // Literal nodes must carry their own span, not the span of the token that
 // happens to follow them after p.next().
 fn test_literal_nodes_span_their_own_source() {
-	ast, src := parse_span_source('literals', 'fn main() {
+	src := 'fn main() {
 	n := 12345
 	c := `q`
 	b := true
@@ -248,7 +253,8 @@ fn test_literal_nodes_span_their_own_source() {
 	_ = c
 	_ = b
 }
-')
+'
+	ast := parse_span_text('literals.v', src)
 	mut saw_number := false
 	mut saw_char := false
 	mut saw_bool := false
@@ -349,14 +355,15 @@ fn test_postfix_comment_newline_starts_next_parenthesized_statement() {
 // fixed-array variant builds its node directly on the flat AST and previously had
 // no span at all.
 fn test_array_cast_spans_from_bracket() {
-	ast, src := parse_span_source('array_cast', 'fn main() {
+	src := 'fn main() {
 	p := unsafe { nil }
 	a := [3]int(p)
 	b := []int(p)
 	_ = a
 	_ = b
 }
-')
+'
+	ast := parse_span_text('array_cast.v', src)
 	mut spans := []string{}
 	for node in ast.nodes {
 		if node.kind == .cast_expr && node.value_text().contains('int') {
@@ -384,11 +391,12 @@ fn consume(chs []chan mut Item) {}
 // Dynamic array initializers (`[]T{...}`) are parsed after the `[]T` prefix is
 // consumed, so the array_init node must span from the opening `[`, not the `{`.
 fn test_dynamic_array_init_spans_from_bracket() {
-	ast, src := parse_span_source('array_init', 'fn main() {
+	src := 'fn main() {
 	a := []int{len: 3, init: 0}
 	_ = a
 }
-')
+'
+	ast := parse_span_text('array_init.v', src)
 	mut saw := false
 	for node in ast.nodes {
 		if node.kind == .array_init && node.value_text() == 'int' {
@@ -405,7 +413,7 @@ fn test_dynamic_array_init_spans_from_bracket() {
 // selector method calls (`recv.method()`) the callee is a `.selector`, which
 // must itself span `recv.method` so the call covers the whole `recv.method()`.
 fn test_call_node_spans_from_callee() {
-	ast, src := parse_span_source('call', 'struct Obj { x int }
+	src := 'struct Obj { x int }
 fn main() {
 	missing()
 	x := foo(1, 2)
@@ -414,7 +422,8 @@ fn main() {
 	_ = x
 	_ = y
 }
-')
+'
+	ast := parse_span_text('call.v', src)
 	mut call_spans := []string{}
 	mut selector_spans := []string{}
 	for node in ast.nodes {
@@ -582,7 +591,7 @@ fn main() {
 // the whole operand; the pointer/array-init variants build their nodes directly
 // on the flat AST, so they must still carry a valid, full span.
 fn test_address_of_prefix_spans_from_ampersand() {
-	ast, src := parse_span_source('addr_of', 'struct Foo { x int }
+	src := 'struct Foo { x int }
 fn main() {
 	a := &[]int{len: 1}
 	b := &Foo{x: 1}
@@ -591,7 +600,8 @@ fn main() {
 	_ = b
 	_ = c
 }
-')
+'
+	ast := parse_span_text('addr_of.v', src)
 	mut spans := []string{}
 	for node in ast.nodes {
 		if (node.kind == .prefix && node.op == .amp)
@@ -606,11 +616,12 @@ fn main() {
 
 // Prefix expressions span from the operator to the end of their operand.
 fn test_prefix_expression_spans_operator_to_operand() {
-	ast, src := parse_span_source('prefix', 'fn main() {
+	src := 'fn main() {
 	m := -42
 	_ = m
 }
-')
+'
+	ast := parse_span_text('prefix.v', src)
 	mut saw_prefix := false
 	for node in ast.nodes {
 		if node.kind == .prefix {
@@ -625,7 +636,7 @@ fn test_prefix_expression_spans_operator_to_operand() {
 // (`..high` / `..`) whose synthetic low bound has no span — those anchor at the
 // `..` token rather than collapsing onto the high bound or the closing `]`.
 fn test_slice_range_bounds_span_full_range() {
-	ast, src := parse_span_source('ranges', 'fn main() {
+	src := 'fn main() {
 	xs := [1, 2, 3, 4]
 	a := xs[..2]
 	b := xs[..]
@@ -636,7 +647,8 @@ fn test_slice_range_bounds_span_full_range() {
 	_ = c
 	_ = d
 }
-')
+'
+	ast := parse_span_text('ranges.v', src)
 	mut ranges := []string{}
 	for node in ast.nodes {
 		if node.kind == .range {
@@ -654,13 +666,14 @@ fn test_slice_range_bounds_span_full_range() {
 // opening `[` rather than the following token, and each inner row must span from
 // its own opening `[`.
 fn test_inferred_fixed_array_spans_from_opening_bracket() {
-	ast, src := parse_span_source('inferred_fixed', 'fn main() {
+	src := 'fn main() {
 	a := [..]int[1, 2, 3]
 	b := [..][..]int[[1], [2, 3]]
 	_ = a
 	_ = b
 }
-')
+'
+	ast := parse_span_text('inferred_fixed.v', src)
 	mut saw_a := false
 	mut saw_b := false
 	mut saw_row := false
@@ -687,11 +700,12 @@ fn test_inferred_fixed_array_spans_from_opening_bracket() {
 // prefix is consumed, so the array_literal node must span from the outer opening
 // `[` of the type prefix, not just the value list.
 fn test_explicit_fixed_array_value_literal_spans_from_type_prefix() {
-	ast, src := parse_span_source('fixed_value', 'fn main() {
+	src := 'fn main() {
 	a := [3]int[1, 2, 3]
 	_ = a
 }
-')
+'
+	ast := parse_span_text('fixed_value.v', src)
 	mut saw := false
 	for node in ast.nodes {
 		if node.kind == .array_literal && node.typ_text() == '[3]int' {
@@ -706,13 +720,14 @@ fn test_explicit_fixed_array_value_literal_spans_from_type_prefix() {
 // `.postfix` parent: the child `.array_literal` spans only `[1, 2, 3]`, while the
 // postfix spans the whole `[1, 2, 3]!`.
 fn test_postfix_fixed_array_literal_excludes_bang_from_child() {
-	ast, src := parse_span_source('bang', 'fn main() {
+	src := 'fn main() {
 	a := [1, 2, 3]!
 	b := [42]!
 	_ = a
 	_ = b
 }
-')
+'
+	ast := parse_span_text('bang.v', src)
 	mut literals := []string{}
 	mut postfixes := []string{}
 	for node in ast.nodes {
