@@ -78,11 +78,14 @@ static inline int vgc_bitmap_atomic_test_set(uint8_t* bits, uint32_t index) {
     uint32_t* word = &((uint32_t*)bits)[index >> 5];
     const uint32_t mask = 1u << (index & 31u);
 #if defined(__TINYC__)
-    extern _Bool __atomic_compare_exchange_4(uint32_t*, uint32_t*, uint32_t, int, int, int);
+    // Match libtcc1's five-argument helper, as declared in vgc_platform.h and
+    // prealloc_atomics.h; a six-argument redeclaration is incompatible when
+    // both headers are included in the same translation unit.
+    extern _Bool __atomic_compare_exchange_4(uint32_t*, uint32_t*, uint32_t, int, int);
     uint32_t expected = *word;
     for (;;) {
         if (expected & mask) return 1;
-        if (__atomic_compare_exchange_4(word, &expected, expected | mask, 0, 5, 5)) return 0;
+        if (__atomic_compare_exchange_4(word, &expected, expected | mask, 5, 5)) return 0;
     }
 #elif defined(_MSC_VER)
     volatile long* target = (volatile long*)word;
