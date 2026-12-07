@@ -26,6 +26,8 @@ fn test_every_level_round_trips() {
 		// Each case owns its input buffer.
 		unsafe { data.free() }
 	}
+	// The map owns its keys and backing storage.
+	unsafe { cases.free() }
 }
 
 fn test_level_zero_stores() {
