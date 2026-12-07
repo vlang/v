@@ -76,42 +76,56 @@ fn test_tcp_read_deadline_wins_over_the_socket_timeout() ! {
 	assert false, 'a silent peer must time out'
 }
 
-fn tcp_send_slow_bytes(address string) {
+fn tcp_send_slow_bytes(address string, start_delay time.Duration) {
 	mut client := dial_tcp(address) or { return }
 	defer { client.close() or {} }
-	// The first byte goes out at once, so a sender thread that starts late on a loaded
-	// host still delivers one before the reader's 200 ms deadline.
+	time.sleep(start_delay)
 	for _ in 0 .. 12 {
 		client.write_string('x') or { break }
 		time.sleep(50 * time.millisecond)
 	}
 }
 
-fn test_tcp_read_deadline_expires_during_successful_reads() ! {
-	$if windows ? {
-		return
-	}
+fn check_tcp_read_deadline_with_sender_delay(start_delay time.Duration) ! {
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
 	defer { listener.close() or {} }
-	connector := spawn tcp_send_slow_bytes(listener.addr()!.str())
+	connector := spawn tcp_send_slow_bytes(listener.addr()!.str(), start_delay)
+	defer { connector.wait() }
 	mut server := listener.accept()!
 	defer { server.close() or {} }
-	server.set_read_deadline(time.now().add(200 * time.millisecond))
 	mut buffer := []u8{len: 1}
+	// Confirm the sender is running before starting the deadline measurement.
+	// Even a successful connect can be followed by a scheduler delay before the
+	// sender writes its first byte. Bound that setup read independently.
+	server.set_read_timeout(2 * time.second)
+	first_read := server.read(mut buffer)!
+	assert first_read == 1
+	deadline := time.now().add(200 * time.millisecond)
+	server.set_read_deadline(deadline)
 	started := time.new_stopwatch()
-	mut got_byte := false
 	for {
 		if n := server.read(mut buffer) {
 			assert n == 1
-			got_byte = true
+			observed_deadline := server.read_deadline()!
+			assert observed_deadline == deadline
 		} else {
 			assert err.code() == err_timed_out.code()
-			assert got_byte, 'the peer should keep delivering bytes before the deadline'
+			assert started.elapsed() >= 150 * time.millisecond, 'deadline expired early after ${started.elapsed()}'
 			assert started.elapsed() < time.second, 'returned after ${started.elapsed()}'
 			break
 		}
 	}
-	connector.wait()
+}
+
+fn test_tcp_read_deadline_expires_during_successful_reads() ! {
+	$if windows {
+		return
+	}
+	// The delayed sender starts later than the deadline window itself. It must
+	// not consume that window before the first successful read.
+	for start_delay in [time.Duration(0), 300 * time.millisecond] {
+		check_tcp_read_deadline_with_sender_delay(start_delay)!
+	}
 }
 
 fn test_tcp_accept_deadline_wins_over_the_infinite_accept_timeout() ! {
