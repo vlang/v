@@ -282,13 +282,15 @@ fn test_literal_nodes_span_their_own_source() {
 // C-style for post clause and its wrapping block are positioned at the code, not
 // at the following token.
 fn test_c_style_for_post_clause_spans() {
-	ast, src := parse_span_source('for_post', 'fn main() {
+	src := 'fn main() {
 	n := 5
 	for i, j := 0, 0; i < n; i++, j++ {
 		println(i + j)
 	}
 }
-')
+'
+	mut p := Parser.new(pref.new_preferences())
+	ast := p.parse_text('for_post.v', src)
 	mut saw_ident := false
 	mut saw_postfix := false
 	mut saw_block := false
