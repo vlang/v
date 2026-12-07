@@ -293,10 +293,11 @@ fn test_pack_value_rejects_tag_with_empty_content() {
 	}
 }
 
+const roundtrip_tag_value = cbor.new_tag(99, cbor.new_uint(7))
+
 fn test_new_tag_round_trips() {
-	v := cbor.new_tag(99, cbor.new_uint(7))
 	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 3 })
-	p.pack_value(v)!
+	p.pack_value(roundtrip_tag_value)!
 	mut u := cbor.new_unpacker(p.bytes(), cbor.DecodeOpts{})
 	back := u.unpack_value()!
 	assert back is cbor.Tag
@@ -316,12 +317,14 @@ fn test_pack_raw_rejects_empty_message() {
 	}
 }
 
+const reserved_simple_value = cbor.Value(cbor.Simple{ value: 25 })
+
 fn test_pack_value_rejects_reserved_simple() {
 	// Simple values 24..31 are reserved per RFC 8949 §3.3; pack_simple
 	// already rejects them, and pack_value must propagate rather than
 	// emit zero bytes.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	if _ := p.pack_value(cbor.Simple{ value: 25 }) {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
+	if _ := p.pack_value(reserved_simple_value) {
 		assert false, 'reserved Simple must surface the pack_simple error'
 	}
 }
@@ -554,10 +557,10 @@ fn test_decode_allows_trailing_bytes_when_opted_in() {
 // ---------------------------------------------------------------------
 
 struct FailingReader {
-mut:
 	emitted []u8
-	pos     int
 	fail_at int
+mut:
+	pos int
 }
 
 fn (mut r FailingReader) read(mut buf []u8) !int {
@@ -581,7 +584,7 @@ fn test_decode_from_propagates_reader_error() {
 	// distinction the loop would `break` and decode `[1, 2]` as a
 	// successful 2-item garbage; we want the read error to surface.
 	mut r := FailingReader{
-		emitted: [u8(0x01), 0x02]
+		emitted: trailing_uint_pair
 		fail_at: 2
 	}
 	if _ := cbor.decode_from[u64](mut r, cbor.DecodeOpts{ max_stream_bytes: 1024 }) {
@@ -590,9 +593,9 @@ fn test_decode_from_propagates_reader_error() {
 }
 
 struct EofReader {
-mut:
 	emitted []u8
-	pos     int
+mut:
+	pos int
 }
 
 fn (mut r EofReader) read(mut buf []u8) !int {
@@ -607,11 +610,13 @@ fn (mut r EofReader) read(mut buf []u8) !int {
 	return n
 }
 
+const single_uint_wire = [u8(0x01)]
+
 fn test_decode_from_unbounded_propagates_reader_error() {
 	// Same contract on the unbounded branch (no max_stream_bytes set):
 	// transport errors must surface, not be swallowed as a clean EOF.
 	mut r := FailingReader{
-		emitted: [u8(0x01)]
+		emitted: single_uint_wire
 		fail_at: 1
 	}
 	if v := cbor.decode_from[u64](mut r, cbor.DecodeOpts{}) {
@@ -623,7 +628,7 @@ fn test_decode_from_treats_eof_as_normal() {
 	// Same shape as above but the reader returns io.Eof cleanly after
 	// emitting one valid item — must decode without error.
 	mut r := EofReader{
-		emitted: [u8(0x01)]
+		emitted: single_uint_wire
 	}
 	v := cbor.decode_from[u64](mut r, cbor.DecodeOpts{ max_stream_bytes: 1024 })!
 	assert v == 1
@@ -639,8 +644,11 @@ fn test_decode_from_treats_eof_as_normal() {
 
 struct BadMarshaler {}
 
+const truncated_marshaler_text_wire = [u8(0x78), 0x64]
+
+// to_cbor returns a text header claiming 100 bytes with no payload.
 pub fn (b BadMarshaler) to_cbor() []u8 {
-	return [u8(0x78), 0x64] // text-string head claiming 100 bytes, no payload
+	return truncated_marshaler_text_wire
 }
 
 struct EnvelopeWithBad {
@@ -655,15 +663,16 @@ fn test_marshaler_output_validated() {
 		bad:   BadMarshaler{}
 		other: 42
 	}
-	if _ := cbor.encode[EnvelopeWithBad](e, cbor.EncodeOpts{}) {
+	if _ := cbor.encode[EnvelopeWithBad](e, cbor.EncodeOpts{ initial_cap: 9 }) {
 		assert false, 'malformed Marshaler output must be rejected'
 	}
 }
 
 struct TrailingMarshaler {}
 
+// to_cbor returns two valid items where the encoder expects one.
 pub fn (t TrailingMarshaler) to_cbor() []u8 {
-	return [u8(0x01), 0x02] // two valid items where one was promised
+	return trailing_uint_pair
 }
 
 struct EnvelopeWithTrailing {
@@ -676,7 +685,7 @@ fn test_marshaler_rejects_trailing_bytes() {
 		id:  1
 		bad: TrailingMarshaler{}
 	}
-	if _ := cbor.encode[EnvelopeWithTrailing](e, cbor.EncodeOpts{}) {
+	if _ := cbor.encode[EnvelopeWithTrailing](e, cbor.EncodeOpts{ initial_cap: 9 }) {
 		assert false, 'Marshaler returning > 1 item must be rejected'
 	}
 }
@@ -698,7 +707,7 @@ fn (mut w DropWriter) write(buf []u8) !int {
 }
 
 fn test_pack_to_rejects_open_indef() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p.pack_array_indef()!
 	p.pack_int(1)
 	mut w := DropWriter{}
@@ -708,7 +717,7 @@ fn test_pack_to_rejects_open_indef() {
 }
 
 fn test_is_complete_reports_state() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 3 })
 	assert p.is_complete()
 	p.pack_array_indef()!
 	assert !p.is_complete()
@@ -768,10 +777,13 @@ fn test_unpack_tag_rollback_on_truncated_arg() {
 	assert u.pos == 0, 'expected rollback to start, got pos=${u.pos}'
 }
 
+const pack_value_one = cbor.new_uint(1)
+const pack_value_text = cbor.new_text('x')
+
 fn test_pack_value_well_formed() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	p.pack_value(cbor.new_uint(1))!
-	p.pack_value(cbor.new_text('x'))!
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 3 })
+	p.pack_value(pack_value_one)!
+	p.pack_value(pack_value_text)!
 	assert p.bytes().len > 0
 }
 
