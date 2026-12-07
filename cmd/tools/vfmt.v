@@ -219,7 +219,11 @@ fn main() {
 fn (foptions &FormatOptions) verify_file(fpath string) bool {
 	content := os.read_file(fpath) or { return false }
 	fcontent := foptions.formatted_content_from_file(fpath, false) or { return false }
-	return fcontent == content
+	return formatted_text_matches(content, fcontent)
+}
+
+fn formatted_text_matches(content string, formatted string) bool {
+	return content == formatted || content.replace('\r\n', '\n') == formatted.replace('\r\n', '\n')
 }
 
 // list_file_in_process formats `fpath` like a `-l` worker does, and reports whether that
@@ -233,7 +237,7 @@ fn (foptions &FormatOptions) list_file_in_process(fpath string) bool {
 		return false
 	}
 	formatted := foptions.formatted_content_from_file(fpath, true) or { return false }
-	if formatted != content {
+	if !formatted_text_matches(content, formatted) {
 		eprintln('File needs formatting: ${fpath}')
 	}
 	return true
@@ -418,11 +422,16 @@ fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_pa
 		eprintln('File ${file} could not be read')
 		return
 	}
-	formatted_fc := os.read_file(formatted_file_path) or {
+	mut formatted_fc := os.read_file(formatted_file_path) or {
 		eprintln('File ${formatted_file_path} could not be read')
 		return
 	}
-	is_formatted_different := fc != formatted_fc
+	// Keep the source's consistent CRLF style in rewritten files and diffs.
+	if fc.contains('\r\n') && !fc.replace('\r\n', '').contains('\n') {
+		formatted_fc = formatted_fc.replace('\r\n', '\n').replace('\n', '\r\n')
+		os.write_file(formatted_file_path, formatted_fc)!
+	}
+	is_formatted_different := !formatted_text_matches(fc, formatted_fc)
 	if foptions.is_diff {
 		if !is_formatted_different {
 			return

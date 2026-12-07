@@ -1,6 +1,13 @@
 ---
 name: v-workflow
-description: How to build, type-check, format, vet, test and ship V code, and how the v.mod module system resolves imports. Use before declaring a V change finished, when a build or test command is needed, when a dependency will not resolve, when working in the V compiler's own source tree, or when a v.mod needs reading or writing. Covers flag placement, the difference between -check and a real build, and when ./v self is required. Does not cover the language rules themselves (see v-lang), writing test cases (see v-testing), working through the MCP server (see v-mcp), scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
+description: >-
+  How to build, type-check, format, vet, test and ship V code, and how the v.mod module system
+  resolves imports. Use before declaring a V change finished, when a build or test command is
+  needed, when a dependency will not resolve, when working in the V compiler's own source tree,
+  or when a v.mod needs reading or writing. Covers flag placement, the difference between -check
+  and a real build, and when ./v self is required. Does not cover the language rules themselves
+  (see v-lang), writing test cases (see v-testing), working through the MCP server (see v-mcp),
+  scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
 license: MIT
 ---
 
@@ -45,6 +52,10 @@ v fmt -verify path/to/file.v   # would the formatter change it?
 v -stats test path/to/file_test.v
 v vet -W path/to/file.v        # suspicious constructs, failures as errors
 ```
+
+Use the same formatting commands for LF and CRLF files. Checks ignore that line-ending
+difference, and `v fmt -w` preserves consistent CRLF line endings. The regression in
+`../fmt_line_endings_test.v` exercises both check and write modes.
 
 For **library** code rather than a `main` module, `-check` needs `-shared`, or it
 fails with *"project must include a `main` module or be a shared library"*:
