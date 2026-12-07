@@ -244,7 +244,7 @@ fn test_comptime_metadata_headers_do_not_leave_orphan_selectors() {
 		&& p.a.child_node(&it, 0).kind == .ident && p.a.child_node(&it, 0).value == 'T')
 }
 
-fn test_fn_literal_string_bindings_do_not_defer_outer_plain_comparisons() {
+fn test_comptime_string_probes_follow_binding_scopes() {
 	source := "fn main() {\n f := fn () { x := 'inside'; _ = x }\n _ = f\n \$if x == 'inside' { println('wrong') } \$else { println('ok') }\n}\n"
 	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('comptime_string_fn_literal_scope.v', source)
@@ -252,26 +252,17 @@ fn test_fn_literal_string_bindings_do_not_defer_outer_plain_comparisons() {
 	assert !p.a.nodes.any(it.kind == .comptime_if)
 	assert p.a.nodes.any(it.kind == .string_literal && it.value == 'ok')
 	assert !p.a.nodes.any(it.kind == .string_literal && it.value == 'wrong')
-}
-
-fn test_function_literal_parameters_hide_and_restore_outer_static_values() {
-	source := "fn main() {\n route := 'local'\n check := fn(route string) { \$if route.starts_with('loc') { println('wrong') } }\n check('runtime')\n \$if route.starts_with('loc') { println('restored') } \$else { println('lost') }\n}\n"
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_text('comptime_string_closure_shadow.v', source)
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	assert p.a.nodes.filter(it.kind == .comptime_if).len == 1
-	assert p.a.nodes.any(it.kind == .string_literal && it.value == 'restored')
-	assert !p.a.nodes.any(it.kind == .string_literal && it.value == 'lost')
-}
-
-fn test_comptime_loop_bindings_hide_and_restore_outer_static_values() {
-	source := "fn main() {\n route := 'constant'\n \$for route in 'runtime'.fields() {\n  \$if route.starts_with('con') { println('wrong') }\n }\n \$if route.starts_with('con') { println('restored') } \$else { println('lost') }\n}\n"
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_text('comptime_string_loop_shadow.v', source)
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	assert p.a.nodes.filter(it.kind == .comptime_if).len == 1
-	assert p.a.nodes.any(it.kind == .string_literal && it.value == 'restored')
-	assert !p.a.nodes.any(it.kind == .string_literal && it.value == 'lost')
+	for name, shadow_source in {
+		'comptime_string_closure_shadow.v': "fn main() {\n route := 'local'\n check := fn(route string) { \$if route.starts_with('loc') { println('wrong') } }\n check('runtime')\n \$if route.starts_with('loc') { println('restored') } \$else { println('lost') }\n}\n"
+		'comptime_string_loop_shadow.v':    "fn main() {\n route := 'constant'\n \$for route in 'runtime'.fields() {\n  \$if route.starts_with('con') { println('wrong') }\n }\n \$if route.starts_with('con') { println('restored') } \$else { println('lost') }\n}\n"
+	} {
+		start := p.a.nodes.len
+		p.parse_text(name, shadow_source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		assert p.a.nodes[start..].count(it.kind == .comptime_if) == 1, name
+		assert p.a.nodes[start..].any(it.kind == .string_literal && it.value == 'restored'), name
+		assert !p.a.nodes[start..].any(it.kind == .string_literal && it.value == 'lost'), name
+	}
 }
 
 fn test_static_value_probe_preserves_deep_expression_recovery() {
@@ -301,20 +292,18 @@ fn test_static_string_conditions_select_declarations_before_collection() {
 	assert names == ['selected', 'fallback'], names.str()
 }
 
-fn test_unknown_string_operations_stay_deferred() {
+fn test_unresolved_string_probes_stay_deferred() {
 	source := "fn main() { \$if 'abc'.repeat(1) == 'abc' { println('yes') } \$else { println('no') } }"
 	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('comptime_string_unknown.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert p.a.nodes.any(it.kind == .comptime_if)
-}
 
-fn test_qualified_string_constants_remain_deferred_when_not_yet_parsed() {
-	mut p := Parser.new(pref.new_preferences())
+	start := p.a.nodes.len
 	p.parse_text('comptime_string_qualified.v',
 		"import route_data\nfn main() { \$if route_data.route == 'module' { assert true } \$else { assert false } }")
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	conditions := p.a.nodes.filter(it.kind == .comptime_if)
+	conditions := p.a.nodes[start..].filter(it.kind == .comptime_if)
 	assert conditions.len == 1, conditions.str()
 	assert conditions[0].value == "route_data.route == 'module'", conditions[0].value
 }
