@@ -302,7 +302,8 @@ fn test_csv_string() {
 fn test_random_access_large_cells() {
 	file_path := os.join_path(os.temp_dir(), 'test_csv_large_cell.csv')
 	large_cell := 'left${'Q'.repeat(70_000)}right'
-	csv_text := '"${large_cell}",tail\r\n'
+	quoted_cell := '"${large_cell}"'
+	csv_text := quoted_cell + ',tail\r\n'
 	os.write_file(file_path, csv_text)!
 
 	for mem_buf_size in [16, 64 * 1024] {
@@ -313,7 +314,7 @@ fn test_random_access_large_cells() {
 				end_line_len: csv.endline_crlf_len
 				quote_remove: quote_remove
 			)!
-			want := if quote_remove { large_cell } else { '"${large_cell}"' }
+			want := if quote_remove { large_cell } else { quoted_cell }
 			assert csvr.get_cell(x: 0, y: 0)! == want
 			csvr.dispose_csv_reader()
 		}
