@@ -109,8 +109,9 @@ mut:
 	defaults []string
 	enabled  []string
 	flags    []Flag
-	dry_run  bool // print the plan without running bodies or writing state
-	verbose  bool // print each flow's inputs and outputs
+	planned  []string // outputs a dry run would update, carried between passes
+	dry_run  bool     // print the plan without running bodies or writing state
+	verbose  bool     // print each flow's inputs and outputs
 	ran      int
 	skipped  int
 	failed   int
@@ -255,13 +256,26 @@ fn (mut c Context) execute(args []string) ! {
 	c.validate()!
 	for id in ids {
 		// each requested flow is its own pass, so `clean run` rechecks build
-		mut pass := Pass{}
-		c.visit(id, [], mut pass)!
-		c.drain(mut pass)!
-		c.ran += pass.ran
-		c.skipped += pass.skipped
-		c.failed += pass.failed
+		mut pass := Pass{ planned: c.planned.clone() }
+		c.visit(id, [], mut pass) or {
+			c.add_pass(&pass)
+			return err
+		}
+		c.drain(mut pass) or {
+			c.add_pass(&pass)
+			return err
+		}
+		c.add_pass(&pass)
 	}
+}
+
+// add_pass keeps the progress of a pass, including a failing one. Errors leave
+// the pass before its counters are folded in, so this is called on both paths.
+fn (mut c Context) add_pass(pass &Pass) {
+	c.ran += pass.ran
+	c.skipped += pass.skipped
+	c.failed += pass.failed
+	c.planned = pass.planned.clone()
 }
 
 // print_help lists the flows with their flags, then the script-level flags.
@@ -369,6 +383,13 @@ fn overlaps_any(path string, others []string) bool {
 fn paths_overlap(a string, b string) bool {
 	x, y := path_key(a), path_key(b)
 	return contains_path(x, y) || contains_path(y, x)
+}
+
+// plans_input reports whether a dry run has already scheduled an update to a
+// path this flow reads. The filesystem still shows the old file, so an ordinary
+// skip check would disagree with the real build.
+fn (pass &Pass) plans_input(path string) bool {
+	return pass.planned.any(paths_overlap(it, path))
 }
 
 // path_key is the absolute, normalised form of `path`, so that relative and
@@ -485,6 +506,7 @@ mut:
 	ran      int
 	skipped  int
 	failed   int
+	planned  []string // outputs a dry run would update, so consumers cannot skip
 	state    map[string]FlowState
 	stack    []string            // the active flows, outermost first
 	deferred map[string][][]Step // sequences waiting for the body of an active flow
@@ -737,7 +759,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f)) && match f.check {
+	skip := !os.exists(dirty_path(f)) && !dep_inputs(f).any(pass.plans_input(it)) && match f.check {
 		.mtime { !f.flags.any(it.id in c.enabled) && is_up_to_date(f) }
 		.hash { is_unchanged(f, digest) }
 		.none { false }
@@ -755,9 +777,11 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		eprintln('  gives: ${f.gives.join(', ')}')
 	}
 	if c.dry_run {
-		// report the plan, but leave the file system and all state untouched
+		// report the plan, but leave the file system and all state untouched;
+		// consumers must still see the producer's planned output as stale
 		println('>> ${f.display_name()} (would run)')
 		pass.ran++
+		pass.planned << f.gives.clone()
 		return f.post.map(it.id)
 	}
 	println('>> ${f.display_name()}')

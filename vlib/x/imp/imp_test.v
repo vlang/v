@@ -268,6 +268,57 @@ fn test_dry_run_plans_without_side_effects() {
 	assert c.ran == 1 && c.skipped == 0 && c.failed == 0
 }
 
+// test_failed_pass_keeps_its_counts checks that an error does not discard the
+// progress of the pass that failed, including flows that already succeeded.
+fn test_failed_pass_keeps_its_counts() {
+	sandbox('failed_counts')
+	mut c := new()
+	c.add_flow(id: 'dep', check: .none, flow: noop)
+	c.add_flow(
+		id:    'fails'
+		check: .none
+		deps:  [Dep{ id: 'dep' }]
+		flow:  fn (_ Flow) ! { return error('boom') }
+	)
+	c.execute(['fails']) or {}
+	assert c.ran == 2 && c.skipped == 0 && c.failed == 1
+}
+
+// test_missing_output_keeps_its_counts covers the other failure path in run.
+fn test_missing_output_keeps_its_counts() {
+	sandbox('missing_counts')
+	mut c := new()
+	c.add_flow(id: 'build', check: .none, gives: ['out'], flow: noop)
+	c.execute(['build']) or {}
+	assert c.ran == 1 && c.skipped == 0 && c.failed == 1
+}
+
+// test_dry_run_does_not_skip_planned_consumer checks that a consumer of an
+// output a dry-run producer would update is planned too, even though its input
+// is still old on disk.
+fn test_dry_run_does_not_skip_planned_consumer() {
+	sandbox('dry_planned')
+	os.write_file('src', '')!
+	os.write_file('mid', '')!
+	os.write_file('out', '')!
+	set_mtime('src', -100)
+	set_mtime('mid', -50)
+	set_mtime('out', 0)
+	mut c := new()
+	c.add_flow(
+		id:    'generate'
+		takes: ['src']
+		gives: ['mid']
+		flags: [Flag{ id: 'force' }]
+		flow:  record
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['--force', '--dry-run', 'build'])!
+	assert c.ran == 2 && c.skipped == 0 && c.failed == 0
+	assert !os.exists('log')
+	assert !os.exists('.imp')
+}
+
 // test_verbose_and_summary_reports_counts checks that -v and -n add a summary
 // and that skipped flows are counted separately from those that ran.
 fn test_verbose_and_summary_reports_counts() {

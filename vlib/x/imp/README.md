@@ -55,9 +55,11 @@ ctx.flow()
 
 ## command line
 `-n` / `--dry-run` prints the flows that would run without writing outputs or
-state. `-v` / `--verbose` shows each flow's `takes` and `gives` on stderr. Both
-add a `summary: N run, N skipped, N failed` line. Options may appear anywhere,
-like flow flags.
+state. A planned producer update is carried through the plan, so a consumer
+that would see a changed input is not reported as skipped. `-v` / `--verbose`
+shows each flow's `takes` and `gives` on stderr. Both add a
+`summary: N run, N skipped, N failed` line, including flows in a failed pass.
+Options may appear anywhere, like flow flags.
 
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the
