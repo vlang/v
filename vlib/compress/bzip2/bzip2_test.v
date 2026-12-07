@@ -28,6 +28,8 @@ fn test_roundtrip_empty_input() {
 fn test_roundtrip_small_text() {
 	src := 'hello world\n'.bytes()
 	check_bzip2_roundtrip(src)
+	// The round-trip helper borrows the input.
+	unsafe { src.free() }
 }
 
 fn test_roundtrip_binary_data() {
@@ -36,11 +38,15 @@ fn test_roundtrip_binary_data() {
 		src[i] = u8((i * 17 + 13) & 0xff)
 	}
 	check_bzip2_roundtrip(src, block_size: 1)
+	// The test owns the generated input.
+	unsafe { src.free() }
 }
 
 fn test_roundtrip_long_runs() {
 	src := 'a'.repeat(2000).bytes()
 	check_bzip2_roundtrip(src)
+	// The round-trip helper borrows the input.
+	unsafe { src.free() }
 }
 
 fn test_decompress_known_python_vector_empty() {
