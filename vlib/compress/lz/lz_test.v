@@ -93,6 +93,10 @@ fn test_high_entropy_roundtrip_large_window_formats() {
 		state = state * 1664525 + 1013904223
 		data[i] = u8(state >> 24)
 	}
+	defer {
+		// The round-trip helper borrows the generated input.
+		unsafe { data.free() }
+	}
 
 	for format in [Format.lz4, .lzma, .lzma2] {
 		check_lz_roundtrip(data, format)!
