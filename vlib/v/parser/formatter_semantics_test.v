@@ -18,23 +18,51 @@ fn test_formatter_named_struct_fields_span_their_key_tokens() {
 	}
 }
 
-fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
-	name := 'formatter_semantics.v'
-	cases := {
-		'fn main() {}\n#!/usr/bin/env -S v run': 'a shebang is only valid at the top of the file'
-		'struct B {}\nstruct A { B; B }':        'cannot embed `B` more than once'
-	}
-	for snippet, expected in cases {
-		source := snippet + '\n'
-		mut compiler := Parser.new(pref.new_preferences())
-		compiler.parse_text(name, source)
-		assert compiler.diagnostics.any(it.message == expected), compiler.diagnostics.str()
+struct FormatterSemanticFixture {
+	name       string
+	source     string
+	diagnostic string
+}
 
-		mut prefs := pref.new_preferences()
-		prefs.is_fmt = true
-		mut formatter := Parser.new(prefs)
-		formatter.parse_text(name, source)
-		assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
+fn test_formatter_preserves_syntax_without_semantic_diagnostics() {
+	expression := '1 + ('.repeat(101) + '1' + ')'.repeat(101)
+	cases := [
+		FormatterSemanticFixture{
+			name:       'formatter_shebang.v'
+			source:     'fn main() {}\n#!/usr/bin/env -S v run\n'
+			diagnostic: 'a shebang is only valid at the top of the file'
+		},
+		FormatterSemanticFixture{
+			name:       'formatter_embedded_field.v'
+			source:     'struct B {}\nstruct A { B; B }\n'
+			diagnostic: 'cannot embed `B` more than once'
+		},
+		FormatterSemanticFixture{
+			name:       'formatter_interop.c.v'
+			source:     'fn JS.alert()\n'
+			diagnostic: 'JS code is not allowed in .c.v files, please move it to a .js.v file'
+		},
+		FormatterSemanticFixture{
+			name:       'formatter_interop.js.v'
+			source:     'fn C.alert()\n'
+			diagnostic: 'C code is not allowed in .js.v files, please move it to a .c.v file'
+		},
+		FormatterSemanticFixture{
+			name:       'formatter_deep_assignment.v'
+			source:     'fn main() { value := ${expression}; _ = value }\n'
+			diagnostic: 'expr level > 100'
+		},
+	]
+	mut compiler := Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.is_fmt = true
+	mut formatter := Parser.new(prefs)
+	for fixture in cases {
+		start := compiler.diagnostics.len
+		compiler.parse_text(fixture.name, fixture.source)
+		assert compiler.diagnostics[start..].any(it.message == fixture.diagnostic), '${fixture.name}: ${compiler.diagnostics[start..]}'
+		formatter.parse_text(fixture.name, fixture.source)
+		assert formatter.diagnostics.len == 0, '${fixture.name}: ${formatter.diagnostics}'
 	}
 }
 
@@ -146,47 +174,12 @@ fn test_formatter_preserves_declarations_without_semantic_diagnostics() {
 	}
 }
 
-fn test_formatter_preserves_interop_declarations_in_other_backend_files() {
-	for suffix, prefix in {
-		'c':  'JS'
-		'js': 'C'
-	} {
-		name := 'formatter_interop.${suffix}.v'
-		source := 'fn ${prefix}.alert()\n'
-		mut compiler := Parser.new(pref.new_preferences())
-		compiler.parse_text(name, source)
-		assert compiler.diagnostics.any(it.message.contains('code is not allowed')), compiler.diagnostics.str()
-		mut prefs := pref.new_preferences()
-		prefs.is_fmt = true
-		mut formatter := Parser.new(prefs)
-		formatter.parse_text(name, source)
-		assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
-	}
-}
-
 fn test_formatter_still_reports_invalid_syntax() {
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
 	mut formatter := Parser.new(prefs)
 	formatter.parse_text('formatter_invalid_syntax.v', 'fn main() { value := }\n')
 	assert formatter.diagnostics.len > 0
-}
-
-fn test_formatter_preserves_deep_assignment_expressions() {
-	name := 'formatter_deep_assignment.v'
-	mut expression := '1'
-	for _ in 0 .. 101 {
-		expression = '1 + (${expression})'
-	}
-	source := 'fn main() { value := ${expression}; _ = value }\n'
-	mut compiler := Parser.new(pref.new_preferences())
-	compiler.parse_text(name, source)
-	assert compiler.diagnostics.any(it.message == 'expr level > 100'), compiler.diagnostics.str()
-	mut prefs := pref.new_preferences()
-	prefs.is_fmt = true
-	mut formatter := Parser.new(prefs)
-	formatter.parse_text(name, source)
-	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 }
 
 fn test_formatter_skips_assembly_backend_compatibility() {
