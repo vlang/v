@@ -5,6 +5,8 @@ fn roundtrip(data []u8, level int) ! {
 	back := decompress_raw_with_consumed(out)!
 	assert back.decoded == data, 'level ${level} did not round-trip on ${data.len} bytes'
 	assert back.consumed == out.len, 'level ${level} left ${out.len - back.consumed} bytes unread'
+	// The raw result owns the decoded buffer.
+	unsafe { back.decoded.free() }
 }
 
 fn test_every_level_round_trips() {
