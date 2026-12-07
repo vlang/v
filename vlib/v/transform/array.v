@@ -617,11 +617,12 @@ fn (mut t Transformer) lower_array_init_to_runtime(id flat.NodeId, node flat.Nod
 	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
 	elem_lhs := t.make_index(t.make_ident(tmp_name), t.make_ident(idx_name), elem_type)
 	// `init:` expressions may reference the magic `index` variable, which V binds to
-	// the current element index. Declare it inside the loop body so it resolves to the
-	// generated loop counter instead of leaking to an external symbol (e.g. libc `index`).
-	index_decl := t.make_decl_assign_typed('index', t.make_ident(idx_name), flat.source_type_int)
+	// the current element index. Its uses are replaced by the generated loop counter
+	// below (substitute_ident_expr), so it resolves neither to an external symbol (e.g.
+	// libc `index`) nor to a local of the function. No local named `index` is declared
+	// in the loop: the function may have one of its own, and a declaration here would
+	// give that local the type of the counter for the statements after the initialiser.
 	mut loop_body := []flat.NodeId{}
-	loop_body << index_decl
 	loop_body << default_pending
 	if int(init_expr_id) >= 0 {
 		saved_pending := t.pending_stmts.clone()
@@ -7137,11 +7138,22 @@ fn (mut t Transformer) substitute_ident_expr(id flat.NodeId, name string, replac
 	if node.kind == .ident && node.value == name {
 		return replacement
 	}
+	if name == 'index' && node.kind == .sizeof_expr && node.children_count == 0
+		&& node.value_text() == name {
+		// `sizeof(index)` names the variable without an identifier node. The `index` of
+		// an array initialiser is an `int`.
+		return t.make_sizeof_type(flat.source_type_int)
+	}
 	if node.kind == .lambda_expr && node.children_count > 1 {
 		first := t.a.child_node(&node, 0)
 		if first.kind == .ident && first.value == name {
 			return id
 		}
+	}
+	if node.kind == .fn_literal && !t.fn_literal_captures_name(id, name) {
+		// A function literal sees the name only through a capture: without one, a
+		// parameter or a local of that name in it is the literal's own variable.
+		return id
 	}
 	if node.children_count == 0 {
 		return id
