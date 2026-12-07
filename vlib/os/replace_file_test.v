@@ -156,7 +156,8 @@ fn test_a_file_replaces_a_file_and_never_goes_into_a_folder() {
 	])
 }
 
-// A folder at dst is an error, never a move into it, with dst and src as they were.
+// A file or a link src over a folder at dst is an error, never a move into it, with dst and src
+// as they were. A folder src over a folder is in the next test.
 fn test_a_folder_at_dst_is_an_error_and_nothing_moves() {
 	$if windows {
 		denied := os.error_code_denied
@@ -326,7 +327,9 @@ fn other_volume_dir() string {
 	return ''
 }
 
-// It never copies: across volumes it fails, and both files stay as they were.
+// It never copies: across volumes it fails with `EXDEV`, or on Windows with
+// `ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` takes for `EEXIST`; both files stay as
+// they were.
 fn test_it_never_copies_to_another_volume() {
 	other := other_volume_dir()
 	if other == '' {
@@ -341,11 +344,46 @@ fn test_it_never_copies_to_another_volume() {
 	os.write_file(src, 'SRC')!
 	os.write_file(dst, 'DST')!
 	os.replace_file(src, dst) or {
-		assert err.code() != 0
+		$if windows {
+			assert err.code() == 17, 'cross-volume: code ${err.code()}'
+			assert os.is_exist(err)
+		} $else $if freestanding || syscalls {
+			assert err.code() == 18, 'cross-volume: code ${err.code()}'
+		} $else {
+			assert err.code() == C.EXDEV, 'cross-volume: code ${err.code()}'
+		}
 		assert describe(src) == src_file && describe(dst) == dst_file
 		return
 	}
 	assert false, 'replace_file copied ${src} to another volume (${dst})'
+}
+
+// os declares `MoveFileExW` under a private V name, so a program that declares
+// `C.MoveFileExW` itself, with another signature, still compiles beside it.
+fn test_a_program_may_declare_movefileexw_itself() {
+	$if windows {
+		base := os.join_path(tfolder, 'own_decl')
+		os.mkdir_all(base)!
+		source := os.join_path(base, 'own_decl.v')
+		exe := os.join_path(base, 'own_decl.exe')
+		os.write_file(source, [
+			'import os',
+			'',
+			'#include <windows.h>',
+			'',
+			'fn C.MoveFileExW(existing &u16, new_name &u16, flags u32) bool',
+			'',
+			'fn main() {',
+			"\tmoved := C.MoveFileExW('own_decl_missing_a'.to_wide(), 'own_decl_missing_b'.to_wide(), 1)",
+			'\tprintln(\'moved=\${moved} exists=\${os.exists("own_decl_missing_b")}\')',
+			'}',
+		].join('\n'))!
+		built := os.exec([@VEXE, '-o', exe, source])
+		assert built.exit_code == 0, built.output
+		ran := os.exec([exe])
+		assert ran.exit_code == 0, ran.output
+		assert ran.output.trim_space() == 'moved=false exists=false', ran.output
+	}
 }
 
 // The error names both paths and the reason, and carries the system's code.

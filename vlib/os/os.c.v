@@ -351,10 +351,12 @@ pub fn rename(src string, dst string) ! {
 }
 
 // replace_file renames `src` to `dst` in one call, replacing a file or a link that is
-// already at `dst`. Unlike `rename`, it never moves `src` into a folder at `dst`: that is an
-// error. It never copies, so `src` and `dst` must be on the same volume. When it fails, `src`
-// and `dst` are left as they were, and the error carries the system's code (`GetLastError` on
-// Windows, `errno` elsewhere). In `-freestanding` and `-syscalls` builds that code is the Linux
+// already at `dst`. Unlike `rename`, it never moves `src` into a folder at `dst`: a file or a
+// link `src` over a folder is an error, and a folder `src` is as the list below says. It never
+// copies, so `src` and `dst` must be on the same volume: across volumes the code is `EXDEV`,
+// or on Windows `ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` takes for `EEXIST`. When it
+// fails, `src` and `dst` are left as they were, and the error carries the system's code
+// (`GetLastError` on Windows, `errno` elsewhere). In `-freestanding` and `-syscalls` builds that code is the Linux
 // number for the `errno`, as for every call there (macOS `ENOTEMPTY` arrives as 39).
 // Windows uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`; other systems use `rename(2)`,
 // which replaces `dst` atomically. The tests pin these differences on Windows, Linux and macOS;
@@ -378,7 +380,7 @@ pub fn replace_file(src string, dst string) ! {
 		defer {
 			unsafe { free(w_dst) }
 		}
-		if C.MoveFileExW(w_src, w_dst, movefile_replace_existing) == 0 {
+		if C.v_os_move_file_ex_w(w_src, w_dst, movefile_replace_existing) == 0 {
 			// Read the code before any other call can change it.
 			code := int(C.GetLastError())
 			return error_win32(

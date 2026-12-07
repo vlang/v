@@ -24,7 +24,9 @@ fn C.CreateSymbolicLinkW(&u16, &u16, u32) i32
 fn C.CreateHardLinkW(&u16, &u16, &C.SECURITY_ATTRIBUTES) i32
 
 // See https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw
-fn C.MoveFileExW(&u16, &u16, u32) i32
+// The V name is private, so a program may declare `C.MoveFileExW` with its own signature.
+@[c: 'MoveFileExW']
+fn C.v_os_move_file_ex_w(&u16, &u16, u32) i32
 
 // MOVEFILE_REPLACE_EXISTING lets `MoveFileExW` replace a file that already has the new name.
 const movefile_replace_existing = u32(1)
