@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [original-shard, focused-trace, shard-trace, controlled-ready]
+        role: [original-shard, focused-trace, shard-trace, controlled-ready, candidate-repair]
     env:
       VTEST_FAIL_FAST: '1'
       VJOBS: '4'
@@ -28,6 +28,15 @@ jobs:
         id: uses_checkout_v7
         with:
           persist-credentials: false
+      - name: Save and verify repair overlay
+        if: matrix.role == 'candidate-repair'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = 5f53e54cc74c54705817ffa1c24bb48d0de64260
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 09c17c16eeb5ea39e8b7c17c48fcf94841c64473
+          cp vlib/v/cmdexec/cmdexec.v "$RUNNER_TEMP/candidate-cmdexec.v"
+          cp vlib/v/cmdexec/cmdexec_timeout_test.v "$RUNNER_TEMP/candidate-timeout.v"
       - name: Pin exact failing revision
         shell: bash
         run: |
@@ -400,3 +409,57 @@ jobs:
           set -e
           echo "controlled focused exit=$focused_rc shard exit=$shard_rc"
           test "$focused_rc" = 0 && test "$shard_rc" = 0
+
+      - name: Replay old startup failures and validate the repair
+        if: matrix.role == 'candidate-repair'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=vlib/v/cmdexec/cmdexec_timeout_test.v
+          cmdexec=vlib/v/cmdexec/cmdexec.v
+          cp "$fixture" "$RUNNER_TEMP/original-repair-fixture.v"
+          inject_startup_delay() {
+            python - "$fixture" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          needle = "\tmode := os.args[2]\n"
+          delay = (
+              "\tif mode in ['chatty', 'ready-chatty'] {\n"
+              "\t\ttime.sleep(450 * time.millisecond)\n"
+              "\t}\n"
+              "\tif mode in ['writer', 'ready-writer'] && os.args[3].contains('v_cmdexec_early_exit_') {\n"
+              "\t\ttime.sleep(650 * time.millisecond)\n"
+              "\t}\n"
+          )
+          assert s.count(needle) == 1
+          p.write_bytes(s.replace(needle, needle + delay).encode())
+          PY
+          }
+          inject_startup_delay
+          set +e
+          ./v.exe -nocache -cc msvc -stats "$fixture" > "$RUNNER_TEMP/old-injected.log" 2>&1
+          old_rc=$?
+          set -e
+          cat "$RUNNER_TEMP/old-injected.log"
+          test "$old_rc" != 0
+          grep -F "assert result.output.contains('v-cmdexec-timeout-stream')" "$RUNNER_TEMP/old-injected.log"
+          grep -F "assert output.contains(timeout_descendant_ready)" "$RUNNER_TEMP/old-injected.log"
+          cp "$RUNNER_TEMP/original-repair-fixture.v" "$fixture"
+          test "$(git hash-object "$fixture")" = 7d6d4f4ff1e3abab080819c0b867f2135a4ec9c7
+          cp "$RUNNER_TEMP/candidate-cmdexec.v" "$cmdexec"
+          cp "$RUNNER_TEMP/candidate-timeout.v" "$fixture"
+          test "$(git hash-object "$cmdexec")" = 5f53e54cc74c54705817ffa1c24bb48d0de64260
+          test "$(git hash-object "$fixture")" = 09c17c16eeb5ea39e8b7c17c48fcf94841c64473
+          ./v.exe fmt -verify "$cmdexec" "$fixture"
+          ./v.exe -prod -cc msvc -o v_candidate.exe cmd/v
+          mv -f v_candidate.exe v.exe
+          ./v.exe version
+          inject_startup_delay
+          ./v.exe -nocache -cc msvc -stats "$fixture"
+          cp "$RUNNER_TEMP/candidate-timeout.v" "$fixture"
+          test "$(git hash-object "$fixture")" = 09c17c16eeb5ea39e8b7c17c48fcf94841c64473
+          ./v.exe -nocache -cc msvc -stats "$fixture"
+          ./v.exe -cc msvc -silent test vlib/v/cmdexec/
+          ./v.exe -silent test-self vlib

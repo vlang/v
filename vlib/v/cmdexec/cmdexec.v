@@ -289,6 +289,11 @@ fn run_in_mode_with_env(program string, args []string, work_folder string, merge
 		process.set_redirect_stdio()
 	}
 	process.run()
+	return collect_process(mut process, program, args, merge_output, timeout_ms)
+}
+
+// collect_process drains an already-started process and owns its wait and close.
+fn collect_process(mut process os.Process, program string, args []string, merge_output bool, timeout_ms i64) os.Result {
 	mut output := strings.new_builder(1024)
 	mut timed_out := false
 	mut stdout_done := false
