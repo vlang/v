@@ -14535,6 +14535,9 @@ fn (mut tc TypeChecker) check_top_level_file_statements(node flat.Node) {
 	saved_return_type := tc.cur_fn_ret_type
 	tc.fn_context = new_function_check_context()
 	tc.cur_scope = tc.file_scope
+	// Top-level statements form the synthetic main, whose locals must not
+	// become bindings of named functions checked later in the file.
+	tc.push_scope()
 	tc.cur_fn_ret_type = builtin_void_type
 	mut reported_malformed_const_lines := map[int]bool{}
 	mut reported_unexpected_name_lines := map[int]bool{}
@@ -14569,6 +14572,7 @@ fn (mut tc TypeChecker) check_top_level_file_statements(node flat.Node) {
 		}
 	}
 	tc.record_unused_top_level_vars(node)
+	tc.pop_scope()
 	tc.fn_context = saved_fn_context
 	tc.cur_scope = saved_scope
 	tc.cur_fn_ret_type = saved_return_type
@@ -14580,7 +14584,7 @@ fn (mut tc TypeChecker) check_top_level_stmt_node(id flat.NodeId) {
 	}
 	node := tc.a.node(id)
 	// A compile-time-selected top-level branch is stored as a block, but its
-	// executable statements belong to the synthetic main's file scope. Flatten
+	// executable statements belong to the synthetic main's local scope. Flatten
 	// it here just as cgen does, while leaving declarations to their normal
 	// top-level declaration/body passes.
 	if node.kind in [.block, .comptime_if] {
