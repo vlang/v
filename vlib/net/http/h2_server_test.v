@@ -32,14 +32,8 @@ fn (mut p PipeBuf) read(mut buf []u8) !int {
 	for {
 		p.mu.lock()
 		if p.data.len > 0 {
-			mut n := p.data.len
-			if n > buf.len {
-				n = buf.len
-			}
-			for i in 0 .. n {
-				buf[i] = p.data[i]
-			}
-			p.data = p.data[n..].clone()
+			n := copy(mut buf, p.data)
+			p.data.delete_many(0, n)
 			p.mu.unlock()
 			return n
 		}
