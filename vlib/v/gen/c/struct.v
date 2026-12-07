@@ -11,6 +11,9 @@ const struct_init_option_source_type = flat.source_type_id('__v_option')
 const struct_init_union_source_type = flat.source_type_id('union')
 const cgen_embed_file_data_source_type = flat.source_type_id('embed_file.EmbedFileData')
 
+// The C string layout is { data pointer, len, cap }: three pointer-sized words.
+const vgc_string_upper_words = 3
+
 struct PromotedStructInitField {
 	root       string
 	root_type  u32
@@ -2296,7 +2299,7 @@ fn (g &FlatGen) vgc_upper_words(typ &types.Type, mut seen map[u32]bool) int {
 			return 1
 		}
 		types.String {
-			return 2
+			return vgc_string_upper_words
 		}
 		types.Primitive {
 			// size is in bits; size 0 is the platform int. Round up to words.
@@ -2394,7 +2397,7 @@ fn (g &FlatGen) vgc_struct_ptrmap_expr(source_id u32, c_name string) (string, in
 		cfield := g.init_field_c_name(source_id, field.name)
 		terms << '((u64)1 << ((offsetof(${c_name}, ${cfield})) / sizeof(voidptr)))'
 		words++
-		off_words += if typ is types.String { 2 } else { 1 }
+		off_words += if typ is types.String { vgc_string_upper_words } else { 1 }
 	}
 	if words == 0 {
 		return '', 0
