@@ -2714,6 +2714,14 @@ fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
 	return []string{}
 }
 
+fn (g &FlatGen) fn_node_callconv_prefix(node flat.Node) string {
+	attrs := g.decl_attrs_by_source_position[flat_fn_source_position_key(node)] or {
+		return ''
+	}
+	callconv := cgen_decl_attr_arg(attrs, 'callconv') or { return '' }
+	return 'VCALLCONV(${callconv}) '
+}
+
 // GCC requires function definition attributes to precede the declarator.
 fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 	if int(node_id) < 0 || g.ccompiler == 'msvc' {
@@ -6080,6 +6088,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		g.write(g.fn_decl_c_attribute(node_id))
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
+		g.write(g.fn_node_callconv_prefix(node))
 		if g.is_live_function(node_id, module_name) {
 			if 'sharedlive' in g.compile_defines { g.write(g.exported_symbol_attribute()) }
 			g.write(if 'livemain' in g.compile_defines { 'no_impl_' } else { 'impl_live_' })
@@ -6191,6 +6200,7 @@ fn (mut g FlatGen) gen_export_wrapper_for_fn(node flat.Node, module_name string)
 	g.write(g.exported_symbol_attribute())
 	g.write(ret_ct)
 	g.write(' ')
+	g.write(g.fn_node_callconv_prefix(node))
 	g.write_macro_safe_v_function_name(export_name)
 	g.write('(')
 	g.write_export_wrapper_params(node, module_name)
@@ -6230,6 +6240,7 @@ fn (mut g FlatGen) emit_object_file_export_wrappers() {
 				g.write(g.exported_symbol_attribute())
 				g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
 				g.write(' ')
+				g.write(g.fn_node_callconv_prefix(node))
 				g.write_macro_safe_v_function_name(export_name)
 				g.write('(')
 				g.write_export_wrapper_params(node, item.module)
@@ -6264,6 +6275,7 @@ fn (mut g FlatGen) emit_object_file_export_wrappers() {
 		ret_type := g.fn_node_return_type(node, item.module)
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
+		g.write(g.fn_node_callconv_prefix(node))
 		g.write_macro_safe_v_function_name(export_name)
 		g.write('(')
 		g.write_fn_node_params(node)
@@ -13535,12 +13547,17 @@ fn (mut g FlatGen) gen_callback_infix_equality(lhs_id flat.NodeId, rhs_id flat.N
 
 fn (mut g FlatGen) gen_callback_fn_value_for_expected_c_abi(arg_id flat.NodeId, expected types.Type, expected_c_abi string) bool {
 	expected_fn := fn_type_from(expected) or { return false }
+	wrapper_abi := if expected_c_abi.len > 0 {
+		expected_c_abi
+	} else {
+		g.callback_callconv_encoding(expected)
+	}
 	actual_name := g.callback_fn_value_name(arg_id, expected) or {
 		g.direct_callback_ident_name(arg_id) or { '' }
 	}
 	if actual_name.len > 0 {
 		actual_fn := g.callback_fn_value_type(actual_name) or { return false }
-		if wrapper := g.ensure_callback_userdata_wrapper(actual_name, actual_fn, expected_fn, expected_c_abi) {
+		if wrapper := g.ensure_callback_userdata_wrapper(actual_name, actual_fn, expected_fn, wrapper_abi) {
 			g.write(wrapper)
 			return true
 		}
@@ -13659,7 +13676,11 @@ fn (mut g FlatGen) gen_callback_closure_abi_adapter(arg_id flat.NodeId, expected
 	expected_fn := fn_type_from(expected) or { return false }
 	target := g.callback_closure_target(arg_id) or { return false }
 	actual_fn := g.callback_fn_value_type(target.name) or { return false }
-	encoded := if c_abi { g.c_extern_fn_ptr_encoded_for_type(expected, expected_fn) } else { '' }
+	encoded := if c_abi {
+		g.c_extern_fn_ptr_encoded_for_type(expected, expected_fn)
+	} else {
+		g.callback_callconv_encoding(expected)
+	}
 	wrapper := g.ensure_callback_userdata_wrapper(target.name, actual_fn, expected_fn, encoded) or {
 		return false
 	}
@@ -13910,19 +13931,38 @@ fn (mut g FlatGen) callback_fn_types_cast_compatible(actual types.FnType, expect
 	return true
 }
 
+fn (mut g FlatGen) callback_callconv_encoding(expected types.Type) string {
+	encoded := g.fn_ptr_signature_type(expected) or { return '' }
+	return if naming.fn_ptr_callconv(encoded).len > 0 { encoded } else { '' }
+}
+
 fn (mut g FlatGen) ensure_callback_userdata_wrapper(actual_name string, actual types.FnType, expected types.FnType, expected_c_abi string) ?string {
 	if actual.params.len != expected.params.len {
 		return none
 	}
 	actual_ret_ct := g.callback_c_type(actual.return_type)
 	expected_ret_ct := g.callback_expected_return_c_type(expected.return_type, expected_c_abi)
-	mut needs_wrapper := false
+	expected_callconv := naming.fn_ptr_callconv(expected_c_abi)
+	mut actual_callconv := expected_callconv
+	if !actual_name.starts_with('C.') {
+		actual_callconv = ''
+		module_name := if actual_name.contains('.') {
+			actual_name.all_before_last('.')
+		} else {
+			g.tc.cur_module
+		}
+		if declaration := g.const_fn_decl_node(actual_name, module_name) {
+			actual_callconv = cgen_decl_attr_arg(g.fn_decl_attributes(declaration), 'callconv') or { '' }
+		}
+	}
+	mut needs_wrapper := (if actual_callconv == '' { 'cdecl' } else { actual_callconv }) !=
+		(if expected_callconv == '' { 'cdecl' } else { expected_callconv })
 	mut cast_return := false
 	expected_return := unalias_type(expected.return_type)
 	promote_void_result := actual.return_type is types.Void
 		&& expected_return is types.ResultType
 		&& unalias_type(expected_return.base_type) is types.Void
-		&& expected_c_abi.len == 0
+		&& (expected_c_abi.len == 0 || expected_ret_ct == g.callback_c_type(expected.return_type))
 	if actual_ret_ct != expected_ret_ct {
 		if !promote_void_result && !callback_can_cast_scalar_int_param(actual_ret_ct, expected_ret_ct)
 			&& !g.callback_can_cast_userdata_pointer(actual.return_type, expected.return_type) {
@@ -13990,12 +14030,14 @@ fn (mut g FlatGen) ensure_callback_userdata_wrapper(actual_name string, actual t
 	call := '${actual_c_name}(${call_args.join(', ')})'
 	return_expr := if cast_return { '(${expected_ret_ct})(${call})' } else { call }
 	setup := if setup_lines.len == 0 { '' } else { setup_lines.join(' ') + ' ' }
+	callconv := naming.fn_ptr_callconv(expected_c_abi)
+	prefix := if callconv.len > 0 { 'VCALLCONV(${callconv}) ' } else { '' }
 	body := if promote_void_result {
-		'static ${expected_ret_ct} ${name}(${params}) { ${setup}${call}; return (${expected_ret_ct}){.ok = true}; }'
+		'static ${expected_ret_ct} ${prefix}${name}(${params}) { ${setup}${call}; return (${expected_ret_ct}){.ok = true}; }'
 	} else if expected_ret_ct == 'void' {
-		'static void ${name}(${params}) { ${setup}${call}; }'
+		'static void ${prefix}${name}(${params}) { ${setup}${call}; }'
 	} else {
-		'static ${expected_ret_ct} ${name}(${params}) { ${setup}return ${return_expr}; }'
+		'static ${expected_ret_ct} ${prefix}${name}(${params}) { ${setup}return ${return_expr}; }'
 	}
 	g.add_callback_wrapper_def(body)
 	return name
@@ -17948,6 +17990,7 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 		}
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
+		g.write(g.fn_node_callconv_prefix(node))
 		g.write_macro_safe_v_function_name(qfn)
 		g.write('(')
 		g.write_fn_node_params(node)
@@ -17960,6 +18003,7 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 					g.write(g.exported_symbol_attribute())
 					g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
 					g.write(' ')
+					g.write(g.fn_node_callconv_prefix(node))
 					g.write_macro_safe_v_function_name(export_name)
 					g.write('(')
 					g.write_export_wrapper_params(node, item.module)
@@ -18026,6 +18070,7 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		object_export_linkage := g.begin_object_export_linkage(qfn)
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
+		g.write(g.fn_node_callconv_prefix(node))
 		g.write_macro_safe_v_function_name(qfn)
 		g.write('(')
 		g.write_fn_node_params(node)
@@ -19221,7 +19266,7 @@ fn (mut g FlatGen) c_extern_interop_type_name(t types.Type) ?string {
 		}
 		// A `type Cb = fn (int)` alias over a function type must still keep C `int`
 		// inside the C ABI; alias-over-`int` likewise. Non-interop bases return none.
-		if _ := g.tc.c_abi_fn_ptr_type_for_type_text(t.source_type_id()) {
+		if unalias_type(t) is types.FnType {
 			if fn_type := fn_type_from(t) {
 				return g.resolve_fn_ptr_type(g.c_extern_fn_ptr_encoded_for_type(t, fn_type))
 			}
@@ -19265,7 +19310,8 @@ fn (mut g FlatGen) c_extern_fn_ptr_encoded(t types.FnType) string {
 // such as `const_` pointer parameters, into the C-extern encoding. Positions that
 // have no retained override keep the extern lowering, notably V `int` as C `int`.
 fn (mut g FlatGen) c_extern_fn_ptr_encoded_for_type(t types.Type, fn_type types.FnType) string {
-	extern_encoded := g.c_extern_fn_ptr_encoded(fn_type)
+	callconv := g.tc.type_alias_attribute_value(t.source_type_id(), 'callconv') or { '' }
+	extern_encoded := naming.fn_ptr_with_callconv(g.c_extern_fn_ptr_encoded(fn_type), callconv)
 	retained_encoded := g.tc.c_abi_fn_ptr_type_for_type_text(t.source_type_id()) or {
 		return extern_encoded
 	}
@@ -19289,7 +19335,8 @@ fn merge_retained_fn_ptr_c_abi(extern_encoded string, retained_encoded string, o
 		}
 	}
 	ret := if retained_ret != ordinary_ret { retained_ret } else { extern_ret }
-	return naming.fn_ptr_encoded(ret, extern_params)
+	return naming.fn_ptr_with_callconv(naming.fn_ptr_encoded(ret, extern_params),
+		naming.fn_ptr_callconv(extern_encoded))
 }
 
 // c_call_arg_cabi_cast returns the C spelling to cast a C-call argument to so it
@@ -19428,7 +19475,10 @@ fn (mut g FlatGen) c_extern_decl_line(node flat.Node, cfn string) string {
 		sb.write_string(return_name)
 	}
 	sb.write_string(' ')
-	call_conv := g.c_extern_calling_convention(cfn)
+	mut call_conv := g.fn_node_callconv_prefix(node).trim_space()
+	if call_conv == '' {
+		call_conv = g.c_extern_calling_convention(cfn)
+	}
 	if call_conv.len > 0 {
 		sb.write_string(call_conv)
 		sb.write_u8(` `)
@@ -20710,7 +20760,9 @@ fn (mut g FlatGen) emit_fn_ptr_typedef(encoded string, name string, mut emitted 
 	}
 	ret_ct := g.fn_ptr_return_ct(g.fn_ptr_typedef_type(ret, mut emitted))
 	params_ct := g.fn_ptr_typedef_params(params, mut emitted)
-	g.writeln('typedef ${ret_ct} (*${name})(${params_ct});')
+	callconv := naming.fn_ptr_callconv(encoded)
+	prefix := if callconv.len > 0 { 'VCALLCONV(${callconv}) ' } else { '' }
+	g.writeln('typedef ${ret_ct} (${prefix}*${name})(${params_ct});')
 }
 
 fn fn_ptr_typedef_parts(encoded string) (string, string) {
@@ -20785,7 +20837,16 @@ fn (mut g FlatGen) fn_ptr_field_typedef_ready(typ types.Type) bool {
 		return g.fn_ptr_nested_typedef_ready(slot_type)
 	}
 	match typ {
-		types.Alias { return g.fn_ptr_field_typedef_ready(typ.base_type) }
+		types.Alias {
+			if unalias_type(typ) is types.FnType {
+				encoded := g.fn_ptr_signature_type(typ) or { return false }
+				if !g.fn_ptr_typedef_ready(encoded) { return false }
+				name := g.resolve_fn_ptr_type(encoded)
+				g.emit_fn_ptr_typedef(encoded, name, mut g.emitted_fn_ptr_typedefs)
+				return true
+			}
+			return g.fn_ptr_field_typedef_ready(typ.base_type)
+		}
 		types.Pointer { return g.fn_ptr_field_typedef_ready(typ.base_type) }
 		types.ArrayFixed { return g.fn_ptr_field_typedef_ready(typ.elem_type) }
 		types.FnType {
@@ -21086,7 +21147,9 @@ fn (mut g FlatGen) fn_ptr_signature_type(typ types.Type) ?string {
 		return (if inner.starts_with('fn_ptr:') { g.resolve_fn_ptr_type(inner) } else { inner }) + '*'
 	}
 	if typ is types.Alias {
-		return g.fn_ptr_signature_type(typ.base_type)
+		encoded := g.fn_ptr_signature_type(typ.base_type)?
+		callconv := g.tc.type_alias_attribute_value(typ.source_type_id(), 'callconv') or { '' }
+		return naming.fn_ptr_with_callconv(encoded, callconv)
 	}
 	return none
 }

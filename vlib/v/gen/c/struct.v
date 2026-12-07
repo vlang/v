@@ -8378,9 +8378,13 @@ fn (mut g FlatGen) write_struct_field(_struct_name string, f types.StructField) 
 		}
 	}
 	if field_type is types.FnType {
-		c_abi_fn := g.struct_field_c_abi_fn_ptr_type(flat.source_type_id(_struct_name), f.name) or {
-			g.sum_slot_aware_field_type(raw_field_type) or { g.tc.c_type(raw_field_type) }
+		encoded := g.struct_field_c_abi_fn_ptr_type(flat.source_type_id(_struct_name), f.name) or {
+			g.fn_ptr_signature_type(f.typ) or {
+				g.sum_slot_aware_field_type(raw_field_type) or { g.tc.c_type(raw_field_type) }
+			}
 		}
+		callconv := g.tc.type_alias_attribute_value(f.typ.source_type_id(), 'callconv') or { '' }
+		c_abi_fn := naming.fn_ptr_with_callconv(encoded, callconv)
 		ct := g.resolve_fn_ptr_type(c_abi_fn)
 		g.writeln('\t${qualifier}${ct} ${g.cname(f.name)};')
 	} else if field_type is types.ArrayFixed {
@@ -8488,6 +8492,9 @@ fn (mut g FlatGen) preseed_fn_ptr_type(typ types.Type) {
 		return
 	}
 	if typ is types.Alias {
+		if encoded := g.fn_ptr_signature_type(typ) {
+			if encoded.starts_with('fn_ptr:') { g.resolve_fn_ptr_type(encoded) }
+		}
 		g.preseed_fn_ptr_type(typ.base_type)
 		return
 	}

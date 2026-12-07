@@ -8823,7 +8823,8 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				}
 				// A parameter or local (`show := callback` with `callback fn (T) string`)
 				// keeps its own type: a function of the same name has another one.
-				if should_infer_fn_value && !g.selector_base_is_local_value(rhs.value) {
+				if should_infer_fn_value && !g.selector_base_is_local_value(rhs.value)
+					&& g.tc.type_alias_attribute_value(v_type.source_type_id(), 'callconv') == none {
 					if fn_typ := g.fn_value_type_for_ident(rhs.value) {
 						v_type = fn_typ
 					}

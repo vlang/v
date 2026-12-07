@@ -1488,6 +1488,11 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	if shape.has(.result_type) {
 		return flat.source_type_composition_one(.result, t.normalize_type_alias(flat.source_type_syntax(type_id).raw_base()))
 	}
+	// The alias carries callback ABI metadata that the bare function type cannot represent.
+	if t.tc.type_aliases.contains(type_id)
+		&& t.tc.type_alias_attribute_value(type_id, 'callconv') != none {
+		return type_id
+	}
 	if expanded_source_id := t.expand_generic_type_alias(type_id) {
 		return t.normalize_type_alias(expanded_source_id)
 	}
@@ -1508,6 +1513,9 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	// `tast.Value` must retain their exact canonical module identities.
 	if imported_source_id := t.resolve_imported_type_name(type_id) {
 		if target_source_id := t.tc.type_aliases.type_id(imported_source_id) {
+			if t.tc.type_alias_attribute_value(imported_source_id, 'callconv') != none {
+				return imported_source_id
+			}
 			return t.normalize_type_alias(target_source_id)
 		}
 		if t.type_authority_has(imported_source_id) {
@@ -1518,6 +1526,9 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 		&& t.cur_module != 'builtin' {
 		qualified_id := flat.source_type_composition_two(.qualified, flat.source_type_id(t.cur_module), type_id)
 		if target_source_id := t.tc.type_aliases.type_id(qualified_id) {
+			if t.tc.type_alias_attribute_value(qualified_id, 'callconv') != none {
+				return qualified_id
+			}
 			return target_source_id
 		}
 		if t.type_authority_has(qualified_id) {
@@ -1539,6 +1550,9 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 		&& t.cur_module != 'builtin' {
 		qualified_id := flat.source_type_composition_two(.qualified, flat.source_type_id(t.cur_module), type_id)
 		if target_source_id := t.tc.type_aliases.type_id(qualified_id) {
+			if t.tc.type_alias_attribute_value(qualified_id, 'callconv') != none {
+				return qualified_id
+			}
 			return target_source_id
 		}
 	}

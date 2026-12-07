@@ -78,6 +78,25 @@ fn test_fn_ptr_encoded_round_trips_nested_keys() {
 	assert fn_ptr_encoded_params(nested_params) == [inner, 'i64']
 }
 
+fn test_fn_ptr_calling_convention_is_part_of_nested_signature_identity() {
+	plain := fn_ptr_encoded('u32', ['u32'])
+	stdcall := fn_ptr_with_callconv(plain, 'stdcall')
+	fastcall := fn_ptr_with_callconv(plain, 'fastcall')
+	assert fn_ptr_with_callconv(plain, '') == plain
+	assert fn_ptr_type_name(plain) != fn_ptr_type_name(stdcall)
+	assert fn_ptr_type_name(stdcall) != fn_ptr_type_name(fastcall)
+	assert fn_ptr_callconv(plain) == ''
+	assert fn_ptr_callconv(stdcall) == 'stdcall'
+	ret, params := fn_ptr_encoded_split(stdcall)
+	assert ret == 'u32'
+	assert fn_ptr_encoded_params(params) == ['u32']
+	outer := fn_ptr_with_callconv(fn_ptr_encoded(stdcall, [fastcall]), 'cdecl')
+	outer_ret, outer_params := fn_ptr_encoded_split(outer)
+	assert outer_ret == stdcall
+	assert fn_ptr_encoded_params(outer_params) == [fastcall]
+	assert fn_ptr_callconv(outer) == 'cdecl'
+}
+
 // A GNU feature macro exposes libc basename(), which conflicts with a plain
 // V `fn basename(...)` unless C generation uses a disjoint identifier.
 fn test_basename_libc_collision_under_gnu_source() {

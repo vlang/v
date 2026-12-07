@@ -204,7 +204,7 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 		base_type = clean_type.base_type
 	} else {
 		if clean_type is types.FnType {
-			return g.fn_ptr_type_key(clean_type)
+			return g.fn_ptr_signature_type(t) or { g.fn_ptr_type_key(clean_type) }
 		}
 		if clean_type is types.MultiReturn {
 			// The checker-level name spells fn-type parts as `fn_ptr_void_void`;
@@ -301,7 +301,8 @@ fn (mut g FlatGen) value_c_type(t &types.Type) string {
 		return g.fixed_array_c_type(clean_type)
 	}
 	if clean_type is types.FnType {
-		return g.resolve_fn_ptr_type(g.fn_ptr_type_key(clean_type))
+		encoded := g.fn_ptr_signature_type(t) or { g.fn_ptr_type_key(clean_type) }
+		return g.resolve_fn_ptr_type(encoded)
 	}
 	if clean_type is types.Channel {
 		return 'chan'
@@ -3516,6 +3517,10 @@ fn (mut g FlatGen) type_alias_decls_at_phase(emit_fn_ptr_aliases bool, after_arr
 			g.tc.c_type(parsed_target)
 		}
 		is_fn_ptr_alias := ct.starts_with('fn_ptr:')
+		if is_fn_ptr_alias {
+			callconv := g.tc.type_alias_attribute_value(registry_name_id, 'callconv') or { '' }
+			ct = naming.fn_ptr_with_callconv(ct, callconv)
+		}
 		// A pointer still needs its fixed-array typedef, whose elements may be
 		// inline sums that become complete only after the sum declaration.
 		late_slot_alias := is_fn_ptr_alias && ct.contains('__v3_sum_fixed_pointer_')
