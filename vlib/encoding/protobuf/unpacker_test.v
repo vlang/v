@@ -23,8 +23,9 @@ fn test_unpacker_offset_tracks_reads() {
 fn test_unpacker_bool_round_trip() {
 	// proto3 says any non-zero value is true, so a producer that wrote 2
 	// instead of 1 still has to decode as true.
+	mut p := new_packer(EncodeOpts{ initial_cap: 2 })
 	for value in [true, false] {
-		mut p := new_packer(EncodeOpts{})
+		p.reset()
 		p.write_bool(1, value)
 		mut u := new_unpacker(p.bytes(), DecodeOpts{})
 		u.read_tag()!
@@ -36,7 +37,7 @@ fn test_unpacker_bool_round_trip() {
 }
 
 fn test_unpacker_uint_round_trip() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 6 })
 	p.write_uint32(1, 4294967295)
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
 	u.read_tag()!
@@ -44,7 +45,7 @@ fn test_unpacker_uint_round_trip() {
 }
 
 fn test_unpacker_int32_negative_round_trip() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 11 })
 	p.write_int32(1, -2147483648)
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
 	u.read_tag()!
@@ -52,7 +53,7 @@ fn test_unpacker_int32_negative_round_trip() {
 }
 
 fn test_unpacker_int64_negative_round_trip() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 11 })
 	p.write_int64(1, -9223372036854775807 - 1)
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
 	u.read_tag()!
@@ -60,21 +61,21 @@ fn test_unpacker_int64_negative_round_trip() {
 }
 
 fn test_unpacker_sint_round_trip() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 7 })
 	p.write_sint32(1, -12345)
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
 	u.read_tag()!
 	assert u.read_sint32()! == -12345
 
-	mut q := new_packer(EncodeOpts{})
-	q.write_sint64(1, -1234567890123)
-	mut v := new_unpacker(q.bytes(), DecodeOpts{})
+	p.reset()
+	p.write_sint64(1, -1234567890123)
+	mut v := new_unpacker(p.bytes(), DecodeOpts{})
 	v.read_tag()!
 	assert v.read_sint64()! == -1234567890123
 }
 
 fn test_unpacker_fixed_round_trip() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 14 })
 	p.write_fixed32(1, 0xdeadbeef)
 	p.write_fixed64(2, 0x0123456789abcdef)
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
@@ -86,7 +87,7 @@ fn test_unpacker_fixed_round_trip() {
 }
 
 fn test_unpacker_sfixed_round_trip() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 14 })
 	p.write_sfixed32(1, -12345)
 	p.write_sfixed64(2, -1234567890123)
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
@@ -97,7 +98,7 @@ fn test_unpacker_sfixed_round_trip() {
 }
 
 fn test_unpacker_float_round_trip() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 14 })
 	p.write_float(1, f32(3.5))
 	p.write_double(2, f64(-2.25))
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
@@ -108,7 +109,7 @@ fn test_unpacker_float_round_trip() {
 }
 
 fn test_unpacker_string_and_bytes() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 13 })
 	p.write_string(1, 'hello')!
 	p.write_bytes(2, [u8(0xde), u8(0xad), u8(0xbe), u8(0xef)])
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
@@ -404,13 +405,13 @@ fn test_unpacker_truncated_value_fails() {
 fn test_unpacker_packed_reads_back() {
 	// A packed field is one length-delimited run of values; unpack it by hand
 	// the way generated code does.
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 7 })
 	p.write_packed_varints(1, [u64(1), 200, 300])
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
 	number, wire_type := u.read_tag()!
 	assert number == 1
 	assert wire_type == .length_delimited
-	mut values := []u64{}
+	mut values := []u64{cap: 3}
 	mut sub := u.sub()!
 	for !sub.eof() {
 		values << sub.read_varint()!
