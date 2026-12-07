@@ -1,7 +1,7 @@
 import os
 
-const cleanup_path = os.join_path(os.vtmp_dir(), 'v_assert_failed_defer_cleanup_test.txt')
-const deferred_file_close_path = os.join_path(os.vtmp_dir(),
+const cleanup_path = os.join_path(artifact_dir(), 'v_assert_failed_defer_cleanup_test.txt')
+const deferred_file_close_path = os.join_path(artifact_dir(),
 	'v_assert_failed_deferred_file_close_test.txt')
 
 fn deferred_file_close_line(i int) string {
@@ -121,4 +121,11 @@ fn test_hook_order_two() {
 
 fn testsuite_end() {
 	append_hook_log('testsuite_end')
+}
+
+fn artifact_dir() string {
+	// The child test runs in a temporary session that the runner removes on exit.
+	// The parent needs to read these artifacts after that cleanup.
+	dir := os.getenv('V_FAILURE_DIAGNOSTICS_DIR')
+	return if dir.len > 0 { dir } else { os.vtmp_dir() }
 }

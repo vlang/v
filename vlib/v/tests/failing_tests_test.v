@@ -52,6 +52,7 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 		'VCOLORS':                        'never'
 		'VTMP':                           workspace
 		'VTEST_ONLY_FN':                  ''
+		'V_FAILURE_DIAGNOSTICS_DIR':      workspace
 		'V_FAILURE_DIAGNOSTICS_HOOK_LOG': hook_log
 	})
 	assert res.exit_code == 1, res.output
