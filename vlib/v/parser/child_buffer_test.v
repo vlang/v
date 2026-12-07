@@ -5,16 +5,14 @@ import v.flat
 import v.pref
 
 fn test_child_buffer_preserves_nested_order_and_reuses_capacity() {
-	path := os.join_path(os.vtmp_dir(), 'children_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
 	mut statements := []string{}
 	for i in 0 .. 257 {
 		statements << 'outer(inner(${i}), Item{value: inner(${i + 1})}, ' +
 			"{'key': inner(${i + 2})})"
 	}
-	os.write_file(path, 'fn main() {\n' + statements.join('\n') + '\n}')!
+	source := 'fn main() {\n' + statements.join('\n') + '\n}'
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('children.v', source)
 	assert p.diagnostics.len == 0
 	assert p.pending_children.len == 0
 	capacity := p.pending_children.cap
@@ -41,18 +39,15 @@ fn test_child_buffer_preserves_nested_order_and_reuses_capacity() {
 		count++
 	}
 	assert count == statements.len
-	p.parse_file(path)
+	p.parse_text('children.v', source)
 	assert p.pending_children.len == 0
 	assert p.pending_children.cap == capacity
 	assert p.pending_children.data == storage
 }
 
 fn test_child_buffer_unwinds_incomplete_nested_input() {
-	path := os.join_path(os.vtmp_dir(), 'children_error_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	os.write_file(path, 'fn main() { outer(inner(1), Item{value: inner(')!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('children_error.v', 'fn main() { outer(inner(1), Item{value: inner(')
 	assert p.diagnostics.len > 0
 	assert p.pending_children.len == 0
 }

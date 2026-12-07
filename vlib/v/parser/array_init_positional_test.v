@@ -8,21 +8,30 @@ fn test_array_initializer_rejects_positional_elements_in_compiler_and_formatter(
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	message := 'array initializer elements must use square brackets'
-	mut sources := map[string]string{}
-	for i, expression in ['[]int{1, 2, 3}', "[]string{'a', 'b'}", '[]Any{1, "s"}', '&[]int{1, 2}',
+	expressions := ['[]int{1, 2, 3}', "[]string{'a', 'b'}", '[]Any{1, "s"}', '&[]int{1, 2}',
 		'[3]int{1, 2, 3}', '[]int{len: 2, 1, 2}', '[]Point{Point{x: 1, y: 2}, Point{x: 3, y: 4}}',
-		'[]int{1, 2} == []int{}'] {
+		'[]int{1, 2} == []int{}']
+	declarations := 'type Any = int | string\nstruct Point { x int y int }\n'
+	mut parser_source := declarations
+	mut sources := map[string]string{}
+	for i, expression in expressions {
 		path := os.join_path(root, 'array_init_${i}.v')
-		source := 'type Any = int | string\nstruct Point { x int y int }\nfn main() {\n\tx := ${expression}\n\t_ = x\n}\n'
+		body := '{\n\tx := ${expression}\n\t_ = x\n}\n'
+		source := declarations + 'fn main() ' + body
 		os.write_file(path, source)!
 		sources[path] = source
-		for is_fmt in [false, true] {
-			mut prefs := pref.new_preferences()
-			prefs.is_fmt = is_fmt
-			mut p := Parser.new(prefs)
-			p.parse_file(path)
-			assert p.diagnostics.len == 1, p.diagnostics.str()
-			assert p.diagnostics[0].message == message
+		parser_source += 'fn check_${i}() ' + body
+	}
+	lines := parser_source.split_into_lines()
+	for is_fmt in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = is_fmt
+		mut p := Parser.new(prefs)
+		p.parse_text('array_init_positional.v', parser_source)
+		assert p.diagnostics.len == expressions.len, p.diagnostics.str()
+		for i, diagnostic in p.diagnostics {
+			assert diagnostic.message == message
+			assert lines[diagnostic.line - 1].trim_space() == 'x := ${expressions[i]}'
 		}
 	}
 	result := os.exec([@VEXE, 'fmt', '-w', ...sources.keys()])
