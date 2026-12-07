@@ -80,8 +80,19 @@ fn gzip_stream(payload []u8, plain []u8) []u8 {
 // what compress() writes for a few sizes, and the multi-block files written by gzip(1).
 fn valid_streams() ![][]u8 {
 	plain := 'abacabad'.repeat(16).bytes()
+	payloads := block_type_payloads()
+	defer {
+		// Wrapping copies the payloads and borrows the plain fixture.
+		for payload in payloads {
+			unsafe { payload.free() }
+		}
+		unsafe {
+			payloads.free()
+			plain.free()
+		}
+	}
 	mut streams := [][]u8{}
-	for btype, payload in block_type_payloads() {
+	for btype, payload in payloads {
 		assert (payload[0] >> 1) & 3 == btype
 		streams << gzip_stream(payload, plain)
 		decoded := decompress(streams.last())!
