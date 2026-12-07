@@ -89,6 +89,11 @@ fn assert_checksum_errors(payload []u8, plain []u8) ! {
 	assert_trailer_errors(z, z.len - 4, 'invalid zlib stream: adler32 mismatch')
 	assert_trailer_errors(gz, gz.len - 8, 'invalid gzip stream: crc32 mismatch')
 	assert_trailer_errors(gz, gz.len - 4, 'invalid gzip stream: size mismatch')
+	// The helper owns both wrapped streams.
+	unsafe {
+		z.free()
+		gz.free()
+	}
 }
 
 fn test_zlib_roundtrip() {
