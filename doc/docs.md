@@ -5986,6 +5986,10 @@ fn main() {
 
 ### Generics
 
+Generic callback parameters retain their declared return shape while inferring element types.
+For example, `maps.flat_map` requires a callback returning an array, even when its element type
+is inferred from the callback.
+
 Cross-module privacy violations that do not depend on type parameters are diagnosed even
 in the program's unused generic functions and methods. Accesses that depend on type parameters
 are checked in concrete instances.

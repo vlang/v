@@ -11732,6 +11732,19 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 		return true
 	}
 	if type_contains_unknown(actual) || type_contains_unknown(expected) {
+		// An uninferred element type does not remove a callback's array return
+		// requirement. Otherwise a scalar callback to flat_map is accepted before
+		// its generic result can be specialized, and reaches C generation.
+		if actual_fn := fn_type_from_type(actual) {
+			if expected_fn := fn_type_from_type(expected) {
+				actual_return := unalias_type(actual_fn.return_type)
+				expected_return := unalias_type(expected_fn.return_type)
+				if expected_return is Array && actual_return !is Array
+					&& actual_return !is Unknown && !is_runtime_array_type(actual_return) {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	if actual is FnType && expected is FnType {
