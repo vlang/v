@@ -89,14 +89,26 @@ fn roundtrip_test_byte_pattern(size int, multiplier int, bias int) []u8 {
 	for offset := 0; offset < size; offset += block.len {
 		copy(mut data[offset..], block)
 	}
+	// The returned array contains its own copy of the repeated bytes.
+	unsafe { block.free() }
 	return data
 }
 
-fn test_trivial_roundtrip_very_large_uncompressed_block() {
-	data := roundtrip_test_byte_pattern((1 << 24) + 7, 23, 9)
+fn check_byte_pattern_roundtrip(size int, multiplier int, bias int) ! {
+	data := roundtrip_test_byte_pattern(size, multiplier, bias)
+	defer {
+		// The generated input belongs to this round trip.
+		unsafe { data.free() }
+	}
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
+	// The decoder returns an independent buffer.
+	unsafe { decompressed.free() }
+}
+
+fn test_trivial_roundtrip_very_large_uncompressed_block() {
+	check_byte_pattern_roundtrip((1 << 24) + 7, 23, 9)!
 }
 
 fn test_trivial_roundtrip_stress_sizes() {
@@ -125,10 +137,7 @@ fn test_trivial_roundtrip_stress_sizes() {
 		1 << 20,
 		(1 << 20) + 1,
 	] {
-		data := roundtrip_test_byte_pattern(size, 37, 5)
-		compressed := compress(data)!
-		decompressed := decompress(compressed)!
-		assert decompressed == data
+		check_byte_pattern_roundtrip(size, 37, 5)!
 	}
 }
 
@@ -251,10 +260,7 @@ fn test_dictionary_transform_lengths_match_output() {
 
 fn test_trivial_roundtrip_exact_block_boundaries() {
 	for size in [trivial_block_size, 1 << 20, 1 << 24] {
-		data := roundtrip_test_byte_pattern(size, 13, 7)
-		compressed := compress(data)!
-		decompressed := decompress(compressed)!
-		assert decompressed == data
+		check_byte_pattern_roundtrip(size, 13, 7)!
 	}
 }
 
@@ -601,10 +607,7 @@ fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
 }
 
 fn test_trivial_roundtrip_chunked() {
-	data := roundtrip_test_byte_pattern(trivial_block_size + 17, 31, 0)
-	compressed := compress(data)!
-	decompressed := decompress(compressed)!
-	assert decompressed == data
+	check_byte_pattern_roundtrip(trivial_block_size + 17, 31, 0)!
 }
 
 fn test_quality_five_random_block_boundary_roundtrip() {
@@ -637,10 +640,7 @@ fn test_trivial_roundtrip_empty_stream() {
 }
 
 fn test_trivial_roundtrip_large_uncompressed_block() {
-	data := roundtrip_test_byte_pattern((1 << 20) + 1, 17, 3)
-	compressed := compress(data)!
-	decompressed := decompress(compressed)!
-	assert decompressed == data
+	check_byte_pattern_roundtrip((1 << 20) + 1, 17, 3)!
 }
 
 fn test_trivial_roundtrip_repeated_byte_prefers_compressed() {
