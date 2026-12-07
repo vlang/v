@@ -31,10 +31,10 @@ fn stream_round_trip(label string, input []u8) ! {
 	unsafe { decoded.free() }
 }
 
-// drain_decoder closes dec and returns all decoded bytes accumulated so far.
-fn drain_decoder(mut dec StreamDecoder) []u8 {
+// drain_decoder closes dec and collects its output, reserving the expected length.
+fn drain_decoder(mut dec StreamDecoder, expected_len int) []u8 {
 	dec.close() or { panic(err) }
-	mut collected := []u8{}
+	mut collected := []u8{cap: expected_len}
 	mut chunk := []u8{len: 4096}
 	for {
 		n := dec.read(mut chunk) or { break }
@@ -231,8 +231,8 @@ fn test_incremental_encoder_read_drains_output() {
 	enc.write(input) or { panic(err) }
 	enc.close()
 
-	// Drain via read() in small pieces and reassemble.
-	mut collected := []u8{}
+	// Reserve the buffered output size, then drain it in small reads.
+	mut collected := []u8{cap: enc.peek().len}
 	mut chunk := []u8{len: 256}
 	for {
 		n := enc.read(mut chunk) or { break }
@@ -258,7 +258,7 @@ fn test_incremental_decoder_byte_by_byte() {
 	for b in stream {
 		dec.write([b]) or { panic(err) }
 	}
-	assert drain_decoder(mut dec) == input, 'incremental decoder failed (byte-by-byte)'
+	assert drain_decoder(mut dec, input.len) == input, 'incremental decoder failed (byte-by-byte)'
 }
 
 fn test_incremental_decoder_large_chunks() {
@@ -272,7 +272,7 @@ fn test_incremental_decoder_large_chunks() {
 		dec.write(stream[pos..end]) or { panic(err) }
 		pos = end
 	}
-	assert drain_decoder(mut dec) == input, 'incremental decoder failed (large chunks)'
+	assert drain_decoder(mut dec, input.len) == input, 'incremental decoder failed (large chunks)'
 }
 
 fn test_incremental_decoder_read_drains_output() {
