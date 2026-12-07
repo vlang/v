@@ -19,15 +19,16 @@ struct AppendRecord {
 
 fn append_matches[T](value T, options EncoderOptions) {
 	expected := encode(value, options)
-	expected_with_prefix := 'prefix:' + expected
-	mut output := 'prefix:'.bytes()
+	prefix := 'prefix:'
+	expected_len := prefix.len + expected.len
+	mut output := prefix.bytes()
 	encode_append(value, mut output, options)
 	retained := output.bytestr()
-	assert retained == expected_with_prefix
+	assert retained.len == expected_len && retained.starts_with(prefix) && retained.ends_with(expected)
 	output.clear()
 	encode_append(value, mut output, options)
-	assert output.bytestr() == expected
-	assert retained == expected_with_prefix
+	assert append_output_matches(output, expected)
+	assert retained.len == expected_len && retained.starts_with(prefix) && retained.ends_with(expected)
 }
 
 fn test_encode_append_preserves_options_and_values() {
