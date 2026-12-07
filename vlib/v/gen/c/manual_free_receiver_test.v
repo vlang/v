@@ -9,8 +9,7 @@ import v.transform
 import v.types
 
 fn test_manual_free_value_receiver_in_selector_and_lowered_calls() ! {
-	path := os.join_path(os.vtmp_dir(), 'manual_free_receiver_${os.getpid()}.v')
-	os.write_file(path, 'struct Resource {}
+	source := 'struct Resource {}
 @[unsafe]
 fn (mut value Resource) free() {
 	unsafe { free(value) }
@@ -19,11 +18,10 @@ fn main() {
 	mut value := Resource{}
 	unsafe { value.free() }
 }
-')!
-	defer { os.rm(path) or {} }
+'
 	for lowered in [false, true] {
 		mut p := parser.Parser.new(pref.new_preferences())
-		mut a := p.parse_file(path)
+		mut a := p.parse_text('manual_free_receiver.v', source)
 		mut tc := types.TypeChecker.new(a)
 		tc.collect(a)
 		tc.check_semantics()
@@ -173,6 +171,11 @@ fn main() {
 			executable]
 		if mode == 'uncached' {
 			args << '-nocache'
+			$if linux {
+				if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+					args << ['-d', 'no_segfault_handler']
+				}
+			}
 		}
 		args << source
 		compiled := cmdexec.run_in_merged_with_env(@VEXE, args, root, {

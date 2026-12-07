@@ -1,7 +1,9 @@
 module brotli
 
+const brotli_test_libraries_available = is_available()
+
 fn skip_without_brotli() bool {
-	if is_available() {
+	if brotli_test_libraries_available {
 		return false
 	}
 	eprintln('skipping compress.brotli tests; libbrotli is not available')
@@ -62,9 +64,16 @@ fn test_brotli_callback_full_decode_and_abort() {
 	if skip_without_brotli() {
 		return
 	}
-	data := 'callback output '.repeat(8192).bytes()
+	block := 'callback output '.repeat(128).bytes()
+	data := block.repeat(64)
 	compressed := compress(data, quality: 4)!
-	mut full := BrotliTestCallbackSink{}
+	mut full := BrotliTestCallbackSink{
+		data: []u8{cap: data.len}
+	}
+	defer {
+		// The sink owns the collected bytes.
+		unsafe { full.data.free() }
+	}
 	count := decompress_with_callback(compressed, collect_brotli_test_chunk, voidptr(&full))!
 	assert count == data.len
 	assert full.data == data

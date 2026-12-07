@@ -2,12 +2,22 @@ module lz
 
 const sample_data = ('The quick brown fox jumps over the lazy dog. '.repeat(12) + 'aaaaaaaaabbbbbbbbbcccccccccdddddddddeeeeeeeee').bytes()
 
+fn check_lz_roundtrip(data []u8, format Format) ! {
+	compressed := compress(data, format)!
+	defer {
+		// The round trip owns the compressed buffer.
+		unsafe { compressed.free() }
+	}
+	decompressed := decompress(compressed, format)!
+	assert decompressed == data
+	// The decoder returns a separate buffer.
+	unsafe { decompressed.free() }
+}
+
 fn test_roundtrip_all_formats() {
 	formats := [Format.lz77, .lz78, .lzw, .lz4, .lzss, .lzma, .lzma2, .lzjb]
 	for format in formats {
-		compressed := compress(sample_data, format)!
-		decompressed := decompress(compressed, format)!
-		assert decompressed == sample_data
+		check_lz_roundtrip(sample_data, format)!
 	}
 }
 
@@ -85,8 +95,6 @@ fn test_high_entropy_roundtrip_large_window_formats() {
 	}
 
 	for format in [Format.lz4, .lzma, .lzma2] {
-		compressed := compress(data, format)!
-		decompressed := decompress(compressed, format)!
-		assert decompressed == data
+		check_lz_roundtrip(data, format)!
 	}
 }

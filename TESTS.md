@@ -58,8 +58,13 @@ recursively.
 `v -stats test folder` - same, but will also produce timing reports
 about how fast each test_ function in each _test.v file ran.
 
-Test binaries are removed after execution even with `VTEST_KEEP_SESSION=1`. That setting keeps
-the session folder and other artifacts for inspection.
+Each run has its own session folder, `tsession_*` in `VTMP`, and the tests get it as their `VTMP`.
+This applies to `v file_test.v` too. The folder is removed after the run, except that a failed
+`v test` keeps the files that its tests left there, without executables, objects and libraries.
+`VTEST_KEEP_SESSION=1` keeps the session folder for inspection, also without its binaries. An
+interrupted run removes its folder as well, and that of a killed run is removed by a later one.
+Programs that a test writes outside of `VTMP`, for example in `os.temp_dir()`, are its own to
+remove.
 
 The `v test` runner is built for the host using the C backend. Backend and target options such
 as `-b arm64` apply to the test programs it compiles. Architecture-suffixed test discovery
@@ -70,6 +75,20 @@ memory, whichever is lower. On Linux it uses the lower of physical memory and th
 cgroup memory limit, and the lower of the CPU count and the cgroup CPU quota.
 Set `VJOBS` to a positive value to explicitly choose a different worker count when your test
 workload and machine capacity are known.
+
+The test builds of a session share one V3 module cache, `vtest_module_cache` in `VTMP`. It is
+kept apart from the default cache of your own builds, and it persists across sessions, so a
+module is compiled again only when its sources or its dependencies change. One build at a time
+populates it; the builds that start beside it wait and then read what it published. Set
+`V3CACHE` to use another directory, or `V3_TEST_ISOLATE_CACHE=1` for a cache per compiler.
+Tests of the cache itself stay out of the shared cache: the files in `vlib/v/modulecache/`,
+`*cache*_test.v`, `unchanged_build_*` and `program_executable_*` files, and tests that pass
+their own `-nocache` or `V3CACHE`. They are compiled with `-nocache` and run with a `V3CACHE`
+of their own.
+
+Set `VTEST_NOCACHE=1` to compile every test file from scratch, with `-nocache`. A cached test
+run of the compiler's own modules reads most of them from the cache, so it does not cover their
+complete uncached compilation; `./v self` and a test run with `VTEST_NOCACHE=1` do.
 
 When at least two of the selected test files build the compiler from `vlib/v/v.v` themselves,
 `v test` builds it once at the start, and the `v` launcher serves their plain `-gc none`
@@ -117,9 +136,10 @@ batched with each other, and so are those that import `net`, `veb` and the like.
 files one after the other, so it has at most one `main` file that builds the compiler, or has 20
 tests or more that start programs.
 
-With `VTEST_RUN_TIMEOUT=seconds`, a test program that runs for longer than that is killed and
-fails. The runner names the files of such a batch, shows its last output, and runs them one by one.
-Without it, the runner waits for as long as a test takes.
+A test program that exceeds the wall limit is killed and fails. The default is 300 seconds.
+Set `VTEST_TIMEOUT` or pass `-timeout <seconds>` to change it, or use `0` to disable the limit.
+`VTEST_RUN_TIMEOUT` sets the limit when `VTEST_TIMEOUT` is unset. For a timed-out batch, the
+runner names its files, shows its last output, and runs the files one by one.
 
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script

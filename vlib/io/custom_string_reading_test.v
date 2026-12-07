@@ -16,11 +16,9 @@ fn (mut s StringReader) read(mut buf []u8) !int {
 	return read
 }
 
-fn read_one_byte_at_a_time(data []u8, capacity int) []u8 {
+fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) {
 	mut stream := io.new_buffered_reader(reader: StringReader{ data: data }, cap: capacity)
 
-	mut buf := []u8{len: 1}
-	mut res := []u8{cap: data.len}
 	mut i := 0
 	for {
 		z := stream.read(mut buf) or { break }
@@ -30,15 +28,18 @@ fn read_one_byte_at_a_time(data []u8, capacity int) []u8 {
 		}
 		i++
 	}
-	return res
 }
 
 // test_reading_from_a_string checks byte-by-byte reads across a range of buffer capacities.
 pub fn test_reading_from_a_string() {
 	inputs := ['a', 'ab', 'abc', 'abcde', 'x'.repeat(1000)].map(it.bytes())
+	mut buf := []u8{len: 1}
+	mut res := []u8{cap: inputs.last().len}
 	for capacity in 1 .. 1000 {
 		for input in inputs {
-			assert read_one_byte_at_a_time(input, capacity) == input, 'capacity ${capacity}, input of ${input.len} bytes'
+			res.clear()
+			read_one_byte_at_a_time(input, capacity, mut buf, mut res)
+			assert res == input, 'capacity ${capacity}, input of ${input.len} bytes'
 		}
 	}
 }

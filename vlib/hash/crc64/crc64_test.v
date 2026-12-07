@@ -1,14 +1,15 @@
 import hash.crc64
 
+const ecma_crc = crc64.new(crc64.ecma)
+
 fn test_crc64_basic() {
 	b1 := 'testing crc64'.bytes()
 	sum1 := crc64.sum(b1)
 	// Verify it's not zero for non-empty input
 	assert sum1 != u64(0)
 
-	c := crc64.new(crc64.ecma)
 	b2 := 'testing crc64 again'.bytes()
-	sum2 := c.checksum(b2)
+	sum2 := ecma_crc.checksum(b2)
 	// Different input should yield different checksum (with high probability)
 	assert sum2 != sum1
 }
@@ -17,18 +18,16 @@ fn test_crc64_empty() {
 	empty := ''.bytes()
 	assert crc64.sum(empty) == u64(0)
 
-	c := crc64.new(crc64.ecma)
-	assert c.checksum(empty) == u64(0)
+	assert ecma_crc.checksum(empty) == u64(0)
 }
 
 fn test_crc64_single_byte() {
 	a := 'a'.bytes()
-	c := crc64.new(crc64.ecma)
-	sum_a := c.checksum(a)
+	sum_a := ecma_crc.checksum(a)
 	assert sum_a != u64(0)
 
 	b := 'b'.bytes()
-	sum_b := c.checksum(b)
+	sum_b := ecma_crc.checksum(b)
 	assert sum_b != sum_a
 }
 
@@ -48,8 +47,7 @@ fn test_crc64_roundtrip_known_vector() {
 fn test_crc64_binary_input() {
 	// Test with all byte values
 	data := [u8(0), 1, 2, 255, 128, 42, 0x00, 0xff]
-	c := crc64.new(crc64.ecma)
-	result := c.checksum(data)
+	result := ecma_crc.checksum(data)
 	assert result != u64(0)
 }
 
@@ -58,25 +56,23 @@ fn test_crc64_update() {
 	part1 := data[..4]
 	part2 := data[4..]
 
-	c := crc64.new(crc64.ecma)
 	mut acc := u64(0)
-	acc = c.update(acc, part1)
-	acc = c.update(acc, part2)
+	acc = ecma_crc.update(acc, part1)
+	acc = ecma_crc.update(acc, part2)
 
-	assert acc == c.checksum(data)
+	assert acc == ecma_crc.checksum(data)
 }
 
 fn test_crc64_streaming_chunk_sizes() {
 	data := ('streaming data block '.repeat(64)).bytes()
-	c := crc64.new(crc64.ecma)
-	expected := c.checksum(data)
+	expected := ecma_crc.checksum(data)
 
 	for chunk_size in [1, 2, 3, 5, 7, 16, 31, 64, 128] {
 		mut state := u64(0)
 		mut start := 0
 		for start < data.len {
 			end := if start + chunk_size < data.len { start + chunk_size } else { data.len }
-			state = c.update_state(state, data[start..end])
+			state = ecma_crc.update_state(state, data[start..end])
 			start = end
 		}
 		assert state == expected
@@ -87,19 +83,17 @@ fn test_crc64_update_state() {
 	data := 'stateful streaming'.bytes()
 	part1 := data[..5]
 	part2 := data[5..]
-	c := crc64.new(crc64.ecma)
 
 	mut state := u64(0)
-	state = c.update_state(state, part1)
-	state = c.update_state(state, part2)
+	state = ecma_crc.update_state(state, part1)
+	state = ecma_crc.update_state(state, part2)
 
-	assert state == c.checksum(data)
+	assert state == ecma_crc.checksum(data)
 }
 
 fn test_crc64_sum_with_poly() {
 	data := 'variant helper'.bytes()
-	c := crc64.new(crc64.ecma)
-	assert c.checksum(data) == crc64.sum_with_poly(crc64.ecma, data)
+	assert ecma_crc.checksum(data) == crc64.sum_with_poly(crc64.ecma, data)
 	assert crc64.sum(data) == crc64.sum_with_poly(crc64.ecma, data)
 }
 
@@ -114,15 +108,14 @@ fn test_crc64_sum_with_poly_custom() {
 fn test_crc64_large_input() {
 	// Test with large repetitive data
 	large_data := ('large repetitive input '.repeat(1000)).bytes()
-	c := crc64.new(crc64.ecma)
-	result := c.checksum(large_data)
+	result := ecma_crc.checksum(large_data)
 	assert result != u64(0)
 
 	// Verify consistency with streaming
 	mut state := u64(0)
 	for i := 0; i < large_data.len; i += 512 {
 		end := if i + 512 < large_data.len { i + 512 } else { large_data.len }
-		state = c.update_state(state, large_data[i..end])
+		state = ecma_crc.update_state(state, large_data[i..end])
 	}
 	assert state == result
 }
@@ -133,8 +126,7 @@ fn test_crc64_all_bytes() {
 	for b in 0 .. 256 {
 		all_bytes << u8(b)
 	}
-	c := crc64.new(crc64.ecma)
-	result := c.checksum(all_bytes)
+	result := ecma_crc.checksum(all_bytes)
 	assert result != u64(0)
 
 	// Verify it's consistent
@@ -143,10 +135,9 @@ fn test_crc64_all_bytes() {
 
 fn test_crc64_deterministic() {
 	data := 'deterministic test'.bytes()
-	c := crc64.new(crc64.ecma)
 
-	result1 := c.checksum(data)
-	result2 := c.checksum(data)
+	result1 := ecma_crc.checksum(data)
+	result2 := ecma_crc.checksum(data)
 	result3 := crc64.sum(data)
 
 	assert result1 == result2
@@ -156,11 +147,10 @@ fn test_crc64_deterministic() {
 fn test_crc64_prefix_sensitivity() {
 	// Verify that different prefixes produce different results
 	base := 'test'.bytes()
-	c := crc64.new(crc64.ecma)
 
-	sum_base := c.checksum(base)
-	sum_t := c.checksum('test_extended'.bytes())
-	sum_prefix := c.checksum('prefix_test'.bytes())
+	sum_base := ecma_crc.checksum(base)
+	sum_t := ecma_crc.checksum('test_extended'.bytes())
+	sum_prefix := ecma_crc.checksum('prefix_test'.bytes())
 
 	assert sum_base != sum_t
 	assert sum_base != sum_prefix

@@ -152,7 +152,9 @@ fn test_many_distinct_attribute_values_remain_searchable() {
 	mut temp_html := strings.new_builder(200_000)
 	temp_html.write_string('<div>')
 	for index in 0 .. 4096 {
-		temp_html.write_string('<span id="value_${index}"></span>')
+		temp_html.write_string('<span id="value_')
+		temp_html.write_u_decimal(u64(index))
+		temp_html.write_string('"></span>')
 	}
 	temp_html.write_string('</div>')
 	mut dom := parse(temp_html.str())

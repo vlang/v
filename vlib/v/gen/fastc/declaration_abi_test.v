@@ -77,6 +77,14 @@ fn main() {
 		"target_constness" { check_target_constness() }
 		"target_write" { check_target_write() }
 		"target_ptrdiff" { check_target_ptrdiff() }
+		"all_cases" {
+			check_target_constness()
+			println("target_constness")
+			check_target_write()
+			println("target_write")
+			check_target_ptrdiff()
+			println("target_ptrdiff")
+		}
 		else { panic("unknown target ABI test case") }
 	}
 }
@@ -103,10 +111,19 @@ fn main() {
 
 fn run_declaration_target_abi_case(name string) {
 	program := declaration_target_abi_program() or { panic(err) }
+	batch := os.getenv('VTEST_ONLY_FN') == ''
+	completed := '${program}.passed'
+	if batch && os.is_file(completed) {
+		return
+	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_TARGET_ABI_CASE': name
+		'FASTC_TARGET_ABI_CASE': if batch { 'all_cases' } else { name }
 	})
 	assert run.exit_code == 0, '${name}: ${run.output}'
+	if batch {
+		assert run.output.split_into_lines() == ['target_constness', 'target_write', 'target_ptrdiff'], run.output
+		os.write_file(completed, '') or { panic(err) }
+	}
 }
 
 fn test_fastc_target_exports_match_unqualified_target_header_prototypes() {

@@ -79,21 +79,24 @@ fn test_scalar_generate() {
 
 //
 fn test_scalar_set_canonical_bytes() {
-	for i in 0 .. 10 {
+	for _ in 0 .. 10 {
 		mut buf := rand.bytes(32) or { panic(err) }
-		mut sc := generate_scalar(1000) or { panic(err) }
 		buf[buf.len - 1] &= (1 << 4) - 1
-		sc = sc.set_canonical_bytes(buf) or { panic(err) }
+		// The masked input has a smaller high byte than this starting value.
+		mut sc := sc_minus_one
+		decoded := sc.set_canonical_bytes(buf) or { panic(err) }
 
-		assert buf[..] == sc.bytes()
+		assert decoded == sc
+		assert buf == sc.bytes()
 		assert is_reduced(sc)
 	}
 }
 
 fn test_scalar_set_canonical_bytes_round_trip() {
-	for i in 0 .. 10 {
+	for _ in 0 .. 10 {
 		mut sc1 := generate_scalar(2)!
-		mut sc2 := generate_scalar(6)!
+		// Start from a different scalar so each round trip checks the overwrite.
+		mut sc2 := if sc1 == sc_minus_one { sc_one } else { sc_minus_one }
 		sc2.set_canonical_bytes(sc1.bytes()) or { panic(err) }
 
 		assert sc1 == sc2

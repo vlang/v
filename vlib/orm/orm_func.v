@@ -841,16 +841,21 @@ pub fn (qb_ &QueryBuilder[T]) set(assign string, values ...Primitive) !&QueryBui
 
 // table_from_struct get table from struct
 fn table_from_struct[T](meta []TableField) Table {
-	mut table_name := T.name
+	mut attrs := []VAttribute{}
+	$for a in T.attributes {
+		attrs << a
+	}
+	return table_from_struct_meta(T.name, meta, attrs)
+}
+
+// table_from_struct_meta does the runtime part of table resolution once for all models.
+fn table_from_struct_meta(type_name string, meta []TableField, attrs []VAttribute) Table {
+	mut table_name := type_name
 	// Strip generic parameters from type name (e.g., Message[Payload] -> Message)
 	if bracket_pos := table_name.index('[') {
 		table_name = table_name[..bracket_pos]
 	}
 	mut has_custom_table_name := false
-	mut attrs := []VAttribute{}
-	$for a in T.attributes {
-		attrs << a
-	}
 	for attr in attrs {
 		if attr_name_matches(attr.name, 'table') && attr.has_arg {
 			table_name = trim_attr_arg(attr.arg)
@@ -1687,20 +1692,34 @@ pub fn (qb_ &QueryBuilder[T]) insert[T](value T) !&QueryBuilder[T] {
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_and_last_id(value T) !int {
 	mut qb := unsafe { qb_ }
-	_ = qb.insert_value_with_fields(value, []string{})!
-	return qb.conn.last_id()
+	key := qb.insert_value_with_fields(value, []string{})!
+	return qb.inserted_last_id(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_with_fields_and_last_id(value T, initialized_fields []string) !int {
 	mut qb := unsafe { qb_ }
-	_ = qb.insert_value_with_sql_fields(value, initialized_fields)!
-	return qb.conn.last_id()
+	key := qb.insert_value_with_sql_fields(value, initialized_fields)!
+	return qb.inserted_last_id(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_many_and_last_id(values []T) !int {
 	mut qb := unsafe { qb_ }
-	qb.insert_many(values)!
-	return qb.conn.last_id()
+	key := qb.insert_many_values(values)!
+	return qb.inserted_last_id(key)
+}
+
+// inserted_last_id returns the id for `sql db { insert ... }`. When the primary
+// key is serial (or missing), `inserted_primary_value` has already read it from
+// `last_id()`, so that value is reused instead of asking the connection again:
+// pooled connections like `db.pg.DB` hand the stashed id out only once.
+fn (qb &QueryBuilder[T]) inserted_last_id(key Primitive) int {
+	if primary := find_save_primary_field_name(qb.meta) {
+		if !primary_field_is_serial(qb.meta, primary) {
+			mut conn := qb.conn
+			return conn.last_id()
+		}
+	}
+	return primitive_to_int(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_create_and_zero() !int {
@@ -1798,20 +1817,28 @@ fn (qb &QueryBuilder[T]) v_sql_upsert_conflict_groups() [][]string {
 // Uses batch INSERT for efficiency when inserting multiple records.
 pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
+	_ = qb.insert_many_values(values)!
+	return qb
+}
+
+// insert_many_values inserts `values` and returns the primary key of the last one.
+fn (qb_ &QueryBuilder[T]) insert_many_values(values []T) !Primitive {
+	mut qb := unsafe { qb_ }
 	defer {
 		qb.reset()
 	}
 	qb.prepare()!
 	if values.len == 0 {
-		return error('${@FN}(): `insert` need at least one record')
+		return error('insert_many(): `insert` need at least one record')
 	}
 	mut batch := qb.fill_insert_data_with_fields(values[0], []string{})!
 	batch.batch_rows = values.len
+	mut key := Primitive(Null{})
 	if batch.auto_fields.len > 0 {
 		for value in values {
-			_ = qb.insert_value_with_fields(value, []string{})!
+			key = qb.insert_value_with_fields(value, []string{})!
 		}
-		return qb
+		return key
 	}
 	for i in 1 .. values.len {
 		next := qb.fill_insert_data_with_fields(values[i], []string{})!
@@ -1822,10 +1849,10 @@ pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	qb.conn.insert(qb.config.table, batch)!
 	for value in values {
 		data := fill_data_with_struct[T](value, qb.meta)
-		key := qb.inserted_primary_value(value, data)
+		key = qb.inserted_primary_value(value, data)
 		qb.insert_child_relations(value, key, []string{})!
 	}
-	return qb
+	return key
 }
 
 // save updates mapped fields except immutable fields, using the primary key or `id`.
@@ -2038,8 +2065,13 @@ fn filter_sql_insert_default_fields(data QueryData, meta []TableField, initializ
 }
 
 fn (qb &QueryBuilder[T]) selected_primary_value(row []Primitive) ?Primitive {
-	primary := find_save_primary_field_name(qb.meta) or { return none }
-	index := qb.config.fields.index(primary)
+	return primary_value_from_row(qb.meta, qb.config.fields, row)
+}
+
+// primary_value_from_row is shared by all models; only metadata and the row are needed.
+fn primary_value_from_row(meta []TableField, fields []string, row []Primitive) ?Primitive {
+	primary := find_save_primary_field_name(meta) or { return none }
+	index := fields.index(primary)
 	if index < 0 || index >= row.len {
 		return none
 	}
@@ -2956,30 +2988,35 @@ fn canonical_include_optional[U](path []string, fkey string, _ ?U) ![]string {
 
 // Fetch lookup keys omitted by select without exposing them as selected scalar fields.
 fn (qb_ &QueryBuilder[T]) ensure_keys_for_includes() ! {
-	if qb_.include_paths.len == 0 || qb_.config.fields.len == 0 {
+	mut qb := unsafe { qb_ }
+	ensure_keys_for_includes_state(qb.include_paths, qb.meta, mut qb.config, mut qb.hydration_fields)!
+}
+
+// ensure_keys_for_includes_state is shared by all models; it only touches runtime state.
+fn ensure_keys_for_includes_state(include_paths [][]string, meta []TableField, mut config SelectConfig, mut hydration_fields []string) ! {
+	if include_paths.len == 0 || config.fields.len == 0 {
 		return
 	}
-	mut qb := unsafe { qb_ }
-	for path in qb.include_paths {
-		for field in qb.meta {
+	for path in include_paths {
+		for field in meta {
 			if field.name != path[0] {
 				continue
 			}
 			key := if field.is_arr {
-				find_save_primary_field_name(qb.meta) or {
+				find_save_primary_field_name(meta) or {
 					return error('include: missing primary key')
 				}
 			} else {
 				sql_field_name(field)
 			}
-			if key in qb.config.fields {
+			if key in config.fields {
 				continue
 			}
-			if qb.config.has_distinct {
+			if config.has_distinct {
 				return error('include with `distinct` requires selecting the relationship key `${key}`')
 			}
-			qb.config.fields << key
-			qb.hydration_fields << key
+			config.fields << key
+			hydration_fields << key
 		}
 	}
 }

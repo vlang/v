@@ -467,7 +467,17 @@ pub fn verify_fallible() {
  assert C.sum_drop_count(13) == 1
 }
 ')!
-	program := os.join_path(dir, 'owners' + $if windows { '.exe' } $else { '' })
+	binary := os.join_path(dir, 'owners')
+	program := binary + $if windows { '.exe' } $else { '' }
+	c_file := '${binary}.c'
+	// Omit diagnostic runtime code so native and C-only builds are comparable.
+	mut build_args := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc, '-b', 'c',
+		'-d', 'no_backtrace', '-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		build_args << '-glibc'
+	} $else $if linux && musl ? {
+		build_args << '-musl'
+	}
 	previous_jobs := os.getenv('VJOBS')
 	defer {
 		if previous_jobs.len > 0 {
@@ -476,19 +486,30 @@ pub fn verify_fallible() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	for jobs in ['1', '3'] {
-		os.setenv('VJOBS', jobs, true)
-		for mode in ['-autofree', '-ownership'] {
-			for prealloc in [false, true] {
-				mut command := [compiler, '-nocache', '-no-closures', '-gc', 'none', '-cc', cc,
-					mode]
-				if prealloc { command << '-prealloc' }
-				built := os.exec([...command, '-o', program, source])
-				assert built.exit_code == 0, '${mode}, jobs=${jobs}, prealloc=${prealloc}: ${built.output}'
+	for mode in ['-autofree', '-ownership'] {
+		for prealloc in [false, true] {
+			mut command := [...build_args, mode]
+			if prealloc { command << '-prealloc' }
+			mut checked_c := ''
+			for jobs in ['1', '3'] {
+				os.setenv('VJOBS', jobs, true)
+				label := '${mode}, jobs=${jobs}, prealloc=${prealloc}'
+				matches := if checked_c != '' {
+					generated := os.exec([...command, '-o', c_file, source])
+					assert generated.exit_code == 0, '${label}: ${generated.output}'
+					os.read_file(c_file)! == checked_c
+				} else {
+					false
+				}
+				if !matches {
+					built := os.exec([...command, '-o', program, source])
+					assert built.exit_code == 0, '${label}: ${built.output}'
+					checked_c = os.read_file(c_file)!
+				}
 				// Each probe starts in its own process with fresh drop counters.
 				for probe in ['owners', 'fallible', 'ordinary'] {
 					result := os.exec([program, probe])
-					assert result.exit_code == 0, '${probe}, ${mode}, jobs=${jobs}, prealloc=${prealloc}: ${result.output}'
+					assert result.exit_code == 0, '${probe}, ${label}: ${result.output}'
 				}
 			}
 		}

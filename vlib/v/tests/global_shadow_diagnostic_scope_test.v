@@ -12,7 +12,9 @@ import v.cmdexec
 
 const vexe = os.getenv('VEXE')
 
-const tmp_root = os.join_path(os.vtmp_dir(), 'v_global_shadow_scope')
+const workspace_dir = os.join_path(os.vtmp_dir(), 'v_global_shadow_scope_${os.getpid()}')
+
+const tmp_root = os.join_path(workspace_dir, 'fixture')
 
 const app_dir = os.join_path(tmp_root, 'app')
 
@@ -54,15 +56,29 @@ fn write_project(modules_dir string, helper_shadows bool) {
 	write_project_at(app_dir, modules_dir, helper_shadows)
 }
 
+fn testsuite_begin() {
+	os.mkdir(workspace_dir) or { panic(err) }
+}
+
 fn testsuite_end() {
-	os.rmdir_all(tmp_root) or {}
+	os.rmdir_all(workspace_dir) or {}
+}
+
+fn shadow_host_flags() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the host builds.
+			return ['-enable-globals', '-d', 'glibc']
+		}
+	}
+	return ['-enable-globals']
 }
 
 fn compile_project_with_path(project_dir string, modules_dir string, module_path string) os.Result {
 	out := os.join_path(tmp_root, 'app.c')
 	path_options := if module_path.len > 0 { ['-path', module_path] } else { []string{} }
-	return cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', ...path_options, '-o', out,
-		project_dir], '', {
+	return cmdexec.run_in_merged_with_env(vexe, [...shadow_host_flags(), ...path_options, '-o',
+		out, project_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': modules_dir
 	})
@@ -171,7 +187,7 @@ fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := cmdexec.run_in_merged_with_env(vexe, ['-check', '-enable-globals', app_dir], '', {
+	res := cmdexec.run_in_merged_with_env(vexe, ['-check', ...shadow_host_flags(), app_dir], '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code != 0, res.output
@@ -384,7 +400,12 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 		'V3CACHE': cache_dir
 	}
 	// Use the production cache path without optimizing C for this diagnostics test.
-	flags := ['-prod', '-no-prod-options', '-gc', 'none', '-enable-globals']
+	mut flags := ['-prod', '-no-prod-options', '-gc', 'none', ...shadow_host_flags()]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
 	// The first build only needs to publish the cache for the warm builds.
 	mut refresh_environment := environment.clone()
 	refresh_environment['V3_CACHE_REFRESH'] = '1'
@@ -450,7 +471,18 @@ fn main() {
 	println(shadowdep.format_point("12345"))
 }
 ')
-	res := cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', 'run', app_dir], '', {
+	mut flags := shadow_host_flags()
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-gc', 'none']
+		} else if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			flags << ['-gc', 'none']
+			$if glibc ? {
+				flags << '-glibc'
+			}
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(vexe, [...flags, 'run', app_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': sibling_modules_dir
 	})

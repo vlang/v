@@ -78,7 +78,7 @@ fn valid_streams() ![][]u8 {
 		assert decompress(streams.last())! == plain
 	}
 	// the empty input, short ones, and more than one callback chunk
-	data := 'abcdefghij'.repeat(4_000).bytes()
+	data := 'abcdefghij'.repeat(40).bytes().repeat(100)
 	for size in [0, 1, 12, 40_000] {
 		streams << compress(data[..size])!
 	}
@@ -259,8 +259,8 @@ fn test_gzip_with_invalid_flags() {
 }
 
 fn test_gzip_decompress_callback() {
-	uncompressed := '321323'.repeat(10_000)
-	gz := compress(uncompressed.bytes())!
+	uncompressed := '321323'.repeat(100).bytes().repeat(100)
+	gz := compress(uncompressed)!
 	mut size := 0
 	mut ref := &size
 	decoded := decompress_with_callback(gz, fn (chunk []u8, ref &int) int {
@@ -288,37 +288,58 @@ fn s(fname string) string {
 	return os.join_path(samples_folder, fname)
 }
 
-fn read_and_decode_file(fpath string) !([]u8, string) {
+fn read_and_decode_file(fpath string) ![]u8 {
 	compressed := os.read_bytes(fpath)!
-	decoded := decompress(compressed)!
-	content := decoded.bytestr()
-	return compressed, content
+	defer {
+		// The file bytes are only needed for decoding.
+		unsafe { compressed.free() }
+	}
+	return decompress(compressed)
 }
 
 fn test_reading_and_decoding_a_known_gziped_file() {
-	compressed, content := read_and_decode_file(s('known.gz'))!
+	compressed := os.read_bytes(s('known.gz'))!
+	defer {
+		// Header and trailer checks use the compressed bytes.
+		unsafe { compressed.free() }
+	}
+	decoded := decompress(compressed)!
+	content := decoded.bytestr()
+	// The string has its own copy for the text checks.
+	unsafe { decoded.free() }
 	assert compressed#[0..3] == [u8(31), 139, 8]
 	assert compressed#[-5..] == [u8(127), 115, 1, 0, 0]
 	assert content.contains('## Description')
 	assert content.contains('## Examples:')
 	assert content.ends_with('```\n')
+	// The test owns the string used for the text checks.
+	unsafe { content.free() }
 }
 
 fn test_decoding_all_samples_files() {
 	for gz_file in os.walk_ext(samples_folder, '.gz') {
-		_, content := read_and_decode_file(gz_file)!
-		assert content.len > 0, 'decoded content should not be empty: `${content}`'
+		content := read_and_decode_file(gz_file)!
+		assert content.len > 0, 'decoded content should not be empty: `${content.bytestr()}`'
+		// Each sample returns a new decoded buffer.
+		unsafe { content.free() }
 	}
 }
 
 fn test_reading_gzip_files_compressed_with_different_options() {
-	_, content1 := read_and_decode_file(s('readme_level_1.gz'))!
-	_, content5 := read_and_decode_file(s('readme_level_5.gz'))!
-	_, content9 := read_and_decode_file(s('readme_level_9.gz'))!
-	_, content9_rsyncable := read_and_decode_file(s('readme_level_9_rsyncable.gz'))!
+	content1 := read_and_decode_file(s('readme_level_1.gz'))!
+	content5 := read_and_decode_file(s('readme_level_5.gz'))!
+	content9 := read_and_decode_file(s('readme_level_9.gz'))!
+	content9_rsyncable := read_and_decode_file(s('readme_level_9_rsyncable.gz'))!
 	assert content9_rsyncable == content9
 	assert content9 == content5
 	assert content5 == content1
+	// These buffers are owned by the comparison.
+	unsafe {
+		content1.free()
+		content5.free()
+		content9.free()
+		content9_rsyncable.free()
+	}
 }
 
 fn test_gzip_multiple_members() {

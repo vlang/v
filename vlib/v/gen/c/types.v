@@ -58,6 +58,31 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	return none
 }
 
+// enum_pointer_c_type returns the C type of a pointer to an enum with a non `int`
+// backing type (`&E` for `enum E as u16`). The checker spells every enum as `int`,
+// so such a pointer would otherwise be an `int*`, and a store through it would
+// overwrite the bytes after a narrower field.
+fn (g &FlatGen) enum_pointer_c_type(t &types.Type) ?string {
+	clean := unalias_type(t)
+	if clean !is types.Pointer {
+		return none
+	}
+	mut base := unalias_type(clean)
+	mut stars := ''
+	for base is types.Pointer {
+		stars += '*'
+		base = unalias_type(base.base_type)
+	}
+	if base is types.Enum {
+		if info := g.enum_backing_info(base.source_type_id()) {
+			if info.storage_c_type !in [flat.source_type_int, flat.source_type_i32] {
+				return info.c_name + stars
+			}
+		}
+	}
+	return none
+}
+
 // wide_enum_signature_c_type returns the C type that function parameters and return
 // values need for an enum with a backing type (`enum E as u64`). Those pass other
 // enums as `int`. A narrower value round-trips through `int`, but a 64 bit value
@@ -165,6 +190,9 @@ fn (g &FlatGen) enum_storage_c_type(enum_type types.Enum) string {
 fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	clean_type := unalias_type(t)
 	if clean_type is types.Pointer {
+		if fn_type_from(clean_type.base_type) != none {
+			return g.value_c_type(t)
+		}
 		if clean_type.base_type is types.OptionType || clean_type.base_type is types.ResultType {
 			return g.optional_type_name(clean_type.base_type) + '*'
 		}
@@ -247,17 +275,20 @@ fn (mut g FlatGen) value_c_type(t &types.Type) string {
 		return g.optional_type_name(clean_type)
 	}
 	if clean_type is types.Pointer {
+		if enum_ct := g.enum_pointer_c_type(clean_type) {
+			return enum_ct
+		}
 		if _ := array_fixed_type(types.unwrap_all_pointers(clean_type.base_type)) {
 			return g.value_c_type(clean_type.base_type) + '*'
 		}
 		if clean_type.base_type is types.OptionType || clean_type.base_type is types.ResultType {
 			return g.optional_type_name(clean_type.base_type) + '*'
 		}
-		if fn_type := fn_type_from(clean_type.base_type) {
+		if fn_type_from(clean_type.base_type) != none {
 			// `fn_ptr:void|void*` is ambiguous: it can mean `&fn ()` or
 			// `fn (voidptr)`. Resolve the function itself first, then add the
 			// pointer declarator explicitly.
-			return g.resolve_fn_ptr_type(g.fn_ptr_type_key(fn_type)) + '*'
+			return g.value_c_type(clean_type.base_type) + '*'
 		}
 	}
 	if clean_type is types.MultiReturn {
@@ -1153,36 +1184,25 @@ fn (mut g FlatGen) collect_optional_typedefs() {
 	g.optional_types_ready = true
 }
 
-// collect_sizeof_optional_types collects `sizeof(?T)` and `sizeof(!T)` operands,
-// which can be the only place a program names an option or result type.
-fn (mut g FlatGen) collect_sizeof_optional_types() {
-	old_file := g.tc.cur_file
-	old_module := g.tc.cur_module
-	metadata_nodes := g.type_metadata_nodes()
-	for metadata_pos in 0 .. metadata_nodes.len {
-		// `metadata_pos` is in range; read the id without a bounds check.
-		idx := unsafe { metadata_nodes[metadata_pos] }
-		node := g.a.node(flat.NodeId(idx))
-		if node.kind == .file {
-			g.tc.cur_file = node.value
-			g.tc.cur_module = g.tc.file_modules[node.value] or { old_module }
-		} else if node.kind == .module_decl {
-			g.tc.cur_module = node.value
-		} else if is_optional_sizeof_node(node) {
-			g.collect_optional_typedef_type(g.tc.parse_type(node.source_value_id()))
-		}
-	}
-	g.tc.cur_file = old_file
-	g.tc.cur_module = old_module
+struct OptionalSizeofOperand {
+	type_id     u32
+	file        string
+	module_name string
 }
 
 fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 	// Calls without a resolved expression type and `sizeof` operands are the only
 	// optional-type sources not covered by the shared declaration-signature scan.
-	mut seen_type_ids := map[u32]bool{}
-	// Direct-mapped view of seen_type_ids: a slot holding the id was inserted, so
+	old_file := g.tc.cur_file
+	old_module := g.tc.cur_module
+	mut sizeof_file := old_file
+	mut sizeof_module := old_module
+	mut sizeof_operands := []OptionalSizeofOperand{}
+	mut seen_types := map[u64]bool{}
+	mut synthetic_seen := map[u64]bool{}
+	// Direct-mapped view of seen_types: a slot holding the key was inserted, so
 	// the repeated spellings of a program skip the map.
-	mut recent_seen := [4096]u32{}
+	mut recent_seen := [4096]u64{}
 	metadata_nodes := g.type_metadata_nodes()
 	for metadata_pos in 0 .. metadata_nodes.len {
 		// `metadata_pos` is in range; read the id without a bounds check.
@@ -1190,6 +1210,18 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 		// This scan only publishes type metadata; keep source nodes borrowed.
 		node := unsafe { &g.a.nodes[idx] }
 		if node.kind != .call {
+			if node.kind == .file {
+				sizeof_file = node.value
+				sizeof_module = g.tc.file_modules[node.value] or { old_module }
+			} else if node.kind == .module_decl {
+				sizeof_module = node.value
+			} else if is_optional_sizeof_node(node) {
+				sizeof_operands << OptionalSizeofOperand{
+					type_id:     node.source_value_id()
+					file:        sizeof_file
+					module_name: sizeof_module
+				}
+			}
 			continue
 		}
 		if node.typ == 0 || (idx < g.tc.expr_type_set.len && unsafe { g.tc.expr_type_set[idx] }) {
@@ -1204,12 +1236,26 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 			continue
 		}
 		type_id := node.type_text_id()
+		shape := flat.source_type_shape(type_id)
+		context_independent := shape.has(.context_independent)
+		if context_independent && shape.has(.builtin_alias) {
+			continue
+		}
+		has_position := node.pos.is_valid()
+		// Builtin types and their wrappers have the same meaning in every file.
+		// Keep source positions distinct for all other source spellings.
+		key := if context_independent {
+			u64(type_id)
+		} else {
+			(u64(u32(node.pos.id)) << 32) | u64(type_id)
+		}
 		recent_slot := int(type_id & 4095)
-		if recent_seen[recent_slot] == type_id || seen_type_ids[type_id] {
+		if (has_position || context_independent)
+			&& (recent_seen[recent_slot] == key || seen_types[key]) {
 			continue
 		}
 		if idx < g.tc.resolved_call_set.len && g.tc.resolved_call_set[idx] {
-			name := g.tc.resolved_call_names[idx].value
+			name := flat.source_type_name(g.tc.resolved_calls[idx])
 			if name in g.tc.fn_ret_types {
 				// collect_declaration_signature_types() already processed this exact
 				// return entry; only calls without checker return metadata need their
@@ -1217,11 +1263,41 @@ fn (mut g FlatGen) collect_unresolved_call_optional_types() {
 				continue
 			}
 		}
-		seen_type_ids[type_id] = true
-		recent_seen[recent_slot] = type_id
+		if has_position || context_independent {
+			seen_types[key] = true
+			recent_seen[recent_slot] = key
+		}
+		if context_independent {
+			g.collect_optional_typedef_type(g.parse_node_type(node))
+			continue
+		}
+		file := g.node_source_file(node)
+		if !has_position && !shape.has(.typeof_expr) {
+			// Synthesized calls get their context from their descendants or
+			// the enclosing file. Repeated spellings in that context share
+			// an entry once the actual file is known.
+			synthetic_key := (u64(flat.source_type_id(file)) << 32) | u64(type_id)
+			if synthetic_seen[synthetic_key] {
+				continue
+			}
+			synthetic_seen[synthetic_key] = true
+		}
+		g.tc.cur_file = file
+		g.tc.cur_module = g.tc.file_modules[file] or {
+			if file.len > 0 { 'main' } else { old_module }
+		}
 		g.collect_optional_typedef_type(g.parse_node_type(node))
+		g.tc.cur_file = old_file
+		g.tc.cur_module = old_module
 	}
-	g.collect_sizeof_optional_types()
+	// Keep sizeof wrappers after the call wrappers in insertion order.
+	for operand in sizeof_operands {
+		g.tc.cur_file = operand.file
+		g.tc.cur_module = operand.module_name
+		g.collect_optional_typedef_type(g.tc.parse_type(operand.type_id))
+	}
+	g.tc.cur_file = old_file
+	g.tc.cur_module = old_module
 }
 
 fn cgen_type_text_is_complete(text_id u32) bool {

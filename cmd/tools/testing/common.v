@@ -8,9 +8,11 @@ import term
 import benchmark
 import sync
 import sync.pool
+import sync.stdatomic
 import v.pref
 import v.scanner
 import v.token
+import v.util.testsession
 import v.util.vtest
 import v.cmdexec
 import runtime
@@ -86,6 +88,19 @@ pub const separator = '-'.repeat(max_header_len) + '\n'
 
 pub const max_compilation_retries = get_max_compilation_retries()
 
+// default_test_timeout_s is how long one test program may run, in seconds, before `v test` kills
+// it and its child processes and reports `timed out`. Without a bound, a test that hangs holds a
+// worker for as long as the CI job lasts (121 minutes), and the empty output of a hang then
+// triggers an automatic retry that hangs as long again. The longest test in vlib runs for about
+// two minutes on a CI runner, so five minutes leaves room; a suite with slower tests raises it
+// with `-timeout <seconds>` or `VTEST_TIMEOUT`, and `0` turns the bound off.
+pub const default_test_timeout_s = 300
+
+pub const test_timeout_env = 'VTEST_TIMEOUT'
+
+// VTEST_RETRY_TIMEOUT=1 makes a timed out test run again like any other failed run.
+pub const retry_timeout_env = 'VTEST_RETRY_TIMEOUT'
+
 // Each worker compiles a separate test program, so bound automatic parallelism
 // by a memory budget per worker, and by the CPU count. Test builds of the
 // compiler's own modules peak at 0.4-1.5 GiB of RSS, a median of 0.6 GiB, and
@@ -93,6 +108,19 @@ pub const max_compilation_retries = get_max_compilation_retries()
 // `vlib/v/{types,transform,gen/c,modulecache,driver}`), so 2 GiB leaves room for
 // the occasional larger build. VJOBS remains an explicit override.
 const test_job_memory_budget = u64(2) * 1024 * 1024 * 1024
+
+// get_test_timeout_s returns the per-test wall limit in seconds. It reads VTEST_TIMEOUT,
+// falls back to VTEST_RUN_TIMEOUT, and uses the default when there is no numeric setting.
+pub fn get_test_timeout_s() int {
+	mut text := os.getenv(test_timeout_env)
+	if text == '' {
+		text = os.getenv('VTEST_RUN_TIMEOUT')
+	}
+	if text == '' || !text.bytes().all(it.is_digit()) {
+		return default_test_timeout_s
+	}
+	return text.int()
+}
 
 fn get_max_compilation_retries() int {
 	return os.getenv_opt('VTEST_MAX_COMPILATION_RETRIES') or { '3' }.int()
@@ -412,6 +440,7 @@ pub mut:
 	benchmark     benchmark.Benchmark
 	rm_binaries   bool = true
 	build_tools   bool // builds only executables in cmd/tools; used by `v build-tools'
+	nocache       bool // VTEST_NOCACHE=1: compile every test from scratch, with `-nocache`
 	silent_mode   bool
 	show_stats    bool
 	show_asserts  bool
@@ -426,12 +455,17 @@ pub mut:
 
 	exec_mode ActionMode = .compile // .compile_and_run only for `v test`
 
+	timeout_s      int = default_test_timeout_s // wall limit of one test run; 0 means no limit
+	retry_timeouts bool // retry a test that timed out, as for any other failure
+
 	build_environment build_constraint.Environment // see the documentation in v.build_constraint
 	custom_defines    []string                     // for adding custom defines, known only to the individual runners
 mut:
-	benchmark_mu  &sync.Mutex = sync.new_mutex()
-	resume_dir    string
-	compiler_jobs int
+	benchmark_mu       &sync.Mutex = sync.new_mutex()
+	resume_dir         string
+	compiler_jobs      int
+	session_lock       testsession.Lock
+	session_cleanup_mu &sync.Mutex = sync.new_mutex()
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
 	shared_v3_env map[string]?string
 }
@@ -672,46 +706,48 @@ pub fn (mut ts TestSession) exec(args []string, mtc MessageThreadContext) os.Res
 	return os.exec(args)
 }
 
-// test_run_timeout is how long one run of a test program may take: `VTEST_RUN_TIMEOUT` seconds.
-// Without it, or with 0, the runner waits for as long as it takes.
-fn test_run_timeout() time.Duration {
-	seconds := os.getenv('VTEST_RUN_TIMEOUT').int()
-	return if seconds > 0 { seconds * time.second } else { time.Duration(0) }
-}
-
-// test_timed_out reports whether a run of a test program that took `duration` was over the
-// limit of test_run_timeout.
-fn test_timed_out(duration time.Duration) bool {
-	limit := test_run_timeout()
-	return limit > 0 && duration >= limit
-}
-
-// exec_test runs a compiled test program. One that is over the limit of test_run_timeout is
-// killed, with the programs it started, and fails.
-fn (mut ts TestSession) exec_test(args []string, mtc MessageThreadContext) os.Result {
-	limit := test_run_timeout()
-	if limit <= 0 || args.len == 0 {
+// exec_env runs a command with the variables of `env` added to the runner's environment.
+// It captures both stdout and stderr.
+pub fn (mut ts TestSession) exec_env(args []string, env map[string]string, mtc MessageThreadContext) os.Result {
+	if env.len == 0 || args.len == 0 {
 		return ts.exec(args, mtc)
 	}
 	if show_cmd {
-		ts.append_message(.info, '> execute cmd: ${args.join(' ')}', mtc)
+		ts.append_message(.info, '> execute cmd: ${env} ${args.join(' ')}', mtc)
 	}
-	return cmdexec.run_with_timeout(args[0], args[1..], limit.milliseconds())
+	return cmdexec.run_in_merged_with_env(args[0], args[1..], '', env)
 }
 
-fn (mut ts TestSession) exec_compiler(args []string, mtc MessageThreadContext) os.Result {
+// exec_timed is exec_env for the run of a test: after `ts.timeout_s` seconds the process and the
+// processes it started are killed, and the second result is true. The output of a killed run is
+// what it had written until then. The child gets the variables of `env` with or without a limit.
+pub fn (mut ts TestSession) exec_timed(args []string, env map[string]string, mtc MessageThreadContext) (os.Result, bool) {
+	if ts.timeout_s <= 0 {
+		return ts.exec_env(args, env, mtc), false
+	}
+	if show_cmd {
+		shown_env := if env.len > 0 { '${env} ' } else { '' }
+		ts.append_message(.info, '> execute cmd: ${shown_env}${args.join(' ')} (limit ${ts.timeout_s} s)',
+			mtc)
+	}
+	return cmdexec.run_merged_timed_with_env(args[0], args[1..], i64(ts.timeout_s) * 1000,
+		env, false)
+}
+
+// timed_out_message is the line that names a test that was killed for running too long.
+pub fn timed_out_message(timeout_s int) string {
+	return 'timed out after ${timeout_s} s: the test and its child processes were killed'
+}
+
+fn (mut ts TestSession) exec_compiler(args []string, env map[string]string, mtc MessageThreadContext) os.Result {
 	// Stats also launches the test program; preserve its environment.
 	if !ts.will_compile || ts.show_stats || ts.compiler_jobs < 1
 		|| ts.compiler_jobs == runtime.nr_jobs() || args.len == 0 {
-		return ts.exec(args, mtc)
+		return ts.exec_env(args, env, mtc)
 	}
-	if show_cmd {
-		ts.append_message(.info, '> execute cmd: VJOBS=${ts.compiler_jobs} ${args.join(' ')}',
-			mtc)
-	}
-	return cmdexec.run_in_merged_with_env(args[0], args[1..], '', {
-		'VJOBS': ts.compiler_jobs.str()
-	})
+	mut build_env := env.clone()
+	build_env['VJOBS'] = ts.compiler_jobs.str()
+	return ts.exec_env(args, build_env, mtc)
 }
 
 // system runs a legacy command string.
@@ -735,6 +771,7 @@ pub fn (mut ts TestSession) system_args(args []string, mtc MessageThreadContext)
 fn should_retry_execution(result os.Result) bool {
 	output := result.output.trim_space()
 	return output.len == 0 || output.starts_with('exec failed')
+		|| output.starts_with('os: failed to find executable')
 		|| (output.starts_with('exec(') && output.ends_with(') failed'))
 }
 
@@ -762,6 +799,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 	skip_files = skip_files.map(os.abs_path)
 	vargs := _vargs.replace('-progress', '')
 	hash := '${sync.thread_id().hex()}_${rand.ulid()}'
+	testsession.remove_stale(os.vtmp_dir())
 	new_vtmp_dir := setup_new_vtmp_folder(hash)
 	if term.can_show_color_on_stderr() {
 		os.setenv('VCOLORS', 'always', true)
@@ -780,7 +818,11 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 		silent_mode:   _vargs.contains('-silent')
 		progress_mode: _vargs.contains('-progress')
 		resume_dir:    test_resume_dir()
+		nocache:       os.getenv('VTEST_NOCACHE') == '1'
+		session_lock:  testsession.acquire(new_vtmp_dir, keep_session)
 	}
+	ts.timeout_s = get_test_timeout_s()
+	ts.retry_timeouts = os.getenv(retry_timeout_env) == '1'
 	if keep_session {
 		ts.rm_binaries = false
 		println('> vtmp_dir: ${new_vtmp_dir}')
@@ -863,9 +905,48 @@ fn test_file_is_target_of(this_os string, file string) bool {
 	return pref.os_is_target_of(this_os, os_target)
 }
 
+// cancel_tests is the runner's handler of SIGINT and SIGTERM. A test under a limit is in a
+// process group of its own, so the signal that ends the runner (Ctrl-C in a terminal goes to
+// the runner's group) does not reach it: left alone, the test and what it started would go on
+// with nobody to enforce the limit. The handler only says that the runs are cancelled; a test
+// can be between its fork and its first read at that moment, on another thread, and nothing
+// that is safe in a signal handler could wait for that. Once the tests are over, the same
+// call ends the runner at once, with the signal's status (see cmdexec.cancel_bounded_runs).
+fn cancel_tests(sig os.Signal) {
+	cmdexec.cancel_bounded_runs(int(sig))
+}
+
+// exit_when_tests_are_cancelled is the thread that ends the runner after cancel_tests, while
+// tests are running: every test that has an owner is ended by that owner first. When the
+// tests were over before the signal was seen here, the thread that finished them ends the
+// runner (see the end of the testing in TestSession.test), and this one stands back.
+fn (mut ts TestSession) exit_when_tests_are_cancelled() {
+	for cmdexec.bounded_runs_cancelled() == 0 {
+		time.sleep(20 * time.millisecond)
+	}
+	if !cmdexec.begin_cancelled_exit() {
+		return
+	}
+	cmdexec.end_cancelled_bounded_runs(10 * time.second)
+	ts.clean_up_interrupted_session()
+	exit(128 + cmdexec.bounded_runs_cancelled())
+}
+
 // test processes the selected files, matching exclusions by their resolved paths.
 pub fn (mut ts TestSession) test() {
 	unbuffer_stdout()
+	if ts.timeout_s > 0 {
+		cmdexec.begin_cancellable_work()
+		for signal in [os.Signal.int, .term, .hup] {
+			previous := os.signal_opt(signal, cancel_tests) or { continue }
+			if voidptr(previous) == voidptr(1) {
+				os.signal_opt(signal, previous) or {}
+			}
+		}
+		spawn ts.exit_when_tests_are_cancelled()
+	} else {
+		ts.clean_up_when_interrupted()
+	}
 	ts.skip_files = ts.skip_files.map(os.real_path)
 	// Ensure that .tmp.c files generated from compiling _test.v files,
 	// are easy to delete at the end, *without* affecting the existing ones.
@@ -950,23 +1031,93 @@ pub fn (mut ts TestSession) test() {
 			os.rm(shared_v3 + '.reused') or {}
 		}
 	}
+	// Keep normal completion and the cancellation watcher from closing the same lock twice.
+	ts.session_cleanup_mu.@lock()
 	// cleanup the session folder, if everything was ok:
 	if ts.benchmark.nfail == 0 {
 		if ts.rm_binaries {
 			os.rmdir_all(ts.vtmp_dir) or {}
 		}
 	}
+	ts.session_lock.release()
 	os.rm(os.join_path(ts.vtmp_dir, '.v.mod.stop')) or {}
 	shared_objects := os.join_path(ts.vtmp_dir, session_shared_object_cache)
 	if os.is_link(shared_objects) {
 		os.rm(shared_objects) or {}
 	}
-	// A session left after failures is for the test artifacts in it. The compiler's own `v3_*`
-	// caches and probe results are not; unless VTEST_KEEP_SESSION=1 asked to keep the session,
-	// one holding only them goes as well.
+	// A failed session is left for the test artifacts in it, but not for what the tests, or the
+	// compiler, built there. `v build-tools` installs its executables from the session later.
+	ts.remove_session_binaries()
+	if ts.rm_binaries {
+		testsession.remove_empty_folders(ts.vtmp_dir)
+	}
+	// The compiler's own `v3_*` caches and probe results are not test artifacts; unless
+	// VTEST_KEEP_SESSION=1 asked to keep the session, one holding only them goes as well.
 	entries := os.ls(ts.vtmp_dir) or { [] }
 	if entries.len == 0 || (ts.rm_binaries && entries.all(it.starts_with('v3_'))) {
 		os.rmdir_all(ts.vtmp_dir) or {}
+	}
+	ts.session_cleanup_mu.unlock()
+	if ts.timeout_s > 0 {
+		// Keep cancellation owned until session cleanup is complete. After this call a
+		// later signal exits immediately and no longer needs a cleanup watcher.
+		cancelled_by := cmdexec.finish_bounded_runs()
+		if cancelled_by != 0 {
+			// The workers can finish before the cancellation watcher claims exit.
+			ts.clean_up_interrupted_session()
+			exit(128 + cancelled_by)
+		}
+	}
+}
+
+// discard removes the folder of a session that will run no tests.
+pub fn (mut ts TestSession) discard() {
+	ts.session_lock.release()
+	testsession.remove(ts.vtmp_dir)
+}
+
+fn (ts &TestSession) remove_session_binaries() {
+	if !ts.build_tools && (ts.rm_binaries || ts.exec_mode == .compile_and_run) {
+		testsession.remove_binaries(ts.vtmp_dir)
+	}
+}
+
+const interrupt_signal = stdatomic.new_atomic(i64(0))
+
+fn note_interrupt(signal os.Signal) {
+	interrupt_signal.store(i64(signal))
+}
+
+// clean_up_when_interrupted removes the session folder when the runner is told to stop. The
+// cleanup is done by a thread, because a signal handler can not safely allocate memory.
+fn (mut ts TestSession) clean_up_when_interrupted() {
+	for signal in [os.Signal.int, .term, .hup] {
+		previous := os.signal_opt(signal, note_interrupt) or { continue }
+		// Keep inherited ignores (SIG_IGN is 1), as with nohup.
+		if voidptr(previous) == voidptr(1) {
+			os.signal_opt(signal, previous) or {}
+		}
+	}
+	spawn ts.wait_for_interrupt()
+}
+
+fn (mut ts TestSession) wait_for_interrupt() {
+	for interrupt_signal.load() == 0 {
+		time.sleep(50 * time.millisecond)
+	}
+	ts.clean_up_interrupted_session()
+	exit(128 + int(interrupt_signal.load()))
+}
+
+// clean_up_interrupted_session removes session artifacts after the runner's child cleanup.
+fn (mut ts TestSession) clean_up_interrupted_session() {
+	ts.session_cleanup_mu.@lock()
+	defer { ts.session_cleanup_mu.unlock() }
+	ts.session_lock.release()
+	if keep_session {
+		ts.remove_session_binaries()
+	} else {
+		testsession.remove(ts.vtmp_dir)
 	}
 }
 
@@ -1066,6 +1217,14 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 	if details.vflags != '' && !is_fmt {
 		cmd_options << os.split_args(details.vflags) or { panic(err) }
 	}
+	// Tests of the module cache, and tests that choose their own cache, build from
+	// scratch and run with a cache of their own: they must neither see the modules
+	// of the shared cache of the session nor publish theirs to it.
+	isolated_cache := produces_file_output && test_uses_own_module_cache(abs_path, details)
+	if produces_file_output && (ts.nocache || isolated_cache || test_builds_without_cache(abs_path))
+		&& '-nocache' !in cmd_options {
+		cmd_options << '-nocache'
+	}
 
 	mut reproduce_options := cmd_options.clone()
 	generated_binary_fpath := os.join_path_single(test_folder_path, generated_binary_fname)
@@ -1090,6 +1249,10 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 		'node ${os.quoted_path(generated_binary_fpath)}'
 	} else {
 		os.quoted_path(generated_binary_fpath)
+	}
+	mut exec_env := map[string]string{}
+	if isolated_cache {
+		exec_env['V3CACHE'] = os.join_path(test_folder_path, 'v3cache')
 	}
 	mut should_be_built := true
 	if details.vbuild != '' {
@@ -1165,7 +1328,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 	if ts.show_stats {
 		ts.append_message(.cmd_begin, cmd, mtc)
 		d_cmd := time.new_stopwatch()
-		mut res := ts.exec(compile_argv, mtc)
+		mut res, stats_run_timed_out := ts.exec_timed(compile_argv, exec_env, mtc)
 		mut status := res.exit_code
 		if res.output != '' {
 			output_kind := if status == 0 { MessageKind.stats_output } else { .stats_error }
@@ -1175,8 +1338,23 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 		cmd_duration = d_cmd.elapsed()
 		ts.append_message_with_duration(.cmd_end, '', cmd_duration, mtc)
 
+		if stats_run_timed_out && !ts.retry_timeouts {
+			ts.benchmark_fail()
+			tls_bench.fail()
+			ts.append_message_with_duration(.fail, tls_bench.step_message_with_label_and_duration(benchmark.b_fail,
+				'${normalised_relative_file}\n>> ${timed_out_message(ts.timeout_s)}', cmd_duration),
+				cmd_duration, mtc)
+			ts.add_failed_test(file, reproduce_cmd)
+			return pool.no_result
+		}
 		if status != 0 {
 			add_automatic_execution_retry(mut details, res)
+			if stats_run_timed_out && details.retry == 0 {
+				details.retry = 1
+			}
+			// Every retry runs under the limit too: an unbounded one would turn a test that
+			// timed out into a pass, or hold this worker for as long as the test hangs.
+			mut last_run_timed_out := stats_run_timed_out
 			os.setenv('VTEST_RETRY_MAX', '${details.retry}', true)
 			for retry := 1; retry <= details.retry; retry++ {
 				if !details.hide_retries {
@@ -1185,7 +1363,8 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 				os.setenv('VTEST_RETRY', '${retry}', true)
 				ts.append_message(.cmd_begin, cmd, mtc)
 				d_cmd_2 := time.new_stopwatch()
-				retry_res := ts.exec(compile_argv, mtc)
+				retry_res, retry_timed_out := ts.exec_timed(compile_argv, exec_env, mtc)
+				last_run_timed_out = retry_timed_out
 				status = retry_res.exit_code
 				if retry_res.output != '' {
 					output_kind := if status == 0 { MessageKind.stats_output } else { .stats_error }
@@ -1194,6 +1373,17 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 				cmd_duration = d_cmd_2.elapsed()
 				ts.append_message_with_duration(.cmd_end, '', cmd_duration, mtc)
 
+				if retry_timed_out && !ts.retry_timeouts {
+					// A timeout is one on whichever run it happens: fail the test by name here.
+					// The retries left would let a later run turn it into a pass.
+					ts.benchmark_fail()
+					tls_bench.fail()
+					ts.append_message_with_duration(.fail, tls_bench.step_message_with_label_and_duration(benchmark.b_fail,
+						'${normalised_relative_file}\n>> ${timed_out_message(ts.timeout_s)}', cmd_duration),
+						cmd_duration, mtc)
+					ts.add_failed_test(file, reproduce_cmd)
+					return pool.no_result
+				}
 				if status == 0 {
 					unsafe {
 						goto test_passed_system
@@ -1214,6 +1404,11 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 			}
 			ts.benchmark_fail()
 			tls_bench.fail()
+			if last_run_timed_out {
+				ts.append_message_with_duration(.fail, tls_bench.step_message_with_label_and_duration(benchmark.b_fail,
+					'${normalised_relative_file}\n>> ${timed_out_message(ts.timeout_s)}', cmd_duration),
+					cmd_duration, mtc)
+			}
 			ts.add_failed_test(file, reproduce_cmd)
 			return pool.no_result
 		}
@@ -1225,7 +1420,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 		compile_d_cmd := time.new_stopwatch()
 		mut compile_r := os.Result{}
 		for cretry in 0 .. max_compilation_retries {
-			compile_r = ts.exec_compiler(compile_argv, mtc)
+			compile_r = ts.exec_compiler(compile_argv, exec_env, mtc)
 			compile_cmd_duration = compile_d_cmd.elapsed()
 			// eprintln('>>>> cretry: ${cretry} | compile_r.exit_code: ${compile_r.exit_code} | compile_cmd_duration: ${compile_cmd_duration:8} | file: ${normalised_relative_file}')
 			if compile_r.exit_code == 0 {
@@ -1257,15 +1452,32 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 		mut failure_output := strings.new_builder(1024)
 		ts.append_message(.cmd_begin, run_cmd, mtc)
 		d_cmd := time.new_stopwatch()
-		mut r := ts.exec_test(os.split_args(run_cmd) or { panic(err) }, mtc)
+		mut r, first_run_timed_out := ts.exec_timed(os.split_args(run_cmd) or { panic(err) },
+			exec_env, mtc)
+		mut run_timed_out := first_run_timed_out
 		cmd_duration = d_cmd.elapsed()
 		ts.append_message_with_duration(.cmd_end, r.output, cmd_duration, mtc)
+		if run_timed_out && !ts.retry_timeouts {
+			// A test that hangs would hang again: fail it by name, and do not run it a second time.
+			ts.benchmark_fail()
+			tls_bench.fail()
+			ts.append_message_with_duration(.fail, tls_bench.step_message_with_label_and_duration(benchmark.b_fail,
+				'${normalised_relative_file}\n>> ${timed_out_message(ts.timeout_s)}\n${r.output.trim_space()}',
+				cmd_duration,
+				preparation: compile_cmd_duration
+			), cmd_duration, mtc)
+			ts.add_failed_test(file, reproduce_cmd)
+			return pool.no_result
+		}
 		if ts.show_asserts && r.exit_code == 0 {
 			println(r.output.split_into_lines().filter(it.contains(' assert')).join('\n'))
 		}
 		if r.exit_code != 0 {
 			mut trimmed_output := r.output.trim_space()
 			add_automatic_execution_retry(mut details, r)
+			if run_timed_out && details.retry == 0 {
+				details.retry = 1 // -retry-timeouts: a killed run has output, so it is not retried by default
+			}
 			if details.retry != 0 {
 				failure_output.write_string(separator)
 				failure_output.writeln(' retry: 0 ; max_retry: ${details.retry} ; r.exit_code: ${r.exit_code} ; trimmed_output.len: ${trimmed_output.len}')
@@ -1279,10 +1491,27 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 				os.setenv('VTEST_RETRY', '${retry}', true)
 				ts.append_message(.cmd_begin, run_cmd, mtc)
 				d_cmd_2 := time.new_stopwatch()
-				r = ts.exec_test(os.split_args(run_cmd) or { panic(err) }, mtc)
+				r, run_timed_out = ts.exec_timed(os.split_args(run_cmd) or { panic(err) },
+					exec_env, mtc)
 				cmd_duration = d_cmd_2.elapsed()
 				ts.append_message_with_duration(.cmd_end, r.output, cmd_duration, mtc)
 
+				if run_timed_out && !ts.retry_timeouts {
+					// A timeout is one on whichever run it happens: fail the test by name here.
+					// The retries left would let a later run turn it into a pass.
+					failure_output.write_string(separator)
+					failure_output.writeln(' retry: ${retry} ; max_retry: ${details.retry} ; r.exit_code: ${r.exit_code} ; trimmed_output.len: ${r.output.trim_space().len}')
+					failure_output.writeln(r.output.trim_space())
+					ts.benchmark_fail()
+					tls_bench.fail()
+					ts.append_message_with_duration(.fail, tls_bench.step_message_with_label_and_duration(benchmark.b_fail,
+						'${normalised_relative_file}\n>> ${timed_out_message(ts.timeout_s)}\n${failure_output.str().trim_space()}',
+						cmd_duration,
+						preparation: compile_cmd_duration
+					), cmd_duration, mtc)
+					ts.add_failed_test(file, reproduce_cmd)
+					return pool.no_result
+				}
 				if r.exit_code == 0 {
 					unsafe {
 						goto test_passed_execute
@@ -1292,6 +1521,9 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 				failure_output.write_string(separator)
 				failure_output.writeln(' retry: ${retry} ; max_retry: ${details.retry} ; r.exit_code: ${r.exit_code} ; trimmed_output.len: ${trimmed_output.len}')
 				failure_output.writeln(trimmed_output)
+				if run_timed_out {
+					failure_output.writeln(timed_out_message(ts.timeout_s))
+				}
 				time.sleep(fail_retry_delay_ms)
 			}
 			full_failure_output := failure_output.str().trim_space()
@@ -1752,32 +1984,29 @@ fn (mut ts TestSession) prepare_shared_v3(files []string) {
 // shares with its parent VTMP.
 const session_shared_object_cache = 'v3_thirdparty_objs'
 
+// shared_test_module_cache_dir is the V3CACHE that test sessions share, when the
+// caller sets none.
+pub fn shared_test_module_cache_dir() string {
+	return os.join_path(os.vtmp_dir(), 'vtest_module_cache')
+}
+
 // setup_new_vtmp_folder creates a new nested folder inside VTMP, then resets VTMP to it,
 // so that V programs/tests will write their temporary files to new location.
-// The new nested folder, and its contents, will get removed after all tests/programs succeed.
+// The new nested folder, and its contents, will get removed after all tests/programs finish, except for
+// the non-binary artifacts of failed tests.
 pub fn setup_new_vtmp_folder(hash string) string {
-	// The V3 module cache defaults to VTMP. Keep it in the shared VTMP, so that each
+	// Test builds share a module cache of their own across sessions, so that each
 	// session does not rebuild every cached module, unless isolation was requested.
 	isolate_cache := os.getenv('V3_TEST_ISOLATE_CACHE') == '1'
+	// It is not the default cache of `v` in VTMP: the builds of a session populate
+	// it concurrently, and must not change what the user's own builds find.
 	if os.getenv('V3CACHE') == '' && !isolate_cache {
-		os.setenv('V3CACHE', os.vtmp_dir(), true)
+		os.setenv('V3CACHE', shared_test_module_cache_dir(), true)
 	}
 	parent_vtmp_dir := os.vtmp_dir()
-	new_vtmp_dir := os.join_path(parent_vtmp_dir, 'tsession_${hash}')
-	os.mkdir_all(new_vtmp_dir) or { panic(err) }
-	// The C objects of thirdparty code and native helpers are cached in VTMP too. Link the
-	// session's cache folder to one in the module cache root, which the driver accepts, so
-	// that each session does not compile them again (mbedtls alone is ~100 objects). Where
-	// links cannot be made, the session keeps its own folder, as before.
-	if !isolate_cache {
-		shared_objects := os.join_path(os.getenv('V3CACHE'), session_shared_object_cache)
-		os.mkdir_all(shared_objects) or {}
-		os.symlink(shared_objects, os.join_path(new_vtmp_dir, session_shared_object_cache)) or {}
+	new_vtmp_dir := testsession.create(parent_vtmp_dir, hash, os.getenv('V3CACHE'), isolate_cache) or {
+		panic(err)
 	}
-	// A test session must not inherit an unrelated `v.mod` from the shared temp
-	// directory, or from whatever contains it. The explicit project-boundary
-	// marker ends the upward search there.
-	os.write_file(os.join_path(new_vtmp_dir, '.v.mod.stop'), '') or { panic(err) }
 	os.setenv('VTMP', new_vtmp_dir, true)
 	return new_vtmp_dir
 }
@@ -1791,6 +2020,7 @@ pub mut:
 	vbuild       string // could be `!(windows && tinyc)`
 	vbuild_line  int    // for more precise error reporting, if the `vbuild` expression is incorrect
 	vflags       string // custom compilation flags for the test (enables for example: `// vtest vflags: -w`, for tests that have known warnings, but should still pass with -W)
+	own_cache    bool   // the test passes its own `-nocache` or `V3CACHE` to the builds it runs
 }
 
 // get_test_details reads the vtest directives in file.
@@ -1821,8 +2051,37 @@ fn test_details_from_lines(lines []string) TestDetails {
 		if line.starts_with('// vtest hide_retries') {
 			res.hide_retries = true
 		}
+		if !res.own_cache && (line.contains('-nocache') || line.contains('V3CACHE')) {
+			res.own_cache = true
+		}
 	}
 	return res
+}
+
+// uncached_test_module_dirs are the modules whose tests build faster without the
+// module cache. A test of `v.types` compiles that module from source with its test
+// files, and the module is most of what the build compiles: the C that the cache
+// splits into units grows with it, and the build compiles 6-11% more instructions
+// with the cache than without it (Apple M4, warm cache, every 4th test of the dir).
+const uncached_test_module_dirs = ['vlib/v/types']
+
+// test_builds_without_cache reports whether the test `file` (an absolute path) is
+// compiled with `-nocache` by default, see uncached_test_module_dirs.
+pub fn test_builds_without_cache(file string) bool {
+	dir := os.dir(file).replace('\\', '/')
+	return uncached_test_module_dirs.any(dir.ends_with('/' + it))
+}
+
+// test_uses_own_module_cache reports whether the test `file` (an absolute path) is
+// kept out of the module cache that the test builds of a session share: the tests of
+// `v.modulecache`, `*cache*_test.v`, `unchanged_build_*` and `program_executable_*`
+// files, and tests that pass their own `-nocache` or `V3CACHE`.
+pub fn test_uses_own_module_cache(file string, details TestDetails) bool {
+	path := file.replace('\\', '/')
+	name := os.file_name(path)
+	return details.own_cache || path.contains('/vlib/v/modulecache/')
+		|| name.all_before_last('_test').contains('cache')
+		|| name.starts_with('unchanged_build_') || name.starts_with('program_executable_')
 }
 
 pub fn find_started_process(pname string) !string {

@@ -1,6 +1,8 @@
 @[has_globals]
 module builtin
 
+const memory_failure_message = 'memory allocation failure'
+
 // v_memory_panic will be true, *only* when a call to malloc/realloc/vcalloc etc could not succeed.
 // In that situation, functions that are registered with at_exit(), should be able to limit their
 // activity accordingly, by checking this flag.
@@ -24,7 +26,15 @@ fn _memory_panic(fname string, size int) {
 		eprint(' < 0')
 	}
 	eprintln(')')
-	panic('memory allocation failure')
+	if g_panic_state.top != unsafe { nil } && !g_panic_state.memory_record_active {
+		panic_allocation_failure(memory_failure_message)
+	}
+	$if freestanding {
+		// Panic formatting can allocate and fail recursively during OOM.
+		eprintln('memory allocation failure')
+		exit(1)
+	}
+	panic(memory_failure_message)
 }
 
 __global total_m = i64(0)
@@ -57,7 +67,8 @@ fn C.vheap_free(p voidptr)
 
 @[if track_heap ?]
 fn _ht_alloc(p &u8, n int) {
-	C.vheap_alloc(p, u64(n))
+	// A failed request creates no live allocation for a profiler to record.
+	if p != unsafe { nil } { C.vheap_alloc(p, u64(n)) }
 }
 
 @[if track_heap ?]
@@ -81,8 +92,8 @@ pub fn malloc(n int) &u8 {
 		return &u8(unsafe { nil })
 	}
 	mut res := &u8(unsafe { nil })
-	$if builtin_arena ? {
-		// A scoped arena of the current thread (see arena_d_builtin_arena.c.v)
+	$if !prealloc && !no_builtin_arena ? {
+		// A scoped arena of the current thread (see arena_notd_no_builtin_arena.c.v)
 		// serves first.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			res = g_arena_alloc_hook(n, 0)
@@ -140,7 +151,7 @@ pub fn malloc_noscan(n int) &u8 {
 		_memory_panic(@FN, n)
 	}
 	mut res := &u8(unsafe { nil })
-	$if builtin_arena ? {
+	$if !prealloc && !no_builtin_arena ? {
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			res = g_arena_alloc_hook(n, 0)
 			if res != 0 {
@@ -193,7 +204,7 @@ pub fn malloc_noscan(n int) &u8 {
 // unaligned offset. Keep normal allocator hooks and tracing on their existing path.
 @[inline; unsafe]
 fn malloc_string_buffer(n int) &u8 {
-	$if prealloc && !builtin_arena ?&& !trace_malloc ? {
+	$if prealloc && !trace_malloc ? {
 		if n < 0 {
 			_memory_panic('malloc_noscan', n)
 		}
@@ -252,7 +263,7 @@ pub fn malloc_uncollectable(n int) &u8 {
 	}
 
 	mut res := &u8(unsafe { nil })
-	$if builtin_arena ? {
+	$if !prealloc && !no_builtin_arena ? {
 		// Arena chunks are uncollectable with the Boehm GC too.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			res = g_arena_alloc_hook(n, 0)
@@ -306,7 +317,7 @@ pub fn v_realloc(b &u8, n int) &u8 {
 		C.fprintf(C.stderr, c'v_realloc %6d\n', n)
 	}
 	mut new_ptr := &u8(unsafe { nil })
-	$if builtin_arena ? {
+	$if !prealloc && !no_builtin_arena ? {
 		// Arena memory never reaches the C allocator; see arena_realloc.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			new_ptr = g_arena_realloc_hook(b, -1, n)
@@ -365,7 +376,7 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 	$if prealloc {
 		return unsafe { prealloc_realloc(old_data, old_size, new_size) }
 	}
-	$if builtin_arena ? {
+	$if !no_builtin_arena ? {
 		// Arena memory never reaches the C allocator; see arena_realloc.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			arena_ptr := g_arena_realloc_hook(old_data, old_size, new_size)
@@ -397,6 +408,9 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 		nptr = unsafe { &u8(vgc_realloc(old_data, uint(new_size))) }
 	} $else $if gcboehm ? {
 		nptr = unsafe { C.GC_REALLOC(old_data, new_size) }
+	} $else $if v_bare_libc ? {
+		// Keep libc's realloc symbol and allocation domain intact for C callers.
+		nptr = unsafe { C.realloc(old_data, new_size) }
 	} $else $if freestanding {
 		// the freestanding runtime (builtin/freestanding.c.v or linux_bare)
 		// provides realloc/1 in place of the libc call
@@ -423,22 +437,56 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 	return nptr
 }
 
+// checked_zero_allocation rejects an unsuccessful nonempty backing allocation
+// before the result reaches zeroing, allocation hooks, or user code.
+@[inline]
+fn checked_zero_allocation(ptr voidptr, n int) &u8 {
+	if _unlikely_(isnil(ptr)) && n > 0 { _memory_panic('vcalloc', n) }
+	return unsafe { &u8(ptr) }
+}
+
 // vcalloc dynamically allocates a zeroed `n` bytes block of memory on the heap.
 // vcalloc returns a `byteptr` pointing to the memory address of the allocated space.
 // vcalloc checks for negative values given in `n`.
 @[inline]
 pub fn vcalloc(n int) &u8 {
+	return vcalloc_impl(n, true)
+}
+
+// vcalloc_impl shares V's zeroed allocation path with explicit heap allocators.
+// use_arena is a constant at each call site; opting out never changes thread-local state.
+@[inline]
+fn vcalloc_impl(n int, use_arena bool) &u8 {
+	return vcalloc_scoped_impl(n, use_arena, true, false)
+}
+
+// vcalloc_heap allocates zeroed, scanned memory through the configured GC or
+// manual heap, bypassing scoped arenas and preallocation. It does not change
+// the current allocator and does not root the returned pointer for the caller.
+// Keep a live reference while using it. Zero returns nil; negative sizes panic.
+@[inline]
+pub fn vcalloc_heap(n int) &u8 {
+	return vcalloc_scoped_impl(n, false, false, false)
+}
+
+// vcalloc_heap_nothrow allocates like vcalloc_heap and returns nil if allocation fails.
+pub fn vcalloc_heap_nothrow(n int) &u8 {
+	return vcalloc_scoped_impl(n, false, false, true)
+}
+
+@[inline]
+fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) &u8 {
 	$if trace_vcalloc ? {
 		total_m += n
 		C.fprintf(C.stderr, c'vcalloc %6d total %10d\n', n, total_m)
 	}
 	if n < 0 {
-		_memory_panic(@FN, n)
+		_memory_panic('vcalloc', n)
 	} else if n == 0 {
 		return &u8(unsafe { nil })
 	}
-	$if builtin_arena ? {
-		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
+	$if !prealloc && !no_builtin_arena ? {
+		if use_arena && _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			arena_ptr := g_arena_alloc_hook(n, 0)
 			if arena_ptr != 0 {
 				// Reset arenas reuse their memory, so it is not zeroed.
@@ -448,35 +496,41 @@ pub fn vcalloc(n int) &u8 {
 		}
 	}
 	$if prealloc {
-		return unsafe { prealloc_calloc(n) }
-	} $else $if vgc ? {
-		return unsafe { &u8(vgc_calloc(uint(n))) }
+		if use_prealloc {
+			return unsafe { prealloc_calloc(n) }
+		}
+	}
+	mut ptr := &u8(unsafe { nil })
+	$if vgc ? {
+		ptr = unsafe { &u8(vgc_calloc(uint(n))) }
 	} $else $if gcboehm ? {
-		return unsafe { &u8(C.GC_MALLOC(n)) }
+		ptr = unsafe { C.GC_MALLOC(n) }
 	} $else {
 		$if windows {
 			// Warning! On windows, we always use _aligned_malloc to allocate memory.
 			// This ensures that we can later free the memory with _aligned_free
 			// without needing to track whether the memory was originally allocated
 			// by malloc or _aligned_malloc/_aligned_realloc/_aligned_recalloc.
-			ptr := unsafe { C._aligned_malloc(n, 1) }
-			if ptr != &u8(unsafe { nil }) {
-				unsafe { C.memset(ptr, 0, n) }
-			}
-			_ht_alloc(ptr, n)
-			return ptr
+			ptr = unsafe { C._aligned_malloc(n, 1) }
 		} $else $if freestanding {
 			// route through the freestanding runtime instead of the libc calloc
-			r := unsafe { __calloc(1, uint(n)) }
-			_ht_alloc(r, n)
-			return &u8(r)
+			ptr = unsafe { &u8(__calloc(1, uint(n))) }
 		} $else {
-			r := unsafe { C.calloc(1, n) }
-			_ht_alloc(r, n)
-			return r
+			ptr = unsafe { C.calloc(1, n) }
 		}
 	}
-	return &u8(unsafe { nil }) // not reached, TODO: remove when V's checker is improved
+	// Fallible callers must see nil before zeroing or reporting a live allocation.
+	if _unlikely_(isnil(ptr)) {
+		if !can_fail { _memory_panic('vcalloc', n) }
+		return unsafe { nil }
+	}
+	$if !vgc ?&& !gcboehm ? {
+		$if windows {
+			unsafe { C.memset(ptr, 0, n) }
+		}
+		_ht_alloc(ptr, n)
+	}
+	return ptr
 }
 
 // special versions of the above that allocate memory which is not scanned
@@ -493,12 +547,12 @@ pub fn vcalloc_noscan(n int) &u8 {
 		if n < 0 {
 			_memory_panic(@FN, n)
 		}
-		return unsafe { &u8(vgc_calloc(uint(n))) }
+		return checked_zero_allocation(unsafe { vgc_calloc(uint(n)) }, n)
 	} $else $if gcboehm ? {
 		if n < 0 {
 			_memory_panic(@FN, n)
 		}
-		$if builtin_arena ? {
+		$if !no_builtin_arena ? {
 			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) && n > 0 {
 				arena_ptr := g_arena_alloc_hook(n, 0)
 				if arena_ptr != 0 {
@@ -508,12 +562,11 @@ pub fn vcalloc_noscan(n int) &u8 {
 			}
 		}
 		$if gcboehm_opt ? {
-			res := unsafe { C.GC_MALLOC_ATOMIC(n) }
-			unsafe { C.memset(res, 0, n) }
-			return &u8(res)
+			res := checked_zero_allocation(unsafe { C.GC_MALLOC_ATOMIC(n) }, n)
+			if n > 0 { unsafe { C.memset(res, 0, n) } }
+			return res
 		} $else {
-			res := unsafe { C.GC_MALLOC(n) }
-			return &u8(res)
+			return checked_zero_allocation(unsafe { C.GC_MALLOC(n) }, n)
 		}
 	} $else {
 		return unsafe { vcalloc(n) }
@@ -524,6 +577,20 @@ pub fn vcalloc_noscan(n int) &u8 {
 // free allows for manually freeing memory allocated at the address `ptr`.
 @[unsafe]
 pub fn free(ptr voidptr) {
+	unsafe { free_impl(ptr, true) }
+}
+
+// vfree_heap releases memory from vcalloc_heap using the configured GC/manual
+// release policy, bypassing preallocation's free no-op. It does not change the
+// current allocator. Only pass a live ordinary-heap allocation, once; nil is valid.
+// GC modes retain their normal free policy, and arenas still own their storage.
+@[unsafe]
+pub fn vfree_heap(ptr voidptr) {
+	unsafe { free_impl(ptr, false) }
+}
+
+@[inline; unsafe]
+fn free_impl(ptr voidptr, use_prealloc bool) {
 	$if trace_free ? {
 		C.fprintf(C.stderr, c'free ptr: %p\n', ptr)
 	}
@@ -556,8 +623,9 @@ pub fn free(ptr voidptr) {
 		return
 	}
 	$if prealloc {
-		return
-	} $else $if vgc ? {
+		if use_prealloc { return }
+	}
+	$if vgc ? {
 		// VGC: explicit free is optional (GC will collect unreachable objects).
 		// But hint the allocator for faster reuse.
 		vgc_free(ptr)
@@ -568,7 +636,7 @@ pub fn free(ptr voidptr) {
 		//
 		// The exception is doing leak detection for manual memory management:
 		$if gcboehm_leak ? {
-			$if builtin_arena ? {
+			$if !no_builtin_arena ? {
 				// Arena memory is released in bulk by its arena.
 				if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) && g_arena_owns_hook(ptr) {
 					return
@@ -576,12 +644,8 @@ pub fn free(ptr voidptr) {
 			}
 			unsafe { C.GC_FREE(ptr) }
 		}
-	} $else $if freestanding {
-		// route through the freestanding runtime instead of the libc free
-		unsafe { __free(ptr) }
-		return
 	} $else {
-		$if builtin_arena ? {
+		$if !no_builtin_arena ? {
 			// Arena memory is released in bulk by its arena.
 			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) && g_arena_owns_hook(ptr) {
 				return
@@ -591,7 +655,9 @@ pub fn free(ptr voidptr) {
 		// the block to the C allocator, and it mirrors where _ht_alloc fires, so
 		// report the free here (after the nil / none__ / nop / GC guards above).
 		_ht_free(ptr)
-		$if windows {
+		$if freestanding {
+			unsafe { __free(ptr) }
+		} $else $if windows {
 			// Warning! On windows, we always use _aligned_free to free memory.
 			unsafe { C._aligned_free(ptr) }
 		} $else {
@@ -606,7 +672,7 @@ fn free_unaliased(ptr voidptr) {
 		return
 	}
 	$if gcboehm ? {
-		$if builtin_arena ? {
+		$if !no_builtin_arena ? {
 			// Scoped arena allocations are released in bulk, including unique buffers.
 			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) && g_arena_owns_hook(ptr) {
 				return
@@ -698,7 +764,7 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 	if n < 0 {
 		_memory_panic(@FN, n)
 	}
-	$if builtin_arena ? {
+	$if !prealloc && !no_builtin_arena ? {
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			arena_ptr := g_arena_alloc_hook(n, align)
 			if arena_ptr != 0 {
@@ -725,10 +791,11 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 		// builds, which Vinix does not use, call this.
 		panic('memdup_align is not implemented on Vinix')
 	} $else $if freestanding {
-		// todo: is this safe to call malloc there? We export __malloc as malloc and it uses dlmalloc behind the scenes
-		// so theoretically it is safe
-		panic('memdup_align is not implemented with -freestanding')
-		res = unsafe { __malloc(uint(n)) }
+		$if native && linux {
+			res = unsafe { bmem_aligned_alloc(u64(n), u64(align)) }
+		} $else {
+			res = unsafe { __malloc_align(uint(n), uint(align)) }
+		}
 	} $else {
 		$if windows {
 			// Warning! On windows, we always use _aligned_malloc to allocate memory.

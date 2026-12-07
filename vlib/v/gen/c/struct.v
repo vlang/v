@@ -4440,10 +4440,12 @@ fn (mut g FlatGen) shared_dup_fns() {
 		g.writeln('static inline void* __dup${name}(void* src, int sz) {')
 		g.writeln('#if defined(_VPREALLOC)')
 		g.writeln('\t${name}* dest = (${name}*)malloc((size_t)sz);')
-		g.writeln('#else')
-		g.writeln('\t${name}* dest = (${name}*)malloc_uncollectable((ptrdiff_t)sz);')
-		g.writeln('#endif')
 		g.writeln('\tmemcpy(dest, src, (size_t)sz);')
+		g.writeln('#else')
+		// Shared aliases and worker stacks keep the non-moving wrapper alive.
+		// Uncollectable storage would permanently root it and its payload.
+		g.writeln('\t${name}* dest = (${name}*)memdup(src, (ptrdiff_t)sz);')
+		g.writeln('#endif')
 		g.writeln('\tsync__RwMutex__init(&dest->mtx);')
 		g.writeln('\treturn dest;')
 		g.writeln('}')
@@ -4496,7 +4498,12 @@ fn (mut g FlatGen) gen_local_shared_value_selector(base_id flat.NodeId, field st
 		return true
 	}
 	g.write('->val.')
-	g.write(c_field_name(field))
+	// Shared storage is handled before the general synthetic sum-tag selector.
+	if field == '__v_sum_type_tag__' && g.sum_type_name_for_type(base_type) != none {
+		g.write('typ')
+	} else {
+		g.write(c_field_name(field))
+	}
 	if base_type is types.Struct {
 		if _ := g.shared_field_info(base_type.source_type_id(), field) {
 			g.write('->val')
@@ -6960,7 +6967,7 @@ fn (g &FlatGen) skip_builtin_struct(name string) bool {
 			return true
 		}
 		if name == 'C.itimerspec' && g.target.os in ['linux', 'android', 'termux']
-			&& g.c_directives_use_system_libc() {
+			&& (g.target_libc_headers || g.c_directives_use_system_libc()) {
 			return true
 		}
 		if name[2..] in c_system_header_struct_names && g.c_directives_use_system_libc() {
