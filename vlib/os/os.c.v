@@ -312,12 +312,20 @@ pub fn rename_dir(src string, dst string) ! {
 		w_dst := dst.replace('/', '\\')
 		ret := C._wrename(w_src.to_wide(), w_dst.to_wide())
 		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+			code := C.errno
+			return error_posix(
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	} $else {
 		ret := C.rename(&char(src.str), &char(dst.str))
 		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+			code := C.errno
+			return error_posix(
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	}
 }
@@ -335,7 +343,11 @@ pub fn rename(src string, dst string) ! {
 		w_dst := rdst.replace('/', '\\')
 		ret := C._wrename(w_src.to_wide(), w_dst.to_wide())
 		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+			code := C.errno
+			return error_posix(
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	} $else $if freestanding || syscalls {
 		e := bf_rename(src, rdst)
@@ -345,7 +357,11 @@ pub fn rename(src string, dst string) ! {
 	} $else {
 		ret := C.rename(&char(src.str), &char(rdst.str))
 		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+			code := C.errno
+			return error_posix(
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	}
 }
