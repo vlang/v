@@ -4,6 +4,8 @@ module snappy
 // Helpers
 // ---------------------------------------------------------------------------
 
+const block_test_input = block_test_byte_ramp(200_000)
+
 fn block_test_byte_ramp(size int) []u8 {
 	block := []u8{len: 256, init: u8(index)}
 	mut input := []u8{len: size}
@@ -87,14 +89,13 @@ fn test_lorem_ipsum() {
 
 fn test_multi_block() {
 	// Larger than one 64 KiB block to exercise the block-splitting path.
-	input := block_test_byte_ramp(200_000)
-	round_trip('multi-block', input) or { panic(err) }
+	round_trip('multi-block', block_test_input) or { panic(err) }
 }
 
 fn test_max_compressed_length_bound() {
 	for n in [0, 1, 100, 1000, 65536, 200_000] {
 		bound := max_compressed_length(n)
-		input := block_test_byte_ramp(n)
+		input := block_test_input[..n]
 		compressed := compress(input)
 		assert compressed.len <= bound, 'max_compressed_length(${n})=${bound} exceeded by ${compressed.len}'
 	}
