@@ -37,7 +37,7 @@ fn c_compiler_answer(path string, mut stats CObjectCacheStats) os.Result {
 	if known := stats.compiler_answers[path] {
 		return known
 	}
-	answer := v3_c_compiler_version(path)
+	answer := v3_c_compiler_version(path, stats.vroot)
 	stats.compiler_answers[path] = answer
 	return answer
 }
@@ -46,10 +46,14 @@ fn c_compiler_answer(path string, mut stats CObjectCacheStats) os.Result {
 // /usr/bin/cc answers for the toolchain it selects, so it is asked every time. The
 // bundled TinyCC is the compiler itself: its answer is recorded with the identity of
 // its file (see v3_tcc_probe_marker) and read back while the file is unchanged.
-fn v3_c_compiler_version(path string) os.Result {
+fn v3_c_compiler_version(path string, vroot string) os.Result {
 	bundled_tcc := os.file_name(path) == 'tcc.exe' && os.file_name(os.dir(path)) == 'tcc'
 		&& os.file_name(os.dir(os.dir(path))) == 'thirdparty'
-	marker := if bundled_tcc { v3_tcc_probe_marker('version', path, ['--version']) } else { '' }
+	marker := if bundled_tcc {
+		v3_tcc_probe_marker('version', path, ['--version'], vroot)
+	} else {
+		''
+	}
 	if marker.len > 0 {
 		if recorded := os.read_file(marker) {
 			if recorded.starts_with('0\n') {
