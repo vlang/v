@@ -626,7 +626,7 @@ fn test_rejects_trailing_data_after_server_finished() ! {
 	h.receive_handshake_bytes(flight) or {
 		assert err.msg().contains('trailing data after server Finished')
 		assert h.state() == .failed
-		assert h.failure_alert() == .decode_error
+		assert h.failure_alert() == .unexpected_message
 		return
 	}
 	assert false, 'trailing data after server Finished must abort the handshake'

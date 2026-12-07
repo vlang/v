@@ -250,8 +250,8 @@ fn check_leaf_rsa_floor(leaf Certificate, min_bits int) ! {
 	rsa_key := leaf.rsa_public_key or {
 		return error('pki: leaf certificate missing valid RSA public key')
 	}
-	if rsa_key.size_bytes * 8 < min_bits {
-		return error('pki: leaf RSA key too short (${rsa_key.size_bytes * 8} bits < ${min_bits})')
+	if rsa_key.modulus_bits < min_bits {
+		return error('pki: leaf RSA key too short (${rsa_key.modulus_bits} bits < ${min_bits})')
 	}
 }
 
@@ -359,8 +359,8 @@ fn verify_cert_signature(child Certificate, parent Certificate) ! {
 			}
 			// CA signing keys are floored at 2048 bits regardless of trust-store
 			// contents (CA/Browser Forum baseline).
-			if rsa_key.size_bytes < 256 {
-				return error('pki: CA RSA key too short (${rsa_key.size_bytes * 8} bits < 2048)')
+			if rsa_key.modulus_bits < 2048 {
+				return error('pki: CA RSA key too short (${rsa_key.modulus_bits} bits < 2048)')
 			}
 			// For PKCS#1 v1.5 the OID identifies hash+scheme; PSS carries the hash in signature_hash_oid.
 			is_pss := child.signature_algo_oid == '1.2.840.113549.1.1.10' // id-RSASSA-PSS

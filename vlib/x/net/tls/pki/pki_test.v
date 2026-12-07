@@ -311,9 +311,10 @@ fn test_verify_certificate_chain_rejects_expired_cert_on_path() ! {
 fn rsa_leaf_of_bits(bits int) Certificate {
 	modulus := []u8{len: bits / 8, init: 0xab}
 	key := RsaPublicKey{
-		n:          big.Integer{}
-		e:          u64(65537)
-		size_bytes: modulus.len
+		n:            big.Integer{}
+		e:            u64(65537)
+		size_bytes:   modulus.len
+		modulus_bits: bits
 	}
 	return Certificate{
 		public_key_algo: .rsa

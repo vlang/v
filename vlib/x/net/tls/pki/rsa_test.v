@@ -247,3 +247,16 @@ fn test_parse_rsa_public_key_accepts_modulus_at_ceiling() ! {
 	assert k.size_bytes == max_rsa_modulus_bytes
 	assert k.e == 65537
 }
+
+fn test_verify_pss_openssl_2049_bit_key() ! {
+	// OpenSSL-generated RSA-PSS/SHA-256 signature with a 32-byte salt.
+	// RFC 8017 §8.1.2 requires emLen = ceil((modBits - 1) / 8) = 256,
+	// even though this 2049-bit key and its signature are 257 bytes long.
+	der := hex.decode('3082010a0282010101d24965d0993e36a610f29347d72ede9338405bd0f5c2a3219734afab7fd44d02dba1cc58ed8ea8ec80512a778278fdfc6512f8c46e1f367b66f0782d8053ab3e8cf997b55b7332d54f59ec6f8d6f907e404695b211ef4a377e20d2b9ebf498204b3e0889692ddf13e507160adda1d903fec4699ecd3f84700deab9be26fcd104ed12cbec0734f6229be94293376556543fb401e532848fdf93483d079befcf13b4c3cae638015ea4dc4a139c629a0abed1ee73976ca8f4632acf313ebfa5648b3ce94d5db4bf7e43e666c7b95b88b660a38d5c227d5407e032c6580606a11520bd85cab74f0b9399f38e4e28139f9c2009430e4ef437e266c76fc85c8d7d9c770203010001')!
+	sig := hex.decode('00c9f2b27f50d90190c655999e49d8d3298ad9c1ffbc86b6e690983e01bf92e7e3cbf439845d6ea2752bf5460de6dc55b895631731c62d807ed914e2185310368ab5cafdaa0448a0000369b070d8cec6925358d7beaaabbaffe327199ad71f5a939c07d0a9f356c7c6ee08e19f59b22c1dd29ccc65d47fb93342031fcd2e578450f5d5f859654bc30ea222b0df140f8d75f8011eac92cb132e3c52a1f460fa0e18657c7d2714bd3eca03cb087bf4c8613d9ebb0b2cd56120260ef5b6ce5ad719a6ff366f0578175af2689282796bdf35db3a5a7cce14ae8bfbbc819a833df19ac883c8faa70ad84ab575d31de1ff88a081bfb0656b1995a83cdae8af2c9f614185')!
+	message := hex.decode('56205253412d50535320323034392d62697420696e7465726f7065726162696c6974792074657374')!
+	k := parse_rsa_public_key(der)!
+	assert k.modulus_bits == 2049
+	assert sig.len == k.size_bytes
+	assert k.verify_pss('sha256', sha256.sum256(message), sig)!
+}

@@ -94,15 +94,27 @@ fn test_host_from_address_edge_cases() ! {
 	assert host_from_address('example.com') == 'example.com'
 }
 
-// test_read_raw_record_oversized_payload verifies immediate rejection of records
-// with declared length > max_ciphertext_record_len before allocating/reading.
-fn test_read_raw_record_oversized_payload() ! {
-	mut c := new_test_conn()!
-	// Header declaring 20000 bytes payload (> max_ciphertext_record_len 16640)
-	c.recv_buf << [u8(0x17), 0x03, 0x03, 0x4e, 0x20]
-	if _ := c.read_raw_record() {
-		assert false
+// test_read_raw_record_ciphertext_length_boundaries checks the inclusive 16,640-byte
+// socket-framing limit and verifies 16,641 bytes pins record_overflow immediately.
+fn test_read_raw_record_ciphertext_length_boundaries() ! {
+	mut accepted := new_test_conn()!
+	payload := []u8{len: 16640, init: 0xa5}
+	accepted.recv_buf << new_record(.application_data, payload).serialize()
+	rec := accepted.read_raw_record()!
+	assert rec.payload.len == 16640
+
+	mut rejected := new_test_conn()!
+	over_limit := 16641
+	rejected.recv_buf << [u8(ContentType.application_data), 0x03, 0x03, u8(over_limit >> 8),
+		u8(over_limit)]
+	rejected.read_raw_record() or {
+		assert err.msg().contains('16641')
+		assert err.msg().contains('16640')
+		alert := rejected.fail_alert or { panic('oversized record must pin record_overflow') }
+		assert alert == handshake.AlertDescription.record_overflow
+		return
 	}
+	assert false
 }
 
 // test_conn_nil_safety verifies that calling close() and read(empty) on a

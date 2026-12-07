@@ -530,6 +530,12 @@ fn (mut h HandshakeCore) handle_finished(full_msg []u8, body []u8) ![]HandshakeM
 	}
 	h.update_transcript(full_msg)!
 
+	// Any remaining bytes came from the same handshake-key-protected record as
+	// Finished. Post-handshake messages require application traffic keys.
+	if h.reassembly.len > 0 {
+		return h.classify_failure(.unexpected_message, 'handshake: trailing data after server Finished in handshake-key record (unexpected_message)')
+	}
+
 	// Advance the key schedule to the application phase: Master Secret, then the
 	// application traffic secrets bound to the transcript including server Finished.
 	th_sfin := h.transcript.current_hash()
@@ -545,14 +551,6 @@ fn (mut h HandshakeCore) handle_finished(full_msg []u8, body []u8) ![]HandshakeM
 	wipe_secret(mut master_secret)
 	h.c_app_tsec = c_ap
 	h.s_app_tsec = s_ap
-
-	// RFC 8446 §5.1: handshake messages MUST NOT span key changes. Server Finished is
-	// encrypted under handshake keys; NewSessionTicket and KeyUpdate use application
-	// keys and must appear in their own TLS records. Any trailing bytes after Finished
-	// mean they were coalesced into the same record — reject.
-	if h.reassembly.len > 0 {
-		return h.classify_failure(.decode_error, 'handshake: trailing data after server Finished in handshake flight (decode_error)')
-	}
 
 	// The client's Certificate follows the complete server flight (§4.4.1), so it is
 	// excluded from the server Finished and application-secret transcripts above but

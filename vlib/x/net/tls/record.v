@@ -33,14 +33,11 @@ const legacy_record_version = u16(0x0303) // TLS 1.2
 
 // Wire-size limits for a single record (RFC 8446 §5.2): a plaintext record carries
 // at most 2^14 bytes; the decrypted content is bounded by 2^14 plus the one inner
-// content-type byte; and §5.2 caps the whole ciphertext record at 2^14 + 256 (inner
-// type byte, AEAD tag, and padding). A received ciphertext above that is not
-// conforming and is refused with record_overflow. The sender bound is max_plaintext
-// record len (2^14), the record_overflow bound applies to received ciphertext.
+// content-type byte, and a ciphertext record is capped at 2^14 + 256 bytes.
 const record_header_len = 5
 const max_plaintext_record_len = 16384 // 2^14 bytes
-const max_record_overhead = 256 // inner type byte + AEAD tag + padding (RFC 8446 §5.2 ciphertext bound)
-const max_ciphertext_record_len = max_plaintext_record_len + max_record_overhead // 16640
+const max_record_overhead = 256 // maximum ciphertext expansion (RFC 8446 §5.2)
+const max_ciphertext_record_len = max_plaintext_record_len + max_record_overhead
 
 // Record is a raw TLS record frame: the 5-byte header plus its opaque payload.
 struct Record {

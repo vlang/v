@@ -109,174 +109,26 @@ fn expect_dial_failure(addr string, want string, res_ch chan string) ! {
 // ---- Full handshake over TCP ----
 // full_handshake_script is the record-layer twin of the fakeserver flight.
 fn full_handshake_script(mut c net.TcpConn) ! {
-	run_full_handshake(mut c, false, []u8{})!
+	run_full_handshake(mut c, false, false, []u8{})!
 }
 
 // chacha_handshake_script is the full flight under TLS_CHACHA20_POLY1305_SHA256 —
 // the software-preferred suite every AES-only test never reached, so it drives the
 // record layer's install/rekey §7.5 key-ownership path end to end.
 fn chacha_handshake_script(mut c net.TcpConn) ! {
-	run_flight(mut c, handshake.CipherSuite.tls_chacha20_poly1305_sha256, false, []u8{})!
+	run_flight(mut c, handshake.CipherSuite.tls_chacha20_poly1305_sha256, false, false,
+		[]u8{})!
 }
 
 // split_ticket_script is run_full_handshake with the NewSessionTicket fragmented.
 fn split_ticket_script(mut c net.TcpConn) ! {
-	run_full_handshake(mut c, true, []u8{})!
+	run_full_handshake(mut c, true, false, []u8{})!
 }
 
-// key_update_pair_script is the standard flight plus two consecutive KeyUpdate
-// messages as separate records under successive generations (§4.6.3 allows crossing
-// requests; §4.5 is EndOfEarlyData, not a KeyUpdate prohibition). The first KeyUpdate
-// retires generation 0, the second retires generation 1, and the tail record rides
-// generation 2 — the client must rekey its read leg twice to open it.
-fn key_update_pair_script(mut c net.TcpConn) ! {
-	ch_rec := scripted_read_record(mut c)!
-	if ch_rec.content_type != .handshake {
-		return error('expected a handshake record first, got ${ch_rec.content_type}')
-	}
-	_ := scripted_read_record(mut c)! // client dummy CCS
-
-	mut srv := fakeserver.new_server() or {
-		return error('fakeserver: ${err.msg()}')
-	}
-	fl := srv.handle_client_hello(ch_rec.payload) or {
-		return error('fakeserver CH: ${err.msg()}')
-	}
-	c.write(new_record(.handshake, fl.server_hello).serialize()) or { return err }
-	c.write(change_cipher_spec().serialize()) or { return err }
-
-	skey, siv := srv.server_handshake_keys() or { return error('fakeserver keys: ${err.msg()}') }
-	saead := handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, skey) or { return err }
-	mut senc := new_tls_protection(saead, siv)!
-	nst := srv.new_session_ticket() or { return error('fakeserver NST: ${err.msg()}') }
-	for m in fl.rest {
-		c.write(senc.encrypt_record(.handshake, m)!.serialize()) or { return err }
-	}
-
-	cfin_rec := scripted_read_record(mut c)!
-	ckey, civ := srv.client_handshake_keys() or { return error('fakeserver keys: ${err.msg()}') }
-	caead := handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, ckey) or { return err }
-	mut cdec := new_tls_protection(caead, civ)!
-	dec := cdec.decrypt_record(cfin_rec)!
-	srv.handle_client_finished(dec.plaintext) or { return error('fakeserver Finished: ${err.msg()}') }
-
-	akey, aiv := srv.server_app_keys() or { return error('fakeserver keys: ${err.msg()}') }
-	aaead := handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, akey) or { return err }
-	mut aenc := new_tls_protection(aaead, aiv)! // generation 0
-	c.write(aenc.encrypt_record(.handshake, nst)!.serialize()) or { return err }
-	c.write(aenc.encrypt_record(.application_data, 'hello from fakeserver'.bytes())!.serialize()) or {
-		return err
-	}
-
-	// First KeyUpdate retires generation 0, sent under generation 0 keys.
-	c.write(aenc.encrypt_record(.handshake, handshake.build_key_update(false))!.serialize()) or {
-		return err
-	}
-
-	// Derive generation 1 from generation 0.
-	hash := handshake.suite_hash_algo(.tls_aes_128_gcm_sha256)
-	g1_secret := handshake.hkdf_expand_label(hash, srv.server_app_secret()!, 'traffic upd', []u8{}, hash.hash_len())!
-	g1_key := handshake.hkdf_expand_label(hash, g1_secret, 'key', []u8{}, handshake.suite_key_len(.tls_aes_128_gcm_sha256))!
-	g1_iv := handshake.hkdf_expand_label(hash, g1_secret, 'iv', []u8{}, 12)!
-	mut g1_enc := new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, g1_key)!, g1_iv)! // generation 1
-
-	// Second KeyUpdate retires generation 1, sent under generation 1 keys.
-	c.write(g1_enc.encrypt_record(.handshake, handshake.build_key_update(false))!.serialize()) or {
-		return err
-	}
-
-	// Derive generation 2 from generation 1.
-	g2_secret := handshake.hkdf_expand_label(hash, g1_secret, 'traffic upd', []u8{}, hash.hash_len())!
-	g2_key := handshake.hkdf_expand_label(hash, g2_secret, 'key', []u8{}, handshake.suite_key_len(.tls_aes_128_gcm_sha256))!
-	g2_iv := handshake.hkdf_expand_label(hash, g2_secret, 'iv', []u8{}, 12)!
-	mut g2_enc := new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, g2_key)!, g2_iv)! // generation 2
-
-	// Tail application data under generation 2 — only decryptable after both rekeys.
-	c.write(g2_enc.encrypt_record(.application_data, 'two updates then data'.bytes())!.serialize()) or {
-		return err
-	}
-}
-
-// key_update_request_script is the standard flight plus two consecutive peer
-// KeyUpdate(update_requested) messages. The script ratchets only its own write leg
-// (server_app_secret() supplies it) and never reads the client's update_not_requested
-// answers; each answer is a buffered response the client must send before the next
-// request arrives. The first update retires generation 0, the second retires
-// generation 1, and the tail record rides generation 2 — the client must rekey its
-// read leg twice to open it, and each request must be answered and cleared before
-// the next request is accepted (§4.6.3).
-fn key_update_request_script(mut c net.TcpConn) ! {
-	ch_rec := scripted_read_record(mut c)!
-	if ch_rec.content_type != .handshake {
-		return error('expected a handshake record first, got ${ch_rec.content_type}')
-	}
-	_ := scripted_read_record(mut c)! // client dummy CCS
-
-	mut srv := fakeserver.new_server() or {
-		return error('fakeserver: ${err.msg()}')
-	}
-	fl := srv.handle_client_hello(ch_rec.payload) or {
-		return error('fakeserver CH: ${err.msg()}')
-	}
-	c.write(new_record(.handshake, fl.server_hello).serialize()) or { return err }
-	c.write(change_cipher_spec().serialize()) or { return err }
-
-	skey, siv := srv.server_handshake_keys() or { return error('fakeserver keys: ${err.msg()}') }
-	saead := handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, skey) or { return err }
-	mut senc := new_tls_protection(saead, siv)!
-	nst := srv.new_session_ticket() or { return error('fakeserver NST: ${err.msg()}') }
-	for m in fl.rest {
-		c.write(senc.encrypt_record(.handshake, m)!.serialize()) or { return err }
-	}
-
-	cfin_rec := scripted_read_record(mut c)!
-	ckey, civ := srv.client_handshake_keys() or { return error('fakeserver keys: ${err.msg()}') }
-	caead := handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, ckey) or { return err }
-	mut cdec := new_tls_protection(caead, civ)!
-	dec := cdec.decrypt_record(cfin_rec)!
-	srv.handle_client_finished(dec.plaintext) or { return error('fakeserver Finished: ${err.msg()}') }
-
-	akey, aiv := srv.server_app_keys() or { return error('fakeserver keys: ${err.msg()}') }
-	aaead := handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, akey) or { return err }
-	mut aenc := new_tls_protection(aaead, aiv)! // generation 0 (server write)
-	c.write(aenc.encrypt_record(.handshake, nst)!.serialize()) or { return err }
-	c.write(aenc.encrypt_record(.application_data, 'hello from fakeserver'.bytes())!.serialize()) or {
-		return err
-	}
-
-	// First KeyUpdate(update_requested) retires generation 0, sent under generation 0 keys.
-	c.write(aenc.encrypt_record(.handshake, handshake.build_key_update(true))!.serialize()) or {
-		return err
-	}
-	// Drain the client's update_not_requested answer: the client writes it while
-	// processing this request, so the peer's read end must stay open (a close here
-	// would surface EPIPE on the response write).
-	_ = scripted_read_record(mut c)!
-
-	// Derive generation 1 server-write keys from generation 0.
-	hash := handshake.suite_hash_algo(.tls_aes_128_gcm_sha256)
-	g1_secret := handshake.hkdf_expand_label(hash, srv.server_app_secret()!, 'traffic upd', []u8{}, hash.hash_len())!
-	g1_key := handshake.hkdf_expand_label(hash, g1_secret, 'key', []u8{}, handshake.suite_key_len(.tls_aes_128_gcm_sha256))!
-	g1_iv := handshake.hkdf_expand_label(hash, g1_secret, 'iv', []u8{}, 12)!
-	mut g1_enc := new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, g1_key)!, g1_iv)! // generation 1
-
-	// Second KeyUpdate(update_requested) retires generation 1, sent under generation 1 keys.
-	c.write(g1_enc.encrypt_record(.handshake, handshake.build_key_update(true))!.serialize()) or {
-		return err
-	}
-	// Drain the client's second answer for the same reason.
-	_ = scripted_read_record(mut c)!
-
-	// Derive generation 2 from generation 1.
-	g2_secret := handshake.hkdf_expand_label(hash, g1_secret, 'traffic upd', []u8{}, hash.hash_len())!
-	g2_key := handshake.hkdf_expand_label(hash, g2_secret, 'key', []u8{}, handshake.suite_key_len(.tls_aes_128_gcm_sha256))!
-	g2_iv := handshake.hkdf_expand_label(hash, g2_secret, 'iv', []u8{}, 12)!
-	mut g2_enc := new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, g2_key)!, g2_iv)! // generation 2
-
-	// Tail application data under generation 2 — only decryptable after both rekeys.
-	c.write(g2_enc.encrypt_record(.application_data, 'two requests then data'.bytes())!.serialize()) or {
-		return err
-	}
+// coalesced_ticket_script sends an invalid NewSessionTicket in the same
+// handshake-key record as Finished; the client must reject the trailing bytes.
+fn coalesced_ticket_script(mut c net.TcpConn) ! {
+	run_full_handshake(mut c, false, true, []u8{})!
 }
 
 // silent_peer_script accepts and immediately closes: the client must fail on its
@@ -288,18 +140,19 @@ fn silent_peer_script(mut c net.TcpConn) ! {
 // run_full_handshake drives the whole server flight under TLS_AES_128_GCM_SHA256,
 // the AEAD the majority of these tests assert; it delegates to run_flight, which
 // also lets a caller select TLS_CHACHA20_POLY1305_SHA256.
-fn run_full_handshake(mut c net.TcpConn, split_ticket bool, extra_post_msg []u8) ! {
-	run_flight(mut c, handshake.CipherSuite.tls_aes_128_gcm_sha256, split_ticket, extra_post_msg)!
+fn run_full_handshake(mut c net.TcpConn, split_ticket bool, coalesce_ticket bool, extra_post_msg []u8) ! {
+	run_flight(mut c, handshake.CipherSuite.tls_aes_128_gcm_sha256, split_ticket, coalesce_ticket,
+		extra_post_msg)!
 }
 
 // run_flight drives the whole server flight under the given cipher suite; split_ticket
-// fragments the ticket across two app-key records (§5.2 permits a message to span
-// records), and extra_post_msg (when non-empty) is appended as one coalesced handshake
-// record under the server application keys, after the app data. The suite selects both
-// the fakeserver's ServerHello choice and the transport's AEAD, so a
-// TLS_CHACHA20_POLY1305_SHA256 run exercises the record layer's §7.5 key-ownership path
-// end to end.
-fn run_flight(mut c net.TcpConn, suite handshake.CipherSuite, split_ticket bool, extra_post_msg []u8) ! {
+// fragments the ticket across two app-key records, while coalesce_ticket puts it behind
+// Finished under handshake keys and expects the client's fatal unexpected_message alert.
+// extra_post_msg (when non-empty) is appended as one coalesced handshake record under
+// server application keys, after the app data. The suite selects both the fakeserver's
+// ServerHello choice and transport AEAD, so a ChaCha run exercises the record layer's
+// §7.5 key-ownership path end to end.
+fn run_flight(mut c net.TcpConn, suite handshake.CipherSuite, split_ticket bool, coalesce_ticket bool, extra_post_msg []u8) ! {
 	ch_rec := scripted_read_record(mut c)!
 	if ch_rec.content_type != .handshake {
 		return error('expected a handshake record first, got ${ch_rec.content_type}')
@@ -334,6 +187,9 @@ fn run_flight(mut c net.TcpConn, suite handshake.CipherSuite, split_ticket bool,
 	nst := srv.new_session_ticket() or { return error('fakeserver NST: ${err.msg()}') }
 	for i, m in fl.rest {
 		mut payload := m.clone() // loop elements are immutable; append needs an owned copy
+		if coalesce_ticket && i == fl.rest.len - 1 {
+			payload << nst
+		}
 		enc := senc.encrypt_record(.handshake, payload)!
 		c.write(enc.serialize()) or { return err }
 	}
@@ -344,6 +200,16 @@ fn run_flight(mut c net.TcpConn, suite handshake.CipherSuite, split_ticket bool,
 	caead := handshake.new_aead_for_suite(suite, ckey) or { return err }
 	mut cdec := new_tls_protection(caead, civ)!
 	dec := cdec.decrypt_record(cfin_rec)!
+	if coalesce_ticket {
+		if dec.content_type != .alert {
+			return error('client response to handshake-key trailing data has inner type ${dec.content_type}, expected alert')
+		}
+		peer_alert := handshake.parse_alert(dec.plaintext)!
+		if peer_alert.level != .fatal || peer_alert.description != .unexpected_message {
+			return error('client sent alert ${peer_alert.description} (${peer_alert.level}), expected fatal unexpected_message')
+		}
+		return
+	}
 	if dec.content_type != .handshake {
 		return error('client Finished has inner type ${dec.content_type}, expected handshake')
 	}
@@ -461,69 +327,19 @@ fn test_dial_reassembles_post_handshake_message_across_records() ! {
 	assert res == 'OK'
 }
 
-// test_dial_accepts_consecutive_key_update end to end: two peer KeyUpdates under
-// generations 0 and 1, followed by application data under generation 2. RFC 8446
-// §4.6.3 allows consecutive peer KeyUpdates; §4.5 is EndOfEarlyData, not a
-// KeyUpdate prohibition. Both rekeys must complete and the gen-2 record must open.
-fn test_dial_accepts_consecutive_key_update() ! {
-	addr, res_ch := start_scripted_server(key_update_pair_script)
+// test_dial_rejects_ticket_coalesced_with_finished verifies post-handshake
+// messages cannot trail Finished in a record protected by handshake keys.
+fn test_dial_rejects_ticket_coalesced_with_finished() ! {
+	addr, res_ch := start_scripted_server(coalesced_ticket_script)
 	if addr.starts_with('ERR') {
 		return error(addr)
 	}
-	ts := fakeserver.test_trust_store()!
-	mut conn := dial(addr,
-		server_name: fakeserver.server_name
-		root_cas:    ts
-		timeout:     10 * time.second
-	)!
-
-	mut buf := []u8{len: 64}
-	mut n := conn.read(mut buf)! // NST + gen-0 app data
-	assert buf[..n] == 'hello from fakeserver'.bytes()
-
-	n = conn.read(mut buf)! // two KeyUpdates rekey read to gen 2, then gen-2 app data
-	assert buf[..n] == 'two updates then data'.bytes()
-
-	conn.close() or {}
-	res := <-res_ch
-	assert res == 'OK'
+	expect_dial_failure(addr, 'trailing data after server Finished', res_ch)!
 }
 
-// test_dial_accepts_consecutive_key_update_requests covers request → completed
-// response → subsequent request: the peer sends KeyUpdate(update_requested), the
-// client answers with update_not_requested (clearing the wait_ku_response latch once
-// the response completes), and the peer's next update_requested must be accepted.
-// RFC 8446 §4.6.3 requires the update_not_requested response and does not require the
-// peer to acknowledge it, so a second request after a completed response must not be
-// rejected as unexpected_message.
-fn test_dial_accepts_consecutive_key_update_requests() ! {
-	addr, res_ch := start_scripted_server(key_update_request_script)
-	if addr.starts_with('ERR') {
-		return error(addr)
-	}
-	ts := fakeserver.test_trust_store()!
-	mut conn := dial(addr,
-		server_name: fakeserver.server_name
-		root_cas:    ts
-		timeout:     10 * time.second
-	)!
-
-	mut buf := []u8{len: 64}
-	mut n := conn.read(mut buf)! // NST + gen-0 app data
-	assert buf[..n] == 'hello from fakeserver'.bytes()
-
-	n = conn.read(mut buf)! // two update_requested cycles then gen-2 app data
-	assert buf[..n] == 'two requests then data'.bytes()
-
-	conn.close() or {}
-	res := <-res_ch
-	assert res == 'OK'
-}
-
-// key_update_rekey_script is the standard flight, then one peer-initiated
-// KeyUpdate(update_not_requested) followed by a tail record under the NEXT
-// server application key generation (§4.6.3/§7.2): the tail must open only
-// after the client has rekeyed its read leg.
+// key_update_rekey_script is the standard flight, then two peer-initiated
+// KeyUpdates in separate records under successive server application key
+// generations, followed by a tail record under the third generation.
 fn key_update_rekey_script(mut c net.TcpConn) ! {
 	ch_rec := scripted_read_record(mut c)!
 	if ch_rec.content_type != .handshake {
@@ -563,27 +379,48 @@ fn key_update_rekey_script(mut c net.TcpConn) ! {
 		return err
 	}
 
-	// §7.2 KeyUpdate chain: traffic upd(secret), then the "key"/"iv" labels, the
-	// same derivations the client's core performs when it takes the update.
-	c.write(aenc.encrypt_record(.handshake, handshake.build_key_update(false))!.serialize()) or {
-		return err
-	}
+	// Each request must be answered with update_not_requested under the current
+	// client keys before the next request can be sent.
 	hash := handshake.suite_hash_algo(.tls_aes_128_gcm_sha256)
-	next_secret := handshake.hkdf_expand_label(hash, srv.server_app_secret()!, 'traffic upd', []u8{}, hash.hash_len())!
-	next_key := handshake.hkdf_expand_label(hash, next_secret, 'key', []u8{}, handshake.suite_key_len(.tls_aes_128_gcm_sha256))!
-	next_iv := handshake.hkdf_expand_label(hash, next_secret, 'iv', []u8{}, 12)!
-	mut next_enc := new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, next_key)!, next_iv)!
-	c.write(next_enc.encrypt_record(.application_data, 'rekeyed tail'.bytes())!.serialize()) or {
+	mut server_secret := srv.server_app_secret()!
+	mut client_secret := srv.client_app_secret()!
+	client_app_key, client_app_iv := srv.client_app_keys()!
+	mut app_dec := new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256,
+		client_app_key)!, client_app_iv)!
+	for _ in 0 .. 2 {
+		c.write(aenc.encrypt_record(.handshake, handshake.build_key_update(true))!.serialize()) or {
+			return err
+		}
+		server_secret = handshake.hkdf_expand_label(hash, server_secret, 'traffic upd', []u8{},
+			hash.hash_len())!
+		next_key := handshake.hkdf_expand_label(hash, server_secret, 'key', []u8{},
+			handshake.suite_key_len(.tls_aes_128_gcm_sha256))!
+		next_iv := handshake.hkdf_expand_label(hash, server_secret, 'iv', []u8{}, 12)!
+		aenc = new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256, next_key)!,
+			next_iv)!
+
+		response_record := scripted_read_record(mut c)!
+		response := app_dec.decrypt_record(response_record)!
+		if response.content_type != .handshake || response.plaintext != handshake.build_key_update(false) {
+			return error('client KeyUpdate response was not update_not_requested')
+		}
+		client_secret = handshake.hkdf_expand_label(hash, client_secret, 'traffic upd', []u8{},
+			hash.hash_len())!
+		next_client_key := handshake.hkdf_expand_label(hash, client_secret, 'key', []u8{},
+			handshake.suite_key_len(.tls_aes_128_gcm_sha256))!
+		next_client_iv := handshake.hkdf_expand_label(hash, client_secret, 'iv', []u8{}, 12)!
+		app_dec = new_tls_protection(handshake.new_aead_for_suite(.tls_aes_128_gcm_sha256,
+			next_client_key)!, next_client_iv)!
+	}
+	c.write(aenc.encrypt_record(.application_data, 'rekeyed tail'.bytes())!.serialize()) or {
 		return err
 	}
 }
 
-// test_dial_key_update_rekeys_and_wipes_superseded_protection proves the §7.5
-// wipe of the replaced generation end to end: after a peer KeyUpdate, the read
-// protection state's old nonce base must be zeroed in place (an alias taken before the
-// rekey reads back all-zero), and the tail record must open only under the
-// next key generation.
-fn test_dial_key_update_rekeys_and_wipes_superseded_protection() ! {
+// test_dial_accepts_two_key_updates_rekeys_and_wipes_superseded_protection checks
+// that consecutive KeyUpdates advance the read generation separately for each record
+// and the old protection state's nonce base is wiped in place.
+fn test_dial_accepts_two_key_updates_rekeys_and_wipes_superseded_protection() ! {
 	addr, res_ch := start_scripted_server(key_update_rekey_script)
 	if addr.starts_with('ERR') {
 		return error(addr)
@@ -608,7 +445,7 @@ fn test_dial_key_update_rekeys_and_wipes_superseded_protection() ! {
 	assert old_iv.len == 12 && old_iv[0] != 0
 
 	mut tail := []u8{len: 32}
-	m := conn.read(mut tail)! // this read takes the KeyUpdate and rekeys
+	m := conn.read(mut tail)! // this read takes both KeyUpdates, then decrypts generation 2
 	assert tail[..m] == 'rekeyed tail'.bytes()
 
 	mut nonzero := false

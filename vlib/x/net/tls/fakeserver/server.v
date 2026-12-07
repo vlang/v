@@ -504,6 +504,15 @@ pub fn (s &Server) server_app_keys() !([]u8, []u8) {
 	return traffic_keys(s.server_app_traffic, s.aead_key_len())
 }
 
+// client_app_keys returns the client-direction application key and IV, so a
+// scripted peer can read client post-handshake records.
+pub fn (s &Server) client_app_keys() !([]u8, []u8) {
+	if s.client_app_traffic.len == 0 {
+		return error('fakeserver: application secrets not derived yet (server Finished not built)')
+	}
+	return traffic_keys(s.client_app_traffic, s.aead_key_len())
+}
+
 // server_app_secret returns the raw §7.1 server application traffic secret, for a
 // QUIC test peer to derive 1-RTT packet protection.
 pub fn (s &Server) server_app_secret() ![]u8 {
@@ -511,6 +520,15 @@ pub fn (s &Server) server_app_secret() ![]u8 {
 		return error('fakeserver: application secrets not derived yet (server Finished not built)')
 	}
 	return s.server_app_traffic.clone()
+}
+
+// client_app_secret returns the raw §7.1 client application traffic secret, for
+// a scripted peer to derive successive client record-protection generations.
+pub fn (s &Server) client_app_secret() ![]u8 {
+	if s.client_app_traffic.len == 0 {
+		return error('fakeserver: application secrets not derived yet (server Finished not built)')
+	}
+	return s.client_app_traffic.clone()
 }
 
 // new_session_ticket builds a valid NewSessionTicket (RFC 8446 §4.6.1) the

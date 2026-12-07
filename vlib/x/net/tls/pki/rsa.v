@@ -16,9 +16,10 @@ import tls.wire
 @[noinit]
 pub struct RsaPublicKey {
 mut:
-	n          big.Integer // Modulus
-	e          u64         // Public exponent (usually 65537)
-	size_bytes int         // key size in bytes (modulus length), used to bound signatures
+	n            big.Integer // Modulus
+	e            u64         // Public exponent (usually 65537)
+	size_bytes   int         // key size in bytes (modulus length), used to bound signatures
+	modulus_bits int         // exact bit length of the modulus
 }
 
 // max_rsa_modulus_bytes bounds the accepted RSA modulus (8192 bits) to avoid CPU DoS.
@@ -50,9 +51,16 @@ fn parse_rsa_public_key(der []u8) !RsaPublicKey {
 	if n_bytes.len == 0 {
 		return error('rsa: empty modulus')
 	}
+	mut first_byte := int(n_bytes[0])
+	mut first_byte_bits := 0
+	for first_byte > 0 {
+		first_byte_bits++
+		first_byte >>= 1
+	}
+	encoded_modulus_bits := (n_bytes.len - 1) * 8 + first_byte_bits
 	// Reject an oversized modulus before hex/big-integer import (CPU DoS guard).
 	if n_bytes.len > max_rsa_modulus_bytes {
-		return error('rsa: modulus ${n_bytes.len * 8} bits exceeds maximum supported ${max_rsa_modulus_bytes * 8} bits')
+		return error('rsa: modulus ${encoded_modulus_bits} bits exceeds maximum supported ${max_rsa_modulus_bytes * 8} bits')
 	}
 
 	n_hex := hex.encode(n_bytes)
@@ -60,6 +68,7 @@ fn parse_rsa_public_key(der []u8) !RsaPublicKey {
 	n := big.integer_from_radix(n_hex, 16) or {
 		return error('rsa: failed to parse modulus: ${err.msg()}')
 	}
+	modulus_bits := n.bit_len()
 
 	if e_elem.data.len > 8 {
 		return error('rsa: public exponent exceeds 64 bits')
@@ -82,9 +91,10 @@ fn parse_rsa_public_key(der []u8) !RsaPublicKey {
 	}
 
 	return RsaPublicKey{
-		n:          n
-		e:          e
-		size_bytes: n_bytes.len
+		n:            n
+		e:            e
+		size_bytes:   n_bytes.len
+		modulus_bits: modulus_bits
 	}
 }
 
@@ -182,8 +192,17 @@ pub fn (k &RsaPublicKey) verify_pss(digest_type string, m_hash []u8, sig []u8) !
 	// essentially every TLS-era TLS signer uses salt == hash length.
 	// rsa_verify_raw gives EM = maskedDB || H || 0xbc, maskedDB being emLen - hLen
 	// - 1 bytes and H the hLen-byte hash.
-	em := k.rsa_verify_raw(sig)!
-	em_len := em.len
+	raw_em := k.rsa_verify_raw(sig)!
+	em_len := (k.modulus_bits - 1 + 7) / 8
+	mut em := raw_em.clone()
+	if raw_em.len == em_len + 1 {
+		if raw_em[0] != 0 {
+			return error('rsa-pss: invalid leading byte in encoded message')
+		}
+		em = raw_em[1..].clone()
+	} else if raw_em.len != em_len {
+		return error('rsa-pss: invalid encoded message length')
+	}
 
 	if em_len < h_len + s_len + 2 {
 		return error('rsa-pss: encoding error: em_len too small')
@@ -201,8 +220,7 @@ pub fn (k &RsaPublicKey) verify_pss(digest_type string, m_hash []u8, sig []u8) !
 	// 3. Top bits check: top bit of EM must be 0.
 	// RFC 8017 §9.2 uses emBits = modBits − 1 (m < n forces the top bit clear), so
 	// the count of forced zero bits in maskedDB[0] is 8*emLen − (modBits − 1).
-	mod_bits := k.size_bytes * 8
-	top_zero_bits := 8 * em_len - (mod_bits - 1)
+	top_zero_bits := 8 * em_len - (k.modulus_bits - 1)
 	if top_zero_bits > 0 && top_zero_bits <= 8 {
 		mask := u8(0xff) << (8 - top_zero_bits)
 		if (masked_db[0] & mask) != 0 {

@@ -142,7 +142,8 @@ fn test_read_record_rejects_invalid_content_type() ! {
 fn test_read_record_rejects_oversized_length() ! {
 	mut r := wire.new_reader([u8(0x17), 0x03, 0x03, 0x50, 0x00])
 	read_record(mut r) or {
-		assert err.msg().contains('exceeds maximum')
+		assert err.msg().contains('20480')
+		assert err.msg().contains('16640')
 		return
 	}
 	assert false
