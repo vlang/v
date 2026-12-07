@@ -237,37 +237,37 @@ fn test_byte_string_4() {
 
 fn test_empty_text_string() {
 	got := cbor.encode[string]('', cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('60'))
+	assert got.len == 1 && got[0] == 0x60
 }
 
 fn test_text_a() {
 	got := cbor.encode[string]('a', cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('6161'))
+	assert got.hex() == '6161'
 }
 
 fn test_text_ietf() {
 	got := cbor.encode[string]('IETF', cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('6449455446'))
+	assert got.hex() == '6449455446'
 }
 
 fn test_text_escaped() {
 	got := cbor.encode[string]('"\\', cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('62225c'))
+	assert got.hex() == '62225c'
 }
 
 fn test_text_utf8_2byte() {
 	got := cbor.encode[string]('ü', cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('62c3bc'))
+	assert got.hex() == '62c3bc'
 }
 
 fn test_text_utf8_3byte() {
 	got := cbor.encode[string]('水', cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('63e6b0b4'))
+	assert got.hex() == '63e6b0b4'
 }
 
 fn test_text_utf8_4byte() {
 	got := cbor.encode[string]('𐅑', cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('64f0908591'))
+	assert got.hex() == '64f0908591'
 }
 
 // ---------------------------------------------------------------------
@@ -384,7 +384,7 @@ fn test_tag_date_time() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_tag(0)
 	p.pack_text('2013-03-21T20:04:00Z')
-	assert bytes_eq(p.bytes(), h('c074323031332d30332d32315432303a30343a30305a'))
+	assert p.bytes().hex() == 'c074323031332d30332d32315432303a30343a30305a'
 }
 
 fn test_tag_epoch_int() {
@@ -405,7 +405,7 @@ fn test_tag_uri() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{})
 	p.pack_tag(32)
 	p.pack_text('http://www.example.com')
-	assert bytes_eq(p.bytes(), h('d82076687474703a2f2f7777772e6578616d706c652e636f6d'))
+	assert p.bytes().hex() == 'd82076687474703a2f2f7777772e6578616d706c652e636f6d'
 }
 
 fn test_tag_unsigned_bignum() {
@@ -435,7 +435,7 @@ fn test_indefinite_text_string() {
 	p.pack_text('strea')
 	p.pack_text('ming')
 	p.pack_break()!
-	assert bytes_eq(p.bytes(), h('7f657374726561646d696e67ff'))
+	assert p.bytes().hex() == '7f657374726561646d696e67ff'
 }
 
 fn test_indefinite_array() {
