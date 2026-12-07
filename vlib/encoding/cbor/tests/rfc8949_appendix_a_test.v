@@ -552,41 +552,43 @@ struct IntCase {
 	val  i64
 }
 
+const appendix_decode_unsigned_cases = [
+	UintCase{
+		data: [u8(0x00)]
+		val:  0
+	},
+	UintCase{
+		data: [u8(0x17)]
+		val:  23
+	},
+	UintCase{
+		data: [u8(0x18), 0x18]
+		val:  24
+	},
+	UintCase{
+		data: [u8(0x18), 0x64]
+		val:  100
+	},
+	UintCase{
+		data: [u8(0x19), 0x03, 0xe8]
+		val:  1000
+	},
+	UintCase{
+		data: [u8(0x1a), 0x00, 0x0f, 0x42, 0x40]
+		val:  1_000_000
+	},
+	UintCase{
+		data: [u8(0x1b), 0x00, 0x00, 0x00, 0xe8, 0xd4, 0xa5, 0x10, 0x00]
+		val:  1_000_000_000_000
+	},
+	UintCase{
+		data: [u8(0x1b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+		val:  u64(0xffffffffffffffff)
+	},
+]
+
 fn test_decode_unsigned() {
-	for pair in [
-		UintCase{
-			data: [u8(0x00)]
-			val:  0
-		},
-		UintCase{
-			data: [u8(0x17)]
-			val:  23
-		},
-		UintCase{
-			data: [u8(0x18), 0x18]
-			val:  24
-		},
-		UintCase{
-			data: [u8(0x18), 0x64]
-			val:  100
-		},
-		UintCase{
-			data: [u8(0x19), 0x03, 0xe8]
-			val:  1000
-		},
-		UintCase{
-			data: [u8(0x1a), 0x00, 0x0f, 0x42, 0x40]
-			val:  1_000_000
-		},
-		UintCase{
-			data: [u8(0x1b), 0x00, 0x00, 0x00, 0xe8, 0xd4, 0xa5, 0x10, 0x00]
-			val:  1_000_000_000_000
-		},
-		UintCase{
-			data: [u8(0x1b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-			val:  u64(0xffffffffffffffff)
-		},
-	] {
+	for pair in appendix_decode_unsigned_cases {
 		v := cbor.decode[u64](pair.data, cbor.DecodeOpts{}) or {
 			panic('decode ${pair.data.hex()}: ${err}')
 		}
@@ -594,29 +596,31 @@ fn test_decode_unsigned() {
 	}
 }
 
+const appendix_decode_negative_cases = [
+	IntCase{
+		data: [u8(0x20)]
+		val:  -1
+	},
+	IntCase{
+		data: [u8(0x29)]
+		val:  -10
+	},
+	IntCase{
+		data: [u8(0x38), 0x63]
+		val:  -100
+	},
+	IntCase{
+		data: [u8(0x39), 0x03, 0xe7]
+		val:  -1000
+	},
+	IntCase{
+		data: [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+		val:  i64(-9_223_372_036_854_775_808)
+	},
+]
+
 fn test_decode_negative() {
-	for pair in [
-		IntCase{
-			data: [u8(0x20)]
-			val:  -1
-		},
-		IntCase{
-			data: [u8(0x29)]
-			val:  -10
-		},
-		IntCase{
-			data: [u8(0x38), 0x63]
-			val:  -100
-		},
-		IntCase{
-			data: [u8(0x39), 0x03, 0xe7]
-			val:  -1000
-		},
-		IntCase{
-			data: [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-			val:  i64(-9_223_372_036_854_775_808)
-		},
-	] {
+	for pair in appendix_decode_negative_cases {
 		v := cbor.decode[i64](pair.data, cbor.DecodeOpts{}) or {
 			panic('decode ${pair.data.hex()}: ${err}')
 		}
@@ -624,59 +628,83 @@ fn test_decode_negative() {
 	}
 }
 
+const appendix_half_one_wire = [u8(0xf9), 0x3c, 0x00]
+const appendix_half_1_5_wire = [u8(0xf9), 0x3e, 0x00]
+const appendix_half_max_wire = [u8(0xf9), 0x7b, 0xff]
+const appendix_half_subnormal_wire = [u8(0xf9), 0x00, 0x01]
+const appendix_single_100000_wire = [u8(0xfa), 0x47, 0xc3, 0x50, 0x00]
+const appendix_double_1_1_wire = [u8(0xfb), 0x3f, 0xf1, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a]
+const appendix_half_inf_wire = [u8(0xf9), 0x7c, 0x00]
+const appendix_half_negative_inf_wire = [u8(0xf9), 0xfc, 0x00]
+const appendix_half_nan_wire = [u8(0xf9), 0x7e, 0x00]
+const appendix_wide_inf_wires = [[u8(0xfa), 0x7f, 0x80, 0x00, 0x00],
+	[u8(0xfb), 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]]
+const appendix_wide_negative_inf_wires = [[u8(0xfa), 0xff, 0x80, 0x00, 0x00],
+	[u8(0xfb), 0xff, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]]
+const appendix_wide_nan_wires = [[u8(0xfa), 0x7f, 0xc0, 0x00, 0x00],
+	[u8(0xfb), 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]]
+
 fn test_decode_floats() {
 	// Half precision.
-	v := cbor.decode[f64](h('f93c00'), cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[f64](appendix_half_one_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v == 1.0
-	v2 := cbor.decode[f64](h('f93e00'), cbor.DecodeOpts{}) or { panic(err) }
+	v2 := cbor.decode[f64](appendix_half_1_5_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v2 == 1.5
-	v3 := cbor.decode[f64](h('f97bff'), cbor.DecodeOpts{}) or { panic(err) }
+	v3 := cbor.decode[f64](appendix_half_max_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v3 == 65504.0
 	// Subnormal half.
-	v4 := cbor.decode[f64](h('f90001'), cbor.DecodeOpts{}) or { panic(err) }
+	v4 := cbor.decode[f64](appendix_half_subnormal_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v4 == 5.960464477539063e-08, 'subnormal half: ${v4}'
 	// f32 / f64.
-	v5 := cbor.decode[f64](h('fa47c35000'), cbor.DecodeOpts{}) or { panic(err) }
+	v5 := cbor.decode[f64](appendix_single_100000_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v5 == 100000.0
-	v6 := cbor.decode[f64](h('fb3ff199999999999a'), cbor.DecodeOpts{}) or { panic(err) }
+	v6 := cbor.decode[f64](appendix_double_1_1_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v6 == 1.1
 	// Inf / -Inf.
-	v7 := cbor.decode[f64](h('f97c00'), cbor.DecodeOpts{}) or { panic(err) }
+	v7 := cbor.decode[f64](appendix_half_inf_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert math.is_inf(v7, 1)
-	v8 := cbor.decode[f64](h('f9fc00'), cbor.DecodeOpts{}) or { panic(err) }
+	v8 := cbor.decode[f64](appendix_half_negative_inf_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert math.is_inf(v8, -1)
 	// NaN.
-	v9 := cbor.decode[f64](h('f97e00'), cbor.DecodeOpts{}) or { panic(err) }
+	v9 := cbor.decode[f64](appendix_half_nan_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert math.is_nan(v9)
 	// Alternate non-canonical encodings (roundtrip=false but must decode).
-	for hex_str in ['fa7f800000', 'fb7ff0000000000000'] {
-		val := cbor.decode[f64](h(hex_str), cbor.DecodeOpts{}) or { panic(err) }
-		assert math.is_inf(val, 1), '${hex_str} → ${val}'
+	for wire in appendix_wide_inf_wires {
+		val := cbor.decode[f64](wire, cbor.DecodeOpts{}) or { panic(err) }
+		assert math.is_inf(val, 1), '${wire.hex()} → ${val}'
 	}
-	for hex_str in ['faff800000', 'fbfff0000000000000'] {
-		val := cbor.decode[f64](h(hex_str), cbor.DecodeOpts{}) or { panic(err) }
-		assert math.is_inf(val, -1), '${hex_str} → ${val}'
+	for wire in appendix_wide_negative_inf_wires {
+		val := cbor.decode[f64](wire, cbor.DecodeOpts{}) or { panic(err) }
+		assert math.is_inf(val, -1), '${wire.hex()} → ${val}'
 	}
-	for hex_str in ['fa7fc00000', 'fb7ff8000000000000'] {
-		val := cbor.decode[f64](h(hex_str), cbor.DecodeOpts{}) or { panic(err) }
-		assert math.is_nan(val), '${hex_str} → ${val}'
+	for wire in appendix_wide_nan_wires {
+		val := cbor.decode[f64](wire, cbor.DecodeOpts{}) or { panic(err) }
+		assert math.is_nan(val), '${wire.hex()} → ${val}'
 	}
 }
 
+const appendix_false_wire = [u8(0xf4)]
+const appendix_true_wire = [u8(0xf5)]
+const appendix_null_wire = [u8(0xf6)]
+const appendix_undefined_wire = [u8(0xf7)]
+
 fn test_decode_bool_null() {
-	bf := cbor.decode[bool]([u8(0xf4)], cbor.DecodeOpts{}) or { panic(err) }
+	bf := cbor.decode[bool](appendix_false_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert bf == false
-	bt := cbor.decode[bool]([u8(0xf5)], cbor.DecodeOpts{}) or { panic(err) }
+	bt := cbor.decode[bool](appendix_true_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert bt == true
-	v := cbor.decode[cbor.Value]([u8(0xf6)], cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[cbor.Value](appendix_null_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v.is_nil()
-	u := cbor.decode[cbor.Value]([u8(0xf7)], cbor.DecodeOpts{}) or { panic(err) }
+	u := cbor.decode[cbor.Value](appendix_undefined_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert u.is_undefined()
 }
 
+const appendix_simple_16_wire = [u8(0xf0)]
+const appendix_simple_255_wire = [u8(0xf8), 0xff]
+
 fn test_decode_simple_extended() {
 	// Inline form for simple(16).
-	v0 := cbor.decode[cbor.Value]([u8(0xf0)], cbor.DecodeOpts{}) or { panic(err) }
+	v0 := cbor.decode[cbor.Value](appendix_simple_16_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v0 is cbor.Simple
 	if v0 is cbor.Simple {
 		assert v0.value == 16
@@ -690,30 +718,34 @@ fn test_decode_simple_extended() {
 		assert v32.value == 32
 	}
 	// Top of the range.
-	v2 := cbor.decode[cbor.Value]([u8(0xf8), 0xff], cbor.DecodeOpts{}) or { panic(err) }
+	v2 := cbor.decode[cbor.Value](appendix_simple_255_wire, cbor.DecodeOpts{}) or { panic(err) }
 	if v2 is cbor.Simple {
 		assert v2.value == 255
 	}
 }
 
+const appendix_empty_text_wire = [u8(0x60)]
+
 fn test_decode_strings() {
-	a := cbor.decode[string]([u8(0x60)], cbor.DecodeOpts{}) or { panic(err) }
+	a := cbor.decode[string](appendix_empty_text_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert a == ''
-	b := cbor.decode[string]([u8(0x61), 0x61], cbor.DecodeOpts{}) or { panic(err) }
+	b := cbor.decode[string](appendix_text_a_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert b == 'a'
-	c := cbor.decode[string]([u8(0x64), 0x49, 0x45, 0x54, 0x46], cbor.DecodeOpts{}) or { panic(err) }
+	c := cbor.decode[string](appendix_text_ietf_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert c == 'IETF'
-	d := cbor.decode[string]([u8(0x62), 0xc3, 0xbc], cbor.DecodeOpts{}) or { panic(err) }
+	d := cbor.decode[string](appendix_text_utf8_2byte_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert d == 'ü'
-	e := cbor.decode[string]([u8(0x63), 0xe6, 0xb0, 0xb4], cbor.DecodeOpts{}) or { panic(err) }
+	e := cbor.decode[string](appendix_text_utf8_3byte_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert e == '水'
-	f := cbor.decode[string]([u8(0x64), 0xf0, 0x90, 0x85, 0x91], cbor.DecodeOpts{}) or { panic(err) }
+	f := cbor.decode[string](appendix_text_utf8_4byte_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert f == '𐅑'
 }
 
+const appendix_array_3_values = [1, 2, 3]
+
 fn test_decode_array() {
-	v := cbor.decode[[]int]([u8(0x83), 0x01, 0x02, 0x03], cbor.DecodeOpts{}) or { panic(err) }
-	assert v == [1, 2, 3]
+	v := cbor.decode[[]int](appendix_array_3_wire, cbor.DecodeOpts{}) or { panic(err) }
+	assert v == appendix_array_3_values
 }
 
 fn test_decode_map() {
@@ -728,30 +760,30 @@ fn test_decode_map() {
 
 fn test_decode_indefinite_text() {
 	// "stream"+"ing"
-	v := cbor.decode[string]([u8(0x7f), 0x65, 0x73, 0x74, 0x72, 0x65, 0x61, 0x64, 0x6d, 0x69, 0x6e,
-		0x67, 0xff], cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[string](appendix_indefinite_text_string_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v == 'streaming'
 }
 
+const appendix_indefinite_array_25_wire = [u8(0x9f), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	0x18, 0x18, 0x18, 0x19, 0xff]
+const appendix_array_25_values = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+	19, 20, 21, 22, 23, 24, 25]
+
 fn test_decode_indefinite_array() {
-	v := cbor.decode[[]int]([u8(0x9f), 0xff], cbor.DecodeOpts{}) or { panic(err) }
+	v := cbor.decode[[]int](appendix_indefinite_array_wire, cbor.DecodeOpts{}) or { panic(err) }
 	assert v == []int{}
-	wire := [u8(0x9f), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
-		0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x18, 0x18, 0x19,
-		0xff]
-	v2 := cbor.decode[[]int](wire, cbor.DecodeOpts{}) or {
+	v2 := cbor.decode[[]int](appendix_indefinite_array_25_wire, cbor.DecodeOpts{}) or {
 		panic(err)
 	}
-	mut want := []int{cap: 25}
-	for i in 0 .. 25 {
-		want << i + 1
-	}
-	assert v2 == want
+	assert v2 == appendix_array_25_values
 }
 
+const appendix_indefinite_byte_string_value = [u8(0x01), 0x02, 0x03, 0x04, 0x05]
+
 fn test_decode_indefinite_bytes() {
-	v := cbor.decode[[]u8]([u8(0x5f), 0x42, 0x01, 0x02, 0x43, 0x03, 0x04, 0x05, 0xff], cbor.DecodeOpts{}) or { panic(err) }
-	assert bytes_eq(v, [u8(0x01), 0x02, 0x03, 0x04, 0x05])
+	v := cbor.decode[[]u8](appendix_indefinite_byte_string_wire, cbor.DecodeOpts{}) or { panic(err) }
+	assert bytes_eq(v, appendix_indefinite_byte_string_value)
 }
 
 // ---------------------------------------------------------------------
