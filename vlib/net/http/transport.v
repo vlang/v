@@ -17,12 +17,23 @@ import time
 // cut pools HTTP/1.1 connections (plain TCP and TLS); HTTP/2 requests run on
 // the existing one-shot driver until the multiplexed H2 connection lands.
 
-// transport_err_unsafe_retry tags a failed exchange on a transport connection
+// TransportUnsafeRetryError tags a failed exchange on a transport connection
 // for a non-idempotent method: the request bytes may have (partially) reached
 // the server — the write helpers cannot prove otherwise — so it must not be
 // replayed, neither by round_trip's inner loop nor the caller's outer retry
-// loop. is_no_need_retry_error recognizes this code so the outer loop honors it.
-const transport_err_unsafe_retry = -20013
+// loop. Keep the cause's code available to callers while the retry loop recognizes
+// the wrapper type independently.
+struct TransportUnsafeRetryError {
+	cause IError @[required]
+}
+
+fn (err TransportUnsafeRetryError) msg() string {
+	return err.cause.msg()
+}
+
+fn (err TransportUnsafeRetryError) code() int {
+	return err.cause.code()
+}
 
 // H1StreamConn abstracts a platform-specific streaming h1 connection that can
 // be pooled the same way H1PooledConn already pools ssl.SSLConn/net.TcpConn —
@@ -69,7 +80,7 @@ fn read_from_h1stream_cb(con voidptr, buf &u8, bufsize int) !int {
 // the same response-framing implementation via receive_all_data_from_cb_in_builder.
 fn (req &Request) h1_exchange_stream(mut conn H1StreamConn, raw string) !(Response, bool) {
 	conn.write(raw.bytes()) or {
-		return error('http.transport: connection write failed: ${err.msg()}')
+		return error_with_code('http.transport: connection write failed: ${err.msg()}', err.code())
 	}
 	mut content := strings.new_builder(4096)
 	mut box := &H1StreamConnBox{
@@ -776,7 +787,7 @@ fn (mut t Transport) round_trip(req &Request, method Method, scheme string, host
 			// effects). A pre-write dial failure, by contrast, propagates before
 			// this point and stays freely retryable.
 			if !transport_is_idempotent(method) {
-				return error_with_code(err.msg(), transport_err_unsafe_retry)
+				return TransportUnsafeRetryError{ cause: err }
 			}
 			if reused {
 				// Drain stale pooled connections, then fall through to a fresh dial.
@@ -845,7 +856,7 @@ fn (mut t Transport) tls_fresh_round_trip_ssl(req &Request, key string, raw stri
 		// retry loop. (A dial/handshake failure above propagates before this and
 		// stays retryable, since no request byte was sent.)
 		if !transport_is_idempotent(method) {
-			return error_with_code(err.msg(), transport_err_unsafe_retry)
+			return TransportUnsafeRetryError{ cause: err }
 		}
 		return err
 	}
