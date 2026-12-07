@@ -2,6 +2,7 @@ module imp
 
 import hash
 import os
+import time
 
 // Check selects how a flow decides whether it can be skipped.
 pub enum Check {
@@ -123,19 +124,19 @@ pub fn new() Context {
 // tool_identity returns a digest of the running build program. Rebuilding the
 // script or upgrading the compiler changes it, so that a flow cannot be skipped
 // on the strength of its inputs alone when the program that produces the
-// output has changed. The executable's name, size and modification time stand
-// in for its contents: they change whenever it is rebuilt, and reading a whole
-// executable on every run would be wasteful.
+// output has changed. The executable's resolved path, size and modification
+// time stand in for its contents: they change whenever it is rebuilt, and
+// reading a whole executable on every run would be wasteful. The invoked name
+// is not enough: a tool found through PATH does not exist in the project
+// directory, so its size and mtime would be silently lost.
 fn tool_identity() string {
-	exe := os.args[0]
-	mut size := u64(0)
-	mut mtime := i64(0)
-	// the path as invoked may no longer resolve (the binary can replace itself,
-	// or a launcher can pass a relative name), so fall back to the name alone
-	if os.exists(exe) {
-		size = os.file_size(exe)
-		mtime = os.file_last_mod_unix(exe)
+	exe := os.executable()
+	if exe == '' || !os.exists(exe) {
+		// Without a stable identity no later run may trust an older cache.
+		return 'unstable ${time.now().unix_nano()}'
 	}
+	size := os.file_size(exe)
+	mtime := os.file_last_mod_unix(exe)
 	return hash.sum64_string('${@VHASH}\n${exe}\n${size}\n${mtime}', 0).hex_full()
 }
 

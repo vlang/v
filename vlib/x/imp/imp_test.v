@@ -323,6 +323,61 @@ fn test_mtime_flow_reruns_when_tool_key_changes() {
 	assert contents('log') == 'f f '
 }
 
+const path_builder_name = $if windows { 'builder.exe' } $else { 'builder' }
+
+fn path_builder_source(value string) string {
+	return "module main
+
+import os
+import x.imp
+
+fn main() {
+	mut ctx := imp.new()
+	ctx.add_flow(
+		id: 'build'
+		gives: ['out']
+		flow: fn (_ imp.Flow) ! {
+			os.write_file('out', '${value}')!
+		}
+	)
+	ctx.flow()
+}
+"
+}
+
+// test_tool_found_through_path_is_recompiled checks that the identity of a
+// build program invoked by bare name through PATH still tracks its executable.
+fn test_tool_found_through_path_is_recompiled() {
+	root := sandbox('tool_path')
+	os.mkdir_all('bin')!
+	os.mkdir_all('proj')!
+	src := os.join_path(root, 'bin', 'builder.v')
+	exe := os.join_path(root, 'bin', path_builder_name)
+	first := 'A'.repeat(1)
+	second := 'B'.repeat(200)
+	os.write_file(src, path_builder_source(first))!
+	mut res := os.exec([@VEXE, '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	os.chdir(os.join_path(root, 'proj'))!
+	old_path := os.getenv('PATH')
+	os.setenv('PATH', os.join_path(root, 'bin') + os.path_separator + old_path, true)
+	defer {
+		os.setenv('PATH', old_path, true)
+	}
+	run := fn () string {
+		result := os.exec([path_builder_name, 'build'])
+		assert result.exit_code == 0, result.output
+		return result.output.trim_space()
+	}
+	assert run() == '>> build'
+	assert contents('out') == first
+	os.write_file(src, path_builder_source(second))!
+	res = os.exec([@VEXE, '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	assert run() == '>> build'
+	assert contents('out') == second
+}
+
 // test_walks_do_not_follow_links checks that a link loop in an input directory
 // cannot trap the skip checks, which take a dangling link as an entry like any
 // other.
