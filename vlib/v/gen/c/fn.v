@@ -7950,7 +7950,7 @@ fn (g &FlatGen) trace_hook_module_name() string {
 	return 'debug'
 }
 
-fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name string, resolved_target_name string) ?string {
+fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name string, resolved_target_name string, is_fn_value bool) ?string {
 	if !g.trace_calls || g.inside_trace_call {
 		return none
 	}
@@ -7964,6 +7964,11 @@ fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name 
 	}
 	if target_name.starts_with('C.') || resolved_target_name.starts_with('C.') {
 		return none
+	}
+	if is_fn_value && fn_node.kind == .ident {
+		// Function values have no declaration to qualify. Report the binding
+		// used at the call site, including anonymous functions and callbacks.
+		return fn_node.value
 	}
 	mut name := if resolved_target_name.len > 0 { resolved_target_name } else { target_name }
 	if name.len == 0 && fn_node.kind == .ident
@@ -8575,7 +8580,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if g.gen_c_va_macro_call(node, target_name, resolved_target_name) {
 		return
 	}
-	if trace_name := g.trace_call_name(fn_node, fn_name, target_name, resolved_target_name) {
+	if trace_name := g.trace_call_name(fn_node, fn_name, target_name, resolved_target_name, callee_is_fn_value) {
 		if g.gen_traced_call(id, trace_name) {
 			return
 		}
