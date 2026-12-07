@@ -276,12 +276,12 @@ fn test_text_utf8_4byte() {
 
 fn test_empty_array() {
 	got := cbor.encode[[]int]([]int{}, cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('80'))
+	assert got.len == 1 && got[0] == 0x80
 }
 
 fn test_array_3() {
 	got := cbor.encode[[]int]([1, 2, 3], cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('83010203'))
+	assert got.hex() == '83010203'
 }
 
 fn test_array_nested_via_value() {
@@ -297,7 +297,7 @@ fn test_array_nested_via_value() {
 		]
 	})
 	got := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert bytes_eq(got, h('8301820203820405'))
+	assert got.hex() == '8301820203820405'
 }
 
 fn test_array_25_items() {
@@ -307,7 +307,7 @@ fn test_array_25_items() {
 	}
 	got := cbor.encode[[]u64](elements, cbor.EncodeOpts{}) or { panic(err) }
 	want := '98190102030405060708090a0b0c0d0e0f101112131415161718181819'
-	assert bytes_eq(got, h(want))
+	assert got.hex() == want
 }
 
 // ---------------------------------------------------------------------
@@ -316,7 +316,7 @@ fn test_array_25_items() {
 
 fn test_empty_map() {
 	got := cbor.encode[map[string]int](map[string]int{}, cbor.EncodeOpts{}) or { panic(err) }
-	assert bytes_eq(got, h('a0'))
+	assert got.len == 1 && got[0] == 0xa0
 }
 
 fn test_int_key_map_via_packer() {
@@ -326,7 +326,7 @@ fn test_int_key_map_via_packer() {
 	p.pack_int(2)
 	p.pack_int(3)
 	p.pack_int(4)
-	assert bytes_eq(p.bytes(), h('a201020304'))
+	assert p.bytes().hex() == 'a201020304'
 }
 
 fn test_string_key_map_with_array_value() {
@@ -349,7 +349,7 @@ fn test_string_key_map_with_array_value() {
 		]
 	})
 	got := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert bytes_eq(got, h('a26161016162820203'))
+	assert got.hex() == 'a26161016162820203'
 }
 
 fn test_array_with_map_inside() {
@@ -373,7 +373,7 @@ fn test_array_with_map_inside() {
 		]
 	})
 	got := cbor.encode_value(v, cbor.EncodeOpts{})!
-	assert bytes_eq(got, h('826161a161626163'))
+	assert got.hex() == '826161a161626163'
 }
 
 // ---------------------------------------------------------------------
@@ -458,7 +458,7 @@ fn test_indefinite_array_with_definite_inside() {
 	p.pack_int(5)
 	p.pack_break()!
 	p.pack_break()!
-	assert bytes_eq(p.bytes(), h('9f018202039f0405ffff'))
+	assert p.bytes().hex() == '9f018202039f0405ffff'
 }
 
 fn test_indefinite_map() {
@@ -473,7 +473,7 @@ fn test_indefinite_map() {
 	p.pack_int(3)
 	p.pack_break()!
 	p.pack_break()!
-	assert bytes_eq(p.bytes(), h('bf61610161629f0203ffff'))
+	assert p.bytes().hex() == 'bf61610161629f0203ffff'
 }
 
 // ---------------------------------------------------------------------
