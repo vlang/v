@@ -47,7 +47,7 @@ fn test_round_trip_primitives() {
 const roundtrip_int_array = [1, 2, 3, 4, 5]
 
 fn test_array_round_trip() {
-	bytes := cbor.encode[[]int](roundtrip_int_array, cbor.EncodeOpts{})!
+	bytes := cbor.encode[[]int](roundtrip_int_array, cbor.EncodeOpts{ initial_cap: 6 })!
 	got := cbor.decode[[]int](bytes, cbor.DecodeOpts{})!
 	assert got == roundtrip_int_array
 }
@@ -59,7 +59,7 @@ const roundtrip_int_map = {
 }
 
 fn test_map_round_trip() {
-	bytes := cbor.encode[map[string]int](roundtrip_int_map, cbor.EncodeOpts{})!
+	bytes := cbor.encode[map[string]int](roundtrip_int_map, cbor.EncodeOpts{ initial_cap: 10 })!
 	got := cbor.decode[map[string]int](bytes, cbor.DecodeOpts{})!
 	for k, v in roundtrip_int_map {
 		assert got[k] == v
@@ -77,7 +77,7 @@ const roundtrip_nested_map_array = [
 ]
 
 fn test_nested_array_map() {
-	bytes := cbor.encode[[]map[string]string](roundtrip_nested_map_array, cbor.EncodeOpts{})!
+	bytes := cbor.encode[[]map[string]string](roundtrip_nested_map_array, cbor.EncodeOpts{ initial_cap: 13 })!
 	got := cbor.decode[[]map[string]string](bytes, cbor.DecodeOpts{})!
 	assert got.len == 2
 	assert got[0]['k'] == 'v1'
@@ -118,22 +118,14 @@ fn test_struct_attributes() {
 		internal: 'hidden'
 		keep:     'visible'
 	}
-	bytes := cbor.encode[WithAttrs](p, cbor.EncodeOpts{})!
+	bytes := cbor.encode[WithAttrs](p, cbor.EncodeOpts{ initial_cap: 22 })!
 	// Decode generically to inspect structure.
 	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{})!
 	assert v is cbor.Map
-	if v is cbor.Map {
-		mut keys := []string{cap: v.pairs.len}
-		for pair in v.pairs {
-			if pair.key is cbor.Text {
-				keys << pair.key.value
-			}
-		}
-		assert 'uid' in keys
-		assert 'keep' in keys
-		assert 'password' !in keys
-		assert 'internal' !in keys
-	}
+	assert v.get('uid') != none
+	assert v.get('keep') != none
+	assert v.get('password') == none
+	assert v.get('internal') == none
 	got := cbor.decode[WithAttrs](bytes, cbor.DecodeOpts{})!
 	assert got.user_id == 'u-1'
 	assert got.keep == 'visible'
@@ -176,17 +168,11 @@ fn test_struct_rename_all() {
 		user_name: 'Bob'
 		user_age:  30
 	}
-	bytes := cbor.encode[WithRename](p, cbor.EncodeOpts{})!
+	bytes := cbor.encode[WithRename](p, cbor.EncodeOpts{ initial_cap: 26 })!
 	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{})!
 	if v is cbor.Map {
-		mut keys := []string{cap: v.pairs.len}
-		for pair in v.pairs {
-			if pair.key is cbor.Text {
-				keys << pair.key.value
-			}
-		}
-		assert 'user-name' in keys
-		assert 'user-age' in keys
+		assert v.get('user-name') != none
+		assert v.get('user-age') != none
 	}
 	// And the rename round-trips.
 	got := cbor.decode[WithRename](bytes, cbor.DecodeOpts{})!
@@ -271,14 +257,14 @@ fn test_marshaler_round_trip() {
 
 fn test_int_range_overflow_rejected() {
 	// 256 doesn't fit u8.
-	bytes := cbor.encode[u16](u16(256), cbor.EncodeOpts{})!
+	bytes := cbor.encode[u16](u16(256), cbor.EncodeOpts{ initial_cap: 3 })!
 	if _ := cbor.decode[u8](bytes, cbor.DecodeOpts{}) {
 		assert false, 'expected u8 range error'
 	}
 }
 
 fn test_negative_to_unsigned_rejected() {
-	bytes := cbor.encode[i64](-1, cbor.EncodeOpts{})!
+	bytes := cbor.encode[i64](-1, cbor.EncodeOpts{ initial_cap: 1 })!
 	if _ := cbor.decode[u64](bytes, cbor.DecodeOpts{}) {
 		assert false, 'expected u64 range error'
 	}

@@ -55,7 +55,10 @@ const canonical_text_key_order_wire = [u8(0xa5), 0x61, 0x61, 0x61, 0x41, 0x61, 0
 
 fn test_canonical_sorts_text_keys() {
 	// Canonical output orders the fixture keys "a", "b", "c", "d", "e".
-	got := cbor.encode_value(unsorted_text_key_map, cbor.EncodeOpts{ canonical: true })!
+	got := cbor.encode_value(unsorted_text_key_map, cbor.EncodeOpts{
+		canonical:   true
+		initial_cap: canonical_text_key_order_wire.len
+	})!
 	assert got == canonical_text_key_order_wire, 'canonical: got ${got.hex()}, want ${canonical_text_key_order_wire.hex()}'
 }
 
@@ -81,7 +84,10 @@ const canonical_length_first_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x62, 0x61, 0x6
 fn test_canonical_length_first_then_lex() {
 	// Length-first ordering: shorter keys first.
 	// {"a": 1, "aa": 2}  →  short before long.
-	got := cbor.encode_value(mixed_length_key_map, cbor.EncodeOpts{ canonical: true })!
+	got := cbor.encode_value(mixed_length_key_map, cbor.EncodeOpts{
+		canonical:   true
+		initial_cap: canonical_length_first_wire.len
+	})!
 	// Encoded keys "a"=0x6161 (2 bytes), "aa"=0x626161 (3 bytes).
 	// Length-first: "a" first, then "aa".
 	// Result: a2 61 61 01 62 61 61 02
@@ -118,7 +124,10 @@ fn test_canonical_struct_sorts_keys_by_encoded_form() {
 		alpha: 2
 		mid:   3
 	}
-	got := cbor.encode[OutOfOrder](v, cbor.EncodeOpts{ canonical: true })!
+	got := cbor.encode[OutOfOrder](v, cbor.EncodeOpts{
+		canonical:   true
+		initial_cap: canonical_struct_wire.len
+	})!
 	// Length-first lex on encoded keys: "mid" (4B) < "zeta" (5B) < "alpha" (6B).
 	// a3 636d6964 03 647a657461 01 65616c706861 02
 	assert got == canonical_struct_wire, 'declaration order leaked: got ${got.hex()}'
