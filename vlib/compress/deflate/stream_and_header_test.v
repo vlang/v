@@ -188,8 +188,11 @@ fn test_stored_block_roundtrip() {
 	assert stored == [u8(0x01), 0x03, 0x00, 0xfc, 0xff, `a`, `b`, `c`]
 	decoded := decompress(stored)!
 	assert decoded == [u8(`a`), `b`, `c`]
-	// The decoder returns an owned buffer.
-	unsafe { decoded.free() }
+	// The test owns the encoded and decoded buffers.
+	unsafe {
+		stored.free()
+		decoded.free()
+	}
 }
 
 fn test_multiple_stored_blocks_roundtrip() {
@@ -197,8 +200,11 @@ fn test_multiple_stored_blocks_roundtrip() {
 	res := decompress_raw_with_consumed(stored)!
 	assert res.decoded == [u8(`h`), `i`, `!`]
 	assert res.consumed == stored.len
-	// The decoder returns an owned buffer.
-	unsafe { res.decoded.free() }
+	// The test owns the encoded and decoded buffers.
+	unsafe {
+		stored.free()
+		res.decoded.free()
+	}
 }
 
 fn test_decompress_raw_with_consumed_counts_input_bytes() {
@@ -211,8 +217,12 @@ fn test_decompress_raw_with_consumed_counts_input_bytes() {
 	assert res.decoded == [u8(`h`), `i`, `!`]
 	assert res.consumed == stored.len
 	assert res.consumed < with_junk.len
-	// The decoder returns an owned buffer.
-	unsafe { res.decoded.free() }
+	// The test owns the encoded and decoded buffers.
+	unsafe {
+		stored.free()
+		with_junk.free()
+		res.decoded.free()
+	}
 }
 
 fn test_manual_fixed_huffman_stream_roundtrip() {
@@ -222,8 +232,11 @@ fn test_manual_fixed_huffman_stream_roundtrip() {
 	res := decompress_raw_with_consumed(stream)!
 	assert res.decoded == 'AAAA'.bytes()
 	assert res.consumed == stream.len
-	// The decoder returns an owned buffer.
-	unsafe { res.decoded.free() }
+	// The test owns the encoded and decoded buffers.
+	unsafe {
+		stream.free()
+		res.decoded.free()
+	}
 }
 
 fn test_inflate_rejects_bad_stored_block_length() {
