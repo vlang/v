@@ -274,11 +274,21 @@ fn test_wrong_checksum_alone_reports_the_checksum() {
 	mut payload := must_decode_hex('04c10101000008c3a0acccf7cf20c8c9e464723239999c4c4e262793933d000000ffff')
 	payload << [u8(0x00), 0x20, 0x00, 0xdf, 0xff] // stored, LEN=32: plain[64..96]
 	payload << plain[64..96]
-	payload << must_decode_hex('4b4c4a4c4e4c4a4c49c4410300') // final, fixed Huffman: plain[96..]
+	final_block := must_decode_hex('4b4c4a4c4e4c4a4c49c4410300') // final, fixed Huffman: plain[96..]
+	payload << final_block
+	// The append copies the final block into the payload.
+	unsafe { final_block.free() }
 	assert_checksum_errors(payload, plain)!
+	// This case owns both fixture inputs.
+	unsafe {
+		payload.free()
+		plain.free()
+	}
 	// compress() output: the empty input, and more than one callback chunk
 	for data in [[]u8{}, 'abcdefghij'.repeat(4_000).bytes()] {
 		assert_checksum_errors(compress_raw(data)!, data)!
+		// This iteration owns the uncompressed input.
+		unsafe { data.free() }
 	}
 }
 
