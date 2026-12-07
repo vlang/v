@@ -174,7 +174,7 @@ fn test_stream_unskippable_reserved_chunk() {
 }
 
 fn test_stream_padding_skipped() {
-	// Build a stream manually: identifier + padding + compressed data.
+	// Build a stream with an identifier, a padding chunk, and a data chunk.
 	mut s := []u8{}
 	// Stream identifier
 	s << chunk_type_stream_id
@@ -184,18 +184,16 @@ fn test_stream_padding_skipped() {
 	s << chunk_type_padding
 	write_u24le(mut s, 4)
 	s << [u8(0), 0, 0, 0]
-	// A real data chunk
-	inner := encode_stream('after padding'.bytes())
-	// Skip the inner identifier (first 10 bytes) and append the data chunk.
-	s << inner[10..]
+	input := 'after padding'.bytes()
+	write_data_chunk(mut s, input)
 
 	decoded := decode_stream(s) or { panic(err) }
-	assert decoded == 'after padding'.bytes(), 'padding chunk should be silently skipped'
-	// Both streams and the decoded payload are owned by this test.
+	assert decoded == input, 'padding chunk should be silently skipped'
+	// The test owns the input, padded stream, and decoded output.
 	unsafe {
 		decoded.free()
 		s.free()
-		inner.free()
+		input.free()
 	}
 }
 
