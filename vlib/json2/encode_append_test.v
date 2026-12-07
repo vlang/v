@@ -19,14 +19,15 @@ struct AppendRecord {
 
 fn append_matches[T](value T, options EncoderOptions) {
 	expected := encode(value, options)
+	expected_with_prefix := 'prefix:' + expected
 	mut output := 'prefix:'.bytes()
 	encode_append(value, mut output, options)
-	assert output.bytestr() == 'prefix:' + expected
 	retained := output.bytestr()
+	assert retained == expected_with_prefix
 	output.clear()
 	encode_append(value, mut output, options)
 	assert output.bytestr() == expected
-	assert retained == 'prefix:' + expected
+	assert retained == expected_with_prefix
 }
 
 fn test_encode_append_preserves_options_and_values() {
