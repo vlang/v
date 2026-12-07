@@ -39,6 +39,9 @@ fn check_golden(name string) ! {
 	if got.rgba.len != want.len {
 		return error('${name}: len mismatch got ${got.rgba.len} want ${want.len}')
 	}
+	if got.rgba == want {
+		return
+	}
 	for i in 0 .. want.len {
 		if got.rgba[i] != want[i] {
 			return error('${name}: byte ${i} got ${got.rgba[i]} want ${want[i]}')
