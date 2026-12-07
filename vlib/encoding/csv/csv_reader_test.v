@@ -308,7 +308,10 @@ fn assert_large_first_cell(mut reader csv.RandomAccessReader, want string) ! {
 
 fn test_random_access_large_cells() {
 	file_path := os.join_path(os.temp_dir(), 'test_csv_large_cell.csv')
-	large_cell := 'left${u8(`Q`).repeat(70_000)}right'
+	cell_body := u8(`Q`).repeat(70_000)
+	large_cell := 'left${cell_body}right'
+	// Interpolation copies the body into the new string.
+	unsafe { cell_body.free() }
 	quoted_cell := '"${large_cell}"'
 	csv_text := quoted_cell + ',tail\r\n'
 	os.write_file(file_path, csv_text)!
