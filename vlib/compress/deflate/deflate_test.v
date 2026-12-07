@@ -133,9 +133,18 @@ fn test_raw_deflate_roundtrip() {
 
 fn test_decompress_auto_detects_all_formats() {
 	data := 'multi-format detection test'.repeat(5).bytes()
-	assert decompress(compress(data)!)! == data
-	assert decompress(compress(data, format: .gzip)!)! == data
-	assert decompress(compress(data, format: .raw_deflate)!)! == data
+	// Each decoder returns an owned buffer.
+	zlib_decoded := decompress(compress(data)!)!
+	assert zlib_decoded == data
+	unsafe { zlib_decoded.free() }
+
+	gzip_decoded := decompress(compress(data, format: .gzip)!)!
+	assert gzip_decoded == data
+	unsafe { gzip_decoded.free() }
+
+	raw_decoded := decompress(compress(data, format: .raw_deflate)!)!
+	assert raw_decoded == data
+	unsafe { raw_decoded.free() }
 }
 
 fn test_wrapper_helpers_match_unified_api() {
