@@ -1,6 +1,8 @@
 name: POSIX capture C int ABI
 
 on:
+  push:
+    branches: [dev]
   workflow_dispatch:
   pull_request:
     paths:
