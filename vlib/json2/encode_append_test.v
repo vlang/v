@@ -63,6 +63,21 @@ fn append_output_matches(output []u8, expected string) bool {
 	return output.len == 0 || unsafe { vmemcmp(output.data, expected.str, output.len) == 0 }
 }
 
+fn append_output_matches_parts(output []u8, parts []string) bool {
+	mut offset := 0
+	for part in parts {
+		if part.len > output.len - offset {
+			return false
+		}
+		// Compare the bounded range without taking a slice of the buffer before appending again.
+		if part.len > 0 && unsafe { vmemcmp(&u8(output.data) + offset, part.str, part.len) != 0 } {
+			return false
+		}
+		offset += part.len
+	}
+	return offset == output.len
+}
+
 fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 	mut output := []u8{cap: 32768}
 	initial := output.data
@@ -73,15 +88,13 @@ fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 		assert output.data == initial
 	}
 	output.clear()
-	output << 'kept:'.bytes()
+	prefix := 'kept:'
+	output << prefix.bytes()
 	block := 'é😀"\\'.repeat(100)
 	large := block.repeat(100)
 	encode_append(large, mut output, escape_unicode: true)
-	expected := 'kept:' + encode(large, escape_unicode: true)
-	assert append_output_matches(output, expected)
+	expected := encode(large, escape_unicode: true)
+	assert append_output_matches_parts(output, [prefix, expected])
 	encode_append(42, mut output)
-	suffix := '42'
-	assert output.len == expected.len + suffix.len
-		&& append_output_matches(output[..expected.len], expected)
-		&& append_output_matches(output[expected.len..], suffix)
+	assert append_output_matches_parts(output, [prefix, expected, '42'])
 }
