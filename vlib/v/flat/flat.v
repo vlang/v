@@ -13,6 +13,7 @@ pub type NodeId = i32
 pub type TextId = u32
 
 pub const empty_node = NodeId(-1)
+const parent_page_size = 1024
 pub const method_value_borrow_receiver_marker = '__v3_method_value_borrow_receiver'
 pub const method_value_clone_receiver_marker_prefix = '__v3_method_value_clone_receiver:'
 
@@ -939,15 +940,16 @@ pub mut:
 	parents_version          u32 = 1
 	parents_snapshot         []NodeId
 	parents_snapshot_version u32
-	// Snapshots that forked trees can still copy from (see fork_parents_to).
+	// Snapshots that forked trees can still read from (see fork_parents_to).
 	// They are freed when the index is reset, once the forks are merged.
 	parents_retired [][]NodeId
-	// In a worker's tree, parents_fork are the parents of the tree it was forked
-	// from. Its first lookup copies them and indexes its own nodes, from
-	// parents_fork_own on, without those that other workers append in between.
+	// Forks borrow the base snapshot and copy pages on the first write. Nodes
+	// from the other workers' append regions have no parent entries here.
 	parents_fork           []NodeId
 	parents_fork_rewritten bool
 	parents_fork_own       int
+	parent_pages           &voidptr = unsafe { nil }
+	parent_page_capacity   int
 	// parsed_node_count is the number of nodes the parser produced, or 0 when
 	// it was not recorded. Later stages append synthesized nodes past it, in an
 	// order that can depend on how their work was split across threads.
@@ -1765,10 +1767,10 @@ pub fn (a &FlatAst) parent(id NodeId) NodeId {
 		a.index_parents_locked()
 	}
 	idx := int(id)
-	if u64(idx) >= u64(a.parents.len) {
+	if u64(idx) >= u64(a.nodes.len) {
 		return empty_node
 	}
-	parent_id := unsafe { a.parents[idx] }
+	parent_id := a.indexed_parent(idx)
 	if a.parents_rewritten && parent_id != empty_node && !a.lists_child(parent_id, id) {
 		return empty_node
 	}
@@ -1819,11 +1821,14 @@ pub fn (mut a FlatAst) index_parents() {
 	if a.parents_indexed > n || a.parents.len > n {
 		a.reset_parents()
 	}
-	if a.parents.len < n {
+	if a.parents_fork_own > 0 {
+		a.grow_parent_pages(n)
+		if a.parents_indexed == 0 {
+			a.parents_rewritten = a.parents_fork_rewritten
+			a.parents_indexed = int_min(a.parents_fork_own, n)
+		}
+	} else if a.parents.len < n {
 		a.grow_parents(n)
-	}
-	if a.parents_indexed == 0 && a.parents_fork_own > 0 {
-		a.copy_forked_parents()
 	}
 	if a.parents_indexed < n {
 		a.index_parent_range(a.parents_indexed, n)
@@ -1840,32 +1845,136 @@ pub fn (mut a FlatAst) fork_parents_to(mut worker FlatAst, own_start int) {
 	a.index_parents()
 	if a.parents_snapshot_version != a.parents_version {
 		if a.parents_snapshot.cap > 0 {
-			// A worker forked earlier may not have copied it yet.
+			// A worker forked earlier can still read it.
 			a.parents_retired << a.parents_snapshot
 		}
-		a.parents_snapshot = parent_storage(a.parents.len)
-		unsafe { vmemcpy(a.parents_snapshot.data, a.parents.data, a.parents.len * int(sizeof(NodeId))) }
+		mut snapshot := parent_storage(a.nodes.len)
+		a.copy_parent_index(mut snapshot)
+		a.parents_snapshot = snapshot
 		a.parents_snapshot_version = a.parents_version
 	}
 	worker.reset_parents()
 	worker.parents_fork = a.parents_snapshot
+	// This C-allocated buffer has no V array allocation header.
+	unsafe { worker.parents_fork.len = int_min(own_start, a.parents_snapshot.len) }
 	worker.parents_fork_rewritten = a.parents_rewritten
 	worker.parents_fork_own = own_start
 }
 
+@[direct_array_access; inline]
+fn (a &FlatAst) indexed_parent(idx int) NodeId {
+	if a.parents_fork_own == 0 {
+		return unsafe { a.parents[idx] }
+	}
+	page := unsafe { &NodeId(a.parent_pages[idx / parent_page_size]) }
+	if page != unsafe { nil } {
+		return unsafe { page[idx % parent_page_size] }
+	}
+	if idx < a.parents_fork.len {
+		return unsafe { a.parents_fork[idx] }
+	}
+	return empty_node
+}
+
+@[direct_array_access; inline]
+fn (mut a FlatAst) store_parent(idx int, parent NodeId) {
+	if a.parents_fork_own == 0 {
+		unsafe { a.parents[idx] = parent }
+		return
+	}
+	page_idx := idx / parent_page_size
+	mut page := unsafe { &NodeId(a.parent_pages[page_idx]) }
+	if page == unsafe { nil } {
+		page = a.copy_parent_page(page_idx)
+	}
+	unsafe { page[idx % parent_page_size] = parent }
+}
+
+// copy_parent_page gives a fork private storage for one page of parent entries.
+@[direct_array_access; noinline]
+fn (mut a FlatAst) copy_parent_page(page_idx int) &NodeId {
+	start := page_idx * parent_page_size
+	base_end := int_min(start + parent_page_size, a.parents_fork.len)
+	storage := parent_storage(parent_page_size)
+	unsafe {
+		vmemset(storage.data, 0xff, parent_page_size * int(sizeof(NodeId)))
+		if start < base_end {
+			vmemcpy(storage.data, &a.parents_fork[start], (base_end - start) * int(sizeof(NodeId)))
+		}
+		a.parent_pages[page_idx] = storage.data
+		return &NodeId(storage.data)
+	}
+}
+
+// copy_parent_index writes a dense snapshot for another fork.
 @[direct_array_access]
-fn (mut a FlatAst) copy_forked_parents() {
-	base_len := int_min(int_min(a.parents_fork.len, a.parents_fork_own), a.parents.len)
-	unsafe { vmemcpy(a.parents.data, a.parents_fork.data, base_len * int(sizeof(NodeId))) }
-	a.parents_fork = []NodeId{}
-	a.parents_rewritten = a.parents_fork_rewritten
-	a.parents_indexed = int_min(a.parents_fork_own, a.parents.len)
-	a.parents_fork_own = 0
+fn (a &FlatAst) copy_parent_index(mut snapshot []NodeId) {
+	if a.parents_fork_own == 0 {
+		unsafe { vmemcpy(snapshot.data, a.parents.data, snapshot.len * int(sizeof(NodeId))) }
+		return
+	}
+	base_len := int_min(a.parents_fork.len, snapshot.len)
+	unsafe {
+		if base_len > 0 {
+			vmemcpy(snapshot.data, a.parents_fork.data, base_len * int(sizeof(NodeId)))
+		}
+		if base_len < snapshot.len {
+			vmemset(&snapshot[base_len], 0xff, (snapshot.len - base_len) * int(sizeof(NodeId)))
+		}
+	}
+	page_count := (snapshot.len + parent_page_size - 1) / parent_page_size
+	for idx in 0 .. page_count {
+		page := unsafe { a.parent_pages[idx] }
+		if page == unsafe { nil } {
+			continue
+		}
+		start := idx * parent_page_size
+		count := int_min(parent_page_size, snapshot.len - start)
+		unsafe { vmemcpy(&snapshot[start], page, count * int(sizeof(NodeId))) }
+	}
+}
+
+// grow_parent_pages reserves pointers to private pages. Like the dense index,
+// this storage and its pages must survive rewinds of transformer scratch.
+fn (mut a FlatAst) grow_parent_pages(n int) {
+	count := (n + parent_page_size - 1) / parent_page_size
+	old_cap := a.parent_page_capacity
+	if count <= old_cap {
+		return
+	}
+	new_cap := int_max(count, old_cap + old_cap / 2)
+	unsafe {
+		grown := &voidptr(C.calloc(uint(new_cap), sizeof(voidptr)))
+		if old_cap > 0 {
+			vmemcpy(grown, a.parent_pages, old_cap * int(sizeof(voidptr)))
+			C.free(a.parent_pages)
+		}
+		a.parent_pages = grown
+	}
+	a.parent_page_capacity = new_cap
+}
+
+fn (mut a FlatAst) free_parent_pages() {
+	if a.parent_page_capacity == 0 {
+		return
+	}
+	// Both the pages and the table come from the C allocator.
+	unsafe {
+		for i in 0 .. a.parent_page_capacity {
+			page := a.parent_pages[i]
+			if page != nil {
+				C.free(page)
+			}
+		}
+		C.free(a.parent_pages)
+		a.parent_pages = nil
+	}
+	a.parent_page_capacity = 0
 }
 
 @[direct_array_access]
 fn (mut a FlatAst) index_parent_range(from int, to int) {
-	n := a.parents.len
+	n := a.nodes.len
 	for parent_idx in from .. to {
 		node := unsafe { &a.nodes[parent_idx] }
 		start := int(node.children_start)
@@ -1935,6 +2044,7 @@ pub fn (mut a FlatAst) free_parents() {
 		free_parent_storage(mut a.parents_snapshot)
 	}
 	a.free_retired_parent_snapshots()
+	a.free_parent_pages()
 	a.parents_indexed = 0
 	a.parents_snapshot_version = 0
 	a.parents_fork = []NodeId{}
@@ -1946,6 +2056,12 @@ pub fn (mut a FlatAst) free_parents() {
 // reset_parents drops the parent index, which the next lookup rebuilds.
 pub fn (mut a FlatAst) reset_parents() {
 	unsafe { a.parents.len = 0 }
+	if a.parent_page_capacity > 0 {
+		// A merge may have moved the fork's nodes and rewritten its base.
+		a.free_parent_pages()
+		a.parents_fork = []NodeId{}
+		a.parents_fork_own = 0
+	}
 	a.free_retired_parent_snapshots()
 	a.parents_indexed = 0
 	a.parents_rewritten = false
@@ -1965,22 +2081,18 @@ fn (mut a FlatAst) free_retired_parent_snapshots() {
 @[direct_array_access; inline]
 fn (mut a FlatAst) note_parent(child NodeId, parent NodeId) {
 	cidx := int(child)
-	if u64(cidx) >= u64(a.parents.len) {
+	if u64(cidx) >= u64(a.nodes.len) {
 		return
 	}
-	old := unsafe { a.parents[cidx] }
+	old := a.indexed_parent(cidx)
 	if old == empty_node
 		|| (old != parent && a.parents_rewritten && !a.lists_child(old, child)) {
-		unsafe {
-			a.parents[cidx] = parent
-		}
+		a.store_parent(cidx, parent)
 	}
 }
 
-// rewrite_needs_current_parents reports whether the index must be brought up to
-// date before the edges of node `idx` change: it has nodes appended since it was
-// last built, or it is still the snapshot of the tree that this worker was forked
-// from, whose copy would otherwise bring the old edge of `idx` back.
+// rewrite_needs_current_parents reports whether appended nodes must be indexed
+// before an existing edge changes. A fork starts its index from the snapshot.
 @[inline]
 fn (a &FlatAst) rewrite_needs_current_parents(idx int) bool {
 	return (idx < a.parents_indexed && a.parents_indexed != a.nodes.len)
@@ -2001,13 +2113,13 @@ pub fn (mut a FlatAst) set_child_slot(parent NodeId, slot int, child NodeId) {
 	a.parents_rewritten = true
 	a.parents_version++
 	a.note_parent(child, parent)
-	if int(old) >= 0 && int(old) < a.parents.len {
+	if int(old) >= 0 && int(old) < a.nodes.len {
 		if a.lists_child(child, old) {
 			// A node that wraps the replaced one becomes its parent, as when `x`
 			// becomes `f(x)`.
 			a.note_parent(old, child)
-		} else if a.parents[int(old)] == parent && !a.lists_child(parent, old) {
-			a.parents[int(old)] = empty_node
+		} else if a.indexed_parent(int(old)) == parent && !a.lists_child(parent, old) {
+			a.store_parent(int(old), empty_node)
 		}
 	}
 }

@@ -507,3 +507,37 @@ fn test_forked_tree_starts_from_the_parents_of_its_base() {
 	assert base.parent(leaf) == outer
 	assert base.parents.len == base.nodes.len
 }
+
+fn test_forked_parents_copy_only_written_pages() {
+	mut base := FlatAst.new()
+	original := base.add_val(.ident, 'original')
+	replacement := base.add_val(.ident, 'replacement')
+	outer := parents_test_paren(mut base, original)
+	// Put a second edge on another page of the shared parent index.
+	for _ in 0 .. parent_page_size {
+		base.add_node(Node{ kind: .ident })
+	}
+	untouched := base.add_val(.ident, 'untouched')
+	untouched_parent := parents_test_paren(mut base, untouched)
+	mut worker := parents_test_worker(&base)
+	assert worker.parent(original) == outer
+	assert worker.parent(untouched) == untouched_parent
+	assert unsafe { worker.parent_pages[0] } == unsafe { nil }
+	assert unsafe { worker.parent_pages[1] } == unsafe { nil }
+
+	worker.set_child_slot(outer, worker.nodes[int(outer)].children_start, replacement)
+	assert worker.parent(original) == empty_node
+	assert worker.parent(replacement) == outer
+	assert worker.parent(untouched) == untouched_parent
+	assert unsafe { worker.parent_pages[0] } != unsafe { nil }
+	assert unsafe { worker.parent_pages[1] } == unsafe { nil }
+
+	mut nested := parents_test_worker(&worker)
+	assert nested.parent(original) == empty_node
+	assert nested.parent(replacement) == outer
+	assert nested.parent(untouched) == untouched_parent
+	assert base.parent(original) == outer
+	nested.free_parents()
+	worker.free_parents()
+	base.free_parents()
+}
