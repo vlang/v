@@ -11,6 +11,7 @@ const test_fextra = u8(0b0000_0100)
 const test_fname = u8(0b0000_1000)
 const test_fcomment = u8(0b0001_0000)
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
+const block_type_plain = 'abacabad'.repeat(16)
 
 fn test_gzip() {
 	uncompressed := 'Hello world!'
@@ -64,7 +65,7 @@ fn block_type_payloads() [3][]u8 {
 	stored[1] = 0x80
 	stored[3] = 0x7f
 	stored[4] = 0xff
-	stored << 'abacabad'.repeat(16).bytes()
+	stored << block_type_plain.bytes()
 	fixed := [u8(0x4b), 0x4c, 0x4a, 0x4c, 0x4e, 0x4c, 0x4a, 0x4c, 0x49, 0x1c, 0x20, 0x1a, 0x00]
 	dynamic := [u8(0x05), 0xc1, 0x01, 0x01, 0x00, 0x00, 0x08, 0xc3, 0xa0, 0xac, 0xcc, 0xf7, 0xcf,
 		0x20, 0xc8, 0xc9, 0xe4, 0x64, 0x72, 0x32, 0x39, 0x99, 0x9c, 0x4c, 0x4e, 0x26, 0x27, 0x93,
@@ -91,14 +92,14 @@ fn gzip_stream(payload []u8, plain []u8) []u8 {
 // valid_streams returns gzip streams with every kind of payload: one per DEFLATE block type,
 // what compress() writes for a few sizes, and the multi-block files written by gzip(1).
 fn valid_streams() ![][]u8 {
-	plain := 'abacabad'.repeat(16).bytes()
+	// The checks only read the bytes borrowed from the constant string.
+	plain := unsafe { block_type_plain.str.vbytes(block_type_plain.len) }
 	payloads := block_type_payloads()
 	defer {
-		// Wrapping copies the payloads and borrows the plain fixture.
+		// Wrapping copies the payloads.
 		for payload in payloads {
 			unsafe { payload.free() }
 		}
-		unsafe { plain.free() }
 	}
 	max_prefix_size := 40_000
 	prefix_sizes := [0, 1, 12, max_prefix_size]!
