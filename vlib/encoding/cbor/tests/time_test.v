@@ -7,31 +7,33 @@ import encoding.cbor
 import os
 import time
 
+const epoch_seconds_wire = [u8(0xc1), 0x1a, 0x51, 0x4b, 0x67, 0xb0]
+
 fn test_time_encode_tag1() {
 	t := time.unix(1363896240)
-	bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{})!
+	bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{ initial_cap: epoch_seconds_wire.len })!
 	// Wire form: c1 (tag 1) + 1a 51 4b 67 b0 (4-byte uint).
-	got_hex := bytes.hex()
-	assert got_hex == 'c11a514b67b0', 'got ${got_hex}'
+	assert bytes == epoch_seconds_wire, 'got ${bytes.hex()}'
 }
 
 fn test_time_decode_tag1() {
-	encoded := [u8(0xc1), 0x1a, 0x51, 0x4b, 0x67, 0xb0]
-	got := cbor.decode[time.Time](encoded, cbor.DecodeOpts{})!
+	got := cbor.decode[time.Time](epoch_seconds_wire, cbor.DecodeOpts{})!
 	assert got.unix() == 1363896240
 }
+
+const iso8601_text_wire = [u8(0xc0), 0x74, 0x32, 0x30, 0x31, 0x33, 0x2d, 0x30, 0x33, 0x2d, 0x32,
+	0x31, 0x54, 0x32, 0x30, 0x3a, 0x30, 0x34, 0x3a, 0x30, 0x30, 0x5a]
 
 fn test_time_decode_tag0_iso8601() {
 	// Tag 0 + text "2013-03-21T20:04:00Z".
-	encoded := [u8(0xc0), 0x74, 0x32, 0x30, 0x31, 0x33, 0x2d, 0x30, 0x33, 0x2d, 0x32, 0x31, 0x54,
-		0x32, 0x30, 0x3a, 0x30, 0x34, 0x3a, 0x30, 0x30, 0x5a]
-	got := cbor.decode[time.Time](encoded, cbor.DecodeOpts{})!
+	got := cbor.decode[time.Time](iso8601_text_wire, cbor.DecodeOpts{})!
 	assert got.unix() == 1363896240
 }
 
+const fractional_epoch_wire = [u8(0xc1), 0xfb, 0x41, 0xd4, 0x52, 0xd9, 0xec, 0x20, 0x00, 0x00]
+
 fn test_time_decode_tag1_float() {
-	encoded := [u8(0xc1), 0xfb, 0x41, 0xd4, 0x52, 0xd9, 0xec, 0x20, 0x00, 0x00]
-	got := cbor.decode[time.Time](encoded, cbor.DecodeOpts{})!
+	got := cbor.decode[time.Time](fractional_epoch_wire, cbor.DecodeOpts{})!
 	// 1363896240.5 — half-second offset.
 	assert got.unix() == 1363896240
 	// Sub-second component is non-zero (~500ms).
