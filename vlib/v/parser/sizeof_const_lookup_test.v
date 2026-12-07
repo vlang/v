@@ -87,8 +87,8 @@ fn test_sizeof_of_a_builtin_type_does_not_index_builtin() {
 	// and its directory, which every program parses, is not read once more for them.
 	names := ['array', 'mapnode', 'charptr', 'byteptr', 'i128', 'u128']
 	expressions := names.map('\t_ = sizeof(${it})').join('\n')
-	os.write_file(path, 'module builtin\nfn check() {\n${expressions}\n}\n')!
 	mut p := Parser.new(pref.new_preferences())
+	p.preload_source(path, 'module builtin\nfn check() {\n${expressions}\n}\n')
 	p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)

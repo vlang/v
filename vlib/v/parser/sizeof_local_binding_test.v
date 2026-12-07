@@ -1,6 +1,5 @@
 module parser
 
-import os
 import v.flat
 import v.pref
 import v.token
@@ -8,18 +7,6 @@ import v.token
 fn sizeof_local_parse(source string) &Parser {
 	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('sizeof_local.v', source)
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	return p
-}
-
-fn sizeof_local_parse_file(source string) &Parser {
-	root := os.join_path(os.vtmp_dir(), 'sizeof_local_parse_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, source) or { panic(err) }
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	return p
 }
@@ -94,7 +81,7 @@ fn main() {
 }
 
 fn test_sizeof_module_constant_after_local_scope_still_indexes_declarations() {
-	p := sizeof_local_parse_file('module main
+	p := sizeof_local_parse('module main
 const buf = [1, 2, 3]!
 fn main() {
  {
@@ -109,7 +96,7 @@ fn main() {
 }
 
 fn test_sizeof_translated_local_and_constant_keep_existing_resolution() {
-	p := sizeof_local_parse_file('@[translated]
+	p := sizeof_local_parse('@[translated]
 module main
 const buf = [1, 2, 3]!
 fn main() {
