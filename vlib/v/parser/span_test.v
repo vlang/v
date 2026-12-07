@@ -56,19 +56,13 @@ fn test_keyword_top_level_module_declaration_uses_name() {
 	assert modules[0].value == 'type'
 }
 
-fn test_module_declarations_reject_at_escapes() {
-	for source in ['module @foo\n', 'module @type\n'] {
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_text('module_declaration_escapes.v', source)
-		assert p.diagnostics.str().contains('module names cannot use `@` escapes'), p.diagnostics.str()
-	}
-}
-
-fn test_module_paths_reject_at_escapes() {
-	for source in ['module main\nimport @foo as foo\n', 'module main\nimport pkg.@FN\n'] {
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_text('module_import_escapes.v', source)
-		assert p.diagnostics.str().contains('module names cannot use `@` escapes'), p.diagnostics.str()
+fn test_module_declarations_and_imports_reject_at_escapes() {
+	mut p := Parser.new(pref.new_preferences())
+	for i, source in ['module @foo\n', 'module @type\n', 'module main\nimport @foo as foo\n',
+		'module main\nimport pkg.@FN\n'] {
+		start := p.diagnostics.len
+		p.parse_text('module_escapes_${i}.v', source)
+		assert p.diagnostics[start..].any(it.message == 'module names cannot use `@` escapes'), '${source}: ${p.diagnostics[start..]}'
 	}
 }
 
