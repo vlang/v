@@ -111,17 +111,21 @@ fn meta_review_assert_batched_failures(fixture MetaReviewFixture, diagnostics ma
 	}
 }
 
-fn test_meta_integer_folding_matches_runtime() ! {
-	root := os.join_path(os.vtmp_dir(), 'meta_review_integer_arithmetic_${tempname.unique_token()}')
+fn meta_review_expect_batched_runs(batch string, names []string, expected string) ! {
+	root := os.join_path(os.vtmp_dir(), 'meta_review_${batch}_${tempname.unique_token()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut probes := map[string]string{}
-	for name in ['unsigned', 'integer_intermediates', 'literal_promotion'] {
+	for name in names {
 		probes[name] = os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
 	}
 	meta_review_write_batch(root, '', probes)!
-	meta_review_assert_run(MetaReviewFixture{root, root, os.join_path(root, 'program')},
-		'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok')
+	meta_review_assert_run(MetaReviewFixture{root, root, os.join_path(root, 'program')}, expected)
+}
+
+fn test_meta_integer_folding_matches_runtime() ! {
+	meta_review_expect_batched_runs('integer_arithmetic', ['unsigned', 'integer_intermediates',
+		'literal_promotion'], 'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok')!
 }
 
 fn test_meta_custom_errors_follow_runtime_result_control_flow() {
@@ -142,8 +146,9 @@ fn test_meta_implicit_binding_types_do_not_capture_custom_method_arguments() {
 	meta_review_expect_run('bindings_static', 'static meta bindings ok')
 }
 
-fn test_meta_deferred_branches_use_parameter_local_and_generic_types() {
-	meta_review_expect_run('branches', 'lexical meta branches ok')
+fn test_meta_type_branches_use_lexical_types_and_preserve_enum_identity() ! {
+	meta_review_expect_batched_runs('type_branches', ['branches', 'enum_groups'],
+		'lexical meta branches ok\nenum meta groups ok')!
 }
 
 fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
@@ -170,10 +175,6 @@ fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
 			meta_review_error_position(private_source, 'struct_private_access.v'): 'private field'
 			meta_review_error_position(noinit_source, 'struct_noinit_access.v'):   '@[noinit]'
 		})
-}
-
-fn test_meta_type_groups_preserve_enum_identity() {
-	meta_review_expect_run('enum_groups', 'enum meta groups ok')
 }
 
 fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
