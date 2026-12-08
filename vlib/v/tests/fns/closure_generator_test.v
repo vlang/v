@@ -70,7 +70,8 @@ const return_types = [
 // test_closures_with_n_args generates a new V file containing closures of `i`
 // and parameters of type `typ`, to makes sure that all combinations work correctly
 fn test_closures_with_n_args() {
-	mut v_code := strings.new_builder(50_000)
+	// The current closure matrix emits about 79 kB.
+	mut v_code := strings.new_builder(80_000)
 	// Note: the type or value of the captured arg doesn't matter for this test,
 	// as the entire closure context is always passed as one pointer anyways
 
@@ -85,14 +86,15 @@ fn assert_stack_values(first int, second int) {
 	assert second == 234
 }')
 
+	numeric_sum_lines := all_param_names.map('\t\tsum += u64(${it})\n')
+	numeric_sum_blocks := []string{len: max_params, init: numeric_sum_lines[..index].join('')}
+	numeric_expected := []string{len: max_params, init: '127 + ${index * (index + 1) / 2}'}
 	for typ in ['u8', 'u16', 'int', 'i64', 'voidptr'] {
 		typed_params := all_param_names.map('${it} ${typ}')
 		typed_values := all_param_values.map('${typ}(${it})')
 		for i in 0 .. max_params {
 			params := typed_params[..i]
 			values := typed_values[..i]
-
-			expected_val := '127 + ${i * (i + 1) / 2}'
 
 			init_val := 'u64(127)'
 			return_type := 'u64'
@@ -106,13 +108,11 @@ fn test_big_closure_${typ}_${i}() {
 	mut z := ${init_val}
 	c := fn [z] (${params.join(', ')}) ${return_type} {
 		mut sum := z")
-			for j in 0 .. i {
-				v_code.writeln('\t\tsum += ${return_type}(${all_param_names[j]})')
-			}
+			v_code.write_string(numeric_sum_blocks[i])
 			v_code.writeln("
 		return sum
 	}
-	assert c(${values.join(', ')}) == ${expected_val}
+	assert c(${values.join(', ')}) == ${numeric_expected[i]}
 	assert_stack_values(local, local_2)
 }")
 		}
@@ -121,6 +121,7 @@ fn test_big_closure_${typ}_${i}() {
 	// handle string type separately
 	string_params := all_param_names.map('${it} string')
 	string_values := all_param_values.map("'${it}'")
+	string_sum_lines := all_param_names.map('\t\tsum += ${it}\n')
 	for i in 0 .. max_string_params {
 		params := string_params[..i]
 		values := string_values[..i]
@@ -140,9 +141,7 @@ fn test_big_closure_string_${i}() {
 	mut z := ${init_val}
 	c := fn [z] (${params.join(', ')}) ${return_type} {
 		mut sum := z")
-		for j in 0 .. i {
-			v_code.writeln('\t\tsum += ${all_param_names[j]}')
-		}
+		v_code.write_string(string_sum_lines[..i].join(''))
 		v_code.writeln("
 		return sum
 	}
