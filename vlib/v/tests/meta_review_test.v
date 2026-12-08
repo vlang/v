@@ -92,13 +92,20 @@ fn meta_review_expect_batched_failures(batch string, preamble string, probes map
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	meta_review_write_batch(root, preamble, probes)!
-	result := meta_review_build(MetaReviewFixture{root, root, os.join_path(root, 'program')},
-		true)
+	mut diagnostics := map[string]string{}
+	for name, source in probes {
+		diagnostics[meta_review_error_position(source, '${name}.v')] = message
+	}
+	meta_review_assert_batched_failures(MetaReviewFixture{root, root, os.join_path(root, 'program')},
+		diagnostics)
+}
+
+fn meta_review_assert_batched_failures(fixture MetaReviewFixture, diagnostics map[string]string) {
+	result := meta_review_build(fixture, true)
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('timed out'), result.output
 	lines := result.output.split_into_lines()
-	for name, source in probes {
-		position := meta_review_error_position(source, '${name}.v')
+	for position, message in diagnostics {
 		assert lines.any(it.contains(position) && it.contains(': error: ')
 			&& it.to_lower().contains(message)), result.output
 	}
@@ -140,8 +147,20 @@ fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
 	meta_review_write_batch(fixture.root, '', probes)!
 	meta_review_assert_run(MetaReviewFixture{fixture.root, fixture.root, fixture.output},
 		'imported meta structs ok\naliased meta structs ok')
-	meta_review_expect_failure('struct_private_access', 'private field')
-	meta_review_expect_failure('struct_noinit_access', 'noinit')
+
+	rejected := new_meta_review_fixture('struct_noinit_access')!
+	defer { os.rmdir_all(rejected.root) or {} }
+	private_source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_private_access.vv'))!
+	noinit_source := os.read_file(rejected.source)!
+	meta_review_write_batch(rejected.root, '', {
+		'struct_private_access': private_source
+		'struct_noinit_access':  noinit_source
+	})!
+	meta_review_assert_batched_failures(MetaReviewFixture{rejected.root, rejected.root, rejected.output},
+		{
+			meta_review_error_position(private_source, 'struct_private_access.v'): 'private field'
+			meta_review_error_position(noinit_source, 'struct_noinit_access.v'):   '@[noinit]'
+		})
 }
 
 fn test_meta_type_groups_preserve_enum_identity() {
