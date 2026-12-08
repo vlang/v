@@ -4,8 +4,7 @@ module builtin
 fn test_vrace_noop_without_flag() {}
 
 $if vrace ? {
-	fn vrace_thread_write(addr voidptr, gate chan bool) {
-		_ = <-gate
+	fn vrace_thread_write(addr voidptr) {
 		vrace_write(addr)
 	}
 
@@ -18,12 +17,26 @@ $if vrace ? {
 	fn test_vrace_detects_unsynchronised_writes() {
 		mut value := 0
 		before := vrace_report_count()
+		t := spawn vrace_thread_write(&value)
+		vrace_write(&value)
+		t.wait()
+		assert vrace_report_count() > before
+	}
+
+	fn vrace_gated_worker(addr voidptr, gate chan bool) {
+		_ = <-gate
+		vrace_write(addr)
+	}
+
+	fn test_vrace_channel_handoff_hides_race() {
+		mut value := 0
+		before := vrace_report_count()
 		gate := chan bool{}
-		t := spawn vrace_thread_write(&value, gate)
+		t := spawn vrace_gated_worker(&value, gate)
 		vrace_write(&value)
 		gate <- true
 		t.wait()
-		assert vrace_report_count() > before
+		assert vrace_report_count() == before
 	}
 
 	fn test_vrace_release_acquire_hides_synchronised_writes() {
