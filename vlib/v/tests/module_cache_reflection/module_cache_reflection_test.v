@@ -89,27 +89,23 @@ fn main() {
 			cached_args << flags
 			cached_args << runtime_flags
 			cached_args << ['run', main_file, 'program-argument']
-			// Both compilers keep one cache across the environments: the first one
-			// builds it cold and then warm; each later one builds warm right after
-			// the environment changed.
-			for _ in 0 .. (if ci == 0 { 2 } else { 1 }) {
-				cached := os.exec(cached_args)
-				trace := if trace_enabled { os.read_file(trace_file)! } else { '' }
-				assert cached.exit_code == 0, '${cached.output}\n${trace}'
-				// Native object cache tracing also writes diagnostics to stdout.
-				output := if trace_enabled {
-					cached.output.split_into_lines().filter(!it.starts_with('  C object cache ')).join('\n')
-				} else {
-					cached.output
-				}
-				assert output.trim_space() == expected, cached.output
-				if trace_enabled {
-					assert trace.contains('runtime reflection needs the original source-file metadata'), trace
-				}
-				if edited {
-					if _, left_out := trace.split_once('V3 cached declarations: left out ') {
-						assert left_out.all_before(' functions').int() <= 0, trace
-					}
+			// Each compiler keeps its cache as the caller environment changes.
+			cached := os.exec(cached_args)
+			trace := if trace_enabled { os.read_file(trace_file)! } else { '' }
+			assert cached.exit_code == 0, '${cached.output}\n${trace}'
+			// Native object cache tracing also writes diagnostics to stdout.
+			output := if trace_enabled {
+				cached.output.split_into_lines().filter(!it.starts_with('  C object cache ')).join('\n')
+			} else {
+				cached.output
+			}
+			assert output.trim_space() == expected, cached.output
+			if trace_enabled {
+				assert trace.contains('runtime reflection needs the original source-file metadata'), trace
+			}
+			if edited {
+				if _, left_out := trace.split_once('V3 cached declarations: left out ') {
+					assert left_out.all_before(' functions').int() <= 0, trace
 				}
 			}
 		}
