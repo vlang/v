@@ -62,10 +62,10 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	assert os.read_bytes(sha_objects[0])! == object_bytes
 	assert run_built(root, 'warm') == expected
 
-	// A cold builtin build is enough to check that -silent overrides timing notices.
+	// A local value keeps the quiet probe on the module cache path.
 	silent_cache := os.join_path(root, 'silent_cache')
 	os.setenv('V3CACHE', silent_cache, true)
-	os.write_file(main_file, 'fn main() {\n\t' + wide_checks + 'println(wide.str())\n}\n')!
+	os.write_file(main_file, 'fn main() {\n\tvalue := "${wide_decimal}"\n\tprintln(value)\n}\n')!
 	quiet := os.exec([@VEXE, '-show-timings', '-silent', ...tcc_flags, 'run', main_file])
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('Caching module '), quiet.output
