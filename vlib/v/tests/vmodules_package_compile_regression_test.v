@@ -306,10 +306,10 @@ fn test_issue_28810_symlinked_module_dir_still_checks_module_declarations() {
 	main_file := os.join_path(workspace, 'app', 'main.v')
 	issue_20147_write_file(main_file,
 		['module main', '', 'import foo', 'import bar', '', 'fn main() {',
-			'\tprintln(foo.answer + bar.answer)', '}'].join_lines() + '\n')
+			'\t_ = foo.answer + bar.answer', '}'].join_lines() + '\n')
 	// `bar` is the parsed `foo` directory under another name, but its files
 	// declare `module foo`, so importing it as `bar` must still be rejected.
-	res := issue_20147_run(['run', main_file], '', vmodules)
+	res := issue_20147_run(['-no-builtin', '-check', main_file], '', vmodules)
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('bad module definition'), res.output
 	assert res.output.contains('imports module "bar"'), res.output
@@ -434,13 +434,13 @@ fn test_issue_27281_boundary_rejects_unrelated_parent_module() {
 		['Module {', "\tname: 'parent'", '}'].join_lines() + '\n')
 	issue_20147_write_file(os.join_path(repo, '.v.mod.stop'), '')
 	issue_20147_write_file(os.join_path(repo, 'main.v'),
-		['module main', '', 'import foo', '', 'fn main() {', '\tprintln(foo.value())', '}'].join_lines() +
+		['module main', '', 'import foo', '', 'fn main() {', '\t_ = foo.value()', '}'].join_lines() +
 			'\n')
 	issue_20147_write_file(os.join_path(parent_foo, 'foo.v'),
 		['module foo', '', "pub fn value() string { return 'unrelated-parent' }"].join_lines() +
 			'\n')
 	main_file := os.join_path(repo, 'main.v')
-	res := issue_20147_run(['run', main_file], '', '')
+	res := issue_20147_run(['-no-builtin', '-check', main_file], '', '')
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('cannot import module "foo" (not found)'), res.output
 }
