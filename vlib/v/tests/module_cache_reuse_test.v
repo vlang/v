@@ -271,11 +271,15 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		}
 		$if linux || macos {
 			assert cold.contains('C module plan'), cold
+			// Explicit TinyCC should reuse the cache populated by the default build.
+			warm_flags := if uses_bundled_tcc { tcc_flags } else { build_flags }
+			warm := build(root, warm_flags, main_file, 'warm')
+			assert warm.contains('cc (cached)') || warm.contains('V3 program executable not cached: native headers require C compiler processing'), warm
+			assert run_built(root, 'warm') == '42'
 			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
 			option := if flags == tcc_flags { '--no-cache' } else { '-nocache' }
 			assert_cli_cache_opt_out(root, build_flags, main_file, option)
 			if uses_bundled_tcc {
-				// An explicit TinyCC build can use the already populated cache.
 				assert_cli_cache_opt_out(root, tcc_flags, main_file, '--no-cache')
 				shared_tcc_cache = true
 			}
@@ -294,9 +298,6 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 }
 
 fn assert_cli_cache_opt_out(root string, flags []string, main_file string, option string) {
-	warm := build(root, flags, main_file, 'warm')
-	assert warm.contains('cc (cached)') || warm.contains('V3 program executable not cached: native headers require C compiler processing'), warm
-	assert run_built(root, 'warm') == '42'
 	disabled := build(root, [...flags, option], main_file, 'disabled')
 	assert parsed_source_files(disabled) > 1, disabled
 	assert !disabled.contains('C module plan'), disabled
