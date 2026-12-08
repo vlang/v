@@ -416,7 +416,10 @@ fn test_custom_print_and_enum_match_compile_with_no_builtin() {
 		os.rm(source_path) or {}
 		os.rm(output_path) or {}
 	}
-	_ = vrun_ok('-check -no-builtin', source_path)
+	// Keep standalone checker coverage in the other jobs. Generating C also checks the source.
+	if os.getenv('GITHUB_JOB') != 'sanitize-memory-clang' {
+		_ = vrun_ok('-check -no-builtin', source_path)
+	}
 	_ = vrun_ok('-o ${os.quoted_path(output_path)} -no-builtin', source_path)
 	assert os.exists(output_path)
 }
