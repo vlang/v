@@ -20,7 +20,7 @@ const rfc4648_std_vectors = [
 	Vector{'foob', 'MZXW6YQ='},
 	Vector{'fooba', 'MZXW6YTB'},
 	Vector{'foobar', 'MZXW6YTBOI======'},
-]
+]!
 
 // The same inputs against the extended hex alphabet from RFC 4648 section 6.
 const rfc4648_hex_vectors = [
@@ -31,7 +31,7 @@ const rfc4648_hex_vectors = [
 	Vector{'foob', 'CPNMUOG='},
 	Vector{'fooba', 'CPNMUOJ1'},
 	Vector{'foobar', 'CPNMUOJ1E8======'},
-]
+]!
 
 // A deterministic byte pattern of an arbitrary length.
 fn pattern(n int) []u8 {
@@ -57,6 +57,14 @@ fn test_rfc4648_hex_alphabet_vectors() {
 	}
 }
 
+fn bytes_match_string(bytes []u8, text string) bool {
+	if bytes.len != text.len {
+		return false
+	}
+	// The nonempty buffers have equal lengths, so the comparison stays within both.
+	return bytes.len == 0 || unsafe { vmemcmp(bytes.data, text.str, bytes.len) == 0 }
+}
+
 // The free byte-array entry points and their string wrappers must agree.
 fn test_free_byte_api_matches_the_string_api() {
 	input := pattern(20)
@@ -65,10 +73,10 @@ fn test_free_byte_api_matches_the_string_api() {
 		plain := b.bytestr()
 		encoded_bytes := base32.encode(b)
 		encoded_string := base32.encode_string_to_string(plain)
-		assert encoded_bytes == encoded_string.bytes(), 'n=${n}'
+		assert bytes_match_string(encoded_bytes, encoded_string), 'n=${n}'
 		assert base32.encode_to_string(b) == encoded_string, 'n=${n}'
 		decoded_bytes := base32.decode(encoded_bytes)!
-		assert decoded_bytes == base32.decode_string_to_string(encoded_string)!.bytes(), 'n=${n}'
+		assert bytes_match_string(decoded_bytes, base32.decode_string_to_string(encoded_string)!), 'n=${n}'
 		assert base32.decode_to_string(encoded_bytes)! == plain, 'n=${n}'
 	}
 }
@@ -151,7 +159,7 @@ fn test_padding_round_trips_at_every_length() {
 // requires j >= 2 before it starts looking for padding, so 1 never reaches
 // this check in practice -- only 3 and 6 do.)
 fn test_decode_rejects_unusable_padding_lengths() {
-	for s in ['AAA=====', 'AAAAAA=='] {
+	for s in ['AAA=====', 'AAAAAA==']! {
 		if _ := base32.decode(s.bytes()) {
 			assert false, '${s} must be rejected'
 		}
@@ -165,7 +173,7 @@ fn test_decode_rejects_unusable_padding_lengths() {
 
 // A quantum shorter than 8 characters without full padding is an error.
 fn test_decode_rejects_missing_padding() {
-	for s in ['=', 'A', 'AA', 'AAA', 'AAAA', 'AAAAA', 'AAAAAA', 'AAAAAAA'] {
+	for s in ['=', 'A', 'AA', 'AAA', 'AAAA', 'AAAAA', 'AAAAAA', 'AAAAAAA']! {
 		if _ := base32.decode(s.bytes()) {
 			assert false, '${s} must be rejected'
 		}
@@ -185,7 +193,7 @@ fn test_decode_error_messages_name_the_offset() {
 		ErrorCase{'MZXW6==', 'illegal base32 data at input byte 7'},
 		ErrorCase{'AAA=====', 'illegal base32 data at input byte 3'},
 		ErrorCase{'AAAAAA==', 'illegal base32 data at input byte 6'},
-	]
+	]!
 	for c in cases {
 		base32.decode(c.input.bytes()) or {
 			assert err.msg() == c.expected, c.input
@@ -211,7 +219,7 @@ fn test_decode_rejects_data_after_padding() {
 		ErrorCase{'MZXW6===?', 'illegal base32 data at input byte 8'},
 		ErrorCase{'MZXW6====A', 'illegal base32 data at input byte 9'},
 		ErrorCase{'MZXW6YTBMY======A', 'illegal base32 data at input byte 16'},
-	] {
+	]! {
 		base32.decode(c.input.bytes()) or {
 			assert err.msg() == c.expected, c.input
 			continue
@@ -231,12 +239,12 @@ fn test_decode_rejects_data_after_custom_padding() {
 // The doc comment on `decode` says "\r and \n are ignored", and now the
 // implementation matches it. See base32_newlines_test.v for the full set.
 fn test_decode_ignores_newlines() {
-	assert base32.decode('MZXW\n6==='.bytes())! == 'foo'.bytes()
-	assert base32.decode('\nMZXW6===\n'.bytes())! == 'foo'.bytes()
+	assert bytes_match_string(base32.decode('MZXW\n6==='.bytes())!, 'foo')
+	assert bytes_match_string(base32.decode('\nMZXW6===\n'.bytes())!, 'foo')
 }
 
 fn test_decode_rejects_bytes_outside_the_alphabet() {
-	for source in ['MZX?6===', 'MZXW?6==='] {
+	for source in ['MZX?6===', 'MZXW?6===']! {
 		if _ := base32.decode(source.bytes()) {
 			assert false, source
 		}
@@ -245,7 +253,7 @@ fn test_decode_rejects_bytes_outside_the_alphabet() {
 	if _ := hex_encoding.decode('CPNM?==='.bytes()) {
 		assert false, 'unknown byte in hex alphabet must be rejected'
 	}
-	assert hex_encoding.decode('CPNMU==='.bytes())! == 'foo'.bytes()
+	assert bytes_match_string(hex_encoding.decode('CPNMU==='.bytes())!, 'foo')
 }
 
 // Standard base32 is case sensitive; lowercase input is outside its alphabet.
