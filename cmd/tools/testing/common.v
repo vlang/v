@@ -936,6 +936,12 @@ fn (mut ts TestSession) exit_when_tests_are_cancelled() {
 
 // test processes the selected files and matches compiler exclusions by resolved path.
 pub fn (mut ts TestSession) test() {
+	ts.test_with_sources(map[string]string{})
+}
+
+// test_with_sources runs the test session using already scanned source text during planning.
+// Paths absent from sources are read from disk.
+pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	unbuffer_stdout()
 	if ts.timeout_s > 0 {
 		cmdexec.begin_cancellable_work()
@@ -981,6 +987,7 @@ pub fn (mut ts TestSession) test() {
 		inputs := scan_test_build_inputs(remaining_files,
 			find_shared_v3:   find_shared_v3
 			remember_sources: ts.can_batch_tests()
+			sources:          sources
 		)
 		ts.setup_build_environment_from_constraints(inputs.constraints)
 		inputs
@@ -2200,6 +2207,7 @@ mut:
 struct TestBuildScanOptions {
 	find_shared_v3   bool
 	remember_sources bool
+	sources          map[string]string
 }
 
 // scan_test_build_inputs collects constraints, possible shared compiler users, and the
@@ -2209,7 +2217,7 @@ fn scan_test_build_inputs(files []string, options TestBuildScanOptions) TestBuil
 	mut shared_v3_candidates := []string{}
 	mut sources := map[string]string{}
 	for file in files {
-		text := os.read_file(file) or { continue }
+		text := options.sources[file] or { os.read_file(file) or { continue } }
 		if options.remember_sources {
 			sources[file] = text
 		}

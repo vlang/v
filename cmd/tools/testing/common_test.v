@@ -24,6 +24,18 @@ fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
 	assert constraints_only.constraints == inputs.constraints
 	assert constraints_only.shared_v3_candidates.len == 0
 	assert constraints_only.sources.len == 0
+	reused := scan_test_build_inputs(files,
+		find_shared_v3:   true
+		remember_sources: true
+		sources:          {
+			ordinary: '// vtest build: present_node?\n'
+			builder:  ''
+		}
+	)
+	assert reused.constraints == ['present_node?']
+	assert reused.shared_v3_candidates.len == 0
+	assert reused.sources[builder] == ''
+	assert missing !in reused.sources
 }
 
 fn test_shared_v3_preparation_requires_two_unskipped_candidates() {

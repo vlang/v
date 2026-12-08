@@ -49,8 +49,14 @@ struct SelfTestChunk {
 
 struct SelfTestShardFile {
 	path           string
+	source         string
 	weight         int
 	needs_autofree bool
+}
+
+struct SelfTestShardPlan {
+	assignments map[string]int
+	sources     map[string]string
 }
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
@@ -60,8 +66,9 @@ struct SelfTestShardFile {
 // once for each. Shards get whole chunks in decreasing order of weight. The
 // weight is normally the file count and includes estimated runtime for
 // instrumented tests. When sharing the autofree compiler, pin its probes together and
-// reserve the cost of building it once. All runners compute the same assignment.
-fn self_test_shards(files []string, count int, estimate_cost bool, share_autofree bool) map[string]int {
+// reserve the cost of building it once. All runners compute the same assignment and
+// keep the sources for their own shard so the test session can reuse them.
+fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, share_autofree bool) SelfTestShardPlan {
 	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
 	module_chunk_size := if testing.test_module_batch_size() > 1 {
 		testing.test_module_batch_size()
@@ -86,6 +93,7 @@ fn self_test_shards(files []string, count int, estimate_cost bool, share_autofre
 		}
 		groups[key] << SelfTestShardFile{
 			path:           file
+			source:         source
 			weight:         if estimate_cost { testing.test_file_weight(source) } else { 1 }
 			needs_autofree: share_autofree && testing.test_file_starts_autofree_compiler(source)
 		}
@@ -120,26 +128,33 @@ fn self_test_shards(files []string, count int, estimate_cost bool, share_autofre
 		}
 		return compare_strings(a.key, b.key)
 	})
-	mut loads := []int{len: count}
+	mut loads := []int{len: shard.count}
 	if chunks.len > 0 && chunks[0].needs_autofree {
 		loads[0] = testing.test_unit_compiler_build_weight
 	}
-	mut shards := map[string]int{}
+	mut assignments := map[string]int{}
+	mut sources := map[string]string{}
 	for chunk in chunks {
 		mut target := 0
 		if !chunk.needs_autofree {
-			for shard in 1 .. count {
-				if loads[shard] < loads[target] {
-					target = shard
+			for index in 1 .. shard.count {
+				if loads[index] < loads[target] {
+					target = index
 				}
 			}
 		}
 		loads[target] += chunk.weight
 		for file in chunk.files {
-			shards[file.path] = target
+			assignments[file.path] = target
+			if target == shard.index && file.source != '' {
+				sources[file.path] = file.source
+			}
 		}
 	}
-	return shards
+	return SelfTestShardPlan{
+		assignments: assignments
+		sources:     sources
+	}
 }
 
 // self_test_source_module returns the module declared in the test source, or '' if absent.
@@ -654,11 +669,11 @@ fn main() {
 			}
 		})
 	}
-	shards := if shard.count > 1 {
-		self_test_shards(shard_paths, shard.count, cfg.sanitize_memory || cfg.is_msan_compiler,
+	shard_plan := if shard.count > 1 {
+		self_test_shards(shard_paths, shard, cfg.sanitize_memory || cfg.is_msan_compiler,
 			cfg.is_msan_compiler && !cfg.sanitize_memory)
 	} else {
-		map[string]int{}
+		SelfTestShardPlan{}
 	}
 	mut all_test_files := tpaths.keys()
 	if cfg.run_just_essential {
@@ -667,7 +682,7 @@ fn main() {
 	mut tsession := testing.new_test_session(vargs.map(self_test_argument(it)).join(' '), true)
 	tsession.exec_mode = .compile_and_run
 	tsession.files << all_test_files.filter(!it.contains('testdata' + os.path_separator)
-		&& (shard.count == 1 || (shards[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
+		&& (shard.count == 1 || (shard_plan.assignments[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
 	// The compiler tests have their own driver, so they are excluded from `v test-self`.
 	for test_dir in temporarily_disabled_self_test_vlib_dirs {
 		// `test_dir` is written with `/`; the test paths use the platform separator.
@@ -731,7 +746,7 @@ fn main() {
 	}
 	tsession.skip_files = tsession.skip_files.map(os.abs_path)
 	tsession.session_start(title)
-	tsession.test()
+	tsession.test_with_sources(shard_plan.sources)
 	tsession.session_stop(title)
 	flush_stdout()
 	if tsession.benchmark.nfail > 0 {
