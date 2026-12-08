@@ -13824,6 +13824,36 @@ fn (tc &TypeChecker) ownership_pos_inside_call_of(id flat.NodeId, name string) b
 	return false
 }
 
+// ownership_positions_share_call reports whether both nodes are inside the same
+// call expression. Arguments are evaluated in order, so a borrow in an earlier
+// argument is still live when a later argument moves the borrowed value.
+fn (tc &TypeChecker) ownership_positions_share_call(a flat.NodeId, b flat.NodeId) bool {
+	if !tc.valid_node_id(a) || !tc.valid_node_id(b) {
+		return false
+	}
+	mut cur := a
+	for _ in 0 .. 128 {
+		if !tc.valid_node_id(cur) {
+			return false
+		}
+		if tc.a.node(cur).kind == .call {
+			mut inner := b
+			for _ in 0 .. 128 {
+				if !tc.valid_node_id(inner) {
+					return false
+				}
+				if inner == cur {
+					return true
+				}
+				inner = tc.direct_parent_id(inner)
+			}
+			return false
+		}
+		cur = tc.direct_parent_id(cur)
+	}
+	return false
+}
+
 // ownership_borrower_needs_destruction reports whether the borrower root is a
 // live local with a Drop implementation. Its destructor may read the borrowed
 // field at scope exit, after the last explicit source reference.
@@ -13862,6 +13892,13 @@ fn (mut tc TypeChecker) ownership_release_borrow_if_dead(conflict OwnershipBorro
 	// A loan created for an argument of a still-open call is live until the
 	// call returns, regardless of where the callee name appears textually.
 	if tc.ownership_pos_inside_call_of(pos, base) {
+		return false
+	}
+	// The same holds when the borrow and the conflicting move are arguments of
+	// one call: argument evaluation order keeps the borrow live until the call
+	// returns, even though the callee may be named differently (or qualified)
+	// from the borrower key.
+	if tc.ownership_positions_share_call(conflict.borrow.pos, pos) {
 		return false
 	}
 	// A borrower with a Drop implementation reads its fields at scope exit.
