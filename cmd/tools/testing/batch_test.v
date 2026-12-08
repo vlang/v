@@ -189,8 +189,10 @@ fn test_excluded_markers_are_calls_not_name_endings() {
 }
 
 fn test_code_text_blanks_string_literals_but_keeps_code() {
-	source := 'fn a() {\n\tprogram := \'\nfn main() {\n\texit(1)\n}\n\'\n\tb := "x\${it.name}y"\n\tr := r\'\\\'\n\tq := `\'`\n\t// it\'s a comment\n}\nfn c() {}\n'
+	original := 'fn a() {\n\tprogram := \'\nfn main() {\n\texit(1)\n}\n\'\n\tb := "x\${it.name}y"\n\tr := r\'\\\'\n\tq := `\'`\n\t// it\'s a comment\n}\nfn c() {}\n'
+	source := original.clone()
 	code := test_code_text(source)
+	assert source == original
 	assert code.len == source.len
 	assert code.count('\n') == source.count('\n')
 	assert !code.contains('main') && !code.contains('exit(')

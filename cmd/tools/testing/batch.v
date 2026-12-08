@@ -780,7 +780,7 @@ fn source_mentions_word(source string, word string) bool {
 // interpolations. A misread literal only makes a batch fail to compile, after
 // which its files run one by one.
 fn test_code_text(source string) string {
-	mut out := source.bytes()
+	out := source.clone()
 	// Each open interpolation (`${`) is the brace depth inside it, and the string
 	// that it continues, quote and all.
 	mut interp_depths := []int{}
@@ -792,8 +792,8 @@ fn test_code_text(source string) string {
 		c := out[i]
 		if quote != 0 {
 			if !raw && c == `\\` && i + 1 < out.len {
-				blank_test_text_byte(mut out, i)
-				blank_test_text_byte(mut out, i + 1)
+				blank_test_text_byte(out, i)
+				blank_test_text_byte(out, i + 1)
 				i += 2
 				continue
 			}
@@ -809,7 +809,7 @@ fn test_code_text(source string) string {
 				i += 2
 				continue
 			}
-			blank_test_text_byte(mut out, i)
+			blank_test_text_byte(out, i)
 			i++
 			continue
 		}
@@ -868,12 +868,13 @@ fn test_code_text(source string) string {
 		}
 		i++
 	}
-	return out.bytestr()
+	return out
 }
 
-fn blank_test_text_byte(mut text []u8, i int) {
+fn blank_test_text_byte(text string, i int) {
 	if text[i] != `\n` {
-		text[i] = ` `
+		// test_code_text passes its private string copy.
+		unsafe { text.str[i] = ` ` }
 	}
 }
 
