@@ -455,11 +455,26 @@ static inline int review_value(void) { return __STDC_HOSTED__(); }
 
 	// TinyCC looks beside the including header first for a quoted include.
 	os.write_file(os.join_path(nested_dir, 'v_prelude_inner_test.h'), 'static inline int review_nested_choice(void) { return 2; }\n')!
-	os.write_file(main_file, edited_program + '\nfn added_2() {}\n')!
+	write_tcc_conditional_header(variadic_header)!
+	// Check the conditional macros in the same build as the nested header lookup.
+	nested_program := '#include <v_prelude_lossy_test.h>\n' + edited_with_macro.replace_once('struct Point {',
+		'fn C.review_direct_value() int
+fn C.review_indirect_value() int
+fn C.REVIEW_NAMED(a int) int
+
+struct Point {').replace_once('println(C.review_value())', 'println(C.review_direct_value())
+	println(C.REVIEW_NAMED(5))
+	println(C.review_indirect_value())
+	println(C.review_value())')
+	os.write_file(main_file, nested_program)!
 	nested_shadowed := build(root, flags, main_file, 'nested_shadowed')
 	assert !nested_shadowed.contains('V3 TinyCC prelude'), nested_shadowed
-	assert run_built(root, 'nested_shadowed') == '2\n2\n' + program_output
-	check_tcc_conditional_header_macros(root, flags, main_file, variadic_header)!
+	nested_output := run_built(root, 'nested_shadowed')
+	lines := nested_output.split_into_lines()
+	assert lines.len == 7, nested_output
+	assert lines[..2] == ['2', '2'], nested_output
+	assert lines[2] in ['1', '2'], nested_output
+	assert lines[3..] == ['5', lines[2], '7', program_output], nested_output
 }
 
 // cpath_headers makes TinyCC and the system compiler search `dirs` for headers, and
@@ -493,7 +508,7 @@ static inline int review_value(void) { return review_next(1); }
 ')!
 }
 
-fn check_tcc_conditional_header_macros(root string, flags []string, main_file string, header string) ! {
+fn write_tcc_conditional_header(header string) ! {
 	// TinyCC defines some macros when it compiles and not when it preprocesses: a
 	// header that asks about one is read as the compiler reads it.
 	os.write_file(header, '#ifdef __builtin_offsetof
@@ -511,29 +526,6 @@ static inline int review_indirect_value(void) { return 2; }
 #undef REVIEW_NAMED
 #define REVIEW_NAMED(rest) (rest)
 ')!
-	// Reuse the edited macro header in the conditional build.
-	os.write_file(main_file, '#include <v_prelude_lossy_test.h>
-#include <v_prelude_macro_test.h>
-
-fn C.review_direct_value() int
-fn C.review_indirect_value() int
-fn C.review_value() int
-fn C.REVIEW_NAMED(a int) int
-
-fn main() {
-	println(C.review_direct_value())
-	println(C.REVIEW_NAMED(5))
-	println(C.review_indirect_value())
-	println(C.review_value())
-}
-')!
-	conditional := build(root, flags, main_file, 'conditional')
-	assert !conditional.contains('V3 TinyCC prelude'), conditional
-	output := run_built(root, 'conditional')
-	lines := output.split_into_lines()
-	assert lines.len == 4, output
-	assert lines[0] in ['1', '2'], output
-	assert lines[1..] == ['5', lines[0], '7'], output
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
