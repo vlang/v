@@ -111,8 +111,17 @@ fn meta_review_assert_batched_failures(fixture MetaReviewFixture, diagnostics ma
 	}
 }
 
-fn test_meta_preserves_unsigned_constant_and_unary_operand_types() {
-	meta_review_expect_run('unsigned', 'unsigned meta values ok')
+fn test_meta_integer_folding_matches_runtime() ! {
+	root := os.join_path(os.vtmp_dir(), 'meta_review_integer_arithmetic_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut probes := map[string]string{}
+	for name in ['unsigned', 'integer_intermediates', 'literal_promotion'] {
+		probes[name] = os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
+	}
+	meta_review_write_batch(root, '', probes)!
+	meta_review_assert_run(MetaReviewFixture{root, root, os.join_path(root, 'program')},
+		'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok')
 }
 
 fn test_meta_custom_errors_follow_runtime_result_control_flow() {
@@ -167,10 +176,6 @@ fn test_meta_type_groups_preserve_enum_identity() {
 	meta_review_expect_run('enum_groups', 'enum meta groups ok')
 }
 
-fn test_meta_intermediate_integer_arithmetic_matches_runtime() {
-	meta_review_expect_run('integer_intermediates', 'intermediate meta integers ok')
-}
-
 fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
 	meta_review_expect_run('layout_supported', 'supported meta layout ok')
 	mut probes := map[string]string{}
@@ -185,10 +190,6 @@ fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
 	}
 	meta_review_expect_batched_failures('layout', 'struct Empty {}', probes,
 		'empty aggregate layout depends on the target c compiler')!
-}
-
-fn test_meta_integer_literals_use_checker_promotion() {
-	meta_review_expect_run('literal_promotion', 'meta literal promotion ok')
 }
 
 fn test_meta_rejects_error_aliases_that_lose_identity_at_an_interface() {
