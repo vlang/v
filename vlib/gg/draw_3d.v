@@ -17,7 +17,7 @@ fn cube_corners(pos Vec3, size Vec3) [8]Vec3 {
 		Vec3{pos.x - hx, pos.y - hy, pos.z + hz}
 		Vec3{pos.x + hx, pos.y - hy, pos.z + hz}
 		Vec3{pos.x + hx, pos.y + hy, pos.z + hz}
-		Vec3{pos.x - hx, pos.y + hy, pos.z + hz},
+		Vec3{pos.x - hx, pos.y + hy, pos.z + hz}
 	]!
 }
 
