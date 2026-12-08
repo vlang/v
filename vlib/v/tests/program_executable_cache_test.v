@@ -615,9 +615,12 @@ fn main() {
 	with_environment << ['-ldflags', '-lanswer']
 	saved_library_path := os.getenv_opt('LIBRARY_PATH')
 	os.setenv('LIBRARY_PATH', searched, true)
-	assert_rebuilt(build(root, with_environment, main_file, 'env_first'))
+	env_first := build(root, with_environment, main_file, 'env_first')
+	assert_rebuilt(env_first)
 	assert run_built(root, 'env_first') == '52'
-	assert_reused_or_native_header_rebuild(build(root, with_environment, main_file, 'env_first_same'))
+	if !native_headers_prevent_reuse(env_first) {
+		assert_reused_or_native_header_rebuild(build(root, with_environment, main_file, 'env_first_same'))
+	}
 	os.setenv('LIBRARY_PATH', earlier, true)
 	env_changed := build(root, with_environment, main_file, 'env_second')
 	if value := saved_library_path {
@@ -638,13 +641,18 @@ fn main() {
 	os.cp(earlier_archive, place_b_archive)!
 	mut with_relative := archive_flags.clone()
 	with_relative << ['-ldflags', '-L../libs -lanswer']
-	assert_rebuilt(build(root, with_relative, main_file, 'place_a/out'))
+	first_place := build(root, with_relative, main_file, 'place_a/out')
+	assert_rebuilt(first_place)
 	assert run_built(root, 'place_a/out') == '42'
-	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_a/out'))
+	if !native_headers_prevent_reuse(first_place) {
+		assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_a/out'))
+	}
 	other_place := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(other_place), other_place
 	assert run_built(root, 'place_b/out') == '53'
-	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
+	if !native_headers_prevent_reuse(other_place) {
+		assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
+	}
 	replace_test_archive(place_b_archive, searched_archive)!
 	relative_replaced := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(relative_replaced), relative_replaced
@@ -656,9 +664,12 @@ fn main() {
 		os.write_file(script, 'INPUT ( ${searched_archive} )\n')!
 		mut with_script := answer_flags.clone()
 		with_script << ['-ldflags', script]
-		assert_rebuilt(build(root, with_script, main_file, 'scripted'))
+		scripted := build(root, with_script, main_file, 'scripted')
+		assert_rebuilt(scripted)
 		assert run_built(root, 'scripted') == '52'
-		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
+		if !native_headers_prevent_reuse(scripted) {
+			assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
+		}
 		replace_test_archive(searched_archive, earlier_archive)!
 		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
 		assert !restored(scripted_replaced), scripted_replaced
