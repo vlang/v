@@ -296,3 +296,48 @@ fn test_rm_retry_declines_paths_that_win32_would_normalize() {
 	os.rm(dotted) or {}
 	assert extended_file_exists_of_test(dotted), 'the literal dotted name was removed'
 }
+
+// test_rm_retry_declines_reserved_device_names covers the identity hazard of
+// the extended-length retry for Win32 reserved device names: an ordinary path
+// ending in `NUL`, `nul.txt` or `COM1` resolves to the reserved device, while
+// the `\\?\` form can address a literal file with that name created through
+// extended APIs. The retry must decline such paths, preserving the original
+// error instead of deleting a file the unprefixed spelling never designated.
+fn test_rm_retry_declines_reserved_device_names() {
+	base := os.join_path(os.vtmp_dir(), 'os_long_device_${os.getpid()}')
+	os.mkdir_all(base)!
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	if !base.is_ascii() {
+		eprintln('skipping: temp dir is not ASCII, unit lengths would be off')
+		return
+	}
+	mut dir := base
+	for _ in 0 .. 5 {
+		dir = os.join_path(dir, 'd'.repeat(50))
+		mk_extended_dir_of_test(dir)
+	}
+	names := ['NUL', 'nul', 'NUL.txt', 'NUL.tar.gz', 'COM1', 'COM¹']
+	for name in names {
+		path := os.join_path(dir, name)
+		assert path.len > 260, 'test setup did not reach past MAX_PATH: ${path.len}'
+		create_extended_file_of_test(path)
+	}
+	defer {
+		for name in names {
+			path := os.join_path(dir, name)
+			if extended_file_exists_of_test(path) {
+				delete_extended_file_of_test(path)
+			}
+		}
+	}
+	// Only plain, unprefixed paths are passed to os.rm, as callers do. Every
+	// literal device-named file must remain, whatever the plain call did.
+	for name in names {
+		os.rm(os.join_path(dir, name)) or {}
+	}
+	for name in names {
+		assert extended_file_exists_of_test(os.join_path(dir, name)), 'the literal device name ${name} was removed'
+	}
+}

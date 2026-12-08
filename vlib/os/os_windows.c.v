@@ -285,13 +285,38 @@ fn C.DeleteFileW(&u16) bool
 // long paths are enabled in the OS.
 const windows_max_path = 260
 
+// win32_reserved_device_component reports whether a path component is a
+// reserved Win32 device name, with or without an extension (`NUL`, `nul`,
+// `NUL.txt`, `COM1`). Ordinary Win32 paths resolve these names to devices in
+// every directory, while the extended prefix disables that parsing and can
+// address a literal file created under that name through extended APIs.
+fn win32_reserved_device_component(part string) bool {
+	if part.len == 0 {
+		return false
+	}
+	dot := part.index('.') or { -1 }
+	mut name := if dot >= 0 { part[..dot] } else { part }
+	// ISO/IEC 8859-1 superscript digits count as COM/LPT device digits.
+	name = name.to_upper().replace('¹', '1').replace('²', '2').replace('³', '3')
+	if name == 'CON' || name == 'PRN' || name == 'AUX' || name == 'NUL' {
+		return true
+	}
+	if name.len != 4 || !(name.starts_with('COM') || name.starts_with('LPT')) {
+		return false
+	}
+	digit := name[3..4]
+	return digit >= '1' && digit <= '9'
+}
+
 // win32_path_normalization_changes_target reports whether ordinary Win32 path
-// normalization would spell `path` differently. The extended-length (`\\?\`)
-// form disables that normalization, so using it for such a path can address a
-// different file: a component ending in a dot or space (`report.`) denotes
-// `report` after normalization, while the prefixed form keeps the literal
-// name. Callers decline the retry when this is true, preserving the original
-// error instead of risking a wrong-target deletion.
+// resolution would name a different target than the extended-length (`\\?\`)
+// form. The prefix disables Win32 parsing, so using it for such a path can
+// address a different file: a component ending in a dot or space (`report.`)
+// denotes `report` after normalization, `.` and `..` are resolved, repeated
+// separators collapse, and reserved device names (`NUL`, `NUL.txt`, `COM1`)
+// denote devices. The prefixed form keeps those spellings literal. Callers
+// decline the retry when this is true, preserving the original error instead
+// of risking a wrong-target deletion.
 fn win32_path_normalization_changes_target(path string) bool {
 	parts := path.replace('/', '\\').split('\\')
 	mut start := 0
@@ -305,6 +330,9 @@ fn win32_path_normalization_changes_target(path string) bool {
 			return true
 		}
 		if part.ends_with('.') || part.ends_with(' ') {
+			return true
+		}
+		if win32_reserved_device_component(part) {
 			return true
 		}
 		if part == '' && i + 1 < parts.len {
