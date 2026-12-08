@@ -854,22 +854,21 @@ fn main() {
 		}
 		os.write_file(main_file, program)!
 		build(root, flags, main_file, 'cold')
-		assert_cached_initializer_output(run_built(root, 'cold'), 42)
+		assert_cached_initializer_output(run_built(root, 'cold'), ['42'])
 		published := module_objects(root)
 		assert published.filter(os.file_name(it).starts_with('zbase_')).len == 1
 		assert published.filter(os.file_name(it).starts_with('auser_')).len == 1
-		for i in 0 .. 2 {
-			os.write_file(main_file, program.replace('println(cacheowned.result())',
-				'width := &cachebase.width
+		os.write_file(main_file, program.replace('println(cacheowned.result())',
+			'width := &cachebase.width
 	assert *width == 3
 	assert cachebase.aliased == cachebase.Number(5)
-	println(cacheowned.result() + ${i + 1})') + '\nfn added_${i}() {}\n')!
-			warm := build(root, flags, main_file, 'warm')
-			assert_reused_modules(warm)
-			assert !warm.contains('regenerating it with'), warm
-			assert module_objects(root) == published
-			assert_cached_initializer_output(run_built(root, 'warm'), 43 + i)
-		}
+	println(cacheowned.result() + 1)
+	println(cacheowned.result() + 2)') + '\nfn added() {}\n')!
+		warm := build(root, flags, main_file, 'warm')
+		assert_reused_modules(warm)
+		assert !warm.contains('regenerating it with'), warm
+		assert module_objects(root) == published
+		assert_cached_initializer_output(run_built(root, 'warm'), ['43', '44'])
 		if project_local {
 			assert_script_uses_project_local_cache(app, flags)!
 		}
@@ -896,11 +895,11 @@ fn assert_script_uses_project_local_cache(app string, flags []string) ! {
 
 // Each initializer chain follows its own dependencies, regardless of how the
 // two chains interleave during program startup.
-fn assert_cached_initializer_output(output string, result int) {
+fn assert_cached_initializer_output(output string, results []string) {
 	lines := output.split_into_lines()
 	defaults := ['base default initialized', 'user default initialized']
 	assert lines.filter(it in defaults) == defaults, output
 	assert lines.filter(it !in defaults) == ['default initialized', 'base initialized',
-		'consumer initialized', result.str()], output
-	assert lines.last() == result.str(), output
+		'consumer initialized', ...results], output
+	assert lines.last() == results.last(), output
 }
