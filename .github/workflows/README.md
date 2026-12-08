@@ -517,8 +517,9 @@ Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and 
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
-LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and a checksum
-for two compiler test shards and one example build job.
+It includes the AMD64 backend so the freestanding probes can use the instrumented compiler
+directly. LLD 18 links the compiler. The producer publishes it with bundled TCC and a
+checksum for two compiler test shards and one example build job.
 After the instrumented compiler builds, the optional bootstrap cache upload runs alongside
 artifact staging and publication, with a one-minute limit.
 The producer streams the compiler and TCC into one Zstandard archive using four compression

@@ -1934,8 +1934,8 @@ def check_msan_compiler_preparation(command, vflags):
             compiler.write_text(r'''#!/usr/bin/env bash
 set -eu
 test "$GITHUB_JOB" = sanitize-memory-clang
-test "$1 $2 $3 $4 $5" = "-prod -parallel-cc -no-prod-options -cflags -O2"
-shift 5
+test "$1 $2 $3 $4 $5 $6 $7" = "-prod -parallel-cc -no-prod-options -compile-backend amd64 -cflags -O2"
+shift 7
 test "$1 $2 $3 $5" = "-cflags -fsanitize=memory -o cmd/v"
 test "$VFLAGS" = "-cc clang -gc none -cflags -fno-omit-frame-pointer -ldflags -fuse-ld=lld-18"
 printf 'instrumented V\n' > "$4"
