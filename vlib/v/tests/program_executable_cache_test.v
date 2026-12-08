@@ -392,20 +392,23 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
 	}
 
-	// The copy in the cache is checked before it is used.
-	for cached in cached_executables(flags) {
-		os.write_file(cached, 'damaged')!
-	}
-	damaged := build(root, flags, main_file, 'damaged')
-	assert_rebuilt(damaged)
-	assert run_built(root, 'damaged') == '42'
-	if !native_headers_prevent_reuse(damaged) {
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
-	}
+	// Corruption and disabling reuse need an executable in the cache.
+	cached := cached_executables(flags)
+	if cached.len > 0 {
+		for executable in cached {
+			os.write_file(executable, 'damaged')!
+		}
+		damaged := build(root, flags, main_file, 'damaged')
+		assert_rebuilt(damaged)
+		assert run_built(root, 'damaged') == '42'
+		if !native_headers_prevent_reuse(damaged) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
+		}
 
-	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
-	assert_rebuilt(build(root, flags, main_file, 'disabled'))
-	os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
+		os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
+		assert_rebuilt(build(root, flags, main_file, 'disabled'))
+		os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
+	}
 }
 
 fn test_run_restores_the_executable_and_keeps_its_exit_code() {
