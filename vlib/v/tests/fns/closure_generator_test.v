@@ -101,20 +101,22 @@ fn assert_stack_values(first int, second int) {
 
 			// Note: the captured arg doesn't matter for this test, as closures always receive
 			// a pointer to the entire closure context as their last argument anyways
-			v_code.writeln("
+			v_code.write_string("
 fn test_big_closure_${typ}_${i}() {
 	mut local := 123
 	mut local_2 := 234
 	mut z := ${init_val}
 	c := fn [z] (${params.join(', ')}) ${return_type} {
-		mut sum := z")
+		mut sum := z
+")
 			v_code.write_string(numeric_sum_blocks[i])
-			v_code.writeln("
+			v_code.write_string("
 		return sum
 	}
 	assert c(${values.join(', ')}) == ${numeric_expected[i]}
 	assert_stack_values(local, local_2)
-}")
+}
+")
 		}
 	}
 
@@ -134,20 +136,22 @@ fn test_big_closure_${typ}_${i}() {
 
 		// Note: the captured arg doesn't matter for this test, as closures always receive
 		// a pointer to the entire closure context as their last argument anyways
-		v_code.writeln("
+		v_code.write_string("
 fn test_big_closure_string_${i}() {
 	mut local := 123
 	mut local_2 := 234
 	mut z := ${init_val}
 	c := fn [z] (${params.join(', ')}) ${return_type} {
-		mut sum := z")
+		mut sum := z
+")
 		v_code.write_string(string_sum_lines[..i].join(''))
-		v_code.writeln("
+		v_code.write_string("
 		return sum
 	}
 	assert c(${values.join(', ')}) == ${expected_val}
 	assert_stack_values(local, local_2)
-}")
+}
+")
 	}
 
 	int_params := all_param_names.map('${it} int')
@@ -158,17 +162,12 @@ fn test_big_closure_string_${i}() {
 		styp := typ.replace_each(['?', 'option_', '!', 'result_']).to_lower_ascii()
 		init := return_type.init
 		assertion := return_type.assertion
+		assert_prefix := if return_type.no_assert_kw { '' } else { 'assert ' }
 
 		for i in 0 .. max_params {
-			args := int_arg_lists[i]
-			assert_line := if !return_type.no_assert_kw {
-				'assert c(${args}) ${assertion}'
-			} else {
-				'c(${args}) ${assertion}'
-			}
 			// Note: the captured arg doesn't matter for this test, as closures always receive
 			// a pointer to the entire closure context as their last argument anyways
-			v_code.writeln("
+			v_code.write_string("
 fn test_closure_return_${styp}_${i}() ! {
 	mut local := 123
 	mut local_2 := 234
@@ -176,9 +175,10 @@ fn test_closure_return_${styp}_${i}() ! {
 	c := fn [z] (${int_param_lists[i]}) ${typ} {
 		return ${init}
 	}
-	${assert_line}
+	${assert_prefix}c(${int_arg_lists[i]}) ${assertion}
 	assert_stack_values(local, local_2)
-}")
+}
+")
 		}
 	}
 
