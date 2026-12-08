@@ -149,6 +149,49 @@ fn main() {
 }
 ```
 
+## Strings and formatting
+
+Compile-time evaluation supports formatted interpolation and string conversion of arrays, maps,
+and structs. Formatting follows the same rules as an ordinary runtime expression, including
+numeric bases, width and precision, and nested aggregate values. Pure V custom `str` methods
+also participate when a value is nested in an array, map, or struct.
+Use an explicit `.str()` call for a method with a mutable receiver; implicit conversion rejects
+such methods so their receiver updates cannot be lost.
+
+```v
+struct Entry {
+	name  string
+	score int
+}
+
+fn make_report() string {
+	code := u32(42)
+	values := [1, 2, 3]
+	counts := {
+		'v': 2
+	}
+	entry := Entry{'V', 3}
+	return '${code:04x}\n${values}\n${counts}\n${entry}'
+}
+
+const report = $comptime(make_report())
+
+fn main() {
+	assert report == make_report()
+	assert report.starts_with('002a\n[1, 2, 3]\n')
+}
+```
+
+Formatting still requires compile-time inputs. A width or precision computed inside an evaluated
+function is available; a runtime parameter at the `$comptime` call site is not. String results
+are limited to 16 MiB, including padding and repeated text. Aggregate rendering counts toward
+the evaluation budget.
+
+String conversion requires a supported value representation. Pointer fields, unions, generic
+structs, scalar interface values, and sum values with an ambiguous concrete variant produce
+diagnostics. Non-ASCII C `char` values are also rejected because their signedness depends on the
+target C compiler; use `rune` for Unicode characters.
+
 ## Checks and limits
 
 Meta expressions remain subject to ordinary V type and visibility checking. Evaluation does not
@@ -185,10 +228,6 @@ a fallible function's `!T` result inside the compile-time expression before retu
 Conversions of scalar aliases implementing `IError` to interfaces are currently unsupported and
 produce a compilation error.
 A native pointer cannot be transferred from the compiler process to the generated program.
-
-Formatted string interpolation is currently unsupported. Implicit string conversion of arrays and
-maps, and default struct stringification, are also unsupported. A struct's pure V custom `str`
-method can participate in evaluation.
 
 `-meta` evaluates values. Type-valued functions and an AST macro API are outside this interface.
 

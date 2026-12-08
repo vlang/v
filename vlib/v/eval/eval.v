@@ -160,13 +160,14 @@ struct TypeLayout {
 }
 
 struct StructInfo {
-	params      []string
-	module_name string
-	file_name   string
-	name        u32
-	is_union    bool
-	pack        i64
-	align       i64
+	params          []string
+	module_name     string
+	file_name       string
+	name            u32
+	is_union        bool
+	pack            i64
+	align           i64
+	autostr_recurse bool
 mut:
 	fields []FieldInfo
 }
@@ -184,6 +185,7 @@ struct FieldInfo {
 	default_node flat.NodeId
 	module_name  string
 	file_name    string
+	str_skip     bool
 }
 
 struct ScopeFrame {
@@ -672,6 +674,7 @@ fn (mut e Eval) register_files() ! {
 								}
 								module_name:  module_name
 								file_name:    file_name
+								str_skip:     comptime_string_attribute(field.generic_params(), 'str', 'skip')
 							}
 						}
 					}
@@ -690,14 +693,15 @@ fn (mut e Eval) register_files() ! {
 						if part.starts_with('aligned=') { align = part.all_after('=').i64() }
 					}
 					info := StructInfo{
-						params:      child.generic_params().clone()
-						module_name: module_name
-						file_name:   file_name
-						is_union:    'union' in child.typ_text().split(',')
-						pack:        pack
-						align:       align
-						name:        child.source_value_id()
-						fields:      fields
+						params:          child.generic_params().clone()
+						module_name:     module_name
+						file_name:       file_name
+						is_union:        'union' in child.typ_text().split(',')
+						pack:            pack
+						align:           align
+						autostr_recurse: comptime_string_attribute(attrs, 'autostr', 'allowrecurse')
+						name:            child.source_value_id()
+						fields:          fields
 					}
 					qualified_name := e.qualify_type_name(module_name, child.source_value_id())
 					e.structs[qualified_name] = info
@@ -1932,6 +1936,17 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		.selector {
 			if node.children_count > 0 {
 				base := e.child_node(node, 0)
+				mut type_base := base.kind == .ident && !e.lookup_var(base.value).found
+				if base.kind == .selector && base.children_count > 0 {
+					module_base := e.child_node(base, 0)
+					type_base = module_base.kind == .ident && !e.lookup_var(module_base.value).found
+				}
+				if e.comptime_mode && type_base {
+					if type_id := e.type_value_name_from_expr(e.child(node, 0)) {
+						enum_type := e.resolve_enum_type_name(type_id)
+						if enum_type in e.enum_fields { return enum_type }
+					}
+				}
 				if e.comptime_mode && base.kind == .ident && !e.lookup_var(base.value).found {
 					if typ := e.sizeof_const_type_name('${e.resolve_module_name(base.value)}.${node.value}', []) {
 						return typ
@@ -4686,24 +4701,36 @@ fn (mut e Eval) eval_string_interp_flow(node &flat.Node) !FlowSignal {
 	for child_id in e.children(node) {
 		child := e.node(child_id)
 		if child.kind == .string_literal {
+			if e.comptime_mode && child.value.len > comptime_string_max_len - out.len {
+				return error('vmeta: compile-time string exceeds the 16 MiB value limit')
+			}
 			out += child.value
 			continue
 		}
-		if e.comptime_mode && child.kind == .directive && child.value == 'string_interp_format' {
-			return error('vmeta: formatted string interpolation is not supported at compile time')
+		mut expr_id := child_id
+		mut format := ''
+		if e.comptime_mode && child.kind == .directive && child.value == 'string_interp_format'
+			&& child.children_count > 0 {
+			expr_id = e.child(child, 0)
+			format = child.typ_text()
 		}
-		signal := e.eval_expr_flow(child_id)!
+		signal := e.eval_expr_flow(expr_id)!
 		if signal.kind != .normal {
 			return signal
 		}
-		out += if e.comptime_mode {
-			e.comptime_display_string(flow_value(signal), e.infer_expr_type_name(child_id))!
+		text := if e.comptime_mode {
+			if format.len > 0 {
+				e.comptime_format_string(flow_value(signal), e.infer_expr_type_name(expr_id), format)!
+			} else {
+				e.comptime_display_string(flow_value(signal), e.infer_expr_type_name(expr_id))!
+			}
 		} else {
 			e.display_string(flow_value(signal))!
 		}
-		if e.comptime_mode && out.len > 16 * 1024 * 1024 {
+		if e.comptime_mode && text.len > comptime_string_max_len - out.len {
 			return error('vmeta: compile-time string exceeds the 16 MiB value limit')
 		}
+		out += text
 	}
 	return value_flow(Value(out))
 }
@@ -5560,8 +5587,18 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		&& method_name in ['msg', 'code'] && args.len == 0 {
 		return MethodCallResult{ value: receiver.fields[method_name] or { void_value() }, receiver: receiver }
 	}
-	if e.comptime_mode && method_name == 'str' && args.len == 0
-		&& is_builtin_str_receiver_type_name(static_type_name) {
+	if e.comptime_mode && method_name == 'str' && args.len == 0 {
+		if !is_builtin_str_receiver_type_name(static_type_name) {
+			if target := e.comptime_string_method(static_type_name) {
+				if target.module_name != 'builtin' {
+					result := e.call_method_target(receiver, target, args)!
+					if result.value is string && result.value.len > comptime_string_max_len {
+						return error('vmeta: compile-time string exceeds the 16 MiB value limit')
+					}
+					return result
+				}
+			}
+		}
 		return MethodCallResult{ value: Value(e.comptime_display_string(receiver, static_type_name)!), receiver: receiver }
 	}
 	if value := e.direct_builtin_str_method_value(receiver, static_type_name, method_name, args) {
@@ -5574,9 +5611,6 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		if target := e.resolve_method_target(static_type_name, method_name) {
 			return e.call_method_target(receiver, target, args)!
 		}
-	}
-	if e.comptime_mode && method_name == 'str' && args.len == 0 {
-		return MethodCallResult{ value: Value(e.comptime_display_string(receiver, static_type_name)!), receiver: receiver }
 	}
 	if value := e.direct_str_method_value(receiver, method_name, args) {
 		return MethodCallResult{
