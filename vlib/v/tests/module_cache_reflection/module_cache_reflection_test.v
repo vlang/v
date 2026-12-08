@@ -32,21 +32,24 @@ fn test_cached_reflection_preserves_caller_environment() {
 	mtime := os.file_last_mod_unix(listed_file) - 5
 	os.utime(listed_file, mtime, mtime)!
 	os.setenv('VMODULES', modules, true)
-	main_file := os.join_path(root, 'main.v')
+	main_file := os.join_path(root, 'main.c.v')
 	uncached_exe := os.join_path(root, 'uncached')
 	trace_file := os.join_path(root, 'reflection.trace')
 	program := 'import listed
-import os
 import v.reflection
+fn C.getenv(const_name &char) &char
+
 fn main() {
 	f := reflection.get_funcs().filter(it.name == "all_after_last")[0]
 	assert reflection.get_string_by_idx(f.file_idx).ends_with("string.v")
 	assert listed.marker() == 1
 	assert reflection.get_funcs().filter(it.name == "only_listed" && it.mod_name == "listed").len == 1
-	assert os.args[1..] == ["program-argument"]
+	assert arguments()[1..] == ["program-argument"]
 	println("compile:" + $env("V3_CACHE_FORCE_SOURCE"))
-	if value := os.getenv_opt("V3_CACHE_FORCE_SOURCE") {
-		println("runtime:set:" + value)
+	value := C.getenv(c"V3_CACHE_FORCE_SOURCE")
+	if !isnil(value) {
+		// Copy the non-null string returned by libc into a V string.
+		println("runtime:set:" + unsafe { cstring_to_vstring(value) })
 	} else {
 		println("runtime:unset")
 	}
