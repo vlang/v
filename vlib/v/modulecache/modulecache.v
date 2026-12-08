@@ -7229,7 +7229,7 @@ pub fn veb_template_source_paths(source_file string, vroot string) []string {
 	}
 	mut i := 0
 	for i < paths.len {
-		for dep in veb_template_partial_paths(paths[i], seen) {
+		for dep in veb_template_partial_paths(paths[i], mut seen) {
 			if dep !in paths {
 				paths << dep
 			}
