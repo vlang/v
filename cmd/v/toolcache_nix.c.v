@@ -434,6 +434,10 @@ fn (dir ToolCacheWipeDir) names() ![]string {
 	if isnil(directory) {
 		code := C.errno
 		C.close(listing)
+		// FreeBSD can read the first entries in fdopendir and find that the directory is gone.
+		if code == C.ENOENT {
+			return []string{}
+		}
 		return error(os.posix_get_error_msg(code))
 	}
 	defer {
