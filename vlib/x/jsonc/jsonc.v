@@ -203,7 +203,7 @@ pub fn decode[T](text string) !T {
 	// Validate the dialect before decoding the original text, preserving integers
 	// beyond the precision of the dynamic tree's f64 values.
 	_ = parse_text(text)!
-	return json2.decode[T](text, json5: true)
+	return json2.decode_json5[T](text)
 }
 
 // decode_file reads and decodes the JSONC document at `path` into `T`.

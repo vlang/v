@@ -162,3 +162,12 @@ fn test_maps() {
 	// 	assert false
 	// } == {"test":StructType[bool]{true}}
 }
+
+fn test_decode_is_standard_only() {
+	assert json.decode[int]('123', json5: true)! == 123
+	for text in ['{a: 1}', '[1,]', '/* c */ [1]', "{'a': 1}", '[0x10]'] {
+		json.decode[json.Any](text, json5: true) or { continue }
+		assert false, 'decode must reject JSON5 syntax: ${text}'
+	}
+	assert json.decode_json5[json.Any]('{a: 1}')! is map[string]json.Any
+}

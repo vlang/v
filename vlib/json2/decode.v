@@ -79,12 +79,14 @@ struct StructKeyDecodeResult[T] {
 }
 
 // DecoderOptions provides options for JSON decoding.
-// By default, decoding is lenient. Use `strict: true` for strict type conversion
-// and `json5: true` to accept JSON5 syntax.
+// By default, decoding is lenient. Use `strict: true` for strict type conversion.
+// `json5: true` selects JSON5 syntax for the entry points that accept it.
 @[markused; params]
 pub struct DecoderOptions {
 pub:
-	// json5 accepts JSON5 comments, keys, strings, trailing commas and numbers.
+	// json5 selects JSON5 comments, keys, strings, trailing commas and numbers in
+	// `decode_reuse`, `parse`, `parse_text`, `parse_file`, `decode_file` and `decode_any`.
+	// `decode` and `decode_standard` ignore it; use `decode_json5` for JSON5 input.
 	json5 bool
 	// In strict mode, quoted strings are not accepted as numbers.
 	// For example, '"123"' will fail to decode as int in strict mode,
@@ -478,11 +480,13 @@ pub fn decode_standard[T](val string, params DecoderOptions) !T {
 	return decoder.decode_root[T]()
 }
 
-// decode_reuse decodes with the same options and validation as decode, reusing
-// buffer's token allocation and growing it during validation instead of counting
-// values in a separate pass. Returned values remain valid when buffer is reused,
-// including after an error. The caller must provide exclusive access to buffer.
-// Input nested deeper than 512 array/object levels errors.
+// decode_reuse decodes with the same validation as decode while also honoring
+// `json5: true` for JSON5 input. It reuses buffer's token allocation and grows it
+// during validation instead of counting values in a separate pass. Returned values
+// remain valid when buffer is reused, including after an error. The caller must
+// provide exclusive access to buffer.
+// Input nested deeper than 512 array/object levels errors. Recursive Any values are
+// additionally limited to 256 containers.
 @[manualfree]
 pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOptions) !T {
 	if params.json5 {

@@ -45,42 +45,55 @@ fn assert_any_depth_error[T](text string, options DecoderOptions, character int)
 	}
 }
 
-fn test_dynamic_any_nesting_at_max_depth_is_accepted() {
-	for options in [DecoderOptions{}, DecoderOptions{ json5: true }] {
-		arrays := nested_any_array(max_any_nesting_depth)
-		assert decode[Any](arrays, options)! is []Any
-		objects := nested_any_object(max_any_nesting_depth)
-		assert decode[Any](objects, options)! is map[string]Any
-		assert decode[Any](mixed_any_nesting(max_any_nesting_depth), options)! is []Any
+fn assert_any_depth_error_json5[T](text string, character int) {
+	if _ := decode_json5[T](text) {
+		assert false, 'expected dynamic Any nesting over the limit to return an error'
+	} else {
+		assert err is JsonDecodeError
+		decode_error := err as JsonDecodeError
+		assert decode_error.message.contains('maximum nesting depth for dynamic Any values')
+		assert decode_error.line == 1
+		assert decode_error.character == character
 	}
 }
 
+fn test_dynamic_any_nesting_at_max_depth_is_accepted() {
+	arrays := nested_any_array(max_any_nesting_depth)
+	assert decode[Any](arrays)! is []Any
+	assert decode_json5[Any](arrays)! is []Any
+	objects := nested_any_object(max_any_nesting_depth)
+	assert decode[Any](objects)! is map[string]Any
+	assert decode_json5[Any](objects)! is map[string]Any
+	assert decode[Any](mixed_any_nesting(max_any_nesting_depth))! is []Any
+	assert decode_json5[Any](mixed_any_nesting(max_any_nesting_depth))! is []Any
+}
+
 fn test_dynamic_any_nesting_over_max_depth_returns_positioned_error() {
-	for options in [DecoderOptions{}, DecoderOptions{ json5: true }] {
-		depth := max_any_nesting_depth + 1
-		assert_any_depth_error[Any](nested_any_array(depth), options, depth)
-		object_error_character := max_any_nesting_depth * '{"key":'.len + 1
-		assert_any_depth_error[Any](nested_any_object(depth), options, object_error_character)
-		mixed_error_character := max_any_nesting_depth / 2 * ('['.len + '{"key":'.len) + 1
-		assert_any_depth_error[Any](mixed_any_nesting(depth), options, mixed_error_character)
-	}
+	depth := max_any_nesting_depth + 1
+	assert_any_depth_error[Any](nested_any_array(depth), DecoderOptions{}, depth)
+	assert_any_depth_error_json5[Any](nested_any_array(depth), depth)
+	object_error_character := max_any_nesting_depth * '{"key":'.len + 1
+	assert_any_depth_error[Any](nested_any_object(depth), DecoderOptions{}, object_error_character)
+	assert_any_depth_error_json5[Any](nested_any_object(depth), object_error_character)
+	mixed_error_character := max_any_nesting_depth / 2 * ('['.len + '{"key":'.len) + 1
+	assert_any_depth_error[Any](mixed_any_nesting(depth), DecoderOptions{}, mixed_error_character)
+	assert_any_depth_error_json5[Any](mixed_any_nesting(depth), mixed_error_character)
 }
 
 fn test_sibling_dynamic_any_containers_do_not_accumulate_depth() {
 	sub := nested_any_array(max_any_nesting_depth - 1)
 	text := '[${sub}, ${sub}]'
-	for options in [DecoderOptions{}, DecoderOptions{ json5: true }] {
-		assert decode[Any](text, options)! is []Any
-	}
+	assert decode[Any](text)! is []Any
+	assert decode_json5[Any](text)! is []Any
 }
 
 fn test_dynamic_any_depth_is_shared_by_any_elements_and_parser_entrypoints() {
 	// The typed outer array is outside the Any subtree; its Any element can contain
 	// up to max_any_nesting_depth additional containers.
-	decoded := decode[[]Any](nested_any_array(max_any_nesting_depth + 1), json5: true)!
+	decoded := decode_json5[[]Any](nested_any_array(max_any_nesting_depth + 1))!
 	assert decoded.len == 1
-	assert_any_depth_error[[]Any](nested_any_array(max_any_nesting_depth + 2),
-		DecoderOptions{ json5: true }, max_any_nesting_depth + 2)
+	assert_any_depth_error_json5[[]Any](nested_any_array(max_any_nesting_depth + 2),
+		max_any_nesting_depth + 2)
 
 	max_input := nested_any_array(max_any_nesting_depth)
 	assert parse(max_input, json5: true)! is []Any
@@ -105,10 +118,10 @@ fn test_dynamic_any_depth_is_shared_by_any_elements_and_parser_entrypoints() {
 
 fn test_dynamic_any_depth_comments_do_not_change_the_container_limit() {
 	text := commented_any_array(max_any_nesting_depth)
-	assert decode[Any](text, json5: true)! is []Any
+	assert decode_json5[Any](text)! is []Any
 
 	too_deep := commented_any_array(max_any_nesting_depth + 1)
-	if _ := decode[Any](too_deep, json5: true) {
+	if _ := decode_json5[Any](too_deep) {
 		assert false, 'expected comments not to bypass the dynamic Any depth limit'
 	} else {
 		assert err is JsonDecodeError
