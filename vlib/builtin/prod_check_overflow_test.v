@@ -1,3 +1,4 @@
+// vtest build: !tinyc
 // vtest vflags: -prod -check-overflow
 // The map hash and the word-wise byte search wrap on purpose. Under `-prod`
 // (and a C compiler other than tcc and msvc) they run in V, so `-check-overflow`
