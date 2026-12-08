@@ -198,17 +198,14 @@ fn test_syscalls_stdin_readers_share_the_bare_descriptor() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, syscalls_stdin_program)!
-	for index, flags in [['-d', 'vlibc'], ['-syscalls', '-d', 'vlibc']] {
-		exe := os.join_path(root, 'main_${index}')
-		mut command := [vexe, '-no-retry-compilation', '-nocache']
-		command << flags
-		command << ['-o', exe, source]
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
-		run := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe])
-		assert run.exit_code == 0, run.output
-		assert run.output == '97\nbc\nde\n', run.output
-	}
+	// The hosted -d vlibc case uses the file-operation executable in vlibc_os_test.v.
+	exe := os.join_path(root, 'main')
+	build := os.exec([vexe, '-no-retry-compilation', '-nocache', '-syscalls', '-d', 'vlibc', '-o',
+		exe, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe])
+	assert run.exit_code == 0, run.output
+	assert run.output == '97\nbc\nde\n', run.output
 }
 
 fn assert_syscall_probes(root string, exe string) ! {
