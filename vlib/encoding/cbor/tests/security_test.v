@@ -9,9 +9,14 @@ import encoding.cbor
 // EOF handling
 // ---------------------------------------------------------------------
 
-const truncated_uint_wire = [u8(0x18)]
-const truncated_array_wire = [u8(0x83), 0x01]
-const truncated_text_wire = [u8(0x65), 0x61, 0x62]
+const truncated_uint_data = [u8(0x18)]!
+const truncated_array_data = [u8(0x83), 0x01]!
+const truncated_text_data = [u8(0x65), 0x61, 0x62]!
+
+// The decoder only reads these views of static byte arrays.
+const truncated_uint_wire = unsafe { (&truncated_uint_data[0]).vbytes(truncated_uint_data.len) }
+const truncated_array_wire = unsafe { (&truncated_array_data[0]).vbytes(truncated_array_data.len) }
+const truncated_text_wire = unsafe { (&truncated_text_data[0]).vbytes(truncated_text_data.len) }
 
 fn test_eof_truncated_uint() {
 	// 0x18 = uint(1-byte arg), but no following byte.
@@ -38,7 +43,10 @@ fn test_eof_truncated_string() {
 // Reserved additional info
 // ---------------------------------------------------------------------
 
-const reserved_info_wire = [u8(0x1c)]
+const reserved_info_data = [u8(0x1c)]!
+
+// The decoder only reads this view of the static byte array.
+const reserved_info_wire = unsafe { (&reserved_info_data[0]).vbytes(reserved_info_data.len) }
 
 fn test_reserved_info_rejected() {
 	// 0x1c = major 0, info 28 (reserved).
@@ -69,8 +77,12 @@ fn test_depth_bomb_rejected() {
 // Indefinite-length string with mismatched chunk
 // ---------------------------------------------------------------------
 
-const indef_text_with_byte_chunk_wire = [u8(0x7f), 0x42, 0x01, 0x02, 0x02, 0x03, 0xff]
-const nested_indef_text_wire = [u8(0x7f), 0x7f, 0x60, 0xff, 0xff]
+const indef_text_with_byte_chunk_data = [u8(0x7f), 0x42, 0x01, 0x02, 0x02, 0x03, 0xff]!
+const nested_indef_text_data = [u8(0x7f), 0x7f, 0x60, 0xff, 0xff]!
+
+// The decoder only reads these views of static byte arrays.
+const indef_text_with_byte_chunk_wire = unsafe { (&indef_text_with_byte_chunk_data[0]).vbytes(indef_text_with_byte_chunk_data.len) }
+const nested_indef_text_wire = unsafe { (&nested_indef_text_data[0]).vbytes(nested_indef_text_data.len) }
 
 fn test_indef_text_with_byte_chunk_rejected() {
 	// 0x7f = indef text. 0x42 = bytes(2). Should fail.
@@ -90,9 +102,14 @@ fn test_nested_indef_text_rejected() {
 // UTF-8 validation
 // ---------------------------------------------------------------------
 
-const invalid_utf8_text = [u8(0x62), 0xc3, 0x28]
-const overlong_utf8_text_wire = [u8(0x62), 0xc0, 0xaf]
-const surrogate_utf8_text_wire = [u8(0x63), 0xed, 0xa0, 0x80]
+const invalid_utf8_text_data = [u8(0x62), 0xc3, 0x28]!
+const overlong_utf8_text_data = [u8(0x62), 0xc0, 0xaf]!
+const surrogate_utf8_text_data = [u8(0x63), 0xed, 0xa0, 0x80]!
+
+// The decoder only reads these views of static byte arrays.
+const invalid_utf8_text = unsafe { (&invalid_utf8_text_data[0]).vbytes(invalid_utf8_text_data.len) }
+const overlong_utf8_text_wire = unsafe { (&overlong_utf8_text_data[0]).vbytes(overlong_utf8_text_data.len) }
+const surrogate_utf8_text_wire = unsafe { (&surrogate_utf8_text_data[0]).vbytes(surrogate_utf8_text_data.len) }
 
 fn test_invalid_utf8_rejected() {
 	// 0x62 = text len 2, then invalid 2-byte sequence 0xc3 0x28.
