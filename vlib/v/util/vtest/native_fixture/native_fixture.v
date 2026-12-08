@@ -68,8 +68,8 @@ fn shared_native_fixture_compiler(backend string, compiler string, shared_path s
 
 // build creates a test compiler with the requested backends at output.
 pub fn build(backend string, compiler string, output string) {
-	build := os.exec([compiler, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend', backend,
+	result := os.exec([compiler, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend', backend,
 		'-o', output, os.join_path(@VEXEROOT, 'cmd', 'v')])
-	assert build.exit_code == 0, build.output
+	assert result.exit_code == 0, result.output
 	assert os.is_executable(output), 'missing native fixture compiler ${output}'
 }
