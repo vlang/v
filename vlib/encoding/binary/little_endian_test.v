@@ -69,10 +69,10 @@ fn test_little_endian_put_u16_end() {
 }
 
 fn test_little_endian_get_u16() {
-	assert little_endian_get_u16(u16(256)) == [u8(0), 1]
-	assert little_endian_get_u16(u16(0x0405)) == [u8(5), 4]
-	assert little_endian_get_u16(u16(0x5735)) == [u8(0x35), 0x57]
-	assert little_endian_get_u16(u16(0x3557)) != [u8(0x35), 0x57]
+	assert little_endian_get_u16(u16(256)) == expected_little_endian_bytes('\x00\x01')
+	assert little_endian_get_u16(u16(0x0405)) == expected_little_endian_bytes('\x05\x04')
+	assert little_endian_get_u16(u16(0x5735)) == expected_little_endian_bytes('5W')
+	assert little_endian_get_u16(u16(0x3557)) != expected_little_endian_bytes('5W')
 }
 
 fn test_little_endian_u32() {
@@ -135,10 +135,10 @@ fn test_little_endian_put_u32_end() {
 }
 
 fn test_little_endian_get_u32() {
-	assert little_endian_get_u32(u32(16777216)) == [u8(0), 0, 0, 1]
-	assert little_endian_get_u32(u32(0x01090405)) == [u8(5), 4, 9, 1]
-	assert little_endian_get_u32(u32(0x2192a2f8)) == [u8(0xf8), 0xa2, 0x92, 0x21]
-	assert little_endian_get_u32(u32(0xf8a29e21)) != [u8(0xf8), 0xa2, 0x9e, 0x21]
+	assert little_endian_get_u32(u32(16777216)) == expected_little_endian_bytes('\x00\x00\x00\x01')
+	assert little_endian_get_u32(u32(0x01090405)) == expected_little_endian_bytes('\x05\x04\x09\x01')
+	assert little_endian_get_u32(u32(0x2192a2f8)) == expected_little_endian_bytes('\xf8\xa2\x92\x21')
+	assert little_endian_get_u32(u32(0xf8a29e21)) != expected_little_endian_bytes('\xf8\xa2\x9e\x21')
 }
 
 fn test_little_endian_u64() {

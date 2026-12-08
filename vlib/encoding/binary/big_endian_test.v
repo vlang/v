@@ -52,10 +52,10 @@ fn test_big_endian_put_u16_at() {
 }
 
 fn test_big_endian_get_u16() {
-	assert big_endian_get_u16(u16(1)) == [u8(0), 1]
-	assert big_endian_get_u16(u16(0x0504)) == [u8(5), 4]
-	assert big_endian_get_u16(u16(0x3557)) == [u8(0x35), 0x57]
-	assert big_endian_get_u16(u16(0x5735)) != [u8(0x35), 0x57]
+	assert big_endian_get_u16(u16(1)) == expected_big_endian_bytes('\x00\x01')
+	assert big_endian_get_u16(u16(0x0504)) == expected_big_endian_bytes('\x05\x04')
+	assert big_endian_get_u16(u16(0x3557)) == expected_big_endian_bytes('5W')
+	assert big_endian_get_u16(u16(0x5735)) != expected_big_endian_bytes('5W')
 }
 
 fn test_big_endian_u32() {
