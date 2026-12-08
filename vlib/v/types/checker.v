@@ -1657,6 +1657,10 @@ pub mut:
 	attribute_schemas map[string][]AttributeSchema
 mut:
 	checked_library_body_count int
+	// Used only by the sequential allocator argument materialization pass.
+	allocator_context_functions       map[string]int
+	materializing_allocator_arguments bool
+	allocator_forwarding_allowed      bool
 	// Successful reachability frontiers only append notices. Keep their last
 	// sorted size; error-producing batches retain the full sorting path.
 	library_sorted_notice_count int  = -1
@@ -10800,6 +10804,9 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				continue
 			}
 			.comptime_for {
+				if tc.materializing_allocator_arguments {
+					tc.materialize_allocator_comptime_calls(current_id)
+				}
 				continue
 			}
 			.lock_expr {
@@ -10936,6 +10943,17 @@ fn (mut tc TypeChecker) annotate_multi_return_decl_assign(node flat.Node) {
 }
 
 fn (mut tc TypeChecker) annotate_fn_literal(node flat.Node) {
+	saved_allocator_forwarding := tc.allocator_forwarding_allowed
+	if tc.materializing_allocator_arguments {
+		tc.allocator_forwarding_allowed = false
+		for i in 0 .. node.children_count {
+			child := tc.a.child_node(&node, i)
+			if child.kind in [.param, .ident] && child.value == 'allocator' {
+				tc.allocator_forwarding_allowed = true
+			}
+		}
+	}
+	defer { tc.allocator_forwarding_allowed = saved_allocator_forwarding }
 	saved_fn_context := tc.fn_context
 	tc.fn_context = new_function_check_context()
 	tc.fn_context.node_id = saved_fn_context.node_id
@@ -11283,7 +11301,12 @@ fn (mut tc TypeChecker) annotate_struct_init_expected_exprs(node flat.Node) {
 
 // annotate_call_expected_exprs records expected types for the call arguments and
 // returns the call info specialized from those arguments.
-fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, node flat.Node) ?CallInfo {
+fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, source_node flat.Node) ?CallInfo {
+	node := if tc.materializing_allocator_arguments {
+		tc.materialize_allocator_call(id, source_node)
+	} else {
+		source_node
+	}
 	for i in 1 .. node.children_count {
 		expected := tc.builtin_array_annotation_expected_type(node, i)
 		if expected !is Void {
@@ -19386,6 +19409,7 @@ const builtin_attribute_names = [
 	'name',
 	'must_use',
 	'noalloc',
+	'allocator',
 	'nocopy',
 	'noescape',
 	'noinit',

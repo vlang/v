@@ -346,6 +346,16 @@ see also `v help build`.
       unless you plan to link with -lgc later.
 
 # Memory management
+   -explicit-alloc
+      Require an allocator context for allocating application functions, including
+      array and map growth, string construction, and allocations hidden in callees.
+      Mark allocating functions with @[allocator], import arena, and pass an
+      arena.Allocator at entry points. Calls inside an allocator context forward
+      it automatically; a call with no supplied or enclosing allocator is an error.
+      The C backend supports the ordinary heap and scoped arenas with -gc none or
+      Boehm GC. This mode reads imported function bodies instead of module caches.
+      See doc/allocator-contexts.md for the contract, lifetime rules, and limits.
+
    -autofree
       Free memory used in functions automatically.
 

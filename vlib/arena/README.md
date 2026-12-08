@@ -148,6 +148,11 @@ its storage; this API provides no automatic OOM unwinding or container transacti
 
 ## Running code with an explicit allocator
 
+Use `@[allocator]` on a V function to require a caller-provided allocator and forward it
+implicitly to other annotated functions. `-explicit-alloc` also checks that application
+functions cannot allocate without a context. See
+[mandatory allocator contexts](../../doc/allocator-contexts.md) for syntax and supported builds.
+
 `unsafe { allocator.run(mut context, work) }` selects the allocator for a synchronous
 callback's implicit V allocations and restores the caller's allocator afterward, including
 when a panic unwinds the call. The mutable context and a noncapturing function avoid a

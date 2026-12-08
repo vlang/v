@@ -571,6 +571,7 @@ fn (mut g Parser) skip_attribute() !bool {
 	mut condition_value := true
 	mut at_item_start := true
 	mut has_noalloc := false
+	mut has_allocator := false
 	mut has_ffi := false
 	for depth > 0 {
 		if g.tok == .eof {
@@ -594,6 +595,9 @@ fn (mut g Parser) skip_attribute() !bool {
 		if depth == 1 && at_item_start && g.tok == .name && g.lit == 'noalloc' {
 			has_noalloc = true
 		}
+		if depth == 1 && at_item_start && g.tok == .name && g.lit == 'allocator' {
+			has_allocator = true
+		}
 		if depth == 1 && at_item_start && g.tok == .name
 			&& g.lit in ['nonnull', 'noescape', 'len_of', 'returns_owned', 'returns_borrowed'] {
 			has_ffi = true
@@ -613,6 +617,9 @@ fn (mut g Parser) skip_attribute() !bool {
 			depth--
 		}
 		g.next()
+	}
+	if has_allocator {
+		return g.unsupported('@[allocator] contexts; use the C backend')
 	}
 	if has_noalloc {
 		// FastC emits C without the allocation-contract checker. Only foreign
