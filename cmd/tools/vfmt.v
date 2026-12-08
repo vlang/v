@@ -34,7 +34,8 @@ struct FormatOptions {
 	module_search_paths []string // the expanded `-path` roots, where the compiler also looks for imported modules
 	backend             string = 'c'
 mut:
-	diff_cmd string // filled in when -diff or -verify is passed
+	diff_cmd           string // filled in when -diff or -verify is passed
+	parser_preferences ?&compiler_pref.Preferences
 }
 
 const formatted_file_token = '\@\@\@' + 'FORMATTED_FILE: '
@@ -139,7 +140,9 @@ fn main() {
 	verify_in_process := foptions.in_process && foptions.is_verify
 	list_in_process := foptions.in_process && foptions.is_l
 	mut cli_args_no_files := []string{}
-	if !verify_in_process && !list_in_process {
+	if verify_in_process || list_in_process {
+		foptions.parser_preferences = new_formatter_preferences(false)
+	} else {
 		for idx, a in os.args {
 			if idx == 0 || a !in files {
 				cli_args_no_files << a
@@ -322,6 +325,15 @@ fn (foptions &FormatOptions) formatted_content_from_file(file string, report_dia
 	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file, source)
 }
 
+fn new_formatter_preferences(migrate_json2 bool) &compiler_pref.Preferences {
+	mut prefs := compiler_pref.new_preferences()
+	prefs.is_fmt = true
+	prefs.migrate_json2 = migrate_json2
+	prefs.preserve_comptime_conditionals = true
+	prefs.supports_inline_asm = true
+	return prefs
+}
+
 // formatted_content_with_imports_from formats `file`, resolving its imports as if it
 // were `import_file`: stdin is staged in a temporary folder, but its imports belong
 // to the caller's working directory.
@@ -329,11 +341,15 @@ fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, re
 	if foptions.is_verbose {
 		eprintln('vfmt running v.gen.v over file: ${file}')
 	}
-	mut prefs := compiler_pref.new_preferences()
-	prefs.is_fmt = true
-	prefs.migrate_json2 = foptions.should_migrate_json2(file)
-	prefs.preserve_comptime_conditionals = true
-	prefs.supports_inline_asm = true
+	migrate_json2 := foptions.should_migrate_json2(file)
+	prefs := if base := foptions.parser_preferences {
+		&compiler_pref.Preferences{
+			...*base
+			migrate_json2: migrate_json2
+		}
+	} else {
+		new_formatter_preferences(migrate_json2)
+	}
 	mut p := compiler_parser.Parser.new(prefs)
 	if content := source {
 		p.preload_source(file, content)
