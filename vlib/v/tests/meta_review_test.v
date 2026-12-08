@@ -104,11 +104,6 @@ fn test_meta_integer_folding_and_sizeof_match_runtime() ! {
 		'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok\nstatic meta bindings ok\nsupported meta layout ok')!
 }
 
-fn test_meta_results_keep_error_control_flow_and_wrapper_identity() ! {
-	meta_review_expect_batched_runs('results', ['custom_error', 'wrapper_identity'],
-		'custom meta errors ok\nmeta wrapper identity ok')!
-}
-
 fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
 	mut probes := map[string]string{}
 	mut diagnostics := map[string]string{}
@@ -126,17 +121,19 @@ fn test_meta_type_branches_use_lexical_types_and_preserve_enum_identity() ! {
 		'lexical meta branches ok\nenum meta groups ok')!
 }
 
-fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
+fn test_meta_struct_results_and_error_control_flow() ! {
 	fixture := new_meta_review_fixture('struct_values')!
 	defer { os.rmdir_all(fixture.root) or {} }
 	probes := {
-		'struct_values':  os.read_file(fixture.source)!
-		'struct_alias':   os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_alias.vv'))!
-		'struct_generic': os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_generic.vv'))!
+		'struct_values':    os.read_file(fixture.source)!
+		'struct_alias':     os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_alias.vv'))!
+		'struct_generic':   os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_generic.vv'))!
+		'custom_error':     os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'custom_error.vv'))!
+		'wrapper_identity': os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'wrapper_identity.vv'))!
 	}
 	meta_review_write_batch(fixture.root, '', probes)!
 	meta_review_assert_run(MetaReviewFixture{fixture.root, fixture.root, fixture.output},
-		'imported meta structs ok\naliased meta structs ok\ngeneric meta structs ok')
+		'imported meta structs ok\naliased meta structs ok\ngeneric meta structs ok\ncustom meta errors ok\nmeta wrapper identity ok')
 
 	rejected := new_meta_review_fixture('struct_noinit_access')!
 	defer { os.rmdir_all(rejected.root) or {} }
