@@ -7486,7 +7486,8 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 			for path in c_include_file_paths(include_arg, g.compiler_vroot, source_file, include_dirs) {
 				if text := os.read_file(path) {
 					g.note_c_include_directive(module_name, source_file)
-					g.add_c_directive(module_name, c_helper_text_without_system_includes(text), before_import)
+					g.add_c_directive(module_name, g.guarded_c_directive(node_idx, cross_prefix_condition,
+						c_helper_text_without_system_includes(text)), before_import)
 					return true
 				}
 			}
@@ -7634,7 +7635,12 @@ fn c_include_arg_is_heap_guard(include_arg string, vroot string) bool {
 fn c_include_arg_is_compiler_owned_helper(include_arg string, vroot string) bool {
 	normalized := normalized_c_include_arg_path(include_arg)
 	for path in ['vlib/builtin/alloc_fastpaths.h', 'vlib/builtin/track_heap_decls.h'] {
-		if normalized == os.join_path(vroot, path).replace('\\', '/') {
+		if vroot.len > 0 && normalized == os.join_path(vroot, path).replace('\\', '/') {
+			return true
+		}
+		// When VROOT is unknown the pseudo-path stays unexpanded; `@VEXEROOT` is
+		// always the compiler's own root, so it still identifies the helper.
+		if normalized == '@VEXEROOT/${path}' {
 			return true
 		}
 	}
