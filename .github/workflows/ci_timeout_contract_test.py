@@ -2500,6 +2500,8 @@ def check_msvc(workflow):
     checks = r".\v.exe -silent test-cleancode"
     command_step(lane, cache)
     command_step(lane, checks)
+    require(field(lane, "doctor", 10) == "'false'",
+            "MSVC cleancode setup must skip the V doctor diagnostic")
     routed_command(lane, cache + " -Verify", "matrix.stage == 'vet'")
     positions = [lane.index(part) for part in (cache, "uses: ./.github/actions/setup-v",
                                                cache + " -Verify", checks)]

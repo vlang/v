@@ -1131,7 +1131,8 @@ jobs:
         uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
-          doctor: 'true'
+          # Setup already checks the selected compiler's version.
+          doctor: 'false'
       - name: Verify vet tool cache
         if: matrix.stage == 'vet'
         run: .\.github\workflows\setup_windows_tool_cache.ps1 -Verify
