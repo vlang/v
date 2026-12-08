@@ -265,12 +265,11 @@ fn cache_modes(try_default bool) [][]string {
 	return modes
 }
 
-const program = 'import strconv
-import time
+const program = 'import encoding.hex
 
 fn main() {
-	n := strconv.atoi("41") or { 0 }
-	assert time.now().unix() > 0
+	bytes := hex.decode("29") or { [u8(0)] }
+	n := int(bytes[0])
 	println(n + 1)
 }
 '
@@ -401,8 +400,8 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 		assert native_headers_prevent_reuse(combined), combined
 	}
 
-	// Remove an input of the plain build and check that it links again.
-	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
+	// Remove the object for the program's hex import and check that it links again.
+	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('hex_'))
 	assert objects.len > 0
 	for object in objects {
 		os.rm(object)!
