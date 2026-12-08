@@ -225,6 +225,23 @@ pub fn vrace_acquire(addr voidptr) {
 	vrace_unlock()
 }
 
+// vrace_thread_exit releases the calling thread's slot. Generated thread
+// wrappers call it when a spawned thread finishes, so a later thread that
+// reuses the OS thread ID starts with a fresh clock.
+@[markused]
+pub fn vrace_thread_exit() {
+	tid := vrace_current_thread_id()
+	vrace_lock()
+	for i in 0 .. vrace_max_threads {
+		if vrace_thread_ids[i] == tid {
+			vrace_thread_ids[i] = 0
+			vrace_clocks[i] = VRaceClock{}
+			break
+		}
+	}
+	vrace_unlock()
+}
+
 // vrace_reset clears the detector's tables and clocks. It is meant for tests
 // that need a predictable shadow state; no other goroutine may be running.
 pub fn vrace_reset() {

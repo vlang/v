@@ -21934,7 +21934,11 @@ fn (mut g FlatGen) target_libc_thread_type() {
 // thread owns its context from the start and frees it, and its result, once the spawned
 // call returns; its handle is closed right away, since nothing can join it.
 fn (mut g FlatGen) windows_detached_thread_runtime() {
-	g.writeln('static DWORD WINAPI __v_windows_detached_thread_start(void* raw_context) { __v_windows_thread_context context = *(__v_windows_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg); if (result) __v_thread_free(result); return 0; }')
+	thread_exit_hook := if g.vrace { ' vrace_thread_exit();' } else { '' }
+	if g.vrace {
+		g.writeln('void vrace_thread_exit();')
+	}
+	g.writeln('static DWORD WINAPI __v_windows_detached_thread_start(void* raw_context) { __v_windows_thread_context context = *(__v_windows_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg);${thread_exit_hook} if (result) __v_thread_free(result); return 0; }')
 	g.writeln('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_windows_thread_context* context = (__v_windows_thread_context*)__v_thread_alloc(sizeof(__v_windows_thread_context));')
 	g.writeln('\tcontext->start = start; context->arg = arg; context->result = NULL;')
@@ -21958,7 +21962,11 @@ fn (mut g FlatGen) windows_detached_thread_runtime() {
 // context and result once the spawned call returns.
 fn (mut g FlatGen) pthread_detached_thread_runtime() {
 	g.writeln('typedef struct { __v_thread_start_fn start; void* arg; } __v_detached_thread_context;')
-	g.writeln('static void* __v_detached_thread_start(void* raw_context) { __v_detached_thread_context context = *(__v_detached_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg); if (result) __v_thread_free(result); return NULL; }')
+	thread_exit_hook := if g.vrace { ' vrace_thread_exit();' } else { '' }
+	if g.vrace {
+		g.writeln('void vrace_thread_exit();')
+	}
+	g.writeln('static void* __v_detached_thread_start(void* raw_context) { __v_detached_thread_context context = *(__v_detached_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg);${thread_exit_hook} if (result) __v_thread_free(result); return NULL; }')
 	g.writeln('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_detached_thread_context* context = (__v_detached_thread_context*)__v_thread_alloc(sizeof(__v_detached_thread_context));')
 	g.writeln('\tcontext->start = start; context->arg = arg;')
