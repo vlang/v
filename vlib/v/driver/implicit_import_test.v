@@ -686,6 +686,7 @@ fn test_synthetic_import_insertion_preserves_file_index_and_import_order() {
 		actual, _ := collect_import_scan_ids(ast, region, if region == 0 { 0 } else { 2 })
 		assert actual == expected
 	}
+	defer { ast.free_parents() }
 	mut indexed := types.TypeChecker.new(ast)
 	indexed.collect(ast)
 	ast.file_index_incomplete = true
