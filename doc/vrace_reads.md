@@ -7,9 +7,14 @@ Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
 
 - Writes: the C backend emits `vrace_write` for assignments with an
   addressable target, and `_ = expr` blank reads emit `vrace_readrange`.
-- Reads: ordinary expression reads are not instrumented, so a race between a
-  read and a concurrent write is only reported if some other access to the
-  same address happens to be hooked.
+- String and `Array` header reads (slicing, passing by value, indexing) now go
+  through `vrace_readrange` via the existing `gen_race_header_read` path. A
+  standalone probe with a global `string`, an unsynchronised writer and a
+  `take(s)` call reports the race on GCC, and the vrace test suite passes on
+  GCC, Clang and MSVC.
+- Remaining reads (scalar loads, struct fields, map values) are not
+  instrumented yet, so a read/write race is only reported if some other
+  access to the same address happens to be hooked.
 
 ## Design
 

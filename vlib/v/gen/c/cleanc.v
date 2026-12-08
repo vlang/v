@@ -14539,7 +14539,7 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	if g.gen_current_mut_param_value_read(id, semantic_expected) {
 		return
 	}
-	if g.race {
+	if g.race || g.vrace {
 		if semantic_expected is types.String && semantic_actual is types.String
 			&& g.gen_race_string_read(id) {
 			return

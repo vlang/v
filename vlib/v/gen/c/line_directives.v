@@ -136,14 +136,14 @@ fn (mut g FlatGen) vrace_read_is_lvalue(node flat.Node) bool {
 }
 
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {
-	if !g.race || types.unalias_type(g.usable_expr_type(id)) !is types.String {
+	if (!g.race && !g.vrace) || types.unalias_type(g.usable_expr_type(id)) !is types.String {
 		return false
 	}
 	return g.gen_race_header_read(id, 'string')
 }
 
 fn (mut g FlatGen) gen_race_array_read(id flat.NodeId) bool {
-	if !g.race || types.unalias_type(g.usable_expr_type(id)) !is types.Array {
+	if (!g.race && !g.vrace) || types.unalias_type(g.usable_expr_type(id)) !is types.Array {
 		return false
 	}
 	return g.gen_race_header_read(id, 'Array')
@@ -158,9 +158,10 @@ fn (mut g FlatGen) gen_race_header_read(id flat.NodeId, c_type string) bool {
 		return false
 	}
 	pointer := g.tmp_name()
+	read_hook := if g.race { '__tsan_read_range' } else { 'vrace_readrange' }
 	g.write('({ const ${c_type}* ${pointer} = &(')
 	g.gen_expr(id)
-	g.write('); __tsan_read_range((void*)${pointer}, sizeof(*${pointer})); *${pointer}; })')
+	g.write('); ${read_hook}((void*)${pointer}, sizeof(*${pointer})); *${pointer}; })')
 	return true
 }
 
