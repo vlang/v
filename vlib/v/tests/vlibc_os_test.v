@@ -71,17 +71,30 @@ fn test_vlibc_os_file_operations() {
 	}
 }
 
+struct VlibcRejectedTarget {
+	flags       []string
+	msan_define string
+}
+
 fn test_vlibc_rejects_unsupported_backend_and_target() {
 	root := os.join_path(os.vtmp_dir(), 'vlibc_target_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nfn main() { println(os.args.len) }')!
-	for target_flags in [['-os', 'windows'], ['-b', 'js'], ['-b', 'fastc'],
-		['-os', 'solaris', '-arch', 'arm64']] {
-		for define in ['vlibc', 'vlibc=1'] {
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	// Each rejection path sees both spellings in MemorySanitizer.
+	targets := [
+		VlibcRejectedTarget{['-os', 'windows'], 'vlibc'},
+		VlibcRejectedTarget{['-b', 'js'], 'vlibc=1'},
+		VlibcRejectedTarget{['-b', 'fastc'], 'vlibc'},
+		VlibcRejectedTarget{['-os', 'solaris', '-arch', 'arm64'], 'vlibc=1'},
+	]
+	for target in targets {
+		defines := if msan { [target.msan_define] } else { ['vlibc', 'vlibc=1'] }
+		for define in defines {
 			mut args := [@VEXE, '-nocache', '-d', define]
-			args << target_flags
+			args << target.flags
 			args << ['-o', os.join_path(root, 'out.c'), source]
 			result := os.exec(args)
 			assert result.exit_code != 0
