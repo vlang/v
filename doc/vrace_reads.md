@@ -39,6 +39,15 @@ Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
 - Each hook takes one global spinlock and runs O(threads) clock loops. Ranges
   should be coalesced before this is enabled for whole programs.
 
+### Evidence so far
+
+- Generated C for `take(box.text)` contains
+  `take(({ const string* _t2 = &(box->text); vrace_readrange((void*)_t2, ...); *_t2; }))`,
+  so heap-field header reads are hooked.
+- The unit assertion still failed: between the raced write and the read, other
+  instrumented accesses evicted the shadow entry for that address. That is the
+  direct-mapped table limit below, not a codegen gap.
+
 ## Test oracle
 
 - Deterministic ordering without happens-before: spin on a plain read of the
