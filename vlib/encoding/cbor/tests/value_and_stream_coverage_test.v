@@ -672,10 +672,10 @@ fn test_pack_bool_emits_the_two_simple_value_bytes() {
 	assert both.len == 2 && both[0] == 0xf4 && both[1] == 0xf5
 }
 
-const pack_half_max_wire = [u8(0xf9), 0x7b, 0xff]
-const pack_double_0_1_wire = [u8(0xfb), 0x3f, 0xb9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a]
-const pack_half_inf_wire = [u8(0xf9), 0x7c, 0x00]
-const pack_half_nan_wire = [u8(0xf9), 0x7e, 0x00]
+const pack_half_max_wire = borrow_wire_bytes('\xf9\x7b\xff')
+const pack_double_0_1_wire = borrow_wire_bytes('\xfb\x3f\xb9\x99\x99\x99\x99\x99\x9a')
+const pack_half_inf_wire = borrow_wire_bytes('\xf9\x7c\x00')
+const pack_half_nan_wire = borrow_wire_bytes('\xf9\x7e\x00')
 
 fn test_pack_float_picks_the_shortest_preserving_width() {
 	// Values exactly representable as half collapse to 3 bytes.

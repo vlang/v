@@ -149,7 +149,10 @@ struct Strict {
 	a int
 }
 
-const unknown_struct_field_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x02]
+const unknown_struct_field_data = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x02]!
+
+// The tests only read this view of the static byte array.
+const unknown_struct_field_wire = unsafe { (&unknown_struct_field_data[0]).vbytes(unknown_struct_field_data.len) }
 
 fn test_unknown_field_tolerated_by_default() {
 	// {"a": 1, "b": 2}
