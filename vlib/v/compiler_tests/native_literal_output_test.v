@@ -56,7 +56,20 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 			assert run.exit_code == 0, run.output
 			assert os.read_file(out)! == stdout[index], '${index}: ${mode}'
 			assert os.read_file(err)! == stderr[index], '${index}: ${mode}'
-			assert os.file_size(output) < 65536, '${index}: ${mode}: runtime grew'
+			$if linux && arm64 {
+				// The ELF linker may add a 64 KiB segment alignment gap. Bound the
+				// runtime sections directly so the gap does not count as runtime.
+				sections := cmdexec.run('size', ['-B', output])
+				assert sections.exit_code == 0, sections.output
+				lines := sections.output.split_into_lines()
+				assert lines.len >= 2, sections.output
+				columns := lines[1].fields()
+				assert columns.len >= 4, sections.output
+				section_size := columns[3].int()
+				assert section_size > 0 && section_size < 16 * 1024, '${index}: ${mode}: runtime grew'
+			} $else {
+				assert os.file_size(output) < 65536, '${index}: ${mode}: runtime grew'
+			}
 			binaries << os.file_name(output)
 		}
 	}
@@ -66,6 +79,9 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 		assert !line.contains('array_get'), line
 		assert !line.contains('__autostr'), line
 		assert !line.contains('print_backtrace'), line
+		$if linux && arm64 {
+			assert !line.ends_with(' v_memory_panic'), line
+		}
 	}
 }
 
@@ -103,7 +119,12 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 	assert symbols.exit_code == 0, symbols.output
 	lines := symbols.output.split_into_lines()
 	for artifact in artifacts {
-		assert lines.any(it.starts_with('${artifact}:') && it.contains('print_backtrace')), artifact
+		$if linux && arm64 {
+			// ARM64 executable dead stripping can remove the backtrace function.
+			assert lines.any(it.starts_with('${artifact}:') && it.ends_with(' v_memory_panic')), artifact
+		} $else {
+			assert lines.any(it.starts_with('${artifact}:') && it.contains('print_backtrace')), artifact
+		}
 	}
 }
 
