@@ -70,9 +70,17 @@ pub const test_unit_compiler_build_weight = 150
 // Optimized freestanding builds compile their runtime along with each probe.
 const test_unit_optimized_freestanding_weight = 75
 
+// Compiler-cache suites build each fixture several times to verify cache reuse.
+const test_unit_compiler_cache_weight = 100
+
 fn test_file_builds_optimized_freestanding(source string) bool {
 	return source.contains_any_substr(["'-freestanding'", '"-freestanding"'])
 		&& source.contains_any_substr(["'-prod'", '"-prod"'])
+}
+
+fn test_file_exercises_compiler_cache(source string, test_count int) bool {
+	return test_count >= 3 && source.contains_any_substr(["'-show-timings'", '"-show-timings"'])
+		&& source.contains_any_substr(["'V3_CACHE_TRACE'", '"V3_CACHE_TRACE"'])
 }
 
 // test_file_starts_autofree_compiler identifies nested compiler calls that pass -autofree.
@@ -94,9 +102,12 @@ pub fn test_file_weight(source string) int {
 	}
 	code := test_code_text(source)
 	if test_unit_program_markers.any(code.contains(it)) {
-		return 5 + 3 * code.count('fn test_') +
+		test_count := code.count('fn test_')
+		return 5 + 3 * test_count +
 			if test_unit_compiler_build_markers.any(source.contains(it)) {
 				test_unit_compiler_build_weight
+			} else if test_file_exercises_compiler_cache(source, test_count) {
+				test_unit_compiler_cache_weight
 			} else if test_file_builds_optimized_freestanding(source) {
 				test_unit_optimized_freestanding_weight
 			} else {
@@ -227,8 +238,7 @@ struct TestBatchCandidate {
 	includes string
 	// A module's internal test, as opposed to a `main` program of its own.
 	module_test bool
-	// A `main` program with test_batch_long_tests or more tests that start programs, or with
-	// tests that build the compiler.
+	// A `main` test expected to spend a long time starting other programs.
 	long bool
 }
 
@@ -245,9 +255,7 @@ mut:
 	long bool
 }
 
-// A batch runs its files one after the other: it has no more than one file that builds the
-// compiler, or has this many tests that start programs. Those take minutes, and two of them
-// then run at the same time.
+// Keep a file with this many test functions and a program launch apart from other long files.
 const test_batch_long_tests = 20
 
 // fits reports whether `candidate` can join the batch: no top-level name of one
@@ -501,6 +509,15 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	// A type named with one capital letter is spelled like a generic parameter of
 	// another file (`struct T` and `fn f[T]()`), which then names the type.
 	words << names.filter(it.len == 1 && it[0].is_capital())
+	long := if !module_test && test_unit_program_markers.any(source.contains(it)) {
+		test_count := source.count('fn test_')
+		test_count >= test_batch_long_tests || test_unit_compiler_build_markers.any(original.contains(it))
+			|| test_file_exercises_compiler_cache(original, test_count)
+			|| test_file_builds_optimized_freestanding(original)
+			|| test_file_starts_autofree_compiler(original)
+	} else {
+		false
+	}
 	return TestBatchCandidate{
 		key:         os.dir(real_file) + '\n' + module_name + if hook != '' {
 			'\n' + hook
@@ -515,11 +532,7 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		consts:      words
 		includes:    test_file_include_flags(lines)
 		module_test: module_test
-		long:        !module_test && test_unit_program_markers.any(source.contains(it))
-			&& (source.count('fn test_') >= test_batch_long_tests
-				|| test_unit_compiler_build_markers.any(original.contains(it))
-				|| test_file_builds_optimized_freestanding(original)
-				|| test_file_starts_autofree_compiler(original))
+		long:        long
 		source:      source
 	}
 }

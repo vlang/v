@@ -722,6 +722,33 @@ fn test_optimized_freestanding_builds_start_early_in_separate_units() ! {
 	assert ts.test_units([first, second, debug]) == [first + '\n' + debug, second]
 }
 
+fn test_compiler_cache_suites_start_early_in_separate_units() ! {
+	root := batch_test_root('cache_suites')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	template := "fn test_NAME_cold() { _ = os.exec([@VEXE, '-show-timings', 'probe.v']) }
+fn test_NAME_warm() { _ = os.getenv('V3_CACHE_TRACE') }
+fn test_NAME_edited() {}
+"
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	os.write_file(first, template.replace('NAME', 'first'))!
+	os.write_file(second, template.replace('NAME', 'second'))!
+	os.write_file(ordinary, template.replace('NAME', 'ordinary').replace('V3_CACHE_TRACE', 'OTHER_ENV'))!
+	assert test_units_longest_first([ordinary, first, second], true) == [first, second, ordinary]
+	assert test_file_weight("fn test_short() { _ = os.exec([@VEXE, '-show-timings', 'V3_CACHE_TRACE']) }") == test_file_weight("fn test_short() { _ = os.exec([@VEXE, '-show-timings', 'probe.v']) }")
+
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['linux'], [])
+	}
+	assert ts.test_units([first, second, ordinary]) == [first + '\n' + ordinary, second]
+}
+
 // A file with `global` in its path is compiled with `-enable-globals`, apart from the others
 // unless the session passes that for all files.
 fn test_units_keep_global_files_apart_only_without_enable_globals() ! {

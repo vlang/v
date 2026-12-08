@@ -134,7 +134,8 @@ A batch compiles the modules that any of its files imports. Test programs that i
 compiler's modules (`v.types`, `v.gen.c`, ...), which make a program several times larger, are
 batched with each other, and so are those that import `net`, `veb` and the like. A batch runs its
 files one after the other, so it has at most one `main` file that builds the compiler, builds an
-optimized freestanding program, or has 20 or more tests that start programs.
+optimized freestanding program, runs several compiler-cache tests, or has 20 or more tests that
+start programs.
 
 A test program that exceeds the wall limit is killed and fails. The default is 300 seconds.
 Set `VTEST_TIMEOUT` or pass `-timeout <seconds>` to change it, or use `0` to disable the limit.
