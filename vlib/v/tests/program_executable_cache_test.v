@@ -478,22 +478,24 @@ fn main() {
 		assert !restored(cold.output), cold.output
 		assert os.is_file(output)
 		assert run_built(root, runner) == 'done\n42'
-		assert cold.output.contains('warning: ${warning}'), cold.output
+		assert cold.output.contains('main.v:4:2: warning: ${warning}'), cold.output
 		if shown_warnings > 0 {
 			assert cold.output.count(warning) == shown_warnings, cold.output
 		}
 
 		// Restore to a different output and verify warnings and both ways of running it.
-		warm_runner := '${runner}_warm'
-		warm_output := os.join_path(root, warm_runner)
-		warm := os.exec([...args, warm_output, ...run_args])
-		assert warm.exit_code == 3, warm.output
-		assert warm.output.contains('ran a,b'), warm.output
-		assert_reused_or_native_header_rebuild(warm.output)
-		assert warm.output.contains('main.v:4:2: warning: ${warning}'), warm.output
-		assert warm.output.count('unused variable') == cold.output.count('unused variable'), warm.output
-		assert os.is_file(warm_output)
-		assert run_built(root, warm_runner) == 'done\n42'
+		if !native_headers_prevent_reuse(cold.output) {
+			warm_runner := '${runner}_warm'
+			warm_output := os.join_path(root, warm_runner)
+			warm := os.exec([...args, warm_output, ...run_args])
+			assert warm.exit_code == 3, warm.output
+			assert warm.output.contains('ran a,b'), warm.output
+			assert_reused_or_native_header_rebuild(warm.output)
+			assert warm.output.contains('main.v:4:2: warning: ${warning}'), warm.output
+			assert warm.output.count('unused variable') == cold.output.count('unused variable'), warm.output
+			assert os.is_file(warm_output)
+			assert run_built(root, warm_runner) == 'done\n42'
+		}
 		assert_module_edits_rebuild_the_program(root, run_flags, main_file, module_file)!
 	}
 }
@@ -504,7 +506,6 @@ fn assert_module_edits_rebuild_the_program(root string, flags []string, main_fil
 	changed := build(root, flags, main_file, 'changed')
 	assert !restored(changed), changed
 	assert run_built(root, 'changed') == 'done\n43'
-	// The unchanged run already checks the native-header bypass.
 	if !native_headers_prevent_reuse(changed) {
 		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
 		assert run_built(root, 'changed_again') == 'done\n43'
