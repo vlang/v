@@ -1,9 +1,12 @@
 #ifndef V_ALLOC_FASTPATHS_H
 #define V_ALLOC_FASTPATHS_H
 
+// The headerless C preamble already defines these types and declares memset.
+#if !defined(__V_HEADERLESS_STDINT_H)
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#endif
 
 // ============================================================
 // Small allocation fast paths shared by the prealloc arena and VGC.

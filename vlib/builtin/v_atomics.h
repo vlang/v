@@ -1,7 +1,10 @@
 #ifndef V_ATOMICS_H
 #define V_ATOMICS_H
 
+// The headerless C preamble already defines the fixed-width types.
+#if !defined(__V_HEADERLESS_STDINT_H)
 #include <stdint.h>
+#endif
 
 // ============================================================
 // Canonical cross-compiler atomics for V's C runtime.
