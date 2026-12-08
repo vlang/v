@@ -1,0 +1,12 @@
+// A member shadows a float constant: C generation folds `first` as the member's value, 128, in the
+// constant's type, and emits 64 for `val`; the check folds it the same way.
+const first = f64(7)
+
+enum Count as u128 {
+	first = 128
+	val   = u64(first / 2)
+}
+
+fn main() {
+	println(u64(1) << u64(Count.val))
+}

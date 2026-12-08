@@ -1,0 +1,38 @@
+// 128-bit enum members whose value is not the same with every C compiler, or that only the
+// C compiler evaluates. Each refused count below is 0 with gcc or with clang, so it is not
+// reported.
+const base = 0
+
+// The declaration check reads `base` in `past` as the constant, the C backend as the member:
+// `past` is bit 130 of a u128, which gcc gives the value 0 and clang the value 1 << 127.
+@[flag]
+enum Bits as u128 {
+	base = 5
+	past = base * 26
+}
+
+// The C backend emits `lowest` as -9223372036854775808: gcc reads that as a negative 128-bit
+// value, clang as 1 << 63. Only the low 64 bits are the same.
+enum Signed as i128 {
+	lowest = min_i64
+}
+
+// `wide` does not fit the C backend's 64-bit evaluator: only the C compiler evaluates it.
+enum Count as u128 {
+	wide = u128(1) << 64
+}
+
+fn main() {
+	// clang: 0, gcc: 18446744073709551615.
+	println(u64(1) << (u64(u128(Bits.past) >> 127) - 1))
+	// clang: 0, gcc: 18446744073709551615.
+	println(u64(1) << u64(u128(Signed.lowest) >> 64))
+	// gcc: 0, clang: 1 << 64.
+	println(u64(1) << (u128(Signed.lowest) + (u128(1) << 63)))
+	// gcc: 0, clang: -(1 << 64).
+	println(u64(1) << (-i128(Signed.lowest) - (i128(1) << 63)))
+	// gcc and clang: 0.
+	println(u64(1) << (u64(u128(Count.wide) >> 64) - 1))
+	// Still reported: the low 64 bits of `lowest` are 1 << 63 with gcc and with clang.
+	println(u64(1) << u64(Signed.lowest))
+}

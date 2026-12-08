@@ -1,0 +1,27 @@
+vlib/v/checker/tests/with_check_option/shift_const_count_128_enum.vv:40:20: error: shift count for type `u64` too large (maximum: 63 bits)
+   38 |     println(u64(1) << u8(Count.wide))
+   39 |     println(u64(1) << u128(Count.after_wide))
+   40 |     println(u64(1) << u64(Count.large))
+      |                       ~~~~~~~~~~~~~~~~
+   41 |     println(u64(1) << u64(Count.after_large))
+   42 |     println(u64(1) << u64(ShadowedCount.selected))
+vlib/v/checker/tests/with_check_option/shift_const_count_128_enum.vv:41:20: error: shift count for type `u64` too large (maximum: 63 bits)
+   39 |     println(u64(1) << u128(Count.after_wide))
+   40 |     println(u64(1) << u64(Count.large))
+   41 |     println(u64(1) << u64(Count.after_large))
+      |                       ~~~~~~~~~~~~~~~~~~~~~~
+   42 |     println(u64(1) << u64(ShadowedCount.selected))
+   43 |     println(u64(1) << u64(NarrowCount.selected))
+vlib/v/checker/tests/with_check_option/shift_const_count_128_enum.vv:46:20: error: shift count for type `u64` too large (maximum: 63 bits)
+   44 |     println(u64(1) << u64(ShadowedPowerCount.selected))
+   45 |     println(u64(1) << u64(NarrowPowerCount.selected))
+   46 |     println(u64(1) << u64(CountFlag.large))
+      |                       ~~~~~~~~~~~~~~~~~~~~
+   47 |     println(u64(1) << u64(CountFlag.after_large))
+   48 | }
+vlib/v/checker/tests/with_check_option/shift_const_count_128_enum.vv:47:20: error: shift count for type `u64` too large (maximum: 63 bits)
+   45 |     println(u64(1) << u64(NarrowPowerCount.selected))
+   46 |     println(u64(1) << u64(CountFlag.large))
+   47 |     println(u64(1) << u64(CountFlag.after_large))
+      |                       ~~~~~~~~~~~~~~~~~~~~~~~~~~
+   48 | }
