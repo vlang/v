@@ -100,14 +100,14 @@ pub fn test_file_weight(source string) int {
 // running other programs from tests. A batch compiles its imports once and runs its files
 // one after the other. Starting expensive units early keeps workers busy toward the end.
 fn test_units_longest_first(units []string, prioritize_large_imports bool) []string {
-	mut weights := []int{len: units.len}
+	mut weights := []u64{len: units.len}
 	mut autofree_bootstrap_unit := -1
 	for i, unit in units {
 		mut needs_autofree := false
 		mut compile_weight := 0
 		for file in unit.split('\n') {
 			source := os.read_file(file) or { continue }
-			weights[i] += test_file_weight(source)
+			weights[i] += u64(test_file_weight(source))
 			needs_autofree = needs_autofree || test_file_starts_autofree_compiler(source)
 			if prioritize_large_imports {
 				import_weight := match vtest.test_import_group(source) {
@@ -120,7 +120,7 @@ fn test_units_longest_first(units []string, prioritize_large_imports bool) []str
 				}
 			}
 		}
-		weights[i] += compile_weight
+		weights[i] += u64(compile_weight)
 		if needs_autofree && (autofree_bootstrap_unit < 0 || weights[i] < weights[autofree_bootstrap_unit]) {
 			autofree_bootstrap_unit = i
 		}
@@ -129,10 +129,27 @@ fn test_units_longest_first(units []string, prioritize_large_imports bool) []str
 		// Start a short probe early to build the cached compiler the rest can use.
 		weights[autofree_bootstrap_unit] += test_unit_compiler_build_weight
 	}
+	return units_by_descending_weight(units, weights)
+}
+
+// tool_units_largest_first orders vet and format batches by their total input size.
+fn tool_units_largest_first(units []string) []string {
+	mut weights := []u64{len: units.len}
+	for i, unit in units {
+		for file in unit.split('\n') {
+			info := os.stat(file) or { continue }
+			weights[i] += info.size
+		}
+	}
+	return units_by_descending_weight(units, weights)
+}
+
+fn units_by_descending_weight(units []string, weights []u64) []string {
 	mut order := []int{len: units.len, init: index}
 	order.sort_with_compare(fn [weights] (a &int, b &int) int {
-		if weights[*a] != weights[*b] {
-			return weights[*b] - weights[*a]
+		left, right := weights[*a], weights[*b]
+		if left != right {
+			return if left < right { 1 } else { -1 }
 		}
 		return *a - *b
 	})

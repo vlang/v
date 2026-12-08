@@ -462,6 +462,31 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 	}
 }
 
+fn test_tool_units_largest_first_uses_total_input_size() ! {
+	root := batch_test_root('tool-unit-sizes')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	small := os.join_path(root, 'small.v')
+	first := os.join_path(root, 'first.v')
+	second := os.join_path(root, 'second.v')
+	large := os.join_path(root, 'large.v')
+	missing := os.join_path(root, 'missing.v')
+	os.write_file(small, 'a')!
+	os.write_file(first, 'bc')!
+	os.write_file(second, 'de')!
+	os.write_file(large, 'fghijk')!
+	batch := '${first}\n${second}'
+	assert tool_units_largest_first([small, batch, missing, large, second, first]) == [
+		large,
+		batch,
+		second,
+		first,
+		small,
+		missing,
+	]
+}
+
 // A file that is built with `-prod` goes first, then units with files that start other
 // programs, a batch of several of them before a single one; the others keep their order.
 fn test_units_longest_first_puts_units_that_start_programs_first() ! {

@@ -30,6 +30,9 @@ counts the cost of compiling large network or compiler imports once. Tests that 
 with `-autofree` share one shard. The scheduler starts a short probe early to build the
 ownership compiler for the group.
 
+Parallel vet and format sessions start batches with more source bytes first.
+The runner reads file sizes from filesystem metadata for this ordering.
+
 Concurrent test compilations share the available CPUs, including Linux cgroup CPU quotas.
 Each compiler receives a process-local `VJOBS` limit: available CPUs divided by test workers,
 rounded down to at least one and capped by the original `VJOBS` setting. For example, three

@@ -991,7 +991,11 @@ pub fn (mut ts TestSession) test() {
 		njobs = units.len
 	}
 	if njobs > 1 {
-		units = test_units_longest_first(units, 'self_msan_compiler' in ts.custom_defines)
+		units = if ts.can_batch_tool_runs() {
+			tool_units_largest_first(units)
+		} else {
+			test_units_longest_first(units, 'self_msan_compiler' in ts.custom_defines)
+		}
 	}
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())
