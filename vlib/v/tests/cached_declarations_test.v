@@ -185,6 +185,12 @@ fn main() {
 
 const program_output = "{'a': 42} [6, 2, 4] 7 20.5"
 
+const leftout_program = ('import leftout\n' + program).replace_once('fn main() {',
+	'fn main() {\n\tassert leftout.used() == 1')
+const leftout_c_program = leftout_program.replace_once('struct Point {',
+	'fn C.leftout__only_named_in_c() i32\n\nstruct Point {').replace_once('assert leftout.used() == 1',
+	'assert leftout.used() + C.leftout__only_named_in_c() == 42')
+
 fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 	$if windows {
 		return
@@ -198,8 +204,10 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 				env.restore()
 			}
 		}
+		prepare_leftout_module(flags)!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
+		// Seed the module for the generated-C lookup test in this cold build.
+		os.write_file(main_file, leftout_c_program)!
 		cold := build(root, flags, main_file, 'cold')
 		if flags.len == 0 && !record_default_cache_mode(cold) {
 			continue
@@ -207,7 +215,7 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 		// A build that compiles its modules has all of them in front of it.
 		assert left_out(cold) == -1, cold
 		assert run_built(root, 'cold') == program_output
-		os.write_file(main_file, program + '
+		os.write_file(main_file, leftout_program + '
 fn added_0() int {
 	return 0
 }
@@ -258,22 +266,16 @@ fn assert_cached_declaration_diagnostics(root string, flags []string, main_file 
 	assert pruned.output.split_into_lines().filter(!it.contains('V3 ')) == all.output.split_into_lines().filter(!it.contains('V3 '))
 }
 
-fn test_a_function_that_only_generated_c_names_is_found_and_kept_from_then_on() {
-	$if windows {
+fn prepare_leftout_module(flags []string) ! {
+	modules := os.join_path(suite_dir, 'leftout_modules${flags.join('')}')
+	os.setenv('VMODULES', modules, true)
+	module_dir := os.join_path(modules, 'leftout')
+	module_file := os.join_path(module_dir, 'leftout.v')
+	if os.is_file(module_file) {
 		return
 	}
-	root := new_project('named_by_c')
-	for flags in cache_modes(false) {
-		saved := pin_module_cache(cache_dir(flags))
-		defer {
-			for env in saved {
-				env.restore()
-			}
-		}
-		modules := os.join_path(root, 'modules${flags.join('')}')
-		os.setenv('VMODULES', modules, true)
-		os.mkdir_all(os.join_path(modules, 'leftout'))!
-		os.write_file(os.join_path(modules, 'leftout', 'leftout.v'), 'module leftout
+	os.mkdir_all(module_dir)!
+	os.write_file(module_file, 'module leftout
 
 pub fn used() i32 {
 	return 1
@@ -287,25 +289,35 @@ pub fn never_named() i32 {
 	return 0
 }
 ')!
+}
+
+fn test_a_function_that_only_generated_c_names_is_found_and_kept_from_then_on() {
+	$if windows {
+		return
+	}
+	root := new_project('named_by_c')
+	for flags in cache_modes(false) {
+		saved := pin_module_cache(cache_dir(flags))
+		defer {
+			for env in saved {
+				env.restore()
+			}
+		}
+		prepare_leftout_module(flags)!
 		// The program calls a function of the module by its C name: nothing in it
 		// spells the name of the declaration.
 		main_file := os.join_path(root, 'main.v')
-		source := 'import leftout
-
-fn C.leftout__only_named_in_c() i32
-
-fn main() {
-	unused := 5
-	println(leftout.used() + C.leftout__only_named_in_c())
-}
-'
-		os.write_file(main_file, source)!
-		build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == '42'
+		source := leftout_c_program.replace_once('fn main() {', 'fn main() {\n\tunused := 5')
+		// A focused run still needs to compile the module before its first warm build.
+		if !os.walk_ext(cache_dir(flags), '.o').any(os.file_name(it).starts_with('leftout_')) {
+			os.write_file(main_file, source)!
+			build(root, flags, main_file, 'cold')
+			assert run_built(root, 'cold') == program_output
+		}
 
 		os.write_file(main_file, source + '\nfn added_0() {}\n')!
 		first := build(root, flags, main_file, 'first')
-		assert run_built(root, 'first') == '42'
+		assert run_built(root, 'first') == program_output
 		if left_out(first) == -1 {
 			continue
 		}
@@ -323,7 +335,7 @@ fn main() {
 		assert left_out(second) > 0, second
 		assert !started_again(second), second
 		assert second.count('unused variable: `unused`') == 1, second
-		assert run_built(root, 'second') == '42'
+		assert run_built(root, 'second') == program_output
 	}
 }
 
