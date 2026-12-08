@@ -460,7 +460,9 @@ fn receiver_suffix_index_thread(mut build ReceiverSuffixIndexBuild) {
 fn (mut t Transformer) start_receiver_suffix_index() &ReceiverSuffixIndexBuild {
 	if !t.receiver_suffix_index_beside_prepare {
 		t.rebuild_receiver_method_suffix_index()
-		return unsafe { nil }
+		unsafe {
+			return nil
+		}
 	}
 	t.ensure_private_signature_maps()
 	mut build := &ReceiverSuffixIndexBuild{

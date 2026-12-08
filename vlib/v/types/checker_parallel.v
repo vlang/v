@@ -6712,7 +6712,9 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 // the large, context-sensitive parse cache.
 fn (tc &TypeChecker) precomputed_check_cache() &TypeCache {
 	if isnil(tc.type_cache) {
-		return unsafe { nil }
+		unsafe {
+			return nil
+		}
 	}
 	if tc.type_cache.source_error_embed_indexed || tc.type_cache.short_type_name_index_built
 		|| tc.type_cache.local_fn_decl_indexed_len > 0 || tc.type_cache.struct_field_shared.len > 0 {
@@ -6726,7 +6728,9 @@ fn (tc &TypeChecker) precomputed_check_cache() &TypeCache {
 		}
 		fallback = fallback.base
 	}
-	return unsafe { nil }
+	unsafe {
+		return nil
+	}
 }
 
 struct CheckCloneChunkArgs {
@@ -7284,7 +7288,9 @@ fn (mut tc TypeChecker) arm_walk_fn_short_names_listing_decls(mut scopes []voidp
 	count := tc.fn_ret_types.len + tc.fn_param_types.len
 	if isnil(pool) || pool.size() == 0 || count < min_parallel_walk_fn_names {
 		tc.arm_walk_fn_short_names()
-		return unsafe { nil }
+		unsafe {
+			return nil
+		}
 	}
 	mask := walk_fn_short_names_mask(count)
 	// The pool may have taken them with the indexes of the check already.
