@@ -1,16 +1,23 @@
 module hex
 
+fn assert_decoded_bytes(input string, expected string) {
+	decoded := decode(input) or { panic('decode `${input}`: ${err}') }
+	assert decoded.len == expected.len, input
+	// All callers supply nonempty fixtures, and the lengths are equal.
+	assert unsafe { vmemcmp(decoded.data, expected.str, expected.len) == 0 }, input
+}
+
 fn test_decode() {
 	assert decode('')! == []
-	assert decode('0')! == [u8(0x0)]
-	assert decode('f')! == [u8(0xf)]
-	assert decode('0f')! == [u8(0x0f)]
-	assert decode('ff')! == [u8(0xff)]
-	assert decode('123')! == [u8(0x1), 0x23]
-	assert decode('1234')! == [u8(0x12), 0x34]
-	assert decode('12345')! == [u8(0x1), 0x23, 0x45]
-	assert decode('0123456789abcdef')! == [u8(0x01), 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
-	assert decode('123456789ABCDEF')! == [u8(0x01), 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
+	assert_decoded_bytes('0', '\x00')
+	assert_decoded_bytes('f', '\x0f')
+	assert_decoded_bytes('0f', '\x0f')
+	assert_decoded_bytes('ff', '\xff')
+	assert_decoded_bytes('123', '\x01\x23')
+	assert_decoded_bytes('1234', '\x12\x34')
+	assert_decoded_bytes('12345', '\x01\x23\x45')
+	assert_decoded_bytes('0123456789abcdef', '\x01\x23\x45\x67\x89\xab\xcd\xef')
+	assert_decoded_bytes('123456789ABCDEF', '\x01\x23\x45\x67\x89\xab\xcd\xef')
 }
 
 fn test_decode_fails() ! {
@@ -44,11 +51,15 @@ fn test_encode() {
 	assert encode(decode('ABCDEF')!) == 'abcdef'
 }
 
+const encode_params_data = [u8(0xab), 0xcd]!
+
 fn test_encode_params() {
-	assert encode([u8(0xab), 0xcd], uppercase: true) == 'ABCD'
-	assert encode([u8(0xab), 0xcd], with_prefix: '0x') == '0xabcd'
-	assert encode([u8(0xab), 0xcd], uppercase: true, with_prefix: '0X') == '0XABCD'
-	assert encode([u8(0xab), 0xcd], with_prefix: 'hex:') == 'hex:abcd'
+	// encode only reads its input, so the four calls can share the static fixture.
+	data := unsafe { (&encode_params_data[0]).vbytes(encode_params_data.len) }
+	assert encode(data, uppercase: true) == 'ABCD'
+	assert encode(data, with_prefix: '0x') == '0xabcd'
+	assert encode(data, uppercase: true, with_prefix: '0X') == '0XABCD'
+	assert encode(data, with_prefix: 'hex:') == 'hex:abcd'
 }
 
 fn test_encode_empty_with_prefix() {
@@ -62,11 +73,11 @@ fn test_encode_empty_with_prefix() {
 
 fn test_decode_0x() {
 	assert decode('0x') or { []u8{} } == []u8{}
-	assert decode('0x0')! == [u8(0x0)]
-	assert decode('0X1234')! == [u8(0x12), 0x34]
-	assert decode('0x12345')! == [u8(0x1), 0x23, 0x45]
-	assert decode('0x0123456789abcdef')! == [u8(0x01), 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
-	assert decode('0X123456789ABCDEF')! == [u8(0x01), 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
+	assert_decoded_bytes('0x0', '\x00')
+	assert_decoded_bytes('0X1234', '\x12\x34')
+	assert_decoded_bytes('0x12345', '\x01\x23\x45')
+	assert_decoded_bytes('0x0123456789abcdef', '\x01\x23\x45\x67\x89\xab\xcd\xef')
+	assert_decoded_bytes('0X123456789ABCDEF', '\x01\x23\x45\x67\x89\xab\xcd\xef')
 }
 
 fn test_decode_error_indexes() {

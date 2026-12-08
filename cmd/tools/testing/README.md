@@ -25,7 +25,9 @@ and C compiler without inheriting the outer test runner's options.
 When MemorySanitizer instruments the compiler or the test programs, `v test-self`
 balances whole test chunks across shards using the same source-based cost estimates
 that order tests within a shard. Tests that launch other programs or build with
-`-prod` count for more than small tests.
+`-prod` count for more than small tests. In the instrumented compiler suite,
+tests that invoke V with `-autofree` share one shard. The scheduler starts a
+short probe early to build the ownership compiler for the group.
 
 Concurrent test compilations share the available CPUs, including Linux cgroup CPU quotas.
 Each compiler receives a process-local `VJOBS` limit: available CPUs divided by test workers,

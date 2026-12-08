@@ -5043,16 +5043,19 @@ fn (mut g FlatGen) write_parallel_cc_unit_marker() {
 fn (mut g FlatGen) gen_pre_body_support_declarations() {
 	g.gen_live_declarations()
 	g.fixed_array_map_key_forward_decls()
-	support_start := g.sb.len
-	g.fixed_array_map_key_definitions()
-	g.gen_ownership_recursive_drop_helpers()
-	if g.cache_decl_demand {
-		// Support helpers can be the only callers of cached builtin functions.
-		// Select and emit those prototypes before the helper definitions.
+	if g.fixed_array_map_key_types.len > 0 || g.recursive_drop_helpers.len > 0 {
+		// Generate helpers in the current module context. Their calls can be the
+		// only uses of cached functions, whose prototypes must come first.
+		support_start := g.sb.len
+		g.fixed_array_map_key_definitions()
+		g.gen_ownership_recursive_drop_helpers()
 		support := g.sb.cut_to(support_start)
-		g.cache_collect_declaration_refs(support)
+		if g.cache_decl_demand {
+			g.cache_collect_declaration_refs(support)
+		}
 		g.cached_header_forward_decls()
 		g.write(support)
+		unsafe { support.free() }
 	} else {
 		g.cached_header_forward_decls()
 	}

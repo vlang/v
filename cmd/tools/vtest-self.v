@@ -41,14 +41,16 @@ fn self_test_shard_for_file(path string, count int) int {
 }
 
 struct SelfTestChunk {
-	key    string
-	files  []SelfTestShardFile
-	weight int
+	key            string
+	files          []SelfTestShardFile
+	weight         int
+	needs_autofree bool
 }
 
 struct SelfTestShardFile {
-	path   string
-	weight int
+	path           string
+	weight         int
+	needs_autofree bool
 }
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
@@ -57,8 +59,9 @@ struct SelfTestShardFile {
 // binaries of up to testing.test_batch_size() files), compiling the module
 // once for each. Shards get whole chunks in decreasing order of weight. The
 // weight is normally the file count and includes estimated runtime for
-// instrumented tests. All runners compute their assignment from the same files.
-fn self_test_shards(files []string, count int, estimate_cost bool) map[string]int {
+// instrumented tests. When sharing the autofree compiler, pin its probes together and
+// reserve the cost of building it once. All runners compute the same assignment.
+fn self_test_shards(files []string, count int, estimate_cost bool, share_autofree bool) map[string]int {
 	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
 	module_chunk_size := if testing.test_module_batch_size() > 1 {
 		testing.test_module_batch_size()
@@ -82,8 +85,9 @@ fn self_test_shards(files []string, count int, estimate_cost bool) map[string]in
 			group_keys << key
 		}
 		groups[key] << SelfTestShardFile{
-			path:   file
-			weight: if estimate_cost { testing.test_file_weight(source) } else { 1 }
+			path:           file
+			weight:         if estimate_cost { testing.test_file_weight(source) } else { 1 }
+			needs_autofree: share_autofree && testing.test_file_starts_autofree_compiler(source)
 		}
 	}
 	mut chunks := []SelfTestChunk{}
@@ -100,25 +104,34 @@ fn self_test_shards(files []string, count int, estimate_cost bool) map[string]in
 				weight += file.weight
 			}
 			chunks << SelfTestChunk{
-				key:    '${key}#${start / chunk_size}'
-				files:  files_in_chunk
-				weight: weight
+				key:            '${key}#${start / chunk_size}'
+				files:          files_in_chunk
+				weight:         weight
+				needs_autofree: files_in_chunk.any(it.needs_autofree)
 			}
 		}
 	}
 	chunks.sort_with_compare(fn (a &SelfTestChunk, b &SelfTestChunk) int {
+		if a.needs_autofree != b.needs_autofree {
+			return if a.needs_autofree { -1 } else { 1 }
+		}
 		if a.weight != b.weight {
 			return b.weight - a.weight
 		}
 		return compare_strings(a.key, b.key)
 	})
 	mut loads := []int{len: count}
+	if chunks.len > 0 && chunks[0].needs_autofree {
+		loads[0] = testing.test_unit_compiler_build_weight
+	}
 	mut shards := map[string]int{}
 	for chunk in chunks {
 		mut target := 0
-		for shard in 1 .. count {
-			if loads[shard] < loads[target] {
-				target = shard
+		if !chunk.needs_autofree {
+			for shard in 1 .. count {
+				if loads[shard] < loads[target] {
+					target = shard
+				}
 			}
 		}
 		loads[target] += chunk.weight
@@ -642,7 +655,8 @@ fn main() {
 		})
 	}
 	shards := if shard.count > 1 {
-		self_test_shards(shard_paths, shard.count, cfg.sanitize_memory || cfg.is_msan_compiler)
+		self_test_shards(shard_paths, shard.count, cfg.sanitize_memory || cfg.is_msan_compiler,
+			cfg.is_msan_compiler && !cfg.sanitize_memory)
 	} else {
 		map[string]int{}
 	}

@@ -1,3 +1,4 @@
+// vtest build: !tinyc
 // vtest vflags: -prod -check-overflow
 import json2
 

@@ -346,19 +346,23 @@ fn issue_27281_write_boundary_project(case_name string, marker string, marker_is
 	return workspace
 }
 
-fn issue_27281_assert_boundary_project_commands(repo_dir string) {
+fn issue_27281_assert_boundary_project_commands(repo_dir string, run_file bool) {
 	main_file := os.join_path(repo_dir, 'main.v')
-	res := issue_20147_run(['run', main_file], '', '')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == 'boundary-ok', res.output
-	// The file entry point checks runtime output. For the two directory forms,
-	// verify the entry point and module selected at the project boundary.
+	sources := [main_file, os.join_path(repo_dir, 'foo', 'foo.v')]
+	if run_file {
+		res := issue_20147_run(['run', main_file], '', '')
+		assert res.exit_code == 0, res.output
+		assert res.output.trim_space() == 'boundary-ok', res.output
+	} else {
+		issue_20147_assert_sources(main_file, '', '', sources)
+	}
+	// Verify the entry point and module selected by both directory forms.
 	for target in [repo_dir, '.'] {
 		workdir := if target == '.' { repo_dir } else { '' }
 		listed := issue_20147_run(['-no-builtin', '-print-v-files', 'run', target], workdir, '')
 		assert listed.exit_code == 0, '${target}: ${listed.output}'
 		selected := listed.output.replace('\\', '/').split_into_lines()
-		for source in [main_file, os.join_path(repo_dir, 'foo', 'foo.v')] {
+		for source in sources {
 			assert source.replace('\\', '/') in selected, '${target}: ${listed.output}'
 		}
 	}
@@ -384,21 +388,33 @@ fn test_issue_27281_boundary_markers_stop_fallback_parent_vmod_scan() {
 		}
 	}
 	mut test_args := ['test']
+	mut batch_dir := ''
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
 	for marker in markers {
 		workspace := issue_27281_write_boundary_project(marker.case_name, marker.filename,
 			marker.is_dir)
 		repo_dir := os.real_path(os.join_path(workspace, 'parent', 'repo'))
-		issue_27281_assert_boundary_project_commands(repo_dir)
-		// Every marker runs in the batch below. Keep one end-to-end run from ".".
-		if marker.case_name == 'git_file' {
+		first := marker.case_name == 'git_file'
+		// Use the batch for runtime coverage of the other markers in MemorySanitizer.
+		issue_27281_assert_boundary_project_commands(repo_dir, !msan || first)
+		test_file := os.join_path(repo_dir, 'main_test.v')
+		if first && msan {
+			// Run the relative entry in the batch and check absolute test discovery here.
+			issue_20147_assert_test_selected(repo_dir, '', test_file)
+			batch_dir = repo_dir
+			test_args << '.'
+			continue
+		}
+		if first {
+			// Also run the relative test entry point end to end for the first marker.
 			dot_test := issue_20147_run(['test', '.'], repo_dir, '')
 			assert dot_test.exit_code == 0, dot_test.output
 		} else {
-			issue_20147_assert_test_selected('.', repo_dir, os.join_path(repo_dir, 'main_test.v'))
+			issue_20147_assert_test_selected('.', repo_dir, test_file)
 		}
 		test_args << repo_dir
 	}
-	res := issue_20147_run(test_args, '', '')
+	res := issue_20147_run(test_args, batch_dir, '')
 	assert res.exit_code == 0, res.output
 }
 
@@ -552,7 +568,8 @@ fn test_issue_27281_marker_bounded_module_directory_keeps_prefix() {
 			'\n'
 	issue_20147_write_file(os.join_path(workspace, 'parent', 'v.mod'), parent_vmod)
 	issue_20147_write_file(os.join_path(project_dir, '.v.mod.stop'), '')
-	issue_20147_write_file(os.join_path(foo_dir, 'foo_test.v'), foo_test_source)
+	test_file := os.join_path(foo_dir, 'foo_test.v')
+	issue_20147_write_file(test_file, foo_test_source)
 	issue_20147_write_file(os.join_path(bar_dir, 'bar.v'), bar_source)
 	issue_20147_write_file(os.join_path(ancestor_bar_dir, 'bar.v'), bar_source)
 	res := issue_20147_run(['test', foo_dir], '', '')
@@ -566,6 +583,11 @@ fn test_issue_27281_marker_bounded_module_directory_keeps_prefix() {
 		}
 	}
 	linked_foo_dir := os.join_path(project_link, 'foo')
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		// The runner compiles the real test path for either directory entry.
+		issue_20147_assert_test_selected(linked_foo_dir, '', test_file)
+		return
+	}
 	link_res :=
 		issue_20147_run(['test', linked_foo_dir], '', '')
 	assert link_res.exit_code == 0, link_res.output
@@ -602,11 +624,19 @@ fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
 			'pub const present = true'].join_lines() +
 			'\n'
 	issue_20147_write_file(os.join_path(foo_dir, 'foo.v'), foo_source)
-	dir_res := issue_20147_run(['test', external_only_dir, foo_dir], '', '')
-	assert dir_res.exit_code == 0, dir_res.output
 	foo_test_file := os.join_path(foo_dir, 'foo_test.c.v')
-	file_res := issue_20147_run(['test', foo_test_file], '', '')
-	assert file_res.exit_code == 0, file_res.output
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	if msan {
+		// Run the explicit file in the batch after checking directory discovery.
+		issue_20147_assert_test_selected(foo_dir, '', foo_test_file)
+	}
+	target := if msan { foo_test_file } else { foo_dir }
+	batch_res := issue_20147_run(['test', external_only_dir, target], '', '')
+	assert batch_res.exit_code == 0, batch_res.output
+	if !msan {
+		file_res := issue_20147_run(['test', foo_test_file], '', '')
+		assert file_res.exit_code == 0, file_res.output
+	}
 }
 
 fn test_issue_27281_marker_bounded_directory_ignores_inactive_module_sources() {

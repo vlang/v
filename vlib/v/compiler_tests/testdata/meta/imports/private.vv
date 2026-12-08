@@ -1,0 +1,9 @@
+module main
+
+import helper
+
+const result = $comptime(helper.hidden()) // meta-error
+
+fn main() {
+	println(result)
+}

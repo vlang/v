@@ -1,0 +1,10 @@
+module main
+
+fn only_string(value string) int {
+	return 17
+}
+
+fn main() {
+	value := $comptime(only_string(1)) // meta-error
+	println(value)
+}

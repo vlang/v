@@ -477,6 +477,8 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 		'e_test.v': "fn test_e() {\n\tprogram := 'os.execute(@VEXE)'\n\tassert program != ''\n}\n"
 		'f_test.v': '// vtest vflags: -prod\nfn test_f() {}\n'
 		'g_test.v': '// vtest vflags: -d not-prod\nfn test_g() {}\n'
+		'h_test.v': "fn test_h() {\n\t_ = os.exec([@VEXE, '-autofree', 'probe.v'])\n}\n"
+		'i_test.v': 'fn test_i() { _ = os.exec([@VEXE, "-autofree", "probe.v"]) }\nfn test_i_extra() {}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -489,8 +491,10 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 	many := os.join_path(root, 'many_test.v')
 	os.write_file(many, 'fn test_b() {\n\t_ = os.execute(@VEXE)\n}\n'.repeat(9))!
 	assert test_units_longest_first([batch, paths[1], many]) == [many, batch, paths[1]]
-	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6]]) == [
+	assert test_units_longest_first([paths[8], many, paths[7]]) == [paths[7], many, paths[8]]
+	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6], paths[7]]) == [
 		paths[5],
+		paths[7],
 		batch,
 		paths[1],
 		paths[0],

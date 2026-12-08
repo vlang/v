@@ -253,8 +253,8 @@ fn write_project(dir string, c Case) !string {
 fn recover_compiler_args() []string {
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Use the shard's no-GC mode for the panic and recovery probes.
-			return [vexe, '-d', 'glibc', '-gc', 'none']
+			// These probes exercise explicit panics and recovery.
+			return [vexe, '-d', 'glibc', '-gc', 'none', '-d', 'no_segfault_handler']
 		}
 	}
 	return [vexe]

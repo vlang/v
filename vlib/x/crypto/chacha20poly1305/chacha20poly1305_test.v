@@ -88,8 +88,6 @@ fn test_decrypt_and_verify_tag() ! {
 		aad := hex.decode(c.aad)!
 		nonce := hex.decode(c.nonce)!
 		msg := hex.decode(c.msg)!
-		exp_out := hex.decode(c.out)!
-		exp_tag := hex.decode(c.mac)!
 
 		ncsize := nonce.len
 		mut co := chacha20poly1305.new(key, ncsize)!
@@ -97,8 +95,8 @@ fn test_decrypt_and_verify_tag() ! {
 
 		text0 := ciphertext[0..ciphertext.len - co.overhead()]
 		mac0 := ciphertext[ciphertext.len - co.overhead()..]
-		assert text0 == exp_out
-		assert mac0 == exp_tag
+		assert text0.hex() == c.out
+		assert mac0.hex() == c.mac
 
 		plaintext := co.decrypt(ciphertext, nonce, aad)!
 
@@ -181,21 +179,12 @@ fn test_cha20poly1305_vector_data() ! {
 		key := hex.decode(t.key)!
 		nonce := hex.decode(t.nonce)!
 
-		// This output from golang was concatenation of ciphertext+tag
-		out := hex.decode(t.out)!
-
-		// split out
-		out_ciphertext := out[..plaintext.len]
-		out_tag := out[plaintext.len..]
-
 		ncsize := nonce.len
 		mut co := chacha20poly1305.new(key, ncsize)!
 
 		ciphertext := co.encrypt(plaintext, nonce, aad)!
-		assert ciphertext[0..ciphertext.len - co.overhead()] == out_ciphertext
-		assert ciphertext[ciphertext.len - co.overhead()..] == out_tag
-
-		assert ciphertext == out
+		assert ciphertext.len == plaintext.len + co.overhead()
+		assert ciphertext.hex() == t.out
 		message := co.decrypt(ciphertext, nonce, aad)!
 
 		assert message == plaintext

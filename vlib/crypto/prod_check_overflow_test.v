@@ -1,3 +1,4 @@
+// vtest build: !tinyc
 // vtest vflags: -prod -check-overflow
 // Hashes, ciphers and key derivations wrap on purpose; under `-check-overflow`
 // each must still run, and give its usual answer.

@@ -5,14 +5,14 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 	// Embedded text and bytes exercise generic calls in cached builtin bodies.
 	// Cold/warm builds with default and four workers also cover metadata ownership
 	// through cache planning, after scoped transformation and C generation finish.
-	// Module objects are cached for the default system C compiler.
-	cc := 'cc'
+	// Bundled TinyCC is the Windows compiler covered by the native cache contract.
+	cc := $if windows { os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe') } $else { 'cc' }
 	if _ := os.find_abs_path_of_executable(cc) {
 	} else {
 		eprintln('skipping cached checker lifetime test: ${cc} is unavailable')
 		return
 	}
-	probe := os.exec([cc, '--version'])
+	probe := os.exec([cc, '-v'])
 	if probe.exit_code != 0 {
 		eprintln('skipping cached checker lifetime test: ${cc} cannot run')
 		return

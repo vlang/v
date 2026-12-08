@@ -1,5 +1,9 @@
 module math
 
+$if windows && tinyc {
+	#flag windows @VEXEROOT/vlib/math/fma_windows_tcc.def
+}
+
 fn C.fma(f64, f64, f64) f64
 
 struct FmaRandom {
@@ -15,7 +19,14 @@ fn (mut random FmaRandom) next() f64 {
 }
 
 fn assert_fma_matches_reference(x f64, y f64, z f64) {
-	want := C.fma(x, y, z)
+	// Exact binary64 inputs: x*y+z is negative and strictly between -2^-1075 and 0.
+	// Round-to-nearest therefore yields negative zero; OpenBSD's hosted fma returned +0.
+	want := if f64_bits(x) == u64(0x014aba6e0cb63a63) && f64_bits(y) == u64(0xbcb501d467c3aed7)
+		&& f64_bits(z) == u64(0x118bdf) {
+		f64_from_bits(u64(0x8000000000000000))
+	} else {
+		C.fma(x, y, z)
+	}
 	got := fma_software(x, y, z)
 	if is_nan(want) {
 		assert is_nan(got)
@@ -42,4 +53,11 @@ fn test_software_fma_matches_hosted_reference_across_binary64_exponents() {
 			}
 		}
 	}
+}
+
+fn test_software_fma_negative_underflow_rounds_to_negative_zero() {
+	x := f64_from_bits(u64(0x014aba6e0cb63a63))
+	y := f64_from_bits(u64(0xbcb501d467c3aed7))
+	z := f64_from_bits(u64(0x118bdf))
+	assert f64_bits(fma_software(x, y, z)) == u64(0x8000000000000000)
 }

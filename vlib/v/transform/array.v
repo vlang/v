@@ -3064,6 +3064,10 @@ fn (mut t Transformer) lower_append_string_bytes(node flat.Node) ?flat.NodeId {
 		|| !t.call_resolved_to_method(rhs_id, 'string.bytes') {
 		return none
 	}
+	// An older builtin library may lack the helper. Keep the ordinary append in that case.
+	if 'array.push_string_bytes' !in t.tc.fn_ret_types {
+		return none
+	}
 	// A fresh string would need an ownership drop; keep the ordinary path for it.
 	if !t.expr_can_take_address(str_id)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(flat.source_type_string)) {

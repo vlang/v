@@ -17,10 +17,17 @@ module main
 #include "native.h"
 __global C.native_runtime_value u64
 const boot_magic = u64(0xf123456789abcdef)
+struct BootInfo {
+	version u64 = 7
+}
+struct BootConfig {
+	info BootInfo
+}
 struct Boot {
 mut:
 	magic u64 = boot_magic
 	words [2]u64 = [u64(11), 22]!
+	config BootConfig
 }
 __global (
 	page_size = u64(1) << 12
@@ -56,6 +63,7 @@ fn early_entry() {
 	assert state == unsafe { nil }
 	assert enabled && sentinel == -1
 	assert boot.magic == boot_magic && boot.words[1] == 22
+	assert boot.config.info.version == 7
 	assert dynamic == 0 && hooks == 0
 	assert later_pointer == unsafe { nil } && native_snapshot == 0
 	assert later_counter == 5

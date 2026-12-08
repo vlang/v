@@ -112,18 +112,12 @@ fn test_aead_psiv_for_kat_tests() ! {
 		key := hex.decode(item.key)!
 		nonce := hex.decode(item.nonce)!
 		ad := hex.decode(item.ad)!
-		tag := hex.decode(item.tag)!
 		pt := hex.decode(item.pt)!
-		ct := hex.decode(item.ct)!
-
-		// full aead ciphertext = ct + tag
-		mut cxt := []u8{}
-		cxt << ct
-		cxt << tag
 
 		// psiv encryption
 		enc_msg := psiv_encrypt(pt, key, nonce, ad)!
-		assert cxt == enc_msg
+		assert enc_msg[..enc_msg.len - tag_size].hex() == item.ct
+		assert enc_msg[enc_msg.len - tag_size..].hex() == item.tag
 
 		// decrypts it back
 		dec_msg := psiv_decrypt(enc_msg, key, nonce, ad)!
@@ -133,60 +127,69 @@ fn test_aead_psiv_for_kat_tests() ! {
 
 // test for internal encryption routine
 fn test_psiv_insternal_encryption_of_encrypted_text_is_plaintext() ! {
-	for i := 0; i < 1024; i++ {
-		input := rand.bytes(i)!
-		key := rand.bytes(36)!
-		mut dkey := [36]u8{}
+	mut input_buffer := []u8{len: 1024}
+	mut encrypted_buffer := []u8{len: 1024}
+	mut output_buffer := []u8{len: 1024}
+	mut key := []u8{len: 36}
+	mut dkey := [36]u8{}
+	mut tag := []u8{len: tag_size}
+	mut nonce := []u8{len: nonce_size}
+	for i in 0 .. input_buffer.len {
+		rand.read(mut input_buffer[..i])
+		rand.read(mut key)
+		// Copy the test key into the fixed-size input required by the internal routine.
 		unsafe { vmemcpy(dkey, key.data, key.len) }
-		tag := rand.bytes(16)!
-		nonce := rand.bytes(12)!
+		rand.read(mut tag)
+		rand.read(mut nonce)
 
-		mut out := []u8{len: input.len}
-		psiv_encrypt_internal(mut out, input, dkey, tag, nonce)!
-
-		// encrypting this output with the same params was result in original input
-		// make a clone of ciphertext output as an input into internal encrypt routine
-		text := out.clone()
-		psiv_encrypt_internal(mut out, text, dkey, tag, nonce)!
-		assert out == input
+		psiv_encrypt_internal(mut encrypted_buffer[..i], input_buffer[..i], dkey, tag, nonce)!
+		psiv_encrypt_internal(mut output_buffer[..i], encrypted_buffer[..i], dkey, tag, nonce)!
+		assert output_buffer[..i] == input_buffer[..i]
 	}
 }
 
 // test for AEAD of ChaCha20Poly1305-PSIV encrypt and decrypt
 fn test_psiv_aead_encryption_of_encrypted_text_is_plaintext() ! {
-	for i := 0; i < 1024; i++ {
-		input := rand.bytes(i)!
-		key := rand.bytes(32)!
-		nonce := rand.bytes(12)!
-		ad := rand.bytes(i)!
+	mut input_buffer := []u8{len: 1024}
+	mut ad_buffer := []u8{len: input_buffer.len}
+	mut key := []u8{len: key_size}
+	mut nonce := []u8{len: nonce_size}
+	for i in 0 .. input_buffer.len {
+		rand.read(mut input_buffer[..i])
+		rand.read(mut key)
+		rand.read(mut nonce)
+		rand.read(mut ad_buffer[..i])
 
-		// encrypt message input
-		out := psiv_encrypt(input, key, nonce, ad)!
-		// decrypting this output with the same params was resulting an original input
-		awal := psiv_decrypt(out, key, nonce, ad)!
-		assert awal == input
+		// encrypt the message
+		out := psiv_encrypt(input_buffer[..i], key, nonce, ad_buffer[..i])!
+		awal := psiv_decrypt(out, key, nonce, ad_buffer[..i])!
+		assert awal == input_buffer[..i]
 
 		// test with object-based construct
 		mut c := new_psiv(key)!
-		out1 := c.encrypt(input, nonce, ad)!
-		back1 := c.decrypt(out1, nonce, ad)!
-		assert back1 == input
+		out1 := c.encrypt(input_buffer[..i], nonce, ad_buffer[..i])!
+		back1 := c.decrypt(out1, nonce, ad_buffer[..i])!
+		assert back1 == input_buffer[..i]
 		unsafe { c.free() }
 	}
 }
 
 fn test_for_wrong_tag() ! {
-	for i := 0; i < 1024; i++ {
-		input := rand.bytes(i)!
-		key := rand.bytes(32)!
-		nonce := rand.bytes(12)!
-		ad := rand.bytes(i)!
+	mut input_buffer := []u8{len: 1024}
+	mut ad_buffer := []u8{len: input_buffer.len}
+	mut key := []u8{len: key_size}
+	mut nonce := []u8{len: nonce_size}
+	for i in 0 .. input_buffer.len {
+		rand.read(mut input_buffer[..i])
+		rand.read(mut key)
+		rand.read(mut nonce)
+		rand.read(mut ad_buffer[..i])
 
-		mut out := psiv_encrypt(input, key, nonce, ad)!
+		mut out := psiv_encrypt(input_buffer[..i], key, nonce, ad_buffer[..i])!
 		out[out.len - tag_size] ^= 1
 
 		// decrypting would fail
-		_ := psiv_decrypt(out, key, nonce, ad) or {
+		_ := psiv_decrypt(out, key, nonce, ad_buffer[..i]) or {
 			assert err == error('unmatching tag')
 			continue
 		}

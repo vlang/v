@@ -26,17 +26,17 @@ require the contracts. Mixed suites wait for the bootstraps of their platforms; 
 jobs never build V. Every bootstrap producer runs `test-cleancode`
 and `test-fmt` before uploading its optimized compiler.
 
-Linux, portability, and the MemorySanitizer compiler suite each run one commit
-at a time and retain up to 100 pending runs. GitHub Actions cancels new arrivals
-if a queue fills. The MemorySanitizer compiler suite runs within the portability
-workflow and has its own queue, so a queued macOS or Windows worker can delay
-portability while Linux and MemorySanitizer continue on later commits. Within
-the portability run, a failed bootstrap group fails the run and the suites that
-depend on that group. Other groups can finish their tests.
+Linux, portability, and the MemorySanitizer compiler suite each keep one active
+run and the latest pending push. A new push replaces an older pending push while
+the active run finishes. The MemorySanitizer compiler suite runs within the
+portability workflow and has its own queue, so a queued macOS or Windows worker
+can delay portability while Linux and MemorySanitizer continue on later commits.
+Within the portability run, a failed bootstrap group fails the run and the suites
+that depend on that group. Other groups can finish their tests.
 
 The MemorySanitizer compiler suite runs one test shard per job across two jobs.
 Each job keeps a single queue of test batches and continues testing if a batch fails.
-Both example batches share a third runner.
+All example builds share a third runner.
 
 `ci_master_status.yml` creates a commit check on each master push while the
 suite lanes wait in their queues. Its reporting job runs on `ubuntu-slim`, publishes the
@@ -416,10 +416,10 @@ When migrating a workflow, keep the job's explicit install step until CI proves 
 profile is sufficient. The cache action speeds up installs; it should not hide which
 packages the workflow actually needs.
 
-The action refreshes the apt package lists before the cache lookup. On a miss, the
-underlying cache action installs from whatever lists the runner has, and with a stale
-image it saved entries without packages; every later job then restored nothing and
-installed the whole profile from apt. If that ever recurs, bump `version` in the action.
+The action refreshes the APT package lists and keys the cache on the archive names
+and hashes APT selects. It verifies the restored `.deb` files against those lists,
+then installs the profile with APT on every run. APT fetches any missing archives and
+runs package configuration on the current runner.
 
 ## MemorySanitizer dependencies
 
@@ -517,8 +517,9 @@ Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and 
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
-LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and a checksum
-for two compiler test shards and one example build job.
+It includes the AMD64 backend so the freestanding probes can use the instrumented compiler
+directly. LLD 18 links the compiler. The producer publishes it with bundled TCC and a
+checksum for two compiler test shards and one example build job.
 After the instrumented compiler builds, the optional bootstrap cache upload runs alongside
 artifact staging and publication, with a one-minute limit.
 The producer streams the compiler and TCC into one Zstandard archive using four compression
@@ -529,12 +530,11 @@ the APT cache restore, then start preparing `vtest-self` or `vbuild-examples`. P
 starts once the compiler is installed and the cache restore finishes. APT waits for tool
 preparation before installing packages. The test commands then select their files with the
 installed dependencies available.
-The compiler test shards use three workers each and the example shards use four.
-The example shards share the ordinary build list by estimated compile cost. The planner
-assigns four expensive Veb examples first. It assigns each remaining target to the shard with
-less estimated work. Shard zero accounts for both the ordinary and live hot-reload builds.
-Each example shard prefers its own native C object cache and can fall back to the other shard's
-cache for the same toolchain. Library and example shards discard incomplete native object
+The compiler test shards use three workers each. The examples job uses four workers and
+one queue for the ordinary builds, followed by the live hot-reload builds. If an ordinary
+build fails, the job finishes the ordinary queue, then checks the hot-reload examples separately
+and returns the original failure. The examples job restores native C objects from earlier runs
+for the same toolchain. Library and example jobs discard incomplete native object
 restores and compile the objects they need. V checks the current inputs before using a restored
 object and keeps dependency manifests on the current runner. Optional native object uploads
 after library tests and example builds have a two-minute timeout.
