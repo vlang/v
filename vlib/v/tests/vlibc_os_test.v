@@ -5,6 +5,14 @@ const vlibc_os_file_operations = $embed_file('testdata/vlibc_os_file_operations.
 const vlibc_os_program = 'import os
 
 fn main() {
+	\$if linux {
+		if os.args[1] == "--stdin" {
+			println(input_character())
+			print(os.get_raw_line())
+			print(os.get_raw_line())
+			return
+		}
+	}
 	check_vlibc_os_files(os.args[1..])!
 }
 '
@@ -67,6 +75,15 @@ fn test_vlibc_os_file_operations() {
 			assert run.output == 'file operations ok\n', run.output
 			assert os.stat(path)!.mode & 0o777 == 0o666
 			os.rm(path)!
+			$if linux {
+				if !optimized {
+					// The hosted Vlibc readers must share the raw descriptor.
+					stdin := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe,
+						'--stdin'])
+					assert stdin.exit_code == 0, stdin.output
+					assert stdin.output == '97\nbc\nde\n', stdin.output
+				}
+			}
 		}
 	}
 }

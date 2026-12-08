@@ -106,3 +106,19 @@ fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() {
 		meta_review_expect_failure(name, 'empty aggregate layout depends on the target c compiler')
 	}
 }
+
+fn test_meta_integer_literals_use_checker_promotion() {
+	meta_review_expect_run('literal_promotion', 'meta literal promotion ok')
+}
+
+fn test_meta_rejects_error_aliases_that_lose_identity_at_an_interface() {
+	meta_review_expect_failure('error_alias', 'error alias')
+}
+
+fn test_meta_wrappers_do_not_collide_with_user_structs() {
+	meta_review_expect_run('wrapper_identity', 'meta wrapper identity ok')
+}
+
+fn test_meta_materializes_concrete_generic_struct_fields() {
+	meta_review_expect_run('struct_generic', 'generic meta structs ok')
+}

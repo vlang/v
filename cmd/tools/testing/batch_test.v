@@ -11,7 +11,7 @@ fn batch_test_root(name string) !string {
 }
 
 fn test_top_level_names_cover_declarations_methods_and_blocks() {
-	names := test_file_top_level_names('module util
+	source := 'module util
 
 import os
 
@@ -33,15 +33,17 @@ enum Kind {
 type Alias = int
 __global counter int
 fn test_one() {}
-')
+'
+	names := test_file_top_level_names(source.split_into_lines())
 	for name in ['helper', 'State.reset', 'C.puts', 'limit', 'first', 'second', 'State', 'Kind',
 		'Alias', 'counter', 'test_one'] {
 		assert name in names, name
 	}
 	assert 'a' !in names
-	assert test_file_module('// comment\n\nmodule util\n') == 'util'
-	assert test_file_module('fn main() {}\n') == ''
-	assert test_file_const_names('const a = 1\npub const (\n\tb = 2\n)\n\$if x {\n\tconst c = 3\n}\n') == [
+	assert test_file_module(['// comment', '', 'module util']) == 'util'
+	assert test_file_module(['fn main() {}']) == ''
+	constants := 'const a = 1\npub const (\n\tb = 2\n)\n\$if x {\n\tconst c = 3\n}\n'
+	assert test_file_const_names(constants.split_into_lines()) == [
 		'a',
 		'b',
 		'c',
@@ -187,8 +189,10 @@ fn test_excluded_markers_are_calls_not_name_endings() {
 }
 
 fn test_code_text_blanks_string_literals_but_keeps_code() {
-	source := 'fn a() {\n\tprogram := \'\nfn main() {\n\texit(1)\n}\n\'\n\tb := "x\${it.name}y"\n\tr := r\'\\\'\n\tq := `\'`\n\t// it\'s a comment\n}\nfn c() {}\n'
+	original := 'fn a() {\n\tprogram := \'\nfn main() {\n\texit(1)\n}\n\'\n\tb := "x\${it.name}y"\n\tr := r\'\\\'\n\tq := `\'`\n\t// it\'s a comment\n}\nfn c() {}\n'
+	source := original.clone()
 	code := test_code_text(source)
+	assert source == original
 	assert code.len == source.len
 	assert code.count('\n') == source.count('\n')
 	assert !code.contains('main') && !code.contains('exit(')
@@ -196,7 +200,7 @@ fn test_code_text_blanks_string_literals_but_keeps_code() {
 	assert code.contains('\${it.name}')
 	assert code.contains("// it's a comment")
 	assert code.contains("`'`")
-	assert test_file_top_level_names(code) == ['a', 'c']
+	assert test_file_top_level_names(code.split_into_lines()) == ['a', 'c']
 }
 
 fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
@@ -283,7 +287,7 @@ fn test_units_keep_files_with_different_include_directories_apart() ! {
 		os.write_file(path, source)!
 		paths << path
 	}
-	ts := TestSession{
+	mut ts := TestSession{
 		vexe:         os.executable()
 		will_compile: true
 		exec_mode:    .compile_and_run
@@ -373,27 +377,108 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 		os.rmdir_all(root) or {}
 	}
 	mut paths := []string{}
-	for name in ['a.v', 'global_b.v', 'c.v', 'global_d.v'] {
+	for name, source in {
+		'a.v':        'module main\n'
+		'global_b.v': 'module main\r\n// vtest vflags:  -W \r\n'
+		'c.v':        'module main\n// vtest vflags: -d cleared\n// vtest vflags:'
+		'global_d.v': 'module main\r// vtest vflags: -d replaced\r// vtest vflags: -W'
+		'e.v':        'module main\n// vtest vflags: -W\n'
+		'f.v':        'module main\n // vtest vflags: -W\n'
+	} {
 		path := os.join_path(root, name)
-		os.write_file(path, 'module main\n')!
+		os.write_file(path, source)!
+		planned := read_vet_batch_file(path)
+		assert planned.vflags == get_test_details(path).vflags
+		size := planned.source_size or { panic('expected a source size for ${path}') }
+		assert size == u64(source.len)
 		paths << path
 	}
-	vet := TestSession{
+	assert read_vet_batch_file(root).source_size == none
+	assert read_vet_batch_file(os.join_path(root, 'missing.v')).source_size == none
+	mut vet := TestSession{
+		vexe:  @VEXE
 		vargs: '-silent vet'
 	}
 	assert vet.can_batch_tool_runs()
-	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}', '${paths[1]}\n${paths[3]}']
-	fmt := TestSession{
+	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}\n${paths[5]}',
+		'${paths[1]}\n${paths[3]}', paths[4]]
+	batch_paths := [os.real_path(paths[1]), os.real_path(paths[3])]
+	os.write_file(paths[1], 'module main\n// vtest vflags: -d replacement\n')!
+	assert vet.tool_batch_argv(paths[1], batch_paths) == [@VEXE, '-skip-running', 'vet',
+		'-enable-globals', '-W', ...batch_paths]
+	assert vet.tool_units([paths[1], paths[3]]) == [paths[1], paths[3]]
+	assert vet.tool_batch_argv(paths[1], [batch_paths[0]]) == [@VEXE, '-skip-running', 'vet',
+		'-enable-globals', '-d', 'replacement', batch_paths[0]]
+	assert paths[0] !in vet.vet_batch_files
+
+	mut fmt := TestSession{
 		vargs: '-silent fmt -inprocess -verify'
 	}
 	assert fmt.can_batch_tool_runs()
 	assert fmt.tool_units(paths) == [paths.join('\n')]
+	many := []string{len: 2 * tool_batch_size + 1, init: 'file ${index}.v'}
+	assert fmt.tool_units(many) == [many[..tool_batch_size].join('\n'),
+		many[tool_batch_size..2 * tool_batch_size].join('\n'), many.last()]
+	assert fmt.tool_units([]string{}).len == 0
 	assert TestSession{
 		vargs: 'fmt -inprocess -l'
 	}.can_batch_tool_runs()
 	assert !TestSession{
 		vargs: 'fmt -w'
 	}.can_batch_tool_runs()
+}
+
+fn test_vet_batch_uses_the_resolved_target_that_supplied_its_flags() ! {
+	$if !windows {
+		root := batch_test_root('vet-path')!
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		first := os.join_path(root, 'global_first.v')
+		other := os.join_path(root, 'other.v')
+		link := os.join_path(root, 'entry.v')
+		os.write_file(first, 'module main\n// vtest vflags: -W\n')!
+		os.write_file(other, 'module main\n')!
+		os.symlink(first, link)!
+		mut vet := TestSession{
+			vexe:  @VEXE
+			vargs: '-silent vet'
+		}
+		assert vet.tool_units([link, first]) == ['${link}\n${first}']
+		os.rm(link)!
+		os.symlink(other, link)!
+		assert os.real_path(link) == os.real_path(other)
+		paths := vet.tool_batch_paths([link, first])
+		resolved_first := os.real_path(first)
+		assert paths == [resolved_first, resolved_first]
+		assert vet.tool_batch_argv(link, paths) == [@VEXE, '-skip-running', 'vet', '-enable-globals',
+			'-W', ...paths]
+		assert vet.tool_units([link]) == [link]
+		assert vet.tool_batch_paths([link]) == [os.real_path(other)]
+	}
+}
+
+fn test_vet_batch_failure_keeps_individual_flags() ! {
+	root := batch_test_root('vet-fallback')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first := os.join_path(root, 'first.v')
+	foreign_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
+	second := os.join_path(root, 'second_${foreign_os}_test.v')
+	os.write_file(first, '// vtest vflags: -W\nmodule main\n')!
+	os.write_file(second, 'module main\n\npub fn missing_doc() {}\n\n// vtest vflags: -W\n')!
+	mut ts := new_test_session('-silent vet', false)
+	ts.fail_fast = false
+	ts.vexe = @VEXE
+	ts.files << [first, second]
+	ts.test()
+	assert os.real_path(second) !in ts.skip_files
+	assert ts.benchmark.nok == 1
+	assert ts.benchmark.nfail == 1
+	rlock ts.failed_files {
+		assert ts.failed_files == [os.real_path(second)]
+	}
 }
 
 // A command over several files that rejects one of them names that file, and only that one.
@@ -405,7 +490,7 @@ fn test_tool_batch_that_fails_names_only_the_rejected_file() ! {
 	mut paths := []string{}
 	for name, source in {
 		'a.v': 'module main\n\nfn main() {\n\tprintln(1)\n}\n'
-		'b.v': 'module main\nfn main() {\n  x:=1\n println(x)\n}\n'
+		'b.v': '// vtest build: false\nmodule main\nfn main() {\n  x:=1\n println(x)\n}\n'
 		'c.v': 'module main\n\nfn main() {\n\tprintln(3)\n}\n'
 	} {
 		path := os.join_path(root, name)
@@ -417,9 +502,11 @@ fn test_tool_batch_that_fails_names_only_the_rejected_file() ! {
 		mut ts := new_test_session('-silent fmt -inprocess -verify', false)
 		ts.fail_fast = stop_early
 		ts.vexe = @VEXE
+		ts.custom_defines << 'fmt_build_probe'
 		ts.files << paths
 		assert ts.tool_units(paths) == [paths.join('\n')]
 		ts.test()
+		assert 'fmt_build_probe' !in ts.build_environment.defines
 		expected_ok := if stop_early { 1 } else { 2 }
 		assert ts.benchmark.nok == expected_ok
 		assert ts.benchmark.nfail == 1
@@ -462,6 +549,41 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 	}
 }
 
+fn test_tool_units_largest_first_uses_total_input_size() ! {
+	root := batch_test_root('tool-unit-sizes')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	small := os.join_path(root, 'small.v')
+	first := os.join_path(root, 'first.v')
+	second := os.join_path(root, 'second.v')
+	large := os.join_path(root, 'large.v')
+	missing := os.join_path(root, 'missing.v')
+	os.write_file(small, 'a')!
+	os.write_file(first, 'bc')!
+	os.write_file(second, 'de')!
+	os.write_file(large, 'fghijk')!
+	batch := '${first}\n${second}'
+	units := [small, batch, missing, large, second, first]
+	expected := [
+		large,
+		batch,
+		second,
+		first,
+		small,
+		missing,
+	]
+	mut ts := TestSession{
+		vargs: 'vet'
+	}
+	assert ts.tool_units_largest_first(units) == expected
+	ts.tool_units([small, first, second, large, missing])
+	os.write_file(small, 'this file has grown since planning')!
+	assert ts.tool_units_largest_first(units) == expected
+	os.write_file(missing, 'this file could not be read during planning')!
+	assert ts.tool_units_largest_first(units)[0] == missing
+}
+
 // A file that is built with `-prod` goes first, then units with files that start other
 // programs, a batch of several of them before a single one; the others keep their order.
 fn test_units_longest_first_puts_units_that_start_programs_first() ! {
@@ -490,9 +612,10 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 	// Many tests that start programs take longer than a batch of two such files.
 	many := os.join_path(root, 'many_test.v')
 	os.write_file(many, 'fn test_b() {\n\t_ = os.execute(@VEXE)\n}\n'.repeat(9))!
-	assert test_units_longest_first([batch, paths[1], many]) == [many, batch, paths[1]]
-	assert test_units_longest_first([paths[8], many, paths[7]]) == [paths[7], many, paths[8]]
-	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6], paths[7]]) == [
+	assert test_units_longest_first([batch, paths[1], many], true) == [many, batch, paths[1]]
+	assert test_units_longest_first([paths[8], many, paths[7]], true) == [paths[7], many, paths[8]]
+	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6], paths[7]],
+		true) == [
 		paths[5],
 		paths[7],
 		batch,
@@ -501,6 +624,33 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 		paths[4],
 		paths[6],
 	]
+}
+
+fn test_units_longest_first_counts_large_imports_once_per_unit() ! {
+	root := batch_test_root('import_weight')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	small := os.join_path(root, 'small_test.v')
+	network := os.join_path(root, 'network_test.v')
+	web := os.join_path(root, 'web_test.v')
+	compiler := os.join_path(root, 'compiler_test.v')
+	nested := os.join_path(root, 'nested_test.v')
+	os.write_file(small, 'fn test_small() {}\n')!
+	os.write_file(network, 'import net.http\n\nfn test_network() {}\n')!
+	os.write_file(web, 'import veb\n\nfn test_web() {}\n')!
+	os.write_file(compiler, 'import v.parser\n\nfn test_compiler() {}\n')!
+	os.write_file(nested, 'fn test_nested() {\n\t_ = os.execute(@VEXE)\n}\n')!
+	network_batch := '${network}\n${web}'
+	units := [small, network_batch, nested, compiler, web]
+	assert test_units_longest_first(units, true) == [
+		compiler,
+		nested,
+		network_batch,
+		web,
+		small,
+	]
+	assert test_units_longest_first(units, false) == [nested, network_batch, small, compiler, web]
 }
 
 // Two files with many tests that start programs run at the same time, in binaries of their own,
@@ -535,7 +685,11 @@ fn test_units_batch_one_long_file_at_most() ! {
 	assert ts.test_units(paths) == [[paths[0], paths[2], paths[3]].join('\n'), paths[1], paths[4],
 		'${paths[5]}\n${paths[6]}']
 	// A file that builds the compiler starts before one with a few more tests.
-	assert test_units_longest_first([paths[2], paths[0], paths[4]]) == [paths[4], paths[0], paths[2]]
+	assert test_units_longest_first([paths[2], paths[0], paths[4]], true) == [
+		paths[4],
+		paths[0],
+		paths[2],
+	]
 }
 
 // A file with `global` in its path is compiled with `-enable-globals`, apart from the others

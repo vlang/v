@@ -6678,6 +6678,11 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 		// private tables and promote their compact results during merge.
 		w.type_interner = new_type_interner()
 		w.type_cache.base = unsafe { nil }
+		$if ownership ? {
+			// The implementer list carries source spelling IDs, so the private
+			// semantic interner does not require rebuilding it for each batch.
+			w.share_ierror_impl_names_from(tc)
+		}
 		if !isnil(precomputed) {
 			// Only immutable semantic values cross the arena boundary. The full
 			// cache also contains TypeIds belonging to another private interner.

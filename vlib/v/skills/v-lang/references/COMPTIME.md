@@ -59,6 +59,9 @@ It also rejects layout queries for portable C output (`-os cross`).
 Do not combine `-meta` with `-check-overflow`; the compiler rejects this combination, including when
 the option comes from `VFLAGS`. `meta_reference_test.v` verifies these option errors.
 
+During compile-time evaluation, converting a type alias that implements `IError` to an interface
+produces a compilation error. `meta_reference_test.v` checks this for an alias of a struct.
+
 ## Built-in `$if` conditions
 
 `windows`, `linux`, `macos`, `freebsd`, `openbsd`, `netbsd`, `dragonfly`, `android`,

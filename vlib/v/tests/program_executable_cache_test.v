@@ -342,6 +342,8 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 
 // assert_executable_cache_input_changes checks how flags and cached inputs affect reuse.
 fn assert_executable_cache_input_changes(root string, flags []string, main_file string, can_reuse_plain bool) ! {
+	cflags := ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
+	ldflags := ['-ldflags', '-L${root}']
 	if can_reuse_plain {
 		// A build that is asked to show its C compiler runs it.
 		mut with_showcc := flags.clone()
@@ -356,30 +358,31 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 		for i, cached in cached_before_debug {
 			assert os.read_bytes(cached)! == contents_before_debug[i], cached
 		}
-	}
 
-	// Flags of the C compiler and of the linker are inputs of the executable.
-	mut with_cflags := flags.clone()
-	with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
-	planned_cflags := build(root, with_cflags, main_file, 'cflags')
-	assert_rebuilt(planned_cflags)
-	// The unchanged build in the caller already checks the native-header bypass.
-	if !native_headers_prevent_reuse(planned_cflags) {
-		assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
-	}
-	mut with_ldflags := flags.clone()
-	with_ldflags << ['-ldflags', '-L${root}']
-	planned_ldflags := build(root, with_ldflags, main_file, 'ldflags')
-	assert_rebuilt(planned_ldflags)
-	if !native_headers_prevent_reuse(planned_ldflags) {
-		assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
-	}
-	if can_reuse_plain {
+		// Flags of the C compiler and of the linker are inputs of the executable.
+		with_cflags := [...flags, ...cflags]
+		planned_cflags := build(root, with_cflags, main_file, 'cflags')
+		assert_rebuilt(planned_cflags)
+		if !native_headers_prevent_reuse(planned_cflags) {
+			assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
+		}
+		with_ldflags := [...flags, ...ldflags]
+		planned_ldflags := build(root, with_ldflags, main_file, 'ldflags')
+		assert_rebuilt(planned_ldflags)
+		if !native_headers_prevent_reuse(planned_ldflags) {
+			assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
+		}
+
 		plain := build(root, flags, main_file, 'plain')
 		assert_rebuilt(plain)
 		if !native_headers_prevent_reuse(plain) {
 			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
 		}
+	} else {
+		// Native headers already require a fresh link, so exercise both flags together.
+		combined := build(root, [...flags, ...cflags, ...ldflags], main_file, 'cflags_and_ldflags')
+		assert_rebuilt(combined)
+		assert native_headers_prevent_reuse(combined), combined
 	}
 
 	// Remove an input of the plain build and check that it links again.

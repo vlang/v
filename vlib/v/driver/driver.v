@@ -31,6 +31,7 @@ import v.util
 import v.util.cache_refresh
 import v.util.machosign
 import v.util.testsession
+import v.util.version as vversion
 import v.util.vtest
 import v.workers
 import v.build_constraint
@@ -75,6 +76,9 @@ const macos_v3_vhash_env = 'V_MACOS_V3_VHASH'
 const macos_v3_vcurrent_hash_env = 'V_MACOS_V3_VCURRENT_HASH'
 const macos_v3_compat_c99_flag = '-macos-v3-compat-c99'
 const macos_v3_internal_quiet_flag = '-macos-v3-internal-quiet'
+const c_error_report_disabled_env = 'V_C_ERROR_BUG_REPORT_DISABLED'
+const c_error_report_url_env = 'V_C_ERROR_BUG_REPORT_URL'
+const default_c_error_report_url = 'https://bugs.vlang.io/bug-report'
 const bsd_selfhost_job_limit = 2
 const bsd_selfhost_parallel_cc_job_limit = 8
 const bsd_selfhost_parallel_cc_unit_count = 32
@@ -3109,6 +3113,76 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 fn cleanup_c_build_dir(dir string) {
 	if dir.len > 0 {
 		os.rmdir_all(dir) or {}
+	}
+}
+
+fn c_error_report_url(is_test bool) string {
+	if os.getenv(c_error_report_disabled_env).trim_space().to_lower() in ['1', 'true', 'yes', 'on'] {
+		return ''
+	}
+	url := os.getenv(c_error_report_url_env).trim_space().trim_right('/')
+	if url != '' && url != default_c_error_report_url {
+		return url
+	}
+	if is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '' {
+		return ''
+	}
+	return default_c_error_report_url
+}
+
+fn c_error_report_diagnostic(output string) string {
+	// Keep the primary diagnostic and leave the source excerpt printed below it local.
+	for line in output.split_into_lines() {
+		trimmed := line.trim_space()
+		if trimmed.starts_with('error:') || trimmed.starts_with('error ')
+			|| trimmed.starts_with('fatal error') {
+			return trimmed
+		}
+		if offset := trimmed.index(': fatal error') {
+			return trimmed[offset + 2..]
+		}
+		if offset := trimmed.index(': error') {
+			return trimmed[offset + 2..]
+		}
+	}
+	return ''
+}
+
+fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
+	url := c_error_report_url(is_test)
+	if url == '' {
+		return
+	}
+	diagnostic := c_error_report_diagnostic(output)
+	if diagnostic == '' || diagnostic.len > 16 * 1024 {
+		return
+	}
+	report_dir := os.join_path(build_dir, 'bug-report')
+	os.mkdir(report_dir, mode: 0o700) or { return }
+	report_file := os.join_path(report_dir, 'report.json')
+	report := '{"kind":"v-c-compiler-error","target_backend":"c",' +
+		'"v_version":"${compiler_errors.json_escape(vversion.full_v_version(false))}",' +
+		'"target_os":"${compiler_errors.json_escape(target.os)}","arch":"${compiler_errors.json_escape(target.arch)}",' +
+		'"ccompiler":"${compiler_errors.json_escape(os.file_name(compiler))}",' +
+		'"c_error":"${compiler_errors.json_escape(diagnostic)}",' +
+		'"c_file":"${compiler_errors.json_escape(os.file_name(c_file))}"}'
+	os.write_file(report_file, report) or { return }
+	release_v3_cache_population_lock()
+	sender, timed_out := cmdexec.run_merged_timed_with_env(os.executable(), [
+		'bug-report-send',
+		'--url',
+		url,
+		'--file',
+		report_file,
+	], 90_000, {
+		c_error_report_disabled_env: '1'
+		'VFLAGS':                    ''
+		'VOSARGS':                   ''
+	}, false)
+	if timed_out {
+		eprintln('C compiler bug report timed out.')
+	} else if sender.output != '' {
+		eprint(sender.output)
 	}
 }
 
@@ -15817,6 +15891,7 @@ pub fn run(args []string) {
 				}
 				b.step('eval')
 				b.print_report()
+				if runner.exit_code() != 0 { exit(runner.exit_code()) }
 				return
 			} $else {
 				eprintln('eval support is not compiled into this executable')
@@ -18924,6 +18999,8 @@ pub fn run(args []string) {
 			if tried_tcc {
 				eprintln('C compilation error (from ${os.file_name(implicit_tcc)}):')
 				eprintln(result.output)
+				report_c_compiler_error(cc_dir, cc_src, prefs.target, implicit_tcc, result.output,
+					is_test_command || prefs.is_test)
 			} else {
 				eprintln('C compilation error: implicit tcc could not be used for this build')
 			}
@@ -19161,6 +19238,8 @@ Please install the corresponding development package/libraries and make sure the
 						eprintln(race_hint)
 					}
 				}
+				report_c_compiler_error(cc_dir, cc_src, prefs.target, c_compiler, result.output,
+					is_test_command || prefs.is_test)
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}

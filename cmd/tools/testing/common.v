@@ -466,6 +466,8 @@ mut:
 	compiler_jobs      int
 	session_lock       testsession.Lock
 	session_cleanup_mu &sync.Mutex = sync.new_mutex()
+	// Vet workers only read the paths and options recorded by tool_units before launch.
+	vet_batch_files map[string]VetBatchFile
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
 	shared_v3_env map[string]?string
 }
@@ -932,7 +934,7 @@ fn (mut ts TestSession) exit_when_tests_are_cancelled() {
 	exit(128 + cmdexec.bounded_runs_cancelled())
 }
 
-// test processes the selected files, matching exclusions by their resolved paths.
+// test processes the selected files and matches compiler exclusions by resolved path.
 pub fn (mut ts TestSession) test() {
 	unbuffer_stdout()
 	if ts.timeout_s > 0 {
@@ -958,23 +960,24 @@ pub fn (mut ts TestSession) test() {
 	ts.init()
 	mut remaining_files := []string{}
 	for dot_relative_file in ts.files {
-		file := os.real_path(dot_relative_file)
 		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
 			continue
 		}
-		// Skip OS-specific tests if we are not running that OS.
-		if !test_file_is_target_of(host_os, file) {
-			remaining_files << dot_relative_file
-			ts.skip_files << file
-			continue
+		if ts.will_compile {
+			file := os.real_path(dot_relative_file)
+			if !test_file_is_target_of(host_os, file) {
+				ts.skip_files << file
+			}
 		}
 		remaining_files << dot_relative_file
 	}
 	remaining_files = vtest.filter_vtest_only(remaining_files, fix_slashes: false)
 	ts.files = remaining_files
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
-	// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
-	ts.setup_build_environment(remaining_files)
+	if ts.will_compile {
+		// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
+		ts.setup_build_environment(remaining_files)
+	}
 	if list := os.getenv_opt(test_list_units_env) {
 		ts.write_units(list, remaining_files) or {
 			eprintln('cannot write the test units to `${list}`: ${err}')
@@ -991,7 +994,11 @@ pub fn (mut ts TestSession) test() {
 		njobs = units.len
 	}
 	if njobs > 1 {
-		units = test_units_longest_first(units)
+		units = if ts.can_batch_tool_runs() {
+			ts.tool_units_largest_first(units)
+		} else {
+			test_units_longest_first(units, 'self_msan_compiler' in ts.custom_defines)
+		}
 	}
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())
@@ -1255,7 +1262,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 		exec_env['V3CACHE'] = os.join_path(test_folder_path, 'v3cache')
 	}
 	mut should_be_built := true
-	if details.vbuild != '' {
+	if ts.will_compile && produces_file_output && details.vbuild != '' {
 		should_be_built = ts.build_environment.eval(details.vbuild) or {
 			eprintln('${file}:${details.vbuild_line}:17: error during parsing the `// v test build` expression `${details.vbuild}`: ${err}')
 			false

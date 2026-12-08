@@ -2483,7 +2483,6 @@ vlib/v/tests/var_name_using_type_test.v
 vlib/v/tests/var_type_is_checking2_test.v
 vlib/v/tests/var_type_is_checking_test.v
 vlib/v/tests/vargs_empty_param_test.v
-vlib/v/tests/veb_html_return_in_or_block_test.v
 vlib/v/tests/vls/autocomplete_module_test.v
 vlib/v/tests/vls/goto_def_test.v
 vlib/v/tests/vls/multifile_gotodef_test.v

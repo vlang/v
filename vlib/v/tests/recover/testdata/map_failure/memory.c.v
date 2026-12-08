@@ -1,8 +1,5 @@
 module main
 
-#flag -I @DIR
-#include "deny.h"
-
 fn C.test_deny_allocations(int)
 
 struct Outcome {
@@ -60,7 +57,7 @@ fn ordinary_inside_memory(mut outer Outcome, mut inner Outcome) {
 	fail_allocation()
 }
 
-fn main() {
+fn check_persistent_denial() {
 	mut outcome := Outcome{}
 	C.test_deny_allocations(1)
 	recover_allocation(mut outcome)

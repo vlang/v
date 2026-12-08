@@ -1,5 +1,3 @@
-module main
-
 import log
 import net.websocket
 

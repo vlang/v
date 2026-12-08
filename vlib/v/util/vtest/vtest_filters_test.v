@@ -71,6 +71,8 @@ fn test_is_ownership_autofree_test_recognises_paths() {
 	// Windows separators and letter case must not hide the marker.
 	assert is_ownership_autofree_test(ownership_file.replace('/', '\\'))
 	assert is_ownership_autofree_test(ownership_file.to_upper())
+	assert is_ownership_autofree_test('ownership/a_test.v')
+	assert !is_ownership_autofree_test(os.join_path(root, 'ownership_notes', 'a_test.v'))
 	// A path that does not exist is simply not an ownership test.
 	assert !is_ownership_autofree_test(os.join_path(root, 'missing_test.v'))
 }

@@ -187,10 +187,22 @@ fn (value AliasError) code() int { return int(value) }
 fn recover() int { alias_fail() or { return 1 }; return 2 }
 const answer = recover()
 ') or {
-			assert err.msg().contains('scalar error alias'), err.msg()
+			assert err.msg().contains('error alias'), err.msg()
 			assert err.msg().contains('cannot be converted to an interface at compile time'), err.msg()
 			continue
 		}
 		assert false, 'scalar aliases must retain nominal identity or report the unsupported conversion'
 	}
+}
+
+fn test_comptime_option_wrapping_preserves_a_payload_named_option() {
+	assert comptime_error_value('
+struct Option { data int; state int }
+fn get() ?Option { return Option{data: 42, state: 1} }
+fn read() int {
+	value := get() or { return -1 }
+	return value.data
+}
+const answer = read()
+')! == Value(i64(42))
 }

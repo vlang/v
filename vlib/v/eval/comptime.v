@@ -119,6 +119,14 @@ pub fn (mut e Eval) evaluate_comptime(id flat.NodeId, module_name string, file_n
 	return value
 }
 
+// comptime_generic_field_type returns the concrete type of a field in a generic struct.
+pub fn (e &Eval) comptime_generic_field_type(struct_type u32, name string) ?u32 {
+	if isnil(e.comptime_type_checker) || !flat.source_type_syntax(struct_type).application_valid() {
+		return none
+	}
+	return e.comptime_type_checker.struct_field_type_name(struct_type, name)
+}
+
 fn (mut e Eval) comptime_step() ! {
 	if !e.comptime_mode {
 		return
@@ -256,20 +264,38 @@ fn (e &Eval) comptime_comparison_operand(id flat.NodeId, value Value) Value {
 fn (e &Eval) comptime_operand_type(left_id flat.NodeId, right_id flat.NodeId) u32 {
 	left := e.comptime_numeric_type(e.infer_expr_type_name(left_id))
 	right := e.comptime_numeric_type(e.infer_expr_type_name(right_id))
-	if e.node(left_id).kind in [.int_literal, .float_literal] && right != 0 { return right }
-	if e.node(right_id).kind in [.int_literal, .float_literal] && left != 0 { return left }
+	if !isnil(e.comptime_type_checker) && comptime_is_integer_type(left)
+		&& comptime_is_integer_type(right) {
+		if left == right { return left }
+		lt := e.comptime_type_checker.parse_type(left)
+		rt := e.comptime_type_checker.parse_type(right)
+		if left in [flat.source_type_int, flat.source_type_uint]
+			|| right in [flat.source_type_int, flat.source_type_uint] {
+			mut checker := *e.comptime_type_checker
+			checker.cur_module = e.current_module_name()
+			checker.cur_file = e.current_file_name()
+			if promoted := checker.int_literal_promoted_infix_type(left_id, right_id, lt, rt) {
+				return promoted.source_type_id()
+			}
+			if promoted := checker.int_literal_promoted_infix_type(right_id, left_id, rt, lt) {
+				return promoted.source_type_id()
+			}
+		}
+		if promoted := vtypes.infix_integer_promotion_type(lt, rt) {
+			return promoted.source_type_id()
+		}
+	}
+	if e.node(left_id).kind == .float_literal && right in [flat.source_type_f32, flat.source_type_f64] {
+		return right
+	}
+	if e.node(right_id).kind == .float_literal && left in [flat.source_type_f32, flat.source_type_f64] {
+		return left
+	}
 	if left == flat.source_type_f64 || right == flat.source_type_f64 {
 		return flat.source_type_f64
 	}
 	if left == flat.source_type_f32 || right == flat.source_type_f32 {
 		return flat.source_type_f32
-	}
-	if !isnil(e.comptime_type_checker) && comptime_is_integer_type(left)
-		&& comptime_is_integer_type(right) {
-		if promoted := vtypes.infix_integer_promotion_type(e.comptime_type_checker.parse_type(left),
-			e.comptime_type_checker.parse_type(right)) {
-			return promoted.source_type_id()
-		}
 	}
 	return if left != 0 { left } else { right }
 }
@@ -335,7 +361,13 @@ fn (e &Eval) comptime_mixed_sign_comparison(node &flat.Node, left Value, right V
 
 fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value {
 	if !e.comptime_mode {
-		return e.apply_infix(node.op, left, right)
+		if left is ReferenceValue || right is ReferenceValue {
+			return e.apply_infix(node.op, left, right)
+		}
+		if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+			if value := e.comptime_mixed_sign_comparison(node, left, right) { return value }
+		}
+		return e.comptime_typed_infix(node.op, left, right, e.comptime_infix_operand_type(node))
 	}
 	lhs := if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
 		e.comptime_comparison_operand(e.child(node, 0), left)
@@ -446,23 +478,24 @@ fn (e &Eval) comptime_prefix(op flat.Op, value Value, source_type u32) !Value {
 fn (e &Eval) comptime_cast(value Value, target_type u32, source_type u32) !Value {
 	if e.comptime_mode {
 		e.comptime_check_error_interface_conversion(source_type, target_type)!
-		target := e.comptime_numeric_type(target_type)
-		source := e.comptime_numeric_type(source_type)
-		if value is i64 && source in [flat.source_type_u64, flat.source_type_uint]
-			&& target in [flat.source_type_f32, flat.source_type_f64] {
-			float_value := f64(u64(value))
-			return Value(if target == flat.source_type_f32 {
-				f64(f32(float_value))
-			} else {
-				float_value
-			})
+	}
+	target := e.comptime_numeric_type(target_type)
+	source := e.comptime_numeric_type(source_type)
+	if value is i64 && source in [flat.source_type_u64, flat.source_type_uint]
+		&& target in [flat.source_type_f32, flat.source_type_f64] {
+		float_value := f64(u64(value))
+		return Value(if target == flat.source_type_f32 {
+			f64(f32(float_value))
+		} else {
+			float_value
+		})
+	}
+	if value is f64 && target in [flat.source_type_u64, flat.source_type_uint] {
+		if !(value >= 0.0 && value < 18446744073709551616.0) {
+			prefix := if e.comptime_mode { 'vmeta' } else { 'v.eval' }
+			return error('${prefix}: floating-point value is outside the unsigned integer range')
 		}
-		if value is f64 && target in [flat.source_type_u64, flat.source_type_uint] {
-			if !(value >= 0.0 && value < 18446744073709551616.0) {
-				return error('vmeta: floating-point value is outside the unsigned integer range')
-			}
-			return Value(e.comptime_integer_cast(i64(u64(value)), target))
-		}
+		return Value(e.comptime_integer_cast(i64(u64(value)), target))
 	}
 	return e.cast_value(value, target_type)
 }

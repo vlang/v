@@ -4,7 +4,10 @@ import v.flat
 
 // ReferenceValue identifies storage owned by the evaluator.
 pub struct ReferenceValue {
-	cell         &ReferenceCell = unsafe { nil }
+	cell         &ReferenceCell    = unsafe { nil }
+	allocation   &MemoryAllocation = unsafe { nil }
+	offset       i64
+	root_type    u32
 	steps        []LvalueStep
 	storage_type u32
 pub:
@@ -29,61 +32,24 @@ fn reference_error(detail string) IError {
 	return IError(ReferenceError{ detail: detail })
 }
 
-fn (e &Eval) validate_reference_storage(value Value) ! {
-	if !e.borrowed_references { return }
-	mut visited := map[voidptr]bool{}
-	e.validate_reference_storage_seen(value, mut visited)!
-}
-
-fn (e &Eval) validate_reference_storage_seen(value Value, mut visited map[voidptr]bool) ! {
-	match value {
-		ReferenceValue {
-			if has_container_element_step(value.steps) {
-				return reference_error('v.eval: references to array or map elements are not supported outside a borrowed argument')
-			}
-			if isnil(value.cell) || voidptr(value.cell) in visited { return }
-			visited[voidptr(value.cell)] = true
-			// Borrowed elements can also escape through another pointer. Visit each cell once
-			// so recursive structs and other reference cycles remain valid.
-			e.validate_reference_storage_seen(value.cell.value, mut visited)!
-		}
-		ArrayValue {
-			for item in value.values { e.validate_reference_storage_seen(item, mut visited)! }
-		}
-		MapValue {
-			for entry in value.entries {
-				e.validate_reference_storage_seen(entry.key, mut visited)!
-				e.validate_reference_storage_seen(entry.value, mut visited)!
-			}
-		}
-		StructValue {
-			for _, field in value.fields { e.validate_reference_storage_seen(field, mut visited)! }
-		}
-		SumValue { e.validate_reference_storage_seen(value.payload, mut visited)! }
-		TupleValue {
-			for item in value.values { e.validate_reference_storage_seen(item, mut visited)! }
-		}
-		FnValue {
-			for _, capture in value.captures {
-				e.validate_reference_storage_seen(capture, mut visited)!
-			}
-		}
-		else {}
-	}
-}
-
 fn is_reference_type(typ u32) bool {
 	return flat.source_type_shape(typ).has(.pointer)
 		|| typ in [flat.source_type_voidptr, flat.source_type_charptr, flat.source_type_byteptr]
 }
 
 fn (e &Eval) reference_read(reference ReferenceValue) !Value {
+	if !isnil(reference.allocation) { return e.memory_read(reference) }
 	if isnil(reference.cell) {
 		return reference_error('v.eval: cannot dereference a nil pointer')
 	}
 	mut value := reference.cell.value
 	for step in reference.steps {
 		value = e.reference_step_value(value, step)!
+	}
+	pointee_type := e.reference_pointee_type(reference)
+	if value is StructValue && value.type_name == eval_type_array
+		&& flat.source_type_shape(pointee_type).has(.array_type) {
+		return e.array_from_header(value, pointee_type)!
 	}
 	return value
 }
@@ -93,6 +59,7 @@ fn (e &Eval) reference_step_value(value Value, step LvalueStep) !Value {
 		return e.index_value(value, step.index)
 	}
 	if step.kind == .selector {
+		if value is ArrayValue { return e.array_header_field(value, step.field_name) }
 		if value is StructValue {
 			return value.fields[step.field_name] or {
 				return reference_error('v.eval: unknown referenced field `${step.field_name}`')
@@ -106,7 +73,7 @@ fn (e &Eval) reference_step_value(value Value, step LvalueStep) !Value {
 }
 
 fn (mut e Eval) reference_write(reference ReferenceValue, value Value) ! {
-	e.validate_reference_storage(value)!
+	if !isnil(reference.allocation) { return e.memory_write(reference, value) }
 	if isnil(reference.cell) {
 		return reference_error('v.eval: cannot dereference a nil pointer')
 	}
@@ -117,7 +84,15 @@ fn (mut e Eval) reference_write(reference ReferenceValue, value Value) ! {
 		containers << current
 		current = e.reference_step_value(current, step)!
 	}
-	mut updated := e.adapt_value_to_type_name(value, e.dereferenced_type_name(reference.type_name))
+	target_type := e.reference_pointee_type(reference)
+	mut updated := if is_reference_type(target_type) && value is i64 {
+		e.cast_reference(value, target_type)!
+	} else {
+		e.adapt_value_to_type_name(value, target_type)
+	}
+	if current is StructValue && current.type_name == eval_type_array && updated is ArrayValue {
+		updated = e.array_to_header(updated, current)!
+	}
 	for i := reference.steps.len - 1; i >= 0; i-- {
 		step := reference.steps[i]
 		updated = if step.kind == .index {
@@ -128,6 +103,7 @@ fn (mut e Eval) reference_write(reference ReferenceValue, value Value) ! {
 	}
 	mut cell := reference.cell
 	cell.value = updated
+	e.refresh_managed_memory_strings(cell)!
 }
 
 fn (mut e Eval) reference_to_variable(name string, typ u32) !ReferenceValue {
@@ -189,13 +165,27 @@ fn (mut e Eval) reference_from_resolved(resolved ResolvedLvalue, typ u32) !Refer
 			e.runtime_type_id(e.lookup_var(root.value).value)
 		})!
 	}
+	if resolved.indirect && resolved.steps.len == 0 { return reference }
 	mut steps := reference.steps.clone()
-	steps << resolved.steps[start..]
-	if has_container_element_step(steps) { e.borrowed_references = true }
+	for step in resolved.steps[start..] {
+		if step.kind == .index && ((step.container is ArrayValue && !step.container.is_fixed) || step.container is MapValue) {
+			reference = e.container_element_reference(step.container, step.index)!
+			steps = reference.steps.clone()
+		} else {
+			steps << step
+		}
+	}
 	return ReferenceValue{
-		type_name: flat.source_type_composition_one(.pointer, typ)
-		cell:      reference.cell
-		steps:     steps
+		type_name:  flat.source_type_composition_one(.pointer, typ)
+		cell:       reference.cell
+		allocation: reference.allocation
+		offset:     reference.offset
+		root_type:  if reference.root_type != 0 {
+			reference.root_type
+		} else {
+			e.reference_pointee_type(reference)
+		}
+		steps:      steps
 	}
 }
 
@@ -235,27 +225,13 @@ fn (mut e Eval) eval_reference_prefix_flow(node &flat.Node) !FlowSignal {
 	if resolved.signal.kind != .normal {
 		return resolved.signal
 	}
-	// Dynamic containers have allocation identity independent of their variable. Until their
-	// storage is modeled, reject escaping element addresses instead of retargeting them on rebind.
 	typ := e.infer_expr_type_name(operand_id)
 	reference := e.reference_from_resolved(resolved, if typ != 0 {
 		typ
 	} else {
 		e.runtime_type_id(resolved.value)
 	})!
-	if has_container_element_step(reference.steps) {
-		return reference_error('v.eval: references to array or map elements are not supported')
-	}
 	return value_flow(reference)
-}
-
-fn has_container_element_step(steps []LvalueStep) bool {
-	for step in steps {
-		if step.kind == .index && (step.container is ArrayValue || step.container is MapValue) {
-			return true
-		}
-	}
-	return false
 }
 
 fn (mut e Eval) reference_method_receiver(resolved ResolvedLvalue, receiver_id flat.NodeId, typ u32, method_name string) !Value {
@@ -290,6 +266,10 @@ fn (mut e Eval) dereference_lvalue(mut resolved ResolvedLvalue) ! {
 }
 
 fn (e &Eval) references_equal(left ReferenceValue, right ReferenceValue) bool {
+	if !isnil(left.allocation) || !isnil(right.allocation) {
+		if left.allocation != right.allocation { return false }
+		return (e.reference_address(left) or { -1 }) == (e.reference_address(right) or { -2 })
+	}
 	if left.cell != right.cell || left.steps.len != right.steps.len {
 		return false
 	}
@@ -312,7 +292,10 @@ fn (e &Eval) cast_reference(value Value, type_name u32) !Value {
 	if value is ReferenceValue {
 		storage_type := if value.storage_type != 0 { value.storage_type } else { value.type_name }
 		if !isnil(value.cell) && type_name != flat.source_type_voidptr && type_name != storage_type {
-			return reference_error('v.eval: native pointer reinterpretation is not supported')
+			array_header := type_name == flat.source_type_composition_one(.pointer, eval_type_array)
+			if !array_header || e.reference_read(value)! !is ArrayValue {
+				return reference_error('v.eval: native pointer reinterpretation is not supported')
+			}
 		}
 		return ReferenceValue{
 			...value
@@ -320,8 +303,8 @@ fn (e &Eval) cast_reference(value Value, type_name u32) !Value {
 			storage_type: storage_type
 		}
 	}
-	if value is i64 && value == 0 {
-		return ReferenceValue{ type_name: type_name }
+	if value is i64 {
+		return e.reference_from_address(value, type_name)!
 	}
 	return reference_error('v.eval: native pointer casts are not supported')
 }

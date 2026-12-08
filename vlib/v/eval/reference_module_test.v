@@ -2,6 +2,32 @@ module eval
 
 import v.parser
 
+fn test_eval_unqualified_builtin_calls_and_function_values_across_modules() ! {
+	mut e := create()
+	mut p := parser.Parser.new(&e.prefs)
+	p.parse_text('builtin/helpers.v', '
+module builtin
+pub fn int_min(a int, b int) int { return if a < b { a } else { b } }
+')
+	p.parse_text('helper/helper.v', '
+module helper
+pub fn smaller() int {
+	callback := int_min
+	return callback(8, 3) + int_min(4, 2)
+}
+')
+	a := p.parse_text('main.v', '
+import helper
+fn int_min(a int, b int) int { return 99 }
+fn main() {
+	assert helper.smaller() == 5
+	assert int_min(1, 2) == 99
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	e.run_files(a)!
+}
+
 fn test_eval_imported_global_references_do_not_capture_caller_locals() ! {
 	mut e := create()
 	mut p := parser.Parser.new(&e.prefs)

@@ -225,6 +225,7 @@ fn test_eval_native_pointer_cast_and_arithmetic_are_rejected() {
 		'fn main() { value := 1; pointer := &value; println(unsafe { pointer + 1 }) }',
 		'fn main() { value := u32(1); pointer := unsafe { &u8(&value) }; println(unsafe { *pointer }) }',
 		'fn main() { value := u32(1); address := voidptr(&value); pointer := unsafe { &u8(address) }; println(unsafe { *pointer }) }',
+		'fn main() { value := u32(1); address := u64(voidptr(&value)); pointer := unsafe { &u8(address) }; println(unsafe { *pointer }) }',
 	] {
 		mut e := create()
 		e.run_text(source) or {
@@ -249,19 +250,15 @@ fn main() {
 ') or { panic(err) }
 }
 
-fn test_eval_dynamic_element_addresses_are_rejected_before_they_can_retarget() {
+fn test_eval_dynamic_element_addresses_keep_their_allocation_after_rebinding() {
 	for source in [
-		'fn main() { mut values := [1, 2]; pointer := &values[0]; values = [3]; println(unsafe { *pointer }) }',
-		'struct Box { value int }\nfn leak(mut value Box) &Box { return &value }\nfn main() { mut values := [Box{value: 1}]; pointer := leak(mut values[0]); println(pointer) }',
-		'struct Box { value int }\nfn leak(value &Box) &Box { return value }\nfn main() { values := [Box{value: 1}]; pointer := leak(values[0]); println(pointer) }',
-		'struct Box { value int }\nfn leak(value &Box) &&Box { return &value }\nfn main() { values := [Box{value: 1}]; pointer := leak(values[0]); println(pointer) }',
+		'fn main() { mut values := [1, 2]; pointer := unsafe { &values[0] }; values = [3]; assert unsafe { *pointer } == 1; unsafe { *pointer = 8 }; assert values == [3] }',
+		'struct Box { mut: value int }\nfn leak(mut value Box) &Box { return &value }\nfn main() { mut values := [Box{value: 1}]; pointer := leak(mut values[0]); values = [Box{value: 9}]; assert pointer.value == 1; unsafe { pointer.value = 7 }; assert values[0].value == 9 }',
+		'struct Box { value int }\nfn leak(value &Box) &Box { return value }\nfn main() { values := [Box{value: 1}]; pointer := leak(values[0]); assert pointer.value == 1 }',
+		'struct Box { value int }\nfn leak(value &Box) &&Box { return &value }\nfn main() { values := [Box{value: 1}]; pointer := leak(values[0]); assert unsafe { (*pointer).value } == 1 }',
 	] {
 		mut e := create()
-		e.run_text(source) or {
-			assert err.msg().contains('references to array or map elements are not supported'), err.msg()
-			continue
-		}
-		assert false, 'element pointers need allocation identity independent of array variables'
+		e.run_text(source) or { panic(err) }
 	}
 }
 

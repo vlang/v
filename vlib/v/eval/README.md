@@ -21,19 +21,47 @@ Pointer receivers and mutable arguments share addressed storage. A pointer to a 
 array can be used to update its fields or elements. Pointer equality compares storage identity.
 Typed pointers can round-trip through `voidptr` without losing their original pointee type.
 
-The interpreter reports an error for nonzero integer-to-pointer conversion, incompatible pointer
-reinterpretation, pointer arithmetic, and addresses of array or map elements. Array and map
-element allocations do not yet have independent address identities in the evaluator.
+Dynamic arrays and maps retain shared allocation identities. Element references survive a local
+container going out of scope or being rebound. Array slices share their buffer; growing an array
+beyond its capacity allocates a new buffer while existing references retain the old one. Map
+entry references retain their storage when other entries are inserted or removed. Explicit
+`clone()` creates independent container storage, and fixed arrays retain value semantics.
 
-Mutable calls can temporarily borrow array or map elements; escaping those borrows is rejected.
-Rebinding or resizing a container through another alias while an element is borrowed is not yet
-modeled correctly. Independent allocation identity is needed to support that case.
+Embedding callers should use `runner.array_values(array)` and `map.entries_snapshot()` to read
+current container contents. The public `values` and `entries` fields hold construction data or
+header snapshots; aliases may have changed the underlying storage since those headers were made.
+
+## Native memory and runtime operations
+
+The runtime evaluator models allocation, deallocation, memory copying, string buffers, typed
+pointer indexing, and pointer offsets in its own memory store. `string.str`, array `data`, raw
+array headers, and compatible typed-pointer casts can access that store. Integer pointer
+round trips use addresses registered by the evaluator; arbitrary host addresses are rejected.
+Reads and writes check allocation bounds, nil pointers, and freed allocations.
+Ordinary strings expose protected copied buffers. Strings borrowed from evaluator-owned mutable
+allocations retain writable views of those allocations, including their literal ownership flags.
+
+The supported atomic load, store, exchange, fetch, and compare-exchange operations act on this
+storage with the width named by the operation. Evaluation is serial; these operations do not
+introduce concurrent execution.
+
+Runtime adapters provide string operations, clocks and stopwatches, CPU and memory queries,
+filesystem operations, files, and child processes. They preserve result/option wrappers and
+mutable receiver state. Other native C calls produce an unsupported-operation error rather than
+calling an arbitrary host address. Files and child processes owned by a run are closed when that
+run ends or the evaluator resets.
+
+Mutexes, reader/writer locks, and semaphores retain their state in serial execution. Try operations
+report whether a lock or token is available. An operation that would wait for another thread
+reports an error; concurrent execution is not implemented.
 
 ## Generics
 
 Runtime calls bind explicit and inferred generic arguments. Bindings carry through nested calls,
 generic struct fields and defaults, receiver methods, and closures. The evaluator uses declared
 argument types where available, including integer widths and imported type aliases.
+Floating-point casts preserve `f32` rounding and unsigned integer conversions. Successful implicit
+returns from result-returning functions, including closures, produce successful results.
 
 ## Program arguments
 
@@ -57,12 +85,15 @@ fn main() {
 of that configuration, available during global initialization as well as `main`. Supplying an
 empty array explicitly gives the program an empty `os.args`.
 
+An interpreted `exit(code)` stops the current run without terminating an embedding application.
+Read `runner.exit_code()` afterward; the CLI forwards that status to its caller. Each new run
+resets the exit code to zero.
+
 ## Self-hosting status
 
-Managed references, runtime generic bindings, and program arguments are prerequisites for
-interpreting the V compiler. They do not yet make the full compiler self-host under eval.
-The compiler also needs native runtime operations, including its C-backed atomics, raw-memory
-tables, and operating-system interfaces, which this backend does not implement.
+Managed references, runtime generic bindings, native memory, and operating-system adapters are
+prerequisites for interpreting the V compiler. A complete self-host check also has to exercise
+the compiler's parser, checker, code generator, and external C compiler together.
 
 This command exercises the compiler through eval with its arena allocator disabled:
 

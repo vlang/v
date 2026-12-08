@@ -90,7 +90,7 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 			...original
 			typ: runner.comptime_result_type
 		})
-		meta.materialize(mut a, value, literal) or {
+		meta.materialize(mut a, value, literal, &runner) or {
 			errors << meta_expression_error(original, request, err.msg())
 			continue
 		}

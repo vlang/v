@@ -65,18 +65,20 @@ fn test_linux_freestanding_tls_initialization_clone_and_invalid_images() ! {
 			}
 		}
 		for role in ['filesz', 'alignment', 'overflow', 'mapping_failure'] {
-			mut data := original.clone()
-			match role {
+			offset, replacement := match role {
 				'filesz' {
-					memsz := binary.little_endian_u64_at(data, tls + 40)
-					binary.little_endian_put_u64_at(mut data, memsz + 1, tls + 32)
+					tls + 32, binary.little_endian_u64_at(original, tls + 40) + 1
 				}
-				'alignment' { binary.little_endian_put_u64_at(mut data, 3, tls + 48) }
-				'overflow' { binary.little_endian_put_u64_at(mut data, ~u64(0), tls + 40) }
-				else { binary.little_endian_put_u64_at(mut data, u64(1) << 62, tls + 40) }
+				'alignment' { tls + 48, u64(3) }
+				'overflow' { tls + 40, ~u64(0) }
+				else { tls + 40, u64(1) << 62 }
 			}
+			previous := binary.little_endian_u64_at(original, offset)
+			binary.little_endian_put_u64_at(mut original, replacement, offset)
 			program := os.join_path(work, role)
-			os.write_file_array(program, data)!
+			os.write_file_array(program, original)!
+			// Restore the field so the next fixture starts from the default image.
+			binary.little_endian_put_u64_at(mut original, previous, offset)
 			os.chmod(program, 0o700)!
 			result := os.exec([program])
 			assert result.exit_code == 127, '${role}: ${result.output}'
@@ -84,7 +86,7 @@ fn test_linux_freestanding_tls_initialization_clone_and_invalid_images() ! {
 		}
 		rejected := os.exec([...base, '-cc', 'tcc', '-o', os.join_path(work, 'unsupported'), source])
 		assert rejected.exit_code != 0
-		assert rejected.output.contains('requires a C compiler with native TLS support'), rejected.output
+		assert rejected.output.contains('-freestanding requires a C compiler with native TLS support'), rejected.output
 	}
 }
 

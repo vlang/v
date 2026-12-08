@@ -182,8 +182,8 @@ aggregates containing them; evaluation reports an unsupported layout instead of 
 Function values and other execution-only objects cannot escape into the generated program as
 meta results. Optional values can be materialized in both their present and absent forms. Handle
 a fallible function's `!T` result inside the compile-time expression before returning its payload.
-Conversions of scalar aliases implementing `IError` to interfaces are currently unsupported and
-produce a compilation error.
+Conversions of type aliases implementing `IError` to interfaces produce a compilation error
+during evaluation. This applies to aliases of scalar and aggregate types.
 A native pointer cannot be transferred from the compiler process to the generated program.
 
 Formatted string interpolation is currently unsupported. Implicit string conversion of arrays and
