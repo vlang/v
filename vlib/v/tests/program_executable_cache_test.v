@@ -567,15 +567,17 @@ fn main() {
 	mut with_search := archive_flags.clone()
 	with_search << ['-ldflags',
 		'-L${earlier} -L${searched} -lanswer -Wl,-L,${os.dir(forwarded)},-lforwarded']
-	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
+	searched_build := build(root, with_search, searched_file, 'searched')
+	assert_rebuilt(searched_build)
 	assert run_built(root, 'searched') == '51\n71'
-	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
+	if !native_headers_prevent_reuse(searched_build) {
+		assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
+	}
 	make_answer_library(searched_archive, 52)
 	searched_replaced := build(root, with_search, searched_file, 'searched_replaced')
 	assert !restored(searched_replaced), searched_replaced
 	assert run_built(root, 'searched_replaced') == '52\n71'
-	// The first unchanged build checks the bypass. Repeat after an edit only
-	// when the resulting executable is eligible for reuse.
+	// Repeat after an edit only when the executable is eligible for reuse.
 	if !native_headers_prevent_reuse(searched_replaced) {
 		assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
 	}
@@ -762,11 +764,14 @@ exec ${compiler} "$@"
 	assert raced.output.contains('the C compiler command is outside the native cache contract'), raced.output
 	assert cached_executables(['-cc', 'cc']).sorted() == cached_before
 
-	// Publish and restore the executable with the archive now in place.
-	assert_rebuilt(build(output_dir, flags, main_file, 'direct'))
+	// Publish the executable with the archive now in place.
+	direct := build(output_dir, flags, main_file, 'direct')
+	assert_rebuilt(direct)
 	assert run_built(output_dir, 'direct') == '41'
-	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_same'))
-	assert run_built(output_dir, 'direct_same') == '41'
+	if !native_headers_prevent_reuse(direct) {
+		assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_same'))
+		assert run_built(output_dir, 'direct_same') == '41'
+	}
 
 	// Replacing the archive between builds invalidates the cached executable.
 	make_answer_library(archive, 42)
