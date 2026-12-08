@@ -12516,13 +12516,19 @@ pub fn run(args []string) {
 			eprintln(err.msg())
 			exit(1)
 		}
-		record_user_define(mut user_defines, mut compile_values, 'race')
-		if !c_compiler_explicit {
-			c_compiler = v3_race_default_c_compiler(c_compiler)
-		}
-		for flag in v3_race_c_flags {
-			if flag !in user_c_flags {
-				user_c_flags << flag
+		if target_os == 'windows' {
+			// No ThreadSanitizer runtime ships for Windows, so the V-native
+			// detector backs `-race` there (see doc/vrace.md).
+			record_user_define(mut user_defines, mut compile_values, 'vrace')
+		} else {
+			record_user_define(mut user_defines, mut compile_values, 'race')
+			if !c_compiler_explicit {
+				c_compiler = v3_race_default_c_compiler(c_compiler)
+			}
+			for flag in v3_race_c_flags {
+				if flag !in user_c_flags {
+					user_c_flags << flag
+				}
 			}
 		}
 		// Every module, builtin included, must be instrumented and carry the V line
@@ -13295,7 +13301,9 @@ pub fn run(args []string) {
 	if (verbose || show_timings) && !silent && !c_to_stdout && !use_implicit_tcc_semantics {
 		println('=== V compiler benchmark ===')
 	}
-	if race {
+	// On Windows `-race` is backed by the V-native detector, which needs no
+	// ThreadSanitizer runtime, so any C compiler is acceptable there.
+	if race && target_os != 'windows' {
 		v3_race_check_c_compiler(c_compiler, effective_c_compiler) or {
 			eprintln(err.msg())
 			exit(1)
@@ -17501,7 +17509,8 @@ pub fn run(args []string) {
 			}
 			g.set_prod(prefs.is_prod)
 			g.set_debug(prefs.is_debug)
-			g.set_race(race)
+			// On Windows the TSan hooks are replaced by the V-native detector.
+			g.set_race(race && target_os != 'windows')
 			g.set_vlines(is_debug && !is_c_debug)
 			g.set_check_overflow(check_overflow)
 			g.set_check_casts(check_casts)
@@ -17622,7 +17631,8 @@ pub fn run(args []string) {
 			}
 			g.set_prod(prefs.is_prod)
 			g.set_debug(prefs.is_debug)
-			g.set_race(race)
+			// On Windows the TSan hooks are replaced by the V-native detector.
+			g.set_race(race && target_os != 'windows')
 			g.set_vlines(is_debug && !is_c_debug)
 			g.set_check_overflow(check_overflow)
 			g.set_check_casts(check_casts)

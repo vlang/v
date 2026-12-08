@@ -52,12 +52,13 @@ fn test_race_targets_follow_the_thread_sanitizer_platforms() {
 		'linux':   'amd64'
 		'macos':   'arm64'
 		'freebsd': 'amd64'
+		'windows': 'amd64'
 	} {
 		v3_race_check_target(pref.target_from(target_os, target_arch)!, false)!
 	}
 	v3_race_check_target(pref.target_from('linux', 'arm64')!, false)!
 	for target_os, target_arch in {
-		'windows': 'amd64'
+		'windows': 'arm64'
 		'linux':   'arm32'
 		'openbsd': 'amd64'
 	} {

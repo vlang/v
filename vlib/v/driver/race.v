@@ -22,6 +22,9 @@ const v3_race_supported_targets = {
 	'macos':   ['amd64', 'arm64']
 	'freebsd': ['amd64']
 	'netbsd':  ['amd64']
+	// Windows has no ThreadSanitizer runtime; `-race` there uses the V-native
+	// detector from doc/vrace.md instead.
+	'windows': ['amd64']
 }
 
 // v3_race_gc_mode returns the garbage collection mode of a race build. ThreadSanitizer
