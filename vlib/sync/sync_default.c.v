@@ -295,6 +295,9 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	// (locking the semaphore), and then will continue running. See also .wait().
 	@[inline]
 	pub fn (mut sem Semaphore) post() {
+		$if vrace ? {
+			vrace_release(&sem.sem)
+		}
 		$if macos || ios {
 			sem.cond_post()
 		} $else {
@@ -308,6 +311,11 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	// In effect, it allows you to block threads, until the semaphore, is posted by another thread.
 	// See also .post().
 	pub fn (mut sem Semaphore) wait() {
+		$if vrace ? {
+			defer {
+				vrace_acquire(&sem.sem)
+			}
+		}
 		$if macos || ios {
 			sem.cond_wait()
 		} $else {

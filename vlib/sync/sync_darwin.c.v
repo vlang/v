@@ -292,6 +292,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// on the semaphore, the waiting thread will decrement the counter by 1, and
 	// then will continue running. See also .wait() .
 	pub fn (mut sem Semaphore) post() {
+		$if vrace ? {
+			vrace_release(&sem.count)
+		}
 		mut c := C.atomic_load_u32(&sem.count)
 		for c > 1 {
 			if C.atomic_compare_exchange_weak_u32(&sem.count, &c, c + 1) {
@@ -313,6 +316,11 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// In effect, it allows you to block threads, until the semaphore, is posted by another thread.
 	// See also .post() .
 	pub fn (mut sem Semaphore) wait() {
+		$if vrace ? {
+			defer {
+				vrace_acquire(&sem.count)
+			}
+		}
 		mut c := C.atomic_load_u32(&sem.count)
 		for c > 0 {
 			if C.atomic_compare_exchange_weak_u32(&sem.count, &c, c - 1) {

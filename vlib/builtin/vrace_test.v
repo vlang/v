@@ -59,6 +59,23 @@ $if vrace ? {
 		assert vrace_report_count() == before
 	}
 
+	fn vrace_sem_worker(addr voidptr, sem &sync.Semaphore) {
+		sem.wait()
+		vrace_write(addr)
+	}
+
+	fn test_vrace_semaphore_handoff_hides_race() {
+		mut value := 0
+		mut sem := &sync.Semaphore{}
+		sem.init(0)
+		before := vrace_report_count()
+		t := spawn vrace_sem_worker(&value, sem)
+		vrace_write(&value)
+		sem.post()
+		t.wait()
+		assert vrace_report_count() == before
+	}
+
 	fn test_vrace_release_acquire_hides_synchronised_writes() {
 		mut value := 0
 		gate := chan bool{}
