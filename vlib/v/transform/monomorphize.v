@@ -12088,6 +12088,23 @@ fn (mut t Transformer) generic_clone_call_type_args(node flat.Node, decl Generic
 	param_names := t.generic_fn_param_names(decl.node, decl.module)
 	is_receiver := t.generic_decl_is_receiver_method(decl.node)
 		&& !t.generic_call_is_static_assoc_selector(node, decl)
+	if !is_receiver {
+		if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
+			if explicit_source_ids.len == param_names.len {
+				// A complete explicit list fixes every binding; argument and return
+				// inference cannot replace it. Keep substitution and caller provenance.
+				mut call_args := []u32{cap: param_names.len}
+				for source_id in explicit_source_ids {
+					arg_source_id := t.subst_type(source_id, args_ids)
+					if t.generic_arg_is_unresolved(arg_source_id) {
+						return []u32{}
+					}
+					call_args << t.inherited_generic_arg_for_decl_module(arg_source_id, decl.module, args_ids)
+				}
+				return call_args
+			}
+		}
+	}
 	receiver_params := if is_receiver { t.generic_receiver_param_names(decl) } else { []string{} }
 	mut inferred := map[string]u32{}
 	mut param_idx := 0
@@ -12397,7 +12414,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		} else if node.kind == .if_expr && (i == 1 || i == 2) {
 			t.collect_generic_typeof_smartcasts(t.a.child(&node, 0), args_ids, i == 2)
 		}
-		child_context_source_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone())
+		child_context_source_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids)
 
 		child := t.clone_generic_node_with_return_context(t.a.child(&node, i), args_ids,
 			child_context_source_id)
