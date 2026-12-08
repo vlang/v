@@ -19,7 +19,7 @@ fn test_packer_writes_tag_and_value() {
 	mut p := new_packer(EncodeOpts{ initial_cap: 3 })
 	p.write_uint32(1, 150)
 	// field 1, wire type 0 -> tag 0x08; 150 -> 0x96 0x01
-	assert p.bytes() == [u8(0x08), u8(0x96), u8(0x01)]
+	assert p.bytes() == packer_fixture_bytes('\x08\x96\x01')
 	assert p.len() == 3
 }
 
@@ -58,7 +58,7 @@ fn test_packer_negative_int32_takes_ten_bytes() {
 fn test_packer_sint32_negative_is_one_byte() {
 	mut p := new_packer(EncodeOpts{ initial_cap: 2 })
 	p.write_sint32(1, -1)
-	assert p.bytes() == [u8(0x08), u8(0x01)]
+	assert p.bytes() == packer_fixture_bytes('\x08\x01')
 }
 
 fn test_packer_fixed_widths() {
@@ -92,7 +92,7 @@ fn test_packer_reset_keeps_capacity() {
 	assert p.bytes().cap == cap_before, 'reset kept the allocation'
 	// and the packer is usable again
 	p.write_uint32(1, 1)
-	assert p.bytes() == [u8(0x08), u8(0x01)]
+	assert p.bytes() == packer_fixture_bytes('\x08\x01')
 }
 
 fn test_packer_reserve_grows_once() {
@@ -157,7 +157,7 @@ fn test_packer_packed_empty_still_writes_a_header() {
 	// so the empty case still emits the tag and a zero length.
 	mut p := new_packer(EncodeOpts{ initial_cap: 2 })
 	p.write_packed_varints(1, []u64{})
-	assert p.bytes() == [u8(0x0a), u8(0x00)]
+	assert p.bytes() == packer_fixture_bytes('\x0a\x00')
 }
 
 fn test_packer_packed_sint32s() {
@@ -188,14 +188,5 @@ fn test_packer_many_fields_concatenate() {
 	p.write_uint32(2, 3)
 	p.write_bool(3, true)
 	out := p.bytes()
-	assert out == [
-		u8(0x0a),
-		u8(0x02),
-		u8(0x61),
-		u8(0x62),
-		u8(0x10),
-		u8(0x03),
-		u8(0x18),
-		u8(0x01),
-	]
+	assert out == packer_fixture_bytes('\x0a\x02ab\x10\x03\x18\x01')
 }

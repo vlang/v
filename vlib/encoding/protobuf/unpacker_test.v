@@ -275,8 +275,10 @@ fn test_unpacker_rejects_group_wire_types() {
 	// start_group is tag ...| 3. A group's extent cannot be found without
 	// reading fields the reader does not understand, so it is refused.
 	for n in [3, 4] {
-		data := [u8(0x08 | n), u8(0x01)]
-		mut u := new_unpacker(data, DecodeOpts{})
+		data := [u8(0x08 | n), u8(0x01)]!
+		// The reader borrows exactly the two bytes of this case.
+		bytes := unsafe { (&data[0]).vbytes(data.len) }
+		mut u := new_unpacker(bytes, DecodeOpts{})
 		number, wire_type := u.read_tag()!
 		if _ := u.skip_field(number, wire_type) {
 			assert false, 'expected group wire type ${n} to be refused'
@@ -290,8 +292,10 @@ fn test_unpacker_rejects_unassigned_wire_types() {
 	// Six and seven were never assigned, so a tag naming one is malformed
 	// rather than merely unknown.
 	for n in [6, 7] {
-		data := [u8(0x08 | n), u8(0x01)]
-		mut u := new_unpacker(data, DecodeOpts{})
+		data := [u8(0x08 | n), u8(0x01)]!
+		// The reader borrows exactly the two bytes of this case.
+		bytes := unsafe { (&data[0]).vbytes(data.len) }
+		mut u := new_unpacker(bytes, DecodeOpts{})
 		if got, _ := u.read_tag() {
 			assert false, 'expected wire type ${n} to be rejected, got ${got}'
 		} else {
@@ -422,7 +426,10 @@ fn test_unpacker_minimal_varint_passes_strict_mode() {
 
 fn test_unpacker_truncated_value_fails() {
 	// tag says varint, but the varint runs off the end
-	mut u := new_unpacker([u8(0x08), u8(0x80)], DecodeOpts{})
+	data := [u8(0x08), u8(0x80)]!
+	// Keep the original two-byte boundary when borrowing the fixture.
+	bytes := unsafe { (&data[0]).vbytes(data.len) }
+	mut u := new_unpacker(bytes, DecodeOpts{})
 	u.read_tag()!
 	if got := u.read_uint32() {
 		assert false, 'expected a truncated value to fail, got ${got}'
