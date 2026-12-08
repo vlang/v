@@ -17,6 +17,12 @@ When compiling packages, V ignores files that end in '_test.v'.
 
 `v` compiles with the current compiler in `vlib/v`.
 
+When the C compiler reports an error and the build fails, V sends the primary
+C diagnostic and compiler and target metadata to https://bugs.vlang.io.
+Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable reporting or set
+V_C_ERROR_BUG_REPORT_URL to use a different receiver. Test compilations and
+GitHub Actions skip reports to the default receiver.
+
 Use `v build script.vsh` to compile a `.vsh` script without running it.
 `v -skip-running script.vsh` works too.
 See `v help vsh` for what script mode changes.
