@@ -350,10 +350,17 @@ fn (mut e Eval) maybe_call_runtime_os_method(receiver StructValue, method_name s
 			return runtime_os_success(Value(i64(read)))
 		}
 		'read' {
-			if args.len != 1 || args[0] !is ArrayValue {
+			if args.len != 1 {
 				return error('v.eval: os.File.read expects a byte array')
 			}
-			array := args[0] as ArrayValue
+			argument := args[0]
+			buffer := if argument is ReferenceValue {
+				e.reference_read(argument)!
+			} else {
+				argument
+			}
+			if buffer !is ArrayValue { return error('v.eval: os.File.read expects a byte array') }
+			array := buffer as ArrayValue
 			if e.normalize_type_name(array.elem_type_name) != flat.source_type_u8 {
 				return error('v.eval: os.File.read expects []u8')
 			}

@@ -2,6 +2,27 @@ module eval
 
 import v.parser
 
+fn test_eval_unrelated_constants_do_not_shadow_imported_modules() ! {
+	mut e := create()
+	mut p := parser.Parser.new(&e.prefs)
+	p.parse_text('unrelated/unrelated.v', 'module unrelated\npub const target = 17\npub const value = 99\n')
+	p.parse_text('target/target.v', '
+module target
+pub const value = 5
+pub struct Item { pub: number int }
+pub fn Item.new() Item { return Item{number: value} }
+')
+	a := p.parse_text('main.v', '
+import target
+fn main() {
+	assert target.Item.new().number == 5
+	assert target.value == 5
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	e.run_files(a)!
+}
+
 fn test_eval_unqualified_builtin_calls_and_function_values_across_modules() ! {
 	mut e := create()
 	mut p := parser.Parser.new(&e.prefs)

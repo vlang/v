@@ -95,9 +95,10 @@ pub:
 
 pub struct RangeValue {
 pub:
-	start     i64
-	end       i64
-	inclusive bool
+	start          i64
+	end            i64
+	inclusive      bool
+	elem_type_name u32
 }
 
 // ValueWrapper identifies evaluator-created options and results.
@@ -2397,8 +2398,8 @@ fn (mut e Eval) set_selector_value(container Value, field_name string, value Val
 		ArrayValue { return e.set_array_header_field(container, field_name, value) }
 		StructValue {
 			mut st := StructValue{
-				type_name: container.type_name
-				fields:    container.fields.clone()
+				...container
+				fields: container.fields.clone()
 			}
 			st.fields[field_name] = e.adapt_value_to_type_name(value, e.struct_field_type_name(container,
 				field_name))
@@ -2744,7 +2745,8 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 		end := e.value_as_int(flow_value(end_signal))!
 		for i := start; i < end; i++ {
 			e.open_scope()
-			e.assign_loop_vars(key_id, val_id, Value(i), void_value(), false)
+			e.assign_loop_vars(key_id, val_id, Value(i), void_value(), false,
+				e.infer_expr_type_name(container_id), u32(0))
 			signal := e.exec_stmts(body)!
 			e.close_scope()!
 			if signal.kind == .break_ {
@@ -2770,7 +2772,12 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 			last := if container.inclusive { container.end + 1 } else { container.end }
 			for i := container.start; i < last; i++ {
 				e.open_scope()
-				e.assign_loop_vars(key_id, val_id, Value(i), void_value(), false)
+				e.assign_loop_vars(key_id, val_id, Value(i), void_value(), false,
+					if container.elem_type_name != 0 {
+						container.elem_type_name
+					} else {
+						flat.source_type_int
+					}, u32(0))
 				signal := e.exec_stmts(body)!
 				e.close_scope()!
 				if signal.kind == .break_ {
@@ -2794,7 +2801,8 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 			mut arr := container
 			for i, item in e.array_values(arr)! {
 				e.open_scope()
-				e.assign_loop_vars(key_id, val_id, Value(i64(i)), item, true)
+				e.assign_loop_vars(key_id, val_id, Value(i64(i)), item, true,
+					flat.source_type_int, arr.elem_type_name)
 				signal := e.exec_stmts(body)!
 				if is_mut_loop {
 					if value := e.loop_mut_value(key_id, val_id, true) {
@@ -2839,7 +2847,8 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 			mut m := container
 			for entry in m.map_entries() {
 				e.open_scope()
-				e.assign_loop_vars(key_id, val_id, entry.key, entry.value, true)
+				e.assign_loop_vars(key_id, val_id, entry.key, entry.value, true,
+					m.key_type_name, m.value_type_name)
 				signal := e.exec_stmts(body)!
 				if is_mut_loop {
 					if value := e.loop_mut_value(key_id, val_id, true) {
@@ -2883,7 +2892,8 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 		string {
 			for i, ch in container {
 				e.open_scope()
-				e.assign_loop_vars(key_id, val_id, Value(i64(i)), Value(i64(ch)), true)
+				e.assign_loop_vars(key_id, val_id, Value(i64(i)), Value(i64(ch)), true,
+					flat.source_type_int, flat.source_type_u8)
 				signal := e.exec_stmts(body)!
 				e.close_scope()!
 				if signal.kind == .break_ {
@@ -2915,14 +2925,14 @@ fn (e &Eval) flow_targets_loop(signal FlowSignal, loop_label string) bool {
 	return signal.label.len == 0 || signal.label == loop_label
 }
 
-fn (mut e Eval) assign_loop_vars(key_id flat.NodeId, val_id flat.NodeId, key Value, value Value, has_value bool) {
+fn (mut e Eval) assign_loop_vars(key_id flat.NodeId, val_id flat.NodeId, key Value, value Value, has_value bool, key_type u32, value_type u32) {
 	if int(val_id) >= 0 && e.node(val_id).kind != .empty {
-		e.assign_target(key_id, key, true) or {}
-		e.assign_target(val_id, value, true) or {}
+		e.assign_target_typed(key_id, key, true, key_type) or {}
+		e.assign_target_typed(val_id, value, true, value_type) or {}
 	} else if has_value {
-		e.assign_target(key_id, value, true) or {}
+		e.assign_target_typed(key_id, value, true, value_type) or {}
 	} else {
-		e.assign_target(key_id, key, true) or {}
+		e.assign_target_typed(key_id, key, true, key_type) or {}
 	}
 }
 
@@ -3067,8 +3077,9 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 		}
 		.range {
 			return RangeValue{
-				start: e.value_as_int(e.eval_expr(e.child(node, 0))!)!
-				end:   e.value_as_int(e.eval_expr(e.child(node, 1))!)!
+				start:          e.value_as_int(e.eval_expr(e.child(node, 0))!)!
+				end:            e.value_as_int(e.eval_expr(e.child(node, 1))!)!
+				elem_type_name: e.infer_expr_type_name(e.child(node, 0))
 			}
 		}
 		.cast_expr, .as_expr {
@@ -3152,7 +3163,7 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			return Value(e.eval_fn_literal(id, node)!)
 		}
 		else {
-			return error('v.eval: unsupported expression `${node.kind}`')
+			return error('v.eval: unsupported expression `${node.kind}` in `${e.current_function_label()}`')
 		}
 	}
 }
@@ -3248,8 +3259,9 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 				return end_signal
 			}
 			return value_flow(RangeValue{
-				start: e.value_as_int(flow_value(start_signal))!
-				end:   e.value_as_int(flow_value(end_signal))!
+				start:          e.value_as_int(flow_value(start_signal))!
+				end:            e.value_as_int(flow_value(end_signal))!
+				elem_type_name: e.infer_expr_type_name(e.child(node, 0))
 			})
 		}
 		.cast_expr, .as_expr {
@@ -3592,22 +3604,14 @@ fn (mut e Eval) lookup_const(module_name string, name string) ?Value {
 		e.consts[module_name][name] = entry
 		return value
 	}
-	if e.comptime_mode {
-		if module_name != 'builtin' && 'builtin' in e.consts && name in e.consts['builtin'] {
-			return e.lookup_const('builtin', name)
-		}
-		file_name := e.current_file_name()
-		if file_name in e.file_import_symbols && name in e.file_import_symbols[file_name] {
-			imported := e.file_import_symbols[file_name][name]
-			if imported != module_name {
-				return e.lookup_const(imported, name)
-			}
-		}
-		return none
+	if module_name != 'builtin' && 'builtin' in e.consts && name in e.consts['builtin'] {
+		return e.lookup_const('builtin', name)
 	}
-	for mod_name in e.consts.keys() {
-		if name in e.consts[mod_name] {
-			return e.lookup_const(mod_name, name)
+	file_name := e.current_file_name()
+	if file_name in e.file_import_symbols && name in e.file_import_symbols[file_name] {
+		imported := e.file_import_symbols[file_name][name]
+		if imported != module_name {
+			return e.lookup_const(imported, name)
 		}
 	}
 	return none
@@ -4453,7 +4457,7 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 		else {}
 	}
 
-	return error('v.eval: unsupported selector `${field}` on `${e.runtime_type_name(left)}`')
+	return error('v.eval: unsupported selector `${field}` on `${e.runtime_type_name(left)}` in `${e.current_function_label()}`')
 }
 
 fn (e &Eval) eval_sum_selector(value SumValue, field string) !Value {
@@ -5474,8 +5478,7 @@ fn (mut e Eval) eval_match_condition_flow(cond_id flat.NodeId, target_id flat.No
 	value := flow_value(signal)
 	if value is RangeValue {
 		return value_flow(RangeValue{
-			start:     value.start
-			end:       value.end
+			...value
 			inclusive: true
 		})
 	}
@@ -5625,6 +5628,8 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 		if memory.found { return memory }
 		if module_name == 'C' {
 			if fn_name == 'writev' { return e.runtime_os_writev(args) }
+			native_value := e.maybe_call_runtime_native_builtin(fn_name, args)!
+			if native_value.found { return native_value }
 			process_value := e.maybe_call_runtime_process_c_builtin(fn_name, args)!
 			if process_value.found { return process_value }
 			atomic_value := e.maybe_call_atomic_builtin(fn_name, args)!
@@ -5937,10 +5942,11 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 			}
 		}
 		typ := e.normalize_type_name(receiver.type_name)
-		if !e.comptime_mode && typ in [flat.source_type_id('os.File'),
+		if !e.comptime_mode && (typ in [flat.source_type_id('os.File'),
 			flat.source_type_id('os.Process'), flat.source_type_id('time.StopWatch'),
 			flat.source_type_id('time.Time'), flat.source_type_id('sync.Mutex'),
-			flat.source_type_id('sync.RwMutex'), flat.source_type_id('sync.Semaphore')] {
+			flat.source_type_id('sync.RwMutex'), flat.source_type_id('sync.Semaphore')]
+			|| (typ == flat.source_type_string && method_name == 'free')) {
 			result := e.call_value_method(e.reference_read(receiver)!, typ, method_name, args)!
 			if result.receiver_changed { e.reference_write(receiver, result.receiver)! }
 			return MethodCallResult{ value: result.value, receiver: receiver }
@@ -5970,6 +5976,8 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		}
 	}
 	if !e.comptime_mode && receiver is string && static_type_name in [u32(0), flat.source_type_string] {
+		memory_method := e.maybe_call_string_memory_method(receiver, method_name, args)!
+		if memory_method.found { return memory_method.result }
 		method := e.maybe_call_runtime_string_method(receiver, method_name, args)!
 		if method.found { return MethodCallResult{ value: method.value, receiver: receiver } }
 	}
@@ -6043,7 +6051,7 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		}
 		return result
 	}
-	return error('v.eval: unsupported method `${method_name}` on `${e.runtime_type_name(receiver)}`')
+	return error('v.eval: unsupported method `${method_name}` on `${e.runtime_type_name(receiver)}` in `${e.current_function_label()}`')
 }
 
 fn (mut e Eval) direct_builtin_str_method_value(receiver Value, static_type_name_id u32, method_name string, args []Value) ?Value {

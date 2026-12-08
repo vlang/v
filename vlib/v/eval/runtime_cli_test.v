@@ -74,6 +74,8 @@ fn main() {
 	assert text == "compiler:eval"
 	assert builder.len == 0
 	println(text)
+	for byte in "Az" { assert byte.is_letter() }
+	for byte in [u8(65), 90] { assert byte.is_letter() }
 	unsafe {
 		buffer := malloc(3 * int(sizeof(u32)))
 		mut words := &u32(buffer)

@@ -45,6 +45,11 @@ struct MemoryObject {
 	value Value
 }
 
+struct RuntimeStringMemoryMethod {
+	found  bool
+	result MethodCallResult
+}
+
 fn is_nil_reference(reference ReferenceValue) bool {
 	return isnil(reference.cell) && isnil(reference.allocation)
 }
@@ -62,6 +67,9 @@ fn (e &Eval) memory_allocate(size i64) !ReferenceValue {
 }
 
 fn (e &Eval) string_reference(value string) ReferenceValue {
+	if isnil(value.str) && value.len == 0 {
+		return ReferenceValue{ type_name: flat.source_type_composition_one(.pointer, flat.source_type_u8) }
+	}
 	// The host address is used only as an internal identity key, never as interpreted memory.
 	key := '${uint(value.str)}:${value.len}'
 	if reference := e.memory.strings[key] { return reference }
@@ -84,6 +92,37 @@ fn (e &Eval) runtime_string_literal(value string) string {
 
 fn (e &Eval) string_literal_flag(value string) i64 {
 	return i64(value.is_lit)
+}
+
+fn (mut e Eval) maybe_call_string_memory_method(receiver string, method_name string, args []Value) !RuntimeStringMemoryMethod {
+	if method_name != 'free' { return RuntimeStringMemoryMethod{} }
+	if e.comptime_mode {
+		return error('vmeta: pointer operations are not available at compile time')
+	}
+	if args.len != 0 { return error('v.eval: string.free expects no arguments') }
+	unchanged := RuntimeStringMemoryMethod{
+		found:  true
+		result: MethodCallResult{ value: void_value(), receiver: receiver }
+	}
+	if e.prefs.user_defines.any(it.all_before('=').trim_space() == 'prealloc') { return unchanged }
+	if receiver.is_lit == -98761234 {
+		e.write_stdout('double string.free() detected\n')
+		return unchanged
+	}
+	if receiver.is_lit == 1 || isnil(receiver.str) { return unchanged }
+	key := '${uint(receiver.str)}:${receiver.len}'
+	if pointer := e.memory.strings[key] {
+		if is_nil_reference(pointer) { return unchanged }
+		e.maybe_call_memory_builtin('builtin', 'free', [Value(pointer)])!
+	}
+	// A host string whose buffer has never escaped has no simulated allocation.
+	// Freeing only its evaluated header avoids copying that buffer just to discard it.
+	// The nil host pointer is confined to this empty freed header.
+	freed := string{ str: unsafe { nil }, len: 0, is_lit: -98761234 }
+	return RuntimeStringMemoryMethod{
+		found:  true
+		result: MethodCallResult{ value: void_value(), receiver_changed: true, receiver: Value(freed) }
+	}
 }
 
 fn (e &Eval) memory_string_offsets() (i64, i64) {

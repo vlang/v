@@ -95,11 +95,13 @@ Managed references, runtime generic bindings, native memory, and operating-syste
 prerequisites for interpreting the V compiler. A complete self-host check also has to exercise
 the compiler's parser, checker, code generator, and external C compiler together.
 
-This command exercises the compiler through eval with its arena allocator disabled:
+This command exercises the compiler through eval with its arena allocator, caches, and background
+memory monitor disabled. The serial evaluator cannot run the monitor concurrently with compilation:
 
 ```sh
 ./v -no-parallel -no-prealloc -gc none -b eval run vlib/v/v.v \
-  -no-parallel -no-prealloc -gc none -o /tmp/v-eval-self.c vlib/v/v.v
+  --no-cache -no-memory-limit -silent -no-parallel -no-prealloc -gc none \
+  -o /tmp/v-eval-self.c vlib/v/v.v
 ```
 
 A successful self-host check must produce compiler output and then build and run the resulting

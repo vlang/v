@@ -41,7 +41,7 @@ fn (e &Eval) clone_storage_value(value Value) !Value {
 		StructValue {
 			mut fields := map[string]Value{}
 			for name, field in value.fields { fields[name] = e.clone_storage_value(field)! }
-			return StructValue{ type_name: value.type_name, fields: fields }
+			return StructValue{ ...value, fields: fields }
 		}
 		SumValue {
 			return SumValue{ ...value, payload: &Value(e.clone_storage_value(value.payload)!) }
@@ -289,7 +289,7 @@ fn (e &Eval) array_to_header(receiver ArrayValue, original StructValue) !StructV
 	for field in ['data', 'len', 'cap', 'offset', 'element_size', 'flags'] {
 		fields[field] = e.array_header_field(receiver, field)!
 	}
-	return StructValue{ type_name: original.type_name, fields: fields }
+	return StructValue{ ...original, fields: fields }
 }
 
 fn (e &Eval) set_array_header_field(receiver ArrayValue, field string, value Value) !ArrayValue {

@@ -264,6 +264,16 @@ fn (e &Eval) comptime_comparison_operand(id flat.NodeId, value Value) Value {
 fn (e &Eval) comptime_operand_type(left_id flat.NodeId, right_id flat.NodeId) u32 {
 	left := e.comptime_numeric_type(e.infer_expr_type_name(left_id))
 	right := e.comptime_numeric_type(e.infer_expr_type_name(right_id))
+	if !e.comptime_mode {
+		if typ := e.runtime_literal_operand_type(left_id, right) { return typ }
+		if typ := e.runtime_literal_operand_type(right_id, left) { return typ }
+		if comptime_is_integer_type(left) && comptime_is_integer_type(right) {
+			if promoted := vtypes.infix_integer_promotion_type(vtypes.builtin_type_value_id(left),
+				vtypes.builtin_type_value_id(right)) {
+				return promoted.source_type_id()
+			}
+		}
+	}
 	if !isnil(e.comptime_type_checker) && comptime_is_integer_type(left)
 		&& comptime_is_integer_type(right) {
 		if left == right { return left }
@@ -298,6 +308,36 @@ fn (e &Eval) comptime_operand_type(left_id flat.NodeId, right_id flat.NodeId) u3
 		return flat.source_type_f32
 	}
 	return if left != 0 { left } else { right }
+}
+
+fn (e &Eval) runtime_literal_operand_type(id flat.NodeId, other_type u32) ?u32 {
+	if other_type == flat.source_type_int
+		|| (!comptime_is_integer_type(other_type) && other_type !in [
+			flat.source_type_f32,
+			flat.source_type_f64,
+		]) {
+		return none
+	}
+	value := e.runtime_integer_literal_value(id)?
+	if other_type in [flat.source_type_i8, flat.source_type_u8, flat.source_type_char,
+		flat.source_type_i16, flat.source_type_u16]
+		&& e.comptime_integer_cast(value, other_type) != value {
+		return flat.source_type_int
+	}
+	return other_type
+}
+
+fn (e &Eval) runtime_integer_literal_value(id flat.NodeId) ?i64 {
+	node := e.node(id)
+	if node.kind == .int_literal { return comptime_integer_literal(node.value) or { return none } }
+	if node.kind == .paren && node.children_count == 1 {
+		return e.runtime_integer_literal_value(e.child(node, 0))
+	}
+	if node.kind == .prefix && node.children_count == 1 && node.op in [.plus, .minus] {
+		value := e.runtime_integer_literal_value(e.child(node, 0))?
+		return if node.op == .minus { -value } else { value }
+	}
+	return none
 }
 
 fn (e &Eval) comptime_infix_operand_type(node &flat.Node) u32 {
@@ -360,14 +400,8 @@ fn (e &Eval) comptime_mixed_sign_comparison(node &flat.Node, left Value, right V
 }
 
 fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value {
-	if !e.comptime_mode {
-		if left is ReferenceValue || right is ReferenceValue {
-			return e.apply_infix(node.op, left, right)
-		}
-		if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
-			if value := e.comptime_mixed_sign_comparison(node, left, right) { return value }
-		}
-		return e.comptime_typed_infix(node.op, left, right, e.comptime_infix_operand_type(node))
+	if !e.comptime_mode && (left is ReferenceValue || right is ReferenceValue) {
+		return e.apply_infix(node.op, left, right)
 	}
 	lhs := if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
 		e.comptime_comparison_operand(e.child(node, 0), left)

@@ -1,6 +1,7 @@
 module eval
 
 import os
+import v.parser
 
 fn test_eval_host_files_preserve_results_and_metadata() {
 	dir := os.join_path(os.vtmp_dir(), 'eval_host_files_${os.getpid()}')
@@ -243,4 +244,64 @@ fn main() {
 }
 ') or { panic(err) }
 	assert e.stdout() == 'buffers\n'
+}
+
+fn test_eval_host_file_read_uses_registered_mutable_parameter_signature() {
+	dir := os.join_path(os.vtmp_dir(), 'eval_host_read_signature_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'input.txt')
+	os.write_file(path, 'abcdefghij') or { panic(err) }
+	source := os.join_path(dir, 'read.v')
+	os.write_file(source, 'import os
+struct Buffer { mut: data []u8 }
+fn main() {
+	mut input := os.open(os.args[1]) or { panic(err) }
+	mut backing := []u8{len: 8, init: u8(90)}
+	alias := unsafe { backing[..] }
+	pointer := unsafe { &backing[1] }
+	mut view := unsafe { backing[1..6] }
+	assert (input.read(mut view) or { panic(err) }) == 5
+	assert backing == [u8(90), 97, 98, 99, 100, 101, 90, 90]
+	assert alias[1] == u8(97)
+	assert unsafe { *pointer } == u8(97)
+	mut buffer := Buffer{data: []u8{len: 8, init: u8(88)}}
+	field_alias := unsafe { buffer.data[..] }
+	assert (input.read(mut buffer.data) or { panic(err) }) == 5
+	assert buffer.data == [u8(102), 103, 104, 105, 106, 88, 88, 88]
+	assert field_alias[0] == u8(102)
+	assert (input.read(mut buffer.data) or { 0 }) == 0
+	assert buffer.data[0] == u8(102)
+	input.close()
+	mut again := os.open(os.args[1]) or { panic(err) }
+	unsafe {
+		storage := malloc(12)
+		vmemset(storage, 81, 12)
+		mut native := []u8(array{data: storage, len: 12, cap: 12, element_size: 1})
+		assert (again.read(mut native) or { panic(err) }) == 10
+		assert native[0] == u8(97)
+		assert native[9] == u8(106)
+		assert native[10] == u8(81)
+		assert (&u8(storage))[0] == u8(97)
+		free(storage)
+	}
+	again.close()
+	println("read")
+}
+') or { panic(err) }
+	compiled := os.exec([@VEXE, '-no-parallel', '-cc', @CCOMPILER, '-gc', 'none', 'run', source,
+		path])
+	assert compiled.exit_code == 0, compiled.output
+	mut e := create()
+	e.set_script_args([source, path])
+	mut p := parser.Parser.new(&e.prefs)
+	// Loading the actual declaration gives read its mut []u8 parameter, so the
+	// evaluator passes a managed reference instead of an untyped array value.
+	p.parse_file(os.join_path(os.dir(@VEXE), 'vlib', 'os', 'file.c.v'))
+	p.parse_file(os.join_path(os.dir(@VEXE), 'vlib', 'os', 'os.c.v'))
+	a := p.parse_file(source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	e.run_files(a) or { panic(err.msg() + '\n' + e.stdout()) }
+	assert e.stdout() == compiled.output
+	assert e.stdout() == 'read\n'
 }
