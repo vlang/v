@@ -104,6 +104,19 @@ fn (mut g FlatGen) write_line_directive_text(directive string) {
 	g.line_start = true
 }
 
+// gen_vrace_write emits a V-native race barrier for an assignment target.
+// Only storage that the normal expression path treats as an lvalue is reported;
+// taking the address of a C temporary would describe the wrong object.
+fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) bool {
+	if !g.vrace || g.cur_fn_name.starts_with('vrace_') || !g.race_header_read_is_lvalue(id) {
+		return false
+	}
+	g.write('vrace_write((void*)(&(')
+	g.gen_expr(id)
+	g.write(')));')
+	return true
+}
+
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {
 	if !g.race || types.unalias_type(g.usable_expr_type(id)) !is types.String {
 		return false

@@ -81,32 +81,49 @@ fn vrace_report(addr u64, tid u64, is_write bool) {
 	if vrace_silent {
 		return
 	}
+	vrace_lock()
+	was_silent := vrace_silent
+	vrace_silent = true
 	vrace_reports++
+	vrace_unlock()
 	kind := if is_write { 'write' } else { 'read' }
+	// Printing itself can be instrumented; suppress nested reports.
 	eprintln('vrace: data race on ${kind} at 0x${addr:x} by thread ${tid}')
+	vrace_lock()
+	vrace_silent = was_silent
+	vrace_unlock()
 }
 
 // vrace_read reports a read of addr to the detector.
+@[markused]
 pub fn vrace_read(addr voidptr) {
 	vrace_access(addr, false)
 }
 
 // vrace_write reports a write of addr to the detector.
+@[markused]
 pub fn vrace_write(addr voidptr) {
 	vrace_access(addr, true)
 }
 
 // vrace_readrange reports a read of len bytes starting at addr.
+@[markused]
 pub fn vrace_readrange(addr voidptr, len int) {
-	for i in 0 .. len {
+	// One shadow entry covers an aligned word, so visit words, not bytes.
+	mut i := 0
+	for i < len {
 		vrace_access(voidptr(u64(addr) + u64(i)), false)
+		i += 8
 	}
 }
 
 // vrace_writerange reports a write of len bytes starting at addr.
+@[markused]
 pub fn vrace_writerange(addr voidptr, len int) {
-	for i in 0 .. len {
+	mut i := 0
+	for i < len {
 		vrace_access(voidptr(u64(addr) + u64(i)), true)
+		i += 8
 	}
 }
 
@@ -126,15 +143,16 @@ fn vrace_access(addr voidptr, is_write bool) {
 		entry.r = VRaceClock{}
 		entry.w = VRaceClock{}
 	}
+	mut report := false
 	if same {
 		if is_write {
 			if !vrace_clock_le(&entry.w, &cur) || !vrace_clock_le(&entry.r, &cur) {
-				vrace_report(a, tid, true)
+				report = true
 			}
 			entry.w = cur
 		} else {
 			if !vrace_clock_le(&entry.w, &cur) {
-				vrace_report(a, tid, false)
+				report = true
 			}
 			vrace_clock_merge(mut &entry.r, &cur)
 		}
@@ -145,9 +163,14 @@ fn vrace_access(addr voidptr, is_write bool) {
 	}
 	vrace_clocks[slot] = cur
 	vrace_unlock()
+	// Formatting and stderr I/O must not happen while holding the global lock.
+	if report {
+		vrace_report(a, tid, is_write)
+	}
 }
 
 // vrace_release publishes the calling thread's clock on addr.
+@[markused]
 pub fn vrace_release(addr voidptr) {
 	a := u64(addr) & ~u64(7)
 	tid := vrace_current_thread_id()
@@ -165,6 +188,7 @@ pub fn vrace_release(addr voidptr) {
 }
 
 // vrace_acquire merges the clock published on addr into the calling thread.
+@[markused]
 pub fn vrace_acquire(addr voidptr) {
 	a := u64(addr) & ~u64(7)
 	tid := vrace_current_thread_id()
@@ -179,6 +203,7 @@ pub fn vrace_acquire(addr voidptr) {
 }
 
 // vrace_disable suppresses reports until vrace_enable is called.
+@[markused]
 pub fn vrace_disable() {
 	vrace_lock()
 	vrace_silent = true
@@ -186,6 +211,7 @@ pub fn vrace_disable() {
 }
 
 // vrace_enable resumes reporting after vrace_disable.
+@[markused]
 pub fn vrace_enable() {
 	vrace_lock()
 	vrace_silent = false
@@ -193,6 +219,7 @@ pub fn vrace_enable() {
 }
 
 // vrace_report_count returns the number of races reported so far.
+@[markused]
 pub fn vrace_report_count() u64 {
 	vrace_lock()
 	n := vrace_reports

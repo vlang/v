@@ -8,8 +8,11 @@ notably `windows/amd64`. It is **not** wired into `-race` yet.
 
 ## Status
 
-Phase 1 of the plan in the tracking issue: the runtime and its API exist behind
-`-d vrace`. Existing `-race` builds are unchanged and still use ThreadSanitizer.
+Phases 1 and part of 2 of the plan in the tracking issue: the runtime and its
+API exist behind `-d vrace`, and the C backend emits a write barrier for each
+V assignment with an addressable left-hand side. Read barriers and the other
+backends are not done yet. Existing `-race` builds are unchanged and still use
+ThreadSanitizer.
 
 ## Why a V detector
 
@@ -49,13 +52,21 @@ program, so one run can find several races.
 
 ## Limits
 
-- The shadow table holds 4096 entries; older entries are reused in a ring.
-  Very large programs can therefore miss a race.
-- At most 64 thread slots are tracked. Later threads reuse a slot, which can
-  hide or invent a happens-before edge.
-- Only addresses that V explicitly reports are checked. Until phase 2 adds
-  compiler barriers, that means the V runtime's own synchronization points and
-  explicit test calls — not arbitrary user loads and stores.
+- The 4096-entry shadow and 1024-entry release tables are direct-mapped:
+  addresses that collide on the index overwrite each other, so history can be
+  lost and a race missed. There is no replacement policy.
+- At most 64 thread slots are tracked (a larger clock array makes V emit a
+  multi-megabyte stack temporary during global initialisation). Later threads reuse a slot, and an OS
+  thread ID can be reused after a thread exits, which can hide or invent a
+  happens-before edge. This makes the detector unsuitable as a production
+  replacement until slots can be reclaimed safely.
+- Reports and the disable flag are process-wide, not per-thread.
+- No compiler or runtime integration emits `vrace_release`/`vrace_acquire` for
+  V's channels, mutexes or semaphores yet, so synchronised programs will be
+  reported as racy. That integration is required before phase 4.
+- Only addresses that V explicitly reports are checked. The C backend currently
+  emits write barriers for simple assignments; reads, compound assignments and
+  non-C backends still need barriers, so some user races remain invisible.
 - The detector is not a drop-in replacement for TSan yet and is not enabled by
   `-race`.
 
