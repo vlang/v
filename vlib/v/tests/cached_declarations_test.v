@@ -432,7 +432,7 @@ struct Point {').replace_once('println(C.review_nested_choice())', 'println(C.re
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
 	// An edited header is compiled directly without any V-owned header form.
 	os.write_file(header, 'static inline int review_cached_headers_value(void) { return 38; }\n')!
-	// The same build checks that a header can replace a compiler macro with a function.
+	// Also check that a header can replace a compiler macro with a function.
 	os.write_file(macro_header, '#undef __STDC_HOSTED__
 static inline int __STDC_HOSTED__(void) { return 7; }
 static inline int review_value(void) { return __STDC_HOSTED__(); }
@@ -441,17 +441,12 @@ static inline int review_value(void) { return __STDC_HOSTED__(); }
 	edited_with_macro := '#include <v_prelude_macro_test.h>\n' + edited_program.replace_once('struct Point {',
 		'fn C.review_value() int\n\nstruct Point {').replace_once('println(C.review_nested_choice())',
 		'println(C.review_nested_choice())\n\tprintln(C.review_value())')
-	os.write_file(main_file, edited_with_macro)!
-	again := build(root, flags, main_file, 'again')
-	assert !again.contains('V3 TinyCC prelude'), again
-	assert run_built(root, 'again') == '1\n1\n7\n' + program_output
-
-	// The environment is what it was, and so is every header that was read.
+	// Add a header earlier in the same search path while checking the other edits.
 	os.write_file(os.join_path(first, 'v_prelude_choice_test.h'), 'static inline int review_choice(void) { return 2; }\n')!
-	os.write_file(main_file, edited_program + '\nfn added_1() {}\n')!
+	os.write_file(main_file, edited_with_macro + '\nfn added_1() {}\n')!
 	shadowed := build(root, flags, main_file, 'shadowed')
 	assert !shadowed.contains('V3 TinyCC prelude'), shadowed
-	assert run_built(root, 'shadowed') == '2\n1\n' + program_output
+	assert run_built(root, 'shadowed') == '2\n1\n7\n' + program_output
 
 	// TinyCC looks beside the including header first for a quoted include.
 	os.write_file(os.join_path(nested_dir, 'v_prelude_inner_test.h'), 'static inline int review_nested_choice(void) { return 2; }\n')!
