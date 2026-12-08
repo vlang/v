@@ -132,6 +132,7 @@ fn (mut vt Vet) vet_file(path string) {
 	vt.vprintln("vetting file '${path}'...")
 	vt.source = os.read_file(path) or { return }
 	mut p := parser.Parser.new(prefs)
+	p.preload_source(path, vt.source)
 	vt.a = p.parse_file(path)
 	vt.mod = 'main'
 	vt.filtered_lines = {
@@ -158,7 +159,7 @@ fn (mut vt Vet) vet_file(path string) {
 			vt.visit(child)
 		}
 	}
-	source_lines := os.read_lines(vt.file) or { []string{} }
+	source_lines := vt.source.split_into_lines()
 	for ln, line in source_lines {
 		vt.vet_line(source_lines, line, ln)
 	}
