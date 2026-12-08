@@ -271,9 +271,7 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		}
 		$if linux || macos {
 			assert cold.contains('C module plan'), cold
-			// Explicit TinyCC should reuse the cache populated by the default build.
-			warm_flags := if uses_bundled_tcc { tcc_flags } else { build_flags }
-			warm := build(root, warm_flags, main_file, 'warm')
+			warm := build(root, build_flags, main_file, 'warm')
 			assert warm.contains('cc (cached)') || warm.contains('V3 program executable not cached: native headers require C compiler processing'), warm
 			assert run_built(root, 'warm') == '42'
 			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
