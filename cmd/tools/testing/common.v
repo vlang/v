@@ -974,19 +974,25 @@ pub fn (mut ts TestSession) test() {
 	remaining_files = vtest.filter_vtest_only(remaining_files, fix_slashes: false)
 	ts.files = remaining_files
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
-	if ts.will_compile {
-		// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
-		ts.setup_build_environment(remaining_files)
+	list := os.getenv_opt(test_list_units_env)
+	shared_v3_candidates := if ts.will_compile {
+		find_shared_v3 := list == none && os.getenv('VTEST_NO_SHARED_V3') != '1'
+			&& (os.getenv(shared_v3_env) == '' || os.getenv(shared_v3_ownership_env) == '')
+		constraints, candidates := scan_test_build_inputs(remaining_files, find_shared_v3)
+		ts.setup_build_environment_from_constraints(constraints)
+		candidates
+	} else {
+		[]string{}
 	}
-	if list := os.getenv_opt(test_list_units_env) {
-		ts.write_units(list, remaining_files) or {
-			eprintln('cannot write the test units to `${list}`: ${err}')
+	if list_path := list {
+		ts.write_units(list_path, remaining_files) or {
+			eprintln('cannot write the test units to `${list_path}`: ${err}')
 			exit(1)
 		}
 		os.rmdir_all(ts.vtmp_dir) or {}
 		exit(0)
 	}
-	ts.prepare_shared_v3(remaining_files)
+	ts.prepare_shared_v3(shared_v3_candidates)
 	// The pool works on units: a single file, or a batch of the tests of one module.
 	mut units := ts.test_units(remaining_files)
 	mut njobs := test_runner_jobs(ts.will_compile)
@@ -1887,6 +1893,7 @@ const shared_v3_env = 'V3_TEST_UNIT_SHARED_V3'
 const shared_v3_src_env = 'V3_TEST_UNIT_V3_SRC'
 const shared_v3_ownership_env = 'V3_TEST_UNIT_SHARED_V3_OWNERSHIP'
 const shared_v3_min_builders = 2
+const shared_v3_source_marker = "'v.v'"
 
 // shared_v3_names are the executables that prepare_shared_v3 builds in the session folder.
 const shared_v3_names = ['shared_v3', 'shared_v3_ownership']
@@ -1908,7 +1915,7 @@ fn (ts &TestSession) shared_v3_compilers_to_build(files []string, need_plain boo
 			continue
 		}
 		source := os.read_file(path) or { continue }
-		if !source.contains("'v.v'") {
+		if !source.contains(shared_v3_source_marker) {
 			continue
 		}
 		ownership_builder := ownership_remaining > 0 && source.contains("'-d', 'ownership'")
@@ -1941,7 +1948,7 @@ fn (ts &TestSession) shared_v3_compilers_to_build(files []string, need_plain boo
 // prepare_shared_v3 prepares a compiler variant when at least two runnable files may use it.
 // If preparation fails, tests can still build the compiler themselves.
 fn (mut ts TestSession) prepare_shared_v3(files []string) {
-	if !ts.will_compile || os.getenv('VTEST_NO_SHARED_V3') == '1' {
+	if files.len < shared_v3_min_builders {
 		return
 	}
 	need_plain := os.getenv(shared_v3_env) == ''
@@ -2176,11 +2183,16 @@ fn find_started_redis_on_default_port(process_lines []string) !string {
 	return error('could not find a redis-server process, that serves the default port 6379')
 }
 
-// build_constraints returns the `// vtest build:` expressions of `files`.
-fn build_constraints(files []string) []string {
+// scan_test_build_inputs collects build constraints and optionally the files that might
+// build a shared compiler, so preparation need only reread possible candidates.
+fn scan_test_build_inputs(files []string, find_shared_v3 bool) ([]string, []string) {
 	mut constraints := []string{}
+	mut shared_v3_candidates := []string{}
 	for file in files {
 		text := os.read_file(file) or { continue }
+		if find_shared_v3 && text.contains(shared_v3_source_marker) {
+			shared_v3_candidates << file
+		}
 		if !text.contains('// vtest build:') {
 			continue
 		}
@@ -2190,16 +2202,21 @@ fn build_constraints(files []string) []string {
 			}
 		}
 	}
-	return constraints
+	return constraints, shared_v3_candidates
 }
 
+// setup_build_environment sets the build facts and defines required by the files.
 pub fn (mut ts TestSession) setup_build_environment(files []string) {
+	constraints, _ := scan_test_build_inputs(files, false)
+	ts.setup_build_environment_from_constraints(constraints)
+}
+
+fn (mut ts TestSession) setup_build_environment_from_constraints(constraints []string) {
 	facts, mut defines := pref.get_build_facts_and_defines()
 	if github_job.starts_with('sanitize-') {
 		defines << 'sanitized_job'
 	}
 	// Add the runtime information that a constraint of these files asks for.
-	constraints := build_constraints(files)
 	needs := fn [constraints] (define string) bool {
 		return constraints.any(it.contains(define))
 	}

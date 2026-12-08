@@ -4,6 +4,24 @@ import os
 import time
 import v.build_constraint
 
+fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
+	root := os.join_path(os.vtmp_dir(), 'test_build_inputs_${os.getpid()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	builder := os.join_path(root, 'builder_test.v')
+	missing := os.join_path(root, 'missing_test.v')
+	os.write_file(ordinary, '// vtest build: present_python?\nfn test_ordinary() {}\n')!
+	os.write_file(builder, "// vtest build: linux\nconst entry = 'v.v'\n")!
+	files := [ordinary, missing, builder]
+	constraints, candidates := scan_test_build_inputs(files, true)
+	assert constraints == ['present_python?', 'linux']
+	assert candidates == [builder]
+	plain_constraints, no_candidates := scan_test_build_inputs(files, false)
+	assert plain_constraints == constraints
+	assert no_candidates.len == 0
+}
+
 fn test_shared_v3_preparation_requires_two_unskipped_candidates() {
 	root := os.join_path(os.vtmp_dir(), 'shared_v3_builders_${os.getpid()}')
 	os.mkdir(root)!
