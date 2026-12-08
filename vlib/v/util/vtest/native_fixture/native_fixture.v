@@ -7,8 +7,7 @@ import time
 
 const exe_suffix = $if windows { '.exe' } $else { '' }
 
-// run executes a native backend probe with the supplied compiler.
-// Reduced bootstrap compilers build a fallback once per test session.
+// run executes a native backend probe using one backend-specific build per test session.
 pub fn run(backend string, compiler string, local_fallback string, args []string) os.Result {
 	session := os.vtmp_dir()
 	mut shared_path := ''
@@ -33,13 +32,7 @@ pub fn run(backend string, compiler string, local_fallback string, args []string
 	} else if os.is_executable(local_path) {
 		command[index] = local_path
 	} else {
-		result := os.exec(command)
-		message := result.output.to_lower()
-		missing := message.contains('${backend} support is not compiled into this executable')
-			|| (backend == 'amd64' && message.contains('x64 support is not compiled into this executable'))
-		if result.exit_code == 0 || !missing {
-			return result
-		}
+		// Asking the launcher for the backend first can trigger a full production build.
 		command[index] = shared_native_fixture_compiler(backend, compiler, shared_path) or {
 			build_native_fixture_compiler(backend, compiler, local_path)
 			local_path
