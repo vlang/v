@@ -471,7 +471,7 @@ fn test_issue_27281_test_lookup_rejects_sibling_above_boundary() {
 	explicit_lookup := '@vlib|${project}'
 	explicit_test_file := os.join_path(foo_dir, 'foo_test.v')
 	explicit_res :=
-		issue_20147_run(['-path', '${explicit_lookup}', '-check', explicit_test_file], '', '')
+		issue_20147_run(['-no-builtin', '-path', '${explicit_lookup}', '-check', explicit_test_file], '', '')
 	assert explicit_res.exit_code == 0, explicit_res.output
 }
 
@@ -695,7 +695,7 @@ fn test_issue_27281_marker_bounded_symlinked_module_root_keeps_logical_name() {
 		}
 	}
 	res :=
-		issue_20147_run(['-shared', '-check', logical_foo_dir], '', '')
+		issue_20147_run(['-no-builtin', '-shared', '-check', logical_foo_dir], '', '')
 	assert res.exit_code == 0, res.output
 }
 
