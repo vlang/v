@@ -109,7 +109,7 @@ fn test_encode_user() {
 		last_name:     'Johnson'
 		is_registered: true
 		typ:           0
-		pets:          'foo'
+		pets:          '"foo"'
 	}
 	expected := '{"age":10,"nums":[1,2,3],"lastName":"Johnson","IsRegistered":true,"type":0,"pet_animals":"foo"}'
 	out := json.encode[User](usr)
@@ -319,7 +319,7 @@ fn test_nested_type() {
 				last_name:     'Johnson'
 				is_registered: true
 				typ:           0
-				pets:          'little foo'
+				pets:          '"little foo"'
 			}
 			'Boo': User{
 				age:           20
@@ -327,7 +327,7 @@ fn test_nested_type() {
 				last_name:     'Smith'
 				is_registered: false
 				typ:           4
-				pets:          'little boo'
+				pets:          '"little boo"'
 			}
 		}
 		extra:     {
