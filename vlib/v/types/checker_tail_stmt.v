@@ -4781,9 +4781,15 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	}
 	init_type_text := flat.source_type_name(init_type_id)
 	is_synthetic_embed_file := tc.struct_init_is_synthetic_embed_file(id)
-	// Synthesized literals have no source spelling of their type: `$embed_file`, and
-	// `Expr.Count(x)`, which the parser lowers to a hidden variant struct literal.
+	// A materialized value carries its canonical type, not a constructor written
+	// at the requesting expression. Its retained original source owns access
+	// checks; the generated fields still undergo normal type checking below.
+	is_meta_materialized := node.kind == .struct_init
+		&& node.flags & flat.node_flag_meta_materialized_struct != 0
+	// Synthesized literals have no source spelling of their type: meta values,
+	// `$embed_file`, and `Expr.Count(x)`, lowered to a hidden variant struct literal.
 	raw_source_type_text := if is_synthetic_embed_file
+		|| is_meta_materialized
 		|| flat.source_type_syntax(node.source_value_id()).named_variant() {
 		''
 	} else {
@@ -5015,7 +5021,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	if init_struct := struct_type_from_type(init_type) {
 		decl_module := tc.struct_module_for_type(init_struct.source_type_id())
 		noinit_same_main_module := decl_module in ['', 'main'] && tc.cur_module in ['', 'main']
-		if decl_module != tc.cur_module && !noinit_same_main_module {
+		if decl_module != tc.cur_module && !noinit_same_main_module && !is_meta_materialized {
 			if decl_id := tc.source_struct_decl_id_for_name(init_struct.source_type_id()) {
 				if tc.declaration_has_attribute(decl_id, 'noinit') {
 					display_name := tc.diagnostic_type_name(init_type)
@@ -5041,7 +5047,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		// and stays subject to the check, as does a type a user happened to call
 		// `AnonStruct_...`: neither is a name the parser made up for a literal.
 		if init_type_id !in [checker_tail_source_struct, checker_source_union]
-			&& !tc.a.contextual_anon_struct_types[init_type_id] {
+			&& !tc.a.contextual_anon_struct_types[init_type_id] && !is_meta_materialized {
 			if visibility_type_id := tc.struct_init_private_type_id(init_type, init_struct) {
 				private_name := if visibility_type_id == init_struct.source_type_id() {
 					init_struct.name()
@@ -5212,7 +5218,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					expected = typ
 					found = true
 				}
-				if found && tc.unsafe_depth == 0 && !is_synthetic_embed_file
+				if found && tc.unsafe_depth == 0 && !is_synthetic_embed_file && !is_meta_materialized
 					&& tc.resolve_selective_import_type_symbol_id(init_type_id) == none {
 					owner_base_id := if flat.source_type_shape(init_name_id).has(.leading_bracket) {
 						init_name_id
@@ -24601,7 +24607,9 @@ fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, other_i
 	return *clean_type
 }
 
-fn infix_integer_promotion_type(lhs Type, rhs Type) ?Type {
+// infix_integer_promotion_type returns the shared integer type for an infix
+// expression. Compile-time execution uses the same widening rule as checking.
+pub fn infix_integer_promotion_type(lhs Type, rhs Type) ?Type {
 	if lhs.source_type_id() == rhs.source_type_id() {
 		return lhs
 	}

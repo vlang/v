@@ -971,6 +971,31 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id flat.NodeId, ba
 	return ['${imported_module}.${base.value_text()}']
 }
 
+fn (mut t Transformer) prepare_meta_retained_specializations() {
+	// Worker AST views keep only newly emitted instances in specialized_fn_nodes.
+	// Snapshot earlier instances once, before forking those private output maps.
+	for id, _ in t.a.specialized_fn_nodes {
+		if id < 0 || id >= t.a.nodes.len || t.a.nodes[id].kind != .fn_decl {
+			continue
+		}
+		key := '${t.a.specialized_fn_modules[id]}\n${t.a.nodes[id].value}'
+		t.meta_retained_specializations[key] = flat.NodeId(id)
+	}
+}
+
+fn (t &Transformer) meta_retained_specialization(decl GenericFnDecl, args_ids []u32) ?flat.NodeId {
+	if t.meta_retained_specializations.len == 0 {
+		return none
+	}
+	name := specialized_generic_fn_value(decl.node.value, args_ids)
+	id := t.meta_retained_specializations['${decl.module}\n${name}'] or { return none }
+	if int(id) < 0 || int(id) >= t.a.nodes.len || t.a.nodes[int(id)].kind != .fn_decl
+		|| t.a.nodes[int(id)].value != name {
+		return none
+	}
+	return id
+}
+
 fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, args_ids []u32) {
 	// Callers pass the canonical arguments used to form `clone_value`. Resolving
 	// them again in the declaration module could rebind a caller-owned type.
@@ -981,6 +1006,15 @@ fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, arg
 	if t.generic_fn_spec_nodes.contains(key) || t.generic_fn_specs_in_progress.contains(key)
 		|| t.pending_generic_fn_spec_keys.contains(key) {
 		return
+	}
+	$if vmeta ? {
+		if clone_id := t.meta_retained_specialization(decl, concrete_args) {
+			// Resolve retained instances before dispatch. Worker output roots are
+			// rebased during merge, so an existing base node must never be queued.
+			t.generic_fn_spec_nodes.set(key, clone_id)
+			t.generated_fn_used_names(decl, clone_id, concrete_args)
+			return
+		}
 	}
 	t.pending_generic_fn_spec_keys.set(key, true)
 	value := specialized_generic_fn_value(decl.node.value, concrete_args)
@@ -4943,6 +4977,12 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	if clone_id := t.generic_fn_spec_nodes.get(spec_key) {
 		return clone_id
 	}
+	$if vmeta ? {
+		if clone_id := t.meta_retained_specialization(decl, concrete_args_source_ids) {
+			t.generic_fn_spec_nodes.set(spec_key, clone_id)
+			return clone_id
+		}
+	}
 	if t.generic_fn_specs_in_progress.contains(spec_key) {
 		return flat.empty_node
 	}
@@ -5032,7 +5072,12 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		&& decl.file !in t.tc.diagnostic_files
 	// An instance that the program's code asks for is checked (see LibraryBodies).
 	program_library_instance := library_clone && t.library_bodies.program_specs.contains(spec_key)
-	header_only := library_clone && !t.library_instance_needs_body(concrete_args_source_ids.clone())
+	mut preserve_generic_source := false
+	$if vmeta ? {
+		preserve_generic_source = !isnil(t.tc) && t.tc.meta_preserve_generics
+	}
+	header_only := library_clone && !preserve_generic_source
+		&& !t.library_instance_needs_body(concrete_args_source_ids.clone())
 		&& !program_library_instance
 	if library_clone {
 		t.tc.library_instances++

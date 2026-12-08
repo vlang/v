@@ -1,7 +1,8 @@
 module main
 
 fn test_optional_compiler_inherits_launcher_build_mode() {
-	for base_args in [ownership_compiler_build_args, ['-all-backends', '-gc', 'none']] {
+	for base_args in [ownership_compiler_build_args, meta_compiler_build_args,
+		['-all-backends', '-gc', 'none']] {
 		args := optional_compiler_build_args(base_args, '')
 		msan := optional_compiler_build_args(base_args, 'sanitize-memory-clang')
 		$if prod {
