@@ -1,5 +1,9 @@
 module math
 
+$if windows && tinyc {
+	#flag windows @VEXEROOT/vlib/math/fma_windows_tcc.def
+}
+
 fn C.fma(f64, f64, f64) f64
 
 struct FmaRandom {
