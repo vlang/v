@@ -122,10 +122,17 @@ fn test_c_output_reports_checker_diagnostics() ! {
 	add_inherited_return_rejection(mut batch)!
 	add_recursive_interface_rejections(mut batch)!
 	add_parallel_immutable_assignment(mut batch)!
+	$if !windows {
+		batch.add('windows_system_info.c.v', 'fn probe_windows_system_info() {\n\tx := C.SYSTEM_INFO{}\n\tdump(x)\n}\n',
+			'probe_windows_system_info')!
+		batch.expect_line('windows_system_info.c.v', 2, 'unknown type `C.SYSTEM_INFO`')
+	}
 	batch.write_entrypoint()!
 	result := run_checker_fixture(['-no-retry-compilation', '-o', os.join_path(root, 'main.c'),
 		root])
 	assert result.exit_code != 0, result.output
+	assert !result.output.contains('C compilation error'), result.output
+	assert !result.output.contains('builder error'), result.output
 	batch.check_output(result.output)
 }
 
