@@ -973,8 +973,10 @@ pub fn (mut ts TestSession) test() {
 	remaining_files = vtest.filter_vtest_only(remaining_files, fix_slashes: false)
 	ts.files = remaining_files
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
-	// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
-	ts.setup_build_environment(remaining_files)
+	if ts.will_compile {
+		// Shared compiler preparation and batching evaluate `// vtest build:` constraints.
+		ts.setup_build_environment(remaining_files)
+	}
 	if list := os.getenv_opt(test_list_units_env) {
 		ts.write_units(list, remaining_files) or {
 			eprintln('cannot write the test units to `${list}`: ${err}')
@@ -1259,7 +1261,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 		exec_env['V3CACHE'] = os.join_path(test_folder_path, 'v3cache')
 	}
 	mut should_be_built := true
-	if details.vbuild != '' {
+	if ts.will_compile && produces_file_output && details.vbuild != '' {
 		should_be_built = ts.build_environment.eval(details.vbuild) or {
 			eprintln('${file}:${details.vbuild_line}:17: error during parsing the `// v test build` expression `${details.vbuild}`: ${err}')
 			false

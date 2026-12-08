@@ -405,7 +405,7 @@ fn test_tool_batch_that_fails_names_only_the_rejected_file() ! {
 	mut paths := []string{}
 	for name, source in {
 		'a.v': 'module main\n\nfn main() {\n\tprintln(1)\n}\n'
-		'b.v': 'module main\nfn main() {\n  x:=1\n println(x)\n}\n'
+		'b.v': '// vtest build: false\nmodule main\nfn main() {\n  x:=1\n println(x)\n}\n'
 		'c.v': 'module main\n\nfn main() {\n\tprintln(3)\n}\n'
 	} {
 		path := os.join_path(root, name)
@@ -417,9 +417,11 @@ fn test_tool_batch_that_fails_names_only_the_rejected_file() ! {
 		mut ts := new_test_session('-silent fmt -inprocess -verify', false)
 		ts.fail_fast = stop_early
 		ts.vexe = @VEXE
+		ts.custom_defines << 'fmt_build_probe'
 		ts.files << paths
 		assert ts.tool_units(paths) == [paths.join('\n')]
 		ts.test()
+		assert 'fmt_build_probe' !in ts.build_environment.defines
 		expected_ok := if stop_early { 1 } else { 2 }
 		assert ts.benchmark.nok == expected_ok
 		assert ts.benchmark.nfail == 1
