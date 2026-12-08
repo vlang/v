@@ -3,6 +3,7 @@
 // of the freestanding runtime, and the macOS arm64 freestanding build.
 import os
 import v.cmdexec
+import v.util.vtest.native_fixture
 
 const vexe = @VEXE
 
@@ -150,7 +151,8 @@ fn test_native_asm_lowering() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, native_asm_program)!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', exe, source])
+	build := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output
@@ -171,7 +173,8 @@ fn test_linux_amd64_freestanding_runtime() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, freestanding_runtime_program + linux_process_probes.to_string())!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-freestanding', '-b', 'amd64', '-o', exe, source])
+	build := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-freestanding', '-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	assert_probe_output([exe, 'posix_memalign'], 'bad=0\n')
 	assert_probe_output([exe, 'fork_execve'], fork_execve_output)
@@ -191,7 +194,8 @@ fn test_native_asm_rejects_out_of_range_immediates() {
 	}
 	wide_source := os.join_path(root, 'wide.v')
 	os.write_file(wide_source, native_asm_imm_too_wide_program)!
-	wide := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
+	wide := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
 	assert wide.exit_code != 0, wide.output
 	assert wide.output.contains('does not fit a sign-extended 32-bit immediate'), wide.output
 }
@@ -264,8 +268,8 @@ fn test_macos_arm64_freestanding_builds_and_runs() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, macos_arm64_freestanding_program)!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-freestanding', '-os', 'macos', '-b', 'arm64', '-o', exe,
-		source])
+	build := native_fixture.run('arm64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-freestanding', '-os', 'macos', '-b', 'arm64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	header := os.read_bytes(exe)!
 	assert header.len > 8
