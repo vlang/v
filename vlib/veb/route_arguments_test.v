@@ -125,6 +125,12 @@ fn test_route_arguments_context_only_handlers() {
 	for method in [http.Method.get, .post, .put, .patch, .delete, .head, .options] {
 		ctx := route_arguments_request(method, '/ping', '')
 		assert ctx.res.status_code == int(http.Status.ok)
-		assert ctx.res.body == method.str()
+		if method == .head {
+			// HEAD keeps the advertised length but must not carry a payload.
+			assert ctx.res.body == ''
+			assert ctx.res.header.get(.content_length) or { '' } == 'HEAD'.len.str()
+		} else {
+			assert ctx.res.body == method.str()
+		}
 	}
 }

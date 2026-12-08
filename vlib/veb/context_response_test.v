@@ -121,11 +121,13 @@ fn test_send_response_to_client_omits_content_length_for_an_informational_status
 	assert_header_absent(ctx.res.header, .content_length)
 }
 
-fn test_send_response_to_client_keeps_a_preset_content_length_on_a_no_content_status() {
+fn test_send_response_to_client_drops_a_preset_content_length_on_a_no_content_status() {
+	// RFC 9110 section 8.6 forbids Content-Length on a 204, so `no_content`
+	// drops even an explicitly preset value.
 	mut ctx := resp_ctx(.get, {})
 	ctx.res.header.set(.content_length, '0')
 	ctx.no_content()
-	assert_header(ctx.res.header, .content_length, '0')
+	assert_header_absent(ctx.res.header, .content_length)
 }
 
 fn test_send_response_to_client_drops_a_second_response_over_one_connection() {

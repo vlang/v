@@ -32,7 +32,8 @@ pub enum RedirectType {
 // response before after-middleware runs. A replacement send can then keep
 // headers the middleware prepared instead of deleting them as leftovers.
 struct MiddlewareHeaderSnapshot {
-	taken   bool
+	taken bool
+mut:
 	headers map[string]string
 }
 
