@@ -584,7 +584,8 @@ fn (dir ToolCacheWipeDir) remove_folder(name string) ! {
 // at any depth, and never followed.
 fn (dir ToolCacheWipeDir) remove_tree(name string) ! {
 	child := dir.open_folder(name) or {
-		opened := err.msg()
+		// Some libcs reuse the strerror buffer on the next filesystem error.
+		opened := err.msg().clone()
 		if dir.item(name).kind == .folder {
 			// A real folder that cannot be read can still go when it is empty. When it cannot, why it
 			// could not be opened is what the user needs to know, not that it is not empty.
