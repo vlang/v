@@ -213,10 +213,11 @@ struct FieldInfo {
 
 struct ScopeFrame {
 mut:
-	vars        map[string]Value
-	references  map[string]ReferenceValue
-	types       flat.TypeTextBindings
-	defer_stmts []flat.NodeId
+	vars           map[string]Value
+	references     map[string]ReferenceValue
+	types          flat.TypeTextBindings
+	defer_stmts    []flat.NodeId
+	goto_reentered bool
 }
 
 struct CallFrame {
@@ -283,6 +284,7 @@ enum FlowKind {
 	break_
 	continue_
 	return_
+	goto_
 }
 
 struct FlowSignal {
@@ -316,6 +318,7 @@ mut:
 	memory                    &MemoryState = &MemoryState{}
 	runtime_os_files          map[int]os.File
 	runtime_os_next_file      int
+	runtime_os_dirs           map[i64]&RuntimeDirectoryStream
 	runtime_os_processes      map[int]RuntimeOSProcess
 	runtime_os_next_process   int
 	runtime_os_errno          int
@@ -397,6 +400,7 @@ pub fn (mut e Eval) run_files(a &flat.FlatAst) ![]Value {
 	defer {
 		e.close_runtime_os_processes()
 		e.close_runtime_os_files()
+		e.close_runtime_os_dirs()
 	}
 	return e.run_program() or {
 		if err is RuntimeExit {
@@ -435,6 +439,7 @@ fn value_flow(value Value) FlowSignal {
 fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.close_runtime_os_processes()
 	e.close_runtime_os_files()
+	e.close_runtime_os_dirs()
 	e.runtime_exit_code = 0
 	e.runtime_os_errno = 0
 	e.a = unsafe { a }
@@ -888,7 +893,10 @@ fn (mut e Eval) run_implicit_main() ![]Value {
 	e.call_stack << frame
 	mut values := [void_value()]
 	mut escaped := normal_flow()
-	for stmt in e.implicit_main {
+	stmts := e.implicit_main.map(it.node)
+	mut i := 0
+	for i < e.implicit_main.len {
+		stmt := e.implicit_main[i]
 		frame = CallFrame{
 			module_name: stmt.module_name
 			file_name:   stmt.file_name
@@ -902,10 +910,23 @@ fn (mut e Eval) run_implicit_main() ![]Value {
 			values = flow_values_or_void(signal.values)
 			break
 		}
+		if signal.kind == .goto_ {
+			if target := e.statement_label_index(stmts, signal.label) {
+				e.prepare_active_goto(stmts, i, target)
+				i = target
+				continue
+			}
+		}
 		if signal.kind != .normal {
 			escaped = signal
 			break
 		}
+		i++
+	}
+	if escaped.kind == .goto_ {
+		e.close_scope_for_flow(escaped)!
+		e.call_stack.delete(e.call_stack.len - 1)
+		return e.unresolved_goto_error(stmts, escaped.label, 'implicit main')
 	}
 	e.run_deferred_stmts()!
 	e.close_scope()!
@@ -1089,7 +1110,19 @@ fn (mut e Eval) declare_var_typed(name string, value Value, type_name_id u32) {
 		}
 	}
 	e.scopes[e.scopes.len - 1].vars[name] = value
-	e.scopes[e.scopes.len - 1].references.delete(name)
+	mut retained_reference := false
+	if e.scopes[e.scopes.len - 1].goto_reentered {
+		if reference := e.scopes[e.scopes.len - 1].references[name] {
+			if !isnil(reference.cell) && isnil(reference.allocation) && reference.steps.len == 0 {
+				// Re-executing a declaration in the same active lexical scope reuses
+				// its local storage, including addresses that escaped before the jump.
+				mut cell := reference.cell
+				cell.value = value
+				retained_reference = true
+			}
+		}
+	}
+	if !retained_reference { e.scopes[e.scopes.len - 1].references.delete(name) }
 	declared := if type_name_id == 0 && value is ReferenceValue {
 		value.type_name
 	} else {
@@ -1346,6 +1379,11 @@ fn (mut e Eval) call_function(module_name string, fn_name string, args []Value) 
 		body_ids = body_ids[body_start..].clone()
 	}
 	signal := e.exec_stmts(body_ids)!
+	if signal.kind == .goto_ {
+		e.close_scope_for_flow(signal)!
+		e.call_stack.delete(e.call_stack.len - 1)
+		return e.unresolved_goto_error(body_ids, signal.label, '${target_module}.${fn_name}')
+	}
 	e.run_deferred_stmts()!
 	mutated_args := e.collect_mutated_param_args(params, args)
 	adapted_values := if signal.kind == .return_ {
@@ -1375,6 +1413,8 @@ fn (mut e Eval) exec_stmts(stmts []flat.NodeId) !FlowSignal {
 	mut i := 0
 	for i < stmts.len {
 		stmt_id := stmts[i]
+		mut signal := normal_flow()
+		mut advance := 1
 		if int(stmt_id) >= 0 {
 			node := e.node(stmt_id)
 			if node.kind == .label_stmt && i + 1 < stmts.len {
@@ -1382,37 +1422,30 @@ fn (mut e Eval) exec_stmts(stmts []flat.NodeId) !FlowSignal {
 				if int(next_id) >= 0 {
 					next_node := e.node(next_id)
 					if next_node.kind == .for_stmt {
-						signal := e.exec_for(next_node, node.value)!
-						if signal.kind != .normal {
-							return signal
-						}
-						i += 2
-						continue
-					}
-					if next_node.kind == .for_in_stmt {
-						signal := e.exec_for_in(next_node, node.value)!
-						if signal.kind != .normal {
-							return signal
-						}
-						i += 2
-						continue
-					}
-					if e.is_multi_init_for_block(next_node) {
-						signal := e.exec_labeled_multi_init_for(next_node, node.value)!
-						if signal.kind != .normal {
-							return signal
-						}
-						i += 2
-						continue
+						signal = e.exec_for(next_node, node.value)!
+						advance = 2
+					} else if next_node.kind == .for_in_stmt {
+						signal = e.exec_for_in(next_node, node.value)!
+						advance = 2
+					} else if e.is_multi_init_for_block(next_node) {
+						signal = e.exec_labeled_multi_init_for(next_node, node.value)!
+						advance = 2
 					}
 				}
 			}
 		}
-		signal := e.exec_stmt(stmt_id)!
+		if advance == 1 { signal = e.exec_stmt(stmt_id)! }
+		if signal.kind == .goto_ {
+			if target := e.statement_label_index(stmts, signal.label) {
+				e.prepare_active_goto(stmts, i, target)
+				i = target
+				continue
+			}
+		}
 		if signal.kind != .normal {
 			return signal
 		}
-		i++
+		i += advance
 	}
 	return normal_flow()
 }
@@ -1451,19 +1484,19 @@ fn (mut e Eval) exec_labeled_multi_init_for(node &flat.Node, loop_label string) 
 	if int(init_id) >= 0 {
 		init_signal := e.exec_stmt(init_id)!
 		if init_signal.kind != .normal {
-			e.close_scope()!
+			e.close_scope_for_flow(init_signal)!
 			return init_signal
 		}
 	}
 	signal := e.exec_for(e.node(loop_id), loop_label)!
-	e.close_scope()!
+	e.close_scope_for_flow(signal)!
 	return signal
 }
 
 fn (mut e Eval) exec_block(node &flat.Node) !FlowSignal {
 	e.open_scope()
 	signal := e.exec_stmts(e.children(node))!
-	e.close_scope()!
+	e.close_scope_for_flow(signal)!
 	return signal
 }
 
@@ -1559,6 +1592,10 @@ fn (mut e Eval) exec_stmt(id flat.NodeId) !FlowSignal {
 				label: node.value
 			}
 		}
+		.goto_stmt {
+			if e.comptime_mode { return error('vmeta: goto is not available at compile time') }
+			return FlowSignal{ kind: .goto_, label: node.value }
+		}
 		.assert_stmt {
 			cond_signal := e.eval_expr_flow(e.child(node, 0))!
 			if cond_signal.kind != .normal {
@@ -1603,7 +1640,11 @@ fn (mut e Eval) register_defer_stmt(id flat.NodeId) {
 	} else {
 		e.scopes.len - 1
 	}
-	e.scopes[scope_idx].defer_stmts << id
+	// A backward goto can revisit the same lexical defer in an active scope.
+	// Native scoped defers execute once when that scope eventually exits.
+	if node.value == 'function' || id !in e.scopes[scope_idx].defer_stmts {
+		e.scopes[scope_idx].defer_stmts << id
+	}
 }
 
 fn (mut e Eval) run_deferred_stmts() ! {
@@ -1611,16 +1652,14 @@ fn (mut e Eval) run_deferred_stmts() ! {
 		return
 	}
 	scope_idx := e.scopes.len - 1
+	if e.scopes[scope_idx].defer_stmts.len == 0 { return }
 	defer_stmts := e.scopes[scope_idx].defer_stmts.clone()
 	e.scopes[scope_idx].defer_stmts = []flat.NodeId{}
-	for i := defer_stmts.len; i > 0; i-- {
-		defer_id := defer_stmts[i - 1]
+	for defer_id in e.deferred_execution_order(defer_stmts) {
 		defer_node := e.node(defer_id)
-		for child_id in e.children(defer_node) {
-			signal := e.exec_stmt(child_id)!
-			if signal.kind != .normal {
-				return error('v.eval: unexpected `${signal.kind}` escaped defer')
-			}
+		signal := e.exec_stmts(e.children(defer_node))!
+		if signal.kind != .normal {
+			return error('v.eval: unexpected `${signal.kind}` escaped defer')
 		}
 	}
 }
@@ -2024,8 +2063,18 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 				return e.comptime_infix_operand_type(node)
 			}
 		}
-		.paren {
+		.paren, .expr_stmt {
 			if node.children_count > 0 { return e.infer_expr_type_name(e.child(node, 0)) }
+		}
+		.none_expr { return flat.source_type_none }
+		.if_expr {
+			if !e.comptime_mode { return e.runtime_if_type(node) }
+		}
+		.block {
+			if !e.comptime_mode { return e.runtime_statement_tail_type(e.children(node)) }
+		}
+		.match_stmt {
+			if !e.comptime_mode { return e.runtime_match_type(node) }
 		}
 		.postfix {
 			if node.op == .not && node.children_count > 0 {
@@ -2488,7 +2537,7 @@ fn (mut e Eval) exec_if(node &flat.Node) !FlowSignal {
 	cond_signal := e.eval_condition_flow(cond_id)!
 	if cond_signal.kind != .normal {
 		if cond_is_guard {
-			e.close_scope()!
+			e.close_scope_for_flow(cond_signal)!
 		}
 		return cond_signal
 	}
@@ -2503,10 +2552,10 @@ fn (mut e Eval) exec_if(node &flat.Node) !FlowSignal {
 		}
 		signal := e.exec_stmt(e.child(node, 1))!
 		if smartcast_scope {
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 		}
 		if cond_is_guard {
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 		}
 		return signal
 	}
@@ -2678,7 +2727,7 @@ fn (mut e Eval) exec_for(node &flat.Node, loop_label string) !FlowSignal {
 	if int(init_id) >= 0 && e.node(init_id).kind != .empty {
 		init_signal := e.exec_stmt(init_id)!
 		if init_signal.kind != .normal {
-			e.close_scope()!
+			e.close_scope_for_flow(init_signal)!
 			return init_signal
 		}
 	}
@@ -2687,7 +2736,7 @@ fn (mut e Eval) exec_for(node &flat.Node, loop_label string) !FlowSignal {
 		if int(cond_id) >= 0 && e.node(cond_id).kind != .empty {
 			cond_signal := e.eval_condition_flow(cond_id)!
 			if cond_signal.kind != .normal {
-				e.close_scope()!
+				e.close_scope_for_flow(cond_signal)!
 				return cond_signal
 			}
 			if !e.value_as_bool(flow_value(cond_signal))! {
@@ -2696,7 +2745,7 @@ fn (mut e Eval) exec_for(node &flat.Node, loop_label string) !FlowSignal {
 		}
 		e.open_scope()
 		signal := e.exec_stmts(body[3..])!
-		e.close_scope()!
+		e.close_scope_for_flow(signal)!
 		if signal.kind == .break_ {
 			if e.flow_targets_loop(signal, loop_label) {
 				e.close_scope()!
@@ -2711,14 +2760,14 @@ fn (mut e Eval) exec_for(node &flat.Node, loop_label string) !FlowSignal {
 				return signal
 			}
 		}
-		if signal.kind == .return_ {
-			e.close_scope()!
+		if signal.kind in [.return_, .goto_] {
+			e.close_scope_for_flow(signal)!
 			return signal
 		}
 		if int(post_id) >= 0 && e.node(post_id).kind != .empty {
 			post_signal := e.exec_stmt(post_id)!
 			if post_signal.kind != .normal {
-				e.close_scope()!
+				e.close_scope_for_flow(post_signal)!
 				return post_signal
 			}
 		}
@@ -2763,7 +2812,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 			e.assign_loop_vars(key_id, val_id, Value(i), void_value(), false,
 				e.infer_expr_type_name(container_id), u32(0))
 			signal := e.exec_stmts(body)!
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 			if signal.kind == .break_ {
 				if e.flow_targets_loop(signal, loop_label) {
 					return normal_flow()
@@ -2776,7 +2825,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 				}
 				return signal
 			}
-			if signal.kind == .return_ {
+			if signal.kind in [.return_, .goto_] {
 				return signal
 			}
 		}
@@ -2794,7 +2843,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 						flat.source_type_int
 					}, u32(0))
 				signal := e.exec_stmts(body)!
-				e.close_scope()!
+				e.close_scope_for_flow(signal)!
 				if signal.kind == .break_ {
 					if e.flow_targets_loop(signal, loop_label) {
 						return normal_flow()
@@ -2807,7 +2856,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 					}
 					return signal
 				}
-				if signal.kind == .return_ {
+				if signal.kind in [.return_, .goto_] {
 					return signal
 				}
 			}
@@ -2825,22 +2874,22 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 						mut write_signal := FlowSignal{}
 						if has_resolved_container {
 							write_signal = e.write_resolved_lvalue_flow(resolved_container, arr) or {
-								e.close_scope()!
+								e.close_scope_for_flow(signal)!
 								return err
 							}
 						} else {
 							write_signal = e.update_target_flow(container_id, arr) or {
-								e.close_scope()!
+								e.close_scope_for_flow(signal)!
 								return err
 							}
 						}
 						if write_signal.kind != .normal {
-							e.close_scope()!
+							e.close_scope_for_flow(signal)!
 							return write_signal
 						}
 					}
 				}
-				e.close_scope()!
+				e.close_scope_for_flow(signal)!
 				if signal.kind == .break_ {
 					if e.flow_targets_loop(signal, loop_label) {
 						return normal_flow()
@@ -2853,7 +2902,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 					}
 					return signal
 				}
-				if signal.kind == .return_ {
+				if signal.kind in [.return_, .goto_] {
 					return signal
 				}
 			}
@@ -2871,22 +2920,22 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 						mut write_signal := FlowSignal{}
 						if has_resolved_container {
 							write_signal = e.write_resolved_lvalue_flow(resolved_container, m) or {
-								e.close_scope()!
+								e.close_scope_for_flow(signal)!
 								return err
 							}
 						} else {
 							write_signal = e.update_target_flow(container_id, m) or {
-								e.close_scope()!
+								e.close_scope_for_flow(signal)!
 								return err
 							}
 						}
 						if write_signal.kind != .normal {
-							e.close_scope()!
+							e.close_scope_for_flow(signal)!
 							return write_signal
 						}
 					}
 				}
-				e.close_scope()!
+				e.close_scope_for_flow(signal)!
 				if signal.kind == .break_ {
 					if e.flow_targets_loop(signal, loop_label) {
 						return normal_flow()
@@ -2899,7 +2948,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 					}
 					return signal
 				}
-				if signal.kind == .return_ {
+				if signal.kind in [.return_, .goto_] {
 					return signal
 				}
 			}
@@ -2910,7 +2959,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 				e.assign_loop_vars(key_id, val_id, Value(i64(i)), Value(i64(ch)), true,
 					flat.source_type_int, flat.source_type_u8)
 				signal := e.exec_stmts(body)!
-				e.close_scope()!
+				e.close_scope_for_flow(signal)!
 				if signal.kind == .break_ {
 					if e.flow_targets_loop(signal, loop_label) {
 						return normal_flow()
@@ -2923,7 +2972,7 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 					}
 					return signal
 				}
-				if signal.kind == .return_ {
+				if signal.kind in [.return_, .goto_] {
 					return signal
 				}
 			}
@@ -3977,7 +4026,7 @@ fn (e &Eval) method_call_param_type_names(receiver Value, receiver_type_name_id 
 			return e.function_param_type_names(target, 1)
 		}
 	}
-	if e.comptime_mode && (receiver is EnumValue || receiver is SumValue) {
+	if receiver is EnumValue || receiver is SumValue {
 		if target := e.resolve_method_target(comptime_nominal_value_type(receiver), method_name) {
 			return e.function_param_type_names(target, 1)
 		}
@@ -4335,6 +4384,11 @@ fn (mut e Eval) call_fn_value(fv FnValue, args []Value) !CallResult {
 	}
 	e.bind_call_params(params, args)!
 	signal := e.exec_stmts(children[body_start..])!
+	if signal.kind == .goto_ {
+		e.close_scope_for_flow(signal)!
+		e.call_stack.delete(e.call_stack.len - 1)
+		return e.unresolved_goto_error(children[body_start..], signal.label, 'anonymous function')
+	}
 	e.run_deferred_stmts()!
 	mutated_args := e.collect_mutated_param_args(params, args)
 	mut updated_fn_value := fv
@@ -4665,6 +4719,13 @@ fn (mut e Eval) eval_if_value_flow_expected(node &flat.Node, expected_type_id u3
 	if node.children_count < 2 {
 		return value_flow(void_value())
 	}
+	result_type := if e.comptime_mode {
+		u32(0)
+	} else if node.typ != 0 {
+		e.qualify_expected_type_name(e.current_module_name(), node.typ)
+	} else {
+		e.runtime_if_type(node)
+	}
 	cond_id := e.child(node, 0)
 	cond_is_guard := e.node(cond_id).kind == .decl_assign
 	if cond_is_guard {
@@ -4673,7 +4734,7 @@ fn (mut e Eval) eval_if_value_flow_expected(node &flat.Node, expected_type_id u3
 	cond_signal := e.eval_condition_flow(cond_id)!
 	if cond_signal.kind != .normal {
 		if cond_is_guard {
-			e.close_scope()!
+			e.close_scope_for_flow(cond_signal)!
 		}
 		return cond_signal
 	}
@@ -4688,18 +4749,19 @@ fn (mut e Eval) eval_if_value_flow_expected(node &flat.Node, expected_type_id u3
 		}
 		signal := e.eval_value_expr_flow_expected(e.child(node, 1), expected_type_id)!
 		if smartcast_scope {
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 		}
 		if cond_is_guard {
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 		}
-		return signal
+		return e.runtime_typed_expression_flow(signal, result_type)
 	}
 	if cond_is_guard {
 		e.close_scope()!
 	}
 	if node.children_count > 2 {
-		return e.eval_value_expr_flow_expected(e.child(node, 2), expected_type_id)
+		signal := e.eval_value_expr_flow_expected(e.child(node, 2), expected_type_id)!
+		return e.runtime_typed_expression_flow(signal, result_type)
 	}
 	return value_flow(void_value())
 }
@@ -4745,14 +4807,14 @@ fn (mut e Eval) eval_block_value_flow_collect(node &flat.Node, collect_expr_valu
 			if expr.kind == .infix && expr.op == .left_shift {
 				signal := e.exec_stmt(child_id)!
 				if signal.kind != .normal {
-					e.close_scope()!
+					e.close_scope_for_flow(signal)!
 					return signal
 				}
 				continue
 			}
 			signal := e.eval_expr_flow_expected(expr_id, expected_type_id)!
 			if signal.kind != .normal {
-				e.close_scope()!
+				e.close_scope_for_flow(signal)!
 				return signal
 			}
 			expr_values := flow_values_or_void(signal.values)
@@ -4773,7 +4835,7 @@ fn (mut e Eval) eval_block_value_flow_collect(node &flat.Node, collect_expr_valu
 			signal := e.eval_block_value_flow_collect(child, collect_child_expr_values,
 				expected_type_id)!
 			if signal.kind != .normal {
-				e.close_scope()!
+				e.close_scope_for_flow(signal)!
 				return signal
 			}
 			values = flow_values_or_void(signal.values)
@@ -4781,7 +4843,7 @@ fn (mut e Eval) eval_block_value_flow_collect(node &flat.Node, collect_expr_valu
 		}
 		signal := e.exec_stmt(child_id)!
 		if signal.kind != .normal {
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 			return signal
 		}
 	}
@@ -4870,7 +4932,9 @@ fn (mut e Eval) eval_array_init_values(len int, cap int, has_init bool, init_id 
 			return error('vmeta: array allocation exceeds compile-time evaluation limit (${e.comptime_limit})')
 		}
 	}
-	mut values := []Value{cap: cap}
+	if len < 0 || cap < 0 { return error('v.eval: array size must not be negative') }
+	// Reserved capacity is logical storage, not a reservation of the host Value union.
+	mut values := []Value{cap: len}
 	for i in 0 .. len {
 		e.comptime_step()!
 		if has_init {
@@ -4888,6 +4952,13 @@ fn (mut e Eval) eval_array_init_values(len int, cap int, has_init bool, init_id 
 		} else {
 			values << e.zero_value_for_type_name(elem_type_name_id)!
 		}
+	}
+	if !is_fixed {
+		return value_flow(e.array_with_capacity(elem_type_name_id, values, if cap > len {
+			cap
+		} else {
+			len
+		})!)
 	}
 	return value_flow(ArrayValue{
 		elem_type_name: elem_type_name_id
@@ -5301,7 +5372,7 @@ fn (mut e Eval) eval_or_failure(node &flat.Node, value Value) !FlowSignal {
 				e.close_scope() or {}
 				return err
 			}
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 			return signal
 		}
 		return FlowSignal{
@@ -5352,7 +5423,7 @@ fn (mut e Eval) exec_match(node &flat.Node) !FlowSignal {
 				e.declare_var_typed(binding.name, binding.value, binding.type_name)
 			}
 			signal := e.exec_stmts(e.children(branch)[cond_count..])!
-			e.close_scope()!
+			e.close_scope_for_flow(signal)!
 			if signal.kind != .normal {
 				return signal
 			}
@@ -5375,6 +5446,13 @@ fn (mut e Eval) eval_match_value_flow(node &flat.Node) !FlowSignal {
 }
 
 fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id u32) !FlowSignal {
+	result_type := if e.comptime_mode {
+		u32(0)
+	} else if node.typ != 0 {
+		e.qualify_expected_type_name(e.current_module_name(), node.typ)
+	} else {
+		e.runtime_match_type(node)
+	}
 	target_id := e.child(node, 0)
 	target_signal := e.eval_expr_flow(target_id)!
 	if target_signal.kind != .normal {
@@ -5416,29 +5494,29 @@ fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id
 					if expr.kind == .infix && expr.op == .left_shift {
 						signal := e.exec_stmt(stmt_id)!
 						if signal.kind != .normal {
-							e.close_scope()!
+							e.close_scope_for_flow(signal)!
 							return signal
 						}
 						continue
 					}
 					signal := e.eval_expr_flow_expected(expr_id, expected_type_id)!
 					if signal.kind != .normal {
-						e.close_scope()!
+						e.close_scope_for_flow(signal)!
 						return signal
 					}
 					values = flow_values_or_void(signal.values)
 				} else {
 					signal := e.exec_stmt(stmt_id)!
 					if signal.kind != .normal {
-						e.close_scope()!
+						e.close_scope_for_flow(signal)!
 						return signal
 					}
 				}
 			}
 			e.close_scope()!
-			return FlowSignal{
+			return e.runtime_typed_expression_flow(FlowSignal{
 				values: flow_values_or_void(values)
-			}
+			}, result_type)
 		}
 	}
 	return value_flow(void_value())
@@ -5650,6 +5728,8 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 		memory := e.maybe_call_memory_builtin(module_name, fn_name, args)!
 		if memory.found { return memory }
 		if module_name == 'C' {
+			dirs_value := e.maybe_call_runtime_dirs_builtin(fn_name, args)!
+			if dirs_value.found { return dirs_value }
 			if fn_name == 'writev' { return e.runtime_os_writev(args) }
 			bits_value := e.maybe_call_runtime_bits_builtin(fn_name, args)!
 			if bits_value.found { return bits_value }
@@ -6011,6 +6091,11 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 			return e.call_method_target(receiver, target, args)!
 		}
 	}
+	if receiver is EnumValue || receiver is SumValue {
+		if target := e.resolve_method_target(comptime_nominal_value_type(receiver), method_name) {
+			return e.call_method_target(receiver, target, args)!
+		}
+	}
 	if e.comptime_mode && method_name == 'str' && args.len == 0 {
 		return MethodCallResult{ value: Value(e.comptime_display_string(receiver, static_type_name)!), receiver: receiver }
 	}
@@ -6052,11 +6137,6 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 	}
 	if receiver is StructValue {
 		if target := e.resolve_method_target(receiver.type_name, method_name) {
-			return e.call_method_target(receiver, target, args)!
-		}
-	}
-	if e.comptime_mode && (receiver is EnumValue || receiver is SumValue) {
-		if target := e.resolve_method_target(comptime_nominal_value_type(receiver), method_name) {
 			return e.call_method_target(receiver, target, args)!
 		}
 	}

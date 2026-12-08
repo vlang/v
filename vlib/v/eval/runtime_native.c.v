@@ -6,6 +6,12 @@ import v.flat
 
 fn C.v3_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
 
+$if !windows {
+	#flag @VEXEROOT/vlib/v/bench/peak_rss.o
+
+	fn C.v3_bench_peak_rss_kb() i64
+}
+
 // Decode only interpreter-owned memory before passing a native path to the host.
 fn (e &Eval) runtime_native_cstring(value Value) !string {
 	if value !is ReferenceValue { return reference_error('v.eval: native path expects a pointer') }
@@ -19,6 +25,20 @@ fn (e &Eval) runtime_native_cstring(value Value) !string {
 }
 
 fn (mut e Eval) maybe_call_runtime_native_builtin(fn_name string, args []Value) !MaybeValue {
+	if fn_name == 'v3_bench_peak_rss_kb' {
+		if e.comptime_mode {
+			return error('vmeta: host peak memory is not available at compile time')
+		}
+		if args.len != 0 {
+			return error('v.eval: native peak memory expects no arguments')
+		}
+		$if windows {
+			return error('v.eval: native peak memory helper is not available on Windows')
+		} $else {
+			// Use the compiler's helper for its platform units and failure sentinel.
+			return runtime_os_value(Value(C.v3_bench_peak_rss_kb()))
+		}
+	}
 	if fn_name != 'v3_modulecache_file_metadata' { return MaybeValue{} }
 	if e.comptime_mode {
 		return error('vmeta: host file metadata is not available at compile time')

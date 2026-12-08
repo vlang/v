@@ -1,5 +1,8 @@
 module eval
 
+import os
+import v.flat
+
 fn test_eval_array_slices_and_clones_preserve_their_storage_semantics() ! {
 	mut e := create()
 	e.run_text('
@@ -388,4 +391,143 @@ fn main() {
 	assert bytes.len == 3
 }
 ')!
+}
+
+fn test_eval_large_array_reservations_only_materialize_observed_capacity_slots() ! {
+	mut e := create()
+	e.run_text('
+struct LazyNode {
+mut:
+	value u32
+	text string
+	children []u32
+}
+fn make_nodes() []LazyNode { return []LazyNode{cap: 6_291_456} }
+fn make_ids() []u32 { return []u32{cap: 7_340_032} }
+fn main() {}
+')!
+	nodes := e.call_function('main', 'make_nodes', []Value{})!.values[0] as ArrayValue
+	assert nodes.array_len() == 0
+	assert nodes.array_cap() == 6_291_456
+	assert nodes.values.cap < 16
+	node_data := e.array_data_reference(nodes)!
+	backing := node_data.cell.value as ArrayValue
+	assert backing.values.len == 0
+	assert backing.values.cap < 16
+	assert backing.storage.sparse_values.len == 0
+	far := e.reference_offset(node_data, 6_291_455)!
+	zero := e.reference_read(far)! as StructValue
+	assert zero.fields['value']! == Value(i64(0))
+	assert zero.fields['text']! == Value('')
+	children := zero.fields['children']! as ArrayValue
+	assert children.array_len() == 0
+	assert backing.storage.sparse_values.len == 1
+	updated := e.set_selector_value(zero, 'value', Value(i64(37)))!
+	e.reference_write(far, updated)!
+	assert (e.reference_read(far)! as StructValue).fields['value']! == Value(i64(37))
+	assert nodes.array_len() == 0
+	assert backing.storage.sparse_values.len == 1
+	neighbor := e.reference_read(e.reference_offset(node_data, 6_291_454)!)! as StructValue
+	assert neighbor.fields['value']! == Value(i64(0))
+	neighbor_children := neighbor.fields['children']! as ArrayValue
+	assert voidptr(neighbor_children.storage) != voidptr(children.storage)
+	assert backing.storage.sparse_values.len == 2
+	mut index_rejected := false
+	e.array_element_value(nodes, 0) or {
+		assert err.msg().contains('out of bounds'), err.msg()
+		index_rejected = true
+	}
+	assert index_rejected
+	mut capacity_rejected := false
+	e.reference_read(e.reference_offset(node_data, 6_291_456)!) or {
+		assert err.msg().contains('out of bounds'), err.msg()
+		capacity_rejected = true
+	}
+	assert capacity_rejected
+	ids := e.call_function('main', 'make_ids', []Value{})!.values[0] as ArrayValue
+	assert ids.array_cap() == 7_340_032
+	assert ids.values.cap < 16
+	ids_data := e.array_data_reference(ids)!
+	last_id := e.reference_offset(ids_data, 7_340_031)!
+	e.reference_write(last_id, Value(i64(0x11223344)))!
+	byte_data := e.cast_reference(ids_data,
+		flat.source_type_composition_one(.pointer, flat.source_type_u8))! as ReferenceValue
+	e.reference_write(e.reference_offset(byte_data, i64(7_340_031) * 4 + 1)!, Value(i64(0x55)))!
+	assert e.reference_read(last_id)! == Value(i64(0x11225544))
+	assert ids.array_len() == 0
+	ids_backing := ids_data.cell.value as ArrayValue
+	assert ids_backing.values.cap < 16
+	assert ids_backing.storage.sparse_values.len == 1
+}
+
+fn test_eval_capacity_methods_reserve_logical_storage_without_host_capacity_allocations() ! {
+	mut e := create()
+	e.run_text('fn main() {}')!
+	initial := ArrayValue{ elem_type_name: flat.source_type_int, values: [Value(i64(7))] }
+	old := e.array_data_reference(initial)!
+	ensured_result := e.call_array_mutating_method(initial, 'ensure_cap', [Value(i64(6_291_456))])!
+	ensured := ensured_result.receiver as ArrayValue
+	assert ensured.array_len() == 1
+	assert ensured.array_cap() >= 6_291_456
+	assert ensured.values.cap < 16
+	assert e.array_element_value(ensured, 0)! == Value(i64(7))
+	e.reference_write(old, Value(i64(9)))!
+	assert e.array_element_value(ensured, 0)! == Value(i64(7))
+	grown_result := e.call_array_mutating_method(ensured, 'grow_cap', [Value(i64(1_048_576))])!
+	grown := grown_result.receiver as ArrayValue
+	assert grown.array_len() == 1
+	assert grown.array_cap() >= 7_340_032
+	assert grown.values.cap < 16
+	assert e.array_element_value(grown, 0)! == Value(i64(7))
+}
+
+fn test_eval_sparse_array_header_and_byte_views_match_native_storage() ! {
+	source := '
+struct ReservedNode {
+mut:
+	value u32
+	text string
+}
+fn set_first(mut values []ReservedNode) { values[0].value = 19 }
+fn main() {
+	mut values := []ReservedNode{cap: 8}
+	unsafe {
+		pointer := &ReservedNode(values.data)
+		pointer[6] = ReservedNode{value: 17, text: "far"}
+		assert values.len == 0
+		assert pointer[1].value == 0
+		mut header := array{data: pointer + 6, len: 1, cap: 1, element_size: sizeof(ReservedNode)}
+		set_first(mut header)
+		assert pointer[6].value == 19
+		assert pointer[6].text == "far"
+		pointer[0] = ReservedNode{value: 0x11223344, text: "first"}
+		bytes := &u8(pointer)
+		bytes[1] = 0x55
+		values.len = 2
+		assert values[0].value == u32(0x11225544)
+		assert values[1].value == 0
+	}
+	values << ReservedNode{value: 3, text: "third"}
+	mut view := unsafe { values[1..] }
+	view[1].value = 4
+	assert values[2].value == 4
+	assert values.len == 3
+	values.ensure_cap(32)
+	assert values.cap >= 32
+	assert values[0].text == "first"
+	assert values[2].value == 4
+	println("reserved storage passed")
+}
+'
+	dir := os.join_path(os.vtmp_dir(), 'eval_sparse_capacity_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	file := os.join_path(dir, 'main.v')
+	os.write_file(file, source)!
+	compiled := os.exec([@VEXE, '-no-parallel', '-cc', @CCOMPILER, '-gc', 'none', 'run', file])
+	assert compiled.exit_code == 0, compiled.output
+	assert compiled.output == 'reserved storage passed\n'
+	mut e := create()
+	e.run_text(source)!
+	assert e.stdout() == compiled.output
 }

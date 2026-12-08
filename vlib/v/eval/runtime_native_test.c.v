@@ -3,6 +3,57 @@ module eval
 import os
 import v.flat
 
+fn test_eval_native_peak_memory_matches_host_observation() {
+	$if !windows {
+		mut e := create()
+		before := C.v3_bench_peak_rss_kb()
+		result := e.maybe_call_runtime_native_builtin('v3_bench_peak_rss_kb', []) or { panic(err) }
+		after := C.v3_bench_peak_rss_kb()
+		assert result.found
+		assert result.value is i64
+		actual := e.value_as_int(result.value) or { panic(err) }
+		if before < 0 || after < 0 {
+			assert actual == -1
+		} else {
+			// The evaluator may increase this process's peak between observations.
+			assert actual >= before
+			assert actual <= after
+		}
+		e.run_text('fn C.v3_bench_peak_rss_kb() i64
+fn main() {
+	peak := C.v3_bench_peak_rss_kb()
+	assert sizeof(peak) == 8
+	assert peak == -1 || peak > 0
+	println(peak)
+}
+') or { panic(err) }
+		observed := e.stdout().trim_space().i64()
+		latest := C.v3_bench_peak_rss_kb()
+		if observed >= 0 && after >= 0 && latest >= 0 {
+			assert observed >= after
+			assert observed <= latest
+		} else {
+			assert observed == -1
+		}
+	}
+}
+
+fn test_eval_native_peak_memory_rejects_arguments_and_comptime() {
+	mut e := create()
+	mut rejected := false
+	e.maybe_call_runtime_native_builtin('v3_bench_peak_rss_kb', [Value(i64(1))]) or {
+		assert err.msg().contains('expects no arguments')
+		rejected = true
+	}
+	assert rejected
+	e.comptime_mode = true
+	e.maybe_call_runtime_native_builtin('v3_bench_peak_rss_kb', []) or {
+		assert err.msg() == 'vmeta: host peak memory is not available at compile time'
+		return
+	}
+	assert false
+}
+
 fn native_metadata_expected(path string, nofollow int) string {
 	mut values := [7]u64{}
 	kind := C.v3_modulecache_file_metadata(&char(path.str), nofollow, &values[0], &values[1],

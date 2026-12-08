@@ -5,7 +5,9 @@ import v.flat
 // Array headers may be rebound or resized while references still address their old buffer.
 struct ArrayStorage {
 mut:
-	cell &ReferenceCell = unsafe { nil }
+	cell          &ReferenceCell = unsafe { nil }
+	capacity      int
+	sparse_values map[int]Value
 }
 
 struct MapStorage {
@@ -53,14 +55,102 @@ fn (e &Eval) clone_storage_value(value Value) !Value {
 fn (receiver ArrayValue) array_storage_cell() &ReferenceCell {
 	mut storage := receiver.storage
 	if isnil(storage.cell) {
+		if storage.capacity < receiver.values.cap { storage.capacity = receiver.values.cap }
 		storage.cell = &ReferenceCell{ value: Value(receiver) }
 	}
 	return storage.cell
 }
 
+// A managed backing allocation can reserve many elements without reserving host Value slots.
+// Pointer indices are absolute within that allocation; normal array indexing still uses len.
+fn (receiver ArrayValue) array_storage_capacity() int {
+	if receiver.is_fixed { return receiver.array_len() }
+	if receiver.has_native_data { return receiver.native_cap }
+	return if receiver.storage.capacity > receiver.values.cap {
+		receiver.storage.capacity
+	} else {
+		receiver.values.cap
+	}
+}
+
+fn (receiver ArrayValue) array_storage_backing() ArrayValue {
+	if !isnil(receiver.storage.cell) {
+		backing := receiver.storage.cell.value
+		if backing is ArrayValue && !backing.has_native_data { return backing }
+	}
+	return receiver
+}
+
+fn (e &Eval) array_storage_element_value(receiver ArrayValue, index int) !Value {
+	if receiver.has_native_data {
+		if index < 0 || index >= receiver.native_cap {
+			return reference_error('v.eval: array pointer index out of bounds')
+		}
+		return e.reference_read(e.reference_offset(receiver.native_data, index)!)
+	}
+	backing := receiver.array_storage_backing()
+	if index < 0 || index >= backing.array_storage_capacity() {
+		return reference_error('v.eval: array pointer index out of bounds')
+	}
+	if index < backing.values.len { return backing.values[index] }
+	mut storage := backing.storage
+	if value := storage.sparse_values[index] { return value }
+	mut context := *e
+	value := context.zero_value_for_type_name(backing.elem_type_name)!
+	// Preserve aggregate identity after a default slot has been observed through a pointer.
+	storage.sparse_values[index] = value
+	return value
+}
+
+fn (mut e Eval) set_array_storage_element_value(receiver ArrayValue, index int, value Value) !ArrayValue {
+	if receiver.has_native_data {
+		if index < 0 || index >= receiver.native_cap {
+			return reference_error('v.eval: array pointer index out of bounds')
+		}
+		e.reference_write(e.reference_offset(receiver.native_data, index)!,
+			e.adapt_value_to_type_name(value, receiver.elem_type_name))!
+		return receiver
+	}
+	mut backing := receiver.array_storage_backing()
+	if index < 0 || index >= backing.array_storage_capacity() {
+		return reference_error('v.eval: array pointer index out of bounds')
+	}
+	adapted := e.adapt_value_to_type_name(value, backing.elem_type_name)
+	if index < backing.values.len {
+		// The interpreter owns this allocation; all headers intentionally share these slots.
+		unsafe { backing.values[index] = adapted }
+	} else {
+		mut storage := backing.storage
+		storage.sparse_values[index] = adapted
+	}
+	return backing
+}
+
+fn (e &Eval) array_with_capacity(elem_type_name u32, values []Value, capacity int) !ArrayValue {
+	mut backing := ArrayValue{
+		elem_type_name: elem_type_name
+		values:         values
+		storage:        &ArrayStorage{ capacity: capacity }
+	}
+	if capacity <= values.len { return backing }
+	if e.comptime_mode {
+		mut reserved := []Value{cap: capacity}
+		reserved << values
+		backing.values = reserved
+		return backing
+	}
+	return ArrayValue{
+		...backing
+		has_native_data: true
+		native_data:     e.array_data_reference(backing)!
+		native_len:      values.len
+		native_cap:      capacity
+	}
+}
+
 fn (mut receiver ArrayValue) refresh_array_storage(previous_data voidptr) {
 	if receiver.values.data != previous_data {
-		receiver.storage = &ArrayStorage{}
+		receiver.storage = &ArrayStorage{ capacity: receiver.values.cap }
 		receiver.offset = 0
 	} else if !isnil(receiver.storage.cell) && receiver.offset == 0 {
 		mut cell := receiver.storage.cell
@@ -172,22 +262,7 @@ fn (e &Eval) array_data_reference(receiver ArrayValue) !ReferenceValue {
 		return error('vmeta: pointer operations are not available at compile time')
 	}
 	if receiver.has_native_data { return receiver.native_data }
-	mut cell := receiver.array_storage_cell()
-	if cell.value is ArrayValue {
-		mut backing := cell.value as ArrayValue
-		if backing.values.len < backing.values.cap {
-			previous_length := backing.values.len
-			// The interpreter owns this allocation; initialize every spare Value slot before
-			// exposing its bytes, without changing the interpreted array header's length.
-			unsafe { backing.values.len = backing.values.cap }
-			mut context := *e
-			for index in previous_length .. backing.values.len {
-				zero := context.zero_value_for_type_name(backing.elem_type_name)!
-				unsafe { backing.values[index] = zero }
-			}
-			cell.value = backing
-		}
-	}
+	cell := receiver.array_storage_cell()
 	return ReferenceValue{
 		type_name: flat.source_type_composition_one(.pointer, receiver.elem_type_name)
 		cell:      cell
@@ -257,20 +332,20 @@ fn (e &Eval) array_from_header(header StructValue, type_name u32) !ArrayValue {
 		backing := e.reference_read(prefix)!
 		if backing is ArrayValue && !backing.has_native_data {
 			start := int(e.value_as_int(data.steps.last().index)!)
-			if start < 0 || start > backing.values.len || length > backing.values.len - start
-				|| capacity > backing.values.cap - start {
+			backing_capacity := backing.array_storage_capacity()
+			if start < 0 || start > backing_capacity || capacity > backing_capacity - start {
 				return error('v.eval: array header exceeds managed storage')
 			}
 			backing.array_storage_cell()
-			mut view := unsafe { backing.values[start..start + length] }
-			// The header's declared capacity stays inside the validated backing allocation.
-			unsafe { view.cap = capacity }
 			return ArrayValue{
-				elem_type_name: elem_type
-				values:         view
-				storage:        backing.storage
-				offset:         backing.offset + start
-				flags:          flags
+				elem_type_name:  elem_type
+				has_native_data: true
+				native_data:     data
+				native_len:      length
+				native_cap:      capacity
+				storage:         backing.storage
+				offset:          backing.offset + start
+				flags:           flags
 			}
 		}
 	}
@@ -322,12 +397,12 @@ fn (e &Eval) set_array_header_field(receiver ArrayValue, field string, value Val
 					}
 					arr.native_cap = count
 				}
-			} else if field == 'len' && count <= arr.values.cap {
-				e.array_data_reference(arr)!
-				// The initialized backing allocation already contains all slots up to capacity.
-				unsafe { arr.values.len = count }
-			} else if field == 'cap' && count >= arr.values.len && count <= arr.values.cap {
-				unsafe { arr.values.cap = count }
+			} else if (field == 'len' && count <= arr.values.cap)
+				|| (field == 'cap' && count >= arr.values.len && count <= arr.values.cap) {
+				arr.native_data = e.array_data_reference(arr)!
+				arr.has_native_data = true
+				arr.native_len = if field == 'len' { count } else { arr.values.len }
+				arr.native_cap = if field == 'cap' { count } else { arr.values.cap }
 			} else {
 				return error('v.eval: resize an owned array through its methods')
 			}
@@ -447,15 +522,15 @@ fn (mut e Eval) call_array_mutating_method(receiver ArrayValue, name string, arg
 			if arr.flags & 4 != 0 {
 				return error('v.eval: cannot grow an array with the nogrow flag')
 			}
-			mut values := []Value{cap: int(size)}
-			values << e.array_values(arr)!
+			mut values := e.array_values(arr)!
 			if name == 'grow_len' {
 				for _ in 0 .. amount { values << e.zero_value_for_type_name(arr.elem_type_name)! }
 			}
+			grown := e.array_with_capacity(arr.elem_type_name, values, int(size))!
 			return MethodCallResult{
 				value:            void_value()
 				receiver_changed: true
-				receiver:         ArrayValue{ elem_type_name: arr.elem_type_name, values: values }
+				receiver:         ArrayValue{ ...grown, flags: arr.flags }
 			}
 		}
 		arr = ArrayValue{ elem_type_name: receiver.elem_type_name, values: e.array_values(receiver)! }
@@ -536,7 +611,12 @@ fn (mut e Eval) call_array_mutating_method(receiver ArrayValue, name string, arg
 					arr.values << e.zero_value_for_type_name(arr.elem_type_name)!
 				}
 			} else if size > arr.values.cap {
-				arr.values.grow_cap(int(size) - arr.values.cap)
+				grown := e.array_with_capacity(arr.elem_type_name, arr.values.clone(), int(size))!
+				return MethodCallResult{
+					value:            void_value()
+					receiver_changed: true
+					receiver:         ArrayValue{ ...grown, flags: arr.flags }
+				}
 			}
 		}
 		'reset' {

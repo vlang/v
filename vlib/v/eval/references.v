@@ -61,6 +61,12 @@ fn (e &Eval) reference_read(reference ReferenceValue) !Value {
 
 fn (e &Eval) reference_step_value(value Value, step LvalueStep) !Value {
 	if step.kind == .index {
+		if value is ArrayValue {
+			if !value.is_fixed {
+				index := e.reference_array_storage_index(value, step.index)!
+				return e.array_storage_element_value(value, index)
+			}
+		}
 		return e.index_value(value, step.index)
 	}
 	if step.kind == .selector {
@@ -75,6 +81,24 @@ fn (e &Eval) reference_step_value(value Value, step LvalueStep) !Value {
 		}
 	}
 	return reference_error('v.eval: invalid reference path')
+}
+
+fn (e &Eval) reference_array_storage_index(container ArrayValue, index Value) !int {
+	position := e.value_as_int(index)!
+	if position < 0 || position >= container.array_storage_capacity() {
+		return reference_error('v.eval: pointer access out of bounds')
+	}
+	return int(position)
+}
+
+fn (mut e Eval) reference_set_index_value(container Value, index Value, value Value) !Value {
+	if container is ArrayValue {
+		if !container.is_fixed {
+			position := e.reference_array_storage_index(container, index)!
+			return Value(e.set_array_storage_element_value(container, position, value)!)
+		}
+	}
+	return e.set_index_value(container, index, value)
 }
 
 fn (mut e Eval) reference_write(reference ReferenceValue, value Value) ! {
@@ -109,7 +133,7 @@ fn (mut e Eval) reference_write(reference ReferenceValue, value Value) ! {
 	for i := reference.steps.len - 1; i >= 0; i-- {
 		step := reference.steps[i]
 		updated = if step.kind == .index {
-			e.set_index_value(containers[i], step.index, updated)!
+			e.reference_set_index_value(containers[i], step.index, updated)!
 		} else {
 			e.set_selector_value(containers[i], step.field_name, updated)!
 		}

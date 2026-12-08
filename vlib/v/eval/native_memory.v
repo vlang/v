@@ -214,13 +214,12 @@ fn (e &Eval) managed_memory_location(reference ReferenceValue, length i64) !(Ref
 		prefix := ReferenceValue{ ...base, steps: base.steps[..base.steps.len - 1].clone() }
 		container := e.reference_read(prefix)!
 		if container is ArrayValue {
-			if !container.is_fixed { e.array_data_reference(container)! }
-			current := e.reference_read(prefix)!
-			if current !is ArrayValue {
-				return reference_error('v.eval: invalid managed array storage')
-			}
 			index = e.value_as_int(base.steps.last().index)!
-			count := i64(current.array_len())
+			count := i64(if container.is_fixed {
+				container.array_len()
+			} else {
+				container.array_storage_capacity()
+			})
 			if index < 0 || index > count || count > i64(0x7fffffffffffffff) / size {
 				return reference_error('v.eval: pointer access out of bounds')
 			}
@@ -512,7 +511,16 @@ fn (e &Eval) memory_write_value(allocation &MemoryAllocation, offset i64, type_n
 	memory_store_object(mut storage, offset, MemoryObject{ typ: typ, size: size, value: value })
 }
 
-fn (e &Eval) reference_string(reference ReferenceValue, length i64) !string {
+fn (e &Eval) reference_string_length(reference ReferenceValue) !i64 {
+	if is_nil_reference(reference) {
+		return reference_error('v.eval: cannot read a nil string pointer')
+	}
+	mut length := i64(0)
+	for e.reference_byte(reference, length)! != 0 { length++ }
+	return length
+}
+
+fn (e &Eval) reference_string_bytes(reference ReferenceValue, length i64) ![]u8 {
 	if length < -1 { return reference_error('v.eval: invalid string length') }
 	if is_nil_reference(reference) && length != 0 {
 		return reference_error('v.eval: cannot read a nil string pointer')
@@ -520,12 +528,21 @@ fn (e &Eval) reference_string(reference ReferenceValue, length i64) !string {
 	mut bytes := []u8{}
 	mut at := i64(0)
 	for length < 0 || at < length {
-		ref := e.reference_offset(reference, at)!
-		byte := u8(e.value_as_int(e.reference_read(ref)!)!)
+		byte := e.reference_byte(reference, at)!
 		if length < 0 && byte == 0 { break }
 		bytes << byte
 		at++
 	}
+	return bytes
+}
+
+fn (e &Eval) copied_reference_string(reference ReferenceValue, length i64) !string {
+	bytes := e.reference_string_bytes(reference, length)!
+	return bytes.bytestr()
+}
+
+fn (e &Eval) reference_string(reference ReferenceValue, length i64) !string {
+	mut bytes := e.reference_string_bytes(reference, length)!
 	length_bytes := bytes.len
 	bytes << u8(0)
 	// The string borrows our bounded, NUL-terminated byte array, retained by its view below.
@@ -548,8 +565,10 @@ fn (e &Eval) reference_string_with_flag(reference ReferenceValue, length i64, fl
 }
 
 fn (e &Eval) maybe_call_pointer_method(reference ReferenceValue, name string, args []Value) !MaybeValue {
-	if name in ['vstring', 'vstring_with_len', 'vstring_literal', 'vstring_literal_with_len',
-		'cstring_to_vstring'] {
+	if name == 'cstring_to_vstring' {
+		return MaybeValue{ found: true, value: Value(e.copied_reference_string(reference, -1)!) }
+	}
+	if name in ['vstring', 'vstring_with_len', 'vstring_literal', 'vstring_literal_with_len'] {
 		length := if name.ends_with('_with_len') {
 			e.value_as_int(args[0] or { return reference_error('v.eval: missing string length') })!
 		} else {
@@ -607,23 +626,20 @@ fn (mut e Eval) maybe_call_memory_builtin(module_name string, name string, args 
 		} else {
 			i64(-1)
 		}
-		text := e.reference_string(pointer, length)!
-		return MaybeValue{
-			found: true
-			value: Value(if name in ['tos_clone', 'cstring_to_vstring'] {
-				text.clone()
-			} else {
-				text
-			})
+		text := if name in ['tos_clone', 'cstring_to_vstring'] {
+			e.copied_reference_string(pointer, length)!
+		} else {
+			e.reference_string(pointer, length)!
 		}
+		return MaybeValue{ found: true, value: Value(text) }
 	}
 	if name == 'strlen' {
-		return MaybeValue{ found: true, value: Value(i64(e.reference_string(pointer, -1)!.len)) }
+		return MaybeValue{ found: true, value: Value(e.reference_string_length(pointer)!) }
 	}
 	if name == 'strdup' {
-		text := e.reference_string(pointer, -1)!
-		duplicate := e.memory_allocate(text.len + 1)!
-		e.memory_copy(duplicate, pointer, text.len)!
+		length := e.reference_string_length(pointer)!
+		duplicate := e.memory_allocate(length + 1)!
+		e.memory_copy(duplicate, pointer, length)!
 		return MaybeValue{ found: true, value: duplicate }
 	}
 	if name in ['memdup', 'memdup_noscan'] {
