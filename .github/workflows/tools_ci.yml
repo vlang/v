@@ -571,7 +571,8 @@ jobs:
         with:
           operating_system: openbsd
           version: '7.8'
-          memory: 8G
+          # Concurrent Clang tool builds exhausted swap in the 8 GiB guest.
+          memory: ${{ matrix.cc == 'clang' && '12G' || '8G' }}
           cpu_count: 2
           sync_files: runner-to-vm
           environment_variables: VFLAGS V_CI_SUITE VTEST_SELF_SHARD_INDEX VTEST_SELF_SHARD_COUNT VTEST_SHOW_START VTEST_SHOW_LONGEST_BY_TOTALTIME
@@ -591,9 +592,12 @@ jobs:
           echo "::group::Build V"
           git config --global --add safe.directory .
           printf "VFLAGS = %s\n" "$VFLAGS"
-          # Cold V3 builds reserve more than 4 GiB of data; give compiler arenas
-          # 6 GiB within this 8 GiB VM, matching the main OpenBSD workflow.
-          ulimit -d 6291456
+          # Match the per-process data limit to the memory of each guest.
+          if [ "${{ matrix.cc }}" = clang ]; then
+            ulimit -d 8388608
+          else
+            ulimit -d 6291456
+          fi
           # The tests run with an optimized driver; they use the matrix compiler.
           # tools-openbsd-compiler built it from this commit. The jobs do not build V.
           gmake latest_vc latest_tcc
