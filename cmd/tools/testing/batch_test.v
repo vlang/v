@@ -283,7 +283,7 @@ fn test_units_keep_files_with_different_include_directories_apart() ! {
 		os.write_file(path, source)!
 		paths << path
 	}
-	ts := TestSession{
+	mut ts := TestSession{
 		vexe:         os.executable()
 		will_compile: true
 		exec_mode:    .compile_and_run
@@ -386,13 +386,23 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 		assert vet_file_vflags(path) == get_test_details(path).vflags
 		paths << path
 	}
-	vet := TestSession{
+	mut vet := TestSession{
+		vexe:  @VEXE
 		vargs: '-silent vet'
 	}
 	assert vet.can_batch_tool_runs()
 	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}\n${paths[5]}',
 		'${paths[1]}\n${paths[3]}', paths[4]]
-	fmt := TestSession{
+	batch_paths := [os.real_path(paths[1]), os.real_path(paths[3])]
+	os.write_file(paths[1], 'module main\n// vtest vflags: -d replacement\n')!
+	assert vet.tool_batch_argv(paths[1], batch_paths) == [@VEXE, '-skip-running', 'vet',
+		'-enable-globals', '-W', ...batch_paths]
+	assert vet.tool_units([paths[1], paths[3]]) == [paths[1], paths[3]]
+	assert vet.tool_batch_argv(paths[1], [batch_paths[0]]) == [@VEXE, '-skip-running', 'vet',
+		'-enable-globals', '-d', 'replacement', batch_paths[0]]
+	assert paths[0] !in vet.vet_batch_options
+
+	mut fmt := TestSession{
 		vargs: '-silent fmt -inprocess -verify'
 	}
 	assert fmt.can_batch_tool_runs()
@@ -403,6 +413,27 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 	assert !TestSession{
 		vargs: 'fmt -w'
 	}.can_batch_tool_runs()
+}
+
+fn test_vet_batch_failure_keeps_individual_flags() ! {
+	root := batch_test_root('vet-fallback')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first := os.join_path(root, 'first.v')
+	second := os.join_path(root, 'second.v')
+	os.write_file(first, '// vtest vflags: -W\nmodule main\n')!
+	os.write_file(second, 'module main\n\npub fn missing_doc() {}\n\n// vtest vflags: -W\n')!
+	mut ts := new_test_session('-silent vet', false)
+	ts.fail_fast = false
+	ts.vexe = @VEXE
+	ts.files << [first, second]
+	ts.test()
+	assert ts.benchmark.nok == 1
+	assert ts.benchmark.nfail == 1
+	rlock ts.failed_files {
+		assert ts.failed_files == [os.real_path(second)]
+	}
 }
 
 // A command over several files that rejects one of them names that file, and only that one.

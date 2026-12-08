@@ -338,7 +338,7 @@ fn (ts &TestSession) can_batch_tests() bool {
 // test_units returns what the pool of test runners works on: each element is
 // either a single file, or the files of one batch joined with newlines. A batch
 // takes the place of its first file in the order of `files`.
-fn (ts &TestSession) test_units(files []string) []string {
+fn (mut ts TestSession) test_units(files []string) []string {
 	if ts.can_batch_tool_runs() {
 		return ts.tool_units(files)
 	}
@@ -406,7 +406,7 @@ fn (ts &TestSession) test_units(files []string) []string {
 }
 
 // write_units writes the units of `files` to the file `list` (see test_list_units_env).
-fn (ts &TestSession) write_units(list string, files []string) ! {
+fn (mut ts TestSession) write_units(list string, files []string) ! {
 	os.write_file(list, ts.test_units(files).map(it + '\n').join('\n'))!
 }
 
@@ -1128,31 +1128,59 @@ fn vet_file_vflags(file string) string {
 	return test_file_vflags(source)
 }
 
+struct VetBatchOptions {
+	enable_globals bool
+	vflags         string
+}
+
 // tool_units groups `files` for can_batch_tool_runs sessions. The files of a group get the same
 // options from run_test_file: `vet` checks a file whose path has `global` with `-enable-globals`,
 // and with its `// vtest vflags:`.
-fn (ts &TestSession) tool_units(files []string) []string {
+fn (mut ts TestSession) tool_units(files []string) []string {
+	ts.vet_batch_options.clear()
 	is_fmt := ts.vargs.contains('fmt')
 	mut groups := [][]string{}
 	mut open_group := map[string]int{}
 	mut unit_groups := []int{cap: files.len}
 	for file in files {
+		mut options := VetBatchOptions{}
 		key := if is_fmt {
 			''
 		} else {
 			real_file := os.real_path(file)
-			'${test_path_enables_globals(real_file)} ${vet_file_vflags(real_file)}'
+			options = VetBatchOptions{
+				enable_globals: test_path_enables_globals(real_file)
+				vflags:         vet_file_vflags(real_file)
+			}
+			'${options.enable_globals} ${options.vflags}'
 		}
 		gi := open_group[key] or { -1 }
 		if gi >= 0 && groups[gi].len < tool_batch_size {
 			groups[gi] << file
 			continue
 		}
+		if !is_fmt {
+			ts.vet_batch_options[file] = options
+		}
 		open_group[key] = groups.len
 		unit_groups << groups.len
 		groups << [file]
 	}
 	return unit_groups.map(groups[it].join('\n'))
+}
+
+fn (ts &TestSession) tool_batch_argv(leader string, abs_files []string) []string {
+	mut argv := [ts.vexe, '-skip-running']
+	argv << (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
+	options := ts.vet_batch_options[leader]
+	if options.enable_globals {
+		argv << '-enable-globals'
+	}
+	if options.vflags != '' {
+		argv << os.split_args(options.vflags) or { []string{} }
+	}
+	argv << abs_files
+	return argv
 }
 
 // run_tool_batch runs the tool of a can_batch_tool_runs session over `files` with one command.
@@ -1164,18 +1192,7 @@ fn (mut ts TestSession) run_tool_batch(files []string, test_id string, thread_id
 		file:    abs_files[0]
 		flow_id: thread_id.str()
 	}
-	mut argv := [ts.vexe, '-skip-running']
-	argv << (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
-	if !ts.vargs.contains('fmt') {
-		if test_path_enables_globals(abs_files[0]) {
-			argv << '-enable-globals'
-		}
-		vflags := vet_file_vflags(abs_files[0])
-		if vflags != '' {
-			argv << os.split_args(vflags) or { []string{} }
-		}
-	}
-	argv << abs_files
+	argv := ts.tool_batch_argv(files[0], abs_files)
 	ts.append_message(.compile_begin, cmdexec.display(ts.vexe, argv[1..]), mtc)
 	sw := time.new_stopwatch()
 	res := ts.exec_compiler(argv, {}, mtc)

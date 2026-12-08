@@ -466,6 +466,8 @@ mut:
 	compiler_jobs      int
 	session_lock       testsession.Lock
 	session_cleanup_mu &sync.Mutex = sync.new_mutex()
+	// Vet workers only read the options recorded by tool_units before launch.
+	vet_batch_options map[string]VetBatchOptions
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
 	shared_v3_env map[string]?string
 }
